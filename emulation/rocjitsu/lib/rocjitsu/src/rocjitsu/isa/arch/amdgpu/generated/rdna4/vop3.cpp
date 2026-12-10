@@ -32,7 +32,7 @@ DecodeResult decodeVNopVop3(const MachineInst *opcode, const DecodeErrorEmitter 
 }
 } // namespace detail
 
-Vop3VdstSrc0Operands::Vop3VdstSrc0Operands(std::in_place_index_t<1>, std::string_view mnemonic,
+Vop3VdstSrc0Operands::Vop3VdstSrc0Operands(std::in_place_index_t<0>, std::string_view mnemonic,
                                            const MachineInst *inst, InstructionExecutionId id)
     : Vop3(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
@@ -67,7 +67,7 @@ Vop3VdstSrc0Operands::Vop3VdstSrc0Operands(std::in_place_index_t<1>, std::string
 }
 
 VMovB32Vop3::VMovB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_mov_b32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_mov_b32", inst,
                            InstructionExecutionId::VMovB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MOV_B32);
 }
@@ -192,7 +192,7 @@ DecodeResult decodeVCvtF64I32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCvtF32I32Vop3::VCvtF32I32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_f32_i32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_f32_i32", inst,
                            InstructionExecutionId::VCvtF32I32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_I32);
 }
@@ -216,7 +216,7 @@ DecodeResult decodeVCvtF32I32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCvtF32U32Vop3::VCvtF32U32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_f32_u32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_f32_u32", inst,
                            InstructionExecutionId::VCvtF32U32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_U32);
 }
@@ -240,7 +240,7 @@ DecodeResult decodeVCvtF32U32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCvtU32F32Vop3::VCvtU32F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_u32_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_u32_f32", inst,
                            InstructionExecutionId::VCvtU32F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_U32_F32);
 }
@@ -264,7 +264,7 @@ DecodeResult decodeVCvtU32F32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCvtI32F32Vop3::VCvtI32F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_i32_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_i32_f32", inst,
                            InstructionExecutionId::VCvtI32F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_I32_F32);
 }
@@ -405,7 +405,7 @@ DecodeResult decodeVCvtF32F16Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCvtNearestI32F32Vop3::VCvtNearestI32F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_nearest_i32_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_nearest_i32_f32", inst,
                            InstructionExecutionId::VCvtNearestI32F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_NEAREST_I32_F32);
 }
@@ -430,7 +430,7 @@ DecodeResult decodeVCvtNearestI32F32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtFloorI32F32Vop3::VCvtFloorI32F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_floor_i32_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_floor_i32_f32", inst,
                            InstructionExecutionId::VCvtFloorI32F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_FLOOR_I32_F32);
 }
@@ -455,7 +455,7 @@ DecodeResult decodeVCvtFloorI32F32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtOffF32I4Vop3::VCvtOffF32I4Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_off_f32_i4", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_off_f32_i4", inst,
                            InstructionExecutionId::VCvtOffF32I4Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_OFF_F32_I4);
 }
@@ -551,7 +551,7 @@ DecodeResult decodeVCvtF64F32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCvtF32Ubyte0Vop3::VCvtF32Ubyte0Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_f32_ubyte0", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_f32_ubyte0", inst,
                            InstructionExecutionId::VCvtF32Ubyte0Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE0);
 }
@@ -576,7 +576,7 @@ DecodeResult decodeVCvtF32Ubyte0Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtF32Ubyte1Vop3::VCvtF32Ubyte1Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_f32_ubyte1", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_f32_ubyte1", inst,
                            InstructionExecutionId::VCvtF32Ubyte1Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE1);
 }
@@ -601,7 +601,7 @@ DecodeResult decodeVCvtF32Ubyte1Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtF32Ubyte2Vop3::VCvtF32Ubyte2Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_f32_ubyte2", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_f32_ubyte2", inst,
                            InstructionExecutionId::VCvtF32Ubyte2Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE2);
 }
@@ -626,7 +626,7 @@ DecodeResult decodeVCvtF32Ubyte2Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtF32Ubyte3Vop3::VCvtF32Ubyte3Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cvt_f32_ubyte3", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_f32_ubyte3", inst,
                            InstructionExecutionId::VCvtF32Ubyte3Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE3);
 }
@@ -954,7 +954,7 @@ void VMovB16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VFractF32Vop3::VFractF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_fract_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_fract_f32", inst,
                            InstructionExecutionId::VFractF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_FRACT_F32);
 }
@@ -978,7 +978,7 @@ DecodeResult decodeVFractF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VTruncF32Vop3::VTruncF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_trunc_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_trunc_f32", inst,
                            InstructionExecutionId::VTruncF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_TRUNC_F32);
 }
@@ -1002,7 +1002,7 @@ DecodeResult decodeVTruncF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCeilF32Vop3::VCeilF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_ceil_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_ceil_f32", inst,
                            InstructionExecutionId::VCeilF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CEIL_F32);
 }
@@ -1026,7 +1026,7 @@ DecodeResult decodeVCeilF32Vop3(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 VRndneF32Vop3::VRndneF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_rndne_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_rndne_f32", inst,
                            InstructionExecutionId::VRndneF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_RNDNE_F32);
 }
@@ -1050,7 +1050,7 @@ DecodeResult decodeVRndneF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VFloorF32Vop3::VFloorF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_floor_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_floor_f32", inst,
                            InstructionExecutionId::VFloorF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_FLOOR_F32);
 }
@@ -1073,7 +1073,7 @@ DecodeResult decodeVFloorF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 }
 } // namespace detail
 
-Vop3VdstSrc0Operands::Vop3VdstSrc0Operands(std::in_place_index_t<2>, std::string_view mnemonic,
+Vop3VdstSrc0Operands::Vop3VdstSrc0Operands(std::in_place_index_t<1>, std::string_view mnemonic,
                                            const MachineInst *inst, InstructionExecutionId id)
     : Vop3(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
@@ -1109,7 +1109,7 @@ Vop3VdstSrc0Operands::Vop3VdstSrc0Operands(std::in_place_index_t<2>, std::string
 }
 
 VExpF32Vop3::VExpF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<2>, "v_exp_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_exp_f32", inst,
                            InstructionExecutionId::VExpF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_EXP_F32);
 }
@@ -1133,7 +1133,7 @@ DecodeResult decodeVExpF32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VLogF32Vop3::VLogF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<2>, "v_log_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_log_f32", inst,
                            InstructionExecutionId::VLogF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_LOG_F32);
 }
@@ -1157,7 +1157,7 @@ DecodeResult decodeVLogF32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VRcpF32Vop3::VRcpF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<2>, "v_rcp_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_rcp_f32", inst,
                            InstructionExecutionId::VRcpF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_RCP_F32);
 }
@@ -1181,7 +1181,7 @@ DecodeResult decodeVRcpF32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VRcpIflagF32Vop3::VRcpIflagF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<2>, "v_rcp_iflag_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_rcp_iflag_f32", inst,
                            InstructionExecutionId::VRcpIflagF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_RCP_IFLAG_F32);
 }
@@ -1206,7 +1206,7 @@ DecodeResult decodeVRcpIflagF32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VRsqF32Vop3::VRsqF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<2>, "v_rsq_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_rsq_f32", inst,
                            InstructionExecutionId::VRsqF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_RSQ_F32);
 }
@@ -1304,7 +1304,7 @@ DecodeResult decodeVRsqF64Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VSqrtF32Vop3::VSqrtF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<2>, "v_sqrt_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_sqrt_f32", inst,
                            InstructionExecutionId::VSqrtF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SQRT_F32);
 }
@@ -1365,7 +1365,7 @@ DecodeResult decodeVSqrtF64Vop3(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 VSinF32Vop3::VSinF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<2>, "v_sin_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_sin_f32", inst,
                            InstructionExecutionId::VSinF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SIN_F32);
 }
@@ -1389,7 +1389,7 @@ DecodeResult decodeVSinF32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VCosF32Vop3::VCosF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<2>, "v_cos_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cos_f32", inst,
                            InstructionExecutionId::VCosF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_COS_F32);
 }
@@ -1413,7 +1413,7 @@ DecodeResult decodeVCosF32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VNotB32Vop3::VNotB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_not_b32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_not_b32", inst,
                            InstructionExecutionId::VNotB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_NOT_B32);
 }
@@ -1437,7 +1437,7 @@ DecodeResult decodeVNotB32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VBfrevB32Vop3::VBfrevB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_bfrev_b32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_bfrev_b32", inst,
                            InstructionExecutionId::VBfrevB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_BFREV_B32);
 }
@@ -1461,7 +1461,7 @@ DecodeResult decodeVBfrevB32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VClzI32U32Vop3::VClzI32U32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_clz_i32_u32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_clz_i32_u32", inst,
                            InstructionExecutionId::VClzI32U32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CLZ_I32_U32);
 }
@@ -1485,7 +1485,7 @@ DecodeResult decodeVClzI32U32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCtzI32B32Vop3::VCtzI32B32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_ctz_i32_b32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_ctz_i32_b32", inst,
                            InstructionExecutionId::VCtzI32B32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CTZ_I32_B32);
 }
@@ -1509,7 +1509,7 @@ DecodeResult decodeVCtzI32B32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VClsI32Vop3::VClsI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_cls_i32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cls_i32", inst,
                            InstructionExecutionId::VClsI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CLS_I32);
 }
@@ -1643,7 +1643,7 @@ DecodeResult decodeVFractF64Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VFrexpExpI32F32Vop3::VFrexpExpI32F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_frexp_exp_i32_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_frexp_exp_i32_f32", inst,
                            InstructionExecutionId::VFrexpExpI32F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_FREXP_EXP_I32_F32);
 }
@@ -1668,7 +1668,7 @@ DecodeResult decodeVFrexpExpI32F32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VFrexpMantF32Vop3::VFrexpMantF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<1>, "v_frexp_mant_f32", inst,
+    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_frexp_mant_f32", inst,
                            InstructionExecutionId::VFrexpMantF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_FREXP_MANT_F32);
 }
@@ -2035,9 +2035,9 @@ void VCvtF16I16Vop3::implicit_uses(RegisterSet &uses) const {
   }
 }
 
-Vop3VdstSrc0Operands::Vop3VdstSrc0Operands(std::in_place_index_t<0>, std::string_view mnemonic,
-                                           const MachineInst *inst, InstructionExecutionId id)
-    : Vop3(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
+VCvtU16F16Vop3::VCvtU16F16Vop3(const MachineInst *inst)
+    : Vop3("v_cvt_u16_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VCvtU16F16Vop3)),
       vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
   dst_operands_[0] = &vdst;
@@ -2071,11 +2071,6 @@ Vop3VdstSrc0Operands::Vop3VdstSrc0Operands(std::in_place_index_t<0>, std::string
     dpp_fi_ = dp->fi;
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
-}
-
-VCvtU16F16Vop3::VCvtU16F16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_u16_f16", inst,
-                           InstructionExecutionId::VCvtU16F16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_U16_F16);
 }
 
@@ -2105,8 +2100,41 @@ void VCvtU16F16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VCvtI16F16Vop3::VCvtI16F16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_i16_f16", inst,
-                           InstructionExecutionId::VCvtI16F16Vop3) {
+    : Vop3("v_cvt_i16_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VCvtI16F16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_CVT_I16_F16);
 }
 
@@ -2461,8 +2489,49 @@ void VExpF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VFrexpMantF16Vop3::VFrexpMantF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_frexp_mant_f16", inst,
-                           InstructionExecutionId::VFrexpMantF16Vop3) {
+    : Vop3("v_frexp_mant_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VFrexpMantF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FREXP_MANT_F16);
 }
 
@@ -2493,8 +2562,49 @@ void VFrexpMantF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VFrexpExpI16F16Vop3::VFrexpExpI16F16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_frexp_exp_i16_f16", inst,
-                           InstructionExecutionId::VFrexpExpI16F16Vop3) {
+    : Vop3("v_frexp_exp_i16_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VFrexpExpI16F16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FREXP_EXP_I16_F16);
 }
 
@@ -2525,8 +2635,49 @@ void VFrexpExpI16F16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VFloorF16Vop3::VFloorF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_floor_f16", inst,
-                           InstructionExecutionId::VFloorF16Vop3) {
+    : Vop3("v_floor_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VFloorF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FLOOR_F16);
 }
 
@@ -2556,8 +2707,49 @@ void VFloorF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VCeilF16Vop3::VCeilF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_ceil_f16", inst,
-                           InstructionExecutionId::VCeilF16Vop3) {
+    : Vop3("v_ceil_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VCeilF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_CEIL_F16);
 }
 
@@ -2587,8 +2779,49 @@ void VCeilF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VTruncF16Vop3::VTruncF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_trunc_f16", inst,
-                           InstructionExecutionId::VTruncF16Vop3) {
+    : Vop3("v_trunc_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VTruncF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_TRUNC_F16);
 }
 
@@ -2618,8 +2851,49 @@ void VTruncF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VRndneF16Vop3::VRndneF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_rndne_f16", inst,
-                           InstructionExecutionId::VRndneF16Vop3) {
+    : Vop3("v_rndne_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VRndneF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_RNDNE_F16);
 }
 
@@ -2649,8 +2923,41 @@ void VRndneF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VFractF16Vop3::VFractF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_fract_f16", inst,
-                           InstructionExecutionId::VFractF16Vop3) {
+    : Vop3("v_fract_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VFractF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FRACT_F16);
 }
 
@@ -2870,8 +3177,41 @@ void VSatPkU8I16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VCvtNormI16F16Vop3::VCvtNormI16F16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_norm_i16_f16", inst,
-                           InstructionExecutionId::VCvtNormI16F16Vop3) {
+    : Vop3("v_cvt_norm_i16_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VCvtNormI16F16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_CVT_NORM_I16_F16);
 }
 
@@ -2902,8 +3242,41 @@ void VCvtNormI16F16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VCvtNormU16F16Vop3::VCvtNormU16F16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Operands(std::in_place_index<0>, "v_cvt_norm_u16_f16", inst,
-                           InstructionExecutionId::VCvtNormU16F16Vop3) {
+    : Vop3("v_cvt_norm_u16_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VCvtNormU16F16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_CVT_NORM_U16_F16);
 }
 
@@ -3406,7 +3779,7 @@ DecodeResult decodeVAddF64Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 }
 } // namespace detail
 
-Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<3>,
+Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<2>,
                                                    std::string_view mnemonic,
                                                    const MachineInst *inst,
                                                    InstructionExecutionId id)
@@ -3450,7 +3823,7 @@ Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<3>,
 }
 
 VAddF32Vop3::VAddF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_add_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_add_f32", inst,
                                InstructionExecutionId::VAddF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_ADD_F32);
 }
@@ -3474,7 +3847,7 @@ DecodeResult decodeVAddF32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VSubF32Vop3::VSubF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_sub_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_sub_f32", inst,
                                InstructionExecutionId::VSubF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SUB_F32);
 }
@@ -3498,7 +3871,7 @@ DecodeResult decodeVSubF32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VSubrevF32Vop3::VSubrevF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_subrev_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_subrev_f32", inst,
                                InstructionExecutionId::VSubrevF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SUBREV_F32);
 }
@@ -3566,7 +3939,7 @@ DecodeResult decodeVMulF64Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VMulDx9ZeroF32Vop3::VMulDx9ZeroF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_mul_dx9_zero_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_mul_dx9_zero_f32", inst,
                                InstructionExecutionId::VMulDx9ZeroF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MUL_DX9_ZERO_F32);
 }
@@ -3591,7 +3964,7 @@ DecodeResult decodeVMulDx9ZeroF32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VMulF32Vop3::VMulF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_mul_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_mul_f32", inst,
                                InstructionExecutionId::VMulF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MUL_F32);
 }
@@ -3615,7 +3988,7 @@ DecodeResult decodeVMulF32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VMulI32I24Vop3::VMulI32I24Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_mul_i32_i24", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_mul_i32_i24", inst,
                                InstructionExecutionId::VMulI32I24Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MUL_I32_I24);
 }
@@ -3639,7 +4012,7 @@ DecodeResult decodeVMulI32I24Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VMulHiI32I24Vop3::VMulHiI32I24Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_mul_hi_i32_i24", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_mul_hi_i32_i24", inst,
                                InstructionExecutionId::VMulHiI32I24Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MUL_HI_I32_I24);
 }
@@ -3664,7 +4037,7 @@ DecodeResult decodeVMulHiI32I24Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VMulU32U24Vop3::VMulU32U24Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_mul_u32_u24", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_mul_u32_u24", inst,
                                InstructionExecutionId::VMulU32U24Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MUL_U32_U24);
 }
@@ -3688,7 +4061,7 @@ DecodeResult decodeVMulU32U24Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VMulHiU32U24Vop3::VMulHiU32U24Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_mul_hi_u32_u24", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_mul_hi_u32_u24", inst,
                                InstructionExecutionId::VMulHiU32U24Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MUL_HI_U32_U24);
 }
@@ -3801,7 +4174,7 @@ DecodeResult decodeVMaxNumF64Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VMinI32Vop3::VMinI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_min_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_min_i32", inst,
                                InstructionExecutionId::VMinI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MIN_I32);
 }
@@ -3825,7 +4198,7 @@ DecodeResult decodeVMinI32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VMaxI32Vop3::VMaxI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_max_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_max_i32", inst,
                                InstructionExecutionId::VMaxI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MAX_I32);
 }
@@ -3849,7 +4222,7 @@ DecodeResult decodeVMaxI32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VMinU32Vop3::VMinU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_min_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_min_u32", inst,
                                InstructionExecutionId::VMinU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MIN_U32);
 }
@@ -3873,7 +4246,7 @@ DecodeResult decodeVMinU32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VMaxU32Vop3::VMaxU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_max_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_max_u32", inst,
                                InstructionExecutionId::VMaxU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MAX_U32);
 }
@@ -3897,7 +4270,7 @@ DecodeResult decodeVMaxU32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VMinNumF32Vop3::VMinNumF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_min_num_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_min_num_f32", inst,
                                InstructionExecutionId::VMinNumF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MIN_NUM_F32);
 }
@@ -3921,7 +4294,7 @@ DecodeResult decodeVMinNumF32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VMaxNumF32Vop3::VMaxNumF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_max_num_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_max_num_f32", inst,
                                InstructionExecutionId::VMaxNumF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MAX_NUM_F32);
 }
@@ -3945,7 +4318,7 @@ DecodeResult decodeVMaxNumF32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VLshlrevB32Vop3::VLshlrevB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_lshlrev_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_lshlrev_b32", inst,
                                InstructionExecutionId::VLshlrevB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_LSHLREV_B32);
 }
@@ -3970,7 +4343,7 @@ DecodeResult decodeVLshlrevB32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VLshrrevB32Vop3::VLshrrevB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_lshrrev_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_lshrrev_b32", inst,
                                InstructionExecutionId::VLshrrevB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_LSHRREV_B32);
 }
@@ -3995,7 +4368,7 @@ DecodeResult decodeVLshrrevB32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VAshrrevI32Vop3::VAshrrevI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_ashrrev_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_ashrrev_i32", inst,
                                InstructionExecutionId::VAshrrevI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_ASHRREV_I32);
 }
@@ -4020,7 +4393,7 @@ DecodeResult decodeVAshrrevI32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VAndB32Vop3::VAndB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_and_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_and_b32", inst,
                                InstructionExecutionId::VAndB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_AND_B32);
 }
@@ -4044,7 +4417,7 @@ DecodeResult decodeVAndB32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VOrB32Vop3::VOrB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_or_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_or_b32", inst,
                                InstructionExecutionId::VOrB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_OR_B32);
 }
@@ -4068,7 +4441,7 @@ DecodeResult decodeVOrB32Vop3(const MachineInst *opcode, const DecodeErrorEmitte
 } // namespace detail
 
 VXorB32Vop3::VXorB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_xor_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_xor_b32", inst,
                                InstructionExecutionId::VXorB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_XOR_B32);
 }
@@ -4092,7 +4465,7 @@ DecodeResult decodeVXorB32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VXnorB32Vop3::VXnorB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_xnor_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_xnor_b32", inst,
                                InstructionExecutionId::VXnorB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_XNOR_B32);
 }
@@ -4160,7 +4533,7 @@ DecodeResult decodeVLshlrevB64Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VAddNcU32Vop3::VAddNcU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_add_nc_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_add_nc_u32", inst,
                                InstructionExecutionId::VAddNcU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_ADD_NC_U32);
 }
@@ -4184,7 +4557,7 @@ DecodeResult decodeVAddNcU32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VSubNcU32Vop3::VSubNcU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_sub_nc_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_sub_nc_u32", inst,
                                InstructionExecutionId::VSubNcU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SUB_NC_U32);
 }
@@ -4208,7 +4581,7 @@ DecodeResult decodeVSubNcU32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VSubrevNcU32Vop3::VSubrevNcU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_subrev_nc_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_subrev_nc_u32", inst,
                                InstructionExecutionId::VSubrevNcU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SUBREV_NC_U32);
 }
@@ -4293,7 +4666,7 @@ DecodeResult decodeVFmacF32Vop3(const MachineInst *opcode, const DecodeErrorEmit
 }
 } // namespace detail
 
-Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<2>,
+Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<1>,
                                                    std::string_view mnemonic,
                                                    const MachineInst *inst,
                                                    InstructionExecutionId id)
@@ -4336,7 +4709,7 @@ Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<2>,
 }
 
 VCvtPkRtzF16F32Vop3::VCvtPkRtzF16F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_cvt_pk_rtz_f16_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_cvt_pk_rtz_f16_f32", inst,
                                InstructionExecutionId::VCvtPkRtzF16F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_RTZ_F16_F32);
 }
@@ -4360,11 +4733,181 @@ DecodeResult decodeVCvtPkRtzF16F32Vop3(const MachineInst *opcode,
 }
 } // namespace detail
 
-Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<0>,
-                                                   std::string_view mnemonic,
-                                                   const MachineInst *inst,
-                                                   InstructionExecutionId id)
-    : Vop3(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
+VMinNumF16Vop3::VMinNumF16Vop3(const MachineInst *inst)
+    : Vop3("v_min_num_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VMinNumF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
+      src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &src1;
+  num_src_ = 2;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
+    src1 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 1) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+    if (src1.is_vgpr()) {
+      src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
+  set_amdgpu_operation(amdgpu::Operation::V_MIN_NUM_F16);
+}
+
+namespace detail {
+DecodeResult decodeVMinNumF16Vop3(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
+  const auto *inst = opcode;
+  Result validation = Vop3::validate_encoding(
+      "v_min_num_f16", reinterpret_cast<const Vop3::OpEncoding *>(opcode), emit_error);
+  if (validation.failed()) [[unlikely]] {
+    return Result::failure();
+  }
+  if (reinterpret_cast<const Vop3::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, false, false, true)) [[unlikely]] {
+      return emit_error.emit() << "v_min_num_f16: reserved DPP control";
+    }
+  }
+  return std::make_unique<VMinNumF16Vop3>(opcode);
+}
+} // namespace detail
+
+void VMinNumF16Vop3::implicit_uses(RegisterSet &uses) const {
+  Vop3::implicit_uses(uses);
+  if (auto r = vdst.to_register_ref()) {
+    uses.expand(*r);
+  }
+}
+
+VMaxNumF16Vop3::VMaxNumF16Vop3(const MachineInst *inst)
+    : Vop3("v_max_num_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VMaxNumF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
+      src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &src1;
+  num_src_ = 2;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
+    src1 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 1) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+    if (src1.is_vgpr()) {
+      src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
+  set_amdgpu_operation(amdgpu::Operation::V_MAX_NUM_F16);
+}
+
+namespace detail {
+DecodeResult decodeVMaxNumF16Vop3(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
+  const auto *inst = opcode;
+  Result validation = Vop3::validate_encoding(
+      "v_max_num_f16", reinterpret_cast<const Vop3::OpEncoding *>(opcode), emit_error);
+  if (validation.failed()) [[unlikely]] {
+    return Result::failure();
+  }
+  if (reinterpret_cast<const Vop3::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, false, false, true)) [[unlikely]] {
+      return emit_error.emit() << "v_max_num_f16: reserved DPP control";
+    }
+  }
+  return std::make_unique<VMaxNumF16Vop3>(opcode);
+}
+} // namespace detail
+
+void VMaxNumF16Vop3::implicit_uses(RegisterSet &uses) const {
+  Vop3::implicit_uses(uses);
+  if (auto r = vdst.to_register_ref()) {
+    uses.expand(*r);
+  }
+}
+
+VAddF16Vop3::VAddF16Vop3(const MachineInst *inst)
+    : Vop3("v_add_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VAddF16Vop3)),
       vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
       src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
@@ -4409,73 +4952,6 @@ Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<0>,
     dpp_fi_ = dp->fi;
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
-}
-
-VMinNumF16Vop3::VMinNumF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_min_num_f16", inst,
-                               InstructionExecutionId::VMinNumF16Vop3) {
-  set_amdgpu_operation(amdgpu::Operation::V_MIN_NUM_F16);
-}
-
-namespace detail {
-DecodeResult decodeVMinNumF16Vop3(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
-  const auto *inst = opcode;
-  Result validation = Vop3::validate_encoding(
-      "v_min_num_f16", reinterpret_cast<const Vop3::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]] {
-    return Result::failure();
-  }
-  if (reinterpret_cast<const Vop3::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
-    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
-    if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, false, false, true)) [[unlikely]] {
-      return emit_error.emit() << "v_min_num_f16: reserved DPP control";
-    }
-  }
-  return std::make_unique<VMinNumF16Vop3>(opcode);
-}
-} // namespace detail
-
-void VMinNumF16Vop3::implicit_uses(RegisterSet &uses) const {
-  Vop3::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref()) {
-    uses.expand(*r);
-  }
-}
-
-VMaxNumF16Vop3::VMaxNumF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_max_num_f16", inst,
-                               InstructionExecutionId::VMaxNumF16Vop3) {
-  set_amdgpu_operation(amdgpu::Operation::V_MAX_NUM_F16);
-}
-
-namespace detail {
-DecodeResult decodeVMaxNumF16Vop3(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
-  const auto *inst = opcode;
-  Result validation = Vop3::validate_encoding(
-      "v_max_num_f16", reinterpret_cast<const Vop3::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]] {
-    return Result::failure();
-  }
-  if (reinterpret_cast<const Vop3::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
-    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
-    if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, false, false, true)) [[unlikely]] {
-      return emit_error.emit() << "v_max_num_f16: reserved DPP control";
-    }
-  }
-  return std::make_unique<VMaxNumF16Vop3>(opcode);
-}
-} // namespace detail
-
-void VMaxNumF16Vop3::implicit_uses(RegisterSet &uses) const {
-  Vop3::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref()) {
-    uses.expand(*r);
-  }
-}
-
-VAddF16Vop3::VAddF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_add_f16", inst,
-                               InstructionExecutionId::VAddF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_ADD_F16);
 }
 
@@ -4505,8 +4981,52 @@ void VAddF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VSubF16Vop3::VSubF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_sub_f16", inst,
-                               InstructionExecutionId::VSubF16Vop3) {
+    : Vop3("v_sub_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VSubF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
+      src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &src1;
+  num_src_ = 2;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
+    src1 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 1) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_SUB_F16);
 }
 
@@ -4536,8 +5056,52 @@ void VSubF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VSubrevF16Vop3::VSubrevF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_subrev_f16", inst,
-                               InstructionExecutionId::VSubrevF16Vop3) {
+    : Vop3("v_subrev_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VSubrevF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
+      src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &src1;
+  num_src_ = 2;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
+    src1 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 1) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_SUBREV_F16);
 }
 
@@ -4567,8 +5131,52 @@ void VSubrevF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VMulF16Vop3::VMulF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_mul_f16", inst,
-                               InstructionExecutionId::VMulF16Vop3) {
+    : Vop3("v_mul_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VMulF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
+      src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &src1;
+  num_src_ = 2;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
+    src1 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 1) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MUL_F16);
 }
 
@@ -4674,8 +5282,52 @@ void VFmacF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VLdexpF16Vop3::VLdexpF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_ldexp_f16", inst,
-                               InstructionExecutionId::VLdexpF16Vop3) {
+    : Vop3("v_ldexp_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VLdexpF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
+      src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &src1;
+  num_src_ = 2;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
+    src1 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 1) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_LDEXP_F16);
 }
 
@@ -5909,6 +6561,20 @@ Vop3VdstSrc0Src1Src2Operands::Vop3VdstSrc0Src1Src2Operands(std::in_place_index_t
     dpp_bank_mask_ = dp->bank_mask;
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+    if (src1.is_vgpr()) {
+      src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+    }
+    if (src2.is_vgpr()) {
+      src2.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 2));
+    }
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
 }
@@ -8002,6 +8668,12 @@ VDot2F16F16Vop3::VDot2F16F16Vop3(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (src2.is_vgpr()) {
+      src2.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 2));
+    }
+    vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+  }
   set_amdgpu_operation(amdgpu::Operation::V_DOT2_F16_F16);
 }
 
@@ -8079,6 +8751,12 @@ VDot2Bf16Bf16Vop3::VDot2Bf16Bf16Vop3(const MachineInst *inst)
     dpp_bank_mask_ = dp->bank_mask;
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (src2.is_vgpr()) {
+      src2.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 2));
+    }
+    vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
   }
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::BF16);
   set_amdgpu_operation(amdgpu::Operation::V_DOT2_BF16_BF16);
@@ -8738,7 +9416,7 @@ DecodeResult decodeVSSqrtF16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 }
 } // namespace detail
 
-Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<1>,
+Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<0>,
                                                    std::string_view mnemonic,
                                                    const MachineInst *inst,
                                                    InstructionExecutionId id)
@@ -8792,7 +9470,7 @@ Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<1>,
 }
 
 VAddNcU16Vop3::VAddNcU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_add_nc_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_add_nc_u16", inst,
                                InstructionExecutionId::VAddNcU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_ADD_NC_U16);
 }
@@ -8823,7 +9501,7 @@ void VAddNcU16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VSubNcU16Vop3::VSubNcU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_sub_nc_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_sub_nc_u16", inst,
                                InstructionExecutionId::VSubNcU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SUB_NC_U16);
 }
@@ -8854,7 +9532,7 @@ void VSubNcU16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VMulLoU16Vop3::VMulLoU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_mul_lo_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_mul_lo_u16", inst,
                                InstructionExecutionId::VMulLoU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MUL_LO_U16);
 }
@@ -8885,7 +9563,7 @@ void VMulLoU16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VCvtPkI16F32Vop3::VCvtPkI16F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_cvt_pk_i16_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_cvt_pk_i16_f32", inst,
                                InstructionExecutionId::VCvtPkI16F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_I16_F32);
 }
@@ -8910,7 +9588,7 @@ DecodeResult decodeVCvtPkI16F32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtPkU16F32Vop3::VCvtPkU16F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_cvt_pk_u16_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_cvt_pk_u16_f32", inst,
                                InstructionExecutionId::VCvtPkU16F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_U16_F32);
 }
@@ -8935,7 +9613,7 @@ DecodeResult decodeVCvtPkU16F32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VMaxU16Vop3::VMaxU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_max_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_max_u16", inst,
                                InstructionExecutionId::VMaxU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MAX_U16);
 }
@@ -8966,7 +9644,7 @@ void VMaxU16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VMaxI16Vop3::VMaxI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_max_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_max_i16", inst,
                                InstructionExecutionId::VMaxI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MAX_I16);
 }
@@ -8997,7 +9675,7 @@ void VMaxI16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VMinU16Vop3::VMinU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_min_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_min_u16", inst,
                                InstructionExecutionId::VMinU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MIN_U16);
 }
@@ -9028,7 +9706,7 @@ void VMinU16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VMinI16Vop3::VMinI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_min_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_min_i16", inst,
                                InstructionExecutionId::VMinI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MIN_I16);
 }
@@ -9059,7 +9737,7 @@ void VMinI16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VAddNcI16Vop3::VAddNcI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_add_nc_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_add_nc_i16", inst,
                                InstructionExecutionId::VAddNcI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_ADD_NC_I16);
 }
@@ -9090,7 +9768,7 @@ void VAddNcI16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VSubNcI16Vop3::VSubNcI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_sub_nc_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_sub_nc_i16", inst,
                                InstructionExecutionId::VSubNcI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SUB_NC_I16);
 }
@@ -9389,7 +10067,7 @@ DecodeResult decodeVCvtPkNormU16F16Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VLdexpF32Vop3::VLdexpF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_ldexp_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_ldexp_f32", inst,
                                InstructionExecutionId::VLdexpF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_LDEXP_F32);
 }
@@ -9413,7 +10091,7 @@ DecodeResult decodeVLdexpF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VBfmB32Vop3::VBfmB32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_bfm_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_bfm_b32", inst,
                                InstructionExecutionId::VBfmB32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_BFM_B32);
 }
@@ -9437,7 +10115,7 @@ DecodeResult decodeVBfmB32Vop3(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 VBcntU32B32Vop3::VBcntU32B32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_bcnt_u32_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_bcnt_u32_b32", inst,
                                InstructionExecutionId::VBcntU32B32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_BCNT_U32_B32);
 }
@@ -9462,7 +10140,7 @@ DecodeResult decodeVBcntU32B32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VMbcntLoU32B32Vop3::VMbcntLoU32B32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_mbcnt_lo_u32_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_mbcnt_lo_u32_b32", inst,
                                InstructionExecutionId::VMbcntLoU32B32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MBCNT_LO_U32_B32);
 }
@@ -9487,7 +10165,7 @@ DecodeResult decodeVMbcntLoU32B32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VMbcntHiU32B32Vop3::VMbcntHiU32B32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_mbcnt_hi_u32_b32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_mbcnt_hi_u32_b32", inst,
                                InstructionExecutionId::VMbcntHiU32B32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MBCNT_HI_U32_B32);
 }
@@ -9512,7 +10190,7 @@ DecodeResult decodeVMbcntHiU32B32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtPkNormI16F32Vop3::VCvtPkNormI16F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_cvt_pk_norm_i16_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_cvt_pk_norm_i16_f32", inst,
                                InstructionExecutionId::VCvtPkNormI16F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_NORM_I16_F32);
 }
@@ -9537,7 +10215,7 @@ DecodeResult decodeVCvtPkNormI16F32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtPkNormU16F32Vop3::VCvtPkNormU16F32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_cvt_pk_norm_u16_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_cvt_pk_norm_u16_f32", inst,
                                InstructionExecutionId::VCvtPkNormU16F32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_NORM_U16_F32);
 }
@@ -9562,7 +10240,7 @@ DecodeResult decodeVCvtPkNormU16F32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtPkU16U32Vop3::VCvtPkU16U32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_cvt_pk_u16_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_cvt_pk_u16_u32", inst,
                                InstructionExecutionId::VCvtPkU16U32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_U16_U32);
 }
@@ -9587,7 +10265,7 @@ DecodeResult decodeVCvtPkU16U32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VCvtPkI16I32Vop3::VCvtPkI16I32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_cvt_pk_i16_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_cvt_pk_i16_i32", inst,
                                InstructionExecutionId::VCvtPkI16I32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_I16_I32);
 }
@@ -9612,7 +10290,7 @@ DecodeResult decodeVCvtPkI16I32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VSubNcI32Vop3::VSubNcI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_sub_nc_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_sub_nc_i32", inst,
                                InstructionExecutionId::VSubNcI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_SUB_NC_I32);
 }
@@ -9636,7 +10314,7 @@ DecodeResult decodeVSubNcI32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VAddNcI32Vop3::VAddNcI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_add_nc_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_add_nc_i32", inst,
                                InstructionExecutionId::VAddNcI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_ADD_NC_I32);
 }
@@ -9872,7 +10550,7 @@ DecodeResult decodeVTrigPreopF64Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VLshlrevB16Vop3::VLshlrevB16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_lshlrev_b16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_lshlrev_b16", inst,
                                InstructionExecutionId::VLshlrevB16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_LSHLREV_B16);
 }
@@ -9904,7 +10582,7 @@ void VLshlrevB16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VLshrrevB16Vop3::VLshrrevB16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_lshrrev_b16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_lshrrev_b16", inst,
                                InstructionExecutionId::VLshrrevB16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_LSHRREV_B16);
 }
@@ -9936,7 +10614,7 @@ void VLshrrevB16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VAshrrevI16Vop3::VAshrrevI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_ashrrev_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_ashrrev_i16", inst,
                                InstructionExecutionId::VAshrrevI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_ASHRREV_I16);
 }
@@ -10233,7 +10911,7 @@ void VWritelaneB32Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VAndB16Vop3::VAndB16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_and_b16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_and_b16", inst,
                                InstructionExecutionId::VAndB16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_AND_B16);
 }
@@ -10264,7 +10942,7 @@ void VAndB16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VOrB16Vop3::VOrB16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_or_b16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_or_b16", inst,
                                InstructionExecutionId::VOrB16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_OR_B16);
 }
@@ -10295,7 +10973,7 @@ void VOrB16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VXorB16Vop3::VXorB16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<1>, "v_xor_b16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_xor_b16", inst,
                                InstructionExecutionId::VXorB16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_XOR_B16);
 }
@@ -10326,7 +11004,7 @@ void VXorB16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VMinimumF32Vop3::VMinimumF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_minimum_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_minimum_f32", inst,
                                InstructionExecutionId::VMinimumF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MINIMUM_F32);
 }
@@ -10351,7 +11029,7 @@ DecodeResult decodeVMinimumF32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VMaximumF32Vop3::VMaximumF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_maximum_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<2>, "v_maximum_f32", inst,
                                InstructionExecutionId::VMaximumF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_MAXIMUM_F32);
 }
@@ -10376,8 +11054,63 @@ DecodeResult decodeVMaximumF32Vop3(const MachineInst *opcode,
 } // namespace detail
 
 VMinimumF16Vop3::VMinimumF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_minimum_f16", inst,
-                               InstructionExecutionId::VMinimumF16Vop3) {
+    : Vop3("v_minimum_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VMinimumF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
+      src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &src1;
+  num_src_ = 2;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
+    src1 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 1) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+    if (src1.is_vgpr()) {
+      src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MINIMUM_F16);
 }
 
@@ -10408,8 +11141,63 @@ void VMinimumF16Vop3::implicit_uses(RegisterSet &uses) const {
 }
 
 VMaximumF16Vop3::VMaximumF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<0>, "v_maximum_f16", inst,
-                               InstructionExecutionId::VMaximumF16Vop3) {
+    : Vop3("v_maximum_f16", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VMaximumF16Vop3)),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0),
+      src1(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src1) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &src1;
+  num_src_ = 2;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 0) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
+    src1 = Operand(
+        16, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32),
+        static_cast<uint16_t>((reinterpret_cast<const Vop3InstLiteralMachineInst *>(inst)->simm32 >>
+                               (((amdgpu::vop3_opsel(inst_) >> 1) & 1u) * 16u)) &
+                              0xFFFFu),
+        true);
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop3VopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop3VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+    }
+    if (src1.is_vgpr()) {
+      src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+    }
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MAXIMUM_F16);
 }
 
@@ -10707,7 +11495,7 @@ void VCvtSrBf8F32Vop3::implicit_uses(RegisterSet &uses) const {
   }
 }
 
-Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<4>,
+Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<3>,
                                                    std::string_view mnemonic,
                                                    const MachineInst *inst,
                                                    InstructionExecutionId id)
@@ -10766,7 +11554,7 @@ Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<4>,
 }
 
 VCmpLtF16Vop3::VCmpLtF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_lt_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_lt_f16", inst,
                                InstructionExecutionId::VCmpLtF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LT_F16);
 }
@@ -10790,7 +11578,7 @@ DecodeResult decodeVCmpLtF16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpEqF16Vop3::VCmpEqF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_eq_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_eq_f16", inst,
                                InstructionExecutionId::VCmpEqF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_EQ_F16);
 }
@@ -10814,7 +11602,7 @@ DecodeResult decodeVCmpEqF16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLeF16Vop3::VCmpLeF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_le_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_le_f16", inst,
                                InstructionExecutionId::VCmpLeF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LE_F16);
 }
@@ -10838,7 +11626,7 @@ DecodeResult decodeVCmpLeF16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGtF16Vop3::VCmpGtF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_gt_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_gt_f16", inst,
                                InstructionExecutionId::VCmpGtF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GT_F16);
 }
@@ -10862,7 +11650,7 @@ DecodeResult decodeVCmpGtF16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLgF16Vop3::VCmpLgF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_lg_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_lg_f16", inst,
                                InstructionExecutionId::VCmpLgF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LG_F16);
 }
@@ -10886,7 +11674,7 @@ DecodeResult decodeVCmpLgF16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGeF16Vop3::VCmpGeF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_ge_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_ge_f16", inst,
                                InstructionExecutionId::VCmpGeF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GE_F16);
 }
@@ -10910,7 +11698,7 @@ DecodeResult decodeVCmpGeF16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpOF16Vop3::VCmpOF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_o_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_o_f16", inst,
                                InstructionExecutionId::VCmpOF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_O_F16);
 }
@@ -10934,7 +11722,7 @@ DecodeResult decodeVCmpOF16Vop3(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 VCmpUF16Vop3::VCmpUF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_u_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_u_f16", inst,
                                InstructionExecutionId::VCmpUF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_U_F16);
 }
@@ -10958,7 +11746,7 @@ DecodeResult decodeVCmpUF16Vop3(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 VCmpNgeF16Vop3::VCmpNgeF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_nge_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_nge_f16", inst,
                                InstructionExecutionId::VCmpNgeF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NGE_F16);
 }
@@ -10982,7 +11770,7 @@ DecodeResult decodeVCmpNgeF16Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNlgF16Vop3::VCmpNlgF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_nlg_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_nlg_f16", inst,
                                InstructionExecutionId::VCmpNlgF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLG_F16);
 }
@@ -11006,7 +11794,7 @@ DecodeResult decodeVCmpNlgF16Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNgtF16Vop3::VCmpNgtF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_ngt_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_ngt_f16", inst,
                                InstructionExecutionId::VCmpNgtF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NGT_F16);
 }
@@ -11030,7 +11818,7 @@ DecodeResult decodeVCmpNgtF16Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNleF16Vop3::VCmpNleF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_nle_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_nle_f16", inst,
                                InstructionExecutionId::VCmpNleF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLE_F16);
 }
@@ -11054,7 +11842,7 @@ DecodeResult decodeVCmpNleF16Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNeqF16Vop3::VCmpNeqF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_neq_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_neq_f16", inst,
                                InstructionExecutionId::VCmpNeqF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NEQ_F16);
 }
@@ -11078,7 +11866,7 @@ DecodeResult decodeVCmpNeqF16Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNltF16Vop3::VCmpNltF16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_nlt_f16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<3>, "v_cmp_nlt_f16", inst,
                                InstructionExecutionId::VCmpNltF16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLT_F16);
 }
@@ -11101,7 +11889,7 @@ DecodeResult decodeVCmpNltF16Vop3(const MachineInst *opcode, const DecodeErrorEm
 }
 } // namespace detail
 
-Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<6>,
+Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<5>,
                                                    std::string_view mnemonic,
                                                    const MachineInst *inst,
                                                    InstructionExecutionId id)
@@ -11146,7 +11934,7 @@ Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<6>,
 }
 
 VCmpLtF32Vop3::VCmpLtF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_lt_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_lt_f32", inst,
                                InstructionExecutionId::VCmpLtF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LT_F32);
 }
@@ -11170,7 +11958,7 @@ DecodeResult decodeVCmpLtF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpEqF32Vop3::VCmpEqF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_eq_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_eq_f32", inst,
                                InstructionExecutionId::VCmpEqF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_EQ_F32);
 }
@@ -11194,7 +11982,7 @@ DecodeResult decodeVCmpEqF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLeF32Vop3::VCmpLeF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_le_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_le_f32", inst,
                                InstructionExecutionId::VCmpLeF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LE_F32);
 }
@@ -11218,7 +12006,7 @@ DecodeResult decodeVCmpLeF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGtF32Vop3::VCmpGtF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_gt_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_gt_f32", inst,
                                InstructionExecutionId::VCmpGtF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GT_F32);
 }
@@ -11242,7 +12030,7 @@ DecodeResult decodeVCmpGtF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLgF32Vop3::VCmpLgF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_lg_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_lg_f32", inst,
                                InstructionExecutionId::VCmpLgF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LG_F32);
 }
@@ -11266,7 +12054,7 @@ DecodeResult decodeVCmpLgF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGeF32Vop3::VCmpGeF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_ge_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ge_f32", inst,
                                InstructionExecutionId::VCmpGeF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GE_F32);
 }
@@ -11290,7 +12078,7 @@ DecodeResult decodeVCmpGeF32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpOF32Vop3::VCmpOF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_o_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_o_f32", inst,
                                InstructionExecutionId::VCmpOF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_O_F32);
 }
@@ -11314,7 +12102,7 @@ DecodeResult decodeVCmpOF32Vop3(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 VCmpUF32Vop3::VCmpUF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_u_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_u_f32", inst,
                                InstructionExecutionId::VCmpUF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_U_F32);
 }
@@ -11338,7 +12126,7 @@ DecodeResult decodeVCmpUF32Vop3(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 VCmpNgeF32Vop3::VCmpNgeF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_nge_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_nge_f32", inst,
                                InstructionExecutionId::VCmpNgeF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NGE_F32);
 }
@@ -11362,7 +12150,7 @@ DecodeResult decodeVCmpNgeF32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNlgF32Vop3::VCmpNlgF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_nlg_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_nlg_f32", inst,
                                InstructionExecutionId::VCmpNlgF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLG_F32);
 }
@@ -11386,7 +12174,7 @@ DecodeResult decodeVCmpNlgF32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNgtF32Vop3::VCmpNgtF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_ngt_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ngt_f32", inst,
                                InstructionExecutionId::VCmpNgtF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NGT_F32);
 }
@@ -11410,7 +12198,7 @@ DecodeResult decodeVCmpNgtF32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNleF32Vop3::VCmpNleF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_nle_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_nle_f32", inst,
                                InstructionExecutionId::VCmpNleF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLE_F32);
 }
@@ -11434,7 +12222,7 @@ DecodeResult decodeVCmpNleF32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNeqF32Vop3::VCmpNeqF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_neq_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_neq_f32", inst,
                                InstructionExecutionId::VCmpNeqF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NEQ_F32);
 }
@@ -11458,7 +12246,7 @@ DecodeResult decodeVCmpNeqF32Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNltF32Vop3::VCmpNltF32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_nlt_f32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_nlt_f32", inst,
                                InstructionExecutionId::VCmpNltF32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLT_F32);
 }
@@ -11481,7 +12269,7 @@ DecodeResult decodeVCmpNltF32Vop3(const MachineInst *opcode, const DecodeErrorEm
 }
 } // namespace detail
 
-Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<7>,
+Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<6>,
                                                    std::string_view mnemonic,
                                                    const MachineInst *inst,
                                                    InstructionExecutionId id)
@@ -11511,7 +12299,7 @@ Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<7>,
 }
 
 VCmpLtF64Vop3::VCmpLtF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_lt_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_lt_f64", inst,
                                InstructionExecutionId::VCmpLtF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LT_F64);
 }
@@ -11534,7 +12322,7 @@ DecodeResult decodeVCmpLtF64Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpEqF64Vop3::VCmpEqF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_eq_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_eq_f64", inst,
                                InstructionExecutionId::VCmpEqF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_EQ_F64);
 }
@@ -11557,7 +12345,7 @@ DecodeResult decodeVCmpEqF64Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLeF64Vop3::VCmpLeF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_le_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_le_f64", inst,
                                InstructionExecutionId::VCmpLeF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LE_F64);
 }
@@ -11580,7 +12368,7 @@ DecodeResult decodeVCmpLeF64Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGtF64Vop3::VCmpGtF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_gt_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_gt_f64", inst,
                                InstructionExecutionId::VCmpGtF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GT_F64);
 }
@@ -11603,7 +12391,7 @@ DecodeResult decodeVCmpGtF64Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLgF64Vop3::VCmpLgF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_lg_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_lg_f64", inst,
                                InstructionExecutionId::VCmpLgF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LG_F64);
 }
@@ -11626,7 +12414,7 @@ DecodeResult decodeVCmpLgF64Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGeF64Vop3::VCmpGeF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_ge_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_ge_f64", inst,
                                InstructionExecutionId::VCmpGeF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GE_F64);
 }
@@ -11649,7 +12437,7 @@ DecodeResult decodeVCmpGeF64Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpOF64Vop3::VCmpOF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_o_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_o_f64", inst,
                                InstructionExecutionId::VCmpOF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_O_F64);
 }
@@ -11672,7 +12460,7 @@ DecodeResult decodeVCmpOF64Vop3(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 VCmpUF64Vop3::VCmpUF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_u_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_u_f64", inst,
                                InstructionExecutionId::VCmpUF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_U_F64);
 }
@@ -11695,7 +12483,7 @@ DecodeResult decodeVCmpUF64Vop3(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 VCmpNgeF64Vop3::VCmpNgeF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_nge_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_nge_f64", inst,
                                InstructionExecutionId::VCmpNgeF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NGE_F64);
 }
@@ -11718,7 +12506,7 @@ DecodeResult decodeVCmpNgeF64Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNlgF64Vop3::VCmpNlgF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_nlg_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_nlg_f64", inst,
                                InstructionExecutionId::VCmpNlgF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLG_F64);
 }
@@ -11741,7 +12529,7 @@ DecodeResult decodeVCmpNlgF64Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNgtF64Vop3::VCmpNgtF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_ngt_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_ngt_f64", inst,
                                InstructionExecutionId::VCmpNgtF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NGT_F64);
 }
@@ -11764,7 +12552,7 @@ DecodeResult decodeVCmpNgtF64Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNleF64Vop3::VCmpNleF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_nle_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_nle_f64", inst,
                                InstructionExecutionId::VCmpNleF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLE_F64);
 }
@@ -11787,7 +12575,7 @@ DecodeResult decodeVCmpNleF64Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNeqF64Vop3::VCmpNeqF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_neq_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_neq_f64", inst,
                                InstructionExecutionId::VCmpNeqF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NEQ_F64);
 }
@@ -11810,7 +12598,7 @@ DecodeResult decodeVCmpNeqF64Vop3(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VCmpNltF64Vop3::VCmpNltF64Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<7>, "v_cmp_nlt_f64", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_nlt_f64", inst,
                                InstructionExecutionId::VCmpNltF64Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NLT_F64);
 }
@@ -11832,7 +12620,7 @@ DecodeResult decodeVCmpNltF64Vop3(const MachineInst *opcode, const DecodeErrorEm
 }
 } // namespace detail
 
-Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<5>,
+Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<4>,
                                                    std::string_view mnemonic,
                                                    const MachineInst *inst,
                                                    InstructionExecutionId id)
@@ -11893,7 +12681,7 @@ Vop3VdstSrc0Src1Operands::Vop3VdstSrc0Src1Operands(std::in_place_index_t<5>,
 }
 
 VCmpLtI16Vop3::VCmpLtI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_lt_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_lt_i16", inst,
                                InstructionExecutionId::VCmpLtI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LT_I16);
 }
@@ -11917,7 +12705,7 @@ DecodeResult decodeVCmpLtI16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpEqI16Vop3::VCmpEqI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_eq_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_eq_i16", inst,
                                InstructionExecutionId::VCmpEqI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_EQ_I16);
 }
@@ -11941,7 +12729,7 @@ DecodeResult decodeVCmpEqI16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLeI16Vop3::VCmpLeI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_le_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_le_i16", inst,
                                InstructionExecutionId::VCmpLeI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LE_I16);
 }
@@ -11965,7 +12753,7 @@ DecodeResult decodeVCmpLeI16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGtI16Vop3::VCmpGtI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_gt_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_gt_i16", inst,
                                InstructionExecutionId::VCmpGtI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GT_I16);
 }
@@ -11989,7 +12777,7 @@ DecodeResult decodeVCmpGtI16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpNeI16Vop3::VCmpNeI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ne_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_ne_i16", inst,
                                InstructionExecutionId::VCmpNeI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NE_I16);
 }
@@ -12013,7 +12801,7 @@ DecodeResult decodeVCmpNeI16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGeI16Vop3::VCmpGeI16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ge_i16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_ge_i16", inst,
                                InstructionExecutionId::VCmpGeI16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GE_I16);
 }
@@ -12037,7 +12825,7 @@ DecodeResult decodeVCmpGeI16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLtU16Vop3::VCmpLtU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_lt_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_lt_u16", inst,
                                InstructionExecutionId::VCmpLtU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LT_U16);
 }
@@ -12061,7 +12849,7 @@ DecodeResult decodeVCmpLtU16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpEqU16Vop3::VCmpEqU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_eq_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_eq_u16", inst,
                                InstructionExecutionId::VCmpEqU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_EQ_U16);
 }
@@ -12085,7 +12873,7 @@ DecodeResult decodeVCmpEqU16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLeU16Vop3::VCmpLeU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_le_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_le_u16", inst,
                                InstructionExecutionId::VCmpLeU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LE_U16);
 }
@@ -12109,7 +12897,7 @@ DecodeResult decodeVCmpLeU16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGtU16Vop3::VCmpGtU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_gt_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_gt_u16", inst,
                                InstructionExecutionId::VCmpGtU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GT_U16);
 }
@@ -12133,7 +12921,7 @@ DecodeResult decodeVCmpGtU16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpNeU16Vop3::VCmpNeU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ne_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_ne_u16", inst,
                                InstructionExecutionId::VCmpNeU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NE_U16);
 }
@@ -12157,7 +12945,7 @@ DecodeResult decodeVCmpNeU16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGeU16Vop3::VCmpGeU16Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ge_u16", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<4>, "v_cmp_ge_u16", inst,
                                InstructionExecutionId::VCmpGeU16Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GE_U16);
 }
@@ -12181,7 +12969,7 @@ DecodeResult decodeVCmpGeU16Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLtI32Vop3::VCmpLtI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_lt_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_lt_i32", inst,
                                InstructionExecutionId::VCmpLtI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LT_I32);
 }
@@ -12205,7 +12993,7 @@ DecodeResult decodeVCmpLtI32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpEqI32Vop3::VCmpEqI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_eq_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_eq_i32", inst,
                                InstructionExecutionId::VCmpEqI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_EQ_I32);
 }
@@ -12229,7 +13017,7 @@ DecodeResult decodeVCmpEqI32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLeI32Vop3::VCmpLeI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_le_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_le_i32", inst,
                                InstructionExecutionId::VCmpLeI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LE_I32);
 }
@@ -12253,7 +13041,7 @@ DecodeResult decodeVCmpLeI32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGtI32Vop3::VCmpGtI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_gt_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_gt_i32", inst,
                                InstructionExecutionId::VCmpGtI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GT_I32);
 }
@@ -12277,7 +13065,7 @@ DecodeResult decodeVCmpGtI32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpNeI32Vop3::VCmpNeI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_ne_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ne_i32", inst,
                                InstructionExecutionId::VCmpNeI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NE_I32);
 }
@@ -12301,7 +13089,7 @@ DecodeResult decodeVCmpNeI32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGeI32Vop3::VCmpGeI32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_ge_i32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ge_i32", inst,
                                InstructionExecutionId::VCmpGeI32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GE_I32);
 }
@@ -12325,7 +13113,7 @@ DecodeResult decodeVCmpGeI32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLtU32Vop3::VCmpLtU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_lt_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_lt_u32", inst,
                                InstructionExecutionId::VCmpLtU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LT_U32);
 }
@@ -12349,7 +13137,7 @@ DecodeResult decodeVCmpLtU32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpEqU32Vop3::VCmpEqU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_eq_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_eq_u32", inst,
                                InstructionExecutionId::VCmpEqU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_EQ_U32);
 }
@@ -12373,7 +13161,7 @@ DecodeResult decodeVCmpEqU32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpLeU32Vop3::VCmpLeU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_le_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_le_u32", inst,
                                InstructionExecutionId::VCmpLeU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_LE_U32);
 }
@@ -12397,7 +13185,7 @@ DecodeResult decodeVCmpLeU32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGtU32Vop3::VCmpGtU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_gt_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_gt_u32", inst,
                                InstructionExecutionId::VCmpGtU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GT_U32);
 }
@@ -12421,7 +13209,7 @@ DecodeResult decodeVCmpGtU32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpNeU32Vop3::VCmpNeU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_ne_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ne_u32", inst,
                                InstructionExecutionId::VCmpNeU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_NE_U32);
 }
@@ -12445,7 +13233,7 @@ DecodeResult decodeVCmpNeU32Vop3(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpGeU32Vop3::VCmpGeU32Vop3(const MachineInst *inst)
-    : Vop3VdstSrc0Src1Operands(std::in_place_index<6>, "v_cmp_ge_u32", inst,
+    : Vop3VdstSrc0Src1Operands(std::in_place_index<5>, "v_cmp_ge_u32", inst,
                                InstructionExecutionId::VCmpGeU32Vop3) {
   set_amdgpu_operation(amdgpu::Operation::V_CMP_GE_U32);
 }
@@ -13055,6 +13843,12 @@ VCmpClassF16Vop3::VCmpClassF16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_wave_mask();
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+  }
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src1.is_vgpr()) {
+    src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CMP_CLASS_F16);
 }
 
@@ -15599,6 +16393,12 @@ VCmpxClassF16Vop3::VCmpxClassF16Vop3(const MachineInst *inst)
   }
   sdst_exec.apply_fieldless_caps(false, false, false);
   vdst.set_wave_mask();
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+  }
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src1.is_vgpr()) {
+    src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+  }
   flags_ |= WRITES_EXEC;
   set_amdgpu_operation(amdgpu::Operation::V_CMPX_CLASS_F16);
 }

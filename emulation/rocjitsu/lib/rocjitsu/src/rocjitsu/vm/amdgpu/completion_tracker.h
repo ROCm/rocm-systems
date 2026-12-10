@@ -50,6 +50,8 @@ public:
   /// every participating XCD can be woken: the owner to fire the completion
   /// signal, and any peer parked behind a barrier bit waiting on this dispatch.
   using GridRetiredCallback = std::function<void(const DispatchEntry &entry)>;
+  /// Returns a timestamp in the GPU clock domain of gpu_timestamp() (see hsa_clock.h).
+  using TimestampSource = std::function<uint64_t()>;
 
   CompletionTracker(GpuVm &gpu_vm, std::vector<ComputeUnitCore *> &cus,
                     std::vector<L2Cache *> &l2_caches)
@@ -66,6 +68,10 @@ public:
     dispatch_retirement_gate_ = std::move(gate);
   }
   void set_grid_retired_callback(GridRetiredCallback cb) { grid_retired_cb_ = std::move(cb); }
+  /// @brief Take dispatch profiling timestamps from @p source.
+  /// @details Without one, they are gpu_timestamp() of the compute units' arch.
+  /// The source must share the domain of DispatchEntry::profiling_start_timestamp.
+  void set_timestamp_source(TimestampSource source) { timestamp_source_ = std::move(source); }
 
   /// @brief Notify that a workgroup has completed all its wavefronts.
   void notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id,
@@ -87,6 +93,8 @@ public:
   bool all_complete(const std::vector<ComputeQueueRecord> &queues) const;
 
 private:
+  /// The profiling timestamp for now: the timestamp source's, or gpu_timestamp().
+  uint64_t profiling_timestamp() const;
   [[nodiscard]] VmAccessOutcome deliver_completion(DispatchEntry &entry);
   [[nodiscard]] VmAccessOutcome prepare_completion_access(DispatchEntry &entry,
                                                           bool &flush_required);
@@ -108,6 +116,7 @@ private:
   DispatchRetirementGate dispatch_retirement_gate_;
   DispatchRetiredCallback dispatch_retired_cb_;
   GridRetiredCallback grid_retired_cb_;
+  TimestampSource timestamp_source_;
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();
 };
 

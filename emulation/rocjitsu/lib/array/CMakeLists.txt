@@ -18,6 +18,8 @@ add_library(
     src/search_baseline.cpp
     src/scan.cpp
     src/scan_baseline.cpp
+    src/writeback.cpp
+    src/writeback_baseline.cpp
     src/lane_address.cpp
     src/lane_address_baseline.cpp
 )
@@ -46,6 +48,7 @@ if(
                 src/scan_x86_64_${tier}.cpp
                 src/search_x86_64_${tier}.cpp
                 src/liveness_x86_64_${tier}.cpp
+                src/writeback_x86_64_${tier}.cpp
                 src/lane_address_x86_64_${tier}.cpp
             )
             if(tier STREQUAL v3)

@@ -20,6 +20,7 @@ if(
         ../src/liveness.cpp
         ../src/search.cpp
         ../src/scan.cpp
+        ../src/writeback.cpp
         ../src/lane_address.cpp
     )
     target_link_libraries(rj_array_test_dispatch PRIVATE rj_array)
@@ -89,6 +90,8 @@ rj_array_test(bitset)
 rj_array_wrap(bitset first_intersection baseline v3 v4)
 rj_array_wrap(bitset first_difference baseline v3)
 rj_array_wrap(bitset find_zero_run baseline v3 v4)
+rj_array_test(writeback)
+rj_array_wrap(writeback writeback_lanes baseline v3 v4)
 rj_array_test(lane_address)
 rj_array_wrap(lane_address lane_addresses_u32 baseline v3 v4)
 rj_array_wrap(lane_address lane_addresses_s32 baseline v3 v4)

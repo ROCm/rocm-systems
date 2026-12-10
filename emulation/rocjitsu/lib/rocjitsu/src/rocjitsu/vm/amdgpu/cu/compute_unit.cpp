@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit_isa.h"
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
@@ -538,41 +539,9 @@ static std::unique_ptr<ComputeUnitCore> create_functional_cu(std::string name,
   return std::make_unique<Base>(std::move(name), config, memory, l2);
 }
 
-namespace {
-template <typename F>
-util::Result with_compute_unit_isa(rocjitsu::IsaFamily arch, F &&fn,
-                                   util::DiagnosticEmitter emit_error) {
-  switch (arch) {
-    // \NPI new ISA family: add its architecture-to-ISA mapping here.
-  case rocjitsu::IsaFamily::Cdna1:
-    return fn.template operator()<cdna1::Isa>();
-  case rocjitsu::IsaFamily::Cdna2:
-    return fn.template operator()<cdna2::Isa>();
-  case rocjitsu::IsaFamily::Cdna3:
-    return fn.template operator()<cdna3::Isa>();
-  case rocjitsu::IsaFamily::Cdna4:
-    return fn.template operator()<cdna4::Isa>();
-  case rocjitsu::IsaFamily::Rdna1:
-    return fn.template operator()<rdna1::Isa>();
-  case rocjitsu::IsaFamily::Rdna2:
-    return fn.template operator()<rdna2::Isa>();
-  case rocjitsu::IsaFamily::Rdna3:
-    return fn.template operator()<rdna3::Isa>();
-  case rocjitsu::IsaFamily::Rdna3_5:
-    return fn.template operator()<rdna3_5::Isa>();
-  case rocjitsu::IsaFamily::Rdna4:
-    return fn.template operator()<rdna4::Isa>();
-  case rocjitsu::IsaFamily::Cdna5:
-    return fn.template operator()<cdna5::Isa>();
-  default:
-    return emit_error.emit() << "Unsupported architecture for ComputeUnit";
-  }
-}
-} // namespace
-
 util::Result ComputeUnitCore::validate(const Config &config, util::DiagnosticEmitter emit_error) {
+  const IsaTargetRegistry &registry = default_isa_target_registry();
   if (config.target != ROCJITSU_CODE_TARGET_INVALID) {
-    const IsaTargetRegistry &registry = default_isa_target_registry();
     const IsaTargetDescriptor *target_descriptor = registry.find(config.target);
     const IsaTargetBinding *target_binding = registry.find_target(config.target);
     if (target_descriptor == nullptr || target_binding == nullptr) {
@@ -590,7 +559,31 @@ util::Result ComputeUnitCore::validate(const Config &config, util::DiagnosticEmi
 
   return with_compute_unit_isa(
       config.arch,
-      [&]<GpuIsa Isa>() { return validate_compute_unit_config<Isa>(config, emit_error); },
+      [&]<GpuIsa Isa>() -> util::Result {
+        // An image links only the ISA targets it was built with; a compute unit
+        // of any other architecture would have no decoder. Checking this after
+        // the architecture-to-ISA mapping keeps an architecture that has no
+        // compute unit at all diagnosed as unsupported.
+        const IsaTargetDescriptor *descriptor = registry.find(config.arch);
+        if (descriptor == nullptr) {
+          return emit_error.emit() << "architecture is not linked into this image";
+        }
+        // Without a concrete target the CU decodes with the architecture's
+        // decoder, or with its default target's decoder when the architecture
+        // has variants. A provider linked only for decoding executes neither.
+        if (config.target == ROCJITSU_CODE_TARGET_INVALID) {
+          bool executes = descriptor->supports_execution;
+          if (executes && descriptor->variant_decoder_factory != nullptr) {
+            const IsaTargetBinding *default_target = registry.find_default_target(*descriptor);
+            executes =
+                default_target != nullptr && default_target->capabilities.execution_implemented;
+          }
+          if (!executes) {
+            return emit_error.emit() << "execution is not implemented for the architecture";
+          }
+        }
+        return validate_compute_unit_config<Isa>(config, emit_error);
+      },
       emit_error);
 }
 
@@ -637,35 +630,90 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
                                      uint32_t scratch_wave_limit_per_se) {
   std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
   assert(wfs_.size() == config_.num_wf_slots && "wavefront slots not properly initialized");
+  // With per-SIMD VGPR files, the SIMDs' use grows with each wave placed here.
+  const uint32_t simd_capacity = simd_vgpr_capacity();
+  std::array<uint32_t, kMaxVgprFileSimds> simd_used{};
+  if (simd_capacity != 0) {
+    count_resident_simd_vgprs(simd_used);
+  }
   size_t reserved = 0;
   for (Wavefront *&wave : waves) {
-    // Waves usually occupy a dense prefix. If every slot below the active
-    // limit is resident, it is also the first free slot. A partial retirement
-    // or checkpoint placement can leave an earlier hole.
-    uint32_t slot = active_slot_limit_;
-    if (static_cast<uint32_t>(wave_activity_.load(std::memory_order_relaxed)) != slot) {
-      slot = 0;
-      while (slot < active_slot_limit_ && wfs_[slot] && !wfs_[slot]->is_halted()) {
-        ++slot;
+    uint32_t slot = config_.num_wf_slots;
+    if (simd_capacity != 0) {
+      // A free slot can sit on a SIMD whose file is full, so take the first
+      // eligible free slot whose SIMD's file has room for the wave.
+      const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
+      for (size_t i = 0; i < slot_limit; ++i) {
+        if (slot_is_free_for(i, scratch_wave_limit_per_se) &&
+            uint64_t{simd_used[simd_of(i)]} + num_vgprs <= simd_capacity) {
+          slot = static_cast<uint32_t>(i);
+          break;
+        }
       }
-    }
+      if (slot >= config_.num_wf_slots) {
+        break;
+      }
+    } else {
+      // Waves usually occupy a dense prefix. If every slot below the active
+      // limit is resident, it is also the first free slot. A partial retirement
+      // or checkpoint placement can leave an earlier hole.
+      slot = active_slot_limit_;
+      if (static_cast<uint32_t>(wave_activity_.load(std::memory_order_relaxed)) != slot) {
+        slot = 0;
+        while (slot < active_slot_limit_ && wfs_[slot] && !wfs_[slot]->is_halted()) {
+          ++slot;
+        }
+      }
 
-    // Scratch eligibility is itself a prefix. If it excludes the first free
-    // slot, none of the remaining slots can host this wave.
-    if (slot >= config_.num_wf_slots ||
-        (scratch_wave_limit_per_se != UINT32_MAX && slot >= scratch_slots_per_cu_) ||
-        uint64_t{scratch_scoreboard_base_} + slot >= scratch_wave_limit_per_se) {
-      break;
+      // Scratch eligibility is itself a prefix. If it excludes the first free
+      // slot, none of the remaining slots can host this wave.
+      if (slot >= config_.num_wf_slots ||
+          (scratch_wave_limit_per_se != UINT32_MAX && slot >= scratch_slots_per_cu_) ||
+          uint64_t{scratch_scoreboard_base_} + slot >= scratch_wave_limit_per_se) {
+        break;
+      }
     }
     auto *wf =
         dispatch_wf_at_locked(slot, wg_id, pc, num_sgprs, num_vgprs, wave_size, std::nullopt);
     if (!wf) {
       break;
     }
+    if (simd_capacity != 0) {
+      simd_used[simd_of(slot)] += num_vgprs;
+    }
     wave = wf;
     ++reserved;
   }
   return reserved;
+}
+
+size_t ComputeUnitCore::eligible_slot_limit(uint32_t scratch_wave_limit_per_se) const {
+  return scratch_wave_limit_per_se == UINT32_MAX
+             ? wfs_.size()
+             : std::min<size_t>(wfs_.size(), scratch_slots_per_cu_);
+}
+
+bool ComputeUnitCore::slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se) const {
+  const uint64_t scratch_scoreboard_id = static_cast<uint64_t>(scratch_scoreboard_base_) + slot;
+  return scratch_scoreboard_id < scratch_wave_limit_per_se &&
+         (!wfs_[slot] || wfs_[slot]->is_halted());
+}
+
+uint32_t ComputeUnitCore::simd_of(size_t slot) const {
+  const uint32_t simd = wave_slot_simd(static_cast<uint32_t>(slot));
+  assert(simd < kMaxVgprFileSimds && "wave_slot_simd() beyond kMaxVgprFileSimds");
+  return simd;
+}
+
+void ComputeUnitCore::count_resident_simd_vgprs(std::span<uint32_t> used) const {
+  assert(used.size() == kMaxVgprFileSimds);
+  for (size_t slot = 0; slot < wfs_.size(); ++slot) {
+    const Wavefront *wave = wfs_[slot].get();
+    if (!wave || wave->is_halted()) {
+      continue;
+    }
+    used[simd_of(slot)] += wave->num_vgprs();
+  }
 }
 
 Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
@@ -1679,7 +1727,8 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
 }
 
 bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
-                                           uint32_t scratch_wave_limit_per_se) const {
+                                           uint32_t scratch_wave_limit_per_se,
+                                           uint32_t vgprs_per_wf) const {
   // Reject exhausted register allocations before scanning the wave slots.
   // Check SGPR register blocks.
   uint32_t free_sgpr = sgpr_file_.free_block_count();
@@ -1699,27 +1748,43 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
 
   // Unrestricted placement can reuse the resident count. Paused waves still
   // occupy slots; scratch-limited placement must inspect the eligible prefix.
+  // With per-SIMD VGPR files, the same scan places the wavefronts as
+  // dispatch_wfs() will, one after another, each in the first eligible idle
+  // slot whose SIMD's file has room. A SIMD's use only grows while placing,
+  // so a slot passed over stays unusable for the rest.
+  const uint32_t simd_capacity = simd_vgpr_capacity();
+  const bool place_by_simd = simd_capacity != 0 && vgprs_per_wf != 0 && num_wfs != 0;
   uint32_t free_slots = 0;
-  if (scratch_wave_limit_per_se == UINT32_MAX &&
+  if (!place_by_simd && scratch_wave_limit_per_se == UINT32_MAX &&
       uint64_t{scratch_scoreboard_base_} + wfs_.size() <= UINT32_MAX) {
     const uint32_t active = static_cast<uint32_t>(wave_activity_.load(std::memory_order_acquire));
     assert(active <= wfs_.size());
     free_slots = static_cast<uint32_t>(wfs_.size()) - active;
   } else {
-    const size_t slot_limit = scratch_wave_limit_per_se == UINT32_MAX
-                                  ? wfs_.size()
-                                  : std::min<size_t>(wfs_.size(), scratch_slots_per_cu_);
+    std::unique_lock<std::recursive_mutex> wave_state_lock(wave_state_mutex_, std::defer_lock);
+    std::array<uint32_t, kMaxVgprFileSimds> simd_used{};
+    if (place_by_simd) {
+      wave_state_lock.lock();
+      count_resident_simd_vgprs(simd_used);
+    }
+    const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
     for (size_t slot = 0; slot < slot_limit && free_slots < num_wfs; ++slot) {
-      const uint64_t scratch_scoreboard_id = static_cast<uint64_t>(scratch_scoreboard_base_) + slot;
-      if (scratch_scoreboard_id < scratch_wave_limit_per_se &&
-          (!wfs_[slot] || wfs_[slot]->is_halted())) {
-        ++free_slots;
+      if (!slot_is_free_for(slot, scratch_wave_limit_per_se)) {
+        continue;
       }
+      if (place_by_simd) {
+        uint32_t &used = simd_used[simd_of(slot)];
+        if (uint64_t{used} + vgprs_per_wf > simd_capacity) {
+          continue;
+        }
+        used += vgprs_per_wf;
+      }
+      ++free_slots;
     }
   }
   if (free_slots < num_wfs) {
     util::Logger::vm("CU ", this->name(), " can_accept_wg: REJECT free_slots=", free_slots,
-                     " < num_wfs=", num_wfs);
+                     " < num_wfs=", num_wfs, place_by_simd ? " (per-SIMD VGPR files)" : "");
     return false;
   }
 
@@ -1954,6 +2019,8 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   }
   const bool observe_routed_access =
       observes_memory_routing_ && plugin_group_->observes_memory_routing(wf);
+  // The plugins and the CU's routed-memory listener share one observation.
+  const bool build_routed_observation = observe_routed_access || routed_memory_listener_ != nullptr;
   const uint8_t decoded_route_tag = inst->data()->tag();
   bool normalized_to_local = false;
   uint64_t flat_local_lane_mask = 0;
@@ -2000,7 +2067,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       d.flat_local_allocation_end = d.lds_allocation->end;
     }
     if (flat_shared_lane_mask != 0) {
-      if (observe_routed_access) {
+      if (build_routed_observation) {
         std::ranges::copy_n(d.per_lane_addr.begin(), wf_size, pre_routing_address_storage.begin());
         pre_routing_addresses = {pre_routing_address_storage.data(), wf_size};
       }
@@ -2083,10 +2150,11 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
 
   const uint8_t route_tag = inst->data()->tag();
   if (route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Rdna2 &&
-      (deferred_gds_sources || observe_routed_access) &&
+      (deferred_gds_sources || build_routed_observation) &&
       (wf.mode_raw() & Wavefront::kRdna2MemoryViolationEnable)) {
     auto &data = *inst->data_as<VectorMemState>();
-    if (data.gds_m0) {
+    // An ordered count's M0 holds the logical wave ID, not a GDS allocation.
+    if (data.gds_m0 && !data.ordered_count) {
       // GDS receives every source on the export bus before it can report an address
       // error. No wave instruction can intervene before this synchronous response.
       LocalMemPipeline::capture_gds_violations(data, wf);
@@ -2100,10 +2168,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   }
   // After the aperture rewrite, before the pipeline takes the instruction:
   // this is the one point at which the space, the counter, and the addresses
-  // are all the ones the memory system is about to use. Gated on a plugin that
-  // wants it rather than on any plugin at all, because building the
-  // observation is real work on the per-instruction path and most plugins have
-  // no use for it.
+  // are all the ones the memory system is about to use. Built only for the
+  // listener or a plugin that wants it rather than for any plugin at all,
+  // because building the observation is real work on the per-instruction path
+  // and most plugins have no use for it.
   if (route_tag == LOCAL_MEM && !normalized_to_local) {
     auto &data = *inst->data_as<VectorMemState>();
     if (native_ds_atomic_misaligned(data, arch(),
@@ -2111,9 +2179,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       data.ds_memviol = true;
     }
   }
-  if (observe_routed_access) {
+  if (build_routed_observation) {
     report_routed_access(*inst, wf, route_tag, decoded_route_tag, normalized_to_local,
-                         pre_routing_addresses, flat_local_lane_mask, flat_dds_lane_mask);
+                         pre_routing_addresses, flat_local_lane_mask, flat_dds_lane_mask,
+                         observe_routed_access);
   }
   if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
@@ -2829,7 +2898,7 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
                                            bool normalized_to_local,
                                            std::span<const uint64_t> pre_routing_addresses,
                                            uint64_t flat_local_lane_mask,
-                                           uint64_t flat_dds_lane_mask) {
+                                           uint64_t flat_dds_lane_mask, bool notify_plugins) {
   std::vector<ImageSampleFootprint> image_footprints;
   std::array<uint64_t, 16> scalar_element_masks;
   MemoryAccessObservation access;
@@ -2988,7 +3057,14 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     break;
   }
 
-  plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, wf);
+  if (notify_plugins) {
+    plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, wf);
+  }
+  // The listener hears only of an access a pipeline is about to take.
+  if (routed_memory_listener_ && access.route != MemoryRoute::UNKNOWN &&
+      !wf.instruction_execution_failed()) {
+    routed_memory_listener_->memory_routed(access, inst, wf);
+  }
 }
 
 void ComputeUnitCore::update_wf_states() {

@@ -776,7 +776,9 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
           {{6, exponent ? 0u : 0x80000000u}}, 0u);
       add(name + "SignalingNaN", instruction, {{0, 0xff80002au}},
           {{6, exponent ? 0u
-               : encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+               : encoding.arch == rocjitsu::IsaFamily::Rdna1 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna2 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
                        encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
                        encoding.arch == rocjitsu::IsaFamily::Cdna4
                    ? 0xff80002au

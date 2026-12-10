@@ -65,9 +65,9 @@ int rj_arith_v_dual_min_num_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_min_num_f64_w32>(flags, exec_mask, instruction_flags,
-                                             RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                             excp_flag_user);
+  return execute<rj_arith_v_min_num_f64_w32_gfx1250>(flags, exec_mask, instruction_flags,
+                                                     RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a,
+                                                     b, excp_flag_user);
 }
 
 // Select the numeric maximum of A and B for active lanes, preserving inactive destination words.
@@ -75,9 +75,9 @@ int rj_arith_v_dual_max_num_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_max_num_f64_w32>(flags, exec_mask, instruction_flags,
-                                             RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                             excp_flag_user);
+  return execute<rj_arith_v_max_num_f64_w32_gfx1250>(flags, exec_mask, instruction_flags,
+                                                     RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a,
+                                                     b, excp_flag_user);
 }
 
 // Compute fused A*B+C for active lanes, preserving inactive destination words.
@@ -160,9 +160,9 @@ int rj_arith_v_dual_min_num_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_min_num_f32_w32>(flags, exec_mask, instruction_flags,
-                                             RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                             excp_flag_user);
+  return execute<rj_arith_v_min_num_f32_w32_gfx1250>(flags, exec_mask, instruction_flags,
+                                                     RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a,
+                                                     b, excp_flag_user);
 }
 
 // Execute the decoded MAX_NUM slot with guest FP controls and source negation.
@@ -170,9 +170,9 @@ int rj_arith_v_dual_max_num_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_max_num_f32_w32>(flags, exec_mask, instruction_flags,
-                                             RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                             excp_flag_user);
+  return execute<rj_arith_v_max_num_f32_w32_gfx1250>(flags, exec_mask, instruction_flags,
+                                                     RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a,
+                                                     b, excp_flag_user);
 }
 
 // Execute the decoded FMAC slot with guest FP controls and source negation.

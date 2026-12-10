@@ -121,10 +121,12 @@ TEST(DualWideGfx1250, Mul) {
   check(binary(rj_arith_v_dual_mul_f64_w32_gfx1250), binary(rj_arith_v_mul_f64_w32_gfx1250));
 }
 TEST(DualWideGfx1250, MinNum) {
-  check(binary(rj_arith_v_dual_min_num_f64_w32_gfx1250), binary(rj_arith_v_min_num_f64_w32));
+  check(binary(rj_arith_v_dual_min_num_f64_w32_gfx1250),
+        binary(rj_arith_v_min_num_f64_w32_gfx1250));
 }
 TEST(DualWideGfx1250, MaxNum) {
-  check(binary(rj_arith_v_dual_max_num_f64_w32_gfx1250), binary(rj_arith_v_max_num_f64_w32));
+  check(binary(rj_arith_v_dual_max_num_f64_w32_gfx1250),
+        binary(rj_arith_v_max_num_f64_w32_gfx1250));
 }
 TEST(DualWideGfx1250, Fma) {
   check(rj_arith_v_dual_fma_f64_w32_gfx1250, rj_arith_v_fma_f64_w32_gfx1250);
@@ -153,11 +155,51 @@ TEST(DualGfx1250, MulDx9ZeroF32) {
 }
 
 TEST(DualGfx1250, MinNumF32) {
-  check(binary(rj_arith_v_dual_min_num_f32_w32_gfx1250), binary(rj_arith_v_min_num_f32_w32));
+  check(binary(rj_arith_v_dual_min_num_f32_w32_gfx1250),
+        binary(rj_arith_v_min_num_f32_w32_gfx1250));
 }
 
 TEST(DualGfx1250, MaxNumF32) {
-  check(binary(rj_arith_v_dual_max_num_f32_w32_gfx1250), binary(rj_arith_v_max_num_f32_w32));
+  check(binary(rj_arith_v_dual_max_num_f32_w32_gfx1250),
+        binary(rj_arith_v_max_num_f32_w32_gfx1250));
+}
+
+// gfx1250 selection keeps the numeric-only CDNA5 policy: a signaling NaN beside 1.0
+// selects 1.0 without raising INVALID, and explicit status reporting is refused.
+TEST(DualGfx1250, NumericSelectionDoesNotReport) {
+  using Function = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                           const uint32_t *const *, uint32_t *);
+  const struct {
+    Function function;
+    bool wide;
+  } cases[] = {
+      {rj_arith_v_dual_min_num_f32_w32_gfx1250, false},
+      {rj_arith_v_dual_max_num_f32_w32_gfx1250, false},
+      {rj_arith_v_dual_min_num_f64_w32_gfx1250, true},
+      {rj_arith_v_dual_max_num_f64_w32_gfx1250, true},
+  };
+  for (const auto &test : cases) {
+    for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+      const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      SCOPED_TRACE(::testing::Message() << test.wide << '/' << cpu << '/' << semantics);
+      uint32_t a[2][32] = {}, b[2][32] = {}, d[2][32] = {};
+      // FP32 uses word 0 only; FP64 is {low, high}.
+      a[0][0] = test.wide ? 1U : 0x7f800001U;
+      a[1][0] = test.wide ? 0x7ff00000U : 0U;
+      b[0][0] = test.wide ? 0U : 0x3f800000U;
+      b[1][0] = test.wide ? 0x3ff00000U : 0U;
+      d[0][0] = d[1][0] = 0xa5a5a5a5U;
+      const uint32_t *source_a[] = {a[0], a[1]}, *source_b[] = {b[0], b[1]};
+      uint32_t *destination[] = {d[0], d[1]};
+      uint32_t status = 0x10U;
+      const bool mode3 = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      EXPECT_EQ(test.function(cpu | semantics, 1, 0, destination, source_a, source_b, &status),
+                mode3 ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x10U);
+      EXPECT_EQ(d[0][0], mode3 ? 0xa5a5a5a5U : test.wide ? 0U : 0x3f800000U);
+      EXPECT_EQ(d[1][0], mode3 || !test.wide ? 0xa5a5a5a5U : 0x3ff00000U);
+    }
+  }
 }
 
 TEST(DualGfx1250, FmaF32) {
