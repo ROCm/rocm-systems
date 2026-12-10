@@ -27,6 +27,8 @@
 struct rocprofiler_client_id_t;
 struct rocprofiler_tool_configure_result_t;
 
+// Model frameworks that expose the standard configure symbol for optional integration but decline
+// profiling. Symbol discovery should initialize the SDK without suppressing attachment support.
 extern "C" rocprofiler_tool_configure_result_t*
 rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t*)
     ROCPROFILER_TEST_PUBLIC_API;

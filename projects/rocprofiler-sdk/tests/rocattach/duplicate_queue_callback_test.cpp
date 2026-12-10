@@ -54,7 +54,9 @@ queue_event(hsa_queue_t*, hsa_agent_t, rocprofiler_attach_queue_phase_t phase, v
 int
 main()
 {
-    auto* registration  = CHECK_NOTNULL(get_queue_registration());
+    auto* registration = CHECK_NOTNULL(get_queue_registration());
+    // Opaque handles are sufficient because this test exercises callback bookkeeping only; no HSA
+    // operation dereferences either queue.
     auto* first_queue   = reinterpret_cast<hsa_queue_t*>(uintptr_t{0x1000});
     auto* second_queue  = reinterpret_cast<hsa_queue_t*>(uintptr_t{0x2000});
     auto  agent         = hsa_agent_t{0x42};
@@ -66,6 +68,8 @@ main()
     }
 
     auto status_1 = 0;
+    // Keep the first existing-queue replay active while the duplicate registration is attempted.
+    // This models HSA replay racing queue activity without relying on GPU scheduling.
     auto first_registration =
         std::thread{[&]() { status_1 = add_queue_cb(queue_event, &callback_data); }};
     while(!callback_entered.load(std::memory_order_acquire))
