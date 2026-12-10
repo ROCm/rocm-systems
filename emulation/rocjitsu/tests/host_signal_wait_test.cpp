@@ -12,11 +12,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <pthread.h>
 #include <string>
 #include <sys/wait.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -720,8 +722,11 @@ TEST(RocrWatchdogTest, UnrecordedSettingFollowsCurrentValue) {
 // RTLD_NEXT search; the lookup must still find the already-loaded library,
 // and must never load it itself.
 TEST(FindHiddenSymbolTest, FallsBackToAlreadyLoadedLocalLibrary) {
-  const std::string path = RJ_FORCE_SCALAR_PROBE_MODULE;
-  constexpr const char *kSymbol = "rj_probe_force_scalar";
+  std::error_code error;
+  const std::filesystem::path executable = std::filesystem::read_symlink("/proc/self/exe", error);
+  ASSERT_FALSE(error) << error.message();
+  const std::string path = executable.parent_path() / RJ_OPERAND_DELEGATE_PROBE_MODULE;
+  constexpr const char *kSymbol = "rj_probe_operand_delegate";
   void *preloaded = ::dlopen(path.c_str(), RTLD_LAZY | RTLD_NOLOAD);
   if (preloaded == nullptr) {
     EXPECT_EQ(rocjitsu::find_hidden_symbol(kSymbol, path.c_str()), nullptr);
