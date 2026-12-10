@@ -27,7 +27,7 @@ accuracy (CX, PY, TS, DC).
 
 **Subagent** — dispatched by the Review orchestrator with the diff, changed
 files, build output, CI evidence, and the PR title and body. Return walk
-notes, findings and a `Checked clean` line (see Output), built in five
+notes, findings and a `Checked clean` line (see Output), built in six
 passes:
 
 1. **Scope** — find the commits no review has seen (A1) and walk them first.
