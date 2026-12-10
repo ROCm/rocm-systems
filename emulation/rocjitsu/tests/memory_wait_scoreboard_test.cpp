@@ -188,6 +188,18 @@ TEST_F(MemoryWaitScoreboardTest, DeferredRegisterHazardUsesIssueEvidenceAndWrite
   EXPECT_EQ(h.consumer_instruction->pc(), 0x200u);
   ASSERT_TRUE(h.producer.instruction);
   EXPECT_EQ(h.producer.instruction->pc(), 0x100u);
+
+  // An unobserved issue has no snapshot, even if the next issue is at the same PC.
+  state.bind(0x300, nullptr, nullptr);
+  const RegisterRef next_reg{RegClass::VGPR, 5, 1};
+  auto unobserved = state.defer_write(next_reg);
+  unobserved->result = {
+      state.issue(WaitCounterKind::Load), 0x300, 1, next_reg, WaitCounterKind::Load, 0xf};
+  bind(0x300);
+  state.complete_deferred_write(*unobserved, 1, *wf);
+  ASSERT_FALSE(state.events().empty());
+  ASSERT_EQ(state.events().back().reg, next_reg);
+  EXPECT_FALSE(state.events().back().instruction);
 }
 
 TEST_F(MemoryWaitScoreboardTest, CdnaLegacyTrapReturnOnlyConsumesTheSavedPc) {

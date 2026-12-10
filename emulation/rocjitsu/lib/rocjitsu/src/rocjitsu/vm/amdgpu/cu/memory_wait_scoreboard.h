@@ -298,7 +298,10 @@ public:
     return observed_ ? InstructionSnapshot::capture_encoding(pc_, *observed_) : std::nullopt;
   }
 
-  /// With an observer, retain ordinary dependencies until the modeled wait or completion.
+  /// @brief Set the reporting context for the current issue.
+  /// @details A non-null instruction is borrowed for synchronous issue checks.
+  /// Deferred writebacks carry their own snapshot from issue.
+  /// With an observer, ordinary dependencies persist until the wait or completion.
   void bind(uint64_t pc, void *context, Reporter reporter, const Instruction *observed = nullptr) {
     pc_ = pc;
     context_ = context;
@@ -309,7 +312,7 @@ public:
   const std::vector<Event> &events() const { return events_; }
 
 private:
-  [[gnu::cold]] void bind_observation(const Instruction *observed);
+  void add_event(Event &event, bool ordered_native_result, bool capture_bound_instruction);
   static constexpr size_t kCounters = static_cast<size_t>(WaitCounterKind::Count);
   bool cancel_issue_units(uint64_t pc, const std::array<uint32_t, kCounters> &units);
   static constexpr size_t kRegisters = MemoryWaitShadow::kRegisters;

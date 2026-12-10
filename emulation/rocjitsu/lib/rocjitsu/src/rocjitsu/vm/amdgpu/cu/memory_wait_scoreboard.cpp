@@ -1925,11 +1925,6 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
   }
 }
 
-void MemoryWaitScoreboard::bind_observation(const Instruction *observed) {
-  observing_ = observed != nullptr;
-  observed_ = observed;
-}
-
 void MemoryWaitScoreboard::clear() {
   observed_ = nullptr;
   observing_ = false;
@@ -2280,10 +2275,15 @@ void MemoryWaitScoreboard::supersede_flat_result(const Event &replacement) {
 }
 
 void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
+  add_event(event, ordered_native_result, /*capture_bound_instruction=*/true);
+}
+
+void MemoryWaitScoreboard::add_event(Event &event, bool ordered_native_result,
+                                     bool capture_bound_instruction) {
   if (!event.lanes || !event.bytes || !event.reg.width) {
     return;
   }
-  if (!event.instruction && observed_ && event.pc == pc_) {
+  if (capture_bound_instruction && !event.instruction && observed_ && event.pc == pc_) {
     event.instruction = bound_instruction();
   }
   if (event.reg.cls == RegClass::VGPR && wave_ && wave_->shared_vgprs().count) {
@@ -2609,7 +2609,8 @@ void MemoryWaitScoreboard::complete_deferred_write(DeferredWrite &write, uint64_
       return;
     }
   }
-  add(result, write.ordered_native_result);
+  Event completed = result;
+  add_event(completed, write.ordered_native_result, /*capture_bound_instruction=*/false);
 }
 
 void MemoryWaitScoreboard::access_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes,
