@@ -31,9 +31,9 @@ RUN python3.12 -m venv /rocm-venv && \
     /rocm-venv/bin/pip install \
         --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
         "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}" \
-        "torch[device-${GFX_ARCH}]" \
-        "torchvision[device-${GFX_ARCH}]" \
-        torchaudio
+        "torch[device-${GFX_ARCH}]==2.14.0+rocm${ROCM_VERSION}" \
+        "torchvision[device-${GFX_ARCH}]==0.29.0+rocm${ROCM_VERSION}" \
+        "torchaudio==2.11.0.3+rocm${ROCM_VERSION}"
 
 RUN /rocm-venv/bin/rocm-sdk init
 
@@ -74,6 +74,7 @@ RUN git clone --depth 1 --branch ${SGLANG_GIT_REF} https://github.com/sgl-projec
     cd python/sglang/kernels/aot && \
     rm -f pyproject.toml && \
     mv pyproject_rocm.toml pyproject.toml && \
+    sed -i 's/"-std=c++17"/"-std=c++20"/' setup_rocm.py && \
     AMDGPU_TARGET="${GFX_ARCH}" /rocm-venv/bin/python setup_rocm.py install && \
     cd /opt/sglang && \
     /rocm-venv/bin/pip install -c /tmp/keep.txt -e "python[srt_hip]"
