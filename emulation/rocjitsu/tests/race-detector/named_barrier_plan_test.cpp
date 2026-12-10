@@ -52,6 +52,19 @@ TEST(NamedBarrierPlanTest, DeclinesTruncationAndCycles) {
   code[15] = 0xbfa0ffff; // s_branch to itself
   EXPECT_FALSE(analyze_named_barriers(code, entry, 3, 4, {}));
 }
+
+// A read of a named barrier's signal count is acquired from the rounds the
+// run counted, so the dispatch keeps that policy. A workgroup barrier's count
+// does not affect the named-barrier plan.
+TEST(NamedBarrierPlanTest, DeclinesReadsOfANamedBarriersCount) {
+  auto with_read = [](uint32_t read) {
+    std::vector<uint32_t> code = {read};
+    code.insert(code.end(), phase.begin(), phase.end());
+    return analyze_named_barriers(code, entry, 3, 4, {});
+  };
+  EXPECT_FALSE(with_read(0xbe865081)); // s_get_barrier_state s6, 1
+  EXPECT_TRUE(with_read(0xbe8650c1));  // s_get_barrier_state s6, -1
+}
 TEST(NamedBarrierPlanTest, BranchIntoSkippedInstructionsKeepsItsTarget) {
   auto code = std::vector<uint32_t>(phase.begin(), phase.end());
   // Every wave branches into the middle of the leading NOPs before running the original program.

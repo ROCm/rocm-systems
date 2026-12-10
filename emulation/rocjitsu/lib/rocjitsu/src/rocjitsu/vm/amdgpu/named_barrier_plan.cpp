@@ -212,11 +212,16 @@ bool transfer(const Instruction &inst, State &s, std::span<const std::byte> args
     if (a && b)
       result = int32_t(*a) >> (*b & 31);
     break;
+  case S_GET_BARRIER_STATE:
+    // A wave that reads a named barrier's signal count acquires the signals
+    // counted so far in this run, which only the observed-round policy tracks.
+    if (!a || amdgpu::barrier_operand_id(*a, reg(src) == m0) > 0)
+      return false;
+    [[fallthrough]];
   case S_LOAD_B32:
   case S_LOAD_B64:
   case S_LOAD_B96:
   case S_LOAD_B128:
-  case S_GET_BARRIER_STATE:
   case S_SENDMSG_RTN_B64: {
     if (key > amdgpu::kScalarSgprSelectorLast)
       return false;

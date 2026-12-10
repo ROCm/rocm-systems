@@ -489,7 +489,9 @@ The analysis uses bounded executable function bytes, supported scalar
 instructions and immutable kernel argument words. Unknown branches must agree
 on their barrier operations. Function size, workgroup size and analysis steps
 have fixed limits. Loops, unresolved state-dependent barrier paths and waves
-exiting before the closing workgroup rendezvous can prevent a proof.
+exiting before the closing workgroup rendezvous can prevent a proof. A
+dispatch that reads a named barrier's signal count is not analyzed, because
+the read orders the wave with the signals counted in this run, described below.
 
 For those dispatches the detector follows the signals counted in the executed
 round. A necessary LEAVE can then produce a false report, and a threshold-one
