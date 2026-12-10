@@ -53,6 +53,7 @@ __device__ __forceinline__ uint32_t resolve_tile_bytes(size_t cap_bytes) {
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wg_lds_stage(void* dst, void* src,
                                                                       size_t size) {
+  size = wave_uniform(size);  // uniform by API contract; drives the path choice
   constexpr int LoadPolicy = is_put(Kind)
       ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::Default,
                                           lds_stage::tdm::Scope::Wgp)
@@ -95,6 +96,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wave_lds_stage(void* dst, void* src,
                                                                         size_t size) {
+  size = wave_uniform(size);  // uniform by API contract; drives the path choice
   constexpr int LoadPolicy = is_put(Kind)
       ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::Default,
                                           lds_stage::tdm::Scope::Wgp)
@@ -151,6 +153,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wg_lds_stage(void* dst, void* src,
                                                                       size_t size) {
+  size = wave_uniform(size);  // uniform by API contract; drives the path choice
   if (size < (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold)) {
     memcpy_wg<Kind, 4>(dst, src, size);
     return;
@@ -184,6 +187,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wave_lds_stage(void* dst, void* src,
                                                                         size_t size) {
+  size = wave_uniform(size);  // uniform by API contract; drives the path choice
   if (size < (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold)) {
     memcpy_wave<Kind>(dst, src, size);
     return;

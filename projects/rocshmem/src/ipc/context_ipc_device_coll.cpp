@@ -240,6 +240,8 @@ __device__ void IPCContext::alltoallmem_wg(rocshmem_team_t team, void *dst,
 
 __device__ void IPCContext::internal_alltoallmem_wg(rocshmem_team_t team, void *dst,
                                                     const void *src, int nelems) {
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
 #if defined(USE_SDMA)
   if (nelems < 512 || constmem.ipc_sdma_threshold != SDMA_THRESHOLD_DISABLED)
 #else
@@ -254,15 +256,17 @@ __device__ void IPCContext::alltoallmem_linear_wg(rocshmem_team_t team, void *ds
                                             const void *src, int nelems) {
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
 
-  int pe_start = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size = team_obj->num_pes;
-  int stride = team_obj->tinfo_wrt_world->stride;
-  long *pSync = team_obj->barrier_pSync;
-  int my_pe_in_team = team_obj->my_pe;
+  // Uniform by API contract (see wave_uniform); bounds a loop of
+  // putmem_nbi_{wg,wave} calls.
+  int pe_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int pe_size = wave_uniform(team_obj->num_pes);
+  int stride = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  long *pSync = wave_uniform(team_obj->barrier_pSync);
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
 
   // Have each PE put their designated data to the other PEs
   for (int j = 0; j < pe_size; j++) {
-    int dest_pe = team_obj->get_pe_in_world(j);
+    int dest_pe = wave_uniform(team_obj->get_pe_in_world(j));
     putmem_nbi_wg(reinterpret_cast<char *>(dst) + my_pe_in_team * nelems,
                   reinterpret_cast<const char *>(src) + j * nelems, nelems, dest_pe);
   }
@@ -321,7 +325,7 @@ __device__ void IPCContext::alltoallmem_linear_thread_puts_wg(rocshmem_team_t te
 __device__ void IPCContext::internal_put_broadcastmem_wave(
     void *dst, const void *src, int nelems, int pe_root, int pe_start,
     int stride, int pe_size) {  // NOLINT(runtime/int)
-  if (my_pe == pe_root) {
+  if (wave_uniform(my_pe) == pe_root) {
     int finish = pe_start + stride * pe_size;
     for (int i = pe_start; i < finish; i += stride) {
         putmem_nbi_wave(dst, src, nelems, i);
@@ -336,6 +340,9 @@ __device__ void IPCContext::internal_get_broadcastmem_wave(
 
 __device__ void IPCContext::internal_broadcastmem_wave(rocshmem_team_t team, void *dst,
     const void *src, int nelems, int pe_root) {
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
+  pe_root = wave_uniform(pe_root);
 #if defined(USE_SDMA)
   if (nelems < 512 || constmem.ipc_sdma_threshold != SDMA_THRESHOLD_DISABLED)
 #else
@@ -347,14 +354,14 @@ __device__ void IPCContext::internal_broadcastmem_wave(rocshmem_team_t team, voi
   }
 
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
-  int stride = team_obj->tinfo_wrt_world->stride;
-  int pe_start = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size = team_obj->tinfo_wrt_world->size;
-  long *p_sync = team_obj->bcast_pSync;
+  int stride = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int pe_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int pe_size = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long *p_sync = wave_uniform(team_obj->bcast_pSync);
   // Passed pe_root is relative to team, convert to world root
-  int pe_root_world = team_obj->get_pe_in_world(pe_root);
+  int pe_root_world = wave_uniform(team_obj->get_pe_in_world(pe_root));
 
-  if (num_pes < 4) {
+  if (wave_uniform(num_pes) < 4) {
     internal_put_broadcastmem_wave(dst, src, nelems, pe_root_world, pe_start, stride, pe_size);
   } else {
     internal_get_broadcastmem_wave(dst, src, nelems, pe_root_world);
@@ -420,7 +427,7 @@ __device__ int IPCContext::broadcastmem_wave(rocshmem_team_t team,
 __device__ void IPCContext::internal_put_broadcastmem_wg(
     void *dst, const void *src, int nelems, int pe_root, int pe_start,
     int stride, int pe_size) {  // NOLINT(runtime/int)
-  if (my_pe == pe_root) {
+  if (wave_uniform(my_pe) == pe_root) {
     int finish = pe_start + stride * pe_size;
     for (int i = pe_start; i < finish; i += stride) {
         putmem_nbi_wg(dst, src, nelems, i);
@@ -435,6 +442,9 @@ __device__ void IPCContext::internal_get_broadcastmem_wg(
 
 __device__ void IPCContext::internal_broadcastmem_wg(rocshmem_team_t team, void *dst,
     const void *src, int nelems, int pe_root) {
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
+  pe_root = wave_uniform(pe_root);
 #if defined(USE_SDMA)
   if (nelems < 512 || constmem.ipc_sdma_threshold != SDMA_THRESHOLD_DISABLED)
 #else
@@ -446,14 +456,14 @@ __device__ void IPCContext::internal_broadcastmem_wg(rocshmem_team_t team, void 
   }
 
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
-  int stride = team_obj->tinfo_wrt_world->stride;
-  int pe_start = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size = team_obj->tinfo_wrt_world->size;
-  long *p_sync = team_obj->bcast_pSync;
+  int stride = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int pe_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int pe_size = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long *p_sync = wave_uniform(team_obj->bcast_pSync);
   // Passed pe_root is relative to team, convert to world root
-  int pe_root_world = team_obj->get_pe_in_world(pe_root);
+  int pe_root_world = wave_uniform(team_obj->get_pe_in_world(pe_root));
 
-  if (num_pes < 4) {
+  if (wave_uniform(num_pes) < 4) {
     internal_put_broadcastmem_wg(dst, src, nelems, pe_root_world, pe_start, stride, pe_size);
   } else {
     internal_get_broadcastmem_wg(dst, src, nelems, pe_root_world);
@@ -526,6 +536,8 @@ __device__ int IPCContext::alltoallmem_wave(rocshmem_team_t team, void* dest,
 }
 __device__ void IPCContext::internal_alltoallmem_wave(rocshmem_team_t team, void* dest,
                                   const void* source, int nelems) {
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
 #if defined(USE_SDMA)
   if (nelems < 512 || constmem.ipc_sdma_threshold != SDMA_THRESHOLD_DISABLED)
 #else
@@ -541,15 +553,17 @@ __device__ void IPCContext::alltoallmem_linear_wave(rocshmem_team_t team, void *
                                             const void *src, int nelems) {
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
 
-  int pe_start = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size = team_obj->num_pes;
-  int stride = team_obj->tinfo_wrt_world->stride;
-  long *pSync = team_obj->barrier_pSync;
-  int my_pe_in_team = team_obj->my_pe;
+  // Uniform by API contract (see wave_uniform); bounds a loop of
+  // putmem_nbi_{wg,wave} calls.
+  int pe_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int pe_size = wave_uniform(team_obj->num_pes);
+  int stride = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  long *pSync = wave_uniform(team_obj->barrier_pSync);
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
 
   // Have each PE put their designated data to the other PEs
   for (int j = 0; j < pe_size; j++) {
-    int dest_pe = team_obj->get_pe_in_world(j);
+    int dest_pe = wave_uniform(team_obj->get_pe_in_world(j));
     putmem_nbi_wave((static_cast<char *>(dst) + my_pe_in_team * nelems),
                     (static_cast<const char *>(src) + j * nelems), nelems, dest_pe);
   }
@@ -651,6 +665,8 @@ __device__ void IPCContext::fcollectmem_linear_thread_puts_wave(rocshmem_team_t 
 
 __device__ void IPCContext::internal_fcollectmem_wave(rocshmem_team_t team, void *dst,
                                                       const void *src, int nelems) {
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
 #if defined(USE_SDMA)
   if (nelems < 512 || constmem.ipc_sdma_threshold != SDMA_THRESHOLD_DISABLED)
 #else
@@ -675,15 +691,17 @@ __device__ void IPCContext::fcollectmem_linear_wave(rocshmem_team_t team, void *
                                             const void *src, int nelems) {
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
 
-  int pe_start = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size = team_obj->num_pes;
-  int stride = team_obj->tinfo_wrt_world->stride;
-  long *pSync = team_obj->barrier_pSync;
-  int my_pe_in_team = team_obj->my_pe;
+  // Uniform by API contract (see wave_uniform); bounds a loop of
+  // putmem_nbi_{wg,wave} calls.
+  int pe_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int pe_size = wave_uniform(team_obj->num_pes);
+  int stride = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  long *pSync = wave_uniform(team_obj->barrier_pSync);
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
 
   // Have each PE put their designated data to the other PEs
   for (int j = 0; j < pe_size; j++) {
-    int dest_pe = team_obj->get_pe_in_world(j);
+    int dest_pe = wave_uniform(team_obj->get_pe_in_world(j));
     putmem_nbi_wave(reinterpret_cast<char *>(dst) + my_pe_in_team * nelems, src, nelems, dest_pe);
   }
 
@@ -696,6 +714,8 @@ __device__ void IPCContext::fcollectmem_linear_wave(rocshmem_team_t team, void *
 
 __device__ void IPCContext::internal_fcollectmem_wg(rocshmem_team_t team, void *dst,
                                                     const void *src, int nelems) {
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
   // Unlike GDA's dispatcher, this does not also gate the thread-puts fast
   // path on team size: it needs 2 * num_pes alltoall_pSync slots, so a
   // team over 256 PEs would overflow the same way GDA's would. No IPC
@@ -765,15 +785,17 @@ __device__ void IPCContext::fcollectmem_linear_wg(rocshmem_team_t team, void *ds
                                             const void *src, int nelems) {
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
 
-  int pe_start = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size = team_obj->num_pes;
-  int stride = team_obj->tinfo_wrt_world->stride;
-  long *pSync = team_obj->barrier_pSync;
-  int my_pe_in_team = team_obj->my_pe;
+  // Uniform by API contract (see wave_uniform); bounds a loop of
+  // putmem_nbi_{wg,wave} calls.
+  int pe_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int pe_size = wave_uniform(team_obj->num_pes);
+  int stride = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  long *pSync = wave_uniform(team_obj->barrier_pSync);
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
 
   // Have each PE put their designated data to the other PEs
   for (int j = 0; j < pe_size; j++) {
-    int dest_pe = team_obj->get_pe_in_world(j);
+    int dest_pe = wave_uniform(team_obj->get_pe_in_world(j));
     putmem_nbi_wg(reinterpret_cast<char *>(dst) + my_pe_in_team * nelems, src, nelems, dest_pe);
   }
 

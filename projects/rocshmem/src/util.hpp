@@ -169,6 +169,38 @@ extern std::vector<device_prop_t> device_properties;
 [[maybe_unused]] __device__ __forceinline__ int wave_SZ() { return __popcll(__ballot(1)); }
 
 /*
+ * Returns v as read from the first active lane, which tells the compiler the
+ * value is wave-uniform so it can live in SGPRs and drive scalar branches.
+ *
+ * Only use this on values that are already identical in every active lane by
+ * API contract: arguments of _wave/_wg calls and fields loaded from team or
+ * context objects. The compiler cannot prove that on its own: arguments of an
+ * out-of-line function arrive in VGPRs, and every load through a generic
+ * (flat) pointer is treated as divergent. Divergent-looking values turn
+ * barrier-containing path selection into exec-mask regions (see
+ * IPCContext::reduce_wg) and force a v_readfirstlane waterfall around every
+ * buffer load/store whose resource is built from them (copy_bulk).
+ *
+ * Do not use on per-thread API arguments (rocshmem_putmem, ...): lanes may
+ * pass different values there.
+ *
+ * __builtin_amdgcn_readfirstlane only takes int, so 64-bit values (pointers,
+ * size_t) are read as two 32-bit halves.
+ */
+template <typename T>
+[[maybe_unused]] __device__ __forceinline__ T wave_uniform(T v) {
+  static_assert(sizeof(T) == 4 || sizeof(T) == 8, "wave_uniform: 32- or 64-bit values only");
+  if constexpr (sizeof(T) == 4) {
+    return __builtin_bit_cast(T, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(int, v)));
+  } else {
+    uint64_t u = __builtin_bit_cast(uint64_t, v);
+    uint32_t lo = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int>(u)));
+    uint32_t hi = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int>(u >> 32)));
+    return __builtin_bit_cast(T, (static_cast<uint64_t>(hi) << 32) | lo);
+  }
+}
+
+/*
  * Returns true if the caller's thread index is (0, 0, 0) in its block.
  */
 [[maybe_unused]] __device__ __forceinline__ bool is_thread_zero_in_block() {
@@ -404,7 +436,15 @@ constexpr bool is_blocking(MemcpyKind k) {
 // Whenever LoadPolicy/StorePolicy isn't Standard, the tail loop's
 // AsmAccess::load/store (assembly.hpp) require dst/src to be genuine global
 // addresses (symmetric heap, or an IPC/RDMA-mapped remote of it).
-template <typename ChunkT, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll>
+//
+// Uniform: dst/src/n_chunks are the same in every lane (wave/wg copies). The
+// buffer resources are then built from wave_uniform() bases so they live in
+// SGPRs; otherwise the backend wraps every buffer op in a v_readfirstlane
+// waterfall loop, which also drains loadcnt before each load. Only the
+// resource bases are made uniform: dst/src keep their provenance, so the
+// tail loop's plain accesses stay global_* instead of degrading to flat_*.
+template <typename ChunkT, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll,
+          bool Uniform = false>
 __device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks,
                                           int tid, int stride) {
   constexpr int ChunkSize = sizeof(ChunkT);
@@ -413,8 +453,13 @@ __device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks,
 
   const uint32_t buf_bytes = static_cast<uint32_t>(n_chunks * ChunkSize);
   i32x4_t src_rsrc, dst_rsrc;
-  src_rsrc = make_buffer_resource(src, buf_bytes);
-  dst_rsrc = make_buffer_resource(dst, buf_bytes);
+  if constexpr (Uniform) {
+    src_rsrc = make_buffer_resource(wave_uniform(src), buf_bytes);
+    dst_rsrc = make_buffer_resource(wave_uniform(dst), buf_bytes);
+  } else {
+    src_rsrc = make_buffer_resource(src, buf_bytes);
+    dst_rsrc = make_buffer_resource(dst, buf_bytes);
+  }
 
   int chunk_batch = stride * Unroll;
   int offset = 0;
@@ -510,13 +555,20 @@ __device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int s
   }
 }
 
-template <typename ChunkT, CachePolicy LP, CachePolicy SP, int Unroll>
+// Uniform: see copy_bulk. The caller must also pass a uniform size.
+template <typename ChunkT, CachePolicy LP, CachePolicy SP, int Unroll, bool Uniform = false>
 __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
                                                   size_t size, int tid,
                                                   int stride) {
   constexpr int ChunkSize = sizeof(ChunkT);
   uintptr_t dst_addr = reinterpret_cast<uintptr_t>(dst);
   uintptr_t src_addr = reinterpret_cast<uintptr_t>(src);
+  if constexpr (Uniform) {
+    // Alignment/prefix decisions become scalar branches. Only the integer
+    // copies are made uniform; dst/src themselves are left alone.
+    dst_addr = wave_uniform(dst_addr);
+    src_addr = wave_uniform(src_addr);
+  }
 
   if (((dst_addr ^ src_addr) & (ChunkSize - 1)) != 0) {
     for (size_t i = static_cast<size_t>(tid); i < size;
@@ -538,7 +590,7 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
   int n_chunks = static_cast<int>(size / ChunkSize);
   int remainder = static_cast<int>(size % ChunkSize);
 
-  copy_bulk<ChunkT, LP, SP, Unroll>(dst, src, n_chunks, tid, stride);
+  copy_bulk<ChunkT, LP, SP, Unroll, Uniform>(dst, src, n_chunks, tid, stride);
 
   if (tid == 0 && remainder > 0) {
     copy_suffix<LP, SP>(
@@ -591,6 +643,9 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 // dst/src and only differs by wave_tid/wave_size
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wave(void* dst, void* src, size_t size) {
+  // See copy_bulk: size drives branches; dst/src are made uniform only where
+  // they feed control flow or a buffer resource.
+  size = wave_uniform(size);
   if (size == 0) return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
@@ -600,9 +655,9 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   int wave_size{wave_SZ()};
 
   if (size >= 16) {
-    copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
-                                          static_cast<uint8_t*>(src),
-                                          size, wave_tid, wave_size);
+    copy_aligned_body<__uint128_t, LP, SP, Unroll, /*Uniform=*/true>(static_cast<uint8_t*>(dst),
+                                                            static_cast<uint8_t*>(src),
+                                                            size, wave_tid, wave_size);
   } else {
     // Small sizes skip bulk setup entirely
     if (wave_tid == 0) {
@@ -616,6 +671,8 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wg(void* dst, void* src,
                                                              size_t size) {
+  // Group-cooperative like memcpy_wave: every thread passes the same values.
+  size = wave_uniform(size);
   if (size == 0) return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
@@ -625,9 +682,9 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   int stride = get_flat_block_size();
 
   if (size >= 16) {
-    copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
-                                          static_cast<uint8_t*>(src),
-                                          size, tid, stride);
+    copy_aligned_body<__uint128_t, LP, SP, Unroll, /*Uniform=*/true>(static_cast<uint8_t*>(dst),
+                                                            static_cast<uint8_t*>(src),
+                                                            size, tid, stride);
   } else {
     // Small sizes skip bulk setup entirely
     if (tid == 0) {
