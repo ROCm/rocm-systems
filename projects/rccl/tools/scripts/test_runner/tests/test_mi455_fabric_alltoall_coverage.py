@@ -1,6 +1,8 @@
 import unittest
 from pathlib import Path
 
+import yaml
+
 from lib.test_config import TestConfigProcessor
 
 
@@ -47,8 +49,18 @@ class FabricAllToAllCoverageConfigTest(unittest.TestCase):
 
     def test_new_fixture_is_registered(self):
         rccl = Path(__file__).resolve().parents[4]
-        categories = (rccl / 'test/test_categories_mpi.yaml').read_text()
-        self.assertIn('"DdaFabricAllPeerBlockCap.*"', categories)
+        categories = yaml.safe_load((rccl / 'test/test_categories_mpi.yaml').read_text())['test_categories']
+        self.assertIn('DdaFabricAllPeerBlockCap.AllToAllTdmPush', categories['standard']['test_patterns'])
+        self.assertNotIn('DdaFabricAllPeerBlockCap.*', categories['standard']['test_patterns'])
+        vector = categories['standard_env_dda_a2a_push_vector']
+        self.assertIn('DdaFabricAllPeerBlockCap.AllToAllVectorPush', vector['test_patterns'])
+        self.assertIn('RCCL_DDA_A2A_TDM=0', vector['env_variables'])
+
+    def test_abort_fixture_is_discovered_by_ctest(self):
+        rccl = Path(__file__).resolve().parents[4]
+        categories = yaml.safe_load((rccl / 'test/test_categories_fixtures.yaml').read_text())['test_categories']
+        for tier in ('standard', 'comprehensive', 'full'):
+            self.assertEqual(categories[tier]['test_patterns'].count('DdaAllToAllFabricAbort.*'), 1)
 
     def test_simple_cases_disable_the_explicit_ll128_threshold(self):
         for suite in self.mpi_suites:
