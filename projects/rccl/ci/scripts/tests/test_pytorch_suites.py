@@ -16,6 +16,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, os.fspath(SCRIPTS))
 import test_pytorch_c10d as tp  # noqa: E402
+from rccl_ci_utils import parse_junit_xml  # noqa: E402
 from test_pytorch_c10d_targets import case  # noqa: E402
 
 try:
@@ -247,20 +248,54 @@ class NotRun(unittest.TestCase):
     CLS = "test.distributed.test_c10d_nccl2.ProcessGroupNCCL2Test"
     SUITE = tp.SUITES["c10d_nccl2"]
 
+    SKIP = "Previous test failed, skipping test_c10d_nccl2.ProcessGroupNCCL2Test."
+    TEARDOWN = ('failed on teardown with "RuntimeError: ProcessGroupNCCL2Test: '
+                'ranks [0] did not exit within 300s"')
+
     def test_previous_test_failed_skips_are_reported_as_not_run(self):
-        skip = case("test_after", "skipped", cls=self.CLS,
-                    message="Previous test failed, skipping test_c10d_nccl2.ProcessGroupNCCL2Test.test_after")
+        skip = case("test_after", "skipped", cls=self.CLS, message=self.SKIP + "test_after")
         cap = case("test_cap", "skipped", cls=self.CLS, message="requires NVSHMEM")
-        # Body skipped, teardown errored: a failure, not a not-run.
-        both = case("test_both", "failed", cls=self.CLS, message="failed on teardown")
-        both_skip = case("test_both", "skipped", cls=self.CLS, message="Previous test failed, skipping")
-        cases = all_files_pass(self.SUITE) + [case("test_x", "failed", cls=self.CLS),
-                                              skip, cap, both, both_skip]
-        v = tp.judge(self.SUITE, "all", cases,
-                     {"ProcessGroupNCCL2Test.test_x", "ProcessGroupNCCL2Test.test_both"}, 1)
+        cases = all_files_pass(self.SUITE) + [case("test_x", "failed", cls=self.CLS), skip, cap]
+        v = tp.judge(self.SUITE, "all", cases, {"ProcessGroupNCCL2Test.test_x"}, 1)
         self.assertEqual(v["exit_code"], 0, v["errors"])
         self.assertEqual(v["not_run_after_failure"], ["ProcessGroupNCCL2Test.test_after"])
-        self.assertIn("ProcessGroupNCCL2Test.test_both", v["known_failed"])
+
+    def test_the_last_test_with_the_class_teardown_error_did_not_run(self):
+        # pytest writes one testcase holding the skip and the error; the
+        # error comes from workers test_x left hung, and test_x is judged.
+        last = case("test_last", "failed", cls=self.CLS, message=self.TEARDOWN,
+                    skip_message=self.SKIP + "test_last")
+        cases = all_files_pass(self.SUITE) + [case("test_x", "failed", cls=self.CLS), last]
+        v = tp.judge(self.SUITE, "all", cases, {"ProcessGroupNCCL2Test.test_x"}, 1)
+        self.assertEqual(v["exit_code"], 0, v["errors"])
+        self.assertEqual(v["known_failed"], ["ProcessGroupNCCL2Test.test_x"])
+        self.assertEqual(v["not_run_after_failure"], ["ProcessGroupNCCL2Test.test_last"])
+        v = tp.judge(self.SUITE, "all", cases, set(), 1)
+        self.assertEqual(v["unexpected_failed"], ["ProcessGroupNCCL2Test.test_x"])
+
+    def test_a_teardown_error_after_a_test_that_ran_is_judged_by_name(self):
+        # Such as workers that hang at exit once the class's earlier failure
+        # is fixed.
+        last = case("test_last", "failed", cls=self.CLS, message=self.TEARDOWN)
+        v = tp.judge(self.SUITE, "all", all_files_pass(self.SUITE) + [last], set(), 1)
+        self.assertEqual(v["exit_code"], 1)
+        self.assertEqual(v["unexpected_failed"], ["ProcessGroupNCCL2Test.test_last"])
+
+    def test_the_parser_keeps_the_skip_of_a_testcase_that_also_errored(self):
+        # The shape of run 48472493520's last ProcessGroupNCCL2WatchdogNoTearDownTest test.
+        error = self.TEARDOWN.replace('"', "&quot;")
+        xml = f"""<testsuites><testsuite tests="1" errors="1" skipped="1">
+  <testcase classname="{self.CLS}" name="test_last" file="test/distributed/test_c10d_nccl2.py" time="300.4">
+    <skipped message="{self.SKIP}test_last"/>
+    <error message="{error}">RuntimeError</error></testcase>
+</testsuite></testsuites>"""
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "r.xml")
+            p.write_text(xml)
+            (c,) = parse_junit_xml(p)["cases"]
+        self.assertEqual((c["outcome"], c["message"]), ("failed", self.TEARDOWN))
+        self.assertEqual(c["skip_message"], self.SKIP + "test_last")
+        self.assertEqual(tp.distinct_tests([c])[0]["outcome"], "skipped")
 
 
 class DevShm(unittest.TestCase):

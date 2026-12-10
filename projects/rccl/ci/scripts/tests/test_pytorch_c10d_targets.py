@@ -19,9 +19,9 @@ OPS = "test.distributed.test_c10d_ops_nccl.ProcessGroupNCCLOpTest"
 C10D = tp.SUITES["c10d_nccl"]
 
 
-def case(name, outcome="passed", cls=OPS, file="", message=""):
+def case(name, outcome="passed", cls=OPS, file="", message="", skip_message=""):
     return {"name": name, "classname": cls, "file": file,
-            "outcome": outcome, "message": message}
+            "outcome": outcome, "message": message, "skip_message": skip_message}
 
 
 def smoke_cases():

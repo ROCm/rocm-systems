@@ -425,6 +425,9 @@ def parse_junit_xml(xml_path: Path) -> dict:
             "outcome": outcome,
             "duration": duration,
             "message": detail.get("message", "") if detail is not None else "",
+            # Also set when the testcase failed or errored: pytest adds a
+            # teardown error to a test whose call was skipped.
+            "skip_message": skipped.get("message", "") if skipped is not None else "",
         })
 
     return {

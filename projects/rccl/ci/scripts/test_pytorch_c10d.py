@@ -196,9 +196,9 @@ SUITES: dict[str, Suite] = {
             name="c10d_nccl2",
             targets=("test_c10d_nccl2.py",),
             # Floors here and below are about 90% of the tests that ran in
-            # 2/2 full runs on torch 2.17 nightly 20261209, 8x MI300X. 246 of
-            # 330 ran; 33 more are skipped after its known failures.
-            min_ran={"test_c10d_nccl2.py": 221},
+            # 2/2 full runs on torch 2.17 nightly 20261209, 8x MI300X. 243 of
+            # 330 ran; 36 more are skipped after its known failures.
+            min_ran={"test_c10d_nccl2.py": 218},
             known_failures_file="known_failures_c10d_nccl2.json",
             artifact_stem="pytorch_c10d_nccl2",
             report_subject="RCCL PyTorch c10d_nccl2 Test",
@@ -210,9 +210,9 @@ SUITES: dict[str, Suite] = {
         Suite(
             name="symmetric_memory",
             targets=("test_symmetric_memory.py",),
-            # 57 and 66 of 224 ran; 48-57 more are skipped after its known
+            # 56 and 66 of 224 ran; 48-58 more are skipped after its known
             # failures, and 110 skip on ROCm or this GPU count.
-            min_ran={"test_symmetric_memory.py": 51},
+            min_ran={"test_symmetric_memory.py": 50},
             known_failures_file="known_failures_symmetric_memory.json",
             artifact_stem="pytorch_symmetric_memory",
             report_subject="RCCL PyTorch symmetric_memory Test",
@@ -300,11 +300,30 @@ def ran(case: dict) -> bool:
     return case["outcome"] in ("passed", "failed")
 
 
+def not_run_after_failure(case: dict) -> bool:
+    """Whether PyTorch skipped the test because an earlier one in its class
+    failed: its persistent multi-process test classes skip every remaining
+    test then ("Previous test failed, skipping"). A failed testcase can carry
+    that skip too; see distinct_tests()."""
+    skip = case["message"] if case["outcome"] == "skipped" else case.get("skip_message", "")
+    return skip.startswith("Previous test failed")
+
+
 def distinct_tests(cases: list[dict]) -> list[dict]:
-    """One testcase per test: pytest writes two for a test whose call fails
-    and whose teardown then errors. A failure in either record counts."""
+    """One testcase per test.
+
+    pytest writes two for a test whose call fails and whose teardown then
+    errors; a failure in either record counts. It gives a class's teardown
+    error to the class's last test, so when that test was skipped after an
+    earlier failure, its one testcase holds both the skip and the error,
+    typically "ranks [...] did not exit within 300s" from workers the earlier
+    failure left hung. That test did not run, and the earlier failure is
+    judged on its own.
+    """
     tests: dict[tuple, dict] = {}
     for c in cases:
+        if c["outcome"] == "failed" and not_run_after_failure(c):
+            c = {**c, "outcome": "skipped", "message": c["skip_message"]}
         key = (c.get("file", ""), c["classname"], c["name"])
         if key not in tests or c["outcome"] == "failed":
             tests[key] = c
@@ -333,12 +352,11 @@ def judge(suite: Suite, test_scope: str, cases: list[dict], known_set: set[str],
     failed = [c for c in cases if c["outcome"] == "failed"]
     known_failed = [case_key(c) for c in failed if is_known(c, known_set)]
     unexpected_failed = [case_key(c) for c in failed if not is_known(c, known_set)]
-    # PyTorch's persistent multi-process test classes skip every remaining
-    # test in the class after one fails ("Previous test failed, skipping").
-    # Those tests did not run. Report them apart from capability skips, so a
-    # known failure cannot silently hide the rest of its class.
-    not_run = [case_key(c) for c in cases if c["outcome"] == "skipped"
-               and c.get("message", "").startswith("Previous test failed")]
+    # Tests skipped after an earlier failure in their class did not run.
+    # Report them apart from capability skips, so a known failure cannot
+    # silently hide the rest of its class.
+    not_run = [case_key(c) for c in cases
+               if c["outcome"] == "skipped" and not_run_after_failure(c)]
 
     if suite.is_smoke(test_scope):
         missing = missing_smoke_tests(suite.smoke_tests, cases)
