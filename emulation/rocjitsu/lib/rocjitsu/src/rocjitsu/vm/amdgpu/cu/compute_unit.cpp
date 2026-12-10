@@ -2024,10 +2024,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
   }
-  const auto subscriptions = has_memory_routing_observers_
-                                 ? plugin_group_->memory_routing_subscriptions(wf)
-                                 : ExecutionPluginGroup::MemoryRoutingSubscriptions{};
-  const bool observe_routed_access = subscriptions.any();
+  const ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions =
+      has_memory_routing_observers_ ? plugin_group_->memory_routing_subscriptions(wf)
+                                    : ExecutionPluginGroup::MemoryRoutingSubscriptions{};
+  const bool observe_routed_access = subscriptions.issue || subscriptions.traffic;
   const bool report_traffic = subscriptions.traffic || routed_memory_listener_ != nullptr;
   const bool report_routing = observe_routed_access || report_traffic;
   const uint8_t decoded_route_tag = inst->data()->tag();

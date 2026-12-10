@@ -2115,6 +2115,41 @@ TEST(RoutedMemoryObservationTest, ASingleAccessCarriesNoSecondAddressSet) {
   EXPECT_TRUE(plugin->accesses.front().element_lane_masks.empty());
 }
 
+TEST(RoutedMemoryObservationTest, Cdna4DsRead2ReportsSuppressionForEachAddress) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize());
+  auto *plugin = fixture.attach_memory_observation_plugin();
+  auto *cu = fixture.cu();
+  auto *wave = cu->dispatch_wf(/*wg_id=*/1, /*pc=*/0x7C0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wave, nullptr);
+  constexpr uint32_t kLdsBase = 0x100;
+  constexpr uint32_t kLdsBytes = 64;
+  wave->set_lds_base(kLdsBase);
+  wave->set_lds_size(kLdsBytes);
+  wave->set_exec(0b111);
+
+  // Start both reads inside the allocation, then put only the first read
+  // at the last legal address, then start both reads outside the allocation.
+  const uint32_t vaddr = wave->vgpr_alloc().base;
+  cu->write_vgpr(vaddr, 0, 0);
+  cu->write_vgpr(vaddr, 1, kLdsBytes - sizeof(uint32_t));
+  cu->write_vgpr(vaddr, 2, kLdsBytes);
+  const auto words = cdna4::build_ds(cdna4::kDsRead2B32Ds, {.offset1 = 1, .addr = 0, .vdst = 2});
+  auto decoder = Decoder::create(cu->arch());
+  auto instruction = decoder->decode_window(words);
+  ASSERT_TRUE(instruction.succeeded());
+  ASSERT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).succeeded());
+  ASSERT_EQ(
+      test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(instruction.value()), *wave),
+      VmAccessOutcome::Complete);
+
+  ASSERT_EQ(plugin->accesses.size(), 1u);
+  const auto &access = plugin->accesses.front();
+  EXPECT_EQ(access.request_lane_mask, 0b111u);
+  EXPECT_EQ(access.ds_suppressed_lanes, 0b100u);
+  EXPECT_EQ(access.ds2_suppressed_lanes, 0b110u);
+}
+
 TEST(RoutedMemoryObservationTest, APluginThatDoesNotWantTheHookDoesNotPayForIt) {
   // Building the observation is real work on the per-instruction path. A
   // plugin that never implements the hook -- which is every plugin in the tree
