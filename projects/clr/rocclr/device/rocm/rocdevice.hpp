@@ -866,7 +866,6 @@ class Device : public NullDevice {
   static constexpr int kDefaultNumaNode = -1;
 
   //! Queues with destroy deferred from an async-handler-driven ~VirtualGPU, drained on app threads.
-  static constexpr size_t kDeferredQueueDrainThreshold = 8;
   std::vector<hsa_queue_t*> deferredQueueDestroy_;
   std::mutex deferredQueueDestroyLock_;
 
