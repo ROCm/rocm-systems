@@ -16199,6 +16199,10 @@ TEST(ArithBridgeTest, Gfx1250Bf16ConversionsMatchMi455x) {
       {2, 0x0f0, 0x7fc00001U, 0x7f800002U, 0, 0x7fc07fc0U},
       {2, 0x0f0, 0x007fffffU, 0x007fffffU, 0, 0x007f007fU},
       {2, 0x000, 0x007fffffU, 0x007fffffU, 0, 0},
+      // gpu0 row 21: the FP32 input-denormal bit alone selects flushing (MODE 0x050 keeps the
+      // inputs, 0x0a0 flushes them), as for packed RNE.
+      {2, 0x050, 0x007fffffU, 0x007fffffU, 0, 0x007f007fU},
+      {2, 0x0a0, 0x007fffffU, 0x007fffffU, 0, 0},
       {2, 0x0f0, 0, 0x7f7fffffU, 0x80000000U, 0x7f800000U},
       {2, 0x8000f0, 0, 0x7f7fffffU, 0x80000000U, 0x7f7f0000U},
       {2, 0x8000f0, 0x7f800000U, 0xff800000U, 0, 0xff807f80U},

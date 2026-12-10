@@ -360,8 +360,9 @@ TEST(ConversionBf16WidenGfx950, SubnormalInputFlushOnlyFollowsOutputControl) {
 // MI455X (gfx1250) v_cvt_sr_pk_bf16_f32 witnesses from the gpu0 and corpus_8192 captures, each
 // {A, B, C seeds, MODE-derived flags, D}. NaNs keep their upper payload bits and are quieted
 // (0x7f800002 -> 0x7fc0, not the inherited 0x7fff); FP32 input denormals flush only when MODE
-// clears the FP32 input-denormal bit (MODE 0x000 vs 0x0f0); FP16_OVFL (MODE 0x8000f0) saturates the
-// finite 0x7f7fffff + 0x8000 addend to 0x7f7f but keeps +-Inf.
+// clears the FP32 input-denormal bit (gpu0 row 21: kept at MODE 0x050 and 0x0f0, flushed at 0x0a0
+// and 0x000); FP16_OVFL (MODE 0x8000f0) saturates the finite 0x7f7fffff + 0x8000 addend to 0x7f7f
+// but keeps +-Inf.
 TEST(ConversionBf16StochasticPackGfx1250, Mi455xWitnesses) {
   const struct {
     uint32_t a, b, c;
