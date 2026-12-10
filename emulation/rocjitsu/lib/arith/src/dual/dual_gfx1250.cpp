@@ -95,9 +95,14 @@ int rj_arith_v_dual_add_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_add_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
-                                               RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                               excp_flag_user);
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return execute<rj_arith_v_add_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
+                                                 RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
+                                                 excp_flag_user);
+  }
+  return execute<rj_arith_v_add_f32_w32_gfx1250>(flags, exec_mask, instruction_flags,
+                                                 RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
+                                                 excp_flag_user);
 }
 
 // Execute the decoded SUB slot with guest FP controls and source negation.
@@ -105,9 +110,14 @@ int rj_arith_v_dual_sub_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_sub_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
-                                               RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                               excp_flag_user);
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return execute<rj_arith_v_sub_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
+                                                 RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
+                                                 excp_flag_user);
+  }
+  return execute<rj_arith_v_sub_f32_w32_gfx1250>(flags, exec_mask, instruction_flags,
+                                                 RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
+                                                 excp_flag_user);
 }
 
 // Execute the decoded SUBREV slot with guest FP controls and source negation.
@@ -115,9 +125,14 @@ int rj_arith_v_dual_subrev_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, const uint32_t *const *b,
                                            uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_subrev_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
-                                                  RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                                  excp_flag_user);
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return execute<rj_arith_v_subrev_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
+                                                    RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a,
+                                                    b, excp_flag_user);
+  }
+  return execute<rj_arith_v_subrev_f32_w32_gfx1250>(flags, exec_mask, instruction_flags,
+                                                    RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a,
+                                                    b, excp_flag_user);
 }
 
 // Execute the decoded MUL slot with guest FP controls and source negation.
@@ -165,9 +180,9 @@ int rj_arith_v_dual_fmac_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_fmac_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
-                                                RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                                excp_flag_user);
+  return execute<rj_arith_v_fmac_f32_w32_gfx1250>(flags, exec_mask, instruction_flags,
+                                                  RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
+                                                  excp_flag_user);
 }
 
 // Execute the decoded FMA slot with guest FP controls and source negation.
@@ -175,7 +190,7 @@ int rj_arith_v_dual_fma_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c, uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_fma_f32_w32_gfx12>(
+  return execute<rj_arith_v_fma_f32_w32_gfx1250>(
       flags, exec_mask, instruction_flags,
       RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C, d, a, b, c, excp_flag_user);
 }
@@ -233,4 +248,20 @@ int rj_arith_v_dual_cndmask_b32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
   return execute<rj_arith_v_cndmask_b32_w32>(flags, exec_mask, instruction_flags,
                                              RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
                                              condition);
+}
+
+int rj_arith_v_dual_fmaak_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t literal, uint32_t *excp_flag_user) {
+  return execute<rj_arith_v_fmaak_f32_w32_gfx1250>(flags, exec_mask, instruction_flags, 0, d, a, b,
+                                                   literal, excp_flag_user);
+}
+
+int rj_arith_v_dual_fmamk_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t literal,
+                                          const uint32_t *const *b, uint32_t *excp_flag_user) {
+  return execute<rj_arith_v_fmamk_f32_w32_gfx1250>(flags, exec_mask, instruction_flags, 0, d, a,
+                                                   literal, b, excp_flag_user);
 }

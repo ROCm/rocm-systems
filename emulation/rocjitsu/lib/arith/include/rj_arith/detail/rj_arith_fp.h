@@ -505,18 +505,16 @@ int rj_arith_v_div_fixup_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // rounding, input/output-denormal flushing and IEEE mode. RDNA3 gates OMOD on flushed outputs and
 // IEEE being clear, and its exact path preserves selected signaling NaNs when IEEE is clear. RDNA4
 // always quiets them and applies OMOD independently of these guest settings. Literal forms have no
-// OMOD. RDNA3 also accepts RJ_ARITH_FP_DX10_CLAMP_OFF; loose NaN preservation retains SIMD. RDNA3
-// reporting, and RDNA4 reporting with guest flushing or directed rounding, currently return
-// UNSUPPORTED_FP_STATUS for bit_exact_strict_with_fp_status requests. Opting out keeps the adapted
-// rocjitsu exact result model available. Loose calls skip reporting. All semantics require the
+// OMOD. RDNA3 also accepts RJ_ARITH_FP_DX10_CLAMP_OFF; loose NaN preservation retains SIMD. The
+// unsuffixed RDNA3 ABI returns UNSUPPORTED_FP_STATUS for bit_exact_strict_with_fp_status. Radeon
+// _gfx11 and _gfx12 aliases report guest exceptions for all supported rounding and denormal modes.
+// Loose calls skip reporting. All semantics require the
 // default host FP environment. Host controls are never explicitly changed; ordinary arithmetic may
 // raise sticky host flags. OPSEL maps to RJ_ARITH_ALU_HIGH_A/B/C/D; zero selects the low half. FP
 // flags are translated from MODE: FP16 uses FP_ROUND[3:2]/FP_DENORM[3:2].
 // bit_exact_strict_with_fp_status ORs active-lane FP exception causes into excp_flag_user,
 // preserving existing bits. OMOD suppresses UNDERFLOW/INEXACT, retains INVALID/INPUT_DENORM and
-// reports overflow of the scaled result. CLAMP suppresses all new causes. Reporting requires
-// nearest-even guest rounding and preserved denormals; other guest policies return
-// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS without writes.
+// reports overflow of the scaled result. CLAMP suppresses all new causes.
 int rj_arith_v_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts);
@@ -539,17 +537,26 @@ int rj_arith_v_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
 // while retaining the architecture's OMOD gating rule. FMA/FMAC and DX9 forms support exact
 // RJ_ARITH_FP_ROUND_MASK semantics, including NaN payload priority, DPP and all source/output
 // modifiers. RDNA3 accepts RJ_ARITH_FP_DX10_CLAMP_OFF to preserve arithmetic NaNs through CLAMP in
-// exact and loose paths. RDNA4 rejects that flag. bit_exact_strict_with_fp_status FP status
-// reporting is unsupported on both architectures. Loose calls skip FP status output. All semantics
-// require the default host FP environment. DX9 forms have no FP status output. Guest settings never
+// exact and loose paths. RDNA4 rejects that flag. Ordinary gfx12 FP32 FMA, FMAC and literal forms
+// report active-lane causes in bit_exact_strict_with_fp_status. Unsuffixed ordinary forms reject
+// strict-with-status. Loose calls skip FP status output. All semantics require the default host FP
+// environment. DX9 forms have no FP status output. Guest settings never
 // explicitly change host FP controls; ordinary arithmetic may raise sticky host flags. gfx11
 // preserves signaling NaNs with IEEE_MODE clear and quiets them when set; gfx12 always quiets them.
 // Loose FP16/FP32 may use native NaN handling, differing in quieting, payload selection, and
 // invalid-product precedence across CPU paths. Loose paths may ignore guest rounding as permitted
 // by the common semantics contract. FP32 flags use MODE FP_ROUND[1:0]/FP_DENORM[1:0].
+// _gfx10 covers measured ordinary pre-gfx12 FMA, FMAC and both literal forms. Strict-with-status
+// reports sticky causes on active lanes; DX10, encoded OMOD, and CLAMP suppress every cause.
+// The register FMA and FMAC forms accept native DPP8/DPP16 with original EXEC and A.
+// Literal forms exclude DPP. Active mode 3 requires a valid state pointer.
 int rj_arith_v_fma_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_fma_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, const uint32_t *const *c,
+                                 uint32_t *trapsts);
 int rj_arith_v_fma_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
@@ -557,6 +564,10 @@ int rj_arith_v_fma_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t in
 int rj_arith_v_fma_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_fma_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, const uint32_t *const *c,
+                                 uint32_t *trapsts);
 
 // Same gfx12 FP32 contract as Wave32, with 64-lane operands and EXEC.
 int rj_arith_v_fma_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -564,6 +575,21 @@ int rj_arith_v_fma_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *excp_flag_user);
 
+// Ordinary RDNA legacy/DX9-zero FP32 operations. DX9 MUL reports invalid for
+// selected signaling NaNs but zero (including a flushed input) times infinity
+// is a valid zero product. DX9 FMA/FMAC preserves all incoming FP exception bits.
+int rj_arith_v_mul_dx9_zero_f32_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a,
+                                          const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_dx9_zero_f32_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                            uint32_t *const *d, const uint32_t *const *a,
+                                            const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_mul_dx9_zero_f32_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a,
+                                          const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_dx9_zero_f32_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                            uint32_t *const *d, const uint32_t *const *a,
+                                            const uint32_t *const *b, uint32_t *excp_flag_user);
 // DX9 FMA: one VGPR per operand, all ALU source/output modifiers; exact guest rounding.
 // Flush source/result subnormals. If either modified factor is signed zero,
 // add a positive-zero product to modified C before output scaling/CLAMP;
@@ -598,16 +624,22 @@ int rj_arith_v_fmac_dx9_zero_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 
 // FP32 fused multiply-accumulate into D. Supports A/B ABS/NEG, OMOD and CLAMP.
 // C modifiers and half selectors are invalid. Exact guest rounding and DPP on A
-// follow the FP32 FMA contract. bit_exact_strict_with_fp_status FP status reporting is unsupported.
+// follow the FP32 FMA contract above, including gfx12 exception reporting.
 int rj_arith_v_fmac_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             uint32_t *trapsts);
+int rj_arith_v_fmac_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts);
 int rj_arith_v_fmac_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *excp_flag_user);
 int rj_arith_v_fmac_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             uint32_t *trapsts);
+int rj_arith_v_fmac_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts);
 int rj_arith_v_fmac_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *excp_flag_user);
@@ -618,17 +650,22 @@ int rj_arith_v_fmac_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t i
 // Forms without _gfx12 are RDNA3; _gfx12 forms are RDNA4. Guest input/output
 // denormal flushing, rounding and IEEE mode are accepted. Loose semantics permit approximate
 // NaN payload/quieting and require host nearest-even rounding and denormals enabled.
-// Exact semantics honor guest rounding. bit_exact_strict_with_fp_status FP status reporting is
-// unsupported on both architectures. Loose calls skip FP-status updates.
+// Exact semantics honor guest rounding. Status follows the ordinary FP32 FMA contract above.
 int rj_arith_v_fmamk_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
                              const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_fmamk_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
+                                   const uint32_t *const *b, uint32_t *trapsts);
 int rj_arith_v_fmamk_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
                                    const uint32_t *const *b, uint32_t *excp_flag_user);
 int rj_arith_v_fmamk_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
                              const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_fmamk_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
+                                   const uint32_t *const *b, uint32_t *trapsts);
 int rj_arith_v_fmamk_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
                                    const uint32_t *const *b, uint32_t *excp_flag_user);
@@ -636,6 +673,9 @@ int rj_arith_v_fmamk_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 int rj_arith_v_fmaak_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint32_t literal, uint32_t *trapsts);
+int rj_arith_v_fmaak_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t literal, uint32_t *trapsts);
 int rj_arith_v_fmaak_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t literal,
@@ -643,6 +683,9 @@ int rj_arith_v_fmaak_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_fmaak_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint32_t literal, uint32_t *trapsts);
+int rj_arith_v_fmaak_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t literal, uint32_t *trapsts);
 int rj_arith_v_fmaak_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t literal,
@@ -706,7 +749,8 @@ int rj_arith_v_fmaak_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 // supports RJ_ARITH_FP_DX10_CLAMP_OFF; that mode also uses the scalar path to preserve NaNs under
 // CLAMP. RDNA3 preserves selected signaling NaNs with IEEE mode off; RDNA4 quiets them. Both halves
 // use the original inputs, including when D aliases A/B/C. RDNA3 FP status reporting is
-// unsupported; RDNA4 reporting requires nearest-even rounding and preserved denormals.
+// unsupported on the unsuffixed API. The Radeon _gfx11 and _gfx12 APIs report both halves
+// for every supported guest rounding and denormal mode.
 int rj_arith_v_pk_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
@@ -849,8 +893,9 @@ int rj_arith_v_pk_fmac_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // supported; mode 1 may fall back to Loose. Both RDNA3 and RDNA4 variants also support exact
 // semantics (no FP status) through the scalar guest-mode path, which matches gfx1100 with IEEE set
 // and clear and gfx1201. IEEE mode quiets signaling NaNs. Loose permits approximate NaN results.
-// ADD/MUL without _gfx12 take RDNA3 trapsts; RDNA4 variants take excp_flag_user. Both reject
-// bit_exact_strict_with_fp_status FP status reporting and leave status untouched in numeric modes.
+// ADD/MUL without _gfx12 take RDNA3 trapsts; RDNA4 variants take excp_flag_user. The unsuffixed
+// calls reject bit_exact_strict_with_fp_status. The _gfx11 and _gfx12/_gfx1201 calls report FP
+// status for both halves in that mode. All variants leave status untouched in numeric modes.
 int rj_arith_v_pk_add_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, uint32_t *trapsts);
@@ -858,6 +903,11 @@ int rj_arith_v_pk_add_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 int rj_arith_v_pk_add_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user);
+// Retain the CDNA5 arithmetic and status contract.
+int rj_arith_v_pk_add_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
 
 int rj_arith_v_pk_add_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
@@ -866,6 +916,11 @@ int rj_arith_v_pk_add_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 int rj_arith_v_pk_add_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user);
+// Retain the CDNA5 arithmetic and status contract.
+int rj_arith_v_pk_add_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
 
 int rj_arith_v_pk_mul_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
@@ -883,25 +938,37 @@ int rj_arith_v_pk_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user);
 
-// Binary FP32 arithmetic: one VGPR per operand. APIs without _gfx12 model RDNA3: OMOD is ignored
-// unless output flushing is enabled and RJ_ARITH_FP_IEEE_MODE is clear. The _gfx12 APIs apply OMOD
-// regardless of these flags. Both architectures support RJ_ARITH_FP_FLUSH_INPUT_DENORMALS and
-// RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS. Active OMOD flushes tiny results to +0; halving a normal
-// result below twice minimum normal gives signed zero. Supports ABS/NEG for A/B, OMOD, CLAMP, and
-// DPP8/DPP16. Flags for C and half selection are invalid. ADD/MUL support exact results through
-// rocjitsu's FMA model with RJ_ARITH_FP_ROUND_MASK guest rounding. SUB/SUBREV negate the
-// corresponding source while preserving original operand order for NaN priority, using the same
-// architecture-specific FMA model. MUL_DX9_ZERO also supports exact multiplication with its zero
-// override. Loose binary paths accept but ignore guest arithmetic rounding flags, retaining SIMD
-// dispatch. OMOD scaling honors guest rounding for overflow in both exact and loose paths. Gfx12
-// MUL reports INVALID for signaling NaNs and infinity times zero, INPUT_DENORM for preserved
-// subnormal operands without NaNs, and OVERFLOW, UNDERFLOW and INEXACT according to the rounded
-// significand. Reporting requires nearest-even rounding, preserved denormals and no OMOD/CLAMP;
-// other guest controls and RDNA3 reporting return UNSUPPORTED_FP_STATUS. Other binary operations
-// do not support explicit bit_exact_strict_with_fp_status FP status reporting. Unsuffixed
-// ADD/SUB/SUBREV/MUL accept ALU_SDWA to defer OMOD/CLAMP until after rounded arithmetic and its
-// status classification. SDWA uses guest output rounding, canonicalizes tiny scaled outputs, and
-// excludes DPP; byte placement is separate.
+// Binary FP32 arithmetic: one VGPR per operand. APIs without _gfx12 model RDNA3:
+// OMOD is ignored unless output flushing is enabled and RJ_ARITH_FP_IEEE_MODE is clear.
+// The _gfx12 APIs apply OMOD regardless of these flags. Both architectures support
+// RJ_ARITH_FP_FLUSH_INPUT_DENORMALS and RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS. Active OMOD flushes
+// tiny results to +0; halving a normal result below twice minimum normal gives signed zero.
+// Supports ABS/NEG for A/B, OMOD, CLAMP, and DPP8/DPP16. Flags for C and half selection are
+// invalid. ADD/MUL support exact results through rocjitsu's FMA model with RJ_ARITH_FP_ROUND_MASK
+// guest rounding. SUB/SUBREV negate the corresponding source while preserving original
+// operand order for NaN priority, using the same architecture-specific FMA model.
+// MUL_DX9_ZERO also supports exact multiplication with its zero override.
+// Loose binary paths accept but ignore
+// guest arithmetic rounding flags, retaining SIMD dispatch. OMOD scaling honors
+// guest rounding for overflow in both exact and loose paths.
+// MUL has one FP status classifier, fitted to gfx1201 captures in every MODE with and
+// without ABS/NEG, OMOD and CLAMP: INVALID for signaling NaNs and infinity times zero,
+// INPUT_DENORM for a preserved denormal operand without NaN operands, and OVERFLOW,
+// UNDERFLOW and INEXACT judged after rounding the significand with the guest rounding
+// mode and an unbounded exponent, so a product stored as the minimum normal still
+// underflows when that rounding stays below it. A subnormal product that is exact with
+// denormals preserved reports neither UNDERFLOW nor INEXACT; flushing it to zero reports
+// both. An output modifier suppresses only UNDERFLOW and INEXACT, leaving OVERFLOW raised
+// before or after scaling and leaving the operand causes INVALID and INPUT_DENORM in place;
+// CLAMP suppresses every cause. Explicit gfx12 bit_exact_strict_with_fp_status MUL reports
+// this classifier across guest rounding, flush and output controls. DPP8/DPP16 report only
+// qualifying destination lanes. Unsuffixed RDNA3 MUL reporting returns UNSUPPORTED_FP_STATUS.
+// gfx12 ADD/SUB/SUBREV report their full ADD-family causes in strict-with-status for all
+// supported rounding, flush, CLAMP and OMOD settings. Modes 0–2 leave status unused. Other
+// binary operations reject explicit strict-with-status.
+// RDNA3 MUL additionally supports RJ_ARITH_ALU_SDWA for its
+// arithmetic and its status classification. SDWA uses guest output rounding, canonicalizes tiny
+// scaled outputs, and excludes DPP; byte placement is separate.
 int rj_arith_v_add_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            uint32_t *trapsts);
@@ -985,7 +1052,8 @@ int rj_arith_v_mul_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t in
 // DX9 multiply without _gfx12 uses RDNA3's conditional OMOD rule; _gfx12 applies OMOD
 // regardless of guest IEEE/output-denormal mode. Both accept guest input/output
 // flushing. Loose execution retains SIMD. All modes assume the default host FP
-// environment. FP status reporting remains unsupported.
+// environment. Exact reporting accumulates causes on writing lanes. Active explicit reporting
+// requires storage.
 int rj_arith_v_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *trapsts);
@@ -2818,11 +2886,12 @@ int rj_arith_v_pk_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           uint32_t *excp_flag_user);
 
-// gfx1010/gfx1030 preserve their inherited FP16 arithmetic policies. Guest rounding/denormal
-// controls, FP16 overflow, ABS/NEG, OMOD/CLAMP, DPP and overlap are supported. Operands occupy low
-// halves of one VGPR each; the upper destination half is preserved. Loose and
-// bit_exact_best_effort leave trapsts unused. bit_exact_strict and bit_exact_strict_with_fp_status
-// remain unsupported.
+// GFX10 supports guest rounding/denormal controls, FP16 overflow, ABS/NEG, OMOD/CLAMP,
+// original DPP inputs, and aliased destination registers. The operands
+// occupy low halves of one VGPR each; the upper destination half is preserved.
+// Loose and bit_exact_best_effort retain the chip's numeric behavior without reporting.
+// Both exact modes use the measured RDNA half arithmetic. Encoded high-half selectors
+// are invalid on GFX10. Active strict-with-status calls require storage.
 int rj_arith_v_add_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);
@@ -3015,8 +3084,8 @@ int rj_arith_v_subrev_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user);
 
-// RDNA2 F16 ADD/SUB/SUBREV/MUL share the RDNA3 numeric model; strict exact is unsupported pending
-// gfx10 captures.
+// RDNA2 exact modes share the qualified GFX10 low-half arithmetic.
+// The generic gfx10 aliases retain their existing Loose and BestEffort controls.
 int rj_arith_v_add_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts);
@@ -3323,6 +3392,35 @@ int rj_arith_v_frexp_mant_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts);
 
+// RDNA1-3.5 ordinary FP32 binary arithmetic. Explicit strict-with-status reports sticky
+// causes. Encoded CLAMP, encoded OMOD and active DX10_CLAMP suppress causes on these targets.
+// ADD/SUB/SUBREV/MUL DPP8 and DPP16 use the original EXEC for source routing and report only
+// qualifying destinations. SDWA and routed SUB/SUBREV retain the inherited policy.
+int rj_arith_v_add_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_add_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_sub_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_sub_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_subrev_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_subrev_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+
 // gfx908 ADD/MUL: one VGPR per source and destination; inputs may alias D. FP status is
 // unsupported. Wave-sized batches share the same model; the gfx908 VM uses its native Wave64 form.
 // Inactive lanes are preserved.
@@ -3360,6 +3458,201 @@ int rj_arith_v_rsq_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t i
 
 int rj_arith_v_sqrt_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+
+// gfx1250 reuses GFX12 FMA numerics. Explicit strict FP status is unsupported.
+int rj_arith_v_fma_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_fma_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_fma_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_fma_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_fmac_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_fmac_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_fmamk_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
+                                     const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_fmamk_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
+                                     const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_fmaak_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t literal,
+                                     uint32_t *excp_flag_user);
+int rj_arith_v_fmaak_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t literal,
+                                     uint32_t *excp_flag_user);
+int rj_arith_v_pk_fma_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_pk_fma_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_pk_fmac_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
+int rj_arith_v_pk_fmac_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
+
+// Ordinary RDNA FP16 arithmetic and packed selection of arithmetic operands.
+// _gfx11 is the gfx1010/gfx1036/gfx1100 pre-gfx12 model; gfx115x uses gfx1100
+// as its VALU proxy. _gfx1201 uses independent RDNA4 MODE. Unpacked arithmetic accepts
+// native DPP8/DPP16; GFX10 binary SDWA accepts selected operands, including raw OMOD and CLAMP.
+// Packed VOP3P arithmetic excludes DPP.
+int rj_arith_v_add_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_add_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_add_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_add_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_sub_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_sub_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_sub_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_sub_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_subrev_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_subrev_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_subrev_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
+int rj_arith_v_subrev_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
+int rj_arith_v_mul_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_mul_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_fma_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, const uint32_t *const *c,
+                                 uint32_t *trapsts);
+int rj_arith_v_fma_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, const uint32_t *const *c,
+                                 uint32_t *trapsts);
+int rj_arith_v_fma_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_fma_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_pk_add_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_add_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_add_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
+int rj_arith_v_pk_add_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
+int rj_arith_v_pk_mul_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_mul_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_mul_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
+int rj_arith_v_pk_mul_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
+// Ordinary VOP2 FMAC reads both packed halves of old D. This encoding has no modifiers.
+// GFX10 compact packed FMAC routes both A halves through DPP. The encoded NEG bits
+// negate the low components, and the ABS bits negate the high components.
+int rj_arith_v_pk_fmac_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_fmac_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+
+// Compact GFX11/GFX12 packed FMAC routes the high half of A through DPP8/DPP16. The low half
+// comes from each participating destination lane. Extension NEG_A/B and ABS_A/B negate the
+// respective low and high components; the other source and accumulator are unpermuted.
+int rj_arith_v_pk_fmac_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_fmac_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                       uint32_t *const *d, const uint32_t *const *a,
+                                       const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_pk_fmac_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_fmac_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                       uint32_t *const *d, const uint32_t *const *a,
+                                       const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_pk_fma_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
+int rj_arith_v_pk_fma_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
+int rj_arith_v_pk_fma_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_pk_fma_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 #ifdef __cplusplus
 } // extern "C"

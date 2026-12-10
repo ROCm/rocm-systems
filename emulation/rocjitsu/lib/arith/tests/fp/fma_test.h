@@ -29,7 +29,7 @@ namespace rocjitsu::arith::test {
 // FP64's computed reference is used only for loose numeric comparisons.
 // exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Width, int Lanes, bool Accumulate = false, typename Call>
-void check_fma(Call entry_point, bool gfx12, bool exact = true) {
+void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_status = false) {
   static_assert(Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -152,9 +152,11 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
+            const bool reports_status = Width == 32 && (gfx12 || rdna3_status) && exact;
             int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
                               r.v + 2, r.v + 4, &fp_status);
-            if (Width != 64 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (Width != 64 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                !reports_status) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
@@ -170,9 +172,12 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
               continue;
             }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            if (Width == 64 && gfx12 && exec_mask && !(instruction_flags & RJ_ARITH_ALU_CLAMP) &&
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            const bool reporting =
+                exec_mask && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            if (reporting && Width == 64 && gfx12 && !(instruction_flags & RJ_ARITH_ALU_CLAMP)) {
               EXPECT_EQ(fp_status & ~0x3bu, 0x80000000U);
+            } else if (reporting && reports_status) {
+              EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
             } else {
               EXPECT_EQ(fp_status, 0x80000000U);
             }

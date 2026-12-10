@@ -366,7 +366,7 @@ inline void execute_float_conversion(Wavefront &wave, FloatUnary32Function wave3
 
 // RDNA SFUs consume original EXEC and the encoded DPP route. Register observation
 // and writeback use the physical lanes and selected bytes, including aliased halves.
-template <unsigned Bits, typename Inst>
+template <unsigned Bits, bool GuestRounding = false, typename Inst>
 inline void execute_dpp_sfu(const Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
                             FloatUnary64Function wave64, const Operand &destination,
                             const Operand &source, bool pre_gfx12) {
@@ -389,10 +389,11 @@ inline void execute_dpp_sfu(const Inst &inst, Wavefront &wave, FloatUnary32Funct
     modifiers |= ((inst.dpp_modifiers_.absolute & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
                  ((inst.dpp_modifiers_.negate & 1) ? RJ_ARITH_ALU_NEG_A : 0u);
   }
-  const uint64_t flags =
-      (Bits == 16 ? float16_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12)
-                  : float32_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12)) &
-      ~RJ_ARITH_FP_ROUND_MASK;
+  uint64_t flags = Bits == 16 ? float16_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12)
+                              : float32_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12);
+  if constexpr (!GuestRounding) {
+    flags &= ~RJ_ARITH_FP_ROUND_MASK;
+  }
   const uint8_t source_bytes = Bits == 32 ? 0xf : modifiers & RJ_ARITH_ALU_HIGH_A ? 0xc : 3;
   const uint8_t dest_bytes = Bits == 32 ? 0xf : modifiers & RJ_ARITH_ALU_HIGH_D ? 0xc : 3;
   RegisterAccess registers(wave);
@@ -713,60 +714,56 @@ inline void execute_packed_rtz_sdwa(Inst &inst, Wavefront &wave, FloatBinary32Fu
   wave.raise_alu_causes(causes);
 }
 
-// Numeric DPP operations preserve raw EXEC for source availability. Input
-// register observations use the routed source footprint and the original RHS.
+// Use the original EXEC for routing and retain the ordinary non-routed source observations.
 template <bool MaskUniformRhs = false, typename Inst>
-inline bool try_numeric_dpp_float_binary(const Inst &inst, Wavefront &wave,
-                                         FloatBinary32Function wave32, FloatBinary64Function wave64,
-                                         const Operand &destination, const Operand &lhs,
-                                         const Operand &rhs, bool rdna3) {
-  const uint64_t policy = wave.cu().arithmetic_flags();
-  if ((policy & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      inst.inst_.src0 == SRC_SDWA) {
-    return false;
+inline void execute_dpp_binary_f32(const Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
+                                   FloatBinary64Function wave64, const Operand &destination,
+                                   const Operand &lhs, const Operand &rhs, bool pre_gfx12) {
+  const uint64_t exec = wave.exec();
+  if (!exec) {
+    return;
   }
-  if (!wave.exec()) {
-    return true;
-  }
-  const auto dpp = decode_native_dpp(inst, wave);
-  uint64_t modifiers = dpp.descriptor;
-  uint32_t absolute;
-  uint32_t negate;
-  if constexpr (requires {
-                  inst.inst_.abs;
-                  inst.inst_.omod;
-                }) {
-    absolute = inst.inst_.abs;
-    negate = inst.inst_.neg;
-    modifiers |= uint64_t{inst.inst_.omod} * RJ_ARITH_ALU_OMOD_2 |
+  const auto route = decode_native_dpp(inst, wave);
+  uint64_t modifiers = route.descriptor;
+  if constexpr (requires { inst.inst_.omod; }) {
+    modifiers |= ((inst.inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
+                 ((inst.inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |
+                 ((inst.inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
+                 ((inst.inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |
+                 (uint64_t{inst.inst_.omod} * RJ_ARITH_ALU_OMOD_2) |
                  (inst.inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   } else {
-    absolute = inst.dpp_modifiers_.absolute;
-    negate = inst.dpp_modifiers_.negate;
+    modifiers |= ((inst.dpp_modifiers_.absolute & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
+                 ((inst.dpp_modifiers_.absolute & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |
+                 ((inst.dpp_modifiers_.negate & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
+                 ((inst.dpp_modifiers_.negate & 2) ? RJ_ARITH_ALU_NEG_B : 0u);
   }
-  modifiers |= (absolute & 3u) * RJ_ARITH_ALU_ABS_A | (negate & 3u) * RJ_ARITH_ALU_NEG_A;
+  const uint64_t flags = float32_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12);
   RegisterAccess registers(wave);
-  VectorInput32 a(registers, wave, lhs, dpp.source_mask);
+  VectorInput32 a(registers, wave, lhs, route.source_mask);
   // GFX1150 ADD resolves a uniform RHS only when a result lane participates.
   // Its VGPR RHS still observes the original EXEC, including suppressed rows.
-  uint64_t rhs_lanes = wave.exec();
+  uint64_t rhs_lanes = exec;
   if constexpr (MaskUniformRhs) {
-    if (!dpp.write_mask && !rhs.decoded_vgpr()) {
+    if (!route.write_mask && !rhs.decoded_vgpr()) {
       rhs_lanes = 0;
     }
   }
   VectorInput32 b(registers, wave, rhs, rhs_lanes);
-  const uint64_t flags = float32_flags(wave, policy, rdna3);
-  const uint64_t stores = dpp.write_mask & wave.vgpr_write_mask();
-  write_vector32_result(
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  uint32_t causes = 0;
+  const bool success = write_vector32_result(
       wave, registers, destination, stores,
       [&](uint32_t *const *d, uint64_t) {
         return wave.wf_size() == 32
-                   ? wave32(flags, uint32_t(wave.exec()), modifiers, d, &a.data, &b.data, nullptr)
-                   : wave64(flags, wave.exec(), modifiers, d, &a.data, &b.data, nullptr);
+                   ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &b.data, &causes)
+                   : wave64(flags, exec, modifiers, d, &a.data, &b.data, &causes);
       },
-      /*allow_direct=*/stores == dpp.write_mask);
-  return true;
+      /*allow_direct=*/stores == route.write_mask);
+  if (success) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
 }
 
 // Execute binary arithmetic and let the library compute optional FP causes.
@@ -1284,10 +1281,11 @@ inline void execute_float_binary16_sdwa(Inst &inst, Wavefront &wave, FloatBinary
   wave.raise_alu_causes(causes);
 }
 
-// Read A at the physical DPP source lanes, and B/C only at lanes where the
-// operation executes. rj-arith receives original EXEC and owns the route.
-template <bool Half, typename Inst, typename Narrow, typename Wide, typename... Third>
-inline void execute_dpp_ldexp_or_fixup(const Inst &inst, Wavefront &wave, Narrow wave32,
+// Read the physical DPP source lanes. Arithmetic observes unpermuted sources under EXEC;
+// LDEXP and FIXUP acquire them only for participating result lanes.
+template <bool Half, bool Arithmetic, bool Accumulate, bool Silent = false, typename Inst,
+          typename Narrow, typename Wide, typename... Third>
+inline void execute_dpp_float_operands(const Inst &inst, Wavefront &wave, Narrow wave32,
                                        Wide wave64, bool pre_gfx12, const Operand &destination,
                                        const Operand &lhs, const Operand &rhs,
                                        const Third &...third) {
@@ -1300,17 +1298,21 @@ inline void execute_dpp_ldexp_or_fixup(const Inst &inst, Wavefront &wave, Narrow
   uint64_t modifiers = route.descriptor;
   if constexpr (requires { inst.inst_.omod; }) {
     // LDEXP's B is a signed exponent. FIXUP's A, B and C are floating inputs.
-    constexpr unsigned sources = sizeof...(Third) ? 7 : 1;
+    constexpr unsigned sources = Accumulate ? 3 : sizeof...(Third) ? 7 : Arithmetic ? 3 : 1;
     modifiers |= (inst.inst_.neg & sources) * RJ_ARITH_ALU_NEG_A |
                  (inst.inst_.abs & sources) * RJ_ARITH_ALU_ABS_A |
                  uint64_t(inst.inst_.omod) * RJ_ARITH_ALU_OMOD_2 |
                  (inst.inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
     if constexpr (Half) {
-      modifiers |= uint64_t(vop3_opsel(inst.inst_)) * RJ_ARITH_ALU_HIGH_A;
+      modifiers |= uint64_t(vop3_opsel(inst.inst_) & (Accumulate ? 11 : 15)) * RJ_ARITH_ALU_HIGH_A;
+      if constexpr (Accumulate) {
+        modifiers |= (modifiers & RJ_ARITH_ALU_HIGH_D) >> 1;
+      }
     }
   } else {
-    modifiers |= (inst.dpp_modifiers_.negate & 1) * RJ_ARITH_ALU_NEG_A |
-                 (inst.dpp_modifiers_.absolute & 1) * RJ_ARITH_ALU_ABS_A;
+    constexpr unsigned sources = Arithmetic ? 3 : 1;
+    modifiers |= (inst.dpp_modifiers_.negate & sources) * RJ_ARITH_ALU_NEG_A |
+                 (inst.dpp_modifiers_.absolute & sources) * RJ_ARITH_ALU_ABS_A;
   }
   const auto bytes = [&](uint32_t high) -> uint8_t {
     return Half ? (modifiers & high ? 0xc : 3) : 0xf;
@@ -1320,27 +1322,97 @@ inline void execute_dpp_ldexp_or_fixup(const Inst &inst, Wavefront &wave, Narrow
   const uint64_t writes = route.write_mask & wave.vgpr_write_mask();
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, lhs, route.source_mask, bytes(RJ_ARITH_ALU_HIGH_A));
-  VectorInput32 b(registers, wave, rhs, route.write_mask, bytes(RJ_ARITH_ALU_HIGH_B));
+  const uint64_t other_lanes = Arithmetic ? exec : route.write_mask;
+  VectorInput32 b(registers, wave, rhs, other_lanes, bytes(RJ_ARITH_ALU_HIGH_B));
   uint32_t causes = 0;
   auto execute = [&](auto... extra) {
     return !wave.instruction_execution_failed() &&
            write_vector32_result(
                wave, registers, destination, writes,
                [&](uint32_t *const *dest, uint64_t) {
-                 return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers, dest,
-                                                      &a.data, &b.data, extra..., &causes)
-                                             : wave64(flags, exec, modifiers, dest, &a.data,
-                                                      &b.data, extra..., &causes);
+                 if constexpr (Silent) {
+                   return wave.wf_size() == 32
+                              ? wave32(flags, uint32_t(exec), modifiers, dest, &a.data, &b.data,
+                                       extra...)
+                              : wave64(flags, exec, modifiers, dest, &a.data, &b.data, extra...);
+                 } else {
+                   return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers, dest,
+                                                        &a.data, &b.data, extra..., &causes)
+                                               : wave64(flags, exec, modifiers, dest, &a.data,
+                                                        &b.data, extra..., &causes);
+                 }
                },
                /*allow_direct=*/!Half && writes == route.write_mask, bytes(RJ_ARITH_ALU_HIGH_D));
   };
   bool success;
   if constexpr (sizeof...(Third)) {
-    VectorInput32 c(registers, wave, third..., route.write_mask, bytes(RJ_ARITH_ALU_HIGH_C));
+    VectorInput32 c(registers, wave, third..., other_lanes, bytes(RJ_ARITH_ALU_HIGH_C));
     success = execute(&c.data);
   } else {
     success = execute();
   }
+  if (success && !Silent) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
+}
+
+// LDEXP's B is a signed exponent, and FIXUP's B/C are read only for participating result lanes.
+template <bool Half, typename Inst, typename Narrow, typename Wide, typename... Third>
+inline void execute_dpp_ldexp_or_fixup(const Inst &inst, Wavefront &wave, Narrow wave32,
+                                       Wide wave64, bool pre_gfx12, const Operand &destination,
+                                       const Operand &lhs, const Operand &rhs,
+                                       const Third &...third) {
+  execute_dpp_float_operands<Half, false, false>(inst, wave, wave32, wave64, pre_gfx12, destination,
+                                                 lhs, rhs, third...);
+}
+
+template <bool SplitSource, typename Inst>
+inline void execute_dpp_packed_fmac(const Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
+                                    FloatBinary64Function wave64, bool pre_gfx12,
+                                    const Operand &destination, const Operand &lhs,
+                                    const Operand &rhs) {
+  const uint64_t exec = wave.exec();
+  if (!exec) {
+    return;
+  }
+  const auto route = decode_native_dpp(inst, wave);
+  const uint64_t mode = route.descriptor | (inst.dpp_modifiers_.negate & 3) * RJ_ARITH_ALU_NEG_A |
+                        (inst.dpp_modifiers_.absolute & 3) * RJ_ARITH_ALU_ABS_A;
+  RegisterAccess registers(wave);
+  VectorInput32 routed(registers, wave, lhs, route.source_mask, SplitSource ? 0xc : 0xf);
+  const uint32_t *source = routed.data;
+  std::array<uint32_t, 64> original{};
+  if constexpr (SplitSource) {
+    // GFX11 and newer route only A.hi. A.lo stays at each participating destination lane.
+    VectorInput32 low(registers, wave, lhs, route.write_mask, 3);
+    for (uint64_t lanes = route.write_mask | route.source_mask; lanes; lanes &= lanes - 1) {
+      const unsigned lane = std::countr_zero(lanes);
+      if ((route.write_mask >> lane) & 1) {
+        original[lane] = low.data[lane] & 0xffffu;
+      }
+      if ((route.source_mask >> lane) & 1) {
+        original[lane] |= routed.data[lane] & 0xffff0000u;
+      }
+    }
+    source = original.data();
+  }
+  VectorInput32 b(registers, wave, rhs, exec);
+  VectorInput32 c(registers, wave, destination, exec);
+  const uint64_t writes = route.write_mask & wave.vgpr_write_mask();
+  const uint64_t flags = float16_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12);
+  uint32_t causes = 0;
+  const bool success =
+      !wave.instruction_execution_failed() &&
+      write_vector32_result(
+          wave, registers, destination, writes,
+          [&](uint32_t *const *d, uint64_t) {
+            std::copy_n(c.data, wave.wf_size(), d[0]);
+            return wave.wf_size() == 32
+                       ? wave32(flags, uint32_t(exec), mode, d, &source, &b.data, &causes)
+                       : wave64(flags, exec, mode, d, &source, &b.data, &causes);
+          },
+          /*allow_direct=*/false);
   if (success) {
     wave.set_trapsts(wave.trapsts() | causes);
     wave.raise_alu_causes(causes);
@@ -1634,7 +1706,7 @@ inline void execute_exponent_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Funct
   }
 }
 
-template <typename Inst>
+template <bool PublishCauses = false, typename Inst>
 inline void execute_float_unary_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
                                      FloatUnary64Function wave64, uint64_t flags,
                                      const Operand &destination, const Operand &source) {
@@ -1661,6 +1733,12 @@ inline void execute_float_unary_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
   for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
     if (exec_mask >> lane & 1) {
       sdwa::write_lane(inst, wave, destination, lane, result[lane]);
+    }
+  }
+  if constexpr (PublishCauses) {
+    if (!wave.instruction_execution_failed() && causes) {
+      wave.set_trapsts(wave.trapsts() | causes);
+      wave.raise_alu_causes(causes);
     }
   }
 }

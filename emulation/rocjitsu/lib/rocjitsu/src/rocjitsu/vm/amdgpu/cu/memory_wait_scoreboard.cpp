@@ -1070,7 +1070,19 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
        operation == Operation::V_SUBREV_NC_U32 || operation == Operation::V_SUBREV_CO_CI_U32) &&
       (wf.cu().arch() == rocjitsu::IsaFamily::Rdna3 ||
        wf.cu().arch() == rocjitsu::IsaFamily::Rdna4);
-  const Operand *routed_source = reverse_dpp ? inst.src_operand(1) : modifiers.src0;
+  const bool split_packed_dpp = (modifiers.dpp || modifiers.dpp8) &&
+                                operation == Operation::V_PK_FMAC_F16 &&
+                                (wf.cu().arch() == rocjitsu::IsaFamily::Rdna3 ||
+                                 wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5 ||
+                                 wf.cu().arch() == rocjitsu::IsaFamily::Rdna4);
+  const bool packed_accumulate_dpp =
+      split_packed_dpp ||
+      ((modifiers.dpp || modifiers.dpp8) && operation == Operation::V_PK_FMAC_F16 &&
+       (wf.cu().arch() == rocjitsu::IsaFamily::Rdna1 ||
+        wf.cu().arch() == rocjitsu::IsaFamily::Rdna2));
+  // The compact packed accumulator is an implicit source before the encoded A and B.
+  const Operand *routed_source =
+      (reverse_dpp || packed_accumulate_dpp) ? inst.src_operand(1) : modifiers.src0;
   // Floating DOT4 and the native-DPP LDEXP/DIV_FIXUP routes (execute_dpp_ldexp_or_fixup)
   // filter their non-routed source observations with their destinations.
   const bool native_dpp_ldexp_or_fixup =
@@ -1538,6 +1550,11 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     }
     auto reg = resolve(*op, write);
     if (!reg || reg->cls == RegClass::ACC_VGPR) {
+      return;
+    }
+    if (!write && split_packed_dpp && op == routed_source) {
+      access(*reg, destination_lanes, 0x3, false);
+      access(*reg, src0_lanes, 0xc, false);
       return;
     }
     // gfx1201 DPP8/DPP16 SUBREV substitutes zero for a scalar/inline SRC1.

@@ -12988,9 +12988,13 @@ TEST(SdwaOutputScalingTest, HonorsFormatModesAndDestinationPlacement) {
         ValueCase{architecture.add_f16, false, true, 0x3c00u, 0x3c00u, 1, 2u << 4, 0x4400u},
         ValueCase{architecture.add_f16, false, true, 0x3c00u, 0x3c00u, 1, 0, 0x4400beefu,
                   amdgpu::sdwa::WORD_1},
-        // The qualified gfx950 model rounds the overflowing sum before scaling.
+        // The qualified gfx950 and GFX10 models round the overflowing sum before scaling.
         ValueCase{architecture.add_f16, false, true, 0x7bffu, 0x7bffu, 3, 0,
-                  architecture.arch == rocjitsu::IsaFamily::Cdna4 ? 0x7c00u : 0x7bffu},
+                  architecture.arch == rocjitsu::IsaFamily::Cdna4 ||
+                          architecture.arch == rocjitsu::IsaFamily::Rdna1 ||
+                          architecture.arch == rocjitsu::IsaFamily::Rdna2
+                      ? 0x7c00u
+                      : 0x7bffu},
         ValueCase{architecture.mul_f16, false, true, 0x0400u, 0x3800u, 2, 0, 0u},
         ValueCase{architecture.mul_f16, false, true, 0x0400u, 0x3c00u, 3, 0, 0},
         ValueCase{architecture.mul_f16, false, true, 0x8000u, 0x3c00u, 1, 0, 0},
