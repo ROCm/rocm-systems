@@ -2698,6 +2698,8 @@ def run_test(
 
         if not result.success and not fail_on_pass:
             short_msg = fail_message or f"{runner_type} test failed"
+            if result.exit_description:
+                short_msg = f"{short_msg}: {result.exit_description}"
             if skip_on_error:
                 pytest.skip(short_msg)
             else:
