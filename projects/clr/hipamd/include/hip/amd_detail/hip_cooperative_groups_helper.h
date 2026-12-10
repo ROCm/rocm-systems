@@ -250,7 +250,25 @@ __CG_STATIC_QUALIFIER__ bool is_valid() { return true; }
 
 __CG_STATIC_QUALIFIER__ void sync() {
   wait_async_copies();
-  __syncthreads();
+  // On architectures where s_barrier_signal/s_barrier_wait are available
+  // (e.g. gfx1201), barrier_arrive() and barrier_wait() emit those split
+  // instructions instead of the monolithic s_barrier lowered by __syncthreads().
+  // Using __syncthreads() here would make sync() cheaper than arrive+wait on
+  // the same hardware, which breaks the vs_hoisted comparison in benchmarks and
+  // means user code that migrates from sync() to arrive/wait sees a spurious
+  // regression.  Use the same instruction sequence as barrier_arrive/wait so
+  // the two paths have identical cost.
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_s_barrier_signal) &&
+      __builtin_amdgcn_is_invocable(__builtin_amdgcn_s_barrier_wait)) {
+    if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_fence))
+      __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
+    __builtin_amdgcn_s_barrier_signal(-1);
+    __builtin_amdgcn_s_barrier_wait(-1);
+    if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_fence))
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
+  } else {
+    __syncthreads();
+  }
 }
 
 __CG_STATIC_QUALIFIER__ dim3 block_dim() {
