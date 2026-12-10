@@ -29,10 +29,10 @@ TEST(OlderAccumulatorTransfers, BanksAndMasks) {
     ScopedIsaExecutionBackend backend(arch == rocjitsu::IsaFamily::Cdna1
                                           ? &cdna1::execution_backend()
                                           : &cdna2::execution_backend());
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+    {
       ComputeUnitCore::Config config{};
       config.arch = arch;
-      config.arithmetic = {semantics};
+      config.arithmetic = {ArithmeticSemantics::Loose};
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 256;

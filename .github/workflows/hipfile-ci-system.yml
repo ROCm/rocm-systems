@@ -1,4 +1,4 @@
-name: hipfile-system-tests
+name: "hipFile system tests"
 run-name: Run hipFile system tests
 
 env:

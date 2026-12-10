@@ -457,8 +457,8 @@ TEST(GinTypeListTest, EmptyGinTypeCountsAsUnset) {
 }
 
 // Which communicators keep Anvil SDMA next to PROXY (gin_anvil_reach.h): every
-// single-host communicator, and across hosts only a fabric pod within Anvil's
-// peer table size whose ranks all opted in. MI300X and MI350 never form a pod:
+// single-host communicator, and across hosts only a fabric pod of at most
+// kGinAnvilMaxRanks ranks that all opted in. MI300X and MI350 never form a pod:
 // ginAnvilFabricMemCapable needs gfx1250 with MNNVL. MNNVL is set per rank, so
 // a rank outside the pod (fabricMem false) still takes the vote its peers take
 // and votes no; otherwise they would wait for it in the allgather.
@@ -522,8 +522,9 @@ INSTANTIATE_TEST_SUITE_P(
         AnvilReachCase{"FabricPod", 2, 8, true, true, true, true, 1},
         AnvilReachCase{"FabricPodOnlyPeersOptIn", 2, 8, true, false, true, false, 1},
         AnvilReachCase{"FabricPodOnlyThisRankOptIn", 2, 8, true, true, false, false, 1},
-        AnvilReachCase{"FabricPodAtRankCap", 4, kGinAnvilIpcMaxRanks, true, true, true, true, 1},
-        AnvilReachCase{"FabricPodAboveRankCap", 4, kGinAnvilIpcMaxRanks + 1, true, true, true, false, 0},
+        AnvilReachCase{"FabricPod8P32G", 8, 32, true, true, true, true, 1},
+        AnvilReachCase{"FabricPodAtRankCap", 4, kGinAnvilMaxRanks, true, true, true, true, 1},
+        AnvilReachCase{"FabricPodAboveRankCap", 4, kGinAnvilMaxRanks + 1, true, true, true, false, 0},
         AnvilReachCase{"FabricPodRailConnected", 2, 8, true, true, true, false, 0, false},
         AnvilReachCase{"SingleHostRailConnected", 1, 4, true, true, true, true, 0, false}),
     [](const ::testing::TestParamInfo<AnvilReachCase>& info) { return std::string(info.param.name); });

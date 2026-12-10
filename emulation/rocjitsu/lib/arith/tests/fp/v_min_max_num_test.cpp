@@ -27,16 +27,14 @@ TEST(FpMinNumF16W64, Arithmetic) {
 TEST(FpMinNumF32W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 32, 2>(
       rj_arith_v_min_num_f32_w32,
-      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); },
-      /*compatibility_status=*/true);
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinNumF32W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 64, 2>(
       rj_arith_v_min_num_f32_w64,
-      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); },
-      /*compatibility_status=*/true);
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
@@ -71,16 +69,14 @@ TEST(FpMaxNumF16W64, Arithmetic) {
 TEST(FpMaxNumF32W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 32, 2>(
       rj_arith_v_max_num_f32_w32,
-      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); },
-      /*compatibility_status=*/true);
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaxNumF32W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 64, 2>(
       rj_arith_v_max_num_f32_w64,
-      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); },
-      /*compatibility_status=*/true);
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
@@ -97,7 +93,6 @@ TEST(FpMaxNumF64W64, Arithmetic) {
       [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
-// gfx1250 shares selection arithmetic while keeping Compatibility status unused.
 TEST(FpMinNumF32Gfx1250, Arithmetic) {
   auto reference = [](double x, double y) {
     return rocjitsu::arith::test::select_fp(x, y, false, false);
@@ -106,7 +101,6 @@ TEST(FpMinNumF32Gfx1250, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 64, 2>(rj_arith_v_min_num_f32_w64_gfx1250, reference);
 }
 
-// gfx1250 shares selection arithmetic while keeping Compatibility status unused.
 TEST(FpMaxNumF32Gfx1250, Arithmetic) {
   auto reference = [](double x, double y) {
     return rocjitsu::arith::test::select_fp(x, y, true, false);
