@@ -42,8 +42,13 @@ enum class ServerSignalAction {
 /// function to its guest as a real PCI device. The config must contain one
 /// local GPU; use the socket-list overload for a multi-GPU node. The GPU
 /// dispatches as wide as the config resolves, as it would in launch mode.
+///
+/// @p experimental_message_stores turns on
+/// @ref VfioDeviceHost::enable_message_stores for the function. It is refused
+/// for a node of more than one function.
 int run_vfio_server(const std::string &config_path, const std::string &socket_path,
-                    int ready_fd = -1, bool trace_fabric_effects = false);
+                    int ready_fd = -1, bool trace_fabric_effects = false,
+                    bool experimental_message_stores = false);
 
 /// @brief Serve every local GPU in one node through its own PCI function.
 /// @param[in] config_path Simulation config describing the local GPU node.
@@ -64,7 +69,8 @@ int run_vfio_server(const std::string &config_path, const std::string &socket_pa
 /// serialized memory access were measured several times slower than serial
 /// dispatch. A config that sets a width above one is told so in a warning.
 int run_vfio_server(const std::string &config_path, const std::vector<std::string> &socket_paths,
-                    int ready_fd = -1, bool trace_fabric_effects = false);
+                    int ready_fd = -1, bool trace_fabric_effects = false,
+                    bool experimental_message_stores = false);
 
 /// @brief Run the server and request a simulation failure after readiness.
 /// @details Test-only entry point for proving that an engine failure after the

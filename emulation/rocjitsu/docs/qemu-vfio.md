@@ -82,6 +82,33 @@ IOVA is denied rather than reinterpreted as ordinary guest RAM. GPU peer
 effects cross the modeled local fabric. Ordinary guest RAM uses its usual
 descriptor-backed VFIO-user DMA map and never routes through the GPU fabric.
 
+A function served on its own has no node to decode a descriptorless map
+against. There the map can only name a device another process or QEMU itself
+emulates, such as an NVMe controller or a NIC, announced by a QEMU built with
+`vfio-user-pci.x-peer-mmio=on`. The host does not map such a window, and by
+default every access to it is a fault.
+
+Started with `--vfio-experimental-message-stores`, the host sends a naturally
+aligned store of one, two, four or eight bytes that lies inside such a window
+to the client as `VFIO_USER_DMA_WRITE`, which QEMU performs as an MMIO access,
+so a GPU kernel can ring that device's doorbell. Longer or unaligned transfers
+and all reads of such a window stay faults. The option needs exactly one
+`--vfio-socket`: a function served in a group does not take this path, and
+what its target grants refuse stays refused.
+
+The option is experimental because the store and its reply travel on the
+socket the client sends its own commands on. Separating the two is what the
+protocol's `twin_socket` capability is for, and QEMU's client does not
+negotiate it. If a client command, such as a PCI config read, reaches the
+server while it waits for the reply, the server reads that command in place of
+the reply. The store is then reported as a fault and the connection does not
+recover; the server logs `the client refused a 4-byte store ... Protocol
+error` and QEMU logs `unexpected reply`. QEMU performs the write before it
+replies, so a store reported as a fault may already have reached the device.
+This needs no second queue or second kernel: one GPU kernel ringing a doorbell
+while the guest touches the GPU's own registers is enough. Treat any run with
+the option on as able to end this way.
+
 A former nonstandard peer transport is removed from the active source and
 launch path. Runs that depended on it are historical controls, not evidence
 for the current stock-transport gate. The peer endpoint does not advertise

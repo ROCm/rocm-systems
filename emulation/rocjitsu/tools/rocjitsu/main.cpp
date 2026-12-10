@@ -1265,6 +1265,14 @@ void print_usage() {
          "                    means -object\n"
          "                    memory-backend-memfd,id=mem,size=<N>,share=on together\n"
          "                    with -machine memory-backend=mem.\n"
+         "  --vfio-experimental-message-stores\n"
+         "                    With a single --vfio-socket, send a register-width store\n"
+         "                    to a DMA window the VMM announced without a descriptor as\n"
+         "                    a vfio-user message, so a GPU kernel can ring another\n"
+         "                    device's doorbell. Experimental: until the VMM negotiates\n"
+         "                    twin_socket a store can cross one of the VMM's own\n"
+         "                    commands, which reports a fault for a store that may have\n"
+         "                    been performed and ends the connection.\n"
          "  --thread-budget-table\n"
          "                    Print engine / dispatch allocations without running a VM\n"
          "  --check-vfio-user Report whether this binary includes VFIO-user support\n"
@@ -1450,6 +1458,7 @@ int main(int argc, char *argv[]) {
   bool daemon_mode = flags.daemon->value();
   const bool attach_mode = !attach_target_name.empty();
   const bool fabric_effect_trace = flags.fabric_effect_trace->value();
+  const bool vfio_message_stores = flags.vfio_experimental_message_stores->value();
   const bool clear_env_vars = flags.clear_env_vars->value();
   const bool gdb = flags.gdb->value();
   std::vector<std::string> app_args = parsed.value().positional;
@@ -1470,6 +1479,12 @@ int main(int argc, char *argv[]) {
 
   if (fabric_effect_trace && (attach_mode || (!daemon_mode && vfio_sockets.empty()))) {
     std::cerr << "rocjitsu: --fabric-effect-trace requires daemon or VFIO server mode\n";
+    return 1;
+  }
+
+  if (vfio_message_stores && vfio_sockets.size() != 1) {
+    std::cerr << "rocjitsu: --vfio-experimental-message-stores requires exactly one "
+                 "--vfio-socket\n";
     return 1;
   }
 
@@ -1717,8 +1732,8 @@ int main(int argc, char *argv[]) {
     if (!write_config_for_this_launch())
       return 1;
 #if defined(RJ_ENABLE_VFIO_USER)
-    const int status =
-        rocjitsu::run_vfio_server(abs_config, vfio_sockets, vfio_ready_fd, fabric_effect_trace);
+    const int status = rocjitsu::run_vfio_server(abs_config, vfio_sockets, vfio_ready_fd,
+                                                 fabric_effect_trace, vfio_message_stores);
     cleanup_runtime_files(invocation_runtime_dir);
     return status;
 #else

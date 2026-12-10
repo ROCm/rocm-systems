@@ -155,6 +155,23 @@ public:
   [[nodiscard]] bool enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
                                           uint32_t gpu_id = 0, PeerMemoryFabric *fabric = nullptr);
 
+  /// @brief Let this host send a register store to the client as a message.
+  /// @details Experimental and off by default. With it, a naturally aligned
+  /// store of one, two, four or eight bytes to a window the client announced
+  /// without a descriptor is sent as VFIO_USER_DMA_WRITE, which is how a
+  /// device rings the doorbell of a controller the client emulates.
+  ///
+  /// It is opt-in because that command and its reply travel on the socket the
+  /// client sends its own commands on. Until a client negotiates twin_socket,
+  /// a client command that crosses the store is read in place of the reply:
+  /// the store is then reported as a fault although the client may already
+  /// have performed it, and the connection does not recover.
+  ///
+  /// Call before @ref build. Only a standalone host can enable it.
+  /// @retval true Enabled.
+  /// @retval false The host is already built or is bound to target grants.
+  [[nodiscard]] bool enable_message_stores();
+
   /// Check the installed fabric route before admitting a descriptorless peer map.
   [[nodiscard]] bool can_route_peer(uint32_t owner_gpu_id) const;
 
@@ -390,6 +407,9 @@ private:
   /// neither be isolated from the first nor given clean state; refusing to serve
   /// one is honest, where quietly reattaching is not.
   bool single_client_ = false;
+
+  /// @brief Whether @ref enable_message_stores was called. Fixed once built.
+  bool message_stores_ = false;
 
   /// @brief The windows the client has shared, with the host address of each
   ///        one a copy may reach directly.

@@ -2065,6 +2065,7 @@ if(ROCJITSU_ENABLE_VFIO)
             vmm/bus_plan_test.cpp
             vmm/guest_region_map_test.cpp
             vmm/vfio_device_host_gate_test.cpp
+            vmm/vfio_device_host_message_store_test.cpp
             vmm/vfio_server_dispatch_test.cpp
     )
     target_link_libraries(
