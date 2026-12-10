@@ -537,34 +537,36 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
                         .origin = AccessOrigin::DirectToLds});
     return Result::success();
   }
-  if (arch == IsaFamily::Cdna5 && operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS) {
+  const bool tensor_store = operation == amdgpu::Operation::TENSOR_STORE_FROM_LDS;
+  if (arch == IsaFamily::Cdna5 &&
+      (tensor_store || operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS)) {
     if (instruction.size() != sizeof(cdna5::VimageMachineInst))
       return reject_instruction(error, InputErrorCode::UnsupportedAccess,
-                                "tensor load requires a three-dword VIMAGE", offset);
+                                "tensor transfer requires a three-dword VIMAGE", offset);
     const uint32_t *words = instruction.raw_encoding();
-    // The bounded VIMAGE form uses D0 and D1 and two null optional groups.
-    const uint8_t d0 = instruction.src_operand(0)->encoding_value();
-    const uint8_t d1 = instruction.src_operand(1)->encoding_value();
-    constexpr uint8_t null = amdgpu::kModernNullSelector;
-    const std::array<uint32_t, 3> expected =
-        cdna5::build_vimage(cdna5::kTensorLoadToLdsVimage, {.dim = 1,
-                                                            .dmask = 1,
-                                                            .vaddr4 = null,
-                                                            .vaddr0 = d0,
-                                                            .vaddr1 = d1,
-                                                            .vaddr2 = null,
-                                                            .vaddr3 = null});
-    if (std::memcmp(words, expected.data(), sizeof(cdna5::VimageMachineInst)) != 0 ||
-        d0 + 4u > allocated_sgprs || d1 + 8u > allocated_sgprs)
+    cdna5::VimageMachineInst issue{};
+    std::memcpy(&issue, words, sizeof(issue));
+    const uint8_t d0 = issue.vaddr0;
+    const uint8_t d1 = issue.vaddr1;
+    const uint8_t d2 = issue.vaddr2;
+    const uint8_t d3 = issue.vaddr3;
+    const AccessOrigin origin =
+        tensor_store ? AccessOrigin::TensorFromLds : AccessOrigin::TensorToLds;
+    const auto expected = tensor_issue(origin, d0, d1, d2, d3);
+    if (std::memcmp(words, expected.data(), sizeof(issue)) != 0 ||
+        !valid_tensor_groups(d0, d1, d2, d3, allocated_sgprs))
       return reject_instruction(error, InputErrorCode::UnsupportedAccess,
-                                "tensor load requires ordinary D0/D1 and null D2/D3", offset);
+                                "tensor transfer requires valid descriptor register groups",
+                                offset);
     accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
                         .original_offset = offset,
-                        .kind = AccessKind::Write,
+                        .kind = tensor_store ? AccessKind::Read : AccessKind::Write,
                         .guest_size = 12,
                         .tensor_d0 = d0,
                         .tensor_d1 = d1,
-                        .origin = AccessOrigin::TensorToLds});
+                        .tensor_d2 = d2,
+                        .tensor_d3 = d3,
+                        .origin = origin});
     return Result::success();
   }
   if (arch == IsaFamily::Cdna5 && (operation == amdgpu::Operation::S_WAIT_ASYNCCNT ||
@@ -986,7 +988,8 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
       if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0 ||
           direct_lds_width(instruction, program.target->arch) != 0 ||
           async_transfer_width(instruction) != 0 ||
-          operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS) {
+          operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS ||
+          operation == amdgpu::Operation::TENSOR_STORE_FROM_LDS) {
         access_offsets.emplace(instruction.src_loc(), instruction.size());
       }
     }

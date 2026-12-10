@@ -111,9 +111,7 @@ CONVERSION_ARCH_SUFFIX = {
     'rdna2': '_gfx10',
 }
 
-# Architecture suffix of the FP64 FMA entry points. RDNA2 has no capture yet,
-# so it calls the loose-only _gfx10 entry; RDNA3, RDNA3.5, RDNA4, CDNA3, and CDNA4
-# accept bit-exact semantics.
+# RDNA1 and RDNA2 retain separate legacy entry points for loose numeric modes.
 FMA64_ARCH_SUFFIX = {
     'rdna2': '_gfx10',
     'rdna3': '',
@@ -124,7 +122,7 @@ FMA64_ARCH_SUFFIX = {
     'cdna5': '_gfx1250',
     'cdna1': '_gfx950',
     'cdna2': '_gfx950',
-    'rdna1': '_gfx950',
+    'rdna1': '_gfx1010',
 }
 
 CONVERSION16_NAMES = {
@@ -447,6 +445,34 @@ def routes_native_dpp(arch: str, mnemonic: str) -> bool:
     )
 
 
+RDNA_NATIVE_ARITHMETIC_DPP_NAMES = {
+    'V_ADD_F32',
+    'V_SUB_F32',
+    'V_SUBREV_F32',
+    'V_MUL_F32',
+    'V_MUL_LEGACY_F32',
+    'V_MAC_F32',
+    'V_FMAC_F32',
+    'V_ADD_F16',
+    'V_SUB_F16',
+    'V_SUBREV_F16',
+    'V_MUL_F16',
+    'V_FMAC_F16',
+    'V_PK_FMAC_F16',
+    'V_FRACT_F32',
+    'V_FRACT_F16',
+}
+
+
+def routes_native_arithmetic_dpp(arch: str, mnemonic: str) -> bool:
+    """Return whether RDNA VOP1/VOP2 DPP16 executes through a native arithmetic handler.
+
+    Like the SFU route, these handlers apply BOUND_CTRL to inactive sources
+    regardless of the profile, so register footprints must use the same predicate.
+    """
+    return arch.startswith('rdna') and mnemonic in RDNA_NATIVE_ARITHMETIC_DPP_NAMES
+
+
 UNARY_F16 = {
     'V_TRUNC_F16',
     'V_CEIL_F16',
@@ -555,6 +581,41 @@ class RjArithBody(str):
     native_dpp: str = ''
     # Optional routing tried before generic DPP staging; it falls through.
     dpp_prefix: str = ''
+
+
+def routes_native_division_dpp(arch: str, mnemonic: str, is_vop3: bool) -> bool:
+    """Whether DPP forms execute through execute_dpp_ldexp_or_fixup.
+
+    Native DPP applies BOUND_CTRL to inactive sources, so the encoding footprint
+    must use the same predicate.
+    """
+    if not arch.startswith('rdna') or mnemonic not in {
+        'V_LDEXP_F16',
+        'V_LDEXP_F32',
+        'V_DIV_FIXUP_F16',
+    }:
+        return False
+    return arch not in ('rdna1', 'rdna2') or (not is_vop3 and mnemonic == 'V_LDEXP_F16')
+
+
+def with_division_dpp(ctx: ExecuteContext, body: str) -> RjArithBody:
+    result = body if isinstance(body, RjArithBody) else RjArithBody(body)
+    mnemonic = ctx.inst.name
+    arch = ctx.arch_name
+    if not routes_native_division_dpp(arch, mnemonic, ctx.is_vop3):
+        return result
+    api = 'rj_arith_' + mnemonic.lower()
+    if arch in ('rdna1', 'rdna2'):
+        api += '_gfx10'
+    elif arch == 'rdna4':
+        api += '_gfx12'
+    half = str(mnemonic.endswith('F16')).lower()
+    result.native_dpp = (
+        f'  amdgpu::arith::execute_dpp_ldexp_or_fixup<{half}>(*this, wf, {wave_api(api, 32)}, '
+        f'{wave_api(api, 64)}, {str(arch != "rdna4").lower()}, '
+        f'{ctx.dst_ops[0]}, {", ".join(ctx.src_ops)});\n'
+    )
+    return result
 
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
@@ -969,10 +1030,12 @@ def gen_float_unary32_fract(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {src[0]}, {str((legacy_fract and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_unary32(ctx: ExecuteContext) -> str | None:
+    if ctx.inst.name == 'V_FRACT_F32' and ctx.arch_name.startswith('rdna'):
+        return rdna_fract_body(ctx)
     if ctx.inst.name == 'V_FRACT_F32' and ctx.arch_name not in (
         'rdna3',
         'rdna3_5',
@@ -1225,6 +1288,11 @@ def gen_float_unary64_fract(ctx: ExecuteContext) -> str | None:
             else '_gfx908' if legacy_fract else ''
         )
     )
+    if mnemonic == 'V_FRACT_F64':
+        if arch in ('rdna1', 'rdna2'):
+            api = 'rj_arith_v_fract_f64_gfx10'
+        elif arch == 'cdna5':
+            api = 'rj_arith_v_fract_f64_gfx1250'
     lines = []
     if legacy_fract and arch == 'cdna5':
         lines += [
@@ -2388,10 +2456,9 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
     if len(dst) != 1 or len(src) != 2:
         return None
     api = 'rj_arith_' + mnemonic.lower()
-    if (arch.startswith('cdna') or arch in OLDER_RADEON_F64) and mnemonic in {
-        'V_ADD_F64',
-        'V_MUL_F64',
-    }:
+    if arch in OLDER_RADEON_F64 and mnemonic in ('V_ADD_F64', 'V_MUL_F64'):
+        api += '_gfx10'
+    elif arch.startswith('cdna') and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}:
         api += (
             '_gfx1250'
             if arch == 'cdna5'
@@ -2420,14 +2487,10 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         if is_vop3
         else ['  const uint64_t modifiers = 0;']
     )
-    if arch in OLDER_SELECTION_ARCHS:
-        # Leave gfx1150 FP64 ADD/MUL (_gfx950) guarded until re-routed off _gfx950.
-        guard = (
-            unqualified_half_guard()
-            if arch == 'rdna3_5' and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}
-            else inherited_half_qualification_guard(arch)
-        )
-        lines = guard + lines
+    if arch in OLDER_SELECTION_ARCHS and not (
+        arch in OLDER_RADEON_F64 and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}
+    ):
+        lines = inherited_half_qualification_guard(arch) + lines
     lines += [
         f'  amdgpu::arith::execute_float_binary64(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
@@ -2510,6 +2573,8 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
             )
         )
     )
+    if ldexp and arch in ('rdna1', 'rdna2', 'cdna5'):
+        suffix = '_gfx1250' if arch == 'cdna5' else '_gfx10'
     api = 'rj_arith_' + mnemonic.lower() + suffix
     wave32 = wave_api(api, 32)
     wave64 = 'nullptr' if arch == 'cdna5' and legacy_preop else wave_api(api, 64)
@@ -2556,14 +2621,15 @@ def gen_older_ldexp32(ctx: ExecuteContext) -> str | None:
     ):
         return None
     # The inherited LDEXP operation ignores source modifiers on its integer exponent.
+    suffix = '_gfx10' if ctx.arch_name.startswith('rdna') else '_gfx942'
     return '\n'.join(
         [
             '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
             '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |',
             '      (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |',
             '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
-            '  amdgpu::arith::execute_float_binary32(wf, rj_arith_v_ldexp_f32_w32_gfx942,',
-            '      rj_arith_v_ldexp_f32_w64_gfx942, wf.cu().arithmetic_flags(), modifiers,',
+            f'  amdgpu::arith::execute_float_binary32(wf, rj_arith_v_ldexp_f32_w32{suffix},',
+            f'      rj_arith_v_ldexp_f32_w64{suffix}, wf.cu().arithmetic_flags(), modifiers,',
             f'      {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {ctx.src_ops[1]},',
             '      /*rdna3=*/true);',
         ]
@@ -2634,6 +2700,8 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         api = 'rj_arith_' + mnemonic.lower() + '_gfx1250'
     if arch in ('cdna3', 'cdna4') and mnemonic == 'V_LDEXP_F32':
         api += '_gfx950' if arch == 'cdna4' else '_gfx942'
+    if arch == 'cdna5' and mnemonic == 'V_LDEXP_F32':
+        api = 'rj_arith_v_ldexp_f32_gfx1250'
     calibrated_cdna4 = arch == 'cdna4' and (
         mnemonic
         in {'V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32', 'V_LDEXP_F32'}
@@ -2674,15 +2742,27 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         ]
         modifiers = 'modifiers'
     if older_legacy_mul:
-        return '\n'.join(
+        if arch in ('rdna1', 'rdna2') and not is_vop3:
+            lines += [
+                '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
+                f'    amdgpu::arith::execute_sdwa_binary32(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                f'        wf.cu().arithmetic_flags(), 0, {dst[0]}, {src[0]}, {src[1]}, true);',
+                '    return;',
+                '  }',
+            ]
+        return rdna_ordinary_arithmetic_body(
+            ctx,
+            api,
             lines
             + [
                 f'  amdgpu::arith::execute_legacy_multiply32(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
                 f'      wf.cu().arithmetic_flags(), {modifiers}, {dst[0]}, {src[0]}, {src[1]});',
-            ]
+            ],
         )
     wave32 = wave_api(api, 32)
     wave64 = wave_api(api, 64)
+    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and mnemonic in ordinary:
+        wave32, wave64 = (wave_api(api + "_gfx10", w) for w in (32, 64))
     controls = f'/*rdna3=*/{str(arch in ("rdna3", "rdna3_5", "cdna1", "cdna3", "cdna4", *OLDER_BINARY_F32)).lower()}'
     helper, receiver = 'execute_float_binary32', 'wf'
     if arch in ('cdna3', 'cdna4') and not is_vop3:
@@ -2707,17 +2787,22 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         f'      {dst[0]}, {src[0]}, {src[1]},',
         f'      {controls});',
     ]
-    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and mnemonic in (
+        'V_MUL_DX9_ZERO_F32',
+        'V_MUL_LEGACY_F32',
+    ):
+        return rdna_ordinary_arithmetic_body(ctx, api, lines)
+    body = RjArithBody(rdna_ordinary_arithmetic_body(ctx, api, lines))
     if arch.startswith('rdna') and mnemonic in ordinary:
-        # Both numeric wave widths accept an instruction descriptor directly.
-        # Mode 3 keeps its separate status-reporting path.
-        rdna3 = str(arch != 'rdna4').lower()
-        uniform_rhs = '<true>' if arch == 'rdna3_5' and mnemonic == 'V_ADD_F32' else ''
-        body.dpp_prefix = (
-            f'  if (amdgpu::arith::try_numeric_dpp_float_binary{uniform_rhs}(*this, wf, '
-            f'{wave_api(api, 32)}, {wave_api(api, 64)}, '
-            f'{dst[0]}, {src[0]}, {src[1]}, {rdna3})) return;\n'
+        native = (
+            'rj_arith_' + mnemonic.lower() + ('_gfx12' if arch == 'rdna4' else '_gfx10')
         )
+        uniform_rhs = '<true>' if arch == 'rdna3_5' and mnemonic == 'V_ADD_F32' else ''
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_binary_f32{uniform_rhs}(*this, wf, {wave_api(native, 32)}, '
+            f'{wave_api(native, 64)}, {dst[0]}, {src[0]}, {src[1]}, {str(arch != "rdna4").lower()});\n'
+        )
+
     return body
 
 
@@ -2767,7 +2852,13 @@ def gen_float_mad32(ctx: ExecuteContext) -> str | None:
         f'      {wave_api(api, 32)},',
         f'      {wave_api(api, 64)}, wf.cu().arithmetic_flags(), {modifiers}, vdst, {a}, {b}, {c}, true);',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if ctx.arch_name == 'rdna1' and name == 'V_MAC_F32' and not ctx.is_vop3:
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_float_operands<false, true, true>(*this, wf, '
+            f'{wave_api(api, 32)}, {wave_api(api, 64)}, true, vdst, {a}, {b}, vdst);\n'
+        )
+    return body
 
 
 def gen_float_fma32(ctx: ExecuteContext) -> str | None:
@@ -2806,6 +2897,10 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         and mnemonic not in CDNA_FP32_ARITHMETIC
     ):
         return None
+    pre_gfx12 = arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and (
+        mnemonic in ('V_FMA_F32', 'V_FMAAK_F32', 'V_FMAMK_F32')
+        or (mnemonic == 'V_FMAC_F32' and not is_vop3)
+    )
     accumulate = mnemonic in ('V_FMAC_F32', 'V_FMAC_DX9_ZERO_F32', 'V_FMAC_LEGACY_F32')
     if len(dst) != 1 or len(src) != (2 if accumulate else 3):
         return None
@@ -2814,11 +2909,13 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
     inputs = src + dst if accumulate else src
     dx9 = 'DX9_ZERO' in mnemonic or mnemonic in GFX10_LEGACY_FMA
     api = 'rj_arith_v_fma' + ('_dx9_zero' if dx9 else '') + '_f32'
-    if arch in ('rdna4', 'cdna5'):
+    if arch == 'cdna5' and not dx9:
+        api += '_gfx1250'
+    elif arch in ('rdna4', 'cdna5'):
         api += '_gfx12'
     lines = (
         unqualified_half_guard()
-        if arch in OLDER_NATIVE_FMA
+        if arch in OLDER_NATIVE_FMA and not pre_gfx12
         else (
             cdna4_qualification_guard(
                 e32_routed=not is_vop3
@@ -2849,6 +2946,24 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         modifiers = 'modifiers'
     wave32 = wave_api(api, 32)
     wave64 = wave_api(api, 64)
+    if pre_gfx12:
+        gfx10_w32, gfx10_w64 = (wave_api(api + '_gfx10', width) for width in (32, 64))
+        if mnemonic == 'V_FMAC_F32' or (is_vop3 and arch in ('rdna3', 'rdna3_5')):
+            # DPP and SDWA retain their separate decoded routes and policy gates.
+            lines += [
+                '  const bool routed = inst_.src0 == amdgpu::SRC_DPP ||',
+                '      amdgpu::dpp::is_src_dpp8(inst_.src0) || inst_.src0 == amdgpu::SRC_SDWA;',
+            ]
+            if arch in ('rdna1', 'rdna2'):
+                lines += [
+                    '  if (routed) {',
+                    *['  ' + line for line in unqualified_half_guard()],
+                    '  }',
+                ]
+            wave32 = f'(routed ? {wave32} : {gfx10_w32})'
+            wave64 = f'(routed ? {wave64} : {gfx10_w64})'
+        else:
+            wave32, wave64 = gfx10_w32, gfx10_w64
     lines += [
         f'  amdgpu::arith::execute_float_fma32<{str(dx9).lower()}>(wf,',
         f'      {wave32},',
@@ -2857,7 +2972,23 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         f'      {dst[0]}, {", ".join(inputs)},',
         f'      {str(arch in OLDER_NATIVE_FMA or arch in ("rdna2", "rdna3", "rdna3_5", "cdna3", "cdna4")).lower()});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody(rdna_ordinary_arithmetic_body(ctx, api, lines))
+    if arch.startswith('rdna') and mnemonic in ('V_FMA_F32', 'V_FMAC_F32'):
+        target = api + '_gfx10' if arch != 'rdna4' else api
+
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_float_operands<false, true, {str(accumulate).lower()}>(*this, wf, '
+            f'{wave_api(target, 32)}, {wave_api(target, 64)}, {str(arch != "rdna4").lower()}, '
+            f'{dst[0]}, {", ".join(inputs)});\n'
+        )
+    if mnemonic == 'V_FMA_DX9_ZERO_F32' and arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        # Fused DX9 has a silent, status-parameterless ABI even for VOP3 DPP.
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_float_operands<false, true, false, true>(*this, wf, '
+            f'{wave_api(api, 32)}, {wave_api(api, 64)}, {str(arch != "rdna4").lower()}, '
+            f'{dst[0]}, {", ".join(inputs)});\n'
+        )
+    return body
 
 
 def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
@@ -2970,6 +3101,168 @@ def cdna_qualification_guard(arch: str) -> list[str]:
     return inherited_half_qualification_guard(arch)
 
 
+def rdna_fract_body(ctx: ExecuteContext) -> RjArithBody | None:
+    """Bind ordinary and routed native FRACT with guest rounding for every encoding."""
+    if len(ctx.dst_ops) != 1 or len(ctx.src_ops) != 1:
+        return None
+    arch = ctx.arch_name
+    bits = 16 if ctx.inst.name.endswith('F16') else 32
+    gfx10 = arch in ('rdna1', 'rdna2')
+    pre12 = str(arch != 'rdna4').lower()
+    api = (
+        'rj_arith_'
+        + ctx.inst.name.lower()
+        + ('_gfx11' if arch != 'rdna4' else '_gfx1201')
+    )
+    dst, src = ctx.dst_ops[0], ctx.src_ops[0]
+    lines = []
+    if gfx10 and not ctx.is_vop3:
+        sdwa_api = 'rj_arith_' + ctx.inst.name.lower() + '_gfx10'
+        # FP16 SDWA always publishes causes; FP32 SDWA opts in.
+        sdwa = (
+            'execute_half_unary_sdwa'
+            if bits == 16
+            else 'execute_float_unary_sdwa<true>'
+        )
+        tag = ', RJ_ARITH_ALU_SDWA' if bits == 16 else ''
+        lines.extend(
+            [
+                '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
+                f'    amdgpu::arith::{sdwa}(*this, wf, {wave_api(sdwa_api, 32)}, {wave_api(sdwa_api, 64)},',
+                f'        wf.cu().arithmetic_flags(), {dst}, {src}{tag});',
+                '    return;',
+                '  }',
+            ]
+        )
+    mode = '0'
+    if ctx.is_vop3:
+        terms = [
+            '((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u)',
+            '((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u)',
+            '(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)',
+            '(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)',
+        ]
+        if bits == 16 and not gfx10:
+            terms.append(
+                '(uint64_t(amdgpu::vop3_opsel(inst_) & 9) * RJ_ARITH_ALU_HIGH_A)'
+            )
+        lines.append('  const uint64_t modifiers = ' + ' | '.join(terms) + ';')
+        mode = 'modifiers'
+    lines.extend(
+        [
+            f'  amdgpu::arith::execute_float_unary{bits}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+            f'      wf.cu().arithmetic_flags(), {mode}, {dst}, {src}, {pre12}, /*guest_rounding=*/true);',
+        ]
+    )
+    result = RjArithBody('\n'.join(lines))
+    if gfx10 and ctx.is_vop3:
+        return result
+    result.native_dpp = (
+        f'  amdgpu::arith::execute_dpp_sfu<{bits}, true>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)}, '
+        f'{dst}, {src}, {pre12});\n'
+    )
+    return result
+
+
+def rdna_ordinary_arithmetic_body(
+    ctx: ExecuteContext, numeric_api: str, lines: list[str]
+) -> str:
+    """Select the qualified RDNA arithmetic ABI and the native handler for legal DPP forms."""
+    arch = ctx.arch_name
+    mnemonic = ctx.inst.name
+    body = '\n'.join(lines)
+    if arch not in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4') or mnemonic not in {
+        'V_ADD_F16',
+        'V_SUB_F16',
+        'V_SUBREV_F16',
+        'V_MUL_F16',
+        'V_FMA_F16',
+        'V_PK_ADD_F16',
+        'V_PK_MUL_F16',
+        'V_PK_FMA_F16',
+        'V_MUL_LEGACY_F32',
+        'V_MUL_DX9_ZERO_F32',
+        *GFX10_LEGACY_FMA,
+        'V_FMAC_F16',
+        'V_FMAAK_F16',
+        'V_FMAMK_F16',
+        'V_PK_FMAC_F16',
+    }:
+        return body
+    if mnemonic in GFX10_LEGACY_FMA:
+        # These guard-only gfx10 bindings reuse the already status-preserving DX9 FMA ABI.
+        new_api = numeric_api
+    else:
+        native_name = (
+            'v_mul_dx9_zero_f32' if mnemonic == 'V_MUL_LEGACY_F32' else mnemonic.lower()
+        )
+        if mnemonic in ('V_FMAC_F16', 'V_FMAAK_F16', 'V_FMAMK_F16'):
+            native_name = 'v_fma_f16'
+        new_api = (
+            'rj_arith_' + native_name + ('_gfx1201' if arch == 'rdna4' else '_gfx11')
+        )
+    native_half = mnemonic in {
+        'V_ADD_F16',
+        'V_SUB_F16',
+        'V_SUBREV_F16',
+        'V_MUL_F16',
+        'V_FMA_F16',
+        'V_FMAC_F16',
+    }
+    native_dx9 = mnemonic in {'V_MUL_DX9_ZERO_F32', 'V_MUL_LEGACY_F32'}
+    native_packed = mnemonic == 'V_PK_FMAC_F16' and not ctx.is_vop3
+    routed = (
+        ctx.enc_name in ('ENC_VOP1', 'ENC_VOP2')
+        or arch in ('rdna3', 'rdna3_5', 'rdna4')
+    ) and not (native_half or native_dx9 or native_packed)
+    guard = '\n'.join(unqualified_half_guard())
+    if guard in body:
+        body = body.replace(
+            guard, '  if (routed) {\n' + guard + '\n  }' if routed else ''
+        )
+    for width in (32, 64):
+        old, new = wave_api(numeric_api, width), wave_api(new_api, width)
+        if old != new:
+            body = body.replace(old, f'(routed ? {old} : {new})' if routed else new)
+    if routed:
+        body = (
+            '  const bool routed = inst_.src0 == amdgpu::SRC_DPP || '
+            'amdgpu::dpp::is_src_dpp8(inst_.src0) || inst_.src0 == amdgpu::SRC_SDWA;\n'
+        ) + body
+    if native_packed:
+        split = arch not in ('rdna1', 'rdna2')
+        target = new_api if split else 'rj_arith_v_pk_fmac_f16_gfx10'
+        result = RjArithBody(body)
+
+        result.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_packed_fmac<{str(split).lower()}>(*this, wf, {wave_api(target, 32)}, {wave_api(target, 64)}, '
+            f'{str(arch != "rdna4").lower()}, {", ".join([*ctx.dst_ops, *ctx.src_ops])});\n'
+        )
+        return result
+    if native_dx9:
+        result = RjArithBody(body)
+
+        result.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_binary_f32(*this, wf, {wave_api(new_api, 32)}, {wave_api(new_api, 64)}, '
+            f'{", ".join([*ctx.dst_ops, *ctx.src_ops])}, {str(arch != "rdna4").lower()});\n'
+        )
+        return result
+    if native_half:
+        result = RjArithBody(body)
+        if ctx.is_vop3 and arch in ('rdna1', 'rdna2'):
+            return result
+        acc = mnemonic == 'V_FMAC_F16'
+        operands = [*ctx.dst_ops, *ctx.src_ops, *(ctx.dst_ops if acc else [])]
+
+        result.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_float_operands<true, true, {str(acc).lower()}>(*this, wf, '
+            f'{wave_api(new_api, 32)}, {wave_api(new_api, 64)}, {str(arch != "rdna4").lower()}, '
+            f'{", ".join(operands)});\n'
+        )
+        return result
+    return body
+
+
 def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     """Emit packed FP16 ternary arithmetic/selection or accumulator forms."""
     arch = ctx.arch_name
@@ -3064,7 +3357,7 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     if arch == 'cdna4':
         api += '_gfx950'
     elif not selection and arch in ('rdna4', 'cdna5'):
-        api += '_gfx12'
+        api += '_gfx1250' if arch == 'cdna5' else '_gfx12'
     elif accumulate and arch in ('cdna1', 'cdna2', 'cdna3'):
         api += '_gfx942'
     if (
@@ -3091,7 +3384,7 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     ]
     if older:
         lines = ['  if (!wf.exec()) {', '    return;', '  }'] + lines
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def cdna4_qualification_guard(
@@ -3180,6 +3473,8 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
         + mnemonic.lower()
         + ('_gfx12' if arch in ('rdna4', 'cdna5') and arithmetic else '')
     )
+    if arch == 'cdna5' and mnemonic == 'V_PK_ADD_F16':
+        api = 'rj_arith_v_pk_add_f16_gfx1250'
     if not arithmetic and arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4'):
         api += '_gfx950' if arch == 'cdna4' else '_gfx942'
     if arch == 'cdna5' and mnemonic in ('V_PK_MINIMUM_F16', 'V_PK_MAXIMUM_F16'):
@@ -3202,7 +3497,7 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
         lines = inherited_half_qualification_guard('cdna1') + lines
     if arch == 'cdna5' and mnemonic == 'V_PK_ADD_F16':
         lines = inherited_half_qualification_guard(arch) + lines
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_dot32(ctx: ExecuteContext) -> str | None:
@@ -3457,7 +3752,9 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
             )
         )
     if arch in ('rdna1', 'rdna2') and mnemonic == 'V_LDEXP_F16':
-        api = 'rj_arith_v_ldexp_f16_gfx942'
+        api = 'rj_arith_v_ldexp_f16_gfx10'
+    if arch == 'cdna5' and mnemonic == 'V_LDEXP_F16':
+        api = 'rj_arith_v_ldexp_f16_gfx1250'
     lines = (
         cdna4_qualification_guard(
             e32_routed=not is_vop3,
@@ -3481,7 +3778,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
             f'    amdgpu::arith::execute_float_binary16_sdwa(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-            f'        wf.cu().arithmetic_flags(), {dst[0]}, {src[0]}, {src[1]}, {str(arch in ("cdna1", "cdna2", "cdna3", "cdna4") and mnemonic != "V_LDEXP_F16").lower()});',
+            f'        wf.cu().arithmetic_flags(), {dst[0]}, {src[0]}, {src[1]}, {str((arch in ("cdna1", "cdna2", "cdna3", "cdna4") and mnemonic != "V_LDEXP_F16") or (arch in ("rdna1", "rdna2") and (mnemonic == "V_LDEXP_F16" or mnemonic in BINARY_ARITHMETIC_F16))).lower()});',
             '    return;',
             '  }',
         ]
@@ -3539,7 +3836,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
         + (', true' if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') else '')
         + ');',
     ]
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_fma16(ctx: ExecuteContext) -> str | None:
@@ -3585,7 +3882,9 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
     # Literal operands already appear in multiplication/addition order. FMAC
     # supplies old D explicitly so output staging cannot discard its addend.
     inputs = src + dst if accumulate else src
-    api = 'rj_arith_v_fma_f16' + ('_gfx12' if arch in ('rdna4', 'cdna5') else '')
+    api = 'rj_arith_v_fma_f16'
+    if arch in ('rdna4', 'cdna5'):
+        api += '_gfx1250' if arch == 'cdna5' else '_gfx12'
     if legacy_mad:
         api = 'rj_arith_' + (
             'v_mad_f16' if literal_mad or accumulate else mnemonic.lower()
@@ -3656,10 +3955,12 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
         + (', true' if zero_extend_low else '')
         + ');',
     ]
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_unary16(ctx: ExecuteContext) -> str | None:
+    if ctx.inst.name == 'V_FRACT_F16' and ctx.arch_name.startswith('rdna'):
+        return rdna_fract_body(ctx)
     arch = ctx.arch_name
     mnemonic = ctx.inst.name
     dst = ctx.dst_ops

@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
-"""Session setup for this skill's behavioral evaluations (amd/skillscope hooks).
+"""Session setup for this skill's behavioral evaluations (amd/skillgauge hooks).
 
 The evaluations trace kernels with rocprofv3 --att and read the traces with
 scripts/att_mine.py, so the agent needs what the skill's Prerequisites list: the
@@ -37,7 +37,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from skillscope import sources
+try:
+    from skillgauge import sources
+except ModuleNotFoundError as missing:
+    # Only when skillgauge is absent: the harness before 0.2.0 was named
+    # skillscope. A skillgauge that is installed but broken raises here.
+    if missing.name != "skillgauge":
+        raise
+    from skillscope import sources
 
 SKILL = Path(__file__).resolve().parents[1].name
 DECODER_SOURCE = Path(

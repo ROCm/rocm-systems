@@ -194,7 +194,7 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  const uint64_t host = rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK;
+  const uint64_t host = rj_cpu_init_flags(nullptr) & RJ_CPU_LEVEL_MASK;
   std::puts("Operation,CPU,Count,Variant,ns/call");
   for (uint64_t cpu : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_V4, RJ_CPU_X86_64_ZEN4}) {
     if (cpu > host) {

@@ -26,11 +26,18 @@ public:
     }
   }
 
-  QueuePrepareCloseStatus prepare_close() noexcept override { return close(nullptr); }
+  QueuePrepareCloseStatus prepare_close() noexcept override {
+    return prepare_detach(QueueCloseMode::Graceful);
+  }
 
   QueuePrepareCloseStatus
   prepare_preempt_close(QueuePreemptionState &preemption) noexcept override {
-    return close(&preemption);
+    // MES saves the cursor and terminal state before it restores the queue.
+    return prepare_detach(QueueCloseMode::Preempt, &preemption);
+  }
+
+  QueuePrepareCloseStatus prepare_destroy_close() noexcept override {
+    return prepare_detach(QueueCloseMode::Destroy);
   }
 
   QueueReconfigureStatus reconfigure(const QueueReconfigureRequest &request) override {
@@ -39,16 +46,22 @@ public:
                    : QueueReconfigureStatus::Stale;
   }
 
+  // KFD validates the logical mask. An SDMA MQD has no CU enables to program.
+  QueueCuSelectionStatus set_cu_mask(const QueueCuMask &) override {
+    return QueueCuSelectionStatus::Applied;
+  }
+
   QueueSubmissionStatus submit_producer(uint64_t producer_cursor) override {
     return handle_ ? scheduler_.notify(handle_, producer_cursor) : QueueSubmissionStatus::Faulted;
   }
 
 private:
-  QueuePrepareCloseStatus close(QueuePreemptionState *preemption) noexcept {
+  QueuePrepareCloseStatus prepare_detach(QueueCloseMode mode,
+                                         QueuePreemptionState *preemption = nullptr) noexcept {
     if (!handle_) {
       return QueuePrepareCloseStatus::Ready;
     }
-    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_, preemption);
+    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_, mode, preemption);
     if (status == QueuePrepareCloseStatus::Ready) {
       handle_ = {};
     }

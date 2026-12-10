@@ -3282,6 +3282,87 @@ TEST(WaveDebugTest, EnabledExceptionIsDeliveredAfterAnEarlierDisabledOccurrence)
   EXPECT_EQ(handler_calls, 1u) << "second, enabled occurrence was not delivered";
 }
 
+TEST(WaveDebugTest, Gfx10HalfAddSuppressesEncodedOmodCauses) {
+  constexpr uint32_t add = 0xd5320004u; // v_add_f16_e64 v4, v1, v2
+  constexpr uint32_t operands = 0x02020501u;
+  constexpr uint32_t mul2 = 1u << 27, div2 = 3u << 27, clamp = 1u << 15;
+  constexpr uint32_t ovfl = 1u << 3, inexact = 1u << 5;
+  constexpr uint32_t keep_input = 1u << 6, keep_output = 2u << 6;
+  constexpr uint32_t saturate = amdgpu::Wavefront::FP16_OVFL_BIT;
+  constexpr uint32_t enable_overflow = ovfl << 12;
+  constexpr uint32_t sdwa = 0x640804f9u;
+  struct Case {
+    const char *name;
+    uint32_t first, second, mode, lhs, rhs, destination, causes;
+  };
+  const Case cases[] = {
+      {"unmodified overflow", add, operands, 0, 0x7bff, 0x7bff, 0xdead7c00, ovfl | inexact},
+      {"enabled repeated unmodified overflow", add, operands, enable_overflow, 0x7bff, 0x7bff,
+       0xdead7c00, ovfl | inexact},
+      {"overflow before div2", add, operands | div2, enable_overflow, 0x7bff, 0x7bff, 0xdead7c00,
+       0},
+      {"saturated intermediate", add, operands | div2, saturate, 0x7bff, 0x7bff, 0xdead77ff, 0},
+      {"round toward zero", add, operands | div2, 3u << 2, 0x7bff, 0x7bff, 0xdead77ff, 0},
+      {"modifier overflow", add, operands | mul2, enable_overflow, 0x7bff, 0, 0xdead7c00, 0},
+      {"clamp after modifier overflow", add | clamp, operands | mul2, saturate, 0x7bff, 0,
+       0xdead3c00, 0},
+      {"modifier underflow", add, operands | div2, 0, 0x8400, 0, 0xdead8000, 0},
+      {"arithmetic flush before mul2", add, operands | mul2, 0, 0x0600, 0x8400, 0xdead0000, 0},
+      {"denormal kept and OMOD disabled", add, operands | div2, keep_input | keep_output, 1, 0,
+       0xdead0001, 0},
+      {"IEEE disables OMOD", add, operands | mul2, amdgpu::Wavefront::IEEE_BIT, 0x7bff, 0,
+       0xdead7bff, 0},
+      {"exact scaling", add, operands | mul2, enable_overflow, 0x3c00, 0x3c00, 0xdead4400, 0},
+      // SDWA div:2 selects WORD_0 inputs and preserves the low destination half.
+      {"SDWA rounded overflow", sdwa, 0x0404d501, 0, 0x7bff, 0x7bff, 0x7c00beef, 0},
+      {"SDWA negative modifier underflow", sdwa, 0x0404d501, 0, 0x8400, 0, 0x8000beef, 0},
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    WaveDebugFixture fx(arch);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    fx.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+    uint32_t pc = kKernelAddr;
+    for (const auto &c : cases) {
+      fx.gpu_mem.write32(pc, c.first);
+      fx.gpu_mem.write32(pc + 4, c.second);
+      fx.gpu_mem.write32(pc + 8, 0xb900f803u); // s_getreg_b32 s0, hwreg(HW_REG_TRAPSTS)
+      pc += 12;
+    }
+    auto *wf = fx.dispatch(kKernelAddr);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1);
+    const uint32_t base = wf->vgpr_alloc().base;
+    unsigned traps = 0;
+    fx.cu->set_trap_handler_resolver([](const amdgpu::Wavefront &) {
+      return amdgpu::ComputeUnitCore::TrapHandlerConfig{.runtime_traps = true};
+    });
+    fx.cu->set_alu_exception_handler([&](amdgpu::Wavefront &, bool) {
+      ++traps;
+      return false;
+    });
+    for (const auto &c : cases) {
+      SCOPED_TRACE(::testing::Message() << c.name << " arch=" << arch);
+      wf->set_mode_raw(c.mode);
+      // Keep an older, unrelated cause sticky, and repeat a pre-latched overflow
+      // with its trap enabled to exercise the per-instruction delivery path.
+      const uint32_t prior = (c.mode & enable_overflow) ? 0x100u | ovfl : 0x100u;
+      wf->set_trapsts(prior);
+      fx.cu->write_vgpr(base + 1, 0, c.lhs);
+      fx.cu->write_vgpr(base + 2, 0, c.rhs);
+      fx.cu->write_vgpr(base + 4, 0, 0xdeadbeef);
+      fx.cu->write_vgpr(base + 4, 1, 0x12345678);
+      const auto previous_traps = traps;
+      fx.cu->step();
+      EXPECT_EQ(fx.cu->read_vgpr(base + 4, 0), c.destination);
+      EXPECT_EQ(fx.cu->read_vgpr(base + 4, 1), 0x12345678u);
+      EXPECT_EQ(traps - previous_traps, ((c.mode >> 12) & c.causes & 0x7fu) != 0);
+      fx.cu->step();
+      // The full read also carries the read-only TRAPSTS.DP_RATE[31:29] = 2.
+      EXPECT_EQ(fx.cu->read_sgpr(wf->sgpr_alloc().base), (2u << 29) | prior | c.causes);
+    }
+  }
+}
+
 TEST(WaveDebugTest, Gfx1250AluExceptionEnablesUseTrapCtrlNotModeVgprMsb) {
   WaveDebugFixture fx(rocjitsu::IsaFamily::Cdna5);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());

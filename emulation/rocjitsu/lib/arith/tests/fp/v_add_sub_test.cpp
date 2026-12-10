@@ -12,7 +12,8 @@
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpAddF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
-      rj_arith_v_add_f16_w32_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true);
+      rj_arith_v_add_f16_w32_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -24,7 +25,8 @@ TEST(FpAddF16W32Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpAddF16W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
-      rj_arith_v_add_f16_w64_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true);
+      rj_arith_v_add_f16_w64_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -37,7 +39,7 @@ TEST(FpAddF16W64Gfx11, Arithmetic) {
 TEST(FpAddF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_add_f32_w32_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false);
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -50,7 +52,7 @@ TEST(FpAddF32W32Gfx11, Arithmetic) {
 TEST(FpAddF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_add_f32_w64_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false);
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -62,31 +64,36 @@ TEST(FpAddF32W64Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpAddF64W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<64, 32>(
-      rj_arith_v_add_f64_w32_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true);
+      rj_arith_v_add_f64_w32_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true);
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpAddF64W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<64, 32>(
-      rj_arith_v_add_f64_w32, [](double x, double y) { return x + y; }, /*gfx12=*/false);
+      rj_arith_v_add_f64_w32, [](double x, double y) { return x + y; }, /*gfx12=*/false,
+      /*fp_status_supported=*/true);
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpAddF64W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<64, 64>(
-      rj_arith_v_add_f64_w64_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true);
+      rj_arith_v_add_f64_w64_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true);
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpAddF64W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<64, 64>(
-      rj_arith_v_add_f64_w64, [](double x, double y) { return x + y; }, /*gfx12=*/false);
+      rj_arith_v_add_f64_w64, [](double x, double y) { return x + y; }, /*gfx12=*/false,
+      /*fp_status_supported=*/true);
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpSubF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
-      rj_arith_v_sub_f16_w32_gfx12, [](double x, double y) { return x - y; }, /*gfx12=*/true);
+      rj_arith_v_sub_f16_w32_gfx12, [](double x, double y) { return x - y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -98,7 +105,8 @@ TEST(FpSubF16W32Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpSubF16W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
-      rj_arith_v_sub_f16_w64_gfx12, [](double x, double y) { return x - y; }, /*gfx12=*/true);
+      rj_arith_v_sub_f16_w64_gfx12, [](double x, double y) { return x - y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -111,7 +119,7 @@ TEST(FpSubF16W64Gfx11, Arithmetic) {
 TEST(FpSubF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_sub_f32_w32_gfx12, [](double x, double y) { return x - y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false);
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -124,7 +132,7 @@ TEST(FpSubF32W32Gfx11, Arithmetic) {
 TEST(FpSubF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_sub_f32_w64_gfx12, [](double x, double y) { return x - y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false);
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -136,7 +144,8 @@ TEST(FpSubF32W64Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpSubrevF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
-      rj_arith_v_subrev_f16_w32_gfx12, [](double x, double y) { return y - x; }, /*gfx12=*/true);
+      rj_arith_v_subrev_f16_w32_gfx12, [](double x, double y) { return y - x; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -148,7 +157,8 @@ TEST(FpSubrevF16W32Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpSubrevF16W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
-      rj_arith_v_subrev_f16_w64_gfx12, [](double x, double y) { return y - x; }, /*gfx12=*/true);
+      rj_arith_v_subrev_f16_w64_gfx12, [](double x, double y) { return y - x; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -165,12 +175,12 @@ TEST(FpAddF16W32Gfx1250, Arithmetic) {
       /*options=*/{.half_exact = false});
 }
 
-// RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
+// GFX10 arithmetic preserves the unselected destination half and reports the active-lane causes.
 TEST(FpAddF16W32Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
       rj_arith_v_add_f16_w32_gfx10, [](double x, double y) { return x + y; },
-      /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*options=*/{.half_exact = false});
+      /*gfx12=*/false, /*fp_status_supported=*/true,
+      {.half_selectors = false, .full_status_domain = true});
 }
 
 // gfx1250 keeps the gfx12 model but refuses strict exact until its captures are reviewed.
@@ -181,12 +191,12 @@ TEST(FpAddF16W64Gfx1250, Arithmetic) {
       /*options=*/{.half_exact = false});
 }
 
-// RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
+// GFX10 arithmetic preserves the unselected destination half and reports the active-lane causes.
 TEST(FpAddF16W64Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
       rj_arith_v_add_f16_w64_gfx10, [](double x, double y) { return x + y; },
-      /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*options=*/{.half_exact = false});
+      /*gfx12=*/false, /*fp_status_supported=*/true,
+      {.half_selectors = false, .full_status_domain = true});
 }
 
 // gfx1250 keeps the gfx12 model but refuses strict exact until its captures are reviewed.
@@ -197,12 +207,12 @@ TEST(FpSubF16W32Gfx1250, Arithmetic) {
       /*options=*/{.half_exact = false});
 }
 
-// RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
+// GFX10 arithmetic preserves the unselected destination half and reports the active-lane causes.
 TEST(FpSubF16W32Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
       rj_arith_v_sub_f16_w32_gfx10, [](double x, double y) { return x - y; },
-      /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*options=*/{.half_exact = false});
+      /*gfx12=*/false, /*fp_status_supported=*/true,
+      {.half_selectors = false, .full_status_domain = true});
 }
 
 // gfx1250 keeps the gfx12 model but refuses strict exact until its captures are reviewed.
@@ -213,12 +223,12 @@ TEST(FpSubF16W64Gfx1250, Arithmetic) {
       /*options=*/{.half_exact = false});
 }
 
-// RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
+// GFX10 arithmetic preserves the unselected destination half and reports the active-lane causes.
 TEST(FpSubF16W64Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
       rj_arith_v_sub_f16_w64_gfx10, [](double x, double y) { return x - y; },
-      /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*options=*/{.half_exact = false});
+      /*gfx12=*/false, /*fp_status_supported=*/true,
+      {.half_selectors = false, .full_status_domain = true});
 }
 
 // gfx1250 keeps the gfx12 model but refuses strict exact until its captures are reviewed.
@@ -229,12 +239,12 @@ TEST(FpSubrevF16W32Gfx1250, Arithmetic) {
       /*options=*/{.half_exact = false});
 }
 
-// RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
+// GFX10 arithmetic preserves the unselected destination half and reports the active-lane causes.
 TEST(FpSubrevF16W32Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
       rj_arith_v_subrev_f16_w32_gfx10, [](double x, double y) { return y - x; },
-      /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*options=*/{.half_exact = false});
+      /*gfx12=*/false, /*fp_status_supported=*/true,
+      {.half_selectors = false, .full_status_domain = true});
 }
 
 // gfx1250 keeps the gfx12 model but refuses strict exact until its captures are reviewed.
@@ -245,19 +255,19 @@ TEST(FpSubrevF16W64Gfx1250, Arithmetic) {
       /*options=*/{.half_exact = false});
 }
 
-// RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
+// GFX10 arithmetic preserves the unselected destination half and reports the active-lane causes.
 TEST(FpSubrevF16W64Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
       rj_arith_v_subrev_f16_w64_gfx10, [](double x, double y) { return y - x; },
-      /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*options=*/{.half_exact = false});
+      /*gfx12=*/false, /*fp_status_supported=*/true,
+      {.half_selectors = false, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpSubrevF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_subrev_f32_w32_gfx12, [](double x, double y) { return y - x; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false);
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -270,7 +280,7 @@ TEST(FpSubrevF32W32Gfx11, Arithmetic) {
 TEST(FpSubrevF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_subrev_f32_w64_gfx12, [](double x, double y) { return y - x; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false);
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -669,5 +679,145 @@ TEST(FpBinary, SdwaOutput) {
   for (const Case &sample : cases) {
     check_sdwa_binary<32>(sample.wave32, sample.expected);
     check_sdwa_binary<64>(sample.wave64, sample.expected);
+  }
+}
+
+// Each pair below represents x+y. SUB and SUBREV negate the corresponding source
+// to exercise the same mathematical sum through all three instruction encodings.
+TEST(FpAddSubF32Gfx12, ExactValuesAndExceptionCauses) {
+  using namespace rocjitsu::arith::test;
+  struct Case {
+    uint32_t a, b, value, causes;
+    uint64_t flags = 0, modifiers = 0;
+  };
+  const Case cases[] = {
+      {0x3f800000, 0x33800000, 0x3f800000, 0x20},
+      {0x3f800000, 0x33800000, 0x3f800001, 0x20, RJ_ARITH_FP_ROUND_UP},
+      {0x00800001, 0x80800000, 0, 0x30, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
+      {0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x28, RJ_ARITH_FP_ROUND_ZERO},
+      {0x7f000000, 0, 0x7f800000, 0x08, 0, RJ_ARITH_ALU_OMOD_2},
+      {0x7f7fffff, 0x7f7fffff, 0x3f800000, 0, 0, RJ_ARITH_ALU_CLAMP},
+  };
+  auto check = [&]<int Lanes>(auto add, auto sub, auto subrev) {
+    using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
+    for (auto cpu : supported_cpu_levels()) {
+      for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        for (const auto &tc : cases) {
+          for (auto op : {add, sub, subrev}) {
+            Registers<3, Lanes> r;
+            r.v[0][Lanes - 1] = tc.a ^ (op == subrev ? 0x80000000u : 0);
+            r.v[1][Lanes - 1] = tc.b ^ (op == sub ? 0x80000000u : 0);
+            uint32_t status = 0x80000000;
+            ASSERT_EQ(op(cpu | semantics | tc.flags, Mask(1) << (Lanes - 1), tc.modifiers, r.v + 2,
+                         r.v, r.v + 1, &status),
+                      RJ_ARITH_SUCCESS);
+            EXPECT_EQ(status, 0x80000000u | tc.causes);
+            EXPECT_EQ(r.v[2][Lanes - 1], tc.value);
+          }
+        }
+      }
+    }
+  };
+  check.template operator()<32>(rj_arith_v_add_f32_w32_gfx12, rj_arith_v_sub_f32_w32_gfx12,
+                                rj_arith_v_subrev_f32_w32_gfx12);
+  check.template operator()<64>(rj_arith_v_add_f32_w64_gfx12, rj_arith_v_sub_f32_w64_gfx12,
+                                rj_arith_v_subrev_f32_w64_gfx12);
+}
+
+// Gfx1010, gfx1036 and gfx1100 raw witnesses. The encoded OMOD suppresses
+// even INVALID when IEEE mode makes the numeric OMOD inactive.
+TEST(RdnaFp32Binary, OrdinaryStatusAndEncodedControls) {
+  auto check = []<int Width>(auto add, auto sub, auto reverse, auto mul) {
+    using namespace rocjitsu::arith::test;
+    using Mask = WaveMask<Width>;
+    constexpr Mask last = Mask(1) << (Width - 1);
+    for (auto call : {add, sub, reverse, mul}) {
+      for (auto cpu : supported_cpu_levels()) {
+        for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+          for (auto controls : {0U, RJ_ARITH_ALU_CLAMP, RJ_ARITH_ALU_OMOD_2}) {
+            for (auto dx10 : {uint64_t(0), RJ_ARITH_FP_DX10_CLAMP_OFF}) {
+              Registers<2, Width> r;
+              r.v[0][Width - 1] = 0x7f800001;
+              r.v[1][Width - 1] = 0x3f800000;
+              uint32_t status = 0x80;
+              const auto flags = cpu | policy | RJ_ARITH_FP_IEEE_MODE | dx10;
+              ASSERT_EQ(call(flags, last, controls, r.v, r.v, r.v + 1, &status), RJ_ARITH_SUCCESS);
+              EXPECT_EQ(status, 0x80U | (dx10 && !controls ? RJ_ARITH_EXCEPTION_INVALID : 0));
+            }
+          }
+        }
+      }
+    }
+    Registers<2, Width> r;
+    r.v[0][Width - 1] = 0x00800000;
+    r.v[1][Width - 1] = 0x3f000001;
+    uint32_t status = 0x80;
+    ASSERT_EQ(mul(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_DX10_CLAMP_OFF,
+                  last, 0, r.v, r.v, r.v + 1, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[0][Width - 1], 0x00400000U);
+    EXPECT_EQ(status, 0xb0U);
+  };
+  check.template operator()<32>(rj_arith_v_add_f32_w32_gfx10, rj_arith_v_sub_f32_w32_gfx10,
+                                rj_arith_v_subrev_f32_w32_gfx10, rj_arith_v_mul_f32_w32_gfx10);
+  check.template operator()<64>(rj_arith_v_add_f32_w64_gfx10, rj_arith_v_sub_f32_w64_gfx10,
+                                rj_arith_v_subrev_f32_w64_gfx10, rj_arith_v_mul_f32_w64_gfx10);
+}
+
+TEST(FpBinaryF32Gfx10, DppSourceRoutingAndCausesUseTheOriginalWave64Exec) {
+  const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE;
+  const uint64_t row_shr1 = RJ_ARITH_DPP16 | (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) |
+                            (uint64_t{4} << RJ_ARITH_DPP_ROW_SHIFT) |
+                            (uint64_t{2} << RJ_ARITH_DPP_BANK_SHIFT);
+  struct Case {
+    decltype(&rj_arith_v_add_f32_w64_gfx10) op;
+    uint32_t zero_result, nan_result;
+  };
+  for (const auto &[op, zero_result, nan_result] :
+       {Case{rj_arith_v_add_f32_w64_gfx10, 0x3f800000, 0x7fc00001},
+        Case{rj_arith_v_sub_f32_w64_gfx10, 0xbf800000, 0x7fc00001},
+        Case{rj_arith_v_subrev_f32_w64_gfx10, 0x3f800000, 0xffc00001},
+        Case{rj_arith_v_mul_f32_w64_gfx10, 0, 0x7fc00001}}) {
+    for (bool fi : {false, true}) {
+      for (bool bound : {false, true}) {
+        uint32_t raw[64]{}, rhs[64]{};
+        raw[35] = 0x7f800001;
+        raw[36] = 0xdeadbeef;
+        rhs[36] = 0x3f800000;
+        const uint32_t *a = raw, *b = rhs;
+        uint32_t *d = raw;
+        uint32_t state = 0x40;
+        const uint64_t descriptor =
+            row_shr1 | (fi ? RJ_ARITH_DPP_FI : 0) | (bound ? RJ_ARITH_DPP_BOUND_CTRL : 0);
+        ASSERT_EQ(op(flags, 1ULL << 36, descriptor, &d, &a, &b, &state), RJ_ARITH_SUCCESS);
+        EXPECT_EQ(raw[36], fi ? nan_result : bound ? zero_result : 0xdeadbeefu);
+        EXPECT_EQ(raw[35], 0x7f800001u);
+        EXPECT_EQ(state, 0x40u | (fi ? RJ_ARITH_EXCEPTION_INVALID : 0));
+      }
+    }
+  }
+}
+
+TEST(FpBinaryF32, WideExponentGapAndStickyInvalidOnUpperWave64Lane) {
+  using namespace rocjitsu::arith::test;
+  for (auto call : {rj_arith_v_add_f32_w64_gfx10, rj_arith_v_add_f32_w64_gfx12}) {
+    const uint64_t profile = call == rj_arith_v_add_f32_w64_gfx10 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (uint64_t policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        Registers<2, 64> r{};
+        r.v[0][0] = 0x7f800001;
+        r.v[0][63] = 0x3f800000;
+        r.v[1][63] = 0x00800000;
+        uint32_t status = 0x100;
+        ASSERT_EQ(call(cpu | profile | policy, 1ULL << 63, 0, r.v, r.v, r.v + 1, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[0][63], 0x3f800000u);
+        EXPECT_EQ(r.v[0][0], 0x7f800001u);
+        EXPECT_EQ(status, 0x100u | RJ_ARITH_EXCEPTION_INEXACT);
+        ASSERT_EQ(call(cpu | profile | policy, 1, 0, r.v, r.v, r.v + 1, &status), RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x100u | RJ_ARITH_EXCEPTION_INEXACT | RJ_ARITH_EXCEPTION_INVALID);
+      }
+    }
   }
 }

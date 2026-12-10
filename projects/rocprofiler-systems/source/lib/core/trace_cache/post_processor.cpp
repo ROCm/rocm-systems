@@ -14,7 +14,6 @@
 #include "core/trace_cache/storage_parser_alias.hpp"
 #include "core/trace_cache/unified_memory_processor.hpp"
 #include "core/trace_cache/wall_clock_processor.hpp"
-#include "core/track_registry.hpp"
 #include "library/runtime.hpp"
 #include "logger/debug.hpp"
 
@@ -77,12 +76,10 @@ publish_process_metadata(const std::shared_ptr<data::processor_config_t>& config
 }
 
 [[nodiscard]] data::processor_storage_t
-configure_processors(
-    const std::shared_ptr<sample_processor_t>&                          _coordinator,
-    const std::shared_ptr<data::processor_config_t>&                    _config,
-    const data::enabled_formats_t&                                      _formats,
-    std::optional<std::reference_wrapper<core::cached_perfetto_engine>> _engine,
-    std::optional<std::reference_wrapper<track_registry>>               _tracks)
+configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinator,
+                     const std::shared_ptr<data::processor_config_t>& _config,
+                     const data::enabled_formats_t&                   _formats,
+                     bool _cached_perfetto_active)
 {
     data::processor_storage_t storage;
     if(_formats.is_rocpd_enabled())
@@ -92,11 +89,10 @@ configure_processors(
             _config->_ppid);
         _coordinator->add_handler(storage.rocpd_processor);
     }
-    if(_formats.is_perfetto_enabled() && _engine.has_value() && _tracks.has_value())
+    if(_formats.is_perfetto_enabled() && _cached_perfetto_active)
     {
         storage.perfetto_processor = std::make_shared<perfetto_processor_t>(
-            _config->_metadata_registry, _config->_agent_manager, _config->_pid,
-            _config->_ppid, _tracks->get());
+            _config->_metadata_registry, _config->_agent_manager, _config->_pid);
         _coordinator->add_handler(storage.perfetto_processor);
     }
 
@@ -123,12 +119,11 @@ configure_processors(
 }
 
 void
-process_buffered_storage(
-    const std::shared_ptr<data::processor_config_t>& _config,
-    const std::string& _storage_filename, const data::enabled_formats_t& _formats,
-    progress::progress_callback                                         _progress_cb,
-    std::optional<std::reference_wrapper<core::cached_perfetto_engine>> _engine,
-    std::optional<std::reference_wrapper<track_registry>>               _tracks)
+process_buffered_storage(const std::shared_ptr<data::processor_config_t>& _config,
+                         const std::string&             _storage_filename,
+                         const data::enabled_formats_t& _formats,
+                         progress::progress_callback    _progress_cb,
+                         bool                           _cached_perfetto_active)
 {
     LOG_DEBUG("Processing buffered storage: {} for pid={}", _storage_filename,
               _config->_pid);
@@ -139,21 +134,17 @@ process_buffered_storage(
     // storage keeps the concrete processors reachable (the coordinator shares
     // ownership of them as sample_processor_interface).
     [[maybe_unused]] auto const storage =
-        configure_processors(_coordinator, _config, _formats, _engine, _tracks);
+        configure_processors(_coordinator, _config, _formats, _cached_perfetto_active);
     storage_parser_t _parser(_storage_filename);
 
-    // perfetto_processor_t::prepare_for_processing primes two thread_local
-    // values on this parser thread (active track_registry + emitting pid).
-    // Today std::thread instances are not reused across configs, so the TLS
-    // dies with the thread. If a future thread-pool migration reuses worker
-    // threads, this guard ensures the TLS does not carry into the next task.
+    // perfetto_processor_t::prepare_for_processing primes the thread_local
+    // emitting pid on this parser thread. Today std::thread instances are not
+    // reused across configs, so the TLS dies with the thread. If a future
+    // thread-pool migration reuses worker threads, this guard ensures the TLS
+    // does not carry into the next task.
     struct tls_reset_guard
     {
-        ~tls_reset_guard()
-        {
-            set_active_track_registry(nullptr);
-            core::set_emitting_pid(-1);
-        }
+        ~tls_reset_guard() { core::set_emitting_pid(-1); }
     } _tls_guard;
 
     _coordinator->prepare_for_processing();
@@ -177,11 +168,9 @@ post_processor::post_processor(progress::tracker& tracker) noexcept
 {}
 
 void
-post_processor::set_cached_perfetto_context(core::cached_perfetto_engine& engine,
-                                            track_registry&               tracks) noexcept
+post_processor::enable_cached_perfetto() noexcept
 {
-    m_engine = engine;
-    m_tracks = tracks;
+    m_cached_perfetto_active = true;
 }
 
 void
@@ -213,8 +202,8 @@ post_processor::run_sequential(
         auto const _progress_cb = m_tracker.begin(
             fmt::format("Generating trace-cache output for process [{}]", cfg->_pid),
             file_size_or_zero(_filename));
-        process_buffered_storage(cfg, _filename, formats, _progress_cb, m_engine,
-                                 m_tracks);
+        process_buffered_storage(cfg, _filename, formats, _progress_cb,
+                                 m_cached_perfetto_active);
     }
     LOG_DEBUG("Sequential processing completed");
 }
@@ -243,8 +232,8 @@ post_processor::run_multithreaded(
             return std::thread{ [this, cfg, &formats, _progress_cb] {
                 const auto _filename =
                     utility::get_buffered_storage_filename(cfg->_ppid, cfg->_pid);
-                process_buffered_storage(cfg, _filename, formats, _progress_cb, m_engine,
-                                         m_tracks);
+                process_buffered_storage(cfg, _filename, formats, _progress_cb,
+                                         m_cached_perfetto_active);
             } };
         };
 
