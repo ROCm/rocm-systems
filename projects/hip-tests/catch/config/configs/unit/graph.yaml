@@ -1092,6 +1092,9 @@ graph:
   Unit_hipStreamBeginCaptureToGraph_BasicFunctional:
     <<: *level_default
     tags: [capture]
+  Unit_hipStreamBeginCaptureToGraph_ChildGraphOwnedCaptureGraph:
+    <<: *level_default
+    tags: [capture]
   Unit_hipStreamBeginCaptureToGraph_CaptureIndepGraph:
     <<: *level_default
     tags: [capture]
