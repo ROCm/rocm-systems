@@ -7,10 +7,12 @@
 /// @details ROCr reads HSA_SIGNAL_WAIT_ABORT_TIMEOUT when hsa_init() loads the
 /// runtime. The interposer may let a wait sleep only while it knows that the
 /// loaded runtime has the watchdog disabled; otherwise it must forward the wait
-/// to ROCr. Each case loads the runtime with the watchdog enabled, in a way the
-/// interposer must not misread, then waits on a GPU-only signal that nothing
-/// completes, with a timeout well past the one-second watchdog. ROCr aborts the
-/// process, while a sleeping wait returns at the timeout.
+/// to ROCr. Each abort case loads the runtime with the watchdog enabled, in a
+/// way the interposer must not misread, then waits on a GPU-only signal that
+/// nothing completes, with a timeout well past the one-second watchdog. ROCr
+/// aborts the process, while a sleeping wait returns at the timeout. The sleep
+/// cases load the runtime without the watchdog and check that such a wait
+/// sleeps rather than spins.
 ///
 /// Requires the simulator interposer via LD_PRELOAD=librocjitsu.so.
 
@@ -23,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -54,17 +57,14 @@ void init_with_abort_timeout(const char *value, HsaInit init = hsa_init) {
 }
 
 /// ROCr's own hsa_init(), looked up through a library handle as a client that
-/// opens the runtime with dlopen() does. Calls through it bypass the
-/// interposer's override.
+/// opens the runtime with dlopen() does.
 HsaInit rocr_init_by_handle() {
   void *rocr = ::dlopen("libhsa-runtime64.so.1", RTLD_NOW | RTLD_LOCAL);
   if (rocr == nullptr) {
     std::_Exit(kSetupFailed);
   }
   void *init = ::dlsym(rocr, "hsa_init");
-  // Without the interposer both lookups find ROCr, and the case would not
-  // exercise a load the override missed.
-  if (init == nullptr || init == ::dlsym(RTLD_DEFAULT, "hsa_init")) {
+  if (init == nullptr) {
     std::_Exit(kSetupFailed);
   }
   return reinterpret_cast<HsaInit>(init);
@@ -111,6 +111,37 @@ void load_without_watchdog_and_unload() {
   }
 }
 
+/// Read @p clock in seconds.
+double clock_seconds(clockid_t clock) {
+  timespec now{};
+  ::clock_gettime(clock, &now);
+  return static_cast<double>(now.tv_sec) + static_cast<double>(now.tv_nsec) * 1e-9;
+}
+
+/// Wait one second for a signal that nothing completes, and return the CPU
+/// time the waiting thread used as a fraction of the wait's wall time. ROCr's
+/// active wait spins near 1; a sleeping wait stays near 0.
+double cpu_fraction_of_unsatisfied_wait() {
+  uint64_t frequency = 0;
+  if (hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency) != HSA_STATUS_SUCCESS ||
+      frequency == 0) {
+    std::_Exit(kSetupFailed);
+  }
+  const hsa_signal_t signal = create_gpu_only_signal(1);
+  const double cpu_start = clock_seconds(CLOCK_THREAD_CPUTIME_ID);
+  const double wall_start = clock_seconds(CLOCK_MONOTONIC);
+  hsa_signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_EQ, 0, frequency, HSA_WAIT_STATE_ACTIVE);
+  const double cpu = clock_seconds(CLOCK_THREAD_CPUTIME_ID) - cpu_start;
+  const double wall = clock_seconds(CLOCK_MONOTONIC) - wall_start;
+  if (hsa_signal_destroy(signal) != HSA_STATUS_SUCCESS || wall <= 0) {
+    std::_Exit(kSetupFailed);
+  }
+  return cpu / wall;
+}
+
+/// Above this CPU fraction, a wait counts as spinning.
+constexpr double kSleepingCpuFraction = 0.25;
+
 /// Bound the child even if a wait ignores its timeout.
 void arm_alarm() { ::alarm(60); }
 
@@ -140,8 +171,8 @@ TEST(HsaSignalWaitWatchdogTest, ReloadWithVariableAborts) {
 }
 
 // A host loads the runtime through a library handle, then code linked to ROCr,
-// such as a plugin, initializes it again through the override. The nested
-// hsa_init() only takes a reference, so it cannot tell how the runtime loaded.
+// such as a plugin, initializes it again. The nested hsa_init() only takes a
+// reference, so the setting must come from the load itself.
 TEST(HsaSignalWaitWatchdogTest, HandleInitThenLinkedInitAborts) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   EXPECT_EXIT(
@@ -154,9 +185,9 @@ TEST(HsaSignalWaitWatchdogTest, HandleInitThenLinkedInitAborts) {
       ::testing::KilledBySignal(SIGABRT), kWaitMarker);
 }
 
-// After a load through the override without the watchdog unloads, a reload
-// through a library handle enables it.
-TEST(HsaSignalWaitWatchdogTest, HandleReloadAfterInterceptedLoadAborts) {
+// After a load without the watchdog unloads, a reload through a library handle
+// enables it.
+TEST(HsaSignalWaitWatchdogTest, HandleReloadWithVariableAborts) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   EXPECT_EXIT(
       {
@@ -169,6 +200,20 @@ TEST(HsaSignalWaitWatchdogTest, HandleReloadAfterInterceptedLoadAborts) {
         wait_past_watchdog();
       },
       ::testing::KilledBySignal(SIGABRT), kWaitMarker);
+}
+
+TEST(HsaSignalWaitWatchdogTest, WaitSleepsWithoutWatchdog) {
+  init_with_abort_timeout(nullptr);
+  EXPECT_LT(cpu_fraction_of_unsatisfied_wait(), kSleepingCpuFraction);
+  EXPECT_EQ(hsa_shut_down(), HSA_STATUS_SUCCESS);
+}
+
+// A load through a library handle reaches the interposer only through ROCr's
+// tool callbacks.
+TEST(HsaSignalWaitWatchdogTest, WaitSleepsAfterHandleLoad) {
+  init_with_abort_timeout(nullptr, rocr_init_by_handle());
+  EXPECT_LT(cpu_fraction_of_unsatisfied_wait(), kSleepingCpuFraction);
+  EXPECT_EQ(hsa_shut_down(), HSA_STATUS_SUCCESS);
 }
 
 } // namespace

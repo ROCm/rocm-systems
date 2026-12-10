@@ -35,7 +35,6 @@
 #include "util/result.h"
 
 #include "hsa/hsa.h"
-#include "hsa/hsa_ext_amd.h"
 
 #include <atomic>
 #include <chrono>
@@ -91,70 +90,37 @@ host_signal_wait_mode_from_value(const char *value, util::DiagnosticEmitter diag
 /// @details ROCr reads @c HSA_SIGNAL_WAIT_ABORT_TIMEOUT each time hsa_init()
 /// loads the runtime, that is on the first hsa_init() and on the first one
 /// after the last hsa_shut_down(), and keeps the value until the runtime
-/// unloads. A client may set the variable only around hsa_init(), change it
-/// between loads, or load the runtime through a library handle that bypasses
-/// the interposer, so the current value says nothing reliable about the
-/// loaded runtime.
+/// unloads. A client may set the variable only around hsa_init() or change it
+/// between loads, so the current value says nothing reliable about the loaded
+/// runtime.
 ///
-/// The setting is therefore known only for a load that init_hsa_runtime() saw
-/// begin, and only until that load ends. init_hsa_runtime() records it and
-/// registers a system event handler with that load. ROCr calls the handler
-/// with @c HSA_AMD_SYSTEM_SHUTDOWN_EVENT when the last reference is released,
-/// however the client releases it, and the handler forgets the setting.
+/// The setting is therefore recorded from ROCr's tool callbacks. ROCr calls a
+/// loaded tool's @c OnLoad while it loads the runtime, after it has read the
+/// variable, and its @c OnUnload when the last reference is released, however
+/// the client reached hsa_init() and hsa_shut_down(). ROCr makes both calls
+/// under the lock that serializes loads and unloads, and the callbacks call
+/// nothing in ROCr. When ROCr does not call the tool, for example because a
+/// rocprofiler-sdk tool owns the API table, the setting stays unknown.
 class RocrWatchdogSetting {
 public:
-  /// @brief Record whether the watchdog is enabled in the runtime just loaded.
-  void record_load(bool enabled);
+  /// @brief Record the setting of the runtime that ROCr is loading; call from
+  /// ROCr's tool @c OnLoad.
+  /// @details Reads the variable again. The value is the one ROCr read earlier
+  /// in the same load unless another thread changed the environment meanwhile.
+  void record_load();
 
-  /// @brief Forget the recorded setting because its load has ended.
-  /// @details Only touches atomics, so ROCr may call it under its own locks.
+  /// @brief Forget the recorded setting because its load is ending; call from
+  /// ROCr's tool @c OnUnload.
   void record_unload();
 
   /// @brief Whether the watchdog of the current load is enabled, or
   /// std::nullopt when the setting of the current load is not known.
   [[nodiscard]] std::optional<bool> recorded() const;
 
-  /// @brief Number of recorded loads that have ended.
-  [[nodiscard]] uint64_t unloads() const { return unloads_.load(std::memory_order_acquire); }
-
-  /// @brief Serializes init_hsa_runtime() calls on this setting, so each load
-  /// is recorded at most once.
-  [[nodiscard]] std::mutex &init_mutex() { return init_mutex_; }
-
 private:
   enum class State : uint8_t { Unrecorded, Disabled, Enabled };
   std::atomic<State> state_{State::Unrecorded};
-  std::atomic<uint64_t> unloads_{0};
-  std::mutex init_mutex_;
 };
-
-/// @brief ROCr's entry points that load the runtime and track its lifetime.
-struct HsaRuntimeEntryPoints {
-  using Init = hsa_status_t (*)();
-  using SystemGetInfo = hsa_status_t (*)(hsa_system_info_t, void *);
-  using RegisterSystemEventHandler = hsa_status_t (*)(hsa_amd_system_event_callback_t, void *);
-
-  Init init = nullptr;
-  /// Reports HSA_STATUS_ERROR_NOT_INITIALIZED while the runtime is not loaded,
-  /// and the AMD extension version, which tells whether ROCr reports unloads.
-  SystemGetInfo system_get_info = nullptr;
-  /// Registers a handler with the loaded runtime, which drops it on unload.
-  RegisterSystemEventHandler register_system_event_handler = nullptr;
-};
-
-/// @brief Call ROCr's hsa_init(), recording the watchdog setting when the call loads the runtime.
-/// @details The variable is read just before the call, as ROCr reads it while
-/// loading. The call loaded the runtime if the runtime was not loaded when the
-/// call began, or if a recorded load ended during the call because another
-/// thread released its last reference. Otherwise the call only takes another
-/// reference to a load it did not see begin, and records nothing. A load is
-/// recorded only once its shutdown handler is registered, which requires a
-/// runtime that reports @c HSA_AMD_SYSTEM_SHUTDOWN_EVENT.
-///
-/// The value read is the one ROCr reads unless another thread changes the
-/// environment while the runtime loads, which races with ROCr's own read.
-/// @returns ROCr's status.
-hsa_status_t init_hsa_runtime(const HsaRuntimeEntryPoints &rocr, RocrWatchdogSetting &watchdog);
 
 /// @brief Whether HSA signal waits may sleep under @p mode and the loaded runtime's watchdog.
 /// @details Only ROCr's own wait can abort the process when the watchdog fires,

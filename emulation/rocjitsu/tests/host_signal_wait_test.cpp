@@ -13,8 +13,6 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <filesystem>
-#include <functional>
-#include <future>
 #include <limits>
 #include <optional>
 #include <pthread.h>
@@ -23,7 +21,6 @@
 #include <system_error>
 #include <thread>
 #include <unistd.h>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -600,103 +597,51 @@ private:
 };
 
 /// Fake ROCr runtime lifetime. Like ROCr, the first hsa_init() and the first
-/// after the last hsa_shut_down() load the runtime and read the watchdog
-/// variable; hsa_system_get_info() fails with HSA_STATUS_ERROR_NOT_INITIALIZED
-/// while the runtime is not loaded; and the last hsa_shut_down() calls the
-/// system event handlers with HSA_AMD_SYSTEM_SHUTDOWN_EVENT, then drops them.
-/// Calling init() directly stands for a client that reaches ROCr's hsa_init()
-/// through a library handle, without the override.
+/// after the last hsa_shut_down() load the runtime: the load reads the
+/// watchdog variable and then calls the loaded tool's OnLoad, which records
+/// the setting. The last hsa_shut_down() calls the tool's OnUnload.
 struct FakeRuntime {
-  using Handler = std::pair<hsa_amd_system_event_callback_t, void *>;
-
   static inline uint32_t references = 0;
   /// The watchdog setting the loaded runtime read, if loaded.
   static inline std::optional<bool> watchdog;
+  /// A load that fails does so before ROCr calls any tool.
   static inline hsa_status_t init_status = HSA_STATUS_SUCCESS;
-  /// Runs once at the start of the next init(), before it takes a reference.
-  static inline std::function<void()> before_init;
-  /// System event handlers registered with the loaded runtime.
-  static inline std::vector<Handler> handlers;
-  /// The AMD extension minor version; the shutdown event needs 15 or later.
-  static inline uint16_t extension_minor = 15;
+  /// False when ROCr skips the loaded tools, as it does when a rocprofiler-sdk
+  /// tool owns the API table.
+  static inline bool calls_tool = true;
+  static inline rocjitsu::RocrWatchdogSetting *tool = nullptr;
 
-  FakeRuntime() {
+  explicit FakeRuntime(rocjitsu::RocrWatchdogSetting &setting) {
     references = 0;
     watchdog.reset();
     init_status = HSA_STATUS_SUCCESS;
-    before_init = nullptr;
-    handlers.clear();
-    extension_minor = 15;
+    calls_tool = true;
+    tool = &setting;
   }
 
   static hsa_status_t init() {
-    if (before_init) {
-      const std::function<void()> hook = std::move(before_init);
-      before_init = nullptr;
-      hook();
+    if (references != 0) {
+      ++references;
+      return HSA_STATUS_SUCCESS;
     }
     if (init_status != HSA_STATUS_SUCCESS) {
       return init_status;
     }
-    if (references++ == 0) {
-      watchdog = rocjitsu::hsa_signal_wait_abort_timeout_enabled(
-          std::getenv(rocjitsu::kHsaSignalWaitAbortTimeoutEnv));
+    references = 1;
+    watchdog = rocjitsu::hsa_signal_wait_abort_timeout_enabled(
+        std::getenv(rocjitsu::kHsaSignalWaitAbortTimeoutEnv));
+    if (calls_tool) {
+      tool->record_load();
     }
     return HSA_STATUS_SUCCESS;
   }
   static void shut_down() {
     if (references > 0 && --references == 0) {
-      if (extension_minor >= 15) {
-        raise(HSA_AMD_SYSTEM_SHUTDOWN_EVENT);
+      if (calls_tool) {
+        tool->record_unload();
       }
-      handlers.clear();
       watchdog.reset();
     }
-  }
-  static hsa_status_t system_get_info(hsa_system_info_t attribute, void *value) {
-    if (references == 0) {
-      return HSA_STATUS_ERROR_NOT_INITIALIZED;
-    }
-    switch (attribute) {
-    case HSA_SYSTEM_INFO_VERSION_MAJOR:
-    case HSA_AMD_SYSTEM_INFO_EXT_VERSION_MAJOR:
-      *static_cast<uint16_t *>(value) = 1;
-      return HSA_STATUS_SUCCESS;
-    case HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR:
-      *static_cast<uint16_t *>(value) = extension_minor;
-      return HSA_STATUS_SUCCESS;
-    default:
-      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    }
-  }
-  static hsa_status_t register_system_event_handler(hsa_amd_system_event_callback_t callback,
-                                                    void *data) {
-    if (references == 0) {
-      return HSA_STATUS_ERROR_NOT_INITIALIZED;
-    }
-    handlers.emplace_back(callback, data);
-    return HSA_STATUS_SUCCESS;
-  }
-  /// Call every handler with an event of @p type, as ROCr does.
-  /// @returns HSA_STATUS_SUCCESS if any handler handled the event.
-  static hsa_status_t raise(hsa_amd_event_type_t type) {
-    hsa_amd_event_t event{};
-    event.event_type = type;
-    hsa_status_t status = HSA_STATUS_ERROR;
-    for (const Handler &handler : handlers) {
-      if (handler.first(&event, handler.second) == HSA_STATUS_SUCCESS) {
-        status = HSA_STATUS_SUCCESS;
-      }
-    }
-    return status;
-  }
-
-  static rocjitsu::HsaRuntimeEntryPoints entry_points() {
-    rocjitsu::HsaRuntimeEntryPoints points;
-    points.init = init;
-    points.system_get_info = system_get_info;
-    points.register_system_event_handler = register_system_event_handler;
-    return points;
   }
 };
 
@@ -705,20 +650,16 @@ bool waits_may_sleep(const rocjitsu::RocrWatchdogSetting &watchdog) {
   return rocjitsu::host_signal_waits_may_sleep(HostSignalWaitMode::Sleep, watchdog);
 }
 
-/// Load or reference the fake runtime through the override.
-hsa_status_t init_through_override(rocjitsu::RocrWatchdogSetting &watchdog) {
-  return rocjitsu::init_hsa_runtime(FakeRuntime::entry_points(), watchdog);
-}
-
 // A client may enable the watchdog only around hsa_init(): the loaded runtime
 // keeps it, so waits keep forwarding after the variable is unset.
 TEST(RocrWatchdogTest, VariableSetOnlyAroundInitForwardsWaits) {
-  FakeRuntime rocr;
   rocjitsu::RocrWatchdogSetting watchdog;
+  FakeRuntime rocr(watchdog);
   ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, "1");
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
   env.set(nullptr);
   ASSERT_EQ(FakeRuntime::watchdog, true);
+  EXPECT_EQ(watchdog.recorded(), true);
   EXPECT_FALSE(waits_may_sleep(watchdog));
   EXPECT_FALSE(rocjitsu::host_signal_waits_may_sleep(HostSignalWaitMode::Spin, watchdog));
 }
@@ -726,22 +667,22 @@ TEST(RocrWatchdogTest, VariableSetOnlyAroundInitForwardsWaits) {
 // A value set or changed while the runtime is loaded takes effect only when
 // the runtime loads again.
 TEST(RocrWatchdogTest, ReloadAppliesNewValue) {
-  FakeRuntime rocr;
   rocjitsu::RocrWatchdogSetting watchdog;
+  FakeRuntime rocr(watchdog);
   ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
   env.set("5");
   EXPECT_TRUE(waits_may_sleep(watchdog)) << "the loaded runtime has no watchdog";
 
   FakeRuntime::shut_down();
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
   env.set(nullptr);
   ASSERT_EQ(FakeRuntime::watchdog, true);
   EXPECT_FALSE(waits_may_sleep(watchdog));
 
   FakeRuntime::shut_down();
   env.set("0");
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
   env.set("1");
   ASSERT_EQ(FakeRuntime::watchdog, false);
   EXPECT_TRUE(waits_may_sleep(watchdog));
@@ -751,14 +692,13 @@ TEST(RocrWatchdogTest, ReloadAppliesNewValue) {
 // it keeps the setting of the load, as does an hsa_shut_down() that leaves a
 // reference.
 TEST(RocrWatchdogTest, NestedInitKeepsLoadedSetting) {
-  FakeRuntime rocr;
   rocjitsu::RocrWatchdogSetting watchdog;
+  FakeRuntime rocr(watchdog);
   ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, "1");
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
   env.set("0");
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
   EXPECT_FALSE(waits_may_sleep(watchdog));
-  EXPECT_EQ(FakeRuntime::handlers.size(), 1u) << "one shutdown handler per load";
   FakeRuntime::shut_down();
   ASSERT_EQ(FakeRuntime::watchdog, true);
   EXPECT_FALSE(waits_may_sleep(watchdog));
@@ -767,137 +707,40 @@ TEST(RocrWatchdogTest, NestedInitKeepsLoadedSetting) {
 // Without a recorded load, as after an hsa_init() that failed, waits forward
 // whatever the variable's current value.
 TEST(RocrWatchdogTest, FailedInitForwardsWaits) {
-  FakeRuntime rocr;
   rocjitsu::RocrWatchdogSetting watchdog;
+  FakeRuntime rocr(watchdog);
   FakeRuntime::init_status = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
-  EXPECT_EQ(init_through_override(watchdog), HSA_STATUS_ERROR_OUT_OF_RESOURCES);
+  EXPECT_EQ(FakeRuntime::init(), HSA_STATUS_ERROR_OUT_OF_RESOURCES);
   EXPECT_EQ(watchdog.recorded(), std::nullopt);
   EXPECT_FALSE(waits_may_sleep(watchdog));
 }
 
-// A host loads the runtime through a library handle, then code linked to ROCr,
-// such as a plugin, calls hsa_init() through the override. The nested call
-// only takes a reference and cannot tell how the runtime loaded.
-TEST(RocrWatchdogTest, LoadThatBypassedOverrideForwardsWaits) {
-  FakeRuntime rocr;
-  rocjitsu::RocrWatchdogSetting watchdog;
-  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, "1");
-  ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
-  env.set(nullptr);
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  ASSERT_EQ(FakeRuntime::watchdog, true);
-  EXPECT_EQ(watchdog.recorded(), std::nullopt);
-  EXPECT_FALSE(waits_may_sleep(watchdog));
-}
-
-// The setting of a load ends when that load unloads, however the client shuts
-// it down, so a reload that bypasses the override does not inherit it.
+// The setting of a load ends when that load unloads, so waits forward until
+// the next load records its own.
 TEST(RocrWatchdogTest, UnloadForgetsSetting) {
-  FakeRuntime rocr;
   rocjitsu::RocrWatchdogSetting watchdog;
+  FakeRuntime rocr(watchdog);
   ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  EXPECT_TRUE(waits_may_sleep(watchdog));
-  FakeRuntime::shut_down();
-  EXPECT_EQ(watchdog.recorded(), std::nullopt);
-  EXPECT_FALSE(waits_may_sleep(watchdog));
-
-  env.set("1");
   ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
-  ASSERT_EQ(FakeRuntime::watchdog, true);
-  EXPECT_FALSE(waits_may_sleep(watchdog));
-}
-
-// The shutdown handler leaves every other event, such as a GPU memory fault,
-// unhandled, so ROCr's default handling still runs.
-TEST(RocrWatchdogTest, ShutdownHandlerLeavesOtherEventsUnhandled) {
-  FakeRuntime rocr;
-  rocjitsu::RocrWatchdogSetting watchdog;
-  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  ASSERT_EQ(FakeRuntime::handlers.size(), 1u);
-  EXPECT_EQ(FakeRuntime::raise(HSA_AMD_GPU_MEMORY_FAULT_EVENT), HSA_STATUS_ERROR);
-  EXPECT_EQ(FakeRuntime::raise(HSA_AMD_GPU_HW_EXCEPTION_EVENT), HSA_STATUS_ERROR);
-  EXPECT_EQ(FakeRuntime::raise(HSA_AMD_GPU_MEMORY_ERROR_EVENT), HSA_STATUS_ERROR);
   EXPECT_TRUE(waits_may_sleep(watchdog));
-}
-
-// A runtime too old to report its unload would leave a stale setting behind,
-// so its loads are not recorded at all.
-TEST(RocrWatchdogTest, RuntimeWithoutShutdownEventForwardsWaits) {
-  FakeRuntime rocr;
-  rocjitsu::RocrWatchdogSetting watchdog;
-  FakeRuntime::extension_minor = 14;
-  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  EXPECT_TRUE(FakeRuntime::handlers.empty());
+  FakeRuntime::shut_down();
   EXPECT_EQ(watchdog.recorded(), std::nullopt);
   EXPECT_FALSE(waits_may_sleep(watchdog));
 }
 
-// Concurrent init and shutdown: an hsa_init() through the override finds the
-// runtime loaded, then another thread releases the last reference before
-// ROCr's init runs, so the call loads a new runtime, which reads the variable
-// as it is now.
-TEST(RocrWatchdogTest, ShutdownRacingInitRecordsTheNewLoad) {
-  FakeRuntime rocr;
+// When ROCr skips the loaded tools, nothing records its loads, so waits
+// forward even though the runtime has no watchdog.
+TEST(RocrWatchdogTest, SkippedToolForwardsWaits) {
   rocjitsu::RocrWatchdogSetting watchdog;
+  FakeRuntime rocr(watchdog);
+  FakeRuntime::calls_tool = false;
   ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  ASSERT_TRUE(waits_may_sleep(watchdog));
-
-  env.set("1");
-  FakeRuntime::before_init = [] { std::thread(FakeRuntime::shut_down).join(); };
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  ASSERT_EQ(FakeRuntime::references, 1u);
-  ASSERT_EQ(FakeRuntime::watchdog, true);
-  EXPECT_FALSE(waits_may_sleep(watchdog));
-}
-
-// The same race in the other direction: the call sees the new load begin, so
-// it records that load's disabled watchdog and tracks its unload.
-TEST(RocrWatchdogTest, ShutdownRacingInitTracksTheNewLoad) {
-  FakeRuntime rocr;
-  rocjitsu::RocrWatchdogSetting watchdog;
-  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, "1");
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  ASSERT_FALSE(waits_may_sleep(watchdog));
-
-  env.set(nullptr);
-  FakeRuntime::before_init = [] { std::thread(FakeRuntime::shut_down).join(); };
-  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  ASSERT_EQ(FakeRuntime::references, 1u);
+  ASSERT_EQ(FakeRuntime::init(), HSA_STATUS_SUCCESS);
   ASSERT_EQ(FakeRuntime::watchdog, false);
-  EXPECT_TRUE(waits_may_sleep(watchdog));
-  EXPECT_EQ(FakeRuntime::handlers.size(), 1u);
-
-  FakeRuntime::shut_down();
+  EXPECT_EQ(watchdog.recorded(), std::nullopt);
   EXPECT_FALSE(waits_may_sleep(watchdog));
-}
-
-// Two hsa_init() calls through the override that would both find the runtime
-// unloaded: only the call that loads it registers a shutdown handler.
-TEST(RocrWatchdogTest, ConcurrentInitsRegisterOneHandler) {
-  FakeRuntime rocr;
-  rocjitsu::RocrWatchdogSetting watchdog;
-  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
-  std::thread second;
-  std::future<hsa_status_t> second_status;
-  FakeRuntime::before_init = [&] {
-    std::packaged_task<hsa_status_t()> task([&] { return init_through_override(watchdog); });
-    second_status = task.get_future();
-    second = std::thread(std::move(task));
-    // The override serializes the calls, so the second one cannot finish while
-    // this one loads the runtime.
-    second_status.wait_for(std::chrono::milliseconds(100));
-  };
-  EXPECT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
-  second.join();
-  EXPECT_EQ(second_status.get(), HSA_STATUS_SUCCESS);
-  EXPECT_EQ(FakeRuntime::references, 2u);
-  EXPECT_EQ(FakeRuntime::handlers.size(), 1u);
-  EXPECT_TRUE(waits_may_sleep(watchdog));
+  FakeRuntime::shut_down();
 }
 
 // A client that opens the runtime with RTLD_LOCAL keeps it out of the

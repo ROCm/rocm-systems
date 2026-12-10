@@ -7928,29 +7928,34 @@ RJ_INTERPOSER_EXPORT int __lxstat64(int ver, const char *path, struct stat64 *bu
 // "spin" and the loaded runtime is known to have ROCr's watchdog disabled,
 // sleep on the notifier the simulated KFD bumps on every simulated completion
 // instead; otherwise forward to ROCr unchanged. ROCr reads
-// HSA_SIGNAL_WAIT_ABORT_TIMEOUT each time hsa_init() loads the runtime, so the
-// hsa_init() override records the value of each load it sees begin, until
-// ROCr reports that load's unload. ROCr's internal waits (async handler,
-// internal blit copies) call its own C++ methods directly and keep ROCr's own
-// wait, as do hsa_amd_signal_wait_any and hsa_amd_signal_wait_all, which are
-// not overridden.
+// HSA_SIGNAL_WAIT_ABORT_TIMEOUT each time hsa_init() loads the runtime. This
+// library exports HSA_AMD_TOOL_PRIORITY, so ROCr finds it among the loaded
+// libraries and calls its OnLoad and OnUnload tool callbacks for every load,
+// however the client reaches ROCr; the callbacks track the setting of the
+// current load. ROCr's internal waits (async handler, internal blit copies)
+// call its own C++ methods directly and keep ROCr's own wait, as do
+// hsa_amd_signal_wait_any and hsa_amd_signal_wait_all, which are not
+// overridden.
+
+/// ROCr's API table, which ROCr passes to tool callbacks (hsa_api_trace.h).
+struct HsaApiTable;
 
 namespace {
 
 /// @brief ROCr's real entry points behind the HSA overrides.
 struct RocrSignalEntryPoints {
   rocjitsu::HsaSignalEntryPoints signal;
-  rocjitsu::HsaRuntimeEntryPoints runtime;
+  hsa_status_t (*system_get_info)(hsa_system_info_t, void *) = nullptr;
 };
 
 /// @brief The watchdog setting of the loaded runtime, when known.
-/// @details Constant-initialized and trivially destructible, so hsa_init(),
-/// waits and ROCr's shutdown event may use it before main() and during exit.
+/// @details Constant-initialized and trivially destructible, so ROCr's tool
+/// callbacks and waits may use it before main() and during exit.
 rocjitsu::RocrWatchdogSetting rocr_watchdog;
 static_assert(std::is_trivially_destructible_v<rocjitsu::RocrWatchdogSetting>);
 
 /// @brief Resolve one required ROCr symbol or terminate with a diagnostic.
-/// @details Reaching an HSA override means the caller linked ROCr, so a
+/// @details Reaching an HSA wait override means the caller linked ROCr, so a
 /// missing definition, behind this library or in the loaded ROCr, is a broken
 /// process image.
 template <typename Fn> Fn require_rocr_symbol(const char *name) {
@@ -7971,13 +7976,8 @@ const RocrSignalEntryPoints &rocr_signal_entry_points() {
     entry_points.signal.wait_relaxed = require_rocr_symbol<Wait>("hsa_signal_wait_relaxed");
     entry_points.signal.load_scacquire = require_rocr_symbol<Load>("hsa_signal_load_scacquire");
     entry_points.signal.load_relaxed = require_rocr_symbol<Load>("hsa_signal_load_relaxed");
-    entry_points.runtime.init =
-        require_rocr_symbol<rocjitsu::HsaRuntimeEntryPoints::Init>("hsa_init");
-    entry_points.runtime.system_get_info =
-        require_rocr_symbol<rocjitsu::HsaRuntimeEntryPoints::SystemGetInfo>("hsa_system_get_info");
-    entry_points.runtime.register_system_event_handler =
-        require_rocr_symbol<rocjitsu::HsaRuntimeEntryPoints::RegisterSystemEventHandler>(
-            "hsa_amd_register_system_event_handler");
+    entry_points.system_get_info =
+        require_rocr_symbol<decltype(entry_points.system_get_info)>("hsa_system_get_info");
     return entry_points;
   }();
   return points;
@@ -8006,8 +8006,7 @@ uint64_t hsa_timestamp_frequency(const RocrSignalEntryPoints &rocr) {
   if (frequency != 0) {
     return frequency;
   }
-  if (rocr.runtime.system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency) !=
-      HSA_STATUS_SUCCESS) {
+  if (rocr.system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency) != HSA_STATUS_SUCCESS) {
     return 0;
   }
   cached.store(frequency, std::memory_order_relaxed);
@@ -8049,10 +8048,21 @@ hsa_signal_value_t interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder order
 
 extern "C" {
 
-// Records the watchdog setting of each runtime load; see init_hsa_runtime().
-RJ_INTERPOSER_EXPORT hsa_status_t hsa_init() {
-  return rocjitsu::init_hsa_runtime(rocr_signal_entry_points().runtime, rocr_watchdog);
+// ROCr tool interface. ROCr calls OnLoad of every loaded library that exports
+// HSA_AMD_TOOL_PRIORITY while it loads the runtime, and OnUnload when the last
+// reference is released, both under its own lock. The callbacks leave the API
+// table unchanged, so the priority, which orders the tools that change it,
+// does not matter.
+RJ_INTERPOSER_EXPORT extern const uint32_t HSA_AMD_TOOL_PRIORITY = 0;
+
+RJ_INTERPOSER_EXPORT bool OnLoad(HsaApiTable * /*table*/, uint64_t /*runtime_version*/,
+                                 uint64_t /*failed_tool_count*/,
+                                 const char *const * /*failed_tool_names*/) {
+  rocr_watchdog.record_load();
+  return true;
 }
+
+RJ_INTERPOSER_EXPORT void OnUnload() { rocr_watchdog.record_unload(); }
 
 RJ_INTERPOSER_EXPORT hsa_signal_value_t hsa_signal_wait_scacquire(
     hsa_signal_t signal, hsa_signal_condition_t condition, hsa_signal_value_t compare_value,

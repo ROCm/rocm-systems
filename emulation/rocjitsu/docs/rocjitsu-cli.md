@@ -522,21 +522,20 @@ which never notify. Remote (daemon) and guest drivers complete signals in
 another process, so those modes always forward to ROCr. Only ROCr's own wait
 checks ROCr's signal wait watchdog, so every wait also forwards unless the
 loaded runtime is known to have the watchdog disabled. ROCr reads
-`HSA_SIGNAL_WAIT_ABORT_TIMEOUT` each time `hsa_init()` loads the runtime, so
-the interposer's `hsa_init()` records the value of each load it sees begin and
-registers a system event handler with that load. ROCr calls the handler with
-`HSA_AMD_SYSTEM_SHUTDOWN_EVENT` when the last reference is released, and the
-handler forgets the value. Setting the variable only around `hsa_init()`
-therefore keeps the watchdog, and a new value takes effect after
-`hsa_shut_down()` and a new `hsa_init()`. Waits forward while the runtime was
-loaded without the interposer's `hsa_init()`, for example through
-`dlsym()` on a handle to ROCr, and with a ROCr whose AMD extension is older
-than 1.15, which lacks the shutdown event. A thread cancelled during a
-sleeping wait releases the notifier's lock and registration. ROCr's internal
-waits, such as its async event handler and internal blit copies, call ROCr
-directly and keep ROCr's own wait, as do
-`hsa_amd_signal_wait_any` and `hsa_amd_signal_wait_all`, which are not
-overridden.
+`HSA_SIGNAL_WAIT_ABORT_TIMEOUT` each time `hsa_init()` loads the runtime. The
+interposer exports `HSA_AMD_TOOL_PRIORITY`, so ROCr treats it as a loaded tool:
+it calls the interposer's `OnLoad` while loading the runtime, after reading the
+variable, and its `OnUnload` when the last reference is released, however the
+client reached `hsa_init()`, including through `dlsym()` on a handle to ROCr.
+`OnLoad` records the value and `OnUnload` forgets it; neither calls into ROCr.
+Setting the variable only around `hsa_init()` therefore keeps the watchdog,
+and a new value takes effect after `hsa_shut_down()` and a new `hsa_init()`.
+Waits forward when ROCr skips loaded tools, as it does when a rocprofiler-sdk
+tool is active. A thread cancelled during a sleeping wait releases the
+notifier's lock and registration. ROCr's internal waits, such as its async
+event handler and internal blit copies, call ROCr directly and keep ROCr's own
+wait, as do `hsa_amd_signal_wait_any` and `hsa_amd_signal_wait_all`, which are
+not overridden.
 
 The `RJ_HOST_SIGNAL_WAIT` environment variable selects the behaviour:
 

@@ -4910,7 +4910,9 @@ if(HSA_RUNTIME64)
         VariableSetOnlyAroundInitAborts
         ReloadWithVariableAborts
         HandleInitThenLinkedInitAborts
-        HandleReloadAfterInterceptedLoadAborts
+        HandleReloadWithVariableAborts
+        WaitSleepsWithoutWatchdog
+        WaitSleepsAfterHandleLoad
     )
         rj_add_test(
             REQUIRES_INTERPOSER
