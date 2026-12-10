@@ -38,6 +38,8 @@ struct NativeLdsAccess {
   AccessOrigin origin = AccessOrigin::Native;
   FlatAssumption assumption = FlatAssumption::None;
   UniformStoreProof uniform_store_proof = UniformStoreProof::None;
+  // Original same-block VM or ASYNC drain for an LDS transfer, zero otherwise.
+  uint64_t original_completion_wait = 0;
 };
 
 struct FlatSitePolicy {
@@ -54,12 +56,12 @@ struct FlatSitePolicy {
 [[nodiscard]] Result qualify_lds_race_block(const BasicBlock &block, InputError &error);
 
 /// @brief Qualify original workgroup barrier groups and populate program.barriers.
-/// @details Require an original LDS drain immediately before signal and a matching
+/// @details Require no outstanding original LDS at the signal and a matching
 /// wait in the same block, with no intervening memory or synchronization. Acyclic
 /// groups must dominate exits; the qualified single-block loop uses repeated epochs.
 [[nodiscard]] Result qualify_lds_race_barrier(InputProgram &program,
                                               std::span<BasicBlock *const> blocks,
-                                              InputError &error);
+                                              const LocalHelper &call, InputError &error);
 
 /// @brief Order the reachable CFG, deferring conditional self-edges to barrier qualification.
 /// @details Reject all other cycles. The input collector uses this order to preserve
@@ -74,7 +76,8 @@ classify_lds_race_instruction(const Instruction &instruction, rocjitsu::IsaFamil
                               InputError &error, const FlatSitePolicy *flat_policy = nullptr,
                               uint32_t allocated_sgprs = 0);
 [[nodiscard]] FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error,
-                                                      bool has_barriers);
+                                                      bool has_barriers,
+                                                      uint32_t quota = kAddressGroupsPerSite);
 
 /// @brief Check decoded LDS multiplicity and original bytes independently of emission.
 [[nodiscard]] Result validate_lds_race_accesses(const InputProgram &program,

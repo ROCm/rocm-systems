@@ -11,9 +11,9 @@
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/bit.h"
 #include <array>
 #include <atomic>
@@ -29,8 +29,8 @@ namespace rocjitsu {
 /// @brief Allocation-free operand backed by instruction-local staged lane values.
 ///
 /// @details DPP and SDWA construct this object only when staging is required.
-/// Its two inline VGPR-shaped buffers preserve native 32-bit and 64-bit SIMD
-/// source loads without adding storage to every decoded instruction or making
+/// Its two inline VGPR-shaped buffers provide contiguous lanes for 32-bit and 64-bit
+/// sources without adding storage to every decoded instruction or making
 /// a heap allocation on the execution path.
 class StagedOperand final : public Operand {
 public:
@@ -54,7 +54,7 @@ public:
   }
 
   std::string name() const override { return "staged_src"; }
-  bool simd_capable() const override { return true; }
+  bool supports_bulk_access() const override { return true; }
   bool execution_backend_available() const override {
     return !delegate() || delegate()->execution_backend_available();
   }
@@ -100,12 +100,11 @@ private:
     }
   }
 
-  amdgpu::ConstVgprStorage simd_vgpr_storage_impl(const amdgpu::Wavefront &) const override {
+  amdgpu::ConstVgprStorage vgpr_storage_impl(const amdgpu::Wavefront &) const override {
     return {reinterpret_cast<const uint32_t *>(&lo_), MAX_LANES};
   }
 
-  amdgpu::ConstVgprStoragePair64
-  simd_vgpr_storage64_impl(const amdgpu::Wavefront &) const override {
+  amdgpu::ConstVgprStoragePair64 vgpr_storage64_impl(const amdgpu::Wavefront &) const override {
     return {{reinterpret_cast<const uint32_t *>(&lo_), MAX_LANES},
             {reinterpret_cast<const uint32_t *>(&hi_), MAX_LANES}};
   }
@@ -133,7 +132,7 @@ private:
       return &values_;
     }
     amdgpu::RegisterAccess regs(wf);
-    if (source.simd_capable()) {
+    if (source.supports_bulk_access()) {
       const auto view = regs.read_operand(source, active, bytes);
       for (uint64_t mask = active; mask; mask &= mask - 1) {
         const unsigned lane = std::countr_zero(mask);
@@ -531,7 +530,7 @@ inline uint64_t dpp_source_suppressed_result(uint64_t new_result, uint64_t old_r
   return (new_result & ~preserve_mask) | (old_result & preserve_mask);
 }
 
-/// SIMD executes every active lane; architectural destination filtering occurs at commit.
+/// Evaluate every active lane; architectural destination filtering occurs at commit.
 template <typename Inst>
 inline uint64_t execution_lane_mask(const Inst &, const amdgpu::Wavefront &wf) {
   return wf.exec();
@@ -615,7 +614,7 @@ inline void stage_dpp_operand(const Operand &source, const DppPlan &plan,
         storage->set_lane64(lane, src_view.lane(lane));
       }
     }
-  } else if (!source.simd_capable()) {
+  } else if (!source.supports_bulk_access()) {
     // Packed half selectors return logical, right-aligned values. Gather only
     // physical reads, once per lane, before applying the permutation.
     assert(source_byte_mask == 0);
@@ -705,7 +704,7 @@ inline void apply_source_modifiers(const Operand &source, std::optional<StagedOp
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         storage->set_lane64(lane, values.lane(lane));
       }
-    } else if (!source.simd_capable()) {
+    } else if (!source.supports_bulk_access()) {
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         if (source_lanes & (uint64_t{1} << lane)) {
           storage->set_lane(lane, regs.read_lane(source, lane));

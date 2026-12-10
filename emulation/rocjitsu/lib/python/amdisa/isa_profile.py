@@ -1660,7 +1660,7 @@ class _AmdgpuProfileBase(IsaProfile):
 
     @property
     def float_dot_accumulation(self) -> FloatDotAccumulation:
-        """Select the scalar/SIMD arithmetic contract for the floating DOTs."""
+        """Select the arithmetic contract for the floating DOTs."""
         return FloatDotAccumulation.HOST_F32
 
     @property
@@ -2189,6 +2189,14 @@ class Cdna4Profile(CdnaProfile):
     def gds_uses_expcnt(self) -> bool:
         # CDNA4 ISA, sections 3.1 and 4.4: EXPCNT is unused.
         return False
+
+    @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # MI350X (gfx950) Wave 3B DPP16 captures (quad_perm, row_shl/shr, row_bcast)
+        # suppress writes on inactive EXEC sources when BOUND_CTRL=0 and substitute +0
+        # when BOUND_CTRL=1; row_newbcast (ROW_SHARE) is unmeasured in that capture
+        # and gated in strict exact modes on the calibrated float routes.
+        return True
 
     @property
     def mfma_scale_vop3px2_specs(self) -> tuple[MfmaScaleVop3px2Spec, ...]:

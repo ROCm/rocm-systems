@@ -4,6 +4,9 @@
 # Tiers:
 #   quick — broad MPI smoke (P2P, SHM, NET, NetIB, ImplicitLaunchOrder, UBR, GraphCapture).
 #   quick_env_* — smoke env-overlays (narrow pattern set under non-default env).
+#   The tiers leave NCCL_MULTI_SEGMENT_REGISTER at the build default; standard_env_multi_segment_register(_off) pin it on and off.
+#   Under the HIP default of 0 the net is IB, so NetIbMultiSegmentMPITest (IB-MSEG only) skips in quick/standard;
+#   standard_env_multi_segment_register runs it.
 #   standard — same test_patterns as comprehensive; lighter env.
 #   comprehensive — same test_patterns as standard; adds env (rank logs, implicit launch order,
 #     P2P/SHM CE memcpy flags).
@@ -26,6 +29,8 @@ test_categories:
       - "ShmMPITest.*"
       - "NetTransportMPITest.*"
       - "NetIbMPITest.*"
+      # Skips unless the net is IB-MSEG; see the header.
+      - "NetIbMultiSegmentMPITest.*"
       - "InspectorPromP2pMPITest.*"
       - "ImplicitLaunchOrderMPITest.MultiCommunicatorChain"
       - "UBR_AllReduce.OutOfPlace_MultiNode"
@@ -119,6 +124,27 @@ test_categories:
       - "RCCL_CE_REDUCESCATTER=1"
       - "RCCL_CE_REDUCE_PER_CHUNK=1"
       - "RCCL_CE_REDUCE_MAX_BLOCKS=64"
+  quick_env_ce_reducescatter_one_block:
+    description: "CE ReduceScatter on a one-block reduce grid (RCCL_CE_REDUCE_MAX_BLOCKS=1). The
+      pipelined BF16 Avg case has more chunks than staging slots, so the block barrier runs with
+      gridDim.x == 1. Set in the config, not via setenv: the comm pool snapshots env at fork."
+    test_patterns:
+      - "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average"
+    exclude_windows: *mpi_exclude_windows
+    labels:
+      - "rccl"
+      - "quick"
+      - "smoke"
+      - "precheck"
+      - "mpi"
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "NCCL_DEBUG_SUBSYS=ALL"
+      - "NCCL_CTA_POLICY=2"
+      - "NCCL_CUMEM_ENABLE=1"
+      - "NCCL_LOCAL_REGISTER=0"
+      - "RCCL_CE_REDUCESCATTER=1"
+      - "RCCL_CE_REDUCE_MAX_BLOCKS=1"
   quick_env_ce_alltoall:
     description: "CE AlltoAll MPI smoke under CE dispatch env. DDA is disabled because
       ncclAlltoAll_impl takes the DDA IPC path before CE is considered, so CE never
@@ -454,6 +480,8 @@ test_categories:
       - "GdrFlushTest.*"
       # Only the flag-off case runs here; the flag-on cases skip without RCCL_IB_GDR_FLUSH_FLAG=1.
       - "GdrFlushFlagTest.*"
+      # Skips unless the net is IB-MSEG; see the header.
+      - "NetIbMultiSegmentMPITest.*"
       - "ImplicitLaunchOrderMPITest.*"
       - "UBR_AllReduce.*"
       - "UBR_AllGather.*"
@@ -486,6 +514,27 @@ test_categories:
       - "mpi"
     env_variables:
       - "NCCL_DEBUG=INFO"
+  standard_env_multi_segment_register:
+    description: "IB-MSEG multi-segment registration with NCCL_MULTI_SEGMENT_REGISTER=1 pinned, whatever the build default. UT_NET_IB_MSEG_REQUIRE_DMABUF=1 turns a missing IB-MSEG net, DMA-BUF or VMM into a failure instead of a skip. NCCL_NET=IB keeps AINIC on the IB slot, since unset resolves to IB-CAST there."
+    test_patterns:
+      - "NetIbMultiSegmentMPITest.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "NCCL_MULTI_SEGMENT_REGISTER=1"
+      - "UT_NET_IB_MSEG_REQUIRE_DMABUF=1"
+      - "NCCL_NET=IB"
+  standard_env_multi_segment_register_off:
+    description: "IB-MSEG (NCCL_NET=IB-MSEG) with NCCL_MULTI_SEGMENT_REGISTER=0 pinned: the receiver keeps the legacy CTS, declines a multi-segment registration and the caller stages."
+    test_patterns:
+      - "NetIbMultiSegmentMPITest.MultiSegmentRegisterOff_*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "NCCL_NET=IB-MSEG"
+      - "NCCL_MULTI_SEGMENT_REGISTER=0"
   standard_env_gdr_flush_flag:
     description: "Remote GDR flush flag. RCCL_PARAM caches RCCL_IB_GDR_FLUSH_FLAG for the process lifetime, so it is set before launch. GdrFlushFlagTest and GdrFlushTest need exactly 2 ranks, and GdrFlushFlagProtoSwitchMPITest needs 2 or more nodes; each skips otherwise. Cluster jobs run this via test_runner suite net_ib_gdr_flush_flag (2 ranks on 2 nodes)."
     test_patterns:
@@ -660,9 +709,9 @@ test_categories:
       - "NCCL_DEBUG=INFO"
       - "RCCL_DDA_THRESHOLD=67108864"
       - "RCCL_DDA_A2A_PUSH=0"
-  # Broadcast DDA is opt-in and its caps are cached per process; the suite sizes its cases against these values.
+  # Broadcast DDA caps are cached per process; the suite sizes its cases against these explicit values.
   standard_env_dda_bc:
-    description: "DDA fabric Broadcast one-shot data checks (LL, LL128, and switches between them)."
+    description: "DDA fabric Broadcast one-shot data checks (LL, LL128, and switches between them). The LL cases also run over the IPC scratch on 8-rank single-node gfx942/gfx950."
     test_patterns:
       - "DdaMPI_BroadcastLL.*"
       - "DdaMPI_BroadcastLL128.*"
@@ -705,6 +754,61 @@ test_categories:
     env_variables:
       - "NCCL_DEBUG=INFO"
       - "NCCL_CUMEM_ENABLE=1"
+  # RCCL_HOST_HIER_ALLREDUCE is cached per process; the suite skips unless it is forced on.
+  standard_env_host_hier_allreduce:
+    description: "Host-hierarchical AllReduce data checks (sum, max, avg, bf16, in place, scratch regrowth) and its fallbacks."
+    test_patterns:
+      - "HostHierAllReduceMPITest.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "RCCL_HOST_HIER_ALLREDUCE=1"
+  # The same checks with the ranks split into two hosts, so the inter-host stage runs on one node.
+  standard_env_host_hier_allreduce_two_hosts:
+    description: "Host-hierarchical AllReduce data checks on two emulated hosts (per-rank NCCL_HOSTID), covering the inter-host stage."
+    test_patterns:
+      - "HostHierAllReduceMPITest.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "RCCL_HOST_HIER_ALLREDUCE=1"
+      - "RCCL_TEST_HOST_HIER_HOSTS=2"
+  standard_env_dda_ipc_ll:
+    description: "DDA LL one-shots over the IPC LL region on gfx950 and gfx942. RCCL_PARAM caches RCCL_DDA_IPC_LL_THRESHOLD for the process lifetime, so it is set before launch. It covers AllReduce and ReduceScatter only, so Broadcast LL stays on at its 256 KiB table cap. Needs exactly 8 ranks on one node; skips otherwise and when the caps are lower."
+    test_patterns:
+      - "DdaIpcMPI_LL.*"
+      - "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce"
+      - "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter"
+      - "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "RCCL_DDA_IPC_LL_THRESHOLD=2097152"
+  standard_env_dda_ipc_banked:
+    description: "Eight-rank gfx942/gfx950 production Simple collectives interleaved without host sync, including graph replays, changing input, bank counters and above-bank calls. Banking is explicitly enabled in a fresh process."
+    test_patterns:
+      - "DdaIpcMPI_BankedScratch.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "RCCL_DDA_ENABLE=1"
+      - "RCCL_DDA_LL=0"
+      - "RCCL_DDA_IPC_LL_THRESHOLD=0"
+      - "RCCL_DDA_IPC_BANKED_SCRATCH=1"
+      - "NCCL_CUMEM_ENABLE=0"
+  standard_env_dda_ipc_unbanked:
+    description: "Unbanked control for the production mixed-call and graph-replay banking tests; runs in a separate fresh process."
+    test_patterns:
+      - "DdaIpcMPI_BankedScratch.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "RCCL_DDA_ENABLE=1"
+      - "RCCL_DDA_LL=0"
+      - "RCCL_DDA_IPC_LL_THRESHOLD=0"
+      - "RCCL_DDA_IPC_BANKED_SCRATCH=0"
+      - "NCCL_CUMEM_ENABLE=0"
   comprehensive:
     description: "MPI exhaustive — same suites as standard; env enables implicit launch, CE memcpy paths, and verbose rank logs."
     test_patterns: *mpi_all_patterns
@@ -925,6 +1029,7 @@ execution_settings:
     quick_env_ce_allreduce: 1200
     quick_env_ce_reducescatter: 1200
     quick_env_ce_reducescatter_per_chunk: 1200
+    quick_env_ce_reducescatter_one_block: 1200
     quick_env_ce_alltoall: 1200
     quick_env_shm_ce_memcpy_send: 1200
     quick_env_shm_ce_memcpy_recv: 1200

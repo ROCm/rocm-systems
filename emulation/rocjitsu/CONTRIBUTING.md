@@ -27,7 +27,7 @@
 | Code object loading or ELF mutation | `lib/rocjitsu/src/rocjitsu/code/` |
 | Register liveness or def-use analysis | `lib/rocjitsu/src/rocjitsu/code/analysis/` |
 | Simulation engine (events, topology, PDES) | `lib/simdojo/` |
-| Shared utility (bit ops, logging, SIMD, allocators) | `lib/util/` |
+| Shared utility (bit ops, logging, allocators) | `lib/util/` |
 | JSON config schema change | `schemas/` + `lib/rocjitsu/src/rocjitsu/config/` |
 | CLI changes | `tools/rocjitsu/` |
 | Python execution API | `python/` (tests in `python/tests/`) |
@@ -46,8 +46,8 @@ Before writing new infrastructure, check these existing libraries:
 - **Data types** — `util/data_types.h` provides FP16/BF16 storage conversions.
   Instruction conversions belong in `lib/arith/`; independent test models for
   FP8/BF8/FP4/FP6 belong in `tests/float_format_reference.h`.
-- **Register transport** — `util/simd.h` provides native-width raw lane blocks
-  and masked stores. ALU/matrix SIMD backends belong to `lib/arith/`; texture
+- **Register transport** — Use register views for guest wave reads and writes.
+  Raw copies and masked transfers share the runtime-dispatched `lib/array` helpers. ALU and matrix arithmetic belong to `lib/arith/`; texture
   sampling and memory-atomic semantics stay in rocjitsu.
 - **Intrusive list** — `util/intrusive_list.h` for linked data structures
   that need O(1) insert/erase without heap allocation per node.

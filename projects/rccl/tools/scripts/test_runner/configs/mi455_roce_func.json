@@ -1690,6 +1690,11 @@
           "test_filter": "AllReduce.UserBufferRegistration"
         },
         {
+          "name": "AllReduce.SymmetricTmaLdPrefetch",
+          "description": "AllReduce_RSxTmaLD_AGxTmaST forced on symmetric windows at 5 and 11 deep chunks per rank and block, so warps run past one deep-loop iteration and prefetch their next tile; checks the logged kernel, block count, every sum and a guard (gfx1250)",
+          "test_filter": "AllReduce.SymmetricTmaLdPrefetch"
+        },
+        {
           "name": "AllReduce.ManagedMemUserBufferRegistration",
           "description": "AllReduce managed mem user buffer",
           "test_filter": "AllReduce.ManagedMemUserBufferRegistration"
@@ -1888,6 +1893,11 @@
           "name": "AllGather.SymmetricInPlaceSlices",
           "description": "AllGather in-place on symmetric windows, 16 B aligned and unaligned per-rank slices",
           "test_filter": "AllGather.SymmetricInPlaceSlices"
+        },
+        {
+          "name": "AllGather.SymmetricTmaStSkewedHead",
+          "description": "AllGather_TmaST forced on symmetric windows with send and recv skewed by 16-240 B, out of place at all and odd rank counts and in place; checks the logged kernel, block count and every rank window (gfx1250)",
+          "test_filter": "AllGather.SymmetricTmaStSkewedHead"
         },
         {
           "name": "AllGather.ManagedMem",
@@ -2255,6 +2265,11 @@
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
         },
         {
+          "name": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents",
+          "description": "Verify a NetPlugin-only profiler mask starts no ProxyOp/ProxyStep events",
+          "test_filter": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents"
+        },
+        {
           "name": "IbvSymbolsEnv.DefaultLoadsLibrary",
           "description": "NCCL_IBVERBS_LIB unset loads default libibverbs",
           "test_filter": "IbvSymbolsEnv.DefaultLoadsLibrary"
@@ -2333,6 +2348,37 @@
           "name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled",
           "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM",
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
+        },
+        {"name": "ProfilerMultiPlugin", "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events", "test_filter": "ProfilerMultiPlugin.*"},
+        {
+          "name": "IbTypedParam",
+          "description": "Verify net_ib typed parameters accept named values and reject out-of-range inputs",
+          "test_filter": "IbTypedParam.*"
+        },
+        {
+          "name": "InspectorUserTag.WritesCollRecords",
+          "description": "Verify the Inspector plugin writes coll_perf records for AllReduces issued with a per-call profiler tag",
+          "test_filter": "InspectorUserTag.WritesCollRecords"
+        },
+        {
+          "name": "InspectorUserTag.CollRecordsCarryUserTag",
+          "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)",
+          "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"
+        },
+        {
+          "name": "ProfilerBatchedBroadcast.CollEventKeepsApiParent",
+          "description": "A batched single-root broadcast keeps its profiler activation mask, user tag and API event handles when it becomes a Broadcast task",
+          "test_filter": "ProfilerBatchedBroadcast.CollEventKeepsApiParent"
+        },
+        {
+          "name": "InspectorCollAlgo.CollPerfCarriesAlgoProto",
+          "description": "NCCL 2.32.6: Inspector JSON coll_perf records carry the collective's algorithm and protocol (coll_algo/coll_proto)",
+          "test_filter": "InspectorCollAlgo.CollPerfCarriesAlgoProto"
+        },
+        {
+          "name": "InspectorCollAlgo.WritesCollRecords",
+          "description": "Inspector profiler plugin writes coll_perf records for grouped AllReduces",
+          "test_filter": "InspectorCollAlgo.WritesCollRecords"
         }
       ]
     },
@@ -4432,6 +4478,11 @@
           "name": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit",
           "description": "AICOMRCCL-1891 / NCCL 2.29.7: the finalize() guard must not suppress cleanup when init() succeeded and devices() failed",
           "test_filter": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit"
+        },
+        {
+          "name": "NetPluginSplitShare.ChildInheritsNetPluginVersion",
+          "description": "AICOMRCCL-3302 / NCCL 2.32.3: a child split from a splitShare=1 parent must inherit the net plugin version (ncclNetInitFromParent copies ncclNetVer)",
+          "test_filter": "NetPluginSplitShare.ChildInheritsNetPluginVersion"
         }
       ]
     },
@@ -4482,6 +4533,21 @@
           "name": "Gin_BackToBackTimeouts",
           "description": "GIN rail device barrier over IB: 4 sequential stuck barriers each yield ncclTimeout",
           "test_filter": "GinBarrierTimeoutMPITest.BackToBackTimeouts"
+        },
+        {
+          "name": "Hybrid_HealthyBarrierReturnsSuccess",
+          "description": "Hybrid LSA+rail GIN barrier timeout overload: all peers arrive -> ncclSuccess",
+          "test_filter": "HybridBarrierTimeoutMPITest.HealthyBarrierReturnsSuccess"
+        },
+        {
+          "name": "Hybrid_AbsentLsaPeerStillSignalsRail",
+          "description": "Hybrid barrier: LSA peer absent -> LSA stage times out but rail stage still signals its peer",
+          "test_filter": "HybridBarrierTimeoutMPITest.AbsentLsaPeerStillSignalsRail"
+        },
+        {
+          "name": "Hybrid_AbsentLsaAndRailPeersShareOneBudget",
+          "description": "Hybrid barrier: LSA and rail peers absent -> both stages time out within one budget",
+          "test_filter": "HybridBarrierTimeoutMPITest.AbsentLsaAndRailPeersShareOneBudget"
         }
       ]
     },
@@ -5236,7 +5302,22 @@
         {
           "name": "GIN_ReduceScatter_Symmetric",
           "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) sum + avg; requires >=2 ranks/node across >=2 nodes",
-          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*"
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*",
+          "env_variables": {
+            "RCCL_SYM_K_MIN_BYTES": "0",
+            "RCCL_SYM_K_MAX_BYTES": "9223372036854775807"
+          }
+        },
+        {
+          "name": "GIN_ReduceScatter_RailA2AChunkRemainder",
+          "description": "Symmetric ReduceScatter (RailA2A_LsaLD) over several 2048-float chunks ending in a partial chunk, one CTA, two rounds with fresh data and recv guards",
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_RailA2AChunkRemainder",
+          "env_variables": {
+            "NCCL_SYM_RS_GIN_CHUNK_SIZE": "4096",
+            "NCCL_SYM_CTAS": "1",
+            "RCCL_SYM_K_MIN_BYTES": "0",
+            "RCCL_SYM_K_MAX_BYTES": "9223372036854775807"
+          }
         }
       ]
     },
@@ -5397,7 +5478,7 @@
         },
         {
           "name": "DDA_Fabric_AllReduce_Registered_Eager",
-          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid and returns exact sums; skips below 8 ranks",
+          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid (the test opens it with RCCL_CE_AR_REG_MAX_MSG_BYTES) and returns exact sums; skips below 8 ranks",
           "test_filter": "DdaMPI_AllReduceRegistered.EagerSumsWithinCeGrid"
         }
       ]

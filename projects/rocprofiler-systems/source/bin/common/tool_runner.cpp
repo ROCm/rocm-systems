@@ -34,6 +34,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -252,6 +253,7 @@ private:
     void               prepare_environment();
     void               parse_command_fast_path();
     void               configure_parser(parser_t& parser);
+    void               apply_preset(const std::unordered_set<std::string>& option_writes);
     std::optional<int> apply_post_parse(parser_t& parser);
     std::optional<int> do_full_parse();
     std::optional<int> parse_args();
@@ -487,6 +489,32 @@ tool_runner::configure_parser(parser_t& parser)
     }
 }
 
+void
+tool_runner::apply_preset(const std::unordered_set<std::string>& option_writes)
+{
+    auto const& preset = domain_state.active_preset_name;
+    if(preset.empty())
+    {
+        return;
+    }
+
+    auto const settings = domain_state.registry.get_settings(preset);
+    if(!settings)
+    {
+        std::cerr << "[rocprof-sys] WARNING: Could not load preset '" << preset
+                  << "'. Check preset name or file path.\n";
+        return;
+    }
+
+    for(const auto& [key, val] : *settings)
+    {
+        if(!option_writes.contains(key))
+        {
+            data.env.set(key, val);
+        }
+    }
+}
+
 std::optional<int>
 tool_runner::apply_post_parse(parser_t& parser)
 {
@@ -507,7 +535,7 @@ tool_runner::apply_post_parse(parser_t& parser)
     if(domain_state.export_config_requested)
     {
         rocprofsys::common_utils::export_config(
-            data.env.current, data.env.initial, domain_state.active_preset_name,
+            data.env.current, data.env.updated, domain_state.active_preset_name,
             config.tool_name, domain_state.export_config_file);
         return EXIT_SUCCESS;
     }
@@ -533,8 +561,13 @@ tool_runner::do_full_parse()
         argc, argv, domain_state.registry, config.deprecated_flags);
     data.out.command = std::move(args.command);
 
+    // Collect what the option actions write apart from what startup wrote, so the preset
+    // can tell an option from a startup default.
+    auto       startup_writes = std::exchange(data.env.updated, {});
     auto const parse_err =
         parser.parse_args(static_cast<int>(args.argv_ptrs.size()), args.argv_ptrs.data());
+    auto const option_writes = data.env.updated;
+    data.env.updated.merge(startup_writes);
     if(help_requested(parser, argc, argv))
     {
         return rocprofsys::common_utils::dispatch_help(parser, config.tool_name,
@@ -548,6 +581,8 @@ tool_runner::do_full_parse()
     {
         return domain_state.early_exit;
     }
+
+    apply_preset(option_writes);
 
     monochrome_flag().store(data.out.monochrome, std::memory_order_relaxed);
     // Keep timemory's own logger in sync — its background paths still use its color.

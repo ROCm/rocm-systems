@@ -12,7 +12,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 // Check selected-byte conversion and its gfx-specific modifiers for the supplied entry point.
@@ -35,7 +34,8 @@ template <int Lanes, int Byte, bool Gfx12, typename Call> void check_byte(Call c
 // Check selected-byte packing and preservation of untouched bytes for the supplied entry point.
 // Exact is false for PKACCUM and for entry points that stay loose-only until their captures
 // are reviewed.
-template <int Lanes, bool Accumulate = false, bool Exact = !Accumulate, typename Call>
+template <int Lanes, bool Accumulate = false, bool Exact = !Accumulate, bool Gfx950Mode3 = false,
+          typename Call>
 void check_byte_pack(Call call) {
   auto input = conversion_inputs<Lanes>(32);
   // Ties, saturation around 255, and all four insertion positions.
@@ -63,9 +63,42 @@ void check_byte_pack(Call call) {
           (Accumulate ? RJ_ARITH_ALU_OMOD_MASK : 0),
       Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+      /*separately_tested_modifiers=*/0, /*status_free=*/true,
+      /*status_noop_exact=*/Gfx950Mode3);
+  if constexpr (Gfx950Mode3) {
+    using Mask = WaveMask<Lanes>;
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (uint64_t guest :
+           {uint64_t(0), RJ_ARITH_FP_ROUND_ZERO,
+            RJ_ARITH_FP_ROUND_UP | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, RJ_ARITH_FP_IEEE_MODE}) {
+        for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_CLAMP)}) {
+          for (uint32_t init_ts : {0U, 0x80000055U}) {
+            auto r = input, want = input;
+            uint32_t ts = init_ts;
+            ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest,
+                           ~Mask(0), mode, r.v + 6, r.v, r.v + 2, r.v + 4, &ts),
+                      RJ_ARITH_SUCCESS);
+            ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | guest, ~Mask(0), mode,
+                           want.v + 6, want.v, want.v + 2, want.v + 4, nullptr),
+                      RJ_ARITH_SUCCESS);
+            EXPECT_EQ(ts, init_ts);
+            for (int lane = 0; lane < Lanes; ++lane) {
+              EXPECT_EQ(r.v[6][lane], want.v[6][lane]);
+            }
+          }
+        }
+      }
+      auto r = input;
+      uint32_t ts = 0x55U;
+      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~Mask(0),
+                     RJ_ARITH_DPP8, r.v + 6, r.v, r.v + 2, r.v + 4, &ts),
+                RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      r.expect_preserved(input, 0, 0);
+      EXPECT_EQ(ts, 0x55U);
+    }
+  }
 }
-
 } // namespace
 
 // Check selected-byte conversion and its gfx-specific modifiers.
@@ -223,13 +256,14 @@ TEST(ConversionCvtPkU8F32W64Gfx942, Arithmetic) {
   check_byte_pack<64, false, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx942);
 }
 
-// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures.
+// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0
+// across all 8 Wave 4A MODE presets in mode 3).
 TEST(ConversionCvtPkU8F32W32Gfx950, Arithmetic) {
-  check_byte_pack<32, false, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx950);
+  check_byte_pack<32, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx950);
 }
 
 TEST(ConversionCvtPkU8F32W64Gfx950, Arithmetic) {
-  check_byte_pack<64, false, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx950);
+  check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx950);
 }
 
 // gfx10/gfx115x/gfx908/gfx90a share the RDNA3 numeric model via loose-only _gfx10 wrappers.
@@ -243,7 +277,7 @@ TEST(ConversionCvtPkU8F32W64Gfx10, Arithmetic) {
 
 namespace {
 
-template <typename W32Fn, typename W64Fn>
+template <bool Mode3 = false, typename W32Fn, typename W64Fn>
 void check_pkaccum_u8_f32_cdna(W32Fn fn_w32, W64Fn fn_w64) {
   expect_captured_conversion<3, 1>(fn_w32, 0, 0x3fc00000U, 0, 0xaabbccddU, 0, 0xaabbcc02U);
   expect_captured_conversion<3, 1>(fn_w32, RJ_ARITH_FP_ROUND_ZERO, 0x3fc00000U, 0, 0xaabbccddU, 0,
@@ -267,31 +301,45 @@ void check_pkaccum_u8_f32_cdna(W32Fn fn_w32, W64Fn fn_w64) {
                       : fn_w32(flags, 1U, modifiers, &d, &a, &b, &c, &status);
       };
       dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0),
-                RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      if constexpr (Mode3) {
+        status = 0U;
+        EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(dv[0], 0x11220244U);
+        EXPECT_EQ(status, 0U);
+        status = 0x55U;
+        EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x55U);
+      } else {
+        EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0),
+                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        EXPECT_EQ(dv[0], 0xdeadbeefU);
+      }
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(dv[0], 0x11220244U);
+
+      dv[0] = 0xdeadbeefU;
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_ALU_CLAMP),
+                RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      if constexpr (Mode3) {
+        EXPECT_EQ(
+            invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_ALU_CLAMP),
+            RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      }
       EXPECT_EQ(dv[0], 0xdeadbeefU);
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 0),
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_ALU_CLAMP),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(dv[0], 0x11220244U);
 
       dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(
-          invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, RJ_ARITH_ALU_CLAMP),
-          RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(dv[0], 0xdeadbeefU);
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_ALU_CLAMP),
-                RJ_ARITH_SUCCESS);
-      EXPECT_EQ(dv[0], 0x11220244U);
-
-      dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_ALU_ABS_B),
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_ALU_ABS_B),
                 RJ_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(dv[0], 0xdeadbeefU);
       EXPECT_EQ(status, 0x55U);
     }
   }
 }
-
 } // namespace
 
 // MI300X and MI350X captures: unmodified V_CVT_PKACCUM_U8_F32 honors guest FP32 rounding and
@@ -302,8 +350,8 @@ TEST(ConversionCvtPkaccumU8F32Gfx942, ExactAndModifiers) {
 }
 
 TEST(ConversionCvtPkaccumU8F32Gfx950, ExactAndModifiers) {
-  check_pkaccum_u8_f32_cdna(rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx950,
-                            rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx950);
+  check_pkaccum_u8_f32_cdna<true>(rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx950,
+                                  rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx950);
 }
 
 // gfx1100 (W7900, mkm2) hw1100-noieee lanes (2026-09-25, MODE.IEEE clear): byte packing

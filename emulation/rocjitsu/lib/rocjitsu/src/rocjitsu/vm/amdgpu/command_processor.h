@@ -25,17 +25,17 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_processor.h"
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
-#include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/completion_tracker.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
+#include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/spi.h"
+#include "rocjitsu/vm/amdgpu/cu/workgroup_key.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_types.h"
-#include "rocjitsu/vm/amdgpu/spi.h"
-#include "rocjitsu/vm/amdgpu/workgroup_key.h"
 
 #include "simdojo/sim/component.h"
 #include "util/diagnostic.h"
@@ -301,7 +301,7 @@ public:
     }
   }
 
-  void add_spi(ShaderProcessorInput *spi) { spis_.push_back(spi); }
+  void add_spi(ShaderProcessorInput *spi);
 
   /// @brief Attach a CU during topology construction, before execution starts.
   /// @details The CU must be compatible with the CP's GWS store.
@@ -321,8 +321,13 @@ public:
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
     scratch_waves_per_se_ =
         std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
-    cu->set_pool_driven(dispatch_threads_ > 1);
-    cu->set_command_processor(this);
+    cu->set_dispatch_driver(dispatch_threads_ > 1, doorbell_event_);
+    if (auto rank = xcc_id()) {
+      cu->set_xcc_id(*rank);
+    }
+    cu->set_queue_fault_sink(&queue_fault_sink_);
+    cu->set_cluster_operations(&cluster_operations_);
+    bind_retirement(*cu);
     cu->set_gpu_vm(gpu_vm_);
     // Forward the shared GWS store (like set_gpu_vm above) so a CU added after the
     // store was wired joins it too; null leaves the CU on its private default store.
@@ -340,7 +345,8 @@ public:
   simdojo::Event *doorbell_event() { return &doorbell_event_; }
 
   /// @brief WG completion notification from CU refcount reaching zero.
-  void notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id);
+  void notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id,
+                          ShaderProcessorInput *issuer = nullptr);
 
   /// @brief Cancel all replicas of a failed queue, then request engine exit.
   /// @details Thread-safe publication; callbacks and cancellation execute on
@@ -1040,7 +1046,11 @@ private:
   std::vector<FunctionalQuantumResult> quantum_result_scratch_;
   std::unordered_map<ComputeUnitCore *, simdojo::Tick> pooled_due_ticks_;
 
+  void bind_retirement(ComputeUnitCore &cu);
+  ComputeUnitCore::QueueFaultSink queue_fault_sink_;
+  ComputeUnitCore::ClusterOperations cluster_operations_;
   struct PendingWorkgroupCompletion {
+    ShaderProcessorInput *issuer;
     uint32_t dispatch_id = 0;
     uint32_t wg_id = 0;
   };
@@ -1102,8 +1112,6 @@ private:
   mutable std::recursive_mutex hw_queue_mutex_;
 
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();
-
-  friend class ComputeUnitCore;
 
   [[nodiscard]] std::optional<GpuVmAccess>
   snapshot_gpu_access(AddressSpaceHandle address_space) const;

@@ -10,6 +10,7 @@
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -54,7 +55,8 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   if constexpr (Op == Float16Conversion::Widen) {
     if (mode & RJ_ARITH_CVT_SDWA) {
       supported_fp_flags |= RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE |
-                            RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_DX10_CLAMP_OFF;
+                            RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                            RJ_ARITH_FP_DX10_CLAMP_OFF;
     }
   }
   if (int error = rocjitsu::arith::validate(flags, mode & ~uint64_t(known), supported_fp_flags)) {
@@ -64,14 +66,14 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::float16_conversion_x86_64_v4(Format, Op, flags, exec_mask, mode, d[0], a[0],
                                                   b ? b[0] : nullptr, c ? c[0] : nullptr, Gfx950);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::float16_conversion_x86_64_v3(Format, Op, flags, exec_mask, mode, d[0], a[0],
                                                   b ? b[0] : nullptr, c ? c[0] : nullptr, Gfx950);
     return RJ_ARITH_SUCCESS;
@@ -91,11 +93,12 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   };
   bool saturate = flags & RJ_ARITH_FP16_OVFL;
   bool flush_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  const auto output = rocjitsu::arith::sdwa_output_policy(
-      flags, uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, mode)));
+  const uint32_t effective_mode = uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, mode));
+  const auto output = rocjitsu::arith::sdwa_output_policy(flags, effective_mode);
+  const bool legacy_sdwa_widen = (mode & RJ_ARITH_CVT_SDWA) && !Gfx950;
   for (int lane = 0; lane < 32; ++lane) {
     if constexpr (Op == Float16Conversion::Widen) {
-      if (mode & RJ_ARITH_CVT_SDWA) {
+      if (legacy_sdwa_widen) {
         result[lane] = rocjitsu::arith::sdwa_output_f32(
             (a[0][lane] >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) << 16, output);
       } else if constexpr (Gfx950) {
@@ -159,18 +162,19 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
             const uint32_t *const *a, const uint32_t *const *b = nullptr,
             const uint32_t *const *c = nullptr) {
   // The inherited gfx1250 packed FP16 model is not hardware-qualified for
-  // output-denormal and stochastic boundary behavior. Legacy SDWA output is also
-  // inherited without new hardware qualification; ordinary BF16 widening is unchanged.
+  // output-denormal and stochastic boundary behavior. Non-gfx950 SDWA output is
+  // inherited without new hardware qualification; MI350X (gfx950) SDWA widening
+  // ignores OMOD across all guest MODE presets and raises no TRAPSTS, while the
+  // status-less gfx950 narrowing entry points reject explicit FP-status mode.
+  const bool uncaptured_sdwa_widen = (mode & RJ_ARITH_CVT_SDWA) && !Gfx950;
   const bool qualified =
       (Gfx950 || Format != Float16Format::F16 ||
        (Op != Float16Conversion::Pack && Op != Float16Conversion::StochasticPack)) &&
-      (Op != Float16Conversion::Widen || !(mode & RJ_ARITH_CVT_SDWA));
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags,
-      qualified ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS : RJ_ARITH_SEMANTICS_LOOSE);
+      (Op != Float16Conversion::Widen || !uncaptured_sdwa_widen);
+
   if (!qualified) {
     if (rocjitsu::arith::is_exact(flags) &&
-        (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+        (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
   }
@@ -179,6 +183,11 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   }
   if (int error = convert<Format, Op, Gfx950>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
     return error;
+  }
+  if constexpr (Gfx950 && Op != Float16Conversion::Widen) {
+    if (rocjitsu::arith::reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
@@ -196,7 +205,6 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Widen the selected BF16 half to FP32; preserve inactive lanes.
