@@ -1665,6 +1665,8 @@ typedef enum hipGraphNodeType {
   hipGraphNodeTypeMemcpyFromSymbol = 12,   ///< MemcpyFromSymbol node
   hipGraphNodeTypeMemcpyToSymbol = 13,     ///< MemcpyToSymbol node
   hipGraphNodeTypeBatchMemOp = 14,         ///< BatchMemOp node
+  hipGraphNodeTypeMemcpyBatch = 15,        ///< Batch of 1D memcpy node; see hipMemcpyBatchAsync
+  hipGraphNodeTypeExtMemcpyBatch = 1024,   ///< Batch of 1D memcpy node; see hipExtMemcpyBatchAsync
   hipGraphNodeTypeCount
 } hipGraphNodeType;
 
@@ -1975,7 +1977,9 @@ enum hipGraphDebugDotFlags {
   hipGraphDebugDotFlagsKernelNodeAttributes =
       1 << 9, /**< Adds hipKernelNodeAttrID values to output */
   hipGraphDebugDotFlagsHandles =
-      1 << 10 /**< Adds node handles and every kernel function handle to output */
+      1 << 10, /**< Adds node handles and every kernel function handle to output */
+  hipGraphDebugDotFlagsMemcpyBatchNodeParams =
+      1 << 16 /**< Adds hipMemcpyBatchNodeParams to output */
 };
 
 /**
@@ -2163,6 +2167,62 @@ typedef struct hipMemFreeNodeParams {
 } hipMemFreeNodeParams;
 
 /**
+ * Batch memcpy node params: the arguments of #hipMemcpyBatchAsync, as a node. The node
+ * deep-copies every array, so the caller's storage need not outlive the call. Add, update and
+ * replace the node with #hipGraphAddNode, #hipGraphNodeSetParams, #hipGraphExecNodeSetParams and
+ * #hipGraphExecUpdate.
+ *
+ * The copies run as one node, unordered with respect to each other. Every copy must run on the
+ * device of the stream the graph is launched on, and host-to-host copies are rejected with
+ * #hipErrorNotSupported, because neither can be expressed as work on a single graph node.
+ */
+typedef struct hipMemcpyBatchNodeParams {
+  size_t count;                ///< Size of \p dsts, \p srcs and \p sizes. Cannot be updated in an
+                               ///< instantiated graph.
+  void** dsts;                 ///< Array of destination pointers. Can be updated in an
+                               ///< instantiated graph.
+  void** srcs;                 ///< Array of source pointers. Can be updated in an instantiated
+                               ///< graph.
+  size_t* sizes;               ///< Array of copy sizes in bytes. A size of 0 disables that copy.
+                               ///< Can be updated in an instantiated graph.
+  hipMemcpyAttributes* attrs;  ///< Array of \p numAttrs attributes, or NULL. Cannot be updated
+                               ///< in an instantiated graph.
+  size_t* attrsIdxs;           ///< Array of \p numAttrs indices of the first copy each attribute
+                               ///< applies to. Cannot be updated in an instantiated graph.
+  size_t numAttrs;             ///< Size of \p attrs and \p attrsIdxs. Cannot be updated in an
+                               ///< instantiated graph.
+  hipExecutionCtx_t ctx;       ///< Preferred execution context for the copies. Must be NULL.
+} hipMemcpyBatchNodeParams;
+
+/**
+ * Extended batch memcpy node params: the arguments of #hipExtMemcpyBatchAsync, as a node. The
+ * node deep-copies every array, so the caller's storage need not outlive the call. Add, update and
+ * replace the node with #hipGraphAddNode, #hipGraphNodeSetParams, #hipGraphExecNodeSetParams and
+ * #hipGraphExecUpdate.
+ *
+ * As with #hipExtMemcpyBatchAsync, the copies are unordered with respect to each other unless an
+ * entry waits, and the signals are applied on every launch of the graph. Every copy must run on
+ * the device of the stream the graph is launched on, and host-to-host copies are rejected with
+ * #hipErrorNotSupported, because neither can be expressed as work on a single graph node. An
+ * instantiated node keeps its count; everything else may be updated.
+ */
+typedef struct hipExtMemcpyBatchNodeParams {
+  void** dsts;                     ///< Array of \p count destination pointers.
+  void** srcs;                     ///< Array of \p count source pointers.
+  size_t* sizes;                   ///< Array of \p count copy sizes in bytes. None may be zero.
+  size_t* sizesDst;                ///< Swap entries: bytes copied from dsts[i] to srcs[i].
+                                   ///< See #hipExtMemcpyBatchAsync. NULL = symmetric.
+  hipExtMemcpyWait* waits;         ///< Array of \p count waits, or NULL. See
+                                   ///< #hipExtMemcpyBatchAsync.
+  hipExtMemcpySignal* signals;     ///< Array of \p count signals, or NULL. See
+                                   ///< #hipExtMemcpyBatchAsync.
+  size_t count;                    ///< Number of copies in the batch.
+  hipExtMemcpyAttributes* attrs;   ///< Array of \p numAttrs attributes, or NULL.
+  size_t* attrsIdxs;               ///< Array of \p numAttrs copy indices each attribute starts at.
+  size_t numAttrs;                 ///< Number of entries in \p attrs and \p attrsIdxs.
+} hipExtMemcpyBatchNodeParams;
+
+/**
  * Params for different graph nodes
  */
 typedef struct hipGraphNodeParams {
@@ -2181,6 +2241,8 @@ typedef struct hipGraphNodeParams {
     hipExternalSemaphoreWaitNodeParams extSemWait;
     hipMemAllocNodeParams alloc;
     hipMemFreeNodeParams free;
+    hipMemcpyBatchNodeParams memcpyBatch;
+    hipExtMemcpyBatchNodeParams extMemcpyBatch;
   };
 
   long long reserved2;
@@ -2539,8 +2601,8 @@ hipError_t hipSetDevice(int deviceId);
  *
  * @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- * @see #hipGetDevice, #hipGetDeviceCount. #hipSetDevice. #hipGetDeviceProperties.
- * #hipSetDeviceFlags. #hipChooseDevice
+ * @see #hipGetDevice, #hipGetDeviceCount, #hipSetDevice, hipGetDeviceProperties,
+ * #hipSetDeviceFlags, hipChooseDevice
  *
  * */
 hipError_t hipSetValidDevices(int* device_arr, int len);
@@ -3432,14 +3494,26 @@ hipError_t hipStreamSynchronize(hipStream_t stream);
  * All future work submitted to @p stream will wait until @p event reports completion before
  * beginning execution.
  *
+ * The wait captures the state of @p event at the time of this call. A subsequent
+ * hipEventRecord() on the same event does not modify or extend a wait already enqueued:
+ * the pending wait still completes when the work of the earlier record completes.
+ *
+ * @p event may have been recorded on a different device than @p stream. The synchronization
+ * is enforced on the GPU without blocking the host.
+ *
+ * This function uses standard default stream semantics. When @p stream is the legacy default
+ * stream (@p hipStreamLegacy, or NULL when the per-thread default stream is not enabled), the
+ * wait is inserted after all prior work on every blocking stream of the same device has been
+ * observed, and all subsequent work on those blocking streams waits for the wait to complete.
+ * When @p stream is the per-thread default stream (@p hipStreamPerThread, or NULL or
+ * @p hipStreamLegacy when the per-thread default stream is enabled), the wait applies only
+ * to that per-thread stream. It still synchronizes bidirectionally with the legacy default
+ * stream, but does not synchronize with other user-created blocking streams on the device.
+ *
  * Flags include:
  *   hipEventWaitDefault: Default event creation flag.
  *   hipEventWaitExternal: Wait is captured in the graph as an external event node when
  *                           performing stream capture
- *
- * This function only waits for commands in the current stream to complete.  Notably, this function
- * does not implicitly wait for commands in the default stream to complete, even if the specified
- * stream is created with hipStreamNonBlocking = 0.
  *
  * @see hipStreamCreate, hipStreamCreateWithFlags, hipStreamCreateWithPriority,
  * hipStreamSynchronize, hipStreamDestroy
@@ -3887,11 +3961,15 @@ hipError_t hipEventCreate(hipEvent_t* event);
  *   hipEventRecordExternal: Event is captured in the graph as an external event node when
  *                           performing stream capture
  *
- * If hipEventRecord() has been previously called on this event, then this call will overwrite any
- * existing state in event.
+ * This function can be called multiple times on the same event and will overwrite the previously
+ * captured state. The event then refers to the new record. Any hipStreamWaitEvent() calls
+ * enqueued after this call will wait on the new record. Calls to hipStreamWaitEvent() that were
+ * already enqueued before this call are not affected and will complete when the earlier record
+ * completes.
  *
- * If this function is called on an event that is currently being recorded, results are undefined
- * - either outstanding recording may save state into the event, and the order is not guaranteed.
+ * If this function is called on an event whose previous record has not yet completed, the new
+ * record replaces the previous one. Timing data from hipEventElapsedTime() may be undefined if
+ * the previous record has not completed when this function is called.
  *
  * @note: If this function is not called before use hipEventQuery() or hipEventSynchronize(),
  * #hipSuccess is returned, meaning no pending event in the stream.
@@ -3919,11 +3997,15 @@ hipError_t hipEventRecordWithFlags(hipEvent_t event, hipStream_t stream __dparm(
  * the specified stream, after all previous
  * commands in that stream have completed executing.
  *
- * If hipEventRecord() has been previously called on this event, then this call will overwrite any
- * existing state in event.
+ * This function can be called multiple times on the same event and will overwrite the previously
+ * captured state. The event then refers to the new record. Any hipStreamWaitEvent() calls
+ * enqueued after this call will wait on the new record. Calls to hipStreamWaitEvent() that were
+ * already enqueued before this call are not affected and will complete when the earlier record
+ * completes.
  *
- * If this function is called on an event that is currently being recorded, results are undefined
- * - either outstanding recording may save state into the event, and the order is not guaranteed.
+ * If this function is called on an event whose previous record has not yet completed, the new
+ * record replaces the previous one. Timing data from hipEventElapsedTime() may be undefined if
+ * the previous record has not completed when this function is called.
  *
  * @note If this function is not called before use hipEventQuery() or hipEventSynchronize(),
  * #hipSuccess is returned, meaning no pending event in the stream.
@@ -3944,12 +4026,15 @@ hipError_t hipEventRecord(hipEvent_t event, hipStream_t stream);
  *  @returns #hipSuccess, #hipErrorNotInitialized, #hipErrorInvalidValue,
  * #hipErrorLaunchFailure
  *
- *  Releases memory associated with the event.  If the event is recording but has not completed
- * recording when hipEventDestroy() is called, the function will return immediately and the
- * completion_future resources will be released later, when the hipDevice is synchronized.
+ *  @p hipEventDestroy returns immediately. An event may be destroyed before it is complete
+ * (i.e., before all work preceding the last hipEventRecord() has finished). Associated resources
+ * are automatically released asynchronously at completion. Any hipStreamWaitEvent() waits that
+ * were already enqueued on other streams or devices before the event is destroyed will still
+ * complete correctly when the recorded work finishes; destroying the event does not break or
+ * cancel those pending waits.
  *
- * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventSynchronize, hipEventRecord,
- * hipEventElapsedTime
+ * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventSynchronize,
+ * hipEventRecord, hipEventElapsedTime
  *
  * @returns #hipSuccess
  */
@@ -3997,6 +4082,16 @@ hipError_t hipEventSynchronize(hipEvent_t event);
  * returned. If hipEventRecord() has been called on both events, but the timestamp has not yet been
  * recorded on one or both events (that is, hipEventQuery() would return #hipErrorNotReady on at
  * least one of the events), then #hipErrorNotReady is returned.
+ *
+ * @note On the AMD ROCm backend, event timestamps are obtained from GPU
+ * hardware profiling counters via the HSA runtime
+ * (@c hsa_amd_profiling_get_dispatch_time). As a result, the elapsed time
+ * reported by @ref hipEventElapsedTime reflects the actual GPU execution
+ * interval between the two recorded events, regardless of when
+ * @ref hipEventSynchronize or @ref hipEventElapsedTime is called on the host.
+ * Delaying synchronization until after GPU execution has completed does not
+ * increase the reported elapsed time. For more detailed per-dispatch kernel
+ * timing analysis, consider using rocprofv3 kernel traces.
  *
  * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventDestroy, hipEventRecord,
  * hipEventSynchronize
@@ -5174,7 +5269,7 @@ hipError_t hipHostGetFlags(unsigned int* flagsPtr, void* hostPtr);
 /**
  *  @brief Register host memory so it can be accessed from the current device.
  *
- *  @param[out] hostPtr Pointer to host memory to be registered.
+ *  @param[in] hostPtr Pointer to host memory to be registered.
  *  @param[in] sizeBytes Size of the host memory
  *  @param[in] flags  See below.
  *
@@ -5736,8 +5831,10 @@ hipError_t hipMemcpyFromSymbolAsync(void* dst, const void* symbol, size_t sizeBy
  * src/dest as the peerDevice argument. If enabling device peer access is not done, the memory copy
  * will still work, but will perform the copy using a staging buffer on the host.
  *
- *  @note If host or dst are not pinned, the memory copy will be performed synchronously. For
- * best performance, use hipHostMalloc to allocate host memory that is transferred asynchronously.
+ *  @note For transfers between device memory and pageable (not pinned) host memory, the function
+ * might be synchronous with respect to the host. If pageable memory must first be staged to pinned
+ * memory, the runtime may synchronize with the stream and stage the copy into pinned memory. For
+ * asynchronous transfers, use hipHostMalloc to allocate the host memory.
  *
  *  @param[out] dst Data being copy to
  *  @param[in]  src Data being copy from
@@ -6529,6 +6626,9 @@ hipError_t hipMemGetAddressRange(hipDeviceptr_t* pbase, size_t* psize, hipDevice
  * @param [in] stream    - stream used to enqueue operations in.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue
+ *
+ * On a capturing stream the batch is recorded as a single #hipGraphNodeTypeMemcpyBatch node
+ * instead of being performed; see #hipMemcpyBatchNodeParams.
  */
 hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t count,
                                hipMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
@@ -6538,7 +6638,8 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  * @brief Perform Batch of 1D copies with extended operation support.[BETA]
  *
  * Extended hipMemcpyBatchAsync. The operation and hints for each copy are selected
- * through attrs[i].flags (hipMemcpyFlags). Not supported during stream capture.
+ * through attrs[i].flags (hipMemcpyFlags). On a capturing stream the batch is recorded as a
+ * single #hipGraphNodeTypeExtMemcpyBatch node; see #hipExtMemcpyBatchNodeParams.
  *
  * @param [in] dsts        - Array of destination pointers.
  * @param [in] srcs        - Array of source pointers.
@@ -6546,8 +6647,10 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  * @param [in] sizesDst    - Swap entries: bytes copied from dsts[i] to srcs[i],
  *                            0 < sizesDst[i] <= sizes[i]. Must be 0 for non-swap entries.
  *                            NULL = symmetric.
- * @param [in] waits       - Reserved for future use. Must be NULL.
- * @param [in] signals     - Reserved for future use. Must be NULL.
+ * @param [in] waits       - Optional array of count waits; copy i starts once waits[i] is
+ *                            satisfied. NULL = no waits.
+ * @param [in] signals     - Optional array of count signals; signals[i] is applied after
+ *                            copy i completes. NULL = no signals.
  * @param [in] count       - Number of copy operations.
  * @param [in] attrs       - Array of hipExtMemcpyAttributes.
  * @param [in] attrsIdxs   - Array mapping attributes to copy index ranges.
@@ -6555,7 +6658,19 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  * @param [in] stream      - Stream to execute on.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported,
- *          #hipErrorInvalidResourceHandle, #hipErrorStreamCaptureUnsupported
+ *          #hipErrorInvalidResourceHandle
+ *
+ * A wait or signal entry returns #hipErrorInvalidValue if it is malformed (unknown op,
+ * nonzero reserved field, NULL or misaligned address, address outside a HIP allocation).
+ * It returns #hipErrorNotSupported if the device has no copy-engine waits/signals, for a
+ * signal without 64-bit PCIe atomics, for a masked compare spanning both 32-bit halves
+ * (including mask 0) without 64-bit polls, for copies that don't run on a copy engine
+ * (host-to-host, hipMemcpyFlagExtPreferComputeEngine), and for asymmetric swaps the device
+ * splits into two copies.
+ *
+ * @note A wait may only depend on work enqueued before it, including lower-index entries
+ *       of the same batch. Waiting on later work can deadlock, because streams and batch
+ *       entries share copy-engine queues.
  *
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
@@ -6684,6 +6799,33 @@ hipError_t hipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* me
  */
 hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties,
                                        hipArray_t array);
+
+/**
+ * @brief Returns the memory requirements of a HIP array.
+ *
+ * @param[out] memoryRequirements Pointer to hipArrayMemoryRequirements
+ * @param[in] array HIP array to get the memory requirements of
+ * @param[in] device Device to get the memory requirements for
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle, #hipErrorInvalidDevice,
+ * #hipErrorNotSupported
+ *
+ * Returns the memory requirements of a HIP array in memoryRequirements.
+ *
+ * The returned value in hipArrayMemoryRequirements::size represents the total size of the HIP
+ * array. The returned value in hipArrayMemoryRequirements::alignment represents the alignment
+ * necessary for mapping the HIP array.
+ *
+ * A mipmap level array obtained with hipMipmappedArrayGetLevel or hipGetMipmappedArrayLevel owns
+ * no memory of its own, so #hipErrorInvalidValue is returned for it. Use
+ * hipMipmappedArrayGetMemoryRequirements on the mipmapped array it belongs to instead.
+ *
+ * @note Unlike CUDA, HIP has no deferred-mapping array flag, so this query is accepted for any
+ * other HIP array. The values describe the memory backing the array on the device it was created
+ * on.
+ */
+hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                         hipArray_t array, hipDevice_t device);
 // doxygen end Memory
 /**
  * @}
@@ -9561,6 +9703,24 @@ hipError_t hipGraphExecGetFlags(hipGraphExec_t graphExec, unsigned long long* fl
  *
  */
 hipError_t hipGraphNodeSetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams);
+
+/**
+ * @brief Returns a graph node's parameters.
+ *
+ * @param [in] node - Instance of the node to get parameters from.
+ * @param [out] nodeParams - Pointer to return the node's type and parameters.
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported.
+ *
+ * Any pointers returned in \p nodeParams point to memory owned by the node. That memory remains
+ * valid until the node is destroyed or its parameters are set, and must not be modified. A 1D
+ * memcpy node is described by linear #hipMemcpy3DParms. Memcpy nodes that copy to or from a
+ * symbol, driver memcpy nodes and batch memory operation nodes have no description in
+ * #hipGraphNodeParams and return #hipErrorNotSupported.
+ *
+ * @note Not yet available on the NVIDIA backend.
+ *
+ */
+hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams);
 
 /**
  * @brief Updates parameters of an executable graph's node.

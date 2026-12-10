@@ -111,6 +111,8 @@ AMDF static and shared C smoke tests, an AMDF C layout check, and the HSA C
 smoke test. These checks do not require GPU activation. The
 [HSA GPU probes](ddi/libhsa/tests/gpu/README.md) run separately on a qualified
 host and include a kernel comparison against an installed ROCr runtime.
+See [runtime coverage](docs/testing/runtime-coverage.md) to measure shared
+library clients and Rust tests against the same source lines.
 
 ## Dependency inputs
 

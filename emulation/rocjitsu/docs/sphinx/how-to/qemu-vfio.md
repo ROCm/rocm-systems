@@ -21,7 +21,9 @@ initramfs, AMDGPU package, ROCm runtime, or rocBLAS payload. Those inputs must
 come from one mutually compatible public release or nightly. Record their
 versions and SHA-256 digests when publishing a result.
 For the external QEMU, libvfio-user, driver, kernel, and ROCm inputs, use the
-[pod guest payload recipe](https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/guest/README.md).
+[pod guest payload recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/guest/README.md).
+At this revision, omit `--ip-discovery "$IP_DISCOVERY"` from the
+`build_images.py` command. The guest discovers IP blocks over PCI.
 The recipe records inputs used by the same-host peer/RCCL gates and
 distinguishes the zero-patch final driver module from earlier diagnostic patch
 runs.
@@ -33,6 +35,8 @@ runs.
 - Linux UAPI headers containing the VFIO migration and DMA logging interfaces
   used by libvfio-user (Linux 6.1 or newer is a practical baseline).
 - Ninja and a supported C++20 compiler.
+- To build the standalone system CTS, install `libgtest-dev` on Ubuntu or
+  add your GoogleTest installation prefix to `CMAKE_PREFIX_PATH`.
 - Python 3.10 or newer for the launcher.
 - QEMU with the `vfio-user-pci` device.
 - Internet access during the first CMake configure, unless the fetched
@@ -203,6 +207,13 @@ python3 scripts/run-vfio-guest.py \
   --reject-log 'sgemm-validator: FAIL' \
   --reject-log 'guest: FATAL:'
 ```
+
+To run this example without a checkout, set `PREFIX` to the absolute path of
+your VFIO-enabled installation. With the default install layout, invoke
+`"$PREFIX/bin/run-vfio-guest.py"` with `--rocjitsu "$PREFIX/bin/rocjitsu"` and
+`--config "$PREFIX/share/rocjitsu/configs/gfx1250_mi455x.json"`. Keep the other
+arguments above. The launcher resolves relative paths from the working
+directory and does not search `PATH` for the server.
 
 The 1 GiB VRAM limit leaves enough guest VRAM for ROCr to provision queue
 scratch at the device's advertised occupancy. A smaller limit can be adequate

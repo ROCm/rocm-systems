@@ -11,6 +11,8 @@ set(RCCL_SOURCE_DIR "${PROJECT_SOURCE_DIR}")
 
 # net_ib_cast: populate NET_IB_CAST_SOURCES and NET_IB_CAST_INCLUDE_DIRS
 add_subdirectory(transport/net_ib_cast)
+# net_ib_multiseg: populate NET_IB_MULTISEG_SOURCES
+add_subdirectory(transport/net_ib_multiseg)
 
 # devcomm: populate DEVCOMM_SOURCES and DEVCOMM_INCLUDE_DIRS
 add_subdirectory(devcomm)
@@ -86,6 +88,7 @@ set(SRC_FILES
   device/symmetric/gin_scratch.h
   device/symmetric/gin_scratch__funcs.h
   device/symmetric/gin_scratch__types.h
+  device/symmetric/hier.cuh
   device/symmetric/kernel.cuh
   device/symmetric/reduce_scatter.cuh
   device/symmetric/reduce_scatter_gin.cuh
@@ -130,6 +133,7 @@ set(SRC_FILES
   algorithms/dda/fabric/fabric_gpu_barrier.cu
   algorithms/dda/fabric/fabric_init.cu
   algorithms/dda/fabric/fabric_mem_handler.cc
+  gin/gin_anvil_reach.cc
   gin/gin_host.cc
   gin/gin_host_proxy.cc
   gin/proxy_gpucontext/gpucontext.cc
@@ -156,6 +160,7 @@ set(SRC_FILES
   graph/xml.h
   genk_runtime.cc
   group.cc
+  hier_host.cc
   include/BfdBacktrace.hpp
   algorithms/dda/device/CollCommon.h
   algorithms/dda/device/CollCommon_ll128.h
@@ -201,6 +206,7 @@ set(SRC_FILES
   include/argcheck.h
   include/bitops.h
   include/bootstrap.h
+  include/bootstrap_agree.h
   include/ce_coll.h
   include/ce_fault_inject.h
   include/channel.h
@@ -225,6 +231,7 @@ set(SRC_FILES
   algorithms/dda/broadcast/dda_broadcast.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll128_twoshot.h
   algorithms/dda/dda_init_detail.h
+  algorithms/dda/dda_ll_region.h
   algorithms/dda/reduce_scatter/dda_reduce_scatter.h
   include/debug.h
   include/dev_runtime.h
@@ -246,6 +253,7 @@ set(SRC_FILES
   include/gdrwrap.h
   include/gin.h
   include/gin/gin_anvil_conn_check.h
+  include/gin/gin_anvil_reach.h
   include/gin/gin_host.h
   include/gin/gin_host_anvil_sdma.h
   include/gin/gin_host_proxy.h
@@ -253,11 +261,12 @@ set(SRC_FILES
   include/gin/gin_rocshmem_gda_factory.h
   include/gin/gin_type_env.h
   include/dv_dlopen.h
-  include/gin/gin_host_anvil_sdma.h
   include/gin/gin_anvil_sdma_factory.h
+  include/gin/gin_anvil_queue_plan.h
   include/git_version.h
   include/graph.h
   include/group.h
+  include/hier_host.h
   include/hip_rocm_version_info.h
   include/ib_gid_utils.h
   include/ibvcore.h
@@ -486,6 +495,7 @@ set(SRC_FILES
   include/trees.h
   include/tuner.h
   include/tuning.h
+  include/tuning_mask.h
   include/utils.h
   include/warp_speed_plan.h
   init.cc
@@ -620,6 +630,8 @@ set(SRC_FILES
   transport/multicast.cc
   transport/net.cc
   transport/net_telemetry.cc
+  transport/rccl_mseg.h
+  transport/rccl_mseg_rma.h
   transport/net_ib/common.cc
   transport/net_ib/common.h
   transport/net_ib/connect.cc
@@ -652,6 +664,7 @@ set(SRC_FILES
   transport/nvls.cc
   transport/nvls_ub.cc
   transport/p2p.cc
+  transport/p2p_prime.cu
   transport/rma_socket.cc
   transport/rma_socket.h
   transport/rma_socket_mem.cc
@@ -699,7 +712,6 @@ if(ENABLE_ROCSHMEM_GIN)
     src/gin/gin_rocshmem_gda_inspect.h
     src/gin/gin_plugin_anvil_sdma.cc
     src/gin/gin_anvil_sdma_factory.cc
-    src/gin/gin_anvil_ipc_table_host.cc
     src/gin/gin_anvil_conn_check_device.cc
     src/algorithms/gin/sdma/gin_all_gather_sdma.cu
     src/algorithms/gin/sdma/gin_alltoall_sdma.cu
@@ -719,8 +731,6 @@ if(ENABLE_ROCSHMEM_GIN)
     # only under #if NCCL_GIN_{ROCSHMEM_GDA,ANVIL_SDMA}_ENABLE, which self-detect
     # the headers' presence via __has_include (gin_device_common.h).
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_copy.h
-    src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table.h
-    src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table_device.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h
@@ -747,6 +757,7 @@ endif()
 list(APPEND SRC_FILES ${SMI_SOURCES})
 # NET_IB_CAST_SOURCES already carry the src/ prefix (set by transport/net_ib_cast/CMakeLists.txt)
 list(APPEND SRC_FILES ${NET_IB_CAST_SOURCES})
+list(APPEND SRC_FILES ${NET_IB_MULTISEG_SOURCES})
 # DEVCOMM_SOURCES already carry the src/ prefix (set by devcomm/CMakeLists.txt)
 list(APPEND SRC_FILES ${DEVCOMM_SOURCES})
 
@@ -1058,6 +1069,7 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "onerank\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "collectives\\.cc$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "diagnostics/device/p2p\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "transport/p2p_prime\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_ipc\\.cu\\.cpp$")
@@ -1756,6 +1768,22 @@ if(ENABLE_DEVICE_LINKER)
   # so it needs the rma_tmp.h symlink in place before it runs.
   add_dependencies(device_linker_build rma_header_symlinks)
   target_link_libraries(rccl PRIVATE ${DEVICE_LINKER_OBJECTS})
+endif()
+
+# ENABLE_RCCL_EP_IN_LIBRCCL is implemented by the device linker, and the rccl_ep tests compile the C
+# ABI into their own binary, so a build where the option does nothing passes its tests: fail instead.
+if(ENABLE_RCCL_EP_IN_LIBRCCL)
+  if(NOT ENABLE_DEVICE_LINKER)
+    message(FATAL_ERROR "ENABLE_RCCL_EP_IN_LIBRCCL needs ENABLE_DEVICE_LINKER=ON: the device linker "
+                        "is what compiles rccl_ep into librccl.so")
+  endif()
+  if(BUILD_SHARED_LIBS)
+    add_custom_command(TARGET rccl POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:rccl> -DNM=${CMAKE_NM}
+              -P ${PROJECT_SOURCE_DIR}/cmake/scripts/check_rccl_ep_exports.cmake
+      COMMENT "Verifying librccl.so exports the rccl_ep C ABI (ENABLE_RCCL_EP_IN_LIBRCCL)"
+      VERBATIM)
+  endif()
 endif()
 
 ## Set RCCL linked libraries

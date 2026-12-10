@@ -3,9 +3,9 @@
 # Copyright (c) 2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Run the pinned compute/buffer CTS on the RDNA3 and RDNA4 simulators.
+# Run the pinned Vulkan CTS on the RDNA1 through RDNA4 simulators.
 # Usage: ROCJITSU_CORPUS_DIR=/path/to/corpus bash run-vulkan-cts.sh \
-#          [all|gfx1100|gfx1201] [pytest options, e.g. --case smoke]
+#          [all|gfx1010|gfx1030|gfx1100|gfx1151|gfx1201] [pytest options, e.g. --case smoke]
 # Optional: ROCJITSU_SOURCE_DIR, ROCJITSU_BUILD_DIR,
 #           VULKAN_CTS_WORKERS (default up to 16), VULKAN_CTS_CPU_BUDGET
 #           (total RJ execution threads, default up to 64), VK_DRIVER_FILES,
@@ -25,9 +25,9 @@ corpus_dir="${ROCJITSU_CORPUS_DIR:-${PWD}}"
 selection="${1:-all}"
 if (( $# )); then shift; fi
 case "${selection}" in
-  all) targets=(gfx1100 gfx1201) ;;
-  gfx1100|gfx1201) targets=("${selection}") ;;
-  *) echo "Usage: $0 [all|gfx1100|gfx1201] [pytest options]" >&2; exit 2 ;;
+  all) targets=(gfx1010 gfx1030 gfx1100 gfx1151 gfx1201) ;;
+  gfx1010|gfx1030|gfx1100|gfx1151|gfx1201) targets=("${selection}") ;;
+  *) echo "Usage: $0 [all|gfx1010|gfx1030|gfx1100|gfx1151|gfx1201] [pytest options]" >&2; exit 2 ;;
 esac
 available_cpus="$(nproc)"
 default_budget=$((available_cpus < 64 ? available_cpus : 64))
@@ -89,7 +89,10 @@ run_wrapper_prefix=(
 status=0
 for target in "${targets[@]}"; do
   case "${target}" in
+    gfx1010) config=gfx1010_rx5700xt.json ;;
+    gfx1030) config=gfx1030_rx6800xt.json ;;
     gfx1100) config=gfx1100_w7900.json ;;
+    gfx1151) config=gfx1151_8060s.json ;;
     gfx1201) config=gfx1201_r9700.json ;;
   esac
   artifact_dir="${VULKAN_CTS_ARTIFACT_ROOT:-.pytest-artifacts/vulkan}-${target}"
