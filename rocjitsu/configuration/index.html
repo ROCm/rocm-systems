@@ -526,6 +526,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#config-version" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Config version
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#simulator-configs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1887,6 +1898,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#config-version" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Config version
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#simulator-configs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2093,6 +2115,17 @@
 <p>rocjitsu behavior is configured declaratively in JSON. Simulator configs
 specify the component hierarchy, link connectivity, and simulation parameters;
 DBT guest configs select the guest and host targets and execution backend.</p>
+<h2 id="config-version">Config version<a class="headerlink" href="#config-version" title="Permanent link">&para;</a></h2>
+<p>Every simulator and DBT guest JSON config must include a top-level integer
+<code>config_version</code>. This also applies to a separate simulator file referenced by
+<code>dbt_guest.simulator_config</code>.</p>
+<p>The value must match the config version reported by the rocjitsu build you run.
+Check it with <code>rocjitsu --version</code> or read <code>config_version</code> from
+<code>rocjitsu backends --json</code>. The current config version is <code>1</code>.</p>
+<p>The version identifies the JSON format and its defaults independently of the
+rocjitsu build number. Increment it when removing a setting or changing its
+meaning or default. To update an unversioned file, review its settings and
+defaults against the current presets before adding the version.</p>
 <h2 id="simulator-configs">Simulator configs<a class="headerlink" href="#simulator-configs" title="Permanent link">&para;</a></h2>
 <p>Pre-built simulator configs are in <code>configs/</code>:</p>
 <table>
@@ -2232,6 +2265,7 @@ and simulated host execution:</p>
 <h2 id="json-structure">JSON structure<a class="headerlink" href="#json-structure" title="Permanent link">&para;</a></h2>
 <p>The remaining sections describe simulator topology configs.</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"config_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"max_ticks"</span><span class="p">:</span><span class="w"> </span><span class="mi">100000</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"cpu_dispatch_threads"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"exec_mode"</span><span class="p">:</span><span class="w"> </span><span class="s2">"functional"</span><span class="p">,</span>
