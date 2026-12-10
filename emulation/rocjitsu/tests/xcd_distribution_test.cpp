@@ -984,6 +984,47 @@ TEST(XcdDistributionTest, FanoutQueueGridSpreadsOverAllXcds) {
   }
 }
 
+// A workgroup with no threads, or one whose thread count overflows 32 bits, is
+// malformed. Fan-out must fault the queue instead of planning shares for it.
+TEST(XcdDistributionTest, FanoutRejectsEmptyAndOverflowingWorkgroups) {
+  XcdDistributionFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize());
+  auto *cp = fx.soc->assign_queue_owner_cp(/*queue_ordinal=*/0);
+  ASSERT_NE(cp, nullptr);
+
+  // 8065 * 8321 * 64 wraps to 64 in 32 bits.
+  const std::array<std::array<uint16_t, 3>, 2> bad_shapes{{{64, 0, 1}, {8065, 8321, 64}}};
+  std::vector<std::unique_ptr<test::AqlQueue>> queues;
+  for (uint32_t qi = 0; qi < bad_shapes.size(); ++qi) {
+    const uint64_t ring = 0xF0000000ULL + qi * 0x100000ULL;
+    queues.push_back(test::make_fanout_queue(fx.memory, cp, /*queue_id=*/qi + 1, ring));
+    hsa_kernel_dispatch_packet_t pkt{};
+    pkt.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+    pkt.setup = 3;
+    pkt.workgroup_size_x = bad_shapes[qi][0];
+    pkt.workgroup_size_y = bad_shapes[qi][1];
+    pkt.workgroup_size_z = bad_shapes[qi][2];
+    pkt.grid_size_x = std::max<uint32_t>(bad_shapes[qi][0], 1);
+    pkt.grid_size_y = std::max<uint32_t>(bad_shapes[qi][1], 1);
+    pkt.grid_size_z = std::max<uint32_t>(bad_shapes[qi][2], 1);
+    pkt.kernel_object = kKdAddr;
+    queues.back()->submit(pkt);
+  }
+  // A well-formed queue alongside them still runs.
+  auto good = test::make_fanout_queue(fx.memory, cp, /*queue_id=*/3, 0xF0200000ULL);
+  good->dispatch(kKdAddr, kTotalXcds * kWavefrontSize, kWavefrontSize);
+
+  fx.engine->run();
+
+  for (uint32_t qi = 0; qi < bad_shapes.size(); ++qi) {
+    EXPECT_TRUE(cp->queue_faulted_for_test(/*queue_id=*/qi + 1, /*process_id=*/0))
+        << "queue " << qi;
+  }
+  EXPECT_FALSE(cp->queue_faulted_for_test(/*queue_id=*/3, /*process_id=*/0));
+  const auto counts = fx.soc->dispatched_workgroups_per_xcd();
+  EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), uint64_t{0}), kTotalXcds);
+}
+
 TEST(XcdDistributionTest, CuMaskRoutesGridAwayFromOwningXcd) {
   for (Threading threading : {Threading::Single, Threading::ThreadPerXcd}) {
     XcdDistributionFixture fx;

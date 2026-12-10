@@ -4707,9 +4707,15 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
   uint64_t code_load_bias = 0;
 
-  uint32_t wg_size =
-      static_cast<uint32_t>(pkt.workgroup_size_x) * pkt.workgroup_size_y * pkt.workgroup_size_z;
-  uint32_t wfs_per_wg = (wg_size + wave_size - 1) / wave_size;
+  // Placement divides by the wave count, so an empty workgroup is malformed, as is
+  // one whose thread count does not fit in 32 bits.
+  const uint64_t wg_threads =
+      uint64_t{pkt.workgroup_size_x} * pkt.workgroup_size_y * pkt.workgroup_size_z;
+  if (wg_threads == 0 || wg_threads > std::numeric_limits<uint32_t>::max()) {
+    return {.status = AqlAdmissionStatus::Malformed,
+            .diagnostic = AqlPacketDiagnostic::InvalidWorkgroupSize};
+  }
+  uint32_t wfs_per_wg = static_cast<uint32_t>((wg_threads + wave_size - 1) / wave_size);
 
   uint32_t num_dims = pkt.setup & 0x3;
   uint32_t grid_wgs_x =
