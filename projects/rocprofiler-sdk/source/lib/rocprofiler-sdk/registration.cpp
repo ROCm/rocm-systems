@@ -2094,7 +2094,8 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::hsa::queue_controller_init(rocattach_api);
         auto* clients = rocprofiler::registration::get_clients();
         auto  has_attachment_client =
-            clients && std::any_of(clients->begin(), clients->end(), [](const auto& client) {
+            clients != nullptr &&
+            std::any_of(clients->begin(), clients->end(), [](const auto& client) {
                 return client && client->configured_by_attach;
             });
         if(has_attachment_client)
