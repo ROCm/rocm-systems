@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <limits>
 #include <optional>
@@ -565,6 +566,154 @@ TEST(HsaSignalWaitTest, TimeoutHintBoundsSleepingWait) {
   EXPECT_GE(elapsed, 20ms);
   EXPECT_LT(elapsed, 10s);
   EXPECT_TRUE(FakeRocr::waits.empty());
+}
+
+/// Sets or unsets one environment variable and restores it on destruction.
+class ScopedEnv {
+public:
+  ScopedEnv(const char *name, const char *value) : name_(name) {
+    if (const char *old = std::getenv(name)) {
+      old_ = old;
+    }
+    set(value);
+  }
+  ~ScopedEnv() { set(old_ ? old_->c_str() : nullptr); }
+  ScopedEnv(const ScopedEnv &) = delete;
+  ScopedEnv &operator=(const ScopedEnv &) = delete;
+
+  void set(const char *value) {
+    if (value != nullptr) {
+      ::setenv(name_, value, 1);
+    } else {
+      ::unsetenv(name_);
+    }
+  }
+
+private:
+  const char *name_;
+  std::optional<std::string> old_;
+};
+
+/// Fake ROCr runtime lifetime. Like ROCr, the first hsa_init() and the first
+/// after the last hsa_shut_down() load the runtime and read the watchdog
+/// variable; hsa_system_get_info() fails with HSA_STATUS_ERROR_NOT_INITIALIZED
+/// while the runtime is not loaded.
+struct FakeRuntime {
+  static inline uint32_t references = 0;
+  /// The watchdog setting the loaded runtime read, if loaded.
+  static inline std::optional<bool> watchdog;
+  static inline hsa_status_t init_status = HSA_STATUS_SUCCESS;
+
+  FakeRuntime() {
+    references = 0;
+    watchdog.reset();
+    init_status = HSA_STATUS_SUCCESS;
+  }
+
+  static hsa_status_t init() {
+    if (init_status != HSA_STATUS_SUCCESS) {
+      return init_status;
+    }
+    if (references++ == 0) {
+      watchdog = rocjitsu::hsa_signal_wait_abort_timeout_enabled(
+          std::getenv(rocjitsu::kHsaSignalWaitAbortTimeoutEnv));
+    }
+    return HSA_STATUS_SUCCESS;
+  }
+  static void shut_down() {
+    if (references > 0 && --references == 0) {
+      watchdog.reset();
+    }
+  }
+  static hsa_status_t system_get_info(hsa_system_info_t attribute, void *value) {
+    if (references == 0) {
+      return HSA_STATUS_ERROR_NOT_INITIALIZED;
+    }
+    if (attribute == HSA_SYSTEM_INFO_VERSION_MAJOR) {
+      *static_cast<uint16_t *>(value) = 1;
+    }
+    return HSA_STATUS_SUCCESS;
+  }
+
+  static rocjitsu::HsaRuntimeEntryPoints entry_points() {
+    rocjitsu::HsaRuntimeEntryPoints points;
+    points.init = init;
+    points.system_get_info = system_get_info;
+    return points;
+  }
+};
+
+/// Whether waits may sleep in the default mode with the current environment.
+bool waits_may_sleep(const rocjitsu::RocrWatchdogSetting &watchdog) {
+  return rocjitsu::host_signal_waits_may_sleep(HostSignalWaitMode::Sleep, watchdog);
+}
+
+// A client may enable the watchdog only around hsa_init(): the loaded runtime
+// keeps it, so waits keep forwarding after the variable is unset.
+TEST(RocrWatchdogTest, VariableSetOnlyAroundInitForwardsWaits) {
+  FakeRuntime rocr;
+  rocjitsu::RocrWatchdogSetting watchdog;
+  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, "1");
+  ASSERT_EQ(rocjitsu::init_hsa_runtime(FakeRuntime::entry_points(), watchdog), HSA_STATUS_SUCCESS);
+  env.set(nullptr);
+  ASSERT_EQ(FakeRuntime::watchdog, true);
+  EXPECT_FALSE(waits_may_sleep(watchdog));
+  EXPECT_FALSE(rocjitsu::host_signal_waits_may_sleep(HostSignalWaitMode::Spin, watchdog));
+}
+
+// A value set or changed while the runtime is loaded takes effect only when
+// the runtime loads again.
+TEST(RocrWatchdogTest, ReloadAppliesNewValue) {
+  FakeRuntime rocr;
+  rocjitsu::RocrWatchdogSetting watchdog;
+  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
+  ASSERT_EQ(rocjitsu::init_hsa_runtime(FakeRuntime::entry_points(), watchdog), HSA_STATUS_SUCCESS);
+  env.set("5");
+  EXPECT_TRUE(waits_may_sleep(watchdog)) << "the loaded runtime has no watchdog";
+
+  FakeRuntime::shut_down();
+  ASSERT_EQ(rocjitsu::init_hsa_runtime(FakeRuntime::entry_points(), watchdog), HSA_STATUS_SUCCESS);
+  env.set(nullptr);
+  ASSERT_EQ(FakeRuntime::watchdog, true);
+  EXPECT_FALSE(waits_may_sleep(watchdog));
+
+  FakeRuntime::shut_down();
+  env.set("0");
+  ASSERT_EQ(rocjitsu::init_hsa_runtime(FakeRuntime::entry_points(), watchdog), HSA_STATUS_SUCCESS);
+  env.set("1");
+  ASSERT_EQ(FakeRuntime::watchdog, false);
+  EXPECT_TRUE(waits_may_sleep(watchdog));
+}
+
+// A nested hsa_init() only takes another reference to the loaded runtime, so
+// it keeps the setting of the load, as does an hsa_shut_down() that leaves a
+// reference.
+TEST(RocrWatchdogTest, NestedInitKeepsLoadedSetting) {
+  FakeRuntime rocr;
+  rocjitsu::RocrWatchdogSetting watchdog;
+  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, "1");
+  ASSERT_EQ(rocjitsu::init_hsa_runtime(FakeRuntime::entry_points(), watchdog), HSA_STATUS_SUCCESS);
+  env.set("0");
+  ASSERT_EQ(rocjitsu::init_hsa_runtime(FakeRuntime::entry_points(), watchdog), HSA_STATUS_SUCCESS);
+  EXPECT_FALSE(waits_may_sleep(watchdog));
+  FakeRuntime::shut_down();
+  ASSERT_EQ(FakeRuntime::watchdog, true);
+  EXPECT_FALSE(waits_may_sleep(watchdog));
+}
+
+// Until a load is recorded, as for a runtime loaded without the override or
+// an hsa_init() that failed, the current value decides.
+TEST(RocrWatchdogTest, UnrecordedSettingFollowsCurrentValue) {
+  FakeRuntime rocr;
+  rocjitsu::RocrWatchdogSetting watchdog;
+  FakeRuntime::init_status = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, "1");
+  EXPECT_EQ(rocjitsu::init_hsa_runtime(FakeRuntime::entry_points(), watchdog),
+            HSA_STATUS_ERROR_OUT_OF_RESOURCES);
+  EXPECT_EQ(watchdog.recorded(), std::nullopt);
+  EXPECT_FALSE(waits_may_sleep(watchdog));
+  env.set(nullptr);
+  EXPECT_TRUE(waits_may_sleep(watchdog));
 }
 
 // A client that opens the runtime with RTLD_LOCAL keeps it out of the

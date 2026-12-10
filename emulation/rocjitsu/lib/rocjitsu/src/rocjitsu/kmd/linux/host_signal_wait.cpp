@@ -95,6 +95,48 @@ bool hsa_signal_wait_abort_timeout_enabled(const char *value) {
   return value != nullptr && std::atoi(value) != 0;
 }
 
+void RocrWatchdogSetting::record_load(bool enabled) {
+  state_.store(enabled ? State::Enabled : State::Disabled, std::memory_order_release);
+}
+
+std::optional<bool> RocrWatchdogSetting::recorded() const {
+  switch (state_.load(std::memory_order_acquire)) {
+  case State::Enabled:
+    return true;
+  case State::Disabled:
+    return false;
+  case State::Unrecorded:
+    break;
+  }
+  return std::nullopt;
+}
+
+hsa_status_t init_hsa_runtime(const HsaRuntimeEntryPoints &rocr, RocrWatchdogSetting &watchdog) {
+  uint16_t major = 0;
+  const bool loads = rocr.system_get_info(HSA_SYSTEM_INFO_VERSION_MAJOR, &major) ==
+                     HSA_STATUS_ERROR_NOT_INITIALIZED;
+  // Copied before the call: ROCr reads the variable while loading, and a
+  // client may change it as soon as hsa_init() returns.
+  const char *value = std::getenv(kHsaSignalWaitAbortTimeoutEnv);
+  const bool enabled = hsa_signal_wait_abort_timeout_enabled(value);
+  const hsa_status_t status = rocr.init();
+  if (loads && status == HSA_STATUS_SUCCESS) {
+    watchdog.record_load(enabled);
+  }
+  return status;
+}
+
+bool host_signal_waits_may_sleep(HostSignalWaitMode mode, const RocrWatchdogSetting &watchdog) {
+  if (mode != HostSignalWaitMode::Sleep) {
+    return false;
+  }
+  const std::optional<bool> recorded = watchdog.recorded();
+  if (recorded) {
+    return !*recorded;
+  }
+  return !hsa_signal_wait_abort_timeout_enabled(std::getenv(kHsaSignalWaitAbortTimeoutEnv));
+}
+
 HostSignalWaitNotifier &HostSignalWaitNotifier::instance() {
   // Never destroyed: usable from completions that arrive before main() or
   // after static destructors have started. Built in this library's static

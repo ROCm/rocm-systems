@@ -522,12 +522,16 @@ id, so its packet processor reports each signal decrement separately. A 1 ms
 poll interval bounds the latency for values that another host thread stores,
 which never notify. Remote (daemon) and guest drivers complete signals in
 another process, so those modes always forward to ROCr. So does every wait
-while `HSA_SIGNAL_WAIT_ABORT_TIMEOUT` enables ROCr's signal wait watchdog,
-because only ROCr's own wait checks it. A thread cancelled during a sleeping
-wait releases the notifier's lock and registration. ROCr's internal waits,
-such as its async event handler and internal blit copies, call ROCr directly
-and keep ROCr's own wait, as do `hsa_amd_signal_wait_any` and
-`hsa_amd_signal_wait_all`, which are not overridden.
+while the loaded runtime has ROCr's signal wait watchdog enabled, because only
+ROCr's own wait checks it. ROCr reads `HSA_SIGNAL_WAIT_ABORT_TIMEOUT` each time
+`hsa_init()` loads the runtime, so the interposer's `hsa_init()` records the
+value of each load: setting it only around `hsa_init()` keeps the watchdog, and
+a new value takes effect after `hsa_shut_down()` and a new `hsa_init()`. A
+thread cancelled during a sleeping wait releases the notifier's lock and
+registration. ROCr's internal waits, such as its async event handler and
+internal blit copies, call ROCr directly and keep ROCr's own wait, as do
+`hsa_amd_signal_wait_any` and `hsa_amd_signal_wait_all`, which are not
+overridden.
 
 The `RJ_HOST_SIGNAL_WAIT` environment variable selects the behaviour:
 

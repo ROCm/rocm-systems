@@ -7924,23 +7924,30 @@ RJ_INTERPOSER_EXPORT int __lxstat64(int ver, const char *path, struct stat64 *bu
 // GPU-only signals it creates ROCr spins in user space without a syscall. With
 // the simulator in-process that spin costs a host core for the whole simulated
 // kernel. While a local SimulatedKfd is active, RJ_HOST_SIGNAL_WAIT is not
-// "spin" and HSA_SIGNAL_WAIT_ABORT_TIMEOUT does not enable ROCr's watchdog,
-// sleep on the notifier the simulated KFD bumps on every simulated completion
-// instead; otherwise forward to ROCr unchanged. ROCr's internal
+// "spin" and the loaded runtime does not have ROCr's watchdog enabled, sleep
+// on the notifier the simulated KFD bumps on every simulated completion
+// instead; otherwise forward to ROCr unchanged. ROCr reads
+// HSA_SIGNAL_WAIT_ABORT_TIMEOUT each time hsa_init() loads the runtime, so the
+// hsa_init() override records the value of each load. ROCr's internal
 // waits (async handler, internal blit copies) call its own C++ methods directly
 // and keep ROCr's own wait, as do hsa_amd_signal_wait_any and
 // hsa_amd_signal_wait_all, which are not overridden.
 
 namespace {
 
-/// @brief ROCr's real entry points behind the HSA signal wait overrides.
+/// @brief ROCr's real entry points behind the HSA overrides.
 struct RocrSignalEntryPoints {
   rocjitsu::HsaSignalEntryPoints signal;
-  hsa_status_t (*system_get_info)(hsa_system_info_t, void *) = nullptr;
+  rocjitsu::HsaRuntimeEntryPoints runtime;
 };
 
+/// @brief The watchdog setting of the runtime the process loaded last.
+/// @details Constant-initialized and trivially destructible, so hsa_init()
+/// and waits may use it before main() and during exit.
+rocjitsu::RocrWatchdogSetting rocr_watchdog;
+
 /// @brief Resolve one required ROCr symbol or terminate with a diagnostic.
-/// @details Reaching an HSA wait override means the caller linked ROCr, so a
+/// @details Reaching an HSA override means the caller linked ROCr, so a
 /// missing definition, behind this library or in the loaded ROCr, is a broken
 /// process image.
 template <typename Fn> Fn require_rocr_symbol(const char *name) {
@@ -7961,8 +7968,10 @@ const RocrSignalEntryPoints &rocr_signal_entry_points() {
     entry_points.signal.wait_relaxed = require_rocr_symbol<Wait>("hsa_signal_wait_relaxed");
     entry_points.signal.load_scacquire = require_rocr_symbol<Load>("hsa_signal_load_scacquire");
     entry_points.signal.load_relaxed = require_rocr_symbol<Load>("hsa_signal_load_relaxed");
-    entry_points.system_get_info =
-        require_rocr_symbol<decltype(entry_points.system_get_info)>("hsa_system_get_info");
+    entry_points.runtime.init =
+        require_rocr_symbol<rocjitsu::HsaRuntimeEntryPoints::Init>("hsa_init");
+    entry_points.runtime.system_get_info =
+        require_rocr_symbol<rocjitsu::HsaRuntimeEntryPoints::SystemGetInfo>("hsa_system_get_info");
     return entry_points;
   }();
   return points;
@@ -7991,28 +8000,19 @@ uint64_t hsa_timestamp_frequency(const RocrSignalEntryPoints &rocr) {
   if (frequency != 0) {
     return frequency;
   }
-  if (rocr.system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency) != HSA_STATUS_SUCCESS) {
+  if (rocr.runtime.system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency) !=
+      HSA_STATUS_SUCCESS) {
     return 0;
   }
   cached.store(frequency, std::memory_order_relaxed);
   return frequency;
 }
 
-/// @brief Whether ROCr's signal wait watchdog is enabled, read once like ROCr's own flags.
-bool rocr_signal_wait_watchdog_enabled() {
-  static const bool enabled = rocjitsu::hsa_signal_wait_abort_timeout_enabled(
-      std::getenv(rocjitsu::kHsaSignalWaitAbortTimeoutEnv));
-  return enabled;
-}
-
 /// @brief True when HSA signal waits should sleep on the simulated-completion notifier.
 bool sleeping_host_signal_wait_applies() {
-  if (host_signal_wait_mode() != rocjitsu::HostSignalWaitMode::Sleep) {
-    return false;
-  }
   // Only ROCr's own wait checks its watchdog, so a sleeping wait would let a
   // stalled dispatch hang past the abort timeout the client asked for.
-  if (rocr_signal_wait_watchdog_enabled()) {
+  if (!rocjitsu::host_signal_waits_may_sleep(host_signal_wait_mode(), rocr_watchdog)) {
     return false;
   }
   // Remote (daemon) and guest drivers complete signals in another process and
@@ -8041,6 +8041,11 @@ hsa_signal_value_t interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder order
 } // namespace
 
 extern "C" {
+
+// Records the watchdog setting of each runtime load; see init_hsa_runtime().
+RJ_INTERPOSER_EXPORT hsa_status_t hsa_init() {
+  return rocjitsu::init_hsa_runtime(rocr_signal_entry_points().runtime, rocr_watchdog);
+}
 
 RJ_INTERPOSER_EXPORT hsa_signal_value_t hsa_signal_wait_scacquire(
     hsa_signal_t signal, hsa_signal_condition_t condition, hsa_signal_value_t compare_value,

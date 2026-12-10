@@ -26,8 +26,10 @@
 /// The behaviour is selected at run time by the @c RJ_HOST_SIGNAL_WAIT
 /// environment variable: @c sleep (the default) or @c spin (forward every wait
 /// to ROCr's own wait, which spins for GPU-only signals). Waits are also
-/// forwarded while ROCr's signal wait watchdog, @c HSA_SIGNAL_WAIT_ABORT_TIMEOUT,
-/// is enabled, because only ROCr's own wait can abort the process when it fires.
+/// forwarded while the loaded runtime has ROCr's signal wait watchdog,
+/// @c HSA_SIGNAL_WAIT_ABORT_TIMEOUT, enabled, because only ROCr's own wait can
+/// abort the process when it fires. The interposer's hsa_init() override
+/// records the setting each time ROCr loads the runtime.
 
 #include "util/diagnostic.h"
 #include "util/result.h"
@@ -81,6 +83,53 @@ util::FailureOr<HostSignalWaitMode> parse_host_signal_wait_mode(std::string_view
 /// @returns HostSignalWaitMode::Sleep when unset, the parsed mode otherwise.
 util::FailureOr<HostSignalWaitMode>
 host_signal_wait_mode_from_value(const char *value, util::DiagnosticEmitter diagnostic);
+
+/// @brief Whether the loaded HSA runtime has ROCr's signal wait watchdog enabled.
+///
+/// @details ROCr reads @c HSA_SIGNAL_WAIT_ABORT_TIMEOUT each time hsa_init()
+/// loads the runtime, that is on the first hsa_init() and on the first one
+/// after the last hsa_shut_down(), and keeps the value until the runtime
+/// unloads. A client may set the variable only around hsa_init(), or change it
+/// between loads, so init_hsa_runtime() records the value of each load here
+/// instead of a wait reading it.
+class RocrWatchdogSetting {
+public:
+  /// @brief Record whether the watchdog is enabled in the runtime just loaded.
+  void record_load(bool enabled);
+
+  /// @brief Whether the watchdog of the last recorded load is enabled, or
+  /// std::nullopt before any load is recorded, as for a runtime loaded without
+  /// init_hsa_runtime().
+  [[nodiscard]] std::optional<bool> recorded() const;
+
+private:
+  enum class State : uint8_t { Unrecorded, Disabled, Enabled };
+  std::atomic<State> state_{State::Unrecorded};
+};
+
+/// @brief ROCr's entry points that load the runtime and report whether it is loaded.
+struct HsaRuntimeEntryPoints {
+  using Init = hsa_status_t (*)();
+  using SystemGetInfo = hsa_status_t (*)(hsa_system_info_t, void *);
+
+  Init init = nullptr;
+  /// Reports HSA_STATUS_ERROR_NOT_INITIALIZED while the runtime is not loaded.
+  SystemGetInfo system_get_info = nullptr;
+};
+
+/// @brief Call ROCr's hsa_init(), recording the watchdog setting when the call loads the runtime.
+/// @details The variable is read before the call, as ROCr reads it while
+/// loading. A call made while the runtime is already loaded only takes another
+/// reference, as in ROCr, and records nothing.
+/// @returns ROCr's status.
+hsa_status_t init_hsa_runtime(const HsaRuntimeEntryPoints &rocr, RocrWatchdogSetting &watchdog);
+
+/// @brief Whether HSA signal waits may sleep under @p mode and the loaded runtime's watchdog.
+/// @details Only ROCr's own wait can abort the process when the watchdog fires,
+/// so waits keep it while the watchdog is enabled. Until a load is recorded,
+/// the variable's current value decides.
+[[nodiscard]] bool host_signal_waits_may_sleep(HostSignalWaitMode mode,
+                                               const RocrWatchdogSetting &watchdog);
 
 /// @brief Process-wide wake source for host threads waiting on GPU completions.
 ///
