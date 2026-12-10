@@ -24,6 +24,20 @@ using namespace simdojo;
 
 namespace {
 
+TEST(ClockDomainTest, QuantizesDurationsIndependentlyOfPhase) {
+  const auto domain = ClockDomain::create("clk", 3'000'000'000, 5000);
+  ASSERT_TRUE(domain.succeeded());
+  const auto &clock = domain.value();
+  EXPECT_EQ(clock.latency_cycles(0), 0u);
+  EXPECT_EQ(clock.latency_cycles(1), 1u);
+  EXPECT_EQ(clock.latency_cycles(499), 1u);
+  EXPECT_EQ(clock.latency_cycles(500), 2u);
+  EXPECT_EQ(clock.latency_cycles(TICKS_PER_SECOND), clock.frequency());
+  const auto fastest = ClockDomain::create("fast", TICKS_PER_SECOND);
+  ASSERT_TRUE(fastest.succeeded());
+  EXPECT_EQ(fastest.value().latency_cycles(kMaxTick), kMaxCycle);
+}
+
 TEST(LocalEventQueueTest, MovesValuesAndBreaksTiesByTheKeyOnly) {
   LocalEventQueue<std::unique_ptr<int>, std::pair<Tick, int>> pending;
   pending.push({7, 2}, std::make_unique<int>(30));

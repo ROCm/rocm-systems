@@ -148,6 +148,10 @@ the first cycle whose edge reaches that tick. `next_edge(tick)` returns
 the corresponding tick. Cycle zero is the phase offset. A component
 starts on cycle one and stops after the last representable tick.
 
+For an elapsed duration, `latency_cycles(duration)` rounds to the
+nearest cycle independently of phase. A positive duration takes at
+least one cycle.
+
 The `Clocked<Base>` mixin adds clock-driven behavior to any component
 type. Subclasses override the virtual `advance(Tick now)` callback, which
 runs on each scheduled rising edge. Return true to schedule the next
