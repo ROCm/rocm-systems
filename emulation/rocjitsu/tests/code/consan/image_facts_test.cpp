@@ -703,9 +703,10 @@ TEST(ConSanImageFacts, PublicationBytesParticipateInTheInclusiveAggregateMetadat
       PublicationFacts{.atomic_offset = 100, .possible_stores = {144, 160, 172, 220}};
   image.selection_profile = image_selection_profile_digest(image);
 
-  for (uint32_t version : {0u, 1u}) {
+  for (uint32_t version : {0u, 1u, kPublicationProofVersion}) {
     SCOPED_TRACE(version);
     manifest.publication->version = version;
+    manifest.publication->addend_proven = version == kPublicationProofVersion;
     util::StringDiagnostic error;
     const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
     ASSERT_TRUE(encoded.succeeded()) << error.message();

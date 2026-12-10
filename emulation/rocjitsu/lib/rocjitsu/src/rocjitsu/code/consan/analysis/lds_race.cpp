@@ -523,8 +523,9 @@ struct Bucket {
 bool close_publication_modifiers(const Manifest &facts, const CapturedExecution &execution,
                                  const LdsRaceExecutionResult &result) {
   const PublicationFacts &pub = *facts.publication;
-  if (!pub.version || !result.publication_isolated || result.publication_outcomes.size() != 2 ||
-      result.publication_outcomes[0].wave != 0 || result.publication_outcomes[1].wave != 1)
+  if (pub.version != kPublicationProofVersion || !result.publication_isolated ||
+      result.publication_outcomes.size() != 2 || result.publication_outcomes[0].wave != 0 ||
+      result.publication_outcomes[1].wave != 1)
     return false;
   if (pub.possible_stores.empty())
     return true;
@@ -575,7 +576,8 @@ Position position(const Observation &observation, const Manifest &facts,
     // opposite sides of the RMW. Same-side pairs still have a closed interval.
     result.interval_complete = true;
     result.phase = observation.participant.original_offset > facts.publication->atomic_offset;
-    if (complete_exit && execution.publication_modifiers_closed) {
+    if (complete_exit && execution.publication_modifiers_closed &&
+        execution.publication_addend_proven) {
       const LdsRaceParticipant &access = observation.participant;
       const PublicationOutcome &event = execution.publication_outcomes[access.wave];
       const PublicationOutcome &peer = execution.publication_outcomes[1 - access.wave];
@@ -802,6 +804,7 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
   }
   if (facts.publication) {
     result.publication_release = facts.publication->release;
+    result.publication_addend_proven = facts.publication->addend_proven;
     result.publication_isolated = execution.publication_isolation == kPublicationExclusiveDispatch;
     result.publication_modifiers_closed = close_publication_modifiers(facts, execution, result);
   }

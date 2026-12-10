@@ -37,6 +37,10 @@ CONSAN_KERNEL:
   v_mov_b32 v14, 0
   global_store_b32 v14, v14, vcc
 #endif
+#if CONSAN_CASE == 6
+  ds_load_b32 v4, v7
+  s_wait_dscnt 0
+#endif
   v_mov_b32 v4, 1
   s_wait_loadcnt 0
   s_wait_storecnt 0

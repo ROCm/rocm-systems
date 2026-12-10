@@ -134,6 +134,53 @@ TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
   EXPECT_GT(site.possible_stores[1], site.atomic_offset);
   EXPECT_EQ(site.store_extent, 0u);
 }
+
+TEST(ConSanPublication, EarlierLdsLoadMustCompleteBeforeTheAddendMove) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_addend_load"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  EXPECT_TRUE(original.value().publication->addend_proven);
+  const size_t wait =
+      original.value().text_file_offset + original.value().publication->atomic_offset - 44;
+  ASSERT_EQ(wire::read_u32(bytes, wait - 8), 0xd8d80000u); // ds_load_b32
+  ASSERT_EQ(wire::read_u32(bytes, wait - 4), 0x04000007u); // v4, v7
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbfc60000u);     // s_wait_dscnt 0
+
+  const auto check_addend = [&](std::span<const uint8_t> changed, bool addend_proven) {
+    const FailureOr<InputProgram> result =
+        build_input_program(changed, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    EXPECT_EQ(result.value().publication->version, kPublicationProofVersion);
+    EXPECT_EQ(result.value().publication->addend_proven, addend_proven);
+    EXPECT_EQ(result.value().publication->release, PublicationRelease::Device);
+  };
+  // Leave the canonical release sequence intact. Its DS wait follows the move
+  // and can complete a load too late to preserve the addend.
+  constexpr std::array<std::pair<uint32_t, bool>, 5> waits = {{
+      {0xbf800000u, false}, // s_nop 0
+      {0xbfc60001u, false}, // DScnt=1
+      {0xbfc8003fu, false}, // LOADcnt=0, DScnt=no wait
+      {0xbfc80100u, true},  // LOADcnt=1, DScnt=0
+      {0xbfc90100u, true},  // STOREcnt=1, DScnt=0
+  }};
+  for (const auto &[encoding, addend_proven] : waits) {
+    SCOPED_TRACE(encoding);
+    std::vector<uint8_t> changed = bytes;
+    wire::write_u32(changed, wait, encoding);
+    check_addend(changed, addend_proven);
+  }
+
+  std::vector<uint8_t> independent = bytes;
+  wire::write_u32(independent, wait - 4, 0x06000007u); // ds_load_b32 v6, v7
+  wire::write_u32(independent, wait, 0xbf800000u);
+  check_addend(independent, true);
+}
 #endif
 
 #ifdef CONSAN_MULTI_ENTRY_FIXTURE

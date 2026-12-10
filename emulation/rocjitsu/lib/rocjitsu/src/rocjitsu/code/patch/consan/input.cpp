@@ -35,6 +35,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <unordered_map>
 #include <utility>
 
@@ -561,6 +562,44 @@ bool may_have_drained_lds_writes(std::span<const Instruction *const> prefix) {
   return false;
 }
 
+bool prove_publication_addend(std::span<const Instruction *const> prefix, uint8_t addend) {
+  using amdgpu::WaitCounterPolicy;
+  const RegisterRef addend_reg = {RegClass::VGPR, addend, 1};
+  std::array<bool, amdgpu::kWaitCounterCount> drained = {};
+  // A load still pending when the literal move executes can overwrite it.
+  // Walk backward from the move so only original waits between a producer
+  // and the move can establish that its result is ready.
+  for (const Instruction *instruction : prefix | std::views::reverse) {
+    const FailureOr<std::optional<amdgpu::WaitFields>> wait =
+        WaitCounterPolicy::explicit_wait_fields(*instruction, IsaFamily::Cdna5);
+    if (wait.failed())
+      return false;
+    if (wait.value()) {
+      for (size_t counter = 0; counter < drained.size(); ++counter)
+        drained[counter] |= (*wait.value())[counter] == 0;
+    }
+    const amdgpu::MemoryKind kind = instruction->amdgpu_memory_kind();
+    if (kind != amdgpu::MemoryKind::Load && kind != amdgpu::MemoryKind::Atomic)
+      continue;
+    InstDefUse effects(*instruction, 32, nullptr, UnknownVgprDefPolicy::ExpandAll);
+    if (effects.conditional_vgpr_def)
+      effects.defs.expand(*effects.conditional_vgpr_def);
+    if (!effects.defs.intersects(addend_reg))
+      continue;
+    const amdgpu::MemoryIssueInfo *issue = instruction->amdgpu_memory_issue_info();
+    if (!issue || issue->empty() ||
+        !std::ranges::all_of(
+            issue->counter_obligations(), [&](amdgpu::MemoryCounterObligation obligation) {
+              const amdgpu::WaitCounterKind counter = amdgpu::canonical_wait_counter(
+                  obligation.wait_counter_type(), amdgpu::WaitcntModel::SplitGfx12);
+              return counter != amdgpu::WaitCounterKind::Count &&
+                     drained[WaitCounterPolicy::counter_index(counter)];
+            }))
+      return false;
+  }
+  return true;
+}
+
 // Match pristine instructions within the entry block. Branches cannot enter midway,
 // and no instruction between the addend definition, issuing RMW and ready wait
 // can overwrite the address, EXEC, or returning destination.
@@ -609,8 +648,6 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
     const bool weakened =
         index >= 10 && matches(-7, nop) && matches(-6, nop) && matches(-5, nop) && matches(-2, nop);
     const int start = release ? -8 : -10;
-    // TODO: Qualify statically proven or safely observed U32 addends. Use the captured
-    // old/new transitions to prove a unique handoff in replay.
     if ((!release && !weakened) ||
         !matches(start,
                  build_vop1(kVMovB32Vop1, {.src0 = OPR_SSRC_POS_INT_MIN + 1, .vdst = addend})) ||
@@ -626,7 +663,9 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
         !matches(3, load) || !matches(4, ds))
       return fail();
     program.publication.emplace().atomic_offset = inst.src_loc();
-    program.publication->version = 1;
+    program.publication->version = kPublicationProofVersion;
+    program.publication->addend_proven = prove_publication_addend(
+        std::span(sequence).first(index - static_cast<size_t>(-start)), addend);
     if (!release) {
       // A workgroup release can drain LDS earlier in the entry block and use
       // the retained load/store waits before the device-scope atomic.

@@ -423,18 +423,21 @@ enum class PublicationRelease : uint32_t {
   Absent = 3,
 };
 
+inline constexpr uint32_t kPublicationProofVersion = 2;
+
 /// One returning device-scope U32 add-one, its original acquire, and evidence
 /// about the preceding release.
 struct PublicationFacts {
   uint64_t atomic_offset = 0;
   // Every other admitted instruction that could modify global memory.
   std::vector<uint64_t> possible_stores = {};
-  // Version zero is the original capture-only qualification. Version one can
-  // bound all other stores to [pointer argument, pointer argument + extent).
+  // Versions zero and one retain capture data. Version two qualifies store
+  // bounds using ordinary SGPR pairs and records whether the addend is stable.
   uint32_t version = 0;
   PublicationRelease release = PublicationRelease::Device;
   uint32_t store_base_argument = 0;
   uint32_t store_extent = 0;
+  bool addend_proven = false;
   bool operator==(const PublicationFacts &) const = default;
 };
 

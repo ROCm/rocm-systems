@@ -327,6 +327,8 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       out << ",\"publication_isolated\":" << (execution.publication_isolated ? "true" : "false")
           << ",\"publication_modifiers_closed\":"
           << (execution.publication_modifiers_closed ? "true" : "false")
+          << ",\"publication_addend_proven\":"
+          << (execution.publication_addend_proven ? "true" : "false")
           << ",\"possible_token_stores\":[";
       for (size_t i = 0; i < execution.possible_token_stores.size(); ++i)
         out << (i ? "," : "") << execution.possible_token_stores[i];
@@ -336,8 +338,12 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
         out << (i ? "," : "") << "{\"wave\":" << event.wave
             << ",\"lane\":0,\"occurrence\":1,\"site\":" << event.site
             << ",\"address\":" << event.address << ",\"width\":4,\"old\":" << event.old_value
-            << ",\"new\":" << event.new_value
-            << ",\"preceding_sequence\":" << event.preceding_sequence << ",\"order\":\""
+            << ",\"new\":";
+        if (execution.publication_addend_proven)
+          out << event.new_value;
+        else
+          out << "null";
+        out << ",\"preceding_sequence\":" << event.preceding_sequence << ",\"order\":\""
             << publication_order(execution.publication_release) << "\",\"scope\":\"device\"}";
       }
       out << ']';
