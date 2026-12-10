@@ -597,13 +597,44 @@ TEST_F(WavefrontSlotsTest, RegisterWritesBecomeVisibleAtWriteback) {
   const InstructionTiming independent = valu(5, 4);
 
   slot.reserve(producer, 1);
-  EXPECT_TRUE(slot.has_hazard(consumer, 10));
-  EXPECT_FALSE(slot.has_hazard(independent, 10));
+  EXPECT_TRUE(slot.has_hazard(consumer));
+  EXPECT_FALSE(slot.has_hazard(independent));
 
   slot.issued(1);
-  slot.written_back(1, 12);
-  EXPECT_TRUE(slot.has_hazard(consumer, 11));
-  EXPECT_FALSE(slot.has_hazard(consumer, 12));
+  slot.reserve(independent, 2);
+  slot.issued(2);
+  slot.written_back(1);
+  EXPECT_TRUE(slot.has_hazard(valu(8, 5)));
+  EXPECT_FALSE(slot.has_hazard(consumer));
+  slot.written_back(1); // Duplicate callbacks cannot release another producer.
+  EXPECT_TRUE(slot.has_hazard(valu(8, 5)));
+  slot.written_back(2);
+  EXPECT_FALSE(slot.has_hazard(valu(8, 5)));
+}
+
+TEST_F(WavefrontSlotsTest, YoungerValuWritebackLeavesOlderLoadPending) {
+  ASSERT_NE(dispatch(), nullptr);
+  WavefrontSlot &slot = (*slots)[0];
+  const auto load = classify({kGlobalLoadV4[0], kGlobalLoadV4[1], kGlobalLoadV4[2], 0});
+  const auto read_v4 = valu(10, 4);
+  const auto read_v8 = valu(11, 8);
+
+  slot.reserve(load, 1);
+  slot.issued(1);
+  slot.issued_memory(load, load.counters);
+  slot.reserve(valu(8, 1), 2);
+  slot.issued(2);
+  EXPECT_TRUE(slot.has_hazard(read_v4));
+  EXPECT_TRUE(slot.has_hazard(read_v8));
+
+  slot.written_back(2);
+  EXPECT_FALSE(slot.has_hazard(read_v8));
+  EXPECT_TRUE(slot.has_hazard(read_v4));
+  EXPECT_EQ(slot.outstanding.vmcnt, 1u);
+
+  slot.memory_returned(1, load.counters);
+  EXPECT_FALSE(slot.has_hazard(read_v4));
+  EXPECT_EQ(slot.outstanding.vmcnt, 0u);
 }
 
 TEST_F(WavefrontSlotsTest, SquashThenCancelDiscardsABufferedReservation) {
@@ -619,14 +650,14 @@ TEST_F(WavefrontSlotsTest, SquashThenCancelDiscardsABufferedReservation) {
   EXPECT_EQ(slot.reserved, 1u);
   EXPECT_EQ(slot.next_to_reserve(), nullptr);
   EXPECT_EQ(slot.memory_tokens, 1u);
-  EXPECT_TRUE(slot.has_hazard(reader, 0));
+  EXPECT_TRUE(slot.has_hazard(reader));
 
   // The squash rewinds the buffer and frees the registers at once; the
   // instruction may still be on its way to issue, so its capacity stays.
   slot.squash(/*flush=*/false);
   EXPECT_EQ(slot.reserved, 0u);
   EXPECT_EQ(slot.next_to_reserve(), &load);
-  EXPECT_FALSE(slot.has_hazard(reader, 0));
+  EXPECT_FALSE(slot.has_hazard(reader));
   EXPECT_EQ(slot.memory_tokens, 1u);
 
   // When it reaches issue with a stale epoch, its consumer cancels it.
@@ -638,7 +669,7 @@ TEST_F(WavefrontSlotsTest, SquashThenCancelDiscardsABufferedReservation) {
   slot.reserve(load, 2);
   EXPECT_EQ(slot.next_to_reserve(), nullptr);
   EXPECT_EQ(slot.memory_tokens, 1u);
-  EXPECT_TRUE(slot.has_hazard(reader, 0));
+  EXPECT_TRUE(slot.has_hazard(reader));
 }
 
 TEST_F(WavefrontSlotsTest, SquashKeepsIssuedWrites) {
@@ -652,8 +683,8 @@ TEST_F(WavefrontSlotsTest, SquashKeepsIssuedWrites) {
   slot.squash(/*flush=*/false);
   EXPECT_EQ(slot.reserved, 0u);
   // The issued write survives the squash; the unissued one is gone.
-  EXPECT_TRUE(slot.has_hazard(consumer, 0));
-  EXPECT_FALSE(slot.has_hazard(valu(6, 3), 0));
+  EXPECT_TRUE(slot.has_hazard(consumer));
+  EXPECT_FALSE(slot.has_hazard(valu(6, 3)));
 }
 
 TEST_F(WavefrontSlotsTest, CounterWaitHoldsUntilTheMemoryResponseReturns) {
@@ -674,12 +705,12 @@ TEST_F(WavefrontSlotsTest, CounterWaitHoldsUntilTheMemoryResponseReturns) {
   slot.waiting = wait;
   EXPECT_TRUE(slot.waiting_on_counters());
 
-  slot.memory_returned(7, load.counters, 20);
+  slot.memory_returned(7, load.counters);
   EXPECT_EQ(slot.outstanding.vmcnt, 0u);
   EXPECT_EQ(slot.memory_tokens, 0u);
   EXPECT_FALSE(slot.waiting_on_counters());
   EXPECT_FALSE(slot.waiting.has_value());
-  EXPECT_FALSE(slot.has_hazard(valu(5, 4), 20));
+  EXPECT_FALSE(slot.has_hazard(valu(5, 4)));
 }
 
 /// Issue a FLAT load routed to @p global and/or @p lds, and check that only the
@@ -718,7 +749,7 @@ void expect_flat_charges_only_its_route(WavefrontSlot &slot, const InstructionTi
   EXPECT_TRUE(slot.waiting_on_counters());
 
   // The response returns exactly what was charged.
-  slot.memory_returned(1, charged, 30);
+  slot.memory_returned(1, charged);
   EXPECT_EQ(slot.memory_tokens, 0u);
   EXPECT_TRUE(slot.outstanding.empty());
   EXPECT_FALSE(slot.waiting_on_counters());
@@ -755,13 +786,13 @@ TEST_F(WavefrontSlotsTest, ScalarMessageReturnHoldsAKmcntWait) {
   // The returned value is s4's write.
   InstructionTiming reads_s4;
   reads_s4.hazards.expand({RegClass::SGPR, 4, 1});
-  EXPECT_TRUE(slot.has_hazard(reads_s4, 39));
+  EXPECT_TRUE(slot.has_hazard(reads_s4));
 
-  slot.memory_returned(1, message.counters, 40);
+  slot.memory_returned(1, message.counters);
   EXPECT_EQ(slot.outstanding.kmcnt, 0u);
   EXPECT_EQ(slot.memory_tokens, 0u);
   EXPECT_FALSE(slot.waiting_on_counters());
-  EXPECT_FALSE(slot.has_hazard(reads_s4, 40));
+  EXPECT_FALSE(slot.has_hazard(reads_s4));
 }
 
 TEST_F(WavefrontSlotsTest, ReleasesTheReservationHandler) {
