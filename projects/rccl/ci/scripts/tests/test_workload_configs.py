@@ -56,11 +56,30 @@ def madengine_legs() -> list[dict]:
 class WorkflowsMatchConfigs(unittest.TestCase):
 
     def test_dispatch_choices_are_the_configs(self):
-        for name in ("therock-rccl-test-madengine.yml", "therock-rccl-madengine-history.yml"):
+        # The history sweep is the exception, and deliberately so: it varies only the
+        # baseline and gives every leg the same candidate, so a workload that ignores
+        # the baseline would test one build under several release labels. It therefore
+        # offers the A/B workloads only.
+        expected = {
+            "therock-rccl-test-madengine.yml": sorted(tm.WORKLOAD_CONFIGS),
+            "therock-rccl-madengine-history.yml": sorted(
+                name for name, config in tm.WORKLOAD_CONFIGS.items()
+                if not tm.is_correctness(config)
+            ),
+        }
+        for name, options in expected.items():
             workload = load_workflow(name)[True]["workflow_dispatch"]["inputs"]["workload"]
             with self.subTest(workflow=name):
-                self.assertEqual(sorted(workload["options"]), sorted(tm.WORKLOAD_CONFIGS))
+                self.assertEqual(sorted(workload["options"]), options)
                 self.assertIn(workload["default"], workload["options"])
+
+    def test_the_history_sweep_offers_no_correctness_workload(self):
+        # Stated separately from the list comparison so the reason survives a future
+        # edit to either side: this sweep cannot vary the candidate.
+        name = "therock-rccl-madengine-history.yml"
+        options = load_workflow(name)[True]["workflow_dispatch"]["inputs"]["workload"]["options"]
+        offered = [w for w in options if tm.is_correctness(tm.WORKLOAD_CONFIGS[w])]
+        self.assertEqual(offered, [], f"{name} offers a verdict workload: {offered}")
 
     def test_dispatch_clusters_are_the_configs(self):
         callee = load_workflow("therock-rccl-test-madengine.yml")
