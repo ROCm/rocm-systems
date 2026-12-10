@@ -1887,8 +1887,8 @@ threshold table introduced for gfx1250.
           (``RCCL_DDA_FABRIC_MAXBLOCKS``) is lowered to it, and small messages
           launch fewer blocks. Must be the same on every rank. Has no effect when
           ``RCCL_DDA_AG_HIER=0``.
-      - | ``0``: 96 blocks for communicators of up to 16 ranks and 64 blocks
-          above that (default).
+      - | ``0``: 72 blocks when the total message size (per-rank bytes times
+          ranks) is up to 32 MiB, and 96 blocks above that (default).
         | ``N``: Use up to ``N`` blocks, overriding the default.
 
     * - | ``RCCL_DDA_AG_HIER_CHUNK_BYTES``

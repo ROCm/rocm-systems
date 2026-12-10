@@ -375,21 +375,11 @@ __launch_bounds__(512)
     }
   }
 
-  // Close with every rank this rank writes to: none may exit while this rank still reads what it wrote, since its
-  // next DDA kernel may write this scratch without an entry handshake (the LL tiers), and no release covers the
-  // last two rounds. The close piece is above every piece post (epoch + 2 + piece, piece < seqBound) and, with
-  // epochEnd's extra step, below the next launch's epoch.
-  __syncthreads();
-  const unsigned closePiece = seqBound;
-  for (int i = static_cast<int>(threadIdx.x); i < nPeers; i += static_cast<int>(blockDim.x)) {
-    cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_system);
-    barrier.epochStorePieceRelaxed(peerOf(i), epoch, closePiece);
-  }
-  for (int i = static_cast<int>(threadIdx.x); i < nPeers; i += static_cast<int>(blockDim.x)) {
-    agHierWait(barrier.abortFlag(), const_cast<FlagType*>(barrier.epochFlagFrom(peerOf(i))), epoch + 2 + closePiece);
-  }
-  __syncthreads();
-  barrier.epochEnd(epoch, seqBound + 1);
+  // No exit handshake: a rank's scratch is read only by that rank, and only after it has waited for every chunk
+  // written to it, so no data write to it is still in flight here. A peer may still be reading its own scratch, so a
+  // later kernel that writes a peer's scratch must wait for that peer to enter first, as this one does. Every piece
+  // post is below epoch + 2 + seqBound, the next launch's epoch.
+  barrier.epochEnd(epoch, seqBound);
 }
 
 } // namespace dda::common

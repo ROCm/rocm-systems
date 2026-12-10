@@ -895,10 +895,13 @@ TEST(DdaFabricHierBlocksTest, Grid)
     mock.comm.nRanks = 8;
     mock.comm.ddaFabricMaxBlocks = 256;
     const size_t big = 64ULL * 1024 * 1024;
-    // 96 blocks up to 16 ranks, 64 above.
+    // 72 blocks while the total message (per-rank bytes times nRanks) is up to 32 MiB, 96 above.
     EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 96u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (4ULL << 20) / sizeof(float), ncclFloat32), 72u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (4ULL << 20) / sizeof(float) + 4, ncclFloat32), 96u);
     mock.comm.nRanks = 32;
-    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 64u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 96u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (1ULL << 20) / sizeof(float), ncclFloat32), 72u);
     // No block without a full row of 256 16-byte lines.
     EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), 10 * 256 * 16 / sizeof(float), ncclFloat32), 10u);
     EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), 4, ncclFloat32), 1u);
