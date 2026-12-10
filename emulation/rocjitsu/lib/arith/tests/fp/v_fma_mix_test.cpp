@@ -92,3 +92,26 @@ TEST(FpFmaMixloF16W32, FiniteOverflowSaturation) {
     }
   }
 }
+
+// abs(-1) * 1 + 2^-11 is halfway between FP16 1 and its successor.
+TEST(FpFmaMixhiF16W64Gfx11, RoundUpWithAliasedSourceInLastLane) {
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    SCOPED_TRACE(cpu);
+    rocjitsu::arith::test::Registers<3, 64> r;
+    for (int lane = 0; lane < 64; ++lane) {
+      r.v[0][lane] = 0xbc003555u; // A is FP16 -1 in the high half of D.
+      r.v[1][lane] = 0x3f800000u;
+      r.v[2][lane] = 0x3a000000u;
+    }
+    const auto before = r;
+    ASSERT_EQ(rj_arith_v_fma_mixhi_f16_w64(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_ROUND_UP,
+                  uint64_t{1} << 63, RJ_ARITH_MIX_F16_A | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_ABS_A,
+                  r.v, r.v, r.v + 1, r.v + 2, nullptr),
+              RJ_ARITH_SUCCESS);
+    for (int lane = 0; lane < 64; ++lane) {
+      EXPECT_EQ(r.v[0][lane], lane == 63 ? 0x3c013555u : 0xbc003555u) << lane;
+    }
+    r.expect_preserved(before, 0, 1);
+  }
+}

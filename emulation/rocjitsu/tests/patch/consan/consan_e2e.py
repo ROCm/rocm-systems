@@ -21,6 +21,7 @@ from consan_runtime_e2e import (
     HardwareUnavailable,
     REPEATED_RECORDING_SECOND_LANES,
     SITE_SELECTION,
+    TENSOR_TILES,
     WORKGROUP_SELECTION,
     build_root,
     identity,
@@ -253,12 +254,19 @@ class AnalysisDriver(Driver):
             if case == 'wide_collision'
             else (1 if case == 'collision' else 0)
         )
-        if case.startswith('direct_lds_'):
-            transfer_count = 1 if self.args.target == 'gfx942' else 2
-            pairs = transfer_count * {
-                'direct_lds_racy': 64,
-                'direct_lds_overlap': 1,
-            }.get(case, 0)
+        transfer_case = case.startswith(
+            ('direct_lds_', 'async_to_lds_', 'async_from_lds_')
+        )
+        if transfer_case:
+            transfer_count = {'gfx942': 1, 'gfx950': 2, 'gfx1250': 4}[self.args.target]
+            scenario = case.rsplit('_', 1)[1]
+            pairs = transfer_count * {'racy': self.args.wave_size, 'overlap': 1}.get(
+                scenario, 0
+            )
+        tensor = case.startswith('tensor_')
+        tensor_two_writers = case == 'tensor_load_b32_two_writers'
+        if tensor:
+            pairs = int(case.endswith('_overlap'))
         if case.startswith('uniform_'):
             pairs = collisions = 1
         if case.startswith('atomic_') and case.endswith(('_read', '_write')):
@@ -268,6 +276,9 @@ class AnalysisDriver(Driver):
         rejected = int(
             transpose and self.args.target == 'gfx950' and case.endswith('_partial')
         )
+        if case == 'async_to_lds_bounds':
+            rejected = 1
+            pairs = 3
         transpose_loss = 0
         if transpose and case.endswith(('_full', '_empty', '_partial')):
             transpose_loss = (
@@ -293,13 +304,20 @@ class AnalysisDriver(Driver):
                 'loop_no_b0_sync_loss': 4,
             }.get(case, 0)
         raw = json.loads((self.directory / 'inspect.stdout').read_text())
+        if tensor_two_writers:
+            (execution,) = raw['executions']
+            writer, peer = execution['rows']
+            pairs = len(
+                {r['offset'] for r in writer['records']}
+                & {r['offset'] for r in peer['records']}
+            )
         if case == 'flat_load_alternate':
             low = raw['executions'][0]['rows'][1]['records'][0]['offset']
             rejected = int(low + 4 > 1024 or low % 4 != 0)
             pairs = int(not rejected and low == 1020)
         if case in CELL_CASES:
             pairs = expected_pairs(case)
-        status = 1 if pairs or collisions else 0
+        status = 1 if pairs or collisions or tensor_two_writers else 0
         # The dynamic loader's own trace records the analyzer's actual modules
         # without linking a runtime or adding a live-registry input to the tool.
         environment = self.environment | {'LD_DEBUG': 'files'}
@@ -355,6 +373,7 @@ class AnalysisDriver(Driver):
         assert result['coverage_complete'] == (
             (case not in SITE_SELECTION or case == 'site_dense')
             and case not in WORKGROUP_SELECTION
+            and (not tensor or case == 'tensor_store_b32_masked')
             and not recording_loss
             and not transpose_loss
             and not rejected
@@ -385,14 +404,18 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['rejected_records'] == rejected
             if rejected:
+                reason, site = {
+                    'flat_load_alternate': (
+                        'invalid_or_out_of_bounds_effective_range',
+                        1,
+                    ),
+                    'async_to_lds_bounds': (
+                        'invalid_or_out_of_bounds_effective_range',
+                        3,
+                    ),
+                }.get(case, ('partial_exec_lds_transpose', 1))
                 assert any(
-                    issue['reason']
-                    == (
-                        'invalid_or_out_of_bounds_effective_range'
-                        if case == 'flat_load_alternate'
-                        else 'partial_exec_lds_transpose'
-                    )
-                    and issue['site'] == 1
+                    issue['reason'] == reason and issue['site'] == site
                     for issue in analyzed['issues']
                 )
             assert analyzed['lost_occurrences'] == (
@@ -402,10 +425,14 @@ class AnalysisDriver(Driver):
                     'loop_sync_loss': 32,
                     'loop_no_b0_full_journal': 24,
                     'loop_no_b0_sync_loss': 32,
-                }.get(case, transpose_loss + int(recording_loss))
+                }.get(
+                    case,
+                    transpose_loss + int(recording_loss or case == 'tensor_load_multi'),
+                )
             )
             assert analyzed['ordering_uncertain'] == (
                 bool(transpose_loss)
+                or case in ('tensor_load_multi', 'tensor_load_b32_extent')
                 or recording_loss
                 or bool(rejected)
                 or case
@@ -426,10 +453,77 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
-            if case.startswith('direct_lds_'):
+            if tensor:
+                if case == 'tensor_load_b32_extent':
+                    assert not analyzed.get('tensor_element_sampling')
+                    assert [i['reason'] for i in analyzed['issues']] == [
+                        'tensor_lds_extent_out_of_bounds'
+                    ]
+                elif case == 'tensor_store_b32_masked':
+                    assert not analyzed.get('tensor_element_sampling')
+                else:
+                    assert analyzed['tensor_element_sampling']
+                    if case in TENSOR_TILES:
+                        assert not analyzed['issues']
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert (
+                    analyzed['collision_groups']
+                    == analyzed['collision_lane_pairs']
+                    == 0
+                )
+                if tensor_two_writers:
+                    assert analyzed['cross_wave_lane_pairs'] == pairs > 0
+                    assert analyzed['cross_wave_examples']
+                    for finding in analyzed['cross_wave_examples']:
+                        assert finding['ordering'] == 'unordered'
+                        assert finding['lane_pairs'] == 1
+                        left, right = finding['first'], finding['second']
+                        assert left['offset'] == right['offset']
+                        assert {left['wave'], right['wave']} == {0, 1}
+                        for participant in (left, right):
+                            assert participant['origin'] == 'tensor_to_lds'
+                            assert participant['mask_role'] == 'tensor_samples'
+                            assert participant['access'] == 'write'
+                            assert participant['width'] == 4
+                elif pairs:
+                    (finding,) = analyzed['cross_wave_examples']
+                    dma, peer = sorted(
+                        (finding['first'], finding['second']), key=lambda p: p['wave']
+                    )
+                    store = case.startswith('tensor_store_')
+                    base = 136 if store else 128
+                    assert dma['origin'] == (
+                        'tensor_from_lds' if store else 'tensor_to_lds'
+                    )
+                    assert dma['mask_role'] == 'tensor_samples'
+                    assert (dma['offset'], dma['access'], dma['mask']) == (
+                        base,
+                        'read' if store else 'write',
+                        0xFFFFFFFF,
+                    )
+                    width = int(case.split('_')[2][1:]) // 8
+                    assert (
+                        dma['width'],
+                        peer['width'],
+                        peer['offset'],
+                        peer['access'],
+                        peer['mask'],
+                    ) == (
+                        width,
+                        1,
+                        base + width - 1,
+                        'write' if store else 'read',
+                        1 << 29,
+                    )
+                    assert finding['lane_pairs'] == 1
+            if transfer_case:
                 ordered = case.endswith('_correct')
                 assert analyzed['ordered_pairs'] == (
-                    64 * transfer_count if ordered else 0
+                    self.args.wave_size * transfer_count if ordered else 0
                 )
                 assert analyzed['ordering_unresolved_pairs'] == 0
                 assert (
@@ -437,14 +531,32 @@ class AnalysisDriver(Driver):
                     == analyzed['completed_barrier_waves']
                     == (2 if ordered else 0)
                 )
+                from_lds = case.startswith('async_from_lds_')
+                if from_lds:
+                    expected = ('async_from_lds', 'read', 'write')
+                elif case.startswith('async_to_lds_'):
+                    expected = ('async_to_lds', 'write', 'read')
+                else:
+                    expected = ('direct_to_lds', 'write', 'read')
+                observed_endpoints = set()
                 for finding in (
                     analyzed['ordered_examples'] + analyzed['cross_wave_examples']
                 ):
                     transfer, peer = finding['first'], finding['second']
-                    assert (transfer['origin'], transfer['access'], peer['access']) == (
-                        'direct_to_lds',
-                        'write',
-                        'read',
+                    if transfer['wave'] != int(from_lds):
+                        transfer, peer = peer, transfer
+                    assert (
+                        transfer['origin'],
+                        transfer['access'],
+                        peer['access'],
+                    ) == expected
+                    observed_endpoints.add(
+                        (
+                            transfer['offset'],
+                            transfer['width'],
+                            peer['offset'],
+                            peer['width'],
+                        )
                     )
                     assert (
                         transfer['original_offset']
@@ -454,15 +566,14 @@ class AnalysisDriver(Driver):
                     endpoints = {(148, 4, 148, 4)}
                     if transfer_count == 2:
                         endpoints.add((848, 16, 860, 4))
-                    assert {
-                        (
-                            f['first']['offset'],
-                            f['first']['width'],
-                            f['second']['offset'],
-                            f['second']['width'],
-                        )
-                        for f in analyzed['cross_wave_examples']
-                    } == endpoints
+                    if case.startswith(('async_to_lds_', 'async_from_lds_')):
+                        endpoints = {
+                            (116, 1, 116, 1),
+                            (244, 4, 247, 1),
+                            (488, 8, 495, 1),
+                            (976, 16, 991, 1),
+                        }
+                    assert observed_endpoints == endpoints
             if case.startswith('recording_'):
                 assert result['entries'][0]['address_groups_per_site'] == quota
                 complete = not recording_loss

@@ -89,11 +89,20 @@ template <typename V> inline V pack_rounded_halves(V low, V high, bool flush_f16
   return low | (high << 16);
 }
 
-// MI350X (gfx950) BF16-to-FP32 widening: honor source/output modifiers, sNaN quieting, and guest
-// FP32 denormal/clamp/rounding controls.
+// MI350X (gfx950) BF16-to-FP32 widening: honor source/output modifiers (ignoring OMOD on SDWA),
+// sNaN quieting, and guest FP32 denormal/clamp/rounding controls.
 template <typename V> inline V widen_bf16_gfx950(V raw, uint64_t flags, uint32_t mode) {
   using F32 = conversion_model::fp_format::F32;
   using conversion_model::lane::choose;
+  // Although CDNA4 ISA Table 91 points SDWA OMOD to VOP3 (and VOP3 v_cvt_f32_bf16 scales under
+  // MODE = 0x000), MI350X ignores SDWA OMOD on v_cvt_f32_bf16_sdwa: e.g., Wave 4B
+  // `v_cvt_f32_bf16_sdwa v0, v1 mul:2 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_1`
+  // (words `0x7e00b6f9, 0x00054601`, bits 15:14 = `01` for `mul:2`) on `0x40003c00` (+2.0 in
+  // WORD_1) at `MODE = 0x000` returns unscaled `0x40000000` (not `0x40800000`), matching plain and
+  // `div:2` (`11`) across all 10 captured MODE presets; ignoring `mul:4` (`10`) is inferred.
+  if (mode & RJ_ARITH_CVT_SDWA) {
+    mode &= ~RJ_ARITH_ALU_OMOD_MASK;
+  }
   const uint32_t effective = uint32_t(rdna3_output_modifiers(flags, mode));
   V x = (raw >> V(uint32_t((effective & RJ_ARITH_ALU_HIGH_A) ? 16 : 0))) << V(uint32_t{16});
   if (effective & RJ_ARITH_ALU_ABS_A) {

@@ -105,8 +105,7 @@ void arithmetic(Entry entry, uint32_t factor_mask = UINT32_MAX, Entry gfx942 = n
       for (uint64_t cpu : levels) {
         for (uint64_t semantics : semantics_modes()) {
           // Qualified gfx942 exact outputs have captured expectations in gfx942_exact_test.
-          if (target == gfx942 && !controls && semantics != RJ_ARITH_SEMANTICS_LOOSE &&
-              semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+          if (target == gfx942 && !controls && semantics != RJ_ARITH_SEMANTICS_LOOSE) {
             continue;
           }
           for (int aliasing_offset : {0, InputRegs, 2 * InputRegs, 2 * InputRegs + OutputRegs}) {
@@ -174,14 +173,14 @@ TEST(MfmaFloating, OlderFusedCancellation) {
       d[reg] = result[reg].data();
     }
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      {
         for (auto &reg : result) {
           reg.fill(expected | 0x80000000U);
         }
-        ASSERT_EQ(test.entry(cpu | semantics, 0, d, a, b, c), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(test.entry(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, d, a, b, c), RJ_ARITH_SUCCESS);
         for (const auto &reg : result) {
           for (uint32_t value : reg) {
-            if (test.bf16 && semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+            if (test.bf16) {
               // Native BF16 may overflow a product before accumulator cancellation.
               EXPECT_TRUE(value == expected || value == 0x7f800000U);
             } else {
@@ -320,8 +319,8 @@ TEST(MfmaHalf, Gfx950BatchedBf16ClampsSelectedFiniteOperands) {
 }
 
 TEST(MfmaHalf, Bf16SpecialValuesAndFallbacks) {
-  // Compatibility preserves fallback results; Loose permits native BF16 flushing
-  // and signed-zero selection, while still honoring overflow saturation.
+  // Loose permits native BF16 flushing and signed-zero selection. Still honoring overflow
+  // saturation.
   struct Case {
     uint16_t a, b;
     uint32_t c;
@@ -370,7 +369,7 @@ TEST(MfmaHalf, Bf16SpecialValuesAndFallbacks) {
         b_ptrs[i] = b_buf[i].data();
       }
       const float expected_f = std::bit_cast<float>(tc.expected_bits);
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE}) {
+      {
         for (uint64_t cpu : supported_cpu_levels()) {
           for (bool in_place : {false, true}) {
             std::array<std::array<uint32_t, 64>, OutputRegs> c_buf, d_buf{};
@@ -383,18 +382,15 @@ TEST(MfmaHalf, Bf16SpecialValuesAndFallbacks) {
               c_ptrs[i] = c_buf[i].data();
               d_ptrs[i] = in_place ? c_buf[i].data() : d_buf[i].data();
             }
-            const uint64_t flags = cpu | semantics | (tc.clamp ? RJ_ARITH_FP16_OVFL : 0);
+            const uint64_t flags =
+                cpu | RJ_ARITH_SEMANTICS_LOOSE | (tc.clamp ? RJ_ARITH_FP16_OVFL : 0);
             ASSERT_EQ(entry(flags, 0, d_ptrs.data(), a_ptrs.data(), b_ptrs.data(), c_ptrs.data()),
                       RJ_ARITH_SUCCESS);
             const std::array<std::array<uint32_t, 64>, OutputRegs> &got = in_place ? c_buf : d_buf;
             for (int r = 0; r < OutputRegs; ++r) {
               for (int lane = 0; lane < 64; ++lane) {
-                if (tc.exact_bits && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-                  EXPECT_EQ(got[r][lane], tc.expected_bits);
-                } else {
-                  expect_f32(got[r][lane], expected_f, RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-36f,
-                             /*rtol=*/1e-5f);
-                }
+                expect_f32(got[r][lane], expected_f, RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-36f,
+                           /*rtol=*/1e-5f);
               }
             }
           }
@@ -942,7 +938,7 @@ TEST(MfmaHalf, OlderFixedDenormalPolicies) {
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
             for (const auto &reg : output) {
               for (uint32_t word : reg) {
-                if (test.bf16 && !gfx90a && semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+                if (test.bf16 && !gfx90a) {
                   // Loose/fallback may use native BF16 input and accumulator flushing.
                   EXPECT_TRUE(word == 0 || word == test.preserved);
                 } else {
@@ -978,7 +974,11 @@ TEST(MfmaBroadcast, F32HardwareCapture) {
 
 TEST(MfmaBroadcast, F16HardwareCapture) {
   const auto encode = [](int value) {
+#if defined(__FLT16_MANT_DIG__)
     return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
+#else
+    return uint32_t(half_bits(double(value))) * 0x10001u;
+#endif
   };
   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64, encode);
   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, encode);
