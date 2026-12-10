@@ -1021,6 +1021,7 @@ ParserResult Av1VideoParser::ParseFrameHeaderObu(uint8_t *p_stream, size_t size,
         ParserResult ret;
         if ((ret = ParseUncompressedHeader(p_stream, size, p_bytes_parsed)) != PARSER_OK) {
             seen_frame_header_ = 0;
+            frame_header_.show_existing_frame = 0;
             return ret;
         }
         if (frame_header_.show_existing_frame) {
@@ -1070,7 +1071,6 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
         if (p_frame_header->show_existing_frame == 1) {
             if (obu_header_.obu_type == kObuFrame) {
                 ErrorLog(g_rocdec_logger, "show_existing_frame is 1 when obu_type is equal to OBU_FRAME.");
-                p_frame_header->show_existing_frame = 0;
                 return PARSER_WRONG_STATE;
             }
             p_frame_header->frame_to_show_map_idx = ReadBitsChecked(p_stream, offset, 3);
@@ -1092,7 +1092,6 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
             }
             if (bitstream_overrun_) {
                 ErrorLog(g_rocdec_logger, "Frame header extends past the OBU size (" + ROCDEC_TOSTR(size) + ").");
-                p_frame_header->show_existing_frame = 0;
                 return PARSER_OUT_OF_RANGE;
             }
             return PARSER_OK;
