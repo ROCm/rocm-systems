@@ -2531,6 +2531,39 @@
         }
       ]
     },
+    "peer_exit": {
+      "is_gtest": true,
+      "binary": "rccl-UnitTests",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 120,
+      "rerun_env_variables": {
+        "NCCL_DEBUG": "INFO"
+      },
+      "tests": [
+        {
+          "name": "PeerExit.InFlightCollectiveReportsRemoteError",
+          "description": "ROCM-35914: every survivor of an in-flight direct P2P all-reduce sees ncclRemoteError after a local rank is killed",
+          "test_filter": "PeerExit.InFlightCollectiveReportsRemoteError"
+        },
+        {
+          "name": "PeerExit.ShrinkAbortExcludesExitedRank",
+          "description": "NCCL_SHRINK_ABORT without revoke, excluding the killed rank, creates a working 3-rank child",
+          "test_filter": "PeerExit.ShrinkAbortExcludesExitedRank"
+        },
+        {
+          "name": "PeerExit.ShrinkAbortKeepingExitedRankFails",
+          "description": "NCCL_SHRINK_ABORT that keeps the killed rank fails, and the parent keeps reporting ncclRemoteError",
+          "test_filter": "PeerExit.ShrinkAbortKeepingExitedRankFails"
+        },
+        {
+          "name": "PeerExit.NormalFinalizeReportsNoError",
+          "description": "A rank that finalizes and exits normally does not make the other ranks report an error",
+          "test_filter": "PeerExit.NormalFinalizeReportsNoError"
+        }
+      ]
+    },
     "debug_tests": {
       "is_gtest": true,
       "binary": "rccl-UnitTests",
@@ -5716,6 +5749,12 @@
       "name": "Unit Tests - Standard Collectives",
       "description": "Basic collective operation tests",
       "config": "unit_tests_standard",
+      "enabled": true
+    },
+    {
+      "name": "Peer Exit",
+      "description": "Local peer process exit on a direct P2P communicator: async error and NCCL_SHRINK_ABORT recovery",
+      "config": "peer_exit",
       "enabled": true
     },
     {
