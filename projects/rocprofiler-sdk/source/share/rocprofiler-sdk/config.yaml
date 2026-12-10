@@ -859,7 +859,7 @@ rocprofiler-sdk:
             - gfx1201
             - gfx1250
             - gfx1251
-          expression:
+          expression: 
             (GL2C_EA_RDREQ_32B_sum*32+GL2C_EA_RDREQ_64B_sum*64+GL2C_EA_RDREQ_128B_sum*128+GL2C_EA_RDREQ_256B_sum*256)/1024
     - name: BANDWIDTH_EA
       description: Memory Bandwidth measured at the TCC_EA interface. In units of bytes/cycle.
