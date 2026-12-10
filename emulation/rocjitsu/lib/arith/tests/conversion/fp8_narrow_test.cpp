@@ -342,6 +342,9 @@ TEST(ConversionCvtFp8NarrowGfx1250, HardwareWitnesses) {
         0x7f800000U, 0xff800000U, 0, 0x0000ff7fU);
   check(rj_arith_v_cvt_pk_fp8_f32_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f32_w64_gfx1250, ovfl,
         0x7f800000U, 0xff800000U, 0, 0x0000fe7eU);
+  // MI300X FNUZ keeps its NaN for both infinities under FP16_OVFL, unlike MI455X above.
+  check(rj_arith_v_cvt_pk_fp8_f32_w32_gfx942, rj_arith_v_cvt_pk_fp8_f32_w64_gfx942, ovfl,
+        0x7f800000U, 0xff800000U, 0, 0x00008080U);
   check(rj_arith_v_cvt_pk_bf8_f32_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f32_w64_gfx1250, 0,
         0x7f800000U, 0xff800000U, 0, 0x0000fc7cU);
   check(rj_arith_v_cvt_pk_bf8_f32_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f32_w64_gfx1250, ovfl,
@@ -402,6 +405,11 @@ TEST(ConversionCvtFp8NarrowGfx1250, HardwareWitnesses) {
   check_f16(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250,
             rj_arith_v_cvt_sr_fp8_f16_w32, rj_arith_v_cvt_sr_fp8_f16_w64, 0, 0xcde8012eU,
             0xfdcb904aU, 0xda2ec0b9U, 0xda2ec000U);
+  // Seed bit 24 alone is below the S1[31:25] mask: FP16 0x23ff is 7.996 FP8 subnormal units, so it
+  // truncates to 0x07; an eight-bit mask would round it up to 0x08. No capture isolates bit 24.
+  check_f16(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250,
+            rj_arith_v_cvt_sr_fp8_f16_w32, rj_arith_v_cvt_sr_fp8_f16_w64, 0, 0x000023ffU,
+            0x01000000U, 0, 0x00000007U);
 }
 
 // FP8 CLAMP narrows FP16 to unsigned E5M3. No MI455X capture sets CLAMP (all witnesses above have
