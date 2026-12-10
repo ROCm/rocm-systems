@@ -1151,7 +1151,7 @@ private:
   simdojo::Event doorbell_event_{this, simdojo::EventType::TIMER_CALLBACK};
   simdojo::Event dispatch_continuation_event_{this, simdojo::EventType::TIMER_CALLBACK};
   bool dispatch_continuation_pending_ = false;
-  simdojo::Tick dispatch_continuation_tick_ = simdojo::TICK_MAX;
+  simdojo::Tick dispatch_continuation_tick_ = simdojo::kMaxTick;
   uintptr_t dispatch_continuation_generation_ = 0;
   // Guards changes to the shape of hw_queues_ and new_queue_states_. The
   // dispatch handler holds a shared lock while worker execution temporarily
@@ -1239,7 +1239,7 @@ private:
   // Owned by the CP's engine thread, unlike the external poller retry below.
   // The generation rejects superseded deadlines without duplicating live retries.
   bool stall_recheck_pending_ = false;
-  simdojo::Tick stall_recheck_tick_ = simdojo::TICK_MAX;
+  simdojo::Tick stall_recheck_tick_ = simdojo::kMaxTick;
   uintptr_t stall_recheck_generation_ = 0;
   simdojo::Event stall_recheck_event_{this, simdojo::EventType::TIMER_CALLBACK};
 
