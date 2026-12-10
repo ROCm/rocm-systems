@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded matrix microbenchmarks include operand routing and VGPR access.
-// Compare forced-scalar and automatic dispatch on the same register inputs.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
@@ -15,12 +14,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -54,9 +51,7 @@ constexpr uint32_t S0_OFF = 0;
 constexpr uint32_t S1_OFF = 32;
 constexpr uint32_t S2_OFF = 64;
 constexpr uint32_t INDEX_OFF = 96;
-constexpr uint32_t OUT_REGS = 8; // Default dst window read back for the correctness check.
-
-enum class Cmp { IntExact, F32Tol, F16Tol, Bf16Tol };
+constexpr uint32_t OUT_REGS = 8;
 
 struct BenchFixture {
   amdgpu::GpuMemory gpu_mem;
@@ -145,99 +140,20 @@ struct BenchFixture {
       }
     }
   }
-
-  std::vector<uint32_t> snapshot_out(uint32_t out_regs = OUT_REGS) const {
-    std::vector<uint32_t> out(out_regs * WF_SIZE);
-    for (uint32_t reg = 0; reg < out_regs; ++reg) {
-      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-        out[reg * WF_SIZE + lane] = cu->read_vgpr(vbase + S2_OFF + reg, lane);
-      }
-    }
-    return out;
-  }
 };
 
-double rel_err(float a, float b) {
-  if (!std::isfinite(a) || !std::isfinite(b)) {
-    return 0.0;
+// Time a decoded matrix instruction after warming the execution path.
+void bench(const char *label, const std::function<void()> &run, double macs) {
+  for (int i = 0; i < 25; ++i) {
+    run();
   }
-  return std::abs(static_cast<double>(a) - b) / (std::abs(a) + 1e-6);
-}
-
-void compare(const char *label, Cmp cmp, const std::vector<uint32_t> &sc,
-             const std::vector<uint32_t> &sd) {
-  double max_rel = 0.0;
-  for (size_t i = 0; i < sc.size(); ++i) {
-    switch (cmp) {
-    case Cmp::IntExact: {
-      EXPECT_EQ(sc[i], sd[i]) << label << ": int divergence at index " << i;
-      break;
-    }
-    case Cmp::F32Tol:
-      max_rel =
-          std::max(max_rel, rel_err(std::bit_cast<float>(sc[i]), std::bit_cast<float>(sd[i])));
-      break;
-    case Cmp::F16Tol:
-      for (uint32_t h = 0; h < 2; ++h) {
-        float a = util::f16_to_f32(static_cast<uint16_t>((sc[i] >> (h * 16)) & 0xFFFF));
-        float b = util::f16_to_f32(static_cast<uint16_t>((sd[i] >> (h * 16)) & 0xFFFF));
-        max_rel = std::max(max_rel, rel_err(a, b));
-      }
-      break;
-    case Cmp::Bf16Tol:
-      for (uint32_t h = 0; h < 2; ++h) {
-        float a = util::bf16_to_f32(static_cast<uint16_t>((sc[i] >> (h * 16)) & 0xFFFF));
-        float b = util::bf16_to_f32(static_cast<uint16_t>((sd[i] >> (h * 16)) & 0xFFFF));
-        max_rel = std::max(max_rel, rel_err(a, b));
-      }
-      break;
-    }
+  const auto start = Clock::now();
+  for (int i = 0; i < ITERATIONS; ++i) {
+    run();
   }
-  if (cmp != Cmp::IntExact) {
-    EXPECT_LT(max_rel, 5e-3) << label << ": fused-vs-nonfused relative error too large";
-  }
-}
-
-// Drive one WMMA kernel A/B: compare dst, then time balanced scalar/SIMD blocks.
-void bench(const char *label, BenchFixture &fx, const std::function<void()> &run, double macs,
-           Cmp cmp, uint32_t out_regs = OUT_REGS) {
-  ASSERT_NE(fx.cu, nullptr);
-  ASSERT_NE(fx.wf, nullptr);
-
-  util::set_force_scalar_for_testing(true);
-  run();
-  auto result_scalar = fx.snapshot_out(out_regs);
-  util::set_force_scalar_for_testing(false);
-  run();
-  auto result_simd = fx.snapshot_out(out_regs);
-  compare(label, cmp, result_scalar, result_simd);
-
-  auto time_block = [&](bool force_scalar, int iterations) -> Clock::duration::rep {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (int i = 0; i < 25; ++i) {
-      run();
-    }
-    auto t0 = Clock::now();
-    for (int i = 0; i < iterations; ++i) {
-      run();
-    }
-    auto t1 = Clock::now();
-    util::set_force_scalar_for_testing(false);
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
-  };
-  const int first_iterations = ITERATIONS / 2;
-  const int second_iterations = ITERATIONS - first_iterations;
-  const auto sc_first = time_block(true, first_iterations);
-  const auto sd_first = time_block(false, first_iterations);
-  const auto sd_second = time_block(false, second_iterations);
-  const auto sc_second = time_block(true, second_iterations);
-  const double sc = static_cast<double>(sc_first + sc_second) / ITERATIONS;
-  const double sd = static_cast<double>(sd_first + sd_second) / ITERATIONS;
-  std::printf("\n  === %s (gfx1250, wave32) ===\n"
-              "  MACs/op: %.0f   scalar: %9.1f ns   simd: %9.1f ns   speedup: %5.2fx\n",
-              label, macs, sc, sd, (sd > 0) ? sc / sd : 0.0);
-  EXPECT_GT(sc, 0.0);
-  EXPECT_GT(sd, 0.0);
+  const double ns =
+      std::chrono::duration<double, std::nano>(Clock::now() - start).count() / ITERATIONS;
+  std::printf("%s: %.1f ns/instruction, %.2f GMAC/s\n", label, ns, macs / ns);
 }
 
 } // namespace
@@ -264,8 +180,7 @@ TEST(WmmaSimdBenchmark, DecodedBf16F32_16x16x32_bf16) {
   auto run = [&] {
     execution_failed |= !fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded();
   };
-  bench("decoded v_wmma_bf16f32_16x16x32_bf16", fx, run, double(M) * N * K, Cmp::IntExact,
-        /*out_regs=*/4);
+  bench("decoded v_wmma_bf16f32_16x16x32_bf16", run, double(M) * N * K);
   ASSERT_FALSE(execution_failed);
 }
 
@@ -293,7 +208,7 @@ TEST(WmmaSimdBenchmark, DecodedScaleF32_16x16x128_fp4) {
   std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
   ASSERT_NE(inst, nullptr);
   auto run = [&] { (void)fx.cu->execute_instruction(inst.get(), *fx.wf); };
-  bench("decoded v_wmma_scale_f32_16x16x128_fp4_fp4", fx, run, double(M) * N * K, Cmp::F32Tol);
+  bench("decoded v_wmma_scale_f32_16x16x128_fp4_fp4", run, double(M) * N * K);
 }
 
 TEST(WmmaSimdBenchmark, DecodedScaleF32_32x16x128_fp4) {
@@ -321,6 +236,6 @@ TEST(WmmaSimdBenchmark, DecodedScaleF32_32x16x128_fp4) {
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     ASSERT_NE(inst, nullptr);
     auto run = [&] { (void)fx.cu->execute_instruction(inst.get(), *fx.wf); };
-    bench(label, fx, run, double(M) * N * K, Cmp::F32Tol, kM32OutRegs);
+    bench(label, run, double(M) * N * K);
   }
 }

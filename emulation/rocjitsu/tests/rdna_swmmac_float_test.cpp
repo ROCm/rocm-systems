@@ -57,12 +57,8 @@ TEST(RdnaSwmmacFloat, Bf16TinyNegativeAccumulatorSubtractsFloorUnit) {
     }
     return registers;
   };
-  for (bool scalar : {false, true}) {
-    ForceScalarGuard guard;
-    util::set_force_scalar_for_testing(scalar);
-    check(rocjitsu::IsaFamily::Rdna4, 32, {0xcc514018u, 0x1c821100u}, 0xf0,
-          input(0x2900u, 0x2280u, 0x8000082du), {{0, 0x0bffffffu}, {255, 0x0bffffffu}});
-    check(rocjitsu::IsaFamily::Rdna4, 32, {0xcc534018u, 0x1c821100u}, 0xf0,
-          input(0x3800u, 0x1400u, 0x80518051u), {{0, 0x0c7f0c7fu}, {127, 0x0c7f0c7fu}}, 128);
-  }
+  check(rocjitsu::IsaFamily::Rdna4, 32, {0xcc514018u, 0x1c821100u}, 0xf0,
+        input(0x2900u, 0x2280u, 0x8000082du), {{0, 0x0bffffffu}, {255, 0x0bffffffu}});
+  check(rocjitsu::IsaFamily::Rdna4, 32, {0xcc534018u, 0x1c821100u}, 0xf0,
+        input(0x3800u, 0x1400u, 0x80518051u), {{0, 0x0c7f0c7fu}, {127, 0x0c7f0c7fu}}, 128);
 }

@@ -6827,10 +6827,16 @@ void VirtualGPU::submitReleaseExtObjects(amd::ReleaseExtObjectsCommand& vcmd) {
   // Make sure VirtualGPU has an exclusive access to the resources
   std::scoped_lock lock(execution());
   profilingBegin(vcmd);
-
+  bool fenced = false;
   for (auto& mem : vcmd.getMemList()) {
     amd::InteropObject* interop = mem->getInteropObj();
     if (!interop) continue;
+    if (!fenced) {
+      // wait for the GPU to finish any operations before copying back to
+      // the original resource. Once is enough.
+      releaseGpuMemoryFence();
+      fenced = true;
+    }
     // Copy data from the shared intermediate resource back to the original D3D resource
     interop->copySharedToOrig();
   }
