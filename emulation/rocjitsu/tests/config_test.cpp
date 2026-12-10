@@ -1519,24 +1519,31 @@ TEST(ConfigLoaderTest, LoadCdna2Config) {
                                           loaded.device.num_cu_per_sh * loaded.device.simd_per_cu);
 }
 
-/// Register blocks of each shader engine, and the kernel to run, for
-/// run_two_spi_dispatch().
+/// Shapes of the two-CU topology that build_two_cu_soc() loads.
+enum class TwoCuLayout {
+  ShaderEngines, ///< One XCD whose two shader engines each hold one CU.
+  Wgp,           ///< One shader engine whose two CUs form a WGP.
+};
+
+/// Register blocks of each CU, and the kernel to run, for run_two_spi_dispatch().
 struct TwoSpiDispatch {
   std::string arch = "cdna3";
-  std::array<uint32_t, 2> sgprs_per_wf{104, 104}; ///< SGPR block of the CU in each engine.
-  std::array<uint32_t, 2> vgprs_per_wf{256, 256}; ///< VGPR block of the CU in each engine.
+  TwoCuLayout layout = TwoCuLayout::ShaderEngines;
+  std::array<uint32_t, 2> sgprs_per_wf{104, 104}; ///< SGPR block of each CU.
+  std::array<uint32_t, 2> vgprs_per_wf{256, 256}; ///< VGPR block of each CU.
   uint32_t kernel_sgprs = 104;                    ///< SGPRs the kernel descriptor requests.
   uint32_t kernel_vgprs = 256;                    ///< VGPRs the kernel descriptor requests.
   uint32_t vgpr_granule = 8;                      ///< Descriptor VGPR count granule.
   uint16_t wavefront_size = 64;
+  bool wgp_mode = false;
   uint32_t num_workgroups = 2; ///< Single-wave workgroups to dispatch.
   uint32_t dispatch_threads = 1;
   std::vector<uint32_t> code;
 };
 
-/// Where a workgroup ran, and the s5 it halted with.
+/// Which CU a workgroup ran on, and the s5 it halted with.
 struct TwoSpiWorkgroup {
-  uint32_t shader_engine = UINT32_MAX; ///< UINT32_MAX if the workgroup never halted.
+  uint32_t cu = UINT32_MAX; ///< 0 or 1 in topology order; UINT32_MAX if it never halted.
   uint32_t s5 = 0;
 
   bool operator==(const TwoSpiWorkgroup &) const = default;
@@ -1545,66 +1552,93 @@ struct TwoSpiWorkgroup {
 /// Per-workgroup results of run_two_spi_dispatch(), indexed by workgroup id.
 using TwoSpiDispatchResult = util::FailureOr<std::vector<TwoSpiWorkgroup>>;
 
-/// Run @p params.num_workgroups single-wave workgroups to completion on an XCD of
-/// two single-CU shader engines, each with ten wave slots.
-TwoSpiDispatchResult run_two_spi_dispatch(const TwoSpiDispatch &params,
-                                          util::DiagnosticEmitter emit_error) {
-  auto cu_config = [&](size_t se) {
-    return R"({"name":"cu0","type":"compute_unit","config":[
+/// A loaded two-CU topology, its engine, and a recorder of halted waves.
+struct TwoCuSoc {
+  config::LoadedConfig loaded;
+  std::unique_ptr<simdojo::SimulationEngine> engine;
+  SoC *soc = nullptr;
+  rocjitsu::test::HaltSnapshotPlugin *halts = nullptr;
+  std::array<amdgpu::ComputeUnitCore *, 2> cus{};
+
+  /// Index of @p cu in topology order, or UINT32_MAX if it is neither CU.
+  uint32_t cu_index(simdojo::ComponentID cu) const {
+    for (uint32_t i = 0; i < cus.size(); ++i) {
+      if (cus[i]->id() == cu) {
+        return i;
+      }
+    }
+    return UINT32_MAX;
+  }
+};
+
+/// Load the topology @p params.layout names. Each CU has ten wave slots and the
+/// register blocks @p params gives it.
+util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
+                              util::DiagnosticEmitter emit_error) {
+  auto cu_config = [&](size_t cu) {
+    return R"({"name":"cu)" + std::to_string(params.layout == TwoCuLayout::Wgp ? cu : 0) +
+           R"(","type":"compute_unit","config":[
                 {"key":"num_wf_slots","value":"10"},
                 {"key":"sgprs_per_wf","value":")" +
-           std::to_string(params.sgprs_per_wf[se]) + R"("},
+           std::to_string(params.sgprs_per_wf[cu]) + R"("},
                 {"key":"vgprs_per_wf","value":")" +
-           std::to_string(params.vgprs_per_wf[se]) + R"("},
+           std::to_string(params.vgprs_per_wf[cu]) + R"("},
                 {"key":"lds_size_kb","value":"64"}
               ]})";
   };
-  const std::string json = R"({"max_ticks":100000,"num_threads":1,
-    "vm":{"arch":")" + params.arch +
-                           R"("},
-    "topology":{
-      "root":{
-        "name":"soc","type":"soc",
-        "children":[
-          {"name":"vram","type":"gpu_memory"},
-          {"name":"xcd0","type":"xcd","children":[
-            {"name":"l2","type":"l2_cache"},
-            {"name":"cp","type":"command_processor"},
-            {"name":"se0","type":"shader_engine","children":[)" +
-                           cu_config(0) + R"(]},
-            {"name":"se1","type":"shader_engine","children":[)" +
-                           cu_config(1) + R"(]}
-          ]}
-        ]
-      },
-      "links":[
-        {"src":"xcd0.cp.req_0","dst":"xcd0.se0.cu0.cpl","latency":1,"weight":2},
-        {"src":"xcd0.cp.req_1","dst":"xcd0.se1.cu0.cpl","latency":1,"weight":2},
-        {"src":"xcd0.se0.cu0.req","dst":"xcd0.l2.cpl_0","latency":1,"weight":10},
-        {"src":"xcd0.se1.cu0.req","dst":"xcd0.l2.cpl_1","latency":1,"weight":10}
-      ]
-    }
-  })";
+  // Path of each CU below the SoC.
+  std::array<std::string, 2> paths;
+  std::string engines;
+  if (params.layout == TwoCuLayout::Wgp) {
+    paths = {"xcd0.se0.cu0", "xcd0.se0.cu1"};
+    engines = R"({"name":"se0","type":"shader_engine","children":[)" + cu_config(0) + "," +
+              cu_config(1) + "]}";
+  } else {
+    paths = {"xcd0.se0.cu0", "xcd0.se1.cu0"};
+    engines = R"({"name":"se0","type":"shader_engine","children":[)" + cu_config(0) +
+              R"(]},{"name":"se1","type":"shader_engine","children":[)" + cu_config(1) + "]}";
+  }
+  std::string links;
+  for (size_t cu = 0; cu < paths.size(); ++cu) {
+    const std::string port = std::to_string(cu);
+    links += (cu ? "," : "") + std::string(R"({"src":"xcd0.cp.req_)") + port + R"(","dst":")" +
+             paths[cu] + R"(.cpl","latency":1,"weight":2},{"src":")" + paths[cu] +
+             R"(.req","dst":"xcd0.l2.cpl_)" + port + R"(","latency":1,"weight":10})";
+  }
+  const std::string json = R"({"max_ticks":100000,"num_threads":1,"vm":{"arch":")" + params.arch +
+                           R"("},"topology":{"root":{"name":"soc","type":"soc",
+    "children":[{"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[
+      {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},)" +
+                           engines + R"(]}]},"links":[)" + links + "]}}";
 
   auto loaded_result = config::load_config_from_string(json, rocjitsu::kEmbeddedSchema, emit_error);
   if (loaded_result.failed()) {
     return util::Result::failure();
   }
-  auto loaded = std::move(loaded_result).value();
-  auto *soc = loaded.soc();
-
-  simdojo::SimulationEngine engine(loaded.engine_config);
-  engine.topology().set_root(loaded.take_root());
-  if (loaded.wire_links(engine.topology(), emit_error).failed()) {
+  out.loaded = std::move(loaded_result).value();
+  out.soc = out.loaded.soc();
+  out.engine = std::make_unique<simdojo::SimulationEngine>(out.loaded.engine_config);
+  out.engine->topology().set_root(out.loaded.take_root());
+  if (out.loaded.wire_links(out.engine->topology(), emit_error).failed()) {
     return util::Result::failure();
   }
-  if (engine.create(emit_error).failed()) {
+  if (out.engine->create(emit_error).failed()) {
     return util::Result::failure();
   }
+  out.soc->set_plugin_group(rocjitsu::test::make_halt_snapshot_group(&out.halts));
+  out.soc->set_dispatch_threads(params.dispatch_threads);
+  auto *xcd = out.soc->xcd(0);
+  if (params.layout == TwoCuLayout::Wgp) {
+    out.cus = {xcd->shader_engine(0)->compute_unit(0), xcd->shader_engine(0)->compute_unit(1)};
+  } else {
+    out.cus = {xcd->shader_engine(0)->compute_unit(0), xcd->shader_engine(1)->compute_unit(0)};
+  }
+  return util::Result::success();
+}
 
-  rocjitsu::test::HaltSnapshotPlugin *halts = nullptr;
-  soc->set_plugin_group(rocjitsu::test::make_halt_snapshot_group(&halts));
-
+/// Write @p params' kernel descriptor at @p kd_addr, with @p code just after it.
+void write_two_cu_kernel(const TwoSpiDispatch &params, const std::vector<uint32_t> &code,
+                         amdgpu::GpuMemory *memory, uint64_t kd_addr) {
   using namespace rocjitsu::amdhsa;
   kernel_descriptor_t kd{};
   kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
@@ -1612,27 +1646,32 @@ TwoSpiDispatchResult run_two_spi_dispatch(const TwoSpiDispatch &params,
                      ((params.kernel_vgprs / params.vgpr_granule) - 1));
   RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT,
                      ((params.kernel_sgprs / 8) - 1));
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, params.wgp_mode);
+  memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kd_addr);
+  memory->load_image(reinterpret_cast<const uint8_t *>(code.data()), code.size() * sizeof(uint32_t),
+                     kd_addr + sizeof(kernel_descriptor_t));
+}
 
+/// Run @p params.num_workgroups single-wave workgroups to completion on the
+/// topology build_two_cu_soc() loads.
+TwoSpiDispatchResult run_two_spi_dispatch(const TwoSpiDispatch &params,
+                                          util::DiagnosticEmitter emit_error) {
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
   constexpr uint64_t KD_ADDR = 0x1000;
-  soc->memory()->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), KD_ADDR);
-  soc->memory()->load_image(reinterpret_cast<const uint8_t *>(params.code.data()),
-                            params.code.size() * sizeof(uint32_t),
-                            KD_ADDR + sizeof(kernel_descriptor_t));
+  write_two_cu_kernel(params, params.code, two.soc->memory(), KD_ADDR);
 
-  auto *xcd = soc->xcd(0);
-  auto *cp = xcd->command_processor();
-  cp->set_dispatch_threads(params.dispatch_threads);
-  assert(cp->dispatch_threads() == params.dispatch_threads);
-
-  test::AqlQueue queue(soc->memory(), cp);
+  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor());
   queue.dispatch(KD_ADDR, params.num_workgroups * params.wavefront_size, params.wavefront_size);
 
-  engine.run();
+  two.engine->run();
 
   std::vector<TwoSpiWorkgroup> workgroups(params.num_workgroups);
-  for (const auto &snapshot : halts->snapshots()) {
+  for (const auto &snapshot : two.halts->snapshots()) {
     if (snapshot.wg_id < workgroups.size()) {
-      workgroups[snapshot.wg_id] = {snapshot.shader_engine_id, snapshot.sgpr(5)};
+      workgroups[snapshot.wg_id] = {two.cu_index(snapshot.cu_id), snapshot.sgpr(5)};
     }
   }
   return workgroups;
@@ -4764,8 +4803,32 @@ TEST(ConfigLoaderTest, DispatchSkipsShaderEnginesWithNarrowVgprBlocks) {
     ASSERT_TRUE(result.succeeded()) << diagnostic.message();
     const uint32_t wide = vgprs[0] == 512 ? 0 : 1;
     ASSERT_EQ(result.value().size(), 2u);
-    EXPECT_EQ(result.value()[0].shader_engine, wide);
-    EXPECT_EQ(result.value()[1].shader_engine, wide);
+    EXPECT_EQ(result.value()[0].cu, wide);
+    EXPECT_EQ(result.value()[1].cu, wide);
+  }
+}
+
+TEST(ConfigLoaderTest, WgpDispatchRunsOnTheHalfWithWideEnoughBlocks) {
+  // A WGP-mode workgroup's waves all run on one CU of the pair, so only that CU
+  // needs blocks wide enough for the 256 VGPRs the kernel requests.
+  for (const std::array<uint32_t, 2> vgprs :
+       {std::array<uint32_t, 2>{256, 128}, std::array<uint32_t, 2>{128, 256}}) {
+    SCOPED_TRACE(testing::Message() << "VGPR blocks " << vgprs[0] << "," << vgprs[1]);
+    TwoSpiDispatch params;
+    params.arch = "rdna2";
+    params.layout = TwoCuLayout::Wgp;
+    params.vgprs_per_wf = vgprs;
+    params.vgpr_granule = 4; // Wave64
+    params.wgp_mode = true;
+    params.code = {0xBF810000}; // s_endpgm
+
+    util::StringDiagnostic diagnostic;
+    TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+    ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+    const uint32_t wide = vgprs[0] == 256 ? 0 : 1;
+    ASSERT_EQ(result.value().size(), 2u);
+    EXPECT_EQ(result.value()[0].cu, wide);
+    EXPECT_EQ(result.value()[1].cu, wide);
   }
 }
 

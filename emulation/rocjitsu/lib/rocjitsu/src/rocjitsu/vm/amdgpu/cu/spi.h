@@ -324,7 +324,9 @@ public:
       size_t wgp_index = (next_wgp_ + attempt) % wgps_.size();
       auto &wgp = *wgps_[wgp_index];
 
-      if (!dispatch_may_use_cu(entry, *wgp.cu0) || !dispatch_may_use_cu(entry, *wgp.cu1)) {
+      // The queue's CU mask must enable both halves of the WGP. Register width is
+      // checked per half below, because the workgroup's waves run on one of them.
+      if (!entry.allows_cu(wgp.cu0) || !entry.allows_cu(wgp.cu1)) {
         continue;
       }
 
@@ -345,7 +347,8 @@ public:
       ComputeUnitCore *selected = nullptr;
       for (uint32_t half = 0; half < 2; ++half) {
         auto *candidate = ((next_wgp_half_ + half) & 1u) == 0 ? wgp.cu0 : wgp.cu1;
-        if (candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
+        if (candidate->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
+            candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
                                             entry.scratch_wave_limit_per_se)) {
           selected = candidate;
           next_wgp_half_ = (next_wgp_half_ + half + 1) & 1u;
