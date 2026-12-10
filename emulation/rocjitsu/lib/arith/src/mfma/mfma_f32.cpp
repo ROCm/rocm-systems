@@ -8,6 +8,7 @@
 #include "mfma/reduction.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_cpu/rj_cpu.h"
 
 namespace {
 // Keep the scalar stack buffer out of the SIMD dispatch prologue.
@@ -38,24 +39,23 @@ template <int M, int K, int Batch, bool Xf32 = false, bool Gfx942 = false,
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, controls & ~0x3ffULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
   // Only the captured gfx942 XF32 forms with default source controls are qualified.
-  // Compatibility retains the existing fast approximate implementation.
   if constexpr (Gfx942) {
     if (is_exact(flags) && !controls) {
       const bool no_inf_nan = (flags & RJ_ARITH_FP16_OVFL) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
         mfma_gfx942_exact_x86_64_v4<MfmaGfx942Format::Xf32, M, K, Batch>(d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
         mfma_gfx942_exact_x86_64_v3<MfmaGfx942Format::Xf32, M, K, Batch>(d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
@@ -64,19 +64,19 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       return RJ_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   const bool clamp_overflow =
       Model == MfmaF32Model::Default && !Xf32 && (flags & RJ_ARITH_FP16_OVFL);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     mfma_f32_x86_64_v4<M, K, Batch, Xf32, Model>(controls, flags, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     mfma_f32_x86_64_v3<M, K, Batch, Xf32, Model>(controls, flags, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
@@ -238,41 +238,14 @@ int rj_arith_v_mfma_f32_16x16x4_f32_w64_gfx90a(uint64_t flags, uint64_t controls
 
 namespace {
 
-int a_lane_f32_gfx950(int lane, int M, int cbsz, int abid) {
-  if (cbsz <= 0 || cbsz > 4) {
-    return lane;
-  }
-  const int num_blocks = 64 / M;
-  const int group = 1 << cbsz;
-  if (group > num_blocks) {
-    return lane % 16;
-  }
-  const int block = lane / M;
-  const int selected = (block & ~(group - 1)) | (abid & (group - 1));
-  return selected * M + (lane % M);
-}
-
-int b_lane_perm_gfx950(int lane, int blgp) {
-  if (blgp == 0) {
-    return lane;
-  }
-  if (blgp <= 2) {
-    return (lane % 32) + (blgp - 1) * 32;
-  }
-  if (blgp == 3) {
-    return (lane + 16) % 64;
-  }
-  return (lane % 16) + (blgp - 4) * 16;
-}
-
-uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_denorm) {
+uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_in, bool flush_out) {
   using namespace rocjitsu::arith;
   auto is_sub = [](uint32_t u) { return (u & 0x7f800000U) == 0 && (u & 0x007fffffU) != 0; };
   auto is_nan = [](uint32_t u) {
     return (u & 0x7f800000U) == 0x7f800000U && (u & 0x007fffffU) != 0;
   };
   auto is_inf = [](uint32_t u) { return (u & 0x7fffffffU) == 0x7f800000U; };
-  if (flush_denorm) {
+  if (flush_in) {
     if (is_sub(a)) {
       a &= 0x80000000U;
     }
@@ -315,7 +288,7 @@ uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_denorm
     return c;
   }
   uint32_t out = as_bits(__builtin_fmaf(as_float(a), as_float(b), as_float(c)));
-  if (flush_denorm && is_sub(out)) {
+  if (flush_out && is_sub(out)) {
     out &= 0x80000000U;
   }
   return out;
@@ -324,8 +297,9 @@ uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_denorm
 // Keep exact and permuted/scalar stack buffers out of the SIMD dispatch prologue.
 template <int M, int K, int Batch>
 [[gnu::noinline]] void evaluate_gfx950_exact(int cbsz, int abid, int blgp, bool flush_in,
-                                             uint32_t *const *d, const uint32_t *const *a,
-                                             const uint32_t *const *b, const uint32_t *const *c) {
+                                             bool flush_out, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *const *c) {
   constexpr int OutputRegs = M * M * Batch / 64;
   constexpr int multirows = 64 / M;
   constexpr int blocks_per_reg = (64 + M * M / 4 - 1) / (M * M / 4);
@@ -347,9 +321,10 @@ template <int M, int K, int Batch>
             (batch % blocks_per_reg) * M + ((row / 4) % multirows) * blocks_per_reg * M + col;
         uint32_t acc = staged_d[oreg][olane];
         for (int k = 0; k < K; ++k) {
-          const int al = a_lane_f32_gfx950(batch * M + k * M * Batch + row, M, cbsz, abid);
-          const int bl = b_lane_perm_gfx950(batch * M + k * M * Batch + col, blgp);
-          acc = step_fma32_gfx950(staged_a[al], staged_b[bl], acc, flush_in);
+          const int al = rj_arith_mfma_gfx950_f32_a_source_lane(batch * M + k * M * Batch + row,
+                                                                cbsz, abid, M);
+          const int bl = rj_arith_mfma_b_source_lane(batch * M + k * M * Batch + col, blgp);
+          acc = step_fma32_gfx950(staged_a[al], staged_b[bl], acc, flush_in, flush_out);
         }
         staged_d[oreg][olane] = acc;
       }
@@ -362,26 +337,26 @@ template <int M, int K, int Batch>
 
 template <int M, int K, int Batch>
 [[gnu::noinline]] void
-evaluate_gfx950_loose_slow(uint64_t loose_controls, uint64_t loose_flags, int cbsz, int abid,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           const uint32_t *const *c) {
+evaluate_gfx950_loose_slow(uint64_t loose_controls, [[maybe_unused]] uint64_t loose_flags, int cbsz,
+                           int abid, uint32_t *const *d, const uint32_t *const *a,
+                           const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
   uint32_t perm_a[64];
   const uint32_t *perm_a_ptr = a[0];
   if (cbsz > 0 && cbsz <= 4) {
     for (int lane = 0; lane < 64; ++lane) {
-      perm_a[lane] = a[0][a_lane_f32_gfx950(lane, M, cbsz, abid)];
+      perm_a[lane] = a[0][rj_arith_mfma_gfx950_f32_a_source_lane(lane, cbsz, abid, M)];
     }
     perm_a_ptr = perm_a;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(loose_flags, RJ_CPU_X86_64_V4)) {
     mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(loose_flags, RJ_CPU_X86_64_V3)) {
     mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
     return;
   }
@@ -398,7 +373,7 @@ template <int M, int K, int Batch>
 int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                     const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, controls & ~0x3ffULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -408,24 +383,24 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   const int blgp = int((controls >> 7) & 7);
   const bool flush_in = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
   const bool flush_out = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
-  if (is_exact(flags) && cbsz <= 4 && flush_in == flush_out) {
-    evaluate_gfx950_exact<M, K, Batch>(cbsz, abid, blgp, flush_in, d, a, b, c);
+  if (is_exact(flags) && cbsz <= 4) {
+    evaluate_gfx950_exact<M, K, Batch>(cbsz, abid, blgp, flush_in, flush_out, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   [[maybe_unused]] const uint64_t loose_flags = flags & ~RJ_ARITH_FP16_OVFL;
   const uint64_t loose_controls = controls & ~0x7fULL;
   if (cbsz <= 0 || cbsz > 4) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (cpu_level_at_least(loose_flags, RJ_CPU_X86_64_V4)) {
       mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (cpu_level_at_least(loose_flags, RJ_CPU_X86_64_V3)) {
       mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
@@ -434,7 +409,6 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   evaluate_gfx950_loose_slow<M, K, Batch>(loose_controls, loose_flags, cbsz, abid, d, a, b, c);
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 int rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,

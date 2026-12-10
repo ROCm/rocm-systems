@@ -11,9 +11,9 @@ An input has three parts:
 - The low nibble of byte zero selects `gfx908`, `gfx90a`, `gfx942`, `gfx950`,
   `gfx1010`, `gfx1030`, `gfx1100`, `gfx1150`, `gfx1200`, `gfx1201`, `gfx1250`,
   or `gfx1251` using values 0 through 11. The high nibble selects arithmetic
-  semantics using values 0 through 4 in this order: `compatibility`, `loose`,
-  `bit_exact_empirical_allow_loose`, `bit_exact_empirical_no_fp_status`,
-  `bit_exact_empirical`. Unassigned values do no work in automatic target mode.
+  semantics using values 0 through 4 in this order: `loose`, `loose`,
+  `bit_exact_best_effort`, `bit_exact_strict`,
+  `bit_exact_strict_with_fp_status`. Unassigned values do no work in automatic target mode.
 - Byte one selects asynchronous execution, concurrent issuers, and full EXEC.
   Bit `0x10` enables runtime memory-wait diagnostics, including XCNT on CDNA5.
   Bit `0x20` selects the cache-backed memory path for the same bounded mapping.

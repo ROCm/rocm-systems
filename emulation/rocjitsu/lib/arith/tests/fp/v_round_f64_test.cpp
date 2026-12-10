@@ -253,8 +253,7 @@ TEST(FpCeilF64, InputDenormalControls) {
 TEST(FpRoundF64, DirectedRounding) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint64_t rounding :
            {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << rounding);
@@ -285,7 +284,6 @@ TEST(FpRoundF64, DirectedRounding) {
 }
 
 namespace {
-
 using UnaryF64 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
                          uint32_t *);
 
@@ -317,11 +315,8 @@ const UnaryF64Case unary_f64_cases[] = {
     {rj_arith_v_frexp_mant_f64_w32_gfx12, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0,
      0x800fffffffffffffULL, 0x8000000000000000ULL},
 };
-
 } // namespace
 
-// Pin the captured results in Compatibility and strict exact mode, so that a faster loose path
-// cannot change what default-mode RDNA4 execution returns.
 TEST(FpRoundF64Gfx12, ExactMatchesHardware) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -341,7 +336,6 @@ TEST(FpRoundF64Gfx12, ExactMatchesHardware) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::CapturedGfx11;
 
 // gfx1100 lanes from the MODE.IEEE-clear corpus (hw1100-noieee): each operation returns a
@@ -378,10 +372,8 @@ const CapturedGfx11 trunc_f64_lanes[] = {
     {"NegA", RJ_ARITH_ALU_NEG_A, 0x1f0, 0x7ff0000000000001, 0, 0, 0xfff0000000000001},
     {"Mul4", RJ_ARITH_ALU_OMOD_4, 0x100, 0x7ff0000000000001, 0, 0, 0x7ff0000000000001},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce captured gfx1100 FP64 rounding and FRACT lanes.
 TEST(FpRoundF64Gfx11, CapturedSignalingNans) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_ceil_f64_w32, ceil_f64_lanes);
@@ -397,7 +389,6 @@ TEST(FpRoundF64Gfx11, CapturedSignalingNans) {
 }
 
 namespace {
-
 // gfx1100 (W7900, mkm2) lanes with MODE.IEEE clear and DX10_CLAMP set: hw1100-noieee
 // (2026-09-25) for MODE 0x1f0/0x100 and the Track C hw1100-wide corpus (2026-11-18) for the
 // directed-rounding words 0x1f5 (toward +inf) and 0x1fa (toward -inf). FRACT caps a tiny
@@ -424,10 +415,8 @@ const CapturedGfx11 trunc_f64_rules[] = {
 const CapturedGfx11 trunc_f64_ieee_rules[] = {
     {"SignalingQuietedIeee", 0, 0x3f0, 0x7ff0000000000001, 0, 0, 0x7ff8000000000001},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce the captured RDNA3 rounding, OMOD and CLAMP rules.
 TEST(FpRoundF64Gfx11, CapturedRoundingOmodAndClampRules) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_fract_f64_w32, fract_f64_rules);
@@ -489,7 +478,7 @@ TEST(FpIntegralF64Legacy, SignalingNan) {
       Registers<4, 64> r;
       write_fp(r.v, 0, 64, 0xfff0123456789abcULL);
       uint32_t status = 0x100;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, 1, 0, r.v + 2, r.v, &status),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, r.v + 2, r.v, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 2, 0, 64), 0xfff8123456789abcULL);
       EXPECT_EQ(status, 0x100U);

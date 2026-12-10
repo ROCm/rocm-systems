@@ -12,6 +12,7 @@
 #include "conversion/scaled_narrow_impl.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -39,17 +40,21 @@ template <Source Src> float decode(uint32_t raw, bool flush_input) {
 template <int Lanes, Source Src, Destination Dst, bool Stochastic, bool Gfx1250 = false>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  flags =
-      resolve_compatibility(flags, Gfx1250 ? RJ_ARITH_SEMANTICS_LOOSE
-                                           : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   constexpr uint64_t allowed_flags =
       (!Gfx1250 || Src == Source::F32) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0;
   if (int error = validate(flags, mode, allowed_flags)) {
     return error;
   }
-  if (Gfx1250 &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if (Gfx1250 && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  // MI350X Wave 4A (raw HW_REG_TRAPSTS[8:0]): F32/F16-source wide scaled narrowing latches INVALID
+  // (0x01) and INPUT_DENORM (0x02) in TRAPSTS across all 8 MODE presets (including DX10_CLAMP set),
+  // whereas BF16-source PK32/SR_PK32 forms never modify TRAPSTS.
+  if constexpr (!Gfx1250 && Src != Source::Bf16) {
+    if (reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
@@ -60,7 +65,7 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   constexpr int elements = Gfx1250 ? (bits == 6 ? 16 : 8) : 32;
   constexpr int words = elements * bits / 32;
   const uint32_t *scale = Stochastic || (!Gfx1250 && Src == Source::F32) ? c[0] : b[0];
-  [[maybe_unused]] auto level = flags & RJ_ARITH_CPU_MASK;
+  [[maybe_unused]] auto level = flags & RJ_CPU_LEVEL_MASK;
 #if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
   if (!has_more_than_four_lanes(exec_mask)) {
     // AVX2 setup needs more active lanes. AVX-512 can amortize its FP6 encoder
@@ -69,13 +74,13 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
     if constexpr (Lanes == 32 && Gfx1250 && (bits == 4 || !Stochastic || Src == Source::F16)) {
       use_wide |= !(exec_mask >> 16) || !(exec_mask & 0xffff);
     }
-    if (!(exec_mask & (exec_mask - 1)) || !use_wide || level < RJ_ARITH_CPU_X86_64_V4) {
-      level = RJ_ARITH_CPU_BASELINE;
+    if (!(exec_mask & (exec_mask - 1)) || !use_wide || level < RJ_CPU_X86_64_V4) {
+      level = RJ_CPU_BASELINE;
     }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (level >= RJ_ARITH_CPU_X86_64_V4) {
+  if (level >= RJ_CPU_X86_64_V4) {
     wide_scaled_narrow_x86_64_v4<Dst, Stochastic, Gfx1250>(
         Lanes, exec_mask, Src, d, a, b, scale, flags & RJ_ARITH_FP16_OVFL,
         flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
@@ -83,7 +88,7 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (level >= RJ_ARITH_CPU_X86_64_V3) {
+  if (level >= RJ_CPU_X86_64_V3) {
     wide_scaled_narrow_x86_64_v3<Dst, Stochastic, Gfx1250>(
         Lanes, exec_mask, Src, d, a, b, scale, flags & RJ_ARITH_FP16_OVFL,
         flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);

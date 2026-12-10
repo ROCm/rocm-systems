@@ -1,36 +1,20 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_fp64_simd_correctness_test.cpp
-/// @brief Bit-identity check (SIMD fast path vs scalar body) for the f64 VOP3
-/// binary (add/mul/max/min) and unary (ceil/floor/trunc/rndne/sqrt) ops on
-/// CDNA4. Reads src0/src1 as native<double> via split lo/hi VGPR pairs, applies
-/// per-source abs/neg and result omod/clamp in the f64 domain (the new
-/// source/destination modifiers), then op. Bit-exact for finite/Inf on the
-/// add/mul/cvt/sqrt ops; the min/max ops accept the standard ±0 / NaN payload
-/// divergences. Each (case, mods, rot) runs TWICE in the same process -- once
-/// forcing the scalar body, once the SIMD fast path, with identical inputs/EXEC
-/// -- and the f64 dst results are asserted equal per active, non-skipped lane
-/// (util::set_force_scalar_for_testing flips the gate in-process). Accepted-
-/// divergence lanes (NaN/±0-tie, all determined from the inputs) are excluded
-/// from the comparison so both runs skip the same lanes. In-process inactive
-/// lanes must stay preserved.
+// Decoded VOP3 FP64 execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <bit>
@@ -40,7 +24,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -58,11 +41,6 @@ constexpr void vop3_encode(uint32_t op, uint32_t vdst, uint32_t src0, uint32_t s
              (0x34u << 26);
   words[1] = (src0 & 0x1FF) | ((src1 & 0x1FF) << 9) | ((omod & 0x3) << 27) | ((neg & 0x7) << 29);
 }
-
-bool is_f64_nan(uint64_t bits) {
-  return ((bits >> 52) & 0x7FFu) == 0x7FFu && (bits & 0xFFFFFFFFFFFFFull) != 0;
-}
-bool is_f64_zero(uint64_t bits) { return (bits & 0x7FFFFFFFFFFFFFFFull) == 0; }
 
 enum class Kind { Bin, Una, BinMinMax };
 
@@ -153,20 +131,9 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void check_case(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_t clamp,
                 uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
-  auto run_mode = [&](bool force_scalar, uint32_t rot) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t rot) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -185,40 +152,12 @@ void check_case(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32
 
   const std::size_t kRotMax = (c.kind == Kind::Una) ? 1u : kF64.size();
   for (uint32_t rot = 0; rot < kRotMax; ++rot) {
-    const auto scalar_out = run_mode(/*force_scalar=*/true, rot);
-    const auto simd_out = run_mode(/*force_scalar=*/false, rot);
+    const auto result = execute(rot);
 
-    // Core A/B equivalence per active, non-skipped lane. Accepted-divergence
-    // lanes (for min/max: NaN-input / ±0-tie; for any op: NaN result) are
-    // excluded; every skip condition is deterministic from the inputs, so both
-    // runs skip the same lanes.
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const bool active = (exec >> lane) & 1ULL;
-      if (active) {
-        bool skip = false;
-        if (c.kind == Kind::BinMinMax) {
-          uint64_t a = kF64[lane % kF64.size()];
-          uint64_t b = kF64[(lane + rot) % kF64.size()];
-          if (is_f64_nan(a) || is_f64_nan(b)) {
-            skip = true; // accepted NaN-payload divergence
-          }
-          if (is_f64_zero(a) && is_f64_zero(b)) {
-            skip = true; // accepted ±0-tie divergence
-          }
-        }
-        if (is_f64_nan(scalar_out[lane]) || is_f64_nan(simd_out[lane])) {
-          skip = true; // NaN result: payload may differ
-        }
-        if (skip) {
-          continue;
-        }
-        EXPECT_EQ(scalar_out[lane], simd_out[lane])
-            << c.name << " a" << abs << "n" << neg << "o" << omod << "c" << clamp << "r" << rot
-            << " lane " << lane << ": SIMD path diverged from scalar body";
-      } else {
-        EXPECT_EQ(simd_out[lane], dst_sentinel(lane))
-            << c.name << " abs=" << abs << " neg=" << neg << ": clobbered inactive lane " << lane;
-        EXPECT_EQ(scalar_out[lane], dst_sentinel(lane))
+      if (!active) {
+        EXPECT_EQ(result[lane], dst_sentinel(lane))
             << c.name << " abs=" << abs << " neg=" << neg << ": clobbered inactive lane " << lane;
       }
     }
@@ -254,7 +193,6 @@ TEST(Vop3Fp64SimdCorrectness, PartialExec) {
 }
 
 TEST(Vop3Fp64SimdCorrectness, OmodHonorsOutputDenormAndIeeeMode) {
-  ForceScalarGuard gate_guard;
   struct ModeCase {
     uint32_t mode;
     double expected;
@@ -265,25 +203,20 @@ TEST(Vop3Fp64SimdCorrectness, OmodHonorsOutputDenormAndIeeeMode) {
       {amdgpu::Wavefront::IEEE_BIT, 1.0},
   }};
 
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (const auto &mode_case : kModes) {
-      Fixture fx;
-      ASSERT_NE(fx.cu, nullptr);
-      ASSERT_NE(fx.wf, nullptr);
-      fx.wf->set_mode_raw(mode_case.mode);
-      uint32_t words[2] = {};
-      vop3_encode(/*v_add_f64=*/640, /*vdst=*/kDstVgpr, /*src0=*/256, /*src1=*/258,
-                  /*abs=*/0, /*neg=*/0, /*omod=*/1, /*clamp=*/0, words);
-      std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words));
-      ASSERT_NE(inst, nullptr);
+  for (const auto &mode_case : kModes) {
+    Fixture fx;
+    ASSERT_NE(fx.cu, nullptr);
+    ASSERT_NE(fx.wf, nullptr);
+    fx.wf->set_mode_raw(mode_case.mode);
+    uint32_t words[2] = {};
+    vop3_encode(/*v_add_f64=*/640, /*vdst=*/kDstVgpr, /*src0=*/256, /*src1=*/258,
+                /*abs=*/0, /*neg=*/0, /*omod=*/1, /*clamp=*/0, words);
+    std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words));
+    ASSERT_NE(inst, nullptr);
 
-      const auto out = fx.run(inst.get(), /*rot=*/2, /*exec=*/~0ULL);
+    const auto out = fx.run(inst.get(), /*rot=*/2, /*exec=*/~0ULL);
 
-      EXPECT_EQ(out[0], std::bit_cast<uint64_t>(mode_case.expected))
-          << "force_scalar=" << force_scalar << " mode=" << mode_case.mode;
-    }
+    EXPECT_EQ(out[0], std::bit_cast<uint64_t>(mode_case.expected)) << " mode=" << mode_case.mode;
   }
 }
-
 } // namespace

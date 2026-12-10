@@ -26,7 +26,6 @@ THE SOFTWARE.
 #include <cctype>
 #include <stdlib.h>
 
-#ifdef ROCDECODE_USE_DLOPEN_VA
 // ---------------------------------------------------------------------------
 // VA-API call redirection through the dlopen vtable.
 //
@@ -79,7 +78,6 @@ static VaapiLoader *g_va_loader = nullptr;
 #define vaSyncSurface(...)            (g_va_loader->fn.vaSyncSurface(__VA_ARGS__))
 #define vaExportSurfaceHandle(...)    (g_va_loader->fn.vaExportSurfaceHandle(__VA_ARGS__))
 // clang-format on
-#endif // ROCDECODE_USE_DLOPEN_VA
 
 // Every rocDecVideoSurfaceFormat that stores 16 bits per sample. Used to keep the capability mask
 // from advertising a 16-bit output format for 8-bit content.
@@ -208,6 +206,7 @@ rocDecStatus VaapiVideoDecoder::InitializeDecoder() {
     }
 
     VaContext& va_ctx = VaContext::GetInstance();
+    va_loader_ = va_ctx.GetVaLoader();
     uint32_t va_ctx_id;
     if ((rocdec_status = va_ctx.GetVaContext(decoder_create_info_.device_id, &va_ctx_id)) != ROCDEC_SUCCESS) {
         CriticalLog(g_rocdec_logger, "Failed to get VA context.");
@@ -792,13 +791,17 @@ rocDecStatus VaapiVideoDecoder::DestroyDataBuffers() {
 }
 
 VaContext::VaContext() {
-#ifdef ROCDECODE_USE_DLOPEN_VA
     // Create the loader before any VA call so the redirect macros are valid.
     // Throws std::runtime_error on failure (propagates to the first caller of
     // VaContext::GetInstance()).
-    va_loader_ = std::make_unique<VaapiLoader>();
+    // The deleter runs when the last owner (VaContext or a decoder) releases the
+    // loader, and nulls the global pointer first so that any accidental later
+    // macro invocation fails visibly rather than calling through a dangling pointer.
+    va_loader_ = std::shared_ptr<VaapiLoader>(new VaapiLoader(), [](VaapiLoader *loader) {
+        g_va_loader = nullptr;
+        delete loader;
+    });
     g_va_loader = va_loader_.get();
-#endif
 #ifndef _WIN32
     GetGpuUuids();
 #endif
@@ -817,13 +820,9 @@ VaContext::~VaContext() {
             }
         }
     }
-#ifdef ROCDECODE_USE_DLOPEN_VA
-    // Null the global pointer before destroying the loader so that any
-    // accidental post-destruction macro invocation fails visibly rather than
-    // silently calling through a dangling pointer.
-    g_va_loader = nullptr;
+    // Release this reference only; decoders that outlive VaContext still hold
+    // the loader, and its deleter nulls g_va_loader once the last one is gone.
     va_loader_.reset();
-#endif
 };
 
 rocDecStatus VaContext::GetVaContext(int device_id, uint32_t *va_ctx_id) {
@@ -956,9 +955,24 @@ rocDecStatus VaContext::GetVaContext(int device_id, uint32_t *va_ctx_id) {
             InfoLog(g_rocdec_logger, "Selected DRM node: " + drm_node);
         }
 
+        // A failure from here on must not leave the new entry behind: the next call for this device
+        // would find it and return it as initialized instead of retrying. Release what InitVAAPI()
+        // acquired for it and remove it; it is the last entry, and the mutex is still held.
+        auto discard_va_context = [this, va_ctx_idx]() {
+            auto& ctx = va_contexts_[va_ctx_idx];
+            if (ctx.va_display && vaTerminate(ctx.va_display) != VA_STATUS_SUCCESS) {
+                CriticalLog(g_rocdec_logger, "Failed to terminate VA");
+            }
+            if (ctx.drm_fd != -1) {
+                close(ctx.drm_fd);
+            }
+            va_contexts_.pop_back();
+        };
+
         rocdec_status = InitVAAPI(va_ctx_idx, drm_node);
         if (rocdec_status != ROCDEC_SUCCESS) {
             CriticalLog(g_rocdec_logger, "Failed to initialize the VAAPI.");
+            discard_va_context();
             FunctionExitLog(g_rocdec_logger);
             return rocdec_status;
         }
@@ -967,6 +981,7 @@ rocDecStatus VaContext::GetVaContext(int device_id, uint32_t *va_ctx_id) {
         uint32_t major_version = 0, minor_version = 0;
         if (amdgpu_device_initialize(va_contexts_[va_ctx_idx].drm_fd, &major_version, &minor_version, &dev_handle)) {
             CriticalLog(g_rocdec_logger, "GPU device initialization failed: " + drm_node);
+            discard_va_context();
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_DEVICE_INVALID;
         }
@@ -988,7 +1003,14 @@ rocDecStatus VaContext::GetVaContext(int device_id, uint32_t *va_ctx_id) {
         va_contexts_[va_ctx_idx].num_va_profiles = vaMaxNumProfiles(va_contexts_[va_ctx_idx].va_display);
         va_contexts_[va_ctx_idx].va_profile_list.resize(va_contexts_[va_ctx_idx].num_va_profiles);
 #ifndef _WIN32
-        CHECK_VAAPI(vaQueryConfigProfiles(va_contexts_[va_ctx_idx].va_display, va_contexts_[va_ctx_idx].va_profile_list.data(), &va_contexts_[va_ctx_idx].num_va_profiles));
+        VAStatus va_status = vaQueryConfigProfiles(va_contexts_[va_ctx_idx].va_display, va_contexts_[va_ctx_idx].va_profile_list.data(), &va_contexts_[va_ctx_idx].num_va_profiles);
+        if (va_status != VA_STATUS_SUCCESS) {
+            CriticalLog(g_rocdec_logger, ROCDEC_STR("VAAPI failure: vaQueryConfigProfiles failed with 'status: ")
+                + ROCDEC_TOSTR(va_status) + ": " + ROCDEC_STR(vaErrorStr(va_status)) + "'");
+            discard_va_context();
+            FunctionExitLog(g_rocdec_logger);
+            return ROCDEC_RUNTIME_ERROR;
+        }
 #else
         // On Windows the probe display must not survive past this function. During
         // DLL_PROCESS_DETACH the D3D12 video interface is no longer responsive and
@@ -1208,9 +1230,10 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
 
     std::lock_guard<std::mutex> lock(mutex);
 
-    // A probe that produced no decode profile is not an answer about the hardware: it means the VA
-    // stack is unusable -- the driver failed to load, the render node is inaccessible, or libva and
-    // the driver disagree on a version. Reporting that as is_supported=0 makes a driver regression
+    // GetVaContext() above already returned any initialization failure (driver not loadable, render
+    // node inaccessible, libva and the driver disagreeing on a version). A probe that still produced
+    // no decode profile means the driver initialized but advertised none, which is not an answer
+    // about the hardware either. Reporting that as is_supported=0 makes a driver regression
     // indistinguishable from a GPU that never had a decoder, which is how a conformance sweep ends
     // up skipping every stream and reporting success. Fail the query instead, so the caller gets an
     // error rather than a verdict it cannot tell apart from a hardware limitation.

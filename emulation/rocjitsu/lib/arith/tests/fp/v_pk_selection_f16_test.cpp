@@ -109,15 +109,15 @@ TEST(FpPackedSelection, PreservesDenormalResults) {
       {rj_arith_v_pk_min_num_f16_w32, 0x3c003c00U}, {rj_arith_v_pk_max_num_f16_w32, 0xbc00bc00U},
       {rj_arith_v_pk_minimum_f16_w32, 0x3c003c00U}, {rj_arith_v_pk_maximum_f16_w32, 0xbc00bc00U}};
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       for (const auto &sample : cases) {
         rocjitsu::arith::test::Registers<3, 32> r;
         for (int lane = 0; lane < 32; ++lane) {
           r.v[0][lane] = 0x80010001U;
           r.v[1][lane] = sample.b;
         }
-        ASSERT_EQ(sample.call(cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0xffffffffU, 0,
-                              r.v + 2, r.v, r.v + 1, nullptr),
+        ASSERT_EQ(sample.call(cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                              0xffffffffU, 0, r.v + 2, r.v, r.v + 1, nullptr),
                   RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(r.v[2][lane], 0x80010001U);
@@ -127,18 +127,18 @@ TEST(FpPackedSelection, PreservesDenormalResults) {
   }
 }
 
-// gfx1201 observations support first-NaN selection and preserved positive
-// subnormals under output flushing. Compatibility intentionally keeps this
-// hardware-fidelity improvement over the interpreter's canonicalize/flush policy.
+// gfx1201 observations support first-NaN selection and preserved positive subnormals under output
+// flushing.
 TEST(FpPackedSelection, FirstNaN) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       for (auto call : {rj_arith_v_pk_minimum_f16_w32, rj_arith_v_pk_maximum_f16_w32}) {
         Registers<3, 32> r;
         r.v[0][0] = 0x7c04fe01U;
         r.v[1][0] = 0xfe017c04U;
-        ASSERT_EQ(call(cpu | semantics, 1, 0, r.v + 2, r.v, r.v + 1, nullptr), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1, 0, r.v + 2, r.v, r.v + 1, nullptr),
+                  RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[2][0], 0x7e04fe01U);
       }
     }
@@ -146,7 +146,6 @@ TEST(FpPackedSelection, FirstNaN) {
 }
 
 namespace {
-
 // Reference selection uses numeric comparisons; inputs and expected special
 // encodings follow the inherited packed_select3_f16 contract (or MI350X first-NaN /
 // denormal-preserving propagation when gfx950 is true).
@@ -172,7 +171,7 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
   using namespace rocjitsu::arith::test;
   for (uint64_t semantics : semantics_modes()) {
     uint32_t status = 0x80000000U;
-    const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+    const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                              ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                              : RJ_ARITH_SUCCESS;
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, &status), expected);
@@ -191,12 +190,10 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
     input.v[reg][0] = 0xfc010001U + reg;
     input.v[reg][1] = 0x7e230000U | (reg == 1 ? 0x8000U : 0U);
   }
-  const uint64_t modes_to_test[] = {RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS};
+  const uint64_t modes_to_test[] = {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : modes_to_test) {
-      if (!Gfx950 && propagate &&
-          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+      if (!Gfx950 && propagate && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
         continue;
       }
       for (uint64_t state : {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
@@ -297,7 +294,7 @@ TEST(FpPackedHalf, CapturedNanSelection) {
       for (bool ieee : {false, true}) {
         const int profile = gfx12 ? 2 : int(ieee);
         const uint64_t flags =
-            cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0);
+            cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0);
         for (int operation = 0; operation < 4; ++operation) {
           for (const auto &sample : cases) {
             const uint16_t expected = (operation < 2 ? sample.arithmetic : sample.select)[profile];
