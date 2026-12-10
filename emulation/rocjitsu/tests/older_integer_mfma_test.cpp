@@ -138,8 +138,10 @@ TEST(OlderIntegerMfma, BroadcastBanksAndInlineAccumulator) {
   }
 }
 // MI210 (gfx90a) under MODE.FP16_OVFL=1: C = 0x7fffffe0 and A = B = 0x7f7f7f7f
-// give 0x7fffffff for every signed-byte form. Without FP16_OVFL, and on gfx908
-// (no capture), the sum wraps.
+// give 0x7fffffff for every signed-byte form except 32x32x4_2b, which that capture
+// lacks; its row is inferred from the shared final-sum model, which MI210 probes with
+// other near-limit inputs match. Without FP16_OVFL, and on gfx908 (no capture), the
+// sum wraps.
 TEST(OlderIntegerMfma, OverflowModeSaturatesOnGfx90aHardwareWitness) {
   struct Form {
     uint16_t cdna1_opcode, cdna2_opcode;

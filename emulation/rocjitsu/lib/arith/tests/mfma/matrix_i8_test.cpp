@@ -205,7 +205,9 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
 }
 
 // MI210 (gfx90a) under MODE.FP16_OVFL=1: C = 0x7fffffe0 and A = B = 0x7f7f7f7f
-// return 0x7fffffff for every form; with FP16_OVFL=0 the same inputs wrap.
+// return 0x7fffffff for every form except 32x32x4_2b, which that capture lacks; its
+// value here is inferred from the shared final-sum model, which MI210 probes with other
+// near-limit inputs match. With FP16_OVFL=0 the same inputs wrap.
 TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
   struct Form {
     Entry entry;
