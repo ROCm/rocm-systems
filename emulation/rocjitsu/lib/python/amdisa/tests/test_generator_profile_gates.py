@@ -3598,7 +3598,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
     for arch, suffix in [('rdna1', 'gfx1010'), ('rdna2', 'gfx1030')]:
         source = (amdgpu_generated_root / arch / 'vop3_exec.cpp').read_text()
         binary = _generated_function_body(source, 'void VAddF16Vop3::execute_impl')
-        assert_routes_symbol(binary, f'rj_arith_v_add_f16_w32_{suffix}')
+        assert_routes_symbol(binary, 'rj_arith_v_add_f16_w32_gfx11')
         assert 'const uint32_t opsel = 0;' in binary
         assert 'read_vop3_true16_src' not in binary
         assert 'write_vop3_true16_dst' not in binary
@@ -3606,7 +3606,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
     rdna2_vop3 = (amdgpu_generated_root / 'rdna2' / 'vop3_exec.cpp').read_text()
     ternary = _generated_function_body(rdna2_vop3, 'void VFmaF16Vop3::execute_impl')
     assert 'arith::execute_float_ternary16' in ternary
-    assert_routes_symbol(ternary, 'rj_arith_v_fma_f16_w32')
+    assert_routes_symbol(ternary, 'rj_arith_v_fma_f16_w32_gfx11')
     assert 'fp_mode::fma_f16' not in ternary
     assert 'read_vop3_true16_src' not in ternary
     assert 'write_vop3_true16_dst' not in ternary
@@ -3635,7 +3635,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
         gfx1250_vop3_ternary, 'VFmaF16Vop3', 'VMin3I16Vop3'
     )
 
-    assert_routes_symbol(true16_ternary, 'rj_arith_v_fma_f16_w32_gfx12')
+    assert_routes_symbol(true16_ternary, 'rj_arith_v_fma_f16_w32_gfx1250')
     assert 'execute_float_ternary16' in true16_ternary
     for operand in ('A', 'B', 'C', 'D'):
         assert 'RJ_ARITH_ALU_HIGH_' + operand in true16_ternary
@@ -5486,25 +5486,59 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
     root = amdgpu_generated_root / _generated_dir_name(arch)
     opcodes = dict(
         re.findall(
-            r'inline constexpr uint16_t k(\w+Vop1) = (\d+);',
+            r'inline constexpr uint16_t k(\w+Vop[12]) = (\d+);',
             (root / 'opcodes.h').read_text(),
         )
     )
-    native = {
-        int(opcodes[name])
-        for name in re.findall(
-            r'void (\w+Vop1)::execute_modifier_impl\(amdgpu::Wavefront &wf\) \{\n'
-            r'  if \(inst_\.src0 != amdgpu::SRC_SDWA\) \{\n'
-            r'    amdgpu::arith::execute_dpp_(?:sfu<|sqrt_f32\()',
-            (root / 'vop1_exec.cpp').read_text(),
-        )
+    native_names = set()
+    for stem in ('Vop1', 'Vop2'):
+        execution = (root / f'{stem.lower()}_exec.cpp').read_text()
+        native_names |= {
+            name
+            for name in re.findall(
+                rf'void (\w+{stem})::execute_modifier_impl\(', execution
+            )
+            if re.search(
+                r'amdgpu::arith::execute_dpp_\w+',
+                _generated_function_body(
+                    execution, f'void {name}::execute_modifier_impl('
+                ),
+            )
+        }
+    sfu = {
+        f'V{op}F{bits}Vop1'
+        for op in ('Rcp', 'Rsq', 'Sqrt', 'Exp', 'Log', 'Sin', 'Cos')
+        for bits in (16, 32)
     }
-    # EXP, LOG, RCP, RCP_IFLAG, RSQ, SQRT, SIN, COS (F32); RCP, SQRT, RSQ, LOG, EXP, SIN, COS (F16).
-    assert native == {37, 39, 42, 43, 46, 51, 53, 54, 84, 85, 86, 87, 88, 96, 97}
+    arithmetic = {
+        'VFractF32Vop1',
+        'VFractF16Vop1',
+        'VAddF32Vop2',
+        'VSubF32Vop2',
+        'VSubrevF32Vop2',
+        'VMulF32Vop2',
+        'VMulLegacyF32Vop2',
+        'VFmacF32Vop2',
+        'VAddF16Vop2',
+        'VSubF16Vop2',
+        'VSubrevF16Vop2',
+        'VMulF16Vop2',
+        'VFmacF16Vop2',
+        'VPkFmacF16Vop2',
+    }
+    if arch == 'rdna1':
+        arithmetic.add('VMacF32Vop2')
+    # V_MOV_B32 DPP uses the native move route; VOP2 LDEXP_F16 uses the native division route.
+    assert (
+        native_names
+        == sfu | {'VRcpIflagF32Vop1', 'VMovB32Vop1', 'VLdexpF16Vop2'} | arithmetic
+    )
+    assert all(name in opcodes for name in native_names)
 
     # GFX10 BOUND_CTRL governs inactive DPP16 sources for every VALU, so the
     # footprint covers the native routes without an opcode filter.
     header = (root / 'encodings.h').read_text()
+    source = (root / 'encodings.cpp').read_text()
     for enc in ('Vop1', 'Vop2'):
         body = ' '.join(
             _generated_inline_method_body(
@@ -5512,15 +5546,13 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
             ).split()
         )
         assert 'modifiers.inactive_uses_bound_ctrl = true;' in body
-
-    preserved = ' '.join(
-        _generated_function_body(
-            (root / 'encodings.cpp').read_text(), 'void Vop1::implicit_uses'
-        ).split()
-    )
-    assert (
-        '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || dpp_fi_ == 0)' in preserved
-    )
+        preserved = ' '.join(
+            _generated_function_body(source, f'void {enc}::implicit_uses').split()
+        )
+        assert (
+            '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || dpp_fi_ == 0)'
+            in preserved
+        )
 
 
 @pytest.mark.parametrize('profile_applies', [False, True])
@@ -5539,6 +5571,7 @@ def test_dpp_inactive_bound_ctrl_condition_combines_profile_and_native_route(
     routed = SimpleNamespace(
         insts=[
             SimpleNamespace(name='V_MOV_B32', opcode=1),
+            SimpleNamespace(name='V_FRACT_F32', opcode=32),
             SimpleNamespace(name='V_RCP_F32', opcode=42),
             SimpleNamespace(name='V_SQRT_F32', opcode=51),
             SimpleNamespace(name='V_RCP_F16', opcode=84),
@@ -5552,7 +5585,7 @@ def test_dpp_inactive_bound_ctrl_condition_combines_profile_and_native_route(
     else:
         assert (
             condition(generator, routed)
-            == 'inst_.op == 42 || inst_.op == 51 || inst_.op == 84'
+            == 'inst_.op == 32 || inst_.op == 42 || inst_.op == 51 || inst_.op == 84'
         )
         assert condition(generator, plain) == 'false'
 
@@ -6821,6 +6854,10 @@ def test_generated_modern_dpp_source_policy_covers_non_vop1_families(
             rdna4 / filename, _profile_for_arch('rdna4')
         ).read_text()
         body = _generated_method_body(source, class_name, next_class_name)
+        if class_name in ('VAddF32Vop2', 'VAddF32Vop3'):
+            assert 'execute_dpp_binary_f32' in body, class_name
+            assert_routes_symbol(body, 'rj_arith_v_add_f32_w32_gfx12')
+            continue
         assert body.count('amdgpu::dpp::make_dpp_plan(') == 1, class_name
         assert 'dpp_plan_.row_bank_mask' in body, class_name
         assert 'dpp_plan_.source_write_mask' in body, class_name
@@ -10598,7 +10635,7 @@ def test_generated_f16_sdwa_uses_arithmetic_entrypoints(
     )
     if operation == 'add':
         assert 'execute_float_binary16_sdwa' in body
-        suffix = 'gfx1010' if arch == 'rdna1' else 'gfx1030'
+        suffix = 'gfx11'
     else:
         assert 'execute_half_unary_sdwa' in body
         suffix = 'gfx908' if operation in {'ceil', 'floor'} else 'gfx10'
@@ -10627,7 +10664,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
             source, 'void VFractF16Vop1::execute_modifier_impl('
         )
         assert 'execute_half_unary_sdwa' in body
-        assert_routes_symbol(body, 'rj_arith_v_fract_f16_w32_gfx908')
+        assert_routes_symbol(body, 'rj_arith_v_fract_f16_w32_gfx10')
         return
     if instruction in {'V_MIN_F16', 'V_MAX_F16'}:
         # Both generation modes keep migrated arithmetic out of shared executors.

@@ -5100,8 +5100,8 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationUsesGuestIeeeModeForSignalingNaNs) {
 }
 
 TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
-  // gfx1150 has an exact MUL result but no qualified FP-status implementation.
-  // Overflow in an active lane distinguishes a numerical call from a reporting call.
+  // gfx1150 reports MUL causes through the gfx1100 VALU proxy. Overflow in an active
+  // lane distinguishes a numerical call from a reporting call.
   amdgpu::GpuMemory memory("gfx1150_memory");
   amdgpu::L2Cache cache("gfx1150_cache");
   cache.set_backing_memory(&memory);
@@ -5132,12 +5132,13 @@ TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
     cu->write_vgpr(base, 1, 0xdeadbeef);
     cu->write_vgpr(base + 1, 0, 0x7f7fffff);
     cu->write_vgpr(base + 2, 0, 0x40000000);
-    const bool numeric = semantics == ArithmeticSemantics::BitExactBestEffort;
-    EXPECT_EQ(cu->execute_instruction(inst.value().get(), *wave).succeeded(), numeric);
-    EXPECT_EQ(cu->read_vgpr(base, 0), numeric ? 0x7f800000u : 0xdeadbeefu);
+    const uint32_t causes =
+        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ? 0x28u : 0u;
+    EXPECT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+    EXPECT_EQ(cu->read_vgpr(base, 0), 0x7f800000u);
     EXPECT_EQ(cu->read_vgpr(base, 1), 0xdeadbeefu);
-    EXPECT_EQ(wave->trapsts(), 0x40u);
-    EXPECT_EQ(wave->pending_alu_causes(), 0u);
+    EXPECT_EQ(wave->trapsts(), 0x40u | causes);
+    EXPECT_EQ(wave->pending_alu_causes(), causes);
     wave->halt();
   }
 }

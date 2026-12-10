@@ -982,6 +982,56 @@ void add_math(std::vector<Benchmark> &cases) {
   add(cases, "math", "v_sqrt_f16_w64_gfx10", [](Operands &r, uint64_t flags) {
     return rj_arith_v_sqrt_f16_w64_gfx10(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
   });
+
+  // Wave 3 reporting entry points: the ordinary gfx10/gfx11/gfx1201 FRACT forms.
+  add(cases, "math", "v_fract_f16_w32_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f16_w32_gfx10(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f16_w32_gfx11", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f16_w32_gfx11(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f16_w32_gfx1201", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f16_w32_gfx1201(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f16_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f16_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f16_w64_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f16_w64_gfx10(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f16_w64_gfx11", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f16_w64_gfx11(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f16_w64_gfx1201", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f16_w64_gfx1201(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f16_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f16_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f32_w32_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f32_w32_gfx10(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f32_w32_gfx11", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f32_w32_gfx11(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f32_w32_gfx1201", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f32_w32_gfx1201(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f32_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f32_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f32_w64_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f32_w64_gfx10(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f32_w64_gfx11", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f32_w64_gfx11(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f32_w64_gfx1201", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f32_w64_gfx1201(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_fract_f32_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_fract_f32_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
 }
 
 } // namespace rocjitsu::arith::test

@@ -14,23 +14,26 @@
 extern "C" {
 #endif
 
-// One decoded VOPD operation, Wave32 only. Operand layouts, numerical semantics, CPU paths follow
-// the corresponding ordinary instruction. Unimplemented FP-status reporting returns
-// UNSUPPORTED_FP_STATUS; loose calls skip it. These entry points model RDNA VOPDXY, not CDNA5
-// VOPD3. instruction_flags must be zero: RDNA VOPDXY encodes no modifiers or DPP. FMAC/DOT2ACC read
-// old D as the accumulator. Literal FMA parameters contain raw FP32 bits. RDNA VOPDXY CNDMASK's
-// condition is the wave's VCC mask. Source operands must already be decoded, including
-// scalar/inline-constant replication for DOT2ACC. Legal VOPD register-bank, destination-parity and
-// pair-dependency constraints are preconditions. Each call executes one operation, not the whole
-// X/Y pair. Supply pre-pair source values when either slot overwrites the other's source; This
-// applies to both RDNA3 and RDNA4: X-then-Y execution against live registers is valid only after
-// checking that X does not overwrite any Y source. No Wave64 forms exist. Shared floating
-// arithmetic uses RDNA3 APIs without _gfx12 with TRAPSTS and _gfx12 APIs with EXCP_FLAG_USER,
-// including architecture-specific NaN/IEEE behavior. DOT2ACC additionally has different
-// accumulation models. FMAC and literal FMA retain exact fused results on both architectures but
-// reject FP status reporting in bit_exact_strict_with_fp_status. DUAL_MUL inherits ordinary MUL's
-// strict nearest-even FP-status reporting contract. Other numeric-only modes leave the pointer
-// unused. Invalid calls preserve the outputs.
+// One decoded VOPD operation, Wave32 only. Operand layouts, numerical semantics,
+// CPU paths follow the corresponding ordinary instruction. Unimplemented
+// FP-status reporting returns UNSUPPORTED_FP_STATUS; loose calls skip it.
+// These entry points model RDNA VOPDXY, not CDNA5 VOPD3.
+// instruction_flags must be zero: RDNA VOPDXY encodes no modifiers or DPP.
+// FMAC/DOT2ACC read old D as the accumulator. Literal FMA parameters contain raw
+// FP32 bits. RDNA VOPDXY CNDMASK's condition is the wave's VCC mask. Source operands must
+// already be decoded, including scalar/inline-constant replication for DOT2ACC.
+// Legal VOPD register-bank, destination-parity and pair-dependency constraints
+// are preconditions. Each call executes one operation, not the whole X/Y pair.
+// Supply pre-pair source values when either slot overwrites the other's source;
+// This applies to both RDNA3 and RDNA4: X-then-Y execution against live registers
+// is valid only after checking that X does not overwrite any Y source.
+// No Wave64 forms exist. Shared floating arithmetic uses RDNA3 APIs without _gfx12
+// with TRAPSTS and _gfx12 APIs with EXCP_FLAG_USER, including architecture-specific
+// NaN/IEEE behavior. DOT2ACC additionally has different accumulation models.
+// RDNA3 and RDNA4 ADD, SUB, SUBREV, MUL, FMAC, literal FMA and MIN/MAX
+// slots support explicit FP status. RDNA3 reports when FP_DX10_CLAMP_OFF is set. RDNA4
+// MIN_NUM/MAX_NUM prefer numbers to NaNs. The pair caller supplies incoming EXEC and accumulates
+// both slots. Invalid calls preserve the outputs.
 int rj_arith_v_dual_fmac_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts);
@@ -266,6 +269,16 @@ int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_m
                                                  uint64_t instruction_flags, uint32_t *const *d,
                                                  const uint32_t *const *a, const uint32_t *const *b,
                                                  uint32_t *trapsts);
+
+// gfx1250 literal FMA slots retain the numeric model; explicit strict FP status is unsupported.
+int rj_arith_v_dual_fmaak_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t literal, uint32_t *excp_flag_user);
+int rj_arith_v_dual_fmamk_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t literal,
+                                          const uint32_t *const *b, uint32_t *excp_flag_user);
 
 #ifdef __cplusplus
 } // extern "C"

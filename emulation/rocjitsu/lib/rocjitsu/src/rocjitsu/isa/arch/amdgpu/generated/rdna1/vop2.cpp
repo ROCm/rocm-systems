@@ -3312,6 +3312,11 @@ VFmacF16Vop2::VFmacF16Vop2(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    src0.set_register_byte_mask(3);
+    vsrc1.set_register_byte_mask(3);
+    vdst.set_register_byte_mask(3);
+  }
   vdst.set_register_byte_mask(0x3);
   vdst.set_preserve_unwritten_bytes();
   flags_ |= DIRECT_REGISTER_ACCESSES;

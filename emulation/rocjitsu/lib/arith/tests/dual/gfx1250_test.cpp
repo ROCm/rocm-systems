@@ -71,19 +71,21 @@ template <typename Function> auto binary(Function function) {
                     auto state) { return function(flags, exec_mask, modifiers, d, a, b, state); };
 }
 
-// CDNA5 inherits only the gfx12 ADD_F64 numerics, so the reference never touches status.
-int add_f64_numeric(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *const *d,
-                    const uint32_t *const *a, const uint32_t *const *b, uint32_t *) {
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return rj_arith_v_add_f64_w32_gfx12(flags, exec_mask, modifiers, d, a, b, nullptr);
+// A gfx1250 dual ADD-family slot inherits only the gfx12 numerics, so the
+// reference never touches status. Mode 3 is unavailable.
+template <auto Numeric> auto numeric_slot() {
+  return [](uint64_t flags, auto exec, auto mode, auto d, auto a, auto b, auto, auto) {
+    if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+    return Numeric(flags, exec, mode, d, a, b, nullptr);
+  };
 }
 
 } // namespace
 
 TEST(DualWideGfx1250, Add) {
-  check(binary(rj_arith_v_dual_add_f64_w32_gfx1250), binary(add_f64_numeric));
+  check(binary(rj_arith_v_dual_add_f64_w32_gfx1250), numeric_slot<rj_arith_v_add_f64_w32_gfx12>());
 }
 
 // CDNA5 does not report RDNA4 FP status (#15150 section 8). +inf + -inf raises INVALID through
@@ -129,15 +131,16 @@ TEST(DualWideGfx1250, Fma) {
 }
 
 TEST(DualGfx1250, AddF32) {
-  check(binary(rj_arith_v_dual_add_f32_w32_gfx1250), binary(rj_arith_v_add_f32_w32_gfx12));
+  check(binary(rj_arith_v_dual_add_f32_w32_gfx1250), numeric_slot<rj_arith_v_add_f32_w32_gfx12>());
 }
 
 TEST(DualGfx1250, SubF32) {
-  check(binary(rj_arith_v_dual_sub_f32_w32_gfx1250), binary(rj_arith_v_sub_f32_w32_gfx12));
+  check(binary(rj_arith_v_dual_sub_f32_w32_gfx1250), numeric_slot<rj_arith_v_sub_f32_w32_gfx12>());
 }
 
 TEST(DualGfx1250, SubrevF32) {
-  check(binary(rj_arith_v_dual_subrev_f32_w32_gfx1250), binary(rj_arith_v_subrev_f32_w32_gfx12));
+  check(binary(rj_arith_v_dual_subrev_f32_w32_gfx1250),
+        numeric_slot<rj_arith_v_subrev_f32_w32_gfx12>());
 }
 
 TEST(DualGfx1250, MulF32) {
@@ -158,7 +161,7 @@ TEST(DualGfx1250, MaxNumF32) {
 }
 
 TEST(DualGfx1250, FmaF32) {
-  check(rj_arith_v_dual_fma_f32_w32_gfx1250, rj_arith_v_fma_f32_w32_gfx12);
+  check(rj_arith_v_dual_fma_f32_w32_gfx1250, rj_arith_v_fma_f32_w32_gfx1250);
 }
 
 TEST(DualGfx1250, FmacF32) {
@@ -166,7 +169,7 @@ TEST(DualGfx1250, FmacF32) {
     return [function](auto f, auto e, auto m, auto d, auto a, auto b, [[maybe_unused]] auto c,
                       auto state) { return function(f, e, m, d, a, b, state); };
   };
-  check(adapt(rj_arith_v_dual_fmac_f32_w32_gfx1250), adapt(rj_arith_v_fmac_f32_w32_gfx12));
+  check(adapt(rj_arith_v_dual_fmac_f32_w32_gfx1250), adapt(rj_arith_v_fmac_f32_w32_gfx1250));
 }
 
 TEST(DualGfx1250, SubNcU32) {
@@ -232,4 +235,56 @@ TEST(DualGfx1250, Cndmask) {
     };
   };
   check(adapt(rj_arith_v_dual_cndmask_b32_w32_gfx1250), adapt(rj_arith_v_cndmask_b32_w32));
+}
+
+TEST(DualGfx1250, FmaStatusPolicyAndNumericModes) {
+  using namespace rocjitsu::arith::test;
+  Registers<4, 32> r;
+  r.v[0][0] = 0;
+  r.v[1][0] = 0x7f800000u;
+  r.v[2][0] = 0;
+  auto check = [&](auto call) {
+    for (auto flags : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                       RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      const bool rejected = flags == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t status = 0x80000010u;
+      r.v[3][0] = 0;
+      EXPECT_EQ(call(flags, &status),
+                rejected ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[3][0], rejected ? 0u : 0xffc00000u);
+      EXPECT_EQ(status, 0x80000010u);
+    }
+  };
+  check([&](auto f, auto s) {
+    return rj_arith_v_fma_f32_w32_gfx1250(f, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, s);
+  });
+  for (auto call : {rj_arith_v_fmaak_f32_w32_gfx1250, rj_arith_v_dual_fmaak_f32_w32_gfx1250}) {
+    check([&](auto f, auto s) { return call(f, 1, 0, r.v + 3, r.v, r.v + 1, 0, s); });
+  }
+  for (auto call : {rj_arith_v_fmamk_f32_w32_gfx1250, rj_arith_v_dual_fmamk_f32_w32_gfx1250}) {
+    check([&](auto f, auto s) { return call(f, 1, 0, r.v + 3, r.v, 0x7f800000u, r.v + 2, s); });
+  }
+}
+
+TEST(DualGfx1250, HalfFmaKeepsNumericModeAndRejectsStatus) {
+  using namespace rocjitsu::arith::test;
+  Registers<4, 32> r;
+  r.v[0][0] = 0;
+  r.v[1][0] = 0x7c007c00;
+  r.v[2][0] = 0;
+  for (auto call : {rj_arith_v_fma_f16_w32_gfx1250, rj_arith_v_pk_fma_f16_w32_gfx1250}) {
+    uint32_t status = 0x80000010u;
+    r.v[3][0] = 0;
+    ASSERT_EQ(
+        call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(uint16_t(r.v[3][0]), 0xfe00u);
+    EXPECT_EQ(status, 0x80000010u);
+    r.v[3][0] = 0x12345678;
+    EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1, 0, r.v + 3, r.v, r.v + 1,
+                   r.v + 2, &status),
+              RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(r.v[3][0], 0x12345678u);
+    EXPECT_EQ(status, 0x80000010u);
+  }
 }
