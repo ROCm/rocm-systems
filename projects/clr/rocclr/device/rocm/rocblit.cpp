@@ -3085,49 +3085,38 @@ bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const M
   // host-backed allocations are owned by the CPU agent, which would make every host copy P2P.
   const bool imported = srcMemory.owner()->ipcShared() || dstMemory.owner()->ipcShared() ||
                         srcMemory.owner()->vmmImported() || dstMemory.owner()->vmmImported();
-  bool isP2pOrIpc = imported
-      ? srcMemory.getOwningAgent().handle != dstMemory.getOwningAgent().handle
-      : &srcMemory.dev() != &dstMemory.dev();
-  const bool smallP2pOrIpc = isP2pOrIpc && size <= dev().settings().sdma_p2p_threshold_;
+  const bool sameDevice = &srcMemory.dev() == &dstMemory.dev();
+  const bool isP2pOrIpc =
+      imported ? srcMemory.getOwningAgent().handle != dstMemory.getOwningAgent().handle
+               : !sameDevice;
+  const bool hostDirect = srcMemory.isHostMemDirectAccess() || dstMemory.isHostMemDirectAccess();
+  const device::Settings& settings = dev().settings();
   if (useLimitedP2pBlitWg != nullptr) {
-    *useLimitedP2pBlitWg = smallP2pOrIpc;
+    *useLimitedP2pBlitWg = isP2pOrIpc && size <= settings.sdma_p2p_threshold_;
   }
 
-  // Use the shader path for small P2P/IPC transfers, otherwise keep large P2P/IPC on SDMA.
-  if (smallP2pOrIpc) {
-    isP2pOrIpc = false;
+  switch (copyMetadata.copyEnginePreference_) {
+    case amd::CopyMetadata::BLIT:
+      return true;
+    case amd::CopyMetadata::SDMA:
+      return false;
+    default:
+      break;
   }
-
-  bool isSdmaPreference =
-      copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::SDMA;
-  bool isBlitPreference =
-      copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT;
-  bool neitherMemoryIsHostDirectAccess =
-      !srcMemory.isHostMemDirectAccess() && !dstMemory.isHostMemDirectAccess();
-  bool smallSizeWithNonSdmaPreference =
-      size <= dev().settings().sdmaCopyThreshold_ && !isSdmaPreference;
-  bool nonP2PIpcOrDirectAccess =
-      !isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference;
-
-  // When only 1 same-device SDMA engine is available and both source and
-  // destination are on the same device, use the blit kernel to avoid serializing
-  // concurrent copies from different streams onto that single engine.
-  // Uses GetSdmaD2DMask() (self-to-self query) — not GetSdmaValidMask() which
-  // drives engine allocation and must not be constrained by the D2D mask.
-  // An explicit GPU_FORCE_BLIT_COPY_SIZE=0 (the only way the P2P cutoff is 0) asks for SDMA, like a
-  // copy engine preference does, so it bypasses this heuristic.
-  const bool forceSdma = dev().settings().sdma_p2p_threshold_ == 0;
-  bool singleSdmaD2D = false;
-  if (imported && isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference &&
-      !forceSdma) {
+  if (hostDirect ? settings.useShaderHostCopy(size) : settings.useShaderCopy(size, isP2pOrIpc)) {
+    return true;
+  }
+  // A large P2P/IPC copy over imported memory with both views on one device: the shader avoids
+  // serializing concurrent streams on a single SDMA engine, unless an explicit
+  // GPU_FORCE_BLIT_COPY_SIZE=0 (the only way the P2P cutoff is 0) asked for SDMA. Uses
+  // GetSdmaD2DMask() (self-to-self query), not GetSdmaValidMask(), which drives engine allocation
+  // and must not be constrained by the D2D mask.
+  if (imported && sameDevice && !hostDirect && settings.sdma_p2p_threshold_ != 0) {
     uint32_t d2dMask = dev().GetSdmaD2DMask();
     if (d2dMask == 0) d2dMask = dev().GetSdmaValidMask(HwQueueEngine::SdmaD2D);
-    if (&srcMemory.dev() == &dstMemory.dev() && countBitsSet32(d2dMask) <= 1) {
-      singleSdmaD2D = true;
-    }
+    return countBitsSet32(d2dMask) <= 1;
   }
-
-  return smallSizeWithNonSdmaPreference || nonP2PIpcOrDirectAccess || isBlitPreference || singleSdmaD2D;
+  return false;
 }
 
 // ================================================================================================
