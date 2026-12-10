@@ -286,6 +286,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.
 
+- **Fixed `clk_deep_sleep` from `amdsmi_get_clock_info()` not being a true/false value** (breaking).  
+  - It held 255, or the deep-sleep clock in MHz cut to 8 bits, so it could read as true under load and as false in deep sleep. It is now 1 while the clock is in deep sleep and 0 otherwise (`True` / `False` in Python, which returned a number or `N/A` before).
+
 ### Upcoming Changes
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  

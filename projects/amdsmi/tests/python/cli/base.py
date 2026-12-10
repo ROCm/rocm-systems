@@ -321,7 +321,7 @@ class TestCliBase(unittest.TestCase):
           depending on how busy it was when the command ran.
 
         ``amdsmi_get_clock_info`` returns ``clk_deep_sleep`` before the CLI recomputes
-        it, and it is populated only when the table carries the ``S`` row, which is
+        it, and it is True only when the table carries the ``S`` row, which is
         what decides the settable level indices.
 
         Returns:
@@ -347,7 +347,7 @@ class TestCliBase(unittest.TestCase):
                     except amdsmi.AmdSmiLibraryException:
                         entry[name] = None
                         continue
-                    freq["has_deep_sleep"] = info["clk_deep_sleep"] != "N/A"
+                    freq["has_deep_sleep"] = info["clk_deep_sleep"] is True
                     entry[name] = freq
                 per_gpu.append(entry)
         finally:

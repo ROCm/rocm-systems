@@ -3726,7 +3726,7 @@ def amdsmi_get_clock_info(
             clock_measure.clk_locked, MaxUIntegerTypes.UINT8_T, isBool=True
         ),
         "clk_deep_sleep": _validate_if_max_uint(
-            clock_measure.clk_deep_sleep, MaxUIntegerTypes.UINT8_T
+            clock_measure.clk_deep_sleep, MaxUIntegerTypes.UINT8_T, isBool=True
         ),
     }
     return dict_ret

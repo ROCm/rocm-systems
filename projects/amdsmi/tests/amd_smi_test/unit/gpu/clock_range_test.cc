@@ -482,4 +482,64 @@ TEST(GpuUnit, DpmRangesHugeSleepValueRejected) {
   EXPECT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS);
 }
 
+// pp_dpm_sclk as amdgpu prints it in deep sleep: the "S:" row exists only then,
+// is the current level, and pushes the numbered levels up to start at 1.
+constexpr char kDpmSclkInDeepSleep[] =
+    "S: 0Mhz *\n"
+    "1: 500Mhz \n"
+    "2: 2100Mhz \n";
+
+TEST(GpuUnit, DpmRangesDeepSleepFollowsCurrentSleepRow) {
+  struct Case {
+    const char* dpm;
+    bool in_deep_sleep;
+  };
+  const Case cases[] = {
+      {kDpmSclkInDeepSleep, true},
+      {kDpmSclkNoSleep, false},
+      {kDpmSclkWithSleep, false},  // "S:" row listed, but another level is current
+      {"", false},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(::testing::PrintToString(std::string(c.dpm)));
+    std::istringstream dpm(c.dpm);
+    SmiAmdgpuOdClkRange od_range{true, 2100u, 500u};
+    SmiAmdgpuClkRanges ranges;
+    ranges.in_deep_sleep = !c.in_deep_sleep;
+    ASSERT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(ranges.in_deep_sleep, c.in_deep_sleep);
+  }
+}
+
+// clk_deep_sleep is a flag, whatever frequency the "S:" row carries: 0 MHz must
+// not read as false, and no frequency or stale caller byte may show through.
+TEST(GpuUnit, DpmClockInfoDeepSleepIsBoolean) {
+  struct Case {
+    const char* dpm;
+    uint8_t deep_sleep;
+  };
+  const Case cases[] = {
+      {"S: 0Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 2Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 150Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 255Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 256Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {kDpmFclkValid, 0},
+      {"S: 100Mhz\n0: 1300Mhz *\n1: 1800Mhz\n", 0},
+  };
+  FakeClockHost host;
+  const auto gpu = host.AddGpu(kOdNoFclk);
+  for (const Case& c : cases) {
+    for (uint8_t prefill : {uint8_t{0x00}, uint8_t{0x5A}, uint8_t{0xFF}}) {
+      SCOPED_TRACE(::testing::Message() << ::testing::PrintToString(std::string(c.dpm))
+                                        << ", prefill " << static_cast<int>(prefill));
+      host.SetDpmFclk(0, c.dpm);
+      amdsmi_clk_info_t info{};
+      info.clk_deep_sleep = prefill;
+      ASSERT_EQ(amdsmi_get_clock_info(gpu, AMDSMI_CLK_TYPE_DF, &info), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(info.clk_deep_sleep, c.deep_sleep);
+    }
+  }
+}
+
 }  // namespace
