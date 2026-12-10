@@ -81,7 +81,6 @@ struct ShaderApertures {
 enum class MemoryWaitDiagnostics { Off, Warn };
 
 class AsyncInstructionWindow;
-class CommandProcessor;
 class MmaAdmissionCache;
 struct AsyncInstructionWindowStorage;
 namespace matrix_coexecution {
@@ -279,9 +278,9 @@ public:
   ///        slot's fixed ID. The wave holds the ID until it halts.
   /// @returns nullptr, besides the cases of the overload above, when
   ///          @p shader_engine_scratch_id is given and this CU does not take
-  ///          shader-engine scratch IDs, the ID is not below the command
-  ///          processor's scratch_waves_per_se(), or a live wavefront of the
-  ///          shader engine holds it.
+  ///          shader-engine scratch IDs, the ID is not below
+  ///          ShaderEngineScratchOperations::waves_per_se, or a live wavefront
+  ///          of the shader engine holds it.
   /// @note With @p shader_engine_scratch_id, callers must hold no CU's
   ///       wave-state lock (see shader_engine_scratch_ids()).
   Wavefront *dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint64_t pc, uint32_t num_sgprs,
@@ -696,11 +695,23 @@ public:
   void set_queue_fault_sink(const QueueFaultSink *sink) { queue_fault_sink_ = sink; }
   void set_cluster_operations(const ClusterOperations *cluster) { cluster_ = cluster; }
   const ClusterOperations *cluster_operations() const { return cluster_; }
-  /// @brief Set the command processor whose CUs share this CU's shader-engine
+  /// @brief What a CU needs from its driver to share its shader engine's
   /// scratch IDs (shares_shader_engine_scratch_ids()).
-  /// @details CommandProcessor::add_compute_unit() sets it; a CU without one
-  /// keeps its fixed scratch IDs (takes_shader_engine_scratch_ids()).
-  void set_command_processor(const CommandProcessor *cp) { command_processor_ = cp; }
+  struct ShaderEngineScratchOperations {
+    /// Every CU the driver dispatches to. Those whose shader_engine_id()
+    /// matches this CU's form its shader engine.
+    std::function<const std::vector<ComputeUnitCore *> &()> compute_units;
+    /// Exclusive bound on a shader engine's scratch scoreboard IDs: the
+    /// extent of the CUs' fixed ID ranges (set_scratch_slots_per_cu()).
+    std::function<uint32_t()> waves_per_se;
+  };
+  /// @brief Set the operations through which this CU finds the CUs that share
+  /// its shader engine's scratch IDs.
+  /// @details CommandProcessor::add_compute_unit() sets them; a CU without
+  /// them keeps its fixed scratch IDs (takes_shader_engine_scratch_ids()).
+  void set_shader_engine_scratch_operations(const ShaderEngineScratchOperations *operations) {
+    shader_engine_scratch_ = operations;
+  }
   void set_xcc_id(std::optional<uint32_t> id) { physical_xcc_id_ = id; }
 
   /// @brief Set the device VM service shared by legacy and PCI/VFIO queues.
@@ -960,13 +971,13 @@ public:
   /// scratch IDs from its shader engine rather than its fixed range.
   /// @details True only when every reservation in the engine is visible to
   /// the allocator: this CU shares its engine's IDs
-  /// (shares_shader_engine_scratch_ids()), it has a command processor
-  /// (set_command_processor()), and every CU of that command processor in
-  /// this CU's shader engine shares them too. Otherwise the CU keeps its
-  /// fixed IDs, which no other CU of the engine can take. Scans the command
-  /// processor's CUs, so it costs a pass over them.
-  /// @pre The command processor's CUs and their policies do not change while
-  ///      a wavefront holds a shader-engine scratch ID.
+  /// (shares_shader_engine_scratch_ids()), it has shader-engine scratch
+  /// operations (set_shader_engine_scratch_operations()), and every CU they
+  /// list in this CU's shader engine shares them too. Otherwise the CU keeps
+  /// its fixed IDs, which no other CU of the engine can take. Scans the
+  /// listed CUs, so it costs a pass over them.
+  /// @pre The listed CUs and their policies do not change while a wavefront
+  ///      holds a shader-engine scratch ID.
   bool takes_shader_engine_scratch_ids() const;
 
   /// @brief Inspect a slot without allocating an idle wavefront.
@@ -1946,9 +1957,10 @@ protected:
   /// The shader engine is every CU of the command processor whose
   /// shader_engine_id() matches. Sharing takes effect only when the
   /// allocator sees every reservation of the engine: the CU must belong to a
-  /// command processor, and every CU of its engine must return true. A CU
-  /// without a command processor, or in an engine with a CU that keeps fixed
-  /// IDs, keeps its fixed IDs too (takes_shader_engine_scratch_ids()).
+  /// command processor (set_shader_engine_scratch_operations()), and every
+  /// CU of its engine must return true. A CU without a command processor, or
+  /// in an engine with a CU that keeps fixed IDs, keeps its fixed IDs too
+  /// (takes_shader_engine_scratch_ids()).
   /// Dispatches without a scratch limit keep the fixed IDs either way.
   virtual bool shares_shader_engine_scratch_ids() const { return false; }
 
@@ -2295,7 +2307,8 @@ protected:
   bool dispatch_worker_owned_ = false;
   const QueueFaultSink *queue_fault_sink_ = nullptr;
   const ClusterOperations *cluster_ = nullptr;
-  const CommandProcessor *command_processor_ = nullptr; ///< See set_command_processor().
+  /// See set_shader_engine_scratch_operations().
+  const ShaderEngineScratchOperations *shader_engine_scratch_ = nullptr;
   std::optional<uint32_t> physical_xcc_id_;
   GpuVm *gpu_vm_ = nullptr;
 

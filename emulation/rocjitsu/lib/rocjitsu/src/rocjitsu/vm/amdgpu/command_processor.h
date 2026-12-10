@@ -327,7 +327,7 @@ public:
     }
     cu->set_queue_fault_sink(&queue_fault_sink_);
     cu->set_cluster_operations(&cluster_operations_);
-    cu->set_command_processor(this);
+    cu->set_shader_engine_scratch_operations(&shader_engine_scratch_operations_);
     bind_retirement(*cu);
     cu->set_gpu_vm(gpu_vm_);
     // Forward the shared GWS store (like set_gpu_vm above) so a CU added after the
@@ -1054,6 +1054,7 @@ private:
   void bind_retirement(ComputeUnitCore &cu);
   ComputeUnitCore::QueueFaultSink queue_fault_sink_;
   ComputeUnitCore::ClusterOperations cluster_operations_;
+  ComputeUnitCore::ShaderEngineScratchOperations shader_engine_scratch_operations_;
   struct PendingWorkgroupCompletion {
     ShaderProcessorInput *issuer;
     uint32_t dispatch_id = 0;

@@ -7,7 +7,6 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit_isa.h"
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
@@ -698,18 +697,19 @@ bool ComputeUnitCore::takes_shader_engine_scratch_ids() const {
   // Without the command processor's CU list, or with a CU of the engine that
   // keeps fixed IDs, the allocator cannot see every reservation of the
   // engine: a fixed ID of another CU may equal an ID this CU would take.
-  if (!shares_shader_engine_scratch_ids() || command_processor_ == nullptr) {
+  if (!shares_shader_engine_scratch_ids() || shader_engine_scratch_ == nullptr) {
     return false;
   }
-  return std::ranges::all_of(command_processor_->compute_units(), [&](const ComputeUnitCore *cu) {
-    return cu->shader_engine_id_ != shader_engine_id_ || cu->shares_shader_engine_scratch_ids();
-  });
+  return std::ranges::all_of(
+      shader_engine_scratch_->compute_units(), [&](const ComputeUnitCore *cu) {
+        return cu->shader_engine_id_ != shader_engine_id_ || cu->shares_shader_engine_scratch_ids();
+      });
 }
 
 std::vector<uint32_t> ComputeUnitCore::held_shader_engine_scratch_ids(uint32_t bound) const {
-  assert(command_processor_ != nullptr && "shader-engine scratch IDs need the engine's CUs");
+  assert(shader_engine_scratch_ != nullptr && "shader-engine scratch IDs need the engine's CUs");
   std::vector<uint32_t> held;
-  for (const ComputeUnitCore *cu : command_processor_->compute_units()) {
+  for (const ComputeUnitCore *cu : shader_engine_scratch_->compute_units()) {
     if (cu->shader_engine_id_ != shader_engine_id_) {
       continue;
     }
@@ -733,7 +733,7 @@ ComputeUnitCore::shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se) c
   // The CP checks every scoreboard ID against its scratch waves per shader
   // engine, the extent of the fixed ranges, as well as against the limit.
   const uint32_t bound =
-      std::min(scratch_wave_limit_per_se, command_processor_->scratch_waves_per_se());
+      std::min(scratch_wave_limit_per_se, shader_engine_scratch_->waves_per_se());
   // Each held ID is counted once, so the free count cannot wrap below zero.
   const std::vector<uint32_t> held = held_shader_engine_scratch_ids(bound);
   uint32_t lowest = 0;
@@ -781,7 +781,7 @@ Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint6
     if (!takes_shader_engine_scratch_ids()) {
       return nullptr;
     }
-    const uint32_t bound = command_processor_->scratch_waves_per_se();
+    const uint32_t bound = shader_engine_scratch_->waves_per_se();
     if (*shader_engine_scratch_id >= bound ||
         std::ranges::binary_search(held_shader_engine_scratch_ids(bound),
                                    *shader_engine_scratch_id)) {

@@ -78,6 +78,9 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
       [this](uint32_t dispatch_id, uint32_t workgroup_id, uint32_t mask) {
         return cluster_lds_targets(dispatch_id, workgroup_id, mask);
       }};
+  shader_engine_scratch_operations_ = {
+      [this]() -> const std::vector<ComputeUnitCore *> & { return cus_; },
+      [this] { return scratch_waves_per_se_; }};
 
   // Bind the doorbell handler at construction, not in startup(): register_queue()
   // may start the doorbell poll thread (which fires doorbell_event_ via
