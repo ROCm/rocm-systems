@@ -151,7 +151,6 @@ jobs:
         timeout-minutes: ${{ (inputs.test_scope == 'all' || matrix.suite != 'c10d_nccl') && 150 || 60 }}
         env:
           NCCL_DEBUG: INFO
-          TORCH_NCCL_BLOCKING_WAIT: 1
           TORCH_NCCL_ASYNC_ERROR_HANDLING: 1
           NOTIFY_EMAIL: ${{ inputs.notify_email }}
           # Falls back to repo secret when no webhook input is provided.
