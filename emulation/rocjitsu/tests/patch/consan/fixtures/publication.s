@@ -28,6 +28,9 @@ CONSAN_KERNEL:
 #endif
   VECTOR_ADD v8, 10, v0
   ds_store_b32 v7, v8
+#if CONSAN_CASE == 5
+  s_wait_dscnt 0
+#endif
 #if CONSAN_CASE == 4
   // The previous kernarg load into VCC does not describe this token store.
   s_mov_b64 vcc, s[4:5]
@@ -37,7 +40,7 @@ CONSAN_KERNEL:
   v_mov_b32 v4, 1
   s_wait_loadcnt 0
   s_wait_storecnt 0
-#if CONSAN_CASE == 2
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5
   .rept 3
     s_nop 0
   .endr
@@ -46,7 +49,7 @@ CONSAN_KERNEL:
 #endif
   s_wait_storecnt 0
   s_wait_loadcnt 0
-#if CONSAN_CASE == 2
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5
   s_nop 0
 #else
   s_wait_dscnt 0

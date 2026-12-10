@@ -130,6 +130,7 @@ foreach(
             set(_publication_cases
                 publication
                 publication_no_release
+                publication_earlier_ds_wait
                 publication_wrong_token
                 publication_vcc_store
             )
@@ -238,6 +239,8 @@ foreach(
                     set(_case_number 3)
                 elseif(_case STREQUAL "publication_vcc_store")
                     set(_case_number 4)
+                elseif(_case STREQUAL "publication_earlier_ds_wait")
+                    set(_case_number 5)
                 endif()
             elseif(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)

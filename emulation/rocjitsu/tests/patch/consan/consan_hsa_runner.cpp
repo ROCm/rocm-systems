@@ -219,7 +219,8 @@ int run(int argc, char **argv) {
       mode == "tensor_store_b32_scatter" || mode == "tensor_load_b32_iterate" ||
       mode == "tensor_store_b32_iterate" || tensor_iterate_alias;
   const bool wrong_token = mode == "publication_wrong_token";
-  const bool publication = mode == "publication" || mode == "publication_no_release" || wrong_token;
+  const bool publication = mode == "publication" || mode == "publication_no_release" ||
+                           mode == "publication_earlier_ds_wait" || wrong_token;
   const bool pipeline = mode.starts_with("tensor_pipeline_");
   const bool tensor_extent = mode == "tensor_load_b32_extent";
   const bool tensor_multi = mode == "tensor_load_multi";
