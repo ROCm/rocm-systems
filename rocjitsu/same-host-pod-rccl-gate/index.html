@@ -1922,38 +1922,50 @@ satisfy this gate. Peer BAR access must retain its local fabric effects and
 fail-closed lifetime checks through a standard transport path. A NET-only
 fallback does not satisfy this requirement.</p>
 <h2 id="run-this-gate">Run this gate<a class="headerlink" href="#run-this-gate" title="Permanent link">&para;</a></h2>
-<p>The commands below use paths relative to <code>emulation/rocjitsu</code> in the
-<code>rocm-systems</code> checkout. The controllers locate their helper scripts beside
-their entry points. Use a fresh, short
+<p>Run from <code>emulation/rocjitsu</code> with <code>CORPUS</code> set to the rocjitsu-test-corpus
+checkout. The <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md">system CTS build instructions</a>
+install the simulator under <code>$PREFIX</code> and build the ranks under <code>$BUILD/rccl</code>.
+The controllers live in <code>$CORPUS/corpus/system-cts/launchers</code>. Use a fresh, short
 <code>--output</code> path under <code>/tmp</code> because the daemon socket paths live below it.
 Use <code>configs/gfx1250_mi455x_kmd_4node_2gpu_if.json</code> with
-<code>scripts/run-rccl-pod-vfio.py</code> and <code>scripts/run-rccl-pod-emulated.py</code>. The
+<code>rccl_pod_vfio.py</code> and <code>run-rccl-pod-emulated.py</code>. The
 current controllers require exactly four nodes with two GPUs each, even though
 the gate's topology contract allows at least two GPUs per node. They reject a
 larger shape rather than selecting a subset. The corpus Release checks select
 each MI455X node and run the eight-rank workload in both modes. Use
 <code>--case four-node</code> with the corpus pytest entry point to repeat these checks
 locally. Build the QEMU and driver base and the two workload images with the
-<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/guest/README.md">guest build recipe</a>.
-At this revision, omit <code>--ip-discovery "$IP_DISCOVERY"</code> from the
-<code>build_images.py</code> command. The guest discovers IP blocks over PCI.
-The emulated KFD controller accepts the current binaries directly.</p>
-<div class="highlight"><pre><span></span><code>python3<span class="w"> </span>scripts/run-rccl-pod-emulated.py<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--rocjitsu<span class="w"> </span>build-vfio/tools/rocjitsu/rocjitsu<span class="w"> </span><span class="se">\</span>
+<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md">guest build recipe</a>.
+The guest discovers IP blocks over PCI. If an older recipe passes
+<code>--ip-discovery</code> to <code>build_images.py</code>, omit that argument.
+The emulated KFD controller accepts the current binaries directly. Set
+<code>NCCL_CUMEM_ENABLE=0</code> as the corpus runner does to exercise the required
+<code>P2P/IPC</code> channels between local ranks.</p>
+<div class="highlight"><pre><span></span><code><span class="nv">NCCL_CUMEM_ENABLE</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python3<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">/corpus/system-cts/launchers/run-rccl-pod-emulated.py"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--rocjitsu<span class="w"> </span><span class="s2">"</span><span class="nv">$PREFIX</span><span class="s2">/bin/rocjitsu"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>configs/gfx1250_mi455x_kmd_4node_2gpu_if.json<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--rank-binary<span class="w"> </span>build-vfio/tests/hip_rccl_gfx1250_test<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--rank-binary<span class="w"> </span><span class="s2">"</span><span class="nv">$BUILD</span><span class="s2">/rccl/hip_rccl_gfx1250_test"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output<span class="w"> </span>/tmp/rocjitsu-pod-emulated<span class="w"> </span>--timeout<span class="w"> </span><span class="m">600</span>
 </code></pre></div>
 <h3 id="capture-source-and-runtime-provenance">Capture source and runtime provenance<a class="headerlink" href="#capture-source-and-runtime-provenance" title="Permanent link">&para;</a></h3>
-<p>Immediately before building the binaries for a fresh run, save the source
-revision, tracked changes, and untracked rocjitsu source files. Run these
-commands from <code>emulation/rocjitsu</code>, then repeat the capture after the build;
-set <code>pod_capture_dir=/tmp/rocjitsu-pod-evidence/source-after-build</code> for the
-second capture so it does not overwrite the first. If the source state changed,
-rebuild from a stable source state and repeat both captures; the two snapshots
-alone cannot show which contents the build consumed.</p>
-<div class="highlight"><pre><span></span><code><span class="nv">pod_capture_dir</span><span class="o">=</span>/tmp/rocjitsu-pod-evidence/source-before-build
+<p>Capture both checkouts immediately before and after building the binaries.
+Run these commands from <code>emulation/rocjitsu</code>. For the second capture, change
+<code>pod_capture_dir</code> to <code>/tmp/rocjitsu-pod-evidence/source-after-build</code>.
+Use the <a href="../qemu-vfio/#run-the-system-cts">system CTS checkout</a> to resolve
+corpus <code>develop</code> once before building. To reproduce a CI run, select the
+commit recorded by its checkout step. Keep <code>VFIO_COMMIT</code> unchanged for
+both captures. Each requires a clean corpus at that exact commit.
+If either check fails or the simulator source changes, stabilize both
+checkouts and repeat the build and both captures. The snapshots alone cannot
+show which contents the build consumed.</p>
+<div class="highlight"><pre><span></span><code><span class="nb">set</span><span class="w"> </span>-eu
+<span class="nv">pod_capture_dir</span><span class="o">=</span>/tmp/rocjitsu-pod-evidence/source-before-build
 mkdir<span class="w"> </span>-p<span class="w"> </span><span class="s2">"</span><span class="nv">$pod_capture_dir</span><span class="s2">"</span>
+git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CORPUS</span><span class="p">:?</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>rev-parse<span class="w"> </span>HEAD<span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$pod_capture_dir</span><span class="s2">/corpus-commit.txt"</span>
+git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span><span class="w"> </span>status<span class="w"> </span>--porcelain<span class="o">=</span>v1<span class="w"> </span>--untracked-files<span class="o">=</span>all<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$pod_capture_dir</span><span class="s2">/corpus-status.txt"</span>
+<span class="nb">test</span><span class="w"> </span>!<span class="w"> </span>-s<span class="w"> </span><span class="s2">"</span><span class="nv">$pod_capture_dir</span><span class="s2">/corpus-status.txt"</span>
+<span class="nb">test</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>cat<span class="w"> </span><span class="s2">"</span><span class="nv">$pod_capture_dir</span><span class="s2">/corpus-commit.txt"</span><span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">VFIO_COMMIT</span><span class="p">:?</span><span class="si">}</span><span class="s2">"</span>
 git<span class="w"> </span>-C<span class="w"> </span>../..<span class="w"> </span>rev-parse<span class="w"> </span>HEAD<span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$pod_capture_dir</span><span class="s2">/source-commit.txt"</span>
 git<span class="w"> </span>-C<span class="w"> </span>../..<span class="w"> </span>status<span class="w"> </span>--porcelain<span class="o">=</span>v1<span class="w"> </span>--untracked-files<span class="o">=</span>all<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$pod_capture_dir</span><span class="s2">/source-status.txt"</span>
@@ -1970,8 +1982,8 @@ the build; the tar command above covers only rocjitsu's untracked files.</p>
 the emulated controller also hashes itself and its node helper. Hash the VFIO
 launcher and helpers, including the shared verification module, separately
 because the VFIO <code>result.json</code> does not include them:</p>
-<div class="highlight"><pre><span></span><code>sha256sum<span class="w"> </span>scripts/run-rccl-pod-vfio.py<span class="w"> </span>scripts/rccl_pod_vfio.py<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>scripts/run-vfio-guest.py<span class="w"> </span><span class="se">\</span>
+<div class="highlight"><pre><span></span><code>sha256sum<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">/corpus/system-cts/launchers/rccl_pod_vfio.py"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s2">"</span><span class="nv">$PREFIX</span><span class="s2">/bin/run-vfio-guest.py"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>&gt;<span class="w"> </span>/tmp/rocjitsu-pod-evidence/vfio-scripts.sha256
 </code></pre></div>
 <p>Neither controller identifies the HIP, ROCr, and RCCL libraries actually
@@ -2017,11 +2029,13 @@ diagnostic; AllReduce also logs an explicit result mismatch count per
 iteration. Require the same eight-rank communicator to show both intra-node
 RCCL P2P/IPC channels and inter-node
 <code>NET/Socket</code> channels. A NET-only pass fails the gate.</p>
-<p>Broadcast, AllGather, and SendRecv currently compare their copy-only results
-with <code>EXPECT_NEAR</code> at <code>1e-4f</code>. These checks can pass a bit-different value, so
-this gate establishes tolerance-based numerical agreement, not bit-exact
-delivery for those three cases. Use exact comparisons before claiming that
-stronger property.</p>
+<p>The corpus rank requires exact floating-point equality for Broadcast,
+AllGather and SendRecv. AllReduce and ReduceScatter also use zero tolerance
+for two ranks. In the eight-rank pod, those reductions allow for different
+summation orders. The tolerance is <code>1e-4f</code> plus a rounding allowance based
+on the rank count and the sum of the absolute inputs. Check the comparison
+rules in <code>corpus/system-cts/rccl/hip_rccl_test.cpp</code> at the recorded corpus
+revision when interpreting results.</p>
 <p>Save rank logs and channel selections, plus fabric-effect traces identifying
 each expected directed local GPU route, committed read/write counts, and
 bytes. Check that trace accounting matches the summary and that no effects

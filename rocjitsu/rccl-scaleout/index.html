@@ -1780,14 +1780,13 @@ as a reproduction recipe until a passing gfx1250 NET rank run and its logs
 are recorded.</p>
 <h2 id="build-and-run">Build and run<a class="headerlink" href="#build-and-run" title="Permanent link">&para;</a></h2>
 <p>Use a ROCm installation whose HIP compiler, runtime, and RCCL library support
-gfx1250. Build the VFIO-enabled Release tree if following the QEMU guide, or
-use another Release tree with the same rank target:</p>
-<div class="highlight"><pre><span></span><code>cmake<span class="w"> </span>--build<span class="w"> </span>build-vfio<span class="w"> </span>--target<span class="w"> </span>rocjitsu_bin<span class="w"> </span>hip_rccl_gfx1250_test_target
-
-python3<span class="w"> </span>scripts/run-rccl-scaleout.py<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--rocjitsu<span class="w"> </span>build-vfio/tools/rocjitsu/rocjitsu<span class="w"> </span><span class="se">\</span>
+gfx1250. Follow the <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md">system CTS build instructions</a>
+to install rocjitsu under <code>$PREFIX</code> and build the rank under <code>$BUILD/rccl</code>.
+Set <code>CORPUS</code> to the rocjitsu-test-corpus checkout.</p>
+<div class="highlight"><pre><span></span><code>python3<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">/corpus/system-cts/launchers/run-rccl-scaleout.py"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--rocjitsu<span class="w"> </span><span class="s2">"</span><span class="nv">$PREFIX</span><span class="s2">/bin/rocjitsu"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>configs/gfx1250_mi455x_kmd_2node_net.json<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--rank-binary<span class="w"> </span>build-vfio/tests/hip_rccl_gfx1250_test<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--rank-binary<span class="w"> </span><span class="s2">"</span><span class="nv">$BUILD</span><span class="s2">/rccl/hip_rccl_gfx1250_test"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--node<span class="w"> </span>node0<span class="w"> </span>--node<span class="w"> </span>node1<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output<span class="w"> </span>/tmp/rocjitsu-rccl-two-node-01<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--timeout<span class="w"> </span><span class="m">180</span><span class="w"> </span><span class="se">\</span>

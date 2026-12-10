@@ -2207,7 +2207,9 @@ defaults against the current presets before adding the version.</p>
 </tbody>
 </table>
 <p>For scripts that used the retired <code>gfx950_mi355x*.json</code> files, use the corresponding <code>gfx950_mi350x*.json</code> paths. All three configurations describe the MI350X (PCI device ID <code>0x75a0</code>).</p>
-<p>Existing HIP test builds can retain the old paths in <code>CMakeCache.txt</code>. When reconfiguring, pass <code>-U RJ_HIP_TEST_CONFIG</code> if that entry points to the retired single-GPU config, and <code>-U RJ_HIP_TEST_2GPU_CONFIG</code> if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.</p>
+<p>Existing HIP test builds can retain the retired single-GPU path in <code>CMakeCache.txt</code>.
+Reconfigure with <code>-U RJ_HIP_TEST_CONFIG</code> to restore the MI350X default if that
+entry points to a retired file.</p>
 <p><code>system.coherence_domains</code> describes GPU membership for inventory and
 validation. Changing that grouping does not grant peer-memory access or change
 runtime cache maintenance, which is assembled per SoC from the modeled routes.</p>
@@ -2939,12 +2941,9 @@ testing. The four-GPU shape and links are simulator choices; they do not
 describe a physical tray, switch, bandwidth, timing, or peer-memory
 coherence. KFD peer discovery stays off until the routed data and coherence
 paths qualify separately.</p>
-<p>When the selected ROCm compiler parses <code>gfx1250</code>, its HIP runtime advertises
-that target, and its RCCL library exists, the build also produces
-<code>tests/hip_rccl_gfx1250_test</code>. This is a compilation gate for the numerically
-checked CDNA5 rank workload; its runtime payload and data checks need separate
-qualification. The registered daemon RCCL CTests still use the <code>gfx950</code>
-binary and configuration.</p>
+<p>The corpus builds <code>hip_rccl_gfx1250_test</code> for the CDNA5 workload and
+<code>hip_rccl_gfx950_test</code> for its two-GPU daemon cases. See the
+<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md">system CTS build and run instructions</a>.</p>
 <h2 id="gws-wait-budget">GWS wait budget<a class="headerlink" href="#gws-wait-budget" title="Permanent link">&para;</a></h2>
 <p>The compute-unit option <code>gws_wait_limit</code> defaults to 1,000,000 unpaused CU
 steps without instruction progress from the waiting process. Executing an

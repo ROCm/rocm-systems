@@ -2364,16 +2364,16 @@ guest, while rocjitsu supplies the emulated PCI devices and GPU models.</p>
 <p>A VFIO-enabled installation provides the <code>rocjitsu</code> server and the
 <code>run-vfio-guest.py</code> launcher in its binary directory. In a source checkout,
 the launcher lives at <code>scripts/run-vfio-guest.py</code>.
-Check out rocjitsu-test-corpus at <code>ROCJITSU_VFIO_CORPUS_REF</code> from Release CI.
-The links below use that revision. Its actions
+Release CI runs the VFIO system CTS from rocjitsu-test-corpus <code>develop</code>.
+The corpus actions
 build or restore patched QEMU, the guest kernel and the AMDGPU modules, then pack
 the HIP probe, current RCCL rank binary and pinned guest runtime libraries into
 separate initramfs images. The corpus also publishes qualified guest bundles as
 workflow artifacts. For local runs, follow the
-<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/guest/README.md">guest build recipe</a>.
-At this revision, omit <code>--ip-discovery "$IP_DISCOVERY"</code> from the
-<code>build_images.py</code> command. The guest discovers IP blocks over PCI.
-The <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/launchers/rccl_pod_vfio.py">four-node VFIO pod controller</a> uses
+<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md">guest build recipe</a>.
+The guest discovers IP blocks over PCI. If an older recipe passes
+<code>--ip-discovery</code> to <code>build_images.py</code>, omit that argument.
+The <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/launchers/rccl_pod_vfio.py">four-node VFIO pod controller</a> uses
 <code>configs/gfx1250_mi455x_kmd_4node_2gpu_if.json</code> to launch the mixed local
 peer and inter-node NET workload described by that recipe.</p>
 <h2 id="run-the-system-cts">Run the system CTS<a class="headerlink" href="#run-the-system-cts" title="Permanent link">&para;</a></h2>
@@ -2382,15 +2382,18 @@ grant lifetimes and reset ordering. The standalone corpus exercises the
 installed server over VFIO-user, runs real guest drivers, and checks RCCL
 workloads. From the rocjitsu source directory, build the simulator and run
 the public transport checks against its installation. To reproduce a CI run,
-use the corpus revision recorded by its checkout step.</p>
+set <code>VFIO_REF</code> to the commit recorded by <strong>Checkout VFIO system CTS</strong>.
+For a manual workflow run, use the <code>vfio_corpus_ref</code> input. Both default
+to corpus <code>develop</code>. Keep the resolved <code>VFIO_COMMIT</code> for the pod checks.</p>
 <p>The standalone CTS requires the GoogleTest CMake package. On Ubuntu, install
 <code>libgtest-dev</code>. For a separate GoogleTest installation, add its prefix to
 <code>CMAKE_PREFIX_PATH</code>. Rocjitsu does not install its bundled GoogleTest.</p>
-<div class="highlight"><pre><span></span><code><span class="nv">CORPUS</span><span class="o">=</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span>
-<span class="nv">VFIO_REF</span><span class="o">=</span><span class="k">$(</span>awk<span class="w"> </span><span class="s1">'$1 == "ROCJITSU_VFIO_CORPUS_REF:" {print $2}'</span><span class="w"> </span>../../.github/workflows/rocjitsu-corpus-tests.yml<span class="k">)</span>
+<div class="highlight"><pre><span></span><code><span class="nb">set</span><span class="w"> </span>-eu
+<span class="nv">CORPUS</span><span class="o">=</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span>
 git<span class="w"> </span>init<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span>
-git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span><span class="w"> </span>fetch<span class="w"> </span>--depth<span class="o">=</span><span class="m">1</span><span class="w"> </span>https://github.com/ROCm/rocjitsu-test-corpus.git<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">VFIO_REF</span><span class="p">:?</span><span class="si">}</span><span class="s2">"</span>
-git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span><span class="w"> </span>checkout<span class="w"> </span>--detach<span class="w"> </span>FETCH_HEAD
+git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span><span class="w"> </span>fetch<span class="w"> </span>--depth<span class="o">=</span><span class="m">1</span><span class="w"> </span>https://github.com/ROCm/rocjitsu-test-corpus.git<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">VFIO_REF</span><span class="k">:-</span><span class="nv">develop</span><span class="si">}</span><span class="s2">"</span>
+<span class="nv">VFIO_COMMIT</span><span class="o">=</span><span class="k">$(</span>git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span><span class="w"> </span>rev-parse<span class="w"> </span>--verify<span class="w"> </span><span class="s1">'FETCH_HEAD^{commit}'</span><span class="k">)</span>
+git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span><span class="w"> </span>checkout<span class="w"> </span>--detach<span class="w"> </span><span class="s2">"</span><span class="nv">$VFIO_COMMIT</span><span class="s2">"</span>
 <span class="nv">PREFIX</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/build-vfio/install"</span>
 cmake<span class="w"> </span>-S<span class="w"> </span>.<span class="w"> </span>-B<span class="w"> </span>build-vfio<span class="w"> </span>-G<span class="w"> </span>Ninja<span class="w"> </span>-DCMAKE_BUILD_TYPE<span class="o">=</span>Release<span class="w"> </span>-DROCJITSU_ENABLE_VFIO<span class="o">=</span>ON
 cmake<span class="w"> </span>--build<span class="w"> </span>build-vfio
@@ -2400,7 +2403,7 @@ cmake<span class="w"> </span>-S<span class="w"> </span><span class="s2">"</span>
 cmake<span class="w"> </span>--build<span class="w"> </span>build-vfio/cts
 ctest<span class="w"> </span>--test-dir<span class="w"> </span>build-vfio/cts<span class="w"> </span>-LE<span class="w"> </span>workload<span class="w"> </span>--no-tests<span class="o">=</span>error<span class="w"> </span>--output-on-failure
 </code></pre></div>
-<p>The <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/README.md">system CTS guide</a> describes the full corpus command,
+<p>The <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md">system CTS guide</a> describes the full corpus command,
 guest artifact manifest, numerical checks and directed route evidence.</p>
 <h3 id="measuring-vfio-host-overhead">Measuring VFIO host overhead<a class="headerlink" href="#measuring-vfio-host-overhead" title="Permanent link">&para;</a></h3>
 <p>Run the same GART transfer on both revisions with a Release build. It exercises
@@ -2932,9 +2935,8 @@ ip<span class="w"> </span>link<span class="w"> </span><span class="nb">set</span
 when <code>NCCL_SHM_DISABLE=1</code>; creating it in the staging root before the
 <code>devtmpfs</code> mount is insufficient.</p>
 <p>The <code>hip_rccl_gfx1250_test</code> rank binary supports a two-guest TCP bootstrap.
-Build it with
-<code>cmake --build build-vfio --target hip_rccl_gfx1250_test_target</code>, then
-package it with matched <code>librccl</code>, its transitive ELF dependencies, and the
+Build it using the <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md">standalone corpus RCCL recipe</a>.
+Package the rank with matched <code>librccl</code>, its transitive ELF dependencies, and the
 gfx1250 RCCL code object. Rank 0 uses <code>--rank=0 --world-size=2</code> and
 <code>--bootstrap-listen=GUEST_IP:PORT</code>; rank 1 uses <code>--rank=1 --world-size=2</code> and
 <code>--bootstrap-connect=RANK0_GUEST_IP:PORT</code>. Generate a fresh 128-bit
