@@ -506,6 +506,18 @@ std::string codeBaseField(uint64_t code_base) {
 
 } // namespace
 
+std::string_view ldsHazard(const RaceViolation &v) {
+  switch (v.hazard) {
+  case LdsHazard::ReadAfterWrite:
+    return "RAW";
+  case LdsHazard::WriteAfterRead:
+    return "WAR";
+  case LdsHazard::WriteAfterWrite:
+    return "WAW";
+  }
+  return "unknown";
+}
+
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
                                                    const EventRegistry &events, uint64_t access_pc,
                                                    rocjitsu::IsaFamily arch,
@@ -731,13 +743,13 @@ void RaceDetectorPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
 
 void RaceDetectorPlugin::writeReport(uint32_t dispatch, const DispatchReports &reports,
                                      std::string_view space, bool write, int index, int wave,
-                                     int lane, Dim3d workgroup, std::string_view fields,
-                                     std::string_view details) {
+                                     int lane, Dim3d workgroup, std::string_view conflict,
+                                     std::string_view fields, std::string_view details) {
   sink().write(std::format("RACE kernel={} symbol={} dispatch={} type={} access={} reg={} wave={} "
-                           "lane={} wg={},{},{} conflict=unknown{}\n{}END_RACE\n",
+                           "lane={} wg={},{},{} conflict={}{}\n{}END_RACE\n",
                            reports.kernel_name, reports.kernel_symbol, dispatch, space,
                            write ? "write" : "read", index, wave, lane, workgroup.x, workgroup.y,
-                           workgroup.z, fields, details));
+                           workgroup.z, conflict, fields, details));
   ++reports_emitted_;
 }
 
@@ -835,9 +847,12 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     target += std::format(" {}{}", prefix, hazard.reg.index);
   }
   using Dependency = amdgpu::RegisterHazardObservation::Dependency;
-  const auto direction = !hazard.write                                   ? "read-after-write (RAW)"
-                         : hazard.dependency == Dependency::MemoryResult ? "write-after-write (WAW)"
-                                                                         : "write-after-read (WAR)";
+  const std::string_view conflict = !hazard.write                                   ? "RAW"
+                                    : hazard.dependency == Dependency::MemoryResult ? "WAW"
+                                                                                    : "WAR";
+  const auto direction = conflict == "RAW"   ? "read-after-write (RAW)"
+                         : conflict == "WAW" ? "write-after-write (WAW)"
+                                             : "write-after-read (WAR)";
   const auto previous = hazard.dependency == Dependency::GdsSource      ? "GDS source read"
                         : hazard.dependency == Dependency::ExportSource ? "export source read"
                                                                         : "pending register result";
@@ -868,7 +883,7 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     return;
   }
   writeReport(dispatch, reports, space, hazard.write, hazard.reg.index, wave, lane,
-              Dim3d(wg[0], wg[1], wg[2]), fields, description);
+              Dim3d(wg[0], wg[1], wg[2]), conflict, fields, description);
 }
 
 void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint32_t wg_id, uint32_t,
@@ -929,6 +944,7 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
     }
     std::ostringstream oss;
     oss << description.value();
+    const std::string_view hazard = ldsHazard(v);
 
     MarkedInstruction access_mark{*current, v.wave, v.lane};
     util::FailureOr<std::string> trace = formatTrace(
@@ -954,8 +970,11 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
       reports.lds_pcs.insert(pc);
       if (is_new) {
         reports.lds_pcs.insert(conflict_pc);
+        const std::string fields =
+            std::format(" producer_wave={} producer_pc={:#x} consumer_pc={:#x}{}", conflict.wave,
+                        conflict_pc, pc, codeBaseField(code_base));
         writeReport(dispatch_id, reports, "LDS", v.isWrite, v.index, v.wave, v.lane, v.workgroupId,
-                    codeBaseField(code_base), oss.str());
+                    hazard, fields, oss.str());
       } else {
         ++observations_suppressed_;
       }
