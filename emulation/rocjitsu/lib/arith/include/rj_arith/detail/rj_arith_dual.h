@@ -155,6 +155,8 @@ int rj_arith_v_dual_dot2acc_f32_bf16_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // gfx1250 decoded FP64 dual slots. Each operand occupies two VGPRs; only
 // NEG_A/NEG_B (and NEG_C for FMA) are encoded. Guest rounding and denormal
 // controls follow the ordinary FP64 instructions. Stage both slots before writes.
+// ADD uses the RDNA4 numeric model without its FP status:
+// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS.
 int rj_arith_v_dual_add_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,

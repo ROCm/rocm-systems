@@ -799,9 +799,12 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
         0xf0u);
     add("FixupF16ProvisionalNaN", 6, {{0, 0x7e2au}, {1, 0xbc00u}, {2, 0x3c00u}}, {{6, 0xfc00u}},
         0xf0u);
-    // gfx1100, gfx1150, and gfx950 preserve the selected signaling NaN with IEEE mode clear.
+    // gfx1010, gfx1030, gfx1100, gfx1150, and gfx950 preserve the selected signaling NaN with
+    // IEEE mode clear outside Loose.
     add("FixupF16NaNPayload", 6, {{0, 0u}, {1, 0x3c00u}, {2, 0xfc2au}},
-        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna1 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna2 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
                      encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
                      encoding.arch == rocjitsu::IsaFamily::Cdna4
                  ? 0xfc2au
@@ -5064,6 +5067,24 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationEvaluatesAllSixStages) {
           test, {.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
     }
   }
+}
+
+// Only Loose keeps the inherited gfx942 FIXUP model, which quiets the sNaN with IEEE clear.
+TEST(ValuFpModeHelpers, Gfx10FixupF16QuietsSignalingNaNOnlyInLoose) {
+  int checked = 0;
+  for (ArithmeticCase test : adjacent_fp_cases()) {
+    if (test.name != "gfx1010FixupF16NaNPayload" && test.name != "gfx1030FixupF16NaNPayload") {
+      continue;
+    }
+    SCOPED_TRACE(test.name);
+    ASSERT_EQ(test.expected.size(), 1u);
+    expect_arithmetic_case(test,
+                           {.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+    test.expected[0].second = (test.expected[0].second & 0xffff0000u) | 0xfe2au;
+    expect_arithmetic_case(test, {.semantics = amdgpu::ArithmeticSemantics::Loose});
+    ++checked;
+  }
+  EXPECT_EQ(checked, 2);
 }
 
 TEST(ValuFpModeHelpers, Gfx1150InterpolationUsesGuestIeeeModeForSignalingNaNs) {

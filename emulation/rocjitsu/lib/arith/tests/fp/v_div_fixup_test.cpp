@@ -124,6 +124,7 @@ TEST(FpDivFixupF64W64Gfx11, Arithmetic) {
 }
 
 // gfx1100 review observations distinguish IEEE-gated propagation from quieting.
+// RDNA mode 3 reports INVALID for the signaling NaN.
 template <int Width, int Lanes, typename Call> static void check_rdna3_ieee_nan(Call call) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -158,9 +159,9 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_ieee_nan(
         ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | ieee |
                            RJ_ARITH_FP_DX10_CLAMP_OFF,
                        Mask(1) << (Lanes - 1), 0, r.v + 6, r.v, r.v + 2, r.v + 4, &status),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                  RJ_ARITH_SUCCESS);
         r.expect_preserved(before, 0, 0);
-        EXPECT_EQ(status, 0x80000000U);
+        EXPECT_EQ(status, 0x80000000U | RJ_ARITH_EXCEPTION_INVALID);
       }
     }
   }
@@ -383,8 +384,7 @@ TEST(FpDivFixupGfx950, IeeeNanAndStatusQualification) {
   check_gfx950_div_fixup<64, 64>(rj_arith_v_div_fixup_f64_w64_gfx950, status_cases_f64);
 }
 
-// Disputed gfx1100 CLAMP/NaN/OMOD status rules cannot be promised by strict mode.
-TEST(FpDivFixupGfx11, UnsupportedStatusBeforeOperandAccess) {
+TEST(FpDivFixupGfx11, EmptyExecAndInvalidControlsDoNotReadOperands) {
   for (auto call : {rj_arith_v_div_fixup_f32_w32, rj_arith_v_div_fixup_f64_w32}) {
     for (uint64_t fp : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
       for (uint64_t mode :
@@ -392,16 +392,18 @@ TEST(FpDivFixupGfx11, UnsupportedStatusBeforeOperandAccess) {
         uint32_t status = 0x80000000U;
         EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                            RJ_ARITH_FP_DX10_CLAMP_OFF | fp,
-                       1, mode, nullptr, nullptr, nullptr, nullptr, &status),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                       0, mode, nullptr, nullptr, nullptr, nullptr, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | fp, 1,
+                       mode | (1ULL << 30), nullptr, nullptr, nullptr, nullptr, &status),
+                  RJ_ARITH_ERROR_INVALID_FLAGS);
         EXPECT_EQ(status, 0x80000000U);
       }
     }
   }
 }
 
-// Mode 3 rejection is transactional, including empty EXEC. IEEE clear keeps the selected sNaN under
-// OMOD.
+// Raw OMOD suppresses the RDNA3 cause. IEEE clear preserves the selected sNaN.
 TEST(FpDivFixupF16, Rdna3OmodQualification) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -413,9 +415,6 @@ TEST(FpDivFixupF16, Rdna3OmodQualification) {
         r.v[3][lane] = 0x1234;
       }
       const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-      const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                               ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                               : RJ_ARITH_SUCCESS;
       uint32_t status = 0x40;
       for (bool wide : {false, true}) {
         for (uint64_t exec_mask : {0ULL, 1ULL}) {
@@ -425,7 +424,7 @@ TEST(FpDivFixupF16, Rdna3OmodQualification) {
                                                   r.v, r.v + 1, r.v + 2, &status)
                    : rj_arith_v_div_fixup_f16_w32(flags, uint32_t(exec_mask), RJ_ARITH_ALU_OMOD_2,
                                                   r.v + 3, r.v, r.v + 1, r.v + 2, &status);
-          EXPECT_EQ(result, expected);
+          EXPECT_EQ(result, RJ_ARITH_SUCCESS);
           const uint64_t invalid_flags[] = {RJ_ARITH_ALU_OMOD_2 | (1ULL << 30),
                                             RJ_ARITH_ALU_OMOD_2 | RJ_ARITH_DPP8 | RJ_ARITH_DPP16};
           for (uint64_t invalid : invalid_flags) {
@@ -435,7 +434,7 @@ TEST(FpDivFixupF16, Rdna3OmodQualification) {
                                                           r.v + 3, r.v, r.v + 1, r.v + 2, &status),
                       RJ_ARITH_ERROR_INVALID_FLAGS);
           }
-          EXPECT_EQ(r.v[3][0], expected || !exec_mask ? 0x1234u : 0x7c01u);
+          EXPECT_EQ(r.v[3][0], !exec_mask ? 0x1234u : 0x7c01u);
           EXPECT_EQ(status, 0x40u);
         }
       }
@@ -822,4 +821,100 @@ template <int Lanes, typename Call> static void check_omod_overflow_lane(Call ca
 TEST(FpDivFixupF16Gfx11, OmodOverflowLaneKeepsItsOperands) {
   check_omod_overflow_lane<32>(rj_arith_v_div_fixup_f16_w32);
   check_omod_overflow_lane<64>(rj_arith_v_div_fixup_f16_w64);
+}
+
+// Only Loose takes the _gfx942 FIXUP model on gfx10. With IEEE clear it quiets a signaling NaN
+// numerator, and FP16 OMOD keeps a denormal result despite output flushing. Every bit-exact mode
+// returns the RDNA3 result; only mode 3 adds INVALID for the signaling NaN.
+TEST(FpDivFixupGfx10, BitExactModesUseRdnaModel) {
+  using Op32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                       const uint32_t *const *, const uint32_t *const *, uint32_t *);
+  using Op64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                       const uint32_t *const *, const uint32_t *const *, uint32_t *);
+  struct Case {
+    Op32 w32;
+    Op64 w64;
+    uint64_t flags, modifiers;
+    int words;
+    uint32_t a[2], b[2], c[2], loose[2], exact[2], status3;
+  };
+  const Case cases[] = {
+      {rj_arith_v_div_fixup_f16_w32_gfx10,
+       rj_arith_v_div_fixup_f16_w64_gfx10,
+       0,
+       0,
+       1,
+       {0x5a5a0000},
+       {0x5a5a3c00},
+       {0x5a5afc2a},
+       {0x5a5afe2a},
+       {0x5a5afc2a},
+       0x101},
+      {rj_arith_v_div_fixup_f16_w32_gfx10,
+       rj_arith_v_div_fixup_f16_w64_gfx10,
+       RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+       RJ_ARITH_ALU_OMOD_2,
+       1,
+       {0x5a5a83ff},
+       {0x5a5a3c00},
+       {0x5a5a3c00},
+       {0x5a5a07fe},
+       {0x5a5a0000},
+       0x100},
+      {rj_arith_v_div_fixup_f32_w32_gfx10,
+       rj_arith_v_div_fixup_f32_w64_gfx10,
+       0,
+       0,
+       1,
+       {0},
+       {0x3f800000},
+       {0xff80002a},
+       {0xffc0002a},
+       {0xff80002a},
+       0x101},
+      {rj_arith_v_div_fixup_f64_w32_gfx10,
+       rj_arith_v_div_fixup_f64_w64_gfx10,
+       0,
+       0,
+       2,
+       {0, 0},
+       {0, 0x3ff00000},
+       {0x2a, 0xfff00000},
+       {0x2a, 0xfff80000},
+       {0x2a, 0xfff00000},
+       0x101},
+  };
+  constexpr uint64_t modes[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (const Case &c : cases) {
+      for (uint64_t semantics : modes) {
+        for (bool wave64 : {false, true}) {
+          uint32_t x[3][2][64]{}, out[2][64]{};
+          const int lane = wave64 ? 63 : 31;
+          for (int w = 0; w < c.words; ++w) {
+            x[0][w][lane] = c.a[w];
+            x[1][w][lane] = c.b[w];
+            x[2][w][lane] = c.c[w];
+            out[w][lane] = c.a[w] & 0xffff0000;
+          }
+          const uint32_t *a[] = {x[0][0], x[0][1]}, *b[] = {x[1][0], x[1][1]},
+                         *cc[] = {x[2][0], x[2][1]};
+          uint32_t *d[] = {out[0], out[1]};
+          uint32_t status = 0x100;
+          const uint64_t flags = cpu | semantics | c.flags | RJ_ARITH_FP_DX10_CLAMP_OFF;
+          ASSERT_EQ(wave64 ? c.w64(flags, uint64_t(1) << 63, c.modifiers, d, a, b, cc, &status)
+                           : c.w32(flags, uint32_t(1) << 31, c.modifiers, d, a, b, cc, &status),
+                    RJ_ARITH_SUCCESS);
+          const uint32_t *expected = semantics == RJ_ARITH_SEMANTICS_LOOSE ? c.loose : c.exact;
+          for (int w = 0; w < c.words; ++w) {
+            EXPECT_EQ(out[w][lane], expected[w]) << semantics << ' ' << wave64 << ' ' << w;
+          }
+          const bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          EXPECT_EQ(status, report ? c.status3 : 0x100u) << semantics << ' ' << wave64;
+        }
+      }
+    }
+  }
 }

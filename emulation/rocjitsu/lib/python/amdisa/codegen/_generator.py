@@ -1586,17 +1586,22 @@ class CodeGenerator:
         Opcodes executed through the native rj-arith DPP route apply BOUND_CTRL
         even where the profile does not, so their footprint must follow suit.
         """
-        from amdisa.codegen.execute.rj_arith_float import routes_native_dpp
+        from amdisa.codegen.execute.rj_arith_float import (
+            routes_native_division_dpp,
+            routes_native_dpp,
+        )
 
         profile = self.isa_spec.profile
         if getattr(profile, 'dpp_bound_ctrl_applies_to_inactive_sources', False):
             return 'true'
         arch = getattr(self.isa_spec, 'arch_name', '')
+        is_vop3 = getattr(inst_enc, 'enc_name', '').upper().startswith('ENC_VOP3')
         # RDNA SQRT_F32 also passes its encoded route to rj-arith.
         native_ops = [
             inst.opcode
             for inst in getattr(inst_enc, 'insts', ())
             if routes_native_dpp(arch, inst.name)
+            or routes_native_division_dpp(arch, inst.name, is_vop3)
             or (arch.startswith('rdna') and inst.name == 'V_SQRT_F32')
         ]
         return self._opcode_set_condition(native_ops) if native_ops else 'false'
@@ -7352,6 +7357,7 @@ class CodeGenerator:
             gen_float_unary16,
             gen_float_binary32,
             gen_float_binary16,
+            with_division_dpp,
             gen_float_fma32,
             gen_float_fma16,
             gen_float_ternary_selection,
@@ -7436,7 +7442,7 @@ class CodeGenerator:
 
         rj_arith_division = gen_division(ctx)
         if rj_arith_division is not None:
-            return RjArithBody(rj_arith_division)
+            return with_division_dpp(ctx, rj_arith_division)
 
         if result_writer is None:
             for handler in (
@@ -7486,11 +7492,7 @@ class CodeGenerator:
             ):
                 rj_arith_body = handler(ctx)
                 if rj_arith_body is not None:
-                    return (
-                        rj_arith_body
-                        if isinstance(rj_arith_body, RjArithBody)
-                        else RjArithBody(rj_arith_body)
-                    )
+                    return with_division_dpp(ctx, rj_arith_body)
 
         from amdisa.codegen.execute.scalar_state import gen_scalar_state
 

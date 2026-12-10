@@ -44,29 +44,32 @@ namespace {
 // Check decoded bindings against independently tested scalar FRACT entry points.
 // Guest controls are assembled here rather than using the VM's flag translator.
 uint64_t reference(uint64_t bits, bool wide, const Wavefront &wave, unsigned omod, bool clamp,
-                   bool sdwa) {
+                   bool sdwa, uint32_t *rdna_status) {
   const auto arch = wave.cu().arch();
   const bool modern = arch == rocjitsu::IsaFamily::Cdna5;
   const bool gfx950 = arch == rocjitsu::IsaFamily::Cdna4;
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna3;
   const unsigned denorm = wide ? wave.fp_denorm_mode_f16_f64() : wave.fp_denorm_mode_f32();
   const unsigned rounding = wide ? wave.fp_round_mode_f16_f64() : wave.fp_round_mode_f32();
-  uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24);
+  uint64_t flags = (rdna_status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                : RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
+                   (uint64_t(rounding) << 24);
   flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
   flags |= !modern && !wave.dx10_clamp() ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
-  const auto call = wide     ? modern   ? rj_arith_v_fract_f64_w32_gfx12
-                               : gfx950 ? rj_arith_v_fract_f64_w32_gfx950
-                               : cdna   ? rj_arith_v_fract_f64_w32_gfx942
-                                        : rj_arith_v_fract_f64_w32_gfx908
+  const auto call = wide     ? rdna_status ? rj_arith_v_fract_f64_w32_gfx10
+                               : modern    ? rj_arith_v_fract_f64_w32_gfx1250
+                               : gfx950    ? rj_arith_v_fract_f64_w32_gfx950
+                               : cdna      ? rj_arith_v_fract_f64_w32_gfx942
+                                           : rj_arith_v_fract_f64_w32_gfx908
                     : modern ? rj_arith_v_fract_f32_w32_gfx12
                     : gfx950 ? rj_arith_v_fract_f32_w32_gfx950
                     : cdna   ? rj_arith_v_fract_f32_w32_gfx942
                              : rj_arith_v_fract_f32_w32_gfx908;
   const uint64_t modifiers = uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 |
                              (clamp ? RJ_ARITH_ALU_CLAMP : 0) | (sdwa ? RJ_ARITH_ALU_SDWA : 0);
-  return rocjitsu::test::evaluate_unary32(call, flags, modifiers, bits);
+  return rocjitsu::test::evaluate_unary32(call, flags, modifiers, bits, rdna_status);
 }
 
 // Check inherited fractional parts, directed rounding, output controls and routed operand forms.
@@ -177,7 +180,12 @@ TEST(FractionalPart, Bindings) {
       if ((cdna && !cdna5_family && lanes == 32) || (cdna5_family && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        const bool fp_status = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+        if (fp_status && cdna) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -200,6 +208,9 @@ TEST(FractionalPart, Bindings) {
         const auto base = wave->vgpr_alloc().base;
         for (int width : {32, 64}) {
           const bool wide = width == 64;
+          if (fp_status && !wide) {
+            continue; // Only FP64 FRACT reports FP status.
+          }
           auto input = raw;
           for (int lane = 0; lane < int(std::size(special32)); ++lane) {
             input[lane] = wide ? special64[lane] : special32[lane];
@@ -266,7 +277,9 @@ TEST(FractionalPart, Bindings) {
                   decode_valid(dpp && wide ? *wide_decoder : *decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              uint32_t expected_status = 0x100;
+              const bool reports =
+                  wide && !cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
               for (int lane = 0; lane < lanes; ++lane) {
                 uint64_t expected = 0;
                 for (int word = 0; word < (wide ? 2 : 1); ++word) {
@@ -274,7 +287,10 @@ TEST(FractionalPart, Bindings) {
                   const uint32_t old = reg < 2 ? uint32_t(input[lane] >> (reg * 32)) : 0xdeadbeef;
                   expected |= uint64_t(old) << (word * 32);
                 }
-                if ((exec_mask >> lane & 1) && !suppressed) {
+                const bool writes = (exec_mask >> lane & 1) && !suppressed;
+                // In the native DPP bridge the test-only VGPR write mask restricts
+                // retirement. All active DPP destinations participate in arithmetic.
+                if (writes || (reports && dpp && !suppressed)) {
                   const int source_lane = dpp ? (wide ? (lane & ~15) + 1 : lane ^ 1) : lane;
                   uint64_t bits = sample.form == Form::Scalar
                                       ? (wide ? 0x3ff8000000000000ULL : 0x3fc00000ULL)
@@ -286,9 +302,12 @@ TEST(FractionalPart, Bindings) {
                     bits &= wide ? 0x7fffffffffffffffULL : 0x7fffffffULL;
                     bits ^= wide ? 0x8000000000000000ULL : 0x80000000ULL;
                   }
-                  const auto value = reference(bits, wide, *wave, sample.modifiers ? 3 : 0,
-                                               sample.modifiers == 2, sdwa);
-                  expected = sdwa ? (expected & 0xffff) | (uint32_t(value) << 16) : value;
+                  const auto value =
+                      reference(bits, wide, *wave, sample.modifiers ? 3 : 0, sample.modifiers == 2,
+                                sdwa, reports ? &expected_status : nullptr);
+                  if (writes) {
+                    expected = sdwa ? (expected & 0xffff) | (uint32_t(value) << 16) : value;
+                  }
                 }
                 for (int word = 0; word < (wide ? 2 : 1); ++word) {
                   EXPECT_EQ(cu->read_vgpr(base + aliasing_offset + word, lane),
@@ -296,6 +315,7 @@ TEST(FractionalPart, Bindings) {
                       << "lane=" << lane << " word=" << word;
                 }
               }
+              EXPECT_EQ(wave->trapsts(), expected_status);
             }
           }
         }
