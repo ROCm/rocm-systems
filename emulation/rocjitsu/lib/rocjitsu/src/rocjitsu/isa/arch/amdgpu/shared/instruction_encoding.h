@@ -227,17 +227,18 @@ constexpr std::array<uint8_t, 4> shader_export_sources(const Encoding &inst) {
 
 class Gfx10ShaderExportOperands {
 public:
+  static constexpr uint8_t kNull = 9;
   uint8_t target, enabled;
   bool compressed;
   std::array<uint8_t, 4> sources;
 
   bool valid() const {
-    return (target <= 9 || (target >= 12 && target <= 16) || target == 20 || target >= 32) &&
+    return (target <= kNull || (target >= 12 && target <= 16) || target == 20 || target >= 32) &&
            (!compressed || !((enabled ^ (enabled >> 1)) & 5u));
   }
 
   template <typename Visit> void for_each_source(uint32_t allocation, Visit visit) const {
-    if (target == 9) {
+    if (target == kNull) {
       return;
     }
     for (unsigned channel = 0; channel < 4; channel += compressed ? 2 : 1) {
@@ -257,6 +258,16 @@ public:
   bool done;
   bool row_from_m0;
   std::array<uint8_t, 4> sources;
+
+  /// GFX10 compressed exports read RG from VSRC0 and BA from VSRC1.
+  template <typename Encoding> static ShaderExportOperands decode_gfx10(const Encoding &inst) {
+    uint8_t components = inst.tgt == Gfx10ShaderExportOperands::kNull ? 0 : inst.en;
+    if (inst.compr) {
+      components = (components & 1u) | ((components >> 1u) & 2u);
+    }
+    return {static_cast<uint8_t>(inst.tgt), components, bool(inst.done), false,
+            shader_export_sources(inst)};
+  }
 
   /// Decode the shared GFX11 EXP and GFX12 VEXPORT operand layout.
   template <typename Encoding> static ShaderExportOperands decode(const Encoding &inst) {

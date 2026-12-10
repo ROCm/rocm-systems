@@ -20,6 +20,7 @@ if(PROJECT_IS_TOP_LEVEL)
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=${googletest_SOURCE_DIR}"
             "-DFETCHCONTENT_SOURCE_DIR_FLATBUFFERS=${flatbuffers_SOURCE_DIR}"
+            "-DFETCHCONTENT_SOURCE_DIR_RJ_ZSTD=${rj_zstd_SOURCE_DIR}"
             "-DFETCHCONTENT_BASE_DIR=${rj_subproject_binary_dir}/third_party"
     )
     set_tests_properties(
@@ -112,7 +113,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DGOOGLETEST_SOURCE_DIR=${googletest_SOURCE_DIR}"
-            "-DFLATBUFFERS_SOURCE_DIR=${flatbuffers_SOURCE_DIR}" -P
+            "-DFLATBUFFERS_SOURCE_DIR=${flatbuffers_SOURCE_DIR}"
+            "-DRJ_ZSTD_SOURCE_DIR=${rj_zstd_SOURCE_DIR}" -P
             ${CMAKE_CURRENT_SOURCE_DIR}/check_hip_toolchain_failure.cmake
     )
 endif()
@@ -3033,6 +3035,122 @@ target_link_libraries(
 rj_configure_target(rj_log_test WARNINGS)
 rj_add_gtest_tests(rj_log_test)
 
+function(rj_add_waitcheck_c_test target library name)
+    add_executable(${target} analysis/waitcheck_c_header_test.c)
+    target_link_libraries(${target} PRIVATE ${library})
+    rj_configure_target(${target} PRIVATE_INCLUDES WARNINGS)
+    rj_add_test(NAME ${name} COMMAND ${target} LABELS waitcheck)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The SDK compiler can force RUNPATH, which LD_LIBRARY_PATH overrides.
+        set_tests_properties(
+            ${name}
+            PROPERTIES
+                ENVIRONMENT_MODIFICATION
+                    "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:${library}>"
+        )
+    endif()
+endfunction()
+
+rj_add_waitcheck_c_test(waitcheck_c_header_test rocjitsu_waitcheck RjWaitcheck.CHeader)
+rj_add_waitcheck_c_test(waitcheck_main_c_header_test rocjitsu_shared RjWaitcheck.MainCHeader)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(waitcheck_dlopen_test analysis/waitcheck_dlopen_test.cpp)
+    target_link_libraries(
+        waitcheck_dlopen_test
+        PRIVATE ${CMAKE_DL_LIBS} Threads::Threads GTest::gtest_main
+    )
+    rj_add_test_path(waitcheck_dlopen_test ROCJITSU_WAITCHECK_LIBRARY_PATH
+        "$<TARGET_FILE:rocjitsu_waitcheck>"
+    )
+    add_dependencies(waitcheck_dlopen_test rocjitsu_waitcheck)
+    rj_configure_target(waitcheck_dlopen_test PRIVATE_INCLUDES WARNINGS)
+    rj_add_test(
+        NAME RjWaitcheck.DlopenUnload
+        COMMAND waitcheck_dlopen_test
+        ENVIRONMENT
+            "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1"
+            "LSAN_OPTIONS=exitcode=23"
+        LABELS waitcheck
+    )
+endif()
+add_executable(waitcheck_c_api_test analysis/waitcheck_c_api_test.cpp)
+target_link_libraries(
+    waitcheck_c_api_test
+    PRIVATE rocjitsu_waitcheck util simdojo_headers GTest::gtest_main
+)
+rj_configure_target(waitcheck_c_api_test PRIVATE_INCLUDES WARNINGS)
+# The installed API tests share a prefix with the standalone checker.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    _rj_path_from_installed_test_bin(_waitcheck_lib "${CMAKE_INSTALL_LIBDIR}"
+        "$<TARGET_SONAME_FILE_NAME:rocjitsu_waitcheck>"
+    )
+    cmake_path(GET _waitcheck_lib PARENT_PATH _waitcheck_rpath)
+    if(NOT IS_ABSOLUTE "${_waitcheck_rpath}")
+        set(_waitcheck_rpath "$ORIGIN/${_waitcheck_rpath}")
+    endif()
+    set_target_properties(
+        waitcheck_c_api_test
+        PROPERTIES INSTALL_RPATH "${_waitcheck_rpath}"
+    )
+    target_link_options(
+        waitcheck_c_api_test
+        PRIVATE "LINKER:--disable-new-dtags"
+    )
+endif()
+rj_add_gtest_tests(waitcheck_c_api_test)
+
+add_executable(rj_waitcheck_smoke_test tools/rj_waitcheck_smoke_test.cpp)
+target_link_libraries(
+    rj_waitcheck_smoke_test
+    PRIVATE GTest::gtest ZLIB::ZLIB zstd::libzstd
+)
+rj_configure_target(rj_waitcheck_smoke_test PRIVATE_INCLUDES WARNINGS)
+add_dependencies(rj_waitcheck_smoke_test rj_waitcheck)
+if(RJ_INSTALL_TESTS)
+    rj_install_test_target(rj_waitcheck_smoke_test)
+endif()
+rj_add_test(
+    NAME "RjWaitcheck.Smoke"
+    COMMAND $<TARGET_FILE:rj_waitcheck_smoke_test> $<TARGET_FILE:rj_waitcheck>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    INSTALL_COMMAND
+        "bin/rj_waitcheck_smoke_test"
+        "\${RJ_INSTALLED_BINDIR}/rj_waitcheck"
+)
+
+if(HAS_DEVICE_KERNELS)
+    rj_add_test_path(rj_waitcheck_smoke_test KERNEL_DIR "${KERNEL_OUTPUT_DIR}")
+    add_dependencies(
+        rj_waitcheck_smoke_test
+        kernel_vector_add_gfx942
+        kernel_vector_add_gfx1100
+        kernel_waitcheck_missing_wait_gfx942
+        kernel_waitcheck_missing_wait_gfx1100
+    )
+endif()
+
+add_executable(
+    waitcheck_object_test
+    analysis/waitcheck_test.cpp
+    analysis/waitcheck_gfx10_plus_test.cpp
+    analysis/waitcheck_cdna5_test.cpp
+)
+target_include_directories(
+    waitcheck_object_test
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(
+    waitcheck_object_test
+    PRIVATE
+        rocjitsu_waitcheck_internal
+        rocjitsu_dbt_internal
+        rocjitsu_amdgpu_isa_model_registry
+        GTest::gtest_main
+)
+rj_configure_target(waitcheck_object_test PRIVATE_INCLUDES WARNINGS)
+rj_add_gtest_tests(waitcheck_object_test)
+
 add_executable(waitcheck_stream_test analysis/waitcheck_stream_test.cpp)
 target_link_libraries(
     waitcheck_stream_test
@@ -3043,6 +3161,15 @@ target_link_libraries(
 )
 rj_configure_target(waitcheck_stream_test WARNINGS)
 rj_add_gtest_tests(waitcheck_stream_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"waitcheck_c_api_test.cmake\")\n"
+        "include(\"waitcheck_target_test.cmake\")\n"
+        "include(\"waitcheck_object_test.cmake\")\n"
+        "include(\"waitcheck_stream_test.cmake\")\n"
+    )
+endif()
 if(CMAKE_NM AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(
         NAME WaitcheckStream.SymbolBoundary

@@ -12580,6 +12580,14 @@ class CodeGenerator:
                             access_conditions.append(
                                 'modifiers.gfx10_export = amdgpu::Gfx10ShaderExportOperands{uint8_t(inst_.tgt), uint8_t(inst_.en), bool(inst_.compr), amdgpu::shader_export_sources(inst_)};'
                             )
+                            public_members.append(
+                                cgen.Line(
+                                    'bool tracks_explicit_source(uint8_t index) const override {\n'
+                                    '  const auto operands = amdgpu::ShaderExportOperands::decode_gfx10(inst_);\n'
+                                    '  return index >= operands.sources.size() || operands.channel_enabled(index);\n'
+                                    '}'
+                                )
+                            )
                         if (
                             self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
                             and inst_sem.semantic_class == 'export'
@@ -14779,6 +14787,7 @@ class CodeGenerator:
                         'vector_cmp',
                         'vector_cndmask',
                         'vector_add_co',
+                        'pk_ternary_f32',
                         'mfma',
                     )
                     direct_memory = _mem_sem and _mem_sem.semantic_class in (

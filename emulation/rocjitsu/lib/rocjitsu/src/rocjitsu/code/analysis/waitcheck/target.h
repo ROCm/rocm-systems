@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/register_set.h"
 #include "util/result.h"
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -60,7 +61,7 @@ wait_expression(WaitCounterKind counter, uint32_t required_count, rocjitsu::IsaF
        << (counter == WaitCounterKind::VmVsrc ? "depctr_vm_vsrc(" : "depctr_va_vdst(")
        << required_count << ")";
   } else {
-    os << "s_wait_" << amdgpu::wait_counter_name(counter) << " <= " << required_count;
+    os << "s_wait_" << amdgpu::wait_counter_name(counter) << ' ' << required_count;
   }
   return os.str();
 }
@@ -94,6 +95,11 @@ enum class WaitEventKind {
   ExportPosition,
   ExportPrimitive,
   ExportDualSourceBlend,
+  Gfx10ScalarSource,
+  ValuCore,
+  ValuDp,
+  ValuMatrix,
+  ValuTrans,
   Count,
 };
 
@@ -105,6 +111,8 @@ enum class TrackedRegisterSource {
   Defs,
   Uses,
   VectorUses,
+  VectorDefs,
+  StoreDataUses,
 };
 
 struct ClassifiedEvent {
@@ -134,6 +142,28 @@ struct ClassifiedEvent {
   bool check_counter_parity_order = false;
   // May use ordinary VMEM writeback while keeping the sample's counter order.
   bool point_sample_accel = false;
+  // An allocation-dependent issue can produce a result without guaranteeing
+  // a younger position for older events on every path.
+  bool conditional_issue = false;
+
+  // An operandless cache operation may apply to the entire wave. Keep the
+  // issue position and all dependencies except its implicit EXEC read.
+  void assume_gfx101x_scalar_invalidations(const Instruction &inst);
+
+  [[nodiscard]] bool requires_expert_scheduling() const {
+    return (counter == WaitCounterKind::VmVsrc && kind != WaitEventKind::Gfx10ScalarSource) ||
+           counter == WaitCounterKind::VaVdst;
+  }
+};
+
+// Physical operand starts of a dense WMMA using eight VGPRs per tuple.
+// An unknown destination cannot establish an independent WMMA issue.
+struct DenseWmmaOperands {
+  uint16_t destination = UINT16_MAX;
+  std::array<uint16_t, 3> sources{UINT16_MAX, UINT16_MAX, UINT16_MAX};
+
+  [[nodiscard]] bool independent(const DenseWmmaOperands &other) const;
+  bool operator==(const DenseWmmaOperands &) const = default;
 };
 
 // ISA classification and wait-field decoding have no pending-state or CFG
@@ -141,11 +171,51 @@ struct ClassifiedEvent {
 // Each fallible entry point independently rejects unsupported architectures.
 // Successful empty optionals/vectors represent absent counters, waits, or events.
 struct WaitcheckTarget : WaitCounterPolicy {
+  [[nodiscard]] static uint8_t legacy_scratch_halves(const Operand *operand);
+
   [[nodiscard]] static std::optional<RegisterRef> register_operand(const Operand &operand,
                                                                    rocjitsu::IsaFamily arch);
 
   [[nodiscard]] static util::FailureOr<std::optional<WaitFields>>
   embedded_wait_fields(const Instruction &inst, rocjitsu::IsaFamily arch);
+
+  [[nodiscard]] static bool releases_gfx10_scalar_sources(const Instruction &inst,
+                                                          rocjitsu::IsaFamily arch);
+  [[nodiscard]] static std::optional<ClassifiedEvent> gfx10_scalar_source(const Instruction &inst,
+                                                                          rocjitsu::IsaFamily arch);
+  [[nodiscard]] static std::optional<WaitEventKind> expert_valu_kind(const Instruction &inst,
+                                                                     rocjitsu::IsaFamily arch);
+  [[nodiscard]] static bool expert_valu_issues_without_active_lanes(const Instruction &inst,
+                                                                    const RegisterSet &defs,
+                                                                    rocjitsu::IsaFamily arch,
+                                                                    uint32_t wave_size);
+  // Whether one VA_VDST position of this issue must retire after every older VALU.
+  [[nodiscard]] static bool ordered_xdl(const Instruction &inst, WaitEventKind kind,
+                                        rj_code_target_id_t target, uint32_t wave_size);
+  [[nodiscard]] static DenseWmmaOperands dense_wmma_operands(const Instruction &inst,
+                                                             uint8_t vgpr_msb, uint32_t allocated);
+  // An ordered WMMA extends its progress guarantee to older VALUs.
+  // Core events already count every younger core position in their FIFO.
+  [[nodiscard]] static constexpr bool inherits_wmma_window(WaitEventKind kind) {
+    return kind == WaitEventKind::ValuTrans || kind == WaitEventKind::ValuDp;
+  }
+  // The longest documented WMMA-to-VALU overlap window across CDNA5 targets.
+  [[nodiscard]] static uint8_t
+  wmma_valu_wait_states(const Instruction &inst, rocjitsu::IsaFamily arch,
+                        rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID);
+  // While the WMMA remains pending, so do its younger matrix positions
+  // and any younger core positions beyond its overlap window. These count
+  // separately from the WMMA's own VA_VDST position.
+  [[nodiscard]] static constexpr uint64_t wmma_core_wait_bound(uint64_t younger_core,
+                                                               uint8_t window) {
+    return window && younger_core > window ? younger_core - window : 0;
+  }
+  // A direct SALU read of this wave32 gfx1250 core result proves delivery.
+  [[nodiscard]] static std::optional<uint8_t> core_scalar_result(const Instruction &inst,
+                                                                 uint32_t allocated_sgprs);
+  [[nodiscard]] static bool consumes_core_scalar_result(const Instruction &inst,
+                                                        std::optional<uint8_t> &result);
+  [[nodiscard]] static bool checks_scalar_source(WaitEventKind kind, const Instruction &inst);
 
   [[nodiscard]] static bool vm_vsrc_event_implied_by_wait(WaitEventKind kind,
                                                           WaitCounterKind counter);
@@ -153,7 +223,17 @@ struct WaitcheckTarget : WaitCounterPolicy {
   [[nodiscard]] static std::optional<WaitEventKind>
   normalized_hardware_event_kind(WaitCounterKind counter, WaitEventKind kind, WaitcntModel model);
 
+  // Completion order is independent from register writeback order.
+  [[nodiscard]] static std::optional<uint32_t>
+  completion_order_kind(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch);
+
+  [[nodiscard]] static bool flat_issues_both_counters(rocjitsu::IsaFamily arch);
+
+  [[nodiscard]] static uint32_t issue_units(const Instruction &inst, const ClassifiedEvent &event,
+                                            rocjitsu::IsaFamily arch);
+
   [[nodiscard]] static bool is_xcnt_vmem_kind(WaitEventKind kind);
+  [[nodiscard]] static bool is_async_transfer_kind(WaitEventKind kind);
 
   [[nodiscard]] static bool is_xcnt_drain(const Instruction &inst);
 
@@ -181,6 +261,8 @@ struct WaitcheckTarget : WaitCounterPolicy {
 
   [[nodiscard]] static bool uses_ds_wait_counter(const Instruction &inst);
 
+  [[nodiscard]] static bool is_scalar_prefetch(const Instruction &inst);
+
   [[nodiscard]] static bool is_async_lds_load(const Instruction &inst);
 
   [[nodiscard]] static bool is_async_lds_store(const Instruction &inst);
@@ -196,6 +278,10 @@ struct WaitcheckTarget : WaitCounterPolicy {
   [[nodiscard]] static util::Result classify_events_into(const Instruction &inst,
                                                          rocjitsu::IsaFamily arch,
                                                          std::vector<ClassifiedEvent> &events);
+
+private:
+  static util::Result classify_memory_events_into(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                                  std::vector<ClassifiedEvent> &events);
 };
 
 } // namespace waitcheck_detail
