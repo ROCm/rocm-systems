@@ -24,6 +24,11 @@ on:
           - gpt-oss-120b-training
           - llama-3.1-405b-maxtext
           - deepseek-r1-sglang-disagg
+        # Correctness workloads are deliberately absent. This sweep varies only the
+        # BASELINE and hands every leg the same candidate, which is the point for an
+        # A/B ratio and meaningless for a verdict: each leg would test the identical
+        # build under a different release label. Add one back once a leg can fetch its
+        # selected release as the candidate.
         default: 'llama-3.1-70b-training'
       nodes:
         description: 'Number of SLURM nodes to allocate'
