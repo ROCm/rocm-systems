@@ -262,10 +262,38 @@ TEST(rocrtstFunc, MemoryBatchCopy_Broadcast) {
   RunCustomTestEpilog(&bc);
 }
 
+TEST(rocrtstFunc, MemoryBatchCopy_Broadcast_ShaderBlit) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.BroadcastShaderBlitTest();
+  RunCustomTestEpilog(&bc);
+}
+
 TEST(rocrtstFunc, MemoryBatchCopy_Swap) {
   MemoryAsyncBatchCopy bc;
   if (!RunCustomTestProlog(&bc)) return;
   bc.SwapTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_SwapWaitProfiling) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.SwapWaitProfilingTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_SwapWaitGatesUngatedSwap) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.SwapWaitGatesUngatedSwapTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_BroadcastEarlyRelease) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.BroadcastEarlyReleaseTest();
   RunCustomTestEpilog(&bc);
 }
 
@@ -301,6 +329,20 @@ TEST(rocrtstFunc, MemoryBatchCopy_Negative) {
   MemoryAsyncBatchCopy bc;
   if (!RunCustomTestProlog(&bc)) return;
   bc.NegativeTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_WaitMaskUnencodable) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.WaitMaskUnencodableTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Gated_Engine_Count) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.GatedBatchEngineCountTest();
   RunCustomTestEpilog(&bc);
 }
 
