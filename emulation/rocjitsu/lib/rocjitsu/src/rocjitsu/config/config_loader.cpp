@@ -1449,6 +1449,13 @@ util::FailureOr<TopologyBuildResult> build_topology(
     root->collect_components(all);
     auto *soc = dynamic_cast<SoC *>(root);
 
+    // Register every shader engine's compute units once, wherever the topology
+    // places the engine, before an XCD or SPI captures them.
+    for (auto *c : all) {
+      if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(c)) {
+        add_shader_engine_compute_units(*se);
+      }
+    }
     for (auto *c : all) {
       if (auto *xcd = dynamic_cast<amdgpu::Xcd *>(c)) {
         result.xcds.push_back(xcd);
@@ -1464,7 +1471,6 @@ util::FailureOr<TopologyBuildResult> build_topology(
             xcd_l2 = l2;
           } else if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(ch.get())) {
             xcd->add_shader_engine(se);
-            add_shader_engine_compute_units(*se);
           }
         }
         // Register the XCD's L2 with its CP so SDMA cache maintenance
@@ -1488,10 +1494,6 @@ util::FailureOr<TopologyBuildResult> build_topology(
           return util::Result::failure();
         }
       }
-    }
-    // A shader engine at the root has no XCD to register its compute units.
-    if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(root)) {
-      add_shader_engine_compute_units(*se);
     }
     result.num_xcds = static_cast<uint32_t>(result.xcds.size());
     if (soc && !soc->set_memory(mem)) {

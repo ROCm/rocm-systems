@@ -2441,28 +2441,48 @@ TEST(RdnaDispatchTest, NestedXcdProcessorsRegisterOnlyTheirOwnShaderEngines) {
   }
 }
 
-TEST(RdnaDispatchTest, RootShaderEngineRunsCuAndWgpModeWorkgroups) {
+TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdRunsCuAndWgpModeWorkgroups) {
   using namespace rocjitsu::amdhsa;
-  for (const bool wgp_mode : {false, true}) {
+  // The shader engine is the root, or sits in a composite with the memory and
+  // L2 while holding its own command processor and two direct compute units.
+  constexpr std::string_view kRootShaderEngine = R"({
+    "config_version": 1,
+    "max_ticks": 10000, "num_threads": 1, "vm": {"arch": "rdna4"},
+    "topology": {"root": {"name": "se", "type": "shader_engine", "children": [
+      {"name": "vram", "type": "gpu_memory"},
+      {"name": "l2", "type": "l2_cache"},
+      {"name": "cp", "type": "command_processor"},
+      {"name": "wgp0", "type": "wgp", "children": [
+        {"name": "cu[0:2]", "type": "compute_unit"}
+      ]}
+    ]}, "links": []}
+  })";
+  constexpr std::string_view kWrappedShaderEngine = R"({
+    "config_version": 1,
+    "max_ticks": 10000, "num_threads": 1, "vm": {"arch": "rdna4"},
+    "topology": {"root": {"name": "gpu", "type": "composite", "children": [
+      {"name": "vram", "type": "gpu_memory"},
+      {"name": "l2", "type": "l2_cache"},
+      {"name": "se", "type": "shader_engine", "children": [
+        {"name": "cp", "type": "command_processor"},
+        {"name": "cu[0:2]", "type": "compute_unit"}
+      ]}
+    ]}, "links": []}
+  })";
+  for (const unsigned variant : {0u, 1u, 2u, 3u}) {
+    const bool wrapped = (variant & 2u) != 0;
+    const bool wgp_mode = (variant & 1u) != 0;
+    SCOPED_TRACE(wrapped);
     SCOPED_TRACE(wgp_mode);
     config::LoadedConfig loaded;
-    ASSERT_TRUE(test::load_valid_config_from_string(R"({
-      "config_version": 1,
-      "max_ticks": 10000, "num_threads": 1, "vm": {"arch": "rdna4"},
-      "topology": {"root": {"name": "se", "type": "shader_engine", "children": [
-        {"name": "vram", "type": "gpu_memory"},
-        {"name": "l2", "type": "l2_cache"},
-        {"name": "cp", "type": "command_processor"},
-        {"name": "wgp0", "type": "wgp", "children": [
-          {"name": "cu[0:2]", "type": "compute_unit"}
-        ]}
-      ]}, "links": []}
-    })",
-                                                    loaded));
-    auto *se = dynamic_cast<amdgpu::ShaderEngine *>(loaded.build_result.root.get());
+    ASSERT_TRUE(test::load_valid_config_from_string(
+        std::string(wrapped ? kWrappedShaderEngine : kRootShaderEngine), loaded));
+    auto *root = dynamic_cast<simdojo::CompositeComponent *>(loaded.build_result.root.get());
+    ASSERT_NE(root, nullptr);
+    auto *se = dynamic_cast<amdgpu::ShaderEngine *>(wrapped ? root->find_child("se") : root);
     ASSERT_NE(se, nullptr);
     auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(se->find_child("cp"));
-    auto *l2 = dynamic_cast<amdgpu::L2Cache *>(se->find_child("l2"));
+    auto *l2 = dynamic_cast<amdgpu::L2Cache *>(root->find_child("l2"));
     ASSERT_NE(cp, nullptr);
     ASSERT_NE(l2, nullptr);
     ASSERT_EQ(se->num_compute_units(), 2u);
