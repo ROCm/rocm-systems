@@ -1975,8 +1975,11 @@ class CdnaProfile(_AmdgpuProfileBase):
 
     @property
     def dpp_masks_carry(self) -> bool:
-        # MI210, MI300A and MI350X write 0 to the VCC bits of carry-out DPP
-        # lanes disabled by ROW_MASK/BANK_MASK, whatever VCC held before.
+        # CDNA1-4 compute carry on EXEC (execute_carry32 MaskCarry=false).
+        # MI210, MI300A and MI350X then write 0 to the VCC bit of every DPP
+        # lane that ROW_MASK/BANK_MASK disables or whose source is out of
+        # range or outside EXEC with BOUND_CTRL=0, whatever VCC held before.
+        # Only CDNA1 keeps the old bits for suppressed sources.
         return True
 
     @property

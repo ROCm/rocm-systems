@@ -724,9 +724,11 @@ inline void execute_mad64_nc(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
       });
 }
 
-// gfx11/gfx12 mask carry with the vector destination. Legacy CDNA carry uses
-// EXEC; the decoder separately preserves source-suppressed bits. Sources use
-// EXEC.
+// gfx11/gfx12 mask carry with the vector destination. CDNA1-4 and RDNA1/2
+// compute carry on EXEC (MaskCarry=false); the generated DPP commit then
+// clears the row/bank-masked and source-suppressed bits on CDNA2-4
+// (dpp_masks_carry) and keeps the old bits for suppressed sources on CDNA1
+// and RDNA1/2. Sources use EXEC.
 template <bool WithCarry, bool MaskCarry = true, typename Wave32, typename Wave64, typename Commit>
 inline void execute_carry32(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint64_t flags,
                             uint64_t modifiers, const Operand &destination, const Operand &source_a,
