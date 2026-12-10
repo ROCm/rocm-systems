@@ -252,6 +252,14 @@ public:
   ///          or insufficient register space.
   /// @note With a per-SIMD VGPR file (simd_vgpr_capacity()), the first idle
   ///       slot whose SIMD's file has room for @p num_vgprs is taken.
+  /// @note With shader-engine scratch IDs (takes_shader_engine_scratch_ids())
+  ///       and a finite @p scratch_wave_limit_per_se, the wavefront still
+  ///       takes one of this CU's first scratch_slots_per_cu() slots, so a CU
+  ///       hosts at most that many of the dispatch's wavefronts at once, but
+  ///       its scratch scoreboard ID no longer depends on the slot: it is the
+  ///       lowest ID below the limit that no live wavefront of the shader
+  ///       engine holds. Returns nullptr if every such ID is held. Callers
+  ///       must hold no CU's wave-state lock (see shader_engine_scratch_ids()).
   Wavefront *dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t num_sgprs, uint32_t num_vgprs,
                          uint32_t wave_size = 0, uint32_t scratch_wave_limit_per_se = UINT32_MAX);
 
@@ -260,6 +268,9 @@ public:
   /// owns any partial reservation and must release it if placement fails.
   /// @note With a per-SIMD VGPR file (simd_vgpr_capacity()), each wave takes the
   ///       first idle slot whose SIMD's file has room for @p num_vgprs.
+  /// @note With shader-engine scratch IDs, each wave takes the lowest free ID
+  ///       as dispatch_wf() describes, and reservation stops when none is
+  ///       free. Callers must hold no CU's wave-state lock.
   [[nodiscard]] size_t dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
                                     uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
                                     uint32_t scratch_wave_limit_per_se);
@@ -274,9 +285,21 @@ public:
                             uint32_t num_vgprs, uint32_t wave_size = 0);
 
   /// @brief Restore a wave into its recorded slot and optional physical SGPR/VGPR block.
+  /// @param shader_engine_scratch_id The shader-engine scratch ID the wave
+  ///        holds (takes_shader_engine_scratch_ids()), set as its scratch
+  ///        scoreboard ID before the wave is announced; std::nullopt gives the
+  ///        slot's fixed ID. The wave holds the ID until it halts.
+  /// @returns nullptr, besides the cases of the overload above, when
+  ///          @p shader_engine_scratch_id is given and this CU does not take
+  ///          shader-engine scratch IDs, the ID is not below
+  ///          ShaderEngineScratchOperations::waves_per_se, or a live wavefront
+  ///          of the shader engine holds it.
+  /// @note With @p shader_engine_scratch_id, callers must hold no CU's
+  ///       wave-state lock (see shader_engine_scratch_ids()).
   Wavefront *dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint64_t pc, uint32_t num_sgprs,
                             uint32_t num_vgprs, uint32_t wave_size,
-                            std::optional<uint32_t> register_block);
+                            std::optional<uint32_t> register_block,
+                            std::optional<uint32_t> shader_engine_scratch_id = std::nullopt);
 
   /// @brief Advance every RUNNING wavefront by one instruction, then report
   /// residency.
@@ -420,10 +443,21 @@ public:
   ///                     file (simd_vgpr_capacity()) the wavefronts must also
   ///                     fit their SIMDs' files, placed as dispatch_wfs() would
   ///                     place them one after another; 0 skips that check.
-  /// @returns true if the CU has enough free slots, registers, and LDS.
+  /// @param pending_shader_engine_scratch_waves Wavefronts of the dispatch
+  ///        that the caller has planned on other CUs of this CU's shader
+  ///        engine but not yet dispatched. With shader-engine scratch IDs they
+  ///        will take free IDs first, so they count against the engine's free
+  ///        IDs; with fixed IDs they are ignored.
+  /// @returns true if the CU has enough free slots, registers, and LDS, and,
+  ///          with shader-engine scratch IDs, its shader engine enough free
+  ///          scratch IDs below @p scratch_wave_limit_per_se for
+  ///          @p num_wfs and @p pending_shader_engine_scratch_waves together.
+  /// @note With shader-engine scratch IDs, callers must hold no CU's
+  ///       wave-state lock (see shader_engine_scratch_ids()).
   bool can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes = 0,
                             uint32_t scratch_wave_limit_per_se = UINT32_MAX,
-                            uint32_t vgprs_per_wf = 0) const;
+                            uint32_t vgprs_per_wf = 0,
+                            uint32_t pending_shader_engine_scratch_waves = 0) const;
 
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
@@ -541,6 +575,28 @@ public:
   /// Wake resident waves sleeping in the issuer's workgroup.
   void wake_sleeping_workgroup(const Wavefront &issuer,
                                std::optional<int32_t> named_barrier = std::nullopt);
+
+  /// @brief Register a callback invoked when a barrier releases waves of this CU.
+  ///
+  /// @details Called once per completed round with the waves of this CU that
+  /// the round released from a barrier wait, after they are RUNNING and after
+  /// plugins are notified, for workgroup, named and cluster barriers alike.
+  /// Members that signalled without waiting are not passed, and a round that
+  /// releases no wave of this CU does not call it. Workgroup and named
+  /// barriers call it during this CU's execution, under its wave-state lock; a
+  /// cluster barrier calls it on the command processor's thread, once for each
+  /// CU of the cluster that released waves, with the released waves of all the
+  /// cluster's workgroups on that CU. It must not block or call into other
+  /// CUs. A timing model can use it to time the released waves' next issue;
+  /// functional execution installs none.
+  ///
+  /// @code
+  ///   last member signals --> waiting members RUNNING --> plugins --> cb(released)
+  /// @endcode
+  /// @param cb Callback, or empty for none. Set it before the CU runs.
+  void set_on_barrier_resolved(std::function<void(std::span<Wavefront *>)> cb) {
+    on_barrier_resolved_ = std::move(cb);
+  }
 
   struct TrapHandlerConfig {
     uint64_t tba = 0;
@@ -748,6 +804,9 @@ public:
   /// lock, then onAmdgpuBarrierWaitPassed() for each woken member.
   static void notify_barrier_complete(ExecutionPluginGroup &plugins, BarrierCompletion &completion,
                                       const BarrierRound &round);
+  /// Pass the waves a round released, its BarrierCompletion::woken, to the
+  /// set_on_barrier_resolved() callback, if one is set and any was released.
+  void notify_barrier_released(std::span<Wavefront *> woken) const;
 
   struct ClusterOperations {
     std::function<bool(Wavefront &, int32_t)> signal;
@@ -758,6 +817,23 @@ public:
   void set_queue_fault_sink(const QueueFaultSink *sink) { queue_fault_sink_ = sink; }
   void set_cluster_operations(const ClusterOperations *cluster) { cluster_ = cluster; }
   const ClusterOperations *cluster_operations() const { return cluster_; }
+  /// @brief What a CU needs from its driver to share its shader engine's
+  /// scratch IDs (shares_shader_engine_scratch_ids()).
+  struct ShaderEngineScratchOperations {
+    /// Every CU the driver dispatches to. Those whose shader_engine_id()
+    /// matches this CU's form its shader engine.
+    std::function<const std::vector<ComputeUnitCore *> &()> compute_units;
+    /// Exclusive bound on a shader engine's scratch scoreboard IDs: the
+    /// extent of the CUs' fixed ID ranges (set_scratch_slots_per_cu()).
+    std::function<uint32_t()> waves_per_se;
+  };
+  /// @brief Set the operations through which this CU finds the CUs that share
+  /// its shader engine's scratch IDs.
+  /// @details CommandProcessor::add_compute_unit() sets them; a CU without
+  /// them keeps its fixed scratch IDs (takes_shader_engine_scratch_ids()).
+  void set_shader_engine_scratch_operations(const ShaderEngineScratchOperations *operations) {
+    shader_engine_scratch_ = operations;
+  }
   void set_xcc_id(std::optional<uint32_t> id) { physical_xcc_id_ = id; }
 
   /// @brief Set the device VM service shared by legacy and PCI/VFIO queues.
@@ -1007,6 +1083,24 @@ public:
 
   /// @brief Return the first scratch scoreboard slot owned by this CU.
   uint32_t scratch_scoreboard_base() const { return scratch_scoreboard_base_; }
+
+  /// @brief The shader-engine scratch ID that the live wavefront in @p slot
+  /// holds (takes_shader_engine_scratch_ids()), for checkpointing.
+  /// @returns std::nullopt for an idle slot or a wavefront with a fixed ID.
+  std::optional<uint32_t> shader_engine_scratch_id(uint32_t slot) const;
+
+  /// @brief Whether scratch-limited dispatches give this CU's wavefronts
+  /// scratch IDs from its shader engine rather than its fixed range.
+  /// @details True only when every reservation in the engine is visible to
+  /// the allocator: this CU shares its engine's IDs
+  /// (shares_shader_engine_scratch_ids()), it has shader-engine scratch
+  /// operations (set_shader_engine_scratch_operations()), and every CU they
+  /// list in this CU's shader engine shares them too. Otherwise the CU keeps
+  /// its fixed IDs, which no other CU of the engine can take. Scans the
+  /// listed CUs, so it costs a pass over them.
+  /// @pre The listed CUs and their policies do not change while a wavefront
+  ///      holds a shader-engine scratch ID.
+  bool takes_shader_engine_scratch_ids() const;
 
   /// @brief Inspect a slot without allocating an idle wavefront.
   /// @param idx Zero-based wavefront slot index.
@@ -1410,8 +1504,11 @@ private:
   /// @p scratch_wave_limit_per_se may take.
   size_t eligible_slot_limit(uint32_t scratch_wave_limit_per_se) const;
 
-  /// @brief Whether @p slot is idle and within @p scratch_wave_limit_per_se.
-  bool slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se) const;
+  /// @brief Whether @p slot is idle and, unless the dispatch takes
+  /// shader-engine scratch IDs (@p engine_ids, from
+  /// uses_shader_engine_scratch_ids()), its fixed ID is below
+  /// @p scratch_wave_limit_per_se.
+  bool slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se, bool engine_ids) const;
 
   /// @brief The SIMD whose register file wave slot @p slot allocates from.
   /// @details Calls wave_slot_simd() and asserts that its result indexes a
@@ -1422,6 +1519,37 @@ private:
   /// file to @p used, indexed by simd_of().
   /// @param used One entry per SIMD; kMaxVgprFileSimds entries.
   void count_resident_simd_vgprs(std::span<uint32_t> used) const;
+
+  /// @brief Whether a dispatch with @p scratch_wave_limit_per_se takes its
+  /// scratch IDs from the shader engine (takes_shader_engine_scratch_ids()).
+  bool uses_shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se) const {
+    return scratch_wave_limit_per_se != UINT32_MAX && takes_shader_engine_scratch_ids();
+  }
+
+  /// @brief The shader-engine scratch IDs below @p bound that live
+  /// wavefronts of this CU's shader engine hold, sorted and each once.
+  /// @details Scans the live wavefronts of every CU of the command processor
+  /// in this CU's shader engine, taking each CU's wave-state lock in turn, so
+  /// it costs a pass over the engine's wave slots. Callers must hold no CU's
+  /// wave-state lock: holding one would order CU locks against any thread
+  /// that holds another.
+  /// @pre takes_shader_engine_scratch_ids().
+  std::vector<uint32_t> held_shader_engine_scratch_ids(uint32_t bound) const;
+
+  /// @brief The shader engine's scratch IDs a new wavefront may take.
+  struct ShaderEngineScratchIds {
+    uint32_t free = 0;            ///< IDs below the bound that no live wavefront holds.
+    std::vector<uint32_t> lowest; ///< The lowest of them, ascending, up to the count asked for.
+  };
+
+  /// @brief Count the free shader-engine scratch IDs below both
+  /// @p scratch_wave_limit_per_se and the command processor's scratch waves
+  /// per shader engine, and list the lowest @p lowest_count of them.
+  /// @details Costs what held_shader_engine_scratch_ids() costs, with the
+  /// same locking requirement.
+  /// @pre takes_shader_engine_scratch_ids().
+  ShaderEngineScratchIds shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se,
+                                                   size_t lowest_count = 0) const;
 
   // RegisterAccess is the instruction-facing register boundary. These
   // ownership and SGPR access helpers validate the complete operation, fire
@@ -1828,9 +1956,15 @@ public:
   }
 
 private:
+  /// @brief Activate wavefront slot @p wf_id for dispatch_wf_at() or
+  /// dispatch_wfs(), giving it @p shader_engine_scratch_id unchecked.
+  /// @details dispatch_wfs() has already chosen free shader-engine scratch
+  /// IDs; dispatch_wf_at() checks a restored one before calling this.
+  /// @pre The caller holds this CU's wave-state lock.
   Wavefront *dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t pc, uint32_t num_sgprs,
                                    uint32_t num_vgprs, uint32_t wave_size,
-                                   std::optional<uint32_t> register_block);
+                                   std::optional<uint32_t> register_block,
+                                   std::optional<uint32_t> shader_engine_scratch_id);
 
   [[gnu::always_inline]] util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
                                                                  std::string *failure_detail) {
@@ -1953,6 +2087,36 @@ protected:
   /// 0, the default, admits wavefronts by wave slots and register blocks
   /// alone, each slot owning a block of the largest allocation.
   virtual uint32_t simd_vgpr_capacity() const { return 0; }
+
+  /// @brief Whether wavefronts take scratch IDs from their shader engine.
+  /// @details A dispatch whose scratch ring holds a limited number of
+  /// wavefronts per shader engine (scratch_wave_limit_per_se, from
+  /// COMPUTE_TMPRING_SIZE.WAVES) gives each wavefront a scratch scoreboard ID
+  /// below the limit, which selects its slice of the ring. By default each CU
+  /// owns a fixed range of IDs, so only the CUs whose range starts below the
+  /// limit host the dispatch's wavefronts. A CU model that returns true lets
+  /// a wavefront on any CU of the shader engine take the lowest ID that no
+  /// live wavefront of the engine holds. Each CU still hosts at most
+  /// scratch_slots_per_cu() of the dispatch's wavefronts at once.
+  ///
+  /// @code
+  ///   limit 64, 32 scratch slots per CU    fixed (false)   shared (true)
+  ///   CU 0  IDs  0..31                     hosts waves     hosts waves
+  ///   CU 1  IDs 32..63                     hosts waves     hosts waves
+  ///   CU 2  IDs 64..95                     none            hosts waves
+  ///   ...                                  none            hosts waves
+  ///   live scratch waves in the engine     <= 64           <= 64
+  /// @endcode
+  ///
+  /// The shader engine is every CU of the command processor whose
+  /// shader_engine_id() matches. Sharing takes effect only when the
+  /// allocator sees every reservation of the engine: the CU must belong to a
+  /// command processor (set_shader_engine_scratch_operations()), and every
+  /// CU of its engine must return true. A CU without a command processor, or
+  /// in an engine with a CU that keeps fixed IDs, keeps its fixed IDs too
+  /// (takes_shader_engine_scratch_ids()).
+  /// Dispatches without a scratch limit keep the fixed IDs either way.
+  virtual bool shares_shader_engine_scratch_ids() const { return false; }
 
   /// @brief The SIMD whose register file wave slot @p slot allocates from.
   /// @details Consulted only while simd_vgpr_capacity() is nonzero; must be
@@ -2118,6 +2282,11 @@ protected:
   SgprFile sgpr_file_{"sgpr"};
   /// Null slots are idle; materialized waves persist across dispatches.
   std::vector<std::unique_ptr<Wavefront>> wfs_;
+  /// Marks a slot whose wavefront holds no shader-engine scratch ID.
+  static constexpr uint32_t kNoShaderEngineScratchId = UINT32_MAX;
+  /// Per slot, the shader-engine scratch ID its wavefront took, or
+  /// kNoShaderEngineScratchId; meaningful only while the slot is live.
+  std::vector<uint32_t> shader_engine_scratch_ids_;
   /// One past the highest active slot. Wavefront state transitions maintain this
   /// under @ref wave_state_mutex_, including checkpoint placement and slot reuse.
   /// Waits and debugger stops remain active; only HALTED slots leave the range.
@@ -2282,6 +2451,8 @@ protected:
   TensorDmaPipeline tensor_dma_pipeline_;
   std::function<void()> on_idle_;       ///< Callback invoked when CU becomes idle.
   std::function<void()> on_pool_ready_; ///< Callback that wakes the CP-owned pool driver.
+  /// Callback told of the waves each barrier releases; see set_on_barrier_resolved().
+  std::function<void(std::span<Wavefront *>)> on_barrier_resolved_;
   TrapHandlerResolver trap_handler_resolver_;
   TrapAddressUpdater trap_address_updater_;
   DoorbellResolver doorbell_resolver_;
@@ -2312,6 +2483,8 @@ protected:
   bool dispatch_worker_owned_ = false;
   const QueueFaultSink *queue_fault_sink_ = nullptr;
   const ClusterOperations *cluster_ = nullptr;
+  /// See set_shader_engine_scratch_operations().
+  const ShaderEngineScratchOperations *shader_engine_scratch_ = nullptr;
   std::optional<uint32_t> physical_xcc_id_;
   GpuVm *gpu_vm_ = nullptr;
 

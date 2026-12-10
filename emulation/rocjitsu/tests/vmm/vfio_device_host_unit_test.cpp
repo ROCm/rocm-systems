@@ -265,21 +265,46 @@ private:
   std::atomic<unsigned> bar_calls_{0};
 };
 
+// The topology owns the routes and their ports for the lifetime of the hosts.
+rocjitsu::PeerMemoryFabric &
+wire_grant_routes(simdojo::Topology &topology,
+                  std::vector<rocjitsu::config::SystemPeerRoute> routes) {
+  auto fabric = rocjitsu::PeerMemoryFabric::create(std::move(routes));
+  auto &endpoint = *fabric;
+  topology.set_root(std::move(fabric));
+  endpoint.wire(topology, simdojo::ExecMode::FUNCTIONAL);
+  return endpoint;
+}
+
 class MappedGrantPair {
 public:
-  explicit MappedGrantPair(bool seal_owner, rocjitsu::PeerMemoryFabric *fabric = nullptr,
-                           uint32_t requester_gpu_id = 0, uint32_t owner_gpu_id = 0,
-                           bool owner_msix = false, uint64_t owner_fd_offset = 0,
-                           bool owner_64bit = false)
+  struct Config {
+    bool seal_owner = true;
+    uint32_t requester_gpu_id = 101;
+    uint32_t owner_gpu_id = 202;
+    bool owner_msix = false;
+    uint64_t owner_fd_offset = 0;
+    bool owner_64bit = false;
+    rocjitsu::PeerMemoryFabric *fabric = nullptr;
+  };
+
+  MappedGrantPair() : MappedGrantPair(Config{}) {}
+  explicit MappedGrantPair(const Config &config)
       : runtime_(make_runtime_directory("rj-v-")), requester_("requester", kTestId, nullptr),
-        owner_(owner_msix, owner_fd_offset, owner_64bit),
+        owner_(config.owner_msix, config.owner_fd_offset, config.owner_64bit),
         requester_host_(runtime_.path() + "/requester.sock", requester_),
         owner_host_(runtime_.path() + "/owner.sock", owner_) {
-    if (runtime_.path().empty() || !owner_.usable() || (seal_owner && !owner_.seal())) {
+    if (runtime_.path().empty() || !owner_.usable() || (config.seal_owner && !owner_.seal())) {
       return;
     }
-    built_ = requester_host_.enable_target_grants(grants_, 0, requester_gpu_id, fabric) &&
-             owner_host_.enable_target_grants(grants_, 1, owner_gpu_id, fabric) &&
+    auto &fabric = config.fabric ? *config.fabric
+                                 : wire_grant_routes(topology_, {{"requester",
+                                                                  "owner",
+                                                                  config.requester_gpu_id,
+                                                                  config.owner_gpu_id,
+                                                                  {"requester", "owner"}}});
+    built_ = requester_host_.enable_target_grants(grants_, 0, config.requester_gpu_id, fabric) &&
+             owner_host_.enable_target_grants(grants_, 1, config.owner_gpu_id, fabric) &&
              requester_host_.build() && owner_host_.build();
     if (built_) {
       requester_thread_ =
@@ -325,6 +350,7 @@ private:
   rocjitsu::test::ScopedTempDirectory runtime_;
   rocjitsu::ScratchPciDevice requester_;
   MappedBarTestDevice owner_;
+  simdojo::Topology topology_;
   rocjitsu::VfioTargetGrants grants_{2};
   rocjitsu::VfioDeviceHost requester_host_;
   rocjitsu::VfioDeviceHost owner_host_;
@@ -344,10 +370,13 @@ public:
     if (runtime_.path().empty() || !owner_.usable() || !owner_.seal()) {
       return;
     }
-    built_ = requester_a_host_.enable_target_grants(grants_, 0, 100) &&
-             requester_b_host_.enable_target_grants(grants_, 1, 101) &&
-             owner_host_.enable_target_grants(grants_, 2, 102) && requester_a_host_.build() &&
-             requester_b_host_.build() && owner_host_.build();
+    auto &fabric = wire_grant_routes(
+        topology_, {{"requester-a", "owner", 100, 102, {"requester-a", "owner"}},
+                    {"requester-b", "owner", 101, 102, {"requester-b", "owner"}}});
+    built_ = requester_a_host_.enable_target_grants(grants_, 0, 100, fabric) &&
+             requester_b_host_.enable_target_grants(grants_, 1, 101, fabric) &&
+             owner_host_.enable_target_grants(grants_, 2, 102, fabric) &&
+             requester_a_host_.build() && requester_b_host_.build() && owner_host_.build();
     if (built_) {
       requester_a_thread_ =
           std::jthread([this](std::stop_token stop) { (void)requester_a_host_.run(stop); });
@@ -394,6 +423,7 @@ private:
   rocjitsu::ScratchPciDevice requester_a_;
   rocjitsu::ScratchPciDevice requester_b_;
   MappedBarTestDevice owner_;
+  simdojo::Topology topology_;
   rocjitsu::VfioTargetGrants grants_{3};
   rocjitsu::VfioDeviceHost requester_a_host_;
   rocjitsu::VfioDeviceHost requester_b_host_;
@@ -615,13 +645,15 @@ TEST(VfioDeviceHost, WithholdsAWindowSharedWithoutADescriptor) {
 }
 
 TEST(VfioTargetGrants, StandardDescriptorlessMapResolvesOwnerFromPciBar) {
-  MappedGrantPair pair(/*seal_owner=*/true);
+  MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
   ASSERT_TRUE(requester.connect(pair.requester_socket()));
   ASSERT_TRUE(owner.connect(pair.owner_socket()));
 
+  EXPECT_TRUE(pair.requester_host().can_route_peer(202));
+  EXPECT_FALSE(pair.requester_host().can_route_peer(101));
   constexpr uint32_t kBarBase = 0x30000000;
   ASSERT_TRUE(program_peer_bar0(owner, kBarBase));
 
@@ -648,8 +680,7 @@ TEST(VfioTargetGrants, StandardDescriptorlessMapResolvesOwnerFromPciBar) {
 }
 
 TEST(VfioTargetGrants, StandardMapResolves64BitPeerBarAbove4GiB) {
-  MappedGrantPair pair(/*seal_owner=*/true, nullptr, 0, 0, false, 0,
-                       /*owner_64bit=*/true);
+  MappedGrantPair pair({.owner_64bit = true});
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -680,10 +711,12 @@ TEST(VfioTargetGrants, StandardMapResolves64BitPeerBarAbove4GiB) {
 }
 
 TEST(VfioTargetGrants, StandardMapWithMissingFabricRouteLeavesPeerWindowUnreachable) {
-  auto fabric =
-      rocjitsu::PeerMemoryFabric::create(std::vector<rocjitsu::config::SystemPeerRoute>{});
-  ASSERT_NE(fabric, nullptr);
-  MappedGrantPair pair(/*seal_owner=*/true, fabric.get(), 0, 202);
+  // GPU 303 connects to both endpoints but cannot relay peer traffic.
+  simdojo::Topology topology;
+  auto &fabric =
+      wire_grant_routes(topology, {{"requester", "other", 101, 303, {"requester", "other"}},
+                                   {"other", "owner", 303, 202, {"other", "owner"}}});
+  MappedGrantPair pair({.fabric = &fabric});
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -740,7 +773,7 @@ TEST(VfioTargetGrants, StandardMapWithMissingFabricRouteLeavesPeerWindowUnreacha
 }
 
 TEST(VfioTargetGrants, BarReprogramAndOwnerResetRevokeStandardPeerMaps) {
-  MappedGrantPair pair(/*seal_owner=*/true);
+  MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -777,7 +810,7 @@ TEST(VfioTargetGrants, BarReprogramAndOwnerResetRevokeStandardPeerMaps) {
 }
 
 TEST(VfioTargetGrants, StandardPeerMapsValidateWholeMixedTransfer) {
-  MappedGrantPair pair(/*seal_owner=*/true);
+  MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -823,7 +856,7 @@ TEST(VfioTargetGrants, QueuedAdmissionHandleFailsClosedAfterCoordinatorDestructi
 }
 
 TEST(VfioTargetGrants, CopiesSealedBackingWithoutCallingFallibleBarAccess) {
-  MappedGrantPair pair(/*seal_owner=*/true);
+  MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -856,7 +889,7 @@ TEST(VfioTargetGrants, CopiesSealedBackingWithoutCallingFallibleBarAccess) {
 }
 
 TEST(VfioTargetGrants, RefusesPeerAtomicsWhileEndpointCompleterIsUnadvertised) {
-  MappedGrantPair pair(/*seal_owner=*/true);
+  MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -890,8 +923,7 @@ TEST(VfioTargetGrants, RefusesPeerAtomicsWhileEndpointCompleterIsUnadvertised) {
 
 TEST(VfioTargetGrants, ClassifiesOnePeerStepAndRetainsSameIovaTombstone) {
   constexpr uint64_t kFdOffset = 0x1000;
-  MappedGrantPair pair(/*seal_owner=*/true, /*fabric=*/nullptr, /*requester_gpu_id=*/0,
-                       /*owner_gpu_id=*/0, /*owner_msix=*/false, kFdOffset);
+  MappedGrantPair pair({.owner_fd_offset = kFdOffset});
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -949,7 +981,7 @@ TEST(VfioTargetGrants, ClassifiesOnePeerStepAndRetainsSameIovaTombstone) {
 }
 
 TEST(VfioTargetGrants, RetainedBarSubviewAccessesOnlyItsBytes) {
-  MappedGrantPair pair(/*seal_owner=*/true);
+  MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester, owner;
   ASSERT_TRUE(pair.attach(requester, owner));
@@ -982,8 +1014,7 @@ TEST(VfioTargetGrants, RetainedBarSubviewAccessesOnlyItsBytes) {
 
 TEST(VfioTargetGrants, RejectsPeerSnapshotWithChangedCanonicalBacking) {
   constexpr uint64_t kFdOffset = 0x1000;
-  MappedGrantPair pair(/*seal_owner=*/true, /*fabric=*/nullptr, /*requester_gpu_id=*/101,
-                       /*owner_gpu_id=*/202, /*owner_msix=*/false, kFdOffset);
+  MappedGrantPair pair({.owner_fd_offset = kFdOffset});
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -1102,7 +1133,7 @@ TEST(VfioTargetGrants, PinsOverlappingTargetMapsThroughPeerEffect) {
 }
 
 TEST(VfioTargetGrants, QuiesceWaitsForAdmittedEffectAndResumesAfterUnrelatedMap) {
-  MappedGrantPair pair(/*seal_owner=*/true);
+  MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -1149,8 +1180,7 @@ TEST(VfioTargetGrants, QuiesceWaitsForAdmittedEffectAndResumesAfterUnrelatedMap)
 }
 
 TEST(VfioTargetGrants, OwnerResetDrainsIncomingPeerEffectBeforeReply) {
-  MappedGrantPair pair(/*seal_owner=*/true, /*fabric=*/nullptr, 0, 0,
-                       /*owner_msix=*/true);
+  MappedGrantPair pair({.owner_msix = true});
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -1204,7 +1234,7 @@ TEST(VfioTargetGrants, OwnerResetDrainsIncomingPeerEffectBeforeReply) {
 
 TEST(VfioTargetGrants, ConcurrentHostDetachDrainsSharedAdmittedEffect) {
   using namespace std::chrono_literals;
-  MappedGrantPair pair(/*seal_owner=*/true);
+  MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -1276,8 +1306,7 @@ TEST(VfioTargetGrants, Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks) 
     }
   } stop{engine};
 
-  MappedGrantPair pair(/*seal_owner=*/true, endpoint, 0, 202,
-                       /*owner_msix=*/false, kFdOffset);
+  MappedGrantPair pair({.requester_gpu_id = 0, .owner_fd_offset = kFdOffset, .fabric = endpoint});
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;
@@ -1437,7 +1466,7 @@ TEST(VfioTargetGrants, Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks) 
 }
 
 TEST(VfioTargetGrants, RejectsUnsealedBackingWithoutLeavingAGrant) {
-  MappedGrantPair pair(/*seal_owner=*/false);
+  MappedGrantPair pair({.seal_owner = false});
   ASSERT_TRUE(pair.built());
   rocjitsu::test::VfioUserClient requester;
   rocjitsu::test::VfioUserClient owner;

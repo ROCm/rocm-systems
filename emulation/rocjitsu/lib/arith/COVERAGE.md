@@ -194,8 +194,9 @@ direct C API while decoded `V_MAD_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F
 `V_MADAK_F16` still report `UnsupportedOperandValue`, with the remaining VALU FP
 operations and uncaptured DPP/SDWA still rejected in `bit_exact_strict_with_fp_status` / strict modes); gfx950 signed-byte dense MFMA and
 sparse SMFMAC entry points saturate signed accumulation per hardware pass under
-`RJ_ARITH_FP16_OVFL` and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense forms
-while unsuffixed shared forms preserve gfx942 behavior.
+`RJ_ARITH_FP16_OVFL` (as the unsuffixed gfx942 forms do: 16 dense or 16 stored sparse
+products per pass, measured on MI300A) and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense
+forms while unsuffixed shared forms preserve gfx942 behavior.
 
 gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_{rcp,rcp_iflag,rsq,sqrt,exp,log,sin,cos}_f32_gfx950`), FP64 TRANS
@@ -490,8 +491,8 @@ and AVX-512 share this model. Loose and `bit_exact_best_effort` support it;
 `bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified
 encoding policy on the unsuffixed entry points. `_gfx950` BF16 widening
 (`v_cvt_f32_bf16_gfx950`) instead ignores SDWA `OMOD` across all guest `MODE`
-presets while honoring source modifiers, `CLAMP`, denormal flushing, and `sNaN`
-quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`
+presets while honoring source modifiers, `CLAMP`, output denormal flushing (not
+input flushing), and `sNaN` quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`
 and accepting both `bit_exact_strict` and `bit_exact_strict_with_fp_status`
 (whereas narrowing `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950` raise `TRAPSTS` and
 reject `bit_exact_strict_with_fp_status`). Ordinary widening retains its
@@ -532,10 +533,11 @@ hardware qualification.
 ## gfx908 and gfx90a integer matrix instructions
 
 Each target's five signed-byte MFMA forms have scalar, AVX2 and AVX-512-v4
-implementations. All semantics use wrapping integer arithmetic and ignore FP
-controls. gfx90a retains its adjacent M-lane A broadcasts; gfx908 retains the
-inherited full-wave mapping. The target suffix also distinguishes the ignored
-FP16_OVFL control from the newer MFMA saturation contract. This migration does
+implementations. gfx908 uses wrapping integer arithmetic and ignores FP
+controls. gfx90a wraps under `FP16_OVFL=0`; under `FP16_OVFL=1` it saturates the
+signed I32 accumulation after every 4-element K pass, as MI210 does on mixed-sign
+inputs for all five forms, ignoring the other FP controls. gfx90a retains its adjacent
+M-lane A broadcasts; gfx908 retains the inherited full-wave mapping. This migration does
 not qualify the older targets' floating-point MFMA models.
 
 ## gfx90a FP64 MFMA

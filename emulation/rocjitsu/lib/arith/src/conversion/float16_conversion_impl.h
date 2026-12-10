@@ -90,7 +90,7 @@ template <typename V> inline V pack_rounded_halves(V low, V high, bool flush_f16
 }
 
 // MI350X (gfx950) BF16-to-FP32 widening: honor source/output modifiers (ignoring OMOD on SDWA),
-// sNaN quieting, and guest FP32 denormal/clamp/rounding controls.
+// sNaN quieting, and guest FP32 output-denormal/clamp/rounding controls.
 template <typename V> inline V widen_bf16_gfx950(V raw, uint64_t flags, uint32_t mode) {
   using F32 = conversion_model::fp_format::F32;
   using conversion_model::lane::choose;
@@ -111,9 +111,10 @@ template <typename V> inline V widen_bf16_gfx950(V raw, uint64_t flags, uint32_t
   if (effective & RJ_ARITH_ALU_NEG_A) {
     x = x ^ V(0x80000000U);
   }
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
-    x = conversion_model::denormal::flush<F32>(x);
-  }
+  // MI350X keeps BF16 subnormal inputs when only FP32 input denormals are flushed: in the
+  // mi355x FP-status captures `v_cvt_f32_bf16 v230, v220` widens 0x0001 to 0x00010000 at
+  // MODE = 0x2a0 (FP32 denormals: flush input, allow output) and returns +0 only when output
+  // denormals are flushed (MODE = 0x250, 0x200). Only FLUSH_OUTPUT_DENORMALS applies.
   x = choose((x & V(0x7fffffffU)) > V(0x7f800000U), x | V(0x00400000U), x);
   const conversion_model::output_modifier::Policy out{
       (effective >> 6) & 3U, bool(effective & RJ_ARITH_ALU_CLAMP),
