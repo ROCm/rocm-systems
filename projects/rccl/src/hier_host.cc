@@ -53,20 +53,18 @@ bool allRanksReady(struct ncclComm* comm, ncclResult_t* res) {
   return false;
 }
 
+// Never frees a buffer while the comm lives: freeing one that peer GPUs of the same process have just accessed
+// through the child comms intermittently fails in HIP, so a buffer that is outgrown is kept until teardown. Growing
+// at least twofold keeps the kept buffers under the size of the current one.
 ncclResult_t reserveScratch(struct ncclComm* comm, struct rcclHostHier* h, size_t bytes) {
-  if (h->scratchUsed == nullptr) CUDACHECK(cudaEventCreateWithFlags(&h->scratchUsed, cudaEventDisableTiming));
   if (h->scratchBytes >= bytes) return ncclSuccess;
-  if (h->scratch != nullptr) {
-    // Earlier collectives, on any stream, may still read the old buffer.
-    CUDACHECK(cudaEventSynchronize(h->scratchUsed));
-    NCCLCHECK(ncclCudaFree(h->scratch, comm->memManager));
-    h->scratch = nullptr;
-    h->scratchBytes = 0;
-  }
+  if (h->nRetired == kHostHierMaxRetired) return ncclInternalError;
+  const size_t grown = std::max(bytes, 2 * h->scratchBytes);
   char* buf = nullptr;
-  NCCLCHECK(ncclCudaMalloc(&buf, bytes, comm->memManager));
+  NCCLCHECK(ncclCudaMalloc(&buf, grown, comm->memManager));
+  if (h->scratch != nullptr) h->retired[h->nRetired++] = h->scratch;
   h->scratch = buf;
-  h->scratchBytes = bytes;
+  h->scratchBytes = grown;
   return ncclSuccess;
 }
 
@@ -235,10 +233,10 @@ ncclResult_t rcclHostHierTeardown(struct ncclComm* comm) {
   ncclResult_t res = ncclSuccess;
   NCCLCHECKGOTO(releaseChild(h->inter, aborting), res, exit);
   NCCLCHECKGOTO(releaseChild(h->intra, aborting), res, exit);
-  // The children's collectives read the scratch buffer.
+  // The children's collectives read the scratch buffers.
+  for (int i = 0; i < h->nRetired; i++) NCCLCHECKGOTO(ncclCudaFree(h->retired[i], comm->memManager), res, exit);
   if (h->scratch != nullptr) NCCLCHECKGOTO(ncclCudaFree(h->scratch, comm->memManager), res, exit);
 exit:
-  if (h->scratchUsed != nullptr) CUDACHECKIGNORE(cudaEventDestroy(h->scratchUsed));
   free(h);
   return res;
 }
@@ -270,6 +268,11 @@ bool rcclHostHierAllReduceAutoWindow(int nHosts, size_t bytes) {
   }
 }
 
+bool rcclHostHierAllReduceAutoType(ncclDataType_t datatype, ncclRedOp_t op) {
+  const bool fp8 = datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2;
+  return op == ncclSum && (datatype == ncclFloat32 || datatype == ncclFloat16 || datatype == ncclBfloat16 || fp8);
+}
+
 bool rcclHostHierAllReduceEligible(struct ncclComm* comm, size_t count, ncclDataType_t datatype, ncclRedOp_t op,
                                    bool registeredBuffers) {
   const int64_t mode = rcclParamHostHierAllReduce();
@@ -281,7 +284,7 @@ bool rcclHostHierAllReduceEligible(struct ncclComm* comm, size_t count, ncclData
   // without DDA fabric, such as one made by ncclCommSplit, whose default path was not measured.
   const bool measured =
     ncclDdaUseFabricPath(comm) && comm->clique.size == comm->nRanks && comm->ddaFabricMemHandler != nullptr;
-  if (!forced && (registeredBuffers || !(measured && datatype == ncclFloat32 && op == ncclSum))) {
+  if (!forced && (registeredBuffers || !(measured && rcclHostHierAllReduceAutoType(datatype, op)))) {
     return false;
   }
   const struct rcclHostLayout* layout = rcclHostHierGetLayout(comm);
@@ -305,14 +308,8 @@ ncclResult_t rcclHostHierAllReduce(const void* sendbuff, void* recvbuff, size_t 
     // Every rank grows on the same call, and one that cannot allocate would skip the ReduceScatter its peers wait in.
     ncclResult_t res = reserveScratch(comm, h, scratchBytes);
     if (!allRanksReady(comm, &res)) {
-      // The ranks may now hold scratch of different sizes and would disagree on the next grow, so every rank drops its
-      // scratch and stops using host-hierarchical AllReduce, as after a failed setup.
-      if (h->scratch != nullptr) {
-        if (h->scratchUsed != nullptr) (void)cudaEventSynchronize(h->scratchUsed);
-        (void)ncclCudaFree(h->scratch, comm->memManager);
-        h->scratch = nullptr;
-        h->scratchBytes = 0;
-      }
+      // The ranks may now hold scratch of different sizes and would disagree on the next grow, so every rank stops
+      // using host-hierarchical AllReduce, as after a failed setup. Its scratch is freed at teardown like any other.
       comm->hostHierState = rcclHostHierFailed;
       ATTN("Host-hierarchical AllReduce: scratch allocation failed on rank %d (%s), using the default path", comm->rank,
            ncclGetErrorString(res));
@@ -328,7 +325,6 @@ ncclResult_t rcclHostHierAllReduce(const void* sendbuff, void* recvbuff, size_t 
   NCCLCHECKGOTO(ncclReduceScatter(sendbuff, rsOut, chunk, datatype, op, h->intra, stream), res, exit);
   if (doInter) NCCLCHECKGOTO(ncclAllReduce(rsOut, agIn, chunk, datatype, op, h->inter, stream), res, exit);
   NCCLCHECKGOTO(ncclAllGather(agIn, recvbuff, chunk, datatype, h->intra, stream), res, exit);
-  CUDACHECKGOTO(cudaEventRecord(h->scratchUsed, stream), res, exit);
 exit:
   rccl::Recorder::instance().skip(false);
   return res;

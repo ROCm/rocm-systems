@@ -4,10 +4,10 @@
 #include "rocjitsu/code/patch/consan/input.h"
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/metadata.h"
+#include "rocjitsu/code/consan/transfer_wait.h"
 #include "rocjitsu/code/patch/consan/local_helper.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/operand_types.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -495,6 +495,9 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
     const Instruction *latest = latest_observation.at(block);
     const Instruction *last_non_nop = nullptr;
     std::vector<size_t> pending_transfers;
+    // Only same-block, single-dword definitions establish that the ordinary
+    // TENSORcnt is the guest's completion mode. Every other definition kills proof.
+    RegisterSet ordinary_tensor_completion;
     for (const Instruction &instruction : block->instructions()) {
       if (instruction_count++ >= limits.instructions) {
         return reject(error, InputErrorCode::ResourceLimit, "instruction analysis budget exceeded");
@@ -553,19 +556,34 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
                           offset);
         }
         site.immediate_bytes = base;
-        pending_transfers.push_back(previous_accesses);
       }
+      const bool async = program.accesses.size() != previous_accesses &&
+                         is_async_transfer(program.accesses.back().origin);
+      const bool tensor = program.accesses.size() != previous_accesses &&
+                          program.accesses.back().origin == AccessOrigin::TensorToLds;
+      if (tensor &&
+          !ordinary_tensor_completion.contains({RegClass::SGPR, program.accesses.back().tensor_d1}))
+        return reject(
+            error, InputErrorCode::UnsupportedSynchronization,
+            "tensor descriptor may request atomic-barrier completion or workgroup multicast",
+            offset);
+      if ((async || tensor) && !pending_transfers.empty())
+        return reject(
+            error, InputErrorCode::UnsupportedSynchronization,
+            "LDS transfers require an intervening zero counter wait between dynamic endpoints",
+            offset);
+      if (direct || async || tensor)
+        pending_transfers.push_back(previous_accesses);
       if (!pending_transfers.empty()) {
-        if ((!direct && instruction.is_memory_op()) || instruction.is_barrier() ||
-            call.is_transfer(instruction))
-          return reject(
-              error, InputErrorCode::UnsupportedSynchronization,
-              "direct-to-LDS requires original vmcnt(0) before other memory or synchronization",
-              offset);
-        if (operation == amdgpu::Operation::S_WAITCNT &&
-            amdgpu::decode_legacy_waitcnt(instruction.raw_encoding()[0] & 0xffff,
-                                          program.target->arch)
-                    .vmcnt == 0) {
+        if ((!direct && !async && !tensor && instruction.is_memory_op()) ||
+            instruction.is_barrier() || call.is_transfer(instruction))
+          return reject(error, InputErrorCode::UnsupportedSynchronization,
+                        "LDS transfer requires its original zero counter wait before other memory "
+                        "or synchronization",
+                        offset);
+        if (instruction.size() == 4 &&
+            is_transfer_drain(program.target->arch, instruction.raw_encoding()[0],
+                              program.accesses[pending_transfers.front()].origin)) {
           for (const size_t site : pending_transfers)
             program.accesses[site].original_completion_wait = offset;
           pending_transfers.clear();
@@ -588,6 +606,20 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
         latest = &instruction;
       }
       const InstDefUse effects(instruction, program.wave_size);
+      ordinary_tensor_completion -= effects.defs;
+      if ((operation == amdgpu::Operation::S_MOV_B32 ||
+           operation == amdgpu::Operation::S_AND_B32) &&
+          instruction.num_dst_operands() > 0) {
+        const std::optional<RegisterRef> dst = instruction.dst_operand(0)->to_register_ref();
+        if (dst && dst->cls == RegClass::SGPR && dst->width == 1)
+          for (int i = 0; i < instruction.num_src_operands(); ++i) {
+            const std::optional<uint64_t> literal = instruction.src_operand(i)->const_value();
+            // D1[0] bits 15:0 are the multicast workgroup mask; bit 18
+            // redirects completion to an LDS atomic barrier.
+            if (literal && (*literal & ((1u << 18) | 0xffffu)) == 0)
+              ordinary_tensor_completion.expand(*dst);
+          }
+      }
       if (program.accesses.size() != previous_accesses)
         program.accesses.back().uniform_store_proof =
             uniform.store_proof(instruction, program.accesses.back());
@@ -609,7 +641,7 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
     }
     if (!pending_transfers.empty())
       return reject(error, InputErrorCode::UnsupportedSynchronization,
-                    "direct-to-LDS requires an original vmcnt(0) in the issuing block",
+                    "LDS transfer requires its original zero counter wait in the issuing block",
                     program.accesses[pending_transfers.front()].original_offset);
     outgoing.emplace(block, std::move(aperture));
     for (const BasicBlock *successor : call.successors(*block)) {
