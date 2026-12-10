@@ -174,6 +174,58 @@ def test_BufferLayoutAdditiveSweep():
     assert "# Out of bounds values : 0 OK" in out
 
 
+# all_gather's recv range is nranks times its send range. The per-size lines and the JSON summary must describe
+# that larger range, which is the one the result rows report.
+def test_BufferLayoutAllGatherReportsLargerRange(tmp_path):
+    if ngpus < 2:
+        pytest.skip("needs 2 GPUs")
+    exe = path + "/../build/all_gather_perf"
+    out_csv = str(tmp_path / "layout.csv")
+    rc, out = run(["-g", "2", "-b", "8", "-e", "4M", "-f", "4", "--buffer_layout", "multiseg", "--nsegments", "4",
+                   "-Z", "csv", "-X", out_csv], exe=exe)
+    print(out)
+    assert rc == 0
+    msg = 2 << 20
+    found = [(int(m.group(1)), int(m.group(2))) for m in
+             (re.search(r"mapped_bytes (\d+) .*segment_bytes (\d+) .*message_bytes %d$" % msg, l)
+              for l in layout_lines(out)) if m]
+    assert len(found) == 1
+    mapped, segment = found[0]
+    # The send range of this size holds 1 MiB, so a line that described it would map less than the message.
+    assert mapped >= msg and mapped == 4 * segment
+    with open(out_csv) as f:
+        rows = {(int(row["mappedBytes"]), int(row["segmentBytes"]))
+                for row in csv.DictReader(f) if int(row["size"]) == msg}
+    assert rows == {(mapped, segment)}
+    out_json = str(tmp_path / "layout.json")
+    rc, out = run(["-g", "2", "-b", "2M", "-e", "2M", "--buffer_layout", "multiseg", "--nsegments", "4",
+                   "-J", out_json], exe=exe)
+    print(out)
+    assert rc == 0
+    with open(out_json) as f:
+        doc = json.load(f)
+    assert find_key(doc, "mapped_bytes") == mapped
+    assert find_key(doc, "segment_bytes") == segment
+
+
+# The override stands in for the node's memory, so the sweep's host segments exceed it without large buffers; a
+# harness that skips the check runs the sweep and exits 0. The name avoids "host" (see below).
+def test_BufferLayoutElasticMemoryBudget():
+    args = ["-g", "1", "-b", "8", "-e", "4M", "-f", "4", "--buffer_layout", "elastic", "--nsegments", "2"]
+    rc, out = run(args, env=dict(layout_env, RCCL_TESTS_LAYOUT_HOST_MEM_BYTES=str(1 << 20)))
+    print(out)
+    if no_host_vmm in out:
+        pytest.skip("HIP without host VMM")
+    assert rc != 0
+    assert "bytes of pinned host memory" in out
+    assert "use a larger -f or a smaller -e" in out
+    # The same sweep fits in the node's real memory.
+    rc, out = run(args)
+    print(out)
+    assert rc == 0
+    assert "bytes of pinned host memory" not in out
+
+
 # Ids avoid "host" and "fine": Jenkins deselects them with -k "not host and not fine".
 @pytest.mark.parametrize("args, message", [
     (["--nsegments", "4"], "--nsegments and --host_segments require --buffer_layout"),
