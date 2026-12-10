@@ -2327,6 +2327,7 @@ if(RJ_INSTALL_TESTS)
         "include(\"rocjitsu_tests.cmake\")\n"
         "include(\"rocjitsu_cu_execution_test.cmake\")\n"
         "include(\"compute_unit_registry_test.cmake\")\n"
+        "include(\"compute_unit_default_target_test.cmake\")\n"
     )
 endif()
 
@@ -3173,6 +3174,45 @@ target_link_libraries(
 )
 rj_configure_target(compute_unit_registry_test TEST)
 rj_add_gtest_tests(compute_unit_registry_test)
+
+# Compute unit validation in an image whose registry links an executable CDNA5
+# whose default target is decode-only. Its first target executes, so a compute
+# unit without a concrete target must follow the default, not the first target.
+rj_add_object_library(
+    rocjitsu_cdna5_decode_only_default_isa_fixture
+    fixtures/cdna5_decode_only_default_target_provider.cpp
+)
+target_include_directories(
+    rocjitsu_cdna5_decode_only_default_isa_fixture
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fixtures
+)
+rj_add_isa_target_provider(
+    rocjitsu_cdna5_decode_only_default_isa_fixture
+    HEADER cdna5_decode_only_default_target_provider.h
+)
+rj_add_isa_target_registry(
+    rocjitsu_cdna5_decode_only_default_registry_fixture
+    PROVIDERS rocjitsu_cdna5_decode_only_default_isa_fixture
+)
+get_property(_rj_unregistered_isa_libs GLOBAL PROPERTY RJ_BUILTIN_ISA_PROVIDERS)
+add_executable(
+    compute_unit_default_target_test
+    compute_unit_default_target_test.cpp
+)
+target_link_libraries(
+    compute_unit_default_target_test
+    PRIVATE
+        ${_rj_compute_unit_registry_libs}
+        rocjitsu_cdna5_decode_only_default_registry_fixture
+        ${_rj_unregistered_isa_libs}
+        util
+        flatbuffers
+        Threads::Threads
+        GTest::gmock
+        GTest::gtest_main
+)
+rj_configure_target(compute_unit_default_target_test TEST)
+rj_add_gtest_tests(compute_unit_default_target_test)
 unset(_rj_compute_unit_registry_libs)
 unset(_rj_unregistered_isa_libs)
 
