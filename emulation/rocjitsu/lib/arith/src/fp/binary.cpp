@@ -1101,7 +1101,8 @@ int rj_arith_v_max_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 }
 
 // Inherited CDNA legacy selection: prefer B for two NaNs; IEEE signaling priority is A then
-// B. gfx950 calls the unsuffixed entries, which prefer A as MI350X does.
+// B. Only gfx908 and gfx90a (until its reroute lands) still call it, though MI100 and MI210
+// return A; gfx942 and gfx950 call the unsuffixed entries, which prefer A as hardware does.
 int rj_arith_v_min_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
@@ -1119,7 +1120,8 @@ int rj_arith_v_min_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t i
 }
 
 // Inherited CDNA legacy selection: prefer B for two NaNs; IEEE signaling priority is A then
-// B. gfx950 calls the unsuffixed entries, which prefer A as MI350X does.
+// B. Only gfx908 and gfx90a (until its reroute lands) still call it, though MI100 and MI210
+// return A; gfx942 and gfx950 call the unsuffixed entries, which prefer A as hardware does.
 int rj_arith_v_min_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
@@ -1137,7 +1139,8 @@ int rj_arith_v_min_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
 }
 
 // Inherited CDNA legacy selection: prefer B for two NaNs; IEEE signaling priority is A then
-// B. gfx950 calls the unsuffixed entries, which prefer A as MI350X does.
+// B. Only gfx908 and gfx90a (until its reroute lands) still call it, though MI100 and MI210
+// return A; gfx942 and gfx950 call the unsuffixed entries, which prefer A as hardware does.
 int rj_arith_v_max_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
@@ -1155,7 +1158,8 @@ int rj_arith_v_max_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t i
 }
 
 // Inherited CDNA legacy selection: prefer B for two NaNs; IEEE signaling priority is A then
-// B. gfx950 calls the unsuffixed entries, which prefer A as MI350X does.
+// B. Only gfx908 and gfx90a (until its reroute lands) still call it, though MI100 and MI210
+// return A; gfx942 and gfx950 call the unsuffixed entries, which prefer A as hardware does.
 int rj_arith_v_max_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
