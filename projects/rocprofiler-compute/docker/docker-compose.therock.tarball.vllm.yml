@@ -15,6 +15,7 @@ services:
       - ${BENCHMARK_RESULTS:-../benchmark-results}:/results
       - ${MODELS:-../models}:/models
       - ${ROCPROFILER_COMPUTE_INSTALL:-../rocprofiler-compute-install}:/opt/rocprofiler-compute
+      - ${ROCPROFILER_COMPUTE_SRC:-../rocprofiler-compute-src}:/src/rocm-systems
     tty: true
     stdin_open: true
     cap_add:
