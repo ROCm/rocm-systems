@@ -412,8 +412,17 @@ int rj_arith_v_div_fixup_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c, uint32_t *fp_status);
 
-// Explicit bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS. Effective OMOD scaling
-// rejects bit_exact_strict.
+// MI350X (gfx950) DIV_FIXUP: bit_exact_strict and bit_exact_strict_with_fp_status match MI350X
+// Wave 3A and FP_DENORM=0..3 micro-probe captures, preserving selected sNaNs when IEEE is clear,
+// keeping a subnormal quotient under FLUSH_OUTPUT_DENORMALS unless C flushes to zero, and
+// saturating provisional FP16 overflow under FP16_OVFL. When DX10_CLAMP is clear
+// (RJ_ARITH_FP_DX10_CLAMP_OFF) and CLAMP/OMOD are clear, bit_exact_strict_with_fp_status
+// accumulates MI350X TRAPSTS causes across all four input/output denormal combinations (DIV0/qNaN
+// suppress INPUT_DENORM; pre-flushed B/C when FLUSH_INPUT_DENORMALS is set), while DX10_CLAMP set
+// or encoded CLAMP/OMOD suppresses all TRAPSTS bits. bit_exact_strict_with_fp_status accepts RNE
+// and RTZ without CLAMP/OMOD/DPP; ROUND_UP/ROUND_DOWN, CLAMP, inactive OMOD, and DPP return
+// UNSUPPORTED_FP_STATUS, and effective OMOD scaling returns UNSUPPORTED_SEMANTICS in
+// bit_exact_strict and bit_exact_strict_with_fp_status.
 int rj_arith_v_div_fixup_legacy_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *const *d,
                                                const uint32_t *const *a, const uint32_t *const *b,
@@ -1166,11 +1175,16 @@ int rj_arith_v_fract_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
 
-// It reads the top 29 (RCP, RSQ) or 28 (SQRT) significand bits and returns 34 (RCP) or 35 fraction
-// bits, within the ISA's 2^29-ULP bound. A negative RSQ/SQRT source gives 0xfff8000000000000; gfx12
-// entry points always quiet signaling NaNs, the others only with IEEE_MODE. Loose semantics retain
-// the native nearest-rounded results under the default host environment. Guest ROUND controls
-// SQRT/RSQ OMOD, not the core results. RCP overflow produces signed infinity regardless of ROUND.
+// FP64 SQRT/RCP/RSQ: exact semantics evaluate the empirical TRANS-unit model matching gfx1201 and
+// gfx1100 bit for bit. It reads the top 29 (RCP, RSQ) or 28 (SQRT) significand bits and returns 34
+// (RCP) or 35 fraction bits, within the ISA's 2^29-ULP bound. A negative RSQ/SQRT source gives
+// 0xfff8000000000000; gfx12 entry points always quiet signaling NaNs, the others only with
+// IEEE_MODE. Loose semantics retain the native nearest-rounded results under the default host
+// environment. Guest ROUND controls SQRT/RSQ OMOD, not the core results. RCP overflow produces
+// signed infinity regardless of ROUND. In bit_exact_strict_with_fp_status, which requires status
+// storage, SQRT reports INPUT_DENORM, INVALID and INEXACT. Both reciprocal forms also report
+// FLOAT_DIV0. RCP detects OVERFLOW and UNDERFLOW of its approximation. CLAMP suppresses all
+// causes. DX10 or encoded OMOD do so on GFX10/11. On GFX12 OMOD suppresses UNDERFLOW and INEXACT.
 int rj_arith_v_sqrt_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_sqrt_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -2231,8 +2245,15 @@ int rj_arith_v_div_fmas_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         const uint32_t *const *c, uint32_t condition,
                                         uint32_t *fp_status);
 
-// Effective OMOD scaling rejects bit_exact_strict; explicit bit_exact_strict_with_fp_status returns
-// UNSUPPORTED_FP_STATUS.
+// MI350X (gfx950) DIV_FMAS: bit_exact_strict and bit_exact_strict_with_fp_status match MI350X
+// Wave 3A and RTZ boundary captures across VCC=0/1, preserving subnormal inputs and IEEE-gated
+// signaling NaNs, and testing tininess after guest rounding at normal precision.
+// bit_exact_strict_with_fp_status accepts RNE and RTZ with preserved input and output denormals and
+// CLAMP/OMOD clear (accumulating TRAPSTS when RJ_ARITH_FP_DX10_CLAMP_OFF is set and leaving trapsts
+// unchanged when DX10_CLAMP is set); FLUSH_INPUT_DENORMALS, FLUSH_OUTPUT_DENORMALS,
+// ROUND_UP/ROUND_DOWN, CLAMP, and inactive OMOD return UNSUPPORTED_FP_STATUS in
+// bit_exact_strict_with_fp_status, and effective OMOD scaling returns UNSUPPORTED_SEMANTICS in
+// bit_exact_strict and bit_exact_strict_with_fp_status.
 int rj_arith_v_div_fmas_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,

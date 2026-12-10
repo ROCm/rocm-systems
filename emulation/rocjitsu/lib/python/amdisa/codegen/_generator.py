@@ -1580,6 +1580,27 @@ class CodeGenerator:
             )
         )
 
+    def _dpp_inactive_bound_ctrl_condition(self, inst_enc: InstEncoding) -> str:
+        """Return when BOUND_CTRL governs inactive DPP16 sources for this encoding.
+
+        Opcodes executed through the native rj-arith DPP route apply BOUND_CTRL
+        even where the profile does not, so their footprint must follow suit.
+        """
+        from amdisa.codegen.execute.rj_arith_float import routes_native_dpp
+
+        profile = self.isa_spec.profile
+        if getattr(profile, 'dpp_bound_ctrl_applies_to_inactive_sources', False):
+            return 'true'
+        arch = getattr(self.isa_spec, 'arch_name', '')
+        # RDNA SQRT_F32 also passes its encoded route to rj-arith.
+        native_ops = [
+            inst.opcode
+            for inst in getattr(inst_enc, 'insts', ())
+            if routes_native_dpp(arch, inst.name)
+            or (arch.startswith('rdna') and inst.name == 'V_SQRT_F32')
+        ]
+        return self._opcode_set_condition(native_ops) if native_ops else 'false'
+
     @staticmethod
     def _opcode_set_condition(opcodes: list[int], opcode_max: int | None = None) -> str:
         """Render a compact membership test for a sorted opcode list."""
@@ -3791,9 +3812,7 @@ class CodeGenerator:
             if owns_dpp_extension or supports_sdwa_extension:
                 accesses = []
                 if dpp_opcodes:
-                    inactive = str(
-                        self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
-                    ).lower()
+                    inactive = self._dpp_inactive_bound_ctrl_condition(inst_enc)
                     accesses.append(
                         'if (has_encoded_dpp()) {'
                         'modifiers.dpp = true; modifiers.control = dpp_ctrl_; '
@@ -5461,14 +5480,16 @@ class CodeGenerator:
             )
             guards.append('sdwa_preserve')
         if has_dpp:
+            inactive = self._dpp_inactive_bound_ctrl_condition(inst_enc)
             invalid_source_partial = (
                 '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || dpp_fi_ == 0)'
-                if getattr(
-                    self.isa_spec.profile,
-                    'dpp_bound_ctrl_applies_to_inactive_sources',
-                    False,
+                if inactive == 'true'
+                else (
+                    'amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_)'
+                    if inactive == 'false'
+                    else '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || '
+                    f'(dpp_fi_ == 0 && ({inactive})))'
                 )
-                else 'amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_)'
             )
             decls += (
                 'bool dpp_partial = inst_.src0 == amdgpu::SRC_DPP && '
@@ -7401,7 +7422,11 @@ class CodeGenerator:
 
         rj_arith_carry = gen_carry32(ctx)
         if rj_arith_carry is not None:
-            return RjArithBody(rj_arith_carry)
+            return (
+                rj_arith_carry
+                if isinstance(rj_arith_carry, RjArithBody)
+                else RjArithBody(rj_arith_carry)
+            )
         rj_arith_wide = gen_wide_integer(ctx)
         if rj_arith_wide is not None:
             return RjArithBody(rj_arith_wide)
@@ -7461,7 +7486,11 @@ class CodeGenerator:
             ):
                 rj_arith_body = handler(ctx)
                 if rj_arith_body is not None:
-                    return RjArithBody(rj_arith_body)
+                    return (
+                        rj_arith_body
+                        if isinstance(rj_arith_body, RjArithBody)
+                        else RjArithBody(rj_arith_body)
+                    )
 
         from amdisa.codegen.execute.scalar_state import gen_scalar_state
 
@@ -15160,6 +15189,11 @@ class CodeGenerator:
                             _modifier_markers.append('inst_.src0 == amdgpu::SRC_SDWA')
                         _modifier_marker_condition = ' || '.join(_modifier_markers)
                         assert bool(_modifier_marker_condition) == _has_dpp_encoding
+                        # The native handler consumes the encoded DPP fields and original
+                        # operands. Only SDWA still needs the generic source staging below.
+                        native_dpp = body.native_dpp if _rj_arith_arithmetic else ''
+                        if native_dpp:
+                            _supports_dpp_encoding = _supports_dpp8 = False
                         _modern_dpp_sources = False
                         _secondary_mask_dst_name = next(
                             (
@@ -15261,6 +15295,7 @@ class CodeGenerator:
                             _modern_dpp_sources = bool(
                                 _supports_dpp_encoding
                                 and self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+                                and self.isa_spec.arch_name not in ('rdna1', 'rdna2')
                             )
                             _dst_reg_expr = self._e32_true16_dst_reg_expr(
                                 inst, enc.enc_name
@@ -15867,20 +15902,8 @@ class CodeGenerator:
                             self._shared_execute_candidates[
                                 (inst.mnemonic, enc.enc_name)
                             ] = (inst, sem, body, enc.enc_name, body_true16_vop3)
-                        _pre_execute_guard = ''
-                        if (
-                            _rj_arith_arithmetic
-                            and self.isa_spec.arch_name == 'rdna3_5'
-                            and inst.name in ('V_RCP_IFLAG_F32', 'V_SQRT_F32')
-                        ):
-                            # Reject before SDWA/DPP stages observable operand reads.
-                            _pre_execute_guard = (
-                                '  if (wf.exec() && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==\n'
-                                '      RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
-                                '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
-                                '    return;\n'
-                                '  }\n'
-                            )
+                        if _has_dpp_encoding and isinstance(body, RjArithBody):
+                            _dpp_preamble = body.dpp_prefix + _dpp_preamble
                         _local_execute_body = _local_body
                         _ordinary_local_execute_body = _local_body
                         if _has_dpp_encoding and not body_unimplemented:
@@ -15922,7 +15945,6 @@ class CodeGenerator:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
-                                    f'{_pre_execute_guard}'
                                     f'  if ({_modifier_marker_condition}) {{\n'
                                     '    execute_modifier_impl(wf);\n'
                                     '    return;\n'
@@ -15945,7 +15967,6 @@ class CodeGenerator:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
-                                    f'{_pre_execute_guard}'
                                     f'{_result_commit_setup}'
                                     f'{_shared_execute_call}'
                                     '}'
@@ -15993,7 +16014,6 @@ class CodeGenerator:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
-                                    f'{_pre_execute_guard}'
                                     f'  if ({_modifier_marker_condition}) {{\n'
                                     '    execute_modifier_impl(wf);\n'
                                     '    return;\n'
@@ -16002,25 +16022,90 @@ class CodeGenerator:
                                     f'{_ordinary_local_execute_body}\n'
                                     '}'
                                 )
-                                modifier_exec_impl = cgen.Line(
-                                    f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
-                                    f'(amdgpu::Wavefront &wf) {{\n'
+                                modifier_body = (
                                     f'{_dpp_preamble}'
                                     f'{_result_commit_setup}'
                                     f'{_local_execute_body}\n'
                                     f'{_dpp_observation_restore}'
                                     f'{_dpp_cleanup}'
-                                    f'{_sdwa_postamble}}}'
+                                    f'{_sdwa_postamble}'
+                                )
+                                if native_dpp:
+                                    if _has_sdwa_encoding:
+                                        modifier_body = (
+                                            '  if (inst_.src0 != amdgpu::SRC_SDWA) {\n'
+                                            + textwrap.indent(native_dpp, '  ')
+                                            + '    return;\n  }\n'
+                                            + modifier_body
+                                        )
+                                    else:
+                                        modifier_body = native_dpp
+                                modifier_exec_impl = cgen.Line(
+                                    f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
+                                    f'(amdgpu::Wavefront &wf) {{\n{modifier_body}}}'
                                 )
                             else:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
-                                    f'{_pre_execute_guard}'
                                     f'{_result_commit_setup}'
                                     f'{_local_execute_body}\n'
                                     '}'
                                 )
+                        if (
+                            _has_dpp_encoding
+                            and _rj_arith_arithmetic
+                            and self.isa_spec.arch_name.startswith('rdna')
+                            and inst.name in ('V_MOV_B32', 'V_MOV_B16')
+                        ):
+                            # The SDWA source still uses subword selection. DPP
+                            # supplies its own native routing and source snapshot.
+                            sdwa_move = ''
+                            if _has_sdwa_encoding:
+                                sdwa_move = (
+                                    '  if (inst_.src0 == amdgpu::SRC_SDWA) {\n'
+                                    '    std::optional<StagedOperand> selected;\n'
+                                    '    amdgpu::sdwa::stage_source(src0, sdwa_src0_sel_, sdwa_src0_sext_,\n'
+                                    '        sdwa_src0_neg_, sdwa_src0_abs_, amdgpu::sdwa::SourceModifierFormat::NONE, selected, wf);\n'
+                                    '    ScopedOperandDelegate binding(src0, selected ? &*selected : nullptr);\n'
+                                    '    amdgpu::arith::execute_move32(*this, wf, vdst, src0);\n'
+                                    '    return;\n  }\n'
+                                )
+                            if (
+                                inst.name == 'V_MOV_B16'
+                                and self.isa_spec.arch_name == 'rdna3_5'
+                            ):
+                                # gfx1150's inherited MOV ignores encoded sign modifiers,
+                                # matching gen_integer16's non-DPP binding.
+                                sign_fields = None
+                            elif _enc_upper == 'ENC_VOP3':
+                                sign_fields = 'inst_.abs', 'inst_.neg'
+                            elif any(_dpp_sign_bits[:1]):
+                                sign_fields = (
+                                    'dpp_modifiers_.absolute',
+                                    'dpp_modifiers_.negate',
+                                )
+                            else:
+                                sign_fields = None
+                            modifiers = (
+                                f'(({sign_fields[0]} & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | '
+                                f'(({sign_fields[1]} & 1) ? RJ_ARITH_ALU_NEG_A : 0u)'
+                                if sign_fields
+                                else '0'
+                            )
+                            half = inst.name == 'V_MOV_B16'
+                            if half and _enc_upper == 'ENC_VOP3':
+                                modifiers += (
+                                    ' | ((amdgpu::vop3_opsel(inst_) & 1) ? RJ_ARITH_ALU_HIGH_A : 0u)'
+                                    ' | ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_ARITH_ALU_HIGH_D : 0u)'
+                                    ' | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)'
+                                )
+                            modifier_exec_impl = cgen.Line(
+                                f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
+                                f'(amdgpu::Wavefront &wf) {{\n{sdwa_move}'
+                                f'  amdgpu::arith::execute_dpp_move<{str(half).lower()}>(*this, wf, vdst, src0, {modifiers});\n'
+                                '}'
+                            )
                     else:
                         exec_impl = cgen.Line(
                             f'void {inst.fmt_name}::execute_impl'

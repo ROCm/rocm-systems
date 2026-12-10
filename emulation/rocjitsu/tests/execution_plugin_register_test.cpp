@@ -667,8 +667,11 @@ TEST(ExecutionPluginTest, Gfx115Wave64SkipsBothDualOperationsAndTheirWaits) {
   }
 }
 
-TEST(ExecutionPluginTest, Gfx115UniformDppAddChecksOnlyAnAdmittedLane) {
-  Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32);
+namespace {
+
+void check_gfx115_uniform_dpp_add(amdgpu::ArithmeticSemantics semantics) {
+  Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32,
+                        semantics);
   auto *observer = f.attach_ordering_plugin();
   auto *wave = f.cu->dispatch_wf(0, 0, 104, 16, 32);
   ASSERT_NE(wave, nullptr);
@@ -705,6 +708,16 @@ TEST(ExecutionPluginTest, Gfx115UniformDppAddChecksOnlyAnAdmittedLane) {
     }
   }
   wave->halt();
+}
+
+} // namespace
+
+TEST(ExecutionPluginTest, Gfx115UniformDppAddChecksOnlyAnAdmittedLane) {
+  for (auto semantics :
+       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict}) {
+    SCOPED_TRACE(testing::Message() << "semantics=" << int(semantics));
+    check_gfx115_uniform_dpp_add(semantics);
+  }
 }
 
 TEST(ExecutionPluginTest, Gfx115WmmaUsesWholeTwoRegisterIu4Factors) {
