@@ -45,6 +45,7 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
+#include "rocjitsu/vm/amdgpu/workgroup_processor.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -711,6 +712,36 @@ TEST(ComputeUnitConfigTest, ShaderEngineRejectsInvalidConfiguration) {
                                    simdojo::ExecMode::FUNCTIONAL, diagnostic.emitter());
   EXPECT_EQ(shader_engine, nullptr);
   EXPECT_EQ(diagnostic.message(), "num_wf_slots exceeds the ISA maximum of 32");
+}
+
+TEST(ComputeUnitConfigTest, ShaderEnginePairsAppendedWgpAfterItsOwnComputeUnits) {
+  const amdgpu::ComputeUnitCore::Config cu_config{
+      .arch = rocjitsu::IsaFamily::Rdna4,
+      .num_wf_slots = 32,
+      .sgprs_per_wf = 128,
+      .vgprs_per_wf = 256,
+      .lds_size_kb = 64,
+  };
+  auto shader_engine =
+      amdgpu::ShaderEngine::create("se", {.num_compute_units = 1, .compute_unit = cu_config},
+                                   rocjitsu::IsaFamily::Rdna4, nullptr, nullptr);
+  ASSERT_NE(shader_engine, nullptr);
+  amdgpu::ComputeUnitCore *direct = shader_engine->compute_unit(0);
+  const amdgpu::WorkgroupProcessor wgp("wgp0");
+  std::array<std::unique_ptr<amdgpu::ComputeUnitCore>, 2> appended{
+      amdgpu::ComputeUnitCore::create("wgp0.cu0", cu_config, nullptr, nullptr),
+      amdgpu::ComputeUnitCore::create("wgp0.cu1", cu_config, nullptr, nullptr)};
+  for (auto &cu : appended) {
+    ASSERT_NE(cu, nullptr);
+    shader_engine->add_compute_unit(cu.get(), &wgp);
+  }
+
+  // The engine's own compute unit sits directly in it, so only the appended
+  // compute units of one WGP form a pair.
+  const amdgpu::ShaderProcessorInput &spi = shader_engine->spi();
+  EXPECT_EQ(spi.wgp_partner(direct), nullptr);
+  EXPECT_EQ(spi.wgp_partner(appended[0].get()), appended[1].get());
+  EXPECT_EQ(spi.wgp_partner(appended[1].get()), appended[0].get());
 }
 
 TEST(ComputeUnitConfigTest, ConfiguredTopologyRejectsInvalidChildren) {
