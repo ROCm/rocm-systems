@@ -354,7 +354,7 @@ stop_context(const context::context* ctx)
         // weaker than it looks: provenance routing ensures a completion that arrives is delivered,
         // whereas the drain bounds when completions arrive at all, which is what the rest of the
         // teardown depends on. Keeping it.
-        if(!hsa::queue_controller_sync())
+        if(hsa::queue_controller_sync() == 0u)
         {
             ROCP_WARNING << fmt::format(
                 "spm: queue drain timed out while stopping context {}; in-flight "
