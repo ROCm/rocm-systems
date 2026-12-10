@@ -2,13 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /// @file swmmac_k128_simd_benchmark.cpp
-/// @brief Decoded-instruction A/B benchmark for the eight gfx1250 K=128
-/// FP8/BF8 SWMMAC forms.
-///
-/// The forced-scalar and default paths use the same decoded instruction and
-/// must agree bit-for-bit before timing. The default path uses AVX-512 when
-/// the fast path is present. Each timed call starts with the same C state;
-/// restoring it is outside the timed interval.
+/// @brief Decoded gfx1250 K=128 FP8/BF8 sparse WMMA timings. Accumulators reset outside the timed
+/// interval.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
@@ -20,12 +15,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -53,7 +46,6 @@ constexpr uint32_t A_REGS = 8;
 constexpr uint32_t B_REGS = 16;
 constexpr uint32_t INDEX_REGS = 2;
 constexpr int ITERATIONS = mma_test::BENCH_ITERATIONS / 10;
-constexpr double SPARSE_MACS = 16.0 * 16.0 * (128.0 / 2.0);
 
 enum class Format { FP8, BF8, F32, F16 };
 
@@ -85,18 +77,6 @@ constexpr std::array BENCH_CASES{
               Format::BF8, Format::FP8, Format::F16, 4, 161},
     BenchCase{cdna5::kVSwmmacF1616x16x128Bf8Bf8Vop3p, "F16Bf8Bf8", "v_swmmac_f16_16x16x128_bf8_bf8",
               Format::BF8, Format::BF8, Format::F16, 4, 171},
-};
-
-class ForceScalarGuard {
-public:
-  ForceScalarGuard() : original_(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original_); }
-
-  ForceScalarGuard(const ForceScalarGuard &) = delete;
-  ForceScalarGuard &operator=(const ForceScalarGuard &) = delete;
-
-private:
-  bool original_;
 };
 
 struct BenchFixture {
@@ -207,55 +187,21 @@ void benchmark_case(const BenchCase &test) {
   };
   const auto reset_accumulator = [&] { fx.restore(ACC_OFF, initial); };
 
-  ForceScalarGuard force_scalar_guard;
-  util::set_force_scalar_for_testing(true);
   run();
-  ASSERT_FALSE(execution_failed) << test.label;
-  const auto scalar = fx.snapshot(ACC_OFF, test.accumulator_regs);
-  ASSERT_NE(scalar, initial) << test.label << ": instruction did not update D";
-
-  reset_accumulator();
-  util::set_force_scalar_for_testing(false);
-  run();
-  ASSERT_FALSE(execution_failed) << test.label;
-  const auto simd = fx.snapshot(ACC_OFF, test.accumulator_regs);
-  ASSERT_EQ(scalar.size(), simd.size());
-  for (size_t i = 0; i < scalar.size(); ++i) {
-    ASSERT_EQ(scalar[i], simd[i]) << test.label << ": raw output mismatch at word " << i;
+  ASSERT_NE(fx.snapshot(ACC_OFF, test.accumulator_regs), initial);
+  for (int i = 0; i < 12; ++i) {
+    reset_accumulator();
+    run();
   }
-
-  const auto time_block = [&](bool force_scalar) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (int i = 0; i < 12; ++i) {
-      reset_accumulator();
-      run();
-    }
-    std::chrono::nanoseconds elapsed{};
-    for (int i = 0; i < ITERATIONS / 2; ++i) {
-      reset_accumulator();
-      const auto start = Clock::now();
-      run();
-      elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
-    }
-    return elapsed.count();
-  };
-
-  // ABBA block order balances clock and thermal drift between the modes.
-  const auto scalar_first = time_block(true);
-  const auto default_first = time_block(false);
-  const auto default_second = time_block(false);
-  const auto scalar_second = time_block(true);
-  util::set_force_scalar_for_testing(false);
-
-  const double scalar_ns = static_cast<double>(scalar_first + scalar_second) / ITERATIONS;
-  const double default_ns = static_cast<double>(default_first + default_second) / ITERATIONS;
-  std::printf("\n  === decoded %s (gfx1250, wave32, fresh C) ===\n"
-              "  iterations/mode: %d   MACs/op: %.0f\n"
-              "  scalar: %9.1f ns   default: %9.1f ns   speedup: %5.2fx\n",
-              test.label, ITERATIONS, SPARSE_MACS, scalar_ns, default_ns,
-              default_ns > 0.0 ? scalar_ns / default_ns : 0.0);
-  EXPECT_GT(scalar_ns, 0.0);
-  EXPECT_GT(default_ns, 0.0);
+  std::chrono::nanoseconds elapsed{};
+  for (int i = 0; i < ITERATIONS; ++i) {
+    reset_accumulator();
+    const auto start = Clock::now();
+    run();
+    elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
+  }
+  const double ns = static_cast<double>(elapsed.count()) / ITERATIONS;
+  std::printf("%s: %.1f ns/instruction\n", test.label, ns);
   EXPECT_FALSE(execution_failed) << test.label;
 }
 

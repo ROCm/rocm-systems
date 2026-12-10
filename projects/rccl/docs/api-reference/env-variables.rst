@@ -533,9 +533,11 @@ collected in the following table.
           communicator, so all ranks must use the same value.
       - | ``-1``: Auto (default). On gfx1250 when every rank is in one MNNVL
           clique and the communicator set up DDA fabric (communicators made
-          by ``ncclCommSplit`` do not), used for ``ncclFloat32`` ``ncclSum``
-          on buffers outside registered windows, with eight ranks per host on
-          the DPX tuning table and these message sizes: above 1 MiB to 16 MiB
+          by ``ncclCommSplit`` do not), used for ``ncclSum`` on
+          ``ncclFloat32``, ``ncclFloat16``, ``ncclBfloat16``,
+          ``ncclFloat8e4m3`` and ``ncclFloat8e5m2`` on buffers outside
+          registered windows, with eight ranks per host on the DPX tuning
+          table and these message sizes: above 1 MiB to 16 MiB
           and 64 to 128 MiB on two hosts, 2 to 256 MiB on four hosts, and 2 to 512 MiB on
           eight hosts. Not used with other host counts.
         | ``0``: Disabled.
@@ -1804,6 +1806,18 @@ threshold table introduced for gfx1250.
       - | ``0``: Resolved from the per-arch table at runtime (default).
         | ``N``: Use ``N`` threads per block, overriding the table. ``N`` must be a
           multiple of 32 from 32 to 1024. Pre-table default: ``512``.
+
+    * - | ``RCCL_DDA_LL128_AG_ASYNC_WIRE_MIN_BYTES``
+        | Payload bytes per block from which the DDA LL128 ``ncclAllGather`` stages
+          its wire slices in LDS and sends them with gfx1250 async LDS stores. A
+          block's payload is the per-rank bytes times ``nRanks - 1``, divided by the
+          blocks in the launch grid. Only gfx1250 communicators with one LL128 warp
+          per wavefront (wave32) and 512-thread blocks stage; they take two 2 KiB
+          windows per warp of dynamic LDS. This is a byte threshold, not the on/off
+          switch ``RCCL_DDA_LL128_ASYNC_WIRE``, which applies to ``ncclAllReduce`` only.
+      - | ``81920``: Stage from 80 KiB of payload per block (default).
+        | ``0`` or negative: Never stage.
+        | ``N`` (bytes): Stage from ``N`` bytes of payload per block.
 
     * - | ``RCCL_DDA_LL128_ASYNC_WIRE``
         | Opts in to the LDS-staged writer for the DDA LL128 two-shot ``ncclAllReduce``

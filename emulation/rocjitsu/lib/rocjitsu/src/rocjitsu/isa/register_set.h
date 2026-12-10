@@ -402,11 +402,11 @@ public:
 
   /// @brief Total number of members: ordinary single-lane registers plus
   /// distinct special singletons.
-  [[nodiscard]] size_t size() const;
+  [[nodiscard]] size_t size(uint64_t cpu_flags = resolve_host_cpu_flags()) const;
 
   /// @brief Number of ordinary single-lane registers only (SGPR + VGPR +
   /// AccVGPR), excluding special singletons. Use this for scratch/slot sizing.
-  [[nodiscard]] size_t ordinary_size() const;
+  [[nodiscard]] size_t ordinary_size(uint64_t cpu_flags = resolve_host_cpu_flags()) const;
 
   /// @brief True if any special singleton is present.
   [[nodiscard]] bool has_specials() const { return special_regs() != 0; }
@@ -472,9 +472,10 @@ public:
   // Return the first shared member in for_each order, optionally excluding a set.
   // No temporary intersection or per-member callbacks are needed.
   [[nodiscard]] std::optional<RegisterRef>
-  first_intersection(const RegisterSet &rhs, const RegisterSet *excluded = nullptr) const {
+  first_intersection(const RegisterSet &rhs, const RegisterSet *excluded = nullptr,
+                     uint64_t cpu_flags = resolve_host_cpu_flags()) const {
     const int64_t bit = rj_array_first_intersection_u64(
-        host_cpu_flags(), words_, rhs.words_, excluded ? excluded->words_ : nullptr, kWords + 1);
+        cpu_flags, words_, rhs.words_, excluded ? excluded->words_ : nullptr, kWords + 1);
     if (bit < 0) {
       return std::nullopt;
     }
@@ -493,12 +494,12 @@ public:
 
   // Compare the sequences emitted by for_each, including the proper-prefix rule.
   // The missing side at the first differing bit may already be exhausted.
-  [[nodiscard]] bool lexicographically_less(const RegisterSet &rhs) const {
+  [[nodiscard]] bool lexicographically_less(const RegisterSet &rhs,
+                                            uint64_t cpu_flags = resolve_host_cpu_flags()) const {
     if (*this == rhs) {
       return false;
     }
-    const int64_t bit =
-        rj_array_first_difference_u64(host_cpu_flags(), words_, rhs.words_, kWords + 1);
+    const int64_t bit = rj_array_first_difference_u64(cpu_flags, words_, rhs.words_, kWords + 1);
     if (bit < 0) {
       return false;
     }
@@ -768,12 +769,12 @@ inline bool RegisterSet::none() const {
   return vector_bits == 0;
 }
 
-inline size_t RegisterSet::size() const {
-  return rj_array_count_bits_u64(host_cpu_flags(), words_, kWords + 1);
+inline size_t RegisterSet::size(uint64_t cpu_flags) const {
+  return rj_array_count_bits_u64(cpu_flags, words_, kWords + 1);
 }
 
-inline size_t RegisterSet::ordinary_size() const {
-  return rj_array_count_bits_u64(host_cpu_flags(), words_, kWords);
+inline size_t RegisterSet::ordinary_size(uint64_t cpu_flags) const {
+  return rj_array_count_bits_u64(cpu_flags, words_, kWords);
 }
 
 inline bool RegisterSet::intersects(RegisterRef ref) const {

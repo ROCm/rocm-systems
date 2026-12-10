@@ -998,10 +998,12 @@ typedef struct {
  * @cond @tag{gpu_bm_linux} @tag{host} @tag{guest_windows} @endcond
  */
 typedef enum {
-  AMDSMI_CARD_FORM_FACTOR_PCIE,    //!< PCIE card form factor
-  AMDSMI_CARD_FORM_FACTOR_OAM,     //!< OAM form factor
-  AMDSMI_CARD_FORM_FACTOR_CEM,     //!< CEM form factor
-  AMDSMI_CARD_FORM_FACTOR_UNKNOWN  //!< Unknown Form factor
+  AMDSMI_CARD_FORM_FACTOR_PCIE,     //!< PCIE card form factor
+  AMDSMI_CARD_FORM_FACTOR_OAM,      //!< OAM form factor
+  AMDSMI_CARD_FORM_FACTOR_CEM,      //!< CEM form factor
+  AMDSMI_CARD_FORM_FACTOR_UNKNOWN,  //!< Unknown Form factor
+  // Added after UNKNOWN so that no existing value changes
+  AMDSMI_CARD_FORM_FACTOR_EAM  //!< EAM (Enhanced Accelerator Module) form factor
 } amdsmi_card_form_factor_t;
 
 /**

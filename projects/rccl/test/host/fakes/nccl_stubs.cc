@@ -161,7 +161,12 @@ ncclResult_t ncclProfilerRecordProxyDiagState(int, struct ncclProxyArgs*, uint8_
   return ncclSuccess;
 }
 ncclResult_t ncclRasCommFini(const struct ncclComm* comm) { return ncclSuccess; }
-ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) { return ncclSuccess; }
+std::function<ncclResult_t(struct ncclComm*)> g_ncclRunRasDiagnostics = [](struct ncclComm*) { return ncclSuccess; };
+ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) { return g_ncclRunRasDiagnostics(comm); }
+std::function<void(struct ncclComm*)> g_ncclRasCommExpectDiagnostics = [](struct ncclComm*) {};
+std::function<void(const struct ncclComm*)> g_ncclRasCommWaitDiagnostics = [](const struct ncclComm*) {};
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm) { g_ncclRasCommExpectDiagnostics(comm); }
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) { g_ncclRasCommWaitDiagnostics(comm); }
 ncclResult_t ncclRunDiagnostics(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclRegCleanup(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclRmaInit(struct ncclComm* comm) { return ncclSuccess; }
@@ -293,6 +298,9 @@ void ResetNcclStubs() {
   g_ncclCommDestroy = DefaultNcclCommDestroy;
   g_ncclCommSplit = DefaultNcclCommSplit;
   g_collTraceDestroy = DefaultCollTraceDestroy;
+  g_ncclRunRasDiagnostics = [](struct ncclComm*) { return ncclSuccess; };
+  g_ncclRasCommExpectDiagnostics = [](struct ncclComm*) {};
+  g_ncclRasCommWaitDiagnostics = [](const struct ncclComm*) {};
   g_ncclDdaIpcCommClosePeerMappings = DefaultNcclDdaIpcCommClosePeerMappings;
   g_ncclDdaFabricCommInit = DefaultNcclDdaFabricCommInit;
   g_ncclDdaUseFabricPath = DefaultNcclDdaUseFabricPath;
