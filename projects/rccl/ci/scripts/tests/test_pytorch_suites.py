@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -53,9 +54,9 @@ class Registry(unittest.TestCase):
             for test, cat in d["tests"].items():
                 self.assertIn(cat, d.get("categories", {}), f"{s.name}: {test}")
                 # Names repeat across files; only known_failures.json keeps
-                # its bare names.
+                # its bare names. Parametrized names go on past \w.
                 if s is not C10D:
-                    self.assertRegex(test, r"^\w+\.test_\w+$", s.name)
+                    self.assertRegex(test, r"^\w+\.test_", s.name)
 
     def test_artifact_stems_are_unique(self):
         stems = [s.artifact_stem for s in tp.SUITES.values()]
@@ -77,6 +78,12 @@ class Registry(unittest.TestCase):
         for s in tp.SUITES.values():
             self.assertEqual(set(s.floors()), set(s.files), s.name)
             self.assertTrue(all(n >= 1 for n in s.floors().values()), s.name)
+
+    def test_every_floor_names_a_file_of_the_suite(self):
+        # floors() reads min_ran only for the suite's files, so a misspelt or
+        # moved file would quietly drop to a floor of 1.
+        for s in tp.SUITES.values():
+            self.assertLessEqual(set(s.min_ran), set(s.files), s.name)
 
     def test_workflow_all_scope_runs_every_suite(self):
         text = WORKFLOW.read_text()
@@ -161,6 +168,13 @@ class FileOf(unittest.TestCase):
 
     def test_foreign_file_is_none(self):
         self.assertIsNone(tp.file_of(case("t", cls="test.distributed.test_other.T"), FSDP.files))
+
+    def test_inherited_method_counts_for_the_file_of_its_class(self):
+        # xunit1's file is where the method is defined.
+        c = case("t", cls="test.distributed.tensor.test_view_ops.TestViewOpsWithLocalTensor",
+                 file="/venv/lib/python3.12/site-packages/torch/testing/_internal/"
+                      "distributed/_tensor/common_dtensor.py")
+        self.assertEqual(tp.file_of(c, FSDP.files), "tensor/test_view_ops.py")
 
 
 class Judge(unittest.TestCase):
@@ -329,6 +343,7 @@ class TeamsReport(unittest.TestCase):
         returns = {"find_rccl_library": Path("/build/lib/librccl.so"),
                    "find_pip_sdk_lib_dirs": [], "find_rocm_lib_dir": None}
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ), \
+                mock.patch.object(tp, "setup_report", tp.SetupFailureReport(tp.REPORT_SUBJECT)), \
                 mock.patch.object(tp.tempfile, "mkdtemp", return_value=d), \
                 mock.patch.object(tp.subprocess, "Popen") as popen, \
                 mock.patch.object(tp, "generate_summary_report",
@@ -355,6 +370,42 @@ class TeamsReport(unittest.TestCase):
         for channel in ("send_email_report", "send_teams_webhook"):
             self.assertEqual(mocks[channel].call_args.kwargs,
                              {"subject_prefix": "RCCL PyTorch c10d_nccl2 Test"})
+
+
+class KnownFailuresThatPassed(unittest.TestCase):
+    """They go in the full report, not only the log."""
+
+    def test_run_tests_puts_them_in_the_summary(self):
+        suite = tp.SUITES["c10d_nccl2"]
+        xml = ('<testsuites><testsuite tests="1"><testcase '
+               'classname="test.distributed.test_c10d_nccl2.ProcessGroupNCCL2Test" '
+               'name="test_coalescing_window_future_result" '
+               'file="test/distributed/test_c10d_nccl2.py" time="1.0"/>'
+               '</testsuite></testsuites>')
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ), \
+                mock.patch.object(tp, "setup_report", tp.SetupFailureReport(tp.REPORT_SUBJECT)), \
+                mock.patch.object(tp.tempfile, "mkdtemp", return_value=d), \
+                mock.patch.object(tp.subprocess, "Popen") as popen:
+            Path(d, f"{suite.artifact_stem}_results.xml").write_text(xml)
+            popen.return_value.stdout = iter([])
+            popen.return_value.returncode = 0
+            _, summary = tp.run_tests(Path(d), Path(d, "results.log"), suite, "all")
+        self.assertEqual(summary["now_passing"],
+                         ["ProcessGroupNCCL2Test.test_coalescing_window_future_result"])
+
+    def test_the_full_report_lists_them(self):
+        fake_torch = types.SimpleNamespace(
+            __version__="2.17", cuda=types.SimpleNamespace(device_count=lambda: 0))
+        summary = {"suite": "symmetric_memory", "test_scope": "all", "exit_code": 0,
+                   "summary_line": "1 passed", "passed": [("test_x", "1.00s")],
+                   "now_passing": ["AsyncTPTest.test_x"]}
+        with mock.patch.dict(sys.modules, {"torch": fake_torch}), \
+                mock.patch.object(tp, "nccl_backend_description", return_value=""):
+            report = tp.generate_summary_report(summary, Path("/build/lib/librccl.so"))
+        self.assertIn("Known failures that passed in this run (1); remove from "
+                      "known_failures_symmetric_memory.json once they pass consistently:",
+                      report)
+        self.assertIn("  PASS  AsyncTPTest.test_x", report)
 
 
 if __name__ == "__main__":

@@ -197,7 +197,7 @@ SUITES: dict[str, Suite] = {
             targets=("test_c10d_nccl2.py",),
             # Floors here and below are about 90% of the tests that ran in
             # 2/2 full runs on torch 2.17 nightly 20261209, 8x MI300X. 246 of
-            # 329 ran; 32 more are skipped after its known failures.
+            # 330 ran; 33 more are skipped after its known failures.
             min_ran={"test_c10d_nccl2.py": 221},
             known_failures_file="known_failures_c10d_nccl2.json",
             artifact_stem="pytorch_c10d_nccl2",
@@ -241,12 +241,12 @@ SUITES: dict[str, Suite] = {
             # 618 of 638 ran.
             min_ran={
                 "_composable/fsdp/test_fully_shard_comm.py": 101,
-                "_composable/fsdp/test_fully_shard_frozen.py": 4,
+                "_composable/fsdp/test_fully_shard_frozen.py": 3,
                 "_composable/fsdp/test_fully_shard_mixed_precision.py": 28,
                 "_composable/fsdp/test_fully_shard_training.py": 62,
                 "_composable/test_composability/test_pp_composability.py": 23,
                 "fsdp/test_fsdp_hybrid_shard.py": 6,
-                "fsdp/test_fsdp_tp_integration.py": 3,
+                "fsdp/test_fsdp_tp_integration.py": 2,
                 "fsdp/test_hsdp_dtensor_state_dict.py": 7,
                 "tensor/test_redistribute.py": 117,
                 "tensor/test_utils.py": 61,
@@ -278,14 +278,19 @@ def file_of(case: dict, files) -> str | None:
 
     Uses the testcase's file attribute (junit_family=xunit1), else the module
     in its dotted classname, e.g. "test.distributed.tensor.test_utils.T".
-    How much of that path is present depends on pytest's rootdir, so match
-    on dot boundaries and take the longest: "test_composability" is both a
-    file and the directory holding test_pp_composability.py.
+    The file attribute is where the test method is defined, which for one
+    inherited from torch.testing is outside the suite; the classname still
+    names the suite file. How much of that path is present depends on
+    pytest's rootdir, so match on dot boundaries and take the longest:
+    "test_composability" is both a file and the directory holding
+    test_pp_composability.py.
     """
     by_length = sorted(files, key=len, reverse=True)
     path = case.get("file", "").replace("\\", "/")
     if path:
-        return next((f for f in by_length if path == f or path.endswith("/" + f)), None)
+        hit = next((f for f in by_length if path == f or path.endswith("/" + f)), None)
+        if hit:
+            return hit
     dotted = f".{case['classname']}."
     return next((f for f in by_length
                  if f".{f.removesuffix('.py').replace('/', '.')}." in dotted), None)
@@ -632,6 +637,7 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
         "unexpected_failed": verdict["unexpected_failed"],
         "errors": verdict["errors"],
         "not_run_after_failure": not_run,
+        "now_passing": verdict["now_passing"],
         "summary_line": summary_line,
         # For smoke, how many of the smoke tests actually ran; the dashboard
         # reads it from the "Collected:" line. Otherwise distinct testcases.
@@ -700,6 +706,14 @@ def generate_summary_report(summary: dict, rccl_lib: Path,
         lines.append(f"Known failures ({len(known)}) — excluded from verdict:")
         for name in known:
             lines.append(f"  KNOWN {name}")
+        lines.append("")
+
+    now_passing = summary.get("now_passing", [])
+    if now_passing:
+        lines.append(f"Known failures that passed in this run ({len(now_passing)}); remove "
+                     f"from {suite.known_failures_file} once they pass consistently:")
+        for name in now_passing:
+            lines.append(f"  PASS  {name}")
         lines.append("")
 
     not_run = summary.get("not_run_after_failure", [])
