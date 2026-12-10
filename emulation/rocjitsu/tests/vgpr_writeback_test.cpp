@@ -11,7 +11,6 @@
 #include <cstring>
 #include <optional>
 #include <random>
-#include <type_traits>
 #include <vector>
 
 namespace {
@@ -37,7 +36,6 @@ uint64_t random_exec(std::mt19937_64 &rng, uint32_t wave) {
     exec &= rng() & rng();
     break;
   case 5:
-    // Two to four lanes: the range write_back() handles one lane at a time.
     exec = 0;
     for (uint32_t n = 2 + rng() % 3; n; --n)
       exec |= uint64_t{1} << (rng() % wave);
@@ -46,98 +44,6 @@ uint64_t random_exec(std::mt19937_64 &rng, uint32_t wave) {
     break;
   }
   return exec & wb::prefix(wave);
-}
-
-/// The per-lane loop the typed writebacks replace: for each active lane and
-/// destination register, the dword it held before the typed writeback.
-template <wb::DstFormat F>
-void reference_write_back(uint32_t *regs, bool sram_ecc, uint64_t exec,
-                          const uint8_t *const *groups) {
-  const uint32_t copy_size = std::min<uint32_t>(F.elem_size, 4);
-  for (uint64_t active = exec; active; active &= active - 1) {
-    const uint32_t lane = static_cast<uint32_t>(std::countr_zero(active));
-    const uint8_t *source = groups[lane / 16] + (lane % 16) * wb::kStride<F>;
-    for (uint32_t r = 0; r < wb::kRegs<F>; ++r) {
-      uint32_t value = 0;
-      std::memcpy(&value, source + 4 * r, copy_size);
-      if (F.sign_extend && F.elem_size == 1)
-        value = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(value)));
-      if (F.sign_extend && F.elem_size == 2)
-        value = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(value)));
-      uint32_t &dword = regs[r * 64 + lane];
-      if (F.d16_hi)
-        value = (sram_ecc ? 0 : dword & 0xFFFFu) | value << 16;
-      else if (F.d16_lo)
-        value = (sram_ecc ? 0 : dword & 0xFFFF0000u) | (value & 0xFFFFu);
-      dword = value;
-    }
-  }
-}
-
-/// Each ISA against the reference for one format: whole
-/// destination registers plus a register on either side, wave32 and wave64,
-/// SRAM ECC on and off, groups apart from each other as when read in place.
-template <wb::DstFormat F> void check_write_back_format(std::mt19937_64 &rng) {
-  constexpr uint32_t kRegs = wb::kRegs<F>;
-  for (int iteration = 0; iteration < 3000; ++iteration) {
-    const uint32_t wave = rng() % 2 ? 64 : 32;
-    const bool sram_ecc = rng() % 2;
-    const uint64_t exec = random_exec(rng, wave);
-    std::vector<std::vector<uint8_t>> group_data(4);
-    const uint8_t *groups[4];
-    for (uint32_t g = 0; g < 4; ++g) {
-      group_data[g].resize(16 * wb::kStride<F> + rng() % 64);
-      for (auto &b : group_data[g])
-        b = static_cast<uint8_t>(rng());
-      groups[g] = group_data[g].data() + (group_data[g].size() - 16 * wb::kStride<F>);
-    }
-    // Registers 1..kRegs are the destination; 0 and kRegs + 1 must not change.
-    std::vector<uint32_t> before((kRegs + 2) * 64);
-    for (auto &dword : before)
-      dword = static_cast<uint32_t>(rng());
-    std::vector<uint32_t> expected = before, scalar = before, avx2 = before;
-    reference_write_back<F>(expected.data() + 64, sram_ecc, exec, groups);
-    const auto run = [&](std::vector<uint32_t> &file, auto isa) {
-      uint8_t *dst[kRegs];
-      for (uint32_t r = 0; r < kRegs; ++r)
-        dst[r] = reinterpret_cast<uint8_t *>(file.data() + (r + 1) * 64);
-      wb::write_back_as<F, decltype(isa)::value>(dst, sram_ecc, wave, exec, groups);
-    };
-    run(scalar, std::integral_constant<wb::Isa, wb::Isa::scalar>{});
-    ASSERT_EQ(scalar, expected) << "scalar elem_size " << unsigned(F.elem_size) << " x"
-                                << unsigned(F.num_elems) << " iteration " << iteration;
-#if defined(__AVX2__)
-    run(avx2, std::integral_constant<wb::Isa, wb::Isa::avx2>{});
-    ASSERT_EQ(avx2, expected) << "avx2 elem_size " << unsigned(F.elem_size) << " x"
-                              << unsigned(F.num_elems) << " iteration " << iteration;
-#endif
-  }
-}
-
-// Every format format_of() returns, and the DS spelling of b64.
-TEST(VgprWritebackTest, WritebacksMatchThePerLaneReference) {
-  std::mt19937_64 rng(0x3b17e8a5);
-  check_write_back_format<wb::DstFormat{.elem_size = 4, .num_elems = 1}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 4, .num_elems = 2}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 8, .num_elems = 1}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 4, .num_elems = 3}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 4, .num_elems = 4}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 1, .num_elems = 1}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 1, .num_elems = 1, .sign_extend = true}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 2, .num_elems = 1}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 2, .num_elems = 1, .sign_extend = true}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 1, .num_elems = 1, .d16_lo = true}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 1, .num_elems = 1, .d16_hi = true}>(rng);
-  check_write_back_format<wb::DstFormat{
-      .elem_size = 1, .num_elems = 1, .sign_extend = true, .d16_lo = true}>(rng);
-  check_write_back_format<wb::DstFormat{
-      .elem_size = 1, .num_elems = 1, .sign_extend = true, .d16_hi = true}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 2, .num_elems = 1, .d16_lo = true}>(rng);
-  check_write_back_format<wb::DstFormat{.elem_size = 2, .num_elems = 1, .d16_hi = true}>(rng);
-  check_write_back_format<wb::DstFormat{
-      .elem_size = 2, .num_elems = 1, .sign_extend = true, .d16_lo = true}>(rng);
-  check_write_back_format<wb::DstFormat{
-      .elem_size = 2, .num_elems = 1, .sign_extend = true, .d16_hi = true}>(rng);
 }
 
 /// A copy of vector_complete()'s per-lane loop, for the lanes it writes: what
@@ -215,9 +121,9 @@ TEST(VgprWritebackTest, RuntimeFormatsMatchTheRoutedPerLaneLoop) {
             std::vector<uint32_t> expected = before, actual = before;
             reference_vector_complete(expected, response, wave, lanes, elem_size, num_elems,
                                       is_atomic, sign_extend, d16_hi, d16_lo, sram_ecc);
-            uint8_t *dst[4];
+            uint32_t *dst[4];
             for (uint32_t r = 0; r < vgpr_count; ++r)
-              dst[r] = reinterpret_cast<uint8_t *>(actual.data() + (r + 1) * 64);
+              dst[r] = actual.data() + (r + 1) * 64;
             wb::write_back(*format, dst, sram_ecc, wave, lanes, response.data());
             ASSERT_EQ(actual, expected)
                 << "elem_size " << elem_size << " x" << num_elems << (is_atomic ? " atomic" : "")
@@ -228,9 +134,9 @@ TEST(VgprWritebackTest, RuntimeFormatsMatchTheRoutedPerLaneLoop) {
   EXPECT_GT(taken, 100u);
 }
 
-// The full-wave b32 single-memcpy fast path must match the per-lane reference,
-// both ISA implementations, and complementary partial-mask writes, while
-// leaving surrounding VGPRs and multi-dword paths unaffected.
+// The full-wave b32 single-memcpy fast path must match the per-lane reference
+// and complementary partial-mask writes, while leaving surrounding VGPRs and
+// multi-dword paths unaffected.
 TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
   std::mt19937_64 rng(0xb32f4570);
   constexpr wb::DstFormat kB32{.elem_size = 4, .num_elems = 1};
@@ -239,42 +145,29 @@ TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
     std::vector<uint8_t> response(size_t{wave} * 4);
     for (auto &b : response)
       b = static_cast<uint8_t>(rng());
-    const uint8_t *upper = wave == 64 ? response.data() + 32 * 4 : response.data();
-    const uint8_t *groups[4] = {response.data(), response.data() + 16 * 4, upper, upper + 16 * 4};
 
     std::vector<uint32_t> before(3 * 64);
     for (auto &dword : before)
       dword = static_cast<uint32_t>(rng());
 
     std::vector<uint32_t> expected = before;
-    reference_write_back<kB32>(expected.data() + 64, false, full, groups);
+    reference_vector_complete(expected, response, wave, full, 4, 1, false, false, false, false,
+                              false);
 
     std::vector<uint32_t> full_fast = before;
-    uint8_t *fast_dst[1] = {reinterpret_cast<uint8_t *>(full_fast.data() + 64)};
+    uint32_t *fast_dst[1] = {full_fast.data() + 64};
     wb::write_back(kB32, fast_dst, false, wave, full, response.data());
     ASSERT_EQ(full_fast, expected) << "full-wave b32 fast path wave " << wave;
 
-    std::vector<uint32_t> scalar = before;
-    uint8_t *scalar_dst[1] = {reinterpret_cast<uint8_t *>(scalar.data() + 64)};
-    wb::write_back_as<kB32, wb::Isa::scalar>(scalar_dst, false, wave, full, groups);
-    ASSERT_EQ(scalar, expected) << "scalar b32 wave " << wave;
-
-#if defined(__AVX2__)
-    std::vector<uint32_t> avx2 = before;
-    uint8_t *avx2_dst[1] = {reinterpret_cast<uint8_t *>(avx2.data() + 64)};
-    wb::write_back_as<kB32, wb::Isa::avx2>(avx2_dst, false, wave, full, groups);
-    ASSERT_EQ(avx2, expected) << "avx2 b32 wave " << wave;
-#endif
-
-    // Complementary partial masks (sparse + masked AVX2/chunks) must assemble
-    // to the same register contents as the full-wave fast path.
+    // Complementary partial masks must assemble to the same register contents
+    // as the full-wave fast path.
     for (const uint64_t split :
          {uint64_t{0x5555'5555'5555'5555ull}, uint64_t{0x0000'FFFF'0000'FFFFull},
           uint64_t{0x3ull} | (uint64_t{1} << (wave - 1))}) {
       const uint64_t part_a = split & full;
       const uint64_t part_b = (~split) & full;
       std::vector<uint32_t> stitched = before;
-      uint8_t *stitched_dst[1] = {reinterpret_cast<uint8_t *>(stitched.data() + 64)};
+      uint32_t *stitched_dst[1] = {stitched.data() + 64};
       wb::write_back(kB32, stitched_dst, false, wave, part_a, response.data());
       wb::write_back(kB32, stitched_dst, false, wave, part_b, response.data());
       ASSERT_EQ(stitched, full_fast) << "stitched partial b32 wave " << wave;
@@ -294,9 +187,9 @@ TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
       std::vector<uint32_t> multi_expected = multi_before, multi_actual = multi_before;
       reference_vector_complete(multi_expected, multi_resp, wave, full, 4, num_elems, false, false,
                                 false, false, false);
-      uint8_t *multi_dst[4];
+      uint32_t *multi_dst[4];
       for (uint32_t r = 0; r < num_elems; ++r)
-        multi_dst[r] = reinterpret_cast<uint8_t *>(multi_actual.data() + (r + 1) * 64);
+        multi_dst[r] = multi_actual.data() + (r + 1) * 64;
       wb::write_back(fmt, multi_dst, false, wave, full, multi_resp.data());
       ASSERT_EQ(multi_actual, multi_expected) << "full-wave b" << (stride * 8) << " wave " << wave;
     }

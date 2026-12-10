@@ -670,7 +670,7 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
   const uint32_t reg_count = vgpr_writeback::regs(*format);
   if (reg_count != vgpr_count || wf.overlaps_shared_vgprs(dst_reg_base, reg_count))
     return false;
-  // The writeback reads whole groups of lanes, inactive ones included.
+  // Ensure the response buffer covers the wave footprint.
   if (response.size() < size_t{d.wf_size} * format->elem_size * format->num_elems)
     return false;
   // Mutable raw storage materializes a lazily backed register; with no lanes
@@ -686,9 +686,9 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
                 size_t{d.wf_size} * sizeof(uint32_t));
     return true;
   }
-  uint8_t *dst[4];
+  uint32_t *dst[4];
   for (uint32_t r = 0; r < reg_count; ++r)
-    dst[r] = cu.raw_vgpr_data(dst_reg_base + r);
+    dst[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst_reg_base + r));
   vgpr_writeback::write_back(*format, dst, cu.sram_ecc(), d.wf_size, lanes, response.data());
   return true;
 }

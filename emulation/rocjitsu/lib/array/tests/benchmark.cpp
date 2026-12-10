@@ -133,6 +133,47 @@ void bitsets(uint64_t cpu, double min_ms) {
   }
 }
 
+// Measure representative lane-major writeback formats across full and partial masks.
+void writeback(uint64_t cpu, int count, double min_ms) {
+  alignas(64) uint8_t source[64 * 16];
+  for (size_t i = 0; i < sizeof(source); ++i) {
+    source[i] = static_cast<uint8_t>(i * 37 + 13);
+  }
+  alignas(64) uint32_t r0[64]{}, r1[64]{}, r2[64]{}, r3[64]{};
+  uint32_t *dst[4] = {r0, r1, r2, r3};
+  const uint64_t full = count == 64 ? UINT64_MAX : (uint64_t{1} << count) - 1;
+  const uint64_t masks[]{full, full & 0x5555555555555555ULL,
+                         (count == 64 ? 0x0000FFFFFFFFFFFFULL : 0x00FFFFFFULL),
+                         uint64_t{1} | (uint64_t{1} << (count - 1))};
+  const char *mask_names[]{"full", "alternating", "prefix75", "sparse2"};
+  struct Case {
+    uint32_t format;
+    uint32_t flags;
+    const char *name;
+  };
+  const Case cases[] = {
+      {RJ_ARRAY_WB_B32, RJ_ARRAY_WB_FLAG_NONE, "b32"},
+      {RJ_ARRAY_WB_B64, RJ_ARRAY_WB_FLAG_NONE, "b64"},
+      {RJ_ARRAY_WB_B96, RJ_ARRAY_WB_FLAG_NONE, "b96"},
+      {RJ_ARRAY_WB_B128, RJ_ARRAY_WB_FLAG_NONE, "b128"},
+      {RJ_ARRAY_WB_U8, RJ_ARRAY_WB_FLAG_NONE, "u8"},
+      {RJ_ARRAY_WB_D16_LO_B16, RJ_ARRAY_WB_FLAG_NONE, "d16-u16"},
+      {RJ_ARRAY_WB_D16_HI_B16, RJ_ARRAY_WB_FLAG_ZERO_OTHER_HALF, "d16-hi-u16-ecc"},
+  };
+  for (const auto &c : cases) {
+    for (int m = 0; m < 4; ++m) {
+      const double ns = latency(
+          [&] {
+            rj_array_writeback_lanes(cpu, c.format, dst, source, count, masks[m], c.flags);
+            return r0[0];
+          },
+          min_ms);
+      std::printf("writeback,%s,%d,%s/%s,%.1f\n", rj_cpu_name(cpu), count, c.name, mask_names[m],
+                  ns);
+    }
+  }
+}
+
 } // namespace
 
 // Benchmark every supported request level, keeping stdout machine-readable.
@@ -163,6 +204,9 @@ int main(int argc, char **argv) {
     }
     for (int count : {2, 16, 32, 34, 35, 64, 127}) {
       count_bits(cpu, count, min_ms);
+    }
+    for (int count : {32, 64}) {
+      writeback(cpu, count, min_ms);
     }
     for (int count : {4, 8, 16, 32, 63, 64}) {
       transport(cpu, count, min_ms);
