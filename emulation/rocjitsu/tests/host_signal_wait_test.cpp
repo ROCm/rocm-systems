@@ -187,27 +187,34 @@ TEST(HostSignalWaitTest, NotifyWakesSleepingWaiter) {
 // A notification for an unrelated completion wakes the waiter, which
 // re-checks and goes back to sleep until its own signal changes. The
 // completer follows the waiter's samples, so the notification arrives after
-// an unsatisfied sample and the store after a second one.
+// an unsatisfied sample and the store after a second one. The poll interval
+// is far longer than the bound on the wake, so a waiter that slept through
+// the final notification fails the bound.
 TEST(HostSignalWaitTest, UnrelatedNotificationsDoNotEndWait) {
   HostSignalWaitNotifier notifier;
   FakeSignal signal;
   bool sampled = false;
   bool woken = false;
+  std::chrono::steady_clock::time_point stored;
   std::thread completer([&] {
     sampled = signal.wait_for_loads(1);
     notifier.notify();
     woken = signal.wait_for_loads(2);
+    stored = std::chrono::steady_clock::now();
     signal.value.store(7, std::memory_order_release);
     notifier.notify();
   });
   const rocjitsu::HostSignalWaitResult result = rocjitsu::sleep_until_signal(
-      notifier, FakeSignal::load, &signal, HostSignalCondition::Eq, 7, std::nullopt, 1h);
+      notifier, FakeSignal::load, &signal, HostSignalCondition::Eq, 7, std::nullopt, 20s);
+  const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
   completer.join();
   EXPECT_TRUE(sampled) << "the waiter never sampled the signal";
   EXPECT_TRUE(woken) << "the unrelated notification did not wake the waiter";
   EXPECT_TRUE(result.satisfied);
   EXPECT_EQ(result.value, 7);
   EXPECT_EQ(signal.loads.load(), 3u);
+  EXPECT_LT(returned - stored, 5s)
+      << "the waiter slept until its poll instead of waking on the notification";
 }
 
 // A host thread that stores the signal never notifies; the poll interval
