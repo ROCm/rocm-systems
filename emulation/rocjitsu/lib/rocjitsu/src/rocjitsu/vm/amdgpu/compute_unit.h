@@ -1816,6 +1816,12 @@ protected:
   /// whose architecture mixes wave widths or allocates in coarser granules
   /// than the descriptor encodes should not rely on this sum.
   ///
+  /// @warning A clustered dispatch places a whole cluster on the enabled CUs
+  /// of one XCD, but choosing the XCDs that share a masked queue's dispatch
+  /// does not consult this capacity: an XCD takes a share when the CU mask
+  /// enables any of its CUs. If those CUs cannot hold a whole cluster even
+  /// when idle, the dispatch faults its queue instead of waiting for room.
+  ///
   /// 0, the default, admits wavefronts by wave slots and register blocks
   /// alone, each slot owning a block of the largest allocation.
   virtual uint32_t simd_vgpr_capacity() const { return 0; }

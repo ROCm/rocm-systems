@@ -263,7 +263,7 @@ void place_groups_by_simd_files(GpuMemory &memory, L2Cache &l2, bool through_spi
   EXPECT_EQ(CommandProcessorPlacementTestAccess::place(cp, entry),
             (std::pair{0u, VmAccessOutcome::Complete}));
 
-  // Retiring the first group frees a quarter of each SIMD's file.
+  // Retiring the first group frees half of each SIMD's file.
   CommandProcessorPlacementTestAccess::retire(cp, entry, 0);
   EXPECT_EQ(cu->num_wfs(), 4u);
   EXPECT_EQ(CommandProcessorPlacementTestAccess::place(cp, entry),
