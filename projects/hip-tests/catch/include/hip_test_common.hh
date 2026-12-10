@@ -580,7 +580,7 @@ inline bool areNamedBarriersSupported(int deviceId)
 #if HT_AMD
   hipDeviceProp_t props;
   HIP_CHECK(hipGetDeviceProperties(&props, deviceId));
-  return props.major == 12 && props.minor >= 5;
+  return props.major > 12 || props.major == 12 && props.minor >= 5;
 #else
   return false;
 #endif
