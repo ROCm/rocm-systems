@@ -194,6 +194,88 @@ struct PatTestEnv
     MPIHelpers::MpiEnvGuard hag{"RCCL_HIERARCHICAL_ALLGATHER", "0"};
 };
 
+// The first PAT collective connects PAT lazily on the enqueue path. Inside a graph capture that connect
+// must run in relaxed capture mode, because transport setup cannot be captured. Legacy enqueue swaps the
+// mode in group.cc and the rearch path in task_posttuning.cc. NCCL_ENQUEUE_REARCH_ENABLE is cached for the
+// process lifetime, so the launch environment picks the path; test_categories_mpi.yaml runs both.
+TEST_F(PatLazyInitMPITest, FirstReduceScatterInsideGraphCaptureConnectsPat)
+{
+    ASSERT_MPI_TRUE(validateTestPrerequisites(/*min_processes=*/4));
+
+    MPI_Comm local_comm;
+    ASSERT_MPI_EQ(MPI_SUCCESS,
+                  MPI_Comm_split_type(
+                      MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &local_comm));
+    int local_size = 0;
+    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_size(local_comm, &local_size));
+    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_free(&local_comm));
+    if(local_size != 1)
+    {
+        GTEST_SKIP() << "PAT requires exactly one MPI rank per node";
+    }
+
+    PatTestEnv env;
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    ncclComm_t comm = getActiveCommunicator();
+    ASSERT_MPI_TRUE(comm != nullptr);
+    ASSERT_MPI_FALSE(comm->initAlgoChannels[NCCL_ALGO_PAT]);
+
+    const int        nranks = MPIEnvironment::world_size;
+    constexpr size_t kCount = 1024;
+    void*            sendBuf = nullptr;
+    void*            recvBuf = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendBuf, nranks * kCount * sizeof(float)));
+    auto sendGuard = makeDeviceBufferAutoGuard(sendBuf);
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvBuf, kCount * sizeof(float)));
+    auto recvGuard = makeDeviceBufferAutoGuard(recvBuf);
+    const std::vector<float> sendHost(nranks * kCount, static_cast<float>(getTestMpiRank() + 1));
+    ASSERT_MPI_EQ(hipSuccess,
+                  hipMemcpy(sendBuf, sendHost.data(), sendHost.size() * sizeof(float), hipMemcpyHostToDevice));
+
+    hipGraph_t     graph     = nullptr;
+    hipGraphExec_t graphExec = nullptr;
+    bool           captureActive = false;
+    auto           graphCleanup  = makeScopeGuard([&]() {
+        if(captureActive)
+        {
+            hipGraph_t abandonedGraph = nullptr;
+            if(hipStreamEndCapture(getActiveStream(), &abandonedGraph) == hipSuccess && abandonedGraph)
+                (void)hipGraphDestroy(abandonedGraph);
+        }
+        if(graphExec) (void)hipGraphExecDestroy(graphExec);
+        if(graph) (void)hipGraphDestroy(graph);
+    });
+
+    // Global mode is the strictest: any non-capturable call during the connect invalidates the capture.
+    const hipError_t captureBeginStatus =
+        hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeGlobal);
+    captureActive = (captureBeginStatus == hipSuccess);
+    ASSERT_MPI_EQ(hipSuccess, captureBeginStatus);
+    const ncclResult_t enqueueStatus =
+        ncclReduceScatter(sendBuf, recvBuf, kCount, ncclFloat, ncclSum, comm, getActiveStream());
+    const hipError_t captureEndStatus = hipStreamEndCapture(getActiveStream(), &graph);
+    if(captureEndStatus == hipSuccess) captureActive = false;
+    ASSERT_MPI_EQ(ncclSuccess, enqueueStatus);
+    ASSERT_MPI_EQ(hipSuccess, captureEndStatus);
+    ASSERT_MPI_TRUE(comm->initAlgoChannels[NCCL_ALGO_PAT]);
+    ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+
+    const float expected = static_cast<float>(nranks * (nranks + 1) / 2);
+    std::vector<float> recvHost(kCount);
+    for(int launch = 0; launch < 2; ++launch)
+    {
+        ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, kCount * sizeof(float)));
+        ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess,
+                      hipMemcpy(recvHost.data(), recvBuf, kCount * sizeof(float), hipMemcpyDeviceToHost));
+        size_t wrong = 0;
+        for(float v : recvHost) wrong += (v != expected);
+        EXPECT_EQ(0u, wrong) << "launch " << launch << ": expected every element to be " << expected;
+        ASSERT_MPI_TRUE(wrong == 0);
+    }
+}
+
 class PatSharedConnectionMPITest : public MPITestBase
 {
 protected:
