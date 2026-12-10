@@ -27,6 +27,7 @@ class AMDSmiProcessor;
 // cannot call them. Change a hook only through ScopedOverride<T>, never bare from a test body.
 namespace amd::smi::test_hooks {
 void SetSysfsDrmRoot(const std::string& root);
+void SetSysfsPciRoot(const std::string& root);
 void SetKfdNodesPathRoot(const std::string& root);
 void SetAppTmpDir(const std::string& dir);
 }  // namespace amd::smi::test_hooks

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -22,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi.h"
 #include "rocm_smi/rocm_smi_exception.h"
 #include "rocm_smi/rocm_smi_logger.h"
@@ -761,27 +763,106 @@ int Device::openDebugFileStream(DevInfoTypes type, T* fs, const char* str) {
   return 0;
 }
 
+// Physical telemetry belongs to the PCI GPU; the XCP platform node retains
+// its own path for partition-local data. Return errno on resolution failure.
+int Device::get_physical_device_path(std::string& device_path) const {
+  namespace fs = std::filesystem;
+  device_path.clear();
+  const std::string local = path_ + "/device";
+  auto fail = [&](int error) {
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__ << " | Cannot resolve physical telemetry for " << local
+       << " | BDF: " << std::hex << bdfid_ << " | " << std::strerror(error);
+    LOG_ERROR(ss);
+    return error;
+  };
+  std::error_code ec;
+  const auto subsystem = fs::read_symlink(local + "/subsystem", ec);
+  if (ec && ec.value() != ENOENT && ec.value() != EINVAL) return fail(ec.value());
+  if (subsystem.filename() != "platform") {
+    device_path = local;
+    return 0;
+  }
+  const auto resolved = fs::canonical(local, ec);
+  if (ec) return fail(ec.value());
+  const auto name = resolved.filename().string();
+  const std::string prefix = "amdgpu_xcp_";
+  if (name.compare(0, prefix.size(), prefix) != 0 || name.size() == prefix.size() ||
+      name.find_first_not_of("0123456789", prefix.size()) != std::string::npos) {
+    device_path = local;
+    return 0;
+  }
+
+  // Only synthetic XCP nodes encode a partition in place of a PCI function.
+  // Layouts carrying it separately in bits 31:28 retain their PCI function.
+  const auto high_partition = (bdfid_ >> 28) & 0xf;
+  const auto partition = high_partition ? high_partition : bdfid_ & 0x7;
+  if (bdfid_ == UINT64_MAX || (bdfid_ & 0x0fff0000) != 0 || partition == 0 || partition >= 8) {
+    return fail(ENOTSUP);
+  }
+  std::ostringstream bdf;
+  bdf << std::hex << std::setfill('0') << std::setw(4) << (bdfid_ >> 32) << ":" << std::setw(2)
+      << ((bdfid_ >> 8) & 0xff) << ":" << std::setw(2) << ((bdfid_ >> 3) & 0x1f) << "."
+      << (high_partition ? bdfid_ & 0x7 : 0);
+  const auto physical = test_hooks::SysfsPciRoot() + "/" + bdf.str();
+  struct stat st;
+  if (!high_partition) {
+    auto logical = physical;
+    logical.back() = static_cast<char>('0' + partition);
+    if (lstat(logical.c_str(), &st) == 0) return fail(ENOTSUP);
+    if (errno != ENOENT) return fail(errno);
+  }
+  if (lstat((physical + "/physfn").c_str(), &st) == 0) return fail(ENOTSUP);
+  if (errno != ENOENT) return fail(errno);
+  std::string vendor;
+  int ret = ReadSysfsStr(physical + "/vendor", &vendor);
+  if (ret != 0) return fail(ret);
+  if (vendor != "0x1002") return fail(ENOTSUP);
+  std::string mode;
+  ret = ReadSysfsStr(physical + "/current_compute_partition", &mode);
+  if (ret != 0) return fail(ret);
+  const unsigned count = mode == "DPX"   ? 2
+                         : mode == "TPX" ? 3
+                         : mode == "QPX" ? 4
+                         : mode == "CPX" ? 8
+                                         : 0;
+  if (partition >= count) return fail(ENOTSUP);
+  device_path = physical;
+  return 0;
+}
+
+int Device::get_sys_file_path(DevInfoTypes type, std::string& file_path) const {
+  file_path.clear();
+  std::string device_path = path_ + "/device";
+  if (type == kDevGpuMetrics || type == kDevBoardInfo) {
+    const int ret = get_physical_device_path(device_path);
+    if (ret != 0) return ret;
+  }
+  file_path = device_path + "/" + kDevAttribNameMap.at(type);
+  return 0;
+}
+
 /**
  * @brief Get the sysfs file path for a given device attribute type.
  *
- * This function constructs the full path to a sysfs file corresponding to the specified
- * device attribute type for this device instance. The path is constructed using the device's
- * base path, appending "/device/" and the attribute name from kDevAttribNameMap.
+ * This function constructs the full path using the device's base path, "/device/",
+ * and the attribute name from kDevAttribNameMap. For GPU metrics and board information
+ * on logical XCP platform devices, it instead uses the backing physical GPU's device
+ * path. Partition-local attributes continue to use the logical device's path.
  *
- * If getPathOnly is true, the constructed path is returned without checking for file existence.
- * If getPathOnly is false, the function checks if the file exists; if not, an empty string is
- * returned.
+ * If getPathOnly is true, the resolved path is returned without checking for file existence.
+ * If getPathOnly is false, an empty string is returned if the file does not exist.
+ * Failure to resolve the device path returns an empty string in either case.
  *
  * @param type        The device attribute type (DevInfoTypes) for which to get the sysfs file path.
- * @param getPathOnly If true, return the constructed path without checking for file existence.
- *                    If false, return an empty string if the file does not exist.
- * @return std::string The full sysfs file path, or an empty string if the file does not exist
- *                     and getPathOnly is false.
+ * @param getPathOnly If true, skip the final file-existence check, but still resolve the device
+ * path. If false, return an empty string if the file does not exist.
+ * @return std::string The full sysfs file path, or an empty string if device-path resolution
+ *                     fails or the file does not exist and getPathOnly is false.
  */
 std::string Device::get_sys_file_path_by_type(DevInfoTypes type, bool getPathOnly) const {
-  auto sysfs_path = path_;
-  sysfs_path += "/device/";
-  sysfs_path += kDevAttribNameMap.at(type);
+  std::string sysfs_path;
+  if (get_sys_file_path(type, sysfs_path) != 0) return {};
   if (getPathOnly) {
     return sysfs_path;
   }
@@ -806,18 +887,18 @@ static const std::map<DevInfoTypes, std::string> kDevFallbackFile = {
 
 template <typename T>
 int Device::openSysfsFileStream(DevInfoTypes type, T* fs, const char* str) {
-  auto sysfs_path = path_;
+  std::string sysfs_path;
   std::ostringstream ss;
+  const int path_ret = get_sys_file_path(type, sysfs_path);
+  if (path_ret != 0) return path_ret;
 
 #ifdef DEBUG
   if (env_->path_DRM_root_override &&
       (env_->enum_overrides.find(type) != env_->enum_overrides.end())) {
-    sysfs_path = env_->path_DRM_root_override;
+    sysfs_path =
+        std::string(env_->path_DRM_root_override) + "/device/" + kDevAttribNameMap.at(type);
   }
 #endif
-
-  sysfs_path += "/device/";
-  sysfs_path += kDevAttribNameMap.at(type);
 
   // For the file under PCI sysfs
   if (type >= kDevPCieTypeStart && type <= kDevPCieTypeEND) {
@@ -1144,7 +1225,9 @@ static const std::chrono::milliseconds kGpuMetricsCacheDuration(
 }  // namespace
 
 int Device::readDevInfoBinary(DevInfoTypes type, std::size_t b_size, void* p_binary_data) {
-  auto sysfs_path = path_;
+  std::string sysfs_path;
+  const int path_ret = get_sys_file_path(type, sysfs_path);
+  if (path_ret != 0) return path_ret;
   std::ostringstream ss;
 
   ss << __PRETTY_FUNCTION__
@@ -1155,8 +1238,7 @@ int Device::readDevInfoBinary(DevInfoTypes type, std::size_t b_size, void* p_bin
   // If this header read is inconsequential, we could only cache full read.
   // However, it seems reading the gpu_metrics sysfs in any capacity
   // is the issue, so should remain.
-  const std::string key =
-      path_ + "/device/" + kDevAttribNameMap.at(type) + "#" + std::to_string(b_size);
+  const std::string key = sysfs_path + "#" + std::to_string(b_size);
   GpuMetricsCache* cache_ptr = nullptr;
   {
     std::lock_guard<std::mutex> map_lk(g_gpu_metrics_cache_map_mu);
@@ -1184,9 +1266,6 @@ int Device::readDevInfoBinary(DevInfoTypes type, std::size_t b_size, void* p_bin
   }
 
   FILE* ptr;
-  sysfs_path += "/device/";
-  sysfs_path += kDevAttribNameMap.at(type);
-
   ptr = fopen(sysfs_path.c_str(), "rb");
   if (!ptr) {
     ss << "Could not read DevInfoBinary for DevInfoType (" << get_type_string(type) << ")"

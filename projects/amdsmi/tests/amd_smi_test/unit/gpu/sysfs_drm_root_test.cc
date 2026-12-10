@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "amd_smi/impl/amd_smi_gpu_device.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi_gpu_metrics.h"
+#include "rocm_smi/rocm_smi_main.h"
 #include "test_common.h"
 #include "test_fixture_utils.h"
 
@@ -394,6 +396,159 @@ TEST(GpuUnit, SysfsDrmRootPcieInfoUsesOverride) {
   // Confirm the metrics fixture also reached the public API successfully.
   EXPECT_EQ(info.pcie_metric.pcie_width, 8u);
   EXPECT_EQ(info.pcie_metric.pcie_speed, 16000u);
+}
+
+void WriteXcpTelemetry(FakeSysfsTree& tree) {
+  namespace fs = std::filesystem;
+  tree.WriteFile("platform/amdgpu_xcp_42/uevent", "MODALIAS=platform:amdgpu_xcp_42\n");
+  fs::create_directories(tree.root() + "/bus/platform");
+  fs::create_directories(tree.root() + "/drm/card_xcp");
+  fs::create_directory_symlink(tree.root() + "/bus/platform",
+                               tree.root() + "/platform/amdgpu_xcp_42/subsystem");
+  fs::create_directory_symlink(tree.root() + "/platform/amdgpu_xcp_42",
+                               tree.root() + "/drm/card_xcp/device");
+  tree.WriteFile("pci/ffff:00:03.0/vendor", "0x1002\n");
+  tree.WriteFile("pci/ffff:00:03.0/current_compute_partition", "CPX\n");
+  tree.WriteFile("pci/ffff:00:03.0/max_link_width", "16\n");
+  tree.WriteFile("pci/ffff:00:03.0/max_link_speed", "32.0 GT/s PCIe\n");
+  tree.WriteFile("pci/ffff:00:03.0/board_info", "type : oam\n");
+  amd::smi::AMDGpuMetrics_v18_t metrics{};
+  metrics.m_common_header = {sizeof(metrics), 1, 8};
+  metrics.m_mem_max_bandwidth = 6810;
+  metrics.m_pcie_link_width = 8;
+  metrics.m_pcie_link_speed = 160;
+  tree.WriteFile("pci/ffff:00:03.0/gpu_metrics",
+                 std::string(reinterpret_cast<const char*>(&metrics), sizeof(metrics)));
+  amd::smi::AMDGpuMetrics_v18_Partition_v1_0_t partition{};
+  partition.m_common_header = {sizeof(partition), 1, 0};
+  partition.m_current_uclk = 1234;
+  tree.WriteFile("platform/amdgpu_xcp_42/xcp/xcp_metrics",
+                 std::string(reinterpret_cast<const char*>(&partition), sizeof(partition)));
+}
+
+TEST(GpuUnit, XcpTelemetryWithoutSiblingHandle) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  WriteXcpTelemetry(tree);
+  ScopedOverride<std::string> drm_root(SysfsDrmRoot, SetSysfsDrmRoot, tree.root() + "/drm");
+  ScopedOverride<std::string> pci_root(amd::smi::test_hooks::SysfsPciRoot,
+                                       amd::smi::test_hooks::SetSysfsPciRoot, tree.root() + "/pci");
+  ScopedRocmSmiDevice rocm_device(tree.root() + "/drm/card_xcp");
+  auto dev = amd::smi::RocmSMI::getInstance().devices().at(rocm_device.index());
+  AMDSmiDrm drm;
+  for (uint64_t partition = 1; partition < 8; ++partition) {
+    SCOPED_TRACE(partition);
+    dev->set_bdfid((uint64_t{0xffff} << 32) | 0x18 | partition);
+    amdsmi_bdf_t bdf{};
+    bdf.domain_number = 0xffff;
+    bdf.device_number = 3;
+    bdf.function_number = partition;
+    AMDSmiGPUDevice gpu_device(rocm_device.index(), "card_xcp", bdf, drm);
+    ScopedProcessorRegistration registration(&gpu_device);
+    amdsmi_gpu_metrics_t metrics{};
+    ASSERT_EQ(amdsmi_get_gpu_metrics_info(registration.handle(), &metrics), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(metrics.vram_max_bandwidth, 6810u);
+    amdsmi_pcie_info_t pcie{};
+    ASSERT_EQ(amdsmi_get_pcie_info(registration.handle(), &pcie), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(pcie.pcie_static.max_pcie_width, 16u);
+    EXPECT_EQ(pcie.pcie_static.max_pcie_speed, 32000u);
+    EXPECT_EQ(pcie.pcie_static.slot_type, AMDSMI_CARD_FORM_FACTOR_OAM);
+    EXPECT_EQ(pcie.pcie_metric.pcie_width, 8u);
+    EXPECT_EQ(pcie.pcie_metric.pcie_speed, 16000u);
+    ASSERT_EQ(amdsmi_get_gpu_partition_metrics_info(registration.handle(), &metrics),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(metrics.current_uclk, 1234u);
+    EXPECT_EQ(gpu_device.get_bdf().as_uint, bdf.as_uint);
+    EXPECT_EQ(dev->path(), tree.root() + "/drm/card_xcp");
+    EXPECT_EQ(dev->bdfid(), (uint64_t{0xffff} << 32) | 0x18 | partition);
+  }
+}
+
+TEST(GpuUnit, XcpTelemetryRejectsUnavailableOrUnrelatedPhysicalDevice) {
+  ScopedAmdsmiInit smi_init;
+  for (const auto& fault :
+       {"missing", "permission", "wrong_vendor", "spx", "vf", "masked_parent", "real_function"}) {
+    SCOPED_TRACE(fault);
+    FakeSysfsTree tree;
+    WriteXcpTelemetry(tree);
+    const std::string kind(fault);
+    if (kind == "missing") tree.RemoveFile("pci/ffff:00:03.0/gpu_metrics");
+    if (kind == "permission") tree.SetPermissions("pci/ffff:00:03.0/gpu_metrics", 0000);
+    if (kind == "wrong_vendor") tree.WriteFile("pci/ffff:00:03.0/vendor", "0x1234\n");
+    if (kind == "spx") tree.WriteFile("pci/ffff:00:03.0/current_compute_partition", "SPX\n");
+    if (kind == "masked_parent") tree.RemoveFile("pci/ffff:00:03.0/vendor");
+    if (kind == "real_function") tree.WriteFile("pci/ffff:00:03.1/vendor", "0x1002\n");
+    if (kind == "vf") {
+      std::filesystem::create_directory_symlink(tree.root() + "/pci/ffff:00:03.0",
+                                                tree.root() + "/pci/ffff:00:03.0/physfn");
+    }
+    ScopedOverride<std::string> drm_root(SysfsDrmRoot, SetSysfsDrmRoot, tree.root() + "/drm");
+    ScopedOverride<std::string> pci_root(amd::smi::test_hooks::SysfsPciRoot,
+                                         amd::smi::test_hooks::SetSysfsPciRoot,
+                                         tree.root() + "/pci");
+    ScopedRocmSmiDevice rocm_device(tree.root() + "/drm/card_xcp");
+    amd::smi::RocmSMI::getInstance()
+        .devices()
+        .at(rocm_device.index())
+        ->set_bdfid((uint64_t{0xffff} << 32) | 0x19);
+    AMDSmiDrm drm;
+    AMDSmiGPUDevice gpu_device(rocm_device.index(), "card_xcp", amdsmi_bdf_t{}, drm);
+    ScopedProcessorRegistration registration(&gpu_device);
+    const auto status = amd::smi::testing::RunAsUnprivilegedUser([&]() {
+      amdsmi_gpu_metrics_t metrics{};
+      return amdsmi_get_gpu_metrics_info(registration.handle(), &metrics);
+    });
+    EXPECT_EQ(status, kind == "permission" ? AMDSMI_STATUS_NO_PERM : AMDSMI_STATUS_NOT_SUPPORTED);
+    amdsmi_gpu_metrics_t partition{};
+    EXPECT_EQ(amdsmi_get_gpu_partition_metrics_info(registration.handle(), &partition),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(partition.current_uclk, 1234u);
+  }
+}
+
+TEST(GpuUnit, XcpTelemetryPreservesPciBackedFunctions) {
+  ScopedAmdsmiInit smi_init;
+  for (const uint64_t location :
+       {uint64_t{0x18}, uint64_t{0x19}, uint64_t{0x1f}, uint64_t{0x20000019}}) {
+    SCOPED_TRACE(location);
+    FakeSysfsTree tree;
+    WriteXcpTelemetry(tree);
+    const auto pci = "pci/ffff:00:03." + std::to_string(location & 7);
+    tree.WriteFile(pci + "/max_link_width", "4\n");
+    tree.WriteFile(pci + "/max_link_speed", "16.0 GT/s PCIe\n");
+    auto metrics = MakeGpuMetricsV10();
+    metrics.m_pcie_link_width = 2;
+    metrics.m_pcie_link_speed = 80;
+    tree.WriteFile(pci + "/gpu_metrics",
+                   std::string(reinterpret_cast<const char*>(&metrics), sizeof(metrics)));
+    std::filesystem::create_directories(tree.root() + "/drm/card_pci");
+    std::filesystem::create_directory_symlink(tree.root() + "/" + pci,
+                                              tree.root() + "/drm/card_pci/device");
+    std::filesystem::create_directory_symlink(tree.root() + "/pci",
+                                              tree.root() + "/" + pci + "/subsystem");
+    if (location & 7) {
+      std::filesystem::create_directory_symlink(tree.root() + "/pci/ffff:00:03.0",
+                                                tree.root() + "/" + pci + "/physfn");
+    }
+    ScopedOverride<std::string> drm_root(SysfsDrmRoot, SetSysfsDrmRoot, tree.root() + "/drm");
+    ScopedOverride<std::string> pci_root(amd::smi::test_hooks::SysfsPciRoot,
+                                         amd::smi::test_hooks::SetSysfsPciRoot,
+                                         tree.root() + "/pci");
+    ScopedRocmSmiDevice rocm_device(tree.root() + "/drm/card_pci");
+    amd::smi::RocmSMI::getInstance()
+        .devices()
+        .at(rocm_device.index())
+        ->set_bdfid((uint64_t{0xffff} << 32) | location);
+    AMDSmiDrm drm;
+    AMDSmiGPUDevice gpu_device(rocm_device.index(), "card_pci", amdsmi_bdf_t{}, drm);
+    ScopedProcessorRegistration registration(&gpu_device);
+    amdsmi_pcie_info_t pcie{};
+    ASSERT_EQ(amdsmi_get_pcie_info(registration.handle(), &pcie), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(pcie.pcie_static.max_pcie_width, 4u);
+    EXPECT_EQ(pcie.pcie_static.max_pcie_speed, 16000u);
+    EXPECT_EQ(pcie.pcie_metric.pcie_width, 2u);
+    EXPECT_EQ(pcie.pcie_metric.pcie_speed, 8000u);
+  }
 }
 
 TEST(GpuUnit, SysfsDrmRootUmaCarveoutInfoUsesOverride) {

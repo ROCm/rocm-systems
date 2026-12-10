@@ -20,6 +20,9 @@ namespace amd::smi::test_hooks {
 // "/tmp/amdsmi_fake_sysfs_XXXXXX/card0/device/ras/features" instead.
 AMDSMI_TEST_HOOK const std::string& SysfsDrmRoot();
 
+// Physical PCI devices, including telemetry shared by compute partitions.
+AMDSMI_TEST_HOOK const std::string& SysfsPciRoot();
+
 // Root of the KFD topology tree that KFDNode and IOLink discovery read. Defaults to
 // "/sys/class/kfd/kfd/topology/nodes"; a test sets it to a FakeSysfsTree root.
 AMDSMI_TEST_HOOK const std::string& KfdNodesPathRoot();
