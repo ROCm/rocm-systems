@@ -1131,6 +1131,9 @@ TEST(GpuVmPipeline, RejectedMulticastChargesNothingAtIssue) {
     RejectingClusterMulticastEngine backend;
     context.cu->set_cluster_lds_multicast_engine(&backend);
     context.cu->set_execution_failure_handler([](amdgpu::Wavefront &) { return true; });
+    // run_issue_cycle() requires the caller to own the CU's execution.
+    context.cu->set_pool_driven(true);
+    context.cu->set_on_pool_ready({});
     const uint64_t slot = uint64_t{1} << context.wf->wf_id();
     testing::internal::CaptureStderr();
     EXPECT_EQ(context.cu->run_issue_cycle(slot), slot);
