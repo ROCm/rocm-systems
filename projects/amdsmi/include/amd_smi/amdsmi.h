@@ -537,8 +537,10 @@ typedef enum {
  * temperature reading should be obtained.
  *
  * Setting the environment variable RSMI_DISABLE_REVISIONED_BOARD_TEMPS to 1 makes GPU
- * board and baseboard types on tables that use the newer sensor layout report
- * AMDSMI_STATUS_NOT_SUPPORTED.
+ * board and baseboard types on tables that use the newer sensor layout and
+ * GPUBOARD_VDDIO_HBM_B/D on tables of the older layout report AMDSMI_STATUS_NOT_SUPPORTED.
+ * The newer layout renumbers sensor IDs, so falling back to the older map would mislabel
+ * readings; VDDIO_HBM_B/D are exposed only via the revisioned support.
  *
  * @cond @tag{gpu_bm_linux} @tag{host} @tag{guest_windows} @endcond
  */
@@ -635,12 +637,16 @@ typedef enum {
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C,  //!< VDDIO 0.65V UCIEAM C voltage regulator
                                                         //!< temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDAN_075,    //!< VDDAN 0.75V voltage regulator temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X0,     //!< VDDCR X0 voltage regulator temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X1,     //!< VDDCR X1 voltage regulator temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X0,     //!< VDDCR X0 voltage regulator temperature, a
+                                                 //!< separate rail from VDDCR_VDD0
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X1,     //!< VDDCR X1 voltage regulator temperature, a
+                                                 //!< separate rail from VDDCR_VDD1
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_HBM_B,  //!< VDDIO HBM B voltage regulator temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_HBM_D,  //!< VDDIO HBM D voltage regulator temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_B,  //!< VDDCR HBM B voltage regulator temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_D,  //!< VDDCR HBM D voltage regulator temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_B,  //!< VDDCR HBM B voltage regulator temperature, a
+                                                 //!< separate rail from VDDCR_11_HBM_B
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_D,  //!< VDDCR HBM D voltage regulator temperature, a
+                                                 //!< separate rail from VDDCR_11_HBM_D
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VR_LAST = 199,
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST =
       AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_D,  //!< Last GPU board temperature type

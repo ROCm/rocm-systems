@@ -65,7 +65,10 @@ enum amdgpu_node_temp {
 };
 
 // Set to "1" to disable the revisioned GPU board/baseboard sensor-ID layout at runtime: tables
-// in that layout return RSMI_STATUS_NOT_SUPPORTED for every sensor.
+// in that layout along with GPUBOARD_VDDIO_HBM_B/D on tables of the older layout return
+// RSMI_STATUS_NOT_SUPPORTED for every sensor. The newer layout renumbers sensor IDs, so falling
+// back to the older map would mislabel readings; VDDIO_HBM_B/D are exposed only via the
+// revisioned support.
 constexpr const char* kRsmiDisableRevisionedBoardTempsEnvVar =
     "RSMI_DISABLE_REVISIONED_BOARD_TEMPS";
 
@@ -73,8 +76,7 @@ constexpr const char* kRsmiDisableRevisionedBoardTempsEnvVar =
 // sensors after NODE_ID relative to AMDGpuMetricAttributeId_t, so the same ID names a different
 // sensor in the two layouts. The values are wire IDs and must match the driver's enum
 // amdgpu_metrics_attr_id. IDs below NODE_TEMP_EAM_IBC1 are identical in both layouts and are not
-// repeated here. REVISION does not identify the layout; rocm_smi_board_temp.cc says how a table's
-// layout is recognized.
+// repeated here. rocm_smi_board_temp.cc says how a table's layout is recognized.
 enum class RevisionedBoardTempAttrId_t : uint32_t {
   NODE_TEMP_EAM_IBC1 = 54,
   NODE_TEMP_EAM_IBC2,
@@ -124,18 +126,12 @@ enum class RevisionedBoardTempAttrId_t : uint32_t {
   SYSTEM_TEMP_AMC_THERMAL_SENSOR_3,
   SYSTEM_TEMP_AMC_THERMAL_SENSOR_4,
   SYSTEM_TEMP_AMC_THERMAL_FPGA_DX,
-  RESERVED_0,
-  RESERVED_1,
-  XGMI_READ_BANDWIDTH_ACC,
-  XGMI_WRITE_BANDWIDTH_ACC,
-  // Same ID in both layouts.
-  REVISION,
+  // Driver IDs after this one exist but are not read.
 };
 
 static_assert(static_cast<uint32_t>(RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_SOCIO_A) == 76);
 static_assert(
     static_cast<uint32_t>(RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_1) == 97);
-static_assert(static_cast<uint32_t>(RevisionedBoardTempAttrId_t::REVISION) == 106);
 
 struct amdgpu_gpuboard_temp_metrics_v1_0 {
   struct metrics_table_header_t common_header;

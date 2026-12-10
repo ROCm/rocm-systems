@@ -26,7 +26,7 @@ Board temperature reading can be controlled with:
 
 | Variable | Description | Default |
 |---|---|---|
-| ``RSMI_DISABLE_REVISIONED_BOARD_TEMPS`` | Set to ``1`` to stop reading GPU board/baseboard temperature tables that use the newer sensor layout; every sensor on such a table then reports as not supported. Any other value, including ``0`` or empty, leaves it enabled. | Unset (enabled) |
+| ``RSMI_DISABLE_REVISIONED_BOARD_TEMPS`` | Set to ``1`` to stop reading GPU board/baseboard temperature tables that use the newer sensor layout; every sensor on such a table, and ``GPUBOARD_VDDIO_HBM_B`` and ``GPUBOARD_VDDIO_HBM_D`` on tables of the older layout, then reports as not supported. The newer layout renumbers sensor IDs, so falling back to the older map would mislabel readings; ``VDDIO_HBM_B`` and ``VDDIO_HBM_D`` are exposed only via the revisioned support. Any other value, including ``0`` or empty, leaves it enabled. | Unset (enabled) |
 
 These can be set in the shell before running your application:
 

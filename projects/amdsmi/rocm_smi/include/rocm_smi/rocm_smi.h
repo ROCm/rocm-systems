@@ -596,12 +596,16 @@ typedef enum {
   RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C,  //!< VDDIO 0.65V UCIEAM C voltage regulator
                                                //!< temperature
   RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075,           //!< VDDAN 0.75V voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0,            //!< VDDCR X0 voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X1,            //!< VDDCR X1 voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B,         //!< VDDIO HBM B voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D,         //!< VDDIO HBM D voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_B,         //!< VDDCR HBM B voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D,         //!< VDDCR HBM D voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0,     //!< VDDCR X0 voltage regulator temperature, a separate rail
+                                        //!< from VDDCR_VDD0
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X1,     //!< VDDCR X1 voltage regulator temperature, a separate rail
+                                        //!< from VDDCR_VDD1
+  RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B,  //!< VDDIO HBM B voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D,  //!< VDDIO HBM D voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_B,  //!< VDDCR HBM B voltage regulator temperature, a separate
+                                        //!< rail from VDDCR_11_HBM_B
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D,  //!< VDDCR HBM D voltage regulator temperature, a separate
+                                        //!< rail from VDDCR_11_HBM_D
   RSMI_TEMP_TYPE_GPUBOARD_LAST = RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D,
 
   // Baseboard System temperature

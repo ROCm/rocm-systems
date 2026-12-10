@@ -9,8 +9,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 ### Added
 
 - **Added more GPU board and baseboard temperature types**.  
-  - Adds GPU board node, voltage regulator and baseboard sensors to `amd-smi metric`, `amd-smi monitor` and `amd-smi node`, for drivers that publish the newer board temperature layout.
-  - ABI: `AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST` in `amdsmi_temperature_type_t` grows from 175 to 181 to cover the new voltage regulator types. Code built against the older header stops at 175 and does not see them.
+  - `amd-smi metric` and `amd-smi monitor` show the new GPU board node, voltage regulator and baseboard sensors, and `amd-smi node` shows the new baseboard sensors (ABI: AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST grows from 175 to 181).
 
 - **Added ``amd-smi metric --nic --rdma [idx]`` and the Python ``amdsmi_get_nic_rdma_port_statistics()``**.  
   - Prints the RDMA hardware counters of each RDMA port of an AI-NIC. The Python function returns a dictionary of counter name to value.

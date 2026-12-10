@@ -14,6 +14,9 @@ column alignment, so it never calls the shipped implementation. This file import
     member ``amdsmi_wrapper.py`` actually defines, so a sensor added to the enum but not to a
     list (the risk ``amdsmi_helpers.gpu_board_temp_types()``/``base_board_temp_types()`` being
     hand-synced creates) fails a test instead of silently never being queried;
+  * checks every list entry is a member of the shipped ``AmdSmiTemperatureType`` class,
+    found by parsing ``amdsmi_interface.py`` with ``ast`` (the fake enum above is built from the
+    wrapper, so it cannot notice a member missing from the real class);
   * checks every key either list can produce against ``amdsmi_logger.BOARD_TEMP_KEY_PATTERNS``,
     the substring list that gives board-temperature columns their wider spacing -- a sensor
     name matching none of them gets the default rjust(10) and can misalign (the gap "AMC" once
@@ -24,6 +27,7 @@ retyped here -- so a mismatch is between the shipped list and the shipped enum, 
 second hand-copy in this file.
 """
 
+import ast
 import os
 import sys
 import unittest
@@ -141,6 +145,21 @@ def _temperature_type_members(wrapper):
     return members
 
 
+def _real_temperature_type_member_names():
+    """Member names of the shipped AmdSmiTemperatureType, read statically from source."""
+    tree = ast.parse(amdsmi_interface_path(__file__).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "AmdSmiTemperatureType":
+            return {
+                target.id
+                for stmt in node.body
+                if isinstance(stmt, ast.Assign)
+                for target in stmt.targets
+                if isinstance(target, ast.Name)
+            }
+    raise AssertionError("class AmdSmiTemperatureType not found in amdsmi_interface.py")
+
+
 def _build_fake_amdsmi_modules(wrapper):
     members = _temperature_type_members(wrapper)
 
@@ -222,6 +241,15 @@ class TestBoardTempTypeListsAreComplete(_BoardTempsTestBase):
         expected = {value for name, value in members.items() if name.startswith("BASEBOARD_")}
         actual = {int(t) for t in self.helpers_module.base_board_temp_types()}
         self.assertEqual(actual, expected)
+
+    def test_every_listed_sensor_is_a_member_of_the_shipped_enum(self):
+        real_names = _real_temperature_type_member_names()
+        listed = list(self.helpers_module.gpu_board_temp_types()) + list(
+            self.helpers_module.base_board_temp_types()
+        )
+        for temp_type in listed:
+            with self.subTest(member=temp_type.name):
+                self.assertIn(temp_type.name, real_names)
 
 
 class TestBoardTempKeysMatchLoggerPatterns(_BoardTempsTestBase):
