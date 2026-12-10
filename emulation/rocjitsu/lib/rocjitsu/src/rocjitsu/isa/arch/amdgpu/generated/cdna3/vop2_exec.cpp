@@ -599,10 +599,10 @@ void VMinF32Vop2::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  amdgpu::arith::execute_sdwa_selection<32>(*this, wf, rj_arith_v_min_f32_w32,
-                                            rj_arith_v_min_f32_w64, wf.cu().arithmetic_flags(), 0,
-                                            vdst, src0, vsrc1,
-                                            /*rdna3=*/true);
+  amdgpu::arith::execute_sdwa_selection<32, true>(*this, wf, rj_arith_v_min_f32_w32,
+                                                  rj_arith_v_min_f32_w64,
+                                                  wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
+                                                  /*rdna3=*/true);
 }
 
 RJ_NOINLINE void VMinF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -644,10 +644,10 @@ RJ_NOINLINE void VMinF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  amdgpu::arith::execute_sdwa_selection<32>(*this, wf, rj_arith_v_min_f32_w32,
-                                            rj_arith_v_min_f32_w64, wf.cu().arithmetic_flags(), 0,
-                                            vdst, src0, vsrc1,
-                                            /*rdna3=*/true);
+  amdgpu::arith::execute_sdwa_selection<32, true>(*this, wf, rj_arith_v_min_f32_w32,
+                                                  rj_arith_v_min_f32_w64,
+                                                  wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
+                                                  /*rdna3=*/true);
   dpp_write_mask_scope_.restore();
 }
 
@@ -665,10 +665,10 @@ void VMaxF32Vop2::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  amdgpu::arith::execute_sdwa_selection<32>(*this, wf, rj_arith_v_max_f32_w32,
-                                            rj_arith_v_max_f32_w64, wf.cu().arithmetic_flags(), 0,
-                                            vdst, src0, vsrc1,
-                                            /*rdna3=*/true);
+  amdgpu::arith::execute_sdwa_selection<32, true>(*this, wf, rj_arith_v_max_f32_w32,
+                                                  rj_arith_v_max_f32_w64,
+                                                  wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
+                                                  /*rdna3=*/true);
 }
 
 RJ_NOINLINE void VMaxF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -710,10 +710,10 @@ RJ_NOINLINE void VMaxF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  amdgpu::arith::execute_sdwa_selection<32>(*this, wf, rj_arith_v_max_f32_w32,
-                                            rj_arith_v_max_f32_w64, wf.cu().arithmetic_flags(), 0,
-                                            vdst, src0, vsrc1,
-                                            /*rdna3=*/true);
+  amdgpu::arith::execute_sdwa_selection<32, true>(*this, wf, rj_arith_v_max_f32_w32,
+                                                  rj_arith_v_max_f32_w64,
+                                                  wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
+                                                  /*rdna3=*/true);
   dpp_write_mask_scope_.restore();
 }
 

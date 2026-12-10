@@ -2881,6 +2881,9 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         and mnemonic in SELECTION_F32[arch]
     ):
         helper, receiver = 'execute_sdwa_selection<32>', '*this, wf'
+        # MI300X applies SDWA OMOD/CLAMP to MIN/MAX F32 exactly as VOP3 does.
+        if arch == 'cdna3':
+            helper = 'execute_sdwa_selection<32, true>'
     if gfx908 and not is_vop3:
         helper, receiver = 'execute_cdna1_binary32', '*this, wf'
     if (

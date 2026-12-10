@@ -2334,7 +2334,7 @@ def test_cdna_legacy_selection_routes_first_nan_entries(arch):
                 context(arch, name, ['d'], ['a', 'b'], is_vop3=vop3)
             )
             assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
-            assert ('execute_sdwa_selection<32>' in body) == (not vop3)
+            assert ('execute_sdwa_selection<32' in body) == (not vop3)
             assert_fp_status_only_guard(body, True)
     for name in ('V_MIN_F64', 'V_MAX_F64'):
         body = gen_float_binary64(context(arch, name, ['d'], ['a', 'b'], is_vop3=True))
@@ -2358,6 +2358,15 @@ def assert_fp_status_only_guard(body, guarded):
     assert (guard in body) == guarded
     assert 'semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||' not in body
     assert ('UnsupportedOperandValue' in body) == guarded
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2'])
+def test_sdwa_selection_output_modifiers_in_core_only_on_cdna3(arch):
+    # MI300X applies SDWA OMOD/CLAMP to MIN/MAX F32 as VOP3 does; others keep the scaling pass.
+    for name in ('V_MIN_F32', 'V_MAX_F32'):
+        body = gen_float_binary32(context(arch, name, ['d'], ['a', 'b']))
+        assert ('execute_sdwa_selection<32, true>' in body) == (arch == 'cdna3')
+        assert ('execute_sdwa_selection<32>' in body) == (arch != 'cdna3')
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])

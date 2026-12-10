@@ -11,7 +11,9 @@ namespace rocjitsu::amdgpu::arith {
 
 // Evaluate SDWA selection before publishing its selected destination bytes.
 // Ordinary VOP2 and DPP delegate directly; SDWA finishes its selected result bytes.
-template <int Bits, typename Inst>
+// CoreOutputModifiers passes SDWA OMOD and CLAMP to the selection core as VOP3 ones instead of
+// scaling the selected result afterwards: MI300X returns the VOP3 result for SDWA MIN/MAX F32.
+template <int Bits, bool CoreOutputModifiers = false, typename Inst>
 inline void execute_sdwa_selection(Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
                                    FloatBinary64Function wave64, uint64_t flags, uint64_t modifiers,
                                    const Operand &destination, const Operand &lhs,
@@ -38,7 +40,7 @@ inline void execute_sdwa_selection(Inst &inst, Wavefront &wave, FloatBinary32Fun
   uint32_t *d = result;
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   flags = Bits == 16 ? float16_flags(wave, flags, rdna3) : float32_flags(wave, flags, rdna3);
-  modifiers |= RJ_ARITH_ALU_SDWA | sdwa_float_modifiers(inst);
+  modifiers |= sdwa_float_modifiers(inst) | (CoreOutputModifiers ? 0u : RJ_ARITH_ALU_SDWA);
   const int status =
       wave.wf_size() == 32
           ? wave32(flags, uint32_t(exec_mask), modifiers, &d, &a.data, &b.data, &causes)
