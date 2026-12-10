@@ -488,16 +488,6 @@ uint32_t widest_sgpr_block(const std::vector<ComputeUnitCore *> &cus, uint32_t f
                           }));
 }
 
-/// Narrowest SGPR allocation block among @p cus, or @p fallback if there are none.
-uint32_t narrowest_sgpr_block(const std::vector<ComputeUnitCore *> &cus, uint32_t fallback) {
-  if (cus.empty()) {
-    return fallback;
-  }
-  return std::ranges::min(cus | std::views::transform([](const ComputeUnitCore *cu) {
-                            return cu->sgpr_allocation_block_size();
-                          }));
-}
-
 /// Widest VGPR allocation block among @p cus, or @p fallback if there are none.
 uint32_t widest_vgpr_block(const std::vector<ComputeUnitCore *> &cus, uint32_t fallback) {
   if (cus.empty()) {
@@ -3845,9 +3835,10 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   dp.pm4_failure = queue.commands.submissions.front().failure;
   std::ranges::copy_n(regs.begin() + kPm4ComputeUserData0, dp.num_user_sgprs,
                       dp.user_sgprs.begin());
-  // The PM4 registers carry no SGPR count, so each wave gets the block that
-  // every CU can provide.
-  dp.sgprs_per_wf = narrowest_sgpr_block(cus_, cus_[0]->config().sgprs_per_wf);
+  // As for AQL, the request is capped at the widest block, and placement skips
+  // CUs whose blocks are narrower.
+  dp.sgprs_per_wf = std::min(kernel_wave_sgprs(arch, rsrc1),
+                             widest_sgpr_block(cus_, cus_[0]->config().sgprs_per_wf));
   const auto granule = descriptor_vgpr_count_granule_for_wavefront(arch, dp.kernel_wave_size);
   if (!granule) {
     return emit_error.emit() << "unsupported PM4 wave size";

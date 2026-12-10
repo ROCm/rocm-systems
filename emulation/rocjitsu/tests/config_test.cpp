@@ -1541,6 +1541,7 @@ struct TwoSpiDispatch {
   uint32_t num_workgroups = 2; ///< Single-wave workgroups to dispatch.
   uint32_t dispatch_threads = 1;
   uint32_t owner_xcd = 0; ///< XCD whose command processor owns the queue.
+  bool pm4 = false;       ///< Launch with PM4 DISPATCH_DIRECT instead of AQL.
   std::vector<uint32_t> code;
 };
 
@@ -1662,22 +1663,71 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
   return util::Result::success();
 }
 
+/// COMPUTE_PGM_RSRC1 for @p params' kernel.
+uint32_t two_cu_rsrc1(const TwoSpiDispatch &params) {
+  using namespace rocjitsu::amdhsa;
+  uint32_t rsrc1 = 0;
+  RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
+                     ((params.kernel_vgprs / params.vgpr_granule) - 1));
+  if (params.kernel_sgprs != 0) {
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT,
+                       ((params.kernel_sgprs / 8) - 1));
+  }
+  RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, params.wgp_mode);
+  return rsrc1;
+}
+
 /// Write @p params' kernel descriptor at @p kd_addr, with @p code just after it.
 void write_two_cu_kernel(const TwoSpiDispatch &params, const std::vector<uint32_t> &code,
                          amdgpu::GpuMemory *memory, uint64_t kd_addr) {
-  using namespace rocjitsu::amdhsa;
-  kernel_descriptor_t kd{};
-  kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
-  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
-                     ((params.kernel_vgprs / params.vgpr_granule) - 1));
-  if (params.kernel_sgprs != 0) {
-    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT,
-                       ((params.kernel_sgprs / 8) - 1));
-  }
-  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, params.wgp_mode);
+  rocjitsu::amdhsa::kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(rocjitsu::amdhsa::kernel_descriptor_t);
+  kd.compute_pgm_rsrc1 = two_cu_rsrc1(params);
   memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kd_addr);
   memory->load_image(reinterpret_cast<const uint8_t *>(code.data()), code.size() * sizeof(uint32_t),
                      kd_addr + sizeof(kernel_descriptor_t));
+}
+
+/// Launch @p params' kernel with a PM4 DISPATCH_DIRECT of
+/// @p params.num_workgroups single-wave workgroups on a DRM queue of @p cp.
+util::Result submit_two_cu_pm4(const TwoSpiDispatch &params, amdgpu::GpuMemory *memory,
+                               amdgpu::CommandProcessor *cp, util::DiagnosticEmitter emit_error) {
+  // COMPUTE_PGM_LO holds the code address in 256-byte units.
+  constexpr uint32_t kCode = 0x8000, kIb = 0x4000, kQueue = 71;
+  memory->load_image(reinterpret_cast<const uint8_t *>(params.code.data()),
+                     params.code.size() * sizeof(uint32_t), kCode);
+  amdgpu::ComputeQueueConfig queue{};
+  queue.queue_id = kQueue;
+  if (!cp->register_drm_queue(std::move(queue))) {
+    return emit_error.emit() << "cannot register the PM4 queue";
+  }
+  const uint32_t words[] = {
+      0xc0037600,
+      amdgpu::kPm4ComputeNumThreadX,
+      params.wavefront_size,
+      1,
+      1,
+      0xc0027600,
+      amdgpu::kPm4ComputePgmLo,
+      kCode >> 8,
+      0,
+      0xc0017600,
+      amdgpu::kPm4ComputePgmRsrc1,
+      two_cu_rsrc1(params),
+      // DISPATCH_DIRECT of num_workgroups x 1 x 1, with COMPUTE_SHADER_EN.
+      0xc0031500,
+      params.num_workgroups,
+      1,
+      1,
+      1,
+  };
+  memory->load_image(reinterpret_cast<const uint8_t *>(words), sizeof(words), kIb);
+  amdgpu::Pm4Submission submission;
+  submission.buffers.push_back({kIb, static_cast<uint32_t>(std::size(words))});
+  if (!cp->submit_pm4(kQueue, 0, std::move(submission))) {
+    return emit_error.emit() << "cannot submit the PM4 dispatch";
+  }
+  return util::Result::success();
 }
 
 /// Run @p params.num_workgroups single-wave workgroups to completion on the
@@ -1690,15 +1740,20 @@ TwoSpiDispatchResult run_two_spi_dispatch(const TwoSpiDispatch &params,
     return util::Result::failure();
   }
   constexpr uint64_t KD_ADDR = 0x1000;
-  write_two_cu_kernel(params, params.code, two.soc->memory(), KD_ADDR);
-
-  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(params.owner_xcd)->command_processor(),
-                       test::AqlQueue::DEFAULT_RING_ADDR, test::AqlQueue::DEFAULT_RING_SIZE,
-                       test::AqlQueue::DEFAULT_READ_PTR_ADDR,
-                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
-                       test::AqlQueue::DEFAULT_DOORBELL_ADDR,
-                       /*xcd_fanout=*/params.layout == TwoCuLayout::Xcds);
-  queue.dispatch(KD_ADDR, params.num_workgroups * params.wavefront_size, params.wavefront_size);
+  auto *cp = two.soc->xcd(params.owner_xcd)->command_processor();
+  std::optional<test::AqlQueue> queue;
+  if (params.pm4) {
+    if (submit_two_cu_pm4(params, two.soc->memory(), cp, emit_error).failed()) {
+      return util::Result::failure();
+    }
+  } else {
+    write_two_cu_kernel(params, params.code, two.soc->memory(), KD_ADDR);
+    queue.emplace(two.soc->memory(), cp, test::AqlQueue::DEFAULT_RING_ADDR,
+                  test::AqlQueue::DEFAULT_RING_SIZE, test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                  test::AqlQueue::DEFAULT_WRITE_PTR_ADDR, test::AqlQueue::DEFAULT_DOORBELL_ADDR,
+                  /*xcd_fanout=*/params.layout == TwoCuLayout::Xcds);
+    queue->dispatch(KD_ADDR, params.num_workgroups * params.wavefront_size, params.wavefront_size);
+  }
 
   two.engine->run();
 
@@ -4938,6 +4993,29 @@ TEST(ConfigLoaderTest, Gfx1250DispatchWithoutSgprCountNeedsImplicitAllocation) {
     ASSERT_TRUE(result.succeeded()) << diagnostic.message();
     const uint32_t wide = sgprs[0] == 128 ? 0 : 1;
     EXPECT_EQ(result.value(), (std::vector<TwoSpiWorkgroup>{{wide, 1}, {wide, 1}}));
+  }
+}
+
+TEST(ConfigLoaderTest, Pm4DispatchSkipsShaderEnginesWithNarrowSgprBlocks) {
+  // COMPUTE_PGM_RSRC1 requests 104 SGPRs and the kernel uses s96, so on CDNA3
+  // each wave needs a 104-SGPR allocation, which only one engine's CU has.
+  for (const std::array<uint32_t, 2> sgprs :
+       {std::array<uint32_t, 2>{104, 96}, std::array<uint32_t, 2>{96, 104}}) {
+    for (const uint32_t workgroups : {1u, 2u}) {
+      SCOPED_TRACE(testing::Message() << "SGPR blocks " << sgprs[0] << "," << sgprs[1] << ", "
+                                      << workgroups << " workgroups");
+      TwoSpiDispatch params;
+      params.pm4 = true;
+      params.sgprs_per_wf = sgprs;
+      params.num_workgroups = workgroups;
+      params.code = cdna3_copy_s96_kernel();
+
+      util::StringDiagnostic diagnostic;
+      TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+      ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+      const uint32_t wide = sgprs[0] == 104 ? 0 : 1;
+      EXPECT_EQ(result.value(), std::vector<TwoSpiWorkgroup>(workgroups, {wide, 1}));
+    }
   }
 }
 
