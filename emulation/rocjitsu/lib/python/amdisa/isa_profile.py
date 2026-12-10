@@ -1989,7 +1989,7 @@ class CdnaProfile(_AmdgpuProfileBase):
         # MI210 (gfx90a), MI300A (gfx942) and MI350X (gfx950) DPP16 captures
         # (quad_perm, row_shl/shr, row_bcast) suppress the write for a source
         # lane outside EXEC when BOUND_CTRL=0 and read +0 when BOUND_CTRL=1.
-        # row_newbcast (ROW_SHARE) is in none of these captures.
+        # MI210 and MI300A apply the same rule to row_newbcast (ROW_SHARE).
         # dpp_masks_carry also clears the VCC bit of these suppressed lanes.
         return True
 
