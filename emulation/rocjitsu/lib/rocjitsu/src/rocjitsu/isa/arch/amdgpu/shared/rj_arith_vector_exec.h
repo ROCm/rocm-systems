@@ -14,10 +14,9 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -63,8 +62,8 @@ inline bool try_move_vgpr_half(Wavefront &wave, const Operand &destination, cons
 }
 
 // Plain VOP2 has a one-word count or mask and a one- or two-VGPR value.
-// Borrow allocated registers, and broadcast a uniform operand once into aligned
-// storage so rj-arith can use its wide SIMD backend even for an inline count.
+// Borrow allocated registers, and broadcast a uniform operand once for the whole
+// wave, including when the count is an inline constant.
 template <size_t Words, bool HasVgprMsb = false, typename Wave32, typename Wave64>
 inline bool try_vop2_logic(Wavefront &wave, uint32_t selector, const Operand &source,
                            const Operand &value, const Operand &destination, Wave32 wave32,
@@ -148,8 +147,8 @@ public:
         return;
       }
     }
-    const bool simd = operand.decoded_simd_vgpr().has_value() || operand.simd_capable();
-    if (simd && byte_mask == 0xF) {
+    const bool bulk = operand.decoded_whole_vgpr().has_value() || operand.supports_bulk_access();
+    if (bulk && byte_mask == 0xF) {
       if (operand.size_bits() == 32 && !operand.delegate()) {
         if (const auto reg = operand.decoded_vgpr()) {
           // A word extracted from a tuple can retain the tuple's decoded base
@@ -183,7 +182,7 @@ public:
         return;
       }
     }
-    if (simd) {
+    if (bulk) {
       auto view = registers.read_operand(operand, exec_mask, byte_mask);
       view.copy_to(values_.data(), 0, wave.wf_size());
 
@@ -250,9 +249,9 @@ public:
         return;
       }
     }
-    if (auto reg = operand.decoded_simd_vgpr(); reg && operand.size_bits() == 64 &&
-                                                !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
-                                                wave.vgpr_bank(false).contains(*reg, 2)) {
+    if (auto reg = operand.decoded_whole_vgpr(); reg && operand.size_bits() == 64 &&
+                                                 !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
+                                                 wave.vgpr_bank(false).contains(*reg, 2)) {
       // Partial tuples may remap either word. Only borrow a complete, unobserved pair.
       const auto base = wave.vgpr_alloc().base + *reg;
       if (registers.owns_vgpr_range(base, 2)) {
@@ -304,7 +303,7 @@ public:
       broadcast(registers.read_lane64(operand, 0));
       return;
     }
-    if (operand.simd_capable()) {
+    if (operand.supports_bulk_access()) {
       // Numeric scalar sources (including SCC) are widened, not replicated
       // pairs.
       auto view = registers.read_operand64(operand, exec_mask);
@@ -407,7 +406,7 @@ inline bool write_vector32_result(Wavefront &wave, RegisterAccess &registers,
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return false;
   }
-  if (destination.simd_capable()) {
+  if (destination.supports_bulk_access()) {
     auto output = registers.write_operand(destination, exec_mask, byte_mask);
     if (output.copy_from(0, result.data(), wave.wf_size(), exec_mask).failed()) {
       return false;
@@ -548,7 +547,7 @@ inline bool write_vector64_result(Wavefront &wave, RegisterAccess &registers,
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return false;
   }
-  if (destination.simd_capable()) {
+  if (destination.supports_bulk_access()) {
     auto output = registers.write_operand_pair32(destination, exec_mask);
     if (output.copy_from(0, result[0].data(), result[1].data(), wave.wf_size(), exec_mask)
             .failed()) {
@@ -798,7 +797,7 @@ inline void execute_sdwa_carry32(Inst &inst, Wavefront &wave, Wave32 wave32, Wav
   if (!wave.instruction_execution_failed()) {
     const uint64_t write_mask = exec_mask & wave.vgpr_write_mask();
     if (write_mask) {
-      if (destination.is_vgpr() && destination.simd_capable() &&
+      if (destination.is_vgpr() && destination.supports_bulk_access() &&
           inst.dst_operand(0) == &destination) {
         // Resolve one write view for all lanes; selected-byte merging has no FP controls.
         const auto selection = inst.sdwa_dst_sel_;
@@ -909,7 +908,7 @@ inline void execute_qsad(Wavefront &wave, Ternary32Function wave32, Ternary64Fun
   }
   for (unsigned reg = 0; reg < 4; ++reg) {
     word.encoding_value_ = destination.encoding_value_ + reg;
-    if (word.simd_capable()) {
+    if (word.supports_bulk_access()) {
       auto output = registers.write_operand(word, exec_mask);
       if (output.copy_from(0, result[reg].data(), wave.wf_size(), exec_mask).failed()) {
         return;
@@ -960,7 +959,7 @@ inline bool try_execute_sdwa_integer32(Inst &inst, Wavefront &wave, Wave32 wave3
                         inst.sdwa_dst_unused_;
                         inst.dst_operand(0);
                       }) {
-          if (destination.is_vgpr() && destination.simd_capable() &&
+          if (destination.is_vgpr() && destination.supports_bulk_access() &&
               inst.dst_operand(0) == &destination) {
             // Place selected bytes in scratch, then resolve and observe the destination once.
             // NONE has no FP scaling/clamping; PRESERVE is handled by the write view's byte mask.
@@ -1039,6 +1038,95 @@ inline void execute_unary32(Wavefront &wave, Unary32Function wave32, Unary64Func
                                     : wave64(flags, write_mask, modifiers, d, &a.data);
       },
       /*allow_direct=*/destination_bytes == 0xF, destination_bytes);
+}
+
+// Keep the original EXEC for FI and acquire physical source lanes before the
+// destination can alias them. The arithmetic ABI performs the permutation.
+struct NativeDpp {
+  uint64_t descriptor;
+  uint64_t source_mask;
+  uint64_t write_mask;
+};
+
+template <typename Inst> inline NativeDpp decode_native_dpp(const Inst &inst, Wavefront &wave) {
+  const auto exec = wave.exec();
+  const auto size = wave.wf_size();
+  uint64_t descriptor = inst.dpp_fi_ ? RJ_ARITH_DPP_FI : 0;
+  dpp::DppPlan plan;
+  if (inst.inst_.src0 == SRC_DPP) {
+    descriptor |= RJ_ARITH_DPP16 | (uint64_t{inst.dpp_ctrl_} << RJ_ARITH_DPP_CTRL_SHIFT) |
+                  (uint64_t{inst.dpp_row_mask_} << RJ_ARITH_DPP_ROW_SHIFT) |
+                  (uint64_t{inst.dpp_bank_mask_} << RJ_ARITH_DPP_BANK_SHIFT) |
+                  (inst.dpp_bound_ctrl_ ? RJ_ARITH_DPP_BOUND_CTRL : 0);
+    plan = dpp::make_dpp_plan(size, inst.dpp_ctrl_, inst.dpp_row_mask_, inst.dpp_bank_mask_,
+                              inst.dpp_bound_ctrl_, inst.dpp_fi_, exec, true);
+  } else {
+    descriptor |= RJ_ARITH_DPP8 | (uint64_t{inst.dpp8_lane_sel_} << RJ_ARITH_DPP8_SELECT_SHIFT);
+    plan = dpp::make_dpp8_plan(size, inst.dpp8_lane_sel_, inst.dpp_fi_, exec);
+  }
+  return {descriptor, dpp::dpp_physical_source_mask(plan, exec, size),
+          exec & plan.row_bank_mask & plan.source_write_mask};
+}
+
+// ADD/SUB_CO_CI permute A, while integer SUBREV_CO_CI permutes B.
+// Carry-in is captured before either architectural destination is written.
+template <bool Reverse, typename Inst, typename Wave32, typename Wave64, typename Commit>
+inline void execute_native_dpp_carry(const Inst &inst, Wavefront &wave, Wave32 wave32,
+                                     Wave64 wave64, uint64_t modifiers, const Operand &destination,
+                                     const Operand &lhs, const Operand &rhs, uint64_t input_carry,
+                                     Commit commit) {
+  const uint64_t exec = wave.exec();
+  const auto route = decode_native_dpp(inst, wave);
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, lhs, Reverse ? exec : route.source_mask);
+  VectorInput32 b(registers, wave, rhs, Reverse ? route.source_mask : exec);
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  const uint64_t flags = wave.cu().arithmetic_flags();
+  uint64_t carry = 0;
+  const bool success = write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        if (wave.wf_size() == 32) {
+          uint32_t carry32 = 0;
+          const int status = wave32(flags, uint32_t(exec), modifiers | route.descriptor, d,
+                                    &carry32, &a.data, &b.data, uint32_t(input_carry));
+          carry = carry32;
+          return status;
+        }
+        return wave64(flags, exec, modifiers | route.descriptor, d, &carry, &a.data, &b.data,
+                      input_carry);
+      },
+      /*allow_direct=*/stores == route.write_mask);
+  if (success) {
+    commit(carry);
+  }
+}
+
+template <bool Half, typename Inst>
+inline void execute_dpp_move(const Inst &inst, Wavefront &wave, const Operand &destination,
+                             const Operand &source, uint64_t modifiers) {
+  if (!wave.exec()) {
+    return;
+  }
+  const NativeDpp dpp = decode_native_dpp(inst, wave);
+  RegisterAccess registers(wave);
+  // E32 True16 operands expose logical low-aligned halves through the
+  // operand accessor. VOP3 uses an ordinary VGPR with explicit OPSEL.
+  const uint8_t source_bytes = Half ? source.register_byte_mask() : 0xf;
+  const uint8_t destination_bytes = Half ? destination.register_byte_mask() : 0xf;
+  VectorInput32 a(registers, wave, source, dpp.source_mask, source_bytes);
+  const auto flags = wave.cu().arithmetic_flags();
+  const auto stores = dpp.write_mask & wave.vgpr_write_mask();
+  write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        constexpr auto wave32 = Half ? rj_arith_v_mov_b16_w32 : rj_arith_v_mov_b32_w32;
+        constexpr auto wave64 = Half ? rj_arith_v_mov_b16_w64 : rj_arith_v_mov_b32_w64;
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(wave.exec()), modifiers | dpp.descriptor, d, &a.data)
+                   : wave64(flags, wave.exec(), modifiers | dpp.descriptor, d, &a.data);
+      },
+      /*allow_direct=*/!Half && stores == dpp.write_mask, destination_bytes);
 }
 
 // Pack a staged SDWA source before applying integer destination placement.
@@ -1196,6 +1284,30 @@ inline void execute_ternary32(Wavefront &wave, Ternary32Function wave32, Ternary
       });
 }
 
+// CUBE and floating DOT4 read B/C only for lanes where they produce a result. A is
+// acquired at its physical VGPR lanes, and the public API performs the route.
+inline void execute_dpp_ternary32(Wavefront &wave, Ternary32Function wave32,
+                                  Ternary64Function wave64, uint64_t flags, uint64_t modifiers,
+                                  const Operand &destination, const Operand &source_a,
+                                  const Operand &source_b, const Operand &source_c,
+                                  NativeDpp route) {
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, source_a, route.source_mask);
+  VectorInput32 b(registers, wave, source_b, route.write_mask);
+  VectorInput32 c(registers, wave, source_c, route.write_mask);
+  const uint64_t exec = wave.exec();
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers | route.descriptor, d,
+                                             &a.data, &b.data, &c.data)
+                                    : wave64(flags, exec, modifiers | route.descriptor, d, &a.data,
+                                             &b.data, &c.data);
+      },
+      stores == route.write_mask);
+}
+
 // For a VOP3 literal, the decoder replaces the selector field with the appended
 // word in the control operand. On a 32-lane wave, borrow VGPR storage for the
 // unmodified register form. Every other form takes the logical path.
@@ -1333,7 +1445,7 @@ inline bool try_cdna4_perm_b32(Wavefront &wave, const OperandT &destination,
 inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Operand &scalar,
                            const Operand &source) {
   if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
-      source.delegate() || !source.simd_capable() || wave.instruction_execution_failed())
+      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed())
     return false;
   const uint32_t active = static_cast<uint32_t>(wave.exec());
   if (!active)
@@ -1363,7 +1475,7 @@ inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Op
 inline bool try_cndmask_inplace_ones(Wavefront &wave, const Operand &destination,
                                      const Operand &source, uint64_t condition) {
   if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
-      source.delegate() || !source.simd_capable() || wave.instruction_execution_failed())
+      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed())
     return false;
   RegisterAccess registers(wave);
   const uint32_t active = static_cast<uint32_t>(wave.exec());

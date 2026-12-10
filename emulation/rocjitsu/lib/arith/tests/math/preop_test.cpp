@@ -94,17 +94,10 @@ void check_preop_inputs(Call call, bool high_banks) {
               (scenario & 1 ? RJ_ARITH_ALU_ABS_A : 0) | (scenario & 2 ? RJ_ARITH_ALU_NEG_A : 0) |
               (uint64_t((scenario >> 2) & 3) << 6) | (scenario & 16 ? RJ_ARITH_ALU_CLAMP : 0);
           uint32_t status = 0x80000000U;
-          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                           ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                           : RJ_ARITH_SUCCESS;
           ASSERT_EQ(
               call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, actual.v + 2, &status),
-              wanted);
+              RJ_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000000U);
-          if (wanted) {
-            actual.expect_preserved(input, 0, 0);
-            continue;
-          }
           // Source signs and fractions are irrelevant. The inherited table
           // oracle accounts for architecture-specific precision and OMOD.
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -163,6 +156,25 @@ TEST(MathTrigPreopF64W64Gfx12, Arithmetic) {
   check_preop<64, true>(rj_arith_v_trig_preop_f64_w64_gfx12);
 }
 
+// The selector aliases the low destination, and EXEC enables only the uppermost lane.
+// A silent instruction accepts a null status pointer even under explicit reporting.
+TEST(TrigPreop, ReportingWithoutStatusAliasesSelectorInUpperHalf) {
+  for (auto cpu : supported_cpu_levels()) {
+    const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (auto call : {rj_arith_v_trig_preop_f64_w64, rj_arith_v_trig_preop_f64_w64_gfx12}) {
+      uint32_t high[64]{}, selector[64]{};
+      high[63] = 1023U << 20;
+      selector[63] = 0xffffffe0U;
+      selector[31] = 0xdeadbeefU;
+      uint32_t *dest[] = {selector, high};
+      const uint32_t *exponent[] = {nullptr, high}, *select[] = {selector};
+      ASSERT_EQ(call(cpu | policy, UINT64_C(1) << 63, 0, dest, exponent, select, nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ((uint64_t(high[63]) << 32) | selector[63], 0x3fe45f306dc9c882ULL);
+      EXPECT_EQ(selector[31], 0xdeadbeefU);
+    }
+  }
+}
 // gfx1100/gfx1201 captures pin the table tail and output flushing without OMOD.
 TEST(TrigPreop, TableTailAndOutputFlushing) {
   for (auto cpu : supported_cpu_levels()) {

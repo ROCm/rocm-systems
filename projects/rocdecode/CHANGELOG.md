@@ -8,6 +8,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 
 ### Resolved issues
 
+* Fixed a failed `rocDecReconfigureDecoder` leaving the decoder with an invalid VA context and surfaces that later decode calls passed to the VA driver, which could abort the process. The decode, status and frame calls now return `ROCDEC_RUNTIME_ERROR` until a later reconfigure succeeds.
 * Fixed a failed decoder initialization for a GPU on Linux persisting for the rest of the process. Later `rocDecGetDecoderCaps` calls reported the codec as unsupported instead of returning the error, and `rocDecCreateDecoder` kept failing with `ROCDEC_NOT_SUPPORTED`, even after the cause was fixed. Each call now retries the initialization, and a failed attempt no longer leaves the GPU's render node open. 
 * Fixed an unpaired H.264 field shifting field pairing for the rest of the stream, merging later fields into unrelated pictures. Whether a field completes a pair is now derived from the buffer holding the previous first field rather than from a count of the fields seen, and a first field that is never completed is released instead of holding its decoded picture buffer slot.
 * Fixed `rocDecDestroyDecoder` crashing when it ran after rocDecode's internal VA context had been destroyed at process exit, for example from the destructor of a static object holding the decoder. Each decoder now keeps the runtime-loaded VA library alive until it is destroyed.

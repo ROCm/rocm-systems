@@ -160,6 +160,7 @@ set(SRC_FILES
   graph/xml.h
   genk_runtime.cc
   group.cc
+  hier_host.cc
   include/BfdBacktrace.hpp
   algorithms/dda/device/CollCommon.h
   algorithms/dda/device/CollCommon_ll128.h
@@ -265,6 +266,7 @@ set(SRC_FILES
   include/git_version.h
   include/graph.h
   include/group.h
+  include/hier_host.h
   include/hip_rocm_version_info.h
   include/ib_gid_utils.h
   include/ibvcore.h
@@ -710,7 +712,6 @@ if(ENABLE_ROCSHMEM_GIN)
     src/gin/gin_rocshmem_gda_inspect.h
     src/gin/gin_plugin_anvil_sdma.cc
     src/gin/gin_anvil_sdma_factory.cc
-    src/gin/gin_anvil_ipc_table_host.cc
     src/gin/gin_anvil_conn_check_device.cc
     src/algorithms/gin/sdma/gin_all_gather_sdma.cu
     src/algorithms/gin/sdma/gin_alltoall_sdma.cu
@@ -730,8 +731,6 @@ if(ENABLE_ROCSHMEM_GIN)
     # only under #if NCCL_GIN_{ROCSHMEM_GDA,ANVIL_SDMA}_ENABLE, which self-detect
     # the headers' presence via __has_include (gin_device_common.h).
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_copy.h
-    src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table.h
-    src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table_device.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h

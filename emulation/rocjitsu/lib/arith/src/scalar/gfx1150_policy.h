@@ -6,13 +6,11 @@
 #include "common/validation.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-// Accept bit-exact numeric semantics (mode 2) while rejecting strict FP-status reporting (mode 3).
-inline int validate_gfx1150_scalar(uint64_t flags) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-
-  return validate_semantics(flags);
+// On gfx115x DX10_CLAMP suppresses all scalar FP causes, so mode 3 reports only when
+// RJ_ARITH_FP_DX10_CLAMP_OFF is set. The flag itself is consumed here.
+inline uint64_t gfx1150_scalar_flags(uint64_t flags) {
+  const bool enabled = flags & RJ_ARITH_FP_DX10_CLAMP_OFF;
+  flags &= ~RJ_ARITH_FP_DX10_CLAMP_OFF;
+  return enabled ? flags : without_fp_status(flags);
 }
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

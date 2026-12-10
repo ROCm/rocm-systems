@@ -111,7 +111,9 @@ def test_generated_comparisons_cannot_bypass_rj_arith(arch, kind, count):
             body = source[match.end() : end - 1]
             if re.search(r'arith::execute_float_compare(?:_wave64)?<', body):
                 family = 'float'
-            elif 'arith::execute_compare<' in body:
+            elif (
+                'arith::execute_compare<' in body or 'arith::execute_dpp_class<' in body
+            ):
                 family = (
                     'class'
                     if re.search(r'rj_arith_v_cmpx?_class_f', body)
@@ -121,8 +123,7 @@ def test_generated_comparisons_cannot_bypass_rj_arith(arch, kind, count):
                 continue
             if family != kind:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
-            assert 'ROCJITSU_TRY_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             if '::execute_modifier_impl(' in match[0]:
@@ -205,8 +206,7 @@ def test_class_comparisons_use_one_word_class_masks_without_optional_state(name)
                 result_writer='commit_result',
             )
         )
-        suffix = '_gfx12' if arch == 'rdna4' else ''
-        assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
+        assert_routes_to(body, f'rj_arith_{name.lower()}', '_gfx12')
 
         assert f'execute_compare<{bits}, {min(bits, 32)}>' in body
         assert 'RJ_ARITH_ALU_ABS_A' in body and 'RJ_ARITH_ALU_NEG_A' in body
@@ -214,10 +214,22 @@ def test_class_comparisons_use_one_word_class_masks_without_optional_state(name)
         assert ('RJ_ARITH_ALU_HIGH_B' in body) == (bits == 16)
         assert 'arithmetic_reports_fp_status' not in body
         assert 'false, commit_result' in body
-    assert (
-        gen_class_compare(context('cdna2', name, [], ['a', 'b'], is_vop3=False))
-        is not None
-    )
+    for arch in (
+        'rdna1',
+        'rdna2',
+        'rdna3_5',
+        'cdna1',
+        'cdna2',
+        'cdna3',
+        'cdna4',
+        'cdna5',
+    ):
+        body = gen_class_compare(context(arch, name, [], ['a', 'b'], is_vop3=False))
+        assert_routes_to(
+            body,
+            f'rj_arith_{name.lower()}',
+            '_gfx12' if arch.startswith('rdna') else '',
+        )
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
@@ -229,7 +241,6 @@ def test_every_vopc_handler_routes_through_rj_arith(arch):
         / 'vopc_exec.cpp'
     ).read_text()
     assert 'amdgpu::execute_v_cmp' not in source
-    assert 'ROCJITSU_TRY_SIMD' not in source
 
 
 @pytest.mark.parametrize('bits', [16, 64])
@@ -493,7 +504,6 @@ def test_gfx10_native_float_ownership_per_method(arch, encoding, count):
             for token in (
                 'execute_compare_with_exceptions',
                 'execute_v_cmp',
-                'ROCJITSU_TRY_SIMD',
             )
         ), match[1]
         checked += 1
@@ -561,3 +571,27 @@ def test_gfx10_half_float_ownership_per_method(arch, encoding, count):
         assert 'RJ_ARITH_ALU_HIGH' not in body, match[1]
         checked += 1
     assert checked == count
+
+
+@pytest.mark.parametrize('arch', ('rdna1', 'rdna2', 'cdna2', 'cdna3', 'cdna4'))
+def test_gfx10_class_sdwa_owns_original_operand_selection(arch):
+    source = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+        / 'vopc_exec.cpp'
+    ).read_text()
+    for bits in (16, 32):
+        for cmp in ('Cmp', 'Cmpx'):
+            start = source.index(f'void V{cmp}ClassF{bits}Vopc::execute_modifier_impl(')
+            body = source[start : source.index('\n}', start)]
+            if arch.startswith('rdna'):
+                assert f'execute_sdwa_class<{bits}>' in body
+                for width in (32, 64):
+                    assert f'rj_arith_v_cmp_class_sdwa_f{bits}_w{width}_gfx10' in body
+                assert 'stage_source(' not in body
+                assert ('wf.set_exec(result)' in body) == (cmp == 'Cmpx')
+                assert ('write_explicit_lane_mask' in body) == (cmp == 'Cmp')
+            else:
+                assert 'stage_source(' in body
+                assert 'execute_sdwa_class' not in body
