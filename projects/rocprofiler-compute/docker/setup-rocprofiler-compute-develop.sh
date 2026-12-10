@@ -34,5 +34,5 @@ if [ ! -x "${INSTALL_DIR}/bin/rocprof-compute" ] || [ "$(cat "${stamp}" 2>/dev/n
     printf '%s\n' "${rev}" > "${stamp}"
 fi
 
-# 2. Run the container command.
-exec "$@"
+# 2. Start the image shell. Extra docker run args do not replace this.
+exec /bin/bash
