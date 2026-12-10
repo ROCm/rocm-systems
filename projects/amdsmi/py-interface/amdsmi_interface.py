@@ -2695,8 +2695,12 @@ def amdsmi_get_ainic_info_detail(ainic_info_struct):
         },
         "BUS": {
             "bdf": _format_bdf(ainic_info_struct.bus.bdf),
-            "MAX_PCIE_WIDTH": int(ainic_info_struct.bus.max_pcie_width),
-            "MAX_PCIE_SPEED": ainic_info_struct.bus.max_pcie_speed,
+            "MAX_PCIE_WIDTH": _validate_if_max_uint(
+                ainic_info_struct.bus.max_pcie_width, MaxUIntegerTypes.UINT8_T
+            ),
+            "MAX_PCIE_SPEED": _validate_if_max_uint(
+                ainic_info_struct.bus.max_pcie_speed, MaxUIntegerTypes.UINT32_T
+            ),
             "PCIE_INTERFACE_VERSION": ainic_info_struct.bus.pcie_interface_version.decode(
                 "utf-8", errors="replace"
             ),
@@ -2707,7 +2711,7 @@ def amdsmi_get_ainic_info_detail(ainic_info_struct):
             "VERSION": ainic_info_struct.driver.version.decode("utf-8", errors="replace"),
         },
         "NUMA": {
-            "NODE": ainic_info_struct.numa.node,
+            "NODE": _validate_if_max_uint(ainic_info_struct.numa.node, MaxUIntegerTypes.UINT8_T),
             "AFFINITY": ainic_info_struct.numa.affinity.decode("utf-8", errors="replace"),
         },
         "PORTS": {},
@@ -7940,9 +7944,11 @@ def amdsmi_set_gpu_uma_carveout(processor_handle: processor_handle_t, option_ind
 # AMPP (amdsmi power profile) functions
 # Note: This is a kernel UAPI sysfs feature (app_modes/), not libdrm, and is
 # unrelated to the legacy amdsmi_get_gpu_power_profile_presets/
-# amdsmi_set_gpu_power_profile preset-mask API. Profile names, field names,
-# and units are all opaque strings enumerated at runtime -- never mapped to
-# an AMDSMI-defined enum here.
+# amdsmi_set_gpu_power_profile preset-mask API. Field names and units are
+# opaque strings enumerated at runtime -- never mapped to an AMDSMI-defined
+# enum here. Profile names are the driver's readable name when published and
+# unique, falling back to the profile_N directory name otherwise; either form
+# is accepted as a profile_name argument.
 
 
 def _ampp_profile_to_dict(profile) -> Dict[str, Any]:
@@ -7984,8 +7990,11 @@ def amdsmi_get_ampp_profiles(
         Tuple[str, List[dict]]: (version, profiles).
         version is the app_modes/profile_abi string (e.g. "1.0"); this is a
         single tree-wide value, not a per-profile one.
-        profiles is one dict per published profile_N, each with 'name',
-        'index', 'is_active', 'is_writable', 'is_configured'.
+        profiles is one dict per published profile, each with 'name' (the
+        driver's name if it is 1-255 bytes of [A-Za-z0-9_-], does not parse as
+        a profile_N directory name, and is unique. Otherwise the profile_N
+        directory name. Lookups by name are case-sensitive), 'index', 'is_active',
+        'is_writable', 'is_configured'.
 
     Raises:
         AmdSmiParameterException: If processor_handle is invalid
@@ -8248,9 +8257,9 @@ def amdsmi_set_power_stabilization_param(
         processor_handle: GPU processor handle
         param_id: Parameter to set
         value: New value, written as a signed 64-bit integer -- every
-        param_id, including the two ramp rates despite being a %PL/sec
-        rate, is an int64_t (this parameter's sysfs node cannot accept
-        floating-point values).
+        param_id, including the two ramp rates despite being a
+        tenths-of-%PL/sec rate, is an int64_t (this parameter's sysfs
+        node cannot accept floating-point values).
 
     Raises:
         AmdSmiParameterException: If processor_handle, param_id, or value is

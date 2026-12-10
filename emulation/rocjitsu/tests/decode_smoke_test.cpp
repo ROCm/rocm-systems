@@ -67,11 +67,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/except.h"
 
 #include <gtest/gtest.h>
@@ -332,6 +332,26 @@ TEST(Gfx1250DecodeTest, DisassemblesDpp8Selectors) {
   EXPECT_EQ(inst->size(), 8);
   EXPECT_EQ(inst->mnemonic(), "v_fract_f32_e32");
   EXPECT_EQ(inst->disassemble(), "v_fract_f32_dpp v0, v204 dpp8:[0,0,1,0,0,0,0,0] fi:1");
+}
+
+// DPP16 bits 20-23 modify the encoded sources src0 and vsrc1, not the implicit accumulator.
+TEST(DecoderSmokeTest, PackedFmacDpp16PrintsEncodedSourceModifiers) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    // v_pk_fmac_f16 v4, v2, v1 row_shr:1 fi:1 with one of bits 20-23 set.
+    const char *const sources[] = {"-v2, v1", "|v2|, v1", "v2, -v1", "v2, |v1|"};
+    for (uint32_t bit = 20; bit < 24; ++bit) {
+      const uint32_t words[] = {0x780802FAu, 0xFF051102u | (1u << bit)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_EQ(inst->disassemble(), std::string("v_pk_fmac_f16_dpp v4, v4, ") + sources[bit - 20] +
+                                         " row_shr:1 row_mask:0xf bank_mask:0xf fi:1")
+          << int(arch);
+    }
+  }
 }
 
 TEST(DecoderSmokeTest, Gfx1201DisassemblesDpp16Attributes) {
@@ -2003,7 +2023,7 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
     // VGPR/SIMD behavior from its operand type by accident. The capability
     // flags applied at construction (apply_fieldless_caps) drive this.
     EXPECT_FALSE(op->is_vgpr());
-    EXPECT_FALSE(op->simd_capable());
+    EXPECT_FALSE(op->supports_bulk_access());
     EXPECT_FALSE(op->reads_value());
     EXPECT_FALSE(op->is_writable());
   };
@@ -2027,7 +2047,7 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
 // A fieldless operand must not retain register/SIMD behavior from its operand
 // type by accident. Placeholder/metadata operands (the image `vaddr`, generated
 // as OPR_VGPR with canonical value 0) must be inert across every register/SIMD
-// API -- is_vgpr()/simd_capable()/to_register_ref(), the read/write accessors,
+// API -- is_vgpr()/supports_bulk_access()/to_register_ref(), the read/write accessors,
 // and the SIMD chunk paths -- while value-bearing fieldless operands stay live.
 TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing) {
   ScopedIsaExecutionBackend execution_backend_scope{&rdna4::execution_backend()};
@@ -2036,7 +2056,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   // and is a normal readable/writable operand.
   rdna4::Operand v0(128, rdna4::OperandType::OPR_VGPR, 0);
   EXPECT_TRUE(v0.is_vgpr());
-  EXPECT_TRUE(v0.simd_capable());
+  EXPECT_TRUE(v0.supports_bulk_access());
   EXPECT_TRUE(v0.to_register_ref().has_value());
   EXPECT_TRUE(v0.reads_value());
   EXPECT_TRUE(v0.is_writable());
@@ -2048,7 +2068,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   vaddr.apply_fieldless_caps(/*reads_value=*/false, /*writable=*/false, /*is_vgpr=*/false);
   EXPECT_TRUE(vaddr.is_fieldless());
   EXPECT_FALSE(vaddr.is_vgpr());
-  EXPECT_FALSE(vaddr.simd_capable());
+  EXPECT_FALSE(vaddr.supports_bulk_access());
   EXPECT_FALSE(vaddr.to_register_ref().has_value());
   EXPECT_FALSE(vaddr.reads_value());
   EXPECT_FALSE(vaddr.is_writable());
@@ -2062,7 +2082,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   simm.apply_fieldless_caps(/*reads_value=*/true, /*writable=*/false, /*is_vgpr=*/false);
   EXPECT_TRUE(simm.is_fieldless());
   EXPECT_FALSE(simm.is_vgpr());
-  EXPECT_TRUE(simm.simd_capable());
+  EXPECT_TRUE(simm.supports_bulk_access());
   EXPECT_FALSE(simm.to_register_ref().has_value());
   EXPECT_TRUE(simm.reads_value());
   EXPECT_FALSE(simm.is_writable());
@@ -2477,6 +2497,39 @@ TEST(Rdna4LiteralOperandTest, SignedI64SignExtendsWithoutClaimingLiteral64Encodi
     EXPECT_FALSE(scalar_src0->literal64_value().has_value());
     EXPECT_EQ(regs.read_scalar64(*scalar_src0), signed_value);
   }
+}
+
+TEST(Rdna4DecodeTest, SharedScalarOperandsKeepOpcodeAndInstanceIdentity) {
+  rdna4::Sop2InstLiteralMachineInst raw{};
+  raw.sdst = 3;
+  raw.ssrc0 = 255;
+  raw.ssrc1 = 4;
+  raw.simm32 = 42;
+  const auto *inst = reinterpret_cast<const rdna4::MachineInst *>(&raw);
+
+  ScopedIsaExecutionBackend model_scope{nullptr};
+  rdna4::SAddCoU32Sop2 model(inst);
+  EXPECT_EQ(model.execute, nullptr);
+
+  const auto &backend = rdna4::execution_backend();
+  ScopedIsaExecutionBackend exec_scope{&backend};
+  rdna4::SAddCoU32Sop2 add(inst);
+  raw.simm32 = 43;
+  rdna4::SSubCoU32Sop2 sub(inst);
+  EXPECT_EQ(add.mnemonic(), "s_add_co_u32");
+  EXPECT_EQ(sub.mnemonic(), "s_sub_co_u32");
+  EXPECT_EQ(add.amdgpu_operation(), amdgpu::Operation::S_ADD_CO_U32);
+  EXPECT_EQ(sub.amdgpu_operation(), amdgpu::Operation::S_SUB_CO_U32);
+  using Id = rdna4::InstructionExecutionId;
+  EXPECT_EQ(add.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SAddCoU32Sop2)]);
+  EXPECT_EQ(sub.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SSubCoU32Sop2)]);
+  EXPECT_NE(add.execute, sub.execute);
+  EXPECT_EQ(add.dst_operand(0), &add.sdst);
+  EXPECT_EQ(sub.dst_operand(1), &sub.scc);
+  ASSERT_EQ(add.src_operand(0), &add.ssrc0);
+  ASSERT_EQ(sub.src_operand(0), &sub.ssrc0);
+  EXPECT_EQ(add.src_operand(0)->encoding_value(), 42);
+  EXPECT_EQ(sub.src_operand(0)->encoding_value(), 43);
 }
 
 TEST(Rdna3DecodeTest, GlobalFlatAllOnesSaddrIsNull) {
@@ -3494,6 +3547,43 @@ TEST(Cdna3DecodeTest, AccVgprMovesDoNotRenderPackedSourceModifiers) {
   std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
   ASSERT_NE(inst, nullptr);
   EXPECT_EQ(inst->disassemble(), "v_accvgpr_write acc15, 0");
+}
+
+TEST(Cdna1DecodeTest, MfmaAccumulatorSourceHasCanonicalRegisterIdentity) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna1);
+  ASSERT_NE(decoder, nullptr);
+  for (uint16_t index : {0, 32, 252}) {
+    const auto words = cdna1::build_vop3p_mfma(
+        cdna1::kVMfmaF324x4x1f32Vop3pMfma,
+        {.vdst = 64, .src0 = 256, .src1 = 272, .src2 = static_cast<uint16_t>(256 + index)});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    const auto &source = *inst->src_operand(2);
+    EXPECT_EQ(source.to_register_ref(), (RegisterRef{RegClass::ACC_VGPR, index, 4}));
+    EXPECT_EQ(source.decoded_vgpr(),
+              (RegisterRef{RegClass::VGPR, static_cast<uint16_t>(256 + index), 4}));
+    EXPECT_EQ(source.name(), std::format("acc[{}:{}]", index, index + 3));
+    InstDefUse def_use(*inst, 64);
+    EXPECT_TRUE(def_use.uses.contains({RegClass::ACC_VGPR, index, 4}));
+    EXPECT_FALSE(def_use.uses.contains({RegClass::VGPR, index, 4}));
+    EXPECT_TRUE(def_use.defs.contains({RegClass::ACC_VGPR, 64, 4}));
+  }
+}
+
+TEST(Cdna1DecodeTest, MfmaAccumulatorCanonicalizationPreservesInlineConstants) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna1);
+  ASSERT_NE(decoder, nullptr);
+  for (uint16_t selector : {128, 192, 193, 208, 240, 248}) {
+    const auto words =
+        cdna1::build_vop3p_mfma(cdna1::kVMfmaF324x4x1f32Vop3pMfma,
+                                {.vdst = 64, .src0 = 256, .src1 = 272, .src2 = selector});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    const auto &source = *inst->src_operand(2);
+    EXPECT_EQ(source.encoding_value(), selector);
+    EXPECT_FALSE(source.to_register_ref());
+    EXPECT_FALSE(source.decoded_vgpr());
+  }
 }
 
 TEST(Cdna3DecodeTest, MfmaAccCdUsesAccumulatorRegisterClassForCAndD) {

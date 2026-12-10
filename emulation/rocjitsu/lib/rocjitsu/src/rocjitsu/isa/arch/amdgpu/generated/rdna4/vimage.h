@@ -12,9 +12,28 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_address_instruction.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace rdna4 {
+
+enum class InstructionExecutionId : size_t;
+
+class VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands : public Vimage {
+protected:
+  VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(std::in_place_index_t<0>,
+                                                        std::string_view mnemonic,
+                                                        const MachineInst *inst,
+                                                        InstructionExecutionId id);
+
+public:
+  Operand vdata;
+  Operand vdata_return;
+  Operand vaddr;
+  Operand rsrc;
+  Operand gpumem;
+  Operand gpumem_in;
+};
 
 class ImageLoadVimage : public Vimage {
 public:
@@ -271,7 +290,7 @@ public:
   Operand rsrc;
 };
 
-class ImageAtomicSwapVimage : public Vimage {
+class ImageAtomicSwapVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicSwapVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -289,12 +308,6 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class ImageAtomicCmpswapVimage : public Vimage {
@@ -323,7 +336,7 @@ public:
   Operand gpumem_in;
 };
 
-class ImageAtomicAddUintVimage : public Vimage {
+class ImageAtomicAddUintVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicAddUintVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -341,15 +354,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicSubUintVimage : public Vimage {
+class ImageAtomicSubUintVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicSubUintVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -367,15 +374,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicMinIntVimage : public Vimage {
+class ImageAtomicMinIntVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicMinIntVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -393,15 +394,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicMinUintVimage : public Vimage {
+class ImageAtomicMinUintVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicMinUintVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -419,15 +414,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicMaxIntVimage : public Vimage {
+class ImageAtomicMaxIntVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicMaxIntVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -445,15 +434,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicMaxUintVimage : public Vimage {
+class ImageAtomicMaxUintVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicMaxUintVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -471,15 +454,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicAndVimage : public Vimage {
+class ImageAtomicAndVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicAndVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -497,15 +474,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicOrVimage : public Vimage {
+class ImageAtomicOrVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicOrVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -523,15 +494,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicXorVimage : public Vimage {
+class ImageAtomicXorVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicXorVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -549,15 +514,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicIncUintVimage : public Vimage {
+class ImageAtomicIncUintVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicIncUintVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -575,15 +534,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicDecUintVimage : public Vimage {
+class ImageAtomicDecUintVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicDecUintVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -601,12 +554,6 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class ImageGetResinfoVimage
@@ -677,7 +624,7 @@ public:
   Operand rsrc;
 };
 
-class ImageAtomicAddFltVimage : public Vimage {
+class ImageAtomicAddFltVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicAddFltVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -695,15 +642,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicMinFltVimage : public Vimage {
+class ImageAtomicMinFltVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicMinFltVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -721,15 +662,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicMaxFltVimage : public Vimage {
+class ImageAtomicMaxFltVimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicMaxFltVimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -747,15 +682,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicPkAddF16Vimage : public Vimage {
+class ImageAtomicPkAddF16Vimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicPkAddF16Vimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -773,15 +702,9 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class ImageAtomicPkAddBf16Vimage : public Vimage {
+class ImageAtomicPkAddBf16Vimage : public VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands {
 public:
   ImageAtomicPkAddBf16Vimage(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -799,12 +722,6 @@ public:
   void append_src_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   bool tracks_explicit_source(uint8_t operand_index) const override;
-  Operand vdata;
-  Operand vdata_return;
-  Operand vaddr;
-  Operand rsrc;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 } // namespace rdna4

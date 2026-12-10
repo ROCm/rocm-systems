@@ -422,6 +422,8 @@ pub(crate) const AMD_AGENT_INFO_MAX_PERSISTING_L2_CACHE_SIZE: u32 = 0xa126;
 pub(crate) const AMD_AGENT_INFO_PCIE_STORES_NEED_FLUSH: u32 = 0xa127;
 /// AMD agent information selector for host atomics supported.
 pub(crate) const AMD_AGENT_INFO_HOST_ATOMICS_SUPPORTED: u32 = 0xa128;
+/// Maximum number of destinations in a linear broadcast copy.
+pub(crate) const AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS: u32 = 0xa12a;
 /// AMD agent attribute requesting persistent L2 cache size.
 pub(crate) const AMD_AGENT_ATTRIBUTE_REQUEST_PERSISTING_L2_CACHE_SIZE: u32 = 0;
 
@@ -568,8 +570,6 @@ pub(crate) const POINTER_TYPE_HSA_VMEM: u32 = 6;
 pub(crate) const POINTER_TYPE_SVM: u32 = 7;
 /// Allocation property bit permitting executable memory.
 pub(crate) const POINTER_ALLOC_EXECUTABLE: u32 = 1 << 0;
-/// Allocation property bit requesting contiguous memory.
-pub(crate) const POINTER_ALLOC_CONTIGUOUS: u32 = 1 << 1;
 /// Allocation property bit requesting nonpaged memory.
 pub(crate) const POINTER_ALLOC_NONPAGED: u32 = 1 << 2;
 /// Allocation property bit allowing host access.
@@ -757,6 +757,8 @@ pub(crate) const AMD_SIGNAL_KIND_LEGACY_DOORBELL: i64 = -2;
 pub(crate) const AMD_SIGNAL_AMD_GPU_ONLY: u64 = 1;
 /// Signal-creation flag enabling IPC export and attachment.
 pub(crate) const AMD_SIGNAL_IPC: u64 = 1 << 1;
+/// Bypass GPU caches for device-pool signal batches.
+pub(crate) const AMD_SIGNAL_UNCACHED: u64 = 1 << 2;
 /// Queue property bit enabling dispatch timestamps.
 pub(crate) const AMD_QUEUE_PROPERTIES_ENABLE_PROFILING: u32 = 1 << 3;
 

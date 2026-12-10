@@ -23,7 +23,7 @@ enum class PackedConversion { HalfRtz, Signed, Unsigned };
 
 // Check paired 16-bit conversions and packed result ordering for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
-template <int Lanes, bool Exact = true, typename Call>
+template <int Lanes, bool Exact = true, bool StatusNoopExact = false, typename Call>
 void check_packed(Call call, PackedConversion operation, bool sdwa = false) {
   int op = int(operation);
   uint64_t modifiers = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_B |
@@ -56,7 +56,7 @@ void check_packed(Call call, PackedConversion operation, bool sdwa = false) {
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      sdwa ? RJ_ARITH_CVT_SDWA : 0);
+      sdwa ? RJ_ARITH_CVT_SDWA : 0, /*status_free=*/true, StatusNoopExact);
 }
 
 } // namespace
@@ -166,13 +166,14 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx942, Arithmetic) {
   check_packed<64, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942, PackedConversion::HalfRtz);
 }
 
-// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures.
+// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0 in
+// mode 3).
 TEST(ConversionCvtPkRtzF16F32W32Gfx950, Arithmetic) {
-  check_packed<32, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx950, PackedConversion::HalfRtz);
+  check_packed<32, true, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx950, PackedConversion::HalfRtz);
 }
 
 TEST(ConversionCvtPkRtzF16F32W64Gfx950, Arithmetic) {
-  check_packed<64, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx950, PackedConversion::HalfRtz);
+  check_packed<64, true, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx950, PackedConversion::HalfRtz);
 }
 
 // gfx10/gfx115x/gfx908/gfx90a share the RDNA3/gfx942 model via loose-only _gfx10 wrappers.
@@ -220,10 +221,10 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx11, SdwaOutput) {
       const int error = rj_arith_v_cvt_pk_rtz_f16_f32_w64(
           cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
           RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_HALF, regs.v + 2, regs.v, regs.v + 1, &status);
-      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         regs.expect_preserved(before, 0, 0);
-      } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+      } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
         EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         regs.expect_preserved(before, 0, 0);
       } else {

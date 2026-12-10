@@ -20,21 +20,11 @@
 #include <cassert>
 #include <cstring>
 #include <format>
+#include <optional>
 
 namespace rocjitsu {
 namespace amdgpu {
 namespace {
-
-bool all_elements_use_lane_mask(std::span<const uint64_t> element_lane_masks, uint64_t lane_mask,
-                                uint32_t num_elems) {
-  if (element_lane_masks.empty()) {
-    return true;
-  }
-  assert(element_lane_masks.size() == num_elems);
-  (void)num_elems;
-  return std::ranges::all_of(element_lane_masks,
-                             [lane_mask](uint64_t mask) { return mask == lane_mask; });
-}
 
 uint64_t fully_valid_lane_mask(std::span<const uint64_t> element_lane_masks, uint64_t lane_mask) {
   uint64_t full_lane_mask = lane_mask;
@@ -329,7 +319,8 @@ VmAccessAdmission L1VectorCache::admit_access(uint64_t addr, uint32_t size, uint
 VmAccessOutcome L1VectorCache::ensure_line(uint64_t addr, uint32_t vmid,
                                            uint64_t admission_generation, bool fetch_on_miss,
                                            const VmLocalGrantView *local,
-                                           CacheStore::Allocation *ensured) {
+                                           CacheStore::Allocation *ensured,
+                                           const GpuVmAccess *borrowed) {
   const uint64_t line_addr = CacheStore::line_address(addr);
   const uint64_t cache_identity = local ? local->identity() : current_cache_identity(vmid);
   const auto still_admitted = [&] {
@@ -358,7 +349,7 @@ VmAccessOutcome L1VectorCache::ensure_line(uint64_t addr, uint32_t vmid,
     }
 
     uint8_t line_buf[LINE_SIZE];
-    const VmAccessOutcome outcome = l2_->fetch_line(line_addr, line_buf, vmid, local);
+    const VmAccessOutcome outcome = l2_->fetch_line(line_addr, line_buf, vmid, local, borrowed);
     if (outcome != VmAccessOutcome::Complete) {
       return outcome;
     }
@@ -389,7 +380,8 @@ VmAccessOutcome L1VectorCache::ensure_line(uint64_t addr, uint32_t vmid,
     return VmAccessOutcome::Complete;
   }
 
-  const VmAccessOutcome outcome = l2_->fetch_line(line_addr, allocation.data, vmid, local);
+  const VmAccessOutcome outcome =
+      l2_->fetch_line(line_addr, allocation.data, vmid, local, borrowed);
   if (outcome != VmAccessOutcome::Complete) {
     cache_.invalidate(addr, vmid);
     return outcome;
@@ -454,37 +446,53 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
     }
   });
 
-  // A resident read within one line needs one current allocation generation.
-  // The request's VM snapshot also supplies the cache identity and page MTYPE.
-  const uint32_t offset = CacheStore::line_offset(addr);
-  if (size && size <= LINE_SIZE - offset && transactions_.chunk_size(addr, size) == size &&
-      !non_temporal && !request_l1_bypass) {
-    const uint64_t line_addr = CacheStore::line_address(addr);
-    if (const auto *grant = mtypes.local_grant(line_addr, LINE_SIZE)) {
+  // Recheck the grant before consuming resident bytes. A fill also needs
+  // backing coverage and revalidation after reading L2. Only share the
+  // request's VM snapshot with L2 when both caches route through the same VM.
+  const auto read_local = [&](uint64_t ea, uint32_t chunk, uint8_t *out,
+                              const VmLocalGrantView &grant) -> std::optional<VmAccessOutcome> {
+    const uint32_t offset = CacheStore::line_offset(ea);
+    const uint64_t line_addr = CacheStore::line_address(ea);
+    const auto *line = cache_.line_data_for_read_if(ea, vmid, 0, [&](const auto &tag) {
+      return tag.cache_identity == grant.identity() &&
+             tag.admission_generation == grant.generation() &&
+             CacheStore::bytes_valid(tag, offset, chunk) && grant.covers(line_addr, LINE_SIZE);
+    });
+    if (line) {
+      statistics_.hit();
+      std::memcpy(out, line + offset, chunk);
+      return VmAccessOutcome::Complete;
+    }
+    if (!grant.covers(line_addr, LINE_SIZE)) {
+      return std::nullopt;
+    }
+    const auto *borrowed = gpu_vm_ == l2_->gpu_vm_ ? mtypes.access() : nullptr;
+    const bool can_fetch =
+        borrowed && borrowed->is_current()
+            ? borrowed->has_cached_read_coverage(line_addr, LINE_SIZE, mtype_cache_, grant) ||
+                  borrowed->query_access(line_addr, LINE_SIZE, VmAccessKind::Read) ==
+                      VmAccessOutcome::Complete
+            : l2_->can_fetch_range(line_addr, LINE_SIZE, vmid);
+    if (!can_fetch) {
+      return std::nullopt;
+    }
+    statistics_.miss();
+    CacheStore::Allocation ensured;
+    const auto outcome =
+        ensure_line(ea, vmid, grant.generation(), true, &grant, &ensured, borrowed);
+    if (outcome == VmAccessOutcome::Complete) {
+      std::memcpy(out, ensured.data + offset, chunk);
+    }
+    return outcome;
+  };
+
+  const bool single = size != 0 && transactions_.chunk_size(addr, size) == size;
+  if (single && !non_temporal && !request_l1_bypass) {
+    if (const auto *grant = mtypes.local_grant(CacheStore::line_address(addr), LINE_SIZE)) {
       const auto policy = mtypes.at(addr);
       if (policy != Mtype::UC && policy != Mtype::CC) {
-        const auto *line = cache_.line_data_for_read_if(addr, vmid, 0, [&](const auto &tag) {
-          return tag.cache_identity == grant->identity() &&
-                 tag.admission_generation == grant->generation() &&
-                 CacheStore::bytes_valid(tag, offset, size) && grant->covers(line_addr, LINE_SIZE);
-        });
-        if (line) {
-          statistics_.hit();
-          std::memcpy(dst, line + offset, size);
-          return VmAccessOutcome::Complete;
-        }
-        // The whole line is local. A fill still checks backing coverage and
-        // revalidates the grant and VM identity after reading from L2.
-        if (grant->covers(line_addr, LINE_SIZE) &&
-            l2_->can_fetch_range(line_addr, LINE_SIZE, vmid)) {
-          statistics_.miss();
-          CacheStore::Allocation ensured;
-          const auto outcome = ensure_line(addr, vmid, grant->generation(), true, grant, &ensured);
-          if (outcome != VmAccessOutcome::Complete) {
-            return outcome;
-          }
-          std::memcpy(dst, ensured.data + offset, size);
-          return VmAccessOutcome::Complete;
+        if (const auto outcome = read_local(addr, size, dst, *grant)) {
+          return *outcome;
         }
       }
     }
@@ -499,17 +507,33 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
     const uint32_t line_offset = CacheStore::line_offset(ea);
     const uint32_t chunk = transactions_.chunk_size(ea, size - copied);
     const Mtype chunk_mtype = mtypes.at(ea);
+    const uint64_t line_addr = CacheStore::line_address(ea);
+    const bool bypass =
+        chunk_mtype == Mtype::UC || chunk_mtype == Mtype::CC || non_temporal || request_l1_bypass;
+    // Ordered runs can span several transactions. Admit the complete range
+    // first, then independently resolve policy and coverage for every chunk.
+    if (!single && !bypass) {
+      if (const auto *grant = mtypes.local_grant(line_addr, LINE_SIZE)) {
+        if (const auto outcome = read_local(ea, chunk, dst + copied, *grant)) {
+          if (*outcome != VmAccessOutcome::Complete) {
+            return *outcome;
+          }
+          copied += chunk;
+          continue;
+        }
+      }
+    }
+
     const VmAccessAdmission chunk_admission = admit_access(ea, chunk, vmid, VmAccessKind::Read);
     if (!chunk_admission) {
       return chunk_admission.outcome;
     }
     const VmAccessAdmission line_admission =
-        admit_access(CacheStore::line_address(ea), LINE_SIZE, vmid, VmAccessKind::Read,
-                     /*report_fault=*/false);
+        admit_access(line_addr, LINE_SIZE, vmid, VmAccessKind::Read, false);
     const bool cache_line = line_admission && line_admission.cacheable &&
                             line_admission.generation == chunk_admission.generation;
 
-    if (!cache_line) {
+    if (!cache_line || bypass) {
       statistics_.bypass();
       cache_.invalidate(ea, vmid);
       const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, chunk_mtype, vmid);
@@ -520,41 +544,18 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
       continue;
     }
 
-    if (chunk_mtype == Mtype::UC || non_temporal || request_l1_bypass) {
-      statistics_.bypass();
-      cache_.invalidate(ea, vmid);
-      const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, chunk_mtype, vmid);
-      if (outcome != VmAccessOutcome::Complete) {
-        return outcome;
-      }
-      copied += chunk;
-      continue;
-    }
-
-    if (chunk_mtype == Mtype::CC) {
-      statistics_.bypass();
-      cache_.invalidate(ea, vmid);
-      const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, chunk_mtype, vmid);
-      if (outcome != VmAccessOutcome::Complete) {
-        return outcome;
-      }
-      copied += chunk;
-      continue;
-    }
-
-    simdojo::CacheTag *resident = nullptr;
-    if (cache_.lookup(ea, &resident, vmid) &&
-        resident->admission_generation == chunk_admission.generation &&
-        resident->cache_identity == current_cache_identity(vmid) &&
-        CacheStore::bytes_valid(*resident, line_offset, chunk)) {
+    const auto resident = cache_.lookup_with_data(ea, vmid);
+    if (resident.tag && resident.tag->admission_generation == chunk_admission.generation &&
+        resident.tag->cache_identity == current_cache_identity(vmid) &&
+        CacheStore::bytes_valid(*resident.tag, line_offset, chunk)) {
       statistics_.hit();
-      cache_.read_line(ea, dst + copied, line_offset, chunk, vmid);
+      std::memcpy(dst + copied, resident.data + line_offset, chunk);
       copied += chunk;
       continue;
     }
 
     statistics_.miss();
-    if (!l2_->can_fetch_range(CacheStore::line_address(ea), LINE_SIZE, vmid)) {
+    if (!l2_->can_fetch_range(line_addr, LINE_SIZE, vmid)) {
       const uint64_t cache_identity = current_cache_identity(vmid);
       const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, chunk_mtype, vmid);
       if (outcome != VmAccessOutcome::Complete) {
@@ -773,39 +774,13 @@ VmAccessOutcome L1VectorCache::load(const uint64_t *addrs, uint64_t lane_mask, u
     }
     return VmAccessOutcome::Complete;
   }
-  if (!all_elements_use_lane_mask(element_lane_masks, lane_mask, num_elems)) {
-    uint64_t full_lane_mask = fully_valid_lane_mask(element_lane_masks, lane_mask);
-    VmAccessOutcome outcome = VmAccessOutcome::Complete;
-    for_each_coalesced_lane_run(
-        addrs, full_lane_mask, wf_size, stride, transactions_, [&](const CoalescedLaneRun &run) {
-          outcome = run.lane_ordered
-                        ? read_bytes(run.address, dst + run.first_lane * stride, run.size,
-                                     non_temporal, request_l1_bypass, vmid, mtypes)
-                        : read_reordered(run, addrs, dst, stride, non_temporal, request_l1_bypass,
-                                         vmid, mtypes);
-          return outcome == VmAccessOutcome::Complete;
-        });
-    if (outcome != VmAccessOutcome::Complete) {
-      return outcome;
-    }
-    for (uint32_t elem = 0; elem < num_elems; ++elem) {
-      uint64_t mask = element_lane_masks[elem] & lane_mask & ~full_lane_mask;
-      while (mask) {
-        const uint32_t lane = std::countr_zero(mask);
-        mask &= ~(uint64_t{1} << lane);
-        outcome = read_bytes(addrs[lane] + static_cast<uint64_t>(elem) * elem_size,
-                             dst + lane * stride + elem * elem_size, elem_size, non_temporal,
-                             request_l1_bypass, vmid, mtypes);
-        if (outcome != VmAccessOutcome::Complete) {
-          return outcome;
-        }
-      }
-    }
-    return VmAccessOutcome::Complete;
-  }
+  assert(element_lane_masks.empty() || element_lane_masks.size() == num_elems);
+  const uint64_t full_lane_mask = fully_valid_lane_mask(element_lane_masks, lane_mask);
   VmAccessOutcome outcome = VmAccessOutcome::Complete;
   for_each_coalesced_lane_run(
-      addrs, lane_mask, wf_size, stride, transactions_, [&](const CoalescedLaneRun &run) {
+      addrs, full_lane_mask, wf_size, stride, transactions_,
+      [this, dst, addrs, stride, non_temporal, request_l1_bypass, vmid, &mtypes,
+       &outcome](const CoalescedLaneRun &run) {
         outcome = run.lane_ordered
                       ? read_bytes(run.address, dst + run.first_lane * stride, run.size,
                                    non_temporal, request_l1_bypass, vmid, mtypes)
@@ -813,6 +788,22 @@ VmAccessOutcome L1VectorCache::load(const uint64_t *addrs, uint64_t lane_mask, u
                                        vmid, mtypes);
         return outcome == VmAccessOutcome::Complete;
       });
+  if (outcome != VmAccessOutcome::Complete || full_lane_mask == lane_mask) {
+    return outcome;
+  }
+  for (uint32_t elem = 0; elem < num_elems; ++elem) {
+    uint64_t mask = element_lane_masks[elem] & lane_mask & ~full_lane_mask;
+    while (mask) {
+      const uint32_t lane = std::countr_zero(mask);
+      mask &= ~(uint64_t{1} << lane);
+      outcome = read_bytes(addrs[lane] + static_cast<uint64_t>(elem) * elem_size,
+                           dst + lane * stride + elem * elem_size, elem_size, non_temporal,
+                           request_l1_bypass, vmid, mtypes);
+      if (outcome != VmAccessOutcome::Complete) {
+        return outcome;
+      }
+    }
+  }
   return outcome;
 }
 
@@ -963,40 +954,13 @@ VmAccessOutcome L1VectorCache::store(const uint64_t *addrs, uint64_t lane_mask, 
                           addr_stride, addr_base_offset, element_lane_masks, swizzle_unit,
                           allow_private_batch, mtypes);
   }
-  if (!all_elements_use_lane_mask(element_lane_masks, lane_mask, num_elems)) {
-    uint64_t full_lane_mask = fully_valid_lane_mask(element_lane_masks, lane_mask);
-    VmAccessOutcome outcome = VmAccessOutcome::Complete;
-    for_each_coalesced_lane_run(
-        addrs, full_lane_mask, wf_size, stride, transactions_, [&](const CoalescedLaneRun &run) {
-          ++store_l2_writes_;
-          outcome = run.lane_ordered
-                        ? write_bytes(run.address, src + run.first_lane * stride, run.size,
-                                      non_temporal, vmid, mtypes)
-                        : write_reordered(run, addrs, src, stride, non_temporal, vmid, mtypes);
-          return outcome == VmAccessOutcome::Complete;
-        });
-    if (outcome != VmAccessOutcome::Complete) {
-      return outcome;
-    }
-    for (uint32_t elem = 0; elem < num_elems; ++elem) {
-      uint64_t mask = element_lane_masks[elem] & lane_mask & ~full_lane_mask;
-      store_l2_writes_ += std::popcount(mask);
-      while (mask) {
-        const uint32_t lane = std::countr_zero(mask);
-        mask &= ~(uint64_t{1} << lane);
-        outcome = write_bytes(addrs[lane] + static_cast<uint64_t>(elem) * elem_size,
-                              src + lane * stride + elem * elem_size, elem_size, non_temporal, vmid,
-                              mtypes);
-        if (outcome != VmAccessOutcome::Complete) {
-          return outcome;
-        }
-      }
-    }
-    return VmAccessOutcome::Complete;
-  }
+  assert(element_lane_masks.empty() || element_lane_masks.size() == num_elems);
+  const uint64_t full_lane_mask = fully_valid_lane_mask(element_lane_masks, lane_mask);
   VmAccessOutcome outcome = VmAccessOutcome::Complete;
   for_each_coalesced_lane_run(
-      addrs, lane_mask, wf_size, stride, transactions_, [&](const CoalescedLaneRun &run) {
+      addrs, full_lane_mask, wf_size, stride, transactions_,
+      [this, src, addrs, stride, non_temporal, vmid, &mtypes,
+       &outcome](const CoalescedLaneRun &run) {
         ++store_l2_writes_;
         outcome = run.lane_ordered
                       ? write_bytes(run.address, src + run.first_lane * stride, run.size,
@@ -1004,6 +968,23 @@ VmAccessOutcome L1VectorCache::store(const uint64_t *addrs, uint64_t lane_mask, 
                       : write_reordered(run, addrs, src, stride, non_temporal, vmid, mtypes);
         return outcome == VmAccessOutcome::Complete;
       });
+  if (outcome != VmAccessOutcome::Complete || full_lane_mask == lane_mask) {
+    return outcome;
+  }
+  for (uint32_t elem = 0; elem < num_elems; ++elem) {
+    uint64_t mask = element_lane_masks[elem] & lane_mask & ~full_lane_mask;
+    store_l2_writes_ += std::popcount(mask);
+    while (mask) {
+      const uint32_t lane = std::countr_zero(mask);
+      mask &= ~(uint64_t{1} << lane);
+      outcome = write_bytes(addrs[lane] + static_cast<uint64_t>(elem) * elem_size,
+                            src + lane * stride + elem * elem_size, elem_size, non_temporal, vmid,
+                            mtypes);
+      if (outcome != VmAccessOutcome::Complete) {
+        return outcome;
+      }
+    }
+  }
   return outcome;
 }
 
@@ -1033,12 +1014,12 @@ void L1VectorCache::invalidate_for_completion(uint32_t vmid, uint64_t cache_iden
   auto l1_access = DeviceCacheCoherence::acquire_l1_access(registered_domain_.get());
   std::lock_guard lock(maintenance_mutex_);
   synchronize_epoch();
-  cache_.for_each_valid_line([&](simdojo::CacheTag &tag, uint64_t address, uint8_t *) {
+  cache_.for_each_valid_line([&](simdojo::CacheTag &tag, uint64_t, uint8_t *) {
     if (!cache_tag_matches_completion_access(tag, vmid, cache_identity)) {
       return;
     }
     assert(!tag.dirty && "L1 V$ is write-through; lines should never be dirty");
-    cache_.invalidate(address, tag.vmid, tag.address_space_identity);
+    cache_.invalidate_tag(tag);
   });
 }
 

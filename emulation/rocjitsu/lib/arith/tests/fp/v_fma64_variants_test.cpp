@@ -14,7 +14,6 @@
 #include <type_traits>
 
 namespace {
-
 // Check the low/high VGPR mapping, masked stores and target semantics support.
 template <int Lanes, bool Exact = false, typename Call> void check_variant(Call call) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -33,11 +32,11 @@ template <int Lanes, bool Exact = false, typename Call> void check_variant(Call 
         uint32_t status = 0x1234;
         const int result = call(cpu | semantics | (uint64_t(rounding) << 24),
                                 Mask(1) << (Lanes - 1), d, a, b, &status);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           continue;
         }
-        if (!Exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+        if (!Exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           continue;
         }
@@ -81,7 +80,7 @@ template <int Lanes, typename Call> void check_accumulator_alias(Call call) {
     uint32_t *d[] = {words[0], words[1]};
     const uint32_t *a[] = {words[0], words[1]};
     uint32_t state = 0;
-    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY;
+    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
     ASSERT_EQ(call(flags, Mask(1), RJ_ARITH_ALU_ABS_C, d, a, a, &state),
               RJ_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(words[1][0], 0x3ff00000U);
@@ -103,8 +102,8 @@ template <int Lanes, typename Call> void check_min_normal(Call call) {
       const uint32_t *a[] = {av[0], av[1]}, *b[] = {bv[0], bv[1]};
       uint32_t *d[] = {dv[0], dv[1]};
       uint32_t status = 0;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                         (uint64_t(rounding) << 24),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                         RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                      1, 0, d, a, b, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(dv[0][0], 0U);
@@ -220,7 +219,7 @@ TEST(FpF64Cdna, ExactAndLooseOnlyQualification) {
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
-      const int expected_942 = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+      const int expected_942 = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                    ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                    : RJ_ARITH_SUCCESS;
       const int expected_950 = expected_942;
@@ -356,6 +355,31 @@ TEST(FpF64Cdna, InvalidOpCanonicalNegativeNan) {
         ASSERT_EQ(rj_arith_v_fract_f64_w32_gfx942(flags, 1U, 0, d, a, nullptr), RJ_ARITH_SUCCESS);
         EXPECT_EQ(get(), kPosQnan);
       }
+    }
+  }
+}
+
+TEST(FpF64Rdna, TininessAtMinimumNormalAndSeededFlags) {
+  constexpr uint64_t below_one = 0x3fefffffffffffffULL;
+  constexpr uint64_t smallest_normal = 0x0010000000000000ULL;
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    uint32_t words[8][64]{};
+    uint32_t *d[] = {words[6], words[7]};
+    const uint32_t *a[] = {words[0], words[1]}, *b[] = {words[2], words[3]};
+    const uint32_t *c[] = {words[4], words[5]};
+    words[0][63] = uint32_t(below_one);
+    words[1][63] = uint32_t(below_one >> 32);
+    words[3][63] = uint32_t(smallest_normal >> 32);
+    words[6][0] = 0xdeadbeef;
+    {
+      const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t status = 0x80000001u;
+      ASSERT_EQ(rj_arith_v_fma_f64_w64_gfx12(cpu | semantics, 1ULL << 63, 0, d, a, b, c, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(words[7][63], uint32_t(smallest_normal >> 32));
+      EXPECT_EQ(words[6][63], 0u);
+      EXPECT_EQ(words[6][0], 0xdeadbeefu);
+      EXPECT_EQ(status, 0x80000031u);
     }
   }
 }

@@ -8,9 +8,9 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "util/simd_control.h"
 
 #include <algorithm>
 #include <array>
@@ -153,7 +153,7 @@ inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destina
   }
   // Packed half operands expose physical storage, but their logical writes also
   // apply the encoded half selector. Raw storage views must not bypass it.
-  if (!destination.simd_capable() || !source.simd_capable()) {
+  if (!destination.supports_bulk_access() || !source.supports_bulk_access()) {
     for (unsigned lane = 0; lane < wave.wf_size(); ++lane) {
       if ((exec_mask >> lane) & 1) {
         registers.write_lane(destination, lane, d_values[lane]);
@@ -164,16 +164,12 @@ inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destina
   }
   auto output_d = registers.write_operand(destination, exec_mask, bytes);
   auto output_a = registers.write_operand(source, exec_mask, bytes);
-  RJ_REGISTER_NO_UNROLL
-  for (unsigned lane = 0; lane < wave.wf_size(); lane += util::register_block_lanes_v<uint32_t>) {
-    if (output_d.store_native(lane, util::load<uint32_t>(d_values.data() + lane), exec_mask >> lane)
-            .failed()) {
-      return;
-    }
-    if (output_a.store_native(lane, util::load<uint32_t>(a_values.data() + lane), exec_mask >> lane)
-            .failed()) {
-      return;
-    }
+
+  if (output_d.copy_from(0, d_values.data(), wave.wf_size(), exec_mask).failed()) {
+    return;
+  }
+  if (output_a.copy_from(0, a_values.data(), wave.wf_size(), exec_mask).failed()) {
+    return;
   }
 }
 
@@ -393,7 +389,7 @@ inline void execute_permlane16(Wavefront &wave, Wave32 wave32, Wave64 wave64, ui
                  : wave64(flags, exec_mask, modifiers, d, &a.data, lo, hi);
     }
   };
-  // Unobserved ordinary destinations keep rj-arith's direct SIMD masked stores.
+  // Unobserved ordinary destinations keep direct masked writes from rj-arith.
   if ((exec_mask & wave.vgpr_write_mask()) == exec_mask) {
     auto status = registers.try_bulk_write_operand(
         destination, exec_mask, [&](uint32_t *const *d, uint64_t) { return invoke(d); });
@@ -497,12 +493,8 @@ inline void execute_packed_permutation(Wavefront &wave, Wave32 wave32, Wave64 wa
   for (int word = 0; word < Bits / 2; ++word) {
     output.encoding_value_ = destination.encoding_value_ + word;
     auto view = registers.write_operand(output, exec_mask);
-    RJ_REGISTER_NO_UNROLL
-    for (unsigned lane = 0; lane < wave.wf_size(); lane += util::register_block_lanes_v<uint32_t>) {
-      if (view.store_native(lane, util::load<uint32_t>(d[word] + lane), exec_mask >> lane)
-              .failed()) {
-        return;
-      }
+    if (view.copy_from(0, d[word], wave.wf_size(), exec_mask).failed()) {
+      return;
     }
   }
 }

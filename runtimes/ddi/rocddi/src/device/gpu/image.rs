@@ -8,6 +8,8 @@
 
 use crate::topology::GpuInfo;
 
+#[cfg(test)]
+mod contracts;
 mod resource;
 mod sampler;
 
@@ -499,6 +501,8 @@ pub fn native_mip_descriptor(
     let levels = layout.levels;
     if !(2..=32).contains(&levels)
         || data == 0
+        || !layout.alignment.is_power_of_two()
+        || data % BASE_ALIGNMENT as u64 != 0
         || data % u64::from(layout.alignment) != 0
         || data >> 48 != 0
         || layout.swizzle_mode == 0

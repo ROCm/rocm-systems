@@ -96,12 +96,13 @@ jobs:
     container:
       image: ghcr.io/rocm/rocprofiler-ubuntu:24.04-compute-ci-base
       options: >-
-        --privileged
         --ipc host
         --group-add video
         --device /dev/kfd
         --device /dev/dri
         --cap-add CAP_SYS_ADMIN
+        --cap-add PERFMON
+        --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
 
     steps:

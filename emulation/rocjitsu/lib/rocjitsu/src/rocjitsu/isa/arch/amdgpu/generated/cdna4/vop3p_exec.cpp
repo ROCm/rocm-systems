@@ -8,13 +8,13 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/vop3p.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_packed_f32_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -203,7 +203,7 @@ void VPkFmaF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -662,19 +662,12 @@ void VMfmaF3216x16x32Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<4, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_bf16_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaI3216x16x64I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -693,13 +686,12 @@ void VMfmaI3216x16x64I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
-  const uint64_t a_lanes = ~uint64_t{0};
-  const uint64_t b_lanes = ~uint64_t{0};
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<4, 4, 64>(
       wf, rj_arith_v_mfma_i32_16x16x64_i8_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3232x32x16Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -719,19 +711,12 @@ void VMfmaF3232x32x16Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<4, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_bf16_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaI3232x32x32I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -750,13 +735,12 @@ void VMfmaI3232x32x32I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
-  const uint64_t a_lanes = ~uint64_t{0};
-  const uint64_t b_lanes = ~uint64_t{0};
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<4, 16, 64>(
       wf, rj_arith_v_mfma_i32_32x32x32_i8_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3216x16x64Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -866,23 +850,15 @@ void VMfmaF3232x32x12bF32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return (inst_.cbsz <= 4 && (1u << inst_.cbsz) > 2u)
-                   ? (lane % 16u)
-                   : amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 32);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 32, 64>(
       wf, rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950,
       cu.arithmetic_flags() |
           ((wf.fp_denorm_mode_f32() & 1u) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
           ((wf.fp_denorm_mode_f32() & 2u) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS),
       controls, dst, src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x14bF32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -902,23 +878,15 @@ void VMfmaF3216x16x14bF32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return (inst_.cbsz <= 4 && (1u << inst_.cbsz) > 4u)
-                   ? (lane % 16u)
-                   : amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 16);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 16, 64>(
       wf, rj_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950,
       cu.arithmetic_flags() |
           ((wf.fp_denorm_mode_f32() & 1u) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
           ((wf.fp_denorm_mode_f32() & 2u) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS),
       controls, dst, src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF324x4x116bF32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -938,23 +906,15 @@ void VMfmaF324x4x116bF32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return (inst_.cbsz <= 4 && (1u << inst_.cbsz) > 16u)
-                   ? (lane % 16u)
-                   : amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 4);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 4, 64>(
       wf, rj_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950,
       cu.arithmetic_flags() |
           ((wf.fp_denorm_mode_f32() & 1u) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
           ((wf.fp_denorm_mode_f32() & 2u) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS),
       controls, dst, src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3216x16x128Fp8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -992,23 +952,15 @@ void VMfmaF3232x32x2F32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return (inst_.cbsz <= 4 && (1u << inst_.cbsz) > 2u)
-                   ? (lane % 16u)
-                   : amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 32);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x2_f32_w64_gfx950,
       cu.arithmetic_flags() |
           ((wf.fp_denorm_mode_f32() & 1u) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
           ((wf.fp_denorm_mode_f32() & 2u) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS),
       controls, dst, src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x4F32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1028,23 +980,15 @@ void VMfmaF3216x16x4F32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return (inst_.cbsz <= 4 && (1u << inst_.cbsz) > 4u)
-                   ? (lane % 16u)
-                   : amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 16);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x4_f32_w64_gfx950,
       cu.arithmetic_flags() |
           ((wf.fp_denorm_mode_f32() & 1u) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
           ((wf.fp_denorm_mode_f32() & 2u) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS),
       controls, dst, src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3232x32x32Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1100,18 +1044,12 @@ void VMfmaF3232x32x42bF16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 32);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 32, 64>(
       wf, rj_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x44bF16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1131,18 +1069,12 @@ void VMfmaF3216x16x44bF16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 16);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_16x16x4_4b_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF324x4x416bF16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1162,18 +1094,12 @@ void VMfmaF324x4x416bF16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 4);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3232x32x64Bf8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1211,18 +1137,12 @@ void VMfmaF3232x32x8F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x8_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x16F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1242,18 +1162,12 @@ void VMfmaF3216x16x16F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x16_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3232x32x64Bf8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1308,19 +1222,12 @@ void VMfmaI3232x32x42bI8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 32);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 32, 64>(
       wf, rj_arith_v_mfma_i32_32x32x4_2b_i8_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaI3216x16x44bI8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1339,19 +1246,12 @@ void VMfmaI3216x16x44bI8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 16);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 16, 64>(
       wf, rj_arith_v_mfma_i32_16x16x4_4b_i8_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaI324x4x416bI8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1370,19 +1270,12 @@ void VMfmaI324x4x416bI8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 4);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 4, 64>(
       wf, rj_arith_v_mfma_i32_4x4x4_16b_i8_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3232x32x64Fp8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1420,18 +1313,11 @@ void VMfmaF3216x16x32F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<4, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_f16_w64, cu.arithmetic_flags(), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3232x32x16F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1451,18 +1337,11 @@ void VMfmaF3232x32x16F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<4, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_f16_w64, cu.arithmetic_flags(), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaI3232x32x16I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1481,13 +1360,12 @@ void VMfmaI3232x32x16I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
-  const uint64_t a_lanes = ~uint64_t{0};
-  const uint64_t b_lanes = ~uint64_t{0};
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_i32_32x32x16_i8_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaI3216x16x32I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1506,13 +1384,12 @@ void VMfmaI3216x16x32I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
-  const uint64_t a_lanes = ~uint64_t{0};
-  const uint64_t b_lanes = ~uint64_t{0};
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3216x16x64F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1568,19 +1445,12 @@ void VMfmaF3232x32x42bBf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 32);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 32, 64>(
       wf, rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x44bBf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1600,19 +1470,12 @@ void VMfmaF3216x16x44bBf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 16);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF324x4x416bBf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1632,19 +1495,12 @@ void VMfmaF324x4x416bBf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, 4);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3232x32x8Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1664,19 +1520,12 @@ void VMfmaF3232x32x8Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x8_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x16Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1696,19 +1545,12 @@ void VMfmaF3216x16x16Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x16_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
-      a_lanes, b_lanes);
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3216x16x32F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1834,13 +1676,9 @@ void VMfmaF6416x16x4F64Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  const bool compatibility =
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  // Preserve legacy FP32 widening only in Compatibility.
   std::optional<uint64_t> inline_c;
   if (!src2.decoded_vgpr()) {
-    inline_c = compatibility ? std::bit_cast<uint64_t>(double(std::bit_cast<float>(const_acc)))
-                             : amdgpu::RegisterAccess(wf).read_scalar64(src2);
+    inline_c = amdgpu::RegisterAccess(wf).read_scalar64(src2);
   }
   amdgpu::arith::exec_dense_fp_matrix<2, 8, 64, 8, false, true>(
       wf, rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950, cu.arithmetic_flags(),
@@ -1862,13 +1700,9 @@ void VMfmaF644x4x44bF64Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  const bool compatibility =
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  // Preserve legacy FP32 widening only in Compatibility.
   std::optional<uint64_t> inline_c;
   if (!src2.decoded_vgpr()) {
-    inline_c = compatibility ? std::bit_cast<uint64_t>(double(std::bit_cast<float>(const_acc)))
-                             : amdgpu::RegisterAccess(wf).read_scalar64(src2);
+    inline_c = amdgpu::RegisterAccess(wf).read_scalar64(src2);
   }
   amdgpu::arith::exec_dense_fp_matrix<2, 2, 64, 2, false, true>(
       wf, rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950, cu.arithmetic_flags(),
@@ -1892,18 +1726,12 @@ void VMfmaF3216x16x32Bf8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x32Bf8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1923,18 +1751,12 @@ void VMfmaF3216x16x32Bf8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x32Fp8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1954,18 +1776,12 @@ void VMfmaF3216x16x32Fp8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3216x16x32Fp8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1985,18 +1801,12 @@ void VMfmaF3216x16x32Fp8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3232x32x16Bf8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -2016,18 +1826,12 @@ void VMfmaF3232x32x16Bf8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3232x32x16Bf8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -2047,18 +1851,12 @@ void VMfmaF3232x32x16Bf8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3232x32x16Fp8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -2078,18 +1876,12 @@ void VMfmaF3232x32x16Fp8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VMfmaF3232x32x16Fp8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -2109,18 +1901,12 @@ void VMfmaF3232x32x16Fp8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
                       (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
-  const uint64_t a_lanes =
-      inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid);
-      });
-  const uint64_t b_lanes =
-      inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
-        return amdgpu::permute_b_lane(lane, inst_.blgp);
-      });
+  const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);
+      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
 void VSmfmacF3216x16x64Bf8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {

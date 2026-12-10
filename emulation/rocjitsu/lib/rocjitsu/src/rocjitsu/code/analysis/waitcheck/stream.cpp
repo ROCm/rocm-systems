@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 
 namespace rocjitsu {
@@ -23,27 +24,6 @@ using amdgpu::Operation;
 
 bool has_committed_generations(rocjitsu::IsaFamily arch) {
   return arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4;
-}
-
-std::optional<RegisterRef> first_intersection(const RegisterSet &a, const RegisterSet &b) {
-  std::optional<RegisterRef> first;
-  // Keep the optional assignment together with RegisterRef construction.
-  (a & b).for_each([&](RegisterRef ref) __attribute__((always_inline)) {
-    if (!first) {
-      first = ref;
-    }
-  });
-  return first;
-}
-
-RegisterSet vector_registers(const RegisterSet &regs) {
-  RegisterSet result;
-  regs.for_each([&](RegisterRef ref) {
-    if (ref.cls == RegClass::VGPR || ref.cls == RegClass::ACC_VGPR) {
-      result.expand(ref);
-    }
-  });
-  return result;
 }
 
 // Reuse the original checker's whole-register view, including selector-encoded
@@ -233,7 +213,7 @@ RegisterSet registers_for_event(const ClassifiedEvent &event, const RegisterEffe
   case TrackedRegisterSource::Uses:
     return effects.uses;
   case TrackedRegisterSource::VectorUses:
-    return vector_registers(effects.uses);
+    return (effects.uses).vector_only();
   }
   return {};
 }
@@ -327,13 +307,13 @@ private:
         std::optional<RegisterRef> reg;
         auto access = WaitcheckAccess::Read;
         if (event.check_uses) {
-          reg = first_intersection(event.regs - event.old_value_regs, effects.uses);
+          reg = event.regs.first_intersection(effects.uses, &event.old_value_regs);
         }
         if (!reg && event.check_defs) {
           // A visible old value can satisfy a read, but an outstanding memory
           // response can still overwrite a newer synchronous definition.
           if (!ordered_waw(event, current, arch_)) {
-            reg = first_intersection(event.regs, effects.defs);
+            reg = event.regs.first_intersection(effects.defs);
           }
           access = WaitcheckAccess::Write;
         }
@@ -368,7 +348,7 @@ private:
     event.regs = registers_for_event(classification, effects);
     event.produces_regs = has_committed_generations(arch_) &&
                           classification.registers == TrackedRegisterSource::Defs &&
-                          event.regs == vector_registers(event.regs);
+                          event.regs == (event.regs).vector_only();
     if (event.produces_regs) {
       event.old_value_regs = event.regs & (state_.ready_regs | local_ready_);
     }
@@ -421,23 +401,42 @@ private:
     if (!has_committed_generations(arch_)) {
       return;
     }
-    RegisterSet unavailable;
-    for (const auto &pending : state_.pending) {
-      for (const auto &event : pending) {
-        if (event.produces_regs) {
-          unavailable |= event.regs - event.old_value_regs;
-        }
+    const auto defs = effects.defs.vector_words();
+    const auto uses = effects.uses.vector_words();
+    const auto async = async_defs.vector_words();
+    auto ready = state_.ready_regs.vector_words();
+    // With no pending events, both sets can be updated directly.
+    if (std::ranges::all_of(state_.pending, [](const auto &bucket) { return bucket.empty(); })) {
+      auto local = local_ready_.vector_words();
+      for (size_t i = 0; i < defs.size(); ++i) {
+        ready[i] |= defs[i] & ~async[i];
+        local[i] |= uses[i];
       }
+      return;
     }
-    local_ready_ |= vector_registers(effects.uses - unavailable);
-    const auto synchronous = vector_registers(effects.defs - async_defs);
-    state_.ready_regs |= synchronous;
+    std::array<uint64_t, decltype(defs)::extent> synchronous;
+    std::array<uint64_t, decltype(defs)::extent> available_uses;
+    for (size_t i = 0; i < synchronous.size(); ++i) {
+      synchronous[i] = defs[i] & ~async[i];
+      ready[i] |= synchronous[i];
+      available_uses[i] = uses[i];
+    }
     for (auto &pending : state_.pending) {
       for (auto &event : pending) {
         if (event.produces_regs) {
-          event.old_value_regs |= event.regs & synchronous;
+          const auto produced = event.regs.vector_words();
+          auto old = event.old_value_regs.vector_words();
+          for (size_t i = 0; i < synchronous.size(); ++i) {
+            // Test the old generation before publishing this instruction's definitions.
+            available_uses[i] &= ~(produced[i] & ~old[i]);
+            old[i] |= produced[i] & synchronous[i];
+          }
         }
       }
+    }
+    auto local = local_ready_.vector_words();
+    for (size_t i = 0; i < available_uses.size(); ++i) {
+      local[i] |= available_uses[i];
     }
   }
 

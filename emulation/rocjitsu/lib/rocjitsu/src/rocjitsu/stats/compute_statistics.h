@@ -70,9 +70,10 @@ public:
   }
 
   bool observes_waves() const noexcept { return observes_waves_; }
-  void step() const noexcept {
+  /// @brief Count @p count scheduler steps.
+  void step(uint64_t count = 1) const noexcept {
     if (steps_)
-      steps_->value.increment();
+      steps_->value.add(count);
   }
   void active_wave() const noexcept {
     if (active_)

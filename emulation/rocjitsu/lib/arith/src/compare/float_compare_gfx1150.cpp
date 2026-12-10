@@ -11,7 +11,6 @@
 #include <stdint.h>
 
 namespace {
-
 // CLASS consumes one class-mask word per lane; bit 0 selects signaling NaNs.
 constexpr auto signaling_nan_classes = [] {
   struct Classes {
@@ -28,14 +27,13 @@ template <typename Mask>
 using NumericCompare = int (*)(uint64_t, Mask, uint64_t, Mask *, const uint32_t *const *,
                                const uint32_t *const *, uint32_t *);
 
-// Evaluate Compatibility with DX10_CLAMP disabled, staging all reads before stores.
 // Keeping its scratch storage here leaves numeric-only calls free of this frame.
 template <int Bits, int Lanes, auto Unordered, auto Classify, typename Mask>
 [[gnu::noinline]] int compare_gfx1150_status(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
                                              uint32_t *trapsts, NumericCompare<Mask> numeric) {
   flags = (flags & ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_SEMANTICS_MASK)) |
-          RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   // Classification is fixed by format; keep the numeric predicate an argument
   // so all predicates share one status implementation per format and wave size.
   Mask result = 0, invalid = 0;
@@ -102,17 +100,11 @@ template <int Bits, int Lanes, auto Unordered, auto Classify, typename Mask>
 [[gnu::always_inline]] inline int
 compare_gfx1150(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d, const uint32_t *const *a,
                 const uint32_t *const *b, uint32_t *trapsts, NumericCompare<Mask> numeric) {
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY &&
-      (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
-    return compare_gfx1150_status<Bits, Lanes, Unordered, Classify>(flags, exec_mask, mode, d, a, b,
-                                                                    trapsts, numeric);
-  }
   return numeric(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask, mode, d, a, b, trapsts);
 }
-
 } // namespace
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_f_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -120,7 +112,7 @@ int rj_arith_v_cmp_f_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_f_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_f_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -128,7 +120,7 @@ int rj_arith_v_cmp_f_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_f_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -137,7 +129,7 @@ int rj_arith_v_cmp_lt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lt_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -146,7 +138,7 @@ int rj_arith_v_cmp_lt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lt_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_eq_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -155,7 +147,7 @@ int rj_arith_v_cmp_eq_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_eq_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_eq_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -164,7 +156,7 @@ int rj_arith_v_cmp_eq_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_eq_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_le_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -173,7 +165,7 @@ int rj_arith_v_cmp_le_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_le_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_le_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -182,7 +174,7 @@ int rj_arith_v_cmp_le_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_le_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_gt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -191,7 +183,7 @@ int rj_arith_v_cmp_gt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_gt_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_gt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -200,7 +192,7 @@ int rj_arith_v_cmp_gt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_gt_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lg_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -209,7 +201,7 @@ int rj_arith_v_cmp_lg_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lg_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lg_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -218,7 +210,7 @@ int rj_arith_v_cmp_lg_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lg_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ge_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -227,7 +219,7 @@ int rj_arith_v_cmp_ge_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ge_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ge_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -236,7 +228,7 @@ int rj_arith_v_cmp_ge_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ge_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_o_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -244,7 +236,7 @@ int rj_arith_v_cmp_o_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_o_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_o_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -252,7 +244,7 @@ int rj_arith_v_cmp_o_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_o_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_u_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -260,7 +252,7 @@ int rj_arith_v_cmp_u_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_u_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_u_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -268,7 +260,7 @@ int rj_arith_v_cmp_u_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_u_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nge_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -277,7 +269,7 @@ int rj_arith_v_cmp_nge_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nge_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nge_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -286,7 +278,7 @@ int rj_arith_v_cmp_nge_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nge_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlg_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -295,7 +287,7 @@ int rj_arith_v_cmp_nlg_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlg_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlg_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -304,7 +296,7 @@ int rj_arith_v_cmp_nlg_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlg_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ngt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -313,7 +305,7 @@ int rj_arith_v_cmp_ngt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ngt_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ngt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -322,7 +314,7 @@ int rj_arith_v_cmp_ngt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ngt_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nle_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -331,7 +323,7 @@ int rj_arith_v_cmp_nle_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nle_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nle_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -340,7 +332,7 @@ int rj_arith_v_cmp_nle_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nle_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_neq_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -349,7 +341,7 @@ int rj_arith_v_cmp_neq_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_neq_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_neq_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -358,7 +350,7 @@ int rj_arith_v_cmp_neq_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_neq_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -367,7 +359,7 @@ int rj_arith_v_cmp_nlt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlt_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -376,7 +368,7 @@ int rj_arith_v_cmp_nlt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlt_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_t_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -384,7 +376,7 @@ int rj_arith_v_cmp_t_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_t_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_t_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -392,7 +384,7 @@ int rj_arith_v_cmp_t_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_t_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_f_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -401,7 +393,7 @@ int rj_arith_v_cmpx_f_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_f_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_f_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -410,7 +402,7 @@ int rj_arith_v_cmpx_f_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_f_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -419,7 +411,7 @@ int rj_arith_v_cmpx_lt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lt_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -428,7 +420,7 @@ int rj_arith_v_cmpx_lt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lt_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_eq_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -437,7 +429,7 @@ int rj_arith_v_cmpx_eq_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_eq_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_eq_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -446,7 +438,7 @@ int rj_arith_v_cmpx_eq_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_eq_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_le_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -455,7 +447,7 @@ int rj_arith_v_cmpx_le_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_le_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_le_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -464,7 +456,7 @@ int rj_arith_v_cmpx_le_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_le_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_gt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -473,7 +465,7 @@ int rj_arith_v_cmpx_gt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_gt_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_gt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -482,7 +474,7 @@ int rj_arith_v_cmpx_gt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_gt_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lg_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -491,7 +483,7 @@ int rj_arith_v_cmpx_lg_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lg_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lg_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -500,7 +492,7 @@ int rj_arith_v_cmpx_lg_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lg_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ge_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -509,7 +501,7 @@ int rj_arith_v_cmpx_ge_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ge_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ge_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -518,7 +510,7 @@ int rj_arith_v_cmpx_ge_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ge_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_o_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -527,7 +519,7 @@ int rj_arith_v_cmpx_o_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_o_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_o_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -536,7 +528,7 @@ int rj_arith_v_cmpx_o_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_o_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_u_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -545,7 +537,7 @@ int rj_arith_v_cmpx_u_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_u_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_u_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -554,7 +546,7 @@ int rj_arith_v_cmpx_u_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_u_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nge_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -563,7 +555,7 @@ int rj_arith_v_cmpx_nge_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nge_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nge_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -572,7 +564,7 @@ int rj_arith_v_cmpx_nge_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nge_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlg_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -581,7 +573,7 @@ int rj_arith_v_cmpx_nlg_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlg_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlg_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -590,7 +582,7 @@ int rj_arith_v_cmpx_nlg_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlg_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ngt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -599,7 +591,7 @@ int rj_arith_v_cmpx_ngt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ngt_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ngt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -608,7 +600,7 @@ int rj_arith_v_cmpx_ngt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ngt_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nle_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -617,7 +609,7 @@ int rj_arith_v_cmpx_nle_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nle_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nle_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -626,7 +618,7 @@ int rj_arith_v_cmpx_nle_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nle_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_neq_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -635,7 +627,7 @@ int rj_arith_v_cmpx_neq_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_neq_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_neq_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -644,7 +636,7 @@ int rj_arith_v_cmpx_neq_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_neq_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -653,7 +645,7 @@ int rj_arith_v_cmpx_nlt_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlt_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -662,7 +654,7 @@ int rj_arith_v_cmpx_nlt_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlt_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_t_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -671,7 +663,7 @@ int rj_arith_v_cmpx_t_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_t_f16_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_t_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -680,7 +672,7 @@ int rj_arith_v_cmpx_t_f16_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_t_f16_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_f_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -688,7 +680,7 @@ int rj_arith_v_cmp_f_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_f_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_f_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -696,7 +688,7 @@ int rj_arith_v_cmp_f_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_f_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -705,7 +697,7 @@ int rj_arith_v_cmp_lt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lt_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -714,7 +706,7 @@ int rj_arith_v_cmp_lt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lt_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_eq_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -723,7 +715,7 @@ int rj_arith_v_cmp_eq_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_eq_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_eq_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -732,7 +724,7 @@ int rj_arith_v_cmp_eq_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_eq_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_le_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -741,7 +733,7 @@ int rj_arith_v_cmp_le_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_le_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_le_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -750,7 +742,7 @@ int rj_arith_v_cmp_le_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_le_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_gt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -759,7 +751,7 @@ int rj_arith_v_cmp_gt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_gt_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_gt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -768,7 +760,7 @@ int rj_arith_v_cmp_gt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_gt_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lg_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -777,7 +769,7 @@ int rj_arith_v_cmp_lg_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lg_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lg_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -786,7 +778,7 @@ int rj_arith_v_cmp_lg_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lg_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ge_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -795,7 +787,7 @@ int rj_arith_v_cmp_ge_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ge_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ge_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -804,7 +796,7 @@ int rj_arith_v_cmp_ge_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ge_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_o_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -812,7 +804,7 @@ int rj_arith_v_cmp_o_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_o_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_o_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -820,7 +812,7 @@ int rj_arith_v_cmp_o_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_o_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_u_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -828,7 +820,7 @@ int rj_arith_v_cmp_u_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_u_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_u_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -836,7 +828,7 @@ int rj_arith_v_cmp_u_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_u_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nge_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -845,7 +837,7 @@ int rj_arith_v_cmp_nge_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nge_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nge_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -854,7 +846,7 @@ int rj_arith_v_cmp_nge_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nge_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlg_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -863,7 +855,7 @@ int rj_arith_v_cmp_nlg_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlg_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlg_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -872,7 +864,7 @@ int rj_arith_v_cmp_nlg_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlg_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ngt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -881,7 +873,7 @@ int rj_arith_v_cmp_ngt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ngt_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ngt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -890,7 +882,7 @@ int rj_arith_v_cmp_ngt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ngt_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nle_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -899,7 +891,7 @@ int rj_arith_v_cmp_nle_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nle_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nle_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -908,7 +900,7 @@ int rj_arith_v_cmp_nle_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nle_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_neq_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -917,7 +909,7 @@ int rj_arith_v_cmp_neq_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_neq_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_neq_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -926,7 +918,7 @@ int rj_arith_v_cmp_neq_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_neq_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -935,7 +927,7 @@ int rj_arith_v_cmp_nlt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlt_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -944,7 +936,7 @@ int rj_arith_v_cmp_nlt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlt_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_t_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -952,7 +944,7 @@ int rj_arith_v_cmp_t_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_t_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_t_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -960,7 +952,7 @@ int rj_arith_v_cmp_t_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_t_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_f_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -969,7 +961,7 @@ int rj_arith_v_cmpx_f_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_f_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_f_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -978,7 +970,7 @@ int rj_arith_v_cmpx_f_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_f_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -987,7 +979,7 @@ int rj_arith_v_cmpx_lt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lt_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -996,7 +988,7 @@ int rj_arith_v_cmpx_lt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lt_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_eq_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1005,7 +997,7 @@ int rj_arith_v_cmpx_eq_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_eq_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_eq_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1014,7 +1006,7 @@ int rj_arith_v_cmpx_eq_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_eq_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_le_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1023,7 +1015,7 @@ int rj_arith_v_cmpx_le_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_le_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_le_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1032,7 +1024,7 @@ int rj_arith_v_cmpx_le_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_le_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_gt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1041,7 +1033,7 @@ int rj_arith_v_cmpx_gt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_gt_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_gt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1050,7 +1042,7 @@ int rj_arith_v_cmpx_gt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_gt_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lg_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1059,7 +1051,7 @@ int rj_arith_v_cmpx_lg_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lg_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lg_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1068,7 +1060,7 @@ int rj_arith_v_cmpx_lg_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lg_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ge_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1077,7 +1069,7 @@ int rj_arith_v_cmpx_ge_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ge_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ge_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1086,7 +1078,7 @@ int rj_arith_v_cmpx_ge_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ge_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_o_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1095,7 +1087,7 @@ int rj_arith_v_cmpx_o_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_o_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_o_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1104,7 +1096,7 @@ int rj_arith_v_cmpx_o_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_o_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_u_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1113,7 +1105,7 @@ int rj_arith_v_cmpx_u_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_u_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_u_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1122,7 +1114,7 @@ int rj_arith_v_cmpx_u_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_u_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nge_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1131,7 +1123,7 @@ int rj_arith_v_cmpx_nge_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nge_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nge_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1140,7 +1132,7 @@ int rj_arith_v_cmpx_nge_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nge_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlg_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1149,7 +1141,7 @@ int rj_arith_v_cmpx_nlg_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlg_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlg_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1158,7 +1150,7 @@ int rj_arith_v_cmpx_nlg_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlg_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ngt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1167,7 +1159,7 @@ int rj_arith_v_cmpx_ngt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ngt_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ngt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1176,7 +1168,7 @@ int rj_arith_v_cmpx_ngt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ngt_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nle_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1185,7 +1177,7 @@ int rj_arith_v_cmpx_nle_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nle_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nle_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1194,7 +1186,7 @@ int rj_arith_v_cmpx_nle_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nle_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_neq_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1203,7 +1195,7 @@ int rj_arith_v_cmpx_neq_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_neq_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_neq_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1212,7 +1204,7 @@ int rj_arith_v_cmpx_neq_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_neq_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1221,7 +1213,7 @@ int rj_arith_v_cmpx_nlt_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlt_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1230,7 +1222,7 @@ int rj_arith_v_cmpx_nlt_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlt_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_t_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1239,7 +1231,7 @@ int rj_arith_v_cmpx_t_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_t_f32_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_t_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1248,7 +1240,7 @@ int rj_arith_v_cmpx_t_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_t_f32_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_f_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -1256,7 +1248,7 @@ int rj_arith_v_cmp_f_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_f_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_f_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -1264,7 +1256,7 @@ int rj_arith_v_cmp_f_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_f_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1273,7 +1265,7 @@ int rj_arith_v_cmp_lt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lt_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1282,7 +1274,7 @@ int rj_arith_v_cmp_lt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lt_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_eq_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1291,7 +1283,7 @@ int rj_arith_v_cmp_eq_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_eq_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_eq_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1300,7 +1292,7 @@ int rj_arith_v_cmp_eq_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_eq_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_le_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1309,7 +1301,7 @@ int rj_arith_v_cmp_le_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_le_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_le_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1318,7 +1310,7 @@ int rj_arith_v_cmp_le_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_le_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_gt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1327,7 +1319,7 @@ int rj_arith_v_cmp_gt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_gt_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_gt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1336,7 +1328,7 @@ int rj_arith_v_cmp_gt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_gt_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lg_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1345,7 +1337,7 @@ int rj_arith_v_cmp_lg_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lg_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_lg_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1354,7 +1346,7 @@ int rj_arith_v_cmp_lg_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_lg_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ge_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1363,7 +1355,7 @@ int rj_arith_v_cmp_ge_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ge_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ge_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1372,7 +1364,7 @@ int rj_arith_v_cmp_ge_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ge_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_o_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -1380,7 +1372,7 @@ int rj_arith_v_cmp_o_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_o_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_o_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -1388,7 +1380,7 @@ int rj_arith_v_cmp_o_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_o_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_u_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -1396,7 +1388,7 @@ int rj_arith_v_cmp_u_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_u_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_u_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -1404,7 +1396,7 @@ int rj_arith_v_cmp_u_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_u_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nge_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1413,7 +1405,7 @@ int rj_arith_v_cmp_nge_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nge_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nge_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1422,7 +1414,7 @@ int rj_arith_v_cmp_nge_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nge_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlg_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1431,7 +1423,7 @@ int rj_arith_v_cmp_nlg_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlg_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlg_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1440,7 +1432,7 @@ int rj_arith_v_cmp_nlg_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlg_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ngt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1449,7 +1441,7 @@ int rj_arith_v_cmp_ngt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ngt_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_ngt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1458,7 +1450,7 @@ int rj_arith_v_cmp_ngt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_ngt_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nle_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1467,7 +1459,7 @@ int rj_arith_v_cmp_nle_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nle_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nle_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1476,7 +1468,7 @@ int rj_arith_v_cmp_nle_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nle_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_neq_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1485,7 +1477,7 @@ int rj_arith_v_cmp_neq_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_neq_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_neq_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1494,7 +1486,7 @@ int rj_arith_v_cmp_neq_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_neq_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1503,7 +1495,7 @@ int rj_arith_v_cmp_nlt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlt_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_nlt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1512,7 +1504,7 @@ int rj_arith_v_cmp_nlt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_nlt_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_t_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -1520,7 +1512,7 @@ int rj_arith_v_cmp_t_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_t_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmp_t_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint64_t *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -1528,7 +1520,7 @@ int rj_arith_v_cmp_t_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmp_t_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_f_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1537,7 +1529,7 @@ int rj_arith_v_cmpx_f_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_f_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_f_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1546,7 +1538,7 @@ int rj_arith_v_cmpx_f_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_f_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1555,7 +1547,7 @@ int rj_arith_v_cmpx_lt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lt_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1564,7 +1556,7 @@ int rj_arith_v_cmpx_lt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lt_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_eq_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1573,7 +1565,7 @@ int rj_arith_v_cmpx_eq_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_eq_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_eq_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1582,7 +1574,7 @@ int rj_arith_v_cmpx_eq_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_eq_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_le_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1591,7 +1583,7 @@ int rj_arith_v_cmpx_le_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_le_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_le_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1600,7 +1592,7 @@ int rj_arith_v_cmpx_le_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_le_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_gt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1609,7 +1601,7 @@ int rj_arith_v_cmpx_gt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_gt_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_gt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1618,7 +1610,7 @@ int rj_arith_v_cmpx_gt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_gt_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lg_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1627,7 +1619,7 @@ int rj_arith_v_cmpx_lg_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lg_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_lg_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1636,7 +1628,7 @@ int rj_arith_v_cmpx_lg_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_lg_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ge_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1645,7 +1637,7 @@ int rj_arith_v_cmpx_ge_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ge_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ge_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint64_t *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1654,7 +1646,7 @@ int rj_arith_v_cmpx_ge_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ge_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_o_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1663,7 +1655,7 @@ int rj_arith_v_cmpx_o_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_o_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_o_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1672,7 +1664,7 @@ int rj_arith_v_cmpx_o_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_o_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_u_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1681,7 +1673,7 @@ int rj_arith_v_cmpx_u_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_u_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_u_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1690,7 +1682,7 @@ int rj_arith_v_cmpx_u_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_u_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nge_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1699,7 +1691,7 @@ int rj_arith_v_cmpx_nge_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nge_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nge_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1708,7 +1700,7 @@ int rj_arith_v_cmpx_nge_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nge_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlg_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1717,7 +1709,7 @@ int rj_arith_v_cmpx_nlg_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlg_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlg_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1726,7 +1718,7 @@ int rj_arith_v_cmpx_nlg_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlg_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ngt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1735,7 +1727,7 @@ int rj_arith_v_cmpx_ngt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ngt_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_ngt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1744,7 +1736,7 @@ int rj_arith_v_cmpx_ngt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_ngt_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nle_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1753,7 +1745,7 @@ int rj_arith_v_cmpx_nle_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nle_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nle_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1762,7 +1754,7 @@ int rj_arith_v_cmpx_nle_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nle_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_neq_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1771,7 +1763,7 @@ int rj_arith_v_cmpx_neq_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_neq_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_neq_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1780,7 +1772,7 @@ int rj_arith_v_cmpx_neq_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_neq_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1789,7 +1781,7 @@ int rj_arith_v_cmpx_nlt_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlt_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_nlt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -1798,7 +1790,7 @@ int rj_arith_v_cmpx_nlt_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_nlt_f64_w64);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_t_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -1807,7 +1799,7 @@ int rj_arith_v_cmpx_t_f64_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_cmpx_t_f64_w32);
 }
 
-// Write the predicate mask and accumulate the inherited Compatibility causes.
+// Write the predicate mask.
 int rj_arith_v_cmpx_t_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,

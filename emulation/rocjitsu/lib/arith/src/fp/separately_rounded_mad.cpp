@@ -7,13 +7,14 @@
 #include "common/alu.h"
 #include "common/validation.h"
 #include "fp/fma.h"
+#include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 // Evaluate scalar/default or directed fallback arithmetic. Inputs may alias D;
 // both rounded stages finish before masked publication. Requires validated flags.
 template <bool Legacy, typename Mask>
@@ -40,7 +41,7 @@ template <bool Legacy, typename Mask>
     // including negative zero, without fusing the subsequent addition of C.
     extra[lane] = (input[0][lane] ^ input[1][lane]) & 0x80000000U;
   }
-  if ((flags & (RJ_ARITH_CPU_MASK | RJ_ARITH_FP_ROUND_MASK)) == RJ_ARITH_CPU_BASELINE) {
+  if ((flags & (RJ_CPU_LEVEL_MASK | RJ_ARITH_FP_ROUND_MASK)) == RJ_CPU_BASELINE) {
     // This is the original scalar MAD arithmetic, under the contracted default
     // host rounding. Volatile keeps the product separate from the following add.
     for (int lane = 0; lane < lanes; ++lane) {
@@ -54,8 +55,7 @@ template <bool Legacy, typename Mask>
     const uint64_t numeric_flags =
         (flags & ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_SEMANTICS_MASK |
                    RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) |
-        (is_exact(flags) ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                         : RJ_ARITH_SEMANTICS_LOOSE) |
+        (is_exact(flags) ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE) |
         RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
     for (int offset = 0; offset < lanes; offset += 32) {
       uint32_t *p = product + offset;
@@ -99,7 +99,7 @@ template <bool Legacy, typename Mask>
     }
   }
   const uint32_t *out = result;
-  const uint64_t move_flags = flags & RJ_ARITH_CPU_MASK;
+  const uint64_t move_flags = flags & RJ_CPU_LEVEL_MASK;
   if constexpr (sizeof(Mask) == 4) {
     return rj_arith_v_mov_b32_w32(move_flags, exec_mask, 0, d, &out);
   } else {
@@ -112,7 +112,7 @@ template <bool Legacy, typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+
   if (int error = validate(flags, instruction_flags & ~uint64_t(kFma32InstructionFlags),
                            kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -127,7 +127,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *co
   const uint32_t output_modifiers = uint32_t(rdna3_output_modifiers(flags, instruction_flags));
   [[maybe_unused]] constexpr int lanes = int(sizeof(Mask) * 8);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     for (int offset = 0; offset < lanes; offset += 32) {
       mad_f32_x86_64_v4(
           Legacy, flags | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
@@ -138,7 +138,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *co
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3) &&
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3) &&
       (!(flags & RJ_ARITH_FP_ROUND_MASK) || !is_exact(flags))) {
     for (int offset = 0; offset < lanes; offset += 32) {
       mad_f32_x86_64_v3(
@@ -152,6 +152,102 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *co
   return fallback<Legacy>(flags, exec_mask, output_modifiers, d, a, b, c);
 }
 
+// Evaluate gfx1010 (RDNA1) two-step FP32 MAD calibrated against RX 5700 XT captures:
+// unconditional input/intermediate/output denormal flush with unbounded-exponent
+// tininess, IEEE-gated sNaN pass-through and OMOD, and DX10_CLAMP NaN handling.
+// Loose retains the existing approximate path untouched.
+template <bool Legacy, typename Mask>
+int run_gfx1010(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+  using namespace rocjitsu::arith;
+  if constexpr (!Legacy) {
+    // The only routed separately rounded RDNA1 form is VOP2 MAC. DPP routes
+    // the unmodified A word, then applies source signs. C is the old destination.
+    if (instruction_flags >> 32) {
+      const uint32_t allowed =
+          (instruction_flags & RJ_ARITH_DPP8)
+              ? 0u
+              : RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B;
+      if (uint32_t(instruction_flags) & ~allowed) {
+        return RJ_ARITH_ERROR_INVALID_FLAGS;
+      }
+      // Neither the two rounded stages nor the route publishes a cause, even
+      // for a signaling NaN. This instruction does not require status storage.
+      flags = without_fp_status(flags);
+      return execute_routed_wave(flags, exec_mask, instruction_flags, a, nullptr,
+                                 [&](Mask writes, const uint32_t *const *routed) {
+                                   return run_gfx1010<false>(
+                                       flags, writes, uint32_t(instruction_flags), d, routed, b, c);
+                                 });
+    }
+  }
+
+  if (int error = validate(flags, instruction_flags & ~uint64_t(kFma32InstructionFlags),
+                           kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+    return error;
+  }
+  if (reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  if (!exec_mask) {
+    return RJ_ARITH_SUCCESS;
+  }
+  if (!is_exact(flags)) {
+    return run<Legacy>(flags, exec_mask, instruction_flags, d, a, b, c);
+  }
+  constexpr int lanes = int(sizeof(Mask) * 8);
+  uint32_t input[3][lanes]{}, product[lanes]{}, extra[lanes]{}, one[lanes]{}, result[lanes]{};
+  const uint32_t *sources[] = {a[0], b[0], c[0]};
+  const uint32_t src_modifiers = uint32_t(instruction_flags);
+  for (int lane = 0; lane < lanes; ++lane) {
+    for (int operand = 0; operand < 3; ++operand) {
+      input[operand][lane] = alu_input_bits(sources[operand][lane], src_modifiers >> operand,
+                                            RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+    }
+    if constexpr (Legacy) {
+      if (!(input[0][lane] & 0x7fffffffU) || !(input[1][lane] & 0x7fffffffU)) {
+        input[0][lane] = 0;
+        input[1][lane] = 0x3f800000U;
+      }
+    }
+    // A zero addend with the product's sign makes FMA implement multiplication,
+    // including negative zero, without fusing the subsequent addition of C.
+    extra[lane] = (input[0][lane] ^ input[1][lane]) & 0x80000000U;
+    one[lane] = 0x3f800000U;
+  }
+  // Both stages force unbounded-exponent input/output flushing and use the RDNA
+  // FMA entry (rdna3=true) so IEEE=0 preserves sNaNs and enables OMOD regardless
+  // of the guest MODE FP32 denormal setting.
+  const uint64_t step_flags =
+      (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  const uint64_t output_modifiers =
+      instruction_flags & uint64_t(RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP);
+  for (int offset = 0; offset < lanes; offset += 32) {
+    const uint32_t half_mask = uint32_t(exec_mask >> offset);
+    if (!half_mask) {
+      continue;
+    }
+    uint32_t *p = product + offset;
+    const uint32_t *x = input[0] + offset, *y = input[1] + offset, *z = extra + offset;
+    if (int error = rj_arith_v_fma_f32_w32(step_flags, half_mask, 0, &p, &x, &y, &z, nullptr)) {
+      return error;
+    }
+    uint32_t *out = result + offset;
+    const uint32_t *p_in = product + offset, *o = one + offset, *c_in = input[2] + offset;
+    if (int error = rj_arith_v_fma_f32_w32(step_flags, half_mask, output_modifiers, &out, &p_in, &o,
+                                           &c_in, nullptr)) {
+      return error;
+    }
+  }
+  const uint32_t *out = result;
+  const uint64_t move_flags = flags & RJ_CPU_LEVEL_MASK;
+  if constexpr (sizeof(Mask) == 4) {
+    return rj_arith_v_mov_b32_w32(move_flags, exec_mask, 0, d, &out);
+  } else {
+    return rj_arith_v_mov_b32_w64(move_flags, exec_mask, 0, d, &out);
+  }
+}
 } // namespace
 
 // Compute separately rounded A*B+C, preserving inactive lanes; FP status is unsupported.
@@ -180,4 +276,34 @@ int rj_arith_v_mad_legacy_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c, uint32_t *) {
   return run<true>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// gfx1010 (RDNA1) separately rounded FP32 MAD, calibrated against RX 5700 XT captures.
+int rj_arith_v_mad_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c, uint32_t *) {
+  return run_gfx1010<false>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Wave64 counterpart of gfx1010 separately rounded FP32 MAD.
+int rj_arith_v_mad_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c, uint32_t *) {
+  return run_gfx1010<false>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// gfx1010 (RDNA1) legacy FP32 MAD with zero-product substitution.
+int rj_arith_v_mad_legacy_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c, uint32_t *) {
+  return run_gfx1010<true>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Wave64 counterpart of gfx1010 legacy FP32 MAD.
+int rj_arith_v_mad_legacy_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c, uint32_t *) {
+  return run_gfx1010<true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
