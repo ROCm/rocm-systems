@@ -73,7 +73,10 @@ TENSOR_TILES = {
     'tensor_load_b32_padding': [[4 * (3 * y + x) for y in range(2) for x in range(2)]],
     'tensor_load_b32_gather': [[4 * slot for slot in range(3)]],
     'tensor_store_b32_scatter': [
-        [4 * slot if row < 2 else None for slot, row in enumerate((1, 1, 3))]
+        [
+            4 * slot if row < 2 else None
+            for slot, row in enumerate((1, 1, 3, 3, 3, 3, 3, 0x10001))
+        ]
     ],
     'tensor_load_b32_iterate': [
         [4 * (4 * iteration + z) for z in range(2)] for iteration in range(2)

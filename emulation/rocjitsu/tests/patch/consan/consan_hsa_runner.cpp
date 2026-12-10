@@ -30,6 +30,8 @@ namespace {
 
 namespace aql = rocjitsu::consan::test;
 
+constexpr uint32_t kTensorAliasGlobalIncrementWords = 1u << 16;
+
 // Word 0 starts the global tensor, word 8 holds per-thread state, and word
 // 72 starts the issuing wave's readback of the entire eight-word LDS region.
 bool check_tensor_layout(std::string_view mode, const std::vector<uint32_t> &last_output) {
@@ -52,14 +54,13 @@ bool check_tensor_layout(std::string_view mode, const std::vector<uint32_t> &las
     lds[0] = lds[1] = global[3];
     lds[2] = 0;
   } else {
-    const uint32_t second = mode.ends_with("_padding")   ? 3
-                            : mode.ends_with("_iterate") ? 4
-                            : mode.ends_with("_alias")   ? 0
-                                                         : 2;
     lds[0] = global[0];
     lds[1] = global[1];
-    lds[second] = global[3];
-    lds[second + 1] = global[4];
+    if (!mode.ends_with("_alias")) {
+      const uint32_t second = mode.ends_with("_padding") ? 3 : mode.ends_with("_iterate") ? 4 : 2;
+      lds[second] = global[3];
+      lds[second + 1] = global[4];
+    }
   }
   for (uint32_t i = 0; i < lds.size(); ++i) {
     if (last_output[72 + i] != lds[i] || last_output[i] != global[i]) {
@@ -211,11 +212,12 @@ int run(int argc, char **argv) {
   const uint32_t flat_width = mode == "flat_b64_values" ? 8 : mode == "flat_b128_values" ? 16 : 0;
   const bool uniform_subword = mode.starts_with("uniform_b8_") || mode.starts_with("uniform_b16_");
   const bool flat_half = mode == "flat_half_values";
+  const bool tensor_iterate_alias = mode == "tensor_load_b32_iterate_alias";
   const bool tensor_layout =
       mode == "tensor_load_b32_rank2" || mode == "tensor_store_b32_rank2" ||
       mode == "tensor_load_b32_padding" || mode == "tensor_load_b32_gather" ||
       mode == "tensor_store_b32_scatter" || mode == "tensor_load_b32_iterate" ||
-      mode == "tensor_store_b32_iterate" || mode == "tensor_load_b32_iterate_alias";
+      mode == "tensor_store_b32_iterate" || tensor_iterate_alias;
   const bool tensor_extent = mode == "tensor_load_b32_extent";
   const bool tensor_multi = mode == "tensor_load_multi";
   const bool tensor_two_writers = mode == "tensor_load_b32_two_writers";
@@ -317,7 +319,8 @@ int run(int argc, char **argv) {
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t tensor_state_word = tensor_two_writers ? 128u : 8u;
   const uint32_t output_words =
-      tensor_layout                    ? 80
+      tensor_iterate_alias             ? kTensorAliasGlobalIncrementWords + 2
+      : tensor_layout                  ? 80
       : tensor_width                   ? tensor_state_word + threads
       : (async_transfer || direct_lds) ? 2 * transfer_words + threads
       : uniform_subword                ? 4u
@@ -496,6 +499,11 @@ int run(int argc, char **argv) {
       if (tensor_layout) {
         for (uint32_t word = 0; word < 8; ++word)
           words[word] = 1000 + word;
+        if (tensor_iterate_alias) {
+          // Both iterations write the same LDS slots and carry identical values.
+          words[kTensorAliasGlobalIncrementWords] = words[0];
+          words[kTensorAliasGlobalIncrementWords + 1] = words[1];
+        }
       } else {
         words[0] = tensor_store ? 0xaaaaaaaaU : 0xf4c38167u;
         words[1] = tensor_store ? 0xaaaaaaaaU : 0xb598273du;

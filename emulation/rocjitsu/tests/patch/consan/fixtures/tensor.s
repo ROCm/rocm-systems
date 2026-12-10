@@ -104,23 +104,29 @@ CONSAN_KERNEL:
 #elif defined(CONSAN_TENSOR_PADDING)
   s_mov_b32 s8, 0x120000  // one dword after every two dwords
 #elif defined(CONSAN_TENSOR_GATHER) || defined(CONSAN_TENSOR_SCATTER)
-  // One column from row 1 twice and then row 3 (outside the two-row bound).
+  // One column from row 1 twice, then rows outside the two-row bound.
   s_or_b32 s0, s0, 0x80000000
   s_mov_b32 s11, 0x10000
-  s_mov_b32 s12, 3
 #ifdef CONSAN_TENSOR_GATHER
+  s_mov_b32 s12, 3
   s_mov_b32 s16, 0x10001
   s_mov_b32 s17, 3
   s_mov_b64 s[18:19], 0
 #else
+  // The last 32-bit index is out of bounds, but its low half names row 1.
   s_or_b32 s0, s0, 0x40000000
+  s_mov_b32 s12, 8
   s_mov_b32 s16, 1
   s_mov_b32 s17, 1
   s_mov_b32 s18, 3
-  s_mov_b32 s19, 0
+  s_mov_b32 s19, 3
+  s_mov_b32 s20, 3
+  s_mov_b32 s21, 3
+  s_mov_b32 s22, 3
+  s_mov_b32 s23, 0x10001
 #endif
 #elif defined(CONSAN_TENSOR_ITERATE) || defined(CONSAN_TENSOR_ITERATE_ALIAS)
-  // 1x1x2, Z stride one, two iterations with global increment three.
+  // 1x1x2, Z stride one, two iterations.
   s_mov_b32 s8, 0xa0000
   s_mov_b32 s11, 0x10000
   s_mov_b32 s12, 0x20001
@@ -132,10 +138,12 @@ CONSAN_KERNEL:
 #endif
 #ifdef CONSAN_TENSOR_ITERATE_ALIAS
   s_mov_b32 s17, 0
+  // Without the D3 alias flag, the high half looks like a fifth tile dimension.
+  s_mov_b32 s18, 0x10000
 #else
   s_mov_b32 s17, 4
-#endif
   s_mov_b32 s18, 3
+#endif
   s_mov_b32 s19, 0x10000
 #endif
 #else

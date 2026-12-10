@@ -508,6 +508,35 @@ TEST(ConSanInput, TensorDescriptorEmptyInvalidOverflowAndIterationAlias) {
   EXPECT_EQ(tensor_layout(fields, 0).status, wire::kTensorUnsupportedLayout);
 }
 
+TEST(ConSanInput, TensorIteratedLoadRestartsPaddingAtEachTile) {
+  // Match the simulator regression for #14661. Load two 3x1 B32 tiles with
+  // one dword of padding per two and a five-element LDS increment.
+  constexpr unsigned kLdsBytes = 2048;
+  const TensorFields fields = {.descriptor = 1,
+                               .base = 2012,
+                               .control = (2u << 16) | (1u << 19) | (1u << 20),
+                               .bounds_low = 3u << 16,
+                               .bounds_middle = 2u << 16,
+                               .bounds_tile = 3u << 16,
+                               .tile = 1,
+                               .d2 = {0, 5, 3, 1u << 16},
+                               .d3 = {},
+                               .store = false,
+                               .alias = false};
+  const TensorLayout layout = tensor_layout(fields, kLdsBytes);
+  EXPECT_EQ(layout.status, wire::kTensorSampled);
+  constexpr std::array<std::array<unsigned, 3>, 2> kExpected = {
+      {{2012, 2016, 2024}, {2032, 2036, 2044}}};
+  ASSERT_EQ(layout.elements, kExpected.front().size());
+  ASSERT_EQ(layout.iterations, kExpected.size());
+  for (unsigned iteration = 0; iteration < layout.iterations; ++iteration)
+    for (unsigned element = 0; element < layout.elements; ++element)
+      EXPECT_EQ(fields.base + tensor_byte(layout, element, iteration),
+                kExpected[iteration][element])
+          << "iteration " << iteration << ", element " << element;
+  EXPECT_EQ(tensor_layout(fields, kLdsBytes - 1).status, wire::kTensorOutOfBounds);
+}
+
 TEST(ConSanInput, TensorLoadRequiresOriginalTensorDrainAndOrdinaryCompletionBeforeSampling) {
   check_tensor_transfer(false);
 }

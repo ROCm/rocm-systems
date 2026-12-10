@@ -851,7 +851,18 @@ A load writes zero for elements outside the global tensor. A store skips
 those elements, so only coordinates within every global dimension can
 contribute LDS Reads. Gather and scatter use explicit 16- or 32-bit global
 row indices and place rows contiguously in LDS, including repeated indices.
-Load padding inserts holes in the LDS stream and restarts for each tile.
+ConSan checks each index independently, as the simulator does. For a scatter
+with row bound two and indices `[3, 1]`, only the second LDS slot is eligible
+for a sampled read. On physical gfx1250, out-of-bounds handling is guaranteed
+only for nondecreasing indices. [CDNA5 ISA, section 10.11.3.2](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=152)
+
+Load padding inserts holes in the LDS stream. For iterated loads, ConSan
+restarts the padding counter for each tile, following
+[rocjitsu's simulator convention](https://github.com/ROCm/rocm-systems/issues/14661).
+The ISA describes padding within a tile and the increment between tile starts
+and leaves the padding counter state between iterations unspecified.
+[CDNA5 ISA, sections 10.11.2 and 10.11.3.1](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=150)
+
 Dense 2D and 3D iteration advances the LDS base by the descriptor increment
 in elements, which may be zero. Null tensors, empty supported tiles and
 fully masked stores record no accesses.
