@@ -164,18 +164,6 @@ TEST_F(PatLazyInitMPITest, DefersConnectionUntilFirstCollective)
 {
     ASSERT_MPI_TRUE(validateTestPrerequisites(/*min_processes=*/4));
 
-    MPI_Comm local_comm;
-    ASSERT_MPI_EQ(MPI_SUCCESS,
-                  MPI_Comm_split_type(
-                      MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &local_comm));
-    int local_size = 0;
-    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_size(local_comm, &local_size));
-    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_free(&local_comm));
-    if(local_size != 1)
-    {
-        GTEST_SKIP() << "PAT requires exactly one MPI rank per node";
-    }
-
     MPIHelpers::MpiEnvGuard debug("NCCL_DEBUG", "INFO");
     MPIHelpers::MpiEnvGuard debug_subsys("NCCL_DEBUG_SUBSYS", "INIT");
     MPIHelpers::MpiEnvGuard pat_enable("NCCL_PAT_ENABLE", "1");
@@ -183,6 +171,8 @@ TEST_F(PatLazyInitMPITest, DefersConnectionUntilFirstCollective)
     MPIHelpers::MpiEnvGuard algorithm("NCCL_ALGO", "PAT");
     MPIHelpers::MpiEnvGuard protocol("NCCL_PROTO", "SIMPLE");
     MPIHelpers::MpiEnvGuard cumem("NCCL_CUMEM_ENABLE", "0");
+    // On the legacy path direct AllGather takes this small AllGather before PAT sees it.
+    MPIHelpers::MpiEnvGuard direct_ag("RCCL_DIRECT_ALLGATHER_DISABLE", "1");
     MPIHelpers::TestLogAssertionContext log_ctx(
         MPIHelpers::makeNcclDebugFileAssertionOptions(getTestMpiRank()));
 
@@ -190,6 +180,12 @@ TEST_F(PatLazyInitMPITest, DefersConnectionUntilFirstCollective)
 
     ncclComm_t comm = getActiveCommunicator();
     ASSERT_MPI_TRUE(comm != nullptr);
+    // Gate on RCCL's view of the topology, so per-rank NCCL_HOSTID on a single host still qualifies.
+    const std::string ineligible = patIneligibleReason(comm);
+    if(!ineligible.empty())
+    {
+        GTEST_SKIP() << ineligible;
+    }
     ASSERT_MPI_FALSE(comm->initAlgoChannels[NCCL_ALGO_PAT]);
 
     const std::string init_log = log_ctx.readNcclDebugLog();
