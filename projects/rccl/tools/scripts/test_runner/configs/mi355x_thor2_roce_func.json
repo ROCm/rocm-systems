@@ -603,7 +603,8 @@
         "NCCL_NET": "ib-cast",
         "NCCL_GDR_FLUSH_DISABLE": "0"
       }
-    },    "gdr_flush_cumem_multinode": {
+    },
+    "gdr_flush_cumem_multinode": {
       "extends": "default",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
@@ -953,7 +954,6 @@
         }
       ]
     },
-
     "cast_wrr_split": {
       "extends": "cast_scheduler_base",
       "timeout": 120,
@@ -1005,7 +1005,6 @@
           "description": "regMr, regMrDmaBuf and deregMr reject a null communicator, and regMr rejects a zero size, instead of dereferencing it",
           "test_filter": "NetIbMPITest.CastRegistrationRejectsBadArguments"
         }
-
       ]
     },
     "cast_wrr_no_split": {
@@ -1137,7 +1136,7 @@
         "RCCL_IB_QP_SCHED_RESET_INTERVAL": "1000",
         "RCCL_IB_QP_SCHED_SPLIT_DATA_MIN": "2000",
         "NCCL_IB_RETURN_ASYNC_EVENTS": "1",
-        "RCCL_IB_FAULT_INJECTION":     "1"
+        "RCCL_IB_FAULT_INJECTION": "1"
       },
       "tests": [
         {
@@ -3717,7 +3716,6 @@
         }
       ]
     },
-
     "revoke_mpi_tests_multinode": {
       "extends": "default",
       "is_gtest": true,
@@ -4004,7 +4002,6 @@
           "test_filter": "CeMPI_AllReduce.TwoChunkNoReuse24MiB",
           "timeout": 300
         }
-
       ]
     },
     "ce_hier_alltoallv": {
@@ -4490,6 +4487,94 @@
           "name": "IR_Device_All",
           "description": "Full IR device pytest harness (builds bitcode + gtest binary on demand, self-skips if prereqs missing)",
           "test_filter": "ALL"
+        }
+      ]
+    },
+    "gin_allgather_2x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 2,
+      "num_ranks": 4,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "AllGather_Symmetric",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric"
+        },
+        {
+          "name": "AllGather_Symmetric_InPlace",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric_InPlace"
+        },
+        {
+          "name": "AllGather_RailRing_ByteTail",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
+        }
+      ]
+    },
+    "gin_allgather_3x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 3,
+      "num_ranks": 6,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "AllGather_Symmetric",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric"
+        },
+        {
+          "name": "AllGather_Symmetric_InPlace",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric_InPlace"
+        },
+        {
+          "name": "AllGather_RailRing_ByteTail",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
+        }
+      ]
+    },
+    "gin_profiler_2x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 2,
+      "num_ranks": 4,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "GinAllGatherPhases",
+          "test_filter": "ProfilerKernelChMPITest.GinAllGatherPhases"
         }
       ]
     },
@@ -6028,6 +6113,24 @@
       "name": "GIN Device MPI - Get/Flush Visibility (1 MiB post cap)",
       "description": "GIN get/flush tests with RCCL_IB_MAX_MSG_SIZE=1 MiB",
       "config": "gin_device_get_flush_max_msg",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather - 2 Nodes x 2 Ranks",
+      "description": "Check collective data and the selected symmetric kernel",
+      "config": "gin_allgather_2x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather - 3 Nodes x 2 Ranks",
+      "description": "Check collective data and the selected symmetric kernel",
+      "config": "gin_allgather_3x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather Profiler - 2 Nodes x 2 Ranks",
+      "description": "Check collective data and balanced kernel-phase records",
+      "config": "gin_profiler_2x2",
       "enabled": true
     },
     {

@@ -258,6 +258,16 @@ do_makefile_depflags() {
   python3 "$RCCL_ROOT/test/test_makefile_depflags.py" -v
 }
 
+do_gin_allgather_prerequisites() {
+  echo "==> GIN AllGather prerequisites (unittest: test/test_gin_allgather_prerequisites.py)"
+  local compiler="${CXX:-c++}"
+  command -v "$compiler" >/dev/null 2>&1 || {
+    echo "ERROR: C++ compiler not found: $compiler" >&2
+    return 1
+  }
+  CXX="$compiler" python3 "$RCCL_ROOT/test/test_gin_allgather_prerequisites.py" -v
+}
+
 # Example-tuner optimizer guards: ours (test/test_tuner_optimize_config.py, NCCL PR #2453) and the example's own.
 do_tuner_optimize_guards() {
   echo "==> Tuner optimizer guards (unittest: test/test_tuner_optimize_config.py)"
@@ -338,6 +348,7 @@ do_test_runner_guards() {
 do_guards() {
   local rc=0
   do_makefile_depflags || rc=1
+  do_gin_allgather_prerequisites || rc=1
   do_device_table_guards || rc=1
   do_kernel_count_guards || rc=1
   do_tuner_embed_guards || rc=1
