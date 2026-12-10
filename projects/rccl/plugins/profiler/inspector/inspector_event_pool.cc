@@ -61,6 +61,7 @@ static inspectorResult_t initCollectivePool(uint32_t strideSize) {
   g_eventPool.collAllocCount = 0;
   g_eventPool.collChunkCount = 0;
   g_eventPool.collHeldLowerBound = 0;
+  g_eventPool.collHeldLastReported = 0;
   g_eventPool.collChunkList = nullptr;
   g_eventPool.collFreeList = nullptr;
 
@@ -505,6 +506,29 @@ uint32_t inspectorEventPoolHeldCollCount() {
   uint32_t held = g_eventPool.collHeldLowerBound;
   pthread_mutex_unlock(&g_eventPool.collPoolLock);
   return held;
+}
+
+/*
+ * Description:
+ *   Whether the held count has moved since the last dump reported it, and records that this dump
+ *   is reporting the current one. A dump with no records and no drops writes nothing, so without
+ *   this a run whose only affected collectives are held ones would explain itself nowhere.
+ *
+ * Thread Safety:
+ *
+ *   Thread-safe.
+ *
+ * Return:
+ *
+ *   bool - true when this dump should write a record for the change.
+ *
+ */
+bool inspectorEventPoolTakeHeldCollChange() {
+  pthread_mutex_lock(&g_eventPool.collPoolLock);
+  bool changed = g_eventPool.collHeldLowerBound != g_eventPool.collHeldLastReported;
+  g_eventPool.collHeldLastReported = g_eventPool.collHeldLowerBound;
+  pthread_mutex_unlock(&g_eventPool.collPoolLock);
+  return changed;
 }
 
 /*

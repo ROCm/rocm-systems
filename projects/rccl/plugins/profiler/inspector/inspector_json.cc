@@ -435,10 +435,13 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
   INS_CHK(inspectorCommInfoDrainColl(commInfo, drainedColl, &stats));
   INS_CHK(inspectorCommInfoDrainP2p(commInfo, drainedP2p, &stats));
 
-  // Emit only when this comm produced records or has newly dropped entries to
-  // report, so idle communicators don't generate empty stats records.
+  // Emit only when this comm produced records or has something new to report, so idle
+  // communicators don't generate empty stats records. A change in the collectives held because
+  // their channel count was only a lower bound counts as news: those never become records of
+  // their own, so a dump that skipped this would leave them unexplained in the output.
   bool haveDrops = stats.collDroppedSinceLastDump != 0 || stats.p2pDroppedSinceLastDump != 0;
-  if (drainedColl.empty() && drainedP2p.empty() && !haveDrops) {
+  bool haveHeldChange = inspectorEventPoolTakeHeldCollChange();
+  if (drainedColl.empty() && drainedP2p.empty() && !haveDrops && !haveHeldChange) {
     return inspectorSuccess;
   }
 
