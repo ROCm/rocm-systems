@@ -653,17 +653,30 @@ TEST(ClockedIssueChargesTest, TensorTransferReportsTheCounterItCharged) {
 }
 
 TEST_F(ClockedIssueCycleTest, ReportsTheCopyOfTheCodeItIssued) {
-  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
-  ComputeUnitCore::IssuedInstruction issued = cu->issued_instruction(0);
-  EXPECT_EQ(issued.pc, kProgram);
-  EXPECT_EQ(std::vector<uint32_t>(issued.encoding.begin(), issued.encoding.end()),
-            std::vector<uint32_t>{kMovS5});
+  // s_delay_alu and s_wait_alu follow the move; the CU issues these hints
+  // without decoding them, and reports them all the same.
+  constexpr uint32_t kDelayAlu = 0xBF870001u; // s_delay_alu instid0(VALU_DEP_1)
+  constexpr uint32_t kWaitAlu = 0xBF88FFFEu;  // s_wait_alu 0xfffe
+  memory.write32(kProgram + 4, kDelayAlu);
+  memory.write32(kProgram + 8, kWaitAlu);
+  memory.write32(kProgram + 12, kNop);
+  const std::array<std::pair<uint64_t, uint32_t>, 3> expected{
+      {{kProgram, kMovS5}, {kProgram + 4, kDelayAlu}, {kProgram + 8, kWaitAlu}}};
+  ComputeUnitCore::IssuedInstruction issued;
+  for (const auto &[pc, word] : expected) {
+    EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+    issued = cu->issued_instruction(0);
+    EXPECT_EQ(issued.pc, pc);
+    EXPECT_EQ(std::vector<uint32_t>(issued.encoding.begin(), issued.encoding.end()),
+              std::vector<uint32_t>{word})
+        << "pc " << pc;
+  }
   // Rewritten in memory without an invalidation, the s_nop the instruction
   // cache holds is still what the CU issues, and what it reports.
-  memory.write32(kProgram + 4, kEndpgm);
+  memory.write32(kProgram + 12, kEndpgm);
   EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
   issued = cu->issued_instruction(0);
-  EXPECT_EQ(issued.pc, kProgram + 4);
+  EXPECT_EQ(issued.pc, kProgram + 12);
   EXPECT_EQ(std::vector<uint32_t>(issued.encoding.begin(), issued.encoding.end()),
             std::vector<uint32_t>{kNop});
   EXPECT_FALSE(waves[0]->is_halted());

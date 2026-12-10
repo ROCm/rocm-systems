@@ -3413,6 +3413,9 @@ template <bool EnableAsync, bool RetainedSync>
       active->clear_pending_alu_causes();
       active->clear_setreg_vgpr_msb_hazard();
       record_gws_instruction_progress(vmid);
+      if (active->recording_issue()) {
+        active->record_issued_encoding(active->pc, std::span(words).first(1));
+      }
       active->pc += sizeof(words[0]);
       return IssueOutcome::Issued;
     }
