@@ -6,8 +6,10 @@
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 
+#include <algorithm>
 #include <memory>
 #include <utility>
+#include <vector>
 namespace rocjitsu::amdgpu {
 namespace {
 
@@ -87,6 +89,9 @@ public:
         }
       }
     }
+    if (mask.paired && splits_wgp_pairs(*selected)) {
+      return QueueCuSelectionStatus::Invalid;
+    }
     return command_processor_.set_registered_queue_cu_selection(registration_id_, selected);
   }
 
@@ -102,6 +107,34 @@ public:
   }
 
 private:
+  /// The mask follows the advertised geometry, but WGP-mode workgroups need
+  /// both compute units of an SPI pair. Reject a selection that splits a pair,
+  /// or that keeps none of a device's pairs while keeping other compute units.
+  bool splits_wgp_pairs(const std::vector<ComputeUnitCore *> &selected) const {
+    const auto is_selected = [&](const ComputeUnitCore *cu) {
+      return std::ranges::find(selected, cu) != selected.end();
+    };
+    bool device_has_pair = false;
+    bool selects_pair = false;
+    for (Xcd *xcd : xcds_) {
+      for (ShaderEngine *shader : xcd->shader_engines()) {
+        for (const ComputeUnitCore *cu : shader->compute_units()) {
+          const ComputeUnitCore *partner = shader->spi().wgp_partner(cu);
+          if (!partner) {
+            continue;
+          }
+          const bool cu_selected = is_selected(cu);
+          if (cu_selected != is_selected(partner)) {
+            return true;
+          }
+          device_has_pair = true;
+          selects_pair = selects_pair || cu_selected;
+        }
+      }
+    }
+    return device_has_pair && !selects_pair && !selected.empty();
+  }
+
   QueuePrepareCloseStatus prepare_close(QueueCloseMode mode) noexcept {
     if (registration_id_ == 0) {
       return QueuePrepareCloseStatus::Ready;

@@ -60,8 +60,9 @@ enum class QueueReconfigureStatus : uint8_t {
   Stale,
 };
 
-/// Result of changing the compute units eligible for a queue.
-enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed, Stale };
+/// Result of changing the compute units eligible for a queue. Invalid means
+/// the device cannot map the mask onto its compute units and kept the old one.
+enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed, Stale, Invalid };
 
 /// @brief Policy used when removing a registered queue.
 enum class QueueCloseMode : uint8_t {
