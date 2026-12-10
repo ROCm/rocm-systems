@@ -2362,7 +2362,8 @@ def assert_fp_status_only_guard(body, guarded):
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2'])
 def test_sdwa_selection_output_modifiers_in_core_only_on_cdna3(arch):
-    # MI300X applies SDWA OMOD/CLAMP to MIN/MAX F32 as VOP3 does; others keep the scaling pass.
+    # MI300X applies SDWA OMOD/CLAMP to MIN/MAX F32 as VOP3 does. Since #17784 the CDNA3 bit-exact
+    # modes already produce that result; this flag makes CDNA3 Loose match it too.
     for name in ('V_MIN_F32', 'V_MAX_F32'):
         body = gen_float_binary32(context(arch, name, ['d'], ['a', 'b']))
         assert ('execute_sdwa_selection<32, true>' in body) == (arch == 'cdna3')
