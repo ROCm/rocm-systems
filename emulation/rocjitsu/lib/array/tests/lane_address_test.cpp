@@ -291,6 +291,33 @@ TEST(LaneAddress, BoundsAndInactiveElements) {
     EXPECT_EQ(rj_array_lanes_in_window_u64(cpu, first_u64, 64, 1, ~(uint64_t{63} << 51),
                                            0x300000000000ULL),
               1ULL);
+
+    // Only the first two lanes (indices 0 and 1) are mapped; lanes 2..63 lie in PROT_NONE.
+    // This bypasses single-lane shortcuts and catches any unmasked multi-lane read.
+    auto *two_u32 = reinterpret_cast<uint32_t *>(bytes + page) - 2;
+    auto *two_u64 = reinterpret_cast<uint64_t *>(bytes + page * 3) - 2;
+    two_u32[0] = 0xFFFFFFF0U; // -16 as signed int32
+    two_u32[1] = 0x00000024U; // +36 as signed int32
+    two_u64[0] = 0xCAFEBABECAFEBABEULL;
+    two_u64[1] = 0xDEADBEEFDEADBEEFULL;
+
+    rj_array_lane_addresses_u32(cpu, two_u64, two_u32, 64, 3, 0x200ULL);
+    EXPECT_EQ(two_u64[0], 0x200ULL + two_u32[0]);
+    EXPECT_EQ(two_u64[1], 0x200ULL + two_u32[1]);
+
+    rj_array_lane_addresses_s32(cpu, two_u64, two_u32, 64, 3, 0x200ULL, 4);
+    EXPECT_EQ(two_u64[0], 0x200ULL - 64ULL);
+    EXPECT_EQ(two_u64[1], 0x200ULL + 144ULL);
+
+    rj_array_lane_addresses_u64(cpu, two_u64, two_u32, two_u32, 64, 3, 0x200ULL);
+    EXPECT_EQ(two_u64[0], 0x200ULL + ((uint64_t{two_u32[0]} << 32) | two_u32[0]));
+    EXPECT_EQ(two_u64[1], 0x200ULL + ((uint64_t{two_u32[1]} << 32) | two_u32[1]));
+
+    two_u64[0] = 0x300000000040ULL;
+    two_u64[1] = 0x400000000040ULL;
+    EXPECT_EQ(
+        rj_array_lanes_in_window_u64(cpu, two_u64, 64, 3, ~(uint64_t{63} << 51), 0x300000000000ULL),
+        1ULL);
   }
 
   EXPECT_EQ(munmap(mapping, page * 4), 0);
