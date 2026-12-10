@@ -21,6 +21,7 @@
 
 #include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
 
@@ -29,6 +30,10 @@ namespace {
 constexpr int kSetupFailed = 10;
 constexpr int kWaitReturned = 11;
 constexpr const char *kAbortTimeoutEnv = "HSA_SIGNAL_WAIT_ABORT_TIMEOUT";
+
+/// Printed to stderr just before the wait that only the watchdog can end, so
+/// a death test that matches it rejects an abort anywhere earlier.
+constexpr const char *kWaitMarker = "waiting past the watchdog";
 
 /// Load the runtime with the watchdog variable set to @p value only for the call.
 void init_with_abort_timeout(const char *value) {
@@ -62,6 +67,13 @@ hsa_signal_t create_gpu_only_signal(hsa_signal_value_t value) {
     std::_Exit(kSetupFailed);
   }
   const hsa_signal_t signal = create_gpu_only_signal(1);
+  // The initial value satisfies this wait at once. Reaching the marker shows
+  // that the overrides resolved ROCr and accepted the wait mode.
+  if (hsa_signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_EQ, 1, 10 * frequency,
+                                HSA_WAIT_STATE_ACTIVE) != 1) {
+    std::_Exit(kSetupFailed);
+  }
+  std::fprintf(stderr, "%s\n", kWaitMarker);
   hsa_signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_EQ, 0, 10 * frequency,
                             HSA_WAIT_STATE_ACTIVE);
   std::_Exit(kWaitReturned);
@@ -79,7 +91,7 @@ TEST(HsaSignalWaitWatchdogTest, VariableSetOnlyAroundInitAborts) {
         init_with_abort_timeout("1");
         wait_past_watchdog();
       },
-      ::testing::KilledBySignal(SIGABRT), "");
+      ::testing::KilledBySignal(SIGABRT), kWaitMarker);
 }
 
 // The first load has no watchdog and its waits sleep; the reload enables it.
@@ -99,7 +111,7 @@ TEST(HsaSignalWaitWatchdogTest, ReloadWithVariableAborts) {
         init_with_abort_timeout("1");
         wait_past_watchdog();
       },
-      ::testing::KilledBySignal(SIGABRT), "");
+      ::testing::KilledBySignal(SIGABRT), kWaitMarker);
 }
 
 } // namespace
