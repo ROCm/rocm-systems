@@ -21,6 +21,15 @@ import time
 import tomllib
 import zipfile
 
+PLUGIN_TARGETS = {
+    'logging': ('rocjitsu_plugin_logging_so', 'build/librocjitsu_plugin_logging.so'),
+    'race': ('rocjitsu_plugin_race_so', 'build/librocjitsu_plugin_race.so'),
+    'throughput': (
+        'rocjitsu_plugin_throughput_so',
+        'build/librocjitsu_plugin_throughput.so',
+    ),
+}
+
 
 def require(condition, message):
     if not condition:
@@ -546,6 +555,13 @@ class Preparation:
     def rocjitsu(self):
         self.sources()
         self.sdk_environment()
+        plugins = self.required_plugins()
+        targets = ['rocjitsu_bin', 'rocjitsu_shared'] + [
+            PLUGIN_TARGETS[plugin][0] for plugin in plugins
+        ]
+        binaries = ['build/tools/rocjitsu/rocjitsu', 'build/librocjitsu.so'] + [
+            PLUGIN_TARGETS[plugin][1] for plugin in plugins
+        ]
         self.run(
             'configure',
             [
@@ -575,8 +591,7 @@ class Preparation:
                 '--build',
                 self.root / 'build',
                 '--target',
-                'rocjitsu_bin',
-                'rocjitsu_shared',
+                *targets,
             ],
         )
         version = self.run(
@@ -588,10 +603,34 @@ class Preparation:
             f'git revision: {self.env["BENCHMARK_SHA"]}' in version,
             'Built runtime source attribution mismatch',
         )
-        self.binary_inventory(
-            'rocjitsu-build', ['build/tools/rocjitsu/rocjitsu', 'build/librocjitsu.so']
-        )
+        self.binary_inventory('rocjitsu-build', binaries)
         self.sources()
+
+    def required_plugins(self):
+        if not self.manifest:
+            return []
+        recipe = self.recipe()
+        selected = set()
+        for case in recipe.get('cases', ()):
+            for profile in case.get('plugin_profiles', ()):
+                if profile != 'none':
+                    selected.add(profile)
+            for policy_map in case.get('plugin_profile_overrides', {}).values():
+                require(
+                    isinstance(policy_map, dict),
+                    'Invalid manifest plugin_profile_overrides table',
+                )
+                for profiles in policy_map.values():
+                    require(
+                        isinstance(profiles, list),
+                        'Invalid manifest plugin_profile_overrides list',
+                    )
+                    for profile in profiles:
+                        if profile != 'none':
+                            selected.add(profile)
+        unknown = sorted(selected - set(PLUGIN_TARGETS))
+        require(not unknown, f'Unsupported manifest plugin profiles: {unknown}')
+        return sorted(selected)
 
     def binary_inventory(self, name, paths):
         inventory = {}

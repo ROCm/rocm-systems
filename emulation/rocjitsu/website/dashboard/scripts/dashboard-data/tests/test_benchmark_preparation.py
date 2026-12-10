@@ -2216,3 +2216,87 @@ def test_exact_wheel_import_predicates_with_explicitly_fake_modules(tmp_path, mo
         else:
             with pytest.raises(AssertionError):
                 exec(compile(code, '<fictional-wheel-predicates>', 'exec'), {})
+
+
+@pytest.mark.parametrize(
+    'extra_toml,expected_targets,expected_binaries',
+    [
+        (
+            '',
+            ['rocjitsu_bin', 'rocjitsu_shared'],
+            ['build/tools/rocjitsu/rocjitsu', 'build/librocjitsu.so'],
+        ),
+        (
+            'plugin_profile_overrides = { gfx1201 = { default = ["none", "race"] } }\n',
+            ['rocjitsu_bin', 'rocjitsu_shared', 'rocjitsu_plugin_race_so'],
+            [
+                'build/tools/rocjitsu/rocjitsu',
+                'build/librocjitsu.so',
+                'build/librocjitsu_plugin_race.so',
+            ],
+        ),
+        (
+            'plugin_profiles = ["none", "throughput", "race"]\n',
+            [
+                'rocjitsu_bin',
+                'rocjitsu_shared',
+                'rocjitsu_plugin_race_so',
+                'rocjitsu_plugin_throughput_so',
+            ],
+            [
+                'build/tools/rocjitsu/rocjitsu',
+                'build/librocjitsu.so',
+                'build/librocjitsu_plugin_race.so',
+                'build/librocjitsu_plugin_throughput.so',
+            ],
+        ),
+    ],
+)
+def test_rocjitsu_builds_and_inventories_manifest_declared_plugins(
+    tmp_path, extra_toml, expected_targets, expected_binaries
+):
+    ctx = rdna_context(
+        tmp_path,
+        '[[cases]]\nid = "full"\nworkload = "full_tensile"\n'
+        'targets = ["gfx1201"]\nthread_policies = ["default"]\n'
+        + extra_toml
+        + '[cases.params]\nvariant = "valu"\ndtype = "fp32"\n'
+        'm = 3072\nn = 2048\nk = 1024\nbeta = 0\n',
+    )
+    (ctx.root / 'reports').mkdir(parents=True, exist_ok=True)
+    ctx.env['ROCM_PATH'] = str(tmp_path / 'sdk')
+    commands = []
+
+    def fake_run(name, argv, capture=False, **_kwargs):
+        commands.append((name, list(argv)))
+        if name == 'build':
+            for rel in expected_binaries:
+                path = ctx.root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(rel.encode())
+        if name == 'runtime-version':
+            return f'rocjitsu\ngit revision: {ctx.env["BENCHMARK_SHA"]}\n'
+        return ''
+
+    with mock.patch.object(ctx, 'sources'), mock.patch.object(
+        ctx, 'sdk_environment'
+    ), mock.patch.object(ctx, 'run', side_effect=fake_run):
+        ctx.rocjitsu()
+
+    build_cmd = next(argv for name, argv in commands if name == 'build')
+    assert build_cmd[build_cmd.index('--target') + 1 :] == expected_targets
+    inventory = json.loads((ctx.root / 'reports/rocjitsu-build.json').read_text())
+    assert list(inventory) == expected_binaries
+
+
+def test_rocjitsu_rejects_unsupported_manifest_plugin_profile(tmp_path):
+    ctx = rdna_context(
+        tmp_path,
+        '[[cases]]\nid = "full"\nworkload = "full_tensile"\n'
+        'targets = ["gfx1201"]\nthread_policies = ["default"]\n'
+        'plugin_profiles = ["none", "unknown_plugin"]\n'
+        '[cases.params]\nvariant = "valu"\ndtype = "fp32"\n'
+        'm = 3072\nn = 2048\nk = 1024\nbeta = 0\n',
+    )
+    with pytest.raises(ValueError, match='Unsupported manifest plugin profiles'):
+        ctx.required_plugins()
