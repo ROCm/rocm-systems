@@ -22,14 +22,13 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "unary_binding.h"
 #include "util/data_types.h"
-#include "util/simd.h"
 #include <array>
 #include <cmath>
 #include <gtest/gtest.h>
@@ -232,7 +231,7 @@ TEST(OlderHalfUnary, Bindings) {
        rj_arith_v_rsq_f16_w32_gfx1250, rj_arith_v_sqrt_f16_w32_gfx1250,
        rj_arith_v_exp_f16_w32_gfx1250, rj_arith_v_log_f16_w32_gfx1250,
        rj_arith_v_sin_f16_w32_gfx1250, rj_arith_v_cos_f16_w32_gfx1250,
-       rj_arith_v_fract_f16_w32_gfx12},
+       rj_arith_v_fract_f16_w32_gfx1250},
       {rj_arith_v_trunc_f16_w32_gfx950, rj_arith_v_ceil_f16_w32_gfx950,
        rj_arith_v_rndne_f16_w32_gfx950, rj_arith_v_floor_f16_w32_gfx950,
        rj_arith_v_frexp_mant_f16_w32_gfx950, nullptr, rj_arith_v_rcp_f16_w32_gfx950,
@@ -251,7 +250,7 @@ TEST(OlderHalfUnary, Bindings) {
       if ((cdna && lanes == 32) || (gfx1250 && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+      for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -354,21 +353,23 @@ TEST(OlderHalfUnary, Bindings) {
                   result = uint16_t(exponent);
                 } else {
                   const unsigned denorm = wave->fp_denorm_mode_f16_f64();
-                  // Compare the same semantics: Loose may ignore directed intermediate
-                  // rounding. Native half math also ignores guest ROUND in Compatibility.
+                  // Compare the same semantics: Loose may ignore directed intermediate rounding.
                   uint64_t flags =
-                      (semantics == ArithmeticSemantics::Loose ? RJ_ARITH_SEMANTICS_LOOSE
-                                                               : RJ_ARITH_SEMANTICS_COMPATIBILITY) |
+                      (semantics == ArithmeticSemantics::Loose
+                           ? RJ_ARITH_SEMANTICS_LOOSE
+                           : RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
                       (op >= 6 && op <= 12 ? 0 : uint64_t(wave->fp_round_mode_f16_f64()) << 24);
                   flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
                   flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
                   flags |= wave->ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
                   flags |= !gfx1250 && !wave->dx10_clamp() ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
                   flags |= wave->fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
+                  const bool gfx10_fract = op == 13 && (family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                                        family.arch == rocjitsu::IsaFamily::Rdna2);
                   const uint64_t modifiers =
                       uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 | (clamp ? RJ_ARITH_ALU_CLAMP : 0) |
                       (test.abs ? RJ_ARITH_ALU_ABS_A : 0) | (test.neg ? RJ_ARITH_ALU_NEG_A : 0) |
-                      (sdwa && (family.arch == rocjitsu::IsaFamily::Cdna3 ||
+                      (sdwa && (gfx10_fract || family.arch == rocjitsu::IsaFamily::Cdna3 ||
                                 family.arch == rocjitsu::IsaFamily::Cdna4)
                            ? RJ_ARITH_ALU_SDWA
                            : 0);
@@ -376,8 +377,10 @@ TEST(OlderHalfUnary, Bindings) {
                                       : gfx1250                                   ? 2
                                       : family.arch == rocjitsu::IsaFamily::Cdna3 ? 1
                                                                                   : 0;
-                  result = uint32_t(rocjitsu::test::evaluate_unary32(calls[profile][op], flags,
-                                                                     modifiers, input));
+                  const auto call =
+                      gfx10_fract ? rj_arith_v_fract_f16_w32_gfx10 : calls[profile][op];
+                  result =
+                      uint32_t(rocjitsu::test::evaluate_unary32(call, flags, modifiers, input));
                 }
                 expected = high ? (result << 16) | (original[lane] & 0xffffU)
                                 : (cdna ? 0U : original[lane] & 0xffff0000U) | result;

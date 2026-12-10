@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "aql_queue.h"
+#include "command_processor_placement_test_access.h"
 #include "compute_unit_test_util.h"
 #include "config_test_util.h"
 #include "halt_snapshot_plugin.h"
@@ -34,6 +35,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wf_scheduler.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
@@ -41,9 +45,6 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/amdgpu/wf_scheduler.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -109,38 +110,6 @@ RJ_DIAGNOSTIC_POP
 namespace rocjitsu::amdgpu {
 
 using GpuMemoryTestAccess = LegacyAddressSpaceTestAccess;
-
-class CommandProcessorPlacementTestAccess {
-public:
-  static const auto &spis(const CommandProcessor &cp) { return cp.spis_; }
-
-  static std::pair<uint32_t, VmAccessOutcome> place(CommandProcessor &cp, DispatchEntry &entry) {
-    std::lock_guard lock(cp.hw_queue_mutex_);
-    const auto result = cp.dispatch_workgroups(entry);
-    return {result.dispatched, result.outcome};
-  }
-
-  static std::shared_ptr<Pm4ScratchPool> pending_pm4_scratch(CommandProcessor &cp) {
-    std::lock_guard lock(cp.hw_queue_mutex_);
-    for (auto &queue : cp.compute_queues_) {
-      for (auto &entry : queue.dispatches.entries) {
-        if (entry.pm4_scratch_pool) {
-          return entry.pm4_scratch_pool;
-        }
-      }
-    }
-    return {};
-  }
-
-  static void retire(CommandProcessor &cp, const DispatchEntry &entry, uint32_t workgroup) {
-    for (auto *cu : cp.cus_) {
-      cu->abort_workgroup(entry.dispatch_id, workgroup);
-    }
-    for (auto *spi : cp.spis_) {
-      spi->release_wgp_workgroup(entry.dispatch_id, workgroup);
-    }
-  }
-};
 
 class CommandProcessorCacheTestAccess {
 public:
@@ -257,7 +226,7 @@ struct VmFixture {
       }
     }
 
-    std::string json = R"({"max_ticks":)" + std::to_string(max_ticks) +
+    std::string json = R"({"config_version":1,"max_ticks":)" + std::to_string(max_ticks) +
                        R"(,"num_threads":1,"vm":{"arch":")" + std::string(arch) +
                        R"("},)"
                        R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
@@ -2440,6 +2409,7 @@ TEST(RdnaDispatchTest, Rdna4RejectsWorkgroupAbove64KiBInWgpMode) {
 TEST(RdnaDispatchTest, NestedXcdProcessorsRegisterOnlyTheirOwnShaderEngines) {
   config::LoadedConfig loaded;
   ASSERT_TRUE(test::load_valid_config_from_string(R"({
+    "config_version": 1,
     "num_threads": 1, "vm": {"arch": "rdna4"},
     "topology": {"root": {"name": "soc", "type": "soc", "children": [
       {"name": "vram", "type": "gpu_memory"},
@@ -4942,6 +4912,88 @@ public:
                }});
   }
 };
+
+TEST(GpuMemoryTest, MtypeSlotRefillReplacesPrivateHintsAndReadCoverage) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr uint64_t first = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  // A full private page and a partial application mapping share a policy slot.
+  constexpr uint64_t second = first + 488 * page;
+  memory.process.map_pages(first, memory.bytes.data(), page, Mtype::UC,
+                           KfdProcess::HostExtentOwner::DriverSealedRam);
+  memory.process.map_pages(second, memory.bytes.data() + page, 8, Mtype::RW);
+  auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  VmMtypeCache cache;
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::UC);
+  EXPECT_TRUE(access->cached_private_uc_hint(first, cache));
+  EXPECT_EQ(access->query_mtype(second, cache), Mtype::RW);
+  EXPECT_FALSE(access->cached_private_uc_hint(second, cache));
+  EXPECT_FALSE(access->cached_private_ram_mtype(second, cache));
+  auto grant = access->local_grant_view(second, page);
+  ASSERT_TRUE(grant);
+  EXPECT_FALSE(access->has_cached_read_coverage(second, 128, cache, grant));
+
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::UC);
+  memory.process.set_page_mtype(first, page, Mtype::CC);
+  EXPECT_FALSE(access->cached_private_ram_mtype(first, cache));
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::CC);
+  EXPECT_FALSE(access->cached_private_uc_hint(first, cache));
+  EXPECT_EQ(access->cached_private_ram_mtype(first, cache), Mtype::CC);
+}
+
+TEST(GpuMemoryTest, CachedReadProbeRequiresLiveGrantAndCompletePage) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr uint64_t address = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  memory.process.map_pages(address, memory.bytes.data(), page);
+  auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  auto grant = access->local_grant_view(address, page);
+  ASSERT_TRUE(grant);
+  VmMtypeCache cache;
+  const auto covered = [&] { return access->has_cached_read_coverage(address, 128, cache, grant); };
+  EXPECT_FALSE(covered());
+  ASSERT_TRUE(access->query_mtype(address, cache));
+#if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+  EXPECT_FALSE(covered());
+#else
+  ASSERT_TRUE(covered());
+  EXPECT_TRUE(access->has_cached_read_coverage(address + page - 128, 128, cache, grant));
+#endif
+  EXPECT_FALSE(access->has_cached_read_coverage(address + page - 127, 128, cache, grant));
+  EXPECT_FALSE(access->has_cached_read_coverage(address, 0, cache, grant));
+  EXPECT_FALSE(access->has_cached_read_coverage(address, SIZE_MAX, cache, grant));
+
+  // The grant, MTYPE epoch and copied PTE generation can retire independently.
+  memory.epoch->fetch_add(1);
+  EXPECT_FALSE(covered());
+  grant = access->local_grant_view(address, page);
+  {
+    std::unique_lock request(*memory.process.page_table_request_mutex());
+    memory.process.page_table_cache_state()->invalidate_and_wait();
+  }
+  EXPECT_FALSE(covered());
+  memory.process.unmap_pages(address, page);
+  memory.process.map_pages(address, memory.bytes.data(), 8);
+  ASSERT_TRUE(access->query_mtype(address, cache));
+  EXPECT_FALSE(covered());
+  EXPECT_EQ(access->query_access(address, 8, VmAccessKind::Read), VmAccessOutcome::Complete);
+  EXPECT_EQ(access->query_access(address, 128, VmAccessKind::Read), VmAccessOutcome::Faulted);
+
+  memory.process.map_pages(address, memory.bytes.data(), page);
+  ASSERT_TRUE(access->query_mtype(address, cache));
+  ASSERT_TRUE(memory.vm.invalidate(memory.handle));
+  EXPECT_FALSE(covered());
+  const auto next = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(next);
+  EXPECT_FALSE(
+      next->has_cached_read_coverage(address, 128, cache, next->local_grant_view(address, page)));
+  ASSERT_TRUE(next->query_mtype(address, cache));
+  EXPECT_FALSE(next->has_cached_read_coverage(address, 128, cache, grant));
+}
 
 TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
   using namespace amdgpu;
@@ -7449,7 +7501,7 @@ TEST(GpuMemoryTest, RegisteredVmidBlockMissUsesClientMemory) {
 }
 
 TEST(VmLifecycleTest, CreateAndDestroy) {
-  std::string json = R"({"max_ticks":10000,"num_threads":1,
+  std::string json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -7505,13 +7557,13 @@ TEST(VmLifecycleTest, CreateAndDestroy) {
 }
 
 TEST(VmLifecycleTest, MissingArchFails) {
-  const char *json = R"({"vm":{"gpu":{"num_shader_engines":1}}})";
+  const char *json = R"({"config_version":1,"vm":{"gpu":{"num_shader_engines":1}}})";
   rj_vm_t *handle = nullptr;
   EXPECT_NE(rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &handle), ROCJITSU_STATUS_SUCCESS);
 }
 
 TEST(VmLifecycleTest, InvalidArchFails) {
-  const char *json = R"({"vm":{"arch":"bogus"}})";
+  const char *json = R"({"config_version":1,"vm":{"arch":"bogus"}})";
   rj_vm_t *handle = nullptr;
   EXPECT_NE(rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &handle), ROCJITSU_STATUS_SUCCESS);
 }
@@ -8362,7 +8414,9 @@ TEST(CommandProcessorTest, AqlPublicationWaitsForFirstDoorbell) {
   EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(20, 0));
 }
 
-TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) {
+class ScratchRequestCloseTest : public ::testing::TestWithParam<bool> {};
+
+TEST_P(ScratchRequestCloseTest, HandlesBusyInactiveSignal) {
   using namespace rocjitsu::amdhsa;
 
   constexpr uint32_t kProcessId = 7;
@@ -8442,6 +8496,16 @@ TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) 
       << "queue removal must wait for the scratch notification to be published";
   EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 1u);
 
+  if (GetParam()) {
+    EXPECT_EQ(fixture.cp()->prepare_close_queue_registration(registration,
+                                                             amdgpu::QueueCloseMode::Destroy),
+              amdgpu::QueuePrepareCloseStatus::Ready);
+    EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 0u);
+    EXPECT_EQ(fixture.mem()->read64(kQueueSignal + kSignalValueOffset), 1u);
+    EXPECT_EQ(scratch_requests, 0u);
+    return;
+  }
+
   fixture.mem()->write64(kQueueSignal + kSignalValueOffset, 0);
   fixture.cp()->notify_queue_doorbell(registration, 1);
   for (uint32_t step = 0; step < 32 && scratch_requests == 0; ++step) {
@@ -8473,6 +8537,11 @@ TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) 
       << "a delivered scratch request is runtime-owned and must not pin queue teardown";
   EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 0u);
 }
+
+INSTANTIATE_TEST_SUITE_P(ScratchRequest, ScratchRequestCloseTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &test) {
+                           return test.param ? "Destroy" : "Graceful";
+                         });
 
 TEST(CommandProcessorTest, KfdQueueHonorsAsyncScratchCutoffsAndTracksPerXccUse) {
   using namespace rocjitsu::amdhsa;
@@ -10436,7 +10505,8 @@ TEST_P(IsaTest, MultipleWavesPerWorkgroup) {
 }
 
 TEST_P(IsaTest, RunToCompletion) {
-  std::string json = R"({"max_ticks":10000,"num_threads":1,"vm":{"arch":")" + arch() +
+  std::string json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":")" +
+                     arch() +
                      R"("},)"
                      R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
                      R"({"name":"vram","type":"gpu_memory"},)"
@@ -10986,7 +11056,7 @@ TEST(AqlDispatchTest, PoolFindsWavesAdmittedBeforeEngineAttachment) {
 
 TEST(AqlDispatchTest, PoolContinuationLetsPeerCommandProcessorSatisfyPollingWave) {
   util::StringDiagnostic admission_diagnostic;
-  const char *json = R"({"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna4"},
+  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna4"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"xcd0","type":"xcd","children":[

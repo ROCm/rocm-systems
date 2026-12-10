@@ -5486,7 +5486,7 @@ bool VirtualGPU::fillMemory(cl_command_type type, amd::Memory* amdMemory, const 
   }
 
   amdMemory->signalWrite(&dev());
-  return true;
+  return result;
 }
 
 // ================================================================================================
@@ -5641,6 +5641,7 @@ void VirtualGPU::submitBatchMemoryOperation(amd::BatchMemoryOperationCommand& cm
   bool result = blitMgr().batchMemOps(cmd.getParamPtr(), cmd.paramSize(), cmd.count());
   if (!result) {
     LogError("submitBatchMemoryOperation failed!");
+    cmd.setStatus(CL_INVALID_OPERATION);
   }
   profilingEnd();
 }
@@ -6208,6 +6209,11 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     if (isGraphCapture) {
       argBuffer = command_->getGraphKernArg(gpuKernel.KernargSegmentByteSize(),
                                             gpuKernel.KernargSegmentAlignment(), dev().index());
+      // A kernel without arguments has a zero-size segment and legitimately gets no buffer
+      if (argBuffer == nullptr && gpuKernel.KernargSegmentByteSize() != 0) {
+        LogError("Couldn't allocate graph kernel arguments!");
+        return false;
+      }
       command_->SetKernelName(gpuKernel.getDemangledName());
     } else {
       argBuffer = reinterpret_cast<address>(
@@ -6821,10 +6827,16 @@ void VirtualGPU::submitReleaseExtObjects(amd::ReleaseExtObjectsCommand& vcmd) {
   // Make sure VirtualGPU has an exclusive access to the resources
   std::scoped_lock lock(execution());
   profilingBegin(vcmd);
-
+  bool fenced = false;
   for (auto& mem : vcmd.getMemList()) {
     amd::InteropObject* interop = mem->getInteropObj();
     if (!interop) continue;
+    if (!fenced) {
+      // wait for the GPU to finish any operations before copying back to
+      // the original resource. Once is enough.
+      releaseGpuMemoryFence();
+      fenced = true;
+    }
     // Copy data from the shared intermediate resource back to the original D3D resource
     interop->copySharedToOrig();
   }

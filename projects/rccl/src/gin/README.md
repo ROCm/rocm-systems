@@ -134,12 +134,18 @@ can address, so how far the backend reaches depends on the system:
 | System | Single-host communicator | Multi-host communicator |
 |--------|--------------------------|-------------------------|
 | MI300X (gfx942), MI350 (gfx950) | Anvil SDMA over xGMI or PCIe | Not available: no scale-up fabric between hosts, so PROXY or rocSHMEM GDA serves the communicator |
-| MI450 (gfx1250) | Anvil SDMA | Anvil SDMA when every rank is in one fabric pod (MNNVL, one clique covering the communicator, cuMem), the communicator has at most 16 ranks, GIN connects every rank to every other (not `NCCL_CROSS_NIC=0`), and every rank sets `RCCL_GIN_ANVIL_FABRIC_POD=1` and `RCCL_GIN_ANVIL_FABRIC_MEM=1`; otherwise PROXY or rocSHMEM GDA |
+| MI450 (gfx1250) | Anvil SDMA | Anvil SDMA when every rank is in one fabric pod (MNNVL, one clique covering the communicator, cuMem), the communicator has at most 72 ranks, GIN connects every rank to every other (not `NCCL_CROSS_NIC=0`), and every rank sets `RCCL_GIN_ANVIL_FABRIC_POD=1` and `RCCL_GIN_ANVIL_FABRIC_MEM=1`; otherwise PROXY or rocSHMEM GDA |
 
 The code does not list systems: a multi-host communicator keeps Anvil SDMA only
 when its ranks form a fabric pod (`ginAnvilFabricMemCapable`), which MI300X and
-MI350 never do. The 16-rank bound is the size of Anvil's peer table
-(`NCCL_GIN_ANVIL_IPC_MAX_RANKS`), not of the pod.
+MI350 never do. The 72-rank bound is an 18-host, 72-GPU pod. It fits a GIN
+context's flush mask (`NCCL_GIN_ANVIL_SDMA_DIRTY_BITS`: two 64-bit words, one bit
+per peer at one SDMA channel), and a communicator of up to 64 ranks only uses the
+first word. The device reaches a peer's signals through the context's
+`signal_remote_addrs` and its windows through each window handle (`vmmStride` or
+`remote_vas`). Outside a pod Anvil SDMA serves at most 16 ranks
+(`kGinAnvilSingleHostMaxRanks`): it has not run wider than that on one host, so
+registration fails past it.
 
 In an MI450 pod, peers on other hosts are written through their fabric-mapped
 memory using this host's SDMA engines. Each such peer has its own SDMA queue: a
@@ -235,5 +241,4 @@ as ordinary whole-program device code — no `-fgpu-rdc`/`--hip-link` required.
 | `gin_plugin_anvil_sdma.cc` | Anvil SDMA plugin vtable (`NCCL_GIN_TYPE=7`) |
 | `gin_rocshmem_gda_factory.cc` | QueuePair creation, MR registration, topology discovery |
 | `gin_rocshmem_gda_ibv_shim.cc` | rccl-native IB verbs backend for the factory |
-| `gin_anvil_ipc_table_host.cc` | IPC table management for SDMA |
 | `gin_anvil_conn_check_device.cc` | LSA signal connectivity self-test kernels (device-linked) |

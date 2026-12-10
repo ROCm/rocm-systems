@@ -7,12 +7,12 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
+#include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
-#include "rocjitsu/vm/graphics/image_address.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
@@ -852,6 +852,36 @@ TEST(GpuVmPipeline, WaveUsesAdmissionSnapshotAcrossRootReplacement) {
   uint32_t observed = 0;
   std::memcpy(&observed, bytes.data(), sizeof(observed));
   EXPECT_EQ(observed, kOriginal);
+}
+
+TEST(GpuVmPipeline, RebindingTheActiveSnapshotRetainsTheFirstExecutionRoot) {
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize());
+  auto &vm = context.sim.soc->gpu_vm();
+  auto &wave = *context.wf;
+  using Snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>;
+
+  auto admitted = vm.snapshot_pinned(context.address_space);
+  ASSERT_TRUE(admitted);
+  wave.set_vm_access(Snapshot::make(std::move(*admitted)));
+  auto replacement = std::make_shared<TestExternalAddressSpace>();
+  ASSERT_TRUE(vm.replace_translated(context.address_space, replacement, replacement));
+  auto next = vm.snapshot_pinned(context.address_space);
+  ASSERT_TRUE(next);
+  EXPECT_FALSE(wave.same_execution_root(*next));
+
+  std::weak_ptr<TestExternalAddressSpace> original = context.external;
+  context.external.reset();
+  wave.set_vm_access(Snapshot::make(*next));
+  EXPECT_FALSE(wave.same_execution_root(*next));
+  wave.set_vm_access({});
+  EXPECT_EQ(wave.vm_access(), nullptr);
+  EXPECT_FALSE(wave.same_execution_root(*next));
+  EXPECT_FALSE(original.expired());
+
+  wave.set_address_space({});
+  EXPECT_TRUE(original.expired());
+  EXPECT_TRUE(wave.same_execution_root(*next));
 }
 
 TEST(GpuVmPipeline, RevokedWaveCannotFetchFromReplacementRoot) {

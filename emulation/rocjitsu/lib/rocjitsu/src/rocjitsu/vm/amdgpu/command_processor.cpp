@@ -7,9 +7,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -446,7 +446,7 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
       }
       if (!cu->can_accept_workgroup(static_cast<uint32_t>(reserved_wfs),
                                     static_cast<uint32_t>(reserved_lds),
-                                    entry.scratch_wave_limit_per_se)) {
+                                    entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
         continue;
       }
 
@@ -1056,6 +1056,13 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   return VmAccessOutcome::Complete;
 }
 
+uint64_t CommandProcessor::profiling_timestamp() const {
+  if (profiling_clock_) {
+    return profiling_clock_();
+  }
+  return gpu_timestamp(cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_.front()->config().arch);
+}
+
 void CommandProcessor::startup() {
   // INVARIANT: this CP and every CU it dispatches to share one partition (engine
   // thread). on_cu_idle() dispatches inline and calls ComputeUnitCore::schedule_work()
@@ -1090,6 +1097,7 @@ void CommandProcessor::startup() {
     }
   });
   completion_->set_grid_retired_callback([this](const DispatchEntry &) { wake_all_xcds(); });
+  completion_->set_timestamp_source([this] { return profiling_timestamp(); });
   // Waves admitted before engine attachment could not notify the pool driver.
   // Seed those CUs once; admission and resume callbacks maintain the set later.
   if (dispatch_threads_ > 1) {
@@ -1801,17 +1809,29 @@ QueuePrepareCloseStatus CommandProcessor::close_queue_registration(uint64_t regi
     }
     if (mode != QueueCloseMode::ForceCancel) {
       if (queue->publication_faulted || queue->command_fault_pending ||
-          (queue->faulted && (!queue->entries.empty() || !queue->dispatches.entries.empty()))) {
+          (queue->faulted && (!queue->entries.empty() || !queue->dispatches.entries.empty() ||
+                              queue->scratch_request.publication_pending()))) {
         return QueuePrepareCloseStatus::Faulted;
       }
-      retry_close = queue->read_pointer_journal.publication_pending() ||
-                    queue->publication_retry_pending || queue->idle_publication.active() ||
-                    // After delivery, ROCr owns the scratch request and may suspend the queue
-                    // while allocating backing. Only an unfinished notification publication
-                    // must delay that removal.
-                    queue->scratch_request.publication_pending() ||
-                    queue->scratch_reclaim.active() ||
-                    (mode == QueueCloseMode::Graceful && queue->has_pending_commands());
+      const bool destroy = mode == QueueCloseMode::Destroy;
+      const auto &reclaim = queue->scratch_reclaim;
+      // ROCr can stop servicing the inactive signal before destroying the queue.
+      // StoreStatus waits for that signal to clear before committing any write.
+      // WaitingForRuntime follows delivery. Neither wait has a partially
+      // published notification, even if retirement has scheduled a retry.
+      const bool cancel_reclaim_wait =
+          destroy && (reclaim.phase == QueueScratchReclaimPhase::StoreStatus ||
+                      reclaim.phase == QueueScratchReclaimPhase::WaitingForRuntime);
+      const bool cancel_request_wait =
+          destroy && queue->scratch_request.phase == QueueScratchRequestPhase::StoreStatus;
+      // WaitingForDispatch has no reclaim to publish yet. The dispatch itself
+      // may be waiting on the caller, so permanent removal must be able to stop it.
+      const bool reclaim_pending = destroy ? reclaim.publication_pending() : reclaim.active();
+      retry_close =
+          queue->read_pointer_journal.publication_pending() || queue->idle_publication.active() ||
+          ((queue->publication_retry_pending || reclaim_pending) && !cancel_reclaim_wait) ||
+          (queue->scratch_request.publication_pending() && !cancel_request_wait) ||
+          (mode == QueueCloseMode::Graceful && queue->has_pending_commands());
     }
     if (!retry_close) {
       queue_id = queue->queue_id;
@@ -1899,6 +1919,33 @@ void CommandProcessor::set_queue_cu_selection(uint32_t queue_id, uint32_t proces
   if (engine()) {
     engine()->schedule_event_now(doorbell_event());
   }
+}
+
+QueueCuSelectionStatus
+CommandProcessor::set_registered_queue_cu_selection(uint64_t registration_id,
+                                                    const QueueCuSelection &selection) {
+  uint32_t queue_id, process_id;
+  bool fanout;
+  {
+    std::lock_guard lock(hw_queue_mutex_);
+    auto owner =
+        std::ranges::find(compute_queues_, registration_id, &ComputeQueueRecord::registration_id);
+    if (owner == compute_queues_.end() || owner->fanout_replica)
+      return QueueCuSelectionStatus::Stale;
+    owner->enabled_cus = selection;
+    queue_id = owner->queue_id;
+    process_id = owner->process_id;
+    fanout = owner->xcd_fanout;
+  }
+  // The binding lease keeps the owner and its replicas alive through the update.
+  // Never hold one XCD's queue lock while entering another XCD.
+  if (fanout)
+    for (auto *peer : xcd_peers_)
+      if (peer != this)
+        peer->set_queue_cu_selection(queue_id, process_id, selection);
+  if (engine())
+    engine()->schedule_event_now(doorbell_event());
+  return QueueCuSelectionStatus::Applied;
 }
 
 bool CommandProcessor::update_queue(uint32_t queue_id, uint32_t process_id, uint64_t ring_base_va,
@@ -2828,7 +2875,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     // release_wf() when the waves halt. Committing them first and then failing
     // mid-workgroup would orphan the refcount and pin, permanently blocking
     // maybe_reset_lds_alloc() on this CU. Two failure modes are covered by doing all
-    // fallible work up front: a dispatch_wf() null (placement gating makes this
+    // fallible work up front: a short reservation (placement gating makes this
     // unreachable, but the assert is compiled out in release), and a terminal
     // register-initialization result (for example malformed launch metadata).
     // On either, release the reserved-but-uncommitted waves. Use
@@ -2859,7 +2906,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       large_wavefronts.resize(entry.wfs_per_workgroup);
       wg_wavefronts = large_wavefronts;
     }
-    uint32_t reserved_wavefronts = 0;
+    const size_t reserved_wavefronts = cu->dispatch_wfs(
+        wg_wavefronts, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf, entry.vgprs_per_wf,
+        entry.kernel_wave_size, entry.scratch_wave_limit_per_se);
     const auto free_reserved = [&]() {
       for (auto *claimed : wg_wavefronts.first(reserved_wavefronts)) {
         cu->free_wavefront_resources(*claimed);
@@ -2873,16 +2922,10 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       }
       cu->maybe_reset_lds_alloc();
     };
-    for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
-      Wavefront *wf = cu->dispatch_wf(global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf,
-                                      entry.vgprs_per_wf, entry.kernel_wave_size,
-                                      entry.scratch_wave_limit_per_se);
-      if (!wf) {
-        assert(false && "dispatch_wf failed after placement was reserved");
-        free_reserved();
-        return VmAccessOutcome::Malformed;
-      }
-      wg_wavefronts[reserved_wavefronts++] = wf;
+    if (reserved_wavefronts != wg_wavefronts.size()) {
+      assert(false && "wave reservation failed after placement was reserved");
+      free_reserved();
+      return VmAccessOutcome::Malformed;
     }
     for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
       Wavefront *wf = wg_wavefronts[w];
@@ -3043,9 +3086,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         if (!entry.allows_cu(cus_[cu_idx])) {
           continue;
         }
-        if (cus_[cu_idx]->can_accept_workgroup(entry.wfs_per_workgroup,
-                                               entry.group_segment_fixed_size,
-                                               entry.scratch_wave_limit_per_se)) {
+        if (cus_[cu_idx]->can_accept_workgroup(
+                entry.wfs_per_workgroup, entry.group_segment_fixed_size,
+                entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           auto *cu = cus_[cu_idx];
           placement = ShaderProcessorInput::WorkgroupPlacement{
               cu, &cu->lds(), cu->allocate_lds(entry.group_segment_fixed_size)};
@@ -4058,6 +4101,7 @@ void CommandProcessor::fetch_pm4(ComputeQueueRecord &queue, Pm4DispatchState &qs
               },
           .fault_queue = [this, &queue, &qs] { fail_pm4_queue(queue, qs); },
           .reset_gds_wave_id = [this, &queue] { reset_ordered_ids(queue); },
+          .timestamp = [this] { return profiling_timestamp(); },
       });
 }
 
@@ -4554,6 +4598,13 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  // CDNA3/CDNA4 preload kernargs through the firmware compatibility window:
+  // firmware that writes the preload SGPRs, as init_wf() does, enters
+  // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
+  // s_load fallback.
+  if (kernarg_preload_length(kd) != 0 && uses_kernarg_preload_firmware_skip(arch)) {
+    entry_pc += kKernargPreloadSkipBytes;
+  }
   uint64_t code_load_bias = 0;
 
   uint32_t wg_size =
@@ -4902,7 +4953,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   // dispatch can now allocate scratch, publish queue metadata, flush caches,
   // notify plugins, and fan out work to peer XCDs.
   dp.dispatch_id = allocate_dispatch_id();
-  dp.profiling_start_timestamp = gpu_timestamp(arch);
+  dp.profiling_start_timestamp = profiling_timestamp();
 
   // For KFD dispatches, provide pointers the kernel may need via user SGPRs.
   // The queue_ptr and dispatch_ptr are GPU VAs that the kernel reads via SMEM.

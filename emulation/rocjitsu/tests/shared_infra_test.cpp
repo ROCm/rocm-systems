@@ -105,7 +105,7 @@
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
@@ -118,12 +118,10 @@
 #include "util/bit.h"
 #include "util/except.h"
 #include "util/host_target.h"
-#include "util/simd.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
-#include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -146,15 +144,6 @@ namespace {
 constexpr uint32_t kRdnaFormat32 = 20u << 12; // V# word3 FORMAT = BUF_FMT_32_UINT
 
 using namespace rocjitsu;
-
-struct ForceScalarGuard {
-  explicit ForceScalarGuard(bool force_scalar) : old_force_scalar(util::force_scalar()) {
-    util::set_force_scalar_for_testing(force_scalar);
-  }
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(old_force_scalar); }
-
-  bool old_force_scalar;
-};
 
 // ---------------------------------------------------------------------------
 // Concept and trait verification (compile-time)
@@ -2873,6 +2862,46 @@ TEST_P(CuFactoryTest, WorkgroupAdmissionTracksResidentSlotsAcrossFailureAndReuse
   EXPECT_TRUE(cu->can_accept_workgroup(4, 60 * 1024));
 }
 
+TEST_P(CuFactoryTest, WorkgroupWaveReservationReportsTheClaimedSlotsInOrder) {
+  amdgpu::GpuMemory memory("reservation_memory");
+  amdgpu::L2Cache l2("reservation_l2");
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = GetParam();
+  config.num_wf_slots = 4;
+  config.sgprs_per_wf = 106;
+  config.vgprs_per_wf = 32;
+  config.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("reservation_cu", config, &memory, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto *resident = cu->dispatch_wf_at(1, 0, 0, 106, 32);
+  ASSERT_NE(resident, nullptr);
+  resident->set_debug_halted(true);
+  std::vector<uint32_t> observed;
+  cu->set_wave_reservation_handler([&](const auto &wf) { observed.push_back(wf.wf_id()); });
+
+  // The scratch prefix excludes slot 3. Only release the successfully
+  // reserved prefix after this incomplete placement.
+  cu->set_scratch_slots_per_cu(3);
+  std::array<amdgpu::Wavefront *, 3> waves{};
+  ASSERT_EQ(cu->dispatch_wfs(waves, 1, 0, 106, 32, 0, 3), 2u);
+  ASSERT_EQ(observed, (std::vector<uint32_t>{0, 2}));
+  EXPECT_EQ(waves[2], nullptr);
+  cu->free_wavefront_resources(*waves[0]);
+  cu->free_wavefront_resources(*waves[1]);
+  EXPECT_TRUE(cu->has_active_wfs());
+  EXPECT_FALSE(cu->has_runnable_wfs());
+
+  observed.clear();
+  ASSERT_EQ(cu->dispatch_wfs(waves, 2, 0, 106, 32, 0, UINT32_MAX), 3u);
+  ASSERT_EQ(observed, (std::vector<uint32_t>{0, 2, 3}));
+  for (size_t i = 0; i < waves.size(); ++i) {
+    EXPECT_EQ(waves[i]->wf_id(), observed[i]);
+    cu->free_wavefront_resources(*waves[i]);
+  }
+  cu->free_wavefront_resources(*resident);
+  EXPECT_FALSE(cu->has_active_wfs());
+}
+
 TEST_P(CuFactoryTest, WorkgroupAdmissionRetainsScratchPrefixAndScoreboardBounds) {
   amdgpu::GpuMemory memory("scratch_admission_memory");
   amdgpu::L2Cache l2("scratch_admission_l2");
@@ -2894,6 +2923,18 @@ TEST_P(CuFactoryTest, WorkgroupAdmissionRetainsScratchPrefixAndScoreboardBounds)
   EXPECT_TRUE(cu->can_accept_workgroup(3));
   EXPECT_FALSE(cu->can_accept_workgroup(1, 0, 1));
   first->halt();
+  // Keep a paused resident above the scratch prefix while the lower slot
+  // retires and is reused. The resident count alone cannot locate this hole.
+  auto *upper = cu->dispatch_wf_at(1, 1, 0, 106, 32, 0);
+  ASSERT_NE(upper, nullptr);
+  upper->set_debug_halted(true);
+  ASSERT_EQ(cu->dispatch_wf(2, 0, 106, 32, 0, 1), first);
+  EXPECT_EQ(cu->dispatch_wf(3, 0, 106, 32, 0, 1), nullptr);
+  first->halt();
+  ASSERT_EQ(cu->dispatch_wf(4, 0, 106, 32, 0, 1), first);
+  first->halt();
+  upper->halt();
+
   // Even UINT32_MAX is an exclusive physical scoreboard bound.
   cu->set_shader_engine_location(0, UINT32_MAX - 1);
   EXPECT_TRUE(cu->can_accept_workgroup(1));
@@ -3570,7 +3611,7 @@ struct Rdna1DppTraits {
   static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna1;
   static constexpr uint16_t vopc_opcode = rdna1::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return rdna1::execution_backend(); }
-  static constexpr bool inactive_uses_bound_ctrl = false;
+  static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna1::MachineInst;
   using VopcMachineInst = rdna1::VopcMachineInst;
   using VopcVopSdwaSdstEncMachineInst = rdna1::VopcVopSdwaSdstEncMachineInst;
@@ -3589,7 +3630,7 @@ struct Rdna2DppTraits {
   static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna2;
   static constexpr uint16_t vopc_opcode = rdna2::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return rdna2::execution_backend(); }
-  static constexpr bool inactive_uses_bound_ctrl = false;
+  static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna2::MachineInst;
   using VopcMachineInst = rdna2::VopcMachineInst;
   using VopcVopSdwaSdstEncMachineInst = rdna2::VopcVopSdwaSdstEncMachineInst;
@@ -3767,27 +3808,23 @@ template <typename Traits> void generated_dpp_instruction_reuse_reads_current_so
   raw.bank_mask = 0xF;
   raw.row_mask = 0xF;
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    typename Traits::VMovB32Vop1 inst(reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-    const Operand *architectural_src0 = inst.src_operand(0);
-    ASSERT_NE(architectural_src0, nullptr);
+  typename Traits::VMovB32Vop1 inst(reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+  const Operand *architectural_src0 = inst.src_operand(0);
+  ASSERT_NE(architectural_src0, nullptr);
 
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc, lane, 0x10000000u + lane);
-    }
-    inst.execute_impl(*wf);
-    EXPECT_EQ(inst.src_operand(0), architectural_src0);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0x10000001u);
-
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc, lane, 0x20000000u + lane);
-    }
-    inst.execute_impl(*wf);
-    EXPECT_EQ(inst.src_operand(0), architectural_src0);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0x20000001u);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc, lane, 0x10000000u + lane);
   }
+  inst.execute_impl(*wf);
+  EXPECT_EQ(inst.src_operand(0), architectural_src0);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0x10000001u);
+
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc, lane, 0x20000000u + lane);
+  }
+  inst.execute_impl(*wf);
+  EXPECT_EQ(inst.src_operand(0), architectural_src0);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0x20000001u);
 }
 
 template <typename Traits> void wave32_sdwa_explicit_compare_writes_only_destination_low() {
@@ -3829,24 +3866,20 @@ template <typename Traits> void wave32_sdwa_explicit_compare_writes_only_destina
   raw.src1_sel = amdgpu::sdwa::DWORD;
   typename Traits::VCmpEqU32Vopc inst(reinterpret_cast<const typename Traits::MachineInst *>(&raw));
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    wf->set_exec(0xFFFFFFFFULL);
-    wf->set_vcc_raw(kOldVcc);
-    cu->write_sgpr(sb + kSdst, 0);
-    cu->write_sgpr(sb + kSdst + 1, kAdjacentSentinel);
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vb + kSource0, lane, lane + 1);
-      cu->write_vgpr(vb + kSource1, lane, lane + 1);
-    }
-
-    inst.execute_impl(*wf);
-
-    EXPECT_EQ(cu->read_sgpr(sb + kSdst), 0xFFFFFFFFu);
-    EXPECT_EQ(cu->read_sgpr(sb + kSdst + 1), kAdjacentSentinel);
-    EXPECT_EQ(wf->vcc(), kOldVcc);
+  wf->set_exec(0xFFFFFFFFULL);
+  wf->set_vcc_raw(kOldVcc);
+  cu->write_sgpr(sb + kSdst, 0);
+  cu->write_sgpr(sb + kSdst + 1, kAdjacentSentinel);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vb + kSource0, lane, lane + 1);
+    cu->write_vgpr(vb + kSource1, lane, lane + 1);
   }
+
+  inst.execute_impl(*wf);
+
+  EXPECT_EQ(cu->read_sgpr(sb + kSdst), 0xFFFFFFFFu);
+  EXPECT_EQ(cu->read_sgpr(sb + kSdst + 1), kAdjacentSentinel);
+  EXPECT_EQ(wf->vcc(), kOldVcc);
 }
 
 template <typename Traits> void cdna_generated_vop1_uses_shared_row_broadcast() {
@@ -3874,38 +3907,35 @@ template <typename Traits> void cdna_generated_vop1_uses_shared_row_broadcast() 
   constexpr uint32_t kSrc = 4;
   constexpr uint32_t kDst = 8;
   const uint32_t vbase = wf->vgpr_alloc().base;
-  for (bool force_scalar : {false, true}) {
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    for (bool alias : {false, true}) {
-      const uint32_t dst = alias ? kSrc : kDst;
-      SCOPED_TRACE(testing::Message() << "alias=" << alias);
-      for (uint32_t dpp_ctrl : {amdgpu::dpp::ROW_BCAST15, amdgpu::dpp::ROW_BCAST31}) {
-        SCOPED_TRACE(testing::Message() << "dpp_ctrl=" << dpp_ctrl);
-        for (uint32_t bound_ctrl : {0u, 1u}) {
-          SCOPED_TRACE(testing::Message() << "bound_ctrl=" << bound_ctrl);
-          // Seed the source last so it also wins when the destination aliases it.
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            cu->write_vgpr(vbase + dst, lane, 0xDEAD0000u + lane);
-            cu->write_vgpr(vbase + kSrc, lane, 0x1000u + lane);
-          }
-          typename Traits::Vop1VopDppMachineInst raw{};
-          raw.src0 = amdgpu::SRC_DPP;
-          raw.vsrc0 = kSrc;
-          raw.vdst = dst;
-          raw.dpp_ctrl = dpp_ctrl;
-          raw.bound_ctrl = bound_ctrl;
-          raw.bank_mask = 0xF;
-          raw.row_mask = 0xF;
-          typename Traits::VMovB32Vop1 inst(
-              reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-          inst.execute_impl(*wf);
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            const uint32_t source = dpp_ctrl == amdgpu::dpp::ROW_BCAST15
-                                        ? (lane < 16 ? lane : (lane & ~15u) - 1)
-                                        : (lane < 32 ? lane : 31);
-            EXPECT_EQ(cu->read_vgpr(vbase + dst, lane), 0x1000u + source) << lane;
-          }
+
+  for (bool alias : {false, true}) {
+    const uint32_t dst = alias ? kSrc : kDst;
+    SCOPED_TRACE(testing::Message() << "alias=" << alias);
+    for (uint32_t dpp_ctrl : {amdgpu::dpp::ROW_BCAST15, amdgpu::dpp::ROW_BCAST31}) {
+      SCOPED_TRACE(testing::Message() << "dpp_ctrl=" << dpp_ctrl);
+      for (uint32_t bound_ctrl : {0u, 1u}) {
+        SCOPED_TRACE(testing::Message() << "bound_ctrl=" << bound_ctrl);
+        // Seed the source last so it also wins when the destination aliases it.
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          cu->write_vgpr(vbase + dst, lane, 0xDEAD0000u + lane);
+          cu->write_vgpr(vbase + kSrc, lane, 0x1000u + lane);
+        }
+        typename Traits::Vop1VopDppMachineInst raw{};
+        raw.src0 = amdgpu::SRC_DPP;
+        raw.vsrc0 = kSrc;
+        raw.vdst = dst;
+        raw.dpp_ctrl = dpp_ctrl;
+        raw.bound_ctrl = bound_ctrl;
+        raw.bank_mask = 0xF;
+        raw.row_mask = 0xF;
+        typename Traits::VMovB32Vop1 inst(
+            reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+        inst.execute_impl(*wf);
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          const uint32_t source = dpp_ctrl == amdgpu::dpp::ROW_BCAST15
+                                      ? (lane < 16 ? lane : (lane & ~15u) - 1)
+                                      : (lane < 32 ? lane : 31);
+          EXPECT_EQ(cu->read_vgpr(vbase + dst, lane), 0x1000u + source) << lane;
         }
       }
     }
@@ -4167,23 +4197,19 @@ template <typename Traits> void generated_vop1_dpp64_input_permutes_both_words()
   raw.row_mask = 0xF;
 
   typename Traits::VMovB64Vop1 inst(reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    wf->set_exec(Traits::wf_size == 64 ? ~0ULL : 0xFFFFFFFFULL);
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kDst, lane, 0xDEADBEEFu);
-      cu->write_vgpr(vbase + kDst + 1, lane, 0xBAD0C0DEu);
-    }
+  wf->set_exec(Traits::wf_size == 64 ? ~0ULL : 0xFFFFFFFFULL);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kDst, lane, 0xDEADBEEFu);
+    cu->write_vgpr(vbase + kDst + 1, lane, 0xBAD0C0DEu);
+  }
 
-    inst.execute_impl(*wf);
+  inst.execute_impl(*wf);
 
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      uint32_t source_lane = (lane & ~15u) + 3u;
-      uint64_t actual = static_cast<uint64_t>(cu->read_vgpr(vbase + kDst, lane)) |
-                        (static_cast<uint64_t>(cu->read_vgpr(vbase + kDst + 1, lane)) << 32);
-      EXPECT_EQ(actual, source_values[source_lane]) << "lane " << lane;
-    }
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    uint32_t source_lane = (lane & ~15u) + 3u;
+    uint64_t actual = static_cast<uint64_t>(cu->read_vgpr(vbase + kDst, lane)) |
+                      (static_cast<uint64_t>(cu->read_vgpr(vbase + kDst + 1, lane)) << 32);
+    EXPECT_EQ(actual, source_values[source_lane]) << "lane " << lane;
   }
 }
 
@@ -4613,108 +4639,103 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
   const uint64_t full_exec = wf->wf_size() == 64 ? ~0ULL : 0xFFFFFFFFULL;
   const uint64_t vcc_hi_sentinel = wf->wf_size() == 32 ? 0xA5A5A5A500000000ULL : 0;
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
+  fill_vgprs(0, 0);
+
+  // ROW_SHR1 has no source for lane 0. BOUND_CTRL=0 preserves its VGPR.
+  // On GFX11 and later the corresponding carry bit clears.
+  wf->set_exec(full_exec);
+  wf->set_vcc_raw(vcc_hi_sentinel | 1);
+  auto bc0_raw = make_raw();
+  execute(bc0_raw);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
+  EXPECT_EQ(wf->vcc(), vcc_hi_sentinel | (clears_masked_carry ? 0u : 1u));
+
+  // BOUND_CTRL=1 supplies zero instead, so the lane executes normally and
+  // consumes its incoming carry bit.
+  wf->set_exec(full_exec);
+  wf->set_vcc_raw(vcc_hi_sentinel | 1);
+  cu->write_vgpr(vbase + kDst, 0, kSentinel);
+  auto bc1_raw = make_raw();
+  bc1_raw.bound_ctrl = 1;
+  execute(bc1_raw);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), Traits::dpp_carry_has_carry_in ? 1u : 0u);
+  EXPECT_EQ(wf->vcc(), vcc_hi_sentinel);
+
+  // Disable the first bank within every row.
+  fill_vgprs(0xFFFFFFFFu, 1);
+  wf->set_exec(full_exec);
+  wf->set_vcc_raw(0);
+  auto row_bank_raw = make_raw();
+  row_bank_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
+  row_bank_raw.bank_mask = 0xE;
+  execute(row_bank_raw);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
+  EXPECT_EQ(wf->vcc(), clears_masked_carry ? 0xFFF0FFF0u : full_exec);
+
+  // Disable a whole row independently of the bank mask.
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kDst, lane, kSentinel);
+  }
+  wf->set_exec(full_exec);
+  wf->set_vcc_raw(0);
+  auto row_mask_raw = make_raw();
+  row_mask_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
+  row_mask_raw.row_mask = 0xD;
+  execute(row_mask_raw);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), kSentinel);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, wf->wf_size() == 64 ? 32 : 0), 0u);
+  EXPECT_EQ(wf->vcc(), clears_masked_carry ? 0x0000FFFFu : full_exec);
+
+  // On modern DPP16, FI=0 makes lane 1's ROW_SHR1 source invalid when lane
+  // 0 is inactive. Both lanes' carry bits clear.
+  if constexpr (Traits::dpp_carry_has_fi) {
+    fill_vgprs(0, 0);
+    wf->set_exec(full_exec & ~1ULL);
+    wf->set_vcc_raw(3);
+    auto inactive_source_raw = make_raw();
+    inactive_source_raw.fi = 0;
+    execute(inactive_source_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), kSentinel);
+    EXPECT_EQ(wf->vcc(), 0u);
+  } else {
+    // CDNA4 is Wave64-only. Verify OOB and inactive-source BOUND_CTRL rules
+    // plus active-source reads in upper rows.
+    constexpr uint32_t kUpperRowFirstLane = 48;
+    fill_vgprs(0, 0);
+    wf->set_exec(1ULL << kUpperRowFirstLane);
+    wf->set_vcc(1ULL << kUpperRowFirstLane);
+    auto upper_invalid_raw = make_raw();
+    execute(upper_invalid_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
+    EXPECT_EQ(wf->vcc(), 1ULL << kUpperRowFirstLane);
 
     fill_vgprs(0, 0);
+    cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
+    cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
+    wf->set_exec(1ULL << (kUpperRowFirstLane + 1));
+    wf->set_vcc(1ULL << (kUpperRowFirstLane + 1));
+    auto upper_inactive_bc0_raw = make_raw();
+    execute(upper_inactive_bc0_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), kSentinel);
+    EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
 
-    // ROW_SHR1 has no source for lane 0. BOUND_CTRL=0 preserves its VGPR.
-    // On GFX11 and later the corresponding carry bit clears.
-    wf->set_exec(full_exec);
-    wf->set_vcc_raw(vcc_hi_sentinel | 1);
-    auto bc0_raw = make_raw();
-    execute(bc0_raw);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
-    EXPECT_EQ(wf->vcc(), vcc_hi_sentinel | (clears_masked_carry ? 0u : 1u));
+    auto upper_inactive_bc1_raw = make_raw();
+    upper_inactive_bc1_raw.bound_ctrl = 1;
+    execute(upper_inactive_bc1_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 1u);
+    EXPECT_EQ(wf->vcc(), 0u);
 
-    // BOUND_CTRL=1 supplies zero instead, so the lane executes normally and
-    // consumes its incoming carry bit.
-    wf->set_exec(full_exec);
-    wf->set_vcc_raw(vcc_hi_sentinel | 1);
-    cu->write_vgpr(vbase + kDst, 0, kSentinel);
-    auto bc1_raw = make_raw();
-    bc1_raw.bound_ctrl = 1;
-    execute(bc1_raw);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), Traits::dpp_carry_has_carry_in ? 1u : 0u);
-    EXPECT_EQ(wf->vcc(), vcc_hi_sentinel);
-
-    // Disable the first bank within every row.
-    fill_vgprs(0xFFFFFFFFu, 1);
-    wf->set_exec(full_exec);
-    wf->set_vcc_raw(0);
-    auto row_bank_raw = make_raw();
-    row_bank_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-    row_bank_raw.bank_mask = 0xE;
-    execute(row_bank_raw);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
-    EXPECT_EQ(wf->vcc(), clears_masked_carry ? 0xFFF0FFF0u : full_exec);
-
-    // Disable a whole row independently of the bank mask.
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kDst, lane, kSentinel);
-    }
-    wf->set_exec(full_exec);
-    wf->set_vcc_raw(0);
-    auto row_mask_raw = make_raw();
-    row_mask_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-    row_mask_raw.row_mask = 0xD;
-    execute(row_mask_raw);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), kSentinel);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, wf->wf_size() == 64 ? 32 : 0), 0u);
-    EXPECT_EQ(wf->vcc(), clears_masked_carry ? 0x0000FFFFu : full_exec);
-
-    // On modern DPP16, FI=0 makes lane 1's ROW_SHR1 source invalid when lane
-    // 0 is inactive. Both lanes' carry bits clear.
-    if constexpr (Traits::dpp_carry_has_fi) {
-      fill_vgprs(0, 0);
-      wf->set_exec(full_exec & ~1ULL);
-      wf->set_vcc_raw(3);
-      auto inactive_source_raw = make_raw();
-      inactive_source_raw.fi = 0;
-      execute(inactive_source_raw);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), kSentinel);
-      EXPECT_EQ(wf->vcc(), 0u);
-    } else {
-      // CDNA4 is Wave64-only. Verify OOB and inactive-source BOUND_CTRL rules
-      // plus active-source reads in upper rows.
-      constexpr uint32_t kUpperRowFirstLane = 48;
-      fill_vgprs(0, 0);
-      wf->set_exec(1ULL << kUpperRowFirstLane);
-      wf->set_vcc(1ULL << kUpperRowFirstLane);
-      auto upper_invalid_raw = make_raw();
-      execute(upper_invalid_raw);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
-      EXPECT_EQ(wf->vcc(), 1ULL << kUpperRowFirstLane);
-
-      fill_vgprs(0, 0);
-      cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
-      cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
-      wf->set_exec(1ULL << (kUpperRowFirstLane + 1));
-      wf->set_vcc(1ULL << (kUpperRowFirstLane + 1));
-      auto upper_inactive_bc0_raw = make_raw();
-      execute(upper_inactive_bc0_raw);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), kSentinel);
-      EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
-
-      auto upper_inactive_bc1_raw = make_raw();
-      upper_inactive_bc1_raw.bound_ctrl = 1;
-      execute(upper_inactive_bc1_raw);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 1u);
-      EXPECT_EQ(wf->vcc(), 0u);
-
-      fill_vgprs(0, 0);
-      cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
-      cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
-      wf->set_exec((1ULL << kUpperRowFirstLane) | (1ULL << (kUpperRowFirstLane + 1)));
-      wf->set_vcc(0);
-      auto upper_valid_raw = make_raw();
-      execute(upper_valid_raw);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 0u);
-      EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
-    }
+    fill_vgprs(0, 0);
+    cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
+    cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
+    wf->set_exec((1ULL << kUpperRowFirstLane) | (1ULL << (kUpperRowFirstLane + 1)));
+    wf->set_vcc(0);
+    auto upper_valid_raw = make_raw();
+    execute(upper_valid_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 0u);
+    EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
   }
 }
 
@@ -4810,17 +4831,13 @@ template <typename Traits> void wave32_generated_vopc_dpp_invalid_source_bc0_zer
   raw.bank_mask = 0xF;
   raw.row_mask = 0xF;
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
-      wf->set_exec(0xFFFFFFFFULL);
-      wf->set_vcc_raw(old_vcc);
-      typename Traits::VCmpEqU32Vopc inst(
-          reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-      inst.execute_impl(*wf);
-      EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0xFFEEFFFEULL);
-    }
+  for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
+    wf->set_exec(0xFFFFFFFFULL);
+    wf->set_vcc_raw(old_vcc);
+    typename Traits::VCmpEqU32Vopc inst(
+        reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+    inst.execute_impl(*wf);
+    EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0xFFEEFFFEULL);
   }
 }
 
@@ -4870,38 +4887,34 @@ template <typename Traits> void wave32_generated_vopc_dpp_zeros_masked_compare_b
   raw.bank_mask = 0xD;
   raw.row_mask = 0x1;
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
-      wf->set_exec(kOldExec);
-      wf->set_vcc_raw(old_vcc);
-      typename Traits::VCmpEqU32Vopc inst(
-          reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-      inst.execute_impl(*wf);
+  for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
+    wf->set_exec(kOldExec);
+    wf->set_vcc_raw(old_vcc);
+    typename Traits::VCmpEqU32Vopc inst(
+        reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+    inst.execute_impl(*wf);
 
-      // Lane 1 compares true. Lane 0 has an OOB source, while lanes 3 and 10
-      // select inactive sources with FI=0; all three invalid-source result bits
-      // are forced to zero independently of their old VCC values. Row/bank-
-      // masked lanes and inactive destination lanes are also zero.
-      EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0x2u);
-    }
-
-    raw.bound_ctrl = 1;
-    for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
-      wf->set_exec(kOldExec);
-      wf->set_vcc_raw(old_vcc);
-      typename Traits::VCmpEqU32Vopc zero_fill(
-          reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-      zero_fill.execute_impl(*wf);
-
-      // BOUND_CTRL=1 substitutes zero, so the deliberately-zero comparison
-      // operands make the same invalid-source lanes true rather than forcing
-      // their result bits to zero.
-      EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0x40Bu);
-    }
-    raw.bound_ctrl = 0;
+    // Lane 1 compares true. Lane 0 has an OOB source, while lanes 3 and 10
+    // select inactive sources with FI=0; all three invalid-source result bits
+    // are forced to zero independently of their old VCC values. Row/bank-
+    // masked lanes and inactive destination lanes are also zero.
+    EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0x2u);
   }
+
+  raw.bound_ctrl = 1;
+  for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
+    wf->set_exec(kOldExec);
+    wf->set_vcc_raw(old_vcc);
+    typename Traits::VCmpEqU32Vopc zero_fill(
+        reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+    zero_fill.execute_impl(*wf);
+
+    // BOUND_CTRL=1 substitutes zero, so the deliberately-zero comparison
+    // operands make the same invalid-source lanes true rather than forcing
+    // their result bits to zero.
+    EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0x40Bu);
+  }
+  raw.bound_ctrl = 0;
 }
 
 template <typename Traits> void wave32_generated_vop3_dpp_masks_actual_compare_destination() {
@@ -4951,38 +4964,33 @@ template <typename Traits> void wave32_generated_vop3_dpp_masks_actual_compare_d
     return raw;
   };
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-
-    for (uint32_t old_result : {0u, 0xFFFFFFFFu}) {
-      wf->set_exec(kOldExec);
-      cu->write_sgpr(sbase + kScalarDst, old_result);
-      auto cmp_raw = make_raw();
-      typename Traits::VCmpEqU32Vop3 cmp(
-          reinterpret_cast<const typename Traits::MachineInst *>(&cmp_raw));
-      cmp.execute_impl(*wf);
-      EXPECT_EQ(cu->read_sgpr(sbase + kScalarDst), 0x2u);
-      EXPECT_EQ(wf->exec(), kOldExec);
-    }
-
+  for (uint32_t old_result : {0u, 0xFFFFFFFFu}) {
     wf->set_exec(kOldExec);
-    cu->write_sgpr(sbase + kScalarDst, 0xFFFFFFFFu);
+    cu->write_sgpr(sbase + kScalarDst, old_result);
     auto cmp_raw = make_raw();
-    cmp_raw.bound_ctrl = 1;
-    typename Traits::VCmpEqU32Vop3 zero_fill_cmp(
+    typename Traits::VCmpEqU32Vop3 cmp(
         reinterpret_cast<const typename Traits::MachineInst *>(&cmp_raw));
-    zero_fill_cmp.execute_impl(*wf);
+    cmp.execute_impl(*wf);
     EXPECT_EQ(cu->read_sgpr(sbase + kScalarDst), 0x2u);
     EXPECT_EQ(wf->exec(), kOldExec);
-
-    wf->set_exec(kOldExec);
-    auto cmpx_raw = make_raw();
-    typename Traits::VCmpxEqU32Vop3 cmpx(
-        reinterpret_cast<const typename Traits::MachineInst *>(&cmpx_raw));
-    cmpx.execute_impl(*wf);
-    EXPECT_EQ(wf->exec(), 0x2u);
   }
+
+  wf->set_exec(kOldExec);
+  cu->write_sgpr(sbase + kScalarDst, 0xFFFFFFFFu);
+  auto cmp_raw = make_raw();
+  cmp_raw.bound_ctrl = 1;
+  typename Traits::VCmpEqU32Vop3 zero_fill_cmp(
+      reinterpret_cast<const typename Traits::MachineInst *>(&cmp_raw));
+  zero_fill_cmp.execute_impl(*wf);
+  EXPECT_EQ(cu->read_sgpr(sbase + kScalarDst), 0x2u);
+  EXPECT_EQ(wf->exec(), kOldExec);
+
+  wf->set_exec(kOldExec);
+  auto cmpx_raw = make_raw();
+  typename Traits::VCmpxEqU32Vop3 cmpx(
+      reinterpret_cast<const typename Traits::MachineInst *>(&cmpx_raw));
+  cmpx.execute_impl(*wf);
+  EXPECT_EQ(wf->exec(), 0x2u);
 }
 
 template <typename Traits> void wave32_generated_legal_vop3p_dpp_masks_vgpr_destination() {
@@ -5029,50 +5037,46 @@ template <typename Traits> void wave32_generated_legal_vop3p_dpp_masks_vgpr_dest
     return raw;
   };
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    wf->set_exec(0xFFFFFFFFULL);
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc0, lane, kPackedF16Two);
-      cu->write_vgpr(vbase + kSrc1, lane, kPackedF16Three);
-      cu->write_vgpr(vbase + kSrc2, lane, kPackedF16Four);
-      cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
-    }
-
-    auto preserve_raw = make_raw();
-    typename Traits::VFmaMixF32Vop3p preserve(
-        reinterpret_cast<const typename Traits::MachineInst *>(&preserve_raw));
-    preserve.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(99.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), std::bit_cast<uint32_t>(10.0f));
-
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
-    }
-    auto zero_raw = make_raw();
-    zero_raw.bound_ctrl = 1;
-    typename Traits::VFmaMixF32Vop3p zero_fill(
-        reinterpret_cast<const typename Traits::MachineInst *>(&zero_raw));
-    zero_fill.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(4.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), std::bit_cast<uint32_t>(10.0f));
-
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
-    }
-    auto masked_raw = make_raw();
-    masked_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-    masked_raw.bank_mask = 0xE;
-    typename Traits::VFmaMixF32Vop3p masked(
-        reinterpret_cast<const typename Traits::MachineInst *>(&masked_raw));
-    masked.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(99.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 3), std::bit_cast<uint32_t>(102.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), std::bit_cast<uint32_t>(10.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), std::bit_cast<uint32_t>(115.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 20), std::bit_cast<uint32_t>(10.0f));
+  wf->set_exec(0xFFFFFFFFULL);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc0, lane, kPackedF16Two);
+    cu->write_vgpr(vbase + kSrc1, lane, kPackedF16Three);
+    cu->write_vgpr(vbase + kSrc2, lane, kPackedF16Four);
+    cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
   }
+
+  auto preserve_raw = make_raw();
+  typename Traits::VFmaMixF32Vop3p preserve(
+      reinterpret_cast<const typename Traits::MachineInst *>(&preserve_raw));
+  preserve.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(99.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), std::bit_cast<uint32_t>(10.0f));
+
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
+  }
+  auto zero_raw = make_raw();
+  zero_raw.bound_ctrl = 1;
+  typename Traits::VFmaMixF32Vop3p zero_fill(
+      reinterpret_cast<const typename Traits::MachineInst *>(&zero_raw));
+  zero_fill.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(4.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), std::bit_cast<uint32_t>(10.0f));
+
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
+  }
+  auto masked_raw = make_raw();
+  masked_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
+  masked_raw.bank_mask = 0xE;
+  typename Traits::VFmaMixF32Vop3p masked(
+      reinterpret_cast<const typename Traits::MachineInst *>(&masked_raw));
+  masked.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(99.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 3), std::bit_cast<uint32_t>(102.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), std::bit_cast<uint32_t>(10.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), std::bit_cast<uint32_t>(115.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 20), std::bit_cast<uint32_t>(10.0f));
 }
 
 template <typename Traits>
@@ -5132,107 +5136,102 @@ void wave32_generated_vop3_sdst_dpp_masks_vector_and_scalar_destinations() {
     }
   };
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
+  initialize();
+  auto preserve_raw = make_raw();
+  typename Traits::VAddCoCiU32Vop3SdstEnc preserve(
+      reinterpret_cast<const typename Traits::MachineInst *>(&preserve_raw));
+  preserve.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xABCD0000u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 1u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 2), 0u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFEFFFCu);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut + 1), 0xA5A5A5A5u);
 
-    initialize();
-    auto preserve_raw = make_raw();
-    typename Traits::VAddCoCiU32Vop3SdstEnc preserve(
-        reinterpret_cast<const typename Traits::MachineInst *>(&preserve_raw));
-    preserve.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xABCD0000u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 1u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 2), 0u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFEFFFCu);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut + 1), 0xA5A5A5A5u);
+  initialize();
+  auto zero_raw = make_raw();
+  zero_raw.bound_ctrl = 1;
+  typename Traits::VAddCoCiU32Vop3SdstEnc zero_fill(
+      reinterpret_cast<const typename Traits::MachineInst *>(&zero_raw));
+  zero_fill.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 1u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFEFFFCu);
 
-    initialize();
-    auto zero_raw = make_raw();
-    zero_raw.bound_ctrl = 1;
-    typename Traits::VAddCoCiU32Vop3SdstEnc zero_fill(
-        reinterpret_cast<const typename Traits::MachineInst *>(&zero_raw));
-    zero_fill.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 1u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFEFFFCu);
-
-    initialize();
-    // Broadcast lane 0 within each row, then disable the first bank.
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc0, lane, lane % 16 == 0 ? 0xFFFFFFFFu : 0u);
-    }
-    cu->write_sgpr(sbase + kCarryOut, 0u);
-    auto masked_raw = make_raw();
-    masked_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-    masked_raw.bank_mask = 0xE;
-    typename Traits::VAddCoCiU32Vop3SdstEnc masked(
-        reinterpret_cast<const typename Traits::MachineInst *>(&masked_raw));
-    masked.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xABCD0000u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFF0FFF0u);
-
-    // SUB and SUBREV route the minuend through DPP, including zero-fill at
-    // the row boundary. Only the first row is enabled for vector and borrow results.
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc0, lane, 10 + 3 * lane);
-      cu->write_vgpr(vbase + kSrc1, lane, 200 + 11 * lane);
-    }
-    auto sub_raw = make_raw();
-    sub_raw.dpp_ctrl = amdgpu::dpp::ROW_SHL1;
-    sub_raw.row_mask = 1;
-    sub_raw.bound_ctrl = 1;
-    typename Traits::VSubCoU32Vop3SdstEnc sub(
-        reinterpret_cast<const typename Traits::MachineInst *>(&sub_raw));
-    sub.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 16u - 211u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 15), 0u - 365u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFFu);
-    typename Traits::VSubrevCoU32Vop3SdstEnc subrev(
-        reinterpret_cast<const typename Traits::MachineInst *>(&sub_raw));
-    subrev.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 222u - 13u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 15), 0u - 55u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0x8000u);
-
-    // Use the LLVM encodings to cover both plain-integer DPP forms and the
-    // GFX12 scalar-only and inline sources through the public decoder.
-    auto decoder = Decoder::create(Traits::arch);
-    auto check = [&](std::initializer_list<uint32_t> words, uint32_t expected) {
-      auto inst = decoder->decode_window(std::span(words.begin(), words.size()));
-      ASSERT_TRUE(inst.succeeded());
-      ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), expected) << inst.value()->mnemonic();
-    };
-    check({0x4e1810fa, 0xff090104}, 209);             // v_subrev_nc_u32_dpp
-    check({0xd527000c, 0x000210fa, 0xff090104}, 209); // v_subrev_nc_u32_e64_dpp
-    if constexpr (Traits::arch == rocjitsu::IsaFamily::Rdna3_5 ||
-                  Traits::arch == rocjitsu::IsaFamily::Rdna4 ||
-                  Traits::arch == rocjitsu::IsaFamily::Cdna5) {
-      wf->debug_write_sgpr(8, 200);
-      check({0xd702140c, 0x02001104}, 187);                  // plain v_subrev_co_u32 reads s8
-      check({0xd702140c, 0x000010fa, 0xff090104}, 0u - 13u); // DPP16 with s8
-      EXPECT_EQ(wf->debug_read_sgpr(20), 0xffffffffu);
-      check({0xd527000c, 0x000102ea, 0x1f58d104}, 0u - 13u); // DPP8 with inline 1
-    }
-    for (unsigned lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc0, lane, std::bit_cast<uint32_t>(float(10 + 3 * lane)));
-      cu->write_vgpr(vbase + kSrc1, lane, std::bit_cast<uint32_t>(float(200 + 11 * lane)));
-    }
-    // Floating reverse subtract routes src0 and computes 211 - 16 at lane 1.
-    check({0x0a1810fa, 0xff090104}, std::bit_cast<uint32_t>(195.0f));
-
-    // Only lane 1 executes. FI fetches the minuend from inactive lane 2.
-    // Using lane 1's own minuend instead would borrow and produce -2.
-    wf->set_exec(1u << 1);
-    wf->debug_write_sgpr(kCarryIn, 1u << 1);
-    cu->write_vgpr(vbase + kSrc0, 1, 13);
-    cu->write_vgpr(vbase + kSrc1, 1, 12);
-    cu->write_vgpr(vbase + kSrc1, 2, 222);
-    // v_subrev_co_ci_u32_e64_dpp v12, s20, v4, v8, s16 dpp8:[1,2,3,4,5,6,7,0] fi:1
-    check({0xd522140c, 0x004210ea, 0x1f58d104}, 208);
-    EXPECT_EQ(wf->debug_read_sgpr(kCarryOut), 0u);
+  initialize();
+  // Broadcast lane 0 within each row, then disable the first bank.
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc0, lane, lane % 16 == 0 ? 0xFFFFFFFFu : 0u);
   }
+  cu->write_sgpr(sbase + kCarryOut, 0u);
+  auto masked_raw = make_raw();
+  masked_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
+  masked_raw.bank_mask = 0xE;
+  typename Traits::VAddCoCiU32Vop3SdstEnc masked(
+      reinterpret_cast<const typename Traits::MachineInst *>(&masked_raw));
+  masked.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xABCD0000u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFF0FFF0u);
+
+  // SUB and SUBREV route the minuend through DPP, including zero-fill at
+  // the row boundary. Only the first row is enabled for vector and borrow results.
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc0, lane, 10 + 3 * lane);
+    cu->write_vgpr(vbase + kSrc1, lane, 200 + 11 * lane);
+  }
+  auto sub_raw = make_raw();
+  sub_raw.dpp_ctrl = amdgpu::dpp::ROW_SHL1;
+  sub_raw.row_mask = 1;
+  sub_raw.bound_ctrl = 1;
+  typename Traits::VSubCoU32Vop3SdstEnc sub(
+      reinterpret_cast<const typename Traits::MachineInst *>(&sub_raw));
+  sub.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 16u - 211u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 15), 0u - 365u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFFu);
+  typename Traits::VSubrevCoU32Vop3SdstEnc subrev(
+      reinterpret_cast<const typename Traits::MachineInst *>(&sub_raw));
+  subrev.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 222u - 13u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 15), 0u - 55u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0x8000u);
+
+  // Use the LLVM encodings to cover both plain-integer DPP forms and the
+  // GFX12 scalar-only and inline sources through the public decoder.
+  auto decoder = Decoder::create(Traits::arch);
+  auto check = [&](std::initializer_list<uint32_t> words, uint32_t expected) {
+    auto inst = decoder->decode_window(std::span(words.begin(), words.size()));
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), expected) << inst.value()->mnemonic();
+  };
+  check({0x4e1810fa, 0xff090104}, 209);             // v_subrev_nc_u32_dpp
+  check({0xd527000c, 0x000210fa, 0xff090104}, 209); // v_subrev_nc_u32_e64_dpp
+  if constexpr (Traits::arch == rocjitsu::IsaFamily::Rdna3_5 ||
+                Traits::arch == rocjitsu::IsaFamily::Rdna4 ||
+                Traits::arch == rocjitsu::IsaFamily::Cdna5) {
+    wf->debug_write_sgpr(8, 200);
+    check({0xd702140c, 0x02001104}, 187);                  // plain v_subrev_co_u32 reads s8
+    check({0xd702140c, 0x000010fa, 0xff090104}, 0u - 13u); // DPP16 with s8
+    EXPECT_EQ(wf->debug_read_sgpr(20), 0xffffffffu);
+    check({0xd527000c, 0x000102ea, 0x1f58d104}, 0u - 13u); // DPP8 with inline 1
+  }
+  for (unsigned lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc0, lane, std::bit_cast<uint32_t>(float(10 + 3 * lane)));
+    cu->write_vgpr(vbase + kSrc1, lane, std::bit_cast<uint32_t>(float(200 + 11 * lane)));
+  }
+  // Floating reverse subtract routes src0 and computes 211 - 16 at lane 1.
+  check({0x0a1810fa, 0xff090104}, std::bit_cast<uint32_t>(195.0f));
+
+  // Only lane 1 executes. FI fetches the minuend from inactive lane 2.
+  // Using lane 1's own minuend instead would borrow and produce -2.
+  wf->set_exec(1u << 1);
+  wf->debug_write_sgpr(kCarryIn, 1u << 1);
+  cu->write_vgpr(vbase + kSrc0, 1, 13);
+  cu->write_vgpr(vbase + kSrc1, 1, 12);
+  cu->write_vgpr(vbase + kSrc1, 2, 222);
+  // v_subrev_co_ci_u32_e64_dpp v12, s20, v4, v8, s16 dpp8:[1,2,3,4,5,6,7,0] fi:1
+  check({0xd522140c, 0x004210ea, 0x1f58d104}, 208);
+  EXPECT_EQ(wf->debug_read_sgpr(kCarryOut), 0u);
 }
 
 template <typename Traits> void wave32_generated_bc1_compare_families_clear_stale_bits() {
@@ -6109,25 +6108,22 @@ TEST(DppPermuteTest, ReverseShiftsRouteTheValueBeforeGfx11AndTheAmountFromGfx11)
       ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
       EXPECT_EQ(cu->read_vgpr(base + 12, 1) & mask, expected) << inst.value()->mnemonic();
     };
-    for (bool scalar : {false, true}) {
-      ForceScalarGuard guard(scalar);
-      // The RDNA and CDNA encodings differ for each VOP2 base opcode.
-      if (cdna4) {
-        check(0x241810fa, 0x00020800u); // LSHLREV_B32
-        check(0x201810fa, 0x20002080u); // LSHRREV_B32
-        check(0x221810fa, 0xe0002080u); // ASHRREV_I32
-        check(0x541810fa, 0x0800u, 0xffffu);
-        check(0x561810fa, 0x2080u, 0xffffu);
-        check(0x581810fa, 0xe080u, 0xffffu);
-      } else if (rdna2) {
-        check(0x341810fa, 0x00020800u);
-        check(0x2c1810fa, 0x20002080u);
-        check(0x301810fa, 0xe0002080u);
-      } else {
-        check(0x301810fa, 0x00040800u);
-        check(0x321810fa, 0x10001020u);
-        check(0x341810fa, 0xf0001020u);
-      }
+    // The RDNA and CDNA encodings differ for each VOP2 base opcode.
+    if (cdna4) {
+      check(0x241810fa, 0x00020800u); // LSHLREV_B32
+      check(0x201810fa, 0x20002080u); // LSHRREV_B32
+      check(0x221810fa, 0xe0002080u); // ASHRREV_I32
+      check(0x541810fa, 0x0800u, 0xffffu);
+      check(0x561810fa, 0x2080u, 0xffffu);
+      check(0x581810fa, 0xe080u, 0xffffu);
+    } else if (rdna2) {
+      check(0x341810fa, 0x00020800u);
+      check(0x2c1810fa, 0x20002080u);
+      check(0x301810fa, 0xe0002080u);
+    } else {
+      check(0x301810fa, 0x00040800u);
+      check(0x321810fa, 0x10001020u);
+      check(0x341810fa, 0xf0001020u);
     }
   }
 }
@@ -9055,5 +9051,4 @@ TEST(Rdna4GlobalLoadTransposeTest, Wave64B128ReadsLowHalfAndWritesTwoVgprs) {
   EXPECT_EQ(result(32), 0x0700060005000400ULL);
   EXPECT_EQ(result(63), 0x1F071E071D071C07ULL);
 }
-
 } // namespace

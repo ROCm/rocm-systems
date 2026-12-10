@@ -107,14 +107,14 @@ NCCL_DEVICE_INLINE ncclResult_t flush(ncclGinProxyGpuCtx_t* proxyCtx, uint32_t p
 template <bool UseDwordx4>
 NCCL_DEVICE_INLINE void storeGfdChunk(uint4* dst, const uint4* src) {
 #if defined(__HIP_PLATFORM_AMD__)
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
+#if RCCL_HAVE_SYS_B128
   if constexpr (UseDwordx4) {
     union {
       v4u vec;
       uint4 u;
     } pkt;
     pkt.u = *src;
-    __builtin_amdgcn_global_store_b128((v4u_gptr)dst, pkt.vec, RCCL_SYSTEM_SYNCSCOPE);
+    RCCL_STORE_B128_SYS(dst, pkt.vec);
     return;
   }
 #endif
@@ -181,7 +181,7 @@ template <typename Coop>
 NCCL_DEVICE_INLINE void postGfd(Coop coop, ncclGinProxyGpuCtx_t* proxyCtx, ncclGinProxyGfdShort_t* gfd, uint32_t pe,
                                 bool isGet = false) {
   // storeGfdChunk ignores UseDwordx4 on NVIDIA and without the b128 builtins, so one condition is enough here.
-  postGfdImpl</*UseDwordx4=*/(RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS != 0)>(coop, proxyCtx, gfd, pe, isGet);
+  postGfdImpl</*UseDwordx4=*/(RCCL_HAVE_SYS_B128 != 0)>(coop, proxyCtx, gfd, pe, isGet);
 }
 
 template <typename T>

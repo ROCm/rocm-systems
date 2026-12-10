@@ -23,8 +23,9 @@ enum class PackedConversion { HalfRtz, Signed, Unsigned };
 
 // Check paired 16-bit conversions and packed result ordering for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
-template <int Lanes, bool Exact = true, typename Call>
-void check_packed(Call call, PackedConversion operation, bool sdwa = false) {
+template <int Lanes, bool Exact = true, bool StatusNoopExact = false, typename Call>
+void check_packed(Call call, PackedConversion operation, bool sdwa = false,
+                  bool preserves_status = false) {
   int op = int(operation);
   uint64_t modifiers = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_B |
                        RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP |
@@ -56,19 +57,22 @@ void check_packed(Call call, PackedConversion operation, bool sdwa = false) {
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      sdwa ? RJ_ARITH_CVT_SDWA : 0);
+      sdwa ? RJ_ARITH_CVT_SDWA : 0, /*status_free=*/true, StatusNoopExact,
+      /*reports_status=*/false, /*reports_silent=*/preserves_status);
 }
 
 } // namespace
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkRtzF16F32W32Gfx11, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32, PackedConversion::HalfRtz, /*sdwa=*/true);
+  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32, PackedConversion::HalfRtz, /*sdwa=*/true,
+                   /*preserves_status=*/true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkRtzF16F32W32Gfx12, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx12, PackedConversion::HalfRtz);
+  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx12, PackedConversion::HalfRtz,
+                   /*sdwa=*/false, /*preserves_status=*/true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
@@ -93,12 +97,14 @@ TEST(ConversionCvtPkU16F32W32Gfx12, Arithmetic) {
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkRtzF16F32W64Gfx11, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64, PackedConversion::HalfRtz, /*sdwa=*/true);
+  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64, PackedConversion::HalfRtz, /*sdwa=*/true,
+                   /*preserves_status=*/true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkRtzF16F32W64Gfx12, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx12, PackedConversion::HalfRtz);
+  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx12, PackedConversion::HalfRtz,
+                   /*sdwa=*/false, /*preserves_status=*/true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
@@ -166,13 +172,14 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx942, Arithmetic) {
   check_packed<64, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942, PackedConversion::HalfRtz);
 }
 
-// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures.
+// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0 in
+// mode 3).
 TEST(ConversionCvtPkRtzF16F32W32Gfx950, Arithmetic) {
-  check_packed<32, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx950, PackedConversion::HalfRtz);
+  check_packed<32, true, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx950, PackedConversion::HalfRtz);
 }
 
 TEST(ConversionCvtPkRtzF16F32W64Gfx950, Arithmetic) {
-  check_packed<64, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx950, PackedConversion::HalfRtz);
+  check_packed<64, true, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx950, PackedConversion::HalfRtz);
 }
 
 // gfx10/gfx115x/gfx908/gfx90a share the RDNA3/gfx942 model via loose-only _gfx10 wrappers.

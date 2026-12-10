@@ -438,6 +438,8 @@ int run_vfio_server_impl(const std::string &config_path,
     return 1;
   }
 
+  machine_ptr->log_arithmetic_policy();
+
   // Without a primary the engine treats an idle machine as a finished one and
   // returns from run() immediately. This machine is idle by construction between
   // guest accesses, so it needs to be told that quiescence is not completion.

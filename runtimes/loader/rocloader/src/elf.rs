@@ -26,10 +26,12 @@ pub mod constants {
     pub const ELF_TYPE_EXEC: u16 = 2;
     pub const ELF_TYPE_DYN: u16 = 3;
     pub const PROGRAM_LOAD: u32 = 1;
+    pub const PROGRAM_NOTE: u32 = 4;
     pub const SECTION_PROGBITS: u32 = 1;
     pub const SECTION_SYMTAB: u32 = 2;
     pub const SECTION_STRTAB: u32 = 3;
     pub const SECTION_RELA: u32 = 4;
+    pub const SECTION_NOTE: u32 = 7;
     pub const SECTION_DYNSYM: u32 = 11;
     pub const SECTION_FLAG_WRITE: u64 = 1;
     pub const SECTION_FLAG_AMDGPU_HSA_READONLY: u64 = 0x0020_0000;
@@ -197,6 +199,99 @@ pub fn align_up(value: u64, alignment: u64) -> Option<u64> {
     value
         .checked_add(alignment - 1)
         .map(|value| align_down(value, alignment))
+}
+
+/// Borrows the AMDGPU metadata descriptors in ELF notes.
+/// Sections and segments usually describe the same records. Consult the
+/// segments only if the section table did not supply the metadata.
+pub(super) fn amdgpu_metadata(bytes: &[u8], layout: Layout) -> Result<Vec<&[u8]>, Error> {
+    let mut metadata = Vec::new();
+    for index in 0..layout.section_count {
+        let section = table_entry(
+            bytes,
+            layout.section_offset,
+            index,
+            layout.section_entry_size,
+        )
+        .ok_or(Error::InvalidObject)?;
+        if read_u32(section, 4) == Some(constants::SECTION_NOTE) {
+            collect_metadata(
+                bytes,
+                read_u64(section, 24),
+                read_u64(section, 32),
+                read_u64(section, 48),
+                &mut metadata,
+            )?;
+        }
+    }
+    if metadata.is_empty() {
+        for index in 0..layout.program_count {
+            let segment = table_entry(
+                bytes,
+                layout.program_offset,
+                index,
+                layout.program_entry_size,
+            )
+            .ok_or(Error::InvalidObject)?;
+            if read_u32(segment, 0) == Some(constants::PROGRAM_NOTE) {
+                collect_metadata(
+                    bytes,
+                    read_u64(segment, 8),
+                    read_u64(segment, 32),
+                    read_u64(segment, 48),
+                    &mut metadata,
+                )?;
+            }
+        }
+    }
+    Ok(metadata)
+}
+
+fn collect_metadata<'a>(
+    bytes: &'a [u8],
+    offset: Option<u64>,
+    size: Option<u64>,
+    alignment: Option<u64>,
+    metadata: &mut Vec<&'a [u8]>,
+) -> Result<(), Error> {
+    const NT_AMDGPU_METADATA: u32 = 32;
+    let offset =
+        usize::try_from(offset.ok_or(Error::InvalidObject)?).map_err(|_| Error::InvalidObject)?;
+    let size =
+        usize::try_from(size.ok_or(Error::InvalidObject)?).map_err(|_| Error::InvalidObject)?;
+    // AMDGPU notes ordinarily use four-byte alignment. ELF64 also allows
+    // eight-byte notes. Both offsets include the twelve-byte record header.
+    let alignment = if alignment == Some(8) { 8 } else { 4 };
+    let mut notes = bytes
+        .get(offset..)
+        .and_then(|tail| tail.get(..size))
+        .ok_or(Error::InvalidObject)?;
+    while !notes.is_empty() {
+        let name_size = read_u32(notes, 0).ok_or(Error::InvalidObject)? as usize;
+        let desc_size = read_u32(notes, 4).ok_or(Error::InvalidObject)? as usize;
+        let kind = read_u32(notes, 8).ok_or(Error::InvalidObject)?;
+        let name_end = 12_usize
+            .checked_add(name_size)
+            .ok_or(Error::InvalidObject)?;
+        let desc_start = name_end
+            .checked_next_multiple_of(alignment)
+            .ok_or(Error::InvalidObject)?;
+        let desc_end = desc_start
+            .checked_add(desc_size)
+            .ok_or(Error::InvalidObject)?;
+        let next = desc_end
+            .checked_next_multiple_of(alignment)
+            .ok_or(Error::InvalidObject)?;
+        let name = notes.get(12..name_end).ok_or(Error::InvalidObject)?;
+        let descriptor = notes
+            .get(desc_start..desc_end)
+            .ok_or(Error::InvalidObject)?;
+        if kind == NT_AMDGPU_METADATA && name == b"AMDGPU\0" {
+            metadata.push(descriptor);
+        }
+        notes = notes.get(next..).ok_or(Error::InvalidObject)?;
+    }
+    Ok(())
 }
 
 /// One file-backed load segment, before runtime allocation.
