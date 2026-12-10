@@ -229,6 +229,18 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
                                                         a, b, c),
             RJ_ARITH_SUCCESS);
   EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0xfff8000000000000ULL);
+  // Also with blgp=1 (-0 * Inf) in mode 1 and mode 2, both shapes. MI350X probe
+  // v_mfma_f64_4x4x4_4b_f64 cbsz=2 blgp=3 or blgp=5, lane 19: a -0 * -Inf term (NEG A applied)
+  // with C = -qNaN(0x456) returns 0xfff8000000000000; a loose fallback returns qNaN(C).
+  for (uint64_t sem :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    storage[12][0] = storage[13][0] = 0xdeadbeefU;
+    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(sem, 1, d, a, b, c), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0xfff8000000000000ULL) << sem;
+    storage[12][0] = storage[13][0] = 0xdeadbeefU;
+    ASSERT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(sem, 1, d, a, b, c), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0xfff8000000000000ULL) << sem;
+  }
   for (int lane = 0; lane < 64; ++lane) {
     set(0, lane, 0x7ff0000000000055ULL);
   }
