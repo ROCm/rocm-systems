@@ -19,6 +19,7 @@
 #include "diagnostics_log.h"
 #include "graph.h"
 #include "param.h"
+#include "rccl_ib_write_lat.h" // [RCCL]
 #include "transport.h"
 #include "utils.h"
 
@@ -43,8 +44,7 @@ NCCL_PARAM(DiagIbBwTimeout, "DIAGNOSTICS_IB_BW_TIMEOUT", 5);
 #define IB_BW_TOOL_OUTPUT_BYTES 32768
 #define IB_BW_COMMAND_BYTES 512
 #define IB_BW_PAYLOAD_BYTES 65536
-#define IB_WRITE_ITERS 1000
-#define IB_LAT_PAYLOAD_BYTES 64
+#define IB_BW_ITERS 1000
 // Per-tool watchdog; healthy runs finish well under a second, so it only catches wedged tools.
 #define IB_BW_TIMEOUT_SEC 5
 #define IB_BW_PAIR_SYNC_TAG 0x1b000001
@@ -67,31 +67,6 @@ NCCL_PARAM(DiagIbBwTimeout, "DIAGNOSTICS_IB_BW_TIMEOUT", 5);
 
 namespace {
 
-enum class Metric {
-  Bandwidth,
-  Latency
-};
-
-// How rank 0 prints one metric. A bandwidth outlier is off the median in either direction, a latency outlier only
-// above it.
-struct MetricFormat {
-  const char* name;
-  const char* label;
-  const char* unit;
-  int precision;
-  const char* deviation;
-};
-
-static const MetricFormat& metricFormat(Metric metric) {
-  static const MetricFormat kBandwidth = {"bw", "bw", "Gbit/s", 1, "off"};
-  static const MetricFormat kLatency = {"lat", "64 B write latency", "us", 2, "above"};
-  return metric == Metric::Bandwidth ? kBandwidth : kLatency;
-}
-
-static const char* metricName(Metric metric) {
-  return metricFormat(metric).name;
-}
-
 struct LocalInfo {
   int deviceCount; // distinct devices this rank's channels use; only `device` is measured
   int port; // physical port of `device`, from the plugin's properties
@@ -109,7 +84,7 @@ static bool isSafeShellArgument(const char* name, size_t size) {
   return strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == length;
 }
 
-struct RankMeasurements {
+struct RankBandwidth {
   double direct;
   double cross;
 };
@@ -359,10 +334,10 @@ static void discoverLocal(ncclComm* comm, LocalInfo* local) {
   local->port = properties.port;
 }
 
-// Builds the perftest command line; the client form appends the server hostname (the connect
+// Builds the ib_write_bw command line; the client form appends the server hostname (the connect
 // target). Returns false on unsafe names or truncation.
 static bool buildCommand(char* out, int outSize, bool server, const LocalInfo& local, const LocalInfo& serverInfo,
-                         bool cudaEnabled, bool dmabufEnabled, int cudaDev, int port, int qps, Metric metric) {
+                         bool cudaEnabled, bool dmabufEnabled, int cudaDev, int port, int qps) {
   if (!isSafeShellArgument(local.device, sizeof(local.device)) ||
       (!server && !isSafeShellArgument(serverInfo.hostname, sizeof(serverInfo.hostname))))
     return false;
@@ -370,15 +345,8 @@ static bool buildCommand(char* out, int outSize, bool server, const LocalInfo& l
   if (cudaEnabled) {
     snprintf(cuda, sizeof(cuda), " " IB_BW_GPU_FLAG "=%d%s", cudaDev, dmabufEnabled ? " " IB_BW_GPU_DMABUF_FLAG : "");
   }
-  int n;
-  if (metric == Metric::Latency) {
-    // One ping-pong stream in host memory, also on systems with GPU-enabled perftest.
-    n = snprintf(out, outSize, "ib_write_lat -d %s -i %d -s %d -p %d -n %d", local.device, local.port,
-                 IB_LAT_PAYLOAD_BYTES, port, IB_WRITE_ITERS);
-  } else {
-    n = snprintf(out, outSize, "ib_write_bw -d %s -i %d -s %d --report_gbits -q %d -p %d -n %d%s", local.device,
-                 local.port, IB_BW_PAYLOAD_BYTES, qps, port, IB_WRITE_ITERS, cuda);
-  }
+  int n = snprintf(out, outSize, "ib_write_bw -d %s -i %d -s %d --report_gbits -q %d -p %d -n %d%s", local.device,
+                   local.port, IB_BW_PAYLOAD_BYTES, qps, port, IB_BW_ITERS, cuda);
   if (!server && n > 0 && n < outSize) {
     n += snprintf(out + n, outSize - n, " %s", serverInfo.hostname);
   }
@@ -396,34 +364,11 @@ static bool parseBandwidth(const char* output, double& average) {
   return false;
 }
 
-// perftest prints bytes, iterations, min, max and typical (median) one-way latency in us.
-static bool parseLatency(const char* output, double& typical) {
-  for (const char* line = output; line != nullptr && *line != '\0';) {
-    const char* end = strchr(line, '\n');
-    // Parse one line at a time, since sscanf would read the numbers of a short row from the next line.
-    char row[256];
-    size_t length = end ? static_cast<size_t>(end - line) : strlen(line);
-    if (length >= sizeof(row)) length = sizeof(row) - 1;
-    memcpy(row, line, length);
-    row[length] = '\0';
-    unsigned bytes, iterations;
-    double minimum, maximum, median;
-    if (sscanf(row, "%u %u %lf %lf %lf", &bytes, &iterations, &minimum, &maximum, &median) == 5 &&
-        bytes == IB_LAT_PAYLOAD_BYTES && iterations == IB_WRITE_ITERS && isfinite(minimum) && isfinite(maximum) &&
-        isfinite(median) && minimum >= 0 && median >= minimum && median <= maximum && median > 0) {
-      typical = median;
-      return true;
-    }
-    line = end ? end + 1 : nullptr;
-  }
-  return false;
-}
-
-static int computeStats(const RankMeasurements* measurements, int nRanks, bool cross, double* sorted, double& minimum,
-                        double& median, double& maximum) {
+static int computeBandwidthStats(const RankBandwidth* bandwidth, int nRanks, bool cross, double* sorted,
+                                 double& minimum, double& median, double& maximum) {
   int measuredRanks = 0;
   for (int rank = 0; rank < nRanks; rank++) {
-    double value = cross ? measurements[rank].cross : measurements[rank].direct;
+    double value = cross ? bandwidth[rank].cross : bandwidth[rank].direct;
     if (value >= 0) sorted[measuredRanks++] = value;
   }
   if (measuredRanks == 0) return 0;
@@ -448,15 +393,15 @@ static bool allRanksOk(ncclComm* comm, bool* votes, bool localOk, bool& transpor
 }
 
 // Echoes the client's measurement to the server, so both endpoints hold the client-measured value.
-static bool syncPair(ncclComm* comm, bool isServer, int peer, double& sample, bool discardSample) {
+static bool syncPair(ncclComm* comm, bool isServer, int peer, double& bandwidth, bool discard = false) {
   bool ok;
   if (!isServer) {
-    ok = bootstrapSend(comm->bootstrap, peer, IB_BW_PAIR_SYNC_TAG, &sample, sizeof(sample)) == ncclSuccess;
-    ok = ok && bootstrapRecv(comm->bootstrap, peer, IB_BW_PAIR_SYNC_TAG, &sample, sizeof(sample)) == ncclSuccess;
+    ok = bootstrapSend(comm->bootstrap, peer, IB_BW_PAIR_SYNC_TAG, &bandwidth, sizeof(bandwidth)) == ncclSuccess;
+    ok = ok && bootstrapRecv(comm->bootstrap, peer, IB_BW_PAIR_SYNC_TAG, &bandwidth, sizeof(bandwidth)) == ncclSuccess;
   } else {
-    ok = bootstrapRecv(comm->bootstrap, peer, IB_BW_PAIR_SYNC_TAG, &sample, sizeof(sample)) == ncclSuccess;
-    if (discardSample) sample = -1;
-    ok = ok && bootstrapSend(comm->bootstrap, peer, IB_BW_PAIR_SYNC_TAG, &sample, sizeof(sample)) == ncclSuccess;
+    ok = bootstrapRecv(comm->bootstrap, peer, IB_BW_PAIR_SYNC_TAG, &bandwidth, sizeof(bandwidth)) == ncclSuccess;
+    if (discard) bandwidth = -1; // [RCCL] the server side failed, so the pair has no measurement
+    ok = ok && bootstrapSend(comm->bootstrap, peer, IB_BW_PAIR_SYNC_TAG, &bandwidth, sizeof(bandwidth)) == ncclSuccess;
   }
   return ok;
 }
@@ -466,34 +411,29 @@ static bool bandwidthOutlier(double value, double median) {
   return value < 0.7 * median || value > 1.3 * median;
 }
 
-static void reportStats(const ncclComm* comm, const LocalInfo* rankInfo, const RankMeasurements* measurements,
-                        double* sorted, bool cross, bool complete, Metric metric) {
+static void reportBandwidthStats(const ncclComm* comm, const LocalInfo* rankInfo, const RankBandwidth* bandwidth,
+                                 double* sorted, bool cross, bool complete) {
   if (comm->rank != 0) return;
   const char* mode = cross ? "cross-nic" : "same-nic";
-  const MetricFormat& format = metricFormat(metric);
-  const int precision = format.precision;
   double minimum = 0, median = 0, maximum = 0;
-  int measuredRanks = computeStats(measurements, comm->nRanks, cross, sorted, minimum, median, maximum);
+  int measuredRanks = computeBandwidthStats(bandwidth, comm->nRanks, cross, sorted, minimum, median, maximum);
   if (measuredRanks == 0) return;
-  auto outlier = [&](double value) {
-    return metric == Metric::Latency ? value > 1.3 * median : bandwidthOutlier(value, median);
-  };
-  DIAG_PRINT("NCCL DIAG [%s] net %s: %.*f/%.*f/%.*f %s min/median/max %s %s (across %d ranks) in comm 0x%lx",
-             !complete || outlier(minimum) || outlier(maximum) ? "INFO" : "OK", format.name, precision, minimum,
-             precision, median, precision, maximum, format.unit, mode, format.label, measuredRanks,
+  bool hasOutliers = bandwidthOutlier(minimum, median) || bandwidthOutlier(maximum, median);
+  DIAG_PRINT("NCCL DIAG [%s] net bw: %.1f/%.1f/%.1f Gbit/s min/median/max "
+             "%s bw (across %d ranks) in comm 0x%lx",
+             hasOutliers || !complete ? "INFO" : "OK", minimum, median, maximum, mode, measuredRanks,
              (unsigned long)comm->commHash);
   int outliers = 0;
   for (int rank = 0; rank < comm->nRanks; rank++) {
-    double value = cross ? measurements[rank].cross : measurements[rank].direct;
-    if (value < 0 || !outlier(value)) continue;
+    double value = cross ? bandwidth[rank].cross : bandwidth[rank].direct;
+    if (value < 0 || !bandwidthOutlier(value, median)) continue;
     if (++outliers > IB_BW_OUTLIER_REPORT_MAX) continue;
-    DIAG_PRINT("NCCL DIAG [INFO] net %s: %s rank %d (%s): %.*f %s, >30%% %s median %.*f %s in comm 0x%lx", format.name,
-               mode, rank, rankInfo[rank].hostname, precision, value, format.unit, format.deviation, precision, median,
-               format.unit, (unsigned long)comm->commHash);
+    DIAG_PRINT("NCCL DIAG [INFO] net bw: %s rank %d (%s): %.1f Gbit/s, >30%% off median %.1f Gbit/s in comm 0x%lx",
+               mode, rank, rankInfo[rank].hostname, value, median, (unsigned long)comm->commHash);
   }
   if (outliers > IB_BW_OUTLIER_REPORT_MAX)
-    DIAG_PRINT("NCCL DIAG [INFO] net %s: %s: %d more ranks >30%% %s median in comm 0x%lx", format.name, mode,
-               outliers - IB_BW_OUTLIER_REPORT_MAX, format.deviation, (unsigned long)comm->commHash);
+    DIAG_PRINT("NCCL DIAG [INFO] net bw: %s: %d more ranks >30%% off median in comm 0x%lx", mode,
+               outliers - IB_BW_OUTLIER_REPORT_MAX, (unsigned long)comm->commHash);
 }
 
 // The server sends its client one status byte: 1 when the tool announces its listen socket, 0 if
@@ -513,21 +453,23 @@ static void serverListenLine(const char* line, void* opaque) {
   (void)bootstrapSend(ctx->comm->bootstrap, ctx->clientRank, IB_BW_SERVER_READY_TAG, &ready, sizeof(ready));
 }
 
-// Returns client-measured Gbit/s or microseconds (identical on both endpoints, see syncPair),
+// Returns the client-measured bandwidth in Gbit/s (identical on both endpoints, see syncPair),
 // or -1 when the pair produced no measurement.
+// [RCCL] With `latency`, runs ib_write_lat and returns its one-way latency in us instead.
 static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank, int clientRank, bool cross,
-                      Metric metric, int toolTimeout) {
+                      bool latency = false) {
+  const char* metric = latency ? "lat" : "bw"; // [RCCL]
   bool isServer = comm->rank == serverRank;
   int peer = isServer ? clientRank : serverRank;
   const LocalInfo& serverInfo = rankInfo[serverRank];
   const LocalInfo& clientInfo = rankInfo[clientRank];
 
-  bool cudaEnabled = metric == Metric::Bandwidth && serverInfo.cuda && clientInfo.cuda;
+  bool cudaEnabled = !latency && serverInfo.cuda && clientInfo.cuda;
   bool dmabufEnabled = cudaEnabled && serverInfo.dmabuf && clientInfo.dmabuf;
 
   const LocalInfo& local = rankInfo[comm->rank];
   int port = benchmarkPort(comm, comm->peerInfo[serverRank].nvmlDev);
-  const int64_t qps = metric == Metric::Bandwidth ? qpsPerConnection(comm) : 1;
+  const int64_t qps = qpsPerConnection(comm);
   if (qps < 1 || qps > INT_MAX) {
     DIAG_PRINT("NCCL DIAG [INFO] net bw: invalid qps parameter=%ld in comm 0x%lx", (long)qps,
                (unsigned long)comm->commHash);
@@ -536,15 +478,17 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
   char command[IB_BW_COMMAND_BYTES] = "";
   const char* detail = nullptr;
   double sample = -1;
-  if (!buildCommand(command, sizeof(command), isServer, local, serverInfo, cudaEnabled, dmabufEnabled, comm->cudaDev,
-                    port, (int)qps, metric)) {
+  if (latency ? !rcclIbWriteLatCommand(command, sizeof(command), isServer, local.device, local.port, port,
+                                       serverInfo.hostname) :
+                !buildCommand(command, sizeof(command), isServer, local, serverInfo, cudaEnabled, dmabufEnabled,
+                              comm->cudaDev, port, (int)qps)) {
     detail = "cannot build command";
   }
 
   if (isServer) {
     ServerReadyCtx ready = {comm, clientRank, false};
     if (detail == nullptr)
-      detail = toolFailure(ncclDiagChildRunStream(command, toolTimeout, nullptr, 0, serverListenLine, &ready));
+      detail = toolFailure(ncclDiagChildRunStream(command, IB_BW_TIMEOUT_SEC, nullptr, 0, serverListenLine, &ready));
     if (!ready.sent) { // command build failed, or the tool ended without announcing its socket
       bool serverUp = false;
       (void)bootstrapSend(comm->bootstrap, clientRank, IB_BW_SERVER_READY_TAG, &serverUp, sizeof(serverUp));
@@ -552,8 +496,8 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
     if (detail != nullptr) {
       DIAG_PRINT("NCCL DIAG [INFO] net %s: mode=%s server_rank=%d server_host=%s server_device=%s client_rank=%d "
                  "client_host=%s client_device=%s %s in comm 0x%lx",
-                 metricName(metric), cross ? "cross" : "same", serverRank, serverInfo.hostname, serverInfo.device,
-                 clientRank, clientInfo.hostname, clientInfo.device, detail, (unsigned long)comm->commHash);
+                 metric, cross ? "cross" : "same", serverRank, serverInfo.hostname, serverInfo.device, clientRank,
+                 clientInfo.hostname, clientInfo.device, detail, (unsigned long)comm->commHash);
     }
   } else {
     char output[IB_BW_TOOL_OUTPUT_BYTES];
@@ -566,59 +510,58 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
       detail = "server did not start";
     }
     if (detail == nullptr)
-      detail = toolFailure(ncclDiagChildRun(command, toolTimeout, output, IB_BW_TOOL_OUTPUT_BYTES));
-    if (detail == nullptr) {
-      double value;
-      bool parsed = metric == Metric::Bandwidth ? parseBandwidth(output, value) : parseLatency(output, value);
-      if (parsed) sample = value;
-      else detail = metric == Metric::Bandwidth ? "no bandwidth data" : "no 64 B write latency data";
+      detail = toolFailure(ncclDiagChildRun(command, IB_BW_TIMEOUT_SEC, output, IB_BW_TOOL_OUTPUT_BYTES));
+    double average = 0;
+    if (detail == nullptr && !(latency ? rcclIbWriteLatParse(output, average) : parseBandwidth(output, average))) {
+      detail = latency ? "no 64 B write latency data" : "no bandwidth data";
     }
-    if (detail != nullptr) {
+    if (detail == nullptr) {
+      // Successful measurements only feed the per-rank aggregates reported on rank 0.
+      sample = average;
+    } else {
       DIAG_PRINT("NCCL DIAG [INFO] net %s: mode=%s server_rank=%d server_host=%s server_device=%s client_rank=%d "
                  "client_host=%s client_device=%s "
                  "memory=%s %s in comm 0x%lx",
-                 metricName(metric), cross ? "cross" : "same", serverRank, serverInfo.hostname, serverInfo.device,
-                 clientRank, clientInfo.hostname, clientInfo.device,
+                 metric, cross ? "cross" : "same", serverRank, serverInfo.hostname, serverInfo.device, clientRank,
+                 clientInfo.hostname, clientInfo.device,
                  cudaEnabled ? (dmabufEnabled ? IB_BW_GPU_MEMORY "+dmabuf" : IB_BW_GPU_MEMORY) : "host", detail,
                  (unsigned long)comm->commHash);
     }
   }
-  // A ping-pong latency needs both tools to finish, even if the client printed a result first.
-  if (!syncPair(comm, isServer, peer, sample, metric == Metric::Latency && detail != nullptr)) {
+  // [RCCL] A ping-pong latency needs both tools to finish, even if the client printed a result first.
+  if (!syncPair(comm, isServer, peer, sample, latency && detail != nullptr)) {
     DIAG_PRINT("NCCL DIAG [INFO] net %s: cannot exchange the measurement with rank %d in comm "
                "0x%lx",
-               metricName(metric), peer, (unsigned long)comm->commHash);
+               metric, peer, (unsigned long)comm->commHash);
     return -1;
   }
   return sample;
 }
 
-static uint64_t benchmarkDeadline() {
+// [RCCL] One budget for the bandwidth and the latency schedules.
+static uint64_t scheduleDeadline() {
   int64_t timeout = ncclParamDiagIbBwTimeout();
   if (timeout < 1) timeout = IB_BW_TIMEOUT_SEC;
-  uint64_t start = clockNano();
-  uint64_t seconds = std::min<uint64_t>(timeout, (UINT64_MAX - start) / 1000000000ULL);
-  return start + seconds * 1000000000ULL;
+  return clockNano() + (uint64_t)timeout * 1000000000ULL;
 }
 
 // Each phase opens with a vote that keeps phases in lockstep and stops all ranks together when the
 // allocated time runs out. Pair failures report locally; the return value is transport health only.
-static bool runSchedule(ncclComm* comm, const LocalInfo* rankInfo, bool* votes, bool useCrossNic,
-                        RankMeasurements& result, bool& allPairsRan, Metric metric, uint64_t deadlineNs) {
+static bool runSchedule(ncclComm* comm, const LocalInfo* rankInfo, bool* votes, bool useCrossNic, RankBandwidth& result,
+                        bool& allPairsRan, uint64_t deadlineNs, bool latency = false) {
   double directSum = 0, crossSum = 0;
   int directCount = 0, crossCount = 0;
   bool complete = true;
   result = {-1, -1};
   for (int phase = 0; phase < 2; phase++) {
     bool transportOk = true;
-    uint64_t now = clockNano();
-    bool beforeDeadline = allRanksOk(comm, votes, now < deadlineNs, transportOk);
+    bool beforeDeadline = allRanksOk(comm, votes, clockNano() < deadlineNs, transportOk);
     if (!transportOk) return false;
     if (!beforeDeadline) {
       if (comm->rank == 0) {
         DIAG_PRINT("NCCL DIAG [INFO] net %s: test unable to complete in allocated time; ran %d of %d test "
                    "phases in comm 0x%lx",
-                   metricName(metric), phase, 2, (unsigned long)comm->commHash);
+                   latency ? "lat" : "bw", phase, 2, (unsigned long)comm->commHash);
       }
       complete = false;
       break;
@@ -626,9 +569,7 @@ static bool runSchedule(ncclComm* comm, const LocalInfo* rankInfo, bool* votes, 
     bool cross = useCrossNic && phase == 0; // the cross rotation runs in phase 0, device-aligned in 1
     int serverRank, clientRank;
     if (!findPair(comm, rankInfo, phase, cross, serverRank, clientRank)) continue;
-    // Round up the remaining phase budget to whole seconds for the child watchdog.
-    int toolTimeout = (int)std::min<uint64_t>(1 + (deadlineNs - now - 1) / 1000000000ULL, IB_BW_TIMEOUT_SEC);
-    double sample = runPair(comm, rankInfo, serverRank, clientRank, cross, metric, toolTimeout);
+    double sample = runPair(comm, rankInfo, serverRank, clientRank, cross, latency);
     if (sample >= 0) {
       (cross ? crossSum : directSum) += sample;
       (cross ? crossCount : directCount)++;
@@ -651,20 +592,41 @@ static bool commUsesCrossNic(const ncclComm* comm) {
   return false;
 }
 
+// [RCCL] Measures 64 B write latency on the bandwidth pairs, in what is left of the budget, and reports it on
+// rank 0. `scratch` holds the gathered per-rank latencies. False on a bootstrap failure.
+static bool runLatency(ncclComm* comm, const LocalInfo* rankInfo, bool* votes, bool useCrossNic, RankBandwidth* scratch,
+                       uint64_t deadlineNs) {
+  bool allPairsRan = true;
+  if (!runSchedule(comm, rankInfo, votes, useCrossNic, scratch[comm->rank], allPairsRan, deadlineNs,
+                   /*latency=*/true)) {
+    return false;
+  }
+  if (bootstrapAllGather(comm->bootstrap, scratch, sizeof(RankBandwidth)) != ncclSuccess) return false;
+  std::vector<rcclIbWriteLatRank> ranks(comm->nRanks);
+  for (int rank = 0; rank < comm->nRanks; rank++)
+    ranks[rank] = {rankInfo[rank].hostname, scratch[rank].direct, scratch[rank].cross};
+  rcclIbWriteLatReport(comm, ranks.data(), /*cross=*/false, allPairsRan);
+  if (useCrossNic) rcclIbWriteLatReport(comm, ranks.data(), /*cross=*/true, allPairsRan);
+  return true;
+}
+
 } // namespace
 
 void ncclDiagRunIbWriteBw(ncclComm* comm) {
   if (comm == nullptr || comm->peerInfo == nullptr || comm->nodeRanks == nullptr || comm->nRanks <= 0) return;
   LocalInfo* rankInfo = nullptr;
   bool* votes = nullptr;
-  RankMeasurements* allMeasurements = nullptr;
-  double* sorted = nullptr;
+  RankBandwidth* allBandwidth = nullptr;
+  double* sortedBandwidth = nullptr;
   bool useCrossNic = false;
+  bool allPairsRan = true;
+  uint64_t deadlineNs = 0; // [RCCL]
 
   // Pre-collective allocations: a rank that cannot allocate its gather buffers cannot join any
   // exchange either way (same exposure as the p2p check's setupResults buffer).
   if (ncclCalloc(&rankInfo, comm->nRanks) != ncclSuccess || ncclCalloc(&votes, comm->nRanks) != ncclSuccess ||
-      ncclCalloc(&allMeasurements, comm->nRanks) != ncclSuccess || ncclCalloc(&sorted, comm->nRanks) != ncclSuccess) {
+      ncclCalloc(&allBandwidth, comm->nRanks) != ncclSuccess ||
+      ncclCalloc(&sortedBandwidth, comm->nRanks) != ncclSuccess) {
     DIAG_PRINT("NCCL DIAG [INFO] net bw: cannot allocate diagnostic state in comm 0x%lx",
                (unsigned long)comm->commHash);
     goto cleanup;
@@ -679,9 +641,8 @@ void ncclDiagRunIbWriteBw(ncclComm* comm) {
   for (int rank = 0; rank < comm->nRanks; rank++) {
     if (rankInfo[rank].setupFailed) {
       if (comm->rank == 0)
-        DIAG_PRINT(
-          "NCCL DIAG [INFO] net bw: setup failed on rank %d; skipping bandwidth and 64 B write latency in comm 0x%lx",
-          rank, (unsigned long)comm->commHash);
+        DIAG_PRINT("NCCL DIAG [INFO] net bw: setup failed on rank %d in comm 0x%lx", rank,
+                   (unsigned long)comm->commHash);
       goto cleanup;
     }
     // Validate received strings before comparisons, logging, or command construction.
@@ -721,22 +682,20 @@ void ncclDiagRunIbWriteBw(ncclComm* comm) {
 
   // Pairings are a pure function of the gathered rankInfo, so all ranks stay in lockstep.
   useCrossNic = commUsesCrossNic(comm);
-  {
-    uint64_t deadline = benchmarkDeadline();
-    for (Metric metric : {Metric::Bandwidth, Metric::Latency}) {
-      bool complete;
-      if (!runSchedule(comm, rankInfo, votes, useCrossNic, allMeasurements[comm->rank], complete, metric, deadline))
-        goto bootstrapError;
-      if (bootstrapAllGather(comm->bootstrap, allMeasurements, sizeof(RankMeasurements)) != ncclSuccess)
-        goto bootstrapError;
-      reportStats(comm, rankInfo, allMeasurements, sorted, false, complete, metric);
-      if (useCrossNic) reportStats(comm, rankInfo, allMeasurements, sorted, true, complete, metric);
-    }
+  deadlineNs = scheduleDeadline();
+  if (!runSchedule(comm, rankInfo, votes, useCrossNic, allBandwidth[comm->rank], allPairsRan, deadlineNs)) {
+    goto bootstrapError;
   }
 
+  // The summary allgather is also the closing synchronization point.
+  if (bootstrapAllGather(comm->bootstrap, allBandwidth, sizeof(RankBandwidth)) != ncclSuccess) goto bootstrapError;
+  reportBandwidthStats(comm, rankInfo, allBandwidth, sortedBandwidth, /*cross=*/false, allPairsRan);
+  if (useCrossNic) reportBandwidthStats(comm, rankInfo, allBandwidth, sortedBandwidth, /*cross=*/true, allPairsRan);
+  if (!runLatency(comm, rankInfo, votes, useCrossNic, allBandwidth, deadlineNs)) goto bootstrapError; // [RCCL]
+
 cleanup:
-  free(sorted);
-  free(allMeasurements);
+  free(sortedBandwidth);
+  free(allBandwidth);
   free(votes);
   free(rankInfo);
   // Observational check: findings were already reported via DIAG_PRINT; nothing is returned.

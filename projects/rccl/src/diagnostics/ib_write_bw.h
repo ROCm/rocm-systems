@@ -12,7 +12,7 @@
 
 struct ncclComm;
 
-// Runs the active RDMA write bandwidth and latency measurements. The check is purely observational: all findings and
+// Runs the active ib_write_bw diagnostic. The check is purely observational: all findings and
 // failures are reported via DIAG_PRINT and nothing is returned, so it can never fail communicator
 // initialization.
 void ncclDiagRunIbWriteBw(struct ncclComm* comm);

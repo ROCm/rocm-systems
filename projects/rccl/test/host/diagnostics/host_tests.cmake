@@ -3,6 +3,7 @@
 # ---------------------------------------------------------------------------
 set(_MICRO_DIAGNOSTICS_DEFS
   DIAG_IB_WRITE_BW_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/ib_write_bw.cc"
+  DIAG_IB_WRITE_LAT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/rccl_ib_write_lat.cc"
   DIAG_P2P_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/p2p.cc"
   DIAG_P2P_DEVICE_CU_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/device/p2p.cu.cpp")
 

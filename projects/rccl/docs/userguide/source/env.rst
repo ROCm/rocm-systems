@@ -2372,14 +2372,10 @@ NCCL_DIAGNOSTICS_IB_BW_TIMEOUT
 ------------------------------
 (since 2.32)
 
-Shared time budget, in seconds, for the RDMA bandwidth and 64-byte latency phases
-at communicator initialization with ``NCCL_RUN_DIAGNOSTICS=1``. Bandwidth runs first.
-After device discovery (the bandwidth capability probe has its own five-second
-watchdog), all ranks check this budget before each phase. A started perftest process
-gets at most five seconds or the remaining phase budget rounded up to a whole second,
-whichever is shorter. Bootstrap synchronization and process cleanup are outside this
-tool budget. The measurements run only for multi-host communicators using the network
-transport. A missing result is informational.
+Time limit, in seconds, for the network bandwidth and 64-byte RDMA write latency checks that ``NCCL_RUN_DIAGNOSTICS=1``
+runs at communicator initialization. Both checks share this limit, and bandwidth runs first. All ranks check the limit
+before each test phase; a phase that has started runs to the end, with up to five seconds for each perftest process. The
+checks only run when the communicator spans at least two nodes over the network transport.
 
 Values accepted
 ^^^^^^^^^^^^^^^
@@ -2410,7 +2406,7 @@ NCCL_RUN_DIAGNOSTICS
 
 Run the active diagnostics synchronously during communicator initialization, before the application can issue operations
 on the communicator. Active diagnostics exercise the actual communication paths between GPUs (e.g., the P2P check and,
-across hosts, the RDMA bandwidth and latency checks) and report the results in ``NCCL DIAG`` lines on the standard output of the
+across hosts, the network bandwidth and latency checks) and report the results in ``NCCL DIAG`` lines on the standard output of the
 process hosting rank 0 of the communicator (see :doc:`troubleshooting/diagnostics`). Diagnostics are informational only
 and never abort initialization. They add to initialization time. This variable is independent of
 :ref:`env_NCCL_RUN_RAS_DIAGNOSTICS`; set both to 1 to run both levels.
