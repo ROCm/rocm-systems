@@ -186,6 +186,8 @@ private:
             std::ignore = m_monitor.run_once();
             wait_cv.wait_for(wait_lock, stop, k_monitor_period, [] { return false; });
         }
+        // Reports the exits that happened after the last scan.
+        std::ignore = m_monitor->run_once();
     }
 
     services::threads::thread_monitor<backends::procfs::task_backend> m_monitor{

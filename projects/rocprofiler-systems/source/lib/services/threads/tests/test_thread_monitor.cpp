@@ -70,7 +70,8 @@ TEST(thread_monitor, started_threads_are_classified_by_the_list)
     EXPECT_EQ(events[1].name, "app");
 }
 
-TEST(thread_monitor, exited_thread_is_classified_before_it_is_pruned)
+// Internal threads remove themselves from the list before the monitor sees them exit.
+TEST(thread_monitor, exited_internal_thread_keeps_its_origin_and_name)
 {
     const backend_reset_guard         guard;
     internal_thread_list              list;
@@ -80,15 +81,71 @@ TEST(thread_monitor, exited_thread_is_classified_before_it_is_pruned)
     list_both();
     ASSERT_EQ(monitor.run_once().size(), 2U);
 
+    list.remove(k_tid_internal);
     mock_task_backend::listing = std::vector<pid_type>{ k_tid_application };
-    const auto events          = monitor.run_once();
+    mock_task_backend::names.erase(k_tid_internal);
+    const auto events = monitor.run_once();
 
     ASSERT_EQ(events.size(), 1U);
     EXPECT_EQ(events[0].tid, k_tid_internal);
     EXPECT_EQ(events[0].origin, thread_origin::internal);
     EXPECT_FALSE(events[0].started);
-    EXPECT_TRUE(events[0].name.empty());
+    EXPECT_EQ(events[0].name, "prof");
     EXPECT_FALSE(list.contains(k_tid_internal));
+}
+
+TEST(thread_monitor, exited_application_thread_keeps_its_origin_and_name)
+{
+    const backend_reset_guard         guard;
+    internal_thread_list              list;
+    thread_monitor<mock_task_backend> monitor{ list };
+
+    list_both();
+    ASSERT_EQ(monitor.run_once().size(), 2U);
+
+    // Listed by an internal thread after the start, so only the start-time origin
+    // can still say application.
+    list.add(k_tid_application);
+    mock_task_backend::listing = std::vector<pid_type>{ k_tid_internal };
+    mock_task_backend::names.erase(k_tid_application);
+    const auto events = monitor.run_once();
+
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].tid, k_tid_application);
+    EXPECT_EQ(events[0].origin, thread_origin::application);
+    EXPECT_FALSE(events[0].started);
+    EXPECT_EQ(events[0].name, "app");
+}
+
+TEST(thread_monitor, recycled_tid_reports_the_old_exit_then_the_new_start)
+{
+    const backend_reset_guard         guard;
+    internal_thread_list              list;
+    thread_monitor<mock_task_backend> monitor{ list };
+
+    list.add(k_tid_internal);
+    list_both();
+    ASSERT_EQ(monitor.run_once().size(), 2U);
+
+    list.remove(k_tid_internal);
+    mock_task_backend::start_ticks[k_tid_internal] = k_ticks_internal + 1;
+    mock_task_backend::names[k_tid_internal]       = "reused";
+    const auto events                              = monitor.run_once();
+
+    ASSERT_EQ(events.size(), 2U);
+    EXPECT_FALSE(events[0].started);
+    EXPECT_EQ(events[0].origin, thread_origin::internal);
+    EXPECT_EQ(events[0].name, "prof");
+    EXPECT_TRUE(events[1].started);
+    EXPECT_EQ(events[1].origin, thread_origin::application);
+    EXPECT_EQ(events[1].name, "reused");
+
+    mock_task_backend::listing = std::vector<pid_type>{ k_tid_application };
+    const auto exits           = monitor.run_once();
+
+    ASSERT_EQ(exits.size(), 1U);
+    EXPECT_EQ(exits[0].origin, thread_origin::application);
+    EXPECT_EQ(exits[0].name, "reused");
 }
 
 TEST(thread_monitor, failed_listing_yields_no_events_and_prunes_nothing)

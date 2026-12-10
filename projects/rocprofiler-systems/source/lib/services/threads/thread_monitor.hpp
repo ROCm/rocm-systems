@@ -8,6 +8,9 @@
 #include "services/threads/thread_observer_interface.hpp"
 #include "services/threads/thread_watcher.hpp"
 
+#include <fmt/format.h>
+
+#include <map>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -24,7 +27,8 @@ enum class thread_origin
     application,
 };
 
-/// One reported change of a thread. `name` is empty for exited threads.
+/// One reported change of a thread. `origin` and `name` of an exited thread are the
+/// ones recorded when it started.
 struct thread_event
 {
     pid_type      tid;
@@ -74,12 +78,25 @@ public:
 
     void on_thread_started(const thread_entry& entry) override
     {
-        record(entry.tid, true, TaskBackend::read_comm(entry.tid));
+        const auto origin = m_list->contains(entry.tid) ? thread_origin::internal
+                                                        : thread_origin::application;
+        auto       name   = TaskBackend::read_comm(entry.tid);
+        report(entry.tid, true, origin, name);
+        m_started[entry.tid] = { .origin = origin, .name = std::move(name) };
     }
 
     void on_thread_exited(const thread_entry& entry) override
     {
-        record(entry.tid, false, {});
+        // The watcher reports an exit only for a thread it reported as started, and the
+        // internal list has already dropped the thread by now.
+        const auto found = m_started.find(entry.tid);
+        if(found == m_started.end())
+        {
+            throw std::logic_error(
+                fmt::format("thread {} exited without a recorded start", entry.tid));
+        }
+        report(entry.tid, false, found->second.origin, found->second.name);
+        m_started.erase(found);
     }
 
     void on_scan_complete(std::span<const pid_type> live_tids) override
@@ -98,21 +115,24 @@ private:
         }
     }
 
-    void record(pid_type tid, bool started, std::string name)
+    struct started_thread
     {
-        const auto origin =
-            m_list->contains(tid) ? thread_origin::internal : thread_origin::application;
+        thread_origin origin;
+        std::string   name;
+    };
+
+    void report(pid_type tid, bool started, thread_origin origin, const std::string& name)
+    {
         LOG_WARNING("Thread {} '{}' {} {}", tid, name, to_string(origin),
                     started ? "started" : "exited");
-        m_events.push_back({ .tid     = tid,
-                             .origin  = origin,
-                             .started = started,
-                             .name    = std::move(name) });
+        m_events.push_back(
+            { .tid = tid, .origin = origin, .started = started, .name = name });
     }
 
-    internal_thread_list*       m_list;
-    thread_watcher<TaskBackend> m_watcher;
-    std::vector<thread_event>   m_events;
-    bool                        m_listing_failed = false;
+    internal_thread_list*              m_list;
+    thread_watcher<TaskBackend>        m_watcher;
+    std::vector<thread_event>          m_events;
+    std::map<pid_type, started_thread> m_started;
+    bool                               m_listing_failed = false;
 };
 }  // namespace rocprofsys::services::threads
