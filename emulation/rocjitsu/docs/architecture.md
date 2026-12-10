@@ -170,7 +170,12 @@ An external driver follows these rules.
 
 1. Bind one wakeup with `bind_issue_driver()` before engine attachment. On
    wakeup, schedule a future clock edge on the owning partition. The scheduler
-   preserves that binding across worker-pool changes.
+   preserves that binding across worker-pool changes. Pass the driver's clock
+   domain to count shader cycles on its edges, including idle intervals.
+   The domain must outlive the CU. Restored time contributes a fixed cycle
+   offset, so adjacent issue edges stay one cycle apart. Issue delays still
+   use local CU steps. A checkpoint cannot preserve the clock binding and
+   a save request fails before opening the file.
 2. A workgroup is published after all waves are initialized. To delay launch,
    override `holds_placed_waves()` and record slot generations during
    `workgroup_placed()`. Delayed events call `launch_wave()` with the saved

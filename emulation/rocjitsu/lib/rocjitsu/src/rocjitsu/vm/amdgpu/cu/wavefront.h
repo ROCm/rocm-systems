@@ -444,6 +444,8 @@ public:
   /// @brief Read nanoseconds from the selected realtime clock.
   uint64_t realtime_timestamp() const;
   uint64_t shader_cycles() const;
+  /// S_GET_SHADER_CYCLES_U64 uses simulation ticks when no issue clock is bound.
+  uint64_t shader_cycles_or_global_time() const;
   /// Read the fixed-frequency SMEM clock in units of 1 / frequency_mhz microseconds.
   uint64_t realtime_clock() const;
   /// @brief Bind wave errors to the PM4 submission that launched this wave.
@@ -1080,9 +1082,8 @@ public:
     }
   }
 
-  void delay_nop_issue(uint32_t extra_cycles) {
-    nop_ready_cycle_ = shader_cycles() + extra_cycles + 1;
-  }
+  /// Delay issue against the CU's local step count.
+  void delay_nop_issue(uint32_t extra_cycles);
 
   void begin_instruction_clause(uint32_t control) {
     clause_remaining_ = (control & 63u) + 1;

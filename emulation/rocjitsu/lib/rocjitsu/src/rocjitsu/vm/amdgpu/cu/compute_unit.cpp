@@ -112,8 +112,22 @@ simdojo::Tick InstructionComputeUnitView::simulation_tick() const {
   return sim ? sim->global_time() : 0;
 }
 
+uint64_t ComputeUnitCore::shader_cycles() const {
+  if (!issue_clock_ || !engine() || !engine()->is_created()) {
+    return cycle_count();
+  }
+  // The restored duration contributes a fixed number of cycles. Rounding
+  // the sum of the two tick counts can map adjacent edges to one cycle.
+  const uint64_t origin = issue_clock_->latency_cycles(model_realtime_origin_);
+  const uint64_t edge = issue_clock_->cycle_at_or_after(current_tick());
+  return edge > simdojo::kMaxCycle - origin ? simdojo::kMaxCycle : origin + edge;
+}
+
 uint64_t ComputeUnitCore::model_realtime_timestamp() const {
   const auto *sim = engine();
+  if (issue_clock_ && sim && sim->is_created()) {
+    return simdojo::add_ticks(model_realtime_origin_, current_tick());
+  }
   return model_realtime_origin_ + (sim ? sim->global_time() : 0);
 }
 
@@ -957,6 +971,16 @@ util::Result ComputeUnitCore::bind_issue_driver(std::function<void()> wake,
   driver_ = Driver::External;
   on_pool_ready_ = std::move(wake);
   return util::Result::success();
+}
+
+util::Result ComputeUnitCore::bind_issue_driver(const simdojo::ClockDomain &clock,
+                                                std::function<void()> wake,
+                                                util::DiagnosticEmitter emit_error) {
+  const auto result = bind_issue_driver(std::move(wake), emit_error);
+  if (result.succeeded()) {
+    issue_clock_ = &clock;
+  }
+  return result;
 }
 
 void ComputeUnitCore::commit_workgroup(const PlacedWorkgroup &group, Launch launch) {
