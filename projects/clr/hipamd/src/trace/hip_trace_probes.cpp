@@ -16348,6 +16348,154 @@ hipError_t probe_HipDispatchTable_hipGraphNodeGetParams(hipGraphNode_t node, hip
     return rocm_trace_result;
 }
 
+void exit_HipDispatchTable_hipGraphAddDependencies_v2(bool rocm_trace_exception, hipError_t rocm_trace_result) {
+    TraceLoggingWrite(rocm_hip, "hipGraphAddDependencies_v2_exit",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_STOP),
+            TraceLoggingUInt32(static_cast<uint32_t>(rocm_trace_result), "result"),
+            TraceLoggingBoolean(static_cast<uint8_t>(rocm_trace_exception), "exception"));
+}
+
+hipError_t probe_HipDispatchTable_hipGraphAddDependencies_v2(hipGraph_t graph, const hipGraphNode_t * from, const hipGraphNode_t * to, const hipGraphEdgeData * edgeData, size_t numDependencies) {
+    TraceLoggingWrite(rocm_hip, "hipGraphAddDependencies_v2_enter",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_START),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(graph) : static_cast<const void*>(nullptr)), "graph"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(from) : static_cast<const void*>(nullptr)), "from"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(to) : static_cast<const void*>(nullptr)), "to"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(edgeData) : static_cast<const void*>(nullptr)), "edgeData"),
+            TraceLoggingUInt64((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? static_cast<uint64_t>(numDependencies) : uint64_t{}), "numDependencies"));
+    hipError_t rocm_trace_result{};
+    try {
+        rocm_trace_result = saved_HipDispatchTable.hipGraphAddDependencies_v2_fn(graph, from, to, edgeData, numDependencies);
+    } catch (...) {
+        exit_HipDispatchTable_hipGraphAddDependencies_v2(true, rocm_trace_result);
+        throw;
+    }
+    exit_HipDispatchTable_hipGraphAddDependencies_v2(false, rocm_trace_result);
+    return rocm_trace_result;
+}
+
+void exit_HipDispatchTable_hipGraphRemoveDependencies_v2(bool rocm_trace_exception, hipError_t rocm_trace_result) {
+    TraceLoggingWrite(rocm_hip, "hipGraphRemoveDependencies_v2_exit",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_STOP),
+            TraceLoggingUInt32(static_cast<uint32_t>(rocm_trace_result), "result"),
+            TraceLoggingBoolean(static_cast<uint8_t>(rocm_trace_exception), "exception"));
+}
+
+hipError_t probe_HipDispatchTable_hipGraphRemoveDependencies_v2(hipGraph_t graph, const hipGraphNode_t * from, const hipGraphNode_t * to, const hipGraphEdgeData * edgeData, size_t numDependencies) {
+    TraceLoggingWrite(rocm_hip, "hipGraphRemoveDependencies_v2_enter",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_START),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(graph) : static_cast<const void*>(nullptr)), "graph"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(from) : static_cast<const void*>(nullptr)), "from"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(to) : static_cast<const void*>(nullptr)), "to"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(edgeData) : static_cast<const void*>(nullptr)), "edgeData"),
+            TraceLoggingUInt64((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? static_cast<uint64_t>(numDependencies) : uint64_t{}), "numDependencies"));
+    hipError_t rocm_trace_result{};
+    try {
+        rocm_trace_result = saved_HipDispatchTable.hipGraphRemoveDependencies_v2_fn(graph, from, to, edgeData, numDependencies);
+    } catch (...) {
+        exit_HipDispatchTable_hipGraphRemoveDependencies_v2(true, rocm_trace_result);
+        throw;
+    }
+    exit_HipDispatchTable_hipGraphRemoveDependencies_v2(false, rocm_trace_result);
+    return rocm_trace_result;
+}
+
+void exit_HipDispatchTable_hipGraphGetEdges_v2(bool rocm_trace_exception, hipError_t rocm_trace_result) {
+    TraceLoggingWrite(rocm_hip, "hipGraphGetEdges_v2_exit",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_STOP),
+            TraceLoggingUInt32(static_cast<uint32_t>(rocm_trace_result), "result"),
+            TraceLoggingBoolean(static_cast<uint8_t>(rocm_trace_exception), "exception"));
+}
+
+hipError_t probe_HipDispatchTable_hipGraphGetEdges_v2(hipGraph_t graph, hipGraphNode_t * from, hipGraphNode_t * to, hipGraphEdgeData * edgeData, size_t * numEdges) {
+    TraceLoggingWrite(rocm_hip, "hipGraphGetEdges_v2_enter",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_START),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(graph) : static_cast<const void*>(nullptr)), "graph"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(from) : static_cast<const void*>(nullptr)), "from"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(to) : static_cast<const void*>(nullptr)), "to"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(edgeData) : static_cast<const void*>(nullptr)), "edgeData"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(numEdges) : static_cast<const void*>(nullptr)), "numEdges"));
+    hipError_t rocm_trace_result{};
+    try {
+        rocm_trace_result = saved_HipDispatchTable.hipGraphGetEdges_v2_fn(graph, from, to, edgeData, numEdges);
+    } catch (...) {
+        exit_HipDispatchTable_hipGraphGetEdges_v2(true, rocm_trace_result);
+        throw;
+    }
+    exit_HipDispatchTable_hipGraphGetEdges_v2(false, rocm_trace_result);
+    return rocm_trace_result;
+}
+
+void exit_HipDispatchTable_hipGraphNodeGetDependencies_v2(bool rocm_trace_exception, hipError_t rocm_trace_result) {
+    TraceLoggingWrite(rocm_hip, "hipGraphNodeGetDependencies_v2_exit",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_STOP),
+            TraceLoggingUInt32(static_cast<uint32_t>(rocm_trace_result), "result"),
+            TraceLoggingBoolean(static_cast<uint8_t>(rocm_trace_exception), "exception"));
+}
+
+hipError_t probe_HipDispatchTable_hipGraphNodeGetDependencies_v2(hipGraphNode_t node, hipGraphNode_t * pDependencies, hipGraphEdgeData * edgeData, size_t * pNumDependencies) {
+    TraceLoggingWrite(rocm_hip, "hipGraphNodeGetDependencies_v2_enter",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_START),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(node) : static_cast<const void*>(nullptr)), "node"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(pDependencies) : static_cast<const void*>(nullptr)), "pDependencies"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(edgeData) : static_cast<const void*>(nullptr)), "edgeData"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(pNumDependencies) : static_cast<const void*>(nullptr)), "pNumDependencies"));
+    hipError_t rocm_trace_result{};
+    try {
+        rocm_trace_result = saved_HipDispatchTable.hipGraphNodeGetDependencies_v2_fn(node, pDependencies, edgeData, pNumDependencies);
+    } catch (...) {
+        exit_HipDispatchTable_hipGraphNodeGetDependencies_v2(true, rocm_trace_result);
+        throw;
+    }
+    exit_HipDispatchTable_hipGraphNodeGetDependencies_v2(false, rocm_trace_result);
+    return rocm_trace_result;
+}
+
+void exit_HipDispatchTable_hipGraphNodeGetDependentNodes_v2(bool rocm_trace_exception, hipError_t rocm_trace_result) {
+    TraceLoggingWrite(rocm_hip, "hipGraphNodeGetDependentNodes_v2_exit",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_STOP),
+            TraceLoggingUInt32(static_cast<uint32_t>(rocm_trace_result), "result"),
+            TraceLoggingBoolean(static_cast<uint8_t>(rocm_trace_exception), "exception"));
+}
+
+hipError_t probe_HipDispatchTable_hipGraphNodeGetDependentNodes_v2(hipGraphNode_t node, hipGraphNode_t * pDependentNodes, hipGraphEdgeData * edgeData, size_t * pNumDependentNodes) {
+    TraceLoggingWrite(rocm_hip, "hipGraphNodeGetDependentNodes_v2_enter",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_START),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(node) : static_cast<const void*>(nullptr)), "node"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(pDependentNodes) : static_cast<const void*>(nullptr)), "pDependentNodes"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(edgeData) : static_cast<const void*>(nullptr)), "edgeData"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(pNumDependentNodes) : static_cast<const void*>(nullptr)), "pNumDependentNodes"));
+    hipError_t rocm_trace_result{};
+    try {
+        rocm_trace_result = saved_HipDispatchTable.hipGraphNodeGetDependentNodes_v2_fn(node, pDependentNodes, edgeData, pNumDependentNodes);
+    } catch (...) {
+        exit_HipDispatchTable_hipGraphNodeGetDependentNodes_v2(true, rocm_trace_result);
+        throw;
+    }
+    exit_HipDispatchTable_hipGraphNodeGetDependentNodes_v2(false, rocm_trace_result);
+    return rocm_trace_result;
+}
+
 HipCompilerDispatchTable saved_HipCompilerDispatchTable{};
 
 void exit_HipCompilerDispatchTable___hipPopCallConfiguration(bool rocm_trace_exception, hipError_t rocm_trace_result, dim3 * gridDim, dim3 * blockDim, size_t * sharedMem, hipStream_t * stream) {
@@ -19425,6 +19573,31 @@ void rocm_trace_install_HipDispatchTable(HipDispatchTable* table) {
         table->hipGraphNodeGetParams_fn != probe_HipDispatchTable_hipGraphNodeGetParams) {
         saved_HipDispatchTable.hipGraphNodeGetParams_fn = table->hipGraphNodeGetParams_fn;
         table->hipGraphNodeGetParams_fn = probe_HipDispatchTable_hipGraphNodeGetParams;
+    }
+    if (has_slot(limit, offsetof(HipDispatchTable, hipGraphAddDependencies_v2_fn)) && table->hipGraphAddDependencies_v2_fn != nullptr &&
+        table->hipGraphAddDependencies_v2_fn != probe_HipDispatchTable_hipGraphAddDependencies_v2) {
+        saved_HipDispatchTable.hipGraphAddDependencies_v2_fn = table->hipGraphAddDependencies_v2_fn;
+        table->hipGraphAddDependencies_v2_fn = probe_HipDispatchTable_hipGraphAddDependencies_v2;
+    }
+    if (has_slot(limit, offsetof(HipDispatchTable, hipGraphRemoveDependencies_v2_fn)) && table->hipGraphRemoveDependencies_v2_fn != nullptr &&
+        table->hipGraphRemoveDependencies_v2_fn != probe_HipDispatchTable_hipGraphRemoveDependencies_v2) {
+        saved_HipDispatchTable.hipGraphRemoveDependencies_v2_fn = table->hipGraphRemoveDependencies_v2_fn;
+        table->hipGraphRemoveDependencies_v2_fn = probe_HipDispatchTable_hipGraphRemoveDependencies_v2;
+    }
+    if (has_slot(limit, offsetof(HipDispatchTable, hipGraphGetEdges_v2_fn)) && table->hipGraphGetEdges_v2_fn != nullptr &&
+        table->hipGraphGetEdges_v2_fn != probe_HipDispatchTable_hipGraphGetEdges_v2) {
+        saved_HipDispatchTable.hipGraphGetEdges_v2_fn = table->hipGraphGetEdges_v2_fn;
+        table->hipGraphGetEdges_v2_fn = probe_HipDispatchTable_hipGraphGetEdges_v2;
+    }
+    if (has_slot(limit, offsetof(HipDispatchTable, hipGraphNodeGetDependencies_v2_fn)) && table->hipGraphNodeGetDependencies_v2_fn != nullptr &&
+        table->hipGraphNodeGetDependencies_v2_fn != probe_HipDispatchTable_hipGraphNodeGetDependencies_v2) {
+        saved_HipDispatchTable.hipGraphNodeGetDependencies_v2_fn = table->hipGraphNodeGetDependencies_v2_fn;
+        table->hipGraphNodeGetDependencies_v2_fn = probe_HipDispatchTable_hipGraphNodeGetDependencies_v2;
+    }
+    if (has_slot(limit, offsetof(HipDispatchTable, hipGraphNodeGetDependentNodes_v2_fn)) && table->hipGraphNodeGetDependentNodes_v2_fn != nullptr &&
+        table->hipGraphNodeGetDependentNodes_v2_fn != probe_HipDispatchTable_hipGraphNodeGetDependentNodes_v2) {
+        saved_HipDispatchTable.hipGraphNodeGetDependentNodes_v2_fn = table->hipGraphNodeGetDependentNodes_v2_fn;
+        table->hipGraphNodeGetDependentNodes_v2_fn = probe_HipDispatchTable_hipGraphNodeGetDependentNodes_v2;
     }
 }
 

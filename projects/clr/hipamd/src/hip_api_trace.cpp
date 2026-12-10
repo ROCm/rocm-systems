@@ -2402,7 +2402,7 @@ HIP_ENFORCE_ABI(HipDispatchTable, hipGraphNodeGetDependentNodes_v2_fn, 565);
 //  HIP_ENFORCE_ABI(<table>, <functor>, 8)
 //
 //  HIP_ENFORCE_ABI_VERSIONING(<table>, 9) <- 8 + 1 = 9
-HIP_ENFORCE_ABI_VERSIONING(HipDispatchTable, 565)
+HIP_ENFORCE_ABI_VERSIONING(HipDispatchTable, 566)
 
 static_assert(HIP_RUNTIME_API_TABLE_MAJOR_VERSION == 0 && HIP_RUNTIME_API_TABLE_STEP_VERSION == 47,
               "If you get this error, add new HIP_ENFORCE_ABI(...) code for the new function "
