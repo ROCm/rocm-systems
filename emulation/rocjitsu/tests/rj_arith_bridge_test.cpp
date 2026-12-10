@@ -7009,36 +7009,43 @@ TEST(ArithBridgeTest, Cdna3SdwaSelectionOmodMatchesVop3) {
       {false, 1, 0x100, 0x80800000, 0xbf800000, 0xc0000000},
       {false, 1, 0x1f0, 0x807fffff, 0x00800000, 0x807fffff},
   };
+  auto run = [](ArithmeticSemantics semantics, const Case &test, bool clamp) {
+    SCOPED_TRACE(::testing::Message()
+                 << int(semantics) << '/' << test.max << '/' << test.omod << '/' << std::hex
+                 << test.mode << '/' << test.a << '/' << clamp);
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna3, 64, {.semantics = semantics});
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    fixture.wave->set_mode_raw(test.mode);
+    fixture.wave->set_exec(~0ULL);
+    for (unsigned lane = 0; lane < 64; ++lane) {
+      fixture.cu->write_vgpr(fixture.base(), lane, test.a);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, test.b);
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, 0xdeadbeefU);
+    }
+    // src0=v0, DWORD selects, dst_unused=UNUSED_PRESERVE, OMOD in bits [15:14], CLAMP in bit 13.
+    const uint32_t sdwa = (6U << 24) | (6U << 16) | (test.omod << 14) | (uint32_t(clamp) << 13) |
+                          (2U << 11) | (6U << 8);
+    const auto encoded = std::array<uint32_t, 2>{
+        cdna3::build_vop2(test.max ? cdna3::kVMaxF32Vop2 : cdna3::kVMinF32Vop2,
+                          {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 1, .vdst = 2})[0],
+        sdwa};
+    auto instruction = fixture.decoder->decode_window(encoded);
+    ASSERT_TRUE(instruction.succeeded());
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+    for (unsigned lane = 0; lane < 64; ++lane) {
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), test.expected) << "lane=" << lane;
+    }
+  };
   for (auto semantics :
        {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict}) {
     for (const Case &test : cases) {
-      SCOPED_TRACE(::testing::Message() << int(semantics) << '/' << test.max << '/' << test.omod
-                                        << '/' << std::hex << test.mode << '/' << test.a);
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna3, 64, {.semantics = semantics});
-      ASSERT_FALSE(::testing::Test::HasFatalFailure());
-      fixture.wave->set_mode_raw(test.mode);
-      fixture.wave->set_exec(~0ULL);
-      for (unsigned lane = 0; lane < 64; ++lane) {
-        fixture.cu->write_vgpr(fixture.base(), lane, test.a);
-        fixture.cu->write_vgpr(fixture.base() + 1, lane, test.b);
-        fixture.cu->write_vgpr(fixture.base() + 2, lane, 0xdeadbeefU);
-      }
-      // src0=v0, DWORD selects, dst_unused=UNUSED_PRESERVE, OMOD in bits [15:14].
-      const uint32_t sdwa = (6U << 24) | (6U << 16) | (test.omod << 14) | (2U << 11) | (6U << 8);
-      const auto encoded = std::array<uint32_t, 2>{
-          cdna3::build_vop2(test.max ? cdna3::kVMaxF32Vop2 : cdna3::kVMinF32Vop2,
-                            {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 1, .vdst = 2})[0],
-          sdwa};
-      auto instruction = fixture.decoder->decode_window(encoded);
-      ASSERT_TRUE(instruction.succeeded());
-      ASSERT_TRUE(
-          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
-      for (unsigned lane = 0; lane < 64; ++lane) {
-        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), test.expected)
-            << "lane=" << lane;
-      }
+      run(semantics, test, false);
     }
   }
+  // Loose too: with MODE=0x150 the denormal source of MIN mul:4 flushes to +0 before scaling, so
+  // CLAMP keeps +0. Scaling the selected result after the core would return 0x017ffffe.
+  run(ArithmeticSemantics::Loose, cases[2], true);
 }
 
 TEST(ArithBridgeTest, Cdna4MinMaxMedianApplySourceNegation) {
