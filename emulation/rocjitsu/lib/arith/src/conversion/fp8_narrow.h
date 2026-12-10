@@ -10,11 +10,11 @@
 
 namespace rocjitsu::arith {
 
-// Numeric policies inherited from rocjitsu; Gfx950 adds CDNA4 output-denormal flushing. Gfx1250
-// rounds like Gfx12, but FP16_OVFL also saturates infinities, and FP16 sources honor flush_in and
-// round stochastically at FP16 width (only the seed's top bits count). Every policy preserves
-// destination bits outside the selected byte or half. Gfx1250 follows Gfx950 so the shared RDNA
-// rules stay one range check.
+// Numeric policies inherited from rocjitsu; Gfx950 and Fnuz add CDNA4 and MI300X output-denormal
+// flushing. Gfx1250 rounds like Gfx12, but FP16_OVFL also saturates infinities, and FP16 sources
+// honor flush_in and round stochastically at FP16 width (only the seed's top bits count). Every
+// policy preserves destination bits outside the selected byte or half. Gfx1250 follows Gfx950 so
+// the shared RDNA rules stay one range check.
 enum class Fp8NarrowPolicy { Gfx12, Gfx950, Gfx1250, Fnuz, Ocp, E5M3 };
 
 // Narrow FP16/FP32 to FP8/BF8. Preserve destination lanes outside exec_mask.

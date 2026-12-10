@@ -15,7 +15,8 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Uses integer operations and preserves host floating-point state.
 // Rounding logic adapted from rocjitsu util/data_types.h, with RDNA4 NaN,
 // infinity and subnormal stochastic behavior established by GPU captures.
-// CDNA policies retain the existing util models, including their tiny-value cutoff.
+// MI300X (Fnuz) shares the RDNA4 stochastic subnormal rule; the remaining CDNA
+// policies retain the existing util models, including their tiny-value cutoff.
 template <bool Bf8, bool Stochastic>
 inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
                            Fp8NarrowPolicy policy = Fp8NarrowPolicy::Gfx12,
@@ -51,8 +52,8 @@ inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
     unsigned alignment = exponent < 1 ? unsigned(1 - exponent) : 0;
     unsigned shift = 23 - fraction_bits + alignment;
     if constexpr (Stochastic) {
-      if (rdna) {
-        // gfx12/gfx950 truncate alignment bits before adding a fixed-width seed.
+      if (rdna || fnuz) {
+        // gfx12/gfx950/MI300X truncate alignment bits before adding a fixed-width seed.
         significand = alignment < 32 ? significand >> alignment : 0;
         result = (significand + (seed >> (9 + fraction_bits))) >> (23 - fraction_bits);
       } else {
@@ -75,7 +76,8 @@ inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
         if ((result >> fraction_bits) == 0) {
           result = 0;
         }
-      } else if (magnitude < (Bf8 ? 0x38700000U : 0x3c780000U)) {
+      } else if (magnitude < (Bf8 ? 0x38700000U : 0x3c780000U) - (fnuz ? 0x800000U : 0)) {
+        // Below 1 - 2^-(fraction_bits + 2) of the smallest normal; FNUZ's extra bias halves it.
         result = 0;
       }
     }

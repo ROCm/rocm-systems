@@ -1063,7 +1063,10 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
             assert_routes_symbol(body, f'rj_arith_{name.lower()}_w64_{suffix}')
             assert 'amdgpu::vop3_opsel(inst_)' in body
             assert ('inst_.clamp' in body) == (suffix == 'gfx1250' and kind == 'FP8')
-            assert ('!(wf.fp_denorm_mode_f16_f64() & 2)' in body) == (arch == 'cdna4')
+            # MI300X and MI350X flush tiny FP8/BF8 results when MODE[7] is clear.
+            assert ('!(wf.fp_denorm_mode_f16_f64() & 2)' in body) == (
+                arch in ('cdna3', 'cdna4')
+            )
             assert 'fp_denorm_mode_f32' not in body
             assert 'UnsupportedOperandValue' not in body
         assert (

@@ -69,10 +69,11 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   // FP16 sources reach E5M3 only through the gfx1250 FP8 CLAMP form.
   const bool gfx1250_half = Half && policy == Fp8NarrowPolicy::Gfx1250;
   const bool e5m3_half = Half && policy == Fp8NarrowPolicy::E5M3;
-  const uint64_t supported_fp_flags =
-      policy == Fp8NarrowPolicy::Gfx950           ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
-      : ReportStatus || gfx1250_half || e5m3_half ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
-                                                  : 0;
+  const bool output_flush = policy == Fp8NarrowPolicy::Gfx950 || policy == Fp8NarrowPolicy::Fnuz;
+  const uint64_t supported_fp_flags = output_flush ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+                                      : ReportStatus || gfx1250_half || e5m3_half
+                                          ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
+                                          : 0;
   if (int error = rocjitsu::arith::validate(flags, mode & ~known, supported_fp_flags)) {
     return error;
   }
@@ -96,8 +97,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     }
   }
   bool saturate = (!Half || gfx1250_half) && (flags & RJ_ARITH_FP16_OVFL);
-  bool flush_out =
-      policy == Fp8NarrowPolicy::Gfx950 && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+  bool flush_out = output_flush && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
   bool flush_in = gfx1250_half && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
@@ -336,7 +336,8 @@ int rj_arith_v_cvt_sr_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t m
                                                         Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
 
-// Narrow with inherited gfx942 format, overflow and destination-half rules; honor EXEC.
+// Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
+// EXEC.
 int rj_arith_v_cvt_pk_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b) {
@@ -348,7 +349,8 @@ int rj_arith_v_cvt_pk_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uin
                                policy);
 }
 
-// Narrow with inherited gfx942 format, overflow and destination-half rules; honor EXEC.
+// Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
+// EXEC.
 int rj_arith_v_cvt_pk_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b) {
@@ -360,7 +362,8 @@ int rj_arith_v_cvt_pk_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uin
                                       b, policy);
 }
 
-// Narrow with inherited gfx942 format, overflow and destination-half rules; honor EXEC.
+// Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
+// EXEC.
 int rj_arith_v_cvt_sr_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b) {
@@ -372,7 +375,8 @@ int rj_arith_v_cvt_sr_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uin
                               policy);
 }
 
-// Narrow with inherited gfx942 format, overflow and destination-half rules; honor EXEC.
+// Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
+// EXEC.
 int rj_arith_v_cvt_sr_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b) {
@@ -384,7 +388,8 @@ int rj_arith_v_cvt_sr_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uin
                                      b, policy);
 }
 
-// Narrow with inherited gfx942 format, overflow and destination-half rules; honor EXEC.
+// Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
+// EXEC.
 int rj_arith_v_cvt_pk_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b) {
@@ -396,7 +401,8 @@ int rj_arith_v_cvt_pk_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uin
                               policy);
 }
 
-// Narrow with inherited gfx942 format, overflow and destination-half rules; honor EXEC.
+// Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
+// EXEC.
 int rj_arith_v_cvt_pk_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b) {
@@ -408,7 +414,8 @@ int rj_arith_v_cvt_pk_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uin
                                      b, policy);
 }
 
-// Narrow with inherited gfx942 format, overflow and destination-half rules; honor EXEC.
+// Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
+// EXEC.
 int rj_arith_v_cvt_sr_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b) {
@@ -420,7 +427,8 @@ int rj_arith_v_cvt_sr_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uin
                              policy);
 }
 
-// Narrow with inherited gfx942 format, overflow and destination-half rules; honor EXEC.
+// Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
+// EXEC.
 int rj_arith_v_cvt_sr_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b) {

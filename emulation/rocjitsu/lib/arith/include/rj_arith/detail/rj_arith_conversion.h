@@ -1608,9 +1608,9 @@ int rj_arith_v_cvt_nearest_i32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // E5M3 path; OMOD is ignored. PK writes the selected half, SR the selected byte
 // using B as the stochastic seed. All other destination bits and inactive lanes
 // are preserved. FP16_OVFL saturates finite overflow. gfx950 converts +infinity
-// to FP8 0x7f (NaN) or BF8 0x7c (infinity), even with FP16_OVFL, and honors
-// RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; CLAMP-clear gfx1250 saturates infinities
-// too (0x7e / 0x7b). Both encode input NaNs as 0xff / 0xfe.
+// to FP8 0x7f (NaN) or BF8 0x7c (infinity), even with FP16_OVFL; CLAMP-clear
+// gfx1250 saturates infinities too (0x7e / 0x7b). Both encode input NaNs as
+// 0xff / 0xfe. gfx942 and gfx950 honor RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS.
 int rj_arith_v_cvt_pk_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b);

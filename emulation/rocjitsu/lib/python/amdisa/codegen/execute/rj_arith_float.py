@@ -2251,10 +2251,11 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         '  uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
         '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u);',
     ]
-    if arch == 'cdna4':
+    if arch in ('cdna3', 'cdna4'):
         # MI350X split-MODE captures (w3c_asym_denorm_mxfp.bin, 0x200..0x2f0 and
         # 0x000/0x030/0x0c0/0x0f0) establish that FP8/BF8 narrowing follows
         # MODE.FP_DENORM_16_64[1] (MODE[7]) exclusively and ignores FP_DENORM_32.
+        # The MI300X FNUZ corpus (all 16 FP_DENORM values) shows the same split.
         lines += [
             '  if (!(wf.fp_denorm_mode_f16_f64() & 2)) { flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; }',
         ]
