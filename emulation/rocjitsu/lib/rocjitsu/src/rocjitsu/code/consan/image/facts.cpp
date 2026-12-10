@@ -21,10 +21,6 @@ constexpr uint64_t kImageFixedBytes = 144;
 constexpr uint64_t kEntryFixedBytes = 128;
 constexpr uint64_t kNativeCodeRangeBytes = 24;
 constexpr uint64_t kNoProbesNeededProofBytes = 56;
-constexpr uint64_t kManifestFixedBytes = 64 + 252;
-constexpr uint64_t kSiteBytes = 68;
-constexpr uint64_t kBarrierBytes = 60;
-constexpr uint64_t kBoundaryBytes = 36;
 
 bool add_extent(uint64_t &total, uint64_t amount, uint64_t limit) {
   if (total > limit || amount > limit - total) {
@@ -325,14 +321,7 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
                       manifest.sites.size() + manifest.flat_exclusions.size() +
                           manifest.boundaries.size() + manifest.excluded_sites.size(),
                       limits.sites) ||
-          !add_extent(encoded_bytes,
-                      kManifestFixedBytes + manifest.entry.name.size() +
-                          uint64_t{manifest.sites.size()} * kSiteBytes +
-                          uint64_t{manifest.barriers.size()} * kBarrierBytes +
-                          uint64_t{manifest.boundaries.size()} * kBoundaryBytes +
-                          wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size()) +
-                          wire::selection_bytes(manifest),
-                      limits.metadata_bytes)) {
+          !add_extent(encoded_bytes, wire::manifest_bytes(manifest), limits.metadata_bytes)) {
         return diagnostic.emit() << "aggregate image facts exceed budget";
       }
       for (const SiteFacts &site : manifest.sites) {

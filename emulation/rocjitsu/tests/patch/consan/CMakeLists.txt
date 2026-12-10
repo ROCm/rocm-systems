@@ -885,6 +885,9 @@ if(TARGET consan_hsa_runner)
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                         publication 64 production analysis
                     )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        publication_sampled_out 64 production analysis
+                    )
                     foreach(_scenario IN LISTS _pipeline_cases)
                         consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                             ${_scenario} 96 production analysis

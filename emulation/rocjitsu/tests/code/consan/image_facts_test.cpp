@@ -694,6 +694,52 @@ TEST(ConSanImageFacts, BoundedAggregateMetadataAndSiteCounts) {
   EXPECT_TRUE(decode_image_facts(encoded.value(), error.emitter(), limits).failed());
 }
 
+TEST(ConSanImageFacts, PublicationBytesParticipateInTheInclusiveAggregateMetadataBudget) {
+  ImageFacts image = example_image();
+  image.entries.resize(1);
+  Manifest &manifest = *image.entries.front().selected;
+  manifest.scope = ScopeKind::DevicePublication;
+  manifest.publication =
+      PublicationFacts{.atomic_offset = 100, .possible_stores = {144, 160, 172, 220}};
+  image.selection_profile = image_selection_profile_digest(image);
+
+  util::StringDiagnostic error;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
+  ASSERT_TRUE(encoded.succeeded()) << error.message();
+  ContractLimits limits = {.metadata_bytes = encoded.value().size()};
+  EXPECT_TRUE(validate_image_facts(image, error.emitter(), limits).succeeded()) << error.message();
+  EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).succeeded()) << error.message();
+  const FailureOr<ImageFacts> decoded =
+      decode_image_facts(encoded.value(), error.emitter(), limits);
+  ASSERT_TRUE(decoded.succeeded()) << error.message();
+  EXPECT_EQ(decoded.value(), image);
+
+  --limits.metadata_bytes;
+  EXPECT_TRUE(validate_image_facts(image, error.emitter(), limits).failed());
+  EXPECT_EQ(error.message(), "aggregate image facts exceed budget");
+  EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).failed());
+  EXPECT_TRUE(decode_image_facts(encoded.value(), error.emitter(), limits).failed());
+}
+
+TEST(ConSanImageFacts, TransferWaitBytesParticipateInTheAggregateMetadataBudget) {
+  ImageFacts image = example_image();
+  image.entries.resize(1);
+  SiteFacts &site = image.entries.front().selected->sites.front();
+  site.origin = AccessOrigin::AsyncToLds;
+  site.original_size = site.prepared_guest_size = 12;
+  site.original_completion_wait = site.original_offset + site.original_size;
+  image.selection_profile = image_selection_profile_digest(image);
+
+  util::StringDiagnostic error;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
+  ASSERT_TRUE(encoded.succeeded()) << error.message();
+  ContractLimits limits = {.metadata_bytes = encoded.value().size()};
+  EXPECT_TRUE(validate_image_facts(image, error.emitter(), limits).succeeded()) << error.message();
+  --limits.metadata_bytes;
+  EXPECT_TRUE(validate_image_facts(image, error.emitter(), limits).failed());
+  EXPECT_EQ(error.message(), "aggregate image facts exceed budget");
+}
+
 TEST(ConSanImageFacts, PolicyAndFlatOmissionsRoundTripWithAggregateBoundsAndEntryOwnership) {
   const std::array<uint8_t, 4096> original{};
   const std::array<uint8_t, 8192> prepared{};
