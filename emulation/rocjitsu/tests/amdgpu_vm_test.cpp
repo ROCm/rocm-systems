@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "aql_queue.h"
+#include "command_processor_placement_test_access.h"
 #include "compute_unit_test_util.h"
 #include "config_test_util.h"
 #include "halt_snapshot_plugin.h"
@@ -109,38 +110,6 @@ RJ_DIAGNOSTIC_POP
 namespace rocjitsu::amdgpu {
 
 using GpuMemoryTestAccess = LegacyAddressSpaceTestAccess;
-
-class CommandProcessorPlacementTestAccess {
-public:
-  static const auto &spis(const CommandProcessor &cp) { return cp.spis_; }
-
-  static std::pair<uint32_t, VmAccessOutcome> place(CommandProcessor &cp, DispatchEntry &entry) {
-    std::lock_guard lock(cp.hw_queue_mutex_);
-    const auto result = cp.dispatch_workgroups(entry);
-    return {result.dispatched, result.outcome};
-  }
-
-  static std::shared_ptr<Pm4ScratchPool> pending_pm4_scratch(CommandProcessor &cp) {
-    std::lock_guard lock(cp.hw_queue_mutex_);
-    for (auto &queue : cp.compute_queues_) {
-      for (auto &entry : queue.dispatches.entries) {
-        if (entry.pm4_scratch_pool) {
-          return entry.pm4_scratch_pool;
-        }
-      }
-    }
-    return {};
-  }
-
-  static void retire(CommandProcessor &cp, const DispatchEntry &entry, uint32_t workgroup) {
-    for (auto *cu : cp.cus_) {
-      cu->abort_workgroup(entry.dispatch_id, workgroup);
-    }
-    for (auto *spi : cp.spis_) {
-      spi->release_wgp_workgroup(entry.dispatch_id, workgroup);
-    }
-  }
-};
 
 class CommandProcessorCacheTestAccess {
 public:

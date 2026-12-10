@@ -250,12 +250,16 @@ public:
   ///                                  scoreboard IDs eligible for this dispatch.
   /// @returns Pointer to the activated wavefront, or nullptr if no free slot
   ///          or insufficient register space.
+  /// @note With a per-SIMD VGPR file (simd_vgpr_capacity()), the first idle
+  ///       slot whose SIMD's file has room for @p num_vgprs is taken.
   Wavefront *dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t num_sgprs, uint32_t num_vgprs,
                          uint32_t wave_size = 0, uint32_t scratch_wave_limit_per_se = UINT32_MAX);
 
   /// @brief Reserve waves of one workgroup under a single wave-state lock.
   /// @returns Number of waves reserved, at the front of @p waves. The caller
   /// owns any partial reservation and must release it if placement fails.
+  /// @note With a per-SIMD VGPR file (simd_vgpr_capacity()), each wave takes the
+  ///       first idle slot whose SIMD's file has room for @p num_vgprs.
   [[nodiscard]] size_t dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
                                     uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
                                     uint32_t scratch_wave_limit_per_se);
@@ -371,9 +375,14 @@ public:
   /// @param lds_bytes LDS bytes required by the workgroup.
   /// @param scratch_wave_limit_per_se Exclusive upper bound on physical scratch
   ///                                  scoreboard IDs eligible for this dispatch.
+  /// @param vgprs_per_wf VGPRs each wavefront allocates. With a per-SIMD VGPR
+  ///                     file (simd_vgpr_capacity()) the wavefronts must also
+  ///                     fit their SIMDs' files, placed as dispatch_wfs() would
+  ///                     place them one after another; 0 skips that check.
   /// @returns true if the CU has enough free slots, registers, and LDS.
   bool can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes = 0,
-                            uint32_t scratch_wave_limit_per_se = UINT32_MAX) const;
+                            uint32_t scratch_wave_limit_per_se = UINT32_MAX,
+                            uint32_t vgprs_per_wf = 0) const;
 
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
@@ -1356,6 +1365,23 @@ private:
   VmAccessOutcome route_prepared_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                              uint64_t deferred_gds_sources = 0);
 
+  /// @brief Exclusive bound on the slots a dispatch with
+  /// @p scratch_wave_limit_per_se may take.
+  size_t eligible_slot_limit(uint32_t scratch_wave_limit_per_se) const;
+
+  /// @brief Whether @p slot is idle and within @p scratch_wave_limit_per_se.
+  bool slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se) const;
+
+  /// @brief The SIMD whose register file wave slot @p slot allocates from.
+  /// @details Calls wave_slot_simd() and asserts that its result indexes a
+  /// kMaxVgprFileSimds-entry per-SIMD array.
+  uint32_t simd_of(size_t slot) const;
+
+  /// @brief Add the VGPRs the resident wavefronts hold in each SIMD's register
+  /// file to @p used, indexed by simd_of().
+  /// @param used One entry per SIMD; kMaxVgprFileSimds entries.
+  void count_resident_simd_vgprs(std::span<uint32_t> used) const;
+
   // RegisterAccess is the instruction-facing register boundary. These
   // ownership and SGPR access helpers validate the complete operation, fire
   // callbacks, and only then expose or modify storage.
@@ -1847,6 +1873,53 @@ protected:
 
   /// @brief Count the number of free VGPR allocation blocks.
   virtual uint32_t free_vgpr_blocks() const = 0;
+
+  /// @brief The most SIMDs a CU's per-SIMD VGPR files may be divided among.
+  /// @details wave_slot_simd() must return a SIMD below this bound.
+  static constexpr uint32_t kMaxVgprFileSimds = 8;
+
+  /// @brief VGPRs per lane in each SIMD's register file, or 0.
+  /// @details A CU whose SIMDs each own a register file admits a wavefront
+  /// only to a slot whose SIMD's file still has room for it. The file holds
+  /// every register the wavefront allocates (VGPRs and, where the
+  /// architecture unifies them, AccVGPRs):
+  ///
+  /// @code
+  ///   slot   0   1   2   3   4   5   6   7  ...
+  ///   SIMD   0   1   2   3   0   1   2   3  ...   wave_slot_simd(slot)
+  ///          |               |
+  ///          +-------+-------+
+  ///                  v
+  ///   SIMD 0 file: num_vgprs(slot 0) + num_vgprs(slot 4) + ... <= capacity
+  /// @endcode
+  ///
+  /// The sum is each wavefront's VGPR count as dispatched, from the kernel
+  /// descriptor, so it equals the file's occupancy only when every wavefront
+  /// has the width the capacity is counted in and its count is already
+  /// rounded up to the hardware allocation granule. Otherwise the CU admits
+  /// more wavefronts than fit: on a file of 1024 VGPRs per Wave32 lane, a
+  /// Wave64 wavefront of 256 VGPRs fills half the file, not a quarter, and
+  /// where the granule is 16, a wavefront of 72 VGPRs holds 80. A CU model
+  /// whose architecture mixes wave widths or allocates in coarser granules
+  /// than the descriptor encodes should not rely on this sum.
+  ///
+  /// @warning A clustered dispatch places a whole cluster on the enabled CUs
+  /// of one XCD, but choosing the XCDs that share a masked queue's dispatch
+  /// does not consult this capacity: an XCD takes a share when the CU mask
+  /// enables any of its CUs. If those CUs cannot hold a whole cluster even
+  /// when idle, the dispatch faults its queue instead of waiting for room.
+  ///
+  /// 0, the default, admits wavefronts by wave slots and register blocks
+  /// alone, each slot owning a block of the largest allocation.
+  virtual uint32_t simd_vgpr_capacity() const { return 0; }
+
+  /// @brief The SIMD whose register file wave slot @p slot allocates from.
+  /// @details Consulted only while simd_vgpr_capacity() is nonzero; must be
+  /// below kMaxVgprFileSimds.
+  virtual uint32_t wave_slot_simd(uint32_t slot) const {
+    (void)slot;
+    return 0;
+  }
 
   using RawVgprVisitor = void (*)(const void *, std::span<const uint32_t>);
   virtual void for_each_raw_vgpr_impl(uint32_t base, uint32_t count, const void *context,

@@ -630,35 +630,90 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
                                      uint32_t scratch_wave_limit_per_se) {
   std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
   assert(wfs_.size() == config_.num_wf_slots && "wavefront slots not properly initialized");
+  // With per-SIMD VGPR files, the SIMDs' use grows with each wave placed here.
+  const uint32_t simd_capacity = simd_vgpr_capacity();
+  std::array<uint32_t, kMaxVgprFileSimds> simd_used{};
+  if (simd_capacity != 0) {
+    count_resident_simd_vgprs(simd_used);
+  }
   size_t reserved = 0;
   for (Wavefront *&wave : waves) {
-    // Waves usually occupy a dense prefix. If every slot below the active
-    // limit is resident, it is also the first free slot. A partial retirement
-    // or checkpoint placement can leave an earlier hole.
-    uint32_t slot = active_slot_limit_;
-    if (static_cast<uint32_t>(wave_activity_.load(std::memory_order_relaxed)) != slot) {
-      slot = 0;
-      while (slot < active_slot_limit_ && wfs_[slot] && !wfs_[slot]->is_halted()) {
-        ++slot;
+    uint32_t slot = config_.num_wf_slots;
+    if (simd_capacity != 0) {
+      // A free slot can sit on a SIMD whose file is full, so take the first
+      // eligible free slot whose SIMD's file has room for the wave.
+      const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
+      for (size_t i = 0; i < slot_limit; ++i) {
+        if (slot_is_free_for(i, scratch_wave_limit_per_se) &&
+            uint64_t{simd_used[simd_of(i)]} + num_vgprs <= simd_capacity) {
+          slot = static_cast<uint32_t>(i);
+          break;
+        }
       }
-    }
+      if (slot >= config_.num_wf_slots) {
+        break;
+      }
+    } else {
+      // Waves usually occupy a dense prefix. If every slot below the active
+      // limit is resident, it is also the first free slot. A partial retirement
+      // or checkpoint placement can leave an earlier hole.
+      slot = active_slot_limit_;
+      if (static_cast<uint32_t>(wave_activity_.load(std::memory_order_relaxed)) != slot) {
+        slot = 0;
+        while (slot < active_slot_limit_ && wfs_[slot] && !wfs_[slot]->is_halted()) {
+          ++slot;
+        }
+      }
 
-    // Scratch eligibility is itself a prefix. If it excludes the first free
-    // slot, none of the remaining slots can host this wave.
-    if (slot >= config_.num_wf_slots ||
-        (scratch_wave_limit_per_se != UINT32_MAX && slot >= scratch_slots_per_cu_) ||
-        uint64_t{scratch_scoreboard_base_} + slot >= scratch_wave_limit_per_se) {
-      break;
+      // Scratch eligibility is itself a prefix. If it excludes the first free
+      // slot, none of the remaining slots can host this wave.
+      if (slot >= config_.num_wf_slots ||
+          (scratch_wave_limit_per_se != UINT32_MAX && slot >= scratch_slots_per_cu_) ||
+          uint64_t{scratch_scoreboard_base_} + slot >= scratch_wave_limit_per_se) {
+        break;
+      }
     }
     auto *wf =
         dispatch_wf_at_locked(slot, wg_id, pc, num_sgprs, num_vgprs, wave_size, std::nullopt);
     if (!wf) {
       break;
     }
+    if (simd_capacity != 0) {
+      simd_used[simd_of(slot)] += num_vgprs;
+    }
     wave = wf;
     ++reserved;
   }
   return reserved;
+}
+
+size_t ComputeUnitCore::eligible_slot_limit(uint32_t scratch_wave_limit_per_se) const {
+  return scratch_wave_limit_per_se == UINT32_MAX
+             ? wfs_.size()
+             : std::min<size_t>(wfs_.size(), scratch_slots_per_cu_);
+}
+
+bool ComputeUnitCore::slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se) const {
+  const uint64_t scratch_scoreboard_id = static_cast<uint64_t>(scratch_scoreboard_base_) + slot;
+  return scratch_scoreboard_id < scratch_wave_limit_per_se &&
+         (!wfs_[slot] || wfs_[slot]->is_halted());
+}
+
+uint32_t ComputeUnitCore::simd_of(size_t slot) const {
+  const uint32_t simd = wave_slot_simd(static_cast<uint32_t>(slot));
+  assert(simd < kMaxVgprFileSimds && "wave_slot_simd() beyond kMaxVgprFileSimds");
+  return simd;
+}
+
+void ComputeUnitCore::count_resident_simd_vgprs(std::span<uint32_t> used) const {
+  assert(used.size() == kMaxVgprFileSimds);
+  for (size_t slot = 0; slot < wfs_.size(); ++slot) {
+    const Wavefront *wave = wfs_[slot].get();
+    if (!wave || wave->is_halted()) {
+      continue;
+    }
+    used[simd_of(slot)] += wave->num_vgprs();
+  }
 }
 
 Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
@@ -1672,7 +1727,8 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
 }
 
 bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
-                                           uint32_t scratch_wave_limit_per_se) const {
+                                           uint32_t scratch_wave_limit_per_se,
+                                           uint32_t vgprs_per_wf) const {
   // Reject exhausted register allocations before scanning the wave slots.
   // Check SGPR register blocks.
   uint32_t free_sgpr = sgpr_file_.free_block_count();
@@ -1692,27 +1748,43 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
 
   // Unrestricted placement can reuse the resident count. Paused waves still
   // occupy slots; scratch-limited placement must inspect the eligible prefix.
+  // With per-SIMD VGPR files, the same scan places the wavefronts as
+  // dispatch_wfs() will, one after another, each in the first eligible idle
+  // slot whose SIMD's file has room. A SIMD's use only grows while placing,
+  // so a slot passed over stays unusable for the rest.
+  const uint32_t simd_capacity = simd_vgpr_capacity();
+  const bool place_by_simd = simd_capacity != 0 && vgprs_per_wf != 0 && num_wfs != 0;
   uint32_t free_slots = 0;
-  if (scratch_wave_limit_per_se == UINT32_MAX &&
+  if (!place_by_simd && scratch_wave_limit_per_se == UINT32_MAX &&
       uint64_t{scratch_scoreboard_base_} + wfs_.size() <= UINT32_MAX) {
     const uint32_t active = static_cast<uint32_t>(wave_activity_.load(std::memory_order_acquire));
     assert(active <= wfs_.size());
     free_slots = static_cast<uint32_t>(wfs_.size()) - active;
   } else {
-    const size_t slot_limit = scratch_wave_limit_per_se == UINT32_MAX
-                                  ? wfs_.size()
-                                  : std::min<size_t>(wfs_.size(), scratch_slots_per_cu_);
+    std::unique_lock<std::recursive_mutex> wave_state_lock(wave_state_mutex_, std::defer_lock);
+    std::array<uint32_t, kMaxVgprFileSimds> simd_used{};
+    if (place_by_simd) {
+      wave_state_lock.lock();
+      count_resident_simd_vgprs(simd_used);
+    }
+    const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
     for (size_t slot = 0; slot < slot_limit && free_slots < num_wfs; ++slot) {
-      const uint64_t scratch_scoreboard_id = static_cast<uint64_t>(scratch_scoreboard_base_) + slot;
-      if (scratch_scoreboard_id < scratch_wave_limit_per_se &&
-          (!wfs_[slot] || wfs_[slot]->is_halted())) {
-        ++free_slots;
+      if (!slot_is_free_for(slot, scratch_wave_limit_per_se)) {
+        continue;
       }
+      if (place_by_simd) {
+        uint32_t &used = simd_used[simd_of(slot)];
+        if (uint64_t{used} + vgprs_per_wf > simd_capacity) {
+          continue;
+        }
+        used += vgprs_per_wf;
+      }
+      ++free_slots;
     }
   }
   if (free_slots < num_wfs) {
     util::Logger::vm("CU ", this->name(), " can_accept_wg: REJECT free_slots=", free_slots,
-                     " < num_wfs=", num_wfs);
+                     " < num_wfs=", num_wfs, place_by_simd ? " (per-SIMD VGPR files)" : "");
     return false;
   }
 
