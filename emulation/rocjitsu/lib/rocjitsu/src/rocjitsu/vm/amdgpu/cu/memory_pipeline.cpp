@@ -689,6 +689,19 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
   uint32_t *dst[4];
   for (uint32_t r = 0; r < reg_count; ++r)
     dst[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst_reg_base + r));
+  // Each address of a dual B64 load has its own interleaved pair of dwords.
+  // Split a full wave at a fixed stride without dispatching twice per instruction.
+  if (d.ds2_active && d.elem_size == sizeof(uint64_t) && reg_count == 2 &&
+      d.atomic_op == AtomicOp::NONE && lanes == wave_mask) {
+    const uint32_t size = d.wf_size;
+    const auto *src = response.data();
+    for (uint32_t lane = 0; lane < size; ++lane) {
+      std::memcpy(dst[0] + lane, src, sizeof(uint32_t));
+      std::memcpy(dst[1] + lane, src + sizeof(uint32_t), sizeof(uint32_t));
+      src += sizeof(uint64_t);
+    }
+    return true;
+  }
   vgpr_writeback::write_back(cu.host_cpu_flags(), *format, dst, cu.sram_ecc(), d.wf_size, lanes,
                              response.data());
   return true;
