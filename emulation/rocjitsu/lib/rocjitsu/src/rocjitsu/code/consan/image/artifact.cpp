@@ -9,6 +9,7 @@
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/consan/target.h"
 #include "rocjitsu/code/consan/transfer_wait.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "util/bit.h"
@@ -484,10 +485,27 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
       for (const SiteFacts &site : entry.selected->sites) {
         if (!requires_transfer_wait(site.origin))
           continue;
+        if (is_tensor_transfer(site.origin)) {
+          cdna5::VimageMachineInst issue{};
+          const uint8_t *guest =
+              original.data() + original_image.value().text.sh_offset + site.original_offset;
+          std::memcpy(&issue, guest, sizeof(issue));
+          const auto expected =
+              tensor_issue(site.origin, issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3);
+          const uint8_t *relocated =
+              prepared.data() + prepared_image.value().text.sh_offset + site.prepared_guest_offset;
+          if (!valid_tensor_groups(issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3,
+                                   entry.original_sgprs))
+            return diagnostic.emit() << "tensor issue uses invalid descriptor register groups";
+          if (std::memcmp(expected.data(), guest, sizeof(issue)) != 0 ||
+              std::memcmp(guest, relocated, sizeof(issue)) != 0)
+            return diagnostic.emit()
+                   << "tensor issue does not match its recorded direction or original bytes";
+        }
         const uint64_t pc = site.original_completion_wait;
         uint32_t wait = 0;
         std::memcpy(&wait, original.data() + original_image.value().text.sh_offset + pc, 4);
-        if (!is_transfer_drain(target_profile(entry.selected->target)->arch, wait) ||
+        if (!is_transfer_drain(target_profile(entry.selected->target)->arch, wait, site.origin) ||
             std::memcmp(&wait, prepared.data() + prepared_image.value().text.sh_offset + pc, 4) !=
                 0)
           return diagnostic.emit() << "LDS transfer completion does not map to the original drain";

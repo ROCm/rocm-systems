@@ -3,6 +3,7 @@
 
 """rj-arith comparison bindings with decoder-owned mask result commits."""
 
+from .rj_arith_float import RjArithBody
 from . import ExecuteContext
 from .rj_arith_names import wave_api
 
@@ -279,7 +280,8 @@ def gen_class_compare(ctx: ExecuteContext) -> str | None:
                 '               ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u);',
             ]
         modifiers = 'modifiers'
-    api = 'rj_arith_' + mnemonic.lower() + ('_gfx12' if arch == 'rdna4' else '')
+    # RDNA CLASS/CMPX_CLASS identify raw classes and preserve sticky status.
+    api = 'rj_arith_' + mnemonic.lower() + ('_gfx12' if arch.startswith('rdna') else '')
     result_writer = mask_result_writer(
         mnemonic, dst, result_writer, ctx.cmpx_writes_vcc
     )
@@ -288,7 +290,34 @@ def gen_class_compare(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {src[0]}, {src[1]}, false, {result_writer});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch in ('rdna1', 'rdna2') and not is_vop3 and bits != 64:
+        write = (
+            'wf.set_exec(result);'
+            if mnemonic.startswith('V_CMPX_')
+            else 'if (sdwa_sd_) amdgpu::write_explicit_lane_mask(wf.sgpr_alloc().base + sdwa_sdst_, wf, result); '
+            'else wf.set_vcc_mask(result);'
+        )
+        api = f'rj_arith_v_cmp_class_sdwa_f{bits}'
+        body.native_sdwa = (
+            f'  amdgpu::arith::execute_sdwa_class<{bits}>(*this, wf, {api}_w32_gfx10, '
+            f'{api}_w64_gfx10, {src[0]}, {src[1]}, [&](uint64_t result) {{ {write} }});\n'
+        )
+    if arch in ('rdna3', 'rdna3_5', 'rdna4') and bits != 64:
+        write = (
+            'wf.set_exec(result);'
+            if mnemonic.startswith('V_CMPX_')
+            else (
+                f'amdgpu::write_wave_mask_scalar({dst[0]}, wf, result);'
+                if is_vop3
+                else 'wf.set_vcc_mask(result);'
+            )
+        )
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_class<{bits}>(*this, wf, {wave_api(api, 32)}, '
+            f'{wave_api(api, 64)}, {src[0]}, {src[1]}, [&](uint64_t result) {{ {write} }});\n'
+        )
+    return body
 
 
 COMPARE_NAMES = (

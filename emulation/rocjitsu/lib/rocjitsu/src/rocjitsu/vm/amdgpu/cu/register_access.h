@@ -34,7 +34,6 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "simdojo/components/vector_reg.h"
-#include "util/simd_control.h"
 
 #include <algorithm>
 #include <array>
@@ -454,6 +453,31 @@ public:
       uint64_t lo = this->lane(relative_reg, lane);
       uint64_t hi = this->lane(relative_reg + 1, lane);
       return lo | (hi << 32);
+    }
+
+    /// @brief Extract one observed byte from each lane of @p relative_reg into @p destination.
+    /// @details Enforces the region's byte mask so partial-byte regions never expose unobserved
+    /// bytes while avoiding per-lane raw-storage lookups.
+    Result copy_byte_to(uint32_t relative_reg, uint32_t byte_index,
+                        std::span<uint32_t> destination) const {
+      assert(relative_reg < reg_count_ && "relative VGPR outside read region");
+      if (byte_index >= sizeof(uint32_t) || (byte_mask_ & (uint8_t{1} << byte_index)) == 0) {
+        return reject("requested byte is outside VgprReadRegion byte mask");
+      }
+      if (destination.size() < wf_size_) {
+        return reject("destination is smaller than VgprReadRegion wave width");
+      }
+      if (!valid_ || !observed_) {
+        std::ranges::fill_n(destination.begin(), wf_size_, uint32_t{0});
+        return Result::success();
+      }
+      const auto *data =
+          reinterpret_cast<const uint32_t *>(cu_->raw_vgpr_data(base_ + relative_reg));
+      const uint32_t shift = byte_index * 8;
+      for (uint32_t lane = 0; lane < wf_size_; ++lane) {
+        destination[lane] = (data[lane] >> shift) & 0xffu;
+      }
+      return Result::success();
     }
 
     /// @brief Snapshot dword registers into lane-major memory.
@@ -1810,8 +1834,7 @@ private:
   ConstVgprStorage fallback_storage(uint32_t physical_reg, uint64_t lanes, uint8_t bytes) const {
     const uint32_t source = gfx10_source_word(physical_reg);
     observe_vgpr_region(wavefront(), source, 1, lanes, bytes);
-    return {reinterpret_cast<const uint32_t *>(cu_->raw_vgpr_data(source)),
-            cu_->vgpr_storage_lane_count()};
+    return cu_->readable_vgpr_storage(source);
   }
 
   uint32_t read_remapped_valu_word(const Operand &op, uint32_t reg, uint32_t lane) const {

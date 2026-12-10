@@ -189,9 +189,7 @@ int dot_gfx1030(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
                                             rocjitsu::arith::kMatrixIgnoredFpFlags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  // Mode 3 uses the exact model; like the other RDNA DOT2 entries it leaves FP status unchanged.
   if (exec_mask == 0) {
     return RJ_ARITH_SUCCESS;
   }
@@ -296,7 +294,7 @@ int dot_gfx1030_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_
 } // namespace
 
 // Accumulate two packed FP16 products for selected lanes using the empirical gfx1030 model.
-// Return errors before changing outputs; mode 3 returns UNSUPPORTED_FP_STATUS.
+// Return errors before changing outputs; mode 3 leaves trapsts unchanged.
 int rj_arith_v_dot2_f32_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -309,7 +307,7 @@ int rj_arith_v_dot2_f32_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
 }
 
 // Accumulate two packed FP16 products for Wave64 using the empirical gfx1030 model.
-// Return errors before changing outputs; mode 3 returns UNSUPPORTED_FP_STATUS.
+// Return errors before changing outputs; mode 3 leaves trapsts unchanged.
 int rj_arith_v_dot2_f32_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -359,10 +357,6 @@ int rj_arith_v_dot2_f32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
     return error;
   }
 
-  // GFX11 result bits are characterized; its exception-register updates are not.
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   return dot<false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -377,10 +371,6 @@ int rj_arith_v_dot2_f32_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
     return error;
   }
 
-  // GFX11 result bits are characterized; its exception-register updates are not.
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -394,10 +384,10 @@ int rj_arith_v_dot2acc_f32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t 
     return error;
   }
 
-  // The RDNA3 VOP2 form only encodes routing modifiers, unlike VOP3P DOT2.
-  if (uint32_t(instruction_flags)) {
-    return rocjitsu::arith::reports_fp_status(flags) ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                                     : RJ_ARITH_ERROR_INVALID_FLAGS;
+  const uint32_t signs =
+      RJ_ARITH_DOT_NEG_LO_A | RJ_ARITH_DOT_NEG_LO_B | RJ_ARITH_DOT_NEG_HI_A | RJ_ARITH_DOT_NEG_HI_B;
+  if (uint32_t(instruction_flags) & ~((instruction_flags & RJ_ARITH_DPP16) ? signs : 0u)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   return rj_arith_v_dot2_f32_f16_w32(flags, exec_mask, instruction_flags, d, a, b, d, trapsts);
 }
@@ -441,10 +431,6 @@ int rj_arith_v_dot2_f32_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
     return error;
   }
 
-  // GFX11 result bits are characterized; its exception-register updates are not.
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   return dot_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -459,10 +445,6 @@ int rj_arith_v_dot2_f32_bf16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
     return error;
   }
 
-  // GFX11 result bits are characterized; its exception-register updates are not.
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   return dot_wave64<true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -476,10 +458,10 @@ int rj_arith_v_dot2acc_f32_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t 
     return error;
   }
 
-  // The RDNA3 VOP2 form only encodes routing modifiers, unlike VOP3P DOT2.
-  if (uint32_t(instruction_flags)) {
-    return rocjitsu::arith::reports_fp_status(flags) ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                                     : RJ_ARITH_ERROR_INVALID_FLAGS;
+  const uint32_t signs =
+      RJ_ARITH_DOT_NEG_LO_A | RJ_ARITH_DOT_NEG_LO_B | RJ_ARITH_DOT_NEG_HI_A | RJ_ARITH_DOT_NEG_HI_B;
+  if (uint32_t(instruction_flags) & ~((instruction_flags & RJ_ARITH_DPP16) ? signs : 0u)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   return rj_arith_v_dot2_f32_f16_w64(flags, exec_mask, instruction_flags, d, a, b, d, trapsts);
 }
