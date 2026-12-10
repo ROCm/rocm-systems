@@ -41,6 +41,7 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
@@ -3968,6 +3969,16 @@ template <bool EnableAsync, bool RetainedSync>
     active->record_issue_charge(WaitCounterType::TENSORCNT);
     active->pc += inst_size;
     return IssueOutcome::Issued;
+  }
+  // Only a memory op reaches a memory pipeline, which records what it
+  // charges. Any other instruction that counts, such as s_sendmsg_rtn_b32 or
+  // ds_bpermute_b32, completes as it executes; record what it counts in
+  // hardware, as a clocked driver reserved it.
+  if (active->recording_issue() && !inst->is_memory_op() && inst->is_memory_wait_producer()) {
+    const MemoryPipeline::WaitCounterTokens counters = InstructionTiming::issue_counters(*inst);
+    for (uint8_t i = 0; i < counters.size; ++i) {
+      active->record_issue_charge(counters.types[i]);
+    }
   }
 
   // Ordinary non-memory instructions have no memory probe or fault to

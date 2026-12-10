@@ -62,6 +62,19 @@ struct InstructionTiming {
     return inst->writes_pc() || inst->is_waitcnt() || inst->is_barrier() || inst->suspends_wave();
   }
 
+  /// @brief Every wait-counter increment @p inst can make at issue: the
+  /// counters classify() reserves for it.
+  /// @details They come from the decoder's memory-issue obligations, or from
+  /// the block if none are recorded; a message that returns a value
+  /// (`s_sendmsg_rtn_*`) issues through SALU but counts two KMCNT units, one
+  /// for the send and one for the returned value, as
+  /// MemoryWaitScoreboard::issue_units() does. These are simulator
+  /// approximations. ComputeUnitCore::issue_charges() reports these for an
+  /// instruction that completes outside the memory pipeline.
+  /// @param inst Decoded instruction.
+  /// @returns One entry per increment; empty for an instruction that counts none.
+  static MemoryPipeline::WaitCounterTokens issue_counters(const Instruction &inst);
+
   /// @brief Classify a decoded instruction, taking ownership of it.
   /// @details Register hazards come from InstDefUse at @p wave_size, so a
   /// wave-mask SGPR operand covers one SGPR in Wave32 and a pair in Wave64.
@@ -81,11 +94,7 @@ struct InstructionTiming {
   /// never missed, but the same index in different banks aliases.
   /// Selector-encoded special registers (e.g.
   /// `s_mov_b32 exec_lo, ...`) are not visible to InstDefUse. Counters come
-  /// from the decoder's memory-issue obligations, or from the block if none
-  /// are recorded; a message that returns a value (`s_sendmsg_rtn_*`) issues
-  /// through SALU but counts two KMCNT units, one for the send and one for the
-  /// returned value, as MemoryWaitScoreboard::issue_units() does. These are
-  /// simulator approximations.
+  /// from issue_counters().
   /// @param inst Decoded instruction.
   /// @param pc Byte address the instruction was fetched from.
   /// @param wave_size Lanes in the wave that executes it, 32 or 64.

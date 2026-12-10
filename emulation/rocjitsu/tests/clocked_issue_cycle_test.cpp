@@ -6,8 +6,10 @@
 /// clocked driver that chooses which waves issue.
 
 #include "compute_unit_test_util.h"
+#include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
@@ -21,6 +23,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -621,6 +624,90 @@ TEST_F(ClockedIssueCycleTest, ScalarInstructionChargesNothing) {
   EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
   EXPECT_EQ(cu->issue_charges(0).size, 0u);
   EXPECT_EQ(cu->issue_charges(kSlots).size, 0u) << "a slot the CU lacks";
+}
+
+/// The counters a clocked driver reserves for @p encoding on @p arch, sorted.
+std::vector<WaitCounterType> reserved_counters(rocjitsu::IsaFamily arch,
+                                               std::span<const uint32_t> encoding) {
+  const std::unique_ptr<Decoder> decoder = Decoder::create(arch);
+  EXPECT_NE(decoder, nullptr);
+  if (!decoder) {
+    return {};
+  }
+  std::array<uint32_t, 4> words{};
+  std::ranges::copy(encoding, words.begin());
+  DecodeResult decoded = decoder->decode(words.data());
+  EXPECT_TRUE(decoded.succeeded());
+  if (!decoded.succeeded()) {
+    return {};
+  }
+  const auto timing = InstructionTiming::classify(std::move(decoded.value()), kProgram, 32);
+  EXPECT_TRUE(timing.has_value());
+  return timing ? sorted_counters(timing->counters) : std::vector<WaitCounterType>{};
+}
+
+/// Issue the one instruction @p encoding on an @p arch CU, from a wave whose
+/// EXEC is @p exec; @p charges receives what it charged.
+void issue_charges(rocjitsu::IsaFamily arch, std::span<const uint32_t> encoding, uint64_t exec,
+                   MemoryPipeline::WaitCounterTokens &charges) {
+  GpuMemory memory{"issue_memory"};
+  L2Cache l2{"issue_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, arch));
+  for (size_t i = 0; i < encoding.size(); ++i) {
+    memory.write32(kProgram + i * 4, encoding[i]);
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    memory.write32(kProgram + (encoding.size() + i) * 4, kEndpgm);
+  }
+  Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(exec);
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  // The instruction executed and the wave moved on.
+  EXPECT_EQ(wave->pc, kProgram + encoding.size() * 4);
+  EXPECT_FALSE(wave->is_halted());
+  charges = cu->issue_charges(0);
+  if (!wave->is_halted()) {
+    wave->halt();
+  }
+}
+
+TEST(ClockedIssueChargesTest, InlineInstructionsReportWhatTheyCount) {
+  // These count against wait counters but complete as they execute, outside
+  // the memory pipeline; each reports what a clocked driver reserved for it.
+  struct Case {
+    std::string_view name;
+    std::vector<uint32_t> encoding;
+    std::vector<WaitCounterType> counters;
+  };
+  const std::array cases{
+      // s_sendmsg_rtn_b32 s4, sendmsg(MSG_RTN_GET_DOORBELL): the send and the
+      // returned value.
+      Case{"s_sendmsg_rtn_b32", {0xBE844C80u}, {WaitCounterType::KMCNT, WaitCounterType::KMCNT}},
+      // ds_bpermute_b32 v2, v0, v1.
+      Case{"ds_bpermute_b32", {0xDACC0000u, 0x02000100u}, {WaitCounterType::DSCNT}},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    MemoryPipeline::WaitCounterTokens charges;
+    ASSERT_NO_FATAL_FAILURE(
+        issue_charges(rocjitsu::IsaFamily::Rdna4, test.encoding, 0xffffffffu, charges));
+    EXPECT_EQ(sorted_counters(charges), test.counters);
+    EXPECT_EQ(sorted_counters(charges),
+              reserved_counters(rocjitsu::IsaFamily::Rdna4, test.encoding));
+  }
+}
+
+TEST(ClockedIssueChargesTest, AnEmptyExecCdna4FlatChargesNothing) {
+  // flat_load_dword v2, v[0:1] reserves both FLAT domains, but with EXEC
+  // empty on CDNA4 it routes to neither and executes successfully, charging
+  // nothing.
+  constexpr std::array<uint32_t, 2> kCdnaFlatLoad{0xDC500000u, 0x027F0000u};
+  EXPECT_EQ(reserved_counters(rocjitsu::IsaFamily::Cdna4, kCdnaFlatLoad).size(), 2u);
+  MemoryPipeline::WaitCounterTokens charges;
+  ASSERT_NO_FATAL_FAILURE(issue_charges(rocjitsu::IsaFamily::Cdna4, kCdnaFlatLoad, 0, charges));
+  EXPECT_EQ(charges.size, 0u);
 }
 
 TEST(ClockedIssueChargesTest, TensorTransferReportsTheCounterItCharged) {

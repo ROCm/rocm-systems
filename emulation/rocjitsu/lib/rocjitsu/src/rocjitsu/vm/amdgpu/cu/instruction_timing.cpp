@@ -29,6 +29,33 @@ void add_counter(MemoryPipeline::WaitCounterTokens &tokens, WaitCounterType type
 
 } // namespace
 
+MemoryPipeline::WaitCounterTokens InstructionTiming::issue_counters(const Instruction &inst) {
+  MemoryPipeline::WaitCounterTokens counters;
+  const ExecutionBlock block = inst.amdgpu_execution_block();
+  const bool memory = block == ExecutionBlock::SMEM || block == ExecutionBlock::VMEM ||
+                      block == ExecutionBlock::LDS;
+  if (memory) {
+    if (const auto *issue = inst.amdgpu_memory_issue_info()) {
+      for (const auto obligation : issue->counter_obligations()) {
+        add_counter(counters, obligation.wait_counter_type(), obligation.counter_increment());
+      }
+    } else if (block == ExecutionBlock::SMEM) {
+      add_counter(counters, WaitCounterType::KMCNT);
+    } else if (block == ExecutionBlock::LDS) {
+      add_counter(counters, WaitCounterType::DSCNT);
+    } else {
+      add_counter(counters, inst.amdgpu_memory_kind() == MemoryKind::Store
+                                ? WaitCounterType::STORECNT
+                                : WaitCounterType::LOADCNT);
+    }
+  } else if (inst.amdgpu_operation() == Operation::S_SENDMSG_RTN_B32 ||
+             inst.amdgpu_operation() == Operation::S_SENDMSG_RTN_B64) {
+    // KMCNT also counts against LGKMCNT, the counter legacy waits read.
+    add_counter(counters, WaitCounterType::KMCNT, 2);
+  }
+  return counters;
+}
+
 std::optional<InstructionTiming>
 InstructionTiming::classify(std::unique_ptr<const Instruction> inst, uint64_t pc, uint8_t wave_size,
                             const VgprMsbBanks *vgpr_msb) {
@@ -50,29 +77,7 @@ InstructionTiming::classify(std::unique_ptr<const Instruction> inst, uint64_t pc
   timing.writes = def_use.defs;
   timing.hazards = def_use.uses | def_use.defs;
 
-  const bool memory = block == ExecutionBlock::SMEM || block == ExecutionBlock::VMEM ||
-                      block == ExecutionBlock::LDS;
-  if (memory) {
-    if (const auto *issue = inst->amdgpu_memory_issue_info()) {
-      for (const auto obligation : issue->counter_obligations()) {
-        add_counter(timing.counters, obligation.wait_counter_type(),
-                    obligation.counter_increment());
-      }
-    } else if (block == ExecutionBlock::SMEM) {
-      add_counter(timing.counters, WaitCounterType::KMCNT);
-    } else if (block == ExecutionBlock::LDS) {
-      add_counter(timing.counters, WaitCounterType::DSCNT);
-    } else {
-      add_counter(timing.counters, inst->amdgpu_memory_kind() == MemoryKind::Store
-                                       ? WaitCounterType::STORECNT
-                                       : WaitCounterType::LOADCNT);
-    }
-  } else if (inst->amdgpu_operation() == Operation::S_SENDMSG_RTN_B32 ||
-             inst->amdgpu_operation() == Operation::S_SENDMSG_RTN_B64) {
-    // KMCNT also counts against LGKMCNT, the counter legacy waits read.
-    add_counter(timing.counters, WaitCounterType::KMCNT, 2);
-  }
-
+  timing.counters = issue_counters(*inst);
   timing.inst = std::move(inst);
   return timing;
 }

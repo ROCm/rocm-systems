@@ -347,15 +347,23 @@ public:
 
   /// @brief The wait counters charged by the instruction run_issue_cycle()
   /// last issued from slot @p slot.
-  /// @details The memory pipeline charges an access's counters once it has
-  /// routed the access, as its route issues them, which for FLAT can be
-  /// fewer than InstructionTiming::counters reserves. A tensor transfer
-  /// reports the TENSORCNT it counts outside the pipeline. A clocked driver
-  /// puts exactly these outstanding; see WavefrontSlot::issued_memory(). An
-  /// access that faults, or is cancelled rather than retried, charges
-  /// nothing. Empty for an instruction that charged none, including one that
-  /// did not issue; only run_issue_cycle() records charges, so functional
-  /// execution leaves this empty.
+  /// @details What every issued instruction counts, so a clocked driver
+  /// passes exactly these to WavefrontSlot::issued_memory(), never
+  /// InstructionTiming::counters, and an empty record means nothing went
+  /// outstanding:
+  /// - A memory op's pipeline charges its counters once it has routed the
+  ///   access, as its route issues them. For FLAT this can be fewer than
+  ///   InstructionTiming::counters reserves: none for an empty-EXEC FLAT on
+  ///   CDNA1-4.
+  /// - A tensor transfer reports the TENSORCNT it counts outside the pipeline.
+  /// - Any other instruction that counts, such as s_sendmsg_rtn_b32 or
+  ///   ds_bpermute_b32, completes as it executes and reports
+  ///   InstructionTiming::issue_counters(), all that was reserved for it.
+  /// - An access that faults, or is cancelled rather than retried, charges
+  ///   nothing, as does an instruction that did not issue.
+  ///
+  /// Only run_issue_cycle() records charges, so functional execution leaves
+  /// this empty.
   MemoryPipeline::WaitCounterTokens issue_charges(uint32_t slot) const;
 
   /// @brief An instruction the CU issued: where it fetched it, and its encoding.
