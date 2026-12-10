@@ -11,6 +11,7 @@
 /// observation lives in execution_plugin_test.cpp.
 
 #include "decode_test_util.h"
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/isa_family.h"
 #ifdef __linux__
 #include <dlfcn.h>
@@ -66,7 +67,6 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
-#include "util/simd_control.h"
 
 #include <gtest/gtest.h>
 
@@ -2776,7 +2776,7 @@ TEST(RegisterAccessTest, PrivateStoragePartialAliasKeepsLaneOrder) {
   for (int i = 0; i < 64; ++i) {
     words[i] = i + 1;
   }
-  amdgpu::VgprStorage storage(words, 64);
+  amdgpu::VgprStorage storage(words, 64, false, rj_cpu_init_flags(nullptr));
   storage.store_chunk(1, 63, words, (uint64_t{1} << 62) - 1);
   for (int i = 0; i < 63; ++i) {
     EXPECT_EQ(words[i], 1U);
@@ -2786,6 +2786,7 @@ TEST(RegisterAccessTest, PrivateStoragePartialAliasKeepsLaneOrder) {
 
 // Shared VGPR halves mirror whole words, including bytes preserved by a partial write.
 TEST(RegisterAccessTest, SharedStorageWindowMatchesOrderedLaneWrites) {
+  const uint64_t cpu = rj_cpu_init_flags(nullptr);
   for (uint32_t lane_base : {0U, 7U, 31U, 32U, 47U}) {
     for (uint32_t count : {1U, 3U, 17U, 64U - lane_base}) {
       if (count > 64 - lane_base) {
@@ -2800,7 +2801,7 @@ TEST(RegisterAccessTest, SharedStorageWindowMatchesOrderedLaneWrites) {
               actual[i] = expected[i] = 0x1020304U * (i + 1);
               source[i] = ~actual[i];
             }
-            amdgpu::VgprStorage storage(actual, 64, true);
+            amdgpu::VgprStorage storage(actual, 64, true, cpu);
             const uint32_t *input = alias ? actual : source;
             const uint32_t *reference = alias ? expected : source;
             for (uint32_t i = 0; i < count; ++i) {

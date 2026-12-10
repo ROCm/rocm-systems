@@ -174,6 +174,7 @@ public:
     MemoryWaitDiagnostics xcnt_diagnostics = MemoryWaitDiagnostics::Off;
 
     ArithmeticPolicy arithmetic{};
+    std::optional<uint64_t> host_cpu_flags = std::nullopt; ///< Absent for standalone construction.
 
     /// @brief Whether gfx1250 replay-source diagnostics are enabled.
     bool xcnt_checks_enabled() const {
@@ -440,7 +441,7 @@ public:
   void restore_arithmetic_policy(ArithmeticPolicy policy) {
     assert(!has_active_wfs());
     config_.arithmetic = policy;
-    arithmetic_ = ArithmeticExecution(policy);
+    arithmetic_ = ArithmeticExecution(policy, host_cpu_flags());
   }
 
   /// @brief Select whether the CP continuation event owns functional execution.
@@ -532,6 +533,12 @@ public:
     uint64_t tba = 0;
     uint64_t tma = 0;
     bool debug_enabled = false;
+    // KFD may provide a runtime trap route without a guest trap shader.
+    bool runtime_traps = false;
+    // The queue's TRAP_EN. KFD clears it on GC 11.0.x until a debugger activates traps.
+    bool queue_trap_en = true;
+    /// STATUS.TRAP_EN, which also gates ALU exception delivery.
+    bool enabled() const { return queue_trap_en && (tba != 0 || runtime_traps); }
   };
 
   // KFD's built-in controls look up the wave's process. Other frontends
@@ -645,7 +652,9 @@ public:
   void set_memory_violation_handler(MemoryViolationHandler cb) {
     memory_violation_handler_ = std::move(cb);
   }
-  using AluExceptionHandler = std::function<bool(Wavefront &wf)>;
+  /// Offer a committed ALU exception to the debugger or runtime. A declined
+  /// event enters the guest TBA when guest_handler is true.
+  using AluExceptionHandler = std::function<bool(Wavefront &wf, bool guest_handler)>;
   void set_alu_exception_handler(AluExceptionHandler cb) { alu_exception_handler_ = std::move(cb); }
 
   /// @brief Notify a clocked driver when a dispatch reserves a wave slot.
@@ -1004,8 +1013,8 @@ public:
   /// @brief Return the CU configuration.
   /// @returns Const reference to the CU configuration.
   const Config &config() const { return config_; }
+  uint64_t host_cpu_flags() const { return arithmetic_.host_cpu_flags(); }
   uint64_t arithmetic_flags() const { return arithmetic_.flags(); }
-  bool force_scalar() const { return arithmetic_.force_scalar(); }
 
   /// @brief Limit the host arithmetic backend on a quiescent CU before wave dispatch.
   void limit_arithmetic_cpu_level(uint64_t max_level) { arithmetic_.limit_cpu_level(max_level); }
@@ -1694,9 +1703,14 @@ public:
 
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
+  ConstVgprStorage readable_vgpr_storage(uint32_t reg) const {
+    return {reinterpret_cast<const uint32_t *>(raw_vgpr_data(reg)), vgpr_storage_lane_count_,
+            host_cpu_flags()};
+  }
+
   VgprStorage writable_vgpr_storage(const Wavefront &wf, uint32_t reg) {
     return {reinterpret_cast<uint32_t *>(raw_vgpr_data(reg)), vgpr_storage_lane_count_,
-            wf.shared_vgprs().contains(reg)};
+            wf.shared_vgprs().contains(reg), host_cpu_flags()};
   }
 
   /// @brief Raw typed view of a single VGPR as the file's @c simdojo::VectorReg.
@@ -2100,6 +2114,10 @@ protected:
 
   bool enter_trap_handler(Wavefront &wave, uint32_t trap_id);
   void deliver_memory_trap(Wavefront &wave);
+  /// @brief Retire the wave's memory-wait obligations at a taken trap entry.
+  /// @details Callers check instruction_execution_failed() afterwards.
+  void retire_trap_entry_waits(Wavefront &wave);
+  bool deliver_rdna_alu_trap(Wavefront &wave, const TrapHandlerConfig &config);
   void enter_trap_handler(Wavefront &wave, const TrapHandlerConfig &config, uint32_t trap_id,
                           uint64_t saved_pc);
   /// @brief Offer an architectural data fault to its owner, otherwise cancel it.
@@ -2423,10 +2441,13 @@ inline bool InstructionComputeUnitView::setreg_vgpr_msb_fixup() const {
   return raw_cu().setreg_vgpr_msb_fixup();
 }
 inline rocjitsu::IsaFamily InstructionComputeUnitView::arch() const { return raw_cu().arch(); }
+inline uint64_t InstructionComputeUnitView::host_cpu_flags() const {
+  return raw_cu().host_cpu_flags();
+}
+
 inline uint64_t InstructionComputeUnitView::arithmetic_flags() const {
   return raw_cu().arithmetic_flags();
 }
-inline bool InstructionComputeUnitView::force_scalar() const { return raw_cu().force_scalar(); }
 inline ImageAddressConfig InstructionComputeUnitView::image_address_config() const {
   return raw_cu().image_address_config();
 }

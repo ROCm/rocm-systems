@@ -1666,6 +1666,7 @@ typedef enum hipGraphNodeType {
   hipGraphNodeTypeMemcpyToSymbol = 13,     ///< MemcpyToSymbol node
   hipGraphNodeTypeBatchMemOp = 14,         ///< BatchMemOp node
   hipGraphNodeTypeMemcpyBatch = 15,        ///< Batch of 1D memcpy node; see hipMemcpyBatchAsync
+  hipGraphNodeTypeExtMemcpyBatch = 1024,   ///< Batch of 1D memcpy node; see hipExtMemcpyBatchAsync
   hipGraphNodeTypeCount
 } hipGraphNodeType;
 
@@ -2194,6 +2195,34 @@ typedef struct hipMemcpyBatchNodeParams {
 } hipMemcpyBatchNodeParams;
 
 /**
+ * Extended batch memcpy node params: the arguments of #hipExtMemcpyBatchAsync, as a node. The
+ * node deep-copies every array, so the caller's storage need not outlive the call. Add, update and
+ * replace the node with #hipGraphAddNode, #hipGraphNodeSetParams, #hipGraphExecNodeSetParams and
+ * #hipGraphExecUpdate.
+ *
+ * As with #hipExtMemcpyBatchAsync, the copies are unordered with respect to each other unless an
+ * entry waits, and the signals are applied on every launch of the graph. Every copy must run on
+ * the device of the stream the graph is launched on, and host-to-host copies are rejected with
+ * #hipErrorNotSupported, because neither can be expressed as work on a single graph node. An
+ * instantiated node keeps its count; everything else may be updated.
+ */
+typedef struct hipExtMemcpyBatchNodeParams {
+  void** dsts;                     ///< Array of \p count destination pointers.
+  void** srcs;                     ///< Array of \p count source pointers.
+  size_t* sizes;                   ///< Array of \p count copy sizes in bytes. None may be zero.
+  size_t* sizesDst;                ///< Swap entries: bytes copied from dsts[i] to srcs[i].
+                                   ///< See #hipExtMemcpyBatchAsync. NULL = symmetric.
+  hipExtMemcpyWait* waits;         ///< Array of \p count waits, or NULL. See
+                                   ///< #hipExtMemcpyBatchAsync.
+  hipExtMemcpySignal* signals;     ///< Array of \p count signals, or NULL. See
+                                   ///< #hipExtMemcpyBatchAsync.
+  size_t count;                    ///< Number of copies in the batch.
+  hipExtMemcpyAttributes* attrs;   ///< Array of \p numAttrs attributes, or NULL.
+  size_t* attrsIdxs;               ///< Array of \p numAttrs copy indices each attribute starts at.
+  size_t numAttrs;                 ///< Number of entries in \p attrs and \p attrsIdxs.
+} hipExtMemcpyBatchNodeParams;
+
+/**
  * Params for different graph nodes
  */
 typedef struct hipGraphNodeParams {
@@ -2213,6 +2242,7 @@ typedef struct hipGraphNodeParams {
     hipMemAllocNodeParams alloc;
     hipMemFreeNodeParams free;
     hipMemcpyBatchNodeParams memcpyBatch;
+    hipExtMemcpyBatchNodeParams extMemcpyBatch;
   };
 
   long long reserved2;
@@ -6587,7 +6617,8 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  * @brief Perform Batch of 1D copies with extended operation support.[BETA]
  *
  * Extended hipMemcpyBatchAsync. The operation and hints for each copy are selected
- * through attrs[i].flags (hipMemcpyFlags). Not supported during stream capture.
+ * through attrs[i].flags (hipMemcpyFlags). On a capturing stream the batch is recorded as a
+ * single #hipGraphNodeTypeExtMemcpyBatch node; see #hipExtMemcpyBatchNodeParams.
  *
  * @param [in] dsts        - Array of destination pointers.
  * @param [in] srcs        - Array of source pointers.
@@ -6606,7 +6637,7 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  * @param [in] stream      - Stream to execute on.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported,
- *          #hipErrorInvalidResourceHandle, #hipErrorStreamCaptureUnsupported
+ *          #hipErrorInvalidResourceHandle
  *
  * A wait or signal entry returns #hipErrorInvalidValue if it is malformed (unknown op,
  * nonzero reserved field, NULL or misaligned address, address outside a HIP allocation).
