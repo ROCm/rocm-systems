@@ -20,6 +20,7 @@ if(
         ../src/liveness.cpp
         ../src/search.cpp
         ../src/scan.cpp
+        ../src/writeback.cpp
     )
     target_link_libraries(rj_array_test_dispatch PRIVATE rj_array)
     target_compile_definitions(
@@ -88,6 +89,8 @@ rj_array_test(bitset)
 rj_array_wrap(bitset first_intersection baseline v3 v4)
 rj_array_wrap(bitset first_difference baseline v3)
 rj_array_wrap(bitset find_zero_run baseline v3 v4)
+rj_array_test(writeback)
+rj_array_wrap(writeback writeback_lanes baseline v3 v4)
 
 include(rj_public_header_checks)
 rj_public_header_checks(rj_array_header rj_array/rj_array.h rj_array)
