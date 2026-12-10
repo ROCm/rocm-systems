@@ -3,7 +3,7 @@
 
 #include "rj_arith/rj_arith.h"
 #include "rj_cpu/rj_cpu.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 

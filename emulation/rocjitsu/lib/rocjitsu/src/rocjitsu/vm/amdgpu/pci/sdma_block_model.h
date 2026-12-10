@@ -11,6 +11,7 @@
 #include "rocjitsu/vm/amdgpu/pci/ip_discovery.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -41,15 +42,30 @@ public:
   attach_queue_binding_factory(std::shared_ptr<amdgpu::SdmaQueueBindingFactory> binding_factory) {
     queue_binding_factory_ = std::move(binding_factory);
   }
+  /// @brief Track RB_ENABLE edges under the PCI register lock. Return the
+  /// engine on a falling edge so its binding can be drained outside the lock.
+  [[nodiscard]] std::optional<uint32_t> observe_ring_control(uint64_t byte_offset);
+  [[nodiscard]] amdgpu::QueueHandle ring_handle(uint32_t engine) const;
+  /// @brief Remove only the binding whose worker and callbacks have drained.
+  void finish_disable(uint32_t engine, amdgpu::QueueHandle handle);
+  /// @brief Identify the register queue being bound on the PCI owner thread.
+  [[nodiscard]] std::optional<uint64_t> bound_ring_generation(uint32_t engine) const;
   /// @brief Publish asynchronous scheduler progress on the PCI owner thread.
-  void update_queue_progress(uint32_t engine, uint64_t consumer_cursor, bool terminal);
-  [[nodiscard]] DoorbellDisposition observe_doorbell_write(uint64_t byte_offset, uint64_t value,
-                                                           std::size_t width,
-                                                           PciMemoryAccess &memory) override;
+  void update_queue_progress(uint32_t engine, uint64_t generation, uint64_t consumer_cursor,
+                             bool terminal);
+  /// @brief Record which ring configurations existed when the guest rang the doorbell.
+  [[nodiscard]] std::array<uint64_t, 2> ring_generations() const {
+    return {ring_generations_[0].load(), ring_generations_[1].load()};
+  }
+  /// @brief Submit a deferred notification only to a ring enabled before its admission.
+  [[nodiscard]] DoorbellDisposition submit_doorbell(uint64_t byte_offset, uint64_t value,
+                                                    std::size_t width,
+                                                    const std::array<uint64_t, 2> &generations);
 
 private:
   class Queue {
   public:
+    uint64_t generation = 0;
     uint64_t ring_base = 0;
     uint64_t read_pointer_address = 0;
     uint64_t ring_bytes = 0;
@@ -70,6 +86,9 @@ private:
   [[nodiscard]] Queue configured_queue(uint32_t engine) const;
   [[nodiscard]] amdgpu::QueueSubmissionStatus process_queue(Queue &queue, uint64_t write_pointer);
   std::array<std::optional<Queue>, 2> register_queues_;
+  // The VFIO register callback can run on a different thread from the doorbell owner.
+  std::array<std::atomic<uint64_t>, 2> ring_generations_{};
+
   SoC *soc_ = nullptr;
   std::shared_ptr<amdgpu::SdmaQueueBindingFactory> queue_binding_factory_;
 };

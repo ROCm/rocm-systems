@@ -67,11 +67,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/except.h"
 
 #include <gtest/gtest.h>
@@ -2003,7 +2003,7 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
     // VGPR/SIMD behavior from its operand type by accident. The capability
     // flags applied at construction (apply_fieldless_caps) drive this.
     EXPECT_FALSE(op->is_vgpr());
-    EXPECT_FALSE(op->simd_capable());
+    EXPECT_FALSE(op->supports_bulk_access());
     EXPECT_FALSE(op->reads_value());
     EXPECT_FALSE(op->is_writable());
   };
@@ -2027,7 +2027,7 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
 // A fieldless operand must not retain register/SIMD behavior from its operand
 // type by accident. Placeholder/metadata operands (the image `vaddr`, generated
 // as OPR_VGPR with canonical value 0) must be inert across every register/SIMD
-// API -- is_vgpr()/simd_capable()/to_register_ref(), the read/write accessors,
+// API -- is_vgpr()/supports_bulk_access()/to_register_ref(), the read/write accessors,
 // and the SIMD chunk paths -- while value-bearing fieldless operands stay live.
 TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing) {
   ScopedIsaExecutionBackend execution_backend_scope{&rdna4::execution_backend()};
@@ -2036,7 +2036,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   // and is a normal readable/writable operand.
   rdna4::Operand v0(128, rdna4::OperandType::OPR_VGPR, 0);
   EXPECT_TRUE(v0.is_vgpr());
-  EXPECT_TRUE(v0.simd_capable());
+  EXPECT_TRUE(v0.supports_bulk_access());
   EXPECT_TRUE(v0.to_register_ref().has_value());
   EXPECT_TRUE(v0.reads_value());
   EXPECT_TRUE(v0.is_writable());
@@ -2048,7 +2048,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   vaddr.apply_fieldless_caps(/*reads_value=*/false, /*writable=*/false, /*is_vgpr=*/false);
   EXPECT_TRUE(vaddr.is_fieldless());
   EXPECT_FALSE(vaddr.is_vgpr());
-  EXPECT_FALSE(vaddr.simd_capable());
+  EXPECT_FALSE(vaddr.supports_bulk_access());
   EXPECT_FALSE(vaddr.to_register_ref().has_value());
   EXPECT_FALSE(vaddr.reads_value());
   EXPECT_FALSE(vaddr.is_writable());
@@ -2062,7 +2062,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   simm.apply_fieldless_caps(/*reads_value=*/true, /*writable=*/false, /*is_vgpr=*/false);
   EXPECT_TRUE(simm.is_fieldless());
   EXPECT_FALSE(simm.is_vgpr());
-  EXPECT_TRUE(simm.simd_capable());
+  EXPECT_TRUE(simm.supports_bulk_access());
   EXPECT_FALSE(simm.to_register_ref().has_value());
   EXPECT_TRUE(simm.reads_value());
   EXPECT_FALSE(simm.is_writable());
