@@ -609,7 +609,7 @@ class GpuAgent : public GpuAgentInt {
 
   /// @brief Check if the accelerator is ready to be used.
   /// @return HSA_STATUS_SUCCESS if the accelerator is ready, HSA_STATUS_ERROR_RESOURCE_NOT_READY otherwise.
-  hsa_status_t CheckAcceleratorReadiness();
+  hsa_status_t CheckAcceleratorReadiness() const;
 
  protected:
   // Sizes are in packets.
@@ -1196,7 +1196,7 @@ class GpuAgent : public GpuAgentInt {
 
   size_t persisting_l2_cache_size_;
 
-  std::atomic<bool> accelerator_ready_{false};
+  mutable std::atomic<bool> accelerator_ready_{false};
 
   DISALLOW_COPY_AND_ASSIGN(GpuAgent);
 };

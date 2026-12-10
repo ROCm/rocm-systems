@@ -101,9 +101,10 @@
  *          deprecation period.
  * - 1.40 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS
  * - 1.41 - hsa_amd_signal_batch_create: HSA_AMD_SIGNAL_UNCACHED
+ * - 1.42 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_ACCELERATOR_READY
  */
 #define HSA_AMD_INTERFACE_VERSION_MAJOR 1
-#define HSA_AMD_INTERFACE_VERSION_MINOR 41
+#define HSA_AMD_INTERFACE_VERSION_MINOR 42
 
 #ifdef __cplusplus
 extern "C" {
@@ -1095,7 +1096,17 @@ typedef enum hsa_amd_agent_info_s {
    * to service a broadcast at all.
    * The type of this attribute is uint32_t.
    */
-  HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A
+  HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A,
+  /**
+   * Whether the accelerator has reached a ready state, so that cross-domain
+   * fabric handles can be exported and imported safely. A not-ready accelerator
+   * can transition to ready later, so the value should be queried again until
+   * it is true. Accessing memory through fabric handles while the accelerator
+   * is not ready can fault the process. Reports false when the readiness state
+   * cannot be determined. GPU agents only.
+   * The type of this attribute is bool.
+   */
+  HSA_AMD_AGENT_INFO_ACCELERATOR_READY = 0xA12B,
 } hsa_amd_agent_info_t;
 
 /**

@@ -559,7 +559,7 @@ public:
   /// @param[in] agent Agent to check the readiness of.
   /// @param[out] ready True if the accelerator is ready, false otherwise.
   /// @return HSA_STATUS_SUCCESS if the driver successfully checks the accelerator readiness.
-  virtual hsa_status_t CheckAcceleratorReadiness(core::Agent& agent, bool* ready) const = 0;
+  virtual hsa_status_t CheckAcceleratorReadiness(const core::Agent& agent, bool* ready) const = 0;
 
   /// Unique identifier for supported kernel-mode drivers.
   const DriverType kernel_driver_type_;

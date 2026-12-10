@@ -1185,7 +1185,7 @@ hsa_status_t KfdDriver::GetQueueSaveAreaInfo(HSA_QUEUEID queue_id, void** addres
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t KfdDriver::CheckAcceleratorReadiness(core::Agent& agent, bool* ready) const {
+hsa_status_t KfdDriver::CheckAcceleratorReadiness(const core::Agent& agent, bool* ready) const {
   const auto& gpu_agent = static_cast<const GpuAgent&>(agent);
   const auto& properties = gpu_agent.properties();
 

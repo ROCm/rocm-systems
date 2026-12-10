@@ -127,7 +127,7 @@ class KfdVirtioDriver final : public core::Driver {
     return HSA_STATUS_ERROR_INVALID_AGENT;
   }
 
-  hsa_status_t CheckAcceleratorReadiness(core::Agent& agent, bool* ready) const override;
+  hsa_status_t CheckAcceleratorReadiness(const core::Agent& agent, bool* ready) const override;
 };
 
 }  // namespace AMD

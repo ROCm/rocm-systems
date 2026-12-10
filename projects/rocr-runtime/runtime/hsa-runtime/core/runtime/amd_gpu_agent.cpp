@@ -3116,6 +3116,9 @@ hsa_status_t GpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
     case HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS:
       *static_cast<uint32_t*>(value) = MaxBroadcastDestinations();
       break;
+    case HSA_AMD_AGENT_INFO_ACCELERATOR_READY:
+      *static_cast<bool*>(value) = (CheckAcceleratorReadiness() == HSA_STATUS_SUCCESS);
+      break;
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       break;
@@ -5799,7 +5802,7 @@ hsa_status_t GpuAgent::Preload(uint64_t flags) {
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t GpuAgent::CheckAcceleratorReadiness() {
+hsa_status_t GpuAgent::CheckAcceleratorReadiness() const {
   /*
    * Confirm the accelerator has reached a ready state before exporting cross-domain
    * fabric handles. Cache a positive result only; a not-ready state may transition
