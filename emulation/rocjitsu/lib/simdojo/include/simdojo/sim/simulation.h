@@ -369,6 +369,9 @@ public:
   /// @param message Optional message payload (ownership transferred).
   void schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message = nullptr);
 
+  /// @brief Preempt a timer with one pending local firing on its owning partition.
+  void bring_forward(Event *timer, Tick timestamp);
+
 private:
   ExitStatus run_workers(void (*run_worker)(SimulationEngine &, PartitionID));
 
