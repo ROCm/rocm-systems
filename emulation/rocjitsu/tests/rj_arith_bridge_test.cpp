@@ -14647,7 +14647,9 @@ TEST(ArithBridgeTest, CdnaF64MfmaInlineAccumulatorPrecision) {
           auto instruction = decoder->decode_window(words);
           ASSERT_TRUE(instruction.succeeded());
           const bool exact = semantics == ArithmeticSemantics::BitExactStrict;
-          const bool unsupported = exact && (!cdna4 || selector == 244);
+          // CDNA3 FP64 MFMA has no exact model. MI350X negates A, B and C under BLGP=7, so the
+          // CDNA4 exact model accepts it.
+          const bool unsupported = exact && !cdna4;
           recorder->writes.clear();
           EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).succeeded(),
                     !unsupported);
@@ -24767,7 +24769,7 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
     }
   }
 
-  // 2) F64 MFMA: CBSZ source-abs modifier succeeds in mode 2; nonzero BLGP negate rejects.
+  // 2) F64 MFMA: CBSZ (ABS) and BLGP (NEG) source modifiers are exact in mode 2.
   {
     BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {ArithmeticSemantics::BitExactStrict});
     ASSERT_NE(fixture.wave, nullptr);
@@ -24798,19 +24800,29 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
                          (uint64_t(fixture.cu->read_vgpr(fixture.base() + 17, 0)) << 32);
     EXPECT_EQ(std::bit_cast<double>(got), -29.0);
 
-    fixture.cu->write_vgpr(fixture.base() + 16, 0, 0xdeadbeefU);
-    auto bad_words = cdna4::build_vop3p_mfma(cdna4::kVMfmaF644x4x44bF64Vop3pMfma, {.vdst = 16,
-                                                                                   .cbsz = 0,
-                                                                                   .abid = 0,
-                                                                                   .acc_cd = 0,
-                                                                                   .src0 = 256,
-                                                                                   .src1 = 258,
-                                                                                   .src2 = 260,
-                                                                                   .blgp = 1});
-    auto bad_inst = fixture.decoder->decode_window(bad_words);
-    ASSERT_TRUE(bad_inst.succeeded());
-    EXPECT_TRUE(fixture.cu->execute_instruction(bad_inst.value().get(), *fixture.wave).failed());
-    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), 0xdeadbeefU);
+    // MI350X applies ABS before NEG: with A = -2, B = -3, C = -5, blgp=1 (-A) returns -29,
+    // cbsz=1 blgp=1 (-|A|) returns 19, cbsz=5 (|A|, |C|) returns -19 and cbsz=7 blgp=7 returns 19.
+    for (const auto &[cbsz, blgp, expected] : {std::tuple<uint8_t, uint8_t, double>{0, 1, -29.0},
+                                               std::tuple<uint8_t, uint8_t, double>{1, 1, 19.0},
+                                               std::tuple<uint8_t, uint8_t, double>{5, 0, -19.0},
+                                               std::tuple<uint8_t, uint8_t, double>{7, 7, 19.0}}) {
+      fixture.cu->write_vgpr(fixture.base() + 16, 0, 0xdeadbeefU);
+      auto mod_words = cdna4::build_vop3p_mfma(cdna4::kVMfmaF644x4x44bF64Vop3pMfma, {.vdst = 16,
+                                                                                     .cbsz = cbsz,
+                                                                                     .abid = 0,
+                                                                                     .acc_cd = 0,
+                                                                                     .src0 = 256,
+                                                                                     .src1 = 258,
+                                                                                     .src2 = 260,
+                                                                                     .blgp = blgp});
+      auto mod_inst = fixture.decoder->decode_window(mod_words);
+      ASSERT_TRUE(mod_inst.succeeded());
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(mod_inst.value().get(), *fixture.wave).succeeded());
+      const uint64_t mod_got = uint64_t(fixture.cu->read_vgpr(fixture.base() + 16, 0)) |
+                               (uint64_t(fixture.cu->read_vgpr(fixture.base() + 17, 0)) << 32);
+      EXPECT_EQ(std::bit_cast<double>(mod_got), expected) << int(cbsz) << ":" << int(blgp);
+    }
 
     // Mode 3 rejects CDNA4 F64 MFMA before modifying D (no TRAPSTS output for DGEMM).
     BridgeFixture mode3_fixture(rocjitsu::IsaFamily::Cdna4, 64,
