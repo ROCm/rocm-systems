@@ -1730,8 +1730,14 @@ def test_f16_to_fp8_migration(arch):
             if arch != 'cdna5':
                 assert body is None
                 continue
-            assert 'FP16_OVFL' not in body
-            assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
+            # MI455X: FP16_OVFL saturates infinities, MODE[6] clear flushes FP16 sources.
+            assert 'flags |= RJ_ARITH_FP16_OVFL' in body
+            assert (
+                'if (!(wf.fp_denorm_mode_f16_f64() & 1)) { flags |= '
+                'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS; }' in body
+            )
+            assert 'FLUSH_OUTPUT' not in body and 'fp_denorm_mode_f32' not in body
+            assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64_gfx1250')
             assert ('execute_binary32' in body) == stochastic
             assert ('execute_unary32' in body) == (not stochastic)
             assert ('ALU_HIGH_A' in body) == stochastic

@@ -2233,9 +2233,7 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
     if len(dst) != 1 or len(src) != (1 if half and not stochastic else 2):
         return None
     suffix = ''
-    if half:
-        suffix = ''
-    elif arch == 'cdna3':
+    if arch == 'cdna3':
         suffix = '_gfx942'
     elif arch in ('cdna4', 'cdna5'):
         suffix = '_gfx1250' if arch == 'cdna5' else '_gfx950'
@@ -2261,7 +2259,11 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
             '  if (!(wf.fp_denorm_mode_f16_f64() & 2)) { flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; }',
         ]
     if half:
-        lines.remove('  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;')
+        # MI455X flushes FP16 subnormal sources when MODE.FP_DENORM_16_64[0] (MODE[6]) is clear
+        # (corpus_8192 and gpu0_valu d00/d22/d30 vs d11/d33); FP16_OVFL saturates as for FP32.
+        lines += [
+            '  if (!(wf.fp_denorm_mode_f16_f64() & 1)) { flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS; }',
+        ]
         if stochastic:
             lines += [f'  modifiers |= ({selector} & 1) ? RJ_ARITH_ALU_HIGH_A : 0u;']
     if (half or suffix == '_gfx1250') and '_FP8_' in mnemonic:

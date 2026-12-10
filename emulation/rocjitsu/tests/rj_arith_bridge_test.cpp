@@ -13135,6 +13135,12 @@ TEST(ArithBridgeTest, CdnaFp8Narrowing) {
             }
             raw = (raw & 0x7fffffffU) | 0x80000000U; // ABS then NEG on each FP source.
             value = std::bit_cast<float>(raw);
+            if (arch == rocjitsu::IsaFamily::Cdna5 && saturate &&
+                (raw & 0x7fffffffU) == 0x7f800000U) {
+              // MI455X saturates infinities under FP16_OVFL (gpu0_valu d33_ovfl1); MI350X keeps
+              // them.
+              return bf8 ? 0xfb : 0xfe;
+            }
             if (arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Cdna5) {
               EXPECT_TRUE(!sr || seed == 0 || seed == UINT32_MAX);
               return ocp[bf8][saturate][sr ? (seed ? 2 : 1) : 0][input_index];
@@ -13266,18 +13272,41 @@ TEST(ArithBridgeTest, Gfx1250F16ToFp8) {
         for (int lane = 0; lane < 32; ++lane) {
           uint32_t input = inputs[lane % 8], seed = lane & 1 ? ~0U : 0;
           auto narrow = [&](int half) -> uint32_t {
-            float value = util::f16_to_f32(uint16_t(input >> (16 * half)));
+            uint16_t bits = uint16_t(input >> (16 * half));
             // Packed forms apply SRC0 modifiers to both halves; SR consumes the raw half.
             if (!sr) {
-              value = -std::abs(value);
+              bits |= 0x8000;
             }
             if (clamp && !bf8) {
+              float value = util::f16_to_f32(bits);
               return sr ? util::f32_to_fp8_e5m3_sr(value, seed) : util::f32_to_fp8_e5m3_rne(value);
             }
-            if (bf8) {
-              return sr ? util::f32_to_bf8_e5m2_sr(value, seed) : util::f32_to_bf8_e5m2_rne(value);
+            // MI455X rules (corpus_8192, gpu0_valu): NaN -> 0xff/0xfe; FP16_OVFL saturates
+            // overflow and infinity; SR adds the seed's top 10 - fraction bits at FP16 width.
+            const int fraction = bf8 ? 2 : 3, bias = bf8 ? 15 : 7;
+            const uint32_t sign = (bits >> 8) & 0x80, magnitude = bits & 0x7fff;
+            const uint32_t terminal = bf8 ? 124 : 127, limit = terminal - (variant & 1);
+            if (magnitude > 0x7c00) {
+              return bf8 ? 0xfe : 0xff;
             }
-            return sr ? util::f32_to_fp8_e4m3_sr(value, seed) : util::f32_to_fp8_e4m3_rne(value);
+            if (magnitude == 0x7c00) {
+              return sign | limit;
+            }
+            const int field = int(magnitude >> 10), exponent = (field ? field : 1) - 15 + bias;
+            const uint32_t significand = (magnitude & 0x3ff) | (field ? 0x400 : 0);
+            const int alignment = exponent < 1 ? 1 - exponent : 0;
+            const int drop = 10 - fraction + alignment;
+            uint32_t code;
+            if (sr) {
+              code = ((significand >> alignment) + (seed >> (22 + fraction))) >> (10 - fraction);
+            } else {
+              code = drop > 11
+                         ? 0
+                         : (significand + (1U << (drop - 1)) - 1 + ((significand >> drop) & 1)) >>
+                               drop;
+            }
+            code += exponent > 0 ? uint32_t(exponent - 1) << fraction : 0;
+            return sign | (code < limit ? code : limit);
           };
           uint32_t value = sr ? narrow(selector & 1) : narrow(0) | (narrow(1) << 8);
           int shift = sr ? ((selector >> 2) & 3) * 8 : selector & 8 ? 16 : 0;

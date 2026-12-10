@@ -7876,13 +7876,13 @@ TEST(Gfx1250CvtFp8Test, Bf8OverflowHonorsFp16OvflMode) {
   EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
   EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xA5A5FC7Cu);
 
-  // CDNA5 Table 7 (p. 22) preserves infinity outside WMMA, while the FP8/BF8
-  // table in section 7.6.2 (p. 81) saturates it with FP16_OVFL set. Physical
-  // gfx1201 preserves BF8 infinity. We use that result pending a gfx1250 capture.
+  // MI455X saturates BF8 infinity with FP16_OVFL set, as the FP8/BF8 table in
+  // CDNA5 ISA section 7.6.2 (p. 81) says (gpu0_valu d33_ovfl1 0x0000fb7b);
+  // gfx1201 and MI350X keep it.
   wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
   cu->write_vgpr(vb + 2, 0, 0xA5A5BEEFu);
   EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-  EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xA5A5FC7Cu);
+  EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xA5A5FB7Bu);
 
   cu->write_vgpr(vb + 5, 0, std::bit_cast<uint32_t>(70000.0f));
   cu->write_vgpr(vb + 6, 0, std::bit_cast<uint32_t>(-70000.0f));
@@ -8641,7 +8641,7 @@ TEST(Cdna3CvtFp8Test, SetregImm32ModeChangeRecomputesFp16OvflRounding) {
   }
 }
 
-TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsIgnoreFp16OvflMode) {
+TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsHonorFp16OvflMode) {
   amdgpu::GpuMemory gpu_mem("gfx1250_cvt_fp8_f16_source_mode_mem");
   amdgpu::L2Cache l2("gfx1250_cvt_fp8_f16_source_mode_l2");
 
@@ -8666,8 +8666,10 @@ TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsIgnoreFp16OvflMode) {
   const uint32_t f16_fp8_src = pack16(util::f32_to_f16(512.0f), util::f32_to_f16(-512.0f));
   const uint32_t f16_bf8_src = pack16(util::f32_to_f16(65504.0f), util::f32_to_f16(-65504.0f));
 
+  // MI455X saturates FP16-source overflow under FP16_OVFL like FP32 sources (corpus_8192
+  // d33_ovfl1); without it FP8 overflow gives NaN 0x7f and BF8 infinity 0x7c.
   auto run_packed_case = [&](uint32_t op, std::string_view mnemonic, uint32_t src,
-                             uint32_t expected) {
+                             uint32_t expected, uint32_t saturated) {
     const auto words = encode_vop3(op, 2, vgpr_src(5), 0, 0);
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     ASSERT_NE(inst, nullptr);
@@ -8682,11 +8684,11 @@ TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsIgnoreFp16OvflMode) {
     wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
     cu->write_vgpr(vb + 2, 0, 0x5A5ABEEFu);
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), (0x5A5A0000u | (expected & 0xFFFFu)));
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x5A5A0000u | saturated);
   };
 
   auto run_sr_case = [&](uint32_t op, std::string_view mnemonic, uint32_t src, uint32_t seed,
-                         uint32_t expected_byte) {
+                         uint32_t expected_byte, uint32_t saturated_byte) {
     const auto words = encode_vop3(op, 2, vgpr_src(5), vgpr_src(6), 0);
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     ASSERT_NE(inst, nullptr);
@@ -8702,13 +8704,13 @@ TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsIgnoreFp16OvflMode) {
     wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
     cu->write_vgpr(vb + 2, 0, 0x5A5ABEEFu);
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x5A5ABE00u | expected_byte);
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x5A5ABE00u | saturated_byte);
   };
 
-  run_packed_case(cdna5::kVCvtPkFp8F16Vop3, "v_cvt_pk_fp8_f16", f16_fp8_src, 0xA5A5FF7Fu);
-  run_packed_case(cdna5::kVCvtPkBf8F16Vop3, "v_cvt_pk_bf8_f16", f16_bf8_src, 0xA5A5FC7Cu);
-  run_sr_case(cdna5::kVCvtSrFp8F16Vop3, "v_cvt_sr_fp8_f16", f16_fp8_src, 0, 0x7Fu);
-  run_sr_case(cdna5::kVCvtSrBf8F16Vop3, "v_cvt_sr_bf8_f16", f16_bf8_src, 0xFFFFFFFFu, 0x7Cu);
+  run_packed_case(cdna5::kVCvtPkFp8F16Vop3, "v_cvt_pk_fp8_f16", f16_fp8_src, 0xA5A5FF7Fu, 0xFE7Eu);
+  run_packed_case(cdna5::kVCvtPkBf8F16Vop3, "v_cvt_pk_bf8_f16", f16_bf8_src, 0xA5A5FC7Cu, 0xFB7Bu);
+  run_sr_case(cdna5::kVCvtSrFp8F16Vop3, "v_cvt_sr_fp8_f16", f16_fp8_src, 0, 0x7Fu, 0x7Eu);
+  run_sr_case(cdna5::kVCvtSrBf8F16Vop3, "v_cvt_sr_bf8_f16", f16_bf8_src, 0xFFFFFFFFu, 0x7Cu, 0x7Bu);
 
   if (!wf->is_halted()) {
     wf->halt();

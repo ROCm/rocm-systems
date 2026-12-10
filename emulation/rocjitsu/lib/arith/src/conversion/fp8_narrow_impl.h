@@ -23,7 +23,9 @@ inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
   constexpr int fraction_bits = Bf8 ? 2 : 3;
   bool fnuz = policy == Fp8NarrowPolicy::Fnuz;
   bool unsigned_format = policy == Fp8NarrowPolicy::E5M3;
-  bool rdna = policy == Fp8NarrowPolicy::Gfx12 || policy == Fp8NarrowPolicy::Gfx950;
+  // Gfx1250 shares the RDNA rules here; its callers saturate infinities first under FP16_OVFL.
+  bool rdna = policy == Fp8NarrowPolicy::Gfx12 || policy == Fp8NarrowPolicy::Gfx950 ||
+              policy == Fp8NarrowPolicy::Gfx1250;
   unsigned terminal = fnuz ? 128 : unsigned_format ? 255 : Bf8 ? 124 : 127;
   uint32_t magnitude = raw & 0x7fffffff;
   uint32_t sign = unsigned_format ? 0 : (raw >> 24) & 128;

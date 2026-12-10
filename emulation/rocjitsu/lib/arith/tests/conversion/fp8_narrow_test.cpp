@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 #include <stdint.h>
+#include <type_traits>
 
 namespace {
 
@@ -52,25 +53,33 @@ void check_fp8_narrow(Call call) {
   check_conversion<Lanes, Half && !Stochastic ? 1 : 2, 1, 1, true>(
       call, input,
       [](uint64_t a, uint32_t b, uint32_t, uint32_t old, uint64_t flags, uint32_t mode) {
+        // MI455X FP16 sources (except raw E5M3) honor FP16_OVFL and the FP16 input flush.
+        const bool gfx1250_half = Arch == 1250 && Half && (Bf8 || !(mode & RJ_ARITH_ALU_CLAMP));
         if constexpr (Half) {
+          auto widen = [&](uint16_t half) {
+            if (gfx1250_half && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && !(half & 0x7c00)) {
+              half &= 0x8000;
+            }
+            return std::bit_cast<uint32_t>(f16_value(half));
+          };
           if constexpr (!Stochastic) {
-            b = std::bit_cast<uint32_t>(f16_value(uint16_t(a >> 16)));
+            b = widen(uint16_t(a >> 16));
             mode = (mode & ~(RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B)) |
                    ((mode & RJ_ARITH_ALU_ABS_A) ? RJ_ARITH_ALU_ABS_B : 0) |
                    ((mode & RJ_ARITH_ALU_NEG_A) ? RJ_ARITH_ALU_NEG_B : 0);
           }
           int shift = Stochastic && (mode & RJ_ARITH_ALU_HIGH_A) ? 16 : 0;
-          a = std::bit_cast<uint32_t>(f16_value(uint16_t(a >> shift)));
+          a = widen(uint16_t(a >> shift));
         }
-        return fp8_narrow_result((Stochastic ? 2 : 0) + (Bf8 ? 1 : 0), uint32_t(a), b, old, mode,
-                                 !Half && (flags & RJ_ARITH_FP16_OVFL), Arch, Half,
-                                 Arch == 950 && !Half &&
-                                     (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
+        return fp8_narrow_result(
+            (Stochastic ? 2 : 0) + (Bf8 ? 1 : 0), uint32_t(a), b, old, mode,
+            (!Half || gfx1250_half) && (flags & RJ_ARITH_FP16_OVFL), Arch, Half,
+            Arch == 950 && !Half && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
       },
       conversion_bits, modifiers, true,
-      Arch == 12 && !Half    ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
-      : Arch == 950 && !Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
-                             : 0,
+      (Arch == 12 && !Half) || (Arch == 1250 && Half) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
+      : Arch == 950 && !Half                          ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+                                                      : 0,
       /*separately_tested_modifiers=*/0, /*status_free=*/true,
       /*status_noop_exact=*/false, /*reports_status=*/Arch == 12 && !Half);
 }
@@ -214,35 +223,154 @@ TEST(ConversionCvtSrBf8F32W64Gfx1250, Arithmetic) {
 }
 
 TEST(ConversionCvtPkFp8F16W32, Arithmetic) {
-  check_fp8_narrow<32, false, false, 1250, true>(rj_arith_v_cvt_pk_fp8_f16_w32);
+  check_fp8_narrow<32, false, false, kFp8NarrowLegacyF16Arch, true>(rj_arith_v_cvt_pk_fp8_f16_w32);
 }
 
 TEST(ConversionCvtPkFp8F16W64, Arithmetic) {
-  check_fp8_narrow<64, false, false, 1250, true>(rj_arith_v_cvt_pk_fp8_f16_w64);
+  check_fp8_narrow<64, false, false, kFp8NarrowLegacyF16Arch, true>(rj_arith_v_cvt_pk_fp8_f16_w64);
 }
 
 TEST(ConversionCvtSrFp8F16W32, Arithmetic) {
-  check_fp8_narrow<32, true, false, 1250, true>(rj_arith_v_cvt_sr_fp8_f16_w32);
+  check_fp8_narrow<32, true, false, kFp8NarrowLegacyF16Arch, true>(rj_arith_v_cvt_sr_fp8_f16_w32);
 }
 
 TEST(ConversionCvtSrFp8F16W64, Arithmetic) {
-  check_fp8_narrow<64, true, false, 1250, true>(rj_arith_v_cvt_sr_fp8_f16_w64);
+  check_fp8_narrow<64, true, false, kFp8NarrowLegacyF16Arch, true>(rj_arith_v_cvt_sr_fp8_f16_w64);
 }
 
 TEST(ConversionCvtPkBf8F16W32, Arithmetic) {
-  check_fp8_narrow<32, false, true, 1250, true>(rj_arith_v_cvt_pk_bf8_f16_w32);
+  check_fp8_narrow<32, false, true, kFp8NarrowLegacyF16Arch, true>(rj_arith_v_cvt_pk_bf8_f16_w32);
 }
 
 TEST(ConversionCvtPkBf8F16W64, Arithmetic) {
-  check_fp8_narrow<64, false, true, 1250, true>(rj_arith_v_cvt_pk_bf8_f16_w64);
+  check_fp8_narrow<64, false, true, kFp8NarrowLegacyF16Arch, true>(rj_arith_v_cvt_pk_bf8_f16_w64);
 }
 
 TEST(ConversionCvtSrBf8F16W32, Arithmetic) {
-  check_fp8_narrow<32, true, true, 1250, true>(rj_arith_v_cvt_sr_bf8_f16_w32);
+  check_fp8_narrow<32, true, true, kFp8NarrowLegacyF16Arch, true>(rj_arith_v_cvt_sr_bf8_f16_w32);
 }
 
 TEST(ConversionCvtSrBf8F16W64, Arithmetic) {
-  check_fp8_narrow<64, true, true, 1250, true>(rj_arith_v_cvt_sr_bf8_f16_w64);
+  check_fp8_narrow<64, true, true, kFp8NarrowLegacyF16Arch, true>(rj_arith_v_cvt_sr_bf8_f16_w64);
+}
+
+TEST(ConversionCvtPkFp8F16W32Gfx1250, Arithmetic) {
+  check_fp8_narrow<32, false, false, 1250, true>(rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250);
+}
+
+TEST(ConversionCvtPkFp8F16W64Gfx1250, Arithmetic) {
+  check_fp8_narrow<64, false, false, 1250, true>(rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250);
+}
+
+TEST(ConversionCvtSrFp8F16W32Gfx1250, Arithmetic) {
+  check_fp8_narrow<32, true, false, 1250, true>(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250);
+}
+
+TEST(ConversionCvtSrFp8F16W64Gfx1250, Arithmetic) {
+  check_fp8_narrow<64, true, false, 1250, true>(rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250);
+}
+
+TEST(ConversionCvtPkBf8F16W32Gfx1250, Arithmetic) {
+  check_fp8_narrow<32, false, true, 1250, true>(rj_arith_v_cvt_pk_bf8_f16_w32_gfx1250);
+}
+
+TEST(ConversionCvtPkBf8F16W64Gfx1250, Arithmetic) {
+  check_fp8_narrow<64, false, true, 1250, true>(rj_arith_v_cvt_pk_bf8_f16_w64_gfx1250);
+}
+
+TEST(ConversionCvtSrBf8F16W32Gfx1250, Arithmetic) {
+  check_fp8_narrow<32, true, true, 1250, true>(rj_arith_v_cvt_sr_bf8_f16_w32_gfx1250);
+}
+
+TEST(ConversionCvtSrBf8F16W64Gfx1250, Arithmetic) {
+  check_fp8_narrow<64, true, true, 1250, true>(rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250);
+}
+
+// MI455X (gfx1250) captures: corpus_8192 and gpu0_valu lanes, mode 2. FP16_OVFL saturates
+// infinities (FP8 0x7e, BF8 0x7b); FP16 NaNs give 0xff / 0xfe; FP16 subnormal sources flush when
+// MODE.FP_DENORM_16_64[0] is clear (d00 vs d11); FP16 SR uses only the seed's top bits.
+TEST(ConversionCvtFp8NarrowGfx1250, HardwareWitnesses) {
+  // Fill every lane with one captured row and check both wave sizes at every CPU level.
+  auto check = [](auto w32, auto w64, uint64_t guest, uint32_t a_bits, uint32_t b_bits,
+                  uint32_t old, uint32_t hw) {
+    for (uint64_t cpu : supported_cpu_levels()) {
+      SCOPED_TRACE(::testing::Message() << cpu << std::hex << " a=" << a_bits << " b=" << b_bits);
+      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | guest;
+      uint32_t a[64], b[64], d[64];
+      const uint32_t *source_a = a, *source_b = b;
+      uint32_t *dest = d;
+      auto call = [&](auto entry, auto exec_mask) {
+        if constexpr (std::is_invocable_v<decltype(entry), uint64_t, decltype(exec_mask), uint64_t,
+                                          uint32_t *const *, const uint32_t *const *,
+                                          const uint32_t *const *>) {
+          return entry(flags, exec_mask, 0, &dest, &source_a, &source_b);
+        } else {
+          return entry(flags, exec_mask, 0, &dest, &source_a);
+        }
+      };
+      for (int lanes : {32, 64}) {
+        for (int lane = 0; lane < 64; ++lane) {
+          a[lane] = a_bits;
+          b[lane] = b_bits;
+          d[lane] = old;
+        }
+        ASSERT_EQ(lanes == 32 ? call(w32, ~0U) : call(w64, ~uint64_t(0)), RJ_ARITH_SUCCESS);
+        for (int lane = 0; lane < lanes; ++lane) {
+          EXPECT_EQ(d[lane], hw) << "wave" << lanes << " lane " << std::dec << lane;
+        }
+      }
+    }
+  };
+  constexpr uint64_t ovfl = RJ_ARITH_FP16_OVFL, flush = RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  // FP32 sources: infinities pass without FP16_OVFL and saturate with it.
+  check(rj_arith_v_cvt_pk_fp8_f32_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f32_w64_gfx1250, 0,
+        0x7f800000U, 0xff800000U, 0, 0x0000ff7fU);
+  check(rj_arith_v_cvt_pk_fp8_f32_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f32_w64_gfx1250, ovfl,
+        0x7f800000U, 0xff800000U, 0, 0x0000fe7eU);
+  check(rj_arith_v_cvt_pk_bf8_f32_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f32_w64_gfx1250, 0,
+        0x7f800000U, 0xff800000U, 0, 0x0000fc7cU);
+  check(rj_arith_v_cvt_pk_bf8_f32_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f32_w64_gfx1250, ovfl,
+        0x7f800000U, 0xff800000U, 0, 0x0000fb7bU);
+  check(rj_arith_v_cvt_sr_fp8_f32_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f32_w64_gfx1250, ovfl,
+        0x7f800000U, 0, 0x3f800000U, 0x3f80007eU);
+  check(rj_arith_v_cvt_sr_bf8_f32_w32_gfx1250, rj_arith_v_cvt_sr_bf8_f32_w64_gfx1250, ovfl,
+        0x7f800000U, 0, 0x3f800000U, 0x3f80007bU);
+  // FP16 NaNs become the negative canonical code.
+  check(rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250, 0,
+        0x00007c01U, 0, 0, 0x000000ffU);
+  check(rj_arith_v_cvt_pk_bf8_f16_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f16_w64_gfx1250, 0,
+        0x0000fc05U, 0, 0, 0x000000feU);
+  check(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250, 0,
+        0x00007e01U, 0x00007c02U, 0, 0x000000ffU);
+  check(rj_arith_v_cvt_sr_bf8_f16_w32_gfx1250, rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250, 0,
+        0x00007c01U, 0x00003c00U, 0, 0x000000feU);
+  // FP16 infinities saturate under FP16_OVFL.
+  check(rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250, 0,
+        0x7c00fc00U, 0, 0, 0x00007fffU);
+  check(rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250, ovfl,
+        0x7c00fc00U, 0, 0, 0x00007efeU);
+  check(rj_arith_v_cvt_pk_bf8_f16_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f16_w64_gfx1250, ovfl,
+        0x7c00fc00U, 0, 0, 0x00007bfbU);
+  check(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250, ovfl,
+        0x7c00fc00U, 0xfc007c00U, 0, 0x000000feU);
+  check(rj_arith_v_cvt_sr_bf8_f16_w32_gfx1250, rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250, ovfl,
+        0x7c00fc00U, 0xfc007c00U, 0, 0x000000fbU);
+  // FP16 subnormal sources: MODE d11 keeps them, d00 flushes them.
+  check(rj_arith_v_cvt_pk_bf8_f16_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f16_w64_gfx1250, 0,
+        0x000003ffU, 0, 0, 0x00000004U);
+  check(rj_arith_v_cvt_pk_bf8_f16_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f16_w64_gfx1250, flush,
+        0x000003ffU, 0, 0, 0);
+  check(rj_arith_v_cvt_sr_bf8_f16_w32_gfx1250, rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250, 0,
+        0x000003ffU, 0x00003c00U, 0, 0x00000003U);
+  check(rj_arith_v_cvt_sr_bf8_f16_w32_gfx1250, rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250, flush,
+        0x000003ffU, 0x00003c00U, 0, 0);
+  check(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250, 0,
+        0x7bff03ffU, 0xfbff3800U, 0x40008000U, 0x40008001U);
+  check(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250, flush,
+        0x7bff03ffU, 0xfbff3800U, 0x40008000U, 0x40008000U);
+  // FP16 SR adds only the seed's top 7 bits for FP8; the full seed would round this up to 0x01.
+  check(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250, 0,
+        0xcde8012eU, 0xfdcb904aU, 0xda2ec0b9U, 0xda2ec000U);
 }
 
 // gfx1201 hardware-verified status for v_cvt_{pk,sr}_{fp8,bf8}_f32: INV on sNaN, DEN on
