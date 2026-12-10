@@ -2158,7 +2158,7 @@ TEST(ConfigLoaderTest, Gfx1250WgpIdsAreLocalToShaderArray) {
                     amdgpu::HwregAccessResult::Success);
           EXPECT_EQ(value, cu_id % 8);
           EXPECT_EQ(cu->shader_engine_id(), se_id);
-          EXPECT_EQ(cu->scratch_scoreboard_base(), cu_id * cu->scratch_slots_per_cu());
+          EXPECT_EQ(cu->scratch_scoreboard_base(), cu_id * cu->scratch_ids_per_cu());
           wf->halt();
         }
       }
@@ -2411,7 +2411,7 @@ TEST(ConfigLoaderTest, ShaderEngineRootAssignsDistinctCuLocations) {
     auto *cu = cp->compute_units()[i];
     EXPECT_EQ(cu->shader_engine_id(), 0u);
     EXPECT_EQ(cu->shader_array_cu_id(), i);
-    EXPECT_EQ(cu->scratch_scoreboard_base(), i * cu->scratch_slots_per_cu());
+    EXPECT_EQ(cu->scratch_scoreboard_base(), i * cu->scratch_ids_per_cu());
   }
 }
 
@@ -5069,6 +5069,49 @@ std::string functional_quantum_checkpoint_config(uint32_t first, uint32_t second
     ]}}})";
 }
 
+TEST(CheckpointTest, MixedCuResourcesPreserveThePreviousCheckpoint) {
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rocjitsu-cu-resources-"));
+  struct Case {
+    test::TwoCuLimits limits;
+    std::string_view rejection;
+  };
+  // Each mixed configuration attempts to replace the last uniform save.
+  test::TwoCuLimits previous;
+  const Case cases[] = {
+      {{}, {}},
+      {{.sgprs = {96, 104}}, "different register blocks"},
+      {{.sgprs = {104, 96}}, "different register blocks"},
+      {{.vgprs = {256, 128}}, "different register blocks"},
+      {{.lds_kib = {32, 64}}, "different LDS sizes"},
+      {{.slots = {4, 10}}, "different wave slot counts"},
+      {{.sgprs = {96, 96}, .vgprs = {128, 128}, .lds_kib = {32, 32}, .slots = {4, 4}}, {}},
+  };
+  for (const auto &[limits, rejection] : cases) {
+    SCOPED_TRACE(rejection);
+    config::LoadedConfig source;
+    ASSERT_TRUE(test::load_valid_config_from_string(test::two_cu_config(limits), source));
+    util::StringDiagnostic diagnostic;
+    const auto saved = config::save_checkpoint(file.path(), *source.soc(), 0, source.engine_config,
+                                               source.cpu_dispatch_threads, diagnostic.emitter());
+    if (rejection.empty()) {
+      ASSERT_TRUE(saved.succeeded()) << diagnostic.message();
+      previous = limits;
+    } else {
+      EXPECT_TRUE(saved.failed());
+      EXPECT_THAT(diagnostic.message(), testing::HasSubstr(rejection));
+    }
+    config::LoadedConfig restored;
+    ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored));
+    for (const auto *cu : restored.soc()->xcd(0)->shader_engine(0)->compute_units()) {
+      EXPECT_EQ(cu->config().sgprs_per_wf, previous.sgprs[0]);
+      EXPECT_EQ(cu->config().vgprs_per_wf, previous.vgprs[0]);
+      EXPECT_EQ(cu->config().lds_size_kb, previous.lds_kib[0]);
+      EXPECT_EQ(cu->num_wf_slots(), previous.slots[0]);
+    }
+  }
+}
+
 TEST(ConfigLoaderTest, ComponentFailuresReturnDiagnosticsWithoutThrowing) {
   struct Case {
     std::string_view before, after, diagnostic;
@@ -5286,6 +5329,66 @@ TEST(CheckpointTest, RoundTripsCdna5ScratchAndDispatchCapacity) {
     EXPECT_EQ(cus[15]->scratch_scoreboard_base(), 480u);
     EXPECT_EQ(cus[16]->scratch_scoreboard_base(), 0u);
   }
+}
+
+TEST(CheckpointTest, RoundTripsScratchIdsOfCusWithFewerWaveSlots) {
+  // gfx1201 advertises 32 scratch slots per CU. With 16 wave slots, each CU
+  // hosts 16 scratch waves but still owns 32 scratch IDs, and a restored SoC
+  // lays its CUs out the same way.
+  std::ifstream base(CONFIG_DIR_PATH + "/gfx1201_r9700.json");
+  ASSERT_TRUE(base.is_open());
+  std::string json((std::istreambuf_iterator<char>(base)), std::istreambuf_iterator<char>());
+  const std::string slots = R"({ "key": "num_wf_slots", "value": "32" })";
+  const size_t at = json.find(slots);
+  ASSERT_NE(at, std::string::npos);
+  json.replace(at, slots.size(), R"({ "key": "num_wf_slots", "value": "16" })");
+  test::ScopedTempFile config_file;
+  ASSERT_TRUE(write_temp_config(config_file, json));
+  config::LoadedConfig source;
+  ASSERT_TRUE(test::load_valid_config(config_file.path(), source));
+  struct Layout {
+    std::vector<uint32_t> bases;
+    std::vector<uint32_t> scratch_slots;
+    uint32_t waves_per_se = 0;
+  };
+  const auto layout = [](config::LoadedConfig &loaded) {
+    auto *cp = loaded.soc()->xcd(0)->command_processor();
+    Layout result;
+    result.waves_per_se = cp->scratch_waves_per_se();
+    for (const auto *cu : cp->compute_units()) {
+      result.bases.push_back(cu->scratch_scoreboard_base());
+      result.scratch_slots.push_back(cu->scratch_slots_per_cu());
+    }
+    return result;
+  };
+  const Layout expected = layout(source);
+  ASSERT_GE(expected.bases.size(), 2u);
+  EXPECT_EQ(expected.bases[1], 32u);
+  EXPECT_EQ(expected.scratch_slots[1], 16u);
+
+  test::ScopedTempFile checkpoint_file;
+  ASSERT_TRUE(checkpoint_file.initialize("rocjitsu-scratch-ids-checkpoint-"));
+  ASSERT_TRUE(config::save_checkpoint(checkpoint_file.path(), *source.soc(), 0,
+                                      source.engine_config, source.cpu_dispatch_threads, {})
+                  .succeeded());
+  auto bytes = read_binary_file(checkpoint_file.path());
+  const auto *stored_cu = fb::GetSimulationCheckpoint(bytes.data())
+                              ->config()
+                              ->vm()
+                              ->gpu()
+                              ->xcd()
+                              ->shader_engine()
+                              ->compute_unit();
+  ASSERT_NE(stored_cu, nullptr);
+  EXPECT_EQ(stored_cu->num_wf_slots(), 16u);
+  EXPECT_EQ(stored_cu->scratch_slots_per_cu(), 32u);
+
+  config::LoadedConfig restored;
+  ASSERT_TRUE(test::restore_valid_checkpoint(checkpoint_file.path(), restored));
+  const Layout actual = layout(restored);
+  EXPECT_EQ(actual.bases, expected.bases);
+  EXPECT_EQ(actual.scratch_slots, expected.scratch_slots);
+  EXPECT_EQ(actual.waves_per_se, expected.waves_per_se);
 }
 
 TEST(CheckpointTest, RoundTripsCdna5WgpIds) {

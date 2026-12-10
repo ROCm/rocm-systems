@@ -1156,8 +1156,10 @@ template <typename Fn> void for_each_compute_unit(simdojo::CompositeComponent *p
 /// Assign each CU its physical shader-engine location. Placement belongs to the
 /// hierarchy, not to the device model: providers without a CommandProcessor
 /// still execute instructions that read these identities and use per-SE scratch.
-void set_cu_locations(simdojo::CompositeComponent *root, uint32_t cus_per_shader_array,
-                      uint32_t shader_arrays_per_engine) {
+util::Result set_cu_locations(simdojo::CompositeComponent *root, const KfdDeviceConfig &device,
+                              util::DiagnosticEmitter emit_error) {
+  uint32_t cus_per_shader_array = device.num_cu_per_sh;
+  const uint32_t shader_arrays_per_engine = device.num_shader_arrays_per_engine;
   std::vector<simdojo::Component *> all;
   root->collect_components(all);
 
@@ -1171,7 +1173,7 @@ void set_cu_locations(simdojo::CompositeComponent *root, uint32_t cus_per_shader
     }
     const uint64_t num_cus =
         std::count_if(group->children().begin(), group->children().end(), [](const auto &child) {
-          return dynamic_cast<amdgpu::ComputeUnitCore *>(child.get());
+          return topology_compute_unit_config(child.get()) != nullptr;
         });
     if ((num_cus || dynamic_cast<amdgpu::ShaderEngine *>(group)) && num_cus != expected_cus) {
       if (cus_per_shader_array) {
@@ -1194,17 +1196,34 @@ void set_cu_locations(simdojo::CompositeComponent *root, uint32_t cus_per_shader
     if (!group || (group != root && dynamic_cast<amdgpu::ShaderEngine *>(group))) {
       continue;
     }
+    uint32_t stride = std::max(device.max_slots_scratch_cu, 1u);
+    if (!device.present) {
+      stride = 1;
+      for_each_compute_unit(group, [&](auto *component, uint32_t, uint32_t) {
+        stride = std::max(stride, topology_compute_unit_config(component)->num_wf_slots);
+      });
+    }
+    const simdojo::Component *out_of_range = nullptr;
     for_each_compute_unit(
         group, [&](simdojo::Component *component, uint32_t shader_engine_id, uint32_t cu_index) {
-          auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component);
-          assert(cu && "CU locations require constructed compute units");
-          cu->set_shader_engine_location(shader_engine_id, cu_index, cus_per_shader_array,
-                                         cus_per_shader_array ? expected_cus : 0);
+          const auto slots = topology_compute_unit_config(component)->num_wf_slots;
+          if (!amdgpu::ComputeUnitCore::scratch_id_range_fits(cu_index, stride, slots)) {
+            out_of_range = component;
+          } else if (auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component)) {
+            cu->set_scratch_slots_per_cu(stride);
+            cu->set_shader_engine_location(shader_engine_id, cu_index, cus_per_shader_array,
+                                           cus_per_shader_array ? expected_cus : 0);
+          }
         });
+    if (out_of_range) {
+      return emit_error.emit() << "Scratch ID range exceeds uint32 for "
+                               << out_of_range->full_path();
+    }
   }
+  return util::Result::success();
 }
 
-void do_wire_cps(simdojo::CompositeComponent *root) {
+void do_wire_cps(simdojo::CompositeComponent *root, const KfdDeviceConfig &device) {
   std::vector<simdojo::Component *> all;
   root->collect_components(all);
   for (auto *comp : all) {
@@ -1214,6 +1233,12 @@ void do_wire_cps(simdojo::CompositeComponent *root) {
     auto *par = static_cast<simdojo::CompositeComponent *>(cp->parent());
     if (!par)
       continue;
+    if (device.present) {
+      cp->set_scratch_slots_per_cu(device.max_slots_scratch_cu);
+      if (device.num_shader_engines) {
+        cp->set_scratch_wave_divisor(device.num_shader_engines);
+      }
+    }
     // Flatten the already located physical CUs into the command processor.
     for_each_compute_unit(par, [&](simdojo::Component *component, uint32_t, uint32_t) {
       auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component);
@@ -1262,11 +1287,12 @@ void set_cu_l2(simdojo::CompositeComponent *root) {
   }
 }
 
-util::FailureOr<TopologyBuildResult> build_topology(
-    const fb::TopologyDef *topology_def, simdojo::ExecMode mode, rocjitsu::IsaFamily arch,
-    rj_code_target_id_t target, const AsyncResources &resources, ComponentExecutionConfig execution,
-    uint32_t cus_per_shader_array, uint32_t shader_arrays_per_engine, const CfgMap &cu_overrides,
-    BuildMode build_mode, util::DiagnosticEmitter emit_error) {
+util::FailureOr<TopologyBuildResult>
+build_topology(const fb::TopologyDef *topology_def, simdojo::ExecMode mode,
+               rocjitsu::IsaFamily arch, rj_code_target_id_t target,
+               const AsyncResources &resources, ComponentExecutionConfig execution,
+               const KfdDeviceConfig &device, const CfgMap &cu_overrides, BuildMode build_mode,
+               util::DiagnosticEmitter emit_error) {
   if (!topology_def || !topology_def->root()) {
     return emit_error.emit() << "TopologyDef missing root ComponentDef";
   }
@@ -1341,11 +1367,11 @@ util::FailureOr<TopologyBuildResult> build_topology(
   }
 
   set_cu_l2(root);
-  // CU placeholders have no execution topology to wire. Configuration checks
-  // must use the declarative topology so both build modes apply them.
+  if (set_cu_locations(root, device, emit_error).failed()) {
+    return util::Result::failure();
+  }
   if (build_mode == BuildMode::Full) {
-    set_cu_locations(root, cus_per_shader_array, shader_arrays_per_engine);
-    do_wire_cps(root);
+    do_wire_cps(root, device);
   }
 
   if (topology_def->links()) {
@@ -1725,10 +1751,10 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     return device.present ? kmd::gb_addr_config_for_gfx_target_version(device.gfx_target_version)
                           : kmd::gb_addr_config_for_arch(arch);
   };
-  auto primary_build = build_topology(
-      topo_def, result.exec_mode, arch, result.target, result.async_resources,
-      {result.host_cpu_flags, image_config_for_device(result.device)}, result.device.num_cu_per_sh,
-      result.device.num_shader_arrays_per_engine, cu_overrides, build_mode, emit_error);
+  auto primary_build =
+      build_topology(topo_def, result.exec_mode, arch, result.target, result.async_resources,
+                     {result.host_cpu_flags, image_config_for_device(result.device)}, result.device,
+                     cu_overrides, build_mode, emit_error);
   if (primary_build.failed()) {
     return util::Result::failure();
   }
@@ -1797,14 +1823,6 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       return emit_error.emit() << error;
     }
   }
-  if (result.device.present) {
-    if (SoC *soc = result.soc()) {
-      soc->for_each_cp([&](amdgpu::CommandProcessor *cp) {
-        cp->set_scratch_slots_per_cu(result.device.max_slots_scratch_cu);
-      });
-    }
-  }
-
   // A config that describes no bus still yields usable defaults, so front ends
   // that attach the GPU to a VMM work without every config being updated.
   if (fb_config->vm() && fb_config->vm()->gpu()) {
@@ -1833,17 +1851,11 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       auto extra_build =
           build_topology(topo_def, result.exec_mode, arch, result.target, result.async_resources,
                          {result.host_cpu_flags, image_config_for_device(result.devices[i])},
-                         result.device.num_cu_per_sh, result.device.num_shader_arrays_per_engine,
-                         cu_overrides, build_mode, emit_error);
+                         result.devices[i], cu_overrides, build_mode, emit_error);
       if (extra_build.failed()) {
         return util::Result::failure();
       }
       result.extra_gpu_builds.push_back(std::move(extra_build.value()));
-      if (auto *soc = dynamic_cast<SoC *>(result.extra_gpu_builds.back().root.get())) {
-        soc->for_each_cp([&](amdgpu::CommandProcessor *cp) {
-          cp->set_scratch_slots_per_cu(result.device.max_slots_scratch_cu);
-        });
-      }
     }
   }
 

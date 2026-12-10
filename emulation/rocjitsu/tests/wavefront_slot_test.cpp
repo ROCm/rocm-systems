@@ -295,11 +295,12 @@ ComputeUnitCore::Config cu_config(IsaFamily arch, rj_code_target_id_t target) {
 
 class StandaloneEngineTest : public ::testing::Test {
 protected:
-  void configure(IsaFamily arch, rj_code_target_id_t target, ArithmeticPolicy arithmetic = {}) {
+  void configure(IsaFamily arch, rj_code_target_id_t target, ArithmeticPolicy arithmetic = {},
+                 simdojo::ExecMode mode = simdojo::ExecMode::FUNCTIONAL) {
     l2.set_backing_memory(&memory);
     ShaderEngine::Config config{2, cu_config(arch, target), 2};
     config.compute_unit.arithmetic = arithmetic;
-    engine = ShaderEngine::create("se", config, arch, &memory, &l2);
+    engine = ShaderEngine::create("se", config, arch, &memory, &l2, mode);
     ASSERT_NE(engine, nullptr);
     entry.kernel_entry_pc = kProgram;
     entry.grid_wgs_x = entry.grid_size_x = 2;
@@ -310,11 +311,8 @@ protected:
   }
 
   bool dispatch() {
-    return engine->spi().try_dispatch(
-        [&](ComputeUnitCore *, Wavefront *wf, const DispatchEntry &entry, uint32_t wg, uint32_t) {
-          wf->set_mode_raw(entry.initial_mode_raw);
-          waves[wg] = wf;
-        });
+    return engine->spi().try_dispatch([&](ComputeUnitCore *, Wavefront *wf, const DispatchEntry &,
+                                          uint32_t wg, uint32_t) { waves[wg] = wf; });
   }
 
   GpuMemory memory{"memory"};
@@ -365,6 +363,73 @@ TEST_F(StandaloneEngineTest, SecondGroupWaitsForEngineScratchSlot) {
   ASSERT_TRUE(dispatch());
   EXPECT_EQ(waves[1]->scratch_scoreboard_id(), 0u);
   waves[1]->halt();
+}
+
+TEST_F(StandaloneEngineTest, FailedWaveSetupRewindsSharedLdsWithoutPublishingWaves) {
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201));
+  // Standalone pipe queues use CU mode. Exercise paired placement directly.
+  auto paired = entry;
+  paired.wgp_mode = true;
+  paired.group_segment_fixed_size = 4096;
+  paired.kernel_wave_size = 32;
+  paired.grid_size_x = 128;
+  paired.workgroup_size_x = 64;
+  paired.wfs_per_workgroup = 2;
+  paired.total_wgs = 2;
+  uint32_t reservations = 0;
+  auto &spi = engine->spi();
+  for (auto *cu : spi.compute_units()) {
+    cu->set_wave_reservation_handler([&](Wavefront &wf) {
+      EXPECT_EQ(wf.wg_id(), reservations / 2);
+      EXPECT_EQ(wf.wave_in_group(), reservations % 2);
+      ++reservations;
+    });
+  }
+  auto launch = [&](uint32_t group) {
+    auto placement = spi.allocate_workgroup(paired, group);
+    ASSERT_TRUE(placement);
+    ASSERT_EQ(ShaderProcessorInput::launch_workgroup(
+                  *placement, paired, group,
+                  [](Wavefront *, uint32_t) { return VmAccessOutcome::Complete; },
+                  [&](std::span<Wavefront *> placed) { waves[group] = placed.front(); }),
+              VmAccessOutcome::Complete);
+  };
+  ASSERT_NO_FATAL_FAILURE(launch(0));
+  EXPECT_EQ(reservations, 2u);
+
+  auto second = spi.allocate_workgroup(paired, 1);
+  ASSERT_TRUE(second);
+  EXPECT_EQ(second->lds_base, 4096u);
+  EXPECT_EQ(ShaderProcessorInput::launch_workgroup(
+                *second, paired, 1,
+                [](Wavefront *, uint32_t index) {
+                  return index == 0 ? VmAccessOutcome::Complete : VmAccessOutcome::Malformed;
+                },
+                [](std::span<Wavefront *>) { ADD_FAILURE() << "published incomplete workgroup"; }),
+            VmAccessOutcome::Malformed);
+  EXPECT_FALSE(second->cu->has_active_wfs());
+  EXPECT_EQ(reservations, 2u);
+  ASSERT_NO_FATAL_FAILURE(launch(1));
+  EXPECT_EQ(reservations, 4u);
+  EXPECT_EQ(waves[1]->lds_base(), second->lds_base);
+  EXPECT_FALSE(waves[0]->is_halted());
+}
+
+TEST_F(StandaloneEngineTest, ExternalDriverOwnsLiveAqlIssueAndRealtimeReads) {
+  ASSERT_NO_FATAL_FAILURE(
+      configure(IsaFamily::Cdna3, ROCJITSU_CODE_TARGET_GFX942, {}, simdojo::ExecMode::CLOCKED));
+  entry.uses_kfd_queue_abi = true;
+  auto *cu = engine->compute_unit(0);
+  ASSERT_TRUE(cu->bind_issue_driver([] {}).succeeded());
+  cu->restore_model_realtime(simdojo::TICKS_PER_SECOND);
+  ASSERT_TRUE(dispatch());
+  EXPECT_EQ(waves[0]->realtime_timestamp(), 1'000'000'000u);
+  EXPECT_FALSE(engine->spi().step());
+  EXPECT_EQ(cu->cycle_count(), 0u);
+
+  ASSERT_TRUE(dispatch());
+  // The sibling with no issue driver still uses the live guest's host epoch.
+  EXPECT_GT(waves[1]->realtime_timestamp(), 0u);
 }
 
 TEST_F(StandaloneEngineTest, OrderedAppendSharesCounterAcrossCus) {
