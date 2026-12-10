@@ -139,6 +139,12 @@ groups:
     - rocrtstFunc.MemoryBatchCopy_Dependency
     - rocrtstFunc.MemoryBatchCopy_Mixed_Ops
     - rocrtstFunc.MemoryBatchCopy_Negative
+    - rocrtstFunc.MemoryBatchCopy_SwapWaitProfiling
+    - rocrtstFunc.MemoryBatchCopy_SwapWaitGatesUngatedSwap
+    - rocrtstFunc.MemoryBatchCopy_BroadcastEarlyRelease
+    - rocrtstFunc.MemoryBatchCopy_Broadcast_ShaderBlit
+    - rocrtstFunc.MemoryBatchCopy_WaitMaskUnencodable
+    - rocrtstFunc.MemoryBatchCopy_Gated_Engine_Count
 
   Performance:
     - rocrtstPerf.Memory_Async_Copy_On_Engine
@@ -240,7 +246,9 @@ platforms:
       # not exist here, so the test would only ever report itself skipped.
       - rocrtstFunc.Heap_Reservation
 
-  # FFM Simulator - only Core and Extended groups allowed
+  # FFM Simulator - only the groups named here are allowed. A suite that
+  # belongs to no group is skipped outright on this platform, so a suite meant
+  # to run here has to appear in groups: above and be named in allowed_groups.
   FFM_SIMULATOR:
     allowed_groups: [Core, Extended]
     blocked_tests:
@@ -252,9 +260,7 @@ platforms:
       - rocrtstNeg.*
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
-      # Reads host KFD sysfs directly; under FFM model mode (HSA_MODEL_TOPOLOGY)
-      # that path is absent and the model exposes only DoorbellType 2 GPUs, so
-      # there is nothing deprecated to skip. DoorbellTypeValidation.* (pure
-      # logic) still runs on FFM.
+      # KFD sysfs is absent under FFM model mode (HSA_MODEL_TOPOLOGY), so nothing deprecated is
+      # left to skip. DoorbellTypeValidation.* has no group, so it is skipped here like any other.
       - rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest
 

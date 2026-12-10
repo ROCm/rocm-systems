@@ -337,8 +337,9 @@ TEST_F(BroadcastCapabilityQuery, RepeatedQueriesAgree) {
 // the smallest request that is genuinely a broadcast, so it is the request
 // every non-zero ceiling must admit - and, just as load-bearing, the request a
 // zero ceiling must refuse. Without the zero arm the test could only be run on
-// hardware that reports non-zero; an agent that truthfully reports zero (an
-// APU, or any agent under HSA_ENABLE_SDMA=0) would fail a test it satisfies.
+// hardware that reports non-zero; an agent that truthfully reports zero (one
+// with SDMA unavailable and no broadcast shader for its ISA) would fail a test
+// it satisfies.
 TEST_F(BroadcastCapabilityQuery, ReportedCeilingPredictsAcceptance) {
   constexpr size_t kCopyBytes = 4096;
   constexpr uint32_t kNumDests = 2;

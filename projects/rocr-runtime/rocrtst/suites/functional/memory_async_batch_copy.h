@@ -40,8 +40,19 @@ class MemoryAsyncBatchCopy : public TestBase {
   void LinearPeerTest();
   // HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST.
   void BroadcastTest();
+  // Broadcast through the shader blit (HSA_ENABLE_SDMA=0), destinations split across workgroups.
+  void BroadcastShaderBlitTest();
   // HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP.
   void SwapTest();
+  // Regression: a wait-gated multi-dispatch swap must not report the trailing barrier's
+  // own start time as the copy's profiling window.
+  void SwapWaitProfilingTest();
+  // Regression: once a call is gated by a wait, its other shader-blit ops must be
+  // reserved too, so admission is refused up front rather than stalling.
+  void SwapWaitGatesUngatedSwapTest();
+  // Regression: a batch's shared completion signal must not be released by an SDMA
+  // fan-out epilogue before every op of the batch has actually completed.
+  void BroadcastEarlyReleaseTest();
   // HSA_AMD_MEMORY_COPY_OP_RECT.
   void RectTest();
   // HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_{SRC,DST,SRCDST}.
@@ -52,6 +63,12 @@ class MemoryAsyncBatchCopy : public TestBase {
   void MixedOpsTest();
   // Invalid arguments are rejected and no copy is started.
   void NegativeTest();
+  // Regression: a wait value/mask this agent's SDMA poll cannot encode must refuse the
+  // whole call before any op is submitted, even when an earlier op in the same call has
+  // no wait of its own.
+  void WaitMaskUnencodableTest();
+  // Regression: a gated batch creates only the SDMA engines its own ops route to.
+  void GatedBatchEngineCountTest();
 };
 
 #endif  // ROCRTST_SUITES_FUNCTIONAL_MEMORY_ASYNC_BATCH_COPY_H_
