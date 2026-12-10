@@ -88,6 +88,21 @@ class Registry(unittest.TestCase):
         self.assertIsNotNone(m, "matrix expression not found in workflow")
         self.assertEqual(sorted(json.loads(m.group(1))), sorted(tp.SUITES))
 
+    def test_workflow_keeps_c10d_nccl_dashboard_names(self):
+        # The CI dashboard classifies jobs by name and reads c10d results from
+        # the pytorch-c10d-results-<family> artifact.
+        text = WORKFLOW.read_text()
+        self.assertIn("matrix.suite == 'c10d_nccl' && 'Test PyTorch c10d NCCL'", text)
+        self.assertIn("matrix.suite == 'c10d_nccl' && 'pytorch-c10d' || "
+                      "format('pytorch-{0}', matrix.suite) }}-results-", text)
+
+    def test_workflow_gives_suites_without_a_smoke_tier_the_full_time_limit(self):
+        # They run in full under the smoke scope too.
+        no_smoke = {s.name for s in tp.SUITES.values() if s.smoke_tests is None}
+        self.assertEqual(no_smoke, set(tp.SUITES) - {"c10d_nccl"})
+        self.assertIn("(inputs.test_scope == 'all' || matrix.suite != 'c10d_nccl') && 150",
+                      WORKFLOW.read_text())
+
     def test_workflow_does_not_share_host_ipc(self):
         text = "\n".join(line for line in WORKFLOW.read_text().splitlines()
                          if not line.lstrip().startswith("#"))

@@ -59,7 +59,9 @@ permissions:
 
 jobs:
   test_pytorch_distributed:
-    name: 'Test PyTorch ${{ matrix.suite }}'
+    # c10d_nccl keeps the job and artifact names the RCCL CI dashboard
+    # matches on.
+    name: ${{ matrix.suite == 'c10d_nccl' && 'Test PyTorch c10d NCCL' || format('Test PyTorch {0}', matrix.suite) }}
     runs-on: ${{ inputs.test_runs_on }}
     strategy:
       fail-fast: false
@@ -67,8 +69,8 @@ jobs:
         # Suites are defined in SUITES in test_pytorch_c10d.py. The nightly
         # (smoke) runs only the c10d_nccl smoke tier; the weekly (all) run adds
         # the suites PyTorch's own CI found RCCL bugs in: c10d_nccl2,
-        # symmetric_memory and fsdp_dtensor. Each suite is its own job, so
-        # the new files do not eat into c10d_nccl's 150 min budget.
+        # symmetric_memory and fsdp_dtensor. Each suite is its own job, with
+        # its own time limit.
         suite: ${{ fromJSON(inputs.suites != '' && inputs.suites || (inputs.test_scope == 'all' && '["c10d_nccl","c10d_nccl2","symmetric_memory","fsdp_dtensor"]' || '["c10d_nccl"]')) }}
     container:
       image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:4150afe4759d14822f0e3f8930e1124f26e11f68b5c7b91ec9a02b20b1ebbb98
@@ -139,13 +141,14 @@ jobs:
             psutil
 
       - name: Run PyTorch ${{ matrix.suite }} tests
-        # The all scope has come within ~2 min of the old 120 min ceiling twice
-        # (117m44s, 119m09s). Being killed here is worse than a slow run:
-        # pytest never writes pytorch_c10d_results.xml, so the summary, email
-        # and webhook steps skip and the job reports a timeout instead of
-        # results. About 75 min of the budget is known-failure hangs running to
-        # their own timeouts; reclaiming that is tracked separately.
-        timeout-minutes: ${{ inputs.test_scope == 'all' && 150 || 60 }}
+        # Being killed here is worse than a slow run: pytest never writes its
+        # JUnit XML, so the summary, email and webhook steps skip and the job
+        # reports a timeout instead of results. Whole-job times of full runs
+        # on MI300X: fsdp_dtensor 55-56 min, c10d_nccl2 40-41 min and
+        # symmetric_memory 21-22 min (torch 20261113 and 20261115); c10d_nccl
+        # about 11 min since AICOMRCCL-4001. Only c10d_nccl has a smoke tier;
+        # the other suites run in full under either scope.
+        timeout-minutes: ${{ (inputs.test_scope == 'all' || matrix.suite != 'c10d_nccl') && 150 || 60 }}
         env:
           NCCL_DEBUG: INFO
           TORCH_NCCL_BLOCKING_WAIT: 1
@@ -183,7 +186,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: pytorch-${{ matrix.suite }}-results-${{ inputs.amdgpu_families }}
+          name: ${{ matrix.suite == 'c10d_nccl' && 'pytorch-c10d' || format('pytorch-{0}', matrix.suite) }}-results-${{ inputs.amdgpu_families }}
           path: |
             ${{ env.PYTORCH_SRC }}/pytorch_*_results.log
             ${{ env.PYTORCH_SRC }}/pytorch_*_results.xml
