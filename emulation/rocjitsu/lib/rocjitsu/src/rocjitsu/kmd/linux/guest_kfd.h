@@ -55,7 +55,9 @@ public:
 
   /// @brief Open the execution KFD and lazily prepare guest discovery.
   int open() override;
-  [[nodiscard]] int open_app_backing() override;
+  [[nodiscard]] bool open_local_process() override;
+  void undo_local_open() override;
+  [[nodiscard]] int ensure_app_backing() override;
 
   /// @brief Handle close for the /dev/kfd fd represented by this driver.
   int close() override;
@@ -134,7 +136,6 @@ public:
   void begin_local_shutdown() override;
 
 private:
-  int open_impl(bool duplicate_backing);
   friend class GuestKfdTestAccess;
 
   class TopologyOverlay;
@@ -165,6 +166,8 @@ private:
 
   /// @brief Prepare guest discovery while mutex_ is already held.
   bool ensure_ready_locked();
+  bool discovery_ready() const;
+  int release_open(bool unpublished);
 
   /// @brief Open the process's real /dev/kfd fd while mutex_ is held.
   bool ensure_real_kfd_locked();
@@ -349,9 +352,6 @@ private:
   /// carries no such authority: inherited, it is inert.
   PrivateKfdFd app_fd_;
 
-  /// @brief Create the synthetic app-facing descriptor once. Caller holds mutex_.
-  bool ensure_app_fd_locked();
-
   /// @brief The PRIVATE real /dev/kfd descriptor used for host forwarding.
   /// @details Never returned to an application; see app_fd_.
   [[nodiscard]] int host_fd() const;
@@ -363,6 +363,8 @@ private:
 /// tested on any host. Nothing outside tests may use this.
 class GuestKfdTestAccess {
 public:
+  static uint32_t render_minor(const GuestKfd &guest) { return guest.guest_.drm_render_minor; }
+
   /// @brief The bounded-wait algorithm: a pure function of its poll and cancel flag.
   static int wait_events_poll_loop(kfd_ioctl_wait_events_args &args,
                                    const std::atomic<bool> &cancelled,

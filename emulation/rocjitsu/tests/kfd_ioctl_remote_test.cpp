@@ -3,6 +3,7 @@
 
 #include "kfd_ioctl_test_util.h"
 #include "scoped_temp.h"
+#include "syscall_error_filter.h"
 
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -310,6 +311,31 @@ TEST(RemoteDriverDisconnectTest, FailedHandshakeDoesNotStartTheMonitor) {
     EXPECT_LT(driver.open(), 0);
   }
   EXPECT_EQ(notifications.load(), 0u);
+}
+
+TEST(RemoteDriverDisconnectTest, FailedFirstAllocationDoesNotReportPeerExit) {
+  int sv[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+  std::jthread server([fd = sv[1]] {
+    serve_one_handshake(fd, 0);
+    close(fd);
+  });
+  std::promise<void> disconnected;
+  auto notified = disconnected.get_future();
+  {
+    rocjitsu::RemoteDriver driver(sv[0], [&] { disconnected.set_value(); });
+    // Fail allocation of the application eventfd after a valid handshake.
+    // Keep the filter off the test runner.
+    std::jthread opener([&] {
+      rocjitsu::test::set_syscall_error(SYS_eventfd2, EMFILE);
+      EXPECT_EQ(driver.open(), -1);
+      EXPECT_EQ(errno, EMFILE);
+    });
+    opener.join();
+    server.join();
+    EXPECT_EQ(notified.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+  }
+  EXPECT_EQ(notified.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
 }
 
 // Both ends of a socketpair belong to this process, so SO_PEERCRED reports this
