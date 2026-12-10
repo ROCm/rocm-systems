@@ -75,7 +75,7 @@ def test_generated_division_handlers_use_rj_arith(arch):
     ).read_text()
     checked = 0
     for match in re.finditer(
-        r'void (VDiv(?:Scale|Fmas|Fixup)F(?:16|32|64)Vop3\w*)::execute(?:_modifier)?_impl\([^)]*\)\s*\{',
+        r'void (VDiv(?:Scale|Fmas|Fixup)F(?:16|32|64)Vop3\w*)::(execute(?:_modifier)?_impl)\([^)]*\)\s*\{',
         source,
     ):
         if arch.startswith('cdna') and 'Fmas' not in match[1]:
@@ -85,11 +85,18 @@ def test_generated_division_handlers_use_rj_arith(arch):
             depth += (source[end] == '{') - (source[end] == '}')
             end += 1
         body = source[match.end() : end - 1]
-        assert (
-            'arith::execute_float_ternary16'
-            if 'F16' in match[1]
-            else 'arith::execute_division<'
-        ) in body, match[1]
+        half_fixup = match[1] == 'VDivFixupF16Vop3'
+        if half_fixup:
+            suffix = '_gfx12' if arch == 'rdna4' else ''
+            assert_routes_to(body, 'rj_arith_v_div_fixup_f16', suffix)
+            if match[2] == 'execute_modifier_impl':
+                assert 'arith::execute_dpp_ldexp_or_fixup<true>' in body
+                assert 'execute_float_ternary16' not in body
+            else:
+                assert 'arith::execute_float_ternary16' in body
+                assert 'execute_modifier_impl(wf)' in body
+        else:
+            assert 'arith::execute_division<' in body, match[1]
         assert 'try_execute_' not in body
         assert 'amdgpu::execute_v_' not in body
         checked += 1
@@ -176,14 +183,16 @@ def test_legacy_half_fixup_uses_cdna_policy(arch):
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('name', sorted(DIVISION_NAMES))
-def test_older_division_reuses_the_inherited_model(arch, name):
+def test_older_division_selects_guest_model(arch, name):
     scale = '_SCALE_' in name
     dst = ['d', 'condition'] if scale else ['d']
     body = gen_division(context(arch, name, dst, ['a', 'b', 'c'], True))
+    rdna_scale = scale and arch in ('rdna1', 'rdna2')
+    suffix = ('' if scale else '_gfx10') if arch in ('rdna1', 'rdna2') else '_gfx942'
     for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}_gfx942,' in body
+        assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
     assert 'rdna3=*/true' in body
-    assert ('preserve_inactive_condition=*/true' in body) == scale
+    assert ('preserve_inactive_condition=*/true' in body) == (scale and not rdna_scale)
     if name.endswith('F16'):
         assert 'low_dst_zeroes_high=*/false' in body
 

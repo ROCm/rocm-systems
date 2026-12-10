@@ -212,7 +212,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
   // FRACT accepts exact requests but has no goldens; its captured results are pinned by
   // literal cases, so every mode is checked against the loose reference here.
   const bool goldens = op != 9;
-  const bool reporting = !Half && (op == 4 || iflag);
+  const bool reporting = (op >= 4 && op <= 8) || iflag || (Gfx12 && op == 9);
   Registers<2, Lanes> random_input;
   std::minstd_rand random;
   for (int reg = 0; reg < 2; ++reg) {
@@ -370,12 +370,21 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
         }
       }
     }
-  } else if (reporting && !iflag) {
-    // Inherited rocjitsu SQRT classification reports INVALID for negative
-    // inputs; it does not report arithmetic INEXACT for sqrt(2).
+  } else if (op == 4 && !iflag) {
+    // With RDNA causes enabled, sNaNs and negative normals raise INVALID. SQRT flushes
+    // subnormal inputs of either sign; a rounded normal root can raise INEXACT.
     const struct {
       uint32_t input, causes;
-    } cases[] = {{0xbf800000U, RJ_ARITH_EXCEPTION_INVALID}, {0x40000000U, 0}, {0x40800000U, 0}};
+    } cases[] = {
+        {0xbf800000U, RJ_ARITH_EXCEPTION_INVALID},
+        {0x40000000U, RJ_ARITH_EXCEPTION_INEXACT},
+        {0x40800000U, 0},
+        {0x41100000U, RJ_ARITH_EXCEPTION_INEXACT}, // 9 -> 3
+        {0x41800000U, 0},                          // 16 -> 4
+        {0x3e800000U, 0},                          // 1/4 -> 1/2
+        {0x7f800001U, RJ_ARITH_EXCEPTION_INVALID},
+        {0x80000001U, 0U},
+    };
     for (uint64_t cpu : supported_cpu_levels()) {
       for (const auto &sample : cases) {
         // Only lane 7 is exceptional. A backend must not report masked-out causes.
@@ -388,8 +397,9 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           }
           r.v[0][7] = sample.input;
           uint32_t status = 0x80000040U;
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask, 0,
-                         r.v + 1, r.v, &status),
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             (Gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF),
+                         exec_mask, 0, r.v + 1, r.v, &status),
                     RJ_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000040U | (exec_mask & 0x80 ? sample.causes : 0));
         }
@@ -397,8 +407,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
     }
   }
   if (iflag) {
-    // Existing capture model: zero/subnormal inputs set DIV0. gfx12 CLAMP
-    // suppresses it; gfx11 keeps it. Only participating lanes contribute.
+    // With DX10_CLAMP disabled, zero and subnormal inputs raise INT_DIV0 on both targets.
     for (auto cpu : supported_cpu_levels()) {
       for (auto semantics : semantics_modes()) {
         for (bool clamp : {false, true}) {
@@ -411,13 +420,12 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
             r.v[0][Lanes - 1] = 1;
             auto exec_mask = exec_mask_for_case<Lanes>(scenario);
             uint32_t status = 0x80000000U;
-            ASSERT_EQ(
-                call(cpu | semantics, exec_mask, clamp ? RJ_ARITH_ALU_CLAMP : 0, r.v, r.v, &status),
-                RJ_ARITH_SUCCESS);
+            ASSERT_EQ(call(cpu | semantics | (Gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF), exec_mask,
+                           clamp ? RJ_ARITH_ALU_CLAMP : 0, r.v, r.v, &status),
+                      RJ_ARITH_SUCCESS);
             bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-            bool exceptional = (exec_mask & 1) || (Gfx12 && ((exec_mask >> (Lanes - 1)) & 1));
-            EXPECT_EQ(status,
-                      0x80000000U | (report && exceptional && (!Gfx12 || !clamp) ? 0x40U : 0));
+            bool exceptional = (exec_mask & 1) || ((exec_mask >> (Lanes - 1)) & 1);
+            EXPECT_EQ(status, 0x80000000U | (report && exceptional && !clamp ? 0x40U : 0));
           }
         }
       }

@@ -214,6 +214,13 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
     return HSA_STATUS_ERROR;
   }
 
+  // @brief Preferred engine mask reported by hsa_amd_memory_get_preferred_copy_engine.
+  // May differ from the mask the runtime routes its own copies by.
+  virtual hsa_status_t QueryPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                            uint32_t* recommended_ids_mask) {
+    return DmaPreferredEngine(dst_agent, src_agent, recommended_ids_mask);
+  }
+
   // @brief Submit a batch of DMA copy operations.
   //
   // @details Takes hsa_amd_memory_copy_op_t directly from the public API.

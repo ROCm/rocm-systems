@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded matrix microbenchmarks include operand routing and VGPR access.
-// Compare forced-scalar and automatic dispatch on the same register inputs.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
@@ -15,16 +14,14 @@
 #include "mma_test_util.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -55,7 +52,6 @@ constexpr int ITERATIONS = mma_test::BENCH_ITERATIONS;
 constexpr uint32_t S0_OFF = 0;
 constexpr uint32_t S1_OFF = 64;
 constexpr uint32_t DST_OFF = 128;
-constexpr uint32_t OUT_REGS = 32; // dst window read back for the correctness check.
 
 constexpr uint32_t vgpr_src(uint32_t reg) { return 256u + reg; }
 
@@ -142,94 +138,24 @@ struct BenchFixture {
       }
     }
   }
-
-  std::vector<uint32_t> snapshot_out() const {
-    std::vector<uint32_t> out(OUT_REGS * WF_SIZE);
-    for (uint32_t reg = 0; reg < OUT_REGS; ++reg) {
-      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-        out[reg * WF_SIZE + lane] = cu->read_vgpr(vbase + DST_OFF + reg, lane);
-      }
-    }
-    return out;
-  }
 };
 
-struct ModeStats {
-  double ns_per_inst = 0;
-  double gmacs = 0; // billion MACs/s
-  uint64_t total_ns = 0;
-};
-
-ModeStats time_mode(const std::function<void()> &run, bool force_scalar, double macs_per_call) {
-  util::set_force_scalar_for_testing(force_scalar);
-  for (int i = 0; i < 50; ++i) { // warmup
+// Time a decoded matrix instruction after warming the execution path.
+void bench(const char *label, const std::function<void()> &run, double macs) {
+  for (int i = 0; i < 25; ++i) {
     run();
   }
-  auto t0 = Clock::now();
+  const auto start = Clock::now();
   for (int i = 0; i < ITERATIONS; ++i) {
     run();
   }
-  auto t1 = Clock::now();
-  util::set_force_scalar_for_testing(false);
-  ModeStats s;
-  s.total_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
-  s.ns_per_inst = static_cast<double>(s.total_ns) / ITERATIONS;
-  s.gmacs = (macs_per_call * ITERATIONS) / static_cast<double>(s.total_ns); // MACs/ns == G/s
-  return s;
-}
-
-// Drive one MFMA kernel A/B. `run` invokes the kernel once (reads s0/s1,
-// writes dst). `is_int` selects exact vs tolerance correctness comparison.
-void bench(const char *label, BenchFixture &fx, const std::function<void()> &run, double macs,
-           bool is_int) {
-  ASSERT_NE(fx.cu, nullptr);
-  ASSERT_NE(fx.wf, nullptr);
-
-  util::set_force_scalar_for_testing(true);
-  run();
-  auto result_scalar = fx.snapshot_out();
-  util::set_force_scalar_for_testing(false);
-  run();
-  auto result_simd = fx.snapshot_out();
-
-  if (is_int) {
-    for (size_t i = 0; i < result_scalar.size(); ++i) {
-      EXPECT_EQ(result_scalar[i], result_simd[i]) << label << ": int divergence at index " << i;
-    }
-  } else {
-    double max_rel = 0.0;
-    for (size_t i = 0; i < result_scalar.size(); ++i) {
-      float a = std::bit_cast<float>(result_scalar[i]);
-      float b = std::bit_cast<float>(result_simd[i]);
-      if (!std::isfinite(a) || !std::isfinite(b)) {
-        continue;
-      }
-      double denom = std::abs(a) + 1e-6;
-      max_rel = std::max(max_rel, std::abs(static_cast<double>(a) - b) / denom);
-    }
-    EXPECT_LT(max_rel, 1e-3) << label << ": fused-vs-nonfused relative error too large";
-  }
-
-  ModeStats sc = time_mode(run, /*force_scalar=*/true, macs);
-  ModeStats sd = time_mode(run, /*force_scalar=*/false, macs);
-  double speedup = (sd.ns_per_inst > 0) ? (sc.ns_per_inst / sd.ns_per_inst) : 0.0;
-  std::printf("\n  === %s (CDNA4, wave64) ===\n"
-              "  iterations: %d   MACs/MFMA: %.0f\n"
-              "  scalar : %9.1f ns/MFMA  (%6.2f GMAC/s)  wall %.1f ms\n"
-              "  simd   : %9.1f ns/MFMA  (%6.2f GMAC/s)  wall %.1f ms\n"
-              "  speedup: %5.2fx\n",
-              label, ITERATIONS, macs, sc.ns_per_inst, sc.gmacs,
-              static_cast<double>(sc.total_ns) / 1e6, sd.ns_per_inst, sd.gmacs,
-              static_cast<double>(sd.total_ns) / 1e6, speedup);
-
-  EXPECT_GT(sc.gmacs, 0.0) << label << ": scalar baseline produced no work";
-  EXPECT_GT(sd.gmacs, 0.0) << label << ": simd path produced no work";
+  const double ns =
+      std::chrono::duration<double, std::nano>(Clock::now() - start).count() / ITERATIONS;
+  std::printf("%s: %.1f ns/instruction, %.2f GMAC/s\n", label, ns, macs / ns);
 }
 
 } // namespace
 
-// v_mfma_f32_16x16x32_f16: the dominant MFMA shape in fp16 transformer
-// forward passes (N=16 == one AVX-512 f32 lane group).
 TEST(MfmaSimdBenchmark, F32Scaled_16x16x128_fp8) {
   BenchFixture fx;
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -252,6 +178,5 @@ TEST(MfmaSimdBenchmark, F32Scaled_16x16x128_fp8) {
   ASSERT_EQ(std::string_view(inst->mnemonic()), "v_mfma_scale_f32_16x16x128_f8f6f4");
 
   auto run = [&] { (void)fx.cu->execute_instruction(inst.get(), *fx.wf); };
-  bench("v_mfma_scale_f32_16x16x128_f8f6f4 [generated]", fx, run, double(M) * N * K * B,
-        /*is_int=*/false);
+  bench("v_mfma_scale_f32_16x16x128_f8f6f4 [generated]", run, double(M) * N * K * B);
 }

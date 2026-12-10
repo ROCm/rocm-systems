@@ -11,8 +11,8 @@
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
-#include "rocjitsu/vm/amdgpu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 #include "rocjitsu/vm/amdgpu/prepared_canonical_writeback.h"
@@ -483,8 +483,8 @@ public:
   /// @details The interposer routes non-KFD fixed mappings here so a successful replacement no
   /// longer remains protected or teardown-owned as a doorbell. The canonical backing and private
   /// command-processor alias are retained. A failed mmap restores the retired GPU mappings/views.
-  void *mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags, int fd,
-                                             off_t offset) override;
+  void *replace_client_views(void *addr, const FixedMappingExtent &extent,
+                             const std::function<void *()> &map) override;
 
   uint32_t gpu_id() const { return gpus_.empty() ? 0 : gpus_[0].gpu_id; }
   uint32_t num_gpus() const { return static_cast<uint32_t>(gpus_.size()); }
@@ -1183,7 +1183,7 @@ private:
   bool on_wave_illegal_instruction(amdgpu::Wavefront &wf);
   /// @brief Report non-architectural execution failures as queue aborts without a trap.
   bool on_wave_execution_failure(amdgpu::Wavefront &wf);
-  bool on_wave_alu_exception(amdgpu::Wavefront &wf);
+  bool on_wave_alu_exception(amdgpu::Wavefront &wf, bool guest_handler);
 
   /// @brief Retain and report a memory fault to its debugger or runtime owner.
   /// @details Sets TRAPSTS.xnack_error and uses the issuing PC for XNACK mode.
