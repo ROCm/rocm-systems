@@ -764,6 +764,90 @@ constexpr uint32_t S_ENDPGM = sopp(1, 0);
 
 } // namespace enc
 
+TEST(AqlDispatchTest, Gfx942CapPreservesScalarRegistersAndVcc) {
+  constexpr uint64_t kSignal = 0xF0024000;
+  constexpr uint32_t kCode[] = {
+      0xbeea0180, // s_mov_b64 vcc, 0
+      0xbebe0181, // s_mov_b64 s[62:63], 1
+      0xbe82016a, // s_mov_b64 s[2:3], vcc
+      SOPP_S_ENDPGM,
+  };
+  struct Allocation {
+    uint32_t capacity;
+    uint32_t requested;
+    bool rejected;
+    bool masked = false;
+  };
+  // 112 and 104 SGPRs place VCC at s[106:107]. Capping 104 to 64 moves it to s[62:63].
+  // 96 and 88 keep VCC in place, but the narrower block loses ordinary s89.
+  constexpr Allocation kCases[] = {{88, 96, true},          {88, 96, true, true}, {102, 112, true},
+                                   {112, 104, false},       {104, 112, false},    {64, 104, true},
+                                   {104, 112, false, true}, {64, 104, true, true}};
+  for (const auto &[capacity, requested, rejected, masked] : kCases) {
+    SCOPED_TRACE(testing::Message() << capacity << " SGPRs, masked=" << masked);
+    VmFixture f;
+    // In the masked cases a wider, excluded CU could satisfy the full request.
+    ASSERT_NO_FATAL_FAILURE(f.initialize_topology(
+        test::two_cu_config({.sgprs = {capacity, masked ? 112u : capacity}})));
+    auto *halts = f.capture_halts();
+    const uint64_t kernel = f.write_kernel(0x1000, kCode, sizeof(kCode), requested);
+    init_completion_signal(f.mem(), kSignal);
+    test::AqlQueue queue(f.mem(), f.cp());
+    if (masked) {
+      f.cp()->set_queue_cu_selection(1, 0, std::vector{f.cu(0)});
+    }
+    queue.submit(make_dispatch_packet(kernel, kSignal));
+    f.engine->run();
+    EXPECT_EQ(f.cp()->queue_faulted_for_test(1, 0), rejected);
+    EXPECT_EQ(completion_signal_value(f.mem(), kSignal), rejected ? 1 : 0);
+    ASSERT_EQ(halts->snapshots().size(), rejected ? 0u : 1u);
+    if (!rejected) {
+      EXPECT_EQ(halts->snapshots().front().sgpr(2), 0u);
+    }
+  }
+}
+
+TEST(AqlDispatchTest, Gfx942CapsSgprsOnCusThatFitTheWorkgroup) {
+  constexpr uint64_t kSignal = 0xF0024000;
+  struct Case {
+    test::TwoCuLimits limits;
+    uint32_t group_bytes;
+    uint16_t threads;
+  };
+  // CU 1 has the full requested SGPR count, but too little LDS or too few wave slots.
+  const Case cases[] = {
+      {{.sgprs = {104, 112}, .lds_kib = {64, 16}}, 32 * 1024, 64},
+      {{.sgprs = {104, 112}, .slots = {10, 4}}, 0, 8 * 64},
+  };
+  for (const auto &[limits, group_bytes, threads] : cases) {
+    for (const auto mode : {"functional", "clocked"}) {
+      for (const bool masked : {false, true}) {
+        SCOPED_TRACE(testing::Message() << mode << ", LDS " << group_bytes << ", threads "
+                                        << threads << ", masked=" << masked);
+        VmFixture f;
+        ASSERT_NO_FATAL_FAILURE(f.initialize_topology(test::two_cu_config(limits, mode)));
+        auto *halts = f.capture_halts();
+        constexpr uint32_t code[] = {SOPP_S_ENDPGM};
+        const uint64_t kernel = f.write_kernel(0x1000, code, sizeof(code), /*sgprs=*/112,
+                                               /*vgprs=*/16, /*user_sgprs=*/0, group_bytes);
+        init_completion_signal(f.mem(), kSignal);
+        test::AqlQueue queue(f.mem(), f.cp());
+        if (masked) {
+          f.cp()->set_queue_cu_selection(1, 0, std::vector{f.cu(0), f.cu(1)});
+        }
+        queue.submit(make_dispatch_packet(kernel, kSignal, threads, threads));
+        f.engine->run();
+        EXPECT_FALSE(f.cp()->queue_faulted_for_test(1, 0));
+        EXPECT_EQ(completion_signal_value(f.mem(), kSignal), 0);
+        ASSERT_EQ(halts->snapshots().size(), threads / 64u);
+        for (const auto &wave : halts->snapshots()) {
+          EXPECT_EQ(wave.num_sgprs, 104u);
+        }
+      }
+    }
+  }
+}
+
 TEST(AqlDispatchTest, Fp16OvflDescriptorControlsFp8ConversionResult) {
   using namespace rocjitsu::amdhsa;
   using namespace enc;

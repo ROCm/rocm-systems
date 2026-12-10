@@ -362,7 +362,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
         fb_cu = fb::CreateComputeUnitConfig(
             builder, cu_cfg.num_wf_slots, cu_cfg.sgprs_per_wf, cu_cfg.vgprs_per_wf,
             cu_cfg.lds_size_kb, cu_cfg.functional_quantum,
-            se->compute_unit(0)->scratch_slots_per_cu(), cu_cfg.gws_wait_limit,
+            se->compute_unit(0)->scratch_ids_per_cu(), cu_cfg.gws_wait_limit,
             arithmetic_to_fb(builder, cu_cfg.arithmetic));
         builder.ForceDefaults(false);
       }
@@ -482,6 +482,41 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
       for (const auto *se : xcd->shader_engines()) {
         if (se->num_compute_units() != num_cus) {
           return emit_error.emit() << "Cannot checkpoint nonuniform compute-unit topology";
+        }
+      }
+    }
+    // Restore gives every CU the first CU's configuration. The register blocks
+    // and LDS decide which kernels a CU can run, and the wave slots how many
+    // waves it holds.
+    if (num_cus != 0) {
+      const auto *first_cu = first_xcd->shader_engine(0)->compute_unit(0);
+      const auto &first = first_cu->config();
+      for (const auto *xcd : soc.xcds()) {
+        for (const auto *se : xcd->shader_engines()) {
+          for (uint32_t i = 0; i < num_cus; ++i) {
+            const auto *cu = se->compute_unit(i);
+            const auto &config = cu->config();
+            if (config.sgprs_per_wf != first.sgprs_per_wf ||
+                config.vgprs_per_wf != first.vgprs_per_wf) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different register blocks: "
+                     << cu->full_path() << " has " << config.sgprs_per_wf << " SGPRs and "
+                     << config.vgprs_per_wf << " VGPRs per wave, " << first_cu->full_path()
+                     << " has " << first.sgprs_per_wf << " and " << first.vgprs_per_wf;
+            }
+            if (config.lds_size_kb != first.lds_size_kb) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different LDS sizes: "
+                     << cu->full_path() << " has " << config.lds_size_kb << " KiB, "
+                     << first_cu->full_path() << " has " << first.lds_size_kb << " KiB";
+            }
+            if (config.num_wf_slots != first.num_wf_slots) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different wave slot counts: "
+                     << cu->full_path() << " has " << config.num_wf_slots << " slots, "
+                     << first_cu->full_path() << " has " << first.num_wf_slots;
+            }
+          }
         }
       }
     }

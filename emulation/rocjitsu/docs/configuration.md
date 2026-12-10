@@ -634,6 +634,9 @@ CDNA3/4 identity reads reuse restored resident slots and CU geometry. XCC_ID
 is assigned during SoC construction on restore, before engine initialization. Older
 checkpoints without shader-array geometry keep CU_ID unsupported.
 
+The checkpoint stores one CU configuration for the topology. Saving requires
+matching SGPR and VGPR block sizes, LDS capacities and wave slot counts across all CUs.
+
 ## Multi-GPU
 
 Multi-GPU configs define multiple SoCs with distinct GPU IDs and

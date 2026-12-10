@@ -841,12 +841,10 @@ public:
   /// and the optional extra word of an RDNA1/2 MIMG instruction.
   static constexpr size_t kMaxIssuedEncodingWords = InstructionSnapshot::kMaxWords;
 
-  /// @brief Start the record of what this wave's next instruction charges
-  /// and executes; see ComputeUnitCore::issue_charges() and
+  /// @brief Start a record for ComputeUnitCore::issue_charges() and
   /// ComputeUnitCore::issued_instruction().
-  /// @details run_issue_cycle() starts a record for each wave it selects and
-  /// ends it after the cycle. Functional execution starts none, so it copies
-  /// nothing into the record.
+  /// @details run_issue_cycle() records each selected wave here when the
+  /// driver supplies no storage. Functional execution records nothing.
   void begin_issue_record() {
     recording_issue_ = true;
     issue_charge_count_ = 0;
@@ -988,6 +986,9 @@ public:
   /// @retval true Slot is halted and available for dispatch.
   /// @retval false Slot is active (running, waiting, or at a barrier).
   bool is_halted() const { return state_ == WfState::HALTED; }
+
+  /// Whether the CU may issue this wave once any wait it is in clears.
+  bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
 
   /// @brief Warn about qualified ISA undefined behavior on the issuing thread.
   void report_undefined_behavior(std::string_view reason) const;
@@ -1656,8 +1657,6 @@ protected:
   Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_size, uint32_t max_wf_size,
             uint32_t max_sgprs, uint32_t max_vgprs, bool mode_has_gpr_idx_en);
 
-  /// Whether the CU may issue this wave once any wait it is in clears.
-  bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
   void update_state_counts(WfState previous);
   void update_activity_counts(bool was_active, bool was_runnable);
   bool activity_tracked_ = false;
