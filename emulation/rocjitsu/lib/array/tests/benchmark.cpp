@@ -133,6 +133,51 @@ void bitsets(uint64_t cpu, double min_ms) {
   }
 }
 
+// Measure per-lane address generation and aperture window filtering across wave shapes.
+void lane_addresses(uint64_t cpu, int count, double min_ms) {
+  alignas(64) uint32_t lo[64]{}, hi[64]{};
+  alignas(64) uint64_t out[64]{};
+  for (int i = 0; i < 64; ++i) {
+    lo[i] = static_cast<uint32_t>(i * 16 - 128);
+    hi[i] = 0x1000U + static_cast<uint32_t>(i & 1);
+    out[i] = (uint64_t{hi[i]} << 32) | lo[i];
+  }
+  const uint64_t full = count == 64 ? UINT64_MAX : (uint64_t{1} << count) - 1;
+  const uint64_t masks[]{full, full & 0x5555555555555555ULL, uint64_t{1} << (count - 1)};
+  const char *names[]{"full", "alternating", "last"};
+  const uint64_t bias = 0x7FFF00001000ULL;
+  for (int m = 0; m < 3; ++m) {
+    std::printf("lane-addresses-u32,%s,%d,%s,%.1f\n", rj_cpu_name(cpu), count, names[m],
+                latency(
+                    [&] {
+                      rj_array_lane_addresses_u32(cpu, out, lo, count, masks[m], bias);
+                      return out[0];
+                    },
+                    min_ms));
+    std::printf("lane-addresses-s32,%s,%d,%s/scale4,%.1f\n", rj_cpu_name(cpu), count, names[m],
+                latency(
+                    [&] {
+                      rj_array_lane_addresses_s32(cpu, out, lo, count, masks[m], bias, 4);
+                      return out[0];
+                    },
+                    min_ms));
+    std::printf("lane-addresses-u64,%s,%d,%s,%.1f\n", rj_cpu_name(cpu), count, names[m],
+                latency(
+                    [&] {
+                      rj_array_lane_addresses_u64(cpu, out, lo, hi, count, masks[m], bias);
+                      return out[0];
+                    },
+                    min_ms));
+    std::printf("lanes-in-window-u64,%s,%d,%s,%.1f\n", rj_cpu_name(cpu), count, names[m],
+                latency(
+                    [&] {
+                      return rj_array_lanes_in_window_u64(cpu, out, count, masks[m], UINT64_MAX,
+                                                          0x100000000000ULL);
+                    },
+                    min_ms));
+  }
+}
+
 } // namespace
 
 // Benchmark every supported request level, keeping stdout machine-readable.
@@ -163,6 +208,9 @@ int main(int argc, char **argv) {
     }
     for (int count : {2, 16, 32, 34, 35, 64, 127}) {
       count_bits(cpu, count, min_ms);
+    }
+    for (int count : {32, 64}) {
+      lane_addresses(cpu, count, min_ms);
     }
     for (int count : {4, 8, 16, 32, 63, 64}) {
       transport(cpu, count, min_ms);

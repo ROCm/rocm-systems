@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Vector-memory lane addresses: the vector forms against the per-lane loops they replace.
+// Vector-memory lane addresses: runtime-dispatched rj-array forms against per-lane loops.
 //
-// Part 1 checks each AVX2 body against its scalar body slot for slot. Part 2
-// runs the real address calculations on randomized registers, descriptors and
-// EXEC masks and compares every output with a copy of the per-lane loop each
-// one used before the vector forms.
+// Part 1 checks each addr_calc helper and every host-supported rj-array CPU level
+// against per-lane reference loops slot for slot. Part 2 runs the real address
+// calculations on randomized registers, descriptors and EXEC masks and compares
+// every output with a copy of the per-lane loop each one used before.
 
+#include "rj_array/rj_array.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna4/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna5/addr_calc.h"
@@ -91,54 +92,98 @@ uint64_t random_u64(std::mt19937_64 &rng) {
 }
 
 // ---------------------------------------------------------------------------
-// Part 1: AVX2 bodies against scalar bodies.
+// Part 1: addr_calc wrappers and every host-supported rj-array level vs scalar loops.
 // ---------------------------------------------------------------------------
 
-#if RJ_HOST_HAS_AVX2
+void check_global_forms(std::mt19937_64 &rng, uint32_t wf_size) {
+  const uint64_t host = rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK;
+  std::vector<uint64_t> levels;
+  for (uint64_t level : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_V4, RJ_CPU_X86_64_ZEN4}) {
+    if (level > host) {
+      break;
+    }
+    levels.push_back(level);
+  }
 
-template <uint32_t WF> void check_global_forms(std::mt19937_64 &rng) {
-  for (int round = 0; round < 4000; ++round) {
+  for (int round = 0; round < 1000; ++round) {
     std::array<uint32_t, 64> lo{}, hi{};
     for (uint32_t lane = 0; lane < 64; ++lane) {
       lo[lane] = random_u32(rng);
       hi[lane] = random_u32(rng);
     }
     // Bits past the wave must not be read as lanes.
-    const uint64_t exec = random_exec(rng, WF) | (WF < 64 ? rng() << (WF % 64) : 0);
+    const uint64_t exec = random_exec(rng, wf_size) | (wf_size < 64 ? rng() << (wf_size % 64) : 0);
     const uint64_t bias = random_u64(rng);
     const uint32_t scale = std::array<uint32_t, 6>{1, 2, 4, 8, 12, 16}[rng() % 6];
-    std::array<uint64_t, 64> want{}, got{};
+    const uint64_t keep =
+        rng() % 2 ? ~uint64_t{0} : ~(uint64_t{wf_size - 1} << (wf_size == 64 ? 51 : 52));
 
-    want.fill(0xA5A5);
+    std::array<uint64_t, 64> want_u32{}, want_s32{}, want_u64{}, got{};
+    want_u32.fill(0xA5A5);
+    want_s32.fill(0xA5A5);
+    want_u64.fill(0xA5A5);
+    for (uint32_t lane = 0; lane < wf_size; ++lane) {
+      if ((exec >> lane) & 1) {
+        want_u32[lane] = bias + lo[lane];
+        const int64_t off =
+            static_cast<int64_t>(static_cast<int32_t>(lo[lane])) * static_cast<int64_t>(scale);
+        want_s32[lane] = bias + static_cast<uint64_t>(off);
+        want_u64[lane] = bias + ((uint64_t{hi[lane]} << 32) | lo[lane]);
+      }
+    }
+
+    const uint64_t base = (want_u64[rng() % wf_size] & keep) - rng() % (uint64_t{1} << 33);
+    uint64_t want_window = 0;
+    for (uint32_t lane = 0; lane < wf_size; ++lane) {
+      if (((exec >> lane) & 1) && (((want_u64[lane] & keep) - base) >> 32) == 0) {
+        want_window |= uint64_t{1} << lane;
+      }
+    }
+
+    // Check thin C++ wrappers (which dispatch via host_cpu_flags()).
     got.fill(0xA5A5);
-    ac::detail::lane_addresses_u32_scalar(lo.data(), exec, WF, bias, want.data());
-    ac::detail::lane_addresses_u32_avx2<WF>(lo.data(), exec, bias, got.data());
-    ASSERT_EQ(want, got) << "u32 exec=" << exec;
+    ac::lane_addresses_u32(lo, exec, wf_size, bias, got.data());
+    ASSERT_EQ(want_u32, got) << "wrapper u32 exec=" << exec;
 
-    ac::detail::lane_addresses_s32_scalar(lo.data(), exec, WF, bias, scale, want.data());
-    ac::detail::lane_addresses_s32_avx2<WF>(lo.data(), exec, bias, scale, got.data());
-    ASSERT_EQ(want, got) << "s32 exec=" << exec << " scale=" << scale;
+    got.fill(0xA5A5);
+    ac::lane_addresses_s32(lo, exec, wf_size, bias, scale, got.data());
+    ASSERT_EQ(want_s32, got) << "wrapper s32 exec=" << exec << " scale=" << scale;
 
-    ac::detail::lane_addresses_u64_scalar(lo.data(), hi.data(), exec, WF, bias, want.data());
-    ac::detail::lane_addresses_u64_avx2<WF>(lo.data(), hi.data(), exec, bias, got.data());
-    ASSERT_EQ(want, got) << "u64 exec=" << exec;
+    got.fill(0xA5A5);
+    ac::lane_addresses_u64(lo, hi, exec, wf_size, bias, got.data());
+    ASSERT_EQ(want_u64, got) << "wrapper u64 exec=" << exec;
 
-    // A window around one lane's address catches it and its neighbours in the
-    // same 4 GiB; the lane bits model gfx1250's encoded private addresses.
-    const uint64_t keep = rng() % 2 ? ~uint64_t{0} : ~(uint64_t{WF - 1} << (WF == 64 ? 51 : 52));
-    const uint64_t base = (want[rng() % WF] & keep) - rng() % (uint64_t{1} << 33);
-    EXPECT_EQ(ac::detail::lanes_in_window_scalar(want.data(), exec & wave_mask(WF), WF, keep, base),
-              ac::detail::lanes_in_window_avx2<WF>(want.data(), exec & wave_mask(WF), keep, base));
+    EXPECT_EQ(want_window, ac::lanes_in_window(want_u64.data(), exec, wf_size, keep, base));
+
+    // Check every host-supported rj-array CPU level explicitly.
+    for (uint64_t cpu : levels) {
+      got.fill(0xA5A5);
+      rj_array_lane_addresses_u32(cpu, got.data(), lo.data(), static_cast<int>(wf_size), exec,
+                                  bias);
+      ASSERT_EQ(want_u32, got) << rj_cpu_name(cpu) << " u32";
+
+      got.fill(0xA5A5);
+      rj_array_lane_addresses_s32(cpu, got.data(), lo.data(), static_cast<int>(wf_size), exec, bias,
+                                  scale);
+      ASSERT_EQ(want_s32, got) << rj_cpu_name(cpu) << " s32";
+
+      got.fill(0xA5A5);
+      rj_array_lane_addresses_u64(cpu, got.data(), lo.data(), hi.data(), static_cast<int>(wf_size),
+                                  exec, bias);
+      ASSERT_EQ(want_u64, got) << rj_cpu_name(cpu) << " u64";
+
+      EXPECT_EQ(want_window, rj_array_lanes_in_window_u64(
+                                 cpu, want_u64.data(), static_cast<int>(wf_size), exec, keep, base))
+          << rj_cpu_name(cpu) << " window";
+    }
   }
 }
 
 TEST(VmemLaneAddressTest, GlobalFormsMatchScalarBodies) {
   std::mt19937_64 rng(1);
-  check_global_forms<32>(rng);
-  check_global_forms<64>(rng);
+  check_global_forms(rng, 32);
+  check_global_forms(rng, 64);
 }
-
-#endif // RJ_HOST_HAS_AVX2
 
 // ---------------------------------------------------------------------------
 // Part 2: the address calculations against their former per-lane loops.
