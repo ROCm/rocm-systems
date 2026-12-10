@@ -9,16 +9,16 @@
 #include "fp/mixed_mad.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
-
 // Validate both stages before writing any lane; preserve unselected destination data.
 template <rocjitsu::arith::MixedFma Destination, typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
         const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE);
+
   constexpr uint64_t known = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
                              RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
                              RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
@@ -30,7 +30,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
                                (half ? RJ_ARITH_FP_ROUND_INTERMEDIATE_F32_MASK : 0))) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -59,13 +59,13 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
     }
     if constexpr (half) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
         mixed_narrow_x86_64_v4(Destination, flags, active, d[0] + offset, intermediate);
         continue;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
         mixed_narrow_x86_64_v3(Destination, flags, active, d[0] + offset, intermediate);
         continue;
       }
@@ -89,7 +89,6 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Evaluate selected lanes using the inherited two-stage gfx908 numeric model.

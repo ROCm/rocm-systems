@@ -186,7 +186,14 @@ void Sysfs::queue_file(const std::string &path, const std::string &content) {
   pending_files_.push_back({path, content});
 }
 
-void Sysfs::make_dir(const std::string &path) { fs::create_directories(path); }
+void Sysfs::make_dir(const std::string &path) {
+  std::error_code error;
+  fs::create_directories(path, error);
+  if (error) {
+    util::Logger::warn("Cannot generate topology directory '", path, "': ", error.message());
+    generation_failed_ = true;
+  }
+}
 
 void Sysfs::cleanup() {
   pending_files_.clear();
@@ -324,8 +331,9 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
   queue_file(node_dir + "/gpu_id", gpu_id.str());
   queue_file(node_dir + "/name", gpu.marketing_name + "\n");
 
-  const DebugTopology topology = kmd::effective_topology_for(
-      gpu.gfx_target_version, gpu.capability, gpu.capability2, gpu.debug_prop, gpu.revision_id);
+  const DebugTopology topology =
+      kmd::effective_topology_for(gpu.gfx_target_version, gpu.capability, gpu.capability2,
+                                  gpu.debug_prop, gpu.revision_id, gpu.backend_debugging);
 
   uint32_t p2p_links = publish_peer_links ? total_gpus - 1 : 0;
 
@@ -502,6 +510,7 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
 void Sysfs::write_drm_tree(const std::vector<GpuInfo> &gpus) {
   drm_dir_ = make_tagged_dir("drm");
   if (drm_dir_.empty()) {
+    generation_failed_ = true;
     return;
   }
 
@@ -536,7 +545,12 @@ void Sysfs::write_drm_tree(const std::vector<GpuInfo> &gpus) {
       queue_file(device_dir + "/device", device_hex.str());
       queue_file(device_dir + "/uevent", uevent.str());
       // drmParseSubsystemType does readlink("subsystem") then strncmp for "/pci"
-      std::filesystem::create_symlink("../../../bus/pci", device_dir + "/subsystem");
+      std::error_code error;
+      fs::create_symlink("../../../bus/pci", device_dir + "/subsystem", error);
+      if (error) {
+        util::Logger::warn("Cannot generate topology symlink: ", error.message());
+        generation_failed_ = true;
+      }
       // drmParsePciDeviceInfo reads all five files; missing any causes -ENODEV
       queue_file(device_dir + "/revision", revision_hex.str());
       queue_file(device_dir + "/subsystem_vendor", vendor_hex.str());
@@ -572,6 +586,7 @@ std::string Sysfs::generate(const GpuInfo &gpu) { return generate(std::vector<Gp
 
 std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, bool publish_peer_links) {
   cleanup();
+  generation_failed_ = false;
 
   static std::once_flag reap_once;
   std::call_once(reap_once, reap_stale_sysfs_dirs);
@@ -599,6 +614,10 @@ std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, bool publish_peer_
   }
 
   write_drm_tree(gpus);
+  if (generation_failed_) {
+    cleanup();
+    return {};
+  }
 
   // Publish only after all files have been populated. Reuse a temporary helper
   // connection for the tree without retaining application file descriptors.

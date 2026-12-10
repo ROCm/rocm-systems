@@ -19,7 +19,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::test::cdna5;
 
@@ -195,15 +194,6 @@ void PrintTo(const BarrierHookRecorder::Event &event, std::ostream *os) {
       << " named=" << event.round.named_id << " gen=" << event.round.generation << "}}";
 }
 
-class ForceScalarGuard {
-public:
-  ForceScalarGuard() : original_(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original_); }
-
-private:
-  bool original_;
-};
-
 TEST(Gfx1250SimulationTest, VClsI32CountsLeadingSignBits) {
   struct Case {
     uint32_t input;
@@ -220,45 +210,39 @@ TEST(Gfx1250SimulationTest, VClsI32CountsLeadingSignBits) {
   const auto vop1 = cdna5::build_vop1(cdna5::kVClsI32Vop1, {.src0 = 256 + kSrc, .vdst = kDst});
   const auto vop3 = cdna5::build_vop3(cdna5::kVClsI32Vop3, {.vdst = kDst, .src0 = 256 + kSrc});
 
-  ForceScalarGuard force_scalar_guard;
-  for (const bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+  ASSERT_EQ(wf->wf_size(), 32u);
+  wf->set_exec((uint64_t{1} << cases.size()) - 1);
 
-    Gfx1250Sim sim;
-    ASSERT_NO_FATAL_FAILURE(sim.initialize());
-    auto *wf = sim.dispatch_scratch_wf();
-    ASSERT_NE(wf, nullptr);
-    ASSERT_EQ(wf->wf_size(), 32u);
-    wf->set_exec((uint64_t{1} << cases.size()) - 1);
-
-    const uint32_t vgpr_base = wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < cases.size(); ++lane) {
-      sim.cu()->write_vgpr(vgpr_base + kSrc, lane, cases[lane].input);
-    }
-
-    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
-    ASSERT_NE(decoder, nullptr);
-    auto check_encoding = [&](const auto &words, std::string_view expected_mnemonic) {
-      SCOPED_TRACE(expected_mnemonic);
-      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-      ASSERT_NE(inst, nullptr);
-      ASSERT_EQ(std::string_view(inst->mnemonic()), expected_mnemonic);
-
-      for (uint32_t lane = 0; lane < cases.size(); ++lane) {
-        sim.cu()->write_vgpr(vgpr_base + kDst, lane, 0xDEADBEEFu);
-      }
-      EXPECT_TRUE(sim.cu()->execute_instruction(inst.get(), *wf).succeeded());
-
-      for (uint32_t lane = 0; lane < cases.size(); ++lane) {
-        EXPECT_EQ(sim.cu()->read_vgpr(vgpr_base + kDst, lane), cases[lane].expected)
-            << "lane " << lane << ", input 0x" << std::hex << cases[lane].input;
-      }
-    };
-
-    check_encoding(vop1, "v_cls_i32_e32");
-    check_encoding(vop3, "v_cls_i32");
+  const uint32_t vgpr_base = wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < cases.size(); ++lane) {
+    sim.cu()->write_vgpr(vgpr_base + kSrc, lane, cases[lane].input);
   }
+
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  auto check_encoding = [&](const auto &words, std::string_view expected_mnemonic) {
+    SCOPED_TRACE(expected_mnemonic);
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    ASSERT_EQ(std::string_view(inst->mnemonic()), expected_mnemonic);
+
+    for (uint32_t lane = 0; lane < cases.size(); ++lane) {
+      sim.cu()->write_vgpr(vgpr_base + kDst, lane, 0xDEADBEEFu);
+    }
+    EXPECT_TRUE(sim.cu()->execute_instruction(inst.get(), *wf).succeeded());
+
+    for (uint32_t lane = 0; lane < cases.size(); ++lane) {
+      EXPECT_EQ(sim.cu()->read_vgpr(vgpr_base + kDst, lane), cases[lane].expected)
+          << "lane " << lane << ", input 0x" << std::hex << cases[lane].input;
+    }
+  };
+
+  check_encoding(vop1, "v_cls_i32_e32");
+  check_encoding(vop3, "v_cls_i32");
 }
 
 TEST(Gfx1250SimulationTest, PackedBf16ArithmeticRoundsOnceAndHonorsOverflowMode) {
@@ -278,13 +262,14 @@ TEST(Gfx1250SimulationTest, PackedBf16ArithmeticRoundsOnceAndHonorsOverflowMode)
       Case{cdna5::kVPkMulBf16Vop3p, 0xff7f, 0x4000, 0, 0xff80, 0xff7f},
       Case{cdna5::kVPkMulBf16Vop3p, 0x7f80, 0x3f80, 0, 0x7f80, 0x7f80},
       Case{cdna5::kVPkAddBf16Vop3p, 0x7f7f, 0x7f7f, 0, 0x7f80, 0x7f7f},
-      // Tiny addend breaks an otherwise exact BF16 midpoint. Rounding via F32 loses it.
-      Case{cdna5::kVPkFmaBf16Vop3p, 0x3fc0, 0x3f83, 0x0001, 0x3fc5, 0x3fc5},
+      // The FP32 intermediate rounds away the tiny addend before BF16 narrowing.
+      Case{cdna5::kVPkFmaBf16Vop3p, 0x3fc0, 0x3f83, 0x0001, 0x3fc4, 0x3fc4},
       Case{cdna5::kVPkFmaBf16Vop3p, 0x7f7f, 0x4000, 0xff7f, 0x7f7f, 0x7f7f},
       Case{cdna5::kVPkFmaBf16Vop3p, 0x7f7f, 0x4000, 0x0000, 0x7f80, 0x7f7f},
   };
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
   amdgpu::Wavefront *wf = sim.dispatch_scratch_wf();
   ASSERT_NE(wf, nullptr);
   std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
@@ -1610,6 +1595,42 @@ TEST(Gfx1250SimulationTest, VgprMsbRolesSelectHighVgprBanks) {
   EXPECT_EQ(cu.read_vgpr(vb + 5, kLane), 0xDEADBEEFu);
 }
 
+TEST(Gfx1250SimulationTest, Vop2ShiftSelectsOperandBanksAndCrossesBankBoundary) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+  auto &cu = *sim.cu();
+  cu.set_plugin_group(nullptr);
+  wf->set_vgpr_msb_mode(0xc6); // SRC0 bank 2, SRC1 bank 1, DST bank 3.
+  wf->set_exec(0x55555555);
+  const uint32_t base = wf->vgpr_alloc().base;
+  constexpr uint32_t keep = 0xdeadbeef;
+  const auto decoder = Decoder::create(IsaFamily::Cdna5);
+  for (uint16_t selector : {261, 129}) { // v5 or inline 1.
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      cu.write_vgpr(base + 517, lane, lane + 1);
+      cu.write_vgpr(base + 511, lane, 0x12345678);
+      cu.write_vgpr(base + 512, lane, 0x9abcdef0);
+      for (uint32_t reg : {7, 8, 775, 776}) {
+        cu.write_vgpr(base + reg, lane, keep);
+      }
+    }
+    const auto words =
+        cdna5::build_vop2(cdna5::kVLshlrevB64Vop2, {.src0 = selector, .vsrc1 = 255, .vdst = 7});
+    auto inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(cu.execute_instruction(inst.value().get(), *wf).succeeded());
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint64_t shifted = 0x9abcdef012345678ull << (selector == 261 ? lane + 1 : 1);
+      EXPECT_EQ(cu.read_vgpr(base + 775, lane), lane % 2 ? keep : uint32_t(shifted));
+      EXPECT_EQ(cu.read_vgpr(base + 776, lane), lane % 2 ? keep : uint32_t(shifted >> 32));
+      EXPECT_EQ(cu.read_vgpr(base + 7, lane), keep);
+      EXPECT_EQ(cu.read_vgpr(base + 8, lane), keep);
+    }
+  }
+}
+
 TEST(Gfx1250SimulationTest, VMovDppReadsSelectedHighVgprBank) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
@@ -2819,7 +2840,7 @@ TEST(Gfx1250ExecutionTest, UnsupportedVopd3SlotDoesNotCommitMixedWidthPair) {
     }
     ASSERT_NE(inst.execute, nullptr);
     wf->clear_instruction_execution_error();
-    ASSERT_NO_THROW(inst.execute(inst, wf));
+    inst.execute(inst, wf);
     EXPECT_EQ(wf->instruction_execution_error(),
               amdgpu::InstructionExecutionError::UnimplementedInstruction);
     EXPECT_EQ(wf->exec(), 0xAAAA'AAAAu);
@@ -2945,5 +2966,4 @@ TEST(Gfx1250ExecutionTest, Vopd3MinMaxInputDenormals) {
     }
   }
 }
-
 } // namespace

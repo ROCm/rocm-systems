@@ -35,6 +35,7 @@ RJ_DIAGNOSTIC_POP
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -48,6 +49,7 @@ RJ_DIAGNOSTIC_POP
 #include <fcntl.h>
 #include <fstream>
 #include <linux/futex.h>
+#include <linux/memfd.h>
 #include <linux/sync_file.h>
 #include <memory>
 #include <poll.h>
@@ -57,10 +59,12 @@ RJ_DIAGNOSTIC_POP
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <thread>
 #include <time.h>
@@ -301,7 +305,7 @@ TEST(InterposerDupTest, TrackedMunmapFailureUsesLibcErrno) {
   EXPECT_EQ(close(kfd), 0);
 }
 
-TEST(InterposerDupTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
+TEST(InterposerDupTest, BareRemapsPreserveDoorbellViews) {
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
   uint32_t gpu_id = 0;
@@ -309,10 +313,276 @@ TEST(InterposerDupTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
   const long page_size = sysconf(_SC_PAGESIZE);
   ASSERT_GT(page_size, 0);
   const auto page = static_cast<size_t>(page_size);
-  auto *base = static_cast<std::byte *>(
-      mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  constexpr int rw = PROT_READ | PROT_WRITE;
+  constexpr int anon = MAP_PRIVATE | MAP_ANONYMOUS;
+  auto *base = static_cast<unsigned char *>(mmap(nullptr, 4 * page, rw, anon, -1, 0));
   ASSERT_NE(base, MAP_FAILED);
+  auto *view = base + page;
+  auto *other = base + 2 * page;
+  const auto offset = static_cast<off_t>((uint64_t{3} << 62) | (uint64_t{gpu_id} << 46));
+  ASSERT_EQ(mmap(view, page, rw, MAP_SHARED | MAP_FIXED, kfd, offset), view);
+  *view = 17;
+  *other = 29;
 
+  // A page-equivalent remap can stay put. Moving or cloning the view cannot.
+  ASSERT_EQ(mremap(view, page, page, 0), view);
+  ASSERT_EQ(mremap(view, page - 1, page, MREMAP_MAYMOVE), view);
+  constexpr int move = MREMAP_FIXED | MREMAP_MAYMOVE;
+  ASSERT_EQ(mremap(view, page, page, move, other), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  ASSERT_EQ(mremap(view, 0, page, MREMAP_MAYMOVE), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+#ifdef MREMAP_DONTUNMAP
+  ASSERT_EQ(mremap(view, page, page, MREMAP_MAYMOVE | MREMAP_DONTUNMAP), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+#endif
+  // A larger clone extends the file mapping without disturbing its neighbor.
+  const int file = make_sized_memfd(2 * page);
+  ASSERT_GE(file, 0);
+  ASSERT_EQ(mmap(base, page, rw, MAP_SHARED | MAP_FIXED, file, 0), base);
+  auto *clone = static_cast<unsigned char *>(mremap(base, 0, 2 * page, MREMAP_MAYMOVE));
+  ASSERT_NE(clone, MAP_FAILED);
+  clone[page] = 37;
+  EXPECT_EQ(*view, 17);
+  EXPECT_EQ(munmap(clone, 2 * page), 0);
+  EXPECT_EQ(close(file), 0);
+  // Both destinations begin before the view and extend one byte into it.
+  ASSERT_EQ(mremap(other, 2 * page, page + 1, move, base), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  const int id = shmget(IPC_PRIVATE, page + 1, 0600);
+  ASSERT_GE(id, 0);
+  void *keep = shmat(id, nullptr, 0);
+  ASSERT_EQ(shmctl(id, IPC_RMID, nullptr), 0);
+  ASSERT_NE(keep, MAP_FAILED);
+  ASSERT_EQ(shmat(id, base + 1, SHM_REMAP | SHM_RND), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  EXPECT_EQ(shmdt(keep), 0);
+
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_amdgpu_gem_create create{};
+  create.in.bo_size = page;
+  create.in.alignment = page;
+  create.in.domains = AMDGPU_GEM_DOMAIN_GTT;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_CREATE, &create), 0);
+  drm_amdgpu_gem_mmap mapping{};
+  mapping.in.handle = create.out.handle;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_MMAP, &mapping), 0);
+  ASSERT_EQ(mmap(view, page, rw, MAP_SHARED | MAP_FIXED, drm, mapping.out.addr_ptr), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  EXPECT_EQ(gem_close(drm, create.out.handle), 0);
+  EXPECT_EQ(close(drm), 0);
+
+  EXPECT_EQ(*view, 17);
+  EXPECT_EQ(*other, 29);
+  EXPECT_EQ(mprotect(view, page, rw), -1);
+  EXPECT_EQ(errno, EPERM);
+  // Ordinary fixed mmap has a driver path that retires the client view.
+  ASSERT_EQ(mmap(view, page, rw, anon | MAP_FIXED, -1, 0), view);
+  EXPECT_EQ(mprotect(view, page, rw), 0);
+  EXPECT_EQ(munmap(base, 4 * page), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+// Replace the caller's file immediately after the extent probe, before
+// the host mmap. Use the raw syscall to avoid re-entering a driver lock.
+namespace {
+thread_local int swap_target = -1;
+thread_local int swap_source = -1;
+} // namespace
+
+extern "C" __attribute__((visibility("default"))) int fstatfs(int fd, struct statfs *fs) noexcept {
+  const int result = static_cast<int>(syscall(SYS_fstatfs, fd, fs));
+  if (result == 0 && swap_target >= 0) {
+    const int target = std::exchange(swap_target, -1);
+    if (syscall(SYS_dup3, swap_source, target, O_CLOEXEC) < 0) {
+      return -1;
+    }
+  }
+  return result;
+}
+
+TEST(InterposerDupTest, FixedMappingPinsTheInspectedFile) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const size_t page = static_cast<size_t>(getpagesize());
+  const int file = make_sized_memfd(page);
+  const int other = make_sized_memfd(page);
+  ASSERT_GE(file, 0);
+  ASSERT_GE(other, 0);
+  ASSERT_EQ(pwrite(file, "a", 1, 0), 1);
+  ASSERT_EQ(pwrite(other, "b", 1, 0), 1);
+  void *addr = mmap(nullptr, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(addr, MAP_FAILED);
+  swap_source = other;
+  swap_target = file;
+  void *mapped = mmap(addr, page, PROT_READ, MAP_SHARED | MAP_FIXED, file, 0);
+  ASSERT_EQ(std::exchange(swap_target, -1), -1);
+  ASSERT_EQ(mapped, addr);
+  EXPECT_EQ(*static_cast<char *>(mapped), 'a');
+  char byte;
+  ASSERT_EQ(pread(file, &byte, 1, 0), 1);
+  EXPECT_EQ(byte, 'b');
+  // Dump advice is optional, but replacing this VMA with an unpinned
+  // file must fail before removing the original mapping.
+  std::thread exhausted([&] {
+    rocjitsu::test::set_syscall_error(SYS_fcntl, EMFILE);
+    ASSERT_EQ(mmap(addr, page, PROT_READ, MAP_SHARED | MAP_FIXED, other, 0), MAP_FAILED);
+    EXPECT_EQ(errno, EMFILE);
+  });
+  exhausted.join();
+  EXPECT_EQ(*static_cast<char *>(mapped), 'a');
+  EXPECT_EQ(munmap(addr, page), 0);
+  EXPECT_EQ(close(file), 0);
+  EXPECT_EQ(close(other), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDupTest, HugeRemapsPreserveDoorbellViews) {
+  constexpr size_t huge = 2 * 1024 * 1024;
+  const size_t page = static_cast<size_t>(getpagesize());
+  const int fd = memfd_create("huge", MFD_HUGETLB | MFD_HUGE_2MB | MFD_CLOEXEC);
+  if (fd < 0) {
+    GTEST_SKIP() << "2 MiB hugetlb memfd unavailable";
+  }
+  ASSERT_EQ(ftruncate(fd, huge), 0);
+  constexpr int rw = PROT_READ | PROT_WRITE;
+  // MAP_NORESERVE needs no pool of physical huge pages. Never touch src.
+  void *src = mmap(nullptr, huge, rw, MAP_SHARED | MAP_NORESERVE, fd, 0);
+  if (src == MAP_FAILED) {
+    close(fd);
+    GTEST_SKIP() << "hugetlb mapping unavailable";
+  }
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  uint32_t gpu_id = 0;
+  ASSERT_TRUE(read_gpu_id(gpu_id));
+  void *reservation = mmap(nullptr, 2 * huge, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(reservation, MAP_FAILED);
+  auto *dst = reinterpret_cast<std::byte *>((reinterpret_cast<uintptr_t>(reservation) + huge - 1) &
+                                            ~(huge - 1));
+  auto *view = dst + page;
+  const auto offset = static_cast<off_t>((uint64_t{3} << 62) | (uint64_t{gpu_id} << 46));
+  ASSERT_EQ(mmap(view, page, rw, MAP_SHARED | MAP_FIXED, kfd, offset), view);
+  ASSERT_EQ(mremap(src, page, page, MREMAP_FIXED | MREMAP_MAYMOVE, dst), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+
+  // Exercise the smaps parser even on a kernel with PROCMAP_QUERY.
+  std::thread fallback([&] {
+    rocjitsu::test::set_syscall_error(SYS_ioctl, ENOTTY);
+    ASSERT_EQ(mremap(src, page, page, MREMAP_FIXED | MREMAP_MAYMOVE, dst), MAP_FAILED);
+    EXPECT_EQ(errno, EPERM);
+  });
+  fallback.join();
+
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_prime_handle prime{};
+  prime.fd = fd;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime), 0);
+  drm_amdgpu_gem_mmap mapping{};
+  mapping.in.handle = prime.handle;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_MMAP, &mapping), 0);
+  ASSERT_EQ(mmap(dst, page, rw, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, drm, mapping.out.addr_ptr),
+            MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  drm_prime_handle exported{};
+  exported.handle = prime.handle;
+  exported.flags = DRM_CLOEXEC | DRM_RDWR;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_PRIME_HANDLE_TO_FD, &exported), 0);
+  drm_prime_handle imported{};
+  imported.fd = exported.fd;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_PRIME_FD_TO_HANDLE, &imported), 0);
+  mapping.in.handle = imported.handle;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_MMAP, &mapping), 0);
+  const auto reject = [&](int backing, int flags, off_t off) {
+    ASSERT_EQ(mmap(dst, page, rw, flags | MAP_FIXED, backing, off), MAP_FAILED);
+    EXPECT_EQ(errno, EPERM);
+    unsigned char resident = 0;
+    EXPECT_EQ(mincore(view, page, &resident), 0);
+  };
+  reject(drm, MAP_SHARED, mapping.out.addr_ptr);
+  reject(exported.fd, MAP_SHARED, 0);
+  reject(fd, MAP_SHARED | MAP_NORESERVE, 0);
+  reject(-1, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_NORESERVE | (21 << MAP_HUGE_SHIFT), 0);
+  EXPECT_EQ(gem_close(drm, imported.handle), 0);
+  EXPECT_EQ(close(exported.fd), 0);
+  EXPECT_EQ(gem_close(drm, prime.handle), 0);
+  EXPECT_EQ(close(drm), 0);
+
+  // A base-page segment at the same aligned address must still work.
+  const int small = shmget(IPC_PRIVATE, page, 0600);
+  ASSERT_GE(small, 0);
+  void *mapped = shmat(small, dst, SHM_REMAP);
+  EXPECT_EQ(shmctl(small, IPC_RMID, nullptr), 0);
+  ASSERT_EQ(mapped, dst);
+  EXPECT_EQ(shmdt(mapped), 0);
+  EXPECT_EQ(munmap(view, page), 0);
+  EXPECT_EQ(munmap(reservation, 2 * huge), 0);
+  EXPECT_EQ(munmap(src, huge), 0);
+  EXPECT_EQ(close(fd), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDupTest, HugeSystemVRemapPreservesDoorbellView) {
+  constexpr size_t huge = 2 * 1024 * 1024;
+  const size_t page = static_cast<size_t>(getpagesize());
+  constexpr int rw = PROT_READ | PROT_WRITE;
+  const int big =
+      shmget(IPC_PRIVATE, page, SHM_HUGETLB | SHM_NORESERVE | 0600 | (21 << MAP_HUGE_SHIFT));
+  if (big < 0) {
+    GTEST_SKIP() << "2 MiB System V segment unavailable: " << strerror(errno);
+  }
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  uint32_t gpu_id = 0;
+  ASSERT_TRUE(read_gpu_id(gpu_id));
+  void *reservation = mmap(nullptr, 2 * huge, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(reservation, MAP_FAILED);
+  auto *dst = reinterpret_cast<std::byte *>((reinterpret_cast<uintptr_t>(reservation) + huge - 1) &
+                                            ~(huge - 1));
+  auto *view = dst + page;
+  const auto offset = static_cast<off_t>((uint64_t{3} << 62) | (uint64_t{gpu_id} << 46));
+  ASSERT_EQ(mmap(view, page, rw, MAP_SHARED | MAP_FIXED, kfd, offset), view);
+  void *mapped = shmat(big, dst, SHM_REMAP);
+  const int error = errno;
+  EXPECT_EQ(shmctl(big, IPC_RMID, nullptr), 0);
+  ASSERT_EQ(mapped, MAP_FAILED);
+  EXPECT_EQ(error, EPERM);
+  unsigned char resident = 0;
+  EXPECT_EQ(mincore(view, page, &resident), 0);
+  EXPECT_EQ(munmap(view, page), 0);
+  EXPECT_EQ(munmap(reservation, 2 * huge), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDupTest, ShortHugeReplacementClearsSvmTail) {
+  constexpr size_t huge = 2 * 1024 * 1024;
+  const size_t page = static_cast<size_t>(getpagesize());
+  constexpr int rw = PROT_READ | PROT_WRITE;
+  const int backing = memfd_create("huge", MFD_CLOEXEC | MFD_HUGETLB | MFD_HUGE_2MB);
+  if (backing < 0) {
+    GTEST_SKIP() << "2 MiB hugetlb memfd unavailable: " << strerror(errno);
+  }
+  ASSERT_EQ(ftruncate(backing, huge), 0);
+  void *probe = mmap(nullptr, huge, rw, MAP_SHARED | MAP_NORESERVE, backing, 0);
+  if (probe == MAP_FAILED) {
+    const int error = errno;
+    close(backing);
+    GTEST_SKIP() << "hugetlb mapping unavailable: " << strerror(error);
+  }
+  ASSERT_EQ(munmap(probe, huge), 0);
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  uint32_t gpu_id = 0;
+  ASSERT_TRUE(read_gpu_id(gpu_id));
+  void *reservation = mmap(nullptr, 2 * huge + page, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(reservation, MAP_FAILED);
+  auto *dst = reinterpret_cast<std::byte *>((reinterpret_cast<uintptr_t>(reservation) + huge - 1) &
+                                            ~(huge - 1));
+  // Deny the last base page and its neighbor. Only the first belongs to
+  // the rounded replacement. MAP_NORESERVE works without physical pages.
+  auto *base = dst + huge - page;
   alignas(kfd_ioctl_svm_args)
       std::array<std::byte, sizeof(kfd_ioctl_svm_args) + sizeof(kfd_ioctl_svm_attribute)>
           buffer{};
@@ -334,13 +604,76 @@ TEST(InterposerDupTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
     EXPECT_EQ(svm->attrs[0].type, expected);
   };
   expect_access(base, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  ASSERT_EQ(mmap(dst, page, rw, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, backing, 0), dst);
+  expect_access(base, KFD_IOCTL_SVM_ATTR_ACCESS);
+  expect_access(base + page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  EXPECT_EQ(munmap(reservation, 2 * huge + page), 0);
+  EXPECT_EQ(close(backing), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDupTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  uint32_t gpu_id = 0;
+  ASSERT_TRUE(read_gpu_id(gpu_id));
+  const long page_size = sysconf(_SC_PAGESIZE);
+  ASSERT_GT(page_size, 0);
+  const auto page = static_cast<size_t>(page_size);
+  auto *base = static_cast<std::byte *>(
+      mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(base, MAP_FAILED);
+
+  alignas(kfd_ioctl_svm_args)
+      std::array<std::byte, sizeof(kfd_ioctl_svm_args) + sizeof(kfd_ioctl_svm_attribute)>
+          buffer{};
+  auto *svm = reinterpret_cast<kfd_ioctl_svm_args *>(buffer.data());
+  const unsigned long request =
+      (AMDKFD_IOC_SVM & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) | (buffer.size() << _IOC_SIZESHIFT);
+  svm->start_addr = reinterpret_cast<uintptr_t>(base);
+  svm->size = 3 * page;
+  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
+  svm->nattr = 1;
+  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
+  ASSERT_EQ(ioctl(kfd, request, svm), 0);
+  const auto expect_access = [&](std::byte *address, uint32_t expected) {
+    svm->start_addr = reinterpret_cast<uintptr_t>(address);
+    svm->size = page;
+    svm->op = KFD_IOCTL_SVM_OP_GET_ATTR;
+    svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_ACCESS, gpu_id};
+    ASSERT_EQ(ioctl(kfd, request, svm), 0);
+    EXPECT_EQ(svm->attrs[0].type, expected);
+  };
+  expect_access(base, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  ASSERT_EQ(munmap(base + page, page), 0);
+  ASSERT_EQ(mremap(base, page, 2 * page, 0), base);
+  expect_access(base, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  svm->start_addr = reinterpret_cast<uintptr_t>(base + page);
+  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
+  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
+  ASSERT_EQ(ioctl(kfd, request, svm), 0);
   ASSERT_EQ(munmap(base, 1), 0);
   ASSERT_EQ(mmap(base, page, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0),
             base);
   expect_access(base, KFD_IOCTL_SVM_ATTR_ACCESS);
   expect_access(base + page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
-  EXPECT_EQ(munmap(base, 2 * page), 0);
+  const int id = shmget(IPC_PRIVATE, 1, 0600);
+  ASSERT_GE(id, 0);
+  void *keep = shmat(id, nullptr, 0);
+  ASSERT_EQ(shmctl(id, IPC_RMID, nullptr), 0);
+  ASSERT_NE(keep, MAP_FAILED);
+  auto *target = base + page;
+  ASSERT_EQ(shmat(id, target + 1, SHM_REMAP), MAP_FAILED);
+  EXPECT_EQ(errno, EINVAL);
+  expect_access(target, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  ASSERT_EQ(shmat(id, target + 1, SHM_REMAP | SHM_RND), target);
+  expect_access(target, KFD_IOCTL_SVM_ATTR_ACCESS);
+  expect_access(base + 2 * page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  EXPECT_EQ(shmdt(target), 0);
+  EXPECT_EQ(shmdt(keep), 0);
+  EXPECT_EQ(munmap(base, page), 0);
+  EXPECT_EQ(munmap(base + 2 * page, page), 0);
   EXPECT_EQ(close(kfd), 0);
 }
 
@@ -1764,6 +2097,51 @@ std::string mapping_dump_flags(void *address) {
 
 } // namespace
 
+TEST(InterposerDrmTest, ReportsDrmVersionAndUserQueueMask) {
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_version version{};
+  EXPECT_EQ(ioctl(drm, DRM_IOCTL_VERSION, &version), 0);
+  EXPECT_EQ(version.version_major, 3);
+  EXPECT_EQ(version.version_minor, 59);
+  EXPECT_EQ(version.version_patchlevel, 0);
+
+  drm_amdgpu_info_device device{};
+  device.userq_ip_mask = ~0u;
+  EXPECT_TRUE(query_drm_device_info(drm, &device));
+  EXPECT_EQ(device.userq_ip_mask, 0u);
+  EXPECT_EQ(close(drm), 0);
+}
+
+TEST(InterposerDrmTest, VramGemAllocationsStartZeroed) {
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  constexpr size_t kSize = 8192;
+
+  for (int allocation = 0; allocation < 2; ++allocation) {
+    SCOPED_TRACE(allocation);
+    drm_amdgpu_gem_create create{};
+    create.in.bo_size = kSize;
+    create.in.domains = AMDGPU_GEM_DOMAIN_VRAM;
+    create.in.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
+    ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_CREATE, &create), 0);
+    drm_amdgpu_gem_mmap offset{};
+    offset.in.handle = create.out.handle;
+    ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_MMAP, &offset), 0);
+    void *view = mmap(nullptr, kSize, PROT_READ | PROT_WRITE, MAP_SHARED, drm,
+                      static_cast<off_t>(offset.out.addr_ptr));
+    ASSERT_NE(view, MAP_FAILED);
+    const auto *bytes = static_cast<const uint8_t *>(view);
+    EXPECT_TRUE(std::all_of(bytes, bytes + kSize, [](uint8_t byte) { return byte == 0; }));
+    std::memset(view, 0xa7, kSize);
+    EXPECT_EQ(munmap(view, kSize), 0);
+    drm_gem_close release{};
+    release.handle = create.out.handle;
+    EXPECT_EQ(ioctl(drm, DRM_IOCTL_GEM_CLOSE, &release), 0);
+  }
+  EXPECT_EQ(close(drm), 0);
+}
+
 TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
@@ -1777,6 +2155,31 @@ TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   EXPECT_EQ(device.device_id, 30112u);
   EXPECT_EQ(device.cu_active_number, 256u);
 
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDrmTest, Gfx10CuBitmapMatchesActiveCount) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_amdgpu_info_device device{};
+  ASSERT_TRUE(query_drm_device_info(drm, &device));
+  ASSERT_TRUE(device.device_id == 0x731fu || device.device_id == 0x73bfu);
+  const uint32_t expected_cus = device.device_id == 0x731fu ? 40u : 72u;
+  EXPECT_EQ(device.cu_active_number, expected_cus);
+  ASSERT_EQ(device.num_shader_engines, device.device_id == 0x731fu ? 2u : 4u);
+  ASSERT_EQ(device.num_shader_arrays_per_engine, 2u);
+  ASSERT_EQ(device.num_cu_per_sh, 10u);
+  uint32_t total = 0;
+  for (const auto &row : device.cu_bitmap) {
+    for (uint32_t mask : row) {
+      EXPECT_EQ(mask >> device.num_cu_per_sh, 0u);
+      total += std::popcount(mask);
+    }
+  }
+  EXPECT_EQ(total, expected_cus);
   EXPECT_EQ(close(drm), 0);
   EXPECT_EQ(close(kfd), 0);
 }
@@ -4320,7 +4723,7 @@ TEST_F(InterposerPm4Test, ClearStatePushPopRestoresContextAcrossSubmissions) {
   EXPECT_EQ(memory_[1538], 88u);
 }
 
-TEST_F(InterposerPm4Test, ClearStateResetUsesRdna3Defaults) {
+TEST_F(InterposerPm4Test, ClearStateResetRestoresContextDefaults) {
   drm_amdgpu_info_device device{};
   drm_amdgpu_info info{};
   info.query = AMDGPU_INFO_DEV_INFO;
@@ -4338,7 +4741,7 @@ TEST_F(InterposerPm4Test, ClearStateResetUsesRdna3Defaults) {
       packets.insert(packets.end(), words.begin(), words.end());
     };
     // A zero default, three nonzero defaults, and a gap outside the shadow ranges.
-    const uint32_t registers[] = {0, 0xd, 0x81, 0xb5, 0x22};
+    const uint32_t registers[] = {0, 0xd, 0x81, 0xb5, 0x1e8};
     for (uint32_t reg : registers) {
       emit(0x69, {reg, 99});
     }
@@ -6139,9 +6542,8 @@ TEST(InterposerSyncobjTest, WaitValidationMatchesDrm) {
   EXPECT_EQ(close(kfd), 0);
 }
 
-TEST(InterposerSyncobjTest, OversizedBinaryWaitReturnsEnomem) {
-  // These runtimes reserve large shadow mappings and may abort on allocation
-  // failure instead of letting the C++ allocation throw.
+TEST(InterposerSyncobjTest, OversizedBinaryWaitAllocationIsFatal) {
+  // These runtimes reserve large shadow mappings that conflict with RLIMIT_AS.
   if (dlsym(RTLD_DEFAULT, "__asan_init") || dlsym(RTLD_DEFAULT, "__tsan_init")) {
     GTEST_SKIP() << "address-space limits are incompatible with ASan and TSan";
   }
@@ -6157,14 +6559,15 @@ TEST(InterposerSyncobjTest, OversizedBinaryWaitReturnsEnomem) {
     environment.push_back(child_env.data());
     environment.push_back(nullptr);
     char executable[] = "/proc/self/exe";
-    char filter[] = "--gtest_filter=InterposerSyncobjTest.OversizedBinaryWaitReturnsEnomem";
-    char *arguments[] = {executable, filter, nullptr};
+    char filter[] = "--gtest_filter=InterposerSyncobjTest.OversizedBinaryWaitAllocationIsFatal";
+    char uncaught[] = "--gtest_catch_exceptions=0";
+    char *arguments[] = {executable, filter, uncaught, nullptr};
     pid_t child = -1;
     ASSERT_EQ(posix_spawn(&child, executable, nullptr, nullptr, arguments, environment.data()), 0);
     int status = 0;
     ASSERT_EQ(waitpid(child, &status, 0), child);
-    ASSERT_TRUE(WIFEXITED(status));
-    EXPECT_EQ(WEXITSTATUS(status), 0);
+    ASSERT_TRUE(WIFSIGNALED(status));
+    EXPECT_EQ(WTERMSIG(status), SIGABRT);
     return;
   }
 
@@ -6183,8 +6586,8 @@ TEST(InterposerSyncobjTest, OversizedBinaryWaitReturnsEnomem) {
   }
   const long page_size = sysconf(_SC_PAGESIZE);
   ASSERT_GT(page_size, 0);
-  // Leave room for background driver threads while rejecting the 32 GiB
-  // points allocation, regardless of the backend's existing VM reservations.
+  // Leave room for background driver threads while rejecting the oversized
+  // wait allocation, regardless of the backend's existing VM reservations.
   struct rlimit limited = original;
   limited.rlim_cur =
       std::min<rlim_t>(original.rlim_cur, virtual_pages * page_size + rlim_t{512} * 1024 * 1024);
@@ -6195,10 +6598,8 @@ TEST(InterposerSyncobjTest, OversizedBinaryWaitReturnsEnomem) {
   const int result = ioctl(drm, DRM_IOCTL_SYNCOBJ_WAIT, &wait);
   const int wait_errno = errno;
   ASSERT_EQ(setrlimit(RLIMIT_AS, &original), 0);
-  EXPECT_EQ(result, -1);
-  EXPECT_EQ(wait_errno, ENOMEM);
-  EXPECT_EQ(close(drm), 0);
-  EXPECT_EQ(close(kfd), 0);
+  FAIL() << "expected fatal allocation failure, but wait returned " << result << " with errno "
+         << wait_errno;
 }
 
 TEST(InterposerSyncobjTest, DestroyRejectsInvalidInput) {
@@ -6363,8 +6764,12 @@ TEST(InterposerSyncobjTest, TimelineWaitReturnsEintrForSignal) {
 }
 
 TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
+  auto ref_count =
+      reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_local_ref_count"));
+  ASSERT_NE(ref_count, nullptr);
   int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
+  const int refs_before_drm = ref_count();
   int drm = open_drm_render();
   ASSERT_GE(drm, 0);
   drm_syncobj_create create{};
@@ -6381,24 +6786,27 @@ TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
   // inheriting the C++ libc header's noexcept declaration in the caller, too.
   auto call = reinterpret_cast<int (*)(int, unsigned long, ...)>(dlsym(RTLD_DEFAULT, "ioctl"));
   ASSERT_NE(call, nullptr);
+  // TSan delivers SIGSYS immediately. It can defer SIGUSR1 until the waiter
+  // tries to reacquire the mutex, which would unwind from inside the lock call.
+  constexpr int kExitSignal = SIGSYS;
   struct sigaction action {
   }, old_action{};
   action.sa_handler = +[](int) { pthread_exit(nullptr); };
   sigemptyset(&action.sa_mask);
-  ASSERT_EQ(sigaction(SIGUSR1, &action, &old_action), 0);
+  ASSERT_EQ(sigaction(kExitSignal, &action, &old_action), 0);
   std::atomic<pid_t> tid{0};
-  bool unwound = false, returned = false;
+  bool cleaned_up = false, returned = false;
   std::thread waiter([&] {
-    struct Cleanup {
-      bool &unwound;
-      ~Cleanup() { unwound = true; }
-    } cleanup{unwound};
+    // Observe native cleanup even when C++ exception unwinding is disabled.
+    pthread_cleanup_push(
+        +[](void *argument) { *static_cast<bool *>(argument) = true; }, &cleaned_up);
     tid.store(syscall(SYS_gettid), std::memory_order_release);
     (void)call(drm, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &wait);
     returned = true;
+    pthread_cleanup_pop(0);
   });
   // Wait for the actual futex sleep so a signal during setup cannot make this
-  // pass without exercising forced unwinding through the interposer.
+  // pass without exercising native thread exit through the interposer.
   bool blocked = false;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -6415,18 +6823,19 @@ TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   if (blocked) {
-    EXPECT_EQ(pthread_kill(waiter.native_handle(), SIGUSR1), 0);
+    EXPECT_EQ(pthread_kill(waiter.native_handle(), kExitSignal), 0);
   }
   waiter.join();
   EXPECT_TRUE(blocked);
-  EXPECT_TRUE(unwound);
+  EXPECT_TRUE(cleaned_up);
   EXPECT_FALSE(returned);
-  EXPECT_EQ(sigaction(SIGUSR1, &old_action, nullptr), 0);
+  EXPECT_EQ(sigaction(kExitSignal, &old_action, nullptr), 0);
   drm_syncobj_destroy destroy{};
   destroy.handle = create.handle;
   EXPECT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_DESTROY, &destroy), 0);
-  // Closing the file also checks that unwinding released its ioctl reservation.
+  // Check before final KFD close so backend teardown cannot hide a leaked lease.
   EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(ref_count(), refs_before_drm);
   EXPECT_EQ(close(kfd), 0);
 }
 
@@ -6501,6 +6910,16 @@ TEST(InterposerFreshForkTest, ChildAndGrandchildInitializeIndependentBackends) {
 // guarantees that a vanished thread holds the inherited lock when it is reset.
 TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends) {
   check_fresh_fork_backends(/*concurrent_mappings=*/true);
+}
+
+TEST(InterposerAttachTest, MissingSelectedDaemonDoesNotOpenLocalBackend) {
+  errno = 0;
+  int kfd = open_kfd();
+  if (kfd >= 0) {
+    close(kfd);
+  }
+  EXPECT_LT(kfd, 0) << "explicit attach must not fall back to a local backend";
+  EXPECT_NE(errno, 0);
 }
 
 // After GPU initialization, local mode supports fork-then-exec only: state lives in

@@ -21,6 +21,7 @@
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_types.h"
 #include "rocjitsu/vm/amdgpu/queue_doorbell.h"
 #include "rocjitsu/vm/amdgpu/xcd_shard.h"
+#include "util/bit.h"
 
 #include <algorithm>
 #include <array>
@@ -32,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -329,6 +331,9 @@ struct DispatchEntry {
   /// Immutable VM snapshot captured when this packet was admitted. Kernel
   /// waves and completion publication share its backing generation.
   util::IntrusiveSharedPtr<const GpuVmAccessSnapshot> execution_access;
+  /// CU-local owners of the admission snapshot while placing parallel workgroups.
+  std::unordered_map<ComputeUnitCore *, util::IntrusiveSharedPtr<const GpuVmAccessSnapshot>>
+      cu_execution_access{};
   /// VM generation selected for execution and completion. A revoked snapshot
   /// can be refreshed after invalidation; root replacement leaves it pinned.
   uint64_t execution_translation_epoch = 0;
@@ -360,6 +365,7 @@ struct DispatchEntry {
   uint32_t wfs_per_workgroup = 1;
   uint32_t sgprs_per_wf = 104;
   uint32_t vgprs_per_wf = 256;
+  uint32_t shared_vgpr_count = 0; ///< Included in vgprs_per_wf on GFX10.
   uint32_t accum_vgpr_base = 0;
   uint64_t kernarg_addr = 0;
   uint32_t kernarg_size = 0;
@@ -373,7 +379,7 @@ struct DispatchEntry {
   std::shared_ptr<Pm4FailureState>
       pm4_failure{};                     ///< Shared with all waves and the owning submission.
   std::array<uint32_t, 16> user_sgprs{}; ///< PM4 COMPUTE_USER_DATA register values.
-  uint32_t pm4_scratch_waves_per_se = 0; ///< COMPUTE_TMPRING_SIZE wave capacity per SE.
+  uint32_t pm4_scratch_slots = 0;        ///< Device-wide COMPUTE_TMPRING_SIZE wave capacity.
   std::shared_ptr<Pm4ScratchPool> pm4_scratch_pool{}; ///< Resident-wave slot allocator.
   uint32_t num_named_barriers = 0;
   /// Architectural wave size selected by the kernel descriptor and used by
@@ -442,7 +448,8 @@ struct DispatchEntry {
   uint32_t completed_wgs = 0;
 
   uint64_t completion_signal = 0;
-  /// @brief GPU reference-clock timestamp from gpu_timestamp() when the CP accepted this dispatch.
+  /// @brief GPU reference-clock timestamp from CommandProcessor::profiling_timestamp()
+  /// when the CP accepted this dispatch.
   ///
   /// @details ROCR's `hsa_amd_profiling_get_dispatch_time` reads dispatch
   /// timestamps from the completion signal after the packet retires. Real CP
@@ -713,8 +720,19 @@ inline constexpr uint32_t kPackedTidZShift = 20;
   const uint32_t workgroup_size_y = nonzero_dim(entry.workgroup_size_y);
   const uint32_t workgroup_size_z = nonzero_dim(entry.workgroup_size_z);
 
-  uint64_t mask = 0;
   const uint32_t lanes = wave_size > 64 ? 64 : wave_size;
+  // A complete wave in a workgroup wholly inside the grid needs no per-lane
+  // coordinate checks. Either the grid boundary or the workgroup tail can
+  // truncate a wave independently.
+  if ((uint64_t{wg_x} + 1) * workgroup_size_x <= entry.grid_size_x &&
+      (uint64_t{wg_y} + 1) * workgroup_size_y <= entry.grid_size_y &&
+      (uint64_t{wg_z} + 1) * workgroup_size_z <= entry.grid_size_z &&
+      (uint64_t{wf_index_in_wg} + 1) * wave_size <=
+          uint64_t{workgroup_size_x} * workgroup_size_y * workgroup_size_z) {
+    return util::mask<uint64_t>(static_cast<int>(lanes));
+  }
+
+  uint64_t mask = 0;
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     const WorkitemCoord id = workitem_local_coord(entry, wf_index_in_wg, lane, wave_size);
     if (id.z >= workgroup_size_z) {

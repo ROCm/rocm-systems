@@ -1135,8 +1135,9 @@ code_object_tracing_callback(rocprofiler_callback_tracing_record_t record,
                     ->add_decoder(obj_data, tool::get_config().rocpd_output);
             }
 
-            if(obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY &&
-               tool::get_config().advanced_thread_trace)
+            if(tool::get_config().advanced_thread_trace &&
+               (obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY ||
+                obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_FILE))
             {
                 const char* gpu_name      = tool_metadata->agents_map.at(obj_data->rocp_agent).name;
                 auto        filename      = fmt::format("{}_code_object_id_{}",
@@ -1146,51 +1147,28 @@ code_object_tracing_callback(rocprofiler_callback_tracing_record_t record,
                 std::string output_filename =
                     get_output_filename(tool::get_config(), filename, ".out");
 
-                // NOLINTNEXTLINE(performance-no-int-to-ptr)
-                output_stream.stream->write(reinterpret_cast<char*>(obj_data->memory_base),
-                                            obj_data->memory_size);
-                tool_metadata->code_object_load.wlock(
-                    [](auto&                                 data_vec,
-                       std::string                           file_name,
-                       tool::rocprofiler_code_object_info_t* obj_data_v) {
-                        data_vec.push_back({std::move(file_name),
-                                            obj_data_v->code_object_id,
-                                            obj_data_v->load_base,
-                                            obj_data_v->load_size});
-                    },
-                    output_filename,
-                    obj_data);
-            }
-            else if(obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_FILE &&
-                    tool::get_config().advanced_thread_trace)
-            {
-                const char* gpu_name      = tool_metadata->agents_map.at(obj_data->rocp_agent).name;
-                auto        filename      = fmt::format("{}_code_object_id_{}",
-                                            std::string(gpu_name),
-                                            std::to_string(obj_data->code_object_id));
-                auto        output_stream = get_output_stream(tool::get_config(), filename, ".out");
-                std::string output_filename =
-                    get_output_filename(tool::get_config(), filename, ".out");
-
-                uint8_t*      binary      = nullptr;
-                size_t        buffer_size = 0;
-                std::ifstream code_object_file(obj_data->uri, std::ios::binary | std::ios::ate);
-                if(code_object_file.good())
+                if(obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY)
                 {
-                    buffer_size = code_object_file.tellg();
-                    code_object_file.seekg(0, std::ios::beg);
-                    binary = new(std::nothrow) uint8_t[buffer_size];
-                    if(binary &&
-                       !code_object_file.read(reinterpret_cast<char*>(binary), buffer_size))
+                    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+                    output_stream.stream->write(reinterpret_cast<char*>(obj_data->memory_base),
+                                                obj_data->memory_size);
+                }
+                else
+                {
+                    // memory_base/memory_size alias storage_file here. The URI carries the code
+                    // object's offset and size within the file.
+                    try
                     {
-                        delete[] binary;
-                        binary = nullptr;
+                        if(obj_data->uri == nullptr) throw std::runtime_error("empty URI");
+                        auto binary =
+                            rocprofiler::sdk::codeobj::disassembly::CodeObjectBinary{obj_data->uri};
+                        output_stream.stream->write(binary.buffer.data(), binary.buffer.size());
+                    } catch(std::exception& e)
+                    {
+                        ROCP_ERROR << "Failed to read code object " << obj_data->code_object_id
+                                   << ": " << e.what();
                     }
                 }
-                // NOLINTBEGIN(performance-no-int-to-ptr)
-                output_stream.stream->write(reinterpret_cast<char*>(obj_data->memory_base),
-                                            obj_data->memory_size);
-                // NOLINTEND(performance-no-int-to-ptr)
                 tool_metadata->code_object_load.wlock(
                     [](auto&                                 data_vec,
                        std::string                           file_name,
@@ -3578,7 +3556,7 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
     if(tool::get_config().advanced_thread_trace)
     {
         auto     global_parameters = std::vector<rocprofiler_thread_trace_parameter_t>{};
-        uint64_t target_cu         = tool::get_config().att_param_target_cu;
+        int64_t  target_cu         = tool::get_config().att_param_target_cu;
         uint64_t simd_select       = tool::get_config().att_param_simd_select;
         uint64_t buffer_sz         = tool::get_config().att_param_buffer_size;
         uint64_t shader_mask       = tool::get_config().att_param_shader_engine_mask;
@@ -3589,7 +3567,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         bool     att_no_detail     = tool::get_config().att_no_detail;
         bool     att_no_intercept  = tool::get_config().att_no_intercept;
 
-        global_parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU, {target_cu}});
+        global_parameters.push_back(
+            {ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU, {static_cast<uint64_t>(target_cu)}});
         global_parameters.push_back(
             {ROCPROFILER_THREAD_TRACE_PARAMETER_SIMD_SELECT, {simd_select}});
         global_parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_BUFFER_SIZE, {buffer_sz}});
@@ -3605,7 +3584,12 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         if(att_no_intercept)
             global_parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_NUM_BUFFERS, {6}});
 
-        if(exclude_nontarget)
+        if(exclude_nontarget && target_cu < 0)
+        {
+            ROCP_WARNING << "--att-perfcounter-target-only requires a non-negative "
+                            "--att-target-cu; ignoring it";
+        }
+        else if(exclude_nontarget)
         {
             // Create a bitmask with all ones except at the target_cu
             global_parameters.push_back(
@@ -3650,6 +3634,12 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
                             "ATT no-intercept will quick-scan device thread-trace chunks after "
                             "the first code-object upload for each selected GPU agent";
         }
+
+        // Quick-scan orders and stitches chunks as one sequence per agent, but chunk indices are
+        // numbered per shader engine. Clearing the lowest set bit leaves the other engines.
+        ROCP_FATAL_IF(att_no_intercept && (shader_mask & (shader_mask - 1)) != 0)
+            << "--att-no-intercept supports a single shader engine; got --att-shader-engine-mask 0x"
+            << std::hex << shader_mask;
 
         if(!att_no_intercept)
         {
@@ -3770,7 +3760,14 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         if(!defer_counter_start) start_context(counter_collection_ctx, "SPM counter collection");
     }
 
-    if(core_supports_kind(ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API))
+    // The ROCTx region stack is only read by set_kernel_rename_and_stream_correlation_id for
+    // kernel dispatch records, and the tracing wraps every ROCTx mark/range call, so only enable
+    // it when one of those records is collected.
+    const auto& rename_cfg         = tool::get_config();
+    const bool  needs_roctx_region = rename_cfg.kernel_rename || rename_cfg.kernel_trace ||
+                                    rename_cfg.counter_collection ||
+                                    rename_cfg.spm_counter_collection || rename_cfg.kernel_replay;
+    if(needs_roctx_region && core_supports_kind(ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API))
     {
         auto rename_ctx            = rocprofiler_context_id_t{0};
         auto marker_core_api_kinds = std::array<rocprofiler_tracing_operation_t, 2>{
@@ -5390,5 +5387,72 @@ rocprofv3_main(int argc, char** argv, char** envp)
 
     ROCP_INFO << "rocprofv3 finished. exit code: " << ret;
     return ret;
+}
+
+ompt_start_tool_result_t*
+ompt_start_tool(unsigned int omp_version, const char* runtime_version) ROCPROFILER_PUBLIC_API;
+
+namespace
+{
+// The OpenMP runtime binds the first ompt_start_tool it finds and does not consider any other
+// library already loaded, so declining the role means invoking the next implementation here.
+// Returning null only sends the runtime on to its own OMP_TOOL_LIBRARIES search.
+ompt_start_tool_result_t*
+start_next_ompt_tool(unsigned int omp_version, const char* runtime_version)
+{
+    using ompt_start_tool_t = ompt_start_tool_result_t* (*) (unsigned int, const char*);
+
+    auto* _next = reinterpret_cast<ompt_start_tool_t>(::dlsym(RTLD_NEXT, "ompt_start_tool"));
+    if(_next == nullptr || _next == reinterpret_cast<ompt_start_tool_t>(&ompt_start_tool))
+        return nullptr;
+
+    ROCP_INFO << "rocprofv3 is handing the OMPT tool role to the next ompt_start_tool";
+    return _next(omp_version, runtime_version);
+}
+}  // namespace
+
+ompt_start_tool_result_t*
+ompt_start_tool(unsigned int omp_version, const char* runtime_version)
+{
+    initialize_logging();
+
+    ROCP_INFO << fmt::format(
+        "ompt_start_tool(omp_version={}, runtime_version=\"{}\") was invoked in rocprofv3 tool",
+        omp_version,
+        runtime_version);
+
+    // Take the OMPT tool role only when this invocation collects OMPT, so that a user's own OMPT
+    // tool can have it while rocprofv3 continues tracing everything else. Exactly one OMPT tool
+    // wins, and which one follows from the command line rather than from a separate control.
+    if(!tool::get_config().ompt_trace)
+    {
+        ROCP_INFO << "rocprofv3 is not collecting OMPT; deferring the OMPT tool role";
+        return start_next_ompt_tool(omp_version, runtime_version);
+    }
+
+    // The OpenMP runtime discovers tools while holding its initialization lock. Configuring
+    // rocprofiler-sdk here loads client tool libraries, and their constructors can call back into
+    // the OpenMP runtime and re-enter that lock on the same thread. A status of 0 is "not
+    // started" and -1 is "in progress"; both defer instead of configuring.
+    if(int _status = 0;
+       rocprofiler_is_initialized(&_status) != ROCPROFILER_STATUS_SUCCESS || _status <= 0)
+    {
+        ROCP_WARNING << "rocprofv3 is not collecting OMPT because the OpenMP runtime initialized "
+                        "before rocprofiler-sdk, and is handing the OMPT tool role to the next "
+                        "tool. Initialize rocprofiler-sdk before the first OpenMP call to collect "
+                        "OMPT with rocprofv3.";
+        return start_next_ompt_tool(omp_version, runtime_version);
+    }
+
+    initialize_rocprofv3();
+
+    // rocprofiler-sdk returns null when no registered client subscribes to OMPT. Chain that
+    // decline like the two above rather than passing the null on to the runtime.
+    if(auto* _result = rocprofiler_ompt_start_tool(omp_version, runtime_version);
+       _result != nullptr)
+        return _result;
+
+    ROCP_INFO << "rocprofiler-sdk declined the OMPT tool role; deferring it";
+    return start_next_ompt_tool(omp_version, runtime_version);
 }
 }

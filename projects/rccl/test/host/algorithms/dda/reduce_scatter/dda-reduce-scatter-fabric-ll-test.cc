@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -34,6 +35,11 @@ constexpr size_t kScratchPerRank = 4u << 20;
 template <typename T, int N>
 const void* Kernel() {
   return KernelPtr(&dda::common::ddaReduceScatterFabricLL<T, N>);
+}
+
+template <typename T, int N>
+const void* InPlaceKernel() {
+  return KernelPtr(&dda::common::ddaReduceScatterFabricLL<T, N, true>);
 }
 
 template <typename T>
@@ -67,6 +73,14 @@ class DdaReduceScatterFabricLLMicrotest : public ::testing::Test {
   const DdaLaunch& RunOne(size_t recvcount, ncclDataType_t datatype = ncclFloat32) {
     g_ddaLaunches.clear();
     EXPECT_EQ(Run(recvcount, datatype), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    return g_ddaLaunches.at(0);
+  }
+
+  const DdaLaunch& RunOneOn(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclReduceScatterDdaFabricLL(sendbuff, recvbuff, recvcount, datatype, ncclSum, mock_.get(), kStream),
+              ncclSuccess);
     EXPECT_EQ(g_ddaLaunches.size(), 1u);
     return g_ddaLaunches.at(0);
   }
@@ -286,6 +300,100 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Blocks_MatchTheLaunchedGrid) {
       }
     }
   }
+}
+
+// The slot stride is the fixed one wherever the fabric bank holds it, else the 4 MiB IPC bank's per-rank share.
+TEST_F(DdaReduceScatterFabricLLMicrotest, SlotPkts_FixedStrideElseTheBankShare) {
+  using dda::common::ddaLLRsSlotPkts;
+  using dda::common::kDdaLLRsSlotStridePkts;
+  EXPECT_EQ(ddaLLRsSlotPkts(dda::common::ddaLLRsBankBytes(8), 8), kDdaLLRsSlotStridePkts);
+  EXPECT_EQ(ddaLLRsSlotPkts(dda::common::ddaBankSize(SIZE_MAX), 8), kDdaLLRsSlotStridePkts);
+  EXPECT_EQ(ddaLLRsSlotPkts(dda::common::kDdaIpcLLRegionBytes / 2, 8), 32768u);
+  EXPECT_EQ(ddaLLRsSlotPkts(dda::common::ddaLLRsBankBytes(8) - 16, 8), kDdaLLRsSlotStridePkts - 16);
+}
+
+// IPC: the shard fits a 4 MiB bank's 256 KiB slot whatever the Simple scratch, reads no pointer, and needs epoch cells
+// and gfx942/gfx950.
+// The fabric banks live in that scratch, so on the fabric handler the same 4 KiB scratch takes even a 16 B shard out.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_IpcNeedsTheLLRegionAndFitsItsBank) {
+  mock_.setIpcResourcesPresent();
+  EXPECT_TRUE(Eligible(4));
+  EXPECT_TRUE(Eligible((256u << 10) / 4));
+  EXPECT_FALSE(Eligible((256u << 10) / 4 + 4));
+  comm().ddaScratchBytes = 4096;
+  EXPECT_TRUE(Eligible((256u << 10) / 4));
+  EXPECT_FALSE(Eligible((256u << 10) / 4 + 4));
+  comm().ddaIpcMemHandler = nullptr;
+  comm().ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+  EXPECT_FALSE(Eligible(4));
+  comm().ddaScratchBytes = 8 * kScratchPerRank;
+  EXPECT_TRUE(Eligible((256u << 10) / 4));
+  mock_.setIpcResourcesPresent();
+  EXPECT_TRUE(ncclReduceScatterDdaFabricLLEligible(mock_.get(), reinterpret_cast<void*>(0x1002),
+                                                   reinterpret_cast<void*>(0x1002), 8, ncclBfloat16, ncclSum));
+  comm().ddaLLEpochDev = nullptr;
+  EXPECT_FALSE(Eligible(4));
+  mock_.setIpcResourcesPresent();
+  comm().archName = const_cast<char*>("gfx942");
+  EXPECT_TRUE(Eligible(4));
+  comm().archName = const_cast<char*>("gfx1250");
+  EXPECT_FALSE(Eligible(4));
+}
+
+TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_IpcPassesTheLLRegionPeersAndBank) {
+  mock_.setIpcResourcesPresent();
+  const DdaLaunch& launch = RunOne(64);
+  EXPECT_EQ(launch.kernel, (Kernel<float, 8>()));
+  EXPECT_EQ(launch.block.x, 512u);
+  ASSERT_EQ(launch.args.size(), 10u);
+  EXPECT_EQ(launch.Arg<float**>(0), mock_.ipcLLPeers<float>());
+  EXPECT_EQ(launch.Arg<size_t>(3), 64u);
+  EXPECT_EQ(launch.Arg<int>(5), 8);
+  EXPECT_EQ(launch.Arg<size_t>(8), dda::common::kDdaIpcLLRegionBytes / 2);
+}
+
+// The IPC grid is the IPC Simple kernel's for the shard (512-thread blocks) or the epoch cells; the reporter agrees.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_IpcGridIsTheIpcKernelGrid) {
+  mock_.setIpcResourcesPresent();
+  // {shard bytes, blocks}: 2K-64K total run one block; then 2, 4, ..., 24.
+  const std::pair<size_t, unsigned> cases[] = {{256, 1},       {4u << 10, 1},   {8u << 10, 1},
+                                               {16u << 10, 2}, {32u << 10, 4},  {256u << 10, 24}};
+  for (const auto& [shard, blocks] : cases) {
+    EXPECT_EQ(RunOne(shard / 4).grid.x, blocks) << "shard " << shard;
+    EXPECT_EQ(ncclReduceScatterDdaFabricLLBlocks(mock_.get(), shard / 4, ncclFloat32), blocks) << "shard " << shard;
+  }
+  comm().ddaLLEpochLen = 10;
+  EXPECT_EQ(RunOne((256u << 10) / 4).grid.x, 10u);
+}
+
+// recvbuff at sendbuff's self chunk (rank 7) takes the kInPlace kernel, which reads that chunk through recvbuff; any
+// other recvbuff, another rank's chunk or sendbuff itself, takes the plain one. IPC and fabric alike.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
+  ASSERT_NE((Kernel<float, 8>()), (InPlaceKernel<float, 8>()));
+  constexpr size_t kCount = 64;
+  char* const send = static_cast<char*>(kSendbuff);
+  const size_t shard = kCount * sizeof(float);
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {8, {Kernel<float, 8>(), InPlaceKernel<float, 8>()}},
+      {4, {Kernel<float, 4>(), InPlaceKernel<float, 4>()}},
+      {12, {Kernel<float, 0>(), InPlaceKernel<float, 0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    comm().rank = nRanks == 4 ? 3 : 7;
+    void* self = send + comm().rank * shard;
+    const DdaLaunch& launch = RunOneOn(kSendbuff, self, kCount, ncclFloat32);
+    EXPECT_EQ(launch.kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(launch.Arg<float*>(1), self);
+    EXPECT_EQ(launch.Arg<const float*>(2), kSendbuff);
+    EXPECT_EQ(RunOneOn(kSendbuff, send + (comm().rank - 1) * shard, kCount, ncclFloat32).kernel, kernels.first)
+      << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kSendbuff, kSendbuff, kCount, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  mock_.setIpcResourcesPresent();
+  comm().rank = 7;
+  EXPECT_EQ(RunOneOn(kSendbuff, send + 7 * shard, kCount, ncclFloat32).kernel, (InPlaceKernel<float, 8>()));
+  EXPECT_EQ(RunOneOn(kSendbuff, send + 7 * shard, 2 * kCount, ncclBfloat16).kernel, (InPlaceKernel<bf16, 8>()));
+  EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 2 * kCount, ncclBfloat16).kernel, (Kernel<bf16, 8>()));
 }
 
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_LaunchErrorIsReported) {

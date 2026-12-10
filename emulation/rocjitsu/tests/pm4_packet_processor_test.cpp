@@ -227,6 +227,34 @@ TEST_F(Pm4PacketProcessorTest, ProcessesRegisterWriteAcrossNativeRingWrap) {
   EXPECT_EQ(memory->load<uint32_t>(kReadPointer), 3u);
 }
 
+TEST_F(Pm4PacketProcessorTest, ClearStateRestoresGfx10ContextImage) {
+  constexpr uint32_t dirty = 0xdeadbeef;
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    context.arch = arch;
+    SCOPED_TRACE(arch);
+    for (uint32_t command : {0u, 3u}) {
+      SCOPED_TRACE(command);
+      auto &regs = queue.commands.context_registers;
+      regs.fill(dirty);
+      submit(std::array{0xc0001200u, command});
+      queue.commands.submissions.front().graphics_engine = true;
+      ASSERT_EQ(service(), Pm4TestStatus::Ready);
+      EXPECT_EQ(regs[0x00d], 0x40004000u); // PA_SC_SCREEN_SCISSOR_BR
+      EXPECT_EQ(regs[0x100], 0xffffffffu); // VGT_MAX_VTX_INDX
+      EXPECT_EQ(regs[0x295], 0x100u);      // VGT_GS_PER_ES
+      EXPECT_EQ(regs[0x317], 0x20u);       // VGT_OUT_DEALLOC_CNTL
+      EXPECT_EQ(regs[0x3bf], 0u);          // CB_COLOR7_ATTRIB3
+      EXPECT_EQ(regs[0x1e8], dirty);       // Outside the GFX10 clear-state image.
+      if (command == 3) {
+        submit(std::array{0xc0001200u, 2u});
+        queue.commands.submissions.front().graphics_engine = true;
+        ASSERT_EQ(service(), Pm4TestStatus::Ready);
+        EXPECT_TRUE(std::ranges::all_of(regs, [=](auto value) { return value == dirty; }));
+      }
+    }
+  }
+}
+
 TEST_F(Pm4PacketProcessorTest, LoadsHighRegisterAddressesInTheQueueAddressSpace) {
   constexpr uint64_t raw = 0x0000800012340000;
   constexpr uint64_t canonical = 0xffff800012340000;
@@ -754,7 +782,7 @@ TEST_F(Pm4PacketProcessorTest, FailedDependencyDoesNotExecuteOrRetirePacket) {
     return emit_error.emit() << "PM4 submission dependency failed";
   };
   testing::internal::CaptureStderr();
-  EXPECT_NO_THROW(EXPECT_EQ(service(), Pm4TestStatus::Faulted));
+  EXPECT_EQ(service(), Pm4TestStatus::Faulted);
   EXPECT_EQ(testing::internal::GetCapturedStderr(),
             "[rj warn] PM4 queue failed: PM4 submission dependency failed\n");
   EXPECT_FALSE(queue.command_retry_pending);
@@ -791,7 +819,7 @@ TEST_P(Pm4CacheFlushFailureTest, PreventsPacketEffectAndRetirement) {
     ++flushes;
     return GetParam();
   };
-  EXPECT_NO_THROW(EXPECT_EQ(service(), Pm4TestStatus::Faulted));
+  EXPECT_EQ(service(), Pm4TestStatus::Faulted);
   EXPECT_EQ(flushes, 1u);
   EXPECT_FALSE(queue.command_retry_pending);
   EXPECT_EQ(memory->load<uint32_t>(kOutput), 0u);
@@ -804,7 +832,7 @@ TEST_P(Pm4CacheFlushFailureTest, PreventsSuccessfulStreamCompletion) {
   const std::array words{0xffff1000u};
   submit(words);
   context.flush_caches = [] { return GetParam(); };
-  EXPECT_NO_THROW(EXPECT_EQ(service(), Pm4TestStatus::Faulted));
+  EXPECT_EQ(service(), Pm4TestStatus::Faulted);
   EXPECT_FALSE(queue.command_retry_pending);
   EXPECT_FALSE(completed);
   EXPECT_EQ(queue.commands.submissions.size(), 1u);
@@ -857,9 +885,9 @@ TEST_P(Pm4AdmissionTest, FaultsWithoutRetirementOrSuccessCompletion) {
     return Pm4RegisterWriteStatus::Complete;
   };
   testing::internal::CaptureStderr();
-  EXPECT_NO_THROW(EXPECT_EQ(service(), Pm4TestStatus::Faulted));
+  EXPECT_EQ(service(), Pm4TestStatus::Faulted);
   // A faulted queue must neither replay its packet nor repeat the diagnostic.
-  EXPECT_NO_THROW(service());
+  service();
   const std::string diagnostic = testing::internal::GetCapturedStderr();
   const std::string::size_type reason_offset = diagnostic.find(packet.reason);
   EXPECT_NE(reason_offset, std::string::npos) << diagnostic;
@@ -987,7 +1015,7 @@ TEST_F(Pm4PacketProcessorTest, RegisterPairFailurePreservesValidPrefixWithoutRet
   const std::array words{0xc003b800u, 0u, 99u, 0x2000u, 100u};
   submit(words, true);
   queue.commands.submissions.front().graphics_engine = true;
-  EXPECT_NO_THROW(EXPECT_EQ(service(), Pm4TestStatus::Faulted));
+  EXPECT_EQ(service(), Pm4TestStatus::Faulted);
   EXPECT_EQ(queue.commands.context_registers[0], 99u);
   EXPECT_EQ(queue.commands.context_registers[1], 0u);
   EXPECT_EQ(queue.read_pointer_journal.cursor(), 0u);
@@ -998,7 +1026,7 @@ TEST_F(Pm4PacketProcessorTest, RejectsCommandExtentOverflowBeforeFetching) {
   const std::array words{0xffff1000u};
   submit(words, true);
   queue.commands.submissions.front().buffers.front().address = UINT64_MAX - 3;
-  EXPECT_NO_THROW(EXPECT_EQ(service(), Pm4TestStatus::Faulted));
+  EXPECT_EQ(service(), Pm4TestStatus::Faulted);
   EXPECT_EQ(queue.read_pointer_journal.cursor(), 0u);
   EXPECT_FALSE(completed);
 }
@@ -1008,7 +1036,7 @@ TEST_F(Pm4PacketProcessorTest, RejectsIndirectDispatchAddressOverflowBeforeDispa
   submit(words, true);
   queue.commands.submissions.front().graphics_engine = true;
   queue.commands.indirect_base = UINT64_MAX - 3;
-  EXPECT_NO_THROW(EXPECT_EQ(service(), Pm4TestStatus::Faulted));
+  EXPECT_EQ(service(), Pm4TestStatus::Faulted);
   EXPECT_TRUE(dispatches.empty());
   EXPECT_EQ(queue.read_pointer_journal.cursor(), 0u);
   EXPECT_FALSE(completed);

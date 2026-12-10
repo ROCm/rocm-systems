@@ -16,7 +16,6 @@
 
 namespace rocjitsu::multiplexer_fuzz {
 namespace {
-
 constexpr std::array kTargets = {
     TargetDescriptor{FuzzTarget::Decode, "decode"},
     TargetDescriptor{FuzzTarget::Execution, "execution"},
@@ -73,13 +72,18 @@ util::FailureOr<uint64_t> run_code_object(std::span<const uint8_t> payload,
   return stats.code_objects_valid + stats.executables_valid;
 }
 
-uint64_t run_concurrent_dispatch(std::span<const uint8_t> payload) {
+util::FailureOr<uint64_t> run_concurrent_dispatch(std::span<const uint8_t> payload,
+                                                  util::DiagnosticEmitter diagnostic) {
   if (payload.empty() || payload.size() > concurrent_dispatch_fuzz::kMaxInputSize) {
     return 0;
   }
-  return concurrent_dispatch_fuzz::run_input(payload).instructions;
+  const util::FailureOr<concurrent_dispatch_fuzz::RunStats> result =
+      concurrent_dispatch_fuzz::run_input(payload, diagnostic);
+  if (result.failed()) {
+    return util::Result::failure();
+  }
+  return result.value().instructions;
 }
-
 } // namespace
 
 std::span<const TargetDescriptor> targets() { return kTargets; }
@@ -115,7 +119,7 @@ util::FailureOr<std::optional<DispatchResult>> run_input(std::span<const uint8_t
     work_units = run_code_object(payload, diagnostic);
     break;
   case FuzzTarget::ConcurrentDispatch:
-    work_units = run_concurrent_dispatch(payload);
+    work_units = run_concurrent_dispatch(payload, diagnostic);
     break;
   }
   if (work_units.failed()) {
@@ -141,7 +145,7 @@ util::FailureOr<std::vector<std::vector<uint8_t>>> seed_corpus(util::DiagnosticE
     return util::Result::failure();
   }
   std::vector<uint8_t> execution_seed = std::move(maybe_execution_seed).value();
-  // Use compatibility semantics so the seed executes its CDNA5 WMMA prefix.
+  // Use Loose semantics so the seed executes its CDNA5 WMMA prefix.
   execution_seed[0] &= execution_fuzz::kTargetMask;
   execution_seed.insert(execution_seed.begin(), static_cast<uint8_t>(FuzzTarget::Execution));
   seeds.push_back(std::move(execution_seed));
@@ -159,13 +163,16 @@ util::FailureOr<std::vector<std::vector<uint8_t>>> seed_corpus(util::DiagnosticE
     code_object_seed.insert(code_object_seed.begin(), static_cast<uint8_t>(FuzzTarget::CodeObject));
     seeds.push_back(std::move(code_object_seed));
   }
+  const util::FailureOr<std::vector<std::vector<uint8_t>>> concurrent_seeds =
+      concurrent_dispatch_fuzz::seed_corpus(diagnostic);
+  if (concurrent_seeds.failed()) {
+    return util::Result::failure();
+  }
   std::vector<uint8_t> concurrent_seed =
-      concurrent_dispatch_fuzz::seed_corpus()[static_cast<std::size_t>(
-          execution_fuzz::FuzzTarget::Gfx950)];
+      concurrent_seeds.value()[static_cast<std::size_t>(execution_fuzz::FuzzTarget::Gfx950)];
   concurrent_seed.insert(concurrent_seed.begin(),
                          static_cast<uint8_t>(FuzzTarget::ConcurrentDispatch));
   seeds.push_back(std::move(concurrent_seed));
   return seeds;
 }
-
 } // namespace rocjitsu::multiplexer_fuzz

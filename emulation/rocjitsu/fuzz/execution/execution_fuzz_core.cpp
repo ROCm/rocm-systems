@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "execution_fuzz_core.h"
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "embedded_schema.h"
@@ -44,13 +45,13 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/target_registry.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
-#include "rocjitsu/vm/amdgpu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -69,20 +70,19 @@
 
 namespace rocjitsu::execution_fuzz {
 namespace {
-
 constexpr uint64_t kCodeBase = 0x10000;
 constexpr uint64_t kDataBase = 0x20000;
 
 using amdgpu::ArithmeticSemantics;
 
+// Preserve the meaning of existing corpus selectors; zero now uses the default.
 constexpr std::array kArithmeticSemantics = {
-    ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
-    ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-    ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical};
+    ArithmeticSemantics::Loose, ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+    ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus};
 // The generated CDNA5 WMMA prefix supports the first three semantics.
 constexpr size_t kWmmaSemanticsCount = 3;
-constexpr std::array kArithmeticCpuLimits = {RJ_ARITH_CPU_X86_64_ZEN4, RJ_ARITH_CPU_BASELINE,
-                                             RJ_ARITH_CPU_X86_64_V3, RJ_ARITH_CPU_X86_64_V4};
+constexpr std::array kArithmeticCpuLimits = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
+                                             RJ_CPU_X86_64_V4};
 
 struct TargetInfo {
   std::string_view name;
@@ -176,7 +176,8 @@ uint32_t initial_value(uint64_t &seed) {
 
 std::string fuzz_config(FuzzTarget target, bool check_waits, ArithmeticSemantics semantics) {
   const TargetInfo &info = target_info(target);
-  std::string json = R"({"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
+  std::string json =
+      R"({"config_version":1,"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
   json += config::arch_to_string(info.arch);
   json += R"(","target":")";
   json += info.name;
@@ -278,7 +279,6 @@ const util::FailureOr<std::vector<std::vector<uint8_t>>> &instruction_seeds(Fuzz
       };
   return seeds[static_cast<size_t>(target)];
 }
-
 } // namespace
 
 uint32_t terminating_instruction(FuzzTarget target) {
@@ -357,11 +357,13 @@ std::optional<FuzzTarget> indexed_target(uint8_t index) {
   return static_cast<FuzzTarget>(index);
 }
 
-std::vector<uint8_t> terminated_program(std::span<const uint8_t> instructions, FuzzTarget target) {
+util::FailureOr<std::vector<uint8_t>> terminated_program(std::span<const uint8_t> instructions,
+                                                         FuzzTarget target,
+                                                         util::DiagnosticEmitter diagnostic) {
   const std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), target_id(target));
   if (!decoder) {
-    throw std::logic_error("execution fuzz target has no decoder");
+    return diagnostic.emit() << target_name(target) << " decoder is unavailable";
   }
   const std::size_t max_words = decoder->max_instruction_words();
   std::vector<uint8_t> code(instructions.begin(), instructions.end());
@@ -389,7 +391,11 @@ util::FailureOr<RunStats> run_input_once(
     FuzzTarget resolved_target, ArithmeticSemantics semantics,
     const std::shared_ptr<amdgpu::matrix_coexecution::ExecutionResources> &async_resources,
     util::DiagnosticEmitter diagnostic) {
-  const std::vector<uint8_t> code = terminated_program(instructions, resolved_target);
+  const auto terminated = terminated_program(instructions, resolved_target, diagnostic);
+  if (terminated.failed()) {
+    return util::Result::failure();
+  }
+  const std::vector<uint8_t> &code = terminated.value();
 
   // Keep a mapped data island near the program. Address-bearing initial state
   // points into this region while other registers retain high-entropy values.
@@ -438,7 +444,7 @@ util::FailureOr<RunStats> run_input_once(
     return diagnostic.emit() << "execution fuzz address-space registration failed";
   }
   cu->set_gpu_vm(&gpu_vm);
-  RunStats stats{.arithmetic_flags = cu->arithmetic_flags(), .force_scalar = cu->force_scalar()};
+  RunStats stats{.arithmetic_flags = cu->arithmetic_flags()};
   auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
   if (!group->add(std::make_unique<ExecutionCounter>(stats))) {
     return diagnostic.emit() << "cannot attach execution fuzz counter";
@@ -538,7 +544,7 @@ run_input(std::span<const uint8_t> input, std::optional<FuzzTarget> target,
   const FuzzTarget resolved_target = *selected;
   const auto semantics = semantics_selector < kArithmeticSemantics.size()
                              ? kArithmeticSemantics[semantics_selector]
-                             : ArithmeticSemantics::Compatibility;
+                             : ArithmeticSemantics::Loose;
   const uint8_t control = has_header ? input[1] : 0;
   const std::span<const uint8_t> instructions = input.subspan(std::min(kHeaderSize, input.size()));
   const auto arch = target_info(resolved_target).arch;
@@ -592,7 +598,6 @@ run_input(std::span<const uint8_t> input, std::optional<FuzzTarget> target,
     stopped |= result.inputs_stopped != 0;
   }
   total.arithmetic_flags = results.front().value().arithmetic_flags;
-  total.force_scalar = results.front().value().force_scalar;
   total.async_capable_inputs = async_capable;
   total.async_enabled_inputs = async_enabled;
   total.concurrent_inputs = issuer_count > 1;
@@ -733,5 +738,4 @@ util::FailureOr<std::vector<uint8_t>> random_input(uint64_t seed, size_t size,
   }
   return result;
 }
-
 } // namespace rocjitsu::execution_fuzz

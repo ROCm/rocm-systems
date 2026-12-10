@@ -9,9 +9,13 @@
 #if defined(__HIP_PLATFORM_AMD__)
 #include "symmetric/kernel.h"
 #include "symmetric/symk.h"
+#include "symmetric/data_ops.h"
+#include "symmetric/hier.h"
 #else
 #include "kernel.cuh"
 #include "symk.cuh"
+#include "data_ops.cuh"
+#include "hier.cuh"
 #endif
 
 template <int BytePerPack, int UnrollPacks, int UnrollPeers, typename T, bool EnableTma, typename Red>
@@ -397,6 +401,90 @@ __device__ __forceinline__ void ncclSymkRun_ReduceScatter_LD(ncclSymkDevWorkArgs
 template <bool EnableProfiler, template <typename> typename Red, typename T>
 __device__ __forceinline__ void ncclSymkRun_ReduceScatter_TmaLD(ncclSymkDevWorkArgs const* args) {
   ncclSymkRun_ReduceScatter_LD_impl<EnableProfiler, Red, T, /*EnableTma=*/true>(args);
+}
+
+// Two-level ReduceScatter: LD within a package, ST one partial sum per other package, so a block crosses packages once.
+// Sender and finisher warps run concurrently, handing off through double-buffered slots with ready and credit flags.
+template <bool EnableProfiler, template <typename> typename Red, typename T>
+__device__ __forceinline__ void ncclSymkRun_ReduceScatter_HierLsaLDST(ncclSymkDevWorkArgs const* args) {
+  // The host picks the chunk size per launch, at most the size the slots were sized for.
+  size_t const chunkBytes = args->kcomm.hierChunkSize;
+  size_t const RoundElts = chunkBytes / sizeof(T);
+  ncclSymkArgsHandler handler{args};
+  ncclDevComm const& comm = handler.comm;
+  ncclLsaBarrierSession<ncclCoopCta> bar{ncclCoopCta(), comm, ncclTeamTagLsa(), blockIdx.x};
+  Red<typename ncclSymkAccumType<Red, T, /*nvls=*/false>::Type> red(handler.devWork->redOpArg);
+
+  ncclTeam lsa = ncclTeamLsa(comm);
+  ncclTeam scaleIn = ncclTeamInnerFactor(lsa, args->kcomm.hierScaleInSize);
+  ncclTeam scaleUp = ncclTeamOuterFactor(lsa, args->kcomm.hierScaleInSize);
+  int nPeers = scaleUp.nRanks - 1;
+  ncclDevResourceHandle slotsBuf = args->kcomm.hierSlotsBuf;
+  ncclDevResourceHandle flagsBuf = args->kcomm.hierFlagsBuf;
+  uint64_t* flags = (uint64_t*)ncclGetResourceBufferLocalPointer(comm, flagsBuf) +
+                    blockIdx.x * ncclSymkHierFlagsPerBlock(scaleUp.nRanks);
+  uint64_t* ready = flags;
+  uint64_t* credit = flags + scaleUp.nRanks;
+  // Peers never write the round count, so it carries over from this block's last launch.
+  uint64_t seq = flags[nPeers];
+
+  // Per element, a sender reads every package rank's copy of the block for each other package, and a
+  // finisher reads every package rank's copy of ours plus a slot per other package. Split the warps in
+  // that proportion, keeping at least one of each.
+  int nWarps = blockDim.x / WARP_SIZE;
+  int sendReads = scaleIn.nRanks * nPeers;
+  int allReads = sendReads + scaleIn.nRanks + nPeers;
+  int nSendWarps = min(max((2 * nWarps * sendReads + allReads) / (2 * allReads), 1), nWarps - 1);
+  int warp = threadIdx.x / WARP_SIZE;
+  bool sender = warp < nSendWarps;
+  ncclCoopWarpSpan role(sender ? 0 : nSendWarps, sender ? nSendWarps : nWarps - nSendWarps, sender ? 0 : 1);
+
+  ncclCoopNamedBarrierInit();
+  bar.sync(ncclCoopCta(), cuda::memory_order_acquire);
+  if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
+
+  uint16_t workLo, workHi;
+  size_t indexLo, indexHi;
+  handler.getWorkRange<T>(blockIdx.x, workLo, indexLo, workHi, indexHi);
+  uint64_t round = 0;
+  NVCC_PRAGMA_UNROLL_DISABLED
+  for (int w = workLo; w <= workHi; w++) {
+    ncclSymkDevWork const& dw = handler.devWork[w];
+    ncclSymPtr<T> input(dw.inputWin, dw.inputOff);
+    T* output = ncclSymPtr<T>(dw.outputWin, dw.outputOff).localPtr();
+    size_t lo = w > workLo ? 0 : indexLo;
+    size_t hi = w < workHi ? dw.nElts : indexHi;
+    // 16-byte packs need every rank's block of the input aligned, not just ours.
+    bool aligned = (dw.inputOff | dw.outputOff | dw.nElts * sizeof(T)) % ncclSymkBytePerPack == 0;
+    NVCC_PRAGMA_UNROLL_DISABLED
+    for (; lo < hi; lo += RoundElts, round++) {
+      int n = int(min(RoundElts, hi - lo));
+      if (sender) {
+        // The opening barrier frees the slots for this launch's first two rounds. After that, a round's
+        // slots last held the round two back, which each owner credits once it has read it.
+        if (round >= 2) {
+          if (role.thread_rank() == 0) hierWaitFlags(comm, credit, nPeers, seq + round - 1);
+          role.sync();
+        }
+        hierReduceSend<T>(comm, scaleIn, scaleUp, red, role, input + lo, dw.nElts, slotsBuf, round, n, chunkBytes,
+                          aligned);
+        role.sync();
+        if (role.thread_rank() == 0) hierRaiseUp(comm, scaleUp, flagsBuf, /*base=*/0, seq + round + 1);
+      } else {
+        char const* slots = hierSlots(comm, scaleUp, slotsBuf, scaleUp.rank, round, chunkBytes);
+        if (role.thread_rank() == 0) hierWaitFlags(comm, ready, nPeers, seq + round + 1);
+        role.sync();
+        hierReduceFinish<T>(comm, scaleIn, scaleUp, red, role, input + lo, dw.nElts, slots, output + lo, n, chunkBytes,
+                            aligned);
+        role.sync();
+        if (role.thread_rank() == 0) hierRaiseDown(comm, scaleUp, flagsBuf, /*base=*/scaleUp.nRanks, seq + round + 1);
+      }
+    }
+  }
+  if (threadIdx.x == 0) flags[nPeers] = seq + round;
+
+  if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_BEFORE_CLOSE);
+  bar.sync(ncclCoopCta(), cuda::memory_order_release);
 }
 
 template <typename Red, typename T>

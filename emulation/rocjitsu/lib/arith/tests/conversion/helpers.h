@@ -24,7 +24,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // A/B/C each have two slots, followed by D. Edge encodings supplement arbitrary
 // high-bit draws, so narrow formats, rounding ties and saturation are not rare.
 template <int Lanes> Registers<8, Lanes> conversion_inputs(int source_width) {
@@ -57,10 +56,16 @@ template <int Lanes> Registers<8, Lanes> conversion_inputs(int source_width) {
       input.v[reg][lane] = random_word(random);
     }
   }
-  // Rotate edge encodings between operands so exceptional values do not always coincide.
+  // Rotate edge encodings between operands so exceptional values do not always
+  // coincide, and place them in every 16-lane group rather than only the first.
+  // Confining ties, NaNs and saturation to lanes 0-15 would let a backend whose
+  // exceptional handling is right in one lane group pass the whole suite.
   for (int reg : {0, 2, 4}) {
-    for (int lane = 0; lane < 16; ++lane) {
-      int index = (lane + reg * 3) % 16;
+    for (int lane = 0; lane < Lanes; ++lane) {
+      if (lane >= 16 && lane % 16 >= 10) {
+        continue;
+      }
+      int index = (lane + lane / 16 * 7 + reg * 3) % 16;
       if (source_width == 64) {
         input.v[reg][lane] = uint32_t(edge64[index]);
         input.v[reg + 1][lane] = uint32_t(edge64[index] >> 32);
@@ -116,12 +121,9 @@ int invoke_conversion(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, 
   }
 }
 
-// Check one captured gfx1201 lane in Compatibility and strict exact mode on every CPU level,
-// so a faster loose path cannot change default-mode results. IEEE mode is set as on the
-// capture hardware. A may hold FP64 bits; B and C are passed only to multi-source
-// conversions; D seeds the destination bits a conversion preserves.
-// gfx1100 rows pass their own IEEE bit and instruction modifiers through
-// expect_captured_conversion_gfx11.
+// IEEE mode is set as on the capture hardware. A may hold FP64 bits; B and C are passed only to
+// multi-source conversions; D seeds the destination bits a conversion preserves. gfx1100 rows pass
+// their own IEEE bit and instruction modifiers through expect_captured_conversion_gfx11.
 template <int Operands, int OutputWords, typename Call>
 void expect_captured_conversion_lane(Call call, uint64_t flags_without_cpu, uint64_t modifiers,
                                      uint64_t a, uint32_t b, uint32_t c, uint64_t d,
@@ -192,12 +194,15 @@ void expect_captured_conversion_gfx11(Call call, uint32_t mode, uint64_t modifie
 
 // A narrow conversion shares this memory/semantics contract with widening and
 // packing. References return one or two words; comparators own numeric rules.
-// Exact entry points without a status parameter accept mode 3 only when status_free.
+// Exact entry points without a status parameter accept mode 3 only when status_free;
+// status_noop_exact qualifies non-DPP mode-3 calls whose hardware leaves TRAPSTS unchanged.
+// reports_status marks entry points that accumulate FP status in mode 3.
 template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, typename Call,
           typename Reference, typename Compare>
 void check_conversion(Call call, const Registers<8, Lanes> &input, Reference reference,
                       Compare compare, uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
-                      uint64_t separately_tested_modifiers = 0, bool status_free = true) {
+                      uint64_t separately_tested_modifiers = 0, bool status_free = true,
+                      bool status_noop_exact = false, bool reports_status = false) {
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
@@ -255,13 +260,17 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                                                    : scenario >= 5 + int(modes.size()) ? 0
                                                    : scenario % 2                      ? 0
                                                                                        : 3);
-        int error = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
-                            (status_parameter || (exact && !status_free))
-                        ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                    : !exact && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                                 semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL)
-                        ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                        : RJ_ARITH_SUCCESS;
+        const bool dpp_mode = (mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) != 0;
+        const bool status_supported =
+            reports_status ||
+            (status_noop_exact ? !dpp_mode : (!status_parameter && (!exact || status_free)));
+        int error =
+            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !status_supported
+                ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+            : !exact && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                         semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)
+                ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                : RJ_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         // Whole-source aliases and, for wide destinations, overlapping D words.
         for (int alias = 0; alias < Operands + 1 + (OutputWords == 2); ++alias) {
@@ -272,14 +281,22 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
           // A nonzero sentinel detects unwanted writes when FP status is unused or reporting is
           // rejected.
           uint32_t status = 0x80000055U;
-          uint32_t *status_ptr = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL || scenario % 2
-                                     ? &status
-                                     : nullptr;
+          const bool reporting =
+              reports_status && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          uint32_t *status_ptr =
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+                  ? &status
+                  : nullptr;
           ASSERT_EQ(invoke(flags, exec_mask, mode, exec_mask ? d : nullptr,
                            exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr,
                            exec_mask ? r.v + 4 : nullptr, status_ptr),
                     error);
-          EXPECT_EQ(status, 0x80000055U);
+          if (!reporting || error || !exec_mask) {
+            EXPECT_EQ(status, 0x80000055U);
+          } else {
+            EXPECT_EQ(status & 0xffffff80U, 0x80000000U);
+            EXPECT_EQ(status & 0x80000055U, 0x80000055U);
+          }
           if (error) {
             r.expect_preserved(input, 0, 0);
             continue;
@@ -347,5 +364,4 @@ inline void conversion_float(uint64_t actual, uint64_t expected, int width) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test
