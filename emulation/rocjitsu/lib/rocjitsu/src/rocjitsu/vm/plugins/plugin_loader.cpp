@@ -36,22 +36,30 @@ using plugin_detail::is_valid_plugin_name;
 using plugin_detail::resolve_config;
 
 #if defined(__linux__)
-std::filesystem::path resolve_module_directory() {
+std::filesystem::path capture_module_path() {
   Dl_info info{};
-  if (dladdr(reinterpret_cast<const void *>(&resolve_module_directory), &info) != 0 &&
-      info.dli_fname) {
-    const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
-    if (!module.empty()) {
-      return module.parent_path();
+  if (dladdr(reinterpret_cast<const void *>(&capture_module_path), &info) != 0 && info.dli_fname) {
+    std::error_code error;
+    const std::filesystem::path module = std::filesystem::absolute(info.dli_fname, error);
+    if (!error) {
+      return module.lexically_normal();
     }
   }
   return {};
 }
 
 // Default plugin lookup is relative to the module that owns the loader. Resolve
-// that origin before dlopen returns because its spelling may be relative and a
-// host can change the process working directory before creating a VM.
-const std::filesystem::path kModuleDirectory = resolve_module_directory();
+// its spelling against the load-time working directory, then defer filesystem
+// canonicalization until after a preloaded interposer has resolved libc.
+const std::filesystem::path kModulePath = capture_module_path();
+
+std::filesystem::path resolve_module_directory() {
+  if (kModulePath.empty()) {
+    return {};
+  }
+  const std::filesystem::path module = util::canonical_host_path(kModulePath.c_str());
+  return module.empty() ? std::filesystem::path{} : module.parent_path();
+}
 #endif
 
 class PluginLibraryTable {
@@ -175,15 +183,16 @@ std::string resolve_plugin_path(const std::string &soname, const std::string &pl
   }
 
 #if defined(__linux__)
-  if (!kModuleDirectory.empty()) {
+  const std::filesystem::path module_directory = resolve_module_directory();
+  if (!module_directory.empty()) {
     // Shared-library hosts keep plugins beside librocjitsu. The statically
     // linked CLI uses <build>/tools/rocjitsu/rocjitsu in a build tree and
     // <prefix>/bin/rocjitsu when installed, so probe those layouts too.
     const std::array candidates{
-        kModuleDirectory / soname,
-        kModuleDirectory / ".." / "lib" / soname,
-        kModuleDirectory / ".." / "lib64" / soname,
-        kModuleDirectory / ".." / ".." / soname,
+        module_directory / soname,
+        module_directory / ".." / "lib" / soname,
+        module_directory / ".." / "lib64" / soname,
+        module_directory / ".." / ".." / soname,
     };
     std::error_code error;
     for (const auto &candidate : candidates) {

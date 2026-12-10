@@ -184,25 +184,45 @@ struct AllocationFlagsXattr {
   uint32_t flags = 0;
 };
 
-std::filesystem::path resolve_module_directory() {
+std::filesystem::path capture_module_path() {
   Dl_info info{};
-  if (dladdr(reinterpret_cast<void *>(&resolve_module_directory), &info) && info.dli_fname) {
-    const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
-    if (!module.empty()) {
-      return module.parent_path();
+  if (dladdr(reinterpret_cast<void *>(&capture_module_path), &info) && info.dli_fname) {
+    std::error_code error;
+    const std::filesystem::path module = std::filesystem::absolute(info.dli_fname, error);
+    if (!error) {
+      return module.lexically_normal();
     }
   }
   return {};
 }
 
-// dladdr preserves the spelling passed to dlopen, including relative paths.
-// Capture the canonical origin while the loader still runs in the caller's
-// loading directory; the process may change its working directory before the
-// first backing allocation.
-const std::filesystem::path kModuleDirectory = resolve_module_directory();
+// Explicit hosts can change directories after dlopen returns. Preserve the
+// load-time spelling for them, but defer filesystem canonicalization until a
+// VM actually needs its helper.
+#if defined(RJ_DISABLE_INTERPOSER)
+const std::filesystem::path kModulePath = capture_module_path();
+#endif
+
+std::filesystem::path resolve_module_directory() {
+  // The interposer prepares its keeper from an ELF constructor. That can run
+  // before this translation unit's dynamic initializers, but still precedes
+  // application code and any working-directory change. Resolve its spelling
+  // directly after InterposerContext has initialized the libc pass-throughs.
+#if defined(RJ_DISABLE_INTERPOSER)
+  const std::filesystem::path module_path = kModulePath;
+#else
+  const std::filesystem::path module_path = capture_module_path();
+#endif
+  if (module_path.empty()) {
+    return {};
+  }
+  const std::filesystem::path module = util::canonical_host_path(module_path.c_str());
+  return module.empty() ? std::filesystem::path{} : module.parent_path();
+}
 
 std::string keeper_path() {
-  if (!kModuleDirectory.empty()) {
+  const std::filesystem::path module_directory = resolve_module_directory();
+  if (!module_directory.empty()) {
     // Only the regular KMD objects are also linked into the CLI and tests.
     // The embedding image resolves the helper in its own component.
     const char *const installed_paths[] = {
@@ -213,7 +233,7 @@ std::string keeper_path() {
 #endif
     };
     for (const char *relative : installed_paths) {
-      const auto installed = kModuleDirectory / relative;
+      const auto installed = module_directory / relative;
       if (host_call(libc_passthrough().access, ::access, installed.c_str(), X_OK) == 0) {
         return installed.string();
       }
@@ -228,7 +248,7 @@ std::string keeper_path() {
 #endif
     };
     for (const char *directory : build_directories) {
-      if (*directory && kModuleDirectory == util::canonical_host_path(directory)) {
+      if (*directory && module_directory == util::canonical_host_path(directory)) {
         return RJ_MEMORY_KEEPER_BUILD_PATH;
       }
     }
