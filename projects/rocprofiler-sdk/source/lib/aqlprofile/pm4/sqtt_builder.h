@@ -589,12 +589,14 @@ public:
         auto write_if_not_zero = [&](const Register& reg) {
             if(!(reg == Register{})) WriteConfigPacket(cmd_buffer, reg, 0);
         };
+        // Clear only the capacity registers. The buffer base registers must NOT be
+        // cleared here: on gfx10/gfx11 the thread-trace engine still consumes
+        // SQ_THREAD_TRACE_BUF0_BASE (BASE_LO) after this per-SE stop sequence, while
+        // BASE_HI (BUF0_SIZE[3:0]) is not re-read. Zeroing BASE_LO therefore repoints a
+        // trailing SQG write at BASE_HI<<44 (e.g. 0x700000000000), which is unmapped and
+        // faults the GPU. A zero capacity already stops the block writing anywhere.
         write_if_not_zero(Primitives::SQ_THREAD_TRACE_SIZE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BASE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BASE2_ADDR);
         write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_SIZE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_BASE_LO_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_BASE_HI_ADDR);
 
         builder.BuildCacheFlushPacket(
             cmd_buffer, size_t(config->data_buffer_ptr), config->data_buffer_size);
