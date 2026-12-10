@@ -26,6 +26,7 @@ NCCL_HOST_DEVICE_INLINE constexpr int ncclGinBarrierSlots(ncclGinBarrierOptions_
 #endif
 
 #ifdef __CUDACC__
+#if NCCL_GIN_EFA_GDA_ENABLE
 // Phase-bit bookkeeping for the two-signal barrier, packed into the shadow words of its two signals:
 //   shadow[signal+0]: bit 63    phase of the barrier about to run (0 => slot 0)
 //                     bits 31:0 cumulative arrivals expected on slot 0
@@ -37,6 +38,7 @@ struct ncclGinBarrierState {
   int phase;
   uint32_t waitVal;
 };
+#endif
 
 template <typename Coop>
 struct ncclGinBarrierSession_internal {
@@ -52,9 +54,11 @@ struct ncclGinBarrierSession_internal {
   template <bool EnableTimeout>
   NCCL_DEVICE_INLINE ncclResult_t syncInternal(Coop, cuda::memory_order ord, ncclGinFenceLevel fence,
                                                uint64_t timeoutCycles);
+#if NCCL_GIN_EFA_GDA_ENABLE
   // The two-signal phase-bit barrier, used when the backend asks for NCCL_GIN_BARRIER_SIGNAL_EFFICIENT.
   template <bool EnableTimeout>
   NCCL_DEVICE_INLINE ncclResult_t syncPhase(cuda::memory_order ord, ncclGinFenceLevel fence, uint64_t timeoutCycles);
+#endif
 };
 #endif
 

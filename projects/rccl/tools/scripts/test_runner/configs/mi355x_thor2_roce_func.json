@@ -4518,6 +4518,78 @@
         }
       ]
     },
+    "gin_mixed_segment_put": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_NET": "IB",
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "GIN_SingleSegmentMixedTag_2x1",
+          "test_filter": "GinMixedSegmentMPITests.SingleSegmentMixedTag"
+        },
+        {
+          "name": "GIN_DeviceHostBoundaries_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutAcrossDeviceHostBoundaries"
+        },
+        {
+          "name": "GIN_HostSegmentPut_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutFromHostSegment"
+        },
+        {
+          "name": "GIN_SingleSegmentMixedTag_2x2",
+          "test_filter": "GinMixedSegmentMPITests.SingleSegmentMixedTag",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_DeviceHostBoundaries_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutAcrossDeviceHostBoundaries",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_HostSegmentPut_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutFromHostSegment",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_DeviceHostPutFence_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceAcrossDeviceHostBoundaries"
+        },
+        {
+          "name": "GIN_HostSegmentPutFence_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceFromHostSegment"
+        },
+        {
+          "name": "GIN_DeviceHostPutFence_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceAcrossDeviceHostBoundaries",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_HostSegmentPutFence_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceFromHostSegment",
+          "num_ranks": 4,
+          "num_gpus": 2
+        }
+      ]
+    },
     "gin_device_get_flush": {
       "extends": "default",
       "is_gtest": true,
@@ -6279,6 +6351,12 @@
       "name": "IR Device Tests",
       "description": "librccl_device.bc (IR) device-API tests via pytest harness; builds artifacts on demand and self-skips when prerequisites are missing",
       "config": "ir_device",
+      "enabled": true
+    },
+    {
+      "name": "GIN Mixed-Segment Put",
+      "description": "Public GIN puts across device/host boundaries with payload, guards, completion counts, and acquire-release Put-fenced visibility",
+      "config": "gin_mixed_segment_put",
       "enabled": true
     },
     {
