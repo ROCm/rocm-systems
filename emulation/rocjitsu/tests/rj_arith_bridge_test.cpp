@@ -18443,6 +18443,135 @@ TEST(ArithBridgeTest, CdnaDivisionFixupGuestModesAndStatus) {
   }
 }
 
+TEST(ArithBridgeTest, Cdna4DivisionHelpersMode3AndDx10Trapsts) {
+  for (uint32_t lanes : {32U, 64U}) {
+    for (bool dx10_clamp : {false, true}) {
+      const uint32_t mode_raw = dx10_clamp ? 0x3f0U : 0x2f0U;
+      ArithmeticPolicy policy{};
+      policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
+
+      // V_DIV_FIXUP_{F16,LEGACY_F16,F32}: DIV0 with subnormal numerator latches 0x4 iff DX10=0.
+      for (uint16_t op16 : {cdna4::kVDivFixupF16Vop3, cdna4::kVDivFixupLegacyF16Vop3}) {
+        BridgeFixture f(rocjitsu::IsaFamily::Cdna4, lanes, policy);
+        const unsigned last = lanes - 1;
+        f.wave->set_exec(1ULL << last);
+        f.wave->set_mode_raw(mode_raw);
+        f.wave->set_trapsts(0U);
+        f.cu->write_vgpr(f.base(), last, 0x3c00U);
+        f.cu->write_vgpr(f.base() + 1, last, 0U);
+        f.cu->write_vgpr(f.base() + 2, last, 0x0001U);
+        f.cu->write_vgpr(f.base() + 3, last, 0xa5a50000U);
+        auto inst = f.decoder->decode_window(
+            cdna4::build_vop3(op16, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
+        ASSERT_TRUE(inst.succeeded());
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, last),
+                  op16 == cdna4::kVDivFixupLegacyF16Vop3 ? 0x00007c00U : 0xa5a57c00U);
+        EXPECT_EQ(f.wave->trapsts(), dx10_clamp ? 0U : 0x4U);
+      }
+
+      // V_DIV_FMAS_F32: 0x7f7fffff * 2.0 + 0 overflows to +Inf and latches 0x28 iff DX10=0.
+      BridgeFixture fm(rocjitsu::IsaFamily::Cdna4, lanes, policy);
+      const unsigned last = lanes - 1;
+      fm.wave->set_exec(1ULL << last);
+      fm.wave->set_vcc_mask(0);
+      fm.wave->set_mode_raw(mode_raw);
+      fm.wave->set_trapsts(0U);
+      fm.cu->write_vgpr(fm.base(), last, 0x7f7fffffU);
+      fm.cu->write_vgpr(fm.base() + 1, last, 0x40000000U);
+      fm.cu->write_vgpr(fm.base() + 2, last, 0U);
+      auto fmas_inst = fm.decoder->decode_window(cdna4::build_vop3(
+          cdna4::kVDivFmasF32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
+      ASSERT_TRUE(fmas_inst.succeeded());
+      ASSERT_TRUE(fm.cu->execute_instruction(fmas_inst.value().get(), *fm.wave).succeeded());
+      EXPECT_EQ(fm.cu->read_vgpr(fm.base() + 3, last), 0x7f800000U);
+      EXPECT_EQ(fm.wave->trapsts(), dx10_clamp ? 0U : 0x28U);
+    }
+    // FP_DENORM_32 = 2 (flush inputs, preserve outputs: MODE 0x220) is unmeasured in mode 3 on
+    // V_DIV_FMAS_F32 and rejects without touching VDST or TRAPSTS.
+    ArithmeticPolicy strict_policy{};
+    strict_policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
+    BridgeFixture bad_fmas(rocjitsu::IsaFamily::Cdna4, lanes, strict_policy);
+    bad_fmas.wave->set_exec(1ULL);
+    bad_fmas.wave->set_vcc_mask(0);
+    bad_fmas.wave->set_mode_raw(0x220U);
+    bad_fmas.wave->set_trapsts(0x01U);
+    bad_fmas.cu->write_vgpr(bad_fmas.base() + 3, 0, 0xdeadbeefU);
+    auto fmas_inst = bad_fmas.decoder->decode_window(cdna4::build_vop3(
+        cdna4::kVDivFmasF32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
+    ASSERT_TRUE(fmas_inst.succeeded());
+    ASSERT_TRUE(bad_fmas.cu->execute_instruction(fmas_inst.value().get(), *bad_fmas.wave).failed());
+    EXPECT_EQ(bad_fmas.cu->read_vgpr(bad_fmas.base() + 3, 0), 0xdeadbeefU);
+    EXPECT_EQ(bad_fmas.wave->trapsts(), 0x01U);
+
+    // MI350X micro-probe: V_DIV_FMAS_F32 at MODE=0x2ff (RTZ) truncates (0x00800001, 0x3f7ffffe, 0)
+    // to 0x007fffff and latches UNDERFLOW|INEXACT (0x30).
+    BridgeFixture rtz_fmas(rocjitsu::IsaFamily::Cdna4, lanes, strict_policy);
+    rtz_fmas.wave->set_exec(1ULL);
+    rtz_fmas.wave->set_vcc_mask(0);
+    rtz_fmas.wave->set_mode_raw(0x2ffU);
+    rtz_fmas.wave->set_trapsts(0U);
+    rtz_fmas.cu->write_vgpr(rtz_fmas.base(), 0, 0x00800001U);
+    rtz_fmas.cu->write_vgpr(rtz_fmas.base() + 1, 0, 0x3f7ffffeU);
+    rtz_fmas.cu->write_vgpr(rtz_fmas.base() + 2, 0, 0U);
+    ASSERT_TRUE(
+        rtz_fmas.cu->execute_instruction(fmas_inst.value().get(), *rtz_fmas.wave).succeeded());
+    EXPECT_EQ(rtz_fmas.cu->read_vgpr(rtz_fmas.base() + 3, 0), 0x007fffffU);
+    EXPECT_EQ(rtz_fmas.wave->trapsts(), 0x30U);
+
+    // MI350X micro-probe: V_DIV_FIXUP_F32 on (0x00000001, 1.0, 0x00000001) preserves subnormal A
+    // with INPUT_DENORM (0x02) at MODE=0x210 (FP_DENORM_32=1) and flushes C to +0 -> 0 with
+    // TRAPSTS==0 at MODE=0x220 (FP_DENORM_32=2).
+    auto fixup_inst = rtz_fmas.decoder->decode_window(cdna4::build_vop3(
+        cdna4::kVDivFixupF32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
+    ASSERT_TRUE(fixup_inst.succeeded());
+    for (uint32_t m : {0x210U, 0x220U}) {
+      BridgeFixture fx(rocjitsu::IsaFamily::Cdna4, lanes, strict_policy);
+      fx.wave->set_exec(1ULL);
+      fx.wave->set_mode_raw(m);
+      fx.wave->set_trapsts(0U);
+      fx.cu->write_vgpr(fx.base(), 0, 0x00000001U);
+      fx.cu->write_vgpr(fx.base() + 1, 0, 0x3f800000U);
+      fx.cu->write_vgpr(fx.base() + 2, 0, 0x00000001U);
+      ASSERT_TRUE(fx.cu->execute_instruction(fixup_inst.value().get(), *fx.wave).succeeded());
+      EXPECT_EQ(fx.cu->read_vgpr(fx.base() + 3, 0), m == 0x210U ? 0x00000001U : 0U);
+      EXPECT_EQ(fx.wave->trapsts(), m == 0x210U ? 0x02U : 0U);
+    }
+
+    // At MODE=0x2f0: BitExactStrictWithFpStatus adds DIV0 (0x40 -> 0x44) on plain
+    // V_DIV_FIXUP_F32(1.0, 0.0, 1.0) and rejects encoded clamp and inactive mul:2 without touching
+    // VDST or TRAPSTS, while BitExactStrict succeeds numerically across all three variants.
+    for (auto sem :
+         {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      for (int variant = 0; variant < 3; ++variant) {
+        BridgeFixture fx(rocjitsu::IsaFamily::Cdna4, lanes, ArithmeticPolicy{sem});
+        fx.wave->set_exec(1ULL);
+        fx.wave->set_mode_raw(0x2f0U);
+        fx.wave->set_trapsts(0x40U);
+        fx.cu->write_vgpr(fx.base(), 0, 0x3f800000U);
+        fx.cu->write_vgpr(fx.base() + 1, 0, 0U);
+        fx.cu->write_vgpr(fx.base() + 2, 0, 0x3f800000U);
+        fx.cu->write_vgpr(fx.base() + 3, 0, 0xdeadbeefU);
+        auto v_inst = fx.decoder->decode_window(
+            cdna4::build_vop3(cdna4::kVDivFixupF32Vop3, {.vdst = 3,
+                                                         .clamp = uint8_t(variant == 1 ? 1 : 0),
+                                                         .src0 = 256,
+                                                         .src1 = 257,
+                                                         .src2 = 258,
+                                                         .omod = uint8_t(variant == 2 ? 1 : 0)}));
+        ASSERT_TRUE(v_inst.succeeded());
+        const bool reject = sem == ArithmeticSemantics::BitExactStrictWithFpStatus && variant != 0;
+        EXPECT_EQ(fx.cu->execute_instruction(v_inst.value().get(), *fx.wave).failed(), reject);
+        EXPECT_EQ(fx.cu->read_vgpr(fx.base() + 3, 0),
+                  reject ? 0xdeadbeefU : (variant == 1 ? 0x3f800000U : 0x7f800000U));
+        EXPECT_EQ(fx.wave->trapsts(),
+                  (sem == ArithmeticSemantics::BitExactStrictWithFpStatus && variant == 0) ? 0x44U
+                                                                                           : 0x40U);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, CdnaDivisionFmasGuestRounding) {
   for (auto arch :
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
@@ -22051,8 +22180,8 @@ TEST(ArithBridgeTest, Cdna4MxfpMfmaExactAndFp16Ovfl) {
 }
 
 TEST(ArithBridgeTest, Cdna4SfuAndDivisionExactAndGuards) {
-  // 1. VOP1/VOP3 FP16, FP32, FP64 SFU and division succeed in mode 2 on CDNA4 and reject mode 3
-  // (except DIV_SCALE, which has no architectural FP-status output).
+  // 1. VOP1/VOP3 FP16, FP32, FP64 SFU succeed in mode 2 on CDNA4 and reject mode 3, while
+  // DIV_SCALE (no architectural FP-status output) and calibrated DIV_FMAS/DIV_FIXUP accept mode 3.
   for (auto semantics :
        {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, {semantics});
