@@ -60,8 +60,19 @@ public:
                                           const amdgpu::WaitFields &fields) = 0;
 };
 
+/// Observe the routing and instruction state needed to track dependencies.
+/// Implementing this interface subscribes the plugin to routed issues for its
+/// hot-hook waves, without constructing a memory traffic observation.
+/// All arguments are borrowed for the duration of the callback.
+class AmdgpuRoutedMemoryIssueObserver {
+public:
+  virtual ~AmdgpuRoutedMemoryIssueObserver() = default;
+  virtual void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &issue,
+                                         const Instruction &inst, amdgpu::Wavefront &wf) = 0;
+};
+
 /// @brief Reports cancellation of an individual previously routed memory issue.
-/// @details Delivery requires observes_memory_routing() and a matching hot-hook subscription
+/// @details Requires either routed-memory hook and a matching hot-hook subscription
 /// for the wavefront. The instruction and wavefront are borrowed for this call, which precedes
 /// deletion of the cancelled instruction. Whole-wave cancellation uses
 /// ExecutionPlugin::onAmdgpuWavefrontCancelled() for cleanup.
@@ -185,12 +196,6 @@ public:
   virtual uint64_t after_execute_instruction_flags() const { return kAllAfterExecuteInstructions; }
   virtual bool observes_async_instruction_issued() const { return true; }
   virtual bool observes_memory_instruction_routing() const { return true; }
-  /// @brief Whether onAmdgpuMemoryAccessRouted() needs traffic-modeling fields.
-  /// @details When every routed-access observer opts out, the CU leaves
-  /// mnemonic, operation, addressing, pre_routing_addresses, ds_suppressed_lanes,
-  /// ds2_suppressed_lanes, ordered_count_result_lane_mask, image_sample_footprints,
-  /// and element_lane_masks at their defaults.
-  virtual bool observes_memory_routing_traffic_details() const { return true; }
   virtual bool observes_vgpr_reads() const { return true; }
   virtual bool observes_vgpr_writes() const { return true; }
   virtual bool observes_scalar_register_writes() const { return true; }

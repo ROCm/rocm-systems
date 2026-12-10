@@ -148,6 +148,7 @@ class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuTrapEntryObserver,
                            public AmdgpuImplicitMemoryWaitObserver,
                            public AmdgpuRegisterHazardObserver,
+                           public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
                            public AmdgpuMemoryCancellationObserver {
 public:
@@ -164,8 +165,6 @@ public:
   bool observes_vgpr_writes() const override { return false; }
   bool observes_scalar_register_writes() const override { return false; }
   uint64_t after_execute_instruction_flags() const override { return WAITCNT | SOFTWARE_TRAP; }
-  bool observes_memory_routing() const override { return true; }
-  bool observes_memory_routing_traffic_details() const override { return false; }
   bool observes_tensor_dma_issue() const override { return true; }
   bool observes_lds_barrier_arrival() const override { return true; }
   /// Skip waves without race state, including slots between a halt and the
@@ -187,8 +186,8 @@ public:
                               const amdgpu::Wavefront &wf) override;
   void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuMemoryAccessCancelled(const Instruction &inst, amdgpu::Wavefront &wf) override;
-  void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
-                                  const Instruction &inst, amdgpu::Wavefront &wf) override;
+  void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access, const Instruction &inst,
+                                 amdgpu::Wavefront &wf) override;
 
   bool observes_lds_direct_reads() const override { return true; }
   void onAmdgpuLdsDirectRead(const amdgpu::Wavefront &wf, uint32_t address, uint32_t bytes,

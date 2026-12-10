@@ -214,7 +214,7 @@ void drain_wave_counters(WaveRaceState &state, rocjitsu::IsaFamily arch) {
 }
 
 std::optional<amdgpu::MemoryIssueInfo>
-routed_flat_issue_info(const amdgpu::MemoryAccessObservation &access,
+routed_flat_issue_info(const amdgpu::RoutedMemoryIssue &access,
                        const amdgpu::MemoryIssueInfo &decoded, const Instruction &inst,
                        bool issue_both) {
   if (access.decoded_space != amdgpu::DecodedMemorySpace::FLAT ||
@@ -884,9 +884,8 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
   s->mixed_lds.reset();
 }
 
-void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
-                                                    const Instruction &inst,
-                                                    amdgpu::Wavefront &wf) {
+void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access,
+                                                   const Instruction &inst, amdgpu::Wavefront &wf) {
   auto *s = get_state(wf);
   assert(s && s->race_state);
   auto *rs = s->race_state.get();
@@ -916,24 +915,24 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
   const bool issue_both = amdgpu::flat_issues_both_counter_domains(arch, wf.exec());
   auto routed = routed_flat_issue_info(access, *decoded, inst, issue_both);
   const uint64_t shared_lanes = access.flat_local_lane_mask | access.flat_dds_lane_mask;
-  const bool split_flat = routed && issue_both && (access.is_load || shared_lanes != 0) &&
-                          !inst.data_as<amdgpu::VectorMemState>()->lds_dst;
+  const auto *flat_state = routed ? inst.data_as<amdgpu::VectorMemState>() : nullptr;
+  const bool split_flat = flat_state && issue_both && (flat_state->is_load || shared_lanes != 0) &&
+                          !flat_state->lds_dst;
   const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   if (split_flat) {
-    const auto &state = *inst.data_as<amdgpu::VectorMemState>();
+    const auto &state = *flat_state;
     // Only the LDS pipeline carries LDS bytes, but both pipelines occupy a counter position.
     const auto vmem = decoded->for_flat_memory_domains(true, false);
     register_counter_slot(*rs, instruction, vmem.counter_obligations(),
-                          memoryOrderForObligations(vmem.counter_obligations()), access.is_load);
+                          memoryOrderForObligations(vmem.counter_obligations()), state.is_load);
     routed = decoded->for_flat_memory_domains(false, true);
     if (!(state.exec_mask & shared_lanes)) {
       const auto obligations = routed->counter_obligations();
-      const auto type =
-          access.is_load ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS;
+      const auto type = state.is_load ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS;
       rs->registerEvent(instruction, type, obligations, memoryOrderForObligations(obligations));
       return;
     }
-  } else if (routed && issue_both && !access.is_load && access.active_lane_mask) {
+  } else if (flat_state && issue_both && !flat_state->is_load && flat_state->exec_mask) {
     // A VMEM-only store leaves the LDS slot without a memory dependency.
     routed = decoded->for_flat_memory_domains(true, false);
   }
@@ -1054,7 +1053,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         (d.ds_src2 || arch == rocjitsu::IsaFamily::Cdna3) ? d.lane_mask : execMask;
     // LDS byte checks follow requesting lanes. Register dependencies can cover more lanes.
     // A parameter load writes all four quad lanes while only three lanes read LDS.
-    if (access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL && access.wavefront_size) {
+    if (access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL) {
       activeLdsLanes = access.request_lane_mask;
     }
     const uint64_t ldsMask =
@@ -1089,7 +1088,6 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     const uint32_t perLaneBytes = d.num_elems * d.elem_size;
     const uint32_t elementBytes = d.atomic_op == amdgpu::AtomicOp::NONE ? granule : perLaneBytes;
     const auto allocation = access.lds_allocation;
-    const auto end = allocation ? std::optional{allocation->end} : access.flat_local_allocation_end;
 
     const auto bounds =
         amdgpu::indexed_ds_access_bounds(d, wf.cu().arch(), wf.lds_base(), wf.lds_size());
@@ -1100,12 +1098,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     };
     const bool secondAccess = d.has_second_ds_address(wf.cu().arch(), ldsMask);
     IntervalSet src2Reads;
-    auto secondAddresses = access.secondary_addresses;
-    // A caller with an unknown route may supply only the instruction state.
-    if (d.ds_src2 || (access.route == amdgpu::MemoryRoute::UNKNOWN && secondAccess)) {
-      secondAddresses = d.ds2_per_lane_addr;
-    }
-    const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr, secondAddresses};
+    const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr,
+                                                               d.ds2_per_lane_addr};
     const size_t numAddressSets = secondAccess || d.ds_src2 ? 2 : 1;
     // Retain each address set's own in-bounds lanes and bytes within the LDS allocation.
     std::array<std::array<uint32_t, 64>, 2> laneBytes{};
@@ -1125,8 +1119,6 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         auto bytes = detector->ldsBytesInRange(address, perLaneBytes, elementBytes);
         if (allocation) {
           bytes = allocation->retained_bytes(address, bytes, elementBytes);
-        } else if (end) {
-          bytes = amdgpu::whole_element_bytes_in_range(address, bytes, elementBytes, *end);
         }
         if (bytes == 0) {
           continue;
@@ -1348,14 +1340,14 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // when no lane reads LDS.
       rs->registerLdsRangeEvent(instruction, MemoryEventType::LDS_TO_GLOBAL, ranges, obligations,
                                 memoryOrder);
-    } else if (!access.lds_source_addresses.empty()) {
+    } else if (!d.is_load && d.lds_per_lane_addr) {
       // The global request owns both counter obligations. Its LDS reads
       // participate in races even though the payload never uses a VGPR.
       const uint32_t bytes = d.num_elems * d.elem_size;
       uint64_t sourceLanes = 0;
       for (uint64_t lanes = access.request_lane_mask; lanes; lanes &= lanes - 1) {
         const unsigned lane = std::countr_zero(lanes);
-        const uint32_t address = access.lds_source_addresses[lane];
+        const uint32_t address = d.per_lane_lds_addr[lane];
         if (detector->ldsBytesInRange(address, bytes, bytes) != bytes ||
             (access.lds_allocation &&
              access.lds_allocation->retained_bytes(address, bytes, bytes) != bytes)) {
@@ -1367,8 +1359,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       }
       if (!obligations.empty()) {
         rs->registerLdsEvent(instruction, MemoryEventType::LDS_TO_GLOBAL, d.exec_mask, wf.wf_size(),
-                             access.lds_source_addresses, bytes, obligations, memoryOrder,
-                             sourceLanes, bytes);
+                             std::span(d.per_lane_lds_addr).first(wf.wf_size()), bytes, obligations,
+                             memoryOrder, sourceLanes, bytes);
       }
     } else {
       register_counter_slot(*rs, instruction, obligations, memoryOrder, d.is_load);
@@ -1401,7 +1393,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   assert(s && s->race_state);
   s->tensor_transfer = {};
   // The hook fires in the tensor instruction's own step, before the transfer's
-  // global requests and LDS writes, as onAmdgpuMemoryAccessRouted() does for
+  // global requests and LDS writes, as onAmdgpuRoutedMemoryIssue() does for
   // other memory instructions.
   const InstructionSnapshot *current = current_instruction(*s, wf);
   if (!current) {

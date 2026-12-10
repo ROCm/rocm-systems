@@ -228,7 +228,7 @@ TEST_F(FormattedLoadRaceTest, RejectsInvalidEncodingAtCapture) {
     EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
     EXPECT_EQ(plugin_state->trace.size(), 0u);
     wave->clear_instruction_execution_error();
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, instruction, *wave);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, instruction, *wave);
     EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
     EXPECT_TRUE(plugin_state->race_state->getWaveMemoryEvents().empty());
   }
@@ -366,7 +366,7 @@ protected:
     TestMemoryInstruction inst(std::move(state),
                                {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}});
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, inst, wave);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, wave);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, inst, wave);
     return sink->str().find("RACE ", previous) != std::string::npos;
   }
 
@@ -398,7 +398,7 @@ protected:
     TestMemoryInstruction inst(std::move(state),
                                {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_LOAD}});
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, *waves[wave]);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, inst, *waves[wave]);
     return sink->str().find("RACE ", previous) != std::string::npos;
   }
 
@@ -440,7 +440,7 @@ protected:
     TestMemoryInstruction inst(std::move(state),
                                {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_STORE}});
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, *waves[wave]);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, inst, *waves[wave]);
     return sink->str().find("RACE ", previous) != std::string::npos;
   }
 
@@ -452,8 +452,8 @@ protected:
   }
 
   /// The routed access of a DS instruction whose lanes in `exec` are active.
-  static MemoryAccessObservation local_access(uint64_t exec) {
-    MemoryAccessObservation access{};
+  static RoutedMemoryIssue local_access(uint64_t exec) {
+    RoutedMemoryIssue access{};
     access.route = MemoryRoute::LOCAL;
     access.decoded_space = DecodedMemorySpace::LOCAL;
     access.request_lane_mask = exec;
@@ -478,7 +478,7 @@ protected:
                                {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_LOAD}},
                                /*exec_masked=*/true, "ds_atomic_async_barrier_arrive_b64");
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted(local_access(1), inst, *waves[wave]);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue(local_access(1), inst, *waves[wave]);
   }
 
   void wait_tensorcnt(int wave, uint16_t count) {
@@ -1648,7 +1648,7 @@ protected:
                                {{WaitCounterType::LOADCNT, MemoryCompletionClass::VMEM},
                                 {WaitCounterType::DSCNT, MemoryCompletionClass::LDS}},
                                /*exec_masked=*/true, "flat_load_b32");
-    MemoryAccessObservation access{};
+    RoutedMemoryIssue access{};
     access.route = lds ? MemoryRoute::LOCAL : MemoryRoute::GLOBAL;
     access.decoded_space = DecodedMemorySpace::FLAT;
     access.request_lane_mask = exec;
@@ -1659,18 +1659,16 @@ protected:
 
   /// Deliver a memory instruction to the issue hook, then the routed-memory
   /// hook, with the wave's EXEC set to `exec` for the issue.
-  void issue(int wave, Instruction &inst, MemoryAccessObservation access, uint64_t exec) {
+  void issue(int wave, Instruction &inst, RoutedMemoryIssue access, uint64_t exec) {
     const auto &state = *inst.data_as<VectorMemState>();
     if (access.route == MemoryRoute::UNKNOWN) {
       access.route = state.tag() == LOCAL_MEM ? MemoryRoute::LOCAL : MemoryRoute::GLOBAL;
     }
-    access.is_load = state.is_load;
-    access.active_lane_mask = state.exec_mask;
     access.request_lane_mask = state.lane_mask;
     const uint64_t wave_exec = waves[wave]->exec();
     waves[wave]->set_exec(exec);
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, *waves[wave]);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue(access, inst, *waves[wave]);
     waves[wave]->set_exec(wave_exec);
   }
 
@@ -2281,7 +2279,7 @@ protected:
     const uint64_t wave_exec = wave->exec();
     wave->set_exec(exec);
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave->pc, inst, *wave);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, *wave);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, inst, *wave);
     wave->set_exec(wave_exec);
   }
 
@@ -2332,7 +2330,7 @@ TEST_P(CdnaCounterCapacityRaceTest, PartialVmcntWaitCountsExecZeroInstruction) {
     TestMemoryInstruction inst(std::move(state));
     wave->set_exec(0);
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave->pc, inst, *wave);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, *wave);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, inst, *wave);
     wave->set_exec(1);
   };
   const uint32_t wait_one = legacy_wait_word(wave->cu().arch(), /*vmcnt=*/1, /*lgkmcnt=*/15);
@@ -2410,7 +2408,7 @@ protected:
     state->lane_mask = exec;
     state->dst_reg_base = waves[wave]->vgpr_alloc().base + 4;
     state->per_lane_addr[0] = cell;
-    const MemoryAccessObservation access = local_access(exec);
+    const RoutedMemoryIssue access = local_access(exec);
     if (returns) {
       TestMemoryInstruction inst(std::move(state),
                                  {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}},
@@ -2803,7 +2801,7 @@ TEST_F(LdsBarrierCellRaceTest, MixedFlatLoadOfTheCellAcquiresWhenItsLdsLanesAreA
                              /*exec_masked=*/true, "flat_load_b32");
   // Execution records the issue it routed, which defers the LDS lanes.
   load.data_as<VectorMemState>()->routed_issue_info = *load.amdgpu_memory_issue_info();
-  MemoryAccessObservation access{};
+  RoutedMemoryIssue access{};
   access.route = MemoryRoute::GLOBAL;
   access.decoded_space = DecodedMemorySpace::FLAT;
   access.request_lane_mask = kExec;
@@ -6809,7 +6807,7 @@ TEST(RaceDetectorPluginTest, DualOffsetAccessValidatesSecondLdsRange) {
     first_state->per_lane_addr[0] = 16;
     TestMemoryInstruction first_access(std::move(first_state));
     f.plugin_group_->onAmdgpuBeforeExecuteInstruction(first->pc, first_access, *first);
-    f.plugin_group_->onAmdgpuMemoryAccessRouted({}, first_access, *first);
+    f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, first_access, *first);
 
     auto dual_state = std::make_unique<VectorMemState>(LOCAL_MEM);
     dual_state->elem_size = sizeof(uint32_t);
@@ -6825,7 +6823,7 @@ TEST(RaceDetectorPluginTest, DualOffsetAccessValidatesSecondLdsRange) {
     dual_state->ds2_per_lane_addr[0] = 16;
     TestMemoryInstruction dual_access(std::move(dual_state));
     f.plugin_group_->onAmdgpuBeforeExecuteInstruction(second->pc, dual_access, *second);
-    f.plugin_group_->onAmdgpuMemoryAccessRouted({}, dual_access, *second);
+    f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, dual_access, *second);
 
     return sink.str().find("RACE ") != std::string::npos;
   };
@@ -6881,7 +6879,7 @@ TEST(RaceDetectorPluginTest, DualOffsetIntervalsPreserveUnionAndInstructionLifet
       for (uint64_t pc : {0x1000, 0x2000}) {
         wave->pc = pc;
         fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(pc, instruction, *wave);
-        fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, instruction, *wave);
+        fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, instruction, *wave);
       }
 
       auto *state = static_cast<RaceWavefrontState *>(wave->plugin_state(plugin_ptr->slot_index()));
@@ -6959,7 +6957,7 @@ TEST(RaceDetectorPluginTest, LdsIntervalsRejectAddressesOutsideSignedIndexRange)
     memory->per_lane_addr[0] = address;
     TestMemoryInstruction load(std::move(memory));
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave->pc, load, *wave);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, load, *wave);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, load, *wave);
 
     ASSERT_EQ(events.totalAllocated(), event.value + 1);
     EXPECT_TRUE(events.ldsIntervals(event).empty());
@@ -7013,7 +7011,7 @@ TEST(RaceDetectorPluginTest, StridedLdsLoadReportsOnlyTheStoreALaneTouches) {
       TestMemoryInstruction store(std::move(state));
       writer->pc += 8;
       fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(writer->pc, store, *writer);
-      fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, store, *writer);
+      fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, store, *writer);
     };
     store_at(kStride * kRacingLane - kStride / 2);
     if (include_racing_store) {
@@ -7034,7 +7032,7 @@ TEST(RaceDetectorPluginTest, StridedLdsLoadReportsOnlyTheStoreALaneTouches) {
     }
     TestMemoryInstruction load(std::move(state));
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(reader->pc, load, *reader);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, load, *reader);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, load, *reader);
 
     const std::string output = sink.str();
     const std::string::size_type race = output.find("RACE ");
@@ -7089,7 +7087,7 @@ TEST(RaceDetectorPluginTest, LocalMemoryUsesEffectiveIssueMask) {
   const auto *state = load->data_as<VectorMemState>();
   ASSERT_NE(state, nullptr);
   ASSERT_EQ(state->exec_mask, 0xFFFF'FFFFu);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, *load, *wf);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, *load, *wf);
 
   auto *plugin_state =
       static_cast<RaceWavefrontState *>(wf->plugin_state(plugin_ptr->slot_index()));
@@ -7134,7 +7132,7 @@ TEST(RaceDetectorPluginTest, MixedCounterClassesUseUnorderedEventOrdering) {
                              {{WaitCounterType::VMCNT, MemoryCompletionClass::VMEM},
                               {WaitCounterType::LGKMCNT, MemoryCompletionClass::LDS}});
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, load, *wf);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, load, *wf);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, load, *wf);
 
   auto *plugin_state =
       static_cast<RaceWavefrontState *>(wf->plugin_state(plugin_ptr->slot_index()));
@@ -7281,7 +7279,7 @@ TEST(RaceDetectorPluginTest, LdsRoutedFlatStoreDwordx2TracksTrailingDword) {
       state->per_lane_addr[0] = reader->lds_base() + sizeof(uint32_t);
       TestMemoryInstruction load(std::move(state));
       f.plugin_group_->onAmdgpuBeforeExecuteInstruction(reader->pc, load, *reader);
-      f.plugin_group_->onAmdgpuMemoryAccessRouted({}, load, *reader);
+      f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, load, *reader);
     };
 
     if (flat_store_first) {
@@ -7353,7 +7351,7 @@ TEST(RaceDetectorPluginTest, MixedFlatChecksAndRecordsOnlySharedLaneIntervals) {
             state->wait_counter_type = WaitCounterType::DSCNT;
             TestMemoryInstruction inst(std::move(state));
             f.plugin_group_->onAmdgpuBeforeExecuteInstruction(ds_wave->pc, inst, *ds_wave);
-            f.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, *ds_wave);
+            f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, inst, *ds_wave);
           };
           if (!flat_first) {
             route_ds();
@@ -7551,7 +7549,7 @@ TEST(RaceDetectorPluginTest, MixedFlatAtLdsBackingEndTracksExecutedElements) {
     probe->wait_counter_type = WaitCounterType::DSCNT;
     TestMemoryInstruction probe_inst(std::move(probe));
     f.plugin_group_->onAmdgpuBeforeExecuteInstruction(probe_wave->pc, probe_inst, *probe_wave);
-    f.plugin_group_->onAmdgpuMemoryAccessRouted({}, probe_inst, *probe_wave);
+    f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, probe_inst, *probe_wave);
     EXPECT_EQ(sink.str().find("RACE ") != std::string::npos, !dds);
   }
 }
@@ -8076,7 +8074,7 @@ TEST(RaceDetectorPluginTest, Rdna4PartialLoadWaitRetiresOnlyOldestOrderedEvent) 
     ASSERT_NE(load, nullptr);
     f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, *load, *wf);
     EXPECT_TRUE(cu->execute_instruction(load.get(), *wf).succeeded());
-    f.plugin_group_->onAmdgpuMemoryAccessRouted({}, *load, *wf);
+    f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, *load, *wf);
   }
 
   execute_wait(*f.plugin_group_, *wf, 0xbfc00001u); // s_wait_loadcnt 1.
@@ -8133,7 +8131,7 @@ TEST(RaceDetectorPluginTest, Rdna4GenericFlatPartialWaitRetiresOldestEvent) {
 
     f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, *load, *wf);
     EXPECT_TRUE(cu->execute_instruction(load.get(), *wf).succeeded());
-    f.plugin_group_->onAmdgpuMemoryAccessRouted({}, *load, *wf);
+    f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, *load, *wf);
   }
 
   auto *plugin_state =
@@ -8201,7 +8199,7 @@ TEST(RaceDetectorPluginTest, Rdna4GenericFlatStoreRequiresBothCounterWaits) {
 
     f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, *store, *wf);
     EXPECT_TRUE(cu->execute_instruction(store.get(), *wf).succeeded());
-    f.plugin_group_->onAmdgpuMemoryAccessRouted({}, *store, *wf);
+    f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, *store, *wf);
 
     auto *plugin_state =
         static_cast<RaceWavefrontState *>(wf->plugin_state(plugin_ptr->slot_index()));
@@ -8683,7 +8681,7 @@ TEST(RaceDetectorPluginTest, ScalarLoadToTtmpHonorsSplitKmcntWait) {
   state->wait_counter_type = WaitCounterType::KMCNT;
   TestMemoryInstruction load(std::move(state));
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, load, *wf);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, load, *wf);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, load, *wf);
 
   execute_wait(*f.plugin_group_, *wf, 0xbfc70000u); // s_wait_kmcnt 0.
   static_cast<void>(RegisterAccess(*wf).read_ttmp(0));
@@ -10258,13 +10256,11 @@ TEST(RaceDetectorPluginTest, FlatLoadWaitMakesOnlyTheCorrespondingLanesReady) {
           data->dst_reg_base = wf->vgpr_alloc().base + 8;
           data->flat_local_lane_mask = local_route ? 0 : shared_lanes;
           std::array<uint64_t, 64> original_addresses{};
-          std::array<uint64_t, 64> effective_addresses{};
           for (uint32_t lane = 0; lane < 2; ++lane) {
             original_addresses[lane] =
                 (shared_lanes & (uint64_t{1} << lane) ? shared_base + 0x40 : 0x1000) + lane * 4;
-            effective_addresses[lane] =
+            data->per_lane_addr[lane] =
                 (shared_lanes & (uint64_t{1} << lane) ? wf->lds_base() + 0x40 : 0x1000) + lane * 4;
-            data->per_lane_addr[lane] = effective_addresses[lane];
           }
           for (unsigned lane = 0; lane < 2; ++lane) {
             cu->write_vgpr(wf->vgpr_alloc().base, lane, original_addresses[lane]);
@@ -10272,19 +10268,14 @@ TEST(RaceDetectorPluginTest, FlatLoadWaitMakesOnlyTheCorrespondingLanesReady) {
           }
           cu->track_memory_wait(*load, *wf);
           load->set_data(std::move(data));
-          MemoryAccessObservation access;
+          RoutedMemoryIssue access;
           access.route = local_route ? MemoryRoute::LOCAL : MemoryRoute::GLOBAL;
           access.decoded_space = DecodedMemorySpace::FLAT;
-          access.request_lane_mask = access.active_lane_mask = access.valid_lane_mask = 3;
+          access.request_lane_mask = 3;
           access.flat_local_lane_mask = shared_lanes;
-          access.wavefront_size = wave_size;
           access.normalized_to_local = local_route;
-          access.addresses = {effective_addresses.data(), wave_size};
-          if (shared_lanes != 0) {
-            access.pre_routing_addresses = {original_addresses.data(), wave_size};
-          }
           f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, *load, *wf);
-          f.plugin_group_->onAmdgpuMemoryAccessRouted(access, *load, *wf);
+          f.plugin_group_->onAmdgpuRoutedMemoryIssue(access, *load, *wf);
           auto &core = wf->ensure_memory_wait_scoreboard();
           core.bind(0x200, wf, &ComputeUnitCore::report_memory_wait);
 
@@ -12557,10 +12548,10 @@ TEST(RaceDetectorPluginTest, Gfx950FlatEmptyPortionDoesNotOrderAnOlderResult) {
       TestMemoryInstruction flat(std::move(state),
                                  {{WaitCounterType::VMCNT, MemoryCompletionClass::UNORDERED},
                                   {WaitCounterType::LGKMCNT, MemoryCompletionClass::UNORDERED}});
-      MemoryAccessObservation access;
+      RoutedMemoryIssue access;
       access.route = lds ? MemoryRoute::LOCAL : MemoryRoute::GLOBAL;
       access.decoded_space = DecodedMemorySpace::FLAT;
-      access.request_lane_mask = access.active_lane_mask = 1;
+      access.request_lane_mask = 1;
       access.flat_local_lane_mask = lds ? 1 : 0;
 
       const auto apply_wait = [&](uint8_t vmcnt, uint8_t lgkmcnt) {
@@ -12568,7 +12559,7 @@ TEST(RaceDetectorPluginTest, Gfx950FlatEmptyPortionDoesNotOrderAnOlderResult) {
       };
       for (int i = 0; i < flat_count; ++i) {
         f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, flat, *wf);
-        f.plugin_group_->onAmdgpuMemoryAccessRouted(access, flat, *wf);
+        f.plugin_group_->onAmdgpuRoutedMemoryIssue(access, flat, *wf);
         apply_wait(lds ? 63 : 0, lds ? 0 : 15);
       }
       EXPECT_TRUE(race.hasPendingCounter(empty_counter));
@@ -12677,7 +12668,7 @@ TEST(RaceDetectorPluginTest, NamedLgkmcntWaitRetiresSplitScalarEvent) {
   state->wait_counter_type = WaitCounterType::KMCNT;
   TestMemoryInstruction load(std::move(state));
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, load, *wf);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, load, *wf);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, load, *wf);
 
   execute_wait(*f.plugin_group_, *wf, 0xbdfc0000u); // s_waitcnt_lgkmcnt null, 0.
   static_cast<void>(RegisterAccess(*wf).read_ttmp(0));
@@ -12966,7 +12957,7 @@ TEST(RaceDetectorPluginOutputTest, KeepsProducerBytesAfterWaitAndTraceOverwrite)
   const auto expected_store = store.value()->disassemble();
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(producer->pc, *store.value(), *producer);
   ASSERT_TRUE(f.cu()->execute_instruction(store.value().get(), *producer).succeeded());
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, *store.value(), *producer);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, *store.value(), *producer);
   store.value().reset();
   auto *state = static_cast<RaceWavefrontState *>(producer->plugin_state(plugin->slot_index()));
   ASSERT_EQ(state->race_state->getWaveMemoryEvents().size(), 1u);
@@ -12986,7 +12977,7 @@ TEST(RaceDetectorPluginOutputTest, KeepsProducerBytesAfterWaitAndTraceOverwrite)
   ASSERT_TRUE(read.succeeded());
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(consumer->pc, *read.value(), *consumer);
   ASSERT_TRUE(f.cu()->execute_instruction(read.value().get(), *consumer).succeeded());
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, *read.value(), *consumer);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, *read.value(), *consumer);
   EXPECT_NE(sink.str().find("0x1000  " + expected_store), std::string::npos) << sink.str();
   EXPECT_NE(sink.str().find("0x3000  ds_read_b32 v8, v0"), std::string::npos) << sink.str();
   EXPECT_NE(sink.str().find("; <-- wave 0"), std::string::npos);
@@ -13449,7 +13440,7 @@ TEST(RaceDetectorPluginOutputTest, LdsWriteExplainsPendingAndCompletedOtherWaveR
     ASSERT_TRUE(read.succeeded());
     f.plugin_group_->onAmdgpuBeforeExecuteInstruction(reader->pc, *read.value(), *reader);
     ASSERT_TRUE(f.cu()->execute_instruction(read.value().get(), *reader).succeeded());
-    f.plugin_group_->onAmdgpuMemoryAccessRouted({}, *read.value(), *reader);
+    f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, *read.value(), *reader);
     if (complete) {
       execute_wait(*f.plugin_group_, *reader, legacy_wait_word(rocjitsu::IsaFamily::Cdna4, 63, 0));
     }
@@ -13458,7 +13449,7 @@ TEST(RaceDetectorPluginOutputTest, LdsWriteExplainsPendingAndCompletedOtherWaveR
     ASSERT_TRUE(write.succeeded());
     f.plugin_group_->onAmdgpuBeforeExecuteInstruction(writer->pc, *write.value(), *writer);
     ASSERT_TRUE(f.cu()->execute_instruction(write.value().get(), *writer).succeeded());
-    f.plugin_group_->onAmdgpuMemoryAccessRouted({}, *write.value(), *writer);
+    f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, *write.value(), *writer);
     const std::string report = sink.str();
     EXPECT_NE(report.find("type=LDS access=write reg=0 wave=1 lane=0"), std::string::npos)
         << report;
@@ -13838,7 +13829,7 @@ TEST(RaceDetectorPluginTest, DroppedAsyncLdsLaneDoesNotCreateLowAddressRace) {
   TestMemoryInstruction dropped_inst(
       std::move(dropped), {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_LOAD}});
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(writer->pc, dropped_inst, *writer);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, dropped_inst, *writer);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, dropped_inst, *writer);
 
   auto read = std::make_unique<VectorMemState>(LOCAL_MEM);
   read->elem_size = 4;
@@ -13852,7 +13843,7 @@ TEST(RaceDetectorPluginTest, DroppedAsyncLdsLaneDoesNotCreateLowAddressRace) {
   read->wait_counter_type = WaitCounterType::DSCNT;
   TestMemoryInstruction read_inst(std::move(read));
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(reader->pc, read_inst, *reader);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, read_inst, *reader);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, read_inst, *reader);
 
   EXPECT_EQ(sink.str().find("RACE "), std::string::npos);
 }
@@ -13894,7 +13885,7 @@ TEST(RaceDetectorPluginTest, RejectedAsyncGlobalLaneDoesNotCreateLdsRace) {
   TestMemoryInstruction dropped_inst(
       std::move(dropped), {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_LOAD}});
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(writer->pc, dropped_inst, *writer);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, dropped_inst, *writer);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, dropped_inst, *writer);
 
   auto read = std::make_unique<VectorMemState>(LOCAL_MEM);
   read->elem_size = 4;
@@ -13908,7 +13899,7 @@ TEST(RaceDetectorPluginTest, RejectedAsyncGlobalLaneDoesNotCreateLdsRace) {
   read->wait_counter_type = WaitCounterType::DSCNT;
   TestMemoryInstruction read_inst(std::move(read));
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(reader->pc, read_inst, *reader);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, read_inst, *reader);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, read_inst, *reader);
 
   EXPECT_EQ(sink.str().find("RACE "), std::string::npos);
 }
@@ -13949,7 +13940,7 @@ TEST_P(IgnoredGlobalMemoryRaceTest, DoesNotCreateCounterEvent) {
   ignored->wait_counter_type = WaitCounterType::LOADCNT;
   TestMemoryInstruction ignored_inst(std::move(ignored));
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, ignored_inst, *wf);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, ignored_inst, *wf);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, ignored_inst, *wf);
 
   auto &race =
       *static_cast<RaceWavefrontState *>(wf->plugin_state(plugin_ptr->slot_index()))->race_state;
@@ -13989,7 +13980,7 @@ TEST_P(IgnoredGlobalMemoryRaceTest, DoesNotConsumeLoadcntOrderingSlot) {
   load->dst_reg_base = wf->vgpr_alloc().base + kDestinationVgpr;
   TestMemoryInstruction load_inst(std::move(load));
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, load_inst, *wf);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, load_inst, *wf);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, load_inst, *wf);
 
   auto ignored = std::make_unique<VectorMemState>(GLOBAL_MEM);
   ignored->elem_size = 4;
@@ -14002,7 +13993,7 @@ TEST_P(IgnoredGlobalMemoryRaceTest, DoesNotConsumeLoadcntOrderingSlot) {
   ignored->wf_size = wf->wf_size();
   TestMemoryInstruction ignored_inst(std::move(ignored));
   f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, ignored_inst, *wf);
-  f.plugin_group_->onAmdgpuMemoryAccessRouted({}, ignored_inst, *wf);
+  f.plugin_group_->onAmdgpuRoutedMemoryIssue({}, ignored_inst, *wf);
 
   execute_wait(*f.plugin_group_, *wf, 0xbfc00001u); // s_wait_loadcnt 1.
 
@@ -14093,7 +14084,7 @@ private:
     auto &inst = *instructions_.emplace_back(std::move(decoded.value()));
     f_.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, inst, wave);
     ASSERT_TRUE(f_.cu()->execute_instruction(&inst, wave).succeeded());
-    f_.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, wave);
+    f_.plugin_group_->onAmdgpuRoutedMemoryIssue({}, inst, wave);
   }
 
   PluginFixture f_;
@@ -14588,7 +14579,7 @@ TEST(RaceDetectorPluginTest, DecodedDirectLdsLoadsDetectConflictingWaveStores) {
       state->per_lane_addr[0] = store_address;
       TestMemoryInstruction store(std::move(state));
       fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(writer->pc, store, *writer);
-      fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, store, *writer);
+      fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, store, *writer);
       const uint32_t word = 0xce100006;
       auto decoder = Decoder::create(cu->arch());
       std::unique_ptr<Instruction> load(decode_valid(*decoder, &word));
