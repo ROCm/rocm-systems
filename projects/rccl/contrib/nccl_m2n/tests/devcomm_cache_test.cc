@@ -215,6 +215,9 @@ TEST_F(DevCommCacheTest, StagingPoolCapsEntriesPerGpu) {
 // An explicit channel size gives Host-RMA PIPE a non-adaptive pool, so its capacity must not come from the
 // first call: a plan with more edge colors than that capacity fails and a smaller one runs, in either order.
 TEST_F(DevCommCacheTest, HostRmaChannelSizePoolIgnoresCallOrder) {
+  if (getenv("NCCL_RESHARD_STAGING_NUM_CHANNELS") != nullptr) {
+    GTEST_SKIP() << "NCCL_RESHARD_STAGING_NUM_CHANNELS is set";
+  }
   const ReshardCopyAlgorithm savedCopy = gReshardCopyAlgorithm;
   const ReshardPipeNetMode savedNetMode = gReshardPipeNetMode;
   const char* savedSize = getenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE");
