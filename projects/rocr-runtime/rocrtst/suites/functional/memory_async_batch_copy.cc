@@ -651,7 +651,9 @@ void MemoryAsyncBatchCopy::BroadcastTest() {
   for (const size_t size : sizes) {
     for (const uint32_t n : counts) {
       Resources res;
-      const size_t stride = (size + kPage - 1) & ~(kPage - 1);
+      // One extra page after rounding keeps a poisoned tail of at least a page
+      // for whole-page sizes, so the tail check always covers some bytes.
+      const size_t stride = ((size + kPage - 1) & ~(kPage - 1)) + kPage;
       const size_t total = n * stride;
       uint8_t* h_src = static_cast<uint8_t*>(AllocHost(res, c, size));
       if (!h_src) return;
