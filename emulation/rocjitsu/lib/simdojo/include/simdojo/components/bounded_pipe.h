@@ -8,6 +8,7 @@
 
 #include "simdojo/components/issue_queue.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <deque>
@@ -97,6 +98,27 @@ public:
 
   /// @brief Whether no accepted request is queued or in flight.
   bool empty() const { return queue_.empty() && in_flight_.empty(); }
+
+  /// @brief The first cycle after @p cycle whose tick() does anything, or
+  /// UINT64_MAX when the pipe is empty.
+  /// @details Every tick() before it neither admits nor completes a request,
+  /// so an owner whose tick of @p cycle has run may skip to it. A queued
+  /// request is admitted on the next tick.
+  /// @code
+  ///   queued request          -> cycle + 1
+  ///   only in flight          -> max(cycle + 1, oldest one's completion cycle)
+  ///   empty                   -> UINT64_MAX
+  /// @endcode
+  uint64_t next_event_cycle(uint64_t cycle) const {
+    if (!queue_.empty()) {
+      return cycle + 1;
+    }
+    if (in_flight_.empty()) {
+      return UINT64_MAX;
+    }
+    return std::max(cycle + 1, in_flight_.next_ready_cycle());
+  }
+
   /// @brief Cycles from admission to completion.
   uint32_t latency() const { return latency_; }
   /// @brief Requests the queue holds, reserved ones included.
