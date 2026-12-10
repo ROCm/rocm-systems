@@ -1222,6 +1222,7 @@ if(BUILD_TESTS)
       WarpSpeedMPITests.cpp
       ImplicitLaunchOrderMPITests.cpp
       CommMPITests.cpp
+      AllReduceBiasForwardingMPITests.cpp
       PatForcedMPITests.cpp
       BootstrapTlsMPITests.cpp
       BootstrapStrayPeerMPITests.cpp
@@ -1315,7 +1316,8 @@ if(BUILD_TESTS)
 
     list(APPEND RCCL_TEST_EXECUTABLES rccl-UnitTestsMPI)
 
-    # Recorder profiler plugin for ProfilerKernelChMPITests and PatForcedMPITests. Unlike
+    # Recorder profiler plugin for ProfilerKernelChMPITests, PatForcedMPITests and
+    # AllReduceBiasForwardingMPITests. Unlike
     # rccl-test-profiler-stub it is a working profiler: it records what RCCL
     # delivers so the test can check it. It builds against the standalone headers
     # an external plugin ships with rather than RCCL's own, and it lands and
