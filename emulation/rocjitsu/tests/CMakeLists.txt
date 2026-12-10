@@ -4869,7 +4869,10 @@ if(HSA_RUNTIME64)
     endforeach()
     message(STATUS "HSA init test enabled (found ${HSA_RUNTIME64})")
 
-    add_executable(hsa_signal_wait_watchdog_test hsa_signal_wait_watchdog_test.cpp)
+    add_executable(
+        hsa_signal_wait_watchdog_test
+        hsa_signal_wait_watchdog_test.cpp
+    )
     target_link_libraries(
         hsa_signal_wait_watchdog_test
         PRIVATE rocm_runtime::runtime_headers ${HSA_RUNTIME64} GTest::gtest_main
