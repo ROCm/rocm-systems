@@ -48,7 +48,7 @@ UNIT_ALIASES = {
     "Gbps": "GB/s",
     "GFLOPs": "GFLOP/s",
     "GIOPs": "GIOP/s",
-    "(Req + $normUnit)": "(Requests + $normUnit)",
+    "Req": "Requests",
     "Instr/cycle": "Instructions per Cycle",
     "Waves/cycle": "Wavefronts per Cycle",
     "Cycles/wave": "Cycles per Wavefront",
@@ -78,6 +78,7 @@ ARCH_CEILINGS_WITHOUT_METRIC = {
 SHARED_FORMULA_IDS = {
     "compute.mfma_flops_mxf8": "compute.mfma_flops_f8",
     "compute.wmma_flops_mxfp8": "compute.wmma_flops_fp8",
+    "spi.compute_wave_dispatches": "wave.dispatched_wavefronts",
 }
 # Ids that may hold the formula of another id on another arch (id -> that id).
 SPLIT_FORMULA_IDS = {}

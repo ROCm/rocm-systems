@@ -3,9 +3,7 @@
 
 """Unit tests for Triton backend discovery and launch wrappers."""
 
-import importlib
 import inspect
-import sys
 import types
 from pathlib import Path
 from typing import List
@@ -15,27 +13,33 @@ from ml_api_tracing.inject_roctx.backends import triton as triton_backend
 from ml_api_tracing.marker_format import compose_marker
 
 
-def test_triton_backend_skips_when_triton_missing(monkeypatch, find_spec_without):
-    real_find_spec = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util,
-        "find_spec",
-        find_spec_without("triton", real_find_spec),
-    )
+def scale_kernel(x_ptr, n, BLOCK_SIZE=256):
+    """Stand-in kernel whose signature the launch tests bind to."""
 
+
+def flag_kernel(scale, flag):
+    """Stand-in kernel with scalar parameters only."""
+
+
+class WithoutRun:
+    """Stand-in launch class without a run entry point."""
+
+
+def test_triton_backend_skips_when_triton_missing(monkeypatch):
+    monkeypatch.setattr(triton_backend, "triton", None)
     warnings: List[tuple] = []
     monkeypatch.setattr(
         triton_backend, "console_warning", lambda *a: warnings.append(a)
     )
 
-    triton_backend.TritonBackend().install()
+    triton_backend.install()
     assert any(
         "Triton is not installed" in str(args[1]) for args in warnings if len(args) > 1
     )
 
 
 def test_triton_backend_wraps_compiled_kernel_run(monkeypatch):
-    """CompiledKernel.run() is wrapped in preference to __call__."""
+    """CompiledKernel.run is wrapped."""
     pushes: List[tuple] = []
     monkeypatch.setattr(
         marker_ranges,
@@ -43,7 +47,7 @@ def test_triton_backend_wraps_compiled_kernel_run(monkeypatch):
         lambda marker, ctx, backend="", args="n/a": pushes.append((marker, backend)),
     )
     monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
-    monkeypatch.setattr(triton_backend._CoreState, "jit_function", None)
+    monkeypatch.setattr(triton_backend, "JITFunction", WithoutRun)
 
     class FakeCompiledKernel:
         name = "rk"
@@ -51,9 +55,7 @@ def test_triton_backend_wraps_compiled_kernel_run(monkeypatch):
         def run(self, *a, **kw):
             return "ran"
 
-    monkeypatch.setattr(
-        triton_backend._CoreState, "compiled_kernel", FakeCompiledKernel
-    )
+    monkeypatch.setattr(triton_backend, "CompiledKernel", FakeCompiledKernel)
     triton_backend.patch_triton_launcher()
 
     assert FakeCompiledKernel().run() == "ran"
@@ -69,7 +71,7 @@ def test_triton_backend_wraps_jitfunction_run(monkeypatch):
         lambda marker, ctx, backend="", args="n/a": pushes.append(marker),
     )
     monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
-    monkeypatch.setattr(triton_backend._CoreState, "compiled_kernel", None)
+    monkeypatch.setattr(triton_backend, "CompiledKernel", WithoutRun)
 
     class FakeJIT:
         def __init__(self):
@@ -78,7 +80,7 @@ def test_triton_backend_wraps_jitfunction_run(monkeypatch):
         def run(self, *a, **kw):
             return "launched"
 
-    monkeypatch.setattr(triton_backend._CoreState, "jit_function", FakeJIT)
+    monkeypatch.setattr(triton_backend, "JITFunction", FakeJIT)
     triton_backend.patch_triton_launcher()
 
     assert FakeJIT().run() == "launched"
@@ -91,36 +93,29 @@ def test_triton_wrappers_pass_launch_keywords_named_like_wrapper_parameters(
     """Launch keywords named like the wrapper parameters reach the kernel intact."""
     monkeypatch.setattr(marker_ranges, "push_scope", lambda *a, **kw: None)
     monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
-    monkeypatch.setattr(triton_backend._CoreState, "jit_function", None)
     received = {}
+
+    class FakeJIT:
+        def run(self, *args, **kwargs):
+            received["method"] = (args, kwargs)
 
     class FakeCompiledKernel:
         name = "keywords"
 
-        def run(self, *args, **kwargs):
-            received["method"] = (args, kwargs)
-
         @property
-        def launcher(self):
+        def run(self):
             def launch(*args, **kwargs):
                 received["launcher"] = (args, kwargs)
 
             return launch
 
-    monkeypatch.setattr(
-        triton_backend._CoreState, "compiled_kernel", FakeCompiledKernel
-    )
+    monkeypatch.setattr(triton_backend, "JITFunction", FakeJIT)
+    monkeypatch.setattr(triton_backend, "CompiledKernel", FakeCompiledKernel)
     triton_backend.patch_triton_launcher()
-    assert triton_backend._wrap_launch(FakeCompiledKernel, "launcher", True)
-    keywords = {
-        "instance": 1,
-        "is_compiled": 2,
-        "original": 3,
-        "call": 4,
-    }
+    keywords = {"kernel": 1, "marker_prefix": 2, "launch_args": 3, "launch": 4}
 
-    FakeCompiledKernel().run(7, **keywords)
-    FakeCompiledKernel().launcher(8, **keywords)
+    FakeJIT().run(7, **keywords)
+    FakeCompiledKernel().run(8, **keywords)
 
     assert received["method"] == ((7,), keywords)
     assert received["launcher"] == ((8,), keywords)
@@ -142,8 +137,8 @@ def test_triton_backend_patch_is_idempotent(monkeypatch):
         def run(self, *a, **kw):
             return "ran"
 
-    monkeypatch.setattr(triton_backend._CoreState, "compiled_kernel", None)
-    monkeypatch.setattr(triton_backend._CoreState, "jit_function", FakeJIT)
+    monkeypatch.setattr(triton_backend, "CompiledKernel", WithoutRun)
+    monkeypatch.setattr(triton_backend, "JITFunction", FakeJIT)
 
     triton_backend.patch_triton_launcher()
     wrapped_once = FakeJIT.__dict__["run"]
@@ -158,43 +153,19 @@ def test_triton_backend_patch_is_idempotent(monkeypatch):
 
 def test_triton_backend_registers_framework_root(monkeypatch):
     """install() registers triton's package directory as a framework root."""
-    monkeypatch.setattr(triton_backend, "_resolve_triton", lambda: True)
-    monkeypatch.setattr(
-        triton_backend.marker_ranges, "ensure_python_tier", lambda: True
-    )
     monkeypatch.setattr(triton_backend, "patch_triton_launcher", lambda: None)
-
-    fake_triton = types.ModuleType("triton")
-    fake_triton.__file__ = "/opt/fake/triton/__init__.py"
-    monkeypatch.setitem(sys.modules, "triton", fake_triton)
+    fake_triton = types.SimpleNamespace(
+        __version__="3.9.0", __file__="/opt/fake/triton/__init__.py"
+    )
+    monkeypatch.setattr(triton_backend, "triton", fake_triton)
 
     roots: List[str] = []
     monkeypatch.setattr(
         triton_backend.marker_ranges, "add_framework_root", lambda p: roots.append(p)
     )
 
-    triton_backend.TritonBackend().install()
+    triton_backend.install()
     assert roots == ["/opt/fake/triton"]
-
-
-def test_triton_backend_skips_when_python_tier_unavailable(monkeypatch):
-    monkeypatch.setattr(triton_backend, "_resolve_triton", lambda: True)
-    monkeypatch.setattr(
-        triton_backend.marker_ranges, "ensure_python_tier", lambda: False
-    )
-
-    patched: List[bool] = []
-    monkeypatch.setattr(
-        triton_backend, "patch_triton_launcher", lambda: patched.append(True)
-    )
-    warnings: List[tuple] = []
-    monkeypatch.setattr(
-        triton_backend, "console_warning", lambda *a: warnings.append(a)
-    )
-
-    triton_backend.TritonBackend().install()
-    assert patched == []
-    assert any("ROCTX bindings not found" in str(a[1]) for a in warnings if len(a) > 1)
 
 
 def test_extract_kernel_name_prefers_attr_then_meta_then_fn():
@@ -224,8 +195,11 @@ def test_launcher_marker_attributes_actual_recording_frames_to_user(monkeypatch)
     caller_line = inspect.currentframe().f_lineno + 1
     value = triton_backend._run_with_marker(
         types.SimpleNamespace(name="kernel"),
-        True,
+        "triton.CompiledKernel",
+        lambda kernel, call_args, call_kwargs: "n/a",
         lambda: "launched",
+        (),
+        {},
     )
     assert value == "launched"
     assert markers == [
@@ -238,126 +212,49 @@ def test_launcher_marker_attributes_actual_recording_frames_to_user(monkeypatch)
     assert pops == ["pop"]
 
 
-def test_format_triton_args_jit_ignores_extra_trailing_positionals():
-    kernel = types.SimpleNamespace(params=["x_ptr", "n_elements"])
+def test_jit_launch_args_fills_defaults_and_skips_launch_options():
+    kernel = types.SimpleNamespace(signature=inspect.signature(scale_kernel))
     tensor = types.SimpleNamespace(shape=(8,), dtype="float32")
-    blob = triton_backend._format_triton_args(
-        kernel,
-        False,
-        (tensor, 8, 256),
-        {},
+    args = triton_backend._jit_launch_args(
+        kernel, (tensor, 8), {"grid": (8,), "num_warps": 4}
     )
-    assert blob == "(x_ptr=float32[8], n_elements=8)"
+    assert args == "(x_ptr=float32[8], n=8, BLOCK_SIZE=256)"
 
 
-def test_format_triton_args_compiled_reads_names_from_src_fn():
-    tensor = types.SimpleNamespace(shape=(8,), dtype="float32")
+def test_jit_launch_args_keyword_wins_over_default():
+    kernel = types.SimpleNamespace(signature=inspect.signature(scale_kernel))
+    args = triton_backend._jit_launch_args(kernel, (), {"BLOCK_SIZE": 128})
+    assert args == "(BLOCK_SIZE=128)"
+
+
+def test_jit_launch_args_renders_constexpr_value():
+    kernel = types.SimpleNamespace(signature=inspect.signature(scale_kernel))
+    constexpr = types.SimpleNamespace(value=64)
+    args = triton_backend._jit_launch_args(kernel, (), {"BLOCK_SIZE": constexpr})
+    assert args == "(BLOCK_SIZE=64)"
+
+
+def test_jit_launch_args_renders_float_and_bool():
+    kernel = types.SimpleNamespace(signature=inspect.signature(flag_kernel))
+    args = triton_backend._jit_launch_args(kernel, (0.5, True), {})
+    assert args == "(scale=0.5, flag=True)"
+
+
+def test_compiled_launch_args_skips_launcher_values():
     kernel = types.SimpleNamespace(
         src=types.SimpleNamespace(
-            fn=types.SimpleNamespace(arg_names=["x_ptr", "n_elements"])
+            fn=types.SimpleNamespace(signature=inspect.signature(scale_kernel))
         )
     )
-    blob = triton_backend._format_triton_args(
-        kernel,
-        True,
-        (1, 1, 1, None, None, None, None, None, None, tensor, 8),
-        {},
-    )
-    assert blob == "(x_ptr=float32[8], n_elements=8)"
-
-
-def test_format_triton_args_uses_arg_names_when_params_empty():
-    tensor = types.SimpleNamespace(shape=(2,), dtype="float32")
-    blob = triton_backend._format_triton_args(
-        types.SimpleNamespace(params=(), arg_names=["x_ptr"]),
-        False,
-        (tensor,),
-        {},
-    )
-    assert blob == "(x_ptr=float32[2])"
-
-
-def test_format_triton_args_without_names_is_n_a():
-    blob = triton_backend._format_triton_args(
-        types.SimpleNamespace(),
-        False,
-        (object(), 1024),
-        {"grid": (8,)},
-    )
-    assert blob == "n/a"
-
-
-def test_format_triton_args_exception_is_n_a():
-    class Boom:
-        @property
-        def params(self):
-            raise RuntimeError("cannot walk params")
-
-        arg_names = []
-
-    blob = triton_backend._format_triton_args(
-        Boom(),
-        False,
-        (1,),
-        {},
-    )
-    assert blob == "n/a"
-
-
-def test_format_triton_args_renders_float_and_bool():
-    blob = triton_backend._format_triton_args(
-        types.SimpleNamespace(params=["scale", "flag"]),
-        False,
-        (0.5, True),
-        {},
-    )
-    assert blob == "(scale=0.5, flag=True)"
-
-
-def test_format_triton_args_uses_omitted_signature_default():
     tensor = types.SimpleNamespace(shape=(8,), dtype="float32")
-    kernel = types.SimpleNamespace(
-        params=[
-            types.SimpleNamespace(name="x_ptr"),
-            types.SimpleNamespace(name="BLOCK_SIZE", default=256),
-        ]
+    launcher_values = (1, 1, 1, None, None, None, None, None, None)
+    args = triton_backend._compiled_launch_args(
+        kernel, (*launcher_values, tensor, 8, 256), {}
     )
-    blob = triton_backend._format_triton_args(kernel, False, (tensor,), {})
-    assert blob == "(x_ptr=float32[8], BLOCK_SIZE=256)"
+    assert args == "(x_ptr=float32[8], n=8, BLOCK_SIZE=256)"
 
 
-def test_format_triton_args_renders_constexpr_default():
-    kernel = types.SimpleNamespace(
-        params=[
-            types.SimpleNamespace(
-                name="BLOCK_SIZE",
-                default=types.SimpleNamespace(value=256),
-            )
-        ]
-    )
-    blob = triton_backend._format_triton_args(kernel, False, (), {})
-    assert blob == "(BLOCK_SIZE=256)"
-
-
-def test_format_triton_args_skips_parameter_empty_default():
-    kernel = types.SimpleNamespace(
-        params=[
-            types.SimpleNamespace(name="n", default=inspect.Parameter.empty),
-        ]
-    )
-    blob = triton_backend._format_triton_args(kernel, False, (), {})
-    assert blob == "n/a"
-
-
-def test_format_triton_args_explicit_keyword_wins_over_default():
-    kernel = types.SimpleNamespace(
-        params=[types.SimpleNamespace(name="BLOCK_SIZE", default=256)]
-    )
-    blob = triton_backend._format_triton_args(kernel, False, (), {"BLOCK_SIZE": 128})
-    assert blob == "(BLOCK_SIZE=128)"
-
-
-def test_triton_wrap_records_kernel_operand_on_marker(monkeypatch):
+def test_run_with_marker_records_n_a_when_launch_args_fail(monkeypatch):
     recorded = []
     monkeypatch.setattr(
         marker_ranges,
@@ -365,29 +262,45 @@ def test_triton_wrap_records_kernel_operand_on_marker(monkeypatch):
         lambda marker, ctx, backend="", args="n/a": recorded.append(args),
     )
     monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
-    monkeypatch.setattr(triton_backend._CoreState, "compiled_kernel", None)
+
+    value = triton_backend._run_with_marker(
+        types.SimpleNamespace(name="kernel"),
+        "triton.JITFunction",
+        triton_backend._jit_launch_args,
+        lambda: "launched",
+        (),
+        {},
+    )
+
+    assert value == "launched"
+    assert recorded == ["n/a"]
+
+
+def test_triton_wrap_records_kernel_arguments_on_marker(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(
+        marker_ranges,
+        "push_scope",
+        lambda marker, ctx, backend="", args="n/a": recorded.append(args),
+    )
+    monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
+    monkeypatch.setattr(triton_backend, "CompiledKernel", WithoutRun)
 
     class FakeJIT:
-        def __init__(self):
-            self.params = [
-                types.SimpleNamespace(name="x_ptr"),
-                types.SimpleNamespace(name="n_elements"),
-                types.SimpleNamespace(name="BLOCK_SIZE"),
-            ]
+        signature = inspect.signature(scale_kernel)
 
         def run(self, *a, **kw):
             return "launched"
 
-    monkeypatch.setattr(triton_backend._CoreState, "jit_function", FakeJIT)
+    monkeypatch.setattr(triton_backend, "JITFunction", FakeJIT)
     triton_backend.patch_triton_launcher()
 
     tensor = types.SimpleNamespace(shape=(2, 4), dtype="float32")
-    assert FakeJIT().run(tensor, 8, grid=(8,), BLOCK_SIZE=256) == "launched"
-    assert recorded
-    assert recorded[0] == "(x_ptr=float32[2x4], n_elements=8, BLOCK_SIZE=256)"
+    assert FakeJIT().run(tensor, 8, grid=(8,), warmup=False) == "launched"
+    assert recorded == ["(x_ptr=float32[2x4], n=8, BLOCK_SIZE=256)"]
 
 
-def test_triton_wrap_records_compiled_kernel_operands_from_src_fn(monkeypatch):
+def test_triton_wrap_records_compiled_kernel_arguments(monkeypatch):
     recorded = []
     monkeypatch.setattr(
         marker_ranges,
@@ -395,14 +308,14 @@ def test_triton_wrap_records_compiled_kernel_operands_from_src_fn(monkeypatch):
         lambda marker, ctx, backend="", args="n/a": recorded.append((marker, args)),
     )
     monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
-    monkeypatch.setattr(triton_backend._CoreState, "jit_function", None)
+    monkeypatch.setattr(triton_backend, "JITFunction", WithoutRun)
 
     class FakeCompiledKernel:
         name = "rk"
 
         def __init__(self):
             self.src = types.SimpleNamespace(
-                fn=types.SimpleNamespace(arg_names=["x_ptr", "n_elements"])
+                fn=types.SimpleNamespace(signature=inspect.signature(scale_kernel))
             )
 
         @property
@@ -412,15 +325,12 @@ def test_triton_wrap_records_compiled_kernel_operands_from_src_fn(monkeypatch):
 
             return launch
 
-    monkeypatch.setattr(
-        triton_backend._CoreState, "compiled_kernel", FakeCompiledKernel
-    )
+    monkeypatch.setattr(triton_backend, "CompiledKernel", FakeCompiledKernel)
     triton_backend.patch_triton_launcher()
 
     tensor = types.SimpleNamespace(shape=(2, 4), dtype="float32")
-    prefix = (1, 1, 1, None, None, None, None, None, None)
-    assert FakeCompiledKernel().run(*prefix, tensor, 8) == "ran"
-    assert recorded
-    marker, args = recorded[0]
-    assert marker == "triton.CompiledKernel.rk"
-    assert args == "(x_ptr=float32[2x4], n_elements=8)"
+    launcher_values = (1, 1, 1, None, None, None, None, None, None)
+    assert FakeCompiledKernel().run(*launcher_values, tensor, 8, 128) == "ran"
+    assert recorded == [
+        ("triton.CompiledKernel.rk", "(x_ptr=float32[2x4], n=8, BLOCK_SIZE=128)")
+    ]

@@ -174,11 +174,7 @@ class OmniAnalyze_Base:
         args = self.get_args()
 
         for arch_config in self._arch_configs.values():
-            build_metric_value_string(
-                arch_config.dfs,
-                arch_config.dfs_type,
-                args.normal_unit,
-            )
+            build_metric_value_string(arch_config.dfs, arch_config.dfs_type)
         # Error checking for multiple runs and multiple kernel filters
         if args.gpu_kernel and (len(args.path) != len(args.gpu_kernel)):
             if len(args.gpu_kernel) == 1:

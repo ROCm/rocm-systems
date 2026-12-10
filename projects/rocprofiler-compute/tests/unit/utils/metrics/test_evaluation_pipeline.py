@@ -482,7 +482,7 @@ class TestEvaluationPipeline:
         )
 
     def test_create_sys_vars_skips_absent_optional_fields(self):
-        """Absent optional fields are omitted; num_xcd defaults to 1 for RDNA."""
+        """Absent optional fields are omitted."""
         sys_info = pd.Series({
             key: value
             for key, value in self.sys_info_fields.items()
@@ -491,7 +491,7 @@ class TestEvaluationPipeline:
         result = create_sys_vars(sys_info)
         assert "ammolite__num_memory_channels" not in result
         assert "ammolite__num_gl1c" not in result
-        assert result["ammolite__num_xcd"] == 1
+        assert "ammolite__num_xcd" not in result
 
     def test_create_sys_vars_includes_num_gl1c_when_present(self):
         """num_gl1c is mapped when the RDNA sysinfo column is present."""

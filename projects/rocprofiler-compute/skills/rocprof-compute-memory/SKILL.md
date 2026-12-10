@@ -178,9 +178,3 @@ rocprof-compute analyze --path ./workloads/<name>/<gpu_model> -k <kernel_id>
 Report the guidance the tool produced rather than substituting your own numbers.
 
 On any other architecture, use the Memory Chart path above.
-
-## 5. Normalization
-
-For a bandwidth question, `-n per_second` is meaningful and `per_cycle` is not.
-`-n` applies to the entire report, so switch it only when the user is asking
-about bandwidth alone. Leave it at `per_kernel` for a mixed report.

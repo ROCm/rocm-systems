@@ -42,7 +42,6 @@ from utils.logger import (
     setup_file_handler,
     setup_logging_priority,
 )
-from utils.metrics.expression import update_normal_unit_string
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.specs import (
     MachineSpecs,
@@ -408,12 +407,7 @@ class RocProfCompute:
         """Map the block, table and metric ids of arch's views to (name, unit,
         description)."""
         library = self._arch_metric_library(arch)
-        details = metric_details(load_views(arch), library.metrics, sys_info)
-        # Converted here: utils.metrics.expression imports utils_common.
-        return {
-            metric_id: (name, update_normal_unit_string(unit, "per_normUnit"), text)
-            for metric_id, (name, unit, text) in details.items()
-        }
+        return metric_details(load_views(arch), library.metrics, sys_info)
 
     def _arch_metric_library(self, arch: str) -> MetricLibrary:
         """Return the metric library of arch. An arch without one is unsupported."""
