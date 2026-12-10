@@ -17,7 +17,6 @@
 #include <type_traits>
 
 namespace {
-
 // Check the inherited two-operation model; finite default-mode arithmetic has
 // an ordinary volatile multiply/add reference, deliberately preventing FMA.
 template <int Lanes, bool Legacy, typename Call> void check(Call call) {
@@ -90,7 +89,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[1][0] = 0x3e800000;
       r.v[2][0] = 0x3e000000;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, Mask(1),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1),
                      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C, r.v + 3, &a, &b,
                      &c, nullptr),
                 RJ_ARITH_SUCCESS);
@@ -99,7 +98,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
     for (bool preserve_nan : {false, true}) {
       auto r = input;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                          (preserve_nan ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0),
                      Mask(1) << 4, RJ_ARITH_ALU_CLAMP, r.v + 3, &a, &b, &c, nullptr),
                 RJ_ARITH_SUCCESS);
@@ -113,8 +112,8 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[1][0] = 0x3f800000;
       r.v[2][0] = 0;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                         (uint64_t(rounding) << 24),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                         RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                      Mask(1), RJ_ARITH_ALU_OMOD_2, r.v + 3, &a, &b, &c, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], rounding == 0 ? 0x7f800000U : 0x7f7fffffU);
@@ -125,8 +124,8 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[0][0] = r.v[1][0] = 0x3f800001;
       r.v[2][0] = 0xbf800000;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | (uint64_t(rounding) << 24), Mask(1),
-                     0, r.v + 3, &a, &b, &c, nullptr),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24),
+                     Mask(1), 0, r.v + 3, &a, &b, &c, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], rounding == 1 ? 0x34c00000U : 0x34800000U);
     }
@@ -137,7 +136,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[1][0] = 0x3f7fffffU;
       r.v[2][0] = 0;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                          (negative ? RJ_ARITH_FP_ROUND_DOWN : RJ_ARITH_FP_ROUND_UP),
                      Mask(1), 0, r.v + 3, &a, &b, &c, nullptr),
                 RJ_ARITH_SUCCESS);
@@ -152,7 +151,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[1][0] = 0x3f800000;
       r.v[2][0] = 0;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | mode, Mask(1),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | mode, Mask(1),
                      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_OMOD_2, r.v + 3, &a, &b, &c, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], mode == RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS ? 0x3f800000U : 0x3f000000U);
@@ -167,7 +166,6 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       },
       supported);
 }
-
 } // namespace
 
 TEST(MadF32W32, Arithmetic) { check<32, false>(rj_arith_v_mad_f32_w32); }
@@ -176,7 +174,6 @@ TEST(MadLegacyF32W32, Arithmetic) { check<32, true>(rj_arith_v_mad_legacy_f32_w3
 TEST(MadLegacyF32W64, Arithmetic) { check<64, true>(rj_arith_v_mad_legacy_f32_w64); }
 
 namespace {
-
 // Provenance: captured on AMD Radeon RX 5700 XT (gfx1010 / RDNA1), corpora
 // hw2-gfx1010 (IEEE=1), hw2-gfx1010-ieee0 (IEEE=0), and gfx1010-sdwa/hw3a,
 // across v_mac_f32, v_mac_legacy_f32, v_mad_f32, v_mad_legacy_f32,
@@ -313,8 +310,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
     // RX 5700 XT, 2026-12-03 probe4_rdna1_mad_interp.hip / out4_gfx1010.txt,
     // Probe 4A: 24-bit unbounded-exponent rounding rescues this tiny product
     // under RNE/RU, but not RD/RTZ. Guest denormals are preserved here.
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    {
       for (int rounding = 0; rounding < 4; ++rounding) {
         for (bool ieee : {false, true}) {
           auto r = input;
@@ -326,7 +322,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
           r.v[2][Lanes - 1] = 0x40490fdbU;
           const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
           const Mask mask = Mask(1) | (Mask(1) << (Lanes - 1));
-          ASSERT_EQ(call(cpu | semantics | (uint64_t(rounding) << 24) |
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (uint64_t(rounding) << 24) |
                              (ieee ? RJ_ARITH_FP_IEEE_MODE : 0),
                          mask, 0, r.v + 3, &a, &b, &c, nullptr),
                     RJ_ARITH_SUCCESS);
@@ -453,13 +449,12 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
   const uint64_t supported = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
                              RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
                              RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
-  expect_invalid_flags(
+  expect_alu_invalid_flags<!Legacy>(
       [&](uint64_t flags, uint64_t modifiers) {
         return call(flags, Mask(0), modifiers, nullptr, nullptr, nullptr, nullptr, nullptr);
       },
       supported);
 }
-
 } // namespace
 
 TEST(MadF32W32Gfx1010, HardwareRules) { check_gfx1010<32, false>(rj_arith_v_mad_f32_w32_gfx1010); }
@@ -469,4 +464,53 @@ TEST(MadLegacyF32W32Gfx1010, HardwareRules) {
 }
 TEST(MadLegacyF32W64Gfx1010, HardwareRules) {
   check_gfx1010<64, true>(rj_arith_v_mad_legacy_f32_w64_gfx1010);
+}
+
+namespace {
+template <int Lanes, typename Op> void check_routed_mac(Op op) {
+  using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
+  constexpr unsigned last = Lanes - 1;
+  constexpr Mask exec = Mask(1) << last;
+  constexpr uint64_t shift = RJ_ARITH_DPP16 | (0x111ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
+                             RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (unsigned route : {0u, 1u, 2u}) {
+        for (bool missing : {false, true}) {
+          uint32_t a[Lanes]{}, b[Lanes]{}, output[Lanes]{};
+          a[last - 1] = 0x3f800001;
+          b[last] = 0x3f7ffffe;
+          a[last] = 0x7f800123;
+          output[last] = route == 2 ? 0xbf800000 : 0x7f800456;
+          output[last - 1] = 0xdeadbeef;
+          const uint32_t *src = a, *rhs = b, *acc = output;
+          uint32_t *dst = output, sticky = 0x42;
+          const uint64_t mods = shift | (route == 1   ? RJ_ARITH_DPP_BOUND_CTRL
+                                         : route == 2 ? RJ_ARITH_DPP_FI
+                                                      : 0);
+          ASSERT_EQ(op(cpu | semantics | RJ_ARITH_FP_IEEE_MODE, exec, mods, &dst, &src, &rhs, &acc,
+                       missing ? nullptr : &sticky),
+                    RJ_ARITH_SUCCESS);
+          for (uint64_t invalid : {shift | RJ_ARITH_ALU_NEG_C, shift | RJ_ARITH_ALU_OMOD_2,
+                                   uint64_t(RJ_ARITH_DPP8) | RJ_ARITH_ALU_NEG_A}) {
+            const uint32_t saved = output[last];
+            EXPECT_EQ(op(cpu | semantics, exec, invalid, &dst, &src, &rhs, &acc, &sticky),
+                      RJ_ARITH_ERROR_INVALID_FLAGS);
+            EXPECT_EQ(output[last], saved);
+          }
+          // BC=0 suppresses the write. BC=1 injects zero and quiets the old accumulator.
+          // FI=1 reads the inactive multiplier; rounding its product before adding -1 gives zero.
+          EXPECT_EQ(output[last], route == 0 ? 0x7f800456u : route == 1 ? 0x7fc00456u : 0u);
+          EXPECT_EQ(output[last - 1], 0xdeadbeefu);
+          EXPECT_EQ(sticky, 0x42u);
+        }
+      }
+    }
+  }
+}
+} // namespace
+
+TEST(MadF32Gfx1010, RoutedMacUsesOriginalAccumulatorAndPreservesStatus) {
+  check_routed_mac<32>(rj_arith_v_mad_f32_w32_gfx1010);
+  check_routed_mac<64>(rj_arith_v_mad_f32_w64_gfx1010);
 }

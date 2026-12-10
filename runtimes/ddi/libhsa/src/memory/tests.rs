@@ -8,6 +8,44 @@ use super::*;
 use crate::platform::{AisOperation, ais_transfer};
 
 #[test]
+fn uncached_signal_batches_preserve_placement_and_flush_policy() {
+    assert_eq!(
+        SignalBatchPool::System.allocation(AMD_SIGNAL_UNCACHED),
+        (0, MemoryKind::System, false)
+    );
+    for extended in [false, true] {
+        let pool = SignalBatchPool::Device {
+            index: 2,
+            extended,
+            flush: true,
+        };
+        let (index, kind, flush) = pool.allocation(AMD_SIGNAL_UNCACHED | AMD_SIGNAL_AMD_GPU_ONLY);
+        assert_eq!(index, 2);
+        assert!(flush);
+        assert_eq!(
+            kind,
+            MemoryKind::DeviceLocal {
+                host_visible: true,
+                coherent: true,
+                extended_coherent: false,
+                uncached: true,
+                contiguous: false,
+            }
+        );
+        assert_eq!(
+            pool.allocation(0).1,
+            MemoryKind::DeviceLocal {
+                host_visible: true,
+                coherent: extended,
+                extended_coherent: extended,
+                uncached: false,
+                contiguous: false,
+            }
+        );
+    }
+}
+
+#[test]
 /// Verifies that execute access permission matches the native bitmask.
 fn execute_access_permission_matches_the_native_bitmask() {
     assert_eq!(ACCESS_PERMISSION_EX, DeviceAccess::EXECUTE.bits());
@@ -49,6 +87,110 @@ fn completed_memory_workers_are_reaped_without_joining_active_work() {
     stop.store(true, Ordering::Release);
     state.join_workers();
     assert!(state.workers.is_empty());
+}
+
+#[test]
+fn copy_workers_reuse_a_full_wave_and_allow_independent_overflow() {
+    let mut state = MemoryState::new(Arc::new(crate::session::SessionHealth::new()));
+    let stop_workers = AtomicBool::new(false);
+    let timeout = Duration::from_secs(5);
+    // Hold every job until the whole wave has started. Each must run on
+    // a distinct worker, regardless of when the OS schedules the threads.
+    let start_wave = |state: &mut MemoryState| {
+        let mut ids = std::collections::HashSet::new();
+        let mut releases = Vec::new();
+        for _ in 0..MAX_RETAINED_COPY_WORKERS {
+            let (started, worker) = mpsc::channel();
+            let (release, wait) = mpsc::channel();
+            state
+                .submit_copy(
+                    Box::new(move || {
+                        started.send(thread::current().id()).unwrap();
+                        wait.recv_timeout(timeout).unwrap();
+                    }),
+                    &stop_workers,
+                )
+                .unwrap();
+            assert!(ids.insert(worker.recv_timeout(timeout).unwrap()));
+            releases.push(release);
+        }
+        (ids, releases)
+    };
+
+    let (first, releases) = start_wave(&mut state);
+    assert_eq!(state.copy_senders.len(), MAX_RETAINED_COPY_WORKERS);
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    let start = std::time::Instant::now();
+    while !state
+        .copy_senders
+        .iter()
+        .all(|s| s.idle.load(Ordering::Acquire))
+    {
+        assert!(start.elapsed() < timeout);
+        thread::yield_now();
+    }
+
+    let (second, releases) = start_wave(&mut state);
+    assert_eq!(second, first);
+    // Every retained worker now depends on this submission. An overflow
+    // worker must be able to release all of them, including the displaced one.
+    let (started, overflow) = mpsc::channel();
+    state
+        .submit_copy(
+            Box::new(move || {
+                started.send(thread::current().id()).unwrap();
+                for release in releases {
+                    release.send(()).unwrap();
+                }
+            }),
+            &stop_workers,
+        )
+        .unwrap();
+    assert!(!first.contains(&overflow.recv_timeout(timeout).unwrap()));
+    assert_eq!(state.copy_senders.len(), MAX_RETAINED_COPY_WORKERS);
+
+    let workers = state.take_workers();
+    assert!(state.copy_senders.is_empty());
+    assert_eq!(workers.len(), MAX_RETAINED_COPY_WORKERS + 1);
+    for worker in workers {
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn disconnect_drains_the_accepted_copy_exactly_once() {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let sender = CopySender {
+        idle: Arc::new(AtomicBool::new(true)),
+        sender,
+    };
+    let (done, result) = mpsc::channel();
+    assert!(
+        sender
+            .handoff(Box::new(move || done.send(()).unwrap()))
+            .is_ok()
+    );
+    assert!(sender.handoff(Box::new(|| {})).is_err());
+    drop(sender);
+    let job = next_copy(&receiver).unwrap();
+    job();
+    result.try_recv().unwrap();
+    assert!(next_copy(&receiver).is_none());
+}
+
+#[test]
+fn late_cleanup_copy_exits_without_another_shutdown_notification() {
+    let mut state = MemoryState::new(Arc::new(crate::session::SessionHealth::new()));
+    let stopped = AtomicBool::new(true);
+    let (tx, rx) = mpsc::channel();
+    state
+        .submit_copy(Box::new(move || tx.send(()).unwrap()), &stopped)
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(state.copy_senders.is_empty());
+    state.workers.pop().unwrap().join().unwrap();
 }
 
 #[test]
@@ -474,9 +616,9 @@ fn ais_transfer_preserves_offsets_partial_reads_and_status()
                 AisOperation::Write,
             )
         },
-        ERROR
+        INVALID_ARGUMENT
     );
-    assert_eq!((copied, status), (0, -9));
+    assert_eq!((copied, status), (0, -libc::EBADF));
     drop(file);
     std::fs::remove_file(path)?;
     Ok(())
@@ -867,6 +1009,34 @@ fn gpu_pool_handle_classes_are_stable() {
 }
 
 #[test]
+fn allocation_limits_distinguish_regions_from_aggregate_pools() {
+    const PAGE: usize = 4096;
+    // Two unequal CPU banks share the AMD limit. A legacy allocation must
+    // fit entirely in its selected region after rounding to whole pages.
+    let banks = [2 * PAGE + 1, 3 * PAGE];
+    let aggregate = 5 * PAGE;
+    for (bank, pages) in banks.into_iter().zip([2, 3]) {
+        assert_eq!(
+            AllocationApi::Region.system_maximum(bank, aggregate, PAGE),
+            pages * PAGE
+        );
+        assert_eq!(
+            AllocationApi::Pool.system_maximum(bank, aggregate, PAGE),
+            aggregate
+        );
+    }
+    let lds = 64 * 1024;
+    assert_eq!(
+        AllocationApi::Region.gpu_maximum(GpuPoolKind::Group, lds, PAGE),
+        lds
+    );
+    assert_eq!(
+        AllocationApi::Pool.gpu_maximum(GpuPoolKind::Group, lds, PAGE),
+        0
+    );
+}
+
+#[test]
 /// Verifies that agent pool access matches `ROCr` relationships.
 fn agent_pool_access_matches_rocr_relationships() {
     assert_eq!(
@@ -1012,12 +1182,51 @@ fn imported_vmem_pointer_info_preserves_automatic_copy_routing() {
             hsa_signal_create(1, 0, std::ptr::null(), &raw mut completion),
             SUCCESS
         );
+        let automatic = HsaAgent { handle: 0 };
+        for (dst, src) in [(automatic, automatic), (gpu, automatic), (automatic, gpu)] {
+            assert_eq!(
+                hsa_amd_memory_async_copy(
+                    destination,
+                    dst,
+                    source,
+                    src,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    completion
+                ),
+                SUCCESS
+            );
+        }
+        let mut engines = 0;
+        if hsa_amd_memory_copy_engine_status(gpu, gpu, &raw mut engines) == SUCCESS {
+            assert_ne!(engines, 0);
+            assert_eq!(
+                hsa_amd_memory_async_copy_on_engine(
+                    destination,
+                    automatic,
+                    source,
+                    automatic,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    completion,
+                    engines & engines.wrapping_neg(),
+                    true
+                ),
+                SUCCESS
+            );
+        }
+        assert_eq!(
+            crate::api::signal::atomic::hsa_signal_load_scacquire(completion),
+            1
+        );
         assert_eq!(
             hsa_amd_memory_async_copy(
                 destination,
-                HsaAgent { handle: 0 },
+                automatic,
                 source,
-                HsaAgent { handle: 0 },
+                automatic,
                 size,
                 0,
                 std::ptr::null(),
@@ -1071,6 +1280,421 @@ fn imported_vmem_pointer_info_preserves_automatic_copy_routing() {
         for handle in [source_handle, imported, original] {
             assert_eq!(hsa_amd_vmem_handle_release(handle), SUCCESS);
         }
+    }
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
+}
+
+#[test]
+fn vmem_flags_preserve_the_full_abi_width_and_local_cache_policy() {
+    use super::virtual_memory::vmem_options;
+    use rocddi::memory::device::VirtualMemoryOptions;
+
+    for memory_type in 0..=1 {
+        for bits in 0_u32..16 {
+            let result = vmem_options(memory_type, u64::from(bits));
+            if bits & 2 != 0 {
+                assert_eq!(result, Err(INVALID_ALLOCATION));
+                continue;
+            }
+            let pcie = bits & 1 != 0;
+            let executable = bits & 4 != 0;
+            let uncached = bits & 8 != 0;
+            assert_eq!(
+                result,
+                Ok((
+                    bits,
+                    VirtualMemoryOptions {
+                        pinned: memory_type == 1,
+                        uncached,
+                        executable,
+                    }
+                ))
+            );
+            for pool in [
+                GpuPoolKind::Coarse,
+                GpuPoolKind::Fine,
+                GpuPoolKind::ExtendedFine,
+            ] {
+                assert_eq!(
+                    gpu_pool_memory_kind(pool, false, bits),
+                    MemoryKind::DeviceLocal {
+                        host_visible: false,
+                        coherent: pool != GpuPoolKind::Coarse || pcie || uncached,
+                        extended_coherent: pool == GpuPoolKind::ExtendedFine && !uncached,
+                        uncached,
+                        contiguous: false,
+                    }
+                );
+            }
+        }
+    }
+    for bit in 4..64 {
+        assert_eq!(vmem_options(0, (1_u64 << bit) | 2), Err(INVALID_ARGUMENT));
+    }
+    assert_eq!(vmem_options(2, 0), Err(INVALID_ARGUMENT));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+fn idle_pool_bytes_follow_the_owner_and_public_registration() {
+    use crate::api::memory::allocation::{hsa_amd_memory_pool_allocate, hsa_amd_memory_pool_free};
+    let pool = crate::agent::Agents::gpu_pool(0, GpuPoolKind::Coarse);
+    let snapshot = || {
+        let guard = lock().unwrap();
+        let state = &guard.as_ref().unwrap().memory_state;
+        [GPU_AGENT_BASE, GPU_AGENT_BASE + 1]
+            .map(|handle| state.reclaimable_vram(HsaAgent { handle }))
+    };
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    assert_eq!(snapshot(), [0, 0]);
+    let mut first = std::ptr::null_mut();
+    let mut second = std::ptr::null_mut();
+    // SAFETY: Both outputs are live through publication. Free each registration
+    // exactly once. No pointer is dereferenced after its registration ends.
+    unsafe {
+        assert_eq!(
+            hsa_amd_memory_pool_allocate(pool, 17, 0, &raw mut first),
+            SUCCESS
+        );
+        assert_eq!(hsa_amd_memory_pool_free(first), SUCCESS);
+        let idle = snapshot();
+        assert!(idle[0] >= 4096);
+        assert_eq!(idle[1], 0);
+        assert_eq!(
+            hsa_amd_memory_pool_allocate(pool, 31, 0, &raw mut second),
+            SUCCESS
+        );
+        assert_eq!(first, second);
+        assert_eq!(snapshot(), [0, 0]);
+        assert_eq!(hsa_amd_memory_pool_free(second), SUCCESS);
+        assert_eq!(snapshot(), idle);
+    }
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+fn vmem_creation_flags_and_explicit_access_have_independent_lifetimes() {
+    let gpu = HsaAgent {
+        handle: GPU_AGENT_BASE,
+    };
+    let cpu = HsaAgent { handle: CPU_AGENT };
+    let size = 64 * 1024;
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    // SAFETY: Each output lives through its synchronous call. The reservation
+    // and backing remain live through unmap. No mapped bytes are dereferenced.
+    unsafe {
+        for pool in [
+            crate::agent::Agents::gpu_pool(0, GpuPoolKind::Coarse),
+            crate::agent::Agents::cpu_pool(0, CpuPoolKind::Fine),
+        ] {
+            let mut memory = HsaAmdVmemAllocHandle { handle: u64::MAX };
+            let mut address = std::ptr::dangling_mut::<c_void>();
+            assert_eq!(
+                hsa_amd_memory_pool_allocate(pool, size, ALLOC_CONTIGUOUS, &raw mut address),
+                INVALID_ALLOCATION
+            );
+            assert_eq!(address, std::ptr::dangling_mut());
+            assert_eq!(
+                hsa_amd_vmem_handle_create(
+                    pool,
+                    size,
+                    MEMORY_TYPE_NONE,
+                    u64::from(ALLOC_CONTIGUOUS),
+                    &raw mut memory
+                ),
+                INVALID_ALLOCATION
+            );
+            assert_eq!(memory.handle, u64::MAX);
+
+            let flags = u64::from(ALLOC_PCIE | ALLOC_EXECUTABLE);
+            assert_eq!(
+                hsa_amd_vmem_handle_create(pool, size, MEMORY_TYPE_NONE, flags, &raw mut memory),
+                SUCCESS
+            );
+            assert_eq!(
+                hsa_amd_vmem_address_reserve(&raw mut address, size, 0, 0),
+                SUCCESS
+            );
+            assert_eq!(hsa_amd_vmem_map(address, size, 0, memory, 0), SUCCESS);
+            assert_eq!(hsa_amd_vmem_handle_release(memory), SUCCESS);
+
+            let mut observed = u32::MAX;
+            assert_eq!(
+                hsa_amd_vmem_get_access(address, &raw mut observed, gpu),
+                INVALID_ALLOCATION
+            );
+            assert_eq!(observed, u32::MAX);
+            for (agent, permissions) in [
+                (gpu, ACCESS_PERMISSION_RW),
+                (cpu, ACCESS_PERMISSION_RO),
+                (cpu, ACCESS_PERMISSION_NONE),
+                (gpu, ACCESS_PERMISSION_NONE),
+                (gpu, ACCESS_PERMISSION_RW | ACCESS_PERMISSION_EX),
+            ] {
+                let grant = HsaAmdMemoryAccessDesc {
+                    permissions,
+                    agent_handle: agent,
+                };
+                assert_eq!(
+                    hsa_amd_vmem_set_access(address, size, &raw const grant, 1),
+                    SUCCESS
+                );
+                assert_eq!(
+                    hsa_amd_vmem_get_access(address, &raw mut observed, agent),
+                    SUCCESS
+                );
+                assert_eq!(observed, permissions);
+                if agent == cpu && permissions == ACCESS_PERMISSION_RO {
+                    let invalid = HsaAmdMemoryAccessDesc {
+                        permissions: ACCESS_PERMISSION_EX,
+                        agent_handle: cpu,
+                    };
+                    assert_eq!(
+                        hsa_amd_vmem_set_access(address, size, &raw const invalid, 1),
+                        INVALID_ARGUMENT
+                    );
+                    assert_eq!(
+                        hsa_amd_vmem_get_access(address, &raw mut observed, cpu),
+                        SUCCESS
+                    );
+                    assert_eq!(observed, ACCESS_PERMISSION_RO);
+                }
+            }
+            let mut info: HsaAmdPointerInfo = std::mem::zeroed();
+            info.size = size_of::<HsaAmdPointerInfo>() as u32;
+            assert_eq!(
+                hsa_amd_pointer_info(
+                    address,
+                    &raw mut info,
+                    None,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut()
+                ),
+                SUCCESS
+            );
+            assert_eq!(info.global_flags, POOL_FLAG_FINE);
+            assert!(info.host_base_address.is_null());
+            let expected = if cpu_pool(pool) {
+                POINTER_ALLOC_NONPAGED | POINTER_ALLOC_ATOMIC_FULL
+            } else {
+                POINTER_ALLOC_ATOMIC_PARTIAL
+            };
+            assert_eq!(info.alloc_flags, expected | POINTER_ALLOC_EXECUTABLE);
+            assert_eq!(hsa_amd_vmem_unmap(address, size), SUCCESS);
+            assert_eq!(hsa_amd_vmem_address_free(address, size), SUCCESS);
+        }
+    }
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
+}
+
+#[test]
+fn incomplete_device_revoke_withdraws_the_grant_and_keeps_the_retry_owner() {
+    // Model successful VA removal followed by a failed native handle release.
+    let mut access = VmemAccess {
+        permissions: ACCESS_PERMISSION_RW,
+        owner: VmemAccessOwner::Device(0_u32),
+    };
+    assert_eq!(access.reported_permissions(), Ok(ACCESS_PERMISSION_RW));
+    for expected in 0..2 {
+        assert!(
+            access
+                .revoke_device_with(|attempts| {
+                    assert_eq!(*attempts, expected);
+                    *attempts += 1;
+                    Err(rocddi::Error::Operation {
+                        kind: rocddi::ErrorKind::Busy,
+                        detail: "scripted handle release",
+                    })
+                })
+                .is_err()
+        );
+        // Copy routing sees no usable grant. Neither a repeated RW grant
+        // nor NONE can take the equality shortcut during pending cleanup.
+        assert_eq!(access.permissions, ACCESS_PERMISSION_NONE);
+        assert_eq!(access.reported_permissions(), Err(ERROR));
+    }
+    access
+        .revoke_device_with(|attempts| {
+            assert_eq!(*attempts, 2);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(access.reported_permissions(), Ok(ACCESS_PERMISSION_NONE));
+    assert!(matches!(access.owner, VmemAccessOwner::None));
+}
+
+#[test]
+fn incomplete_host_revoke_withdraws_all_shared_grants_until_retry_succeeds() {
+    let grant = |permissions| VmemAccess {
+        permissions,
+        owner: VmemAccessOwner::Host,
+    };
+    let mut access = HashMap::from([
+        (1, grant(ACCESS_PERMISSION_RO)),
+        (2, grant(ACCESS_PERMISSION_WO)),
+        (3, VmemAccess::none()),
+    ]);
+    let mut host = Some(0_u32);
+    for expected in 0..2 {
+        assert!(
+            revoke_host_with(&mut access, &mut host, |attempts| {
+                assert_eq!(*attempts, expected);
+                *attempts += 1;
+                Err(rocddi::Error::Operation {
+                    kind: rocddi::ErrorKind::Busy,
+                    detail: "scripted host reservation restoration",
+                })
+            })
+            .is_err()
+        );
+        assert_eq!(host, Some(expected + 1));
+        for agent in [1, 2] {
+            assert_eq!(access[&agent].permissions, ACCESS_PERMISSION_NONE);
+            assert_eq!(access[&agent].reported_permissions(), Err(ERROR));
+        }
+        assert_eq!(
+            access[&3].reported_permissions(),
+            Ok(ACCESS_PERMISSION_NONE)
+        );
+    }
+    revoke_host_with(&mut access, &mut host, |_| Ok(())).unwrap();
+    assert!(host.is_none());
+    for grant in access.values() {
+        assert_eq!(grant.reported_permissions(), Ok(ACCESS_PERMISSION_NONE));
+        assert!(matches!(grant.owner, VmemAccessOwner::None));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+fn imported_system_placement_does_not_invent_allocation_properties() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    let pool = crate::agent::Agents::cpu_pool(0, CpuPoolKind::Fine);
+    let size = 64 * 1024;
+    let mut original = HsaAmdVmemAllocHandle { handle: 0 };
+    let mut imported = HsaAmdVmemAllocHandle { handle: 0 };
+    let mut address = std::ptr::null_mut();
+    let mut fd = -1;
+    // SAFETY: Outputs are writable and the exported descriptor transfers to
+    // the test. Both handles and the reservation outlive the mapping.
+    unsafe {
+        assert_eq!(
+            hsa_amd_vmem_handle_create(
+                pool,
+                size,
+                MEMORY_TYPE_NONE,
+                u64::from(ALLOC_UNCACHED),
+                &raw mut original
+            ),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_amd_vmem_export_shareable_handle(&raw mut fd, original, 0),
+            SUCCESS
+        );
+        let descriptor = OwnedFd::from_raw_fd(fd);
+        assert_eq!(
+            hsa_amd_vmem_import_shareable_handle(fd, &raw mut imported),
+            SUCCESS
+        );
+        drop(descriptor);
+        assert_eq!(
+            hsa_amd_vmem_address_reserve(&raw mut address, size, 0, 0),
+            SUCCESS
+        );
+        assert_eq!(hsa_amd_vmem_map(address, size, 0, imported, 0), SUCCESS);
+        {
+            let guard = lock().unwrap();
+            let runtime = guard.as_ref().unwrap();
+            let placement = pointer_description(runtime, address as usize).unwrap();
+            assert_eq!(placement.global_flags, 0);
+            assert_eq!(placement.alloc_flags, 0);
+            let public = pointer_info_description(runtime, address as usize).unwrap();
+            assert_eq!(public.owner.handle, 0);
+            assert_eq!(public.global_flags, 0);
+            assert_eq!(public.alloc_flags, 0);
+        }
+        assert_eq!(hsa_amd_vmem_unmap(address, size), SUCCESS);
+        assert_eq!(hsa_amd_vmem_address_free(address, size), SUCCESS);
+        assert_eq!(hsa_amd_vmem_handle_release(imported), SUCCESS);
+        assert_eq!(hsa_amd_vmem_handle_release(original), SUCCESS);
+    }
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
+}
+
+#[test]
+#[ignore = "requires a GPU provider and isolated HSA session"]
+fn empty_cpu_bank_disables_only_the_region_while_another_bank_can_allocate() {
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    {
+        let mut guard = crate::lifecycle::lock().unwrap();
+        let runtime = guard.as_mut().unwrap();
+        assert!(!runtime.agents.gpus.is_empty());
+        let pool = crate::agent::Agents::cpu_pool(0, CpuPoolKind::Fine);
+        let page = runtime.agents.host_page_size;
+        let aggregate = runtime.agents.system_alloc_max_bytes;
+        assert!(aggregate >= page);
+
+        // Model a CPU with no local bank and memory on another node. Keep
+        // the topology change private to this locked interval.
+        let original = runtime.agents.cpus[0].memory_bytes;
+        for capacity in [0, page - 1, page] {
+            runtime.agents.cpus[0].memory_bytes = capacity;
+            for (api, maximum) in [
+                (
+                    AllocationApi::Region,
+                    if capacity < page { 0 } else { page },
+                ),
+                (AllocationApi::Pool, aggregate),
+            ] {
+                let mut allowed = maximum == 0;
+                // SAFETY: Each output matches its attribute and is writable.
+                unsafe {
+                    assert_eq!(
+                        pool::memory_pool_get_info(
+                            runtime,
+                            pool,
+                            POOL_INFO_RUNTIME_ALLOC_ALLOWED,
+                            (&raw mut allowed).cast(),
+                            api
+                        ),
+                        SUCCESS
+                    );
+                    assert_eq!(allowed, maximum >= page);
+                    for (attribute, expected) in [
+                        (POOL_INFO_ALLOC_MAX_SIZE, maximum),
+                        (
+                            POOL_INFO_RUNTIME_ALLOC_GRANULE,
+                            if allowed { page } else { 0 },
+                        ),
+                        (
+                            POOL_INFO_RUNTIME_ALLOC_ALIGNMENT,
+                            if allowed { page } else { 0 },
+                        ),
+                    ] {
+                        let mut actual = usize::MAX;
+                        assert_eq!(
+                            pool::memory_pool_get_info(
+                                runtime,
+                                pool,
+                                attribute,
+                                (&raw mut actual).cast(),
+                                api
+                            ),
+                            SUCCESS
+                        );
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+        runtime.agents.cpus[0].memory_bytes = original;
     }
     assert_eq!(crate::hsa_shut_down(), SUCCESS);
 }

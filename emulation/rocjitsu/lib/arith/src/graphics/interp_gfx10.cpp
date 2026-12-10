@@ -7,6 +7,7 @@
 #include "common/alu.h"
 #include "common/float_encoding.h"
 #include "common/validation.h"
+#include "fp/fma_exceptions.h"
 #include "fp/mixed_fma.h"
 #include "graphics/rounding.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -74,21 +75,36 @@ inline uint32_t unfused_mad_f32_gfx1010(uint32_t a, uint32_t b, uint32_t c, unsi
       double_bits(graphics_rounding::round_to_odd(sum)), false, rounding));
 }
 
+// Merge the scalar FMA causes of the active lanes.
+template <int Lanes>
+uint32_t fused_interp_causes(uint64_t flags, ExecMask<Lanes> exec, uint32_t mode, const uint32_t *a,
+                             const uint32_t *b, const uint32_t *c) {
+  uint32_t causes = 0;
+  while (exec) {
+    const unsigned lane = unsigned(__builtin_ctzll(uint64_t(exec)));
+    exec &= exec - 1;
+    causes |= fma_exceptions_f32(a[lane], b[lane], c[lane], flags, mode);
+  }
+  return causes;
+}
+
 // Evaluate a staged wave, preserving inactive lanes and arbitrary operand overlap.
-// Qualified entry points resolve Compatibility to mode 2 and reject mode 3;
-// unqualified entries remain loose-only until target captures are wired.
+// Gfx1010 FP32 P1/P2 accept mode 3 with unchanged status. Gfx1030 FP32 P1/P2 classify the
+// fused arithmetic before output scaling and merge causes across active lanes. Other qualified
+// entries reject mode 3; unqualified entries remain loose-only.
 template <Stage Op, int Lanes, bool Qualified, bool Unfused = false>
 int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
-                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
+                uint32_t *status = nullptr) {
+  constexpr bool fused_fp32 = Qualified && !Unfused && (Op == Stage::P1 || Op == Stage::P2);
   bool loose = false;
   if constexpr (Qualified) {
-    flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
     if (int error = validate_semantics(flags)) {
       return error;
     }
     loose = !is_exact(flags);
   } else {
-    loose = (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY;
+    loose = true;
     if (int error = loose_only(flags, false)) {
       return error;
     }
@@ -108,7 +124,8 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
   if ((flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) == RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if constexpr (Qualified) {
+  // gfx1010 FP32 P1/P2 preserve TRAPSTS in the retained Wave32 captures.
+  if constexpr (Qualified && !Unfused && !fused_fp32) {
     if (reports_fp_status(flags)) {
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
@@ -120,6 +137,18 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
+  }
+  unsigned causes = 0;
+  if constexpr (fused_fp32) {
+    if (reports_fp_status(flags)) {
+      if (!status) {
+        return RJ_ARITH_ERROR_INVALID_FLAGS;
+      }
+      if ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) &&
+          !(mode & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK))) {
+        causes = fused_interp_causes<Lanes>(flags, exec_mask, uint32_t(mode), a[0], b[0], c[0]);
+      }
+    }
   }
   const uint32_t mixed_mode = (uint32_t(mode) & ~(RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_HIGH_D)) |
                               (half ? RJ_ARITH_MIX_F16_A : 0) | (half_c ? RJ_ARITH_MIX_F16_C : 0) |
@@ -152,7 +181,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
   };
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   // Loose P2_F16 retains the inherited post-narrowing output flush.
-  uint64_t arithmetic_flags = flags;
+  uint64_t arithmetic_flags = without_fp_status(flags);
   if constexpr (half_out) {
     arithmetic_flags &= ~RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
@@ -162,13 +191,24 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
     // Share native nearest-even FMA; directed guest rounding retains the imported model.
     const bool native = loose && !(flags & RJ_ARITH_FP_ROUND_MASK);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (!prepared && (!Unfused || loose) && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if (!prepared && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       for (int base = 0; base < Lanes; base += 32) {
         if (native) {
           mixed_fma_loose_x86_64_v4(half_out ? MixedFma::Low : MixedFma::Float, true,
                                     arithmetic_flags, uint32_t(exec_mask >> base),
                                     half_out ? mixed_mode : mixed_mode & ~RJ_ARITH_ALU_CLAMP,
                                     result + base, a[0] + base, b[0] + base, c[0] + base);
+        } else if constexpr (Unfused) {
+          if (!loose) {
+            repair |= ExecMask<Lanes>(interp_gfx1010_unfused_x86_64_v4(
+                          arithmetic_flags, uint32_t(exec_mask >> base), uint32_t(mode),
+                          result + base, a[0] + base, b[0] + base, c[0] + base))
+                      << base;
+          } else {
+            mixed_fma_exact_x86_64_v4(MixedFma::Float, true, arithmetic_flags,
+                                      uint32_t(exec_mask >> base), mixed_mode & ~RJ_ARITH_ALU_CLAMP,
+                                      result + base, a[0] + base, b[0] + base, c[0] + base);
+          }
         } else {
           mixed_fma_exact_x86_64_v4(half_out ? MixedFma::Low : MixedFma::Float, true,
                                     arithmetic_flags, uint32_t(exec_mask >> base),
@@ -180,7 +220,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (!prepared && (!Unfused || loose) && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    if (!prepared && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       for (int base = 0; base < Lanes; base += 32) {
         if (native) {
           if constexpr (half_out) {
@@ -189,6 +229,22 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
                                      c[0] + base);
           } else {
             mixed_fma_float_guest_x86_64_v3(arithmetic_flags, uint32_t(exec_mask >> base),
+                                            mixed_mode & ~RJ_ARITH_ALU_CLAMP, result + base,
+                                            a[0] + base, b[0] + base, c[0] + base);
+          }
+        } else if constexpr (Unfused) {
+          if (!loose) {
+            repair |= ExecMask<Lanes>(interp_gfx1010_unfused_x86_64_v3(
+                          arithmetic_flags, uint32_t(exec_mask >> base), uint32_t(mode),
+                          result + base, a[0] + base, b[0] + base, c[0] + base))
+                      << base;
+          } else if (rounding) {
+            repair |= ExecMask<Lanes>(interp_gfx10_directed_x86_64_v3(
+                          arithmetic_flags, uint32_t(exec_mask >> base), mixed_mode, result + base,
+                          a[0] + base, b[0] + base, c[0] + base))
+                      << base;
+          } else {
+            mixed_fma_float_exact_x86_64_v3(true, arithmetic_flags, uint32_t(exec_mask >> base),
                                             mixed_mode & ~RJ_ARITH_ALU_CLAMP, result + base,
                                             a[0] + base, b[0] + base, c[0] + base);
           }
@@ -295,6 +351,11 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
       d[0][lane] = result[lane];
     }
   }
+  if constexpr (fused_fp32) {
+    if (causes) {
+      *status |= causes;
+    }
+  }
   return RJ_ARITH_SUCCESS;
 }
 } // namespace
@@ -383,32 +444,32 @@ int rj_arith_v_interp_p2_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_interp_p1_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c) {
-  return interpolate<Stage::P1, 32, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+                                         const uint32_t *const *c, uint32_t *status) {
+  return interpolate<Stage::P1, 32, true>(flags, exec_mask, instruction_flags, d, a, b, c, status);
 }
 
 // Evaluate gfx1030 fused INTERP_P1_F32 for the selected lanes.
 int rj_arith_v_interp_p1_f32_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c) {
-  return interpolate<Stage::P1, 64, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+                                         const uint32_t *const *c, uint32_t *status) {
+  return interpolate<Stage::P1, 64, true>(flags, exec_mask, instruction_flags, d, a, b, c, status);
 }
 
 // Evaluate gfx1030 fused INTERP_P2_F32 for the selected lanes.
 int rj_arith_v_interp_p2_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c) {
-  return interpolate<Stage::P2, 32, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+                                         const uint32_t *const *c, uint32_t *status) {
+  return interpolate<Stage::P2, 32, true>(flags, exec_mask, instruction_flags, d, a, b, c, status);
 }
 
 // Evaluate gfx1030 fused INTERP_P2_F32 for the selected lanes.
 int rj_arith_v_interp_p2_f32_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c) {
-  return interpolate<Stage::P2, 64, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+                                         const uint32_t *const *c, uint32_t *status) {
+  return interpolate<Stage::P2, 64, true>(flags, exec_mask, instruction_flags, d, a, b, c, status);
 }
 
 // Evaluate gfx10 INTERP_P1LL_F16 for the selected lanes.

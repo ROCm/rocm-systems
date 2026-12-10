@@ -482,7 +482,7 @@ TEST_F(DevrInitOnceTest, SymmetricDefaultStride_SizesFromLargestPeer) {
   EXPECT_EQ(comm->devrState.nLsaTeams, 1);
 }
 
-// Branch: WIN_STRIDE set positive, so -bigSize > 1 and the peer-scan is skipped
+// Branch: WIN_STRIDE set positive, so bigSize > 0 and the peer-scan is skipped
 // -- the configured stride is used instead of the largest peer's memory.
 TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
   comm->symmetricSupport = 1;
@@ -492,6 +492,32 @@ TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
 
   ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
   EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // already 4GB-aligned
+}
+
+// Branch: WIN_STRIDE below -1 is non-positive too, so bigSize comes from the largest peer.
+TEST_F(DevrInitOnceTest, SymmetricNegativeStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? -2 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
+}
+
+// Branch: WIN_STRIDE of 0 is non-positive, so bigSize comes from the largest peer, not a 0-byte stride.
+TEST_F(DevrInitOnceTest, SymmetricZeroStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? 0 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
 }
 
 // Branch: the granularity query fails, so CUCHECKGOTO unwinds via
@@ -637,6 +663,32 @@ TEST_F(DevrInitOnceTest, LsaDomain_LocalRanksUsesCopyOfLocalRankToRank) {
   EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 1}));
   EXPECT_EQ(devr->lsaDomainSelf, 1);
   EXPECT_EQ(devr->lsaDomainSize, 2);
+}
+
+// Interleaved nodes (rank r on node r % 2): the gcd LSA team is 1 rank, but the domain still covers both local ranks.
+TEST_F(DevrInitOnceTest, LsaDomain_InterleavedNodesDomainIsLocalRanksNotLsaTeam) {
+  comm->symmetricSupport = 1;
+  comm->nRanks = 4;
+  comm->rank = 2;
+  comm->localRanks = 2;
+  comm->localRank = 1;
+  rankToNode.assign({0, 1, 0, 1});
+  comm->rankToNode = rankToNode.data();
+  localRankToRank.assign({0, 2});
+  comm->localRankToRank = localRankToRank.data();
+  peers.assign(comm->nRanks, ncclPeerInfo{});
+  for (auto& p : peers) p.totalGlobalMem = 1u << 20;
+  comm->peerInfo = peers.data();
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  EXPECT_EQ(devr->lsaTeamSize, 1);
+  EXPECT_EQ(devr->lsaTeamSelf, 0);
+  ASSERT_EQ(devr->lsaDomainSize, 2);
+  EXPECT_EQ(devr->lsaDomainSelf, 1);
+  ASSERT_NE(devr->lsaDomainRankList, nullptr);
+  EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 2}));
+  EXPECT_EQ(devr->lsaTeamRankList, devr->lsaDomainRankList + 1);
 }
 
 // The cross-clique domain list's ncclCalloc fails: the error propagates and init is not marked done.
@@ -6414,7 +6466,7 @@ TEST_F(DevrWindowRegisterInGroupTest, NoSymmetricSupport_RoutesToNonSymHelper) {
   EXPECT_EQ(comm->devrState.winSorted[0].win->memory, nullptr);
 }
 
-// Default cuMemSupport is 0. The retain probe faults on ROCm 7.0.2.2, so
+// Default cuMemSupport is 0. The retain probe faults on ROCm 7.0.2.x, so
 // that guard has to keep g_hipMemRetainAllocationHandle from running. The
 // address-range hook only exists so a missing guard fails this assertion
 // instead of spinning on the zero-size default. Local cuMem stays on: a peer
@@ -6577,7 +6629,7 @@ TEST_F(DevrWindowRegisterInGroupTest, ProbeFailure_AllgathersBeforeReturning) {
   EXPECT_EQ(out, nullptr);
 }
 
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
 // An address range can report base 0; the IPC-capability query must then use userPtr, not address 0.
 TEST_F(DevrWindowRegisterInGroupTest, ProbeZeroBase_QueriesUserPtr) {
   comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
@@ -6611,7 +6663,7 @@ TEST_F(DevrWindowRegisterInGroupTest, ProbeZeroBase_QueriesUserPtr) {
 }
 #endif
 
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540) && NCCL_CUMEM_HOST_GATE
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION) && NCCL_CUMEM_HOST_GATE
 // The retain walk, not the first page, decides a mixed window. A device page
 // followed by a host page must still reject before cudaIpcGetMemHandle.
 TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenRejects) {
@@ -6662,8 +6714,8 @@ TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenReje
   EXPECT_EQ(gather.calls, 1);
   EXPECT_EQ(out, nullptr);
 }
-#elif !NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
-// 7.0.2.x cannot retain. The same mixed window is classified by MEMORY_TYPE
+#elif !NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
+// HIP without cuMem support cannot retain. The same mixed window is classified by MEMORY_TYPE
 // on each mapping, not by the first page alone.
 TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenRejects) {
   comm->nRanks = 2;

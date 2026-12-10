@@ -969,6 +969,7 @@ pub enum AmdsmiCardFormFactorT {
     AmdsmiCardFormFactorOam = 1,
     AmdsmiCardFormFactorCem = 2,
     AmdsmiCardFormFactorUnknown = 3,
+    AmdsmiCardFormFactorEam = 4,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

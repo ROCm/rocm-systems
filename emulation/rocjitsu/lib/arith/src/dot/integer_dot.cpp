@@ -15,7 +15,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Accumulate packed integer dot products for selected lanes with validated controls.
 template <int Bits, bool Unsigned>
 int dot(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t *const *d,
@@ -80,7 +79,6 @@ template <int Bits, bool Unsigned, bool FixedSigned, bool Accumulate, bool Ignor
           typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   const uint32_t known =
       Accumulate
           ? 0
@@ -119,7 +117,6 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *co
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Accumulate packed products, preserving inactive lanes; validation errors leave outputs unchanged.

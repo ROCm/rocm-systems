@@ -21,15 +21,86 @@
 
 namespace {
 using namespace rocjitsu::arith;
+
+template <auto Fn, typename Mask>
+int gfx1030_with_status(uint64_t flags, Mask mask, uint64_t mode, uint32_t *const *d,
+                        const uint32_t *const *a, const uint32_t *const *b,
+                        const uint32_t *const *c) {
+  uint32_t status = 0;
+  return Fn(flags, mask, mode, d, a, b, c, &status);
+}
+
+// RX 6800 XT, archived row 357. P2 underflows while its rounded result
+// remains subnormal. D aliases the slope in the highest active lane.
+TEST(Gfx10Interpolation, Gfx1030FusedUnderflowStatus) {
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    uint32_t slope[64]{}, coord[64]{}, origin[64]{};
+    uint32_t *d = slope;
+    const uint32_t *a = slope, *b = coord, *c = origin;
+    slope[0] = 0x7f80002a;
+    slope[63] = 0x00800001;
+    coord[63] = 0x3f000000;
+    // A non-INVALID sticky seed keeps an INVALID leak from inactive lane 0 visible.
+    uint32_t status = RJ_ARITH_EXCEPTION_INT_DIV0;
+    const uint64_t flags = cpu | policy | RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE;
+    ASSERT_EQ(rj_arith_v_interp_p2_f32_w64_gfx1030(flags, 1ULL << 63, 0, &d, &a, &b, &c, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(slope[63], 0x00400000u);
+    EXPECT_EQ(slope[0], 0x7f80002au);
+    EXPECT_EQ(status, 0x70u);
+    slope[63] = 0x00800001;
+    const int rc =
+        rj_arith_v_interp_p2_f32_w64_gfx1030(flags, 1ULL << 63, 0, &d, &a, &b, &c, nullptr);
+    EXPECT_EQ(rc, RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(slope[63], 0x00800001u);
+  }
+}
+
+// An early ordinary lane raises INEXACT. The top lane must still contribute
+// its independent cause after a dense batch of ordinary lanes.
+TEST(Gfx10Interpolation, DenseFusedStatusIncludesExceptionalTail) {
+  for (auto cpu : test::supported_cpu_levels()) {
+    for (uint32_t input : {0x7f800001u, 0x00800001u, 0x7f7fffffu}) {
+      uint32_t slope[64], coord[64], origin[64];
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        slope[lane] = 0x3f800001u;
+        coord[lane] = 0x3f800001u;
+        origin[lane] = 0x3f800000u;
+      }
+      slope[63] = input;
+      coord[63] = input == 0x00800001u ? 0x3f000000u : 0x40000000u;
+      origin[63] = 0;
+      const uint32_t cause = input == 0x00800001u   ? RJ_ARITH_EXCEPTION_UNDERFLOW
+                             : input == 0x7f7fffffu ? RJ_ARITH_EXCEPTION_OVERFLOW
+                                                    : RJ_ARITH_EXCEPTION_INVALID;
+      const uint32_t *a = slope, *b = coord, *c = origin;
+      uint32_t *d = slope, status = 0x80;
+      ASSERT_EQ(rj_arith_v_interp_p2_f32_w64_gfx1030(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                        RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE,
+                    UINT64_MAX, 0, &d, &a, &b, &c, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80u | RJ_ARITH_EXCEPTION_INEXACT | cause);
+      EXPECT_EQ(slope[0], 0x40000001u);
+    }
+  }
+}
+
 // Wave64 uses both halves of EXEC and retains the shared half-source selector.
 TEST(Gfx10Interpolation, Wave64) {
   using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
                        const uint32_t *const *, const uint32_t *const *);
-  const Call calls[] = {rj_arith_v_interp_mov_f32_w64_gfx10,  rj_arith_v_interp_p1_f32_w64_gfx10,
-                        rj_arith_v_interp_p2_f32_w64_gfx10,   rj_arith_v_interp_p1ll_f16_w64_gfx10,
-                        rj_arith_v_interp_p1lv_f16_w64_gfx10, rj_arith_v_interp_p2_f16_w64_gfx10,
-                        rj_arith_v_interp_p1_f32_w64_gfx1010, rj_arith_v_interp_p2_f32_w64_gfx1010,
-                        rj_arith_v_interp_p1_f32_w64_gfx1030, rj_arith_v_interp_p2_f32_w64_gfx1030};
+  const Call calls[] = {rj_arith_v_interp_mov_f32_w64_gfx10,
+                        rj_arith_v_interp_p1_f32_w64_gfx10,
+                        rj_arith_v_interp_p2_f32_w64_gfx10,
+                        rj_arith_v_interp_p1ll_f16_w64_gfx10,
+                        rj_arith_v_interp_p1lv_f16_w64_gfx10,
+                        rj_arith_v_interp_p2_f16_w64_gfx10,
+                        rj_arith_v_interp_p1_f32_w64_gfx1010,
+                        rj_arith_v_interp_p2_f32_w64_gfx1010,
+                        gfx1030_with_status<rj_arith_v_interp_p1_f32_w64_gfx1030, uint64_t>,
+                        gfx1030_with_status<rj_arith_v_interp_p2_f32_w64_gfx1030, uint64_t>};
   for (int op = 0; op < 10; ++op) {
     const bool is_half = op >= 3 && op <= 5;
     const bool is_p1_half = op == 3 || op == 4;
@@ -47,9 +118,9 @@ TEST(Gfx10Interpolation, Wave64) {
         const uint64_t mode = (is_half ? RJ_ARITH_ALU_HIGH_A : 0) |
                               (is_p2_half ? RJ_ARITH_ALU_HIGH_D : 0) |
                               (negative ? RJ_ARITH_ALU_NEG_B : 0);
-        ASSERT_EQ(
-            calls[op](cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, exec_mask, mode, &d, &ap, &bp, &cp),
-            RJ_ARITH_SUCCESS);
+        ASSERT_EQ(calls[op](cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, exec_mask, mode, &d,
+                            &ap, &bp, &cp),
+                  RJ_ARITH_SUCCESS);
         uint32_t expected = op == 0      ? 0x3f800000
                             : is_p1_half ? (negative ? 0xbf800000 : 0x40400000)
                                          : (negative ? 0x3f800000 : 0x40a00000);
@@ -180,11 +251,16 @@ TEST(Gfx10InterpolationModel, FusedResultAndOutputFlush) {
 TEST(Gfx10Interpolation, Arithmetic) {
   using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
                        const uint32_t *const *, const uint32_t *const *);
-  const Call calls[] = {rj_arith_v_interp_mov_f32_w32_gfx10,  rj_arith_v_interp_p1_f32_w32_gfx10,
-                        rj_arith_v_interp_p2_f32_w32_gfx10,   rj_arith_v_interp_p1ll_f16_w32_gfx10,
-                        rj_arith_v_interp_p1lv_f16_w32_gfx10, rj_arith_v_interp_p2_f16_w32_gfx10,
-                        rj_arith_v_interp_p1_f32_w32_gfx1010, rj_arith_v_interp_p2_f32_w32_gfx1010,
-                        rj_arith_v_interp_p1_f32_w32_gfx1030, rj_arith_v_interp_p2_f32_w32_gfx1030};
+  const Call calls[] = {rj_arith_v_interp_mov_f32_w32_gfx10,
+                        rj_arith_v_interp_p1_f32_w32_gfx10,
+                        rj_arith_v_interp_p2_f32_w32_gfx10,
+                        rj_arith_v_interp_p1ll_f16_w32_gfx10,
+                        rj_arith_v_interp_p1lv_f16_w32_gfx10,
+                        rj_arith_v_interp_p2_f16_w32_gfx10,
+                        rj_arith_v_interp_p1_f32_w32_gfx1010,
+                        rj_arith_v_interp_p2_f32_w32_gfx1010,
+                        gfx1030_with_status<rj_arith_v_interp_p1_f32_w32_gfx1030, uint32_t>,
+                        gfx1030_with_status<rj_arith_v_interp_p2_f32_w32_gfx1030, uint32_t>};
   const bool qualified[] = {true, false, false, true, true, true, true, true, true, true};
   std::minstd_rand random;
   for (int op = 0; op < 10; ++op) {
@@ -209,7 +285,7 @@ TEST(Gfx10Interpolation, Arithmetic) {
           std::fill_n(output, 32, 0xdeadbeef);
           int expected = RJ_ARITH_SUCCESS;
           if (qualified[op]) {
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && op < 6) {
               expected = RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
             }
           } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
@@ -219,8 +295,7 @@ TEST(Gfx10Interpolation, Arithmetic) {
           ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, &ref, &ap, &bp, &cp), expected);
           ASSERT_EQ(calls[op](flags | cpu, 0xaaaaaaaa, 0, &out, &ap, &bp, &cp), expected);
           // Loose may differ in intermediate rounding and NaN payloads across CPU paths.
-          const bool exact_path = qualified[op] ? semantics != RJ_ARITH_SEMANTICS_LOOSE
-                                                : semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+          const bool exact_path = qualified[op] ? semantics != RJ_ARITH_SEMANTICS_LOOSE : false;
           const auto expect_result = [&](uint32_t actual, uint32_t value, bool written) {
             if (written && op != 0 && !exact_path) {
               if (op == 5) {
@@ -298,8 +373,7 @@ TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
   const uint32_t expected[] = {0x40800000u, 0x41000000u, 0x3f800000u};
   for (Call call : calls) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         for (bool ieee : {false, true}) {
           for (bool flush_output : {false, true}) {
             for (unsigned omod = 1; omod <= 3; ++omod) {
@@ -315,6 +389,45 @@ TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
                 EXPECT_EQ(d[lane], ((0x8000000180000001ull >> lane) & 1)
                                        ? (enabled ? expected[omod - 1] : 0x40000000u)
                                        : 0xdeadbeefu);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Independent, exactly representable arithmetic witnesses: source ABS precedes NEG.
+// Exercise AVX2 nearest, AVX2 directed, and AVX-512 rather than comparing each
+// backend only with a scalar path that could share the same modifier mistake.
+TEST(Gfx10InterpolationModel, Rdna1CoordinateAbsBeforeNeg) {
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (uint64_t semantics : test::hardware_semantics()) {
+      for (uint64_t rounding : {uint64_t(0), uint64_t(RJ_ARITH_FP_ROUND_DOWN)}) {
+        for (bool negate : {false, true}) {
+          for (bool p2 : {false, true}) {
+            for (int wave : {32, 64}) {
+              alignas(64) uint32_t a[64], b[64], c[64], d[64];
+              std::fill_n(a, 64, 0x40000000u); // 2
+              std::fill_n(b, 64, 0xc0400000u); // -3
+              std::fill_n(c, 64, 0x3f800000u); // 1
+              std::fill_n(d, 64, 0xdeadbeefu);
+              const uint32_t *ap = a, *bp = b, *cp = c;
+              uint32_t *dp = d;
+              const uint64_t flags = cpu | semantics | rounding | RJ_ARITH_FP_IEEE_MODE;
+              const uint64_t modifiers = RJ_ARITH_ALU_ABS_B | (negate ? RJ_ARITH_ALU_NEG_B : 0);
+              const int status = wave == 32 ? (p2 ? rj_arith_v_interp_p2_f32_w32_gfx1010
+                                                  : rj_arith_v_interp_p1_f32_w32_gfx1010)(
+                                                  flags, ~0u, modifiers, &dp, &ap, &bp, &cp)
+                                            : (p2 ? rj_arith_v_interp_p2_f32_w64_gfx1010
+                                                  : rj_arith_v_interp_p1_f32_w64_gfx1010)(
+                                                  flags, ~0ull, modifiers, &dp, &ap, &bp, &cp);
+              ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+              for (int lane = 0; lane < 64; ++lane) {
+                EXPECT_EQ(d[lane], lane < wave ? (negate ? 0xc0a00000u : 0x40e00000u) : 0xdeadbeefu)
+                    << cpu << '/' << rounding << '/' << negate << '/' << p2 << '/' << wave << '/'
+                    << lane;
               }
             }
           }
@@ -463,7 +576,6 @@ TEST(Gfx10Interpolation, Rdna1IsolatedProductAndSumHardwareCaptures) {
     }
   }
 }
-
 } // namespace
 
 // Directed guest rounding remains observable even when Loose uses native arithmetic.
@@ -548,7 +660,7 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
             tc.p2 ? rj_arith_v_interp_p2_f32_w32_gfx1030 : rj_arith_v_interp_p1_f32_w32_gfx1030;
         const auto call64 =
             tc.p2 ? rj_arith_v_interp_p2_f32_w64_gfx1030 : rj_arith_v_interp_p1_f32_w64_gfx1030;
-        ASSERT_EQ(call64(flags, mask64, tc.mode, &dp, &ap, &bp, &cp), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call64(flags, mask64, tc.mode, &dp, &ap, &bp, &cp, nullptr), RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           if (!((mask64 >> lane) & 1ULL)) {
             EXPECT_EQ(d[lane], 0xcafebabeu);
@@ -561,7 +673,8 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
           }
         }
         std::fill_n(d, 32, 0xdeadbeefu);
-        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, &dp, &ap, &bp, &cp), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, &dp, &ap, &bp, &cp, nullptr),
+                  RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           if (!((mask64 >> lane) & 1ULL)) {
             EXPECT_EQ(d[lane], 0xdeadbeefu);
@@ -569,11 +682,11 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
             EXPECT_EQ(d[lane], tc.expected) << "w32 lane=" << lane << " cpu=" << cpu;
           }
         }
-        // Mode 3 must be rejected without touching D.
+        // Active mode 3 requires status storage before touching D.
         std::fill_n(d, 64, 0x13579bdfu);
         EXPECT_EQ(call64(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | tc.fp_flags,
-                         mask64, tc.mode, &dp, &ap, &bp, &cp),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                         mask64, tc.mode, &dp, &ap, &bp, &cp, nullptr),
+                  RJ_ARITH_ERROR_INVALID_FLAGS);
         EXPECT_EQ(d[0], 0x13579bdfu);
       }
     }
@@ -587,8 +700,7 @@ TEST(Gfx10Interpolation, MovIgnoresOutputModifiersIncludingLoose) {
   std::fill_n(a, 32, 0x40000000u);
   const uint32_t *ap = a, *bp = b, *cp = c;
   uint32_t *dp = d;
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (uint64_t modifiers : {uint64_t(RJ_ARITH_ALU_CLAMP), uint64_t(RJ_ARITH_ALU_OMOD_2),
                                  uint64_t(RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_2)}) {
@@ -794,7 +906,8 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
       {false, kFlushIeee, RJ_ARITH_ALU_NEG_B, 0x00800001u, 0xff7fffffu, 0x3ccd0c7du, 0x4080cd0cu},
   }};
 
-  for (uint64_t semantics : test::hardware_semantics()) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (const auto &tc : cases) {
         alignas(64) uint32_t a[64], b[64], c[64], d[64];
@@ -830,12 +943,6 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
             EXPECT_EQ(d[lane], tc.expected) << "w32 lane=" << lane << " cpu=" << cpu;
           }
         }
-        // Mode 3 must be rejected without touching D.
-        std::fill_n(d, 64, 0x13579bdfu);
-        EXPECT_EQ(call64(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | tc.fp_flags,
-                         mask64, tc.mode, &dp, &ap, &bp, &cp),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-        EXPECT_EQ(d[0], 0x13579bdfu);
       }
     }
   }
