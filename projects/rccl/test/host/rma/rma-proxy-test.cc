@@ -100,8 +100,15 @@ ncclResult_t bootstrapAllGather(void*, void* allData, int size) {
 }
 // src/rma/rma_proxy_progress.cc. Only the proxy thread calls it; never started here.
 ncclResult_t ncclRmaProxyProgress(ncclRma_t*, void*) { return ncclInternalError; }
-// src/rma/rma.cc. Only ncclRmaWantInternalCtx calls it; internal contexts aren't needed here.
-bool ncclRmaProxyEnabled(struct ncclComm*) { return false; }
+// src/rma/rma.cc. Only ncclRmaWantInternalCtx calls it; steered by the tests that drive that function.
+static bool g_rmaProxyEnabled = false;
+bool ncclRmaProxyEnabled(struct ncclComm*) { return g_rmaProxyEnabled; }
+// src/dev_runtime.cc. Only ncclRmaWantInternalCtx calls these two. This target links neither
+// dev_runtime.cc nor its fakes, so the LSA topology it asks about is plain values here.
+static bool g_devrIsOneLsaTeam = false;
+static int g_lsaTeamSize = 1;
+bool ncclDevrIsOneLsaTeam(struct ncclComm*) { return g_devrIsOneLsaTeam; }
+int computeLsaTeamSize(struct ncclComm*) { return g_lsaTeamSize; }
 // Defined by src/init.cc. Not a hook: allocMemCPUAccessible() is a header-static
 // template, so this global is the only way to steer it. NULL is production's
 // default (NCCL_GDRCOPY_ENABLE defaults to 0) and selects host-NUMA memory.
@@ -156,6 +163,11 @@ struct FakeRma {
     int              regAttempts     = 0;
     std::set<void*>* hostAddrs     = nullptr;
     int              destroyCtxCalls = 0;
+    // destroyContext handed no context: a createContext that failed and whose cleanup still ran
+    // the plugin's destroy. A real plugin dereferences it.
+    int              nullDestroyCtxCalls = 0;
+    // What createContext returns; anything but ncclSuccess leaves *rmaCtx unset.
+    ncclResult_t     createContextResult = ncclSuccess;
     // What the last createContext was handed: its config and a copy of its
     // peerArray (production frees the array once createContext returns).
     ncclRmaConfig_t  createConfig{};
@@ -219,6 +231,7 @@ private:
     }
     static ncclResult_t TrampCreateContext(void* collComm, ncclRmaConfig_t* config, void** rmaCtx) {
         FakeRma* rma      = Rma(collComm);
+        if (rma->createContextResult != ncclSuccess) return rma->createContextResult;
         rma->createConfig = *config;
         rma->createPeers.assign(config->peerArray,
                                 config->peerArray + (config->peerArray ? config->peerArrayCount : 0));
@@ -246,6 +259,10 @@ private:
         return ncclSuccess;
     }
     static ncclResult_t TrampDestroyContext(void* rmaCtx) {
+        if (rmaCtx == nullptr) {
+            if (current) ++current->nullDestroyCtxCalls;
+            return ncclInvalidArgument;
+        }
         ++Rma(rmaCtx)->destroyCtxCalls;
         return ncclSuccess;
     }
@@ -296,6 +313,9 @@ protected:
         g_peerRmaCommCount     = 2;
         g_rmaAllGatherCalls    = 0;
         g_lastSentRmaCommCount = -1;
+        g_rmaProxyEnabled      = false;
+        g_devrIsOneLsaTeam     = false;
+        g_lsaTeamSize          = 1;
         // DMABUF_ENABLE=0 keeps ncclRmaProxyRegMrSym on its plain regMrSym arm: the
         // DMA-BUF arm reaches hsa_amd_portable_export_dmabuf through a function
         // pointer no host-only build can satisfy.
@@ -799,6 +819,76 @@ TEST_F(RmaProxyAllocGraphTest, ConnectOnce_PeerWithNoUsableNicRejectsAfterAllGat
     EXPECT_EQ(0, rmaNet_.listenCalls);
     EXPECT_FALSE(comm_->rmaState.rmaProxyState.connected);
     EXPECT_FALSE(comm_->globalRmaProxySupport);
+}
+
+// ---------------------------------------------------------------------------
+// AICOMRCCL-4266: ncclRmaWantInternalCtx decides whether ncclRmaProxyConnectOnce builds the
+// internal RMA contexts that only the hierarchical CE collectives use. Every context is a
+// full-rail QP mesh, so building them for a comm that can never take that path can exhaust a
+// NIC's queues and fail init. The path needs the LSA team to cover the largest node
+// (ncclHierCeAvailable), which a comm with unequal ranks per node never satisfies.
+// ---------------------------------------------------------------------------
+class RmaProxyInternalCtxTest : public RmaProxyAllocGraphTest {
+protected:
+    // 2 nodes of 4 ranks each, CTA policy ZERO, proxy enabled, a LSA team of one node:
+    // the one shape that provisions the internal contexts.
+    void SetUp() override {
+        RmaProxyAllocGraphTest::SetUp();
+        comm_->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+        comm_->nNodes           = 2;
+        comm_->maxLocalRanks    = 4;
+        g_rmaProxyEnabled       = true;
+        g_devrIsOneLsaTeam      = false;
+        g_lsaTeamSize           = 4;
+    }
+};
+
+TEST_F(RmaProxyInternalCtxTest, EqualNodesWithZeroCtaPolicy_ProvisionsInternalContexts) {
+    EXPECT_TRUE(ncclRmaWantInternalCtx(comm_.get()));
+}
+
+// 2 ranks on one node and 4 on the other: the LSA team is their gcd (2), below the largest
+// node (4), so the hierarchical CE path is never taken and nothing needs the contexts.
+TEST_F(RmaProxyInternalCtxTest, LsaTeamSmallerThanLargestNode_DoesNotProvisionInternalContexts) {
+    g_lsaTeamSize = 2;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get()));
+}
+
+// One LSA team spanning the comm means the CE collectives run over load/store, not RMA.
+TEST_F(RmaProxyInternalCtxTest, SingleLsaTeam_DoesNotProvisionInternalContexts) {
+    g_devrIsOneLsaTeam = true;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get()));
+}
+
+// Each of the other terms alone turns the baseline provisioning off.
+TEST_F(RmaProxyInternalCtxTest, WithoutZeroCtaPolicyMultiNodeOrProxy_DoesNotProvisionInternalContexts) {
+    ASSERT_TRUE(ncclRmaWantInternalCtx(comm_.get()));
+
+    comm_->config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get())) << "CTA policy without ZERO";
+    comm_->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    ASSERT_TRUE(ncclRmaWantInternalCtx(comm_.get()));
+
+    comm_->nNodes = 1;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get())) << "single node";
+    comm_->nNodes = 2;
+    ASSERT_TRUE(ncclRmaWantInternalCtx(comm_.get()));
+
+    g_rmaProxyEnabled = false;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get())) << "RMA proxy disabled";
+}
+
+// ---------------------------------------------------------------------------
+// AICOMRCCL-4266: when the plugin's createContext fails (e.g. the NIC rejects a QP), the context
+// shell is destroyed by ncclRmaProxyCreateContext's own cleanup with rmaCtx still NULL. That
+// teardown must skip the plugin's destroyContext, which dereferences its argument.
+// ---------------------------------------------------------------------------
+TEST_F(RmaProxyAllocGraphTest, PluginCreateContextFailure_IsReturnedWithoutDestroyingANullPluginContext) {
+    rmaNet_.createContextResult = ncclSystemError;
+    EXPECT_EQ(ncclSystemError, CreateCtx());
+    EXPECT_EQ(nullptr, ctx_);
+    EXPECT_EQ(0, rmaNet_.nullDestroyCtxCalls);
+    EXPECT_EQ(0, rmaNet_.destroyCtxCalls);
 }
 
 }  // namespace
