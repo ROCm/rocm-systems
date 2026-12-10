@@ -488,7 +488,7 @@ void VFmaMixF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mix_f32_w32_gfx1250,
                                    rj_arith_v_fma_mix_f32_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xF, false,
-                                   true);
+                                   false);
 }
 
 RJ_NOINLINE void VFmaMixF32Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -528,7 +528,7 @@ RJ_NOINLINE void VFmaMixF32Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mix_f32_w32_gfx1250,
                                    rj_arith_v_fma_mix_f32_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xF, false,
-                                   true);
+                                   false);
   dpp_write_mask_scope_.restore();
 }
 
@@ -554,7 +554,7 @@ void VFmaMixloF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixlo_f16_w32_gfx1250,
                                    rj_arith_v_fma_mixlo_f16_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0x3, false,
-                                   true);
+                                   false);
 }
 
 RJ_NOINLINE void VFmaMixloF16Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -594,7 +594,7 @@ RJ_NOINLINE void VFmaMixloF16Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf)
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixlo_f16_w32_gfx1250,
                                    rj_arith_v_fma_mixlo_f16_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0x3, false,
-                                   true);
+                                   false);
   dpp_write_mask_scope_.restore();
 }
 
@@ -620,7 +620,7 @@ void VFmaMixhiF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixhi_f16_w32_gfx1250,
                                    rj_arith_v_fma_mixhi_f16_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xC, false,
-                                   true);
+                                   false);
 }
 
 RJ_NOINLINE void VFmaMixhiF16Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -660,7 +660,7 @@ RJ_NOINLINE void VFmaMixhiF16Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf)
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixhi_f16_w32_gfx1250,
                                    rj_arith_v_fma_mixhi_f16_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xC, false,
-                                   true);
+                                   false);
   dpp_write_mask_scope_.restore();
 }
 
