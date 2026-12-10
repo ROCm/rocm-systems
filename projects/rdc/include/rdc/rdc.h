@@ -1152,7 +1152,9 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *
  *  @param[in] group_id The group of GPUs to be watched.
  *
- *  @param[in] job_id The name of the job.
+ *  @param[in] job_id The name of the job. A job ID must be valid UTF-8 (RFC 3629)
+ *  and hold no control character: no C0 control (0x00-0x1F), DEL (0x7F) or C1
+ *  control (U+0080-U+009F).
  *
  *  @param[in] update_freq  How often to update this field in usec.
  *
@@ -1166,7 +1168,7 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs, or if 256 jobs run, none of them on a
  *  destroyed group or on a group that runs a later job.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character.
+ *  its first 64 bytes, or is not such a job ID.
  */
 rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                  const char job_id[64], uint64_t update_freq);
@@ -1192,7 +1194,8 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the job has more than
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character, or if p_job_info is NULL.
+ *  its first 64 bytes, or is not a job ID as rdc_job_start_stats() describes it,
+ *  or if p_job_info is NULL.
  */
 rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
                                rdc_job_info_t* p_job_info);
@@ -1212,7 +1215,7 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
  *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if
  *  its job fields are no longer watched; rdc_job_remove() removes such a job.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character.
+ *  its first 64 bytes, or is not a job ID as rdc_job_start_stats() describes it.
  */
 rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]);
 
@@ -1230,7 +1233,7 @@ rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character.
+ *  its first 64 bytes, or is not a job ID as rdc_job_start_stats() describes it.
  */
 rdc_status_t rdc_job_remove(rdc_handle_t p_rdc_handle, const char job_id[64]);
 
