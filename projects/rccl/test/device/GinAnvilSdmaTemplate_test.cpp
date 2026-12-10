@@ -1046,10 +1046,10 @@ struct SdmaEnv {
 };
 
 // H17: FlushAsync records the dirty channels and queue target of the requested peer without quieting or clearing them.
-__global__ void kernelFlushAsync(TemplateHarness* h, ncclGinRequest_t* req, int peer) {
+__global__ void kernelFlushAsync(TemplateHarness* h, ncclGinRequest_t* req, int peer, int nRanks = 2) {
   ncclGinCtx ginCtx{};
   ginCtx.handle = &h->ctx;
-  ginCtx.nRanks = 2;
+  ginCtx.nRanks = nRanks;
   ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(ginCtx, peer, req, false, nullptr, 0);
 }
 
@@ -2650,12 +2650,12 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerRequestDrainsThePeersQueues
   env.splitPeers.upload(1ULL << 3);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   EXPECT_EQ(readRequest(d_req).channelMask, 0u) << "nothing dirty, nothing to wait for";
 
   env.dirty.upload(1ULL << 0);
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   const ncclGinAnvilSdmaRequest req = readRequest(d_req);
   EXPECT_EQ(req.peer, 3);
@@ -2680,7 +2680,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerSkipsQueuesItsPiecesDoNotUs
     env.dirty.upload(1ULL << 0);
     DeviceBuffer<ncclGinRequest_t> d_req(1);
     d_req.zero();
-    kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, c.peer);
+    kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, c.peer, kSplitRanks);
     syncAndCheck();
     EXPECT_NE(readRequest(d_req).channelMask & nccl::gin::anvil::detail::kSdmaSplitRequest, 0u);
     kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
@@ -2701,7 +2701,7 @@ TEST_F(GinAnvilSdmaTemplateTest, WaitTimeout_SplitPeerCoversOnlyWorkBeforeFlushA
   for (int i = 0; i < 3; ++i) env.setQueue(i, before[i], 0);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   DeviceBuffer<ncclResult_t> d_result(1);
   auto waitWithLag = [&](int laggingQueue, uint64_t laggingAhead, uint64_t laggingLag) {
@@ -2733,12 +2733,12 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_UnsplitPeerWaitsOnItsOwnQueue) {
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
   env.dirty.upload(1ULL << 2);
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   EXPECT_EQ(readRequest(d_req).channelMask, 0u) << "only peer 2 is dirty";
 
   env.dirty.upload((1ULL << 2) | (1ULL << 3));
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   const ncclGinAnvilSdmaRequest req = readRequest(d_req);
   EXPECT_EQ(req.peer, 3);
@@ -2776,7 +2776,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsAndDrainsThroughEachQueuesSlot) {
   env.dirty.upload(1ULL << 3);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/2);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/2, kSplitRanks);
   syncAndCheck();
   EXPECT_NE(readRequest(d_req).channelMask & nccl::gin::anvil::detail::kSdmaSplitRequest, 0u);
   kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
@@ -2922,19 +2922,19 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushTimeout_WidePodPollsTheDirtyQueuesInBothWo
   for (int i : {6, 64, 66}) EXPECT_EQ(env.polls(i), 0ULL) << "queue " << i;
 }
 
-// kernelFlushAsync passes nRanks = 2, so this also checks FlushAsync reads the word of the peer it is given.
+// The context spans the whole pod, so FlushAsync reads the word of the peer it is given.
 TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_WidePodReadsThePeersWord) {
   WidePodEnv env({0, 1ULL << 6});  // peer 70
   env.setQueue(70, /*writeIndex=*/9, /*busyPolls=*/0);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/70);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/70, WidePodEnv::kRanks);
   syncAndCheck();
   ncclGinAnvilSdmaRequest req = readRequest(d_req);
   EXPECT_EQ(req.channelMask, 1u);
   EXPECT_EQ(req.target, 9ULL);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/6);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/6, WidePodEnv::kRanks);
   syncAndCheck();
   EXPECT_EQ(readRequest(d_req).channelMask, 0u);
   EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{0, 1ULL << 6}));
