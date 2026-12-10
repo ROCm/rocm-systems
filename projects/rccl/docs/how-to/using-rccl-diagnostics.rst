@@ -175,10 +175,15 @@ cross-NIC paths separately.
   On AMD it uses GPU buffers when both peers support ``--use_rocm``, otherwise
   it uses host memory.
 * Latency uses ``ib_write_lat -s 64 -n 1000`` with one queue pair and host
-  memory, including on ROCm-enabled perftest. This measures the network path
-  independently of GPU buffer support. Perftest reports half of the ping-pong
-  round trip in microseconds. RCCL takes the *typical* (median) value. A 64-byte
-  bandwidth run pipelines writes and cannot provide this latency.
+  memory, so it measures the network path independently of GPU buffer support.
+  Perftest reports half of the ping-pong round trip in microseconds. RCCL takes
+  the *typical* (median) value. A 64-byte bandwidth run pipelines writes and
+  cannot provide this latency.
+
+``RCCL_DIAGNOSTICS_IB_MEMORY`` selects the memory of both checks: 0 (default)
+as described above, 1 host memory, 2 GPU memory, or 3 to run each check with
+host memory and then with GPU memory. With an explicit value, the summary names
+the memory, for example ``same-nic gpu``.
 
 Both ends of a pair record the client's result. When a rank participates in
 two measurements of the same kind, RCCL averages the two samples first.
@@ -196,13 +201,20 @@ only ranks more than 30% above the median. A summary is tagged ``[OK]`` when
 every scheduled pair produced a result and no rank is an outlier, otherwise
 ``[INFO]``. A pair that fails or times out is reported on its own ranks, and
 when no pair produced a result there is no summary line for that metric. Each
-metric is reported separately, so a latency failure keeps the bandwidth result.
-When perftest is not installed, both measurements are skipped. Findings never
-fail communicator initialization.
+metric is reported separately. Findings never fail communicator initialization.
 
-Bandwidth runs first. Both measurements share the phase budget set by
-``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT`` (default 5 seconds). On a single host or
-without a network transport, both are skipped:
+The two checks are independent. Bandwidth runs first, then latency. Each check
+probes its own tool, so when only one tool is installed (for example in a
+container or VM), the other check still runs. When ``ib_write_lat`` is missing
+on any rank, rank 0 prints one line:
+
+.. code:: none
+
+   NCCL DIAG [INFO] net lat: skipped: ib_write_lat not found on rank 0 (4 of 4 ranks) in comm 0x1234
+
+Each check has its own time limit: ``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT`` for
+bandwidth and ``RCCL_DIAGNOSTICS_IB_LAT_TIMEOUT`` for latency (default 5 seconds
+each). On a single host or without a network transport, both are skipped:
 
 .. code:: none
 

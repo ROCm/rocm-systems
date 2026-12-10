@@ -18,6 +18,7 @@
 #include "graph.h"
 #include "graph/topo.h"
 #include "diagnostics/ib_write_bw.h"
+#include "diagnostics/rccl_ib_diag.h" // [RCCL]
 #include "param.h"
 
 #include <algorithm>
@@ -144,6 +145,7 @@ ncclResult_t ncclRunDiagnostics(struct ncclComm* comm) {
   // check's collectives.
   if ((transportMask & (1u << PATH_NET)) && comm->nNodes >= 2) {
     ncclDiagRunIbWriteBw(comm);
+    rcclDiagRunIbWriteLat(comm); // [RCCL]
   } else if (comm->rank == 0) {
     DIAG_PRINT("NCCL DIAG [OK] net bw: skipped (single host or no network transport)");
   }

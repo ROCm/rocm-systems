@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 set(_MICRO_DIAGNOSTICS_DEFS
   DIAG_IB_WRITE_BW_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/ib_write_bw.cc"
-  DIAG_IB_WRITE_LAT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/rccl_ib_write_lat.cc"
+  DIAG_RCCL_IB_DIAG_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/rccl_ib_diag.cc"
   DIAG_P2P_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/p2p.cc"
   DIAG_P2P_DEVICE_CU_PATH="${RCCL_HOST_HIPIFY_DIR}/src/diagnostics/device/p2p.cu.cpp")
 
@@ -26,6 +26,18 @@ rccl_add_diagnostics_micro_binary(rccl-UnitTestsMicroDiagnosticsIbWriteBw diag-i
     fakes/nccl_fakes.cc
     fakes/topo_stubs.cc
     fakes/transport_net_ib_fakes.cc)
+
+rccl_add_diagnostics_micro_binary(rccl-UnitTestsMicroDiagnosticsIbWriteLat diag-ib-write-lat-test.cc
+  SOURCES
+    fakes/dev_runtime_micro_fakes.cc
+    fakes/diagnostics_fakes.cc
+    fakes/env_fakes.cc
+    fakes/hip_fakes.cc
+    fakes/libc_fakes.cc
+    fakes/mgmt_task_enq_fakes.cc
+    fakes/nccl_device_core_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/topo_stubs.cc)
 
 rccl_add_diagnostics_micro_binary(rccl-UnitTestsMicroDiagnosticsP2p diag-p2p-test.cc
   SOURCES

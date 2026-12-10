@@ -42,6 +42,7 @@
 #include "diagnostics.h"
 #include "diagnostics/ib_write_bw.h"
 #include "diagnostics/p2p.h"
+#include "diagnostics/rccl_ib_diag.h"
 #include "diagnostics_log.h"
 #include "graph.h"
 #include "graph/topo.h"
@@ -53,6 +54,7 @@ using RcclUnitTesting::CaptureStdout;
 static std::function<FILE*(const char*, const char*)> g_diagnosticsPopen = ::popen;
 static std::function<int(FILE*)> g_diagnosticsPclose = ::pclose;
 static std::function<void(ncclComm*)> g_diagnosticsIbWriteBw;
+static std::function<void(ncclComm*)> g_diagnosticsIbWriteLat;
 static std::function<ncclResult_t(ncclComm*)> g_diagnosticsP2pRun;
 
 static int g_diagnosticsCallocFailAt = 0;
@@ -86,11 +88,13 @@ static void DiagnosticsFree(void* ptr) {
 #define popen(command, mode) g_diagnosticsPopen(command, mode)
 #define pclose(stream) g_diagnosticsPclose(stream)
 #define ncclDiagRunIbWriteBw(comm) g_diagnosticsIbWriteBw(comm)
+#define rcclDiagRunIbWriteLat(comm) g_diagnosticsIbWriteLat(comm)
 #define ncclDiagP2pRun(comm) g_diagnosticsP2pRun(comm)
 
 #include DIAGNOSTICS_CC_PATH
 
 #undef ncclDiagP2pRun
+#undef rcclDiagRunIbWriteLat
 #undef ncclDiagRunIbWriteBw
 #undef pclose
 #undef popen
@@ -151,6 +155,10 @@ class DiagnosticsMicrotest : public ::testing::Test {
       EXPECT_EQ(comm, comm_.get());
       checks_.push_back("ib");
     };
+    g_diagnosticsIbWriteLat = [this](ncclComm* comm) {
+      EXPECT_EQ(comm, comm_.get());
+      checks_.push_back("lat");
+    };
     g_diagnosticsP2pRun = [this](ncclComm* comm) {
       EXPECT_EQ(comm, comm_.get());
       checks_.push_back("p2p");
@@ -170,6 +178,7 @@ class DiagnosticsMicrotest : public ::testing::Test {
     g_diagnosticsPopen = ::popen;
     g_diagnosticsPclose = ::pclose;
     g_diagnosticsIbWriteBw = nullptr;
+    g_diagnosticsIbWriteLat = nullptr;
     g_diagnosticsP2pRun = nullptr;
     ResetDevRuntimeMicroFakes();
     ResetNcclFakes();
@@ -527,7 +536,7 @@ TEST_F(DiagnosticsMicrotest, Run_NetPathAcrossTwoHostsRunsNetBwBeforeP2p) {
   ncclResult_t ret;
   const std::string out = Run(&ret);
   EXPECT_EQ(ret, ncclSuccess);
-  EXPECT_EQ(checks_, (std::vector<std::string>{"ib", "p2p"}));
+  EXPECT_EQ(checks_, (std::vector<std::string>{"ib", "lat", "p2p"}));
   EXPECT_EQ(out.find(kNetSkipped), std::string::npos) << out;
   EXPECT_EQ(out.rfind(kBanner, 0), 0u) << out;
 }
@@ -547,7 +556,7 @@ TEST_F(DiagnosticsMicrotest, Run_NetBwNeedsBothANetPathAndTwoHosts) {
   BuildTopo({0, 1}, {PATH_LOC, PATH_SYS});
   peerMasks_[1] = Bit(PATH_NET);
   Run(&ret);
-  EXPECT_EQ(checks_, (std::vector<std::string>{"ib", "p2p"}));
+  EXPECT_EQ(checks_, (std::vector<std::string>{"ib", "lat", "p2p"}));
 }
 
 TEST_F(DiagnosticsMicrotest, Run_NonZeroRankPrintsNothingEvenOnFailures) {
@@ -563,7 +572,7 @@ TEST_F(DiagnosticsMicrotest, Run_NonZeroRankPrintsNothingEvenOnFailures) {
   peerMasks_[0] = Bit(PATH_NET);
   EXPECT_EQ(Run(&ret), "");
   EXPECT_EQ(ret, ncclSuccess);
-  EXPECT_EQ(checks_, (std::vector<std::string>{"ib", "p2p"}));
+  EXPECT_EQ(checks_, (std::vector<std::string>{"ib", "lat", "p2p"}));
 }
 
 // A detect failure on a rank other than 0 is silent but must still propagate, so the surviving ranks
