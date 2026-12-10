@@ -887,15 +887,38 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   hsa_status_t status = HSA_STATUS_SUCCESS;
   std::vector<ProfilingSignal*> groupSignals;
 
-  // Assigns one completion signal per op and submits the ops in chunks
-  auto submitOps = [&](std::vector<hsa_amd_memory_copy_op_t>& finalOps, HwQueueEngine engine) {
-    // Submit in chunks so a capped signal ring never waits on a signal of an unsubmitted op.
-    const size_t chunk = std::max<size_t>(gpu().Barriers().MaxUnsubmittedSignals(), 1);
+  // The ops of a chunk can share one counting completion signal, armed to the chunk's op count: SDMA
+  // decrements it once per op. That takes a signal per chunk instead of one per op, so a batch no
+  // longer fills the signal ring (and, with the ring full, waits for the oldest signal inside the API
+  // call, which never completes while the stream is gated behind work the caller enqueues later).
+  // Not when SDMA cannot decrement atomically (ROCr then stores value - 1, computed at submit), nor
+  // when the command is profiled: the ops of a chunk would write the same start and end timestamps.
+  constexpr size_t kSharedSignalChunk = 1024;
+  const bool shareSignals = DEBUG_CLR_BATCH_SHARED_SIGNAL && dev().SdmaSharedSignalSupported() &&
+                            gpu().timestamp() == nullptr;
+
+  // Assigns the completion signals of the ops (one per op, or one per chunk when sharing) and submits
+  // the ops in chunks. Ops with a user wait or signal always take one signal each.
+  auto submitOps = [&](std::vector<hsa_amd_memory_copy_op_t>& finalOps, HwQueueEngine engine,
+                       bool share) {
+    // Without sharing, submit in chunks so a capped signal ring never waits on a signal of an
+    // unsubmitted op.
+    const size_t chunk =
+        share ? kSharedSignalChunk : std::max<size_t>(gpu().Barriers().MaxUnsubmittedSignals(), 1);
     for (size_t first = 0; first < finalOps.size(); first += chunk) {
       const size_t last = std::min(finalOps.size(), first + chunk);
-      for (size_t i = first; i < last; ++i) {
-        finalOps[i].completion_signal = gpu().Barriers().ActiveSignal(1, gpu().timestamp());
+      const size_t numSignals = share ? 1 : last - first;
+      if (share) {
+        const hsa_signal_t shared = gpu().Barriers().ActiveSignal(last - first, gpu().timestamp());
+        for (size_t i = first; i < last; ++i) {
+          finalOps[i].completion_signal = shared;
+        }
         groupSignals.push_back(gpu().Barriers().GetLastSignal());
+      } else {
+        for (size_t i = first; i < last; ++i) {
+          finalOps[i].completion_signal = gpu().Barriers().ActiveSignal(1, gpu().timestamp());
+          groupSignals.push_back(gpu().Barriers().GetLastSignal());
+        }
       }
 
       for (size_t i = first; i < last; ++i) {
@@ -959,19 +982,19 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
                                        wait_events.size(), wait_events.data());
 
       if (status != HSA_STATUS_SUCCESS) {
-        for (size_t s = first; s < last; ++s) {
+        for (size_t s = 0; s < numSignals; ++s) {
           gpu().Barriers().ResetCurrentSignal();
         }
         LogPrintfError("HSA batch copy failed with code %d for engine %d", status, engine);
         // The next dispatch waits on the submitted chunks on the GPU; holds stay until then
-        groupSignals.resize(groupSignals.size() - (last - first));
+        groupSignals.resize(groupSignals.size() - numSignals);
         for (auto* sig : groupSignals) {
           gpu().Barriers().AddExternalSignal(sig);
         }
         return false;
       }
       // Later acquisitions must not rearm these before the final barrier waits on them.
-      for (size_t s = groupSignals.size() - (last - first); s < groupSignals.size(); ++s) {
+      for (size_t s = groupSignals.size() - numSignals; s < groupSignals.size(); ++s) {
         gpu().Barriers().HoldSignal(groupSignals[s]);
       }
     }
@@ -1187,7 +1210,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       finalOps.push_back(indirect);
     }
 
-    if (!finalOps.empty() && !submitOps(finalOps, engine)) {
+    if (!finalOps.empty() && !submitOps(finalOps, engine, shareSignals)) {
       return false;
     }
   }
@@ -1199,7 +1222,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
     for (; first < waitSignalOps.size() && waitSignalOps[first].first == engine; ++first) {
       run.push_back(waitSignalOps[first].second);
     }
-    if (!submitOps(run, engine)) {
+    if (!submitOps(run, engine, /*share=*/false)) {
       return false;
     }
   }

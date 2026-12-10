@@ -221,11 +221,23 @@ void Device::checkAtomicSupport() {
   std::vector<amd::Device::LinkAttrType> link_attrs;
   link_attrs.push_back(std::make_pair(LinkAttribute::kLinkAtomicSupport, 0));
   link_attrs.push_back(std::make_pair(LinkAttribute::kLinkAtomic64Support, 0));
+  bool closest_atomics64 = false;
   if (findLinkInfo(cpu_agent_info_->fine_grain_pool, &link_attrs)) {
     if (link_attrs[0].second == 1) {
       info_.pcie_atomics_ = true;
     }
     info_.pcie_atomics64_ = link_attrs[1].second == 1;
+    closest_atomics64 = info_.pcie_atomics64_;
+  }
+
+  // ROCr's SDMA blits take their atomic support from the link to a CPU agent (the first one), which is not
+  // necessarily the closest one chosen above, so every CPU agent has to support 64-bit atomics.
+  sdma_shared_signal_ = closest_atomics64;
+  for (size_t i = 0; sdma_shared_signal_ && i < cpu_agents_.size(); ++i) {
+    std::vector<amd::Device::LinkAttrType> cpu_link_attrs;
+    cpu_link_attrs.push_back(std::make_pair(LinkAttribute::kLinkAtomic64Support, 0));
+    sdma_shared_signal_ = findLinkInfo(cpu_agents_[i].fine_grain_pool, &cpu_link_attrs) &&
+                          cpu_link_attrs[0].second == 1;
   }
 }
 
