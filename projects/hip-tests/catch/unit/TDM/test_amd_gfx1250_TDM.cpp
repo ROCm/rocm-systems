@@ -131,21 +131,26 @@ __global__ void TDM_gather_load_tester(const int* data, int* result) {
     group1.tileDim0(kGatherRowWidth);    // elements copied per gathered row
     group1.tileDim1(kGatherNumIndices);  // repurposed: number of valid indices
 
-    // Packed with literal (compile-time-constant) indices rather than a runtime loop over
-    // kGatherIndices: a runtime-indexed access would require kGatherIndices to exist as
-    // addressable device memory, which a plain (non-__device__) constexpr array is not
-    // guaranteed to have -- it's only usable in device code as a compile-time constant.
-    gfx1250_TDM_GROUP2 group2;
-    group2.m_bitfield[0] = uint32_t{kGatherIndices[0]} | (uint32_t{kGatherIndices[1]} << 16);
-    group2.m_bitfield[1] = uint32_t{kGatherIndices[2]} | (uint32_t{kGatherIndices[3]} << 16);
-    group2.m_bitfield[2] = uint32_t{kGatherIndices[4]} | (uint32_t{kGatherIndices[5]} << 16);
-    group2.m_bitfield[3] = uint32_t{kGatherIndices[6]} | (uint32_t{kGatherIndices[7]} << 16);
+    // Use constant subscripts so kGatherIndices needs no device storage.
+    gfx1250_TDM_GATHER_GROUP2_16BIT group2;
+    group2.rowIndex(0, kGatherIndices[0]);
+    group2.rowIndex(1, kGatherIndices[1]);
+    group2.rowIndex(2, kGatherIndices[2]);
+    group2.rowIndex(3, kGatherIndices[3]);
+    group2.rowIndex(4, kGatherIndices[4]);
+    group2.rowIndex(5, kGatherIndices[5]);
+    group2.rowIndex(6, kGatherIndices[6]);
+    group2.rowIndex(7, kGatherIndices[7]);
 
-    gfx1250_TDM_GROUP3 group3;
-    group3.m_bitfield[0] = uint32_t{kGatherIndices[8]} | (uint32_t{kGatherIndices[9]} << 16);
-    group3.m_bitfield[1] = uint32_t{kGatherIndices[10]} | (uint32_t{kGatherIndices[11]} << 16);
-    group3.m_bitfield[2] = uint32_t{kGatherIndices[12]} | (uint32_t{kGatherIndices[13]} << 16);
-    group3.m_bitfield[3] = uint32_t{kGatherIndices[14]} | (uint32_t{kGatherIndices[15]} << 16);
+    gfx1250_TDM_GATHER_GROUP3_16BIT group3;
+    group3.rowIndex(0, kGatherIndices[8]);
+    group3.rowIndex(1, kGatherIndices[9]);
+    group3.rowIndex(2, kGatherIndices[10]);
+    group3.rowIndex(3, kGatherIndices[11]);
+    group3.rowIndex(4, kGatherIndices[12]);
+    group3.rowIndex(5, kGatherIndices[13]);
+    group3.rowIndex(6, kGatherIndices[14]);
+    group3.rowIndex(7, kGatherIndices[15]);
 
     v8u v8u_zeros{0, 0, 0, 0, 0, 0, 0, 0};
     __builtin_amdgcn_tensor_load_to_lds(group0.m_bitfield, group1.m_bitfield, group2.m_bitfield,

@@ -272,5 +272,47 @@ union gfx1250_TDM_GROUP3 {
 
   void __device__ inline tileDim4(uint16_t value) { m_tile_dim4 = value; }
 };
+
+// Gather loads and scatter stores use D2 and D3 for row indices.
+union gfx1250_TDM_GATHER_GROUP2_32BIT {
+  __device__ gfx1250_TDM_GATHER_GROUP2_32BIT() : m_bitfield{0, 0, 0, 0} {}
+
+  __hip_uint32x4 m_bitfield;
+
+  void __device__ inline rowIndex(uint32_t slot, uint32_t value) { m_bitfield[slot] = value; }
+};
+
+union gfx1250_TDM_GATHER_GROUP3_32BIT {
+  __device__ gfx1250_TDM_GATHER_GROUP3_32BIT() : m_bitfield{0, 0, 0, 0} {}
+
+  __hip_uint32x4 m_bitfield;
+
+  void __device__ inline rowIndex(uint32_t slot, uint32_t value) { m_bitfield[slot] = value; }
+};
+
+// Each word holds the even slot in its low half and the odd slot in its high half.
+union gfx1250_TDM_GATHER_GROUP2_16BIT {
+  __device__ gfx1250_TDM_GATHER_GROUP2_16BIT() : m_bitfield{0, 0, 0, 0} {}
+
+  __hip_uint32x4 m_bitfield;
+
+  void __device__ inline rowIndex(uint32_t slot, uint16_t value) {
+    const uint32_t word = slot / 2;
+    const uint32_t shift = (slot % 2) * 16;
+    m_bitfield[word] = (m_bitfield[word] & ~(0xFFFFu << shift)) | (uint32_t{value} << shift);
+  }
+};
+
+union gfx1250_TDM_GATHER_GROUP3_16BIT {
+  __device__ gfx1250_TDM_GATHER_GROUP3_16BIT() : m_bitfield{0, 0, 0, 0} {}
+
+  __hip_uint32x4 m_bitfield;
+
+  void __device__ inline rowIndex(uint32_t slot, uint16_t value) {
+    const uint32_t word = slot / 2;
+    const uint32_t shift = (slot % 2) * 16;
+    m_bitfield[word] = (m_bitfield[word] & ~(0xFFFFu << shift)) | (uint32_t{value} << shift);
+  }
+};
 #pragma clang diagnostic pop
 #endif  // HIP_INCLUDE_HIP_AMD_GFX1250_TDM_H
