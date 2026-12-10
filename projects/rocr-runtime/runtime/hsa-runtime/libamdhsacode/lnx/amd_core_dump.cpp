@@ -526,21 +526,13 @@ struct NoteSegmentBuilder : public SegmentBuilder {
     noteHeaderBuilder.Write<char[8]> ("AMDGPU\0");
 
     /* Note core extended info for standalone GPU core file parsing.  */
-    Elf64_Half e_machine = 0;
-    std::ifstream exe("/proc/self/exe", std::ios::binary);
-    if (!exe.seekg(offsetof(Elf64_Ehdr, e_machine)) ||
-        !exe.read(reinterpret_cast<char*>(&e_machine), sizeof(e_machine))) {
-      perror("Failed to read host ELF machine");
-      return HSA_STATUS_ERROR;
-    }
     PackageBuilder extInfoNoteBuilder;
     extInfoNoteBuilder.Write<uint32_t>(7);                     /* namesz */
-    extInfoNoteBuilder.Write<uint32_t>(3 * sizeof(uint32_t));  /* descsz */
+    extInfoNoteBuilder.Write<uint32_t>(2 * sizeof(uint32_t));  /* descsz */
     extInfoNoteBuilder.Write<uint32_t>(NT_AMDGPU_CORE_EXT_INFO);
     extInfoNoteBuilder.Write<char[8]>("AMDGPU\0");
     extInfoNoteBuilder.Write<uint32_t>(1);                     /* version */
     extInfoNoteBuilder.Write<uint32_t>(getpid());              /* pid */
-    extInfoNoteBuilder.Write<uint32_t>(e_machine);             /* host e_machine */
 
     raw_.resize(noteHeaderBuilder.Size() + note_package_builder_.Size()
                 + extInfoNoteBuilder.Size());
@@ -602,7 +594,7 @@ struct LoadSegmentBuilder : public SegmentBuilder {
 
     // register load segments required for standalone gpu core dump
     std::vector<std::pair<uintptr_t, size_t>> shader_info;
-    if (!lightweight_dump && runtime_info.r_debug &&
+    if (runtime_info.r_debug &&
         core::Runtime::runtime_singleton_->flag().gpu_standalone_core_enable()) {
 
       // add of r_debug and code object info
@@ -635,6 +627,13 @@ struct LoadSegmentBuilder : public SegmentBuilder {
           const auto& q = static_cast<AMD::AqlQueue*>(queue)->amd_queue_;
           const auto* ring =
               reinterpret_cast<const hsa_kernel_dispatch_packet_t*>(q.hsa_queue.base_address);
+
+          // add context save area
+          HsaQueueInfo queue_info;
+          if (HSAKMT_CALL(hsaKmtGetQueueInfo(static_cast<AMD::AqlQueue*>(queue)->aql_queue_id(),
+                                             &queue_info)) == HSAKMT_STATUS_SUCCESS)
+            shader_info.emplace_back(reinterpret_cast<uintptr_t>(queue_info.SaveAreaHeader),
+                                     queue_info.SaveAreaAllocSize * gpu_agent->properties().NumXcc);
 
 	  // iterate through each packet
           for (uint64_t id = q.read_dispatch_id; id < q.write_dispatch_id; ++id) {
