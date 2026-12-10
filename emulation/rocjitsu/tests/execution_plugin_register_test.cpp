@@ -173,7 +173,7 @@ TEST(ExecutionPluginTest, Gfx11TfeRequiresTheWholeDestinationBeforeReadingAddres
   }
 }
 
-TEST(ExecutionPluginTest, ValuSimdReadObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkReadObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1111,7 +1111,7 @@ TEST(ExecutionPluginTest, StreamoutDoesNotAcquireDataForUnallocatedReturnTuple) 
   wave->halt();
 }
 
-TEST(ExecutionPluginTest, ValuSimdWriteObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkWriteObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1463,7 +1463,7 @@ TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnE
   }
 }
 
-TEST(ExecutionPluginTest, Gfx1250Simd64BitWriteReportsBothDestinationRegisters) {
+TEST(ExecutionPluginTest, Gfx125064BitWriteReportsBothDestinationRegisters) {
   {
     Wave32PluginFixture f;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1599,7 +1599,7 @@ TEST(ExecutionPluginTest, Rdna4DppTrue16SourceReportsOpSelHalf) {
   }
 }
 
-TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
+TEST(ExecutionPluginTest, Dpp64BitSourceStagesBothPhysicalDwords) {
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -2670,7 +2670,7 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
                 expected_writes = {{kDstX, exec}, {kDstY, exec}};
               }
 
-              // SIMD views report once per operand, not once per active lane.
+              // Bulk operand views report once per operand, not once per active lane.
               EXPECT_EQ(vgpr_read_events(*plugin).size(), expected_reads.size());
               EXPECT_EQ(vgpr_write_events(*plugin).size(), expected_writes.size());
 
@@ -3165,40 +3165,37 @@ TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
     delete inst;
 
     const auto reads = vgpr_read_events(*plugin);
-    // rj-arith acquires whole register views independently of stdx SIMD masks.
+    // rj-arith acquires one view per register.
     expect_vgpr_read_set(reads, vb, {0, 1, 2, 3, 4, 5}, kPartialExecMask);
   }
 }
 
-TEST(ExecutionPluginTest, Vop3FmacSimdReadObservationReportsAccumulator) {
-  {
-    rocjitsu::ScopedDefaultFpEnvironment floating_environment;
-    PluginFixture f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
-    auto *plugin = f.attach_ordering_plugin();
-    auto *cu = f.cu();
-    auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(kPartialExecMask);
-    wf->set_mode_raw(0xf0u);
+TEST(ExecutionPluginTest, Vop3FmacReadObservationReportsAccumulator) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
+  auto *plugin = f.attach_ordering_plugin();
+  auto *cu = f.cu();
+  auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(kPartialExecMask);
+  wf->set_mode_raw(0xf0u);
 
-    const uint32_t vb = wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vb + 0, lane, 0x3f80'0000u);
-      cu->write_vgpr(vb + 1, lane, 0x4000'0000u);
-      cu->write_vgpr(vb + 4, lane, 0x0000'0000u);
-    }
-
-    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    uint32_t words[4] = {0u, 0u, 0u, 0u};
-    vop3_encode(/*opcode=*/315, /*vdst=*/4, /*src0=*/256, /*src1=*/257, words);
-    Instruction *inst = decode_valid(*decoder, words);
-    ASSERT_NE(inst, nullptr);
-    EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
-    delete inst;
-
-    expect_vgpr_read_set(vgpr_read_events(*plugin), vb, {0, 1, 4}, kPartialExecMask);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vb + 0, lane, 0x3f80'0000u);
+    cu->write_vgpr(vb + 1, lane, 0x4000'0000u);
+    cu->write_vgpr(vb + 4, lane, 0x0000'0000u);
   }
+
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  uint32_t words[4] = {0u, 0u, 0u, 0u};
+  vop3_encode(/*opcode=*/315, /*vdst=*/4, /*src0=*/256, /*src1=*/257, words);
+  Instruction *inst = decode_valid(*decoder, words);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
+  delete inst;
+
+  expect_vgpr_read_set(vgpr_read_events(*plugin), vb, {0, 1, 4}, kPartialExecMask);
 }
 
 TEST(ExecutionPluginTest, MfmaReadObservationUsesLaneMasks) {

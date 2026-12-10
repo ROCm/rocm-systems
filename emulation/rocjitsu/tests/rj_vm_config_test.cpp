@@ -48,6 +48,7 @@ using Vm = std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)>;
 
 std::string small_config(bool replicated, std::string_view system_fields = {}) {
   return std::string(R"({
+    "config_version": 1,
     "max_ticks":100,"num_threads":1,"cpu_dispatch_threads":1,
     "vm":{"arch":"cdna5","gpu":{)") +
          (replicated ? R"("num_gpus":2,)" : "") +
@@ -432,7 +433,9 @@ TEST(VmConfigApi, InvalidArgumentsLeaveOutputsUntouched) {
   EXPECT_EQ(rj_vm_config_create_from_string(json.c_str(), nullptr),
             ROCJITSU_STATUS_INVALID_ARGUMENT);
   EXPECT_EQ(rj_vm_config_create_from_string("{", &sentinel), ROCJITSU_STATUS_INVALID_ARGUMENT);
-  EXPECT_EQ(rj_vm_config_create_from_string("{}", &sentinel), ROCJITSU_STATUS_UNSUPPORTED);
+  EXPECT_EQ(rj_vm_config_create_from_string("{}", &sentinel), ROCJITSU_STATUS_INVALID_ARGUMENT);
+  EXPECT_EQ(rj_vm_config_create_from_string(R"({"config_version":1})", &sentinel),
+            ROCJITSU_STATUS_UNSUPPORTED);
   EXPECT_EQ(sentinel, reinterpret_cast<rj_vm_config_t *>(uintptr_t{1}));
 
   rj_vm_config_t *raw = nullptr;

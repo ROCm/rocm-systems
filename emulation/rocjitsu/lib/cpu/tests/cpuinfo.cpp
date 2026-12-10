@@ -11,7 +11,7 @@
 
 // Print detected CPU flags as hexadecimal and a readable CPU-level name.
 int main(void) {
-  const uint64_t flags = rj_cpu_init_flags();
+  const uint64_t flags = rj_cpu_init_flags(nullptr);
   printf("0x%016" PRIx64 " (%s)\n", flags, rj_cpu_name(flags));
   return 0;
 }

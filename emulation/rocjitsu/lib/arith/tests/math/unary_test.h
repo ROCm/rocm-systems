@@ -212,7 +212,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
   // FRACT accepts exact requests but has no goldens; its captured results are pinned by
   // literal cases, so every mode is checked against the loose reference here.
   const bool goldens = op != 9;
-  const bool reporting = (op >= 4 && op <= 8) || iflag;
+  const bool reporting = (op >= 4 && op <= 8) || iflag || (Gfx12 && op == 9);
   Registers<2, Lanes> random_input;
   std::minstd_rand random;
   for (int reg = 0; reg < 2; ++reg) {

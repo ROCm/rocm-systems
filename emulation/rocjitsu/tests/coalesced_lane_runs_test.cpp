@@ -3,10 +3,8 @@
 
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
 
-#if defined(RJ_COALESCING_TRACE)
 #include "rj_cpu/rj_cpu.h"
-#include "util/simd_test_hooks.h"
-#endif
+#include "rocjitsu/base/host_cpu.h"
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -31,22 +29,18 @@ extern "C" int __wrap_rj_array_strided_prefix_u64(uint64_t cpu, const uint64_t *
   return __real_rj_array_strided_prefix_u64(cpu, p, n, stride);
 }
 
-TEST(CoalescedLaneRunsTest, RuntimeDispatchHonorsScalarOverride) {
-  const bool original = util::force_scalar();
+TEST(CoalescedLaneRunsTest, ForwardsSelectedHostCpuFlags) {
   uint64_t values[32];
   for (int i = 0; i < 32; ++i) {
     values[i] = 0x12340000ULL + i * 4;
   }
-  const uint64_t detected_flags = rj_cpu_init_flags();
-  for (bool scalar : {false, true}) {
-    util::set_force_scalar_for_testing(scalar);
+  for (uint64_t cpu : {uint64_t{RJ_CPU_BASELINE}, rj_cpu_init_flags(nullptr)}) {
     stride_calls = 0;
-    EXPECT_TRUE(rocjitsu::amdgpu::for_each_coalesced_lane_run(values, UINT32_MAX, 32, 4, {},
+    EXPECT_TRUE(rocjitsu::amdgpu::for_each_coalesced_lane_run(cpu, values, UINT32_MAX, 32, 4, {},
                                                               [](const auto &) { return true; }));
     EXPECT_EQ(stride_calls, 1);
-    EXPECT_EQ(stride_cpu_flags, scalar ? RJ_CPU_BASELINE : detected_flags);
+    EXPECT_EQ(stride_cpu_flags, cpu);
   }
-  util::set_force_scalar_for_testing(original);
 }
 #endif
 
@@ -60,8 +54,8 @@ LaneRuns coalesced_runs(std::span<const uint64_t> addrs, uint64_t lane_mask, uin
                         size_t stop_after = SIZE_MAX, bool *completed = nullptr) {
   LaneRuns runs;
   const bool done = amdgpu::for_each_coalesced_lane_run(
-      addrs.data(), lane_mask, static_cast<uint32_t>(addrs.size()), stride,
-      amdgpu::MemoryTransactionPolicy{}, [&](const amdgpu::CoalescedLaneRun &run) {
+      resolve_host_cpu_flags(), addrs.data(), lane_mask, static_cast<uint32_t>(addrs.size()),
+      stride, amdgpu::MemoryTransactionPolicy{}, [&](const amdgpu::CoalescedLaneRun &run) {
         runs.push_back(run);
         return runs.size() < stop_after;
       });
@@ -258,12 +252,12 @@ TEST(CoalescedLaneRunsTest, InterleavedRowsRespectTransactionBoundaries) {
   const auto wide = coalesced_runs(addrs, UINT32_MAX, 16);
   EXPECT_EQ(wide.size(), rows);
   LaneRuns narrow;
-  amdgpu::for_each_coalesced_lane_run(addrs.data(), UINT32_MAX, addrs.size(), 16,
-                                      amdgpu::MemoryTransactionPolicy::unqualified_64(),
-                                      [&](const auto &run) {
-                                        narrow.push_back(run);
-                                        return true;
-                                      });
+  amdgpu::for_each_coalesced_lane_run(
+      resolve_host_cpu_flags(), addrs.data(), UINT32_MAX, addrs.size(), 16,
+      amdgpu::MemoryTransactionPolicy::unqualified_64(), [&](const auto &run) {
+        narrow.push_back(run);
+        return true;
+      });
   expect_same_runs(narrow, lane_ordered_runs(addrs, UINT32_MAX, 16));
 
   // Adjacent rows within one transaction must merge.
@@ -317,12 +311,12 @@ TEST(CoalescedLaneRunsTest, DenseStridedWindowsPreserveRunsAndEarlyStops) {
                                       amdgpu::MemoryTransactionPolicy::unqualified_64()}) {
               for (const bool stop : {false, true}) {
                 LaneRuns actual;
-                const bool completed =
-                    amdgpu::for_each_coalesced_lane_run(addrs.data(), mask, wf_size, stride, policy,
-                                                        [&](const amdgpu::CoalescedLaneRun &run) {
-                                                          actual.push_back(run);
-                                                          return !stop;
-                                                        });
+                const bool completed = amdgpu::for_each_coalesced_lane_run(
+                    resolve_host_cpu_flags(), addrs.data(), mask, wf_size, stride, policy,
+                    [&](const amdgpu::CoalescedLaneRun &run) {
+                      actual.push_back(run);
+                      return !stop;
+                    });
                 EXPECT_EQ(completed, !stop);
                 expect_same_runs(actual, expected);
               }
@@ -439,8 +433,8 @@ TEST(CoalescedLaneRunsTest, WrappingOperandRetainsLaterLaneOrderAndCallbackStops
        {amdgpu::MemoryTransactionPolicy{}, amdgpu::MemoryTransactionPolicy::unqualified_64()}) {
     LaneRuns actual;
     // Observe request metadata only: a wrapping operand cannot be dereferenced.
-    EXPECT_TRUE(amdgpu::for_each_coalesced_lane_run(addresses.data(), 0xff, addresses.size(), 16,
-                                                    policy,
+    EXPECT_TRUE(amdgpu::for_each_coalesced_lane_run(resolve_host_cpu_flags(), addresses.data(),
+                                                    0xff, addresses.size(), 16, policy,
                                                     [&](const amdgpu::CoalescedLaneRun &run) {
                                                       actual.push_back(run);
                                                       return true;
@@ -449,7 +443,7 @@ TEST(CoalescedLaneRunsTest, WrappingOperandRetainsLaterLaneOrderAndCallbackStops
     for (size_t stop = 1; stop <= expected.size(); ++stop) {
       size_t calls = 0;
       EXPECT_FALSE(amdgpu::for_each_coalesced_lane_run(
-          addresses.data(), 0xff, addresses.size(), 16, policy,
+          resolve_host_cpu_flags(), addresses.data(), 0xff, addresses.size(), 16, policy,
           [&](const amdgpu::CoalescedLaneRun &) { return ++calls != stop; }));
       EXPECT_EQ(calls, stop);
     }

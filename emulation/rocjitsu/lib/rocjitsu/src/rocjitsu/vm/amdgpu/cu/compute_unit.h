@@ -174,6 +174,7 @@ public:
     MemoryWaitDiagnostics xcnt_diagnostics = MemoryWaitDiagnostics::Off;
 
     ArithmeticPolicy arithmetic{};
+    std::optional<uint64_t> host_cpu_flags = std::nullopt; ///< Absent for standalone construction.
 
     /// @brief Whether gfx1250 replay-source diagnostics are enabled.
     bool xcnt_checks_enabled() const {
@@ -399,7 +400,7 @@ public:
   void restore_arithmetic_policy(ArithmeticPolicy policy) {
     assert(!has_active_wfs());
     config_.arithmetic = policy;
-    arithmetic_ = ArithmeticExecution(policy);
+    arithmetic_ = ArithmeticExecution(policy, host_cpu_flags());
   }
 
   /// @brief Select whether the CP continuation event owns functional execution.
@@ -971,8 +972,8 @@ public:
   /// @brief Return the CU configuration.
   /// @returns Const reference to the CU configuration.
   const Config &config() const { return config_; }
+  uint64_t host_cpu_flags() const { return arithmetic_.host_cpu_flags(); }
   uint64_t arithmetic_flags() const { return arithmetic_.flags(); }
-  bool force_scalar() const { return arithmetic_.force_scalar(); }
 
   /// @brief Limit the host arithmetic backend on a quiescent CU before wave dispatch.
   void limit_arithmetic_cpu_level(uint64_t max_level) { arithmetic_.limit_cpu_level(max_level); }
@@ -1661,9 +1662,14 @@ public:
 
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
+  ConstVgprStorage readable_vgpr_storage(uint32_t reg) const {
+    return {reinterpret_cast<const uint32_t *>(raw_vgpr_data(reg)), vgpr_storage_lane_count_,
+            host_cpu_flags()};
+  }
+
   VgprStorage writable_vgpr_storage(const Wavefront &wf, uint32_t reg) {
     return {reinterpret_cast<uint32_t *>(raw_vgpr_data(reg)), vgpr_storage_lane_count_,
-            wf.shared_vgprs().contains(reg)};
+            wf.shared_vgprs().contains(reg), host_cpu_flags()};
   }
 
   /// @brief Raw typed view of a single VGPR as the file's @c simdojo::VectorReg.
@@ -2390,10 +2396,13 @@ inline bool InstructionComputeUnitView::setreg_vgpr_msb_fixup() const {
   return raw_cu().setreg_vgpr_msb_fixup();
 }
 inline rocjitsu::IsaFamily InstructionComputeUnitView::arch() const { return raw_cu().arch(); }
+inline uint64_t InstructionComputeUnitView::host_cpu_flags() const {
+  return raw_cu().host_cpu_flags();
+}
+
 inline uint64_t InstructionComputeUnitView::arithmetic_flags() const {
   return raw_cu().arithmetic_flags();
 }
-inline bool InstructionComputeUnitView::force_scalar() const { return raw_cu().force_scalar(); }
 inline ImageAddressConfig InstructionComputeUnitView::image_address_config() const {
   return raw_cu().image_address_config();
 }
