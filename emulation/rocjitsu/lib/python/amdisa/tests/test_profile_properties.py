@@ -232,7 +232,7 @@ def test_uses_vgpr_msb_indexing(profile, expected):
         (Cdna1Profile(), False),
         (Cdna2Profile(), False),
         (Cdna4Profile(), True),
-        (Rdna1Profile(), False),
+        (Rdna1Profile(), True),
         (Rdna3Profile(), True),
         (Rdna3_5Profile(), True),
         (Rdna4Profile(), True),
@@ -712,19 +712,18 @@ def test_gfx1250_operand_execution_backend_uses_separate_source(tmp_path):
         'execution_backend_ ? execution_backend_->read_scalar : nullptr' in operand_cpp
     )
     assert 'uint32_t Operand::read_scalar_exec' not in operand_cpp
-    assert 'rocjitsu/vm/amdgpu/compute_unit.h' not in operand_cpp
+    assert 'rocjitsu/vm/amdgpu/cu/compute_unit.h' not in operand_cpp
     assert 'uint32_t Operand::read_scalar_exec' in operand_exec_cpp
     assert 'const void *Operand::full_execution_backend()' in operand_exec_cpp
     assert 'bool Operand::full_execution_backend_complete()' in operand_exec_cpp
-    assert 'Operand::simd_vgpr_base_mut_impl' in operand_cpp
-    assert 'Operand::simd_vgpr_base_mut_exec' in operand_exec_cpp
-    assert '&Operand::simd_vgpr_base_mut_exec' in operand_exec_cpp
-    assert 'backend.simd_vgpr_base_mut != nullptr' in operand_exec_cpp
-    assert 'backend.simd_notify_read64_mut != nullptr' in operand_exec_cpp
+    assert 'Operand::vgpr_base_mut_impl' in operand_cpp
+    assert 'Operand::vgpr_base_mut_exec' in operand_exec_cpp
+    assert '&Operand::vgpr_base_mut_exec' in operand_exec_cpp
+    assert 'backend.vgpr_base_mut != nullptr' in operand_exec_cpp
     assert 'vgpr_msb_role() == amdgpu::VgprMsbRole::None' in operand_exec_cpp
     assert 'apply_gpr_idx(wf, *off, amdgpu::VgprMsbRole::Dst)' not in operand_exec_cpp
     assert 'execution_backend_registered_' not in operand_exec_cpp
-    assert 'rocjitsu/vm/amdgpu/compute_unit.h' in operand_exec_cpp
+    assert 'rocjitsu/vm/amdgpu/cu/compute_unit.h' in operand_exec_cpp
     assert 'RegisterAccess(wf.cu())' not in operand_exec_cpp
     assert 'RegisterAccess(wf)' in operand_exec_cpp
     assert 'owns_vgpr_range(wf, reg, 1)' in operand_exec_cpp
@@ -784,11 +783,11 @@ def test_rdna4_operand_execution_backend_is_split_from_model_source(tmp_path):
     assert 'class Operand final : public IsaOperand<Isa>' in operand_h
     assert 'uint32_t Operand::read_scalar' in operand_cpp
     assert 'uint32_t Operand::read_scalar_exec' in operand_exec_cpp
-    assert 'rocjitsu/vm/amdgpu/wavefront.h' not in operand_cpp
-    assert 'rocjitsu/vm/amdgpu/wavefront.h' in operand_exec_cpp
+    assert 'rocjitsu/vm/amdgpu/cu/wavefront.h' not in operand_cpp
+    assert 'rocjitsu/vm/amdgpu/cu/wavefront.h' in operand_exec_cpp
 
 
-def test_cdna1_split_operand_emits_simd_dispatch_methods(tmp_path):
+def test_cdna1_split_operand_emits_bulk_access_methods(tmp_path):
     generator = CodeGenerator(
         SimpleNamespace(
             arch_name='cdna1',
@@ -806,10 +805,10 @@ def test_cdna1_split_operand_emits_simd_dispatch_methods(tmp_path):
     operand_cpp = (tmp_path / 'cdna1' / 'operand.cpp').read_text()
     operand_exec_cpp = (tmp_path / 'cdna1' / 'operand_exec.cpp').read_text()
 
-    assert 'bool simd_capable() const override;' in operand_h
+    assert 'bool supports_bulk_access() const override;' in operand_h
     assert 'void read_lane_chunk(' in operand_h
-    assert 'bool Operand::simd_capable() const' in operand_cpp
-    assert 'bool Operand::simd_capable_exec() const' in operand_exec_cpp
+    assert 'bool Operand::supports_bulk_access() const' in operand_cpp
+    assert 'bool Operand::supports_bulk_access_exec() const' in operand_exec_cpp
     assert 'if (!reads_value())' in operand_exec_cpp
     assert 'if (!is_writable())' in operand_exec_cpp
     assert 'void Operand::read_lane_chunk_exec(' in operand_exec_cpp

@@ -9,8 +9,8 @@
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/config/effective_config.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/vm/virtual_machine.h"
@@ -27,7 +27,6 @@
 
 namespace rocjitsu {
 namespace {
-
 class ArithConfigTest : public testing::Test {
 protected:
   void SetUp() override {
@@ -51,9 +50,9 @@ private:
 };
 
 TEST_F(ArithConfigTest, LaunchOverridesSelectEveryModeAndPreserveDiagnostics) {
-  const auto source = arithmetic_config(R"({"semantics":"compatibility"})");
-  for (const auto name : {"loose", "bit_exact_best_effort", "bit_exact_strict",
-                          "bit_exact_strict_with_fp_status", "compatibility"}) {
+  const auto source = arithmetic_config(R"({"semantics":"bit_exact_best_effort"})");
+  for (const auto name :
+       {"loose", "bit_exact_best_effort", "bit_exact_strict", "bit_exact_strict_with_fp_status"}) {
     SCOPED_TRACE(name);
     const auto mode = amdgpu::parse_arithmetic_policy(name).value().semantics;
     auto json =
@@ -73,27 +72,31 @@ TEST_F(ArithConfigTest, LaunchOverridesSelectEveryModeAndPreserveDiagnostics) {
   ASSERT_TRUE(typo.succeeded());
   config::LoadedConfig rejected;
   EXPECT_FALSE(test::load_valid_config_from_string(typo.value(), rejected));
-  EXPECT_TRUE(config::json_with_launch_overrides(
-                  source, {.arithmetic_semantics = static_cast<amdgpu::ArithmeticSemantics>(4)})
-                  .failed());
+  for (uint8_t reserved : {4, 7}) {
+    EXPECT_TRUE(
+        config::json_with_launch_overrides(
+            source, {.arithmetic_semantics = static_cast<amdgpu::ArithmeticSemantics>(reserved)})
+            .failed());
+  }
 }
 
 TEST_F(ArithConfigTest, DefaultsAndTopLevelPolicyReachExecution) {
   config::LoadedConfig defaults;
   ASSERT_TRUE(test::load_valid_config_from_string(arithmetic_config(""), defaults));
   auto *cu = defaults.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
-  EXPECT_EQ(cu->config().arithmetic.semantics, amdgpu::ArithmeticSemantics::Compatibility);
-  EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_COMPATIBILITY);
-  config::LoadedConfig loose;
-  ASSERT_TRUE(
-      test::load_valid_config_from_string(arithmetic_config(R"({"semantics":"loose"})"), loose));
-  cu = loose.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  EXPECT_EQ(cu->config().arithmetic.semantics, amdgpu::ArithmeticSemantics::Loose);
   EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_LOOSE);
+  config::LoadedConfig configured;
+  ASSERT_TRUE(test::load_valid_config_from_string(
+      arithmetic_config(R"({"semantics":"bit_exact_best_effort"})"), configured));
+  cu = configured.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK,
+            RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
 }
 
 TEST_F(ArithConfigTest, EveryModeAndEmptyObjectReachExecution) {
-  for (const auto *name : {"loose", "bit_exact_best_effort", "bit_exact_strict",
-                           "bit_exact_strict_with_fp_status", "compatibility"}) {
+  for (const auto *name :
+       {"loose", "bit_exact_best_effort", "bit_exact_strict", "bit_exact_strict_with_fp_status"}) {
     const std::string policy = std::string("{\"semantics\":\"") + name + "\"}";
     config::LoadedConfig loaded;
     ASSERT_TRUE(test::load_valid_config_from_string(arithmetic_config(policy), loaded));
@@ -107,7 +110,7 @@ TEST_F(ArithConfigTest, EveryModeAndEmptyObjectReachExecution) {
   ASSERT_TRUE(test::load_valid_config_from_string(arithmetic_config("{}"), loaded));
   EXPECT_EQ(loaded.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
                 RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY);
+            RJ_ARITH_SEMANTICS_LOOSE);
 }
 
 TEST_F(ArithConfigTest, RejectsMisspelledFieldsWithoutRestrictingOtherObjects) {
@@ -141,14 +144,18 @@ TEST_F(ArithConfigTest, ArithmeticPolicyAcceptsUtf8Bom) {
 
 TEST_F(ArithConfigTest, RejectsInvalidAndRemovedSemanticsNames) {
   for (const char *name :
-       {"invalid", "exact_empirical", "bit_exact_empirical", "bit_exact_empirical_allow_loose",
-        "bit_exact_empirical_no_fp_status", "4", "7"}) {
+       {"invalid", "compatibility", "exact_empirical", "bit_exact_empirical",
+        "bit_exact_empirical_allow_loose", "bit_exact_empirical_no_fp_status", "4", "7"}) {
     const std::string policy = std::string("{\"semantics\":\"") + name + "\"}";
     util::StringDiagnostic diagnostic;
     EXPECT_TRUE(config::load_config_from_string(arithmetic_config(policy), kEmbeddedSchema,
                                                 diagnostic.emitter())
                     .failed());
-    EXPECT_NE(diagnostic.message().find("arithmetic.semantics"), std::string::npos);
+    EXPECT_NE(diagnostic.message().find(
+                  "arithmetic.semantics: Arithmetic semantics must be loose, "
+                  "bit_exact_best_effort, bit_exact_strict, or bit_exact_strict_with_fp_status"),
+              std::string::npos)
+        << diagnostic.message();
   }
 }
 
@@ -158,27 +165,29 @@ TEST_F(ArithConfigTest, TopLevelOverridesPerCuButDoesNotHideInvalidPolicies) {
   ASSERT_NE(cu, std::string::npos);
   auto entries = json.find('[', json.find("\"config\"", cu));
   ASSERT_NE(entries, std::string::npos);
-  json.insert(entries + 1, R"({"key":"arithmetic_semantics","value":"loose"},)");
+  const std::string per_cu_entry =
+      R"({"key":"arithmetic_semantics","value":"bit_exact_best_effort"},)";
+  json.insert(entries + 1, per_cu_entry);
   config::LoadedConfig per_cu;
   ASSERT_TRUE(test::load_valid_config_from_string(json, per_cu));
   EXPECT_EQ(per_cu.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
                 RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_LOOSE);
+            RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
   auto empty_override = json;
   empty_override.insert(empty_override.find('{') + 1, R"("arithmetic":{},)");
   config::LoadedConfig empty;
   ASSERT_TRUE(test::load_valid_config_from_string(empty_override, empty));
   EXPECT_EQ(empty.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
                 RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY);
+            RJ_ARITH_SEMANTICS_LOOSE);
   json.insert(json.find('{') + 1, R"("arithmetic":{"semantics":"bit_exact_strict"},)");
   config::LoadedConfig overridden;
   ASSERT_TRUE(test::load_valid_config_from_string(json, overridden));
   auto flags = overridden.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags();
   EXPECT_EQ(flags & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  auto value = json.find("\"value\":\"loose\"");
-  ASSERT_NE(value, std::string::npos);
-  json.replace(value, std::string("\"value\":\"loose\"").size(), "\"value\":\"invalid\"");
+  auto entry = json.find(per_cu_entry);
+  ASSERT_NE(entry, std::string::npos);
+  json.replace(entry, per_cu_entry.size(), R"({"key":"arithmetic_semantics","value":"invalid"},)");
   util::StringDiagnostic diagnostic;
   EXPECT_TRUE(
       config::load_config_from_string(json, kEmbeddedSchema, diagnostic.emitter()).failed());
@@ -373,9 +382,8 @@ TEST_F(ArithConfigTest, MissingCheckpointStatePolicyInheritsTemplate) {
     EXPECT_EQ(restored.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
                   RJ_ARITH_SEMANTICS_MASK,
               strict_template ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                              : RJ_ARITH_SEMANTICS_COMPATIBILITY);
+                              : RJ_ARITH_SEMANTICS_LOOSE);
   }
 }
-
 } // namespace
 } // namespace rocjitsu

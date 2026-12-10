@@ -56,9 +56,9 @@ add_library(
     dual/dual_gfx1150.cpp
     fp/scalar_repair.cpp
     fp/fma.cpp
+    fp/fma_gfx1250.cpp
     fp/separately_rounded_mad.cpp
     fp/binary.cpp
-    fp/gfx1150_fp32.cpp
     fp/gfx908_fp32.cpp
     fp/div_fixup.cpp
     fp/div_fmas.cpp
@@ -67,6 +67,8 @@ add_library(
     fp/fp64.cpp
     fp/frexp_exp.cpp
     fp/half_mad.cpp
+    fp/rdna_dx9.cpp
+    fp/rdna_half_arithmetic.cpp
     fp/half_binary.cpp
     fp/half_exponent.cpp
     fp/half_fma.cpp
@@ -122,6 +124,7 @@ add_library(
     math/trig.cpp
     math/cdna_trig_preop.cpp
     math/trig_preop.cpp
+    math/rdna_fract.cpp
     math/unary.cpp
     register/dpp.cpp
     register/ds_permute.cpp

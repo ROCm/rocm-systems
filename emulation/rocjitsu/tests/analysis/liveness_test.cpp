@@ -3,6 +3,7 @@
 
 #include "../checked_instruction_test_util.h"
 #include "decode_test_util.h"
+#include "rj_array/rj_array.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/exec_state.h"
 #include "rocjitsu/code/analysis/indirect_branch_discovery.h"
@@ -417,18 +418,32 @@ uint32_t build_s_call_b64(uint16_t sdst, int16_t simm16) {
                                                   .sdst = static_cast<uint8_t>(sdst)})[0];
 }
 
-// Exercise the scalar fallback even when the production type uses AVX2.
-template <typename Set> class RegisterSetTyped : public testing::Test {};
-#if RJ_HOST_HAS_AVX2
-using RegisterSetTypes = testing::Types<RegisterSetT<RegisterSetWordType::StandardUint64>,
-                                        RegisterSetT<RegisterSetWordType::Avx2M256>>;
-#else
-using RegisterSetTypes = testing::Types<RegisterSetT<RegisterSetWordType::StandardUint64>>;
-#endif
-TYPED_TEST_SUITE(RegisterSetTyped, RegisterSetTypes);
+TEST(RegisterSetTest, FlatStoragePreservesAllRegisterClassesInLivenessUpdate) {
+  RegisterSet source, kill, gen;
+  source.expand({RegClass::SGPR, 100, 1});
+  source.expand({RegClass::VGPR, 1023, 1});
+  source.expand({RegClass::ACC_VGPR, 1023, 1});
+  source.expand({RegClass::PC, 0, 1});
+  kill.expand({RegClass::VGPR, 1023, 1});
+  kill.expand({RegClass::PC, 0, 1});
+  gen.expand({RegClass::SGPR, 0, 1});
+  gen.expand({RegClass::VCC, 0, 1});
+  const RegisterSet expected = (source - kill) | gen;
+  const uint64_t *sources[] = {source.bit_words().data()};
+  for (uint64_t cpu : {RJ_CPU_BASELINE, host_cpu_flags()}) {
+    RegisterSet in, out;
+    EXPECT_TRUE(rj_array_update_liveness_u64(cpu, in.bit_words().data(), out.bit_words().data(),
+                                             kill.bit_words().data(), gen.bit_words().data(),
+                                             sources, 1, static_cast<int>(in.bit_words().size())));
+    EXPECT_EQ(out, source);
+    EXPECT_EQ(in, expected);
+    EXPECT_FALSE(rj_array_update_liveness_u64(cpu, in.bit_words().data(), out.bit_words().data(),
+                                              kill.bit_words().data(), gen.bit_words().data(),
+                                              sources, 1, static_cast<int>(in.bit_words().size())));
+  }
+}
 
-TYPED_TEST(RegisterSetTyped, WordIterationRangeOperationsMatchModelAtBoundaries) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationRangeOperationsMatchModelAtBoundaries) {
   constexpr std::array classes{RegClass::SGPR, RegClass::VGPR, RegClass::ACC_VGPR};
   constexpr std::array capacities{REGISTER_SET_MAX_SGPRS, REGISTER_SET_MAX_VGPRS,
                                   REGISTER_SET_MAX_ACC_VGPRS};
@@ -485,9 +500,9 @@ TYPED_TEST(RegisterSetTyped, WordIterationRangeOperationsMatchModelAtBoundaries)
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationSingleBitHelpersPreserveOtherBits) {
-  using Word = typename TypeParam::WordType;
-  using Ops = register_set_detail::WordArrayOps<TypeParam::kWordType>;
+TEST(RegisterSetTest, WordIterationSingleBitHelpersPreserveOtherBits) {
+  using Word = uint64_t;
+  using Ops = register_set_detail::WordArrayOps;
   const Word fullWord = Ops::word_all_bits();
   for (unsigned bitIndex = 0; bitIndex < Ops::kWordBits; ++bitIndex) {
     SCOPED_TRACE(bitIndex);
@@ -508,8 +523,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationSingleBitHelpersPreserveOtherBits) {
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationCoversEveryBytePattern) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationCoversEveryBytePattern) {
   for (uint16_t base : {0, 8, 56, 64, 120, 128, 240, 248, 256, 504, 1016}) {
     for (unsigned pattern = 0; pattern < 256; ++pattern) {
       SCOPED_TRACE(base);
@@ -529,8 +543,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationCoversEveryBytePattern) {
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationObservesEditsWithinAndBetweenBatches) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationObservesEditsWithinAndBetweenBatches) {
   RegisterSet set;
   const auto add = [&](uint16_t index) { set.expand({RegClass::VGPR, index, 1}); };
   const auto remove = [&](uint16_t index) { set.erase({RegClass::VGPR, index, 1}); };
@@ -590,8 +603,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationObservesEditsWithinAndBetweenBatches) 
   EXPECT_EQ(visited, (std::vector<uint16_t>{0, 2, 6, 7, 10, 17, 30, 63, 64, 254, 255, 257}));
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationHandlesEditsAtEveryPositionInFullBatches) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationHandlesEditsAtEveryPositionInFullBatches) {
   for (unsigned trigger = 0; trigger < 8; ++trigger) {
     SCOPED_TRACE(trigger);
     RegisterSet set;
@@ -619,8 +631,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationHandlesEditsAtEveryPositionInFullBatch
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationHandlesEditsAtEveryPositionInFullLanes) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationHandlesEditsAtEveryPositionInFullLanes) {
   for (unsigned trigger = 0; trigger < 64; ++trigger) {
     SCOPED_TRACE(trigger);
     RegisterSet set;
@@ -648,8 +659,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationHandlesEditsAtEveryPositionInFullLanes
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationMatchesBitsetModelAcrossMutationsAndAlgebra) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationMatchesBitsetModelAcrossMutationsAndAlgebra) {
   constexpr std::array classes{RegClass::SGPR, RegClass::VGPR, RegClass::ACC_VGPR};
   constexpr std::array capacities{REGISTER_SET_MAX_SGPRS, REGISTER_SET_MAX_VGPRS,
                                   REGISTER_SET_MAX_ACC_VGPRS};
@@ -726,8 +736,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationMatchesBitsetModelAcrossMutationsAndAl
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationHandlesFullWordsAndPartialClassTails) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationHandlesFullWordsAndPartialClassTails) {
   constexpr std::array classes{RegClass::SGPR, RegClass::VGPR, RegClass::ACC_VGPR};
   constexpr std::array capacities{REGISTER_SET_MAX_SGPRS, REGISTER_SET_MAX_VGPRS,
                                   REGISTER_SET_MAX_ACC_VGPRS};
@@ -756,8 +765,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationHandlesFullWordsAndPartialClassTails) 
   EXPECT_TRUE(set.contains({RegClass::EXEC, 0, 1}));
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationPreservesForwardCallbackEdits) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationPreservesForwardCallbackEdits) {
   RegisterSet set;
   for (uint16_t index : {0, 1, 63, 64, 1023}) {
     set.expand({RegClass::VGPR, index, 1});
@@ -776,8 +784,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationPreservesForwardCallbackEdits) {
   EXPECT_EQ(visited, (std::vector<uint16_t>{0, 2, 63, 65, 1023}));
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationAlternatesUnchangedAndEditedMembership) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationAlternatesUnchangedAndEditedMembership) {
   // Compare against the original forward scan, including edits to the current
   // and earlier bits, new members in gaps, and changes at word boundaries.
   for (auto cls : {RegClass::SGPR, RegClass::VGPR, RegClass::ACC_VGPR}) {
@@ -827,8 +834,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationAlternatesUnchangedAndEditedMembership
   }
 }
 
-TYPED_TEST(RegisterSetTyped, KeepsRegisterClassesSeparate) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, KeepsRegisterClassesSeparate) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 4, 1});
 
@@ -837,8 +843,7 @@ TYPED_TEST(RegisterSetTyped, KeepsRegisterClassesSeparate) {
   EXPECT_FALSE(set.contains({RegClass::ACC_VGPR, 4, 1}));
 }
 
-TYPED_TEST(RegisterSetTyped, IntersectsIsTheAnyOfCounterpartToContains) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, IntersectsIsTheAnyOfCounterpartToContains) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 4, 1});
 
@@ -855,8 +860,7 @@ TYPED_TEST(RegisterSetTyped, IntersectsIsTheAnyOfCounterpartToContains) {
   EXPECT_FALSE(set.intersects({RegClass::SGPR, 5, 4}));
 }
 
-TYPED_TEST(RegisterSetTyped, IntersectsKeepsRegisterClassesSeparate) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, IntersectsKeepsRegisterClassesSeparate) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 0, 1});
 
@@ -865,8 +869,7 @@ TYPED_TEST(RegisterSetTyped, IntersectsKeepsRegisterClassesSeparate) {
   EXPECT_FALSE(set.intersects({RegClass::ACC_VGPR, 0, 1}));
 }
 
-TYPED_TEST(RegisterSetTyped, IntersectsAnswersFalseForUntrackedClasses) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, IntersectsAnswersFalseForUntrackedClasses) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 0, 1});
 
@@ -876,8 +879,7 @@ TYPED_TEST(RegisterSetTyped, IntersectsAnswersFalseForUntrackedClasses) {
   EXPECT_FALSE(set.intersects({RegClass::VCC, 0, 1}));
 }
 
-TYPED_TEST(RegisterSetTyped, IntersectsToleratesRunsPastTheTrackedRange) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, IntersectsToleratesRunsPastTheTrackedRange) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 0, 1});
 
@@ -888,8 +890,7 @@ TYPED_TEST(RegisterSetTyped, IntersectsToleratesRunsPastTheTrackedRange) {
       {RegClass::SGPR, static_cast<uint16_t>(REGISTER_SET_ALLOCATABLE_SGPRS + 8), 4}));
 }
 
-TYPED_TEST(RegisterSetTyped, TracksGfx1250HighBankVectorRegisters) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, TracksGfx1250HighBankVectorRegisters) {
   RegisterSet set;
   set.expand({RegClass::VGPR, 768, 2});
 
@@ -1051,6 +1052,55 @@ TEST(GeneratedInstDefUse, Gfx1250K64SwmmacUsesCAndReportsTrueResultWidth) {
   }
 }
 
+TEST(GeneratedInstDefUse, Gfx1250ExplicitBanksPlaceExplicitAndPreserveReadOperands) {
+  // v_mov_b16 v1, v1 writes 16 bits of its destination, so it also
+  // preserve-reads the destination through implicit_use_operands() with the
+  // Dst role. Banks in S_SET_VGPR_MSB order: src0 bank 1, dst bank 2.
+  constexpr auto move = cdna5::build_vop1(cdna5::kVMovB16Vop1, {.src0 = 256 + 1, .vdst = 1});
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  auto inst = decoder->decode_window(std::span(move.data(), 1));
+  ASSERT_TRUE(inst.succeeded());
+  const amdgpu::VgprMsbBanks banks = amdgpu::unpack_vgpr_msb_banks(0x81);
+
+  const InstDefUse placed(*inst.value(), 64, banks);
+  EXPECT_TRUE(placed.defs.contains({RegClass::VGPR, 513, 1}));
+  EXPECT_TRUE(placed.uses.contains({RegClass::VGPR, 257, 1})) << "explicit src0 in bank 1";
+  EXPECT_TRUE(placed.uses.contains({RegClass::VGPR, 513, 1})) << "preserve-read in bank 2";
+  EXPECT_FALSE(placed.uses.contains({RegClass::VGPR, 1, 1}));
+  EXPECT_FALSE(placed.defs.contains({RegClass::VGPR, 1, 1}));
+
+  // With the destination bank unknown, the preserve-read may be any of the
+  // four tuples. The definition follows the unknown-definition policy.
+  amdgpu::VgprMsbBanks unknown_dst = banks;
+  unknown_dst[3].reset();
+  const InstDefUse omitted(*inst.value(), 64, unknown_dst);
+  const InstDefUse expanded(*inst.value(), 64, unknown_dst, UnknownVgprDefPolicy::ExpandAll);
+  for (uint16_t bank = 0; bank < 4; ++bank) {
+    const RegisterRef candidate{RegClass::VGPR, static_cast<uint16_t>(1 + bank * 256), 1};
+    EXPECT_TRUE(omitted.uses.contains(candidate)) << bank;
+    EXPECT_FALSE(omitted.defs.contains(candidate)) << bank;
+    EXPECT_TRUE(expanded.defs.contains(candidate)) << bank;
+  }
+}
+
+TEST(GeneratedInstDefUse, ExplicitBanksLeaveOperandsWithoutARoleInBankZero) {
+  // An operand with VgprMsbRole::None is outside VGPR_MSB addressing, so it
+  // stays in bank 0 whatever banks the roles select.
+  const TestInstruction inst("test_unbanked", {{RegClass::VGPR, 3, 1}}, {{RegClass::VGPR, 4, 1}});
+  const amdgpu::VgprMsbBanks banks = amdgpu::unpack_vgpr_msb_banks(0x55);
+  const InstDefUse def_use(inst, 64, banks, UnknownVgprDefPolicy::ExpandAll);
+  EXPECT_TRUE(def_use.defs.contains({RegClass::VGPR, 3, 1}));
+  EXPECT_TRUE(def_use.uses.contains({RegClass::VGPR, 4, 1}));
+  for (uint16_t bank = 1; bank < 4; ++bank) {
+    const auto offset = static_cast<uint16_t>(bank * 256);
+    EXPECT_FALSE(def_use.defs.contains({RegClass::VGPR, static_cast<uint16_t>(3 + offset), 1}))
+        << bank;
+    EXPECT_FALSE(def_use.uses.contains({RegClass::VGPR, static_cast<uint16_t>(4 + offset), 1}))
+        << bank;
+  }
+}
+
 TEST(GeneratedInstDefUse, MubufCmpswapReturnUsesElementWidthAndTargetGate) {
   cdna3::MubufMachineInst cdna_raw{};
   cdna_raw.vdata = 4;
@@ -1097,8 +1147,7 @@ TEST(GeneratedInstDefUse, SmemCmpswapReturnUsesElementWidth) {
   expect_smem_cmpswap_def_use<cdna3::SAtomicCmpswapX2Smem>(4, 2);
 }
 
-TYPED_TEST(RegisterSetTyped, SpecialClassesAreHeldButCarryNoOrdinaryLanes) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, SpecialClassesAreHeldButCarryNoOrdinaryLanes) {
   RegisterSet set;
   set.expand({RegClass::EXEC, 0, 2});
   set.expand({RegClass::SCC, 0, 1});
@@ -1188,8 +1237,7 @@ TEST(RegisterSetSpecial, ClassifiesSpecialVersusOrdinaryClasses) {
 // TTMP is a known register class that this set deliberately does not track:
 // no bitset, no special-mask bit. Adding one never makes the set non-empty and
 // never reports the register as present, and removal paths are safe no-ops.
-TYPED_TEST(RegisterSetTyped, TtmpIsUntracked) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, TtmpIsUntracked) {
   RegisterSet s;
   s.expand({RegClass::TTMP, 0, 1});
   EXPECT_FALSE(s.contains({RegClass::TTMP, 0, 1}));
@@ -1202,8 +1250,7 @@ TYPED_TEST(RegisterSetTyped, TtmpIsUntracked) {
   EXPECT_TRUE(s.none());
 }
 
-TYPED_TEST(RegisterSetTyped, OrdinaryAndSpecialInsertionCoexist) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, OrdinaryAndSpecialInsertionCoexist) {
   RegisterSet s;
   s.expand({RegClass::SGPR, 4, 2});
   s.expand({RegClass::EXEC, 0, 1});
@@ -1219,8 +1266,7 @@ TYPED_TEST(RegisterSetTyped, OrdinaryAndSpecialInsertionCoexist) {
   EXPECT_EQ(specials_in(s), special_regs({RegClass::EXEC, RegClass::VCC}));
 }
 
-TYPED_TEST(RegisterSetTyped, SpecialMembershipIgnoresIndexAndWidth) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, SpecialMembershipIgnoresIndexAndWidth) {
   // Special classes are singletons: any index/width refers to the same member.
   RegisterSet s;
   s.expand({RegClass::EXEC, 42, 8});
@@ -1233,8 +1279,7 @@ TYPED_TEST(RegisterSetTyped, SpecialMembershipIgnoresIndexAndWidth) {
   EXPECT_TRUE(s.none());
 }
 
-TYPED_TEST(RegisterSetTyped, FullIterationEmitsCanonicalSpecialRefs) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, FullIterationEmitsCanonicalSpecialRefs) {
   RegisterSet s;
   s.expand({RegClass::VGPR, 1, 1});
   s.expand({RegClass::PC, 5, 2});
@@ -1253,8 +1298,7 @@ TYPED_TEST(RegisterSetTyped, FullIterationEmitsCanonicalSpecialRefs) {
   EXPECT_EQ(ordinary, (std::vector<RegisterRef>{{RegClass::VGPR, 1, 1}}));
 }
 
-TYPED_TEST(RegisterSetTyped, OrdinaryOnlyDropsSpecialMembers) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, OrdinaryOnlyDropsSpecialMembers) {
   RegisterSet s;
   s.expand({RegClass::SGPR, 3, 1});
   s.expand({RegClass::SCC, 0, 1});
@@ -1266,8 +1310,7 @@ TYPED_TEST(RegisterSetTyped, OrdinaryOnlyDropsSpecialMembers) {
   EXPECT_TRUE(s.has_specials()); // source unchanged
 }
 
-TYPED_TEST(RegisterSetTyped, SetAlgebraSpansOrdinaryAndSpecial) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, SetAlgebraSpansOrdinaryAndSpecial) {
   RegisterSet a;
   a.expand({RegClass::SGPR, 0, 1});
   a.expand({RegClass::EXEC, 0, 1});
@@ -1296,8 +1339,7 @@ TYPED_TEST(RegisterSetTyped, SetAlgebraSpansOrdinaryAndSpecial) {
   EXPECT_EQ(cleared.ordinary_size(), 2u); // clear_class(special) leaves ordinary intact
 }
 
-TYPED_TEST(RegisterSetTyped, EqualityDistinguishesSpecialMembership) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, EqualityDistinguishesSpecialMembership) {
   RegisterSet a;
   a.expand({RegClass::SGPR, 0, 1});
   RegisterSet b = a;
@@ -1306,8 +1348,7 @@ TYPED_TEST(RegisterSetTyped, EqualityDistinguishesSpecialMembership) {
   EXPECT_NE(a, b); // the special mask participates in equality
 }
 
-TYPED_TEST(RegisterSetTyped, HighValuedSpecialMaskBitsRoundTrip) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, HighValuedSpecialMaskBitsRoundTrip) {
   // FLAT_SCRATCH and PC are the highest RegClass values, where a mask-width bug
   // would first surface.
   RegisterSet s;
@@ -8757,6 +8798,41 @@ TEST(GeneratedInstDefUse, Vop2DppFullRowMaskDoesNotReadDestination) {
   EXPECT_FALSE(InstDefUse(*cdna4_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
 }
 
+// RDNA1/2 DPP16 leaves a lane unwritten when FI=0, BC=0 and the in-range source lane is
+// inactive (gfx1010/gfx1036), so row_ror:1 can preserve vdst. This covers the native
+// arithmetic routes and the generic DPP path (V_MIN_F32 here) alike.
+TEST(GeneratedInstDefUse, Gfx10NativeDppInactiveSourceReadsDestination) {
+  constexpr uint32_t kFi = 1u << 18;
+  constexpr uint32_t kRotate = kDppFullMasks | kDppCtrlRowRor1 | 2u;
+  constexpr auto vop1 = [](uint32_t op) { return (0x3Fu << 25) | (5u << 17) | (op << 9) | 250u; };
+  constexpr auto vop2 = [](uint32_t op) { return (op << 25) | (5u << 17) | (3u << 9) | 250u; };
+  struct Case {
+    uint32_t word0;
+    uint32_t word1;
+    bool reads;
+  };
+  constexpr Case cases[] = {
+      {vop2(3), kRotate, true},                  // v_add_f32
+      {vop1(32), kRotate, true},                 // v_fract_f32
+      {vop2(3), kRotate | kFi, false},           // FI=1 reads the inactive lane.
+      {vop2(3), kRotate | kDppBoundCtrl, false}, // BC=1 writes zero.
+      {vop2(15), kRotate, true},                 // v_min_f32
+  };
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    for (const auto &test : cases) {
+      const std::array words{test.word0, test.word1};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      SCOPED_TRACE(std::string(inst->mnemonic()) + " " + std::to_string(test.word1));
+      InstDefUse idu(*inst, 32);
+      EXPECT_TRUE(idu.defs.contains({RegClass::VGPR, 5, 1}));
+      EXPECT_EQ(idu.uses.contains({RegClass::VGPR, 5, 1}), test.reads);
+    }
+  }
+}
+
 TEST(GeneratedInstDefUse, Vop2SdwaPreserveReadsDestination) {
   // SDWA word1: vsrc0[7:0]=2, dst_sel[10:8]=0 (BYTE_0, != DWORD),
   // dst_unused[12:11]=2 (UNUSED_PRESERVE).
@@ -9757,4 +9833,66 @@ TEST(GeneratedInstDefUse, Gfx1150BufferFeedbackKeepsIncomingStatusLiveAtFullExec
 }
 
 } // namespace
+} // namespace rocjitsu
+
+namespace rocjitsu {
+// Reference the public iteration contract, including empty/prefix and special cases.
+TEST(RegisterSetTest, FusedScansOrderingAndProjectionMatchIteration) {
+  std::array<RegisterSet, 9> sets;
+  sets[1].expand({RegClass::SGPR, 1, 1});
+  sets[2] = sets[1];
+  sets[2].expand({RegClass::VGPR, 63, 3});
+  sets[3].expand({RegClass::SGPR, 2, 1});
+  sets[4].expand({RegClass::VGPR, 1023, 1});
+  sets[5].expand({RegClass::ACC_VGPR, 0, 1});
+  sets[6].expand({RegClass::EXEC, 0, 1});
+  sets[7].expand({RegClass::VCC, 0, 1});
+  for (auto &set : sets) {
+    sets[8] |= set;
+  }
+  const auto members = [](const RegisterSet &set) {
+    std::vector<RegisterRef> result;
+    set.for_each([&](RegisterRef ref) { result.push_back(ref); });
+    return result;
+  };
+  const auto less = [](RegisterRef a, RegisterRef b) {
+    return a.cls != b.cls ? a.cls < b.cls : a.index < b.index;
+  };
+  for (const auto &a : sets) {
+    RegisterSet vectors;
+    a.for_each([&](RegisterRef ref) {
+      if (ref.cls == RegClass::VGPR || ref.cls == RegClass::ACC_VGPR) {
+        vectors.expand(ref);
+      }
+    });
+    EXPECT_EQ(a.vector_only(), vectors);
+    const auto ma = members(a);
+    for (const auto &b : sets) {
+      const auto mb = members(b);
+      EXPECT_EQ(a.lexicographically_less(b),
+                std::lexicographical_compare(ma.begin(), ma.end(), mb.begin(), mb.end(), less));
+      for (const RegisterSet *excluded :
+           std::array<const RegisterSet *, 3>{nullptr, &sets[2], &sets[8]}) {
+        std::optional<RegisterRef> first;
+        a.for_each([&](RegisterRef ref) {
+          if (!first && b.contains(ref) && (!excluded || !excluded->contains(ref))) {
+            first = ref;
+          }
+        });
+        EXPECT_EQ(a.first_intersection(b, excluded), first);
+      }
+      RegisterSet transferred = sets[8];
+      const RegisterSet expected = (transferred - a.ordinary_only()) | b.ordinary_only();
+      transferred.apply_ordinary_transfer(a, b);
+      EXPECT_EQ(transferred, expected);
+      RegisterSet all, ordinary, vector;
+      all.add_difference(a, b);
+      ordinary.add_difference<RegisterSet::Portion::Ordinary>(a, b);
+      vector.add_difference<RegisterSet::Portion::Vector>(a, b);
+      EXPECT_EQ(all, a - b);
+      EXPECT_EQ(ordinary, (a - b).ordinary_only());
+      EXPECT_EQ(vector, (a - b).vector_only());
+    }
+  }
+}
 } // namespace rocjitsu

@@ -231,14 +231,21 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
     return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
   }
 
+  // A client can send any number. Casting one outside rdc_group_type_t to it is undefined.
+  const int type = request->type();
+  if (type != RDC_GROUP_DEFAULT && type != RDC_GROUP_EMPTY) {
+    reply->set_status(RDC_ST_BAD_PARAMETER);
+    return ::grpc::Status::OK;
+  }
   const std::string& group_name = request->group_name();
   if (!rdc_valid_name(group_name.data(), group_name.size())) {
     reply->set_status(RDC_ST_BAD_PARAMETER);
     return ::grpc::Status::OK;
   }
+
   rdc_gpu_group_t group_id = 0;
-  rdc_status_t result = rdc_group_gpu_create(
-      rdc_handle_, static_cast<rdc_group_type_t>(request->type()), group_name.c_str(), &group_id);
+  rdc_status_t result = rdc_group_gpu_create(rdc_handle_, static_cast<rdc_group_type_t>(type),
+                                             group_name.c_str(), &group_id);
   reply->set_status(result);
   if (result != RDC_ST_OK) {
     return ::grpc::Status::OK;
