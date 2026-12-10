@@ -66,6 +66,7 @@ struct queue_registration_t
     decltype(AmdExtTable::hsa_amd_queue_create_fn) hsa_amd_queue_create_fn = nullptr;
 #endif
     decltype(CoreApiTable::hsa_status_string_fn) hsa_status_string_fn = nullptr;
+    decltype(CoreApiTable::hsa_queue_destroy_fn) hsa_queue_destroy_fn = nullptr;
 };
 
 queue_registration_t*
@@ -218,73 +219,17 @@ create_queue(hsa_agent_t        agent,
 }
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
-// Descriptor-based queue creation (hsa_amd_queue_create). A queue created by this API is a plain
-// queue that cannot carry a ROCr packet interceptor, so for compute queues we build an
-// InterceptQueue that mirrors the descriptor's compute parameters instead (the InterceptQueue is
-// what allows kernel-dispatch tracing under attachment). Non-compute queues (e.g. SDMA) do not
-// dispatch kernels and are forwarded to the real implementation unchanged.
-//
-// NOTE: the InterceptQueue is created via the classic hsa_queue_create path, so the descriptor's
-// device-memory ring-buffer flag is not honored while the queue is being profiled; the queue falls
-// back to a system-memory ring.
-//
-// KNOWN LIMITATION (late attach): This wrapper bypasses the real hsa_amd_queue_create
-// implementation for compute descriptors, so the runtime's descriptor validation (version,
-// reserved fields, size, priority, CU-mask constraints) and partial-batch-success semantics are
-// not applied.  Late attach is excluded from the supported configuration for this PR; a
-// descriptor-aware attach implementation that delegates to the real runtime for validation and
-// then intercepts the resulting queue is needed before late attach can be re-enabled with the new
-// queue creation API.
+// Descriptor-created queues cannot carry the ROCr packet interceptor used by this helper. Forward
+// the complete batch so the runtime preserves descriptor validation and queue placement. When the
+// SDK is already active, its descriptor wrapper remains responsible for profiling these queues.
 hsa_status_t
 create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t num_descs)
 {
     auto* registration = CHECK_NOTNULL(get_queue_registration());
 
-    ROCP_FATAL_IF(!registration->hsa_amd_queue_intercept_create_fn ||
-                  !registration->hsa_amd_profiling_set_profiler_enabled_fn ||
-                  !registration->hsa_amd_queue_intercept_register_fn ||
-                  !registration->hsa_amd_queue_create_fn || !registration->hsa_status_string_fn)
-        << "Queue registration was not initialized before create queue was called!";
+    if(registration->hsa_amd_queue_create_fn == nullptr) return HSA_STATUS_ERROR_NOT_INITIALIZED;
 
-    for(uint32_t desc_idx = 0; desc_idx < num_descs; ++desc_idx)
-    {
-        if(descs[desc_idx].engine_type != HSA_AMD_QUEUE_ENGINE_COMPUTE)
-        {
-            // Non-compute queues cannot dispatch kernels; forward to the real implementation so the
-            // queue is still created (just not intercepted).
-            ROCP_ATTACH_HSA_TABLE_CALL(
-                FATAL, registration->hsa_amd_queue_create_fn(agent, &descs[desc_idx], 1))
-                << "Could not create non-compute amd queue";
-            continue;
-        }
-
-        const auto&    compute_params = descs[desc_idx].engine.compute;
-        const uint32_t ring_packets   = static_cast<uint32_t>(descs[desc_idx].queue_size_bytes /
-                                                            sizeof(hsa_kernel_dispatch_packet_t));
-
-        hsa_queue_t* new_queue = nullptr;
-        ROCP_ATTACH_HSA_TABLE_CALL(
-            FATAL,
-            registration->hsa_amd_queue_intercept_create_fn(
-                agent,
-                ring_packets,
-                compute_params.type,
-                descs[desc_idx].callback,
-                descs[desc_idx].callback_data,
-                compute_params.private_segment_size,
-                // Descriptor v1 does not expose group_segment_size; UINT32_MAX requests the runtime
-                // default, matching the classic hsa_queue_create behavior.
-                UINT32_MAX,
-                &new_queue))
-            << "Could not create intercept queue";
-
-        auto status = finalize_intercept_queue(agent, new_queue);
-        if(status != HSA_STATUS_SUCCESS) return status;
-
-        descs[desc_idx].queue = new_queue;
-    }
-
-    return HSA_STATUS_SUCCESS;
+    return registration->hsa_amd_queue_create_fn(agent, descs, num_descs);
 }
 #endif
 
@@ -305,27 +250,25 @@ destroy_queue(hsa_queue_t* hsa_queue)
             }
             else
             {
-                ROCP_WARNING << "Destroy queue was called for a handle that was not in queues: "
-                             << hsa_queue;
+                // Descriptor queues are owned by the SDK rather than this helper, but their
+                // destruction still has to retire SDK queue state before ROCr frees the queue.
+                snapshot = std::vector<queue_cb_entry_t>{registration->cb_list};
             }
         }
-        if(!node.empty())
+        for(auto& cb_entry : snapshot)
         {
-            for(auto& cb_entry : snapshot)
+            if(cb_entry.cb)
             {
-                if(cb_entry.cb)
-                {
-                    cb_entry.cb(hsa_queue,
-                                node.mapped().agent,
-                                ROCPROFILER_ATTACH_QUEUE_DESTROYED,
-                                cb_entry.data);
-                }
+                cb_entry.cb(hsa_queue,
+                            !node.empty() ? node.mapped().agent : hsa_agent_t{},
+                            ROCPROFILER_ATTACH_QUEUE_DESTROYED,
+                            cb_entry.data);
             }
         }
         // node goes out of scope here: queue_entry_t is destroyed after callbacks (and
         // any sync() called within them) have completed
     }
-    return HSA_STATUS_SUCCESS;
+    return CHECK_NOTNULL(registration->hsa_queue_destroy_fn)(hsa_queue);
 }
 
 int
@@ -413,12 +356,12 @@ queue_registration_init(HsaApiTable* table)
 
     CoreApiTable& core_table = *table->core_;
 
-    core_table.hsa_queue_create_fn  = create_queue;
-    core_table.hsa_queue_destroy_fn = destroy_queue;
+    registration->hsa_queue_destroy_fn = core_table.hsa_queue_destroy_fn;
+    core_table.hsa_queue_create_fn     = create_queue;
+    core_table.hsa_queue_destroy_fn    = destroy_queue;
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
-    // Save the real hsa_amd_queue_create before overwriting it, so non-compute queue requests can
-    // be forwarded, then intercept descriptor-based queue creation.
+    // Save the real descriptor entry point before installing the forwarding wrapper.
     registration->hsa_amd_queue_create_fn    = *table->amd_ext_->hsa_amd_queue_create_fn;
     table->amd_ext_->hsa_amd_queue_create_fn = create_amd_queue;
 #endif

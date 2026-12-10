@@ -142,7 +142,9 @@ rocprofiler_register_import_roctx_static(void);
 namespace
 {
 using namespace rocprofiler_register;
+using rocprofiler_configure_func_t       = decltype(::rocprofiler_configure)*;
 using rocprofiler_set_api_table_t        = decltype(::rocprofiler_set_api_table)*;
+using rocprofiler_force_configure_t      = int (*)(rocprofiler_configure_func_t);
 using rocprofiler_attach_set_api_table_t = decltype(::rocprofiler_attach_set_api_table)*;
 using rocprofiler_attach_func_t          = decltype(::rocprofiler_attach)*;
 using rocprofiler_detach_func_t          = decltype(::rocprofiler_detach)*;
@@ -866,8 +868,13 @@ rocp_invoke_registrations(bool invoke_all)
 
     for(auto& itr : registered)
     {
-        if(itr && (!itr->propagated || invoke_all))
+        if(itr)
         {
+            const auto is_rocattach =
+                std::string_view{ itr->common_name } ==
+                supported_library_trait<ROCP_REG_ROCATTACH>::common_name;
+            if(itr->propagated && (!invoke_all || is_rocattach)) continue;
+
             auto _scan_result = rocp_reg_scan_for_tools();
 
             // rocprofiler_set_api_table has been found and we have pass the API data
@@ -1082,14 +1089,13 @@ rocprofiler_register_library_api_table(
 
     // if attachment is enabled the HSA API table should be forwarded to the attachment
     // library
-    if(!_activate_rocprofiler && _attachment_enabled &&
-       _import_match->library_idx == ROCP_REG_HSA)
+    if(_attachment_enabled && _import_match->library_idx == ROCP_REG_HSA)
     {
         auto attach_anchors = get_attach_library_anchors();
         LOG(INFO) << "attach library search directories: "
                   << format_library_candidates(attach_anchors);
 
-        auto loaded_attach_library =
+        static auto loaded_attach_library =
             load_library(get_default_library_candidates<rocprofiler_attach_load_trait>(),
                          rocprofiler_attach_lib_register_entrypoint,
                          attach_anchors);
@@ -1107,46 +1113,90 @@ rocprofiler_register_library_api_table(
 
         if(!loaded_attach_library.handle)
         {
-            LOG(ERROR)
-                << "Proxy queues for attachment are enabled, but the attach library "
-                   "was not found or able to be loaded. The attaching profiler will not "
-                   "be able to profile anything that requires proxy queues.";
-            return ROCP_REG_NO_TOOLS;
+            // Attachment support is optional. If a startup SDK is already available,
+            // preserve normal startup profiling even when the helper is missing or
+            // incompatible.
+            if(_activate_rocprofiler)
+            {
+                LOG(WARNING)
+                    << "Attachment is enabled, but the attachment helper could not be "
+                       "loaded. "
+                       "Attachment will be unavailable; startup profiling will continue.";
+            }
+            else
+            {
+                LOG(ERROR)
+                    << "Proxy queues for attachment are enabled, but the attach library "
+                       "was not found or able to be loaded. The attaching profiler will "
+                       "not "
+                       "be able to profile anything that requires proxy queues.";
+                return ROCP_REG_NO_TOOLS;
+            }
         }
-        rocprofiler_attach_set_api_table_t rocprofiler_attach_set_api_table_fn = nullptr;
-        *(void**) (&rocprofiler_attach_set_api_table_fn) =
-            loaded_attach_library.entrypoint;
-
-        if(!rocprofiler_attach_set_api_table_fn)
+        else
         {
-            LOG(ERROR)
-                << "Proxy queues for attachment are enabled, but the attach library's "
-                   "entry point was not found. The attaching profiler will not be able "
-                   "to profile anything that requires proxy queues.";
-            return ROCP_REG_NO_TOOLS;
+            rocprofiler_attach_set_api_table_t rocprofiler_attach_set_api_table_fn =
+                nullptr;
+            *(void**) (&rocprofiler_attach_set_api_table_fn) =
+                loaded_attach_library.entrypoint;
+
+            if(!rocprofiler_attach_set_api_table_fn)
+            {
+                LOG(ERROR) << "Proxy queues for attachment are enabled, but the attach "
+                              "library's "
+                              "entry point was not found. The attaching profiler will "
+                              "not be able "
+                              "to profile anything that requires proxy queues.";
+                return ROCP_REG_NO_TOOLS;
+            }
+
+            // Pass a functor to the attach library that it can use to pass back its own
+            // API table to us. This approach simplifies the interface and avoids having
+            // to modify the deadlock protection of this function.
+
+            auto _ret = rocprofiler_attach_set_api_table_fn(common_name,
+                                                            lib_version,
+                                                            _instance_val,
+                                                            api_tables,
+                                                            api_table_length,
+                                                            &register_functor);
+            if(_ret != 0)
+            {
+                LOG(ERROR)
+                    << "Proxy queues for attachment are enabled, but attach library "
+                       "registration returned an error: "
+                    << _ret
+                    << ". The attaching profiler may not be able to profile anything "
+                       "that requires proxy queues.";
+                return ROCP_REG_ROCPROFILER_ERROR;
+            }
+
+            if(_activate_rocprofiler)
+            {
+                // Publish rocattach before HSA. The SDK can then preserve the attachment
+                // helper's classic-queue ownership while installing its own
+                // descriptor-queue wrapper.
+                for(auto& itr : registered)
+                {
+                    if(!itr || itr->propagated ||
+                       std::string_view{ itr->common_name } !=
+                           supported_library_trait<ROCP_REG_ROCATTACH>::common_name)
+                        continue;
+
+                    existing_scanned_data = _scan_result;
+                    _ret = _scan_result.set_api_table_fn(itr->common_name,
+                                                         itr->lib_version,
+                                                         itr->instance_value,
+                                                         itr->api_tables.data(),
+                                                         itr->api_tables.size());
+                    if(_ret != 0) return ROCP_REG_ROCPROFILER_ERROR;
+                    itr->propagated = true;
+                    break;
+                }
+            }
+
+            LOG(INFO) << "Successfully registered for proxy queue creation";
         }
-
-        // Pass a functor to the attach library that it can use to pass back its own API
-        // table to us. This approach simplifies the interface and avoids having to modify
-        // the deadlock protection of this function.
-
-        auto _ret = rocprofiler_attach_set_api_table_fn(common_name,
-                                                        lib_version,
-                                                        _instance_val,
-                                                        api_tables,
-                                                        api_table_length,
-                                                        &register_functor);
-        if(_ret != 0)
-        {
-            LOG(ERROR) << "Proxy queues for attachment are enabled, but attach library "
-                          "registration returned an error: "
-                       << _ret
-                       << ". The attaching profiler may not be able to profile anything "
-                          "that requires proxy queues.";
-            return ROCP_REG_ROCPROFILER_ERROR;
-        }
-
-        LOG(INFO) << "Successfully registered for proxy queue creation";
     }
 
     auto* reginfo = rocp_add_registered_library_api_table(common_name,
@@ -1168,7 +1218,8 @@ rocprofiler_register_library_api_table(
 
     if(_activate_rocprofiler)
     {
-        auto _ret = _scan_result.set_api_table_fn(
+        existing_scanned_data = _scan_result;
+        auto _ret             = _scan_result.set_api_table_fn(
             common_name, lib_version, _instance_val, api_tables, api_table_length);
         if(_ret != 0) return ROCP_REG_ROCPROFILER_ERROR;
 
@@ -1263,9 +1314,12 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
         return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
     }
 
-    static auto prev_tool_lib_path = std::string{};
+    static auto prev_tool_lib_path      = std::string{};
+    static auto attachment_tool_handles = std::vector<void*>{};
 
-    // tool_lib_path is declared with non-null attribute
+    if(tool_lib_path == nullptr || std::string_view{ tool_lib_path }.empty())
+        return ROCP_REG_INVALID_ARGUMENT;
+
     if(!prev_tool_lib_path.empty() && prev_tool_lib_path != tool_lib_path)
     {
         LOG(WARNING) << "rocprofiler_register_attach invoked with a different "
@@ -1279,21 +1333,6 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
     LOG(INFO) << "rocprofiler_register_attach started with tool_lib_path: "
               << tool_lib_path;
 
-    // Set default tool library path if not provided
-    setenv("ROCPROFILER_REGISTER_TOOL_ATTACHED", "1", 1);
-
-    LOG_IF(FATAL, tool_lib_path == nullptr)
-        << "ROCP_TOOL_LIBRARIES is set, but tool_lib_path is NULL. "
-           "This is not supported. Please provide a valid tool library path.";
-
-    // TODO: should save old environment variables if they get overwritten and restore
-    // them on detach
-    // load_environment_buffer(environment_buffer);
-
-    // Use provided path. Must come after load_environment_buffer to ensure override
-    setenv("ROCP_TOOL_LIBRARIES", tool_lib_path, 1);
-    LOG(INFO) << "Using provided tool library: " << tool_lib_path;
-
     // TODO: should save old environment variables if they get overwritten and restore
     // them on detach
     load_environment_buffer(environment_buffer);
@@ -1301,13 +1340,85 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
     // No previous tool library was attached
     if(prev_tool_lib_path.empty())
     {
-        auto status = rocprofiler_register_invoke_all_registrations();
-        if(status != ROCP_REG_SUCCESS)
+        constexpr auto attachment_marker = "ROCPROFILER_REGISTER_TOOL_ATTACHED";
+        const auto*    previous_marker   = std::getenv(attachment_marker);
+        auto           marker_was_set    = (previous_marker != nullptr);
+        auto           marker_value =
+            (marker_was_set) ? std::string{ previous_marker } : std::string{};
+        auto marker_scope = common::scope_destructor{ [&]() {
+            if(marker_was_set)
+                setenv(attachment_marker, marker_value.c_str(), 1);
+            else
+                unsetenv(attachment_marker);
+        } };
+
+        if(existing_scanned_data.set_api_table_fn == nullptr)
         {
-            LOG(ERROR) << "error during invoke_all_registrations: " << status;
-            return status;
+            // First SDK initialization discovers the explicit tool through the existing
+            // startup path. Set this after loading the injected environment so the
+            // requested path wins.
+            setenv(attachment_marker, "1", 1);
+            setenv("ROCP_TOOL_LIBRARIES", tool_lib_path, 1);
+            auto status = rocprofiler_register_invoke_all_registrations();
+            if(status != ROCP_REG_SUCCESS)
+            {
+                LOG(ERROR) << "error during invoke_all_registrations: " << status;
+                return status;
+            }
         }
-        prev_tool_lib_path = tool_lib_path;
+        else
+        {
+            auto pending_tools =
+                std::vector<std::pair<void*, rocprofiler_configure_func_t>>{};
+            auto tool_paths = std::string_view{ tool_lib_path };
+            for(size_t begin = 0; begin <= tool_paths.size();)
+            {
+                auto end = tool_paths.find(':', begin);
+                if(end == std::string_view::npos) end = tool_paths.size();
+                auto path = std::string{ tool_paths.substr(begin, end - begin) };
+                if(path.empty()) return ROCP_REG_INVALID_ARGUMENT;
+
+                auto* handle         = dlopen(path.c_str(), RTLD_LOCAL | RTLD_LAZY);
+                auto  configure_func = rocprofiler_configure_func_t{};
+                if(handle)
+                    *(void**) (&configure_func) = dlsym(handle, "rocprofiler_configure");
+                if(handle == nullptr || configure_func == nullptr)
+                {
+                    LOG(ERROR) << "Failed to load attachment tool " << path << ": "
+                               << dlerror();
+                    for(auto& [pending_handle, _] : pending_tools)
+                        dlclose(pending_handle);
+                    if(handle) dlclose(handle);
+                    return ROCP_REG_NO_TOOLS;
+                }
+                pending_tools.emplace_back(handle, configure_func);
+                begin = end + 1;
+            }
+
+            auto force_configure = rocprofiler_force_configure_t{};
+            *(void**) (&force_configure) =
+                dlsym(existing_scanned_data.handle ? existing_scanned_data.handle
+                                                   : RTLD_DEFAULT,
+                      "rocprofiler_force_configure");
+            if(force_configure == nullptr)
+            {
+                for(auto& [pending_handle, _] : pending_tools)
+                    dlclose(pending_handle);
+                return ROCP_REG_ROCPROFILER_ERROR;
+            }
+            for(auto& [handle, configure_func] : pending_tools)
+            {
+                auto configure_marker =
+                    fmt::format("{:#018x}", reinterpret_cast<uint64_t>(configure_func));
+                setenv(attachment_marker, configure_marker.c_str(), 1);
+                if(force_configure(configure_func) != 0)
+                {
+                    LOG(ERROR) << "Failed to configure attachment tool " << tool_lib_path;
+                    return ROCP_REG_ROCPROFILER_ERROR;
+                }
+                attachment_tool_handles.emplace_back(handle);
+            }
+        }
     }
 
     if(existing_scanned_data.attach_fn == nullptr) return ROCP_REG_NO_TOOLS;
@@ -1317,6 +1428,7 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
 
     LOG(INFO) << "rocprofiler-sdk attach completed.";
 
+    if(_ret == 0 && prev_tool_lib_path.empty()) prev_tool_lib_path = tool_lib_path;
     return (_ret == 0) ? ROCP_REG_SUCCESS : ROCP_REG_ROCPROFILER_ERROR;
 }
 
