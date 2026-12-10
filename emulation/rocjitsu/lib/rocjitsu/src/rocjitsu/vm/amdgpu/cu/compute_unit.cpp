@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit_isa.h"
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
@@ -538,41 +539,9 @@ static std::unique_ptr<ComputeUnitCore> create_functional_cu(std::string name,
   return std::make_unique<Base>(std::move(name), config, memory, l2);
 }
 
-namespace {
-template <typename F>
-util::Result with_compute_unit_isa(rocjitsu::IsaFamily arch, F &&fn,
-                                   util::DiagnosticEmitter emit_error) {
-  switch (arch) {
-    // \NPI new ISA family: add its architecture-to-ISA mapping here.
-  case rocjitsu::IsaFamily::Cdna1:
-    return fn.template operator()<cdna1::Isa>();
-  case rocjitsu::IsaFamily::Cdna2:
-    return fn.template operator()<cdna2::Isa>();
-  case rocjitsu::IsaFamily::Cdna3:
-    return fn.template operator()<cdna3::Isa>();
-  case rocjitsu::IsaFamily::Cdna4:
-    return fn.template operator()<cdna4::Isa>();
-  case rocjitsu::IsaFamily::Rdna1:
-    return fn.template operator()<rdna1::Isa>();
-  case rocjitsu::IsaFamily::Rdna2:
-    return fn.template operator()<rdna2::Isa>();
-  case rocjitsu::IsaFamily::Rdna3:
-    return fn.template operator()<rdna3::Isa>();
-  case rocjitsu::IsaFamily::Rdna3_5:
-    return fn.template operator()<rdna3_5::Isa>();
-  case rocjitsu::IsaFamily::Rdna4:
-    return fn.template operator()<rdna4::Isa>();
-  case rocjitsu::IsaFamily::Cdna5:
-    return fn.template operator()<cdna5::Isa>();
-  default:
-    return emit_error.emit() << "Unsupported architecture for ComputeUnit";
-  }
-}
-} // namespace
-
 util::Result ComputeUnitCore::validate(const Config &config, util::DiagnosticEmitter emit_error) {
+  const IsaTargetRegistry &registry = default_isa_target_registry();
   if (config.target != ROCJITSU_CODE_TARGET_INVALID) {
-    const IsaTargetRegistry &registry = default_isa_target_registry();
     const IsaTargetDescriptor *target_descriptor = registry.find(config.target);
     const IsaTargetBinding *target_binding = registry.find_target(config.target);
     if (target_descriptor == nullptr || target_binding == nullptr) {
@@ -590,7 +559,31 @@ util::Result ComputeUnitCore::validate(const Config &config, util::DiagnosticEmi
 
   return with_compute_unit_isa(
       config.arch,
-      [&]<GpuIsa Isa>() { return validate_compute_unit_config<Isa>(config, emit_error); },
+      [&]<GpuIsa Isa>() -> util::Result {
+        // An image links only the ISA targets it was built with; a compute unit
+        // of any other architecture would have no decoder. Checking this after
+        // the architecture-to-ISA mapping keeps an architecture that has no
+        // compute unit at all diagnosed as unsupported.
+        const IsaTargetDescriptor *descriptor = registry.find(config.arch);
+        if (descriptor == nullptr) {
+          return emit_error.emit() << "architecture is not linked into this image";
+        }
+        // Without a concrete target the CU decodes with the architecture's
+        // decoder, or with its default target's decoder when the architecture
+        // has variants. A provider linked only for decoding executes neither.
+        if (config.target == ROCJITSU_CODE_TARGET_INVALID) {
+          bool executes = descriptor->supports_execution;
+          if (executes && descriptor->variant_decoder_factory != nullptr) {
+            const IsaTargetBinding *default_target = registry.find_default_target(*descriptor);
+            executes =
+                default_target != nullptr && default_target->capabilities.execution_implemented;
+          }
+          if (!executes) {
+            return emit_error.emit() << "execution is not implemented for the architecture";
+          }
+        }
+        return validate_compute_unit_config<Isa>(config, emit_error);
+      },
       emit_error);
 }
 

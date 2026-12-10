@@ -136,7 +136,7 @@ struct FunctionalQuantumResult {
 /// provided by ExecComputeUnit<Mode> below. ISA-specific parts (VGPR register
 /// file type, instruction execution dispatch, wavefront creation) are
 /// implemented by IsaExecComputeUnit<Mode, Isa>. Use the create() factory
-/// to construct.
+/// to construct, or create_compute_unit() for a model's class derived from the shell.
 // Observers compile inline register accessors against this polymorphic type.
 // Its RTTI must be visible to GCC UBSan's vptr checks in separately loaded DSOs.
 class RJ_API_TYPE_EXPORT ComputeUnitCore : public simdojo::CompositeComponent {
@@ -213,10 +213,14 @@ public:
   static void report_memory_wait(void *context, const MemoryWaitScoreboard::Hazard &hazard);
 
   /// @brief Validate ISA support and CU resource limits without allocating execution state.
-  /// @details Shared with create() so validation-only callers apply the same checks.
+  /// @details Shared with create() so validation-only callers apply the same checks. The
+  /// architecture must be linked into the image with execution support: a concrete target
+  /// must implement execution, and without one the architecture's provider must support
+  /// execution, as must its default target when the architecture decodes per target.
   /// @param config CU configuration parameters.
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
-  /// @returns Success, or diagnosed failure for unsupported targets or resource limits.
+  /// @returns Success, or diagnosed failure for unsupported targets, architectures linked
+  /// only for decoding, or resource limits.
   static util::Result validate(const Config &config, util::DiagnosticEmitter emit_error = {});
 
   /// @brief Create a compute unit for the given architecture and execution mode.
@@ -2494,9 +2498,16 @@ inline void InstructionComputeUnitView::report_lds_barrier_arrival(
 /// interleaving ensures forward progress when wavefronts on different
 /// CUs synchronize via global memory (e.g., spin-locks, semaphores).
 ///
+/// A model may refine the shell by deriving from it, such as a clocked CU that
+/// adds its own pipeline. IsaExecComputeUnit then completes the derived class
+/// with the ISA-specific parts; see create_compute_unit().
+///
 /// @tparam Mode Execution mode (FUNCTIONAL or CLOCKED).
 template <simdojo::ExecMode Mode> class ExecComputeUnit : public ComputeUnitCore {
 public:
+  /// The execution mode this shell drives.
+  static constexpr simdojo::ExecMode kExecMode = Mode;
+
   using ComputeUnitCore::ComputeUnitCore;
 
   /// @brief Execute work up to the quantum limit, then yield.
@@ -2623,10 +2634,29 @@ private:
 /// count, avoiding unreachable upper-half storage on Wave32-only targets.
 /// Materializes wavefront slots as IsaWavefront<Isa> instances on first dispatch.
 ///
+/// The ISA parts complete an execution shell, @p BaseComputeUnit. That is ExecComputeUnit
+/// itself, or a class derived from it that refines the shell, so a model's CU
+/// class sits between the shell and the ISA in one hierarchy:
+///
+/// @code
+///   ComputeUnitCore
+///     +-- ExecComputeUnit<Mode>
+///           +-- BaseComputeUnit (optional: a model's CU, e.g. a clocked pipeline)
+///                 +-- IsaExecComputeUnit<Mode, Isa, BaseComputeUnit>
+/// @endcode
+///
+/// The ISA parts override the register-file and wavefront-creation virtuals
+/// (allocate_vgprs(), read_vgpr(), create_wavefront(), and the like), so
+/// @p BaseComputeUnit must not override them: its versions would never run.
+///
 /// @tparam Mode Execution mode (FUNCTIONAL or CLOCKED).
 /// @tparam Isa ISA traits struct satisfying the GpuIsa concept.
-template <simdojo::ExecMode Mode, GpuIsa Isa>
-class IsaExecComputeUnit : public ExecComputeUnit<Mode> {
+/// @tparam BaseComputeUnit ExecComputeUnit<Mode>, or a class derived from it.
+template <simdojo::ExecMode Mode, GpuIsa Isa, typename BaseComputeUnit = ExecComputeUnit<Mode>>
+class IsaExecComputeUnit : public BaseComputeUnit {
+  static_assert(std::is_base_of_v<ExecComputeUnit<Mode>, BaseComputeUnit>,
+                "an ISA compute unit completes an ExecComputeUnit of its mode");
+
 public:
   static constexpr bool supports_async_execution =
       Mode == simdojo::ExecMode::FUNCTIONAL && HasAsyncMma<Isa>;
@@ -2653,10 +2683,15 @@ public:
   /// @param config CU configuration parameters.
   /// @param memory Shared GPU memory (not owned).
   /// @param l2 Shared L2 cache (not owned).
+  /// @param base_args Arguments for @p BaseComputeUnit's own state.
+  ///                  @p BaseComputeUnit's constructor takes them first,
+  ///                  then ExecComputeUnit's.
+  template <typename... BaseArgs>
   IsaExecComputeUnit(std::string name, const ComputeUnitCore::Config &config, GpuMemory *memory,
-                     L2Cache *l2)
-      : ExecComputeUnit<Mode>(std::move(name), config, memory, l2, Isa::WF_SIZE, Isa::WF_SIZE_MAX,
-                              effective_vgpr_allocation_block_size(config)) {
+                     L2Cache *l2, BaseArgs &&...base_args)
+      : BaseComputeUnit(std::forward<BaseArgs>(base_args)..., std::move(name), config, memory, l2,
+                        Isa::WF_SIZE, Isa::WF_SIZE_MAX,
+                        effective_vgpr_allocation_block_size(config)) {
     static_assert(!HasAccVgpr<Isa> || Isa::MAX_VGPRS_PER_WF == ACC_VGPR_OFFSET,
                   "AccVGPR allocation base must match execution-side addressing");
     const uint32_t vgprs_per_block = this->vgpr_allocation_block_size();
@@ -2713,7 +2748,7 @@ public:
       return nullptr;
     }
     const size_t block = reg_idx / vgprs_per_block;
-    return block < this->config_.num_wf_slots ? vgpr_block_owners_[block] : nullptr;
+    return block < ComputeUnitCore::num_wf_slots() ? vgpr_block_owners_[block] : nullptr;
   }
 
 private:
@@ -2732,7 +2767,7 @@ public:
     const uint32_t vgprs_per_block = this->vgpr_allocation_block_size();
     assert(vgprs_per_block != 0 && base % vgprs_per_block == 0);
     const size_t block = base / vgprs_per_block;
-    assert(block < this->config_.num_wf_slots);
+    assert(block < ComputeUnitCore::num_wf_slots());
     vgpr_block_owners_[block] = wf;
   }
 
