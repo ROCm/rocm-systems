@@ -22,6 +22,7 @@ areas edit different files.
 | `algo-cost-table.inc` | `ncclGetCollNetSupport`, `initCollCostTable`, `updateCollCostTable` |
 | `algo-info.inc` | `topoGetAlgoInfo`, `getAlgoInfo`, and the RCCL tuning hooks they call |
 | `coll-chunking.inc` | `calcCollChunking`, including tuner chunk sizes and net registration |
+| `coll-agg-isolate.inc` | `collTaskAppend`: the `aggIsolate` and `CTAPolicy` a plain call and each Config-API call queue (ROCM-35468) |
 | `comm-check.inc` | `ncclEnqueueCommCheck` |
 | `finish-plan.inc` | `finishPlan`, `waitWorkFifoAvailable` |
 | `kernel-config.inc` | `ncclFuncTrafficPerByte`, `ncclTestBudget`, shared-memory sizing, `rcclKernelPackedChannels`, `ncclPlanSetDefaultKernel` |
