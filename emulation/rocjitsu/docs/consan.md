@@ -387,7 +387,8 @@ A second control uses two distinct four-byte tokens initialized to 0 and 1.
 It reaches the same consumer branch and retains the peer conflict.
 
 For this profile, preparation can bound B32 global stores whose scalar base
-comes from a completed B64 load of a naturally aligned kernarg pointer slot. The vector byte offset is either
+is an ordinary SGPR pair from a completed B64 load of a naturally aligned kernarg
+pointer slot. The vector byte offset is either
 zero or the initial workitem X shifted right by three under lane-zero EXEC.
 Replay checks the aggregate byte range against both observed token addresses
 using the saved pointer argument. An unknown or overlapping range leaves

@@ -422,14 +422,18 @@ public:
     std::erase_if(pointers, kills_pointer);
     std::erase_if(pending, kills_pointer);
     std::erase_if(offsets, [&](const auto &entry) { return writes(RegClass::VGPR, entry.first); });
+    // Pointer kills track ordinary SGPRs. A named destination such as VCC
+    // has a different register class even when SMEM accepts its encoding.
+    const auto fresh_sgpr_pair = [&](uint16_t first, uint16_t last_sgpr) {
+      return first % 2 == 0 && first < last_sgpr && !defined.intersects({RegClass::SGPR, first, 2});
+    };
     if (kernarg && inst.amdgpu_operation() == Op::S_LOAD_B64 &&
         inst.size() == sizeof(SmemMachineInst)) {
       SmemMachineInst load;
       std::memcpy(&load, inst.raw_encoding(), sizeof(load));
       // SMEM rounds its byte offset down to a dword. Restrict the proof to
       // natural B64 pointer slots so the saved argument names the same bytes.
-      if (load.ioffset % 8 == 0 && !defined.contains({RegClass::SGPR, uint16_t(load.sdata), 1}) &&
-          !defined.contains({RegClass::SGPR, uint16_t(load.sdata + 1), 1}) &&
+      if (load.ioffset % 8 == 0 && fresh_sgpr_pair(load.sdata, OPR_SDST_SGPR_MAX) &&
           exact_encoding(inst, build_smem(kSLoadB64Smem, {.sdata = uint8_t(load.sdata),
                                                           .ioffset = load.ioffset,
                                                           .soffset = OPR_SMEM_OFFSET_NULL})))

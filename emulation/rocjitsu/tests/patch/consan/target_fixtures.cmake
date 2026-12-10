@@ -118,6 +118,7 @@ foreach(
                 publication
                 publication_no_release
                 publication_wrong_token
+                publication_vcc_store
             )
             set(_pipeline_cases
                 tensor_pipeline_full
@@ -221,6 +222,8 @@ foreach(
                     set(_case_number 2)
                 elseif(_case STREQUAL "publication_wrong_token")
                     set(_case_number 3)
+                elseif(_case STREQUAL "publication_vcc_store")
+                    set(_case_number 4)
                 endif()
             elseif(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)
