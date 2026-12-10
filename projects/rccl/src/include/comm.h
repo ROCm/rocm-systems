@@ -924,6 +924,7 @@ struct ncclComm {
   ncclResult_t asyncResult;
 #if defined(NCCL_OS_LINUX)
   int* localPidFds;
+  int* localPidFdRanks; // Rank whose process the matching localPidFds entry watches.
   int activePidFds; // Zero when disabled, -1 once a watched process exits.
   uint64_t nextPidFdCheck;
 #endif
