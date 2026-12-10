@@ -2354,6 +2354,11 @@ struct CuMaskPlacementCase {
   int rejected_bit = -1; // A mask pair that leaves WGP-mode workgroups no CU pair.
   // Declare CUs wgp and wgp + 1 as two WGPs of one CU each instead.
   bool single_cu_wgps = false;
+  // Split the device into two XCDs of two shader engines each.
+  bool two_xcds = false;
+  // A mask pair also enabled whose compute units have no WGP-mode pair, so
+  // their XCD must receive no WGP-mode work.
+  int unpaired_bit = -1;
 };
 
 void PrintTo(const CuMaskPlacementCase &test, std::ostream *out) {
@@ -2365,6 +2370,12 @@ void PrintTo(const CuMaskPlacementCase &test, std::ostream *out) {
   }
   if (test.wgp >= 0) {
     *out << (test.single_cu_wgps ? "_SingleCuWgps" : "_Wgp") << test.wgp;
+  }
+  if (test.two_xcds) {
+    *out << "_TwoXcds";
+  }
+  if (test.unpaired_bit >= 0) {
+    *out << "_Unpaired" << test.unpaired_bit;
   }
 }
 
@@ -2380,6 +2391,17 @@ protected:
     // Declare CUs wgp and wgp + 1 of each shader engine as one WGP, or as two.
     std::ifstream input(path);
     std::string json{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    if (GetParam().two_xcds) {
+      const auto replace = [&](std::string_view from, std::string_view to) {
+        const size_t at = json.find(from);
+        ASSERT_NE(at, std::string::npos) << from;
+        json.replace(at, from.size(), to);
+      };
+      replace(R"("num_shader_engines": 4)", R"("num_shader_engines": 2)");
+      replace(R"("xcd[0:1]")", R"("xcd[0:2]")");
+      replace(R"("se[0:4]")", R"("se[0:2]")");
+      ASSERT_FALSE(HasFatalFailure());
+    }
     const size_t name = json.find(R"("cu[0:16]")");
     ASSERT_NE(name, std::string::npos);
     const size_t begin = json.rfind('{', name);
@@ -2462,6 +2484,9 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
     mask.fill(UINT32_MAX);
   } else {
     mask[test.bit / 32] = (rdna ? 3u : 1u) << (test.bit % 32);
+  }
+  if (test.unpaired_bit >= 0) {
+    mask[test.unpaired_bit / 32] |= 3u << (test.unpaired_bit % 32);
   }
   kfd_ioctl_set_cu_mask_args args{};
   args.queue_id = queue.queue_id;
@@ -2549,7 +2574,156 @@ INSTANTIATE_TEST_SUITE_P(
                       CuMaskPlacementCase{"gfx1201_r9700.json", 18, 0, 1, 2},
                       CuMaskPlacementCase{"gfx1201_r9700.json", 8, 0, 0, 8, 8},
                       CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 9, 8},
-                      CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 8, 8, true}));
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 8, 8, true},
+                      // Bits 10 and 11 enable CUs 8 and 9 of XCD 1's first
+                      // shader engine, which are single-CU WGPs.
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 8, -1, true, true,
+                                          10}));
+
+struct WgpFanOutCase {
+  bool xcd1_paired; // Otherwise XCD 1 holds two single-CU WGPs.
+  bool masked;      // Enable every compute unit through the queue's CU mask.
+};
+
+void PrintTo(const WgpFanOutCase &test, std::ostream *out) {
+  *out << (test.xcd1_paired ? "PairOnEachXcd" : "SingleCuWgpsOnXcd1")
+       << (test.masked ? "_Masked" : "_Unmasked");
+}
+
+/// Two RDNA4 XCDs of one shader engine with two compute units each.
+class KfdWgpFanOutTest : public KfdIoctlTest, public ::testing::WithParamInterface<WgpFanOutCase> {
+protected:
+  void SetUp() override {
+    std::ifstream input(std::string(CONFIG_DIR) + "/gfx1201_r9700.json");
+    std::string json{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    const std::string cu_settings = R"("config": [{"key": "num_wf_slots", "value": "32"},
+        {"key": "sgprs_per_wf", "value": "128"}, {"key": "vgprs_per_wf", "value": "256"},
+        {"key": "lds_size_kb", "value": "64"}])";
+    const auto cu = [&](const std::string &name) {
+      return R"({"name": ")" + name + R"(", "type": "compute_unit", )" + cu_settings + "}";
+    };
+    const auto wgp = [&](const std::string &name, const std::string &cus) {
+      return R"({"name": ")" + name + R"(", "type": "wgp", "children": [)" + cu(cus) + "]}";
+    };
+    const auto xcd = [&](const std::string &name, const std::string &cus) {
+      return R"({"name": ")" + name + R"(", "type": "xcd", "children": [
+          {"name": "l2", "type": "l2_cache"}, {"name": "cp", "type": "command_processor"},
+          {"name": "se0", "type": "shader_engine", "children": [)" +
+             cus + "]}]}";
+    };
+    const std::string xcd1_cus =
+        GetParam().xcd1_paired ? cu("cu[0:2]") : wgp("wgp0", "cu0") + ", " + wgp("wgp1", "cu1");
+    const size_t topology = json.find(R"("topology")");
+    ASSERT_NE(topology, std::string::npos);
+    json = json.substr(0, topology) + R"("topology": {"root": {"name": "soc", "type": "soc",
+        "children": [{"name": "vram", "type": "gpu_memory"}, )" +
+           xcd("xcd0", cu("cu[0:2]")) + ", " + xcd("xcd1", xcd1_cus) + R"(]}, "links": []}})";
+    const auto replace = [&](std::string_view from, std::string_view to) {
+      const size_t at = json.find(from);
+      ASSERT_NE(at, std::string::npos) << from;
+      json.replace(at, from.size(), to);
+    };
+    replace(R"("num_shader_engines": 4)", R"("num_shader_engines": 1)");
+    replace(R"("num_shader_arrays_per_engine": 2)", R"("num_shader_arrays_per_engine": 1)");
+    replace(R"("num_cu_per_sh": 8)", R"("num_cu_per_sh": 2)");
+    replace(R"("simd_count": 128)", R"("simd_count": 8)");
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(config_.initialize("rocjitsu-wgp-fan-out-config-"));
+    ASSERT_TRUE(config_.write(json));
+    SetUpWithConfig(config_.path());
+  }
+
+  rocjitsu::test::ScopedTempFile config_;
+};
+
+TEST_P(KfdWgpFanOutTest, WgpModeWorkRunsOnlyOnXcdsWithAPair) {
+  using namespace rocjitsu::amdhsa;
+  constexpr uint32_t kWorkgroups = 2;
+  constexpr uint32_t kWaveSize = 32;
+  constexpr uint64_t kKernelAddress = 0x10000;
+  alignas(4096) std::array<uint8_t, 4096> code{};
+  kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(kd);
+  kd.group_segment_fixed_size = 64u * 1024;
+  RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, 1);
+  std::memcpy(code.data(), &kd, sizeof(kd));
+  util::FailureOr<uint32_t> maybe_s_endpgm = rocjitsu::build_s_endpgm(soc_->arch());
+  ASSERT_TRUE(maybe_s_endpgm.succeeded());
+  const uint32_t endpgm = maybe_s_endpgm.value();
+  std::memcpy(code.data() + sizeof(kd), &endpgm, sizeof(endpgm));
+  auto *process = driver_->find_process(driver_->local_process_id()).get();
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code.data(), code.size());
+  ASSERT_EQ(soc_->num_xcds(), 2u);
+
+  // Successive queues of a process alternate their owning XCD.
+  for (uint32_t owner = 0; owner < soc_->num_xcds(); ++owner) {
+    SCOPED_TRACE(owner);
+    alignas(4096) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+    alignas(4096) amd_queue_t descriptor{};
+    process->map_pages(reinterpret_cast<uint64_t>(&descriptor), &descriptor, sizeof(descriptor));
+    auto &read_id = const_cast<uint64_t &>(descriptor.read_dispatch_id);
+    auto &write_id = const_cast<uint64_t &>(descriptor.write_dispatch_id);
+    kfd_ioctl_create_queue_args queue{};
+    queue.gpu_id = 8716u;
+    queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+    queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+    queue.ring_size = sizeof(ring);
+    queue.read_pointer_address = reinterpret_cast<uint64_t>(&read_id);
+    queue.write_pointer_address = reinterpret_cast<uint64_t>(&write_id);
+    queue.queue_percentage = 100;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
+    void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                   static_cast<off_t>(queue.doorbell_offset));
+    ASSERT_NE(doorbell, MAP_FAILED);
+    if (GetParam().masked) {
+      // Mask pairs 0-1 and 2-3 hold each XCD's two compute units.
+      std::array<uint32_t, 8> mask{0xfu};
+      kfd_ioctl_set_cu_mask_args args{};
+      args.queue_id = queue.queue_id;
+      args.num_cu_mask = mask.size() * 32;
+      args.cu_mask_ptr = reinterpret_cast<uint64_t>(mask.data());
+      ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_CU_MASK, &args), 0);
+    }
+    const std::vector<uint64_t> before = soc_->dispatched_workgroups_per_xcd();
+
+    auto &packet = ring[0];
+    packet.setup = 1;
+    packet.workgroup_size_x = kWaveSize;
+    packet.workgroup_size_y = packet.workgroup_size_z = 1;
+    packet.grid_size_x = kWorkgroups * kWaveSize;
+    packet.grid_size_y = packet.grid_size_z = 1;
+    packet.kernel_object = kKernelAddress;
+    std::atomic_ref<uint16_t>(packet.header)
+        .store(HSA_PACKET_TYPE_KERNEL_DISPATCH, std::memory_order_release);
+    std::atomic_ref<uint64_t>(write_id).store(1, std::memory_order_release);
+    std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell))
+        .store(0, std::memory_order_release);
+    for (unsigned i = 0;
+         i < 2000 && std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != 1; ++i) {
+      (void)engine_->step();
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    EXPECT_EQ(std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire), 1u);
+
+    // An XCD without a pair takes no share of the grid, whichever XCD owns it.
+    const std::vector<uint64_t> after = soc_->dispatched_workgroups_per_xcd();
+    ASSERT_EQ(after.size(), 2u);
+    EXPECT_EQ(after[0] - before[0], GetParam().xcd1_paired ? 1u : 2u);
+    EXPECT_EQ(after[1] - before[1], GetParam().xcd1_paired ? 1u : 0u);
+    kfd_ioctl_destroy_queue_args destroy{};
+    destroy.queue_id = queue.queue_id;
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+    process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
+  }
+  process->unmap_pages(kKernelAddress, code.size());
+}
+
+INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdWgpFanOutTest,
+                         ::testing::Values(WgpFanOutCase{true, false}, WgpFanOutCase{true, true},
+                                           WgpFanOutCase{false, false},
+                                           WgpFanOutCase{false, true}));
 
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();

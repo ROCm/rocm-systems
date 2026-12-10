@@ -2239,7 +2239,7 @@ TEST(RdnaDispatchTest, WgpModeCombinesSiblingCuLdsCapacity) {
 
     f.engine->run();
     EXPECT_EQ(f.cu(0)->lds().size_bytes(), kPerCuLdsBytes);
-    EXPECT_EQ(f.se()->spi().max_wgp_lds_bytes(), kWgpLdsBytes);
+    EXPECT_EQ(f.se()->spi().max_wgp_lds_bytes({}), kWgpLdsBytes);
 
     // A WGP-mode wave sees the combined sibling-CU LDS capacity (wave32 splits the
     // 64-thread workgroup into two waves; both see the same combined pool).

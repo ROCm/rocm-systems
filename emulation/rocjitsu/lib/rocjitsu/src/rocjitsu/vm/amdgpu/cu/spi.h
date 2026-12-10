@@ -403,13 +403,29 @@ public:
     });
   }
 
-  uint32_t max_wgp_lds_bytes() const {
+  /// @brief The largest paired-WGP LDS among the pairs whose compute units the
+  /// queue of @p entry allows, or zero without such a pair.
+  uint32_t max_wgp_lds_bytes(const DispatchEntry &entry) const {
     uint64_t max_bytes = 0;
     for (const auto &wgp : wgps_) {
-      max_bytes = std::max(max_bytes, static_cast<uint64_t>(wgp->lds.size_bytes()));
+      if (entry.allows_cu(wgp->cu0) && entry.allows_cu(wgp->cu1)) {
+        max_bytes = std::max(max_bytes, static_cast<uint64_t>(wgp->lds.size_bytes()));
+      }
     }
     return static_cast<uint32_t>(
         std::min<uint64_t>(max_bytes, std::numeric_limits<uint32_t>::max()));
+  }
+
+  /// @brief Whether a pair the queue of @p entry allows can hold one of its
+  /// WGP-mode workgroups once idle, as allocate_workgroup() requires.
+  bool can_place_wgp_workgroups(const DispatchEntry &entry) const {
+    return std::ranges::any_of(wgps_, [&](const auto &wgp) {
+      const rocjitsu::IsaFamily arch = wgp->cu0->arch();
+      const uint64_t aligned = lds_allocation_bytes(arch, entry.group_segment_fixed_size);
+      return entry.allows_cu(wgp->cu0) && entry.allows_cu(wgp->cu1) &&
+             aligned <= wgp->lds.size_bytes() &&
+             (!arch_is_rdna(arch) || aligned <= arch_lds_bytes(arch));
+    });
   }
 
   const std::vector<ComputeUnitCore *> &compute_units() const { return cus_; }

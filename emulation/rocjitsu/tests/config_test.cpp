@@ -9835,7 +9835,7 @@ TEST(ConfigLoaderTest, WgpModeWorkgroupsRunOnADeclaredWgpPair) {
   amdgpu::ShaderEngine *se1 = loaded.soc()->xcd(0)->shader_engine(1);
   ASSERT_EQ(se1->num_compute_units(), 3u);
   amdgpu::ShaderProcessorInput &spi = se1->spi();
-  EXPECT_EQ(spi.max_wgp_lds_bytes(), 128u * 1024);
+  EXPECT_EQ(spi.max_wgp_lds_bytes({}), 128u * 1024);
 
   amdgpu::DispatchEntry entry{};
   entry.dispatch_id = 1;
@@ -9872,7 +9872,7 @@ TEST(ConfigLoaderTest, SpiPairsComputeUnitsOnlyWithinDeclaredWgps) {
     config::LoadedConfig loaded;
     ASSERT_TRUE(test::load_valid_config_from_string(wgp_topology(test_case.se1_children), loaded));
     amdgpu::ShaderProcessorInput &spi = loaded.soc()->xcd(0)->shader_engine(1)->spi();
-    EXPECT_EQ(spi.max_wgp_lds_bytes(), test_case.pairs ? 128u * 1024 : 0u);
+    EXPECT_EQ(spi.max_wgp_lds_bytes({}), test_case.pairs ? 128u * 1024 : 0u);
     amdgpu::DispatchEntry entry{};
     entry.dispatch_id = 1;
     entry.wgp_mode = true;
