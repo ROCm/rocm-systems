@@ -2192,9 +2192,9 @@ void VMin3I16Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
       ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
-  amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_min3_i16_w32, rj_arith_v_min3_i16_w64,
-                                            wf.cu().arithmetic_flags(), modifiers, vdst, src0,
-                                            &src1, &src2);
+  amdgpu::arith::execute_integer16<3>(wf, rj_arith_v_min3_i16_w32, rj_arith_v_min3_i16_w64,
+                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1,
+                                      &src2);
 }
 
 void VMin3U16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2203,9 +2203,9 @@ void VMin3U16Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
       ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
-  amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_min3_u16_w32, rj_arith_v_min3_u16_w64,
-                                            wf.cu().arithmetic_flags(), modifiers, vdst, src0,
-                                            &src1, &src2);
+  amdgpu::arith::execute_integer16<3>(wf, rj_arith_v_min3_u16_w32, rj_arith_v_min3_u16_w64,
+                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1,
+                                      &src2);
 }
 
 void VMax3F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2228,9 +2228,9 @@ void VMax3I16Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
       ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
-  amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_max3_i16_w32, rj_arith_v_max3_i16_w64,
-                                            wf.cu().arithmetic_flags(), modifiers, vdst, src0,
-                                            &src1, &src2);
+  amdgpu::arith::execute_integer16<3>(wf, rj_arith_v_max3_i16_w32, rj_arith_v_max3_i16_w64,
+                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1,
+                                      &src2);
 }
 
 void VMax3U16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2239,9 +2239,9 @@ void VMax3U16Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
       ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
-  amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_max3_u16_w32, rj_arith_v_max3_u16_w64,
-                                            wf.cu().arithmetic_flags(), modifiers, vdst, src0,
-                                            &src1, &src2);
+  amdgpu::arith::execute_integer16<3>(wf, rj_arith_v_max3_u16_w32, rj_arith_v_max3_u16_w64,
+                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1,
+                                      &src2);
 }
 
 void VMed3F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2264,9 +2264,9 @@ void VMed3I16Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
       ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
-  amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_med3_i16_w32, rj_arith_v_med3_i16_w64,
-                                            wf.cu().arithmetic_flags(), modifiers, vdst, src0,
-                                            &src1, &src2);
+  amdgpu::arith::execute_integer16<3>(wf, rj_arith_v_med3_i16_w32, rj_arith_v_med3_i16_w64,
+                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1,
+                                      &src2);
 }
 
 void VMed3U16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2275,9 +2275,9 @@ void VMed3U16Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
       ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
-  amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_med3_u16_w32, rj_arith_v_med3_u16_w64,
-                                            wf.cu().arithmetic_flags(), modifiers, vdst, src0,
-                                            &src1, &src2);
+  amdgpu::arith::execute_integer16<3>(wf, rj_arith_v_med3_u16_w32, rj_arith_v_med3_u16_w64,
+                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1,
+                                      &src2);
 }
 
 void VLshlAddU32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -3770,9 +3770,8 @@ void VAddI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers =
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u);
-  amdgpu::arith::execute_integer16<2, true>(wf, rj_arith_v_add_nc_i16_w32,
-                                            rj_arith_v_add_nc_i16_w64, wf.cu().arithmetic_flags(),
-                                            modifiers, vdst, src0, &src1);
+  amdgpu::arith::execute_integer16<2>(wf, rj_arith_v_add_nc_i16_w32, rj_arith_v_add_nc_i16_w64,
+                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1);
 }
 
 void VSubI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -3780,9 +3779,8 @@ void VSubI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers =
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u);
-  amdgpu::arith::execute_integer16<2, true>(wf, rj_arith_v_sub_nc_i16_w32,
-                                            rj_arith_v_sub_nc_i16_w64, wf.cu().arithmetic_flags(),
-                                            modifiers, vdst, src0, &src1);
+  amdgpu::arith::execute_integer16<2>(wf, rj_arith_v_sub_nc_i16_w32, rj_arith_v_sub_nc_i16_w64,
+                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1);
 }
 
 void VPackB32F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
