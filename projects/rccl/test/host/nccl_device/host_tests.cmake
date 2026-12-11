@@ -21,4 +21,6 @@ rccl_add_nccl_device_micro_binary(rccl-UnitTestsMicroNcclDeviceCore core-test.cc
     fakes/dev_runtime_fakes.cc
     fakes/nccl_stubs.cc)
 
-rccl_add_nccl_device_micro_binary(rccl-UnitTestsMicroNcclDeviceRequirements nccl-device-requirements-test.cc)
+rccl_add_nccl_device_micro_binary(rccl-UnitTestsMicroNcclDeviceRequirements nccl-device-requirements-test.cc
+  SOURCES
+    fakes/debug_fakes.cc)
