@@ -17817,6 +17817,8 @@ TEST(ArithBridgeTest, CdnaMathRetainsLegacyPolicies) {
   }
 }
 
+// MODE.IEEE is clear. The FP64 arithmetic and rounding cores keep a signaling NaN, as MI350X
+// does for v_{add,mul,fma,fmac,ceil,fract}_f64; CDNA3 v_ldexp_{f32,f64} still quiet it.
 TEST(ArithBridgeTest, CdnaInheritedNanQuieting) {
   const uint16_t opcodes[][12] = {
       {cdna3::kVAddF64Vop3, cdna3::kVMulF64Vop3, cdna3::kVFmaF64Vop3, cdna3::kVFmacF64Vop3,
@@ -17848,7 +17850,7 @@ TEST(ArithBridgeTest, CdnaInheritedNanQuieting) {
       auto instruction = f.decoder->decode_window(words);
       ASSERT_TRUE(instruction.succeeded());
       ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
-      const bool preserve_snan = arch == 1 && op >= 10;
+      const bool preserve_snan = op < 10 || arch == 1;
       EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0),
                 op == 11 ? (preserve_snan ? 0x7f800123U : 0x7fc00123U) : 0x12345678U);
       if (op != 11) {
@@ -22138,8 +22140,9 @@ TEST(ArithBridgeTest, Gfx9Fp64SignalingNanAndClamp) {
           auto inst = f.decoder->decode_window(words);
           ASSERT_TRUE(inst.succeeded());
           ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
-          const uint64_t expected = 0x7ff8000000000123ULL;
-          // DX10_CLAMP is clear: even an explicit CLAMP retains the NaN.
+          // IEEE clear keeps the signaling NaN, as MI350X does; DX10_CLAMP is clear, so even an
+          // explicit CLAMP retains the NaN.
+          const uint64_t expected = ieee ? 0x7ff8000000000123ULL : 0x7ff0000000000123ULL;
           EXPECT_EQ(f.cu->read_vgpr(f.base(), 63), uint32_t(expected));
           EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 63), uint32_t(expected >> 32));
           EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 0), 0x7ff00000U);
