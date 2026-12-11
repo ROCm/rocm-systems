@@ -1720,6 +1720,10 @@ add_executable(
     rocjitsu_tests
     sanitizer_diagnostic_test.cpp
     rvsim_test.cpp
+    amdgpu_vm_dispatch_test.cpp
+    amdgpu_vm_isa_test.cpp
+    amdgpu_vm_memory_test.cpp
+    amdgpu_vm_queue_test.cpp
     amdgpu_vm_test.cpp
     gpu_queue_registry_test.cpp
     gpu_vm_pipeline_test.cpp
