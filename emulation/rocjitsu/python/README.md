@@ -64,9 +64,10 @@ print(first, second)
 `rocjitsu.config` exposes every installed JSON file under its existing filename
 stem, with no aliases: `gfx1250_mi455x` selects `gfx1250_mi455x.json`.
 Use `rocjitsu.config.names()` or tab completion to discover them. Strings such
-as `"gfx1250_mi455x"` also select installed presets. Existing file paths and
-mappings using the native config schema remain supported; an existing local
-file takes precedence over a string preset name.
+as `"gfx1250_mi455x"` also select installed presets. Custom JSON files and
+Python mappings must include a top-level integer `config_version` matching
+the config version reported by `rocjitsu --version`. An existing local file
+takes precedence over a string preset name.
 
 Each session starts a fresh Python interpreter, using the caller's Python
 executable by default. The caller's first local import directory is forwarded;
@@ -281,8 +282,9 @@ PATH=/path/to/build/tools/rocjitsu:$PATH \
 
 Use the matching native installation in the Python environment, or put a source
 build on `PATH` when that environment has no native installation. CTest also
-registers `PythonApiTest`, skipped if its Python lacks cloudpickle. The required
-Release corpus CI lane installs the package and runs this script directly, so
+runs `PythonApiTest` in a temporary Python environment containing the checkout,
+with the built launcher on `PATH`. It skips the suite if cloudpickle is missing.
+The required Release corpus CI lane installs the package and runs this script directly, so
 missing dependencies fail that lane instead of skipping the suite.
 
 The same integration suite runs under pytest, including concurrent pytest-xdist

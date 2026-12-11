@@ -29,9 +29,12 @@ on:
         required: true
       corpus_ref:
         description: "Branch, tag, or SHA used by HIP, race, file-limit, and DBT corpus tests. A missing file-limit matrix is skipped only for a SHA in ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS that differs from the shared pin."
-        # Last updated on 2026/11/30.
-        default: "dc53da97af9147705aea167dd57f6e93efd430ba"
+        # Last updated on 2026/12/08.
+        default: "d6e07803bde1a9e78532a517905dce650d082cc8"
         required: true
+      vfio_corpus_ref:
+        description: "VFIO system CTS branch, tag, or SHA in ROCm/rocjitsu-test-corpus"
+        default: "develop"
       vulkan_corpus_ref:
         description: "Branch, tag, or SHA used by the Vulkan CTS tests"
         # Last updated on 2026/12/01.
@@ -61,7 +64,7 @@ env:
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
-  ROCJITSU_DBT_CORPUS_REF: dc53da97af9147705aea167dd57f6e93efd430ba
+  ROCJITSU_DBT_CORPUS_REF: d6e07803bde1a9e78532a517905dce650d082cc8
   # Earlier corpus pins that predate corpus/runtime/file-limits. Only manual
   # comparisons against these SHAs, different from the shared pin, may skip.
   ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS: 8172b0ad3099e1836923a62d51abe65e106b5382
@@ -204,6 +207,7 @@ jobs:
             libclang-rt-dev \
             libdrm-dev \
             libfdt1 \
+            libgtest-dev \
             ninja-build \
             tini \
             clang
@@ -235,7 +239,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: ROCm/rocjitsu-test-corpus
-          ref: develop
+          ref: ${{ github.event.inputs.vfio_corpus_ref || 'develop' }}
           path: rocjitsu-vfio-corpus
           persist-credentials: false
 
@@ -328,9 +332,7 @@ jobs:
         working-directory: ${{ env.ROCJITSU_SOURCE_DIR }}
         shell: bash
         run: |
-          ROCMINFO=RocminfoTest
-          RCCL_DAEMON=RcclDaemonTest
-          EXCLUDED_TESTS="${ROCMINFO}|${RCCL_DAEMON}"
+          EXCLUDED_TESTS=RocminfoTest
           # These upstream tests from #13705 access Gfx1250Sim before calling
           # initialize(). Keep the exclusion exact until their fixture setup is
           # repaired independently of the instruction fixes in this branch.
@@ -472,8 +474,6 @@ jobs:
           if [[ "${{ matrix.name }}" == release ]]; then
             CMAKE_CONFIG_FLAGS+=(
               -DROCJITSU_ENABLE_VFIO=ON
-              "-DROCJITSU_SYSTEM_CTS_DIR=${GITHUB_WORKSPACE}/rocjitsu-vfio-corpus/corpus/system-cts"
-              "-DROCJITSU_CTS_GUEST_INPUTS=${RUNNER_TEMP}/vfio-cts/images/inputs.json"
               -DRJ_INSTALL_TESTS=ON
             )
           elif [[ "${{ matrix.name }}" == tsan ]]; then
@@ -517,7 +517,6 @@ jobs:
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             "${CTEST_SELECTION[@]}" \
             -E "${EXCLUDED_TESTS}" \
-            -LE '^system-cts$' \
             --output-on-failure \
             -j
 
@@ -540,24 +539,41 @@ jobs:
           echo "${ROCJITSU_BUILD_DIR}/tools/rocjitsu" >> "${GITHUB_PATH}"
           echo "CXXFLAGS=" >> "${GITHUB_ENV}"
 
+      - name: Install rocjitsu for external system tests
+        if: matrix.name == 'release'
+        run: cmake --install "${ROCJITSU_BUILD_DIR}" --prefix "${GITHUB_WORKSPACE}/vfio-install"
+
+      - name: Check installed VFIO server exit after a failed dispatch
+        if: matrix.name == 'release'
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          prefix="$GITHUB_WORKSPACE/vfio-install"
+          python3 -B "$ROCJITSU_SOURCE_DIR/tests/scripts/test_vfio_engine_failure.py" \
+            --rocjitsu "$prefix/bin/rocjitsu" \
+            --config "$prefix/share/rocjitsu/configs/gfx1250_mi455x.json" \
+            --clang "$(rocm-sdk path --root)/lib/llvm/bin/clang"
+
       - name: Run corpus VFIO transport and launcher checks
         if: matrix.name == 'release'
         uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-transport
         with:
-          build-dir: ${{ env.ROCJITSU_BUILD_DIR }}
+          install-prefix: ${{ github.workspace }}/vfio-install
+          build-dir: ${{ github.workspace }}/vfio-system-cts-build
 
-      - name: Test installed fault-injection CLI
+      - name: Test installed VFIO host and fault-injection CLI
         if: matrix.name == 'release'
         shell: bash
         run: |
-          FI_INSTALL_PREFIX="$(mktemp -d "${RUNNER_TEMP}/rocjitsu-fi-installed.XXXXXX")"
-          cmake --install "${ROCJITSU_BUILD_DIR}" --prefix "${FI_INSTALL_PREFIX}"
-          ctest --test-dir "${FI_INSTALL_PREFIX}/share/rocjitsu/tests" \
+          ctest --test-dir "${GITHUB_WORKSPACE}/vfio-install/share/rocjitsu/tests" \
             -R 'FaultMutationCli|LdsCli' --no-tests=error --output-on-failure
+          ctest --test-dir "${GITHUB_WORKSPACE}/vfio-install/share/rocjitsu/tests" \
+            -R '^Vfio(DeviceHost|DeviceHostLifecycle|QuiesceWake|TargetGrants)\.' \
+            --no-tests=error --output-on-failure
 
       # Debug retains callable inline definitions that optimized builds can hide.
       # Check both compilers without building the simulator or enabling sanitizers.
-      - name: Check Debug arithmetic symbol isolation
+      - name: Check Debug arithmetic and array symbol isolation
         if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'
         env:
           ARITH_DEBUG_CC: ${{ matrix.name == 'ubsan-gcc' && 'gcc' || 'clang' }}
@@ -569,9 +585,9 @@ jobs:
             -DCMAKE_CXX_COMPILER="${ARITH_DEBUG_CXX}" \
             -DBUILD_TESTING=ON -DROCM_PATH= \
             -DFETCHCONTENT_BASE_DIR="${RUNNER_TEMP}/arith-deps"
-          cmake --build "${RUNNER_TEMP}/arith-debug" --target rj_arith
-          ctest --test-dir "${RUNNER_TEMP}/arith-debug/lib/arith/tests" \
-            -R '^rj_arith\.baseline_linkage$' --no-tests=error --output-on-failure
+          cmake --build "${RUNNER_TEMP}/arith-debug" --target rj_arith rj_array
+          ctest --test-dir "${RUNNER_TEMP}/arith-debug" \
+            -R '^(rj_arith\.baseline_linkage|rj_array\.isa_symbols)$' --no-tests=error --output-on-failure
 
       - name: Require ConSan unit, integration, and simulated end-to-end coverage
         if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'
@@ -709,8 +725,8 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.install_corpus_dependencies.outcome == 'success' }}
         uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-workloads
         with:
-          rocjitsu: ${{ env.ROCJITSU_SOURCE_DIR }}
-          build-dir: ${{ env.ROCJITSU_BUILD_DIR }}
+          qemu-patch-script: ${{ env.ROCJITSU_SOURCE_DIR }}/scripts/apply-qemu-pcie-fixes.sh
+          build-dir: ${{ github.workspace }}/vfio-system-cts-build
 
       - name: Set up isolated ConSan prefill environment
         id: setup_consan_prefill

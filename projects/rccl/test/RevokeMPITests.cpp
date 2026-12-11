@@ -15,6 +15,7 @@
 #include "rccl_common.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <sched.h>
 #include <string>
@@ -628,6 +629,18 @@ bool ddaLL128OneShotThresholdAtDefault()
            == kDefaultLL128OneShot;
 }
 
+/// True when an env var moves an 8-rank IPC Broadcast of `bytes` off its default LL tier (rcclSelectBroadcast):
+/// NCCL_ALGO, RCCL_DDA_ENABLE=0, RCCL_DDA_LL=0, RCCL_DDA_BC=0, or RCCL_DDA_LL_THRESHOLD below `bytes`.
+bool ddaIpcBroadcastLLOptedOut(size_t bytes)
+{
+    const int64_t bc    = MPIHelpers::getEnvParam<int64_t>("RCCL_DDA_BC", kDdaThresholdUnset);
+    const int64_t llCap = MPIHelpers::getEnvParam<int64_t>("RCCL_DDA_LL_THRESHOLD", kDdaThresholdUnset);
+    return std::getenv("NCCL_ALGO") != nullptr || MPIHelpers::getEnvParam<int64_t>("RCCL_DDA_ENABLE", 1) == 0
+           || MPIHelpers::getEnvParam<int64_t>("RCCL_DDA_LL", 1) == 0
+           || (bc != kDdaThresholdUnset && bc <= 0)
+           || (llCap != kDdaThresholdUnset && llCap < static_cast<int64_t>(bytes));
+}
+
 /// Shared body: GTEST_SKIP() returns from here, so call it as the last statement of a test.
 void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
 {
@@ -1062,7 +1075,7 @@ protected:
 
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllReduce)
 {
-    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 2048, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
 // 512 KiB is above the 256 KiB flat/tree split, so this reaches the three-barrier ddaAllReduceTreeIpc.
@@ -1079,7 +1092,32 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllGather)
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcReduceScatter)
 {
     runIncompleteDdaRevokeShrink(*this,
-                                 {ncclFuncReduceScatter, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+                                 {ncclFuncReduceScatter, 2048, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+// At the table caps (AllReduce 4 KiB, ReduceScatter 32 KiB total, Broadcast 256 KiB) the IPC LL one-shots poll peer
+// flags until revoked. In Broadcast the root and ranks 1-6 wait for rank np-1's start token, which never comes.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcLLAllReduce)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 1024, kDdaLL, NCCL_PROTO_LL, {}});
+}
+
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcLLReduceScatter)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncReduceScatter, 1024, kDdaLL, NCCL_PROTO_LL, {}});
+}
+
+// Broadcast LL needs no env: it is on by default on gfx942/gfx950 at 8 ranks, so skip only when the env turns it off.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcLLBroadcast)
+{
+    constexpr size_t  kCount     = 65536; // 256 KiB of floats
+    const std::string skipReason = mpiCoordinatedSkipReason(
+        ddaIpcBroadcastLLOptedOut(kCount * sizeof(float)), "env moves Broadcast off the IPC LL tier");
+    if(!skipReason.empty())
+    {
+        GTEST_SKIP() << skipReason;
+    }
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncBroadcast, kCount, kDdaLL, NCCL_PROTO_LL, {}});
 }
 
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAlltoAll)

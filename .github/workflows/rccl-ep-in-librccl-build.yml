@@ -1,0 +1,55 @@
+name: RCCL rccl_ep in librccl build
+
+# Builds librccl.so with ENABLE_RCCL_EP_IN_LIBRCCL=ON for gfx950 on PRs that touch rccl_ep or the
+# CMake files that build it. No GPU is needed: the post-build step
+# (projects/rccl/cmake/scripts/check_rccl_ep_exports.cmake) fails the build if librccl.so does not
+# export rccl_ep's C ABI. Every other CI build leaves the option off, and the rccl_ep tests compile
+# the C ABI into their own binary, so nothing else builds this path.
+
+on:
+  pull_request:
+    branches:
+      - develop
+    paths:
+      - 'projects/rccl/src/algorithms/rccl_ep/**'
+      - 'projects/rccl/cmake/DeviceLinker.cmake'
+      - 'projects/rccl/cmake/DeviceLinkerTargets.cmake'
+      - 'projects/rccl/cmake/scripts/check_rccl_ep_exports.cmake'
+      - 'projects/rccl/CMakeLists.txt'
+      - 'projects/rccl/src/CMakeLists.txt'
+      - '.github/workflows/rccl-ep-in-librccl-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: librccl.so with rccl_ep (gfx950, build only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    container:
+      image: rocm/dev-ubuntu-22.04:7.2
+    env:
+      ROCM_PATH: /opt/rocm
+    steps:
+      - name: Checkout rccl
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: projects/rccl
+
+      - name: Install build deps
+        run: |
+          apt-get update
+          apt-get install -y cmake git python3 build-essential rocm-cmake
+
+      - name: Configure
+        run: |
+          cmake -S projects/rccl -B build -DCMAKE_BUILD_TYPE=Release -DGPU_TARGETS=gfx950 \
+            -DBUILD_TESTS=OFF -DENABLE_RCCL_EP_IN_LIBRCCL=ON
+
+      - name: Build librccl.so and check its rccl_ep exports
+        run: cmake --build build --target rccl -j "$(nproc)"
