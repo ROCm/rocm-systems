@@ -682,6 +682,11 @@ amdsmi_status_t AMDSmiSystem::read_ainic_port_info(uint64_t bdf,
       std::memset(info, 0, sizeof(*info));
       return AMDSMI_STATUS_SUCCESS;
     }
+    if (status == SMI_NIC_STATUS_DRIVER_NOT_LOADED) {
+      // Every port lost its driver since discovery. The library still filled each port, keeping
+      // its identity and reading its state as N/A, as for one unbound port among bound ones.
+      return AMDSMI_STATUS_SUCCESS;
+    }
     return ainic_to_amdsmi_status(status);
   } catch (const std::exception& e) {
     return report_ainic_read_exception(__func__, bdf, e.what());

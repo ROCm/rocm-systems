@@ -216,13 +216,28 @@ TEST_F(NicUnit, PortInfoIsReadWhenCalled) {
   EXPECT_EQ(amdsmi_get_nic_port_info(nic.handle(), port.get()), AMDSMI_STATUS_SUCCESS);
   EXPECT_TRUE(IsFilledWith(*port, FillByte(kPort)));
 
+  // Every port's driver unbound: the library still fills each port, as for one unbound port among
+  // bound ones, so the port info is returned as it left it.
+  std::memset(port.get(), 0, sizeof(*port));
   g_status[kPort] = SMI_NIC_STATUS_DRIVER_NOT_LOADED;
-  EXPECT_EQ(amdsmi_get_nic_port_info(nic.handle(), port.get()), AMDSMI_STATUS_DRIVER_NOT_LOADED);
+  EXPECT_EQ(amdsmi_get_nic_port_info(nic.handle(), port.get()), AMDSMI_STATUS_SUCCESS);
+  EXPECT_TRUE(IsFilledWith(*port, FillByte(kPort)));
 
   // A fwctl-only NIC has no port: as at discovery, an empty port info.
   g_status[kPort] = SMI_NIC_STATUS_NO_DATA;
   EXPECT_EQ(amdsmi_get_nic_port_info(nic.handle(), port.get()), AMDSMI_STATUS_SUCCESS);
   EXPECT_TRUE(IsFilledWith(*port, 0));
+
+  // Any other failure is the call's status.
+  for (const StatusMapping& mapping : kStatusMappings) {
+    if ((mapping.nic == SMI_NIC_STATUS_DRIVER_NOT_LOADED) ||
+        (mapping.nic == SMI_NIC_STATUS_NO_DATA)) {
+      continue;
+    }
+    g_status[kPort] = mapping.nic;
+    EXPECT_EQ(amdsmi_get_nic_port_info(nic.handle(), port.get()), mapping.amdsmi)
+        << "smi_nic_status_t=" << mapping.nic;
+  }
 }
 
 // The amdsmi.h contract for a NIC without RDMA, at the public getter: a tolerated
@@ -245,15 +260,25 @@ TEST_F(NicUnit, RdmaDevInfoIsReadWhenCalled) {
   }
 }
 
+// A byte no getter or stub writes, so a field the call leaves alone keeps it.
+constexpr unsigned char kPoisonByte = 0x5A;
+
 // The whole-struct getter keeps the discovery copy and reads port and RDMA info now.
 TEST_F(NicUnit, AinicInfoReadsPortAndRdmaWhenCalled) {
   RegisteredNic nic;
   auto info = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
-  std::memset(info.get(), 0x5A, sizeof(*info));
+  std::memset(info.get(), kPoisonByte, sizeof(*info));
   EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_SUCCESS);
   EXPECT_TRUE(IsFilledWith(info->asic, 0));
   EXPECT_TRUE(IsFilledWith(info->port, FillByte(kPort)));
   EXPECT_TRUE(IsFilledWith(info->rdma_dev, FillByte(kRdma)));
+
+  // With every port's driver unbound the port read still succeeds, so the RDMA info is read too.
+  std::memset(info.get(), kPoisonByte, sizeof(*info));
+  g_status[kPort] = SMI_NIC_STATUS_DRIVER_NOT_LOADED;
+  EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_SUCCESS);
+  EXPECT_TRUE(IsFilledWith(info->rdma_dev, FillByte(kRdma)));
+  g_status[kPort] = SMI_NIC_STATUS_SUCCESS;
 
   g_status[kRdma] = SMI_NIC_STATUS_ERROR;
   EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_API_FAILED);

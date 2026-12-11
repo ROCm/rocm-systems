@@ -10460,9 +10460,8 @@ amdsmi_status_t amdsmi_get_nic_numa_info(amdsmi_processor_handle processor_handl
  *
  *  @platform{host} @platform{gpu_bm_linux}
  *
- *  @details Reads the port state on every call, so changes after ::amdsmi_init() are reported.
- *  Returns ::AMDSMI_STATUS_DRIVER_NOT_LOADED if the NIC driver was unbound after
- *  ::amdsmi_init().
+ *  @details Reads the port state on every call, over the ports found at ::amdsmi_init(). A port
+ *  whose driver is unbound is still reported, as @p info describes, with ::AMDSMI_STATUS_SUCCESS.
  *
  *  @param[in] processor_handle NIC for which to query
  *
@@ -10508,9 +10507,10 @@ amdsmi_status_t amdsmi_get_nic_port_ifindex(amdsmi_processor_handle processor_ha
  *  @details A NIC whose RDMA driver is absent (for example, ionic_rdma blacklisted)
  *  is still enumerated: this call returns ::AMDSMI_STATUS_SUCCESS with a zeroed
  *  struct. Check @p info->num_rdma_dev rather than the return value to tell
- *  whether any RDMA device was reported. The driver binding and port states are read on
- *  every call, so a driver unbound after ::amdsmi_init() also gives a zeroed struct. The MTUs
- *  are probed on the first call and then reused.
+ *  whether any RDMA device was reported. The state is read on every call, over the RDMA devices
+ *  found at ::amdsmi_init(): a device whose RDMA driver is unbound after that is left out (with
+ *  none left, the struct is zeroed), and a device that appears later is not reported. The MTUs
+ *  are probed on the first call and not refreshed.
  *
  *  @param[in] processor_handle NIC for which to query
  *

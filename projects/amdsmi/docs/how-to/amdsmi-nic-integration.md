@@ -599,7 +599,10 @@ RDMA information is optional. A NIC whose RDMA driver is unavailable (for
 example, `ionic_rdma` blacklisted) is still enumerated, and
 `amdsmi_get_nic_rdma_dev_info()` returns `AMDSMI_STATUS_SUCCESS` with
 `num_rdma_dev` set to 0. Check `num_rdma_dev` rather than the return value to
-tell whether any RDMA device was reported.
+tell whether any RDMA device was reported. The RDMA devices and their port states
+are read on every call, over the devices found at `amdsmi_init()`: a device whose
+RDMA driver is unbound later is left out, and one that appears later is not
+reported.
 
 `max_mtu` and `active_mtu` come from libibverbs, with the sysfs ``max_mtu`` and
 ``active_mtu`` files as the fallback; they read ``N/A`` when neither answers
@@ -607,7 +610,7 @@ tell whether any RDMA device was reported.
 device in a short-lived child process, because opening it loads the vendor's
 user-space provider, which can crash or hang. The child is stopped after two
 seconds and handles fatal signals itself, so a failing provider costs the MTU and
-nothing else.
+nothing else. The MTUs are probed on the first call and not refreshed.
 
 ### NIC statistics
 
