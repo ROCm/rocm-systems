@@ -2549,10 +2549,10 @@ void GpuAgent::GetInfoMemoryCopyProperties(uint8_t value[8]) const {
   if (MaxBroadcastDestinations() > 0) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_BROADCAST);
 
   // gfx125+ fan-out refuses copies without 64-bit platform atomics (DmaCopyFanOutOp).
-  // Read the CPU link the SDMA blit reads so the query agrees.
+  // Read the link to the nearest CPU, as the SDMA blit does, so the query agrees.
   const bool gfx125plus = BlitSdmaBase::IsaSupportsIndirectCopy(major, minor);
   const core::Runtime::LinkInfo link = core::Runtime::runtime_singleton_->GetLinkInfo(
-      node_id(), core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
+      node_id(), GetNearestCpuAgent()->node_id());
   const bool fanout_atomics = !gfx125plus || link.info.atomic_support_64bit;
 
   if (BlitSdmaBase::IsaSupportsSwap(major, minor) && fanout_atomics)

@@ -205,9 +205,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     min_submission_size_ = 256;
   }
 
+  // Use the CPU node this GPU is linked to, not just the first CPU agent.
   const core::Runtime::LinkInfo& link =
             core::Runtime::runtime_singleton_->GetLinkInfo( agent_->node_id(),
-                core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
+                agent_->GetNearestCpuAgent()->node_id());
   platform_atomic_support_ = link.info.atomic_support_64bit;
 
   // HDP flush supported on gfx900 and forward.
