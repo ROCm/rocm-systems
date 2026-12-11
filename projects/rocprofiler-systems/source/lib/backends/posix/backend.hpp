@@ -6,17 +6,25 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
 #include <signal.h>
+#include <string>
+#include <string_view>
 #include <sys/poll.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <system_error>
 #include <unistd.h>
+#include <vector>
 
 namespace rocprofsys::backends::posix
 {
-/// Backend for read_dynamic_dependencies that makes the real system calls. Every POSIX
-/// type, constant and macro the listing needs stays behind this struct.
+/// Backend that makes the real system calls and file reads. Every POSIX type, constant
+/// and macro its users need stays behind this struct.
 struct backend
 {
     // Define pid_type as pid_t; "pid_type = pid_t" triggers clang-tidy
@@ -70,5 +78,39 @@ struct backend
     static bool last_call_interrupted() { return errno == EINTR; }
     /// The process environment: NULL-terminated, may itself be NULL
     static char* const* environ() { return ::environ; }
+    /// Names of the entries of a directory. std::nullopt when it cannot be opened or
+    /// read to the end; a partial listing is never returned.
+    static std::optional<std::vector<std::string>> list_directory(std::string_view path)
+    {
+        std::error_code                     error;
+        std::filesystem::directory_iterator entry{ path, error };
+        if(error)
+        {
+            return std::nullopt;
+        }
+
+        std::vector<std::string> names;
+        for(const std::filesystem::directory_iterator end; entry != end;
+            entry.increment(error))
+        {
+            names.push_back(entry->path().filename().string());
+        }
+        if(error)
+        {
+            return std::nullopt;
+        }
+        return names;
+    }
+    /// Whole content of a file. std::nullopt when it cannot be opened.
+    static std::optional<std::string> read_file(std::string_view path)
+    {
+        std::ifstream file{ std::string{ path } };
+        if(!file)
+        {
+            return std::nullopt;
+        }
+        return std::string{ std::istreambuf_iterator<char>{ file },
+                            std::istreambuf_iterator<char>{} };
+    }
 };
 }  // namespace rocprofsys::backends::posix

@@ -12,7 +12,7 @@
 //  above should always be included first
 //
 #include "api.hpp"
-#include "backends/procfs/task_backend.hpp"
+#include "backends/posix/backend.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -187,10 +187,10 @@ private:
             wait_cv.wait_for(wait_lock, stop, k_monitor_period, [] { return false; });
         }
         // Reports the exits that happened after the last scan.
-        std::ignore = m_monitor->run_once();
+        std::ignore = m_monitor.run_once();
     }
 
-    services::threads::thread_monitor<backends::procfs::task_backend> m_monitor{
+    services::threads::thread_monitor<backends::posix::backend> m_monitor{
         services::threads::get_internal_thread_list()
     };
     std::jthread m_thread;

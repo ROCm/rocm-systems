@@ -5,6 +5,7 @@
 
 #include "logger/debug.hpp"
 #include "services/threads/internal_thread_list.hpp"
+#include "services/threads/task_reader.hpp"
 #include "services/threads/thread_observer_interface.hpp"
 #include "services/threads/thread_watcher.hpp"
 
@@ -41,10 +42,9 @@ struct thread_event
  * @brief Observer that classifies thread changes against the internal thread list,
  *        logs them and prunes the list of exited threads.
  *
- * @tparam TaskBackend Provides static `list_tids()`, `read_start_ticks(pid)` and
- *         `read_comm(pid)`.
+ * @tparam Posix Backend for `task_reader`.
  */
-template <typename TaskBackend>
+template <typename Posix>
 class thread_monitor final : public thread_observer_interface
 {
 public:
@@ -80,7 +80,7 @@ public:
     {
         const auto origin = m_list->contains(entry.tid) ? thread_origin::internal
                                                         : thread_origin::application;
-        auto       name   = TaskBackend::read_comm(entry.tid);
+        auto       name   = task_reader<Posix>::read_comm(entry.tid);
         report(entry.tid, true, origin, name);
         m_started[entry.tid] = { .origin = origin, .name = std::move(name) };
     }
@@ -130,7 +130,7 @@ private:
     }
 
     internal_thread_list*              m_list;
-    thread_watcher<TaskBackend>        m_watcher;
+    thread_watcher<Posix>              m_watcher;
     std::vector<thread_event>          m_events;
     std::map<pid_type, started_thread> m_started;
     bool                               m_listing_failed = false;

@@ -12,6 +12,7 @@ target_sources(
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/internal_thread_list.cpp
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/internal_thread_list.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/task_reader.hpp
         ${CMAKE_CURRENT_LIST_DIR}/thread_monitor.hpp
         ${CMAKE_CURRENT_LIST_DIR}/thread_observer_interface.hpp
         ${CMAKE_CURRENT_LIST_DIR}/thread_watcher.hpp

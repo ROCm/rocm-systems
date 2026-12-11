@@ -1,13 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-add_library(
-    procfs-backend-tests
-    OBJECT
-    test_backend.cpp
-    test_backend_parsing.cpp
-    test_task_backend.cpp
-)
+add_library(procfs-backend-tests OBJECT test_backend.cpp test_backend_parsing.cpp)
 
 target_link_libraries(
     procfs-backend-tests

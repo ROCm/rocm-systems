@@ -4,6 +4,7 @@
 #pragma once
 
 #include "services/threads/internal_thread_list.hpp"
+#include "services/threads/task_reader.hpp"
 #include "services/threads/thread_observer_interface.hpp"
 
 #include <cstdint>
@@ -18,11 +19,11 @@ namespace rocprofsys::services::threads
  * @brief Compares successive listings of this process's threads and reports the
  *        differences to an observer.
  *
- * @tparam TaskBackend Provides static `list_tids()`, `read_start_ticks(pid)`.
+ * @tparam Posix Backend for `task_reader`.
  *
  * Not thread-safe; one owner calls it from one thread.
  */
-template <typename TaskBackend>
+template <typename Posix>
 class thread_watcher
 {
 public:
@@ -40,7 +41,7 @@ public:
     [[nodiscard("false means the listing failed and nothing was reported")]] bool scan(
         thread_observer_interface& observer)
     {
-        const auto listed = TaskBackend::list_tids();
+        const auto listed = task_reader<Posix>::list_tids();
         if(!listed.has_value())
         {
             return false;
@@ -49,7 +50,7 @@ public:
         known_threads current;
         for(const auto tid : *listed)
         {
-            current.emplace(tid, TaskBackend::read_start_ticks(tid));
+            current.emplace(tid, task_reader<Posix>::read_start_ticks(tid));
         }
 
         for(const auto& [tid, ticks] : m_known)
