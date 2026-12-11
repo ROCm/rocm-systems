@@ -3849,7 +3849,7 @@ def format_missing_arg_builder_report(
     for family, names in rows:
         sample = sorted(names)[:max_examples]
         suffix = (
-            f", … (+{len(names) - max_examples} more)"
+            f", ... (+{len(names) - max_examples} more)"
             if len(names) > max_examples
             else ""
         )
@@ -3892,7 +3892,8 @@ def format_skip_breakdown_lines(
                     suffix = ""
                 else:
                     listed = ", ".join(short_names[:max_names_per_category])
-                    suffix = f", … (+{len(short_names) - max_names_per_category} more)"
+                    overflow = len(short_names) - max_names_per_category
+                    suffix = f", ... (+{overflow} more)"
                 lines.append(f"{sub_indent}ops: {listed}{suffix}")
     total = sum(skip_counts.values())
     lines.append(f"{indent}{total:>{width}}  total")
@@ -3921,7 +3922,7 @@ def multiline_coverage_failure_warning(
         lines.append("")
     rest = len(failure_detail) - len(shown)
     if rest > 0:
-        lines.append(f"… and {rest} more (see pytest -s for full list).")
+        lines.append(f"... and {rest} more (see pytest -s for full list).")
     return "\n".join(lines)
 
 
@@ -3985,7 +3986,7 @@ def inclusive_gpu_ns(node: Any) -> float:
 def _trunc(label: str, items) -> str:
     items_sorted = sorted(items)
     head = items_sorted[:_MAX_VERBOSE_MATCH_ITEMS]
-    ellipsis = "…" if len(items_sorted) > _MAX_VERBOSE_MATCH_ITEMS else ""
+    ellipsis = "..." if len(items_sorted) > _MAX_VERBOSE_MATCH_ITEMS else ""
     return f"    [match] {label}: {head}{ellipsis}"
 
 
@@ -4031,7 +4032,7 @@ def compare_single_op(
         reason = (
             err_msg
             if len(err_msg) <= _MAX_SKIP_REASON_CHARS
-            else f"{err_msg[:_MAX_SKIP_REASON_CHARS]}…"
+            else f"{err_msg[:_MAX_SKIP_REASON_CHARS]}..."
         )
         log_lines = coverage_log_skip(op.name, reason)
         if match_verbose:
@@ -4106,13 +4107,16 @@ def compare_single_op(
                     coverage_log_pass(op.name, note="kernel-free aten op")
                     + verbose_tail,
                 )
+            pfx = sorted(profiler_kernel_set)[:_MAX_KERNEL_PREVIEW_ITEMS]
+            pfx_over = len(profiler_kernel_set) > _MAX_KERNEL_PREVIEW_ITEMS
+            pfx_ellip = "..." if pfx_over else ""
+            trx = sorted(tree_kernels)[:_MAX_KERNEL_PREVIEW_ITEMS]
+            trx_ellip = "..." if len(tree_kernels) > _MAX_KERNEL_PREVIEW_ITEMS else ""
             reason = (
-                "no inclusive kernel overlap with torch.profiler cuda_kernels "
-                f"(profiler={sorted(profiler_kernel_set)[:_MAX_KERNEL_PREVIEW_ITEMS]}"
-                f"{'…' if len(profiler_kernel_set) > _MAX_KERNEL_PREVIEW_ITEMS else ''}"
-                ", "
-                f"tree={sorted(tree_kernels)[:_MAX_KERNEL_PREVIEW_ITEMS]}"
-                f"{'…' if len(tree_kernels) > _MAX_KERNEL_PREVIEW_ITEMS else ''})"
+                "no inclusive kernel overlap with "
+                "torch.profiler cuda_kernels "
+                f"(profiler={pfx}{pfx_ellip}, "
+                f"tree={trx}{trx_ellip})"
             )
             mismatch_lines = (
                 f"    profiler cuda_kernels ({len(profiler_kernel_set)}):",

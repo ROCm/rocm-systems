@@ -775,7 +775,7 @@ def get_job_rank_and_size() -> Tuple[Optional[str], Optional[int]]:
     runtime.
     """
     # Note: PMIX_RANK is intentionally excluded. PMIx has no standard size env var,
-    # and PMIx is never a standalone launcher — it always runs behind SLURM, OpenMPI,
+    # and PMIx is never a standalone launcher. It always runs behind SLURM, OpenMPI,
     # PALS, etc., which set their own paired rank/size vars checked here. If only
     # PMIX_RANK is set, the launcher also sets generic MPI_RANK/MPI_SIZE caught below.
     rank_size_env_vars = [
@@ -806,7 +806,7 @@ def get_job_rank_and_size() -> Tuple[Optional[str], Optional[int]]:
         try:
             matched_size = int(size_value)
         except (TypeError, ValueError):
-            # Size missing or invalid — remember rank as fallback but keep
+            # Size missing or invalid: remember rank as fallback but keep
             # searching for a runtime that provides both rank and size
             if matched_rank is None:
                 matched_rank = rank_value

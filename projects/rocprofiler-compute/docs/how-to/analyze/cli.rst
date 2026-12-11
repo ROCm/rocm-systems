@@ -814,7 +814,7 @@ For both the Current Workload and the Baseline Workload, you can independently s
 
 .. code-block:: shell
 
-   rocprof-compute analyze -p [path1] [path2] … [pathN]
+   rocprof-compute analyze -p [path1] [path2] ... [pathN]
 
 .. code-block:: shell
 
@@ -1048,19 +1048,19 @@ The flat **Operator summary** table below the call tree has one row per
 operator that ran at least one GPU kernel. Time cells auto-switch between
 milliseconds and microseconds per cell; missing values render as ``N/A``.
 
-* **Operator** — the operator's full call path (for example
+* **Operator**: the operator's full call path (for example
   ``nn.Module.SimpleNet.forward/nn.Module.Linear.forward``).
-* **Calls** — how many times the operator was called.
-* **Dispatches** — how many GPU kernels ran while the operator was on the
+* **Calls**: how many times the operator was called.
+* **Dispatches**: how many GPU kernels ran while the operator was on the
   call stack (kernels launched by operators it called also count).
-* **Total** — total GPU time spent while the operator was on the call
+* **Total**: total GPU time spent while the operator was on the call
   stack.
-* **% Total** — share of the workload's total GPU time spent while this
+* **% Total**: share of the workload's total GPU time spent while this
   operator was on the call stack. Because the same kernel time is counted
   for an operator and for any operator that called it, the column can add
   up to more than 100%. ``N/A`` when no GPU time was recorded.
-* **Mean/Call** — average GPU time per call to this operator.
-* **Mean / Min / Max** — per-kernel-dispatch timings across all kernels
+* **Mean/Call**: average GPU time per call to this operator.
+* **Mean / Min / Max**: per-kernel-dispatch timings across all kernels
   launched while this operator was on the call stack.
 
 When no operator has any recorded dispatches, the table is replaced by the
@@ -1082,11 +1082,11 @@ the pattern matches every traced framework and user ROCTx regions.
 Separate patterns with spaces and quote them so the shell does not expand
 them. A comma is part of the pattern; it does not separate patterns.
 
-* **Wildcard** — ``*relu*`` matches any operator whose name contains ``relu``.
-* **Call path** — ``*/aten::addmm`` matches ``aten::addmm`` when another
+* **Wildcard**: ``*relu*`` matches any operator whose name contains ``relu``.
+* **Call path**: ``*/aten::addmm`` matches ``aten::addmm`` when another
   operator calls it.
-* **Exact** — ``aten::addmm``
-* **Match all** — no arguments, or ``**``
+* **Exact**: ``aten::addmm``
+* **Match all**: no arguments, or ``**``
 
 rocprof-compute prints the call tree of the matching operators. The metric
 tables then cover only the kernels that those operators launched. To narrow
@@ -1196,3 +1196,7 @@ Analyze mode has these debug options:
 
 * ``--debug-verify-deps``: Check that the Python dependencies of analyze mode are
   installed, then exit. It doesn't need ``--path``.
+
+.. rubric:: Disclaimer
+
+PCIe® is a registered trademark of PCI-SIG Corporation.

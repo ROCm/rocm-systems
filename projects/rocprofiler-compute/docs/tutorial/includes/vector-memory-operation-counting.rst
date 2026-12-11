@@ -259,7 +259,7 @@ generated for this kernel (in particular, we care about the
    .Lfunc_end0:
 
 In addition, we note that we can observe the destination of this request
-by looking at the LDS Instructions metric (**12.2.0**) -- which indicates one LDS
+by looking at the LDS Instructions metric (**12.2.0**), which indicates one LDS
 access.
 
 .. code-block:: shell-session

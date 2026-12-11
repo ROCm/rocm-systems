@@ -24,7 +24,7 @@ This document outlines coding conventions and best practices for Python developm
 
 ## Function Length
 
-Focus on what the function does, not arbitrary line counts. The right measure is whether the function has a single, clear purpose — not whether it exceeds a particular number of lines.
+Focus on what the function does, not arbitrary line counts. The right measure is whether the function has a single, clear purpose, not whether it exceeds a particular number of lines.
 
 Break code into smaller functions to improve readability and reusability.
 
@@ -66,8 +66,8 @@ Prefer descriptive names over brevity. A few extra characters in a name can save
 
 **Rule of thumb:**
 
-- The smaller the scope of a function, the longer and more specific its name should be — a private helper called only once can afford to be very explicit about what it does.
-- The larger the scope of a variable, the longer and more specific its name should be — a variable visible across many lines or modules should leave no ambiguity about its purpose.
+- The smaller the scope of a function, the longer and more specific its name should be. A private helper called only once can afford to be very explicit about what it does.
+- The larger the scope of a variable, the longer and more specific its name should be. A variable visible across many lines or modules should leave no ambiguity about its purpose.
 
 ### Rules
 
@@ -205,7 +205,7 @@ def counter_to_block(counter: str) -> str:
 
 ## I/O and Computation Separation
 
-I/O — reading files, sockets, environment variables, or command-line arguments — depends on external state and is hard to test in isolation. Computation transforms inputs into outputs deterministically. Mixing the two in one function makes the computation impossible to reuse without paying the I/O cost, and impossible to verify without staging external state.
+I/O (reading files, sockets, environment variables, or command-line arguments) depends on external state and is hard to test in isolation. Computation transforms inputs into outputs deterministically. Mixing the two in one function makes the computation impossible to reuse without paying the I/O cost, and impossible to verify without staging external state.
 
 Write pure computation functions that operate on in-memory data, and wrap them with thin I/O functions that load inputs and persist outputs.
 
@@ -221,7 +221,7 @@ Write pure computation functions that operate on in-memory data, and wrap them w
 
 ```python
 def compute_md5(data: bytes) -> str:
-    """Pure computation — testable with any byte payload."""
+    """Pure computation: testable with any byte payload."""
     return hashlib.md5(data).hexdigest()
 
 def hash_file(filepath: Path) -> str:
@@ -400,7 +400,7 @@ wrapper = functools.partial(_call_in_range, marker, call)
 The main reasons to break code into smaller functions are:
 
 - **Make code more readable** by defining function signatures with clear inputs and outputs, making it easier to understand high-level logic without reading each function's implementation.
-- **Simplify code reuse (open-closed principle)** — new logic can be written by reusing existing functions in different combinations with minimal or no changes to existing code. Fewer changes to existing functions means a lower probability of regressions.
+- **Simplify code reuse (open-closed principle)**: new logic can be written by reusing existing functions in different combinations with minimal or no changes to existing code. Fewer changes to existing functions means a lower probability of regressions.
 
 Always consider breaking code into smaller functions even if the code is used only once.
 
@@ -409,7 +409,7 @@ Extract helper functions when you encounter:
 ### Rules
 
 - Extract a helper when logic is repeated, an expression benefits from a name, or a block mixes abstraction levels.
-- Search the codebase for an existing helper before writing a new one — reuse rather than duplicate.
+- Search the codebase for an existing helper before writing a new one. Reuse rather than duplicate.
 - Always combine existing helpers in new ways over modifying them (open-closed principle).
 
 ### 1. Repeated Code Patterns
@@ -486,7 +486,7 @@ the computation can be exercised with in-memory inputs.
 
 ```python
 def compute_md5(data: bytes) -> str:
-    """Pure computation — testable with any byte payload."""
+    """Pure computation: testable with any byte payload."""
     return hashlib.md5(data).hexdigest()
 
 def hash_file(filepath: Path) -> str:
@@ -498,7 +498,7 @@ def hash_file(filepath: Path) -> str:
 
 ```python
 def process_and_hash_file(filepath: Path) -> tuple:
-    """Does too much — hash, validate, and transform are all entangled."""
+    """Does too much: hash, validate, and transform are all entangled."""
     data = filepath.read_bytes()
     return (
         hashlib.md5(data).hexdigest(),
@@ -521,7 +521,7 @@ Not every block deserves to become a function. Extracting when there's no clarit
 ### Example
 
 ```python
-# Bad: Unnecessary helper — the name adds no clarity
+# Bad: Unnecessary helper, the name adds no clarity
 def is_empty(lst: list) -> bool:
     return len(lst) == 0
 
@@ -550,7 +550,7 @@ Each function should do **ONE** thing well. If you use "and" to describe what it
 
 ### Example 1: Clear Single Purpose
 
-**Good:** Does one thing — creates a dataframe
+**Good:** Does one thing: creates a dataframe
 
 ```python
 def create_df_pmc(
@@ -645,7 +645,7 @@ Keep functions at one abstraction level. Don't mix high-level operations with lo
 ### Rules
 
 - Every statement in a function must operate at the same abstraction level.
-- High-level orchestration functions call named helpers — they do not contain raw file I/O, string manipulation, or byte operations inline.
+- High-level orchestration functions call named helpers. They do not contain raw file I/O, string manipulation, or byte operations inline.
 - Before adding a low-level operation to a high-level function, extract it into a helper.
 
 ### Example 1: Consistent Abstraction Level
@@ -737,7 +737,7 @@ Deep indentation forces a reader to hold many active conditions in their head at
 
 - Maximum 2 levels preferred; 3 levels is the hard limit.
 - Use guard clauses (early returns/continues) to eliminate nesting rather than adding `else` branches.
-- Invert conditions when possible — prefer `if not condition: return` over wrapping the body in `if condition: { ... }`.
+- Invert conditions when possible. Prefer `if not condition: return` over wrapping the body in `if condition: { ... }`.
 - If reaching the nesting limit, extract the inner block into a named function.
 
 ### Example 1: Early Returns
@@ -833,12 +833,12 @@ def create_filtered_stats(df_in, filter_nodes, ...) -> None:
 - Keep imports at module level. The one exception is an optional dependency such as `torch` that the module must still load without: import it inside the function, after the check that skips or returns when it is missing (in tests, after `require_torch()`). A module-level import of it makes the whole module fail to load, or be skipped, on hosts that lack it.
 - Never use `if TYPE_CHECKING:` imports. Needing one means a lower-layer module reaches into an upper one. Annotate with a type the lower layer owns, or `Any`.
 - Public functions appear **before** private helpers in every file, except when a private helper is used as a decorator on those public functions. Python evaluates decorators at module load, so the helper must precede the functions it decorates.
-- The `_` prefix marks privacy for module-level helpers and class members only — do not use it for helpers in test files (`test_*.py`). Test modules are imported only by pytest for collection and should not import each other (use `conftest.py` for shared fixtures), so there is no internal API to mark private.
-- Use `is None` / `is not None` — never `== None` or `!= None`.
+- The `_` prefix marks privacy for module-level helpers and class members only. Do not use it for helpers in test files (`test_*.py`). Test modules are imported only by pytest for collection and should not import each other (use `conftest.py` for shared fixtures), so there is no internal API to mark private.
+- Use `is None` / `is not None`, never `== None` or `!= None`.
 
 ### None Comparisons
 
-Always use `is None` and `is not None` — never `== None` or `!= None`. `None` is a singleton and identity comparison is both correct and more explicit.
+Always use `is None` and `is not None`, never `== None` or `!= None`. `None` is a singleton and identity comparison is both correct and more explicit.
 
 ```python
 # Good
@@ -955,13 +955,13 @@ def _other_helper():
 
 ## Testing Conventions
 
-Before adding or modifying tests, read the existing test modules to understand the project's conventions for class-vs-function grouping, marker usage, import style, and helper naming. Identify whether the change calls for a unit test or an integration test and place it in the appropriate module — do not mix the two in the same file.
+Before adding or modifying tests, read the existing test modules to understand the project's conventions for class-vs-function grouping, marker usage, import style, and helper naming. Identify whether the change calls for a unit test or an integration test and place it in the appropriate module. Do not mix the two in the same file.
 
 ### Rules
 
 - Unit test module names must correspond 1:1 with the source file's leaf name (e.g. source `parser.py` maps to test file `test_parser.py`).
 - Integration test modules are named after the user-facing feature or workflow they exercise end-to-end (e.g. `test_roofline_workflow.py`, `test_profile_export.py`), not after a single source file. The name should tell a reader what scenario is being validated without opening the file.
-- Prefer `monkeypatch` (pytest fixture) over `unittest.mock.Mock` / `MagicMock` — `monkeypatch` integrates with pytest's fixture lifecycle and is the dominant pattern in this project. Reserve `Mock` / `MagicMock` for cases that genuinely need call tracking or attribute auto-creation.
+- Prefer `monkeypatch` (pytest fixture) over `unittest.mock.Mock` / `MagicMock`. `monkeypatch` integrates with pytest's fixture lifecycle and is the dominant pattern in this project. Reserve `Mock` / `MagicMock` for cases that genuinely need call tracking or attribute auto-creation.
 - Use `types.SimpleNamespace` or `argparse.Namespace` for plain attribute bags instead of mock objects.
 - Define module-level helpers, constants, and fixtures at the top of a test module, above the first test. Do not interleave them between test functions, even when a helper serves only one section.
 - Test behavior that exists. When code is removed, delete its tests instead of inverting them into assertions that the old behavior no longer happens. A test named for a feature the codebase no longer has misleads the next reader into thinking the feature is still there.
@@ -971,7 +971,7 @@ Before adding or modifying tests, read the existing test modules to understand t
 | Principle | Guideline |
 |-----------|-----------|
 | **Visible state** | Cache loaded data on the class that owns it, never with `lru_cache` |
-| **Readability first** | Code is read far more than written — optimize for clarity and maintainability over brevity |
+| **Readability first** | Code is read far more than written. Optimize for clarity and maintainability over brevity |
 | **Single responsibility** | Each function should do exactly one thing well |
 | **Consistent abstraction** | Keep operations at the same conceptual level within a function |
 | **Shallow nesting** | Use guard clauses and early returns to keep nesting to 2-3 levels |

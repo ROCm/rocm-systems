@@ -226,7 +226,7 @@ Kernel Execution Time:    0.312 ms
 | FP8 Support | No | FNUZ | OCP | No | OCP | OCP |
 | FP6/FP4 Support | No | No | Yes | No | No | No |
 | WMMA Wave64 | Yes | Yes | No (Wave32) | No | No | No |
-| VGPRs per Wave32 | 512 | 512 | 1024 | 512 | 512 | — |
+| VGPRs per Wave32 | 512 | 512 | 1024 | 512 | 512 | - |
 | Packed FP16 Atomics | Yes | Yes | Yes | Yes | Yes | Yes |
 | Packed BF16 Atomics | No | Yes | Yes | Yes | Yes | Yes |
 | Dual VALU Issue | No | VOPD | Yes | VOPD | No | Yes |
