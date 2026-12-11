@@ -533,9 +533,11 @@ collected in the following table.
           communicator, so all ranks must use the same value.
       - | ``-1``: Auto (default). On gfx1250 when every rank is in one MNNVL
           clique and the communicator set up DDA fabric (communicators made
-          by ``ncclCommSplit`` do not), used for ``ncclFloat32`` ``ncclSum``
-          on buffers outside registered windows, with eight ranks per host on
-          the DPX tuning table and these message sizes: above 1 MiB to 16 MiB
+          by ``ncclCommSplit`` do not), used for ``ncclSum`` on
+          ``ncclFloat32``, ``ncclFloat16``, ``ncclBfloat16``,
+          ``ncclFloat8e4m3`` and ``ncclFloat8e5m2`` on buffers outside
+          registered windows, with eight ranks per host on the DPX tuning
+          table and these message sizes: above 1 MiB to 16 MiB
           and 64 to 128 MiB on two hosts, 2 to 256 MiB on four hosts, and 2 to 512 MiB on
           eight hosts. Not used with other host counts.
         | ``0``: Disabled.
@@ -1307,6 +1309,17 @@ These variables only take effect when the IB-CAST net plugin is loaded
           (``NCCL_IB_RESILIENCY_PORT_FAILOVER``/``_PORT_RECOVERY``) or QP
           sharing (``RCCL_IB_QP_SHARING_ENABLE``) is active — load-balancer
           integration with those features is still pending.
+
+    * - | ``RCCL_IB_QP_SCHED_WRR_ENABLE``
+        | Controls weighted round-robin (WRR) selection when the bytes per QP
+          fall below ``RCCL_IB_QP_SCHED_SPLIT_DATA_MIN`` and split-data mode is enabled
+          by ``NCCL_IB_SPLIT_DATA_ON_QPS=1``.
+      - | ``1``: Enabled (default).
+        | ``0``: Disabled; small sends rotate across QPs by request ID
+          without consuming WRR tokens. Larger sends still split across QPs.
+        | Has no effect when the scheduler is disabled. Without split-data
+          mode, the scheduler continues to use WRR regardless of this value.
+        | Before WRR has RTT samples for every QP, sends rotate by request ID.
 
     * - | ``RCCL_IB_QP_SCHED_RESET_INTERVAL``
         | Interval at which accumulated RTT statistics are reset, to prevent

@@ -4,6 +4,7 @@
   "breaks": [
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_gfx_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_mm_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
-    {"path": "semantics/field:amdsmi_apu_metrics_t.average_vcn_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"}
+    {"path": "semantics/field:amdsmi_apu_metrics_t.average_vcn_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
+    {"path": "types/amdsmi_temperature_type_t/enumerators/AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST", "old": 175, "new": 181, "why": "#17146: alias of the last GPU board VR type, 176 to 181 are new"}
   ]
 }
