@@ -1161,7 +1161,7 @@ hipError_t hipLaunchKernel_common(
   }
   CHECK_STREAM_DETACHED(stream);
   STREAM_CAPTURE(hipLaunchKernelCommon, stream, hostFunction, gridDim, blockDim, args,
-                 sharedMemBytes, clusterDim, clusterDimsSpecified);
+                 sharedMemBytes, clusterDim, clusterDimsSpecified, dynDataPrefetchConfig);
   return ihipLaunchKernel(hostFunction, gridDim, blockDim, args, sharedMemBytes, stream, nullptr,
                           nullptr, 0, clusterDim, clusterDimsSpecified, dynDataPrefetchConfig);
 }

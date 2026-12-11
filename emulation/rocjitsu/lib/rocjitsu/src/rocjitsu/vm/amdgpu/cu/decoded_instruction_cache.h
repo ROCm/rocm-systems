@@ -28,16 +28,17 @@ namespace rocjitsu::amdgpu {
 /// return and reset before its next preparation. The decoder consumes bytes, not
 /// their PC: identical fetched windows can share a decode at different addresses.
 /// PC-relative execution still reads the issuing wave's current PC.
-/// Up to kNumEntries consecutive four-byte instructions occupy distinct primary
-/// slots, so content-hash collisions cannot evict them from a contiguous loop.
+/// A contiguous loop fitting the current PC window has distinct primary slots,
+/// even if its content hashes collide. Repeated replacements grow that window
+/// once, from 1 KiB to 8 KiB.
 /// A secondary content-to-slot hint permits reuse after relocation without
 /// changing primary placement. Hint collisions only lose sharing opportunities;
 /// both lookups validate the full fetched window and address-space namespace.
 class DecodedInstructionCache {
 public:
-  // Bounded host-speed choice; direct indexing requires a power of two.
-  static constexpr size_t kNumEntries = 256;
-  static_assert(kNumEntries != 0 && (kNumEntries & (kNumEntries - 1)) == 0);
+  // Limit the number of decoded instructions retained by each CU.
+  static constexpr size_t kMaxEntries = 2048;
+  static_assert(std::has_single_bit(kMaxEntries));
   // The CU fetches four words plus a fifth for GFX10 MIMG with NSA=3.
   // The fifth word in the key is zero for ordinary four-word fetches.
   static constexpr size_t kNumWords = 5;
@@ -55,7 +56,7 @@ public:
                                              Words words, const DecodeErrorEmitter &emit_error,
                                              bool enabled = true) {
     if (enabled && entries_) [[likely]] {
-      auto &entry = entries_->slots[pc_index(pc)];
+      auto &entry = entries_[pc_index(pc)];
       if (entry.instruction && entry.matches(vmid, words)) [[likely]] {
         primary_hit_ = reinterpret_cast<uintptr_t>(entry.instruction.get());
         return std::move(entry.instruction);
@@ -79,7 +80,7 @@ public:
         // decode() validated this key and took the sole instruction owner.
         // A nested decode, installation or clear replaces the hint, so no
         // intervening operation could have reused the empty slot.
-        auto &entry = entries_->slots[pc_index(pc)];
+        auto &entry = entries_[pc_index(pc)];
         assert(!entry.instruction && entry.matches(vmid, words));
         entry.instruction.swap(instruction);
         return;
@@ -113,14 +114,21 @@ private:
     std::unique_ptr<Instruction> instruction;
   };
 
-  static_assert(kNumEntries <= 256, "Content hints store eight-bit slot indices");
+  // Start with a 1 KiB PC window. A replacement counts only when a returned
+  // instruction displaces another completed instruction.
+  static constexpr size_t kInitialEntries = 256;
+  static_assert(std::has_single_bit(kInitialEntries) && kInitialEntries < kMaxEntries);
 
-  struct Table {
-    std::array<Entry, kNumEntries> slots;
-    std::array<uint8_t, kNumEntries> content_slots{};
-  };
+  // Wait for a full table's worth of replacements so short kernels can
+  // finish without allocating the larger table on every active CU.
+  static constexpr size_t kGrowAfter = kMaxEntries;
 
-  static size_t pc_index(uint64_t pc) { return (pc / sizeof(uint32_t)) & (kNumEntries - 1); }
+  // Keep the relocation index small even when the primary table grows.
+  static constexpr size_t kNumHints = 256;
+  static_assert(std::has_single_bit(kNumHints));
+  static_assert(kMaxEntries - 1 <= UINT16_MAX, "Content hints store 16-bit slot indices");
+
+  size_t pc_index(uint64_t pc) const { return (pc / sizeof(uint32_t)) & slot_mask_; }
 
   static size_t content_index(Words words) {
     const uint64_t low = uint64_t{words[0]} | (uint64_t{words[1]} << 32);
@@ -129,7 +137,7 @@ private:
     hash ^= hash >> 32;
     hash *= 0xd6e8feb86659fd93ULL;
     hash ^= hash >> 32;
-    return hash & (kNumEntries - 1);
+    return hash & (kNumHints - 1);
   }
 
   // Keep allocation and decoder setup out of the per-instruction cache-hit path.
@@ -139,12 +147,12 @@ private:
     if (enabled) {
       if (entries_) {
         primary_hit_ = 0;
-        auto &shared = entries_->slots[entries_->content_slots[content_index(words)]];
+        auto &shared = entries_[content_slots_[content_index(words)]];
         if (shared.instruction && shared.matches(vmid, words)) {
           return std::move(shared.instruction);
         }
       } else {
-        entries_ = std::make_unique<Table>();
+        allocate(kInitialEntries);
       }
     }
     Instruction::ScopedHeapAllocation heap_allocation;
@@ -167,15 +175,32 @@ private:
     if (!entries_) {
       return;
     }
-    const auto slot = pc_index(pc);
-    auto &entry = entries_->slots[slot];
-    if (entry.instruction) {
-      evict(entry);
+    auto slot = pc_index(pc);
+    if (entries_[slot].instruction) {
+      if (slot_mask_ + 1 < kMaxEntries && ++replacements_ == kGrowAfter) {
+        // Entries omit the PC, so we cannot reindex them. Start empty and
+        // repopulate from fresh fetches. In-flight objects are owned by callers.
+        allocate(kMaxEntries);
+        slot = pc_index(pc);
+      } else {
+        evict(entries_[slot]);
+      }
     }
+    auto &entry = entries_[slot];
     entry.extension = Entry::suffix(vmid, words);
     std::copy_n(words.begin(), entry.window.size(), entry.window.begin());
     entry.instruction = std::move(instruction);
-    entries_->content_slots[content_index(words)] = static_cast<uint8_t>(slot);
+    content_slots_[content_index(words)] = static_cast<uint16_t>(slot);
+  }
+
+  void allocate(size_t capacity) {
+    assert(std::has_single_bit(capacity) && capacity <= kMaxEntries);
+    // Growing also destroys the old table, possibly on a different worker.
+    Instruction::ScopedHeapAllocation heap_allocation;
+    entries_ = std::make_unique<Entry[]>(capacity);
+    slot_mask_ = capacity - 1;
+    replacements_ = 0;
+    content_slots_.fill(0); // Hints from a previous, larger table may be out of range.
   }
 
   RJ_NOINLINE static void evict(Entry &entry) {
@@ -183,9 +208,12 @@ private:
     entry.instruction.reset();
   }
 
-  std::unique_ptr<Table> entries_;
+  std::unique_ptr<Entry[]> entries_;
+  size_t slot_mask_ = 0;
+  size_t replacements_ = 0;
   /// Identity only. A caller can destroy a borrowed instruction without returning it.
   uintptr_t primary_hit_ = 0;
+  std::array<uint16_t, kNumHints> content_slots_{};
 };
 
 } // namespace rocjitsu::amdgpu

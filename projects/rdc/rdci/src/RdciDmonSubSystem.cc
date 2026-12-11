@@ -611,9 +611,8 @@ void RdciDmonSubSystem::process() {
   // keep extra 1 minute data
   double max_keep_age = options_[OPTIONS_DELAY] / 1000.0 + 60;
   // A regular field is read for its latest sample, an event field for every event since the
-  // last read. RDC caches at most 64 events a second (one listen, then a 1 s pause) and trims
-  // the cache to these limits about once a second, so the events of an interval, and of 2 s
-  // more, stay until dmon reads them.
+  // last read. RDC caches at most 64 events a second (one listen, then a 1 s pause), so the
+  // events of an interval, and of 2 s more, stay until dmon reads them.
   const uint32_t max_keep_samples =
       notif_fields.empty() ? 10 : 64 * (options_[OPTIONS_DELAY] / 1000 + 2);
   result = rdc_field_watch(

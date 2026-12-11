@@ -130,14 +130,7 @@ void EventState::signal_interrupt(uint32_t event_id, bool signal_mailbox_updated
   }
 }
 
-void EventState::notify_idle() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  for (auto &[id, event] : events_) {
-    if (event.event_type == KFD_IOC_EVENT_SIGNAL) {
-      signal_event(event);
-    }
-  }
-}
+void EventState::notify_idle() { signal_interrupt(0, true); }
 
 bool EventState::signal_memory_fault(const MemoryFault &fault) {
   std::lock_guard<std::mutex> lock(mutex_);

@@ -410,6 +410,13 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
         f_in_table.update_freq = update_freq;
       }
     }
+    // The cache keeps the field's samples within its limits from now on, not only after the
+    // next clean-up. These are the merged limits of all the field's watches, not this call's: a
+    // watch with tighter limits, such as a job's (0, 0), must not drop the samples that another
+    // watch keeps.
+    const FieldSettings& settings = fields_to_watch_.at(*f_in_watch_iter);
+    cache_mgr_->evict_cache(f_in_watch_iter->first, f_in_watch_iter->second,
+                            settings.max_keep_samples, settings.max_keep_age);
   }
 
   // Add to the watch table
@@ -1328,18 +1335,18 @@ void RdcWatchTableImpl::clean_up() {
   refresh_fields_to_watch();
 
   // Clean the cache and the fields_to_watch_ table
-  rdc_field_value latest;
   auto fite = fields_to_watch_.begin();
   while (fite != fields_to_watch_.end()) {
-    cache_mgr_->evict_cache(fite->first.first, fite->first.second, fite->second.max_keep_samples,
-                            fite->second.max_keep_age);
+    const bool none_cached = cache_mgr_->evict_cache(fite->first.first, fite->first.second,
+                                                     fite->second.max_keep_samples,
+                                                     fite->second.max_keep_age) == RDC_ST_NOT_FOUND;
     // An unwatched field leaves the table only once the cache holds none of its samples: only
     // the samples of a field in the table are evicted, and the cache can date a sample later
-    // than the field's last update (rdc_update_cache).
+    // than the field's last update (rdc_update_cache). The eviction's result tells; a
+    // latest-value read would hide a sample that turned older than max_keep_age just after the
+    // eviction, which would then stay cached.
     if (!fite->second.is_watching &&
-        fite->second.last_update_time + fite->second.max_keep_age * 1000 < now &&
-        cache_mgr_->rdc_field_get_latest_value(fite->first.first, fite->first.second, &latest) ==
-            RDC_ST_NOT_FOUND) {
+        fite->second.last_update_time + fite->second.max_keep_age * 1000 < now && none_cached) {
       fite = fields_to_watch_.erase(fite);
     } else {
       ++fite;
