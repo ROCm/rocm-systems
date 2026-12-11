@@ -7187,6 +7187,8 @@ amdsmi_status_t amdsmi_get_gpu_compute_process_info(amdsmi_process_info_t* procs
  *  unless it has /dev/kfd open, and its vram_usage, sdma_usage, cu_occupancy and
  *  evicted_time are all-ones (not available). Where the namespace's processes cannot be
  *  read at all, the call returns an error, as amdsmi_get_gpu_compute_process_info() does.
+ *  Where statx() is refused, a process whose /dev/kfd fd links outside /dev/ is not
+ *  found.
  *
  *  @param[in] pid The process ID for which process information is being
  *  requested
@@ -7220,18 +7222,20 @@ amdsmi_status_t amdsmi_get_gpu_compute_process_info_by_pid(uint32_t pid,
  *  If @p dv_indices is NULL, @p num_devices will be updated with the number of
  *  gpus currently being used by @p pid. Calling this function with @p
  *  dv_indices being NULL is a way to determine how much memory is required
- *  for when @p dv_indices is not NULL. Apart from the reuse described in the
- *  note below, a @p pid without a KFD process uses no GPUs.
+ *  for when @p dv_indices is not NULL. A @p pid without a KFD process uses no
+ *  GPUs, apart from the reuse that the note below describes in a PID namespace.
  *
  *  @note In a PID namespace other than the host's, such as that of a container that
  *  does not share the host's, @p pid is a process of that namespace, and its GPUs are
  *  read from its /proc files: those it created queues on or, if none is found, those
  *  whose render node it holds open. There, a @p pid without /dev/kfd open has no KFD
- *  process. A read of a process with /dev/kfd open is reused for up to half a second, so
- *  a queue created or destroyed, or /dev/kfd closed, within that time is seen that much
- *  later, as is a render node opened or closed by a process with no queue. Where the
- *  namespace's processes cannot be read at all, the call returns an error, as
- *  amdsmi_get_gpu_compute_process_info() does.
+ *  process, and where statx() is refused, an fd that links outside /dev/ is skipped:
+ *  /dev/kfd or a render node held through one is not seen. A read of a process with
+ *  /dev/kfd open is reused for up to half a second, so a queue created or destroyed, or
+ *  /dev/kfd closed, within that time is seen that much later, as is a render node
+ *  opened or closed by a process with no queue. Where the namespace's processes cannot
+ *  be read at all, the call returns an error, as amdsmi_get_gpu_compute_process_info()
+ *  does.
  *
  *  @param[in] pid The process id of the process for which the number of gpus
  *  currently being used is requested
@@ -8904,22 +8908,23 @@ amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle processor_ha
  * sizes from its fdinfo only (0 if the caller may not read it). So is a running process whose GPUs
  * cannot be read from KFD, if its DRM fdinfo shows a DRM node of this GPU's PCI device open, which
  * the ROCm runtime does for every GPU it can see (for a GPU split into partitions, see the note on
- * partitions above). If its fdinfo cannot be read either, the listing
- * fails with the error from KFD, unless that error is that the caller may not read which GPUs it
- * uses (::AMDSMI_STATUS_NO_PERM from amdsmi_get_gpu_compute_process_gpus()): such a process is
- * left out, as is one that exited. A listed process's DRM fdinfo (its directory or one of its
- * files) that cannot be read, other than because the caller may not read it, its fd was closed or
- * the process exited, fails the listing with the error from that read.
+ * partitions above). If its fdinfo cannot be read either, the listing fails with the error from
+ * KFD, unless that error is that the caller may not read which GPUs it uses
+ * (::AMDSMI_STATUS_NO_PERM from amdsmi_get_gpu_compute_process_gpus()): such a process is left out,
+ * as is one that exited. A listed process's DRM fdinfo (its directory or one of its files) that
+ * cannot be read, other than because the caller may not read it, its fd was closed or the process
+ * exited, fails the listing with the error from that read.
  *
  *  @note In a PID namespace other than the host's, such as that of a container that does not
  *  share the host's, the list holds the processes of that namespace that have /dev/kfd open,
- *  by their PIDs there, on the GPUs amdsmi_get_gpu_compute_process_gpus() reports for them,
- *  which reuses a read for up to half a second. It leaves out the processes whose open files
- *  the caller may not read, such as another user's when the caller lacks CAP_SYS_PTRACE, and
- *  returns an error where it cannot read the namespace's processes at all (see
- *  amdsmi_get_gpu_compute_process_info()). Their name, container_name, memory_usage and
- *  engine_usage come from their own files, and cu_occupancy, evicted_time and sdma_usage are
- *  all-ones (not available).
+ *  by their PIDs there, on the GPUs amdsmi_get_gpu_compute_process_gpus() reports for them
+ *  (that function reuses a read for up to half a second). It leaves out the processes whose
+ *  open files the caller may not read, such as another user's when the caller lacks
+ *  CAP_SYS_PTRACE, and returns an error where it cannot read the namespace's processes at
+ *  all (see amdsmi_get_gpu_compute_process_info()). Where statx() is refused, it also leaves
+ *  out a process whose /dev/kfd fd links outside /dev/. Their name, container_name,
+ *  memory_usage and engine_usage come from their own files, and cu_occupancy, evicted_time
+ *  and sdma_usage are all-ones (not available).
  */
 amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_handle,
                                             uint32_t* max_processes, amdsmi_proc_info_t* list);

@@ -4042,7 +4042,8 @@ pub fn amdsmi_get_gpu_available_counters(
 /// of that namespace that have `/dev/kfd` open, by their PIDs there, with `vram_usage`,
 /// `sdma_usage`, `cu_occupancy` and `evicted_time` not available, and leaves out those whose open
 /// files the caller may not read. Where it cannot read the namespace's processes at all, it
-/// returns an error.
+/// returns an error. Where `statx()` is refused, it also leaves out a process whose `/dev/kfd` fd
+/// links outside `/dev/`.
 ///
 /// # Arguments
 ///
@@ -4126,7 +4127,8 @@ pub fn amdsmi_get_gpu_compute_process_info() -> AmdsmiResult<(Vec<AmdsmiProcessI
 /// This function retrieves information about a specific GPU compute process identified by its PID.
 /// A statistic with all bits set is not available. In a PID namespace other than the host's, `pid`
 /// is a process of that namespace, which is found only if it has `/dev/kfd` open, and its
-/// `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` are not available.
+/// `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` are not available. Where `statx()`
+/// is refused, a process whose `/dev/kfd` fd links outside `/dev/` is not found.
 ///
 /// # Arguments
 ///
@@ -4181,8 +4183,9 @@ pub fn amdsmi_get_gpu_compute_process_info_by_pid(pid: u32) -> AmdsmiResult<Amds
 /// read of a process with `/dev/kfd` open is reused for up to half a second, so a queue created or
 /// destroyed, or `/dev/kfd` closed, within that time is seen that much later, as is a render node
 /// opened or closed by a process with no queue; apart from that, a `pid` without `/dev/kfd` open
-/// uses no GPUs. It returns an error if the caller may not read the process's open files, or
-/// where it cannot read the namespace's processes at all.
+/// uses no GPUs. Where `statx()` is refused, an fd that links outside `/dev/` is skipped:
+/// `/dev/kfd` or a render node held through one is not seen. It returns an error if the caller may
+/// not read the process's open files, or where it cannot read the namespace's processes at all.
 ///
 /// # Arguments
 ///
@@ -6240,8 +6243,9 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 /// for the specified processor. In a PID namespace other than the host's, such as that of a
 /// container that does not share the host's, the list holds the processes of that namespace that
 /// have `/dev/kfd` open, by their PIDs there, on the GPUs [`amdsmi_get_gpu_compute_process_gpus`]
-/// reports for them, which reuses a read for up to half a second; their `cu_occupancy`,
-/// `evicted_time` and `sdma_usage` are not available.
+/// reports for them (that function reuses a read for up to half a second); their `cu_occupancy`,
+/// `evicted_time` and `sdma_usage` are not available. Where `statx()` is refused, it leaves out a
+/// process whose `/dev/kfd` fd links outside `/dev/`.
 ///
 /// # Arguments
 ///
