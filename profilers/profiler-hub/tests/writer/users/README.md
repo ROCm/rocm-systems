@@ -45,7 +45,7 @@ checks the compiler message (`// error:` lines of the snippet).
 | A field of API v2 set on a struct of API v1 (`parent_event_id`) | `04_a_field_of_v2_on_a_v1_struct` | no member named `parent_event_id` |
 | A field of API v1 set on a struct of API v2 (`xcc` of a reading) | `05_a_field_of_v1_on_a_v2_struct` | no member named `xcc` |
 | A record that only API v2 has, used with API v1 (`blob_schema_info_t`) | `06_a_record_that_only_v2_has` | not a member of `api::v1` |
-| A call that API v2 does not have yet (`insert_memory_alloc_data`) | `07_a_call_that_api_v2_does_not_have` | no member named `insert_memory_alloc_data` |
+| A call that only API v2 has, used with the writer of API v1 (`register_blob_schema_info`) | `07_a_call_that_only_v2_has` | no member named `register_blob_schema_info` |
 | A path and a uuid instead of a storage | `08_a_path_instead_of_a_storage` | no matching constructor, deduction failed |
 | A copy of a writer | `09_a_writer_is_not_copied` | use of deleted function (copy constructor) |
 
@@ -123,8 +123,10 @@ table says otherwise.
 | An event as its own parent | `std::runtime_error` | `is not an inserted event` |
 | A reading of a counter with a location, without an event | `std::runtime_error` | `SPM PMC event data requires event data` |
 | A reading of a counter at another location than the registered one | `std::runtime_error` | `PMC Info not registered` |
-| A kernel dispatch (not written yet) | `std::logic_error` | `API v2 kernel dispatch data is not written yet` |
-| A memory copy (not written yet) | `std::logic_error` | `API v2 memory copy data is not written yet` |
+| A kernel dispatch on a queue that is not registered | `std::runtime_error` | `Queue not registered` |
+| A blob of a layout that is not registered | `std::runtime_error` | `Blob schema not registered` |
+| A blob field of a layout that is not registered | `std::runtime_error` | `Blob schema not registered` |
+| A blob layout with a byte order that is not little or big | `std::invalid_argument` | `Invalid blob schema byte_order` |
 
 ## Calls that are not an error today
 

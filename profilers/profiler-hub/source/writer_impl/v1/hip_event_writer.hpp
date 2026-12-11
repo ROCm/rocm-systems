@@ -7,7 +7,7 @@
 #include "writer_impl/writer_context.hpp"
 
 #include "data_storage/schema_version.hpp"
-#include "writer_impl/statements/v1/hip_event_statements.hpp"
+#include "writer_impl/statements/shared/hip_event_statements.hpp"
 #include <profiler-hub/cpp/writer/api_v1.hpp>
 
 #include <memory>
@@ -21,10 +21,9 @@ namespace profiler_hub::writers::v1
 class hip_event_writer
 {
 public:
-    explicit hip_event_writer(
-        std::shared_ptr<writer_context>                         ctx,
-        std::shared_ptr<statements::v1::hip_event_statements_t> stmts,
-        std::shared_ptr<common_insert_operations>               common_ops)
+    explicit hip_event_writer(std::shared_ptr<writer_context>                     ctx,
+                              std::shared_ptr<statements::hip_event_statements_t> stmts,
+                              std::shared_ptr<common_insert_operations> common_ops)
     : m_ctx(std::move(ctx))
     , m_stmts(std::move(stmts))
     , m_common_ops(std::move(common_ops))
@@ -92,9 +91,9 @@ public:
     }
 
 private:
-    std::shared_ptr<writer_context>                         m_ctx;
-    std::shared_ptr<statements::v1::hip_event_statements_t> m_stmts;
-    std::shared_ptr<common_insert_operations>               m_common_ops;
+    std::shared_ptr<writer_context>                     m_ctx;
+    std::shared_ptr<statements::hip_event_statements_t> m_stmts;
+    std::shared_ptr<common_insert_operations>           m_common_ops;
 };
 
 }  // namespace profiler_hub::writers::v1

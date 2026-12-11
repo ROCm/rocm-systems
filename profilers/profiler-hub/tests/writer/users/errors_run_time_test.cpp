@@ -583,24 +583,55 @@ TEST_F(run_time_errors_api_v2, a_reading_of_a_counter_at_another_location)
         "PMC Info not registered: pmc_id: [name=C");
 }
 
-// Kernel dispatch and memory copy are declared for API v2 and not written yet.
-TEST_F(run_time_errors_api_v2, a_kernel_dispatch_is_not_written_yet)
+// A kernel dispatch with a queue that was not registered. API v2 checks it as API v1.
+TEST_F(run_time_errors_api_v2, a_kernel_dispatch_on_an_unregistered_queue)
 {
     start();
-    expect_error<std::logic_error>(
-        [&] {
-            writer().insert_kernel_dispatch_data(api::v2::kernel_dispatch_data_t{},
-                                                 env());
-        },
-        "API v2 kernel dispatch data is not written yet");
+    env().queue_id  = 1;
+    env().stream_id = 1;
+    api::v2::kernel_dispatch_data_t kernel;
+    kernel.name = "kernel";
+    expect_error<std::runtime_error>(
+        [&] { writer().insert_kernel_dispatch_data(kernel, env()); },
+        "Queue not registered: queue_id: 1");
 }
 
-TEST_F(run_time_errors_api_v2, a_memory_copy_is_not_written_yet)
+// A blob of a layout that was not registered.
+TEST_F(run_time_errors_api_v2, a_blob_of_a_layout_that_is_not_registered)
 {
     start();
-    expect_error<std::logic_error>(
-        [&] { writer().insert_memory_copy_data(api::v2::memory_copy_data_t{}, env()); },
-        "API v2 memory copy data is not written yet");
+    api::v2::blob_event_data_t blob;
+    blob.schema_id = 99;
+    expect_error<std::runtime_error>(
+        [&] { writer().insert_blob_event_data(blob, env()); },
+        "Blob schema not registered: schema_id: 99");
+}
+
+// A field of a layout that was not registered.
+TEST_F(run_time_errors_api_v2, a_blob_field_of_a_layout_that_is_not_registered)
+{
+    start();
+    api::v2::blob_field_info_t field;
+    field.schema_id = 99;
+    field.name      = "value";
+    field.data_type = "double";
+    expect_error<std::runtime_error>([&] { writer().register_blob_field_info(field); },
+                                     "Blob schema not registered: schema_id: 99");
+}
+
+// A blob layout with a byte order that is not little or big.
+TEST_F(run_time_errors_api_v2, a_blob_layout_with_an_unknown_byte_order)
+{
+    start();
+    api::v2::blob_schema_info_t layout;
+    layout.node_id      = env().node_id.value();
+    layout.process_id   = env().process_id.value();
+    layout.name         = "layout";
+    layout.source_table = "rocpd_pmc_event";
+    layout.byte_order   = "middle";
+    expect_error<std::invalid_argument>(
+        [&] { writer().register_blob_schema_info(layout); },
+        "Invalid blob schema byte_order: middle. Allowed: little or big.");
 }
 
 }  // namespace

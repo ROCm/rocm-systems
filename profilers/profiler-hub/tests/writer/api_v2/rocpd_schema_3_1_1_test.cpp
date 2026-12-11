@@ -6,9 +6,10 @@
 // always creates schema 3.1.1, so the file is 3.1.1 and the columns of schema 3.1.1 are
 // checked in it. The file is read back with plain SQLite.
 //
-// The writer of API v2 fills the counter info, the counter reading and the region. The
-// tables of the other records are not written yet, so this file has no expected value
-// for them and the tests check that they are empty.
+// The writer of API v2 fills every table of the schema: the info tables, the region, the
+// kernel dispatch (with its pipe id), the memory copy and allocation, the graph launch,
+// the HIP event, the counter reading, and the tables added in 3.1.0 (blob schema, blob
+// field, blob event, GPU PC sample and disassembly).
 //
 // This file has its own input and its own expected values for schema 3.1.1, and it does
 // not share them with the files of the other schemas.
@@ -17,10 +18,14 @@
 
 #include "profiler-hub/cpp/writer/writer_v2.hpp"
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -225,6 +230,62 @@ register_scene(writer_v2_t& writer)
     return scene;
 }
 
+// The blob layout of the tests. The client chooses its id.
+constexpr size_t k_blob_schema_id = 7;
+
+blob_schema_info_t
+blob_schema()
+{
+    blob_schema_info_t schema;
+    schema.id           = k_blob_schema_id;
+    schema.node_id      = k_node_id;
+    schema.process_id   = k_process_id;
+    schema.name         = "counter-sample";
+    schema.source_table = "rocpd_pmc_event";
+    schema.description  = "layout of a counter sample";
+    schema.byte_order   = "little";
+    schema.alignment    = 8;
+    schema.struct_size  = 16;
+    schema.version      = 2;
+    schema.extdata      = R"({"blob_schema":1})";
+    return schema;
+}
+
+// Field 0 has every value. Field 1 has the default of the optional ones.
+blob_field_info_t
+blob_field(size_t index)
+{
+    blob_field_info_t field;
+    field.schema_id = k_blob_schema_id;
+    if(index == 0)
+    {
+        field.name        = "value";
+        field.offset      = 0;
+        field.size        = 8;
+        field.data_type   = "double";
+        field.is_signed   = true;
+        field.description = "the reading";
+        field.extdata     = R"({"field":0})";
+    }
+    else
+    {
+        field.name      = "flags";
+        field.offset    = 8;
+        field.size      = 4;
+        field.data_type = "uint32";
+    }
+    return field;
+}
+
+const std::array<std::byte, 4>&
+blob_bytes()
+{
+    static const std::array<std::byte, 4> bytes = {
+        std::byte{ 0x01 }, std::byte{ 0x02 }, std::byte{ 0x03 }, std::byte{ 0xff }
+    };
+    return bytes;
+}
+
 // Inserts the data records of schema 3.1.1.
 void
 write_records(writer_v2_t& writer, const scene_t& scene)
@@ -323,6 +384,108 @@ write_records(writer_v2_t& writer, const scene_t& scene)
     plain_reading.sample.timestamp = 9100;
     plain_reading.sample.track     = scene.track;
     writer.insert_pmc_event_data(plain_reading, scene.pmc.unique_id);
+
+    // Schema 3.1.1 added the pipe of a kernel dispatch.
+    kernel_dispatch_data_t kernel;
+    kernel.event                = plain_event;
+    kernel.dispatch_id          = 5;
+    kernel.start_timestamp      = 3000;
+    kernel.end_timestamp        = 3500;
+    kernel.kernel_symbol_id     = scene.symbol.id;
+    kernel.code_object_id       = scene.code_object.id;
+    kernel.private_segment_size = 256;
+    kernel.group_segment_size   = 128;
+    kernel.workgroup_size_x     = 256;
+    kernel.workgroup_size_y     = 2;
+    kernel.workgroup_size_z     = 1;
+    kernel.grid_size_x          = 1024;
+    kernel.grid_size_y          = 4;
+    kernel.grid_size_z          = 1;
+    kernel.name                 = "kernel-k";
+    kernel.extdata              = R"({"kernel":1})";
+    kernel.graph_exec_id        = 7;
+    kernel.graph_node_id        = 8;
+    kernel.pipe_id              = 3;
+    writer.insert_kernel_dispatch_data(kernel, env);
+
+    memory_copy_data_t copy;
+    copy.event           = plain_event;
+    copy.start_timestamp = 7000;
+    copy.end_timestamp   = 7500;
+    copy.dst_agent_id    = scene.gpu.unique_id;
+    copy.dst_address     = 8192;
+    copy.src_agent_id    = scene.nic.unique_id;
+    copy.src_address     = 4096;
+    copy.size            = 64;
+    copy.name            = "copy-c";
+    copy.region_name     = "copy-region";
+    copy.extdata         = R"({"copy":1})";
+    copy.graph_exec_id   = 9;
+    copy.graph_node_id   = 10;
+    writer.insert_memory_copy_data(copy, env);
+
+    memory_alloc_data_t alloc;
+    alloc.event           = plain_event;
+    alloc.type            = "ALLOC";
+    alloc.level           = "REAL";
+    alloc.start_timestamp = 8000;
+    alloc.end_timestamp   = 8100;
+    alloc.address         = 4096;
+    alloc.size            = 128;
+    alloc.extdata         = R"({"alloc":1})";
+    writer.insert_memory_alloc_data(alloc, env);
+
+    graph_launch_data_t launch;
+    launch.event                 = plain_event;
+    launch.start_timestamp       = 4000;
+    launch.end_timestamp         = 4500;
+    launch.graph_exec_id         = 7;
+    launch.kernel_dispatch_count = 3;
+    launch.extdata               = R"({"launch":1})";
+    writer.insert_graph_launch_data(launch, env);
+
+    hip_event_data_t hip_event;
+    hip_event.event            = plain_event;
+    hip_event.start_timestamp  = 6000;
+    hip_event.end_timestamp    = 6100;
+    hip_event.name             = "hipEventRecord";
+    hip_event.hip_event_handle = 224;
+    hip_event.source_queue_id  = k_queue_id;
+    hip_event.extdata          = R"({"hip_event":1})";
+    writer.insert_hip_event_data(hip_event, env);
+
+    // Schema 3.1.0 added the blob records. The client chooses the id of the layout.
+    writer.register_blob_schema_info(blob_schema());
+    writer.register_blob_field_info(blob_field(0));
+    writer.register_blob_field_info(blob_field(1));
+
+    const auto        bytes = blob_bytes();
+    blob_event_data_t blob;
+    blob.event     = plain_event;
+    blob.schema_id = k_blob_schema_id;
+    blob.blob      = bytes;
+    writer.insert_blob_event_data(blob, env);
+
+    gpu_pc_sample_data_t pc_sample;
+    pc_sample.event              = plain_event;
+    pc_sample.timestamp          = 9500;
+    pc_sample.dispatch_id        = 5;
+    pc_sample.correlation_id     = 77;
+    pc_sample.exec_mask          = "0xffff";
+    pc_sample.code_object_id     = scene.code_object.id;
+    pc_sample.code_object_offset = 64;
+    pc_sample.wave_issued        = 1;
+    pc_sample.inst_type          = 2;
+    pc_sample.stall_reason       = 3;
+    pc_sample.wave_count         = 4;
+    writer.insert_gpu_pc_sample_data(pc_sample, env);
+
+    disassembly_data_t disassembly;
+    disassembly.code_object_id     = scene.code_object.id;
+    disassembly.code_object_offset = 64;
+    disassembly.instruction        = "s_nop 0";
+    disassembly.comment            = "padding";
+    writer.insert_disassembly_data(disassembly, env);
 }
 
 // Writes the whole trace of schema 3.1.1 into `path`.
@@ -334,18 +497,6 @@ write_scene(const std::string& path)
     const auto  scene = register_scene(writer);
     write_records(writer, scene);
     writer.flush_in_memory_data_to_disk();
-}
-
-// The tables that the writer of API v2 does not fill yet.
-const std::set<std::string>&
-not_written()
-{
-    static const std::set<std::string> tables = {
-        "kernel_dispatch", "memory_copy",      "memory_allocate", "graph_launch",
-        "hip_event",       "info_blob_schema", "info_blob_field", "blob_event",
-        "gpu_pc_sample",   "disassembly_data",
-    };
-    return tables;
 }
 
 // ---- expected: what SQLite reads back for schema 3.1.1 --------------------------
@@ -654,6 +805,90 @@ expected_rows()
             { "call_stack", text("{}") },
             { "line_info", text("{}") },
             { "extdata", text("{}") } } },
+        { "event",
+          "id = 4",
+          { { "id", num(4) },
+            { "guid", guid },
+            { "category_id", null() },
+            { "stack_id", null() },
+            { "parent_stack_id", null() },
+            { "correlation_id", null() },
+            { "parent_id", null() },
+            { "call_stack", text("{}") },
+            { "line_info", text("{}") },
+            { "extdata", text("{}") } } },
+        { "event",
+          "id = 5",
+          { { "id", num(5) },
+            { "guid", guid },
+            { "category_id", null() },
+            { "stack_id", null() },
+            { "parent_stack_id", null() },
+            { "correlation_id", null() },
+            { "parent_id", null() },
+            { "call_stack", text("{}") },
+            { "line_info", text("{}") },
+            { "extdata", text("{}") } } },
+        { "event",
+          "id = 6",
+          { { "id", num(6) },
+            { "guid", guid },
+            { "category_id", null() },
+            { "stack_id", null() },
+            { "parent_stack_id", null() },
+            { "correlation_id", null() },
+            { "parent_id", null() },
+            { "call_stack", text("{}") },
+            { "line_info", text("{}") },
+            { "extdata", text("{}") } } },
+        { "event",
+          "id = 7",
+          { { "id", num(7) },
+            { "guid", guid },
+            { "category_id", null() },
+            { "stack_id", null() },
+            { "parent_stack_id", null() },
+            { "correlation_id", null() },
+            { "parent_id", null() },
+            { "call_stack", text("{}") },
+            { "line_info", text("{}") },
+            { "extdata", text("{}") } } },
+        { "event",
+          "id = 8",
+          { { "id", num(8) },
+            { "guid", guid },
+            { "category_id", null() },
+            { "stack_id", null() },
+            { "parent_stack_id", null() },
+            { "correlation_id", null() },
+            { "parent_id", null() },
+            { "call_stack", text("{}") },
+            { "line_info", text("{}") },
+            { "extdata", text("{}") } } },
+        { "event",
+          "id = 9",
+          { { "id", num(9) },
+            { "guid", guid },
+            { "category_id", null() },
+            { "stack_id", null() },
+            { "parent_stack_id", null() },
+            { "correlation_id", null() },
+            { "parent_id", null() },
+            { "call_stack", text("{}") },
+            { "line_info", text("{}") },
+            { "extdata", text("{}") } } },
+        { "event",
+          "id = 10",
+          { { "id", num(10) },
+            { "guid", guid },
+            { "category_id", null() },
+            { "stack_id", null() },
+            { "parent_stack_id", null() },
+            { "correlation_id", null() },
+            { "parent_id", null() },
+            { "call_stack", text("{}") },
+            { "line_info", text("{}") },
+            { "extdata", text("{}") } } },
         { "arg",
           "position = 0",
           { { "id", num(0) },
@@ -711,6 +946,54 @@ expected_rows()
             { "timestamp", num(9100) },
             { "event_id", num(3) },
             { "extdata", text("{}") } } },
+        { "sample",
+          "id = 4",
+          { { "id", num(4) },
+            { "guid", guid },
+            { "track_id", num(0) },
+            { "timestamp", num(3000) },
+            { "event_id", num(4) },
+            { "extdata", text("{}") } } },
+        { "sample",
+          "id = 5",
+          { { "id", num(5) },
+            { "guid", guid },
+            { "track_id", num(0) },
+            { "timestamp", num(7000) },
+            { "event_id", num(5) },
+            { "extdata", text("{}") } } },
+        { "sample",
+          "id = 6",
+          { { "id", num(6) },
+            { "guid", guid },
+            { "track_id", num(0) },
+            { "timestamp", num(8000) },
+            { "event_id", num(6) },
+            { "extdata", text("{}") } } },
+        { "sample",
+          "id = 7",
+          { { "id", num(7) },
+            { "guid", guid },
+            { "track_id", num(0) },
+            { "timestamp", num(4000) },
+            { "event_id", num(7) },
+            { "extdata", text("{}") } } },
+        { "sample",
+          "id = 8",
+          { { "id", num(8) },
+            { "guid", guid },
+            { "track_id", num(0) },
+            { "timestamp", num(6000) },
+            { "event_id", num(8) },
+            { "extdata", text("{}") } } },
+        { "sample",
+          "id = 9",
+          { { "id", num(9) },
+            { "guid", guid },
+            { "track_id", num(0) },
+            { "timestamp", num(9500) },
+            { "event_id", num(10) },
+            { "extdata", text("{}") } } },
         // ---- data tables -----------------------------------------------------------
         { "region",
           "id = 0",
@@ -758,6 +1041,187 @@ expected_rows()
             { "pmc_id", num(0) },
             { "value", real("1.5") },
             { "extdata", text(R"({"pmc_event":2})") } } },
+        // ---- the records that API v1 has too ---------------------------------------
+        // Schema 3.1.1 added pipe_id to the kernel dispatch.
+        { "kernel_dispatch",
+          "id = 0",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "tid", num(0) },
+            { "agent_id", num(0) },
+            { "kernel_id", num(20) },
+            { "dispatch_id", num(5) },
+            { "queue_id", num(0) },
+            { "stream_id", num(0) },
+            { "start", num(3000) },
+            { "end", num(3500) },
+            { "private_segment_size", num(256) },
+            { "group_segment_size", num(128) },
+            { "workgroup_size_x", num(256) },
+            { "workgroup_size_y", num(2) },
+            { "workgroup_size_z", num(1) },
+            { "grid_size_x", num(1024) },
+            { "grid_size_y", num(4) },
+            { "grid_size_z", num(1) },
+            { "graph_exec_id", num(7) },
+            { "graph_node_id", num(8) },
+            { "pipe_id", num(3) },
+            { "region_name_id", str("kernel-k") },
+            { "event_id", num(4) },
+            { "extdata", text(R"({"kernel":1})") } } },
+        { "memory_copy",
+          "id = 0",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "tid", num(0) },
+            { "start", num(7000) },
+            { "end", num(7500) },
+            { "name_id", str("copy-c") },
+            { "dst_agent_id", num(0) },
+            { "dst_address", num(8192) },
+            { "src_agent_id", num(1) },
+            { "src_address", num(4096) },
+            { "size", num(64) },
+            { "queue_id", num(0) },
+            { "stream_id", num(0) },
+            { "graph_exec_id", num(9) },
+            { "graph_node_id", num(10) },
+            { "region_name_id", str("copy-region") },
+            { "event_id", num(5) },
+            { "extdata", text(R"({"copy":1})") } } },
+        { "memory_allocate",
+          "id = 0",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "tid", num(0) },
+            { "agent_id", num(0) },
+            { "type", text("ALLOC") },
+            { "level", text("REAL") },
+            { "start", num(8000) },
+            { "end", num(8100) },
+            { "address", num(4096) },
+            { "size", num(128) },
+            { "queue_id", num(0) },
+            { "stream_id", num(0) },
+            { "event_id", num(6) },
+            { "extdata", text(R"({"alloc":1})") } } },
+        { "graph_launch",
+          "id = 0",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "tid", num(0) },
+            { "agent_id", num(0) },
+            { "queue_id", num(0) },
+            { "start", num(4000) },
+            { "end", num(4500) },
+            { "graph_exec_id", num(7) },
+            { "kernel_dispatch_count", num(3) },
+            { "event_id", num(7) },
+            { "extdata", text(R"({"launch":1})") } } },
+        { "hip_event",
+          "id = 0",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "tid", num(0) },
+            { "start", num(6000) },
+            { "end", num(6100) },
+            { "name_id", str("hipEventRecord") },
+            { "agent_id", num(0) },
+            { "queue_id", num(0) },
+            { "stream_id", num(0) },
+            { "hip_event_handle", num(224) },
+            { "source_queue_id", num(0) },
+            { "event_id", num(8) },
+            { "extdata", text(R"({"hip_event":1})") } } },
+        // ---- the records that only API v2 has (3.1.0) ------------------------------
+        // The id of the layout is the id the client chose.
+        { "info_blob_schema",
+          "id = 7",
+          { { "id", num(7) },
+            { "guid", guid },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "name", text("counter-sample") },
+            { "source_table", text("rocpd_pmc_event") },
+            { "description", text("layout of a counter sample") },
+            { "byte_order", text("little") },
+            { "alignment", num(8) },
+            { "struct_size", num(16) },
+            { "version", num(2) },
+            { "extdata", text(R"({"blob_schema":1})") } } },
+        { "info_blob_field",
+          "name = 'value'",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "schema_id", num(7) },
+            { "name", text("value") },
+            { "offset", num(0) },
+            { "size", num(8) },
+            { "data_type", text("double") },
+            { "is_signed", num(1) },
+            { "description", text("the reading") },
+            { "extdata", text(R"({"field":0})") } } },
+        // The field without the optional values.
+        { "info_blob_field",
+          "name = 'flags'",
+          { { "id", num(1) },
+            { "guid", guid },
+            { "schema_id", num(7) },
+            { "name", text("flags") },
+            { "offset", num(8) },
+            { "size", num(4) },
+            { "data_type", text("uint32") },
+            { "is_signed", num(0) },
+            { "description", null() },
+            { "extdata", text("{}") } } },
+        { "blob_event",
+          "id = 0",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "event_id", num(9) },
+            { "schema_id", num(7) },
+            { "blob", { value_t::kind_t::literal, "X'010203FF'" } } } },
+        { "gpu_pc_sample",
+          "id = 0",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "timestamp", num(9500) },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "tid", num(0) },
+            { "agent_id", num(0) },
+            { "event_id", num(10) },
+            { "dispatch_id", num(5) },
+            { "correlation_id", num(77) },
+            { "exec_mask", text("0xffff") },
+            { "code_object_id", num(10) },
+            { "code_object_offset", num(64) },
+            { "wave_issued", num(1) },
+            { "inst_type", num(2) },
+            { "stall_reason", num(3) },
+            { "wave_count", num(4) } } },
+        { "disassembly_data",
+          "id = 0",
+          { { "id", num(0) },
+            { "guid", guid },
+            { "nid", num(1) },
+            { "pid", num(0) },
+            { "code_object_id", num(10) },
+            { "code_object_offset", num(64) },
+            { "instruction", text("s_nop 0") },
+            { "comment", text("padding") } } },
         // ---- metadata --------------------------------------------------------------
         // API v2 always creates schema 3.1.1, so the file says 3.1.1.
         { "metadata",
@@ -845,6 +1309,17 @@ protected:
         return data;
     }
 
+    // A kernel dispatch of the kernel symbol of the scene, with an event.
+    kernel_dispatch_data_t dispatch() const
+    {
+        kernel_dispatch_data_t data;
+        data.event            = event_data_t{};
+        data.kernel_symbol_id = scene().symbol.id;
+        data.code_object_id   = scene().code_object.id;
+        data.name             = "kernel-x";
+        return data;
+    }
+
     // A reading of `counter`, with an event and a sample on the track of the scene.
     pmc_event_data_t reading() const
     {
@@ -881,7 +1356,7 @@ TEST_F(rocpd_schema_3_1_1_test, every_table_of_the_schema_is_in_the_file)
 TEST_F(rocpd_schema_3_1_1_test, every_column_of_the_schema_holds_its_written_value)
 {
     write_trace();
-    expect_every_value_stored(db(), "3.1.1", expected_rows(), not_written());
+    expect_every_value_stored(db(), "3.1.1", expected_rows());
 }
 
 TEST_F(rocpd_schema_3_1_1_test, the_file_is_schema_3_1_1_for_input_of_this_schema)
@@ -1144,17 +1619,14 @@ TEST_F(rocpd_schema_3_1_1_test, a_region_without_event_has_no_parent_to_store)
     EXPECT_EQ(count_rows("event"), "0");
 }
 
-TEST_F(rocpd_schema_3_1_1_test, the_tables_added_in_3_1_0_are_in_the_file_and_empty)
+TEST_F(rocpd_schema_3_1_1_test, the_tables_added_in_3_1_0_have_the_rows_that_were_written)
 {
     write_trace();
-    for(const char* name : { "info_blob_schema",
-                             "info_blob_field",
-                             "blob_event",
-                             "gpu_pc_sample",
-                             "disassembly_data" })
-    {
-        EXPECT_EQ(count_rows(name), "0") << name;
-    }
+    EXPECT_EQ(count_rows("info_blob_schema"), "1");
+    EXPECT_EQ(count_rows("info_blob_field"), "2");
+    EXPECT_EQ(count_rows("blob_event"), "1");
+    EXPECT_EQ(count_rows("gpu_pc_sample"), "1");
+    EXPECT_EQ(count_rows("disassembly_data"), "1");
 }
 
 // ---- the pipe of a kernel dispatch (3.1.1) -----------------------------------------
@@ -1172,17 +1644,32 @@ TEST_F(rocpd_schema_3_1_1_test,
               "1");
 }
 
-TEST_F(rocpd_schema_3_1_1_test, a_kernel_dispatch_with_a_pipe_id_is_not_written_yet)
+TEST_F(rocpd_schema_3_1_1_test, a_kernel_dispatch_with_a_pipe_id_stores_it)
 {
     start_writer();
-    kernel_dispatch_data_t data;
-    data.kernel_symbol_id = scene().symbol.id;
-    data.code_object_id   = scene().code_object.id;
-    data.pipe_id          = 3;
-    EXPECT_THROW(writer().insert_kernel_dispatch_data(data, scene().env),
-                 std::logic_error);
+    auto data    = dispatch();
+    data.pipe_id = 3;
+    writer().insert_kernel_dispatch_data(data, scene().env);
     flush_and_open();
-    EXPECT_EQ(count_rows("kernel_dispatch"), "0");
+    EXPECT_EQ(db().scalar("SELECT pipe_id FROM " + table_name("kernel_dispatch")), "3");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_kernel_dispatch_without_a_pipe_id_stores_unknown)
+{
+    start_writer();
+    writer().insert_kernel_dispatch_data(dispatch(), scene().env);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT pipe_id FROM " + table_name("kernel_dispatch")), "-1");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_pipe_id_of_zero_is_a_pipe_and_not_unknown)
+{
+    start_writer();
+    auto data    = dispatch();
+    data.pipe_id = 0;
+    writer().insert_kernel_dispatch_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT pipe_id FROM " + table_name("kernel_dispatch")), "0");
 }
 
 TEST_F(rocpd_schema_3_1_1_test, the_pipe_id_of_a_dispatch_is_unknown_when_it_is_not_set)
@@ -1333,26 +1820,517 @@ TEST_F(rocpd_schema_3_1_1_test, a_counter_without_a_symbol_is_rejected)
     EXPECT_ANY_THROW(writer().register_pmc_info(counter));
 }
 
-TEST_F(rocpd_schema_3_1_1_test, a_kernel_dispatch_is_not_written_yet)
+TEST_F(rocpd_schema_3_1_1_test, a_kernel_dispatch_of_an_unregistered_symbol_is_rejected)
 {
     start_writer();
-    kernel_dispatch_data_t data;
-    data.kernel_symbol_id = scene().symbol.id;
-    data.code_object_id   = scene().code_object.id;
+    auto data             = dispatch();
+    data.kernel_symbol_id = 999;
     EXPECT_THROW(writer().insert_kernel_dispatch_data(data, scene().env),
-                 std::logic_error);
+                 std::runtime_error);
     flush_and_open();
     EXPECT_EQ(count_rows("kernel_dispatch"), "0");
+    EXPECT_EQ(count_rows("event"), "0");
 }
 
-TEST_F(rocpd_schema_3_1_1_test, a_memory_copy_is_not_written_yet)
+TEST_F(rocpd_schema_3_1_1_test, a_kernel_dispatch_without_a_queue_is_rejected)
+{
+    start_writer();
+    auto env = scene().env;
+    env.queue_id.reset();
+    EXPECT_THROW(writer().insert_kernel_dispatch_data(dispatch(), env),
+                 std::runtime_error);
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_kernel_dispatch_without_an_event_has_no_event_row)
+{
+    start_writer();
+    auto data = dispatch();
+    data.event.reset();
+    writer().insert_kernel_dispatch_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(count_rows("kernel_dispatch"), "1");
+    EXPECT_EQ(db().scalar("SELECT event_id FROM " + table_name("kernel_dispatch")),
+              "NULL");
+    EXPECT_EQ(count_rows("event"), "0");
+    EXPECT_EQ(count_rows("sample"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, the_event_of_a_kernel_dispatch_can_have_a_parent)
+{
+    start_writer();
+    writer().insert_region_data(region("parent"), scene().env);
+    auto data                   = dispatch();
+    data.event->parent_event_id = 0;
+    writer().insert_kernel_dispatch_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(
+        db().scalar("SELECT parent_id FROM " + table_name("event") + " WHERE id = 1"),
+        "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_memory_copy_is_stored_with_its_agents)
 {
     start_writer();
     memory_copy_data_t data;
-    data.name = "copy";
-    EXPECT_THROW(writer().insert_memory_copy_data(data, scene().env), std::logic_error);
+    data.name         = "copy";
+    data.dst_agent_id = scene().gpu.unique_id;
+    data.src_agent_id = scene().nic.unique_id;
+    data.size         = 16;
+    writer().insert_memory_copy_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(
+        db().scalar("SELECT dst_agent_id || ',' || src_agent_id || ',' || size FROM " +
+                    table_name("memory_copy")),
+        "0,1,16");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_memory_copy_without_a_name_is_rejected)
+{
+    start_writer();
+    memory_copy_data_t data;
+    EXPECT_ANY_THROW(writer().insert_memory_copy_data(data, scene().env));
     flush_and_open();
     EXPECT_EQ(count_rows("memory_copy"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_memory_allocation_of_an_unknown_type_is_rejected)
+{
+    start_writer();
+    memory_alloc_data_t data;
+    data.type  = "LEAK";
+    data.level = "REAL";
+    EXPECT_THROW(writer().insert_memory_alloc_data(data, scene().env),
+                 std::runtime_error);
+    data.type  = "FREE";
+    data.level = "NOWHERE";
+    EXPECT_THROW(writer().insert_memory_alloc_data(data, scene().env),
+                 std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("memory_allocate"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, every_type_and_level_of_a_memory_allocation_is_stored)
+{
+    start_writer();
+    for(const char* type : { "ALLOC", "FREE", "REALLOC", "RECLAIM" })
+    {
+        for(const char* level : { "REAL", "VIRTUAL", "SCRATCH" })
+        {
+            memory_alloc_data_t data;
+            data.type  = type;
+            data.level = level;
+            writer().insert_memory_alloc_data(data, scene().env);
+        }
+    }
+    flush_and_open();
+    EXPECT_EQ(count_rows("memory_allocate"), "12");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_graph_launch_without_a_thread_leaves_it_empty)
+{
+    start_writer();
+    auto env = scene().env;
+    env.thread_id.reset();
+    graph_launch_data_t data;
+    data.graph_exec_id         = 4;
+    data.kernel_dispatch_count = 2;
+    writer().insert_graph_launch_data(data, env);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT tid FROM " + table_name("graph_launch")), "NULL");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_hip_event_without_a_name_is_rejected)
+{
+    start_writer();
+    hip_event_data_t data;
+    EXPECT_THROW(writer().insert_hip_event_data(data, scene().env), std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("hip_event"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_hip_event_of_an_unregistered_source_queue_is_rejected)
+{
+    start_writer();
+    hip_event_data_t data;
+    data.name            = "hipEventRecord";
+    data.source_queue_id = 999;
+    EXPECT_THROW(writer().insert_hip_event_data(data, scene().env), std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("hip_event"), "0");
+}
+
+// ---- blobs (3.1.0) ------------------------------------------------------------------
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_layout_is_stored_under_the_id_of_the_client)
+{
+    start_writer();
+    auto layout = blob_schema();
+    layout.id   = 123456;
+    writer().register_blob_schema_info(layout);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT id FROM " + table_name("info_blob_schema")), "123456");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_layout_without_optional_values_is_stored)
+{
+    start_writer();
+    auto layout = blob_schema();
+    layout.description.reset();
+    layout.byte_order.reset();
+    writer().register_blob_schema_info(layout);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT description FROM " + table_name("info_blob_schema")),
+              "NULL");
+    EXPECT_EQ(db().scalar("SELECT byte_order FROM " + table_name("info_blob_schema")),
+              "NULL");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_layout_can_be_big_endian)
+{
+    start_writer();
+    auto layout       = blob_schema();
+    layout.byte_order = "big";
+    writer().register_blob_schema_info(layout);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT byte_order FROM " + table_name("info_blob_schema")),
+              "big");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_layout_of_another_byte_order_is_rejected)
+{
+    start_writer();
+    auto layout       = blob_schema();
+    layout.byte_order = "middle";
+    EXPECT_THROW(writer().register_blob_schema_info(layout), std::invalid_argument);
+    flush_and_open();
+    EXPECT_EQ(count_rows("info_blob_schema"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test,
+       a_blob_layout_without_a_name_or_a_source_table_is_rejected)
+{
+    start_writer();
+    auto layout = blob_schema();
+    layout.name = {};
+    EXPECT_THROW(writer().register_blob_schema_info(layout), std::runtime_error);
+    layout              = blob_schema();
+    layout.source_table = {};
+    EXPECT_THROW(writer().register_blob_schema_info(layout), std::runtime_error);
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_layout_of_an_unregistered_process_is_rejected)
+{
+    start_writer();
+    auto layout       = blob_schema();
+    layout.process_id = 999;
+    EXPECT_THROW(writer().register_blob_schema_info(layout), std::runtime_error);
+    layout         = blob_schema();
+    layout.node_id = 999;
+    EXPECT_THROW(writer().register_blob_schema_info(layout), std::runtime_error);
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_layout_with_an_id_above_the_row_range_is_rejected)
+{
+    start_writer();
+    auto layout = blob_schema();
+    layout.id   = static_cast<size_t>(INT64_MAX) + 1;
+    EXPECT_THROW(writer().register_blob_schema_info(layout), std::runtime_error);
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_layout_registered_again_is_stored_once)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    auto again = blob_schema();
+    again.name = "another-name";
+    EXPECT_NO_THROW(writer().register_blob_schema_info(again));
+    flush_and_open();
+    EXPECT_EQ(count_rows("info_blob_schema"), "1");
+    EXPECT_EQ(db().scalar("SELECT name FROM " + table_name("info_blob_schema")),
+              "counter-sample");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, two_blob_layouts_have_two_rows)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    auto other = blob_schema();
+    other.id   = 8;
+    writer().register_blob_schema_info(other);
+    flush_and_open();
+    EXPECT_EQ(count_rows("info_blob_schema"), "2");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_field_of_an_unregistered_layout_is_rejected)
+{
+    start_writer();
+    EXPECT_THROW(writer().register_blob_field_info(blob_field(0)), std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("info_blob_field"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_field_without_a_name_or_a_data_type_is_rejected)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    auto field = blob_field(0);
+    field.name = {};
+    EXPECT_THROW(writer().register_blob_field_info(field), std::runtime_error);
+    field           = blob_field(0);
+    field.data_type = {};
+    EXPECT_THROW(writer().register_blob_field_info(field), std::runtime_error);
+}
+
+TEST_F(rocpd_schema_3_1_1_test, the_fields_of_a_layout_are_numbered_in_order)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    for(size_t i = 0; i < 5; ++i)
+    {
+        auto field   = blob_field(1);
+        field.offset = i * 4;
+        writer().register_blob_field_info(field);
+    }
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT group_concat(offset, ',') FROM (SELECT offset FROM " +
+                          table_name("info_blob_field") + " ORDER BY id)"),
+              "0,4,8,12,16");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_of_an_unregistered_layout_is_rejected)
+{
+    start_writer();
+    blob_event_data_t data;
+    data.event     = event_data_t{};
+    data.schema_id = 99;
+    EXPECT_THROW(writer().insert_blob_event_data(data, scene().env), std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("blob_event"), "0");
+    EXPECT_EQ(count_rows("event"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_of_an_unregistered_process_is_rejected)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    const auto        bytes = blob_bytes();
+    blob_event_data_t data;
+    data.schema_id = k_blob_schema_id;
+    data.blob      = bytes;
+    auto env       = scene().env;
+    env.process_id = 999;
+    EXPECT_THROW(writer().insert_blob_event_data(data, env), std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("blob_event"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, the_bytes_of_a_blob_are_stored_as_they_are)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    // Zero bytes and a byte above 0x7f are not text.
+    const std::array<std::byte, 6> bytes = { std::byte{ 0x00 }, std::byte{ 0x80 },
+                                             std::byte{ 0x00 }, std::byte{ 0xff },
+                                             std::byte{ 0x0a }, std::byte{ 0x00 } };
+    blob_event_data_t              data;
+    data.schema_id = k_blob_schema_id;
+    data.blob      = bytes;
+    writer().insert_blob_event_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT hex(blob) FROM " + table_name("blob_event")),
+              "008000FF0A00");
+    EXPECT_EQ(db().scalar("SELECT typeof(blob) FROM " + table_name("blob_event")),
+              "blob");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, an_empty_blob_is_an_empty_blob_and_not_null)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    blob_event_data_t data;
+    data.schema_id = k_blob_schema_id;
+    writer().insert_blob_event_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT typeof(blob) || length(blob) FROM " +
+                          table_name("blob_event")),
+              "blob0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_large_blob_is_stored_whole)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    const std::vector<std::byte> bytes(1 << 20, std::byte{ 0xab });
+    blob_event_data_t            data;
+    data.schema_id = k_blob_schema_id;
+    data.blob      = bytes;
+    writer().insert_blob_event_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT length(blob) FROM " + table_name("blob_event")),
+              std::to_string(bytes.size()));
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_event_can_have_a_parent_event)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    writer().insert_region_data(region("parent"), scene().env);
+    blob_event_data_t data;
+    data.schema_id             = k_blob_schema_id;
+    data.event.parent_event_id = 0;
+    writer().insert_blob_event_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT e.parent_id FROM " + table_name("blob_event") +
+                          " b JOIN " + table_name("event") + " e ON e.id = b.event_id"),
+              "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_blob_event_with_an_unknown_parent_event_is_rejected)
+{
+    start_writer();
+    writer().register_blob_schema_info(blob_schema());
+    blob_event_data_t data;
+    data.schema_id             = k_blob_schema_id;
+    data.event.parent_event_id = 5;
+    EXPECT_THROW(writer().insert_blob_event_data(data, scene().env), std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("blob_event"), "0");
+}
+
+// ---- GPU PC samples and disassembly (3.1.0) -----------------------------------------
+
+TEST_F(rocpd_schema_3_1_1_test, a_pc_sample_without_optional_values_leaves_them_empty)
+{
+    start_writer();
+    auto env = scene().env;
+    env.thread_id.reset();
+    env.agent_id.reset();
+    env.track_name.reset();  // a track belongs to a thread
+    gpu_pc_sample_data_t data;
+    data.timestamp = 42;
+    writer().insert_gpu_pc_sample_data(data, env);
+    flush_and_open();
+    for(const char* column : { "tid",
+                               "agent_id",
+                               "dispatch_id",
+                               "correlation_id",
+                               "exec_mask",
+                               "code_object_id",
+                               "code_object_offset",
+                               "wave_issued",
+                               "inst_type",
+                               "stall_reason",
+                               "wave_count" })
+    {
+        EXPECT_EQ(db().scalar(std::string{ "SELECT " } + column + " FROM " +
+                              table_name("gpu_pc_sample")),
+                  "NULL")
+            << column;
+    }
+    EXPECT_EQ(db().scalar("SELECT timestamp FROM " + table_name("gpu_pc_sample")), "42");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_pc_sample_of_an_unknown_code_object_is_stored)
+{
+    start_writer();
+    gpu_pc_sample_data_t data;
+    data.code_object_id = 0;  // 0 is an unknown code object, and it has no foreign key
+    data.code_object_offset = 8;
+    writer().insert_gpu_pc_sample_data(data, scene().env);
+    data.code_object_id = 99999;
+    writer().insert_gpu_pc_sample_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(count_rows("gpu_pc_sample"), "2");
+    EXPECT_TRUE(db().column("PRAGMA foreign_key_check").empty());
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_pc_sample_has_an_event_and_a_sample_on_the_track)
+{
+    start_writer();
+    gpu_pc_sample_data_t data;
+    data.timestamp = 777;
+    writer().insert_gpu_pc_sample_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(db().scalar("SELECT COUNT(*) FROM " + table_name("gpu_pc_sample") +
+                          " p JOIN " + table_name("event") + " e ON e.id = p.event_id"),
+              "1");
+    EXPECT_EQ(db().scalar("SELECT timestamp FROM " + table_name("sample")), "777");
+}
+
+TEST_F(rocpd_schema_3_1_1_test,
+       a_pc_sample_of_an_unregistered_thread_or_agent_is_rejected)
+{
+    start_writer();
+    auto env      = scene().env;
+    env.thread_id = 999;
+    EXPECT_THROW(writer().insert_gpu_pc_sample_data({}, env), std::runtime_error);
+    env          = scene().env;
+    env.agent_id = agent_unique_id_t{ "GPU", 99 };
+    EXPECT_THROW(writer().insert_gpu_pc_sample_data({}, env), std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("gpu_pc_sample"), "0");
+    EXPECT_EQ(count_rows("event"), "0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_pc_sample_of_an_unregistered_process_is_rejected)
+{
+    start_writer();
+    auto env       = scene().env;
+    env.process_id = 999;
+    EXPECT_THROW(writer().insert_gpu_pc_sample_data({}, env), std::runtime_error);
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_disassembly_without_values_is_stored_with_nulls)
+{
+    start_writer();
+    writer().insert_disassembly_data({}, scene().env);
+    writer().insert_disassembly_data({}, scene().env);
+    flush_and_open();
+    EXPECT_EQ(count_rows("disassembly_data"), "2");
+    EXPECT_EQ(db().scalar("SELECT COUNT(*) FROM " + table_name("disassembly_data") +
+                          " WHERE code_object_id IS NULL AND instruction IS NULL"),
+              "2");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_disassembly_of_one_program_counter_is_stored_once)
+{
+    start_writer();
+    disassembly_data_t data;
+    data.code_object_id     = 10;
+    data.code_object_offset = 64;
+    data.instruction        = "s_nop 0";
+    writer().insert_disassembly_data(data, scene().env);
+    data.instruction = "s_endpgm";
+    EXPECT_NO_THROW(writer().insert_disassembly_data(data, scene().env));
+    flush_and_open();
+    EXPECT_EQ(count_rows("disassembly_data"), "1");
+    EXPECT_EQ(db().scalar("SELECT instruction FROM " + table_name("disassembly_data")),
+              "s_nop 0");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_disassembly_of_another_offset_or_code_object_is_stored)
+{
+    start_writer();
+    disassembly_data_t data;
+    data.code_object_id     = 10;
+    data.code_object_offset = 64;
+    writer().insert_disassembly_data(data, scene().env);
+    data.code_object_offset = 68;
+    writer().insert_disassembly_data(data, scene().env);
+    data.code_object_id = 11;
+    writer().insert_disassembly_data(data, scene().env);
+    flush_and_open();
+    EXPECT_EQ(count_rows("disassembly_data"), "3");
+}
+
+TEST_F(rocpd_schema_3_1_1_test, a_disassembly_of_an_unregistered_process_is_rejected)
+{
+    start_writer();
+    auto env       = scene().env;
+    env.process_id = 999;
+    EXPECT_THROW(writer().insert_disassembly_data({}, env), std::runtime_error);
+    flush_and_open();
+    EXPECT_EQ(count_rows("disassembly_data"), "0");
 }
 
 TEST_F(rocpd_schema_3_1_1_test, a_rejected_region_leaves_no_row_in_the_file)

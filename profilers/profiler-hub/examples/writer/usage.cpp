@@ -639,9 +639,9 @@ use_api_v2(const std::string& path)
     located_reading.value                     = 12;
     writer.insert_pmc_event_data(located_reading, located_counter.unique_id);
 
-    // A kernel dispatch and a memory copy have a struct in API v2, and the writer does
-    // not write them yet: the call throws std::logic_error. The struct has `pipe_id`
-    // (schema 3.1.1) and is otherwise the same as in API v1.
+    // A kernel dispatch has `pipe_id` (schema 3.1.1) and is otherwise the same as in API
+    // v1. A memory copy, a memory allocation, a graph launch and a HIP event are the same
+    // as in API v1, with the structs of API v2.
     api::v2::kernel_dispatch_data_t dispatch;
     dispatch.event              = event;
     dispatch.dispatch_id        = 1;
@@ -658,8 +658,7 @@ use_api_v2(const std::string& path)
     dispatch.grid_size_z        = 1;
     dispatch.name               = "gemm";
     dispatch.pipe_id            = 0;  // -1: unknown
-    // writer.insert_kernel_dispatch_data(dispatch, env);  // not written yet
-    (void) dispatch;
+    writer.insert_kernel_dispatch_data(dispatch, env);
 
     api::v2::memory_copy_data_t copy;
     copy.event           = event;
@@ -672,12 +671,8 @@ use_api_v2(const std::string& path)
     copy.size            = 4096;
     copy.name            = "MEMORY_COPY_HOST_TO_DEVICE";
     copy.region_name     = "hipMemcpy";
-    // writer.insert_memory_copy_data(copy, env);  // not written yet
-    (void) copy;
+    writer.insert_memory_copy_data(copy, env);
 
-    // These structs are in API v2 and the writer has no call for them yet. The structs
-    // are filled to show how they are used. Each `// writer.` line is a possible name
-    // of the call. The writer does not have these calls today, so they do not compile.
     api::v2::memory_alloc_data_t allocation;
     allocation.event           = event;
     allocation.type            = "ALLOC";
@@ -686,8 +681,7 @@ use_api_v2(const std::string& path)
     allocation.end_timestamp   = 3300;
     allocation.address         = 0x7000;
     allocation.size            = 4096;
-    // writer.insert_memory_alloc_data(allocation, env);
-    (void) allocation;
+    writer.insert_memory_alloc_data(allocation, env);
 
     api::v2::graph_launch_data_t graph;
     graph.event                 = event;
@@ -695,8 +689,7 @@ use_api_v2(const std::string& path)
     graph.end_timestamp         = 3500;
     graph.graph_exec_id         = 5;
     graph.kernel_dispatch_count = 1;
-    // writer.insert_graph_launch_data(graph, env);
-    (void) graph;
+    writer.insert_graph_launch_data(graph, env);
 
     api::v2::hip_event_data_t hip_event;
     hip_event.event            = event;
@@ -705,8 +698,7 @@ use_api_v2(const std::string& path)
     hip_event.name             = "hipEventRecord";
     hip_event.hip_event_handle = 0xabc;
     hip_event.source_queue_id  = 30;
-    // writer.insert_hip_event_data(hip_event, env);
-    (void) hip_event;
+    writer.insert_hip_event_data(hip_event, env);
 
     // Binary blobs (schema 3.1.0): the layout of a blob, its fields, and the blob.
     api::v2::blob_schema_info_t blob_schema;
@@ -720,8 +712,7 @@ use_api_v2(const std::string& path)
     blob_schema.alignment    = 4;
     blob_schema.struct_size  = 8;
     blob_schema.version      = 1;
-    // writer.register_blob_schema_info(blob_schema);
-    (void) blob_schema;
+    writer.register_blob_schema_info(blob_schema);
 
     api::v2::blob_field_info_t blob_field;
     blob_field.schema_id   = 1;
@@ -731,16 +722,14 @@ use_api_v2(const std::string& path)
     blob_field.data_type   = "uint64";
     blob_field.is_signed   = false;
     blob_field.description = "Program counter";
-    // writer.register_blob_field_info(blob_field);
-    (void) blob_field;
+    writer.register_blob_field_info(blob_field);
 
     const std::array<std::byte, 8> bytes{};
     api::v2::blob_event_data_t     blob_event;
     blob_event.event     = event;
     blob_event.schema_id = 1;
     blob_event.blob      = bytes;
-    // writer.insert_blob_event_data(blob_event, env);
-    (void) blob_event;
+    writer.insert_blob_event_data(blob_event, env);
 
     // A GPU PC sample (schema 3.1.0) and the instruction at its program counter.
     api::v2::gpu_pc_sample_data_t pc_sample;
@@ -755,16 +744,14 @@ use_api_v2(const std::string& path)
     pc_sample.inst_type          = 2;
     pc_sample.stall_reason       = 0;
     pc_sample.wave_count         = 4;
-    // writer.insert_gpu_pc_sample_data(pc_sample, env);
-    (void) pc_sample;
+    writer.insert_gpu_pc_sample_data(pc_sample, env);
 
     api::v2::disassembly_data_t disassembly;
     disassembly.code_object_id     = 10;
     disassembly.code_object_offset = 0x40;
     disassembly.instruction        = "s_nop 0";
     disassembly.comment            = "padding";
-    // writer.insert_disassembly_data(disassembly, env);
-    (void) disassembly;
+    writer.insert_disassembly_data(disassembly, env);
 
     writer.flush_in_memory_data_to_disk();
 }
@@ -950,24 +937,69 @@ use_api_v2_minimal(const std::string& path)
     reading.value = 1.0;
     writer.insert_pmc_event_data(reading, counter.unique_id);
 
-    // A kernel dispatch and a memory copy have the same minimum as in API v1. The
-    // writer does not write them yet.
+    // The records of API v1 have the same minimum as in API v1.
     api::v2::kernel_dispatch_data_t dispatch{};
     dispatch.dispatch_id      = 1;
     dispatch.start_timestamp  = 1;
     dispatch.end_timestamp    = 2;
     dispatch.kernel_symbol_id = 20;
     dispatch.code_object_id   = 10;
-    // writer.insert_kernel_dispatch_data(dispatch, env);  // not written yet
-    (void) dispatch;
+    writer.insert_kernel_dispatch_data(dispatch, env);
 
     api::v2::memory_copy_data_t copy{};
     copy.start_timestamp = 1;
     copy.end_timestamp   = 2;
     copy.size            = 8;
     copy.name            = "copy";
-    // writer.insert_memory_copy_data(copy, env);  // not written yet
-    (void) copy;
+    writer.insert_memory_copy_data(copy, env);
+
+    api::v2::memory_alloc_data_t allocation{};
+    allocation.start_timestamp = 1;
+    allocation.end_timestamp   = 2;
+    allocation.size            = 8;
+    writer.insert_memory_alloc_data(allocation, env);
+
+    api::v2::graph_launch_data_t graph{};
+    graph.start_timestamp = 1;
+    graph.end_timestamp   = 2;
+    graph.graph_exec_id   = 5;
+    writer.insert_graph_launch_data(graph, env);
+
+    api::v2::hip_event_data_t hip_event{};
+    hip_event.name            = "hipEventRecord";
+    hip_event.start_timestamp = 1;
+    hip_event.end_timestamp   = 2;
+    writer.insert_hip_event_data(hip_event, env);
+
+    // A blob layout: an id of your choice, the node and the process, a name and the table
+    // the blob describes. A field: the layout, a name and a type. A blob: the layout and
+    // the bytes.
+    api::v2::blob_schema_info_t blob_schema{};
+    blob_schema.id           = 1;
+    blob_schema.node_id      = 1;
+    blob_schema.process_id   = 100;
+    blob_schema.name         = "layout";
+    blob_schema.source_table = "rocpd_blob_event";
+    writer.register_blob_schema_info(blob_schema);
+
+    api::v2::blob_field_info_t blob_field{};
+    blob_field.schema_id = 1;
+    blob_field.name      = "value";
+    blob_field.data_type = "uint64";
+    writer.register_blob_field_info(blob_field);
+
+    const std::array<std::byte, 8> bytes{};
+    api::v2::blob_event_data_t     blob_event{};
+    blob_event.schema_id = 1;
+    blob_event.blob      = bytes;
+    writer.insert_blob_event_data(blob_event, env);
+
+    // A GPU PC sample: a time. A disassembly needs nothing but the environment.
+    api::v2::gpu_pc_sample_data_t pc_sample{};
+    pc_sample.timestamp = 1;
+    writer.insert_gpu_pc_sample_data(pc_sample, env);
+
+    writer.insert_disassembly_data(api::v2::disassembly_data_t{}, env);
 
     writer.flush_in_memory_data_to_disk();
 }
@@ -995,15 +1027,13 @@ show_ways_to_create(const std::filesystem::path& dir)
 
     // ---- writer: three ways --------------------------------------------------------
     // A storage pointer gives the writer of API v1.
-    auto storage_pointer = std::make_unique<storage_t>(file("writer_from_pointer.db"),
-                                                       "run",
-                                                       api_version::v1);
+    auto storage_pointer = std::make_unique<storage_t>(
+        file("writer_from_pointer.db"), "run", api_version::v1);
     writer_t writer_from_pointer{ std::move(storage_pointer) };
 
     // The type names the version. The storage must be created for the same version.
-    auto storage_of_v2 = std::make_unique<storage_t>(file("writer_of_v2.db"),
-                                                     "run",
-                                                     api_version::v2);
+    auto storage_of_v2 =
+        std::make_unique<storage_t>(file("writer_of_v2.db"), "run", api_version::v2);
     writer_t<api_version::v2> writer_of_v2{ std::move(storage_of_v2) };
 
     // The same, on the heap.
@@ -1041,7 +1071,6 @@ show_ways_to_create(const std::filesystem::path& dir)
     writer_from_pointer.flush_in_memory_data_to_disk();
     writer_of_v2.flush_in_memory_data_to_disk();
     writer_on_heap->flush_in_memory_data_to_disk();
-    writer_from_pointer.flush_in_memory_data_to_disk();
 }
 
 // ==== A writer of API v1 and a struct of API v2 =======================================

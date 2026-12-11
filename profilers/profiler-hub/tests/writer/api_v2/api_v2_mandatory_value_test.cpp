@@ -11,8 +11,7 @@
 //     that is not registered, throws,
 //   - the call without one optional value is accepted.
 //
-// The writer of API v2 writes region, counter info and counter reading. The kernel
-// dispatch and the memory copy are not written yet: those calls throw with every value.
+// The writer of API v2 writes every record of schema 3.1.1, so every call is checked.
 //
 // A case that shows a bug of the writer is skipped, and the skip message says what
 // breaks: the writer accepts a call that has no mandatory value, or it rejects a call
@@ -26,6 +25,9 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -44,12 +46,13 @@ using writer_v2_t = writer_t<api_version::v2>;
 
 // ---- the records every case starts from --------------------------------------------
 
-constexpr size_t k_node    = 1;
-constexpr size_t k_process = 100;
-constexpr size_t k_thread  = 200;
-constexpr size_t k_queue   = 30;
-constexpr size_t k_stream  = 40;
-constexpr size_t k_missing = 999;  // an id that nobody registered
+constexpr size_t k_node        = 1;
+constexpr size_t k_process     = 100;
+constexpr size_t k_thread      = 200;
+constexpr size_t k_queue       = 30;
+constexpr size_t k_stream      = 40;
+constexpr size_t k_missing     = 999;  // an id that nobody registered
+constexpr size_t k_blob_schema = 7;
 
 const agent_unique_id_t k_gpu0{ "GPU", 0 };
 const agent_unique_id_t k_gpu1{ "GPU", 1 };
@@ -549,7 +552,6 @@ make_cases()
                i.env.track_name.reset();
            } } });
 
-    // The writer of API v2 does not write these yet. The call throws, with every value.
     using kernel_input_t = with_env_t<kernel_dispatch_data_t>;
     add_cases<kernel_input_t>(
         cases,
@@ -557,19 +559,31 @@ make_cases()
         [] {
             kernel_input_t i;
             i.data.kernel_symbol_id = 20;
-            i.data.code_object_id   = 10;
             i.data.name             = "kernel";
             return i;
         },
         [](writer_v2_t& w, const kernel_input_t& i) {
             w.insert_kernel_dispatch_data(i.data, i.env);
         },
-        { { "is_not_written_yet", [](kernel_input_t&) {} } });
-    // The case with every value is not accepted either.
-    for(auto& item : cases)
-    {
-        if(item.name == "insert_kernel_dispatch_with_every_value") item.accepted = false;
-    }
+        { { "without_node_id", [](kernel_input_t& i) { i.env.node_id.reset(); } },
+          { "without_process_id", [](kernel_input_t& i) { i.env.process_id.reset(); } },
+          { "without_thread_id", [](kernel_input_t& i) { i.env.thread_id.reset(); } },
+          { "without_agent_id", [](kernel_input_t& i) { i.env.agent_id.reset(); } },
+          { "without_queue_id", [](kernel_input_t& i) { i.env.queue_id.reset(); } },
+          { "without_stream_id", [](kernel_input_t& i) { i.env.stream_id.reset(); } },
+          { "with_an_unregistered_kernel_symbol",
+            [](kernel_input_t& i) { i.data.kernel_symbol_id = k_missing; } },
+          { "with_an_unregistered_agent",
+            [](kernel_input_t& i) { i.env.agent_id = agent_unique_id_t{ "GPU", 99 }; } },
+          { "with_an_unregistered_queue",
+            [](kernel_input_t& i) { i.env.queue_id = k_missing; } },
+          { "with_an_unregistered_stream",
+            [](kernel_input_t& i) { i.env.stream_id = k_missing; } } },
+        { { "without_name", [](kernel_input_t& i) { i.data.name.reset(); } },
+          { "without_event", [](kernel_input_t& i) { i.data.event.reset(); } },
+          { "with_a_pipe_id", [](kernel_input_t& i) { i.data.pipe_id = 3; } },
+          { "with_an_unknown_pipe_id",
+            [](kernel_input_t& i) { i.data.pipe_id = -1; } } });
 
     using copy_input_t = with_env_t<memory_copy_data_t>;
     add_cases<copy_input_t>(
@@ -577,17 +591,322 @@ make_cases()
         "insert_memory_copy",
         [] {
             copy_input_t i;
-            i.data.name = "copy";
+            i.data.name         = "copy";
+            i.data.dst_agent_id = k_gpu0;
+            i.data.src_agent_id = k_gpu1;
             return i;
         },
         [](writer_v2_t& w, const copy_input_t& i) {
             w.insert_memory_copy_data(i.data, i.env);
         },
-        { { "is_not_written_yet", [](copy_input_t&) {} } });
-    for(auto& item : cases)
-    {
-        if(item.name == "insert_memory_copy_with_every_value") item.accepted = false;
-    }
+        { { "without_node_id", [](copy_input_t& i) { i.env.node_id.reset(); } },
+          { "without_process_id", [](copy_input_t& i) { i.env.process_id.reset(); } },
+          { "without_name", [](copy_input_t& i) { i.data.name = {}; } },
+          { "with_an_empty_name", [](copy_input_t& i) { i.data.name = ""; } },
+          { "with_an_unregistered_source_agent",
+            [](copy_input_t& i) {
+                i.data.src_agent_id = agent_unique_id_t{ "GPU", 99 };
+            } },
+          { "with_an_unregistered_destination_agent",
+            [](copy_input_t& i) {
+                i.data.dst_agent_id = agent_unique_id_t{ "GPU", 99 };
+            } } },
+        { { "without_thread_queue_and_stream",
+            [](copy_input_t& i) {
+                i.env.thread_id.reset();
+                i.env.queue_id.reset();
+                i.env.stream_id.reset();
+            } },
+          { "without_the_agents_and_addresses",
+            [](copy_input_t& i) {
+                i.data.src_agent_id.reset();
+                i.data.dst_agent_id.reset();
+                i.data.src_address.reset();
+                i.data.dst_address.reset();
+            } },
+          { "without_region_name_and_event", [](copy_input_t& i) {
+               i.data.region_name.reset();
+               i.data.event.reset();
+           } } });
+
+    using alloc_input_t = with_env_t<memory_alloc_data_t>;
+    add_cases<alloc_input_t>(
+        cases,
+        "insert_memory_alloc",
+        [] {
+            alloc_input_t i;
+            i.data.type  = "ALLOC";
+            i.data.level = "REAL";
+            return i;
+        },
+        [](writer_v2_t& w, const alloc_input_t& i) {
+            w.insert_memory_alloc_data(i.data, i.env);
+        },
+        { { "without_node_id", [](alloc_input_t& i) { i.env.node_id.reset(); } },
+          { "without_process_id", [](alloc_input_t& i) { i.env.process_id.reset(); } },
+          { "with_an_unknown_type", [](alloc_input_t& i) { i.data.type = "MALLOC"; } },
+          { "with_an_unknown_level", [](alloc_input_t& i) { i.data.level = "HEAP"; } } },
+        { { "without_type_and_level",
+            [](alloc_input_t& i) {
+                i.data.type.reset();
+                i.data.level.reset();
+            } },
+          { "without_thread_agent_queue_and_stream",
+            [](alloc_input_t& i) {
+                i.env.thread_id.reset();
+                i.env.agent_id.reset();
+                i.env.queue_id.reset();
+                i.env.stream_id.reset();
+            } },
+          { "without_address_and_event", [](alloc_input_t& i) {
+               i.data.address.reset();
+               i.data.event.reset();
+           } } });
+
+    using launch_input_t = with_env_t<graph_launch_data_t>;
+    add_cases<launch_input_t>(
+        cases,
+        "insert_graph_launch",
+        [] { return launch_input_t{}; },
+        [](writer_v2_t& w, const launch_input_t& i) {
+            w.insert_graph_launch_data(i.data, i.env);
+        },
+        { { "without_node_id", [](launch_input_t& i) { i.env.node_id.reset(); } },
+          { "without_process_id", [](launch_input_t& i) { i.env.process_id.reset(); } } },
+        { { "without_thread_agent_and_queue",
+            [](launch_input_t& i) {
+                i.env.thread_id.reset();
+                i.env.agent_id.reset();
+                i.env.queue_id.reset();
+            } },
+          { "without_event", [](launch_input_t& i) { i.data.event.reset(); } } });
+
+    using hip_input_t = with_env_t<hip_event_data_t>;
+    add_cases<hip_input_t>(
+        cases,
+        "insert_hip_event",
+        [] {
+            hip_input_t i;
+            i.data.name            = "hipEventRecord";
+            i.data.source_queue_id = k_queue;
+            return i;
+        },
+        [](writer_v2_t& w, const hip_input_t& i) {
+            w.insert_hip_event_data(i.data, i.env);
+        },
+        { { "without_node_id", [](hip_input_t& i) { i.env.node_id.reset(); } },
+          { "without_process_id", [](hip_input_t& i) { i.env.process_id.reset(); } },
+          { "without_name", [](hip_input_t& i) { i.data.name = {}; } },
+          { "with_an_empty_name", [](hip_input_t& i) { i.data.name = ""; } },
+          { "with_an_unregistered_source_queue",
+            [](hip_input_t& i) { i.data.source_queue_id = k_missing; } } },
+        { { "without_source_queue_and_event",
+            [](hip_input_t& i) {
+                i.data.source_queue_id.reset();
+                i.data.event.reset();
+            } },
+          { "without_thread_agent_queue_and_stream", [](hip_input_t& i) {
+               i.env.thread_id.reset();
+               i.env.agent_id.reset();
+               i.env.queue_id.reset();
+               i.env.stream_id.reset();
+           } } });
+
+    // ---- the records that only API v2 has (3.1.0) ----------------------------------
+    const auto blob_layout = [] {
+        blob_schema_info_t schema;
+        schema.id           = k_blob_schema;
+        schema.node_id      = k_node;
+        schema.process_id   = k_process;
+        schema.name         = "layout";
+        schema.source_table = "rocpd_pmc_event";
+        return schema;
+    };
+
+    add_cases<blob_schema_info_t>(
+        cases,
+        "register_blob_schema",
+        blob_layout,
+        [](writer_v2_t& w, const blob_schema_info_t& s) {
+            w.register_blob_schema_info(s);
+        },
+        { { "without_name", [](blob_schema_info_t& s) { s.name = {}; } },
+          { "with_an_empty_name", [](blob_schema_info_t& s) { s.name = ""; } },
+          { "without_source_table", [](blob_schema_info_t& s) { s.source_table = {}; } },
+          { "with_an_empty_source_table",
+            [](blob_schema_info_t& s) { s.source_table = ""; } },
+          { "with_an_unregistered_node",
+            [](blob_schema_info_t& s) { s.node_id = k_missing; } },
+          { "with_an_unregistered_process",
+            [](blob_schema_info_t& s) { s.process_id = k_missing; } },
+          { "with_an_unknown_byte_order",
+            [](blob_schema_info_t& s) { s.byte_order = "middle"; } },
+          { "with_an_empty_byte_order",
+            [](blob_schema_info_t& s) { s.byte_order = ""; } },
+          { "with_an_id_above_the_row_range",
+            [](blob_schema_info_t& s) { s.id = static_cast<size_t>(INT64_MAX) + 1; } } },
+        { { "without_description", [](blob_schema_info_t& s) { s.description.reset(); } },
+          { "without_byte_order", [](blob_schema_info_t& s) { s.byte_order.reset(); } },
+          { "with_a_big_endian_layout",
+            [](blob_schema_info_t& s) { s.byte_order = "big"; } },
+          { "with_the_largest_id_of_a_row",
+            [](blob_schema_info_t& s) { s.id = static_cast<size_t>(INT64_MAX); } } });
+
+    add_cases<blob_field_info_t>(
+        cases,
+        "register_blob_field",
+        [] {
+            blob_field_info_t field;
+            field.schema_id = k_blob_schema;
+            field.name      = "value";
+            field.data_type = "double";
+            return field;
+        },
+        [blob_layout](writer_v2_t& w, const blob_field_info_t& f) {
+            w.register_blob_schema_info(blob_layout());
+            w.register_blob_field_info(f);
+        },
+        { { "without_name", [](blob_field_info_t& f) { f.name = {}; } },
+          { "without_data_type", [](blob_field_info_t& f) { f.data_type = {}; } },
+          { "with_an_unregistered_schema",
+            [](blob_field_info_t& f) { f.schema_id = k_missing; } } },
+        { { "without_description", [](blob_field_info_t& f) { f.description.reset(); } },
+          { "with_a_signed_field", [](blob_field_info_t& f) { f.is_signed = true; } } });
+
+    using blob_input_t = with_env_t<blob_event_data_t>;
+    add_cases<blob_input_t>(
+        cases,
+        "insert_blob_event",
+        [] {
+            static const std::array<std::byte, 2> bytes = { std::byte{ 1 },
+                                                            std::byte{ 2 } };
+            blob_input_t                          i;
+            i.data.schema_id = k_blob_schema;
+            i.data.blob      = bytes;
+            return i;
+        },
+        [blob_layout](writer_v2_t& w, const blob_input_t& i) {
+            w.register_blob_schema_info(blob_layout());
+            w.insert_blob_event_data(i.data, i.env);
+        },
+        { { "without_node_id", [](blob_input_t& i) { i.env.node_id.reset(); } },
+          { "without_process_id", [](blob_input_t& i) { i.env.process_id.reset(); } },
+          { "with_an_unregistered_node",
+            [](blob_input_t& i) { i.env.node_id = k_missing; } },
+          { "with_an_unregistered_process",
+            [](blob_input_t& i) { i.env.process_id = k_missing; } },
+          { "with_an_unregistered_schema",
+            [](blob_input_t& i) { i.data.schema_id = k_missing; } },
+          { "with_a_parent_event_that_was_not_inserted",
+            [](blob_input_t& i) { i.data.event.parent_event_id = 5; } } },
+        { { "without_bytes", [](blob_input_t& i) { i.data.blob = {}; } },
+          { "without_thread_agent_queue_and_stream", [](blob_input_t& i) {
+               i.env.thread_id.reset();
+               i.env.agent_id.reset();
+               i.env.queue_id.reset();
+               i.env.stream_id.reset();
+               i.env.track_name.reset();
+           } } });
+
+    using pc_sample_input_t = with_env_t<gpu_pc_sample_data_t>;
+    add_cases<pc_sample_input_t>(
+        cases,
+        "insert_gpu_pc_sample",
+        [] {
+            pc_sample_input_t i;
+            i.data.timestamp          = 10;
+            i.data.dispatch_id        = 1;
+            i.data.correlation_id     = 2;
+            i.data.exec_mask          = "0xff";
+            i.data.code_object_id     = 10;
+            i.data.code_object_offset = 64;
+            i.data.wave_issued        = 1;
+            i.data.inst_type          = 2;
+            i.data.stall_reason       = 3;
+            i.data.wave_count         = 4;
+            return i;
+        },
+        [](writer_v2_t& w, const pc_sample_input_t& i) {
+            w.insert_gpu_pc_sample_data(i.data, i.env);
+        },
+        { { "without_node_id", [](pc_sample_input_t& i) { i.env.node_id.reset(); } },
+          { "without_process_id",
+            [](pc_sample_input_t& i) { i.env.process_id.reset(); } },
+          { "with_an_unregistered_node",
+            [](pc_sample_input_t& i) { i.env.node_id = k_missing; } },
+          { "with_an_unregistered_process",
+            [](pc_sample_input_t& i) { i.env.process_id = k_missing; } },
+          { "with_an_unregistered_thread",
+            [](pc_sample_input_t& i) { i.env.thread_id = k_missing; } },
+          { "with_an_unregistered_agent",
+            [](pc_sample_input_t& i) {
+                i.env.agent_id = agent_unique_id_t{ "GPU", 99 };
+            } },
+          { "with_a_parent_event_that_was_not_inserted",
+            [](pc_sample_input_t& i) { i.data.event.parent_event_id = 5; } } },
+        { { "without_the_optional_values",
+            [](pc_sample_input_t& i) {
+                i.data.dispatch_id.reset();
+                i.data.correlation_id.reset();
+                i.data.exec_mask.reset();
+                i.data.code_object_id.reset();
+                i.data.code_object_offset.reset();
+                i.data.wave_issued.reset();
+                i.data.inst_type.reset();
+                i.data.stall_reason.reset();
+                i.data.wave_count.reset();
+            } },
+          { "with_an_unregistered_code_object",
+            [](pc_sample_input_t& i) { i.data.code_object_id = k_missing; } },
+          { "with_an_unknown_code_object",
+            [](pc_sample_input_t& i) { i.data.code_object_id = 0; } },
+          { "without_thread_agent_and_track", [](pc_sample_input_t& i) {
+               i.env.thread_id.reset();
+               i.env.agent_id.reset();
+               i.env.track_name.reset();
+           } } });
+
+    using disassembly_input_t = with_env_t<disassembly_data_t>;
+    add_cases<disassembly_input_t>(
+        cases,
+        "insert_disassembly",
+        [] {
+            disassembly_input_t i;
+            i.data.code_object_id     = 10;
+            i.data.code_object_offset = 64;
+            i.data.instruction        = "s_nop 0";
+            i.data.comment            = "padding";
+            return i;
+        },
+        [](writer_v2_t& w, const disassembly_input_t& i) {
+            w.insert_disassembly_data(i.data, i.env);
+        },
+        { { "without_node_id", [](disassembly_input_t& i) { i.env.node_id.reset(); } },
+          { "without_process_id",
+            [](disassembly_input_t& i) { i.env.process_id.reset(); } },
+          { "with_an_unregistered_node",
+            [](disassembly_input_t& i) { i.env.node_id = k_missing; } },
+          { "with_an_unregistered_process",
+            [](disassembly_input_t& i) { i.env.process_id = k_missing; } } },
+        { { "without_the_values",
+            [](disassembly_input_t& i) {
+                i.data.code_object_id.reset();
+                i.data.code_object_offset.reset();
+                i.data.instruction.reset();
+                i.data.comment.reset();
+            } },
+          { "without_the_comment",
+            [](disassembly_input_t& i) { i.data.comment.reset(); } },
+          { "with_an_unregistered_code_object",
+            [](disassembly_input_t& i) { i.data.code_object_id = k_missing; } },
+          { "without_thread_agent_queue_and_stream", [](disassembly_input_t& i) {
+               i.env.thread_id.reset();
+               i.env.agent_id.reset();
+               i.env.queue_id.reset();
+               i.env.stream_id.reset();
+               i.env.track_name.reset();
+           } } });
+
     // ---- a counter reading ---------------------------------------------------------
     struct reading_input_t
     {

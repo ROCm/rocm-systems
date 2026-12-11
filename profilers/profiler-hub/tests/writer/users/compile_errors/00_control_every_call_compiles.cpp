@@ -26,4 +26,18 @@ write_with_both_versions(writer_t<api_version::v1>& v1, writer_t<api_version::v2
                              api::v2::pmc_info_unique_id_t{});
 
     v1.insert_memory_alloc_data(api::v1::memory_alloc_data_t{}, env1);
+
+    // API v2 has every call of API v1, with the structs of API v2 where they changed.
+    v2.insert_kernel_dispatch_data(api::v2::kernel_dispatch_data_t{}, env2);
+    v2.insert_memory_copy_data(api::v2::memory_copy_data_t{}, env2);
+    v2.insert_memory_alloc_data(api::v2::memory_alloc_data_t{}, env2);
+    v2.insert_graph_launch_data(api::v2::graph_launch_data_t{}, env2);
+    v2.insert_hip_event_data(api::v2::hip_event_data_t{}, env2);
+
+    // The calls that only API v2 has.
+    v2.register_blob_schema_info(api::v2::blob_schema_info_t{});
+    v2.register_blob_field_info(api::v2::blob_field_info_t{});
+    v2.insert_blob_event_data(api::v2::blob_event_data_t{}, env2);
+    v2.insert_gpu_pc_sample_data(api::v2::gpu_pc_sample_data_t{}, env2);
+    v2.insert_disassembly_data(api::v2::disassembly_data_t{}, env2);
 }

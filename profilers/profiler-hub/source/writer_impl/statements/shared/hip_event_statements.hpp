@@ -1,12 +1,12 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// The HIP event row of API v1 (schema 3.0.4).
+// The HIP event row, the same in schema 3.0.4 and 3.1.1.
 #pragma once
 
 #include "writer_impl/statements/shared/statement_builder.hpp"
 
-namespace profiler_hub::writers::statements::v1
+namespace profiler_hub::writers::statements
 {
 
 template <typename Backend>
@@ -68,4 +68,4 @@ private:
 
 using hip_event_statements_t = hip_event_statements<data_storage::sqlite_backend>;
 
-}  // namespace profiler_hub::writers::statements::v1
+}  // namespace profiler_hub::writers::statements

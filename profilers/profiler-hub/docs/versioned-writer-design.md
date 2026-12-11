@@ -262,10 +262,11 @@ source/writer_impl/
   v1/          version_writers, common_insert_operations, table writers, writer_v1.cpp
   v2/          version_writers, common_insert_operations, table writers, writer_v2.cpp
   statements/
-    shared/    statement_builder, info, region, string/arg/sample
-    v1/        event, pmc info, pmc event, kernel dispatch, memory copy,
-               memory alloc, graph launch, hip event
-    v2/        event, pmc info, pmc event
+    shared/    statement_builder, info, region, string/arg/sample,
+               memory copy, memory alloc, graph launch, hip event
+    v1/        event, pmc info, pmc event, kernel dispatch
+    v2/        event, pmc info, pmc event, kernel dispatch,
+               blob schema, blob field, blob event, gpu pc sample, disassembly
 ```
 
 ### 3.2 Classes and inheritance
@@ -461,9 +462,11 @@ include v3, so adding v3 changes none of their files. The steps are in section 6
 | Table | Where its statement struct lives |
 |---|---|
 | info, string, arg, sample, region | `statements/shared` |
+| memory copy, memory alloc, graph launch, hip event (the same in 3.0.4 and 3.1.1) | `statements/shared` |
 | event (v1 and v2 differ) | `statements/v1`, `statements/v2` |
-| kernel dispatch, memory copy, memory alloc, graph launch, hip event | `statements/v1` |
+| kernel dispatch (v2 adds `pipe_id`) | `statements/v1`, `statements/v2` |
 | pmc info, pmc event | `statements/v1`, `statements/v2` |
+| blob schema, blob field, blob event, gpu pc sample, disassembly (added in 3.1.0) | `statements/v2` |
 
 Common code directly under `source/writer_impl`:
 
@@ -633,11 +636,11 @@ throws when the call is made. The messages below are those that
 
 The mandatory values of every call are in `requirements-writer-calls.md`, section
 "Mandatory values of each call". The run-time cases of API v2 only (parent event,
-location of a counter, calls not written yet) are in the same test file.
+location of a counter, blob calls) are in the same test file.
 
 ## 10. Verification and benchmarks
 
-- `ctest -j1` in `build2411`: 1008 tests pass.
+- `ctest -j1` in `build2411`: 1143 tests pass.
 - The tests verify the `.db` file with SQL.
 - Benchmarks: `./bin/profiler-hub_benchmarks`, every case through API v1, each case
   once, on the same machine, one binary after the other.
@@ -699,7 +702,6 @@ grows to 2.5 GB. The Proposed file is 0.07 to 0.65 MB larger (under 0.03%).
 
 ## 11. Open items
 
-- v2 kernel dispatch and memory copy still throw `logic_error`.
 - The v1 to v2 region conversion is not implemented.
 - `rocprofiler-systems` is migrated to `api::v1` and the storage-pointer writer but not built.
 - The namespace is still `profiler_hub::writers` (and `writers::v1`, `writers::v2`)

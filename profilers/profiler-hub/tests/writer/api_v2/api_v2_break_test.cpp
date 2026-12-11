@@ -129,7 +129,7 @@ protected:
         m_writer =
             std::make_unique<writer_v2_t>(std::make_unique<profiler_hub::storage_t>(
                 m_path, uuid, profiler_hub::api_version::v2));
-        m_env    = register_process(*m_writer, process_ids_t{});
+        m_env = register_process(*m_writer, process_ids_t{});
     }
 
     void flush_and_open()
@@ -1225,19 +1225,20 @@ TEST_F(api_v2_break_test, ten_thousand_children_of_one_parent_are_stored)
     expect_file_is_consistent();
 }
 
-// ---- what API v2 does not write yet ---------------------------------------------------
+// ---- the calls that API v2 has too ---------------------------------------------------
 
-TEST_F(api_v2_break_test,
-       a_call_that_is_not_written_yet_throws_each_time_and_harms_nothing)
+TEST_F(api_v2_break_test, a_call_that_is_rejected_each_time_harms_nothing)
 {
     start();
+    // The kernel symbol of the dispatch is not registered, so each call is rejected.
+    kernel_dispatch_data_t dispatch;
+    dispatch.kernel_symbol_id = 999;
     for(int i = 0; i < 1000; ++i)
     {
-        EXPECT_THROW(
-            writer().insert_kernel_dispatch_data(kernel_dispatch_data_t{}, env()),
-            std::logic_error);
+        EXPECT_THROW(writer().insert_kernel_dispatch_data(dispatch, env()),
+                     std::runtime_error);
         EXPECT_THROW(writer().insert_memory_copy_data(memory_copy_data_t{}, env()),
-                     std::logic_error);
+                     std::runtime_error);
     }
     writer().insert_region_data(region_with_parent(std::nullopt), env());
     flush_and_open();

@@ -6,6 +6,7 @@
 // own table. It uses no other API version.
 #pragma once
 
+#include "writer_impl/statements/shared/statement_builder.hpp"
 #include "writer_impl/v1/common_insert_operations.hpp"
 #include "writer_impl/v1/graph_launch_writer.hpp"
 #include "writer_impl/v1/hip_event_writer.hpp"
@@ -15,7 +16,6 @@
 #include "writer_impl/v1/pmc_event_writer.hpp"
 #include "writer_impl/v1/pmc_info_writer.hpp"
 #include "writer_impl/v1/region_writer.hpp"
-#include "writer_impl/statements/shared/statement_builder.hpp"
 #include "writer_impl/version_writers_concept.hpp"
 #include "writer_impl/writer_resources.hpp"
 
@@ -43,19 +43,19 @@ public:
           std::make_shared<statements::v1::kernel_dispatch_statements_t>(builder),
           events)
     , memory_copy(ctx,
-                  std::make_shared<statements::v1::memory_copy_statements_t>(builder),
+                  std::make_shared<statements::memory_copy_statements_t>(builder),
                   events)
     , memory_alloc(ctx,
-                   std::make_shared<statements::v1::memory_alloc_statements_t>(builder),
+                   std::make_shared<statements::memory_alloc_statements_t>(builder),
                    events)
     , pmc_event(ctx,
                 std::make_shared<statements::v1::pmc_event_statements_t>(builder),
                 events)
     , graph_launch(ctx,
-                   std::make_shared<statements::v1::graph_launch_statements_t>(builder),
+                   std::make_shared<statements::graph_launch_statements_t>(builder),
                    events)
     , hip_event(ctx,
-                std::make_shared<statements::v1::hip_event_statements_t>(builder),
+                std::make_shared<statements::hip_event_statements_t>(builder),
                 events)
     {
         info = std::make_unique<info_writer>(

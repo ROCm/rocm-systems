@@ -1,12 +1,12 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// The memory copy row of API v1 (schema 3.0.4, with the graph ids).
+// The memory copy row, the same in schema 3.0.4 and 3.1.1 (with the graph ids).
 #pragma once
 
 #include "writer_impl/statements/shared/statement_builder.hpp"
 
-namespace profiler_hub::writers::statements::v1
+namespace profiler_hub::writers::statements
 {
 
 template <typename Backend>
@@ -78,4 +78,4 @@ private:
 
 using memory_copy_statements_t = memory_copy_statements<data_storage::sqlite_backend>;
 
-}  // namespace profiler_hub::writers::statements::v1
+}  // namespace profiler_hub::writers::statements

@@ -1,10 +1,11 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Client view of API v2 through the flat header. The writer of API v2 is written for the
-// structs that differ from API v1: region_data (event parent_event_id), pmc_info (the
-// location of the counter) and pmc_event_data (no location). Each test reads the file
-// back with plain SQLite.
+// Client view of API v2 through the flat header. The writer of API v2 writes every record
+// of schema 3.1.1: the structs that differ from API v1 (region_data with the event
+// parent_event_id, pmc_info with the location of the counter, pmc_event_data without it,
+// kernel_dispatch_data with the pipe id) and the records that only API v2 has (blob, GPU
+// PC sample, disassembly). Each test reads the file back with plain SQLite.
 
 #include "profiler-hub/cpp/writer/writer_v1.hpp"
 #include "profiler-hub/cpp/writer/writer_v2.hpp"
@@ -12,6 +13,8 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
+#include <array>
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -118,10 +121,10 @@ region_data_t
 make_region(const std::string& name, std::optional<size_t> parent_event_id = std::nullopt)
 {
     region_data_t region;
-    region.name            = name;
-    region.start_timestamp = 1000;
-    region.end_timestamp   = 2000;
-    region.event           = event_data_t{};
+    region.name                   = name;
+    region.start_timestamp        = 1000;
+    region.end_timestamp          = 2000;
+    region.event                  = event_data_t{};
     region.event->parent_event_id = parent_event_id;
     return region;
 }
@@ -159,9 +162,8 @@ TEST_F(api_v2_flat_test, writer_type_names_the_structs)
 
 // The checks are in templates, so a deleted overload is a failed check, not an error.
 template <typename Writer, typename Data>
-concept takes_region = requires(Writer& w, Data d, trace_environment_t e) {
-    w.insert_region_data(d, e);
-};
+concept takes_region =
+    requires(Writer& w, Data d, trace_environment_t e) { w.insert_region_data(d, e); };
 
 template <typename Writer, typename Data>
 concept takes_pmc_info = requires(Writer& w, Data d) { w.register_pmc_info(d); };
@@ -189,7 +191,7 @@ TEST_F(api_v2_flat_test, a_region_event_stores_its_parent)
         auto       writer = open_writer();
         const auto scene  = register_scene(*writer);
 
-        writer->insert_region_data(make_region("parent"), scene.env);  // event 0
+        writer->insert_region_data(make_region("parent"), scene.env);    // event 0
         writer->insert_region_data(make_region("child", 0), scene.env);  // event 1
         writer->flush_in_memory_data_to_disk();
     }
@@ -207,7 +209,8 @@ TEST_F(api_v2_flat_test, a_parent_that_was_not_inserted_is_rejected_and_takes_no
         auto       writer = open_writer();
         const auto scene  = register_scene(*writer);
 
-        // No event exists yet, and the event is its own number, so neither can be a parent.
+        // No event exists yet, and the event is its own number, so neither can be a
+        // parent.
         EXPECT_THROW(writer->insert_region_data(make_region("a", 0), scene.env),
                      std::runtime_error);
         EXPECT_THROW(writer->insert_region_data(make_region("b", 5), scene.env),
@@ -243,14 +246,16 @@ TEST_F(api_v2_flat_test, the_location_is_stored_on_the_counter)
 
     // The same name with another location is another counter.
     EXPECT_EQ(query_int("SELECT COUNT(*) FROM " + table("info_pmc")), 2);
-    EXPECT_EQ(query_int("SELECT xcc FROM " + table("info_pmc") + " WHERE instance = 6"), 2);
+    EXPECT_EQ(query_int("SELECT xcc FROM " + table("info_pmc") + " WHERE instance = 6"),
+              2);
     EXPECT_EQ(query_int("SELECT shader_engine FROM " + table("info_pmc") +
                         " WHERE instance = 6"),
               3);
     EXPECT_EQ(query_int("SELECT shader_array FROM " + table("info_pmc") +
                         " WHERE instance = 6"),
               4);
-    EXPECT_EQ(query_int("SELECT wgp FROM " + table("info_pmc") + " WHERE instance = 6"), 5);
+    EXPECT_EQ(query_int("SELECT wgp FROM " + table("info_pmc") + " WHERE instance = 6"),
+              5);
     EXPECT_EQ(query_int("SELECT COUNT(*) FROM " + table("info_pmc") +
                         " WHERE xcc IS NULL AND shader_engine IS NULL AND "
                         "shader_array IS NULL AND wgp IS NULL AND instance IS NULL"),
@@ -280,9 +285,9 @@ TEST_F(api_v2_flat_test, a_counter_with_a_location_gives_an_spm_reading)
         const auto scene  = register_scene(*writer);
 
         pmc_location_t location;
-        location.instance = 1;
-        const auto spm    = make_pmc(scene, location);
-        auto       plain  = make_pmc(scene);
+        location.instance    = 1;
+        const auto spm       = make_pmc(scene, location);
+        auto       plain     = make_pmc(scene);
         plain.unique_id.name = "SQ_WAVES";
         writer->register_pmc_info(spm);
         writer->register_pmc_info(plain);
@@ -315,9 +320,9 @@ TEST_F(api_v2_flat_test, an_unregistered_counter_is_rejected)
 {
     auto       writer = open_writer();
     const auto scene  = register_scene(*writer);
-    EXPECT_THROW(writer->insert_pmc_event_data(make_pmc_event(scene),
-                                               make_pmc(scene).unique_id),
-                 std::exception);
+    EXPECT_THROW(
+        writer->insert_pmc_event_data(make_pmc_event(scene), make_pmc(scene).unique_id),
+        std::exception);
 
     // Registered without a location, so the same counter with a location is not it.
     writer->register_pmc_info(make_pmc(scene));
@@ -336,14 +341,104 @@ TEST_F(api_v2_flat_test, the_writer_checks_the_schema_of_a_storage)
                  std::invalid_argument);
 }
 
-TEST_F(api_v2_flat_test, a_struct_that_is_not_written_yet_throws)
+TEST_F(api_v2_flat_test, every_call_of_the_writer_writes_a_row)
 {
     auto       writer = open_writer();
     const auto scene  = register_scene(*writer);
-    EXPECT_THROW(writer->insert_kernel_dispatch_data(kernel_dispatch_data_t{}, scene.env),
-                 std::logic_error);
-    EXPECT_THROW(writer->insert_memory_copy_data(memory_copy_data_t{}, scene.env),
-                 std::logic_error);
+
+    stream_info_t stream;
+    stream.stream_id  = 40;
+    stream.node_id    = 1;
+    stream.process_id = 100;
+    writer->register_stream_info(stream);
+
+    queue_info_t queue;
+    queue.queue_id   = 30;
+    queue.node_id    = 1;
+    queue.process_id = 100;
+    writer->register_queue_info(queue);
+
+    code_object_info_t code_object;
+    code_object.id           = 10;
+    code_object.uri          = "file:///kernel.co";
+    code_object.storage_type = "FILE";
+    code_object.node_id      = 1;
+    code_object.process_id   = 100;
+    code_object.agent_id     = scene.agent.unique_id;
+    writer->register_code_object_info(code_object);
+
+    kernel_symbol_info_t symbol;
+    symbol.id           = 20;
+    symbol.name         = "_Z6kernelv";
+    symbol.display_name = "kernel()";
+    symbol.node_id      = 1;
+    symbol.process_id   = 100;
+    symbol.code_obj_id  = code_object.id;
+    writer->register_kernel_symbol_info(symbol);
+
+    auto env      = scene.env;
+    env.stream_id = stream.stream_id;
+    env.queue_id  = queue.queue_id;
+
+    kernel_dispatch_data_t dispatch;
+    dispatch.kernel_symbol_id = symbol.id;
+    dispatch.code_object_id   = code_object.id;
+    dispatch.pipe_id          = 2;
+    writer->insert_kernel_dispatch_data(dispatch, env);
+
+    memory_copy_data_t copy;
+    copy.name = "copy";
+    writer->insert_memory_copy_data(copy, env);
+
+    memory_alloc_data_t alloc;
+    alloc.type  = "ALLOC";
+    alloc.level = "REAL";
+    writer->insert_memory_alloc_data(alloc, env);
+
+    writer->insert_graph_launch_data(graph_launch_data_t{}, env);
+
+    hip_event_data_t hip_event;
+    hip_event.name = "hipEventRecord";
+    writer->insert_hip_event_data(hip_event, env);
+
+    blob_schema_info_t blob_schema;
+    blob_schema.id           = 5;
+    blob_schema.node_id      = 1;
+    blob_schema.process_id   = 100;
+    blob_schema.name         = "layout";
+    blob_schema.source_table = "rocpd_pmc_event";
+    writer->register_blob_schema_info(blob_schema);
+
+    blob_field_info_t blob_field;
+    blob_field.schema_id = blob_schema.id;
+    blob_field.name      = "value";
+    blob_field.data_type = "double";
+    writer->register_blob_field_info(blob_field);
+
+    const std::array<std::byte, 2> bytes = { std::byte{ 1 }, std::byte{ 2 } };
+    blob_event_data_t              blob;
+    blob.schema_id = blob_schema.id;
+    blob.blob      = bytes;
+    writer->insert_blob_event_data(blob, env);
+
+    writer->insert_gpu_pc_sample_data(gpu_pc_sample_data_t{}, env);
+    writer->insert_disassembly_data(disassembly_data_t{}, env);
+    writer->flush_in_memory_data_to_disk();
+
+    for(const char* name : { "kernel_dispatch",
+                             "memory_copy",
+                             "memory_allocate",
+                             "graph_launch",
+                             "hip_event",
+                             "info_blob_schema",
+                             "info_blob_field",
+                             "blob_event",
+                             "gpu_pc_sample",
+                             "disassembly_data" })
+    {
+        EXPECT_EQ(query_int("SELECT COUNT(*) FROM " + table(name)), 1) << name;
+    }
+    EXPECT_EQ(query_int("SELECT pipe_id FROM " + table("kernel_dispatch")), 2);
 }
 
 }  // namespace

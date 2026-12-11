@@ -45,7 +45,7 @@ The views `counters_collection`, `pmc_events` and `spm_counters` join a counter 
 | `dispatch_id` and `event` together | `std::invalid_argument` |
 | No `dispatch_id` | As before: the reading has an event of its own. |
 
-Tests: `tests/writer/api_v1/api_v1_counter_collection_test.cpp`. API v2 has no `dispatch_id` yet, and its writer does not write kernel dispatches.
+Tests: `tests/writer/api_v1/api_v1_counter_collection_test.cpp`. The reading of API v2 has no `dispatch_id` yet, so its kernel dispatch does not keep the event for a reading to find.
 
 ### Requirements found by break tests (R5 to R12)
 
@@ -131,7 +131,13 @@ Every id above means the id is set in the environment and refers to a registered
 | `register_pmc_info` | as v1. The location is optional. A location with only `instance` and a location with every dimension are accepted. |
 | `insert_region_data` | as v1. A `parent_event_id` that is not an inserted event throws, and so does the id of the event itself. A parent that was inserted is accepted. |
 | `insert_pmc_event_data` | as v1. A counter at a location that was not registered throws. A counter with a location needs an event. A `parent_event_id` that is not an inserted event throws. |
-| `insert_kernel_dispatch_data`, `insert_memory_copy_data` | not written yet: the call throws `std::logic_error`, with every value. |
+| `insert_kernel_dispatch_data` | as v1. `pipe_id` is optional: `-1` (the default) means unknown, and `0` is a pipe. |
+| `insert_memory_copy_data`, `insert_memory_alloc_data`, `insert_graph_launch_data`, `insert_hip_event_data` | as v1 |
+| `register_blob_schema_info` | registered node and process; a non-empty `name` and `source_table`; `byte_order` `little` or `big` when set; an `id` that fits a row id (up to `INT64_MAX`). A layout registered again is left as it is. |
+| `register_blob_field_info` | a registered blob layout (`schema_id`); a non-empty `name` and `data_type` |
+| `insert_blob_event_data` | node and process, a registered blob layout; a `parent_event_id` that is an inserted event. The thread, agent, queue and stream are optional, and so are the bytes (an empty blob is stored as an empty BLOB, not NULL). |
+| `insert_gpu_pc_sample_data` | node and process; registered thread and agent when set; a `parent_event_id` that is an inserted event. `code_object_id` has no foreign key (`0` means unknown), so it is stored as given. |
+| `insert_disassembly_data` | node and process. A program counter (`code_object_id` and `code_object_offset`) that was written before is left as it is, as the schema asks. |
 
 #### Also observed (no test yet)
 
@@ -199,8 +205,8 @@ Not measured yet: the single-thread cases at 10 000 000 records, any case throug
 | 1 | Requirements | R1 to R13 in this document | done |
 | 2 | Proof of concept | build the shared core and API v1 on a branch, benchmark against develop with the same program; exit criterion: R13 | done (Benchmark above) |
 | 3 | Implement API v1 in the new design | `include/cpp/writer/writer_v1.hpp`, `api_v1.hpp`; `source/writer_impl/v1/`, `statements/v1/`, `statements/shared/`; storage-pointer creation; `rocprofiler-systems` moved to `api::v1` | done; `rocprofiler-systems` is not built against it |
-| 4 | Implement API v2 | `writer_v2.hpp`, `api_v2.hpp`; `source/writer_impl/v2/`, `statements/v2/`; region, PMC info, PMC event, parent event, counter location | partly: kernel dispatch and memory copy throw `std::logic_error`; memory alloc, graph launch and HIP event have no v2 call |
-| 5 | Add tests | schema tests per version, mandatory-value tests, break tests, `tests/writer/users/` (run-time errors and compile-error snippets), `api_flat_versions_test.cpp`; `ctest -j1`: 1008 pass | partly: the break tests of R5 to R12 are `DISABLED_` until the writer meets them; snippets 01 and 02 are not run (R4) |
+| 4 | Implement API v2 | `writer_v2.hpp`, `api_v2.hpp`; `source/writer_impl/v2/`, `statements/v2/`; every record of schema 3.1.1: region, PMC info, PMC event, parent event, counter location, kernel dispatch with `pipe_id`, memory copy, memory alloc, graph launch, HIP event, blob schema, blob field, blob event, GPU PC sample, disassembly | done |
+| 5 | Add tests | schema tests per version, mandatory-value tests, break tests, `tests/writer/users/` (run-time errors and compile-error snippets), `api_flat_versions_test.cpp`; `ctest -j1`: 1143 pass | partly: the break tests of R5 to R12 are `DISABLED_` until the writer meets them; snippets 01 and 02 are not run (R4) |
 | 6 | Update documents | `versioned-writer-design.md`, this document, `architecture-profiler-hub.md`, `optiq-integration/source-layout.md`, `graphs/writer_architecture.dot` | partly: PNG graphs are not regenerated; `CHANGELOG.md` has no entry |
 | 7 | Review and merge | the branch is pushed to origin (head `9ea4fac70eb`); split into reviewable pull requests; CI on every platform | open |
 

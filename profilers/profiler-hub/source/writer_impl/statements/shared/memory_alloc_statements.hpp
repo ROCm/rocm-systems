@@ -1,12 +1,12 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// The memory allocation row of API v1.
+// The memory allocation row, the same in schema 3.0.4 and 3.1.1.
 #pragma once
 
 #include "writer_impl/statements/shared/statement_builder.hpp"
 
-namespace profiler_hub::writers::statements::v1
+namespace profiler_hub::writers::statements
 {
 
 template <typename Backend>
@@ -70,4 +70,4 @@ private:
 
 using memory_alloc_statements_t = memory_alloc_statements<data_storage::sqlite_backend>;
 
-}  // namespace profiler_hub::writers::statements::v1
+}  // namespace profiler_hub::writers::statements

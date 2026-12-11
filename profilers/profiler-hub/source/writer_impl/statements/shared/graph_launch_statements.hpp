@@ -1,12 +1,12 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// The graph launch row of API v1 (schema 3.0.2 and newer).
+// The graph launch row, the same from schema 3.0.2 to 3.1.1.
 #pragma once
 
 #include "writer_impl/statements/shared/statement_builder.hpp"
 
-namespace profiler_hub::writers::statements::v1
+namespace profiler_hub::writers::statements
 {
 
 template <typename Backend>
@@ -64,4 +64,4 @@ private:
 
 using graph_launch_statements_t = graph_launch_statements<data_storage::sqlite_backend>;
 
-}  // namespace profiler_hub::writers::statements::v1
+}  // namespace profiler_hub::writers::statements
