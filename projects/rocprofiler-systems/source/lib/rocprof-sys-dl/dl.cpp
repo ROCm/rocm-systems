@@ -1195,14 +1195,14 @@ extern "C"
                 void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
                 if(handle)
                 {
-                    using configure_func_t  = void* (*)(unsigned int, void*, unsigned int, void*, void*);
+                    using configure_func_t  =
+                        void* (*)(unsigned int, void*, unsigned int, void*, void*);
                     using force_configure_t = int (*)(configure_func_t);
-                    auto* configure    = reinterpret_cast<configure_func_t>(
+                    auto* configure         = reinterpret_cast<configure_func_t>(
                         dlsym(handle, "rocprofiler_configure"));
                     auto* force_config = reinterpret_cast<force_configure_t>(
                         dlsym(handle, "rocprofiler_force_configure"));
-                    if(force_config && configure)
-                        force_config(configure);
+                    if(force_config && configure) force_config(configure);
                     dlclose(handle);
                 }
             }
@@ -1211,7 +1211,6 @@ extern "C"
                                     runtime_version);
     }
 #endif
-
 }
 
 namespace rocprofsys::dl
