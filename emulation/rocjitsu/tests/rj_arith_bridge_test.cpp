@@ -6907,9 +6907,23 @@ TEST(ArithBridgeTest, FloatCmpxWritesSelectedExecLanes) {
 
 // MI300X (gfx942) fp_status captures and the MI300A probe: legacy MIN/MAX return the first of
 // two NaNs while MODE.IEEE is clear and quiet a signaling B when it is set; MED3 orders -0
-// below +0, follows the binary first-NaN rule for three NaNs, and V_MED3_F16 keeps D[31:16].
+// below +0, MIN3/MAX3/MED3 follow the binary first-NaN rule for three NaNs, and the F16
+// MIN3/MAX3/MED3 forms keep D[31:16].
 TEST(ArithBridgeTest, Cdna3LegacySelectionMatchesMi300x) {
-  enum { MinF32, MaxF32, MinF16, MaxF16, MinF64, MaxF64, Med3F32, Med3F16 };
+  enum {
+    MinF32,
+    MaxF32,
+    MinF16,
+    MaxF16,
+    MinF64,
+    MaxF64,
+    Med3F32,
+    Med3F16,
+    Min3F32,
+    Max3F32,
+    Min3F16,
+    Max3F16
+  };
   struct Case {
     int op;
     uint64_t a, b, c, d, ieee_clear, ieee_set;
@@ -6936,6 +6950,24 @@ TEST(ArithBridgeTest, Cdna3LegacySelectionMatchesMi300x) {
       {Med3F16, 0xabcd7e01, 0xabcd7e02, 0xabcd7e03, 0xdeadbeef, 0xdead7e01, 0xdead7e01},
       {Med3F16, 0xabcd7e03, 0xabcd7e02, 0xabcd7e01, 0xdeadbeef, 0xdead7e03, 0xdead7e03},
       {Med3F16, 0xabcd7c01, 0xabcd7c02, 0xabcd7c03, 0xdeadbeef, 0xdead7c01, 0xdead7e03},
+      // MI300A MIN3/MAX3 (MI350X returns the same bits): the first NaN at IEEE=0; at IEEE=1
+      // the chain quiets signaling NaNs, and a quieted sNaN loses to a number.
+      {Min3F32, 0x7fc00001, 0x7fc00002, 0x7fc00003, 0xdeadbeef, 0x7fc00001, 0x7fc00001},
+      {Min3F32, 0x7fc00002, 0x7fc00001, 0x7fc00003, 0xdeadbeef, 0x7fc00002, 0x7fc00002},
+      {Min3F32, 0x7fc00003, 0x7fc00002, 0x7fc00001, 0xdeadbeef, 0x7fc00003, 0x7fc00003},
+      {Min3F32, 0x7fc00002, 0x7fc00003, 0x7f800001, 0xdeadbeef, 0x7fc00002, 0x7fc00001},
+      {Min3F32, 0x7f800001, 0x7f800002, 0x7f800003, 0xdeadbeef, 0x7f800001, 0x7fc00003},
+      {Min3F32, 0x7f800001, 0x3f800000, 0x40000000, 0xdeadbeef, 0x3f800000, 0x40000000},
+      {Max3F32, 0x7fc00001, 0x7fc00002, 0x7fc00003, 0xdeadbeef, 0x7fc00001, 0x7fc00001},
+      {Max3F32, 0x7fc00003, 0x7fc00002, 0x7fc00001, 0xdeadbeef, 0x7fc00003, 0x7fc00003},
+      {Max3F32, 0x7f800001, 0x7fc00002, 0x7fc00003, 0xdeadbeef, 0x7f800001, 0x7fc00001},
+      {Max3F32, 0x7f800001, 0x7f800002, 0x7f800003, 0xdeadbeef, 0x7f800001, 0x7fc00003},
+      {Min3F16, 0xabcd7e01, 0xabcd7e02, 0xabcd7e03, 0xdeadbeef, 0xdead7e01, 0xdead7e01},
+      {Min3F16, 0xabcd7e03, 0xabcd7e02, 0xabcd7e01, 0xdeadbeef, 0xdead7e03, 0xdead7e03},
+      {Min3F16, 0xabcd7e02, 0xabcd7e03, 0xabcd7c01, 0xdeadbeef, 0xdead7e02, 0xdead7e01},
+      {Min3F16, 0xabcd7c01, 0xabcd3c00, 0xabcd4000, 0xdeadbeef, 0xdead3c00, 0xdead4000},
+      {Max3F16, 0xabcd7e02, 0xabcd7e01, 0xabcd7e03, 0xdeadbeef, 0xdead7e02, 0xdead7e02},
+      {Max3F16, 0xabcd7c01, 0xabcd7c02, 0xabcd7c03, 0xdeadbeef, 0xdead7c01, 0xdead7e03},
   };
   for (auto semantics :
        {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict}) {
@@ -6972,9 +7004,13 @@ TEST(ArithBridgeTest, Cdna3LegacySelectionMatchesMi300x) {
           append(cdna3::build_vop3(test.op == MinF64 ? cdna3::kVMinF64Vop3 : cdna3::kVMaxF64Vop3,
                                    {.vdst = 6, .src0 = 256, .src1 = 258}));
           break;
-        default:
-          append(cdna3::build_vop3(test.op == Med3F32 ? cdna3::kVMed3F32Vop3 : cdna3::kVMed3F16Vop3,
+        default: {
+          constexpr uint16_t ternary[] = {cdna3::kVMed3F32Vop3, cdna3::kVMed3F16Vop3,
+                                          cdna3::kVMin3F32Vop3, cdna3::kVMax3F32Vop3,
+                                          cdna3::kVMin3F16Vop3, cdna3::kVMax3F16Vop3};
+          append(cdna3::build_vop3(ternary[test.op - Med3F32],
                                    {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}));
+        }
         }
         auto instruction = fixture.decoder->decode_window(encoded);
         ASSERT_TRUE(instruction.succeeded());

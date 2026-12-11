@@ -3127,10 +3127,10 @@ int rj_arith_v_max_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts);
 
-// Inherited CDNA ternary selection (_gfx942; gfx942 MIN3/MAX3) uses second-NaN priority and
-// equates signed zeros when MED3 matches the largest source. CDNA4, and gfx942 MED3, call
-// _gfx950, which uses first-NaN priority and orders -0.0 < +0.0 in MED3, calibrated against
-// MI350X captures. Other controls follow the binary selections.
+// Inherited CDNA ternary selection (_gfx942; gfx908 and gfx90a) uses second-NaN priority and
+// equates signed zeros when MED3 matches the largest source. CDNA3 and CDNA4 call _gfx950,
+// which uses first-NaN priority and orders -0.0 < +0.0 in MED3, calibrated against MI300A and
+// MI350X. Other controls follow the binary selections.
 int rj_arith_v_min3_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,

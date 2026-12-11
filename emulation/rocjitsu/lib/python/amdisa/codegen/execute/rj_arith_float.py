@@ -543,8 +543,9 @@ CDNA_TERNARY_SELECTION = {
 }
 
 # MI300X (CDNA3) legacy selection matches MI350X: first of two NaNs at IEEE=0, -0
-# ordered below +0 in MED3, and V_MED3_F16 keeps D[31:16]. These call the _gfx950 entries.
-CDNA3_GFX950_SELECTION = {'V_MIN_F16', 'V_MAX_F16', 'V_MED3_F16', 'V_MED3_F32'}
+# ordered below +0 in MED3, and the F16 MIN3/MAX3/MED3 forms keep D[31:16] (MI300A).
+# These call the _gfx950 entries.
+CDNA3_GFX950_SELECTION = {'V_MIN_F16', 'V_MAX_F16'} | CDNA_TERNARY_SELECTION
 
 FLOAT_NAMES = (
     CUBE_NAMES
@@ -4412,7 +4413,7 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
         f'  amdgpu::arith::execute_float_ternary{width}(wf, {wave32}, {wave64},',
         '      wf.cu().arithmetic_flags(), modifiers,',
         f'      {dst[0]}, {", ".join(src)}, {str(arch not in ("rdna4", "cdna5")).lower()}'
-        # MI300X V_MED3_F16 preserves D[31:16]; older CDNA half selection clears it.
+        # MI300A F16 MIN3/MAX3/MED3 preserve D[31:16]; older CDNA half selection clears it.
         + (
             ', true'
             if half and arch in ('cdna1', 'cdna2', 'cdna3') and not gfx950_entry

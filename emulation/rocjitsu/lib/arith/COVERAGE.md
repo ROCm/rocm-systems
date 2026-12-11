@@ -276,7 +276,7 @@ gfx942 and gfx950 FP32/FP64 MIN/MAX use the unsuffixed entries, which also selec
 two NaNs; with `IEEE=1` both models return the first signaling NaN, quieted. Those entries accept
 `bit_exact_strict_with_fp_status` and report RDNA status, so gfx942 and gfx950 callers must reject
 that mode before calling them, as the VM does. gfx942 also calls the `_gfx950` F16 MIN/MAX and
-F16/F32 MED3 entries (MI300X), and keeps `_gfx942` for MIN3/MAX3 and packed FP16. gfx950 also
+F16/F32 MIN3/MAX3/MED3 entries (MI300A/X), and keeps `_gfx942` for packed FP16. gfx950 also
 has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16 MINIMUM3/MAXIMUM3
 (`_gfx950`, preserving quieted first-NaN payloads and selected denormals). gfx1250 supports
 numeric and propagating binary/ternary selection, including packed FP16 forms. Loose retains its
