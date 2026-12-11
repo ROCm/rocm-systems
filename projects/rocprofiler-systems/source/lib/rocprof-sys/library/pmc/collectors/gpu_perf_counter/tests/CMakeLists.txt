@@ -4,9 +4,10 @@
 add_library(
     pmc-sdk-pmc-collector-tests
     OBJECT
+    test_collector_workflow.cpp
+    test_derived_expression.cpp
     test_device.cpp
     test_sample.cpp
-    test_collector_workflow.cpp
 )
 
 target_link_libraries(

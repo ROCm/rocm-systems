@@ -43,3 +43,7 @@ target_link_libraries(
             rocprofiler-sdk::rocprofiler-sdk-elf)
 
 add_subdirectory(waitcnt)
+
+if(ROCPROFILER_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()

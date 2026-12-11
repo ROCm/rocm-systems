@@ -6,18 +6,79 @@ The launcher can also expose multiple local gfx1250 GPUs from a matching
 configuration, including `configs/gfx1250_mi455x_kmd_4gpu.json`. QEMU owns the
 guest, while rocjitsu supplies the emulated PCI devices and GPU models.
 
-The repository provides the VFIO-user server and
-`scripts/run-vfio-guest.py`. It does not build or distribute a guest kernel,
-initramfs, AMDGPU package, ROCm runtime, or rocBLAS payload. Those inputs must
-come from one mutually compatible public release or nightly. Record their
-versions and SHA-256 digests when publishing a result.
-The [pod guest payload recipe](../tests/guest/README.md) pins the external
-QEMU, libvfio-user, driver, kernel, and ROCm inputs used by the same-host
-peer/RCCL gates. It also distinguishes the zero-patch final driver module
-from earlier diagnostic patch runs.
-The [four-node VFIO pod controller](../scripts/run-rccl-pod-vfio.py) uses
+A VFIO-enabled installation provides the `rocjitsu` server and the
+`run-vfio-guest.py` launcher in its binary directory. In a source checkout,
+the launcher lives at `scripts/run-vfio-guest.py`.
+Release CI runs the VFIO system CTS from rocjitsu-test-corpus `develop`.
+The corpus actions
+build or restore patched QEMU, the guest kernel and the AMDGPU modules, then pack
+the HIP probe, current RCCL rank binary and pinned guest runtime libraries into
+separate initramfs images. The corpus also publishes qualified guest bundles as
+workflow artifacts. For local runs, follow the
+[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
+The guest discovers IP blocks over PCI. If an older recipe passes
+`--ip-discovery` to `build_images.py`, omit that argument.
+The [four-node VFIO pod controller](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/launchers/rccl_pod_vfio.py) uses
 `configs/gfx1250_mi455x_kmd_4node_2gpu_if.json` to launch the mixed local
 peer and inter-node NET workload described by that recipe.
+
+## Run the system CTS
+
+Rocjitsu's unit suite covers the PCI device model, BAR planning, DMA windows,
+grant lifetimes and reset ordering. The standalone corpus exercises the
+installed server over VFIO-user, runs real guest drivers, and checks RCCL
+workloads. From the rocjitsu source directory, build the simulator and run
+the public transport checks against its installation. To reproduce a CI run,
+set `VFIO_REF` to the commit recorded by **Checkout VFIO system CTS**.
+For a manual workflow run, use the `vfio_corpus_ref` input. Both default
+to corpus `develop`. Keep the resolved `VFIO_COMMIT` for the pod checks.
+
+The standalone CTS requires the GoogleTest CMake package. On Ubuntu, install
+`libgtest-dev`. For a separate GoogleTest installation, add its prefix to
+`CMAKE_PREFIX_PATH`. Rocjitsu does not install its bundled GoogleTest.
+
+```sh
+set -eu
+CORPUS=$(mktemp -d)
+git init "$CORPUS"
+git -C "$CORPUS" fetch --depth=1 https://github.com/ROCm/rocjitsu-test-corpus.git "${VFIO_REF:-develop}"
+VFIO_COMMIT=$(git -C "$CORPUS" rev-parse --verify 'FETCH_HEAD^{commit}')
+git -C "$CORPUS" checkout --detach "$VFIO_COMMIT"
+PREFIX="$PWD/build-vfio/install"
+cmake -S . -B build-vfio -G Ninja -DCMAKE_BUILD_TYPE=Release -DROCJITSU_ENABLE_VFIO=ON
+cmake --build build-vfio
+cmake --install build-vfio --prefix "$PREFIX"
+cmake -S "$CORPUS/corpus/system-cts" -B build-vfio/cts -G Ninja \
+  -DROCJITSU_EXECUTABLE="$PREFIX/bin/rocjitsu"
+cmake --build build-vfio/cts
+ctest --test-dir build-vfio/cts -LE workload --no-tests=error --output-on-failure
+```
+
+The [system CTS guide](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md) describes the full corpus command,
+guest artifact manifest, numerical checks and directed route evidence.
+
+### Measuring VFIO host overhead
+
+Run the same GART transfer on both revisions with a Release build. It exercises
+page-table walks, BAR grant admission, and committed peer reads and writes.
+Count host notifications in the simulator unit executable:
+
+```sh
+strace -f -qq -yy -e trace=write -o /tmp/vfio-writes.log \
+  build-vfio/tests/vfio_host_unit_tests \
+  --gtest_filter=VfioTargetGrants.Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks \
+  --gtest_repeat=3
+rg -c 'anon_inode:\[eventfd\]' /tmp/vfio-writes.log
+```
+
+An idle server needs no quiesce wake on peer completion. A server draining
+a grant must wake when the final permit leaves. Check both conditions with
+`VfioQuiesceWake.SignalsOnlyWhileAHostIsWaitingForPermits` and the held-effect
+reset, UNMAP, and detach cases. Compare CPU time and wall time separately
+for transport-only, guest boot, and guest payload phases. Record the QEMU
+accelerator, payload sizes, active ranks, directed bytes, CPU affinity, and
+logging flags with each comparison. Eventfd write counts and simulated link
+ticks measure different things.
 
 ## Standard peer BAR transport
 
@@ -155,6 +216,19 @@ The build also produces the profile-specific IP-discovery generator at:
 ```text
 build-vfio/tools/rj-ip-discovery/rj-ip-discovery
 ```
+
+To check the built server without a guest, let `scripts/bench-vfio-user.py`
+bring the device up as a driver would and verify the output of one short
+dispatch of each of its compute kernels:
+
+```bash
+python3 scripts/bench-vfio-user.py --verify-only \
+  --rocjitsu build-vfio/tools/rocjitsu/rocjitsu
+```
+
+See
+[Benchmark the VFIO-user server](benchmarking.md#benchmark-the-vfio-user-server)
+for its timed mode and the toolchain it needs.
 
 If reconfiguration reports `Failed to unstash changes`, cached dependency
 sources may contain changes from an earlier build. Leave the old dependency
@@ -317,6 +391,21 @@ python3 scripts/run-vfio-guest.py \
   --reject-log 'guest: FATAL:'
 ```
 
+To run this example without a checkout, set `PREFIX` to the absolute path of
+your VFIO-enabled installation. With the default install layout, invoke
+`"$PREFIX/bin/run-vfio-guest.py"` with `--rocjitsu "$PREFIX/bin/rocjitsu"` and
+`--config "$PREFIX/share/rocjitsu/configs/gfx1250_mi455x.json"`. Keep the other
+arguments above. The launcher resolves relative paths from the working
+directory and does not search `PATH` for the server.
+
+The server runs one engine thread. Presenting one function, as here, it gives
+the GPU the CPU dispatch width the config resolves to, up to the compute-unit
+count of its widest command processor. Set
+`cpu_dispatch_threads: 1` in the config for serial dispatch. A server
+presenting several functions dispatches serially on every GPU whatever the
+config asks for. See
+[Simulation threading](configuration.md#simulation-threading).
+
 The 1 GiB VRAM limit leaves enough guest VRAM for ROCr to provision queue
 scratch at the device's advertised occupancy. A smaller limit can be adequate
 for scratch-free kernels but may make a private-segment dispatch wait
@@ -413,7 +502,9 @@ server and waits for one readiness signal, then checks that every requested
 socket exists before starting QEMU. For multiple GPUs, QEMU receives one
 `vfio-user-pci` device per socket on `pcie.0` at slots `0x4`, `0x5`, and so
 on, with IDs `rocjitsu-gpu-0`, `rocjitsu-gpu-1`, and so on. The single-GPU
-QEMU device arguments remain unchanged.
+QEMU device arguments remain unchanged. A server presenting more than one
+function dispatches serially on every GPU: the width `cpu_dispatch_threads` or
+`thread_allocations` resolves to is applied only to a server presenting one.
 
 The existing GEMM qualification contract covers one GPU. A multi-GPU launch
 does not by itself establish guest PCI enumeration, peer DMA, RCCL operation,
@@ -454,6 +545,18 @@ default to off. The VFIO DMA backend completes aligned 32-bit and 64-bit
 atomics on mapped guest RAM; the launcher enables those PCIe bits only with
 `--p2v-atomic-root`. The peer GPU endpoint continues to advertise no AtomicOp
 completion, and the server rejects atomics aimed at a peer BAR grant.
+
+`qemu-10.1-vfio-user-pending-interrupts.patch` combines the server's
+MSI-X pending bits with QEMU's local pending bits. After the server signals
+the eventfd, only QEMU knows whether guest masking deferred delivery.
+The stock VFIO-user handler forwards the read to the server and misses
+that local bit. Run the corpus `GuestRecovery` case to check that the
+interrupt is pending while masked and delivered after unmask. On corpus
+revisions where this check is optional, pass `--require-msix-pba` to
+`run_workload.py GuestRecovery`. Submit the correction and guest
+evidence to the VFIO-user maintainers on `qemu-devel` before updating
+the QEMU pin. Track review in the corpus driver coverage report and drop
+the patch when the upstream handler passes the same check.
 
 These QEMU fixes do not change the VFIO-user protocol. Standard
 descriptorless peer BAR DMA maps carry no owner trailer or socket ordinal;
@@ -598,9 +701,8 @@ when `NCCL_SHM_DISABLE=1`; creating it in the staging root before the
 `devtmpfs` mount is insufficient.
 
 The `hip_rccl_gfx1250_test` rank binary supports a two-guest TCP bootstrap.
-Build it with
-`cmake --build build-vfio --target hip_rccl_gfx1250_test_target`, then
-package it with matched `librccl`, its transitive ELF dependencies, and the
+Build it using the [standalone corpus RCCL recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
+Package the rank with matched `librccl`, its transitive ELF dependencies, and the
 gfx1250 RCCL code object. Rank 0 uses `--rank=0 --world-size=2` and
 `--bootstrap-listen=GUEST_IP:PORT`; rank 1 uses `--rank=1 --world-size=2` and
 `--bootstrap-connect=RANK0_GUEST_IP:PORT`. Generate a fresh 128-bit
