@@ -210,7 +210,6 @@ class OmniAnalyze_Base:
             sysinfo_path = path_info[0]
             if sysinfo_path:
                 w.sys_info = pd.read_csv(f"{sysinfo_path}/sysinfo.csv")
-                # Validate roofline CSV before loading
                 is_valid, error_msg = validate_roofline_csv(sysinfo_path)
 
                 if is_valid:

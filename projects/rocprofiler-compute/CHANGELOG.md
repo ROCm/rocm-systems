@@ -61,9 +61,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
   * Units, table titles and the Memory Chart heading no longer name a normalization unit.
 
 * Removed the options deprecated in ROCm 10.3:
-  * `--list-blocks` and `--list-available-metrics`. Use `--list-metrics` instead. `--list-metrics` lists the L2 Cache (per Channel) tables without their per-channel metrics.
-  * `--roof-only`, `--bench-only`, and `--device`. Use `--roofline`, `--roofline-bench-only`, and `--roofline-device` instead.
-  * `--no-roof`. To skip roofline, select blocks with `-b` or `--set` that do not include block 4.
+  * Use `--list-metrics` instead of `--list-blocks` and `--list-available-metrics`. `--list-metrics` does not list the per-channel metrics of the L2 Cache (per Channel) block.
+  * Use `--roofline`, `--roofline-bench-only` and `--roofline-device` instead of `--roof-only`, `--bench-only` and `--device`.
+  * Use `-b` without block 4, or `--set`, instead of `--no-roof`. Both skip roofline.
 
 ### Optimized
 
