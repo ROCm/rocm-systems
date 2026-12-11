@@ -135,6 +135,30 @@ class ApiSummaryTest(unittest.TestCase):
             {"amdsmi_set_gpu_memory_partition": 2, "amdsmi_get_gpu_memory_partition": 0},
         )
 
+    def test_support_follows_the_status_after_each_marker(self):
+        log = [
+            # NOT_SUPPORTED first, SUCCESS later: supported from the SUCCESS on
+            "\t### amdsmi_get_npm_info(node=0):",
+            "\tAMDSMI API Returned  2, AMDSMI_STATUS_NOT_SUPPORTED",
+            "\t### amdsmi_get_npm_info(node=1):",
+            "\tAMDSMI API Returned  0, AMDSMI_STATUS_SUCCESS",
+            # an error that is not "not supported" does not count as supported
+            "\t### amdsmi_get_ampp_fields(gpu=0):",
+            "\tAMDSMI API Returned  1, AMDSMI_STATUS_INVAL",
+            # no status line after the marker: counted as supported
+            "\t### amdsmi_get_gpu_memory_partition(gpu=0):",
+            "\tmemory_partition: NPS1",
+        ]
+        _, api_support_map = api_summary.ReadTestingInput({"py_func_test": log})
+        self.assertEqual(
+            api_support_map,
+            {
+                "amdsmi_get_npm_info": 1,
+                "amdsmi_get_ampp_fields": 0,
+                "amdsmi_get_gpu_memory_partition": 1,
+            },
+        )
+
     def test_report_lists_each_api_once(self):
         header = self.out / "amdsmi.h"
         header.write_text(SYNTHETIC_HEADER)
