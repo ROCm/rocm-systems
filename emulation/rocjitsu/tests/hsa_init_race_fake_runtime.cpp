@@ -15,8 +15,15 @@
 /// the runtime without holding a reference: in hsa_init() before it takes the
 /// lock, or in hsa_system_get_info() between reading the pointer and reading
 /// the object. The hook can release another thread's last reference there.
+///
+/// The runtime also exports hsa_amd_register_system_event_handler(). An ASan
+/// runtime with HSA support intercepts hsa_init(). After a successful call, it
+/// registers an event handler through the definition it looked up at startup,
+/// without checking that the lookup found one. If the runtime lacked it, that
+/// call would jump to address 0.
 
 #include <hsa/hsa.h>
+#include <hsa/hsa_ext_amd.h>
 
 #include <atomic>
 #include <cstdint>
@@ -96,6 +103,13 @@ FAKE_HSA_EXPORT hsa_status_t hsa_shut_down() {
     free_runtime(runtime);
   }
   return HSA_STATUS_SUCCESS;
+}
+
+FAKE_HSA_EXPORT hsa_status_t hsa_amd_register_system_event_handler(
+    hsa_amd_system_event_callback_t /*callback*/, void * /*data*/) {
+  const std::lock_guard<std::mutex> lock(bootstrap_lock);
+  return runtime_singleton.load() != nullptr ? HSA_STATUS_SUCCESS
+                                             : HSA_STATUS_ERROR_NOT_INITIALIZED;
 }
 
 FAKE_HSA_EXPORT hsa_status_t hsa_system_get_info(hsa_system_info_t attribute, void *value) {
