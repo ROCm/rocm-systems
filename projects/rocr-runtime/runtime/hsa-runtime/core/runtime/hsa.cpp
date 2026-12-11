@@ -291,7 +291,9 @@ hsa_status_t hsa_system_major_extension_supported(uint16_t extension, uint16_t v
   }
 
   if ((extension == HSA_EXTENSION_AMD_LOADER) && (version_major == 1)) {
-    *version_minor = 0;
+    // Matches the sized hsa_ven_amd_loader_1_04_pfn_t table returned by
+    // hsa_system_get_major_extension_table.
+    *version_minor = 4;
     *result = true;
     return HSA_STATUS_SUCCESS;
   }
