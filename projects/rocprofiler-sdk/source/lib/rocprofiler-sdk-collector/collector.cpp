@@ -352,7 +352,7 @@ rocprofiler_collector_destroy(rocprofiler_collector_t collector)
     if(!state) return ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_ARGUMENT;
 
     auto status = collector::destroy_trace_session(&state->session);
-    collector::stop_session_daemon(&state->daemon);
+    collector::stop_session_daemon(&state->daemon, status == ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
     collector::restore_lttng_home(state);
     collector::get_active().reset();
     return status;

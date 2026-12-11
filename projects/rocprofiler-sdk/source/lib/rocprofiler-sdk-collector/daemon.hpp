@@ -77,8 +77,11 @@ start_session_daemon(const lttng_tools& tools,
                      const std::string& log_path,
                      session_daemon*    daemon);
 
-// Stop the daemon (SIGTERM, then SIGKILL after a timeout) and remove its LTTNG_HOME.
+// Stop the daemon and remove its LTTNG_HOME. With trace_complete (tracing was stopped, so
+// the trace is on disk), SIGKILL: the daemon's orderly shutdown takes about 0.6 s and
+// keeps nothing the collector needs; the consumer daemon exits with it. Otherwise SIGTERM,
+// then SIGKILL after a timeout.
 void
-stop_session_daemon(session_daemon* daemon);
+stop_session_daemon(session_daemon* daemon, bool trace_complete = false);
 }  // namespace collector
 }  // namespace rocprofiler

@@ -285,11 +285,11 @@ start_session_daemon(const lttng_tools& tools,
 }
 
 void
-stop_session_daemon(session_daemon* daemon)
+stop_session_daemon(session_daemon* daemon, bool trace_complete)
 {
     if(daemon->pid > 0)
     {
-        ::kill(daemon->pid, SIGTERM);
+        ::kill(daemon->pid, trace_complete ? SIGKILL : SIGTERM);
         if(!wait_for_exit(daemon->pid, daemon_stop_timeout))
         {
             ROCP_WARNING << "[rocprofiler-sdk-collector] lttng-sessiond did not exit; killing it";
