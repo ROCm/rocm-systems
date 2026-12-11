@@ -80,9 +80,6 @@ public:
         return true;
     }
 
-    /// Forgets the remembered listing; the next scan reports every thread as started.
-    void reset() noexcept { m_known.clear(); }
-
 private:
     using known_threads = std::map<pid_type, std::optional<std::uint64_t>>;
 

@@ -154,29 +154,6 @@ TEST(thread_watcher, failed_listing_returns_false_and_keeps_state)
     EXPECT_TRUE(watcher.scan(observer));
 }
 
-TEST(thread_watcher, reset_makes_next_scan_the_first)
-{
-    posix_mock_session               posix;
-    thread_watcher<mock_posix>       watcher;
-    StrictMock<mock_thread_observer> observer;
-
-    expect_listing(posix.api, { { .tid = k_tid_a, .start_ticks = k_ticks_a } });
-    {
-        InSequence first;
-        EXPECT_CALL(observer, on_thread_started(entry_is(k_tid_a, ticks_t{ k_ticks_a })));
-        EXPECT_CALL(observer, on_scan_complete(ElementsAre(k_tid_a)));
-    }
-    ASSERT_TRUE(watcher.scan(observer));
-
-    watcher.reset();
-    expect_listing(posix.api, { { .tid = k_tid_a, .start_ticks = k_ticks_a } });
-    InSequence order;
-    EXPECT_CALL(observer, on_thread_started(entry_is(k_tid_a, ticks_t{ k_ticks_a })));
-    EXPECT_CALL(observer, on_scan_complete(ElementsAre(k_tid_a)));
-
-    EXPECT_TRUE(watcher.scan(observer));
-}
-
 TEST(thread_watcher, scan_complete_called_once_when_nothing_changed)
 {
     posix_mock_session               posix;
