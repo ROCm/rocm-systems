@@ -52,6 +52,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -78,6 +79,33 @@ boottime_ns()
 }
 
 constexpr auto log_prefix = "[rocprofv3-collector] ";
+
+// Time spent in each phase, printed at the end with ROCPROF_COLLECTOR_TIMINGS=1.
+struct phase_times
+{
+    using clock_type = std::chrono::steady_clock;
+
+    void mark(const char* phase)
+    {
+        auto now = clock_type::now();
+        phases.emplace_back(phase, std::chrono::duration<double, std::milli>(now - last).count());
+        last = now;
+    }
+
+    void print() const
+    {
+        auto total = 0.0;
+        for(const auto& [name, ms] : phases)
+            total += ms;
+        std::fprintf(stderr, "%sphase times:\n", log_prefix);
+        for(const auto& [name, ms] : phases)
+            std::fprintf(stderr, "%s  %-34s %9.1f ms\n", log_prefix, name.c_str(), ms);
+        std::fprintf(stderr, "%s  %-34s %9.1f ms\n", log_prefix, "total", total);
+    }
+
+    clock_type::time_point                      last   = clock_type::now();
+    std::vector<std::pair<std::string, double>> phases = {};
+};
 
 // ------------------------------------------------------------------------------------ //
 //  Running the application
@@ -427,9 +455,12 @@ main(int argc, char** argv)
     // The collector wants a new or empty directory.
     auto output_dir = capture + "/capture";
     auto keep_trace = ::rocprofiler::common::get_env("ROCPROF_COLLECTOR_KEEP_TRACE", false);
+    auto timings    = ::rocprofiler::common::get_env("ROCPROF_COLLECTOR_TIMINGS", false);
+    auto times      = phase_times{};
     auto finish     = [&](int status) {
         if(state.collector.handle != 0)
             check(rocprofiler_collector_destroy(state.collector), "stopping the collector");
+        times.mark("stop daemon, remove capture");
         if(keep_trace)
         {
             std::fprintf(stderr, "%strace kept in %s\n", log_prefix, output_dir.c_str());
@@ -439,6 +470,7 @@ main(int argc, char** argv)
             auto ec = std::error_code{};
             fs::remove_all(capture, ec);
         }
+        if(timings) times.print();
         return status;
     };
 
@@ -448,11 +480,14 @@ main(int argc, char** argv)
     const char* const providers[] = {"rocm_hip", nullptr};
     collector_config.providers    = providers;
 
+    times.mark("setup");
     if(!check(rocprofiler_collector_create(&collector_config, &state.collector),
               "starting the collector"))
         return finish(EXIT_FAILURE);
+    times.mark("start daemon, create session");
     if(!check(rocprofiler_collector_start(state.collector), "starting tracing"))
         return finish(EXIT_FAILURE);
+    times.mark("start tracing");
 
     install_signal_forwarding();
     // The launched application's lifetime, on the records' clock (CLOCK_BOOTTIME).
@@ -466,11 +501,15 @@ main(int argc, char** argv)
           "waiting for the application");
     target_pid.store(0);
     auto exit_ns = boottime_ns();
+    times.mark("application");
     check(rocprofiler_collector_stop(state.collector), "stopping tracing");
+    times.mark("stop tracing (flush buffers)");
 
     // One set of output files per traced process, as the in-process tool writes.
     // One read of the trace for every process.
-    if(read_records(&state, collect_records))
+    auto have_records = read_records(&state, collect_records);
+    times.mark("read trace (decode, join, records)");
+    if(have_records)
     {
         if(state.pids.empty())
             std::fprintf(stderr,
@@ -516,6 +555,7 @@ main(int argc, char** argv)
             write_outputs(cfg, metadata);
         }
         tool::reset_output_process();
+        times.mark("write outputs");
     }
 
     return finish(exit_status);
