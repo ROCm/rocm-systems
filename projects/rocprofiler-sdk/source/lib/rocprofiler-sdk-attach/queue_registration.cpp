@@ -293,7 +293,8 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
                          ? registration->hsa_amd_queue_cu_set_mask_fn(
                                new_queue, compute_params.cu_mask_count, compute_params.cu_mask)
                          : HSA_STATUS_ERROR_NOT_INITIALIZED;
-            if(status != HSA_STATUS_SUCCESS && status != HSA_STATUS_CU_MASK_REDUCED)
+            if(status != HSA_STATUS_SUCCESS &&
+               status != static_cast<hsa_status_t>(HSA_STATUS_CU_MASK_REDUCED))
             {
                 destroy_unpublished_queue(registration, new_queue);
                 record_error(status);

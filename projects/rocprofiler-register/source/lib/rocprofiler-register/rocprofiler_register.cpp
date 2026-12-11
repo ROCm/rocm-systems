@@ -1098,7 +1098,7 @@ rocprofiler_register_library_api_table(
         LOG(INFO) << "attach library search directories: "
                   << format_library_candidates(attach_anchors);
 
-        static auto loaded_attach_library =
+        auto loaded_attach_library =
             load_library(get_default_library_candidates<rocprofiler_attach_load_trait>(),
                          rocprofiler_attach_lib_register_entrypoint,
                          attach_anchors);
@@ -1317,8 +1317,7 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
         return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
     }
 
-    static auto prev_tool_lib_path      = std::string{};
-    static auto attachment_tool_handles = std::vector<void*>{};
+    static auto prev_tool_lib_path = std::string{};
 
     if(tool_lib_path == nullptr || std::string_view{ tool_lib_path }.empty())
         return ROCP_REG_INVALID_ARGUMENT;
@@ -1409,7 +1408,7 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
                     dlclose(pending_handle);
                 return ROCP_REG_ROCPROFILER_ERROR;
             }
-            for(auto& [handle, configure_func] : pending_tools)
+            for(const auto& [_, configure_func] : pending_tools)
             {
                 // Identify the requested configure function exactly so another concurrent
                 // force-configured client cannot be claimed by this attachment.
@@ -1421,7 +1420,8 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
                     LOG(ERROR) << "Failed to configure attachment tool " << tool_lib_path;
                     return ROCP_REG_ROCPROFILER_ERROR;
                 }
-                attachment_tool_handles.emplace_back(handle);
+                // Do not dlclose the tool DSO: the SDK retains callbacks and
+                // configuration pointers into it for process lifetime.
             }
         }
     }
