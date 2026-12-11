@@ -19,86 +19,86 @@
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinF16W32, Arithmetic) {
-  rocjitsu::arith::test::check_selection<16, 32, 2>(rj_arith_v_min_f16_w32, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, false, false);
-  });
+  rocjitsu::arith::test::check_selection<16, 32, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_min_f16_w32,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinF16W64, Arithmetic) {
-  rocjitsu::arith::test::check_selection<16, 64, 2>(rj_arith_v_min_f16_w64, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, false, false);
-  });
+  rocjitsu::arith::test::check_selection<16, 64, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_min_f16_w64,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinF32W32, Arithmetic) {
-  rocjitsu::arith::test::check_selection<32, 32, 2>(rj_arith_v_min_f32_w32, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, false, false);
-  });
+  rocjitsu::arith::test::check_selection<32, 32, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_min_f32_w32,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinF32W64, Arithmetic) {
-  rocjitsu::arith::test::check_selection<32, 64, 2>(rj_arith_v_min_f32_w64, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, false, false);
-  });
+  rocjitsu::arith::test::check_selection<32, 64, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_min_f32_w64,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinF64W32, Arithmetic) {
-  rocjitsu::arith::test::check_selection<64, 32, 2>(rj_arith_v_min_f64_w32, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, false, false);
-  });
+  rocjitsu::arith::test::check_selection<64, 32, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_min_f64_w32,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinF64W64, Arithmetic) {
-  rocjitsu::arith::test::check_selection<64, 64, 2>(rj_arith_v_min_f64_w64, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, false, false);
-  });
+  rocjitsu::arith::test::check_selection<64, 64, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_min_f64_w64,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, false, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaxF16W32, Arithmetic) {
-  rocjitsu::arith::test::check_selection<16, 32, 2>(rj_arith_v_max_f16_w32, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, true, false);
-  });
+  rocjitsu::arith::test::check_selection<16, 32, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_max_f16_w32,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaxF16W64, Arithmetic) {
-  rocjitsu::arith::test::check_selection<16, 64, 2>(rj_arith_v_max_f16_w64, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, true, false);
-  });
+  rocjitsu::arith::test::check_selection<16, 64, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_max_f16_w64,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaxF32W32, Arithmetic) {
-  rocjitsu::arith::test::check_selection<32, 32, 2>(rj_arith_v_max_f32_w32, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, true, false);
-  });
+  rocjitsu::arith::test::check_selection<32, 32, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_max_f32_w32,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaxF32W64, Arithmetic) {
-  rocjitsu::arith::test::check_selection<32, 64, 2>(rj_arith_v_max_f32_w64, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, true, false);
-  });
+  rocjitsu::arith::test::check_selection<32, 64, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_max_f32_w64,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaxF64W32, Arithmetic) {
-  rocjitsu::arith::test::check_selection<64, 32, 2>(rj_arith_v_max_f64_w32, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, true, false);
-  });
+  rocjitsu::arith::test::check_selection<64, 32, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_max_f64_w32,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaxF64W64, Arithmetic) {
-  rocjitsu::arith::test::check_selection<64, 64, 2>(rj_arith_v_max_f64_w64, [](double x, double y) {
-    return rocjitsu::arith::test::select_fp(x, y, true, false);
-  });
+  rocjitsu::arith::test::check_selection<64, 64, 2, /*Packed=*/false, /*ReportsOrdinary=*/true>(
+      rj_arith_v_max_f64_w64,
+      [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, false); });
 }
 
 // Guest policy affects numeric-vs-NaN selection, clamping and input flushing,
@@ -366,7 +366,8 @@ TEST(FpSelection, NativeNanSelection) {
 
 namespace {
 // Check literal SDWA scaling results, destination overlap and masked selected-half stores.
-template <int Bits, int Lanes, typename Call> void check_sdwa(Call call, bool maximum) {
+template <int Bits, int Lanes, typename Call>
+void check_sdwa(Call call, bool maximum, bool reports) {
   using namespace rocjitsu::arith::test;
   using Mask = WaveMask<Lanes>;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -387,7 +388,7 @@ template <int Bits, int Lanes, typename Call> void check_sdwa(Call call, bool ma
         const int result = call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v,
                                 actual.v + 1, &status);
         EXPECT_EQ(status, 0x100U);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        if (!reports && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           actual.expect_preserved(input, 0, 0);
           continue;
@@ -432,14 +433,16 @@ TEST(FpLegacySelection, SdwaOutput) {
        rj_arith_v_max_f32_w64_gfx942, true},
   };
   for (const Case &sample : cases) {
-    check_sdwa<16, 32>(sample.f16_wave32, sample.maximum);
-    check_sdwa<16, 64>(sample.f16_wave64, sample.maximum);
-    check_sdwa<32, 32>(sample.f32_wave32, sample.maximum);
-    check_sdwa<32, 64>(sample.f32_wave64, sample.maximum);
+    const bool reports =
+        sample.f32_wave32 == rj_arith_v_min_f32_w32 || sample.f32_wave32 == rj_arith_v_max_f32_w32;
+    check_sdwa<16, 32>(sample.f16_wave32, sample.maximum, reports);
+    check_sdwa<16, 64>(sample.f16_wave64, sample.maximum, reports);
+    check_sdwa<32, 32>(sample.f32_wave32, sample.maximum, reports);
+    check_sdwa<32, 64>(sample.f32_wave64, sample.maximum, reports);
   }
 }
 
-// Selected inherited SDWA rounding witnesses exercise the public API on every CPU path.
+// GFX10 MIN SDWA, MODE=0x110..113: effective scaling flushes tiny results and preserves sNaNs.
 TEST(FpLegacySelection, SdwaRounding) {
   using namespace rocjitsu::arith::test;
   struct Case {
@@ -448,14 +451,14 @@ TEST(FpLegacySelection, SdwaRounding) {
   constexpr Case cases[] = {
       {0x7f7fffffU, 1, {0x7f800000U, 0x7f800000U, 0x7f7fffffU, 0x7f7fffffU}},
       {0xff7fffffU, 2, {0xff800000U, 0xff7fffffU, 0xff800000U, 0xff7fffffU}},
-      {0x00ffffffU, 3, {0x00800000U, 0x00800000U, 0, 0}},
-      {0x80ffffffU, 3, {0x80800000U, 0, 0x80800000U, 0}},
+      {0x00ffffffU, 3, {0, 0, 0, 0}},
+      {0x80ffffffU, 3, {0x80000000U, 0x80000000U, 0x80000000U, 0x80000000U}},
       {0x00800000U, 3, {0, 0, 0, 0}},
-      {0x00400000U, 1, {0x00800000U, 0x00800000U, 0x00800000U, 0x00800000U}},
+      {0x00400000U, 1, {0, 0, 0, 0}},
       {1, 3, {0, 0, 0, 0}},
       {0x80000000U, 1, {0, 0, 0, 0}},
       {0xff800000U, 3, {0xff800000U, 0xff800000U, 0xff800000U, 0xff800000U}},
-      {0x7f812345U, 1, {0x7fc12345U, 0x7fc12345U, 0x7fc12345U, 0x7fc12345U}},
+      {0x7f812345U, 1, {0x7f812345U, 0x7f812345U, 0x7f812345U, 0x7f812345U}},
       {0x3f800001U, 0, {0x3f800001U, 0x3f800001U, 0x3f800001U, 0x3f800001U}},
   };
   for (uint64_t cpu : supported_cpu_levels()) {

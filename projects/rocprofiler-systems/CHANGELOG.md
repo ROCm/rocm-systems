@@ -8,6 +8,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` printing a warning and profiling with
+  default settings, with exit code 0, when `--preset` named a preset that does not exist
+  or a file that cannot be loaded. The tools now print the error and exit with code 1
+  before the application starts.
 - Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
   `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
   counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`

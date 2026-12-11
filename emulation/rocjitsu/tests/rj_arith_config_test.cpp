@@ -5,12 +5,18 @@
 #include "config_test_util.h"
 #include "embedded_schema.h"
 #include "rj_arith/rj_arith.h"
+#include "rj_array/rj_array.h"
 #include "rocjitsu/config/checkpoint.h"
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/config/effective_config.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/execution_backend.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/vm/virtual_machine.h"
@@ -18,12 +24,29 @@
 #include "test_paths.h"
 #include "util/diagnostic.h"
 
+#include <array>
 #include <gtest/gtest.h>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace {
+thread_local std::optional<uint64_t> expected_copy_cpu;
+thread_local unsigned observed_copies;
+} // namespace
+
+extern "C" decltype(rj_array_copy_u32) __real_rj_array_copy_u32;
+extern "C" void __wrap_rj_array_copy_u32(uint64_t cpu, uint32_t *dst, const uint32_t *src,
+                                         int count, uint32_t mask) {
+  if (expected_copy_cpu) {
+    EXPECT_EQ(cpu, *expected_copy_cpu);
+    ++observed_copies;
+  }
+  __real_rj_array_copy_u32(cpu, dst, src, count, mask);
+}
 
 namespace rocjitsu {
 namespace {
@@ -92,6 +115,67 @@ TEST_F(ArithConfigTest, DefaultsAndTopLevelPolicyReachExecution) {
   cu = configured.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
   EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK,
             RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
+}
+
+TEST_F(ArithConfigTest, HostDispatchIsIndependentForLiveSimulations) {
+  auto source = arithmetic_config(R"({"semantics":"bit_exact_strict"})");
+  config::LoadedConfig automatic, baseline;
+  ASSERT_TRUE(test::load_valid_config_from_string(source, automatic));
+  source.insert(source.find('{') + 1, R"("host_cpu_level":"scalar",)");
+  ASSERT_TRUE(test::load_valid_config_from_string(source, baseline));
+
+  ScopedIsaExecutionBackend backend(&rdna4::execution_backend());
+  const uint64_t native = rj_cpu_init_flags(nullptr);
+  for (auto *simulation : {&baseline, &automatic, &baseline}) {
+    auto *cu = simulation->soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+    const uint64_t expected = simulation == &automatic ? native : RJ_CPU_BASELINE;
+    EXPECT_EQ(cu->host_cpu_flags(), expected);
+    EXPECT_EQ(cu->arithmetic_flags(), expected | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+    cu->limit_arithmetic_cpu_level(RJ_CPU_X86_64_ZEN4);
+    EXPECT_EQ(cu->arithmetic_flags(), rj_arith_limit_cpu_flags(expected, RJ_CPU_X86_64_ZEN4) |
+                                          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+
+    // Exercise the CU's array dispatch after another simulation has been initialized.
+    auto *wave = cu->dispatch_wf(0, 0, 32, 8);
+    ASSERT_NE(wave, nullptr);
+    const uint32_t reg = wave->vgpr_alloc().base;
+    cu->write_vgpr(reg, 3, 0x12345678);
+    cu->write_vgpr(reg + 1, 3, 0xabcdef01);
+    rdna4::Operand vgpr(64, rdna4::OperandType::OPR_VGPR, 0);
+    StagedOperand staged(vgpr, wave->wf_size());
+    staged.set_lane64(3, 0xabcdef0112345678ULL);
+    amdgpu::RegisterAccess regs(*wave);
+    for (const Operand *source : std::array<const Operand *, 2>{&vgpr, &staged}) {
+      uint32_t lo[4]{}, hi[4]{};
+      auto single = regs.read_operand(*source, 0xf);
+      ASSERT_TRUE(single.has_storage());
+      auto pair = regs.read_operand64(*source, 0xf);
+      ASSERT_TRUE(pair.has_storage());
+
+      expected_copy_cpu = expected;
+      observed_copies = 0;
+      single.copy_to(lo, 0, 4);
+      EXPECT_EQ(lo[3], 0x12345678U);
+      EXPECT_EQ(observed_copies, 1u);
+      pair.copy_words_to(lo, hi, 0, 4);
+      expected_copy_cpu.reset();
+      EXPECT_EQ(observed_copies, 3u);
+      EXPECT_EQ(lo[3], 0x12345678U);
+      EXPECT_EQ(hi[3], 0xabcdef01U);
+    }
+    wave->halt();
+  }
+}
+
+TEST_F(ArithConfigTest, RejectsUnknownHostCpuLevel) {
+  for (const auto *name : {"", "zen4", R"(scalar\u0000suffix)"}) {
+    auto source = arithmetic_config("");
+    source.insert(source.find('{') + 1, std::string(R"("host_cpu_level":")") + name + R"(",)");
+    util::StringDiagnostic diagnostic;
+    EXPECT_TRUE(
+        config::load_config_from_string(source, kEmbeddedSchema, diagnostic.emitter()).failed());
+    EXPECT_NE(diagnostic.message().find("host_cpu_level"), std::string::npos);
+  }
 }
 
 TEST_F(ArithConfigTest, EveryModeAndEmptyObjectReachExecution) {
@@ -257,6 +341,7 @@ TEST_F(ArithConfigTest, CheckpointPreservesPerCuPolicyAndCachedFlags) {
 TEST_F(ArithConfigTest, CheckpointRejectsNonuniformCuMembership) {
   // Six CUs arranged 2/3/1 cannot round-trip through a uniform 2/2/2 template.
   const char *json = R"({
+    "config_version": 1,
     "num_threads": 1, "vm": {"arch": "rdna4"},
     "topology": {"root": {"name": "soc", "type": "soc", "children": [
       {"name": "vram", "type": "gpu_memory"},
@@ -294,7 +379,7 @@ TEST_F(ArithConfigTest, CheckpointRejectsUnserializedCus) {
        {xcd + cp + cu + "]}", cp + cu,
         cp + cu + ',' + xcd + R"({"name":"se0","type":"shader_engine","children":[)" + cu +
             "]}]}"}) {
-    auto json = R"({"num_threads":1,"vm":{"arch":"rdna4"},
+    auto json = R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
       "arithmetic":{"semantics":"bit_exact_strict_with_fp_status"},
       "topology":{"root":{"name":"soc","type":"soc","children":[
         {"name":"vram","type":"gpu_memory"},)" +
@@ -322,7 +407,7 @@ TEST_F(ArithConfigTest, CheckpointRejectsUnserializedCus) {
 }
 
 TEST_F(ArithConfigTest, CheckpointUsesPerGpuComponentRoot) {
-  const char *json = R"({"num_threads":1,"vm":{"arch":"rdna4"},
+  const char *json = R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"xcd0","type":"xcd","children":[

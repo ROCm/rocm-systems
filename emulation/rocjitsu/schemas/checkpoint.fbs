@@ -170,6 +170,11 @@ table WavefrontState {
   // Distinguish direct memory from the standalone VM's identity mapping.
   uses_internal_address_space: bool = null;
   shader_exports: [ShaderExportRow];
+  // Scratch scoreboard ID taken from the shader engine's shared IDs, for a CU
+  // model that shares them. Absent for a wave with its slot's fixed ID. Saving
+  // refuses such a wave, and restoring refuses the field, because restored
+  // CUs keep fixed IDs.
+  shader_engine_scratch_id: uint32 = null;
 }
 
 /// Serialized state of a compute unit.

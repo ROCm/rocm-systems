@@ -350,11 +350,22 @@ def test_gfx1150_scalar_policy_and_commit(name):
     body = gen_scalar(context('rdna3_5', name, ['dst'], ['a', 'b'][:inputs]))
     assert_routes_symbol(body, f'rj_arith_{name.lower()}_gfx1150')
     assert 'RJ_ARITH_FP_IEEE_MODE' in body
-    assert '!wf.dx10_clamp()' in body
+    assert body.index('!wf.dx10_clamp()') < body.index('const int status')
+    assert 'flags |= RJ_ARITH_FP_DX10_CLAMP_OFF' in body
+    assert body.index('registers.write_scalar') < body.index('wf.raise_alu_causes')
     assert body.index('instruction_execution_failed()') < body.index('const int status')
     assert body.index('status != RJ_ARITH_SUCCESS') < body.index(
         'write_scalar(dst, result)'
     )
+
+
+@pytest.mark.parametrize('name', ('S_CMP_EQ_F16', 'S_CMP_U_F32'))
+def test_gfx1150_scalar_comparisons_forward_dx10_before_committing_scc(name):
+    body = gen_scalar(context('rdna3_5', name, [], ['a', 'b']))
+    assert_routes_symbol(body, f'rj_arith_{name.lower()}_gfx1150')
+    assert body.index('RJ_ARITH_FP_DX10_CLAMP_OFF') < body.index('const int status')
+    assert body.index('status != RJ_ARITH_SUCCESS') < body.index('wf.write_scc')
+    assert body.index('wf.write_scc') < body.index('wf.raise_alu_causes')
 
 
 @pytest.mark.parametrize(

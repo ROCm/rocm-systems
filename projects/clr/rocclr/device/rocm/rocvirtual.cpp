@@ -2763,11 +2763,12 @@ bool VirtualGPU::dispatchGraphForkWait(amd::Command* wait_cmd, amd::AccumulateCo
 }
 
 // ================================================================================================
-bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
+bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatPacketData,
                                             const std::vector<uint32_t>& validFullHeaders,
                                             amd::AccumulateCommand* vcmd, bool attach_signal,
                                             bool pre_patched, bool blocking,
-                                            const std::vector<uint8_t>* flatMetadataData) {
+                                            const std::vector<uint8_t>* flatMetadataData,
+                                            bool hasLaunchDescriptors) {
   // Both base and ext kernel dispatch packets place kernel_object at the same offset.
   static_assert(offsetof(hsa_kernel_dispatch_packet_t, kernel_object) ==
                     offsetof(hsa_amd_ext_kernel_dispatch_packet_t, kernel_object),
@@ -3004,7 +3005,37 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
   // timing extraction can fill the same record regardless of signal drain order. The
   // borrowed name stays valid until the command reports its activity:
   // __hipUnregisterFatBinary syncs every stream before removing a code object.
-  auto reportBatchPacket = [&](size_t i, uint64_t slotIdx, ProfilingSignal* packetSignal) {
+  // Format 4 (EXT_KERNEL_DISPATCH_LD) packets point at their launch descriptor inside the
+  // metadata packet of the SAME ring slot. Captured packets cannot know that slot, so the
+  // pointer is written into the flat buffer per replay, once the chunk's slots are reserved and
+  // before the bodies are copied. Without a metadata ring the field stays as captured (NULL =
+  // no launch descriptor).
+  uint8_t* const metaBaseForLd =
+      (hasLaunchDescriptors && flatMetadataData != nullptr &&
+       metadata_preloader_.HasMetadataQueue())
+          ? static_cast<uint8_t*>(metadata_preloader_.GetQueueBase())
+          : nullptr;
+  auto patchLaunchDescriptor = [&](hsa_kernel_dispatch_packet_t* pkt, size_t i, uint64_t slotIdx) {
+    if (metaBaseForLd == nullptr) {
+      return;
+    }
+    const uint16_t hdr = static_cast<uint16_t>(validFullHeaders[i]);
+    const uint8_t amdFormat = static_cast<uint8_t>((validFullHeaders[i] >> 16) & 0xFF);
+    if (extractAqlBits(hdr, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE) !=
+            HSA_PACKET_TYPE_VENDOR_SPECIFIC ||
+        amdFormat != HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD) {
+      return;
+    }
+    auto* meta = reinterpret_cast<hsa_amd_metadata_kernel_dispatch_packet_t*>(
+        metaBaseForLd + slotIdx * kMetaPktSize);
+    reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(pkt)->launch_descriptor =
+        &meta->launch_descriptor;
+  };
+
+  // |written| is the packet body as written to the ring (header aside), so dispatch lines
+  // show the signals and launch descriptor pointer the CP will see.
+  auto reportBatchPacket = [&](size_t i, uint64_t slotIdx, ProfilingSignal* packetSignal,
+                               const hsa_kernel_dispatch_packet_t* written) {
     const auto* hostPkt = reinterpret_cast<const hsa_kernel_dispatch_packet_t*>(
         flatPacketData.data() + i * kPacketSize);
     const uint16_t hdr =
@@ -3045,14 +3076,13 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN2,
                 "Graph ShaderName : %s, device id : %u", kname, dev().index());
         if (isBaseKernelDispatch) {
-          logAqlDispatchPacket(roc_device_, gpu_queue_, hdr, hostPkt, slotIdx, priority_);
+          logAqlDispatchPacket(roc_device_, gpu_queue_, hdr, written, slotIdx, priority_);
         } else {
-          // The ring copy of the first packet may carry the fork wait
+          // The format and setup travel in the header dword, which may not be armed yet.
           hsa_amd_ext_kernel_dispatch_packet_t logged =
-              *reinterpret_cast<const hsa_amd_ext_kernel_dispatch_packet_t*>(hostPkt);
-          if ((i == 0) && (fork_dep.handle != 0)) {
-            logged.dep_signal = fork_dep;
-          }
+              *reinterpret_cast<const hsa_amd_ext_kernel_dispatch_packet_t*>(written);
+          logged.amd_format = static_cast<hsa_amd_packet_type8_t>(amdFormat);
+          logged.setup = static_cast<uint8_t>(validFullHeaders[i] >> 24);
           logAqlDispatchPacketExtended(roc_device_, gpu_queue_, hdr, &logged, slotIdx,
                                        priority_);
         }
@@ -3142,6 +3172,17 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
 
     const size_t chunkSlot = chunkFirstIndex & queueMask;
 
+    // Launch-descriptor pointers of format-4 packets (slot-dependent), patched before copying.
+    if (metaBaseForLd != nullptr) {
+      for (size_t i = chunkStart; i < chunkEnd; ++i) {
+        const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
+        patchLaunchDescriptor(
+            reinterpret_cast<hsa_kernel_dispatch_packet_t*>(flatPacketData.data() +
+                                                            i * kPacketSize),
+            i, slotIdx);
+      }
+    }
+
     // Publish Bodies with invalid headers for NT store only. MOVDIR64B may not need this
     if (!use_movdir64b) {
       // Non-temporal path: copy this chunk's packet bodies to the ring using NT stores.
@@ -3191,6 +3232,11 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
 
       // Per-packet fixups: profiling signals, kernel-name printing, inline barrier logging.
       if (profiled || kLogBatch) {
+        if (kLogBatch) {
+          // Logging reads the bodies back from the ring. SFENCE does not order later loads,
+          // so use a full fence.
+          amd::streamingLoadFence();
+        }
         for (size_t i = chunkStart; i < chunkEnd; ++i) {
           const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
           auto* slot = reinterpret_cast<hsa_kernel_dispatch_packet_t*>(
@@ -3200,7 +3246,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
             packetSignal = attachPacketSignal(slot, i, i == numPackets - 1);
           }
           if (record_dispatches || kLogBatch) {
-            reportBatchPacket(i, slotIdx, packetSignal);
+            reportBatchPacket(i, slotIdx, packetSignal, slot);
           }
         }
       }
@@ -3250,7 +3296,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         auto* dst = queueBase + slotIdx * kPacketSize;
         amd::movdir64b_copy64(dst, &stg);
         if (record_dispatches || kLogBatch) {
-          reportBatchPacket(i, slotIdx, packetSignal);
+          reportBatchPacket(i, slotIdx, packetSignal, &stg);
         }
       }
     }
@@ -5970,8 +6016,10 @@ void VirtualGPU::HiddenHeapInit() {
 // ================================================================================================
 hsa_amd_packet_type8_t VirtualGPU::SelectExtDispatchAmdFormat(
     bool ext_dispatch_packet, const amd::NDRangeKernelCommand* vcmd) const {
-  if (ext_dispatch_packet && vcmd != nullptr &&
-      vcmd->dynDataPrefetchConfig().isEnabled()) {
+  // Format 4 carries the launch descriptor by pointer into the metadata packet, so it is only
+  // usable when this queue has a metadata ring to hold the descriptor.
+  if (ext_dispatch_packet && vcmd != nullptr && vcmd->dynDataPrefetchConfig().isEnabled() &&
+      metadata_preloader_.HasMetadataQueue()) {
     return HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD;
   }
   return HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH;
@@ -6827,10 +6875,16 @@ void VirtualGPU::submitReleaseExtObjects(amd::ReleaseExtObjectsCommand& vcmd) {
   // Make sure VirtualGPU has an exclusive access to the resources
   std::scoped_lock lock(execution());
   profilingBegin(vcmd);
-
+  bool fenced = false;
   for (auto& mem : vcmd.getMemList()) {
     amd::InteropObject* interop = mem->getInteropObj();
     if (!interop) continue;
+    if (!fenced) {
+      // wait for the GPU to finish any operations before copying back to
+      // the original resource. Once is enough.
+      releaseGpuMemoryFence();
+      fenced = true;
+    }
     // Copy data from the shared intermediate resource back to the original D3D resource
     interop->copySharedToOrig();
   }

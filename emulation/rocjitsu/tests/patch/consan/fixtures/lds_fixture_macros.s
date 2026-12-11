@@ -76,12 +76,17 @@
 #define MASK_AND_SAVE s_and_saveexec_b32
 #define WAVE_SHIFT 5
 #endif
+#ifndef GROUP_BYTES
 #if defined(CONSAN_DIRECT_LDS_BYTES)
 #define GROUP_BYTES CONSAN_DIRECT_LDS_BYTES
 #elif defined(CONSAN_DUAL_WRITE) || defined(CONSAN_TRANSPOSE_BITS)
 #define GROUP_BYTES 4096
 #else
 #define GROUP_BYTES 1024
+#endif
+#endif
+#ifndef CONSAN_SGPRS
+#define CONSAN_SGPRS 16
 #endif
 #define CONSAN_MAX_WORKGROUP 1024
 #ifndef CONSAN_WIDTH
@@ -136,7 +141,7 @@
   .amdhsa_system_sgpr_workgroup_id_x 1
   .amdhsa_system_vgpr_workitem_id 0
   .amdhsa_next_free_vgpr 16
-  .amdhsa_next_free_sgpr 16
+  .amdhsa_next_free_sgpr CONSAN_SGPRS
 #if CONSAN_LEGACY
   .amdhsa_accum_offset 16
 #endif
@@ -161,7 +166,7 @@ amdhsa.kernels:
     .kernarg_segment_align: 8
     .group_segment_fixed_size: GROUP_BYTES
     .private_segment_fixed_size: 0
-    .sgpr_count: 16
+    .sgpr_count: CONSAN_SGPRS
     .vgpr_count: 16
     .wavefront_size: CONSAN_WAVE_SIZE
     .max_flat_workgroup_size: CONSAN_MAX_WORKGROUP
