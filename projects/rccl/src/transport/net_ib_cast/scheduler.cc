@@ -26,10 +26,8 @@ FILE* IbCastQpSchedLogStream;
 //   2. NCCL_NET=ib-cast explicitly set → force enable.
 //   3. Otherwise → disable on AINIC (default path), enable everywhere else.
 // BY_ORDER comms no-op WRR/split-data (IbCastQpSchedDoWrr returns immediately).
-// An explicit ENABLE=1 wins over the AINIC BY_ORDER default: with the matching scheme
-// unset, an enabled scheduler resolves to BY_INDEX (IbCastResolveRecvMatchingScheme).
-// IbCastInit warns once the final scheme is known if it still is not BY_INDEX.
-// Call this before castGlobalQpSchedParms.enable is set: the scheme it reads depends on it.
+// An explicit ENABLE=1 wins: with the scheme unset, an enabled scheduler resolves to BY_INDEX.
+// Call before castGlobalQpSchedParms.enable is set; the matching scheme reads it.
 bool rcclUseIbCastQpSched() {
   int64_t schedParam = rcclParamIbCastQpSchedEnable();
   if (schedParam != -1) {
