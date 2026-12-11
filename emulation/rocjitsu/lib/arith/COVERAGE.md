@@ -58,9 +58,10 @@ operations: FP16/FP32 `MIN_NUM`, `MAX_NUM`, `MIN3_NUM`, `MAX3_NUM`, `MED3_NUM`, 
 `PK_MIN_NUM/MAX_NUM/MINIMUM/MAXIMUM_F16` (34).
 `DIV_SCALE_F32/F64` and `FMA_DX9_ZERO_F32` have no FP-status output and are excluded from these
 denominators. FP16/FP32 `FRACT`, `TRUNC`, `CEIL`, `RNDNE`, `FLOOR` and `FREXP_MANT` are math
-mnemonics, counted below. RDNA1 and RDNA2 have no rows here, but the same ordinary FP32 and FP16
-arithmetic, `FRACT`, packed FP16 and DX9-zero (`MUL_LEGACY_F32`) instructions accept
-`bit_exact_strict_with_fp_status` with default controls.
+mnemonics, counted below. Conversions and `PACK_B32_F16` are outside these counts; see
+[RDNA conversion and pack status](#rdna-conversion-and-pack-status). RDNA1 and RDNA2 have no rows
+here, but the same ordinary FP32 and FP16 arithmetic, `FRACT`, packed FP16 and DX9-zero
+(`MUL_LEGACY_F32`) instructions accept `bit_exact_strict_with_fp_status` with default controls.
 
 These entry points report in `bit_exact_strict_with_fp_status`, which requires status
 storage when any lane is active. Selecting `bit_exact_strict` therefore drops their flags.
@@ -89,7 +90,9 @@ destination handling: the unsuffixed `rj_arith_v_cvt_f16_f32_w32` preserves the
 upper destination half (mode 2 takes `0xdeadbeef` to `0xdead3c00` for `1.0f`),
 while the `_gfx10` entry zero-extends it (`0x00003c00`). Callers must use the
 entry that matches their target. This is not a new hardware qualification of RDNA3.5. The gfx1250 conversion APIs
-and gfx10 FP64 FMA qualification remain separate changes.
+and gfx10 FP64 FMA qualification remain separate changes. The RDNA1–4 conversion and
+PACK_B32_F16 `bit_exact_strict_with_fp_status` contract is described in
+[RDNA conversion and pack status](#rdna-conversion-and-pack-status).
 
 RDNA3.5 (gfx1150/gfx1151) arithmetic, rounding, transcendentals, division helpers,
 packed FP16 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slots
@@ -326,6 +329,46 @@ with `IEEE = 1`; `0x1f0` with `IEEE = 0` follows the same `DX10_CLAMP` gate pend
 `0x1f0` capture); `MODE.DX10_CLAMP == 0` (`RJ_ARITH_FP_DX10_CLAMP_OFF`) accumulates `INVALID`
 (signaling NaNs, or any NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite subnormal pairs,
 suppressed when paired with `±Inf` or `NaN`).
+
+## RDNA integer-to-float conversions and mixed FMA controls
+
+On gfx1010, gfx1036 and gfx1100, I/U32 to FP32 can raise INEXACT. I/U16
+to FP16 can raise INEXACT and OVERFLOW. Both widths suppress all causes when
+DX10_CLAMP is set, CLAMP is encoded, or the encoded OMOD is nonzero. The numeric
+path still uses the effective OMOD. The decoded bridge selects the destination
+rounding field. The new RDNA1–3.5 reporting exports accumulate these causes in
+`bit_exact_strict_with_fp_status`.
+
+The gfx1010/gfx1036 mixed FMA bridge selects input denormal mode separately for
+each FP16 or FP32 operand. A half destination selects the FP16 output denormal
+and rounding fields. A word destination selects the FP32 fields.
+
+## RDNA conversion and pack status
+
+These rules cover the unsuffixed RDNA3 exports, which RDNA3.5 also calls, the `_gfx12` RDNA4
+exports and the `_gfx10` RDNA1/2 exports. Explicit `bit_exact_strict_with_fp_status` needs
+status storage when EXEC is nonempty. Before gfx12, causes require
+DX10_CLAMP_OFF; conversions also suppress them for an encoded OMOD.
+
+- F16/F32 and F32/F64 conversions report INVALID for a signaling NaN and INPUT_DENORM for an
+  unflushed subnormal. Narrowing adds OVERFLOW, UNDERFLOW and INEXACT. CLAMP suppresses these
+  causes, and RDNA4 OMOD keeps only OVERFLOW of the rounding causes.
+- FP16, FP32 and FP64 truncation to integers reports INVALID for NaN or out-of-range inputs
+  and INPUT_DENORM. CLAMP without OMOD adds INEXACT for a discarded fraction, including the
+  GFX10 SDWA encodings whose CLAMP/OMOD the decoder forwards (gfx1010, MODE 0xf0).
+- Unary NORM_I16/U16_F16, PACK_B32_F16 and the RDNA4 FP8/BF8 PK/SR narrowing report INVALID
+  and INPUT_DENORM. CLAMP suppresses the unary normalization and PACK_B32_F16 causes on every
+  target; a nonzero OMOD suppresses the unary normalization causes only before gfx12. PACK
+  CLAMP also clamps each half to [0,1].
+- I32/U32 to FP64, FLOOR/NEAREST I32_F32, packed normalized conversions, PK_RTZ_F16_F32,
+  PK_I16/U16_F32 and PK_U8_F32 accept explicit reporting and leave status unchanged.
+
+The `_gfx10` F32/I16/U16-to-F16 SDWA forms round to FP16 before an effective OMOD in every
+mode (gfx1010/gfx1030 give `0x7c00` for U16 65535 with `div:2` at MODE 0 and `0x77ff` with only
+FP16_OVFL), so both strict modes accept them; the encoded OMOD suppresses their causes. The
+`_gfx1250` conversion and PACK exports keep their previous qualification and do not report RDNA4
+causes.
+Replay against gfx1100 does not qualify RDNA3.5 natively.
 
 ## Scalar floating point
 

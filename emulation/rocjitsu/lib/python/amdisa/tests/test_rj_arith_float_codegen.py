@@ -1001,6 +1001,15 @@ def test_fp8_widen_selectors_and_pair_result(packed):
             body = gen_fp8_widen(context('rdna4', name, ['dst'], ['src'], is_vop3=vop3))
             assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
             assert ('execute_widen32_to_pair' if packed else 'execute_unary32') in body
+            assert body.native_dpp_complete == (not packed)
+            if not packed:
+                assert 'execute_dpp_conversion<false>' in body.native_dpp
+                assert 'dst, src);' in body.native_dpp
+                assert 'uint64_t(byte) << 16' in body.native_dpp
+                assert_routes_symbol(
+                    body.native_dpp, 'rj_arith_' + name.lower() + '_w64'
+                )
+
             assert 'arithmetic_flags()' in body
             assert ('amdgpu::vop3_opsel(inst_)' in body) == vop3
             assert 'source_bytes' in body
@@ -1020,6 +1029,7 @@ def test_fp8_widen_selectors_and_pair_result(packed):
                     context(arch, name, ['dst'], ['src'], is_vop3=vop3)
                 )
                 assert_routes_symbol(body, f'rj_arith_{name.lower()}_w64_{suffix}')
+                assert not body.native_dpp_complete
                 assert ('inst_.clamp' in body) == (
                     vop3 and arch == 'cdna5' and name == 'V_CVT_F32_FP8'
                 )
@@ -1037,8 +1047,13 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
         name = 'V_CVT_' + ('SR_' if stochastic else 'PK_') + kind + '_F32'
         body = gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=True))
         assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
-        assert 'execute_float_pack' in body
+        assert 'execute_float_pack(wf' in body
         assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
+        assert body.native_dpp_complete
+        assert 'execute_float_pack<true>' in body.native_dpp
+        assert 'decode_native_dpp(*this, wf)' in body.native_dpp
+        assert 'dst, a, b, /*half_sources=*/false, destination_bytes' in body.native_dpp
+        assert_routes_symbol(body.native_dpp, 'rj_arith_' + name.lower() + '_w64')
         assert 'arithmetic_flags()' in body
         assert 'RJ_ARITH_FP16_OVFL' in body
         assert 'RJ_ARITH_ALU_ABS_A' in body and 'RJ_ARITH_ALU_NEG_A' in body
@@ -1175,9 +1190,7 @@ def test_conversion16_halves_and_guest_modes(arch):
             assert 'arithmetic_flags()' in body
             assert 'arithmetic_reports_fp_status' not in body
             assert ('RJ_ARITH_FP16_OVFL' in body) == (output == 'F16')
-            assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (
-                arch != 'rdna4' and output.startswith('F')
-            )
+            assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (arch != 'rdna4')
             if output.startswith('F'):
                 rounding = (
                     'fp_round_mode_f32' if output == 'F32' else 'fp_round_mode_f16_f64'
@@ -1246,12 +1259,12 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
         sources = ['a', 'b'] if packed else ['a']
         for vop3 in (False, True):
             body = gen_normalized(context(arch, name, ['d'], sources, is_vop3=vop3))
-            # Packed-half forms have an RDNA4-specific entry; the other RDNA forms share
+            # Half-input forms have an RDNA4-specific entry; the other RDNA forms share
             # one entry. Every CDNA form reaches its own loose-only wrapper.
             arch_suffix = (
                 CONVERSION_SUFFIX[arch]
                 if arch not in ('rdna3', 'rdna4')
-                else '_gfx12' if packed and half and arch == 'rdna4' else ''
+                else '_gfx12' if half and arch == 'rdna4' else ''
             )
             assert_routes_to(body, 'rj_arith_' + name.lower(), arch_suffix)
             assert 'arithmetic_flags()' in body
@@ -1259,8 +1272,13 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
             assert ('RJ_ARITH_ALU_HIGH_A' in body) == (half and (vop3 or not packed))
             assert ('RJ_ARITH_ALU_HIGH_B' in body) == (packed and half and vop3)
             assert ('RJ_ARITH_ALU_HIGH_D' in body) == (not packed)
-            assert 'RJ_ARITH_ALU_OMOD_2' not in body
-            assert ('RJ_ARITH_ALU_CLAMP' in body) == (packed and vop3)
+            # Unary RDNA VOP3 forwards OMOD for its pre-gfx12 status suppression.
+            assert ('RJ_ARITH_ALU_OMOD_2' in body) == (
+                vop3 and not packed and arch.startswith('rdna')
+            )
+            assert ('RJ_ARITH_ALU_CLAMP' in body) == (
+                vop3 and (packed or arch.startswith('rdna'))
+            )
             assert 'fp_round_mode' not in body
         if packed and arch in ('cdna3', 'cdna4'):
             assert gen_normalized(
@@ -1299,7 +1317,7 @@ def test_generated_float_pack_methods_have_no_legacy_bypass(arch):
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             checked += 1
-    assert checked == (22 if arch == 'rdna4' else 14)
+    assert checked == (24 if arch == 'rdna4' else 16)
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
@@ -1310,14 +1328,26 @@ def test_bit_pack_input_layouts_and_state_policy(arch):
         half = name == 'V_PACK_B32_F16'
         sources = ['a', 'b'] if half else ['a', 'b', 'c']
         body = gen_bit_pack(context(arch, name, ['d'], sources, is_vop3=True))
+        routed = arch in ('rdna3', 'rdna3_5', 'rdna4')
+        assert body.native_dpp_complete == routed
+        assert ('decode_native_dpp(*this, wf)' in body.native_dpp) == routed
+        if routed:
+            assert ('0xf, route' if half else 'd, a, b, c, &route') in body.native_dpp
         assert_routes_to(body, 'rj_arith_' + name.lower(), CONVERSION_SUFFIX[arch])
         assert 'arithmetic_flags()' in body
         assert 'arithmetic_reports_fp_status' not in body
+        if half and arch in ('rdna3', 'rdna3_5', 'rdna4'):
+            assert body.native_dpp_complete
+            assert 'execute_float_pack<true>' in body.native_dpp
+            assert 'decode_native_dpp(*this, wf)' in body.native_dpp
         assert ('execute_float_pack' in body) == half
         assert ('execute_byte_pack' in body) == (not half)
         assert ('RJ_ARITH_ALU_HIGH_B' in body) == half
         assert ('RJ_ARITH_ALU_ABS_B' in body) == half
-        assert ('RJ_ARITH_ALU_CLAMP' in body) == (not half)
+        assert ('RJ_ARITH_ALU_CLAMP' in body) == (not half or arch.startswith('rdna'))
+        assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (
+            half and arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
+        )
         assert 'RJ_ARITH_ALU_OMOD' not in body
         assert 'RJ_ARITH_ALU_NEG_C' not in body
         assert 'RJ_ARITH_ALU_HIGH_D' not in body
@@ -1411,6 +1441,10 @@ def test_mixed_fma_formats_abs_partial_outputs_and_routing(arch):
                 op_sel_hi_2_expr='high_c',
             )
         )
+        assert body.native_dpp_complete == (arch in ('rdna3', 'rdna3_5', 'rdna4'))
+        if body.native_dpp_complete:
+            assert 'decode_native_dpp(*this, wf)' in body.native_dpp
+            assert 'narrow_sources' in body.native_dpp and '&route);' in body.native_dpp
         assert 'execute_mixed_fma' in body
         assert 'arithmetic_flags()' in body
         for operand in 'ABC':
@@ -3124,7 +3158,7 @@ def test_older_packed_fma_uses_inherited_policy(arch, accumulate):
 @pytest.mark.parametrize(
     'name', ['V_FMA_MIX_F32', 'V_FMA_MIXLO_F16', 'V_FMA_MIXHI_F16']
 )
-def test_older_radeon_mixed_uses_preserved_half_policy(arch, name):
+def test_older_radeon_mixed_uses_guest_denormal_modes(arch, name):
     from amdisa.codegen.execute.rj_arith_float import gen_mixed_fma
 
     body = gen_mixed_fma(
@@ -3139,8 +3173,15 @@ def test_older_radeon_mixed_uses_preserved_half_policy(arch, name):
         )
     )
     assert_routes_to(body, f'rj_arith_{name.lower()}')
-    assert body.index('if (!wf.exec())') < body.index('UnsupportedOperandValue')
-    assert 'true, true);' in body
+    assert 'UnsupportedOperandValue' not in body
+    # The RDNA bridge consults the FP32 and FP16 denormal fields separately.
+    # Source preservation override is reserved for other architectures.
+    destination_bytes = {
+        'V_FMA_MIX_F32': '0xF',
+        'V_FMA_MIXLO_F16': '0x3',
+        'V_FMA_MIXHI_F16': '0xC',
+    }[name]
+    assert f'narrow_sources, {destination_bytes}, true, false);' in body
     assert 'RJ_ARITH_MIX_F16_C' in body
     assert 'is_inline_float_src(inst_.src2)' in body
 
@@ -5079,6 +5120,43 @@ def test_rdna35_root_mode3_reaches_arithmetic(arch, name, vop3):
     cls = ''.join(word.title() for word in (name + '_' + encoding).split('_'))
     execute = source.split(f'void {cls}::execute_impl', 1)[1].split('\n}', 1)[0]
     assert 'UnsupportedOperandValue' not in execute
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
+def test_rdna_conversion_routes_pass_original_operands(arch):
+    from amdisa.codegen.execute.rj_arith_float import (
+        CONVERSION16_NAMES,
+        CONVERSION32_NAMES,
+        gen_conversion16,
+        gen_conversion32,
+        gen_normalized,
+        gen_packed_conversion,
+        gen_byte_nibble_conversion,
+    )
+
+    modern = arch in ('rdna3', 'rdna3_5', 'rdna4')
+    cases = [(gen_conversion16, name, ['a']) for name in CONVERSION16_NAMES]
+    cases += [(gen_conversion32, name, ['a']) for name in CONVERSION32_NAMES]
+    cases += [
+        (gen_normalized, 'V_CVT_NORM_I16_F16', ['a']),
+        (gen_packed_conversion, 'V_CVT_PK_RTZ_F16_F32', ['a', 'b']),
+        (gen_byte_nibble_conversion, 'V_CVT_F32_UBYTE2', ['a']),
+    ]
+    for vop3 in ([False, True] if modern else [False]):
+        for generate, name, inputs in cases:
+            body = generate(context(arch, name, ['d'], inputs, is_vop3=vop3))
+            assert body.native_dpp_complete
+            assert (
+                'execute_dpp_conversion' in body.native_dpp
+                or 'execute_float_pack<true>' in body.native_dpp
+            )
+            assert 'StagedOperand' not in body.native_dpp
+    if modern:
+        body = gen_normalized(
+            context(arch, 'V_CVT_PK_NORM_I16_F32', ['d'], ['a', 'b'], is_vop3=True)
+        )
+        assert body.native_dpp_complete
+        assert 'execute_float_pack<true>' in body.native_dpp
 
 
 @pytest.mark.parametrize(

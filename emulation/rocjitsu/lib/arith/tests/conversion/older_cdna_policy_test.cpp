@@ -234,7 +234,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_f32_i32_w32_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_f32_i32_w32(flags, mask, 0, d, a);
+        return rj_arith_v_cvt_f32_i32_w32(flags, mask, 0, d, a, nullptr);
       },
       false);
 }
@@ -246,7 +246,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_f32_i32_w64_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_f32_i32_w64(flags, mask, 0, d, a);
+        return rj_arith_v_cvt_f32_i32_w64(flags, mask, 0, d, a, nullptr);
       },
       false);
 }
@@ -258,7 +258,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_f32_u32_w32_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_f32_u32_w32(flags, mask, 0, d, a);
+        return rj_arith_v_cvt_f32_u32_w32(flags, mask, 0, d, a, nullptr);
       },
       false);
 }
@@ -270,7 +270,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_f32_u32_w64_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_f32_u32_w64(flags, mask, 0, d, a);
+        return rj_arith_v_cvt_f32_u32_w64(flags, mask, 0, d, a, nullptr);
       },
       false);
 }
@@ -282,7 +282,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_i32_f32_w32_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_i32_f32_w32(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_i32_f32_w32_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -294,7 +294,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_i32_f32_w64_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_i32_f32_w64(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_i32_f32_w64_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -306,7 +306,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_u32_f32_w32_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_u32_f32_w32(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_u32_f32_w32_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -318,7 +318,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_u32_f32_w64_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_u32_f32_w64(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_u32_f32_w64_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -378,7 +378,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_f32_f64_w32_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_f32_f64_w32(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_f32_f64_w32_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -390,7 +390,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_f32_f64_w64_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_f32_f64_w64(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_f32_f64_w64_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -402,7 +402,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_f64_f32_w32_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_f64_f32_w32(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_f64_f32_w32_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -414,7 +414,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_f64_f32_w64_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_f64_f32_w64(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_f64_f32_w64_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -474,7 +474,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_i32_f64_w32_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_i32_f64_w32(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_i32_f64_w32_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -486,7 +486,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_i32_f64_w64_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_i32_f64_w64(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_i32_f64_w64_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -498,7 +498,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_u32_f64_w32_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_u32_f64_w32(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_u32_f64_w32_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }
@@ -510,7 +510,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_u32_f64_w64_gfx9) {
       },
       [](uint64_t flags, uint64_t mask, uint32_t *const *d, const uint32_t *const *a,
          [[maybe_unused]] uint32_t *status) {
-        return rj_arith_v_cvt_u32_f64_w64(flags, mask, 0, d, a, status);
+        return rj_arith_v_cvt_u32_f64_w64_gfx942(flags, mask, 0, d, a, status);
       },
       true);
 }

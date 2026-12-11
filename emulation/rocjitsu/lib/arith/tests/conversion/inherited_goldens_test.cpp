@@ -13,13 +13,6 @@
 namespace {
 using Unary = decltype(&rj_arith_v_cvt_f16_f32_w32_gfx12);
 
-// Adapt the two integer-source FP32 APIs that have no FP-status parameter.
-template <auto Call>
-int without_status(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *const *d,
-                   const uint32_t *const *a, uint32_t *) {
-  return Call(flags, exec_mask, modifiers, d, a);
-}
-
 // Check inherited literal results through each supported scalar/SIMD dispatch path.
 TEST(ConversionInheritedGoldens, FloatingDestinations) {
   struct Case {
@@ -31,9 +24,8 @@ TEST(ConversionInheritedGoldens, FloatingDestinations) {
       {rj_arith_v_cvt_f16_i16_w32, 0xffffffffU, 0xbc00},
       {rj_arith_v_cvt_f16_u16_w32, 0xffff0001U, 0x3c00},
       {rj_arith_v_cvt_f16_u16_w32, 0x0000fff0U, 0x7c00},
-      {without_status<rj_arith_v_cvt_f32_i32_w32>, 0x80000001U, 0xceffffffU,
-       RJ_ARITH_FP_ROUND_ZERO},
-      {without_status<rj_arith_v_cvt_f32_u32_w32>, 0xffffffffU, 0x4fffffffU,
+      {rj_arith_v_cvt_f32_i32_w32, 0x80000001U, 0xceffffffU, RJ_ARITH_FP_ROUND_ZERO},
+      {rj_arith_v_cvt_f32_u32_w32, 0xffffffffU, 0x4fffffffU,
        RJ_ARITH_FP_ROUND_ZERO | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_ARITH_ALU_OMOD_2},
       {rj_arith_v_cvt_f16_i16_w32, 0x7fff, 0x3c00, 0, RJ_ARITH_ALU_CLAMP},
       {rj_arith_v_cvt_f16_i16_w32, 0xffff, 0, 0, RJ_ARITH_ALU_CLAMP},

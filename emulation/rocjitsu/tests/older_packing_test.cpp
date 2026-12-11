@@ -6,6 +6,7 @@
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
+#include "rj_arith/detail/rj_arith_common.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/execution_backend.h"
@@ -41,7 +42,7 @@ enum class Packing { Halves, Byte, Accumulate, Saturate };
 
 // Return packed bits under guest controls, preserving unselected bytes of C.
 uint32_t reference(Packing operation, uint32_t a, uint32_t b, uint32_t c, const Wavefront &wave,
-                   unsigned absolute, unsigned negate) {
+                   unsigned absolute, unsigned negate, bool clamp = false) {
   if (operation == Packing::Saturate) {
     return uint32_t(std::clamp(int(int16_t(a)), 0, 255)) |
            (uint32_t(std::clamp(int(int16_t(a >> 16)), 0, 255)) << 8);
@@ -60,6 +61,13 @@ uint32_t reference(Packing operation, uint32_t a, uint32_t b, uint32_t c, const 
       }
       if (wave.ieee_mode() && (raw & 0x7fff) > 0x7c00) {
         raw |= 0x200;
+      }
+      // RDNA CLAMP: [0,1]; pre-gfx12 NaNs survive only with DX10_CLAMP clear.
+      if (clamp) {
+        if ((raw & 0x7fff) > 0x7c00) {
+          return wave.dx10_clamp() ? 0u : raw;
+        }
+        return (raw & 0x8000) ? 0u : std::min(raw, 0x3c00u);
       }
       return raw;
     };
@@ -192,7 +200,11 @@ TEST(OlderPacking, Arithmetic) {
       if (cdna && lanes != 64) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+        if (cdna && semantics != ArithmeticSemantics::Loose) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -269,6 +281,7 @@ TEST(OlderPacking, Arithmetic) {
               wave->set_vgpr_write_mask(dpp ? exec_mask : all);
               wave->set_mode_raw(sample.mode);
               wave->set_trapsts(0x100);
+              wave->clear_pending_alu_causes();
               cu->write_sgpr(wave->sgpr_alloc().base, 0x3fc00000);
               for (int lane = 0; lane < lanes; ++lane) {
                 cu->write_vgpr(base + destination, lane, 0xdeadbeef);
@@ -303,7 +316,19 @@ TEST(OlderPacking, Arithmetic) {
               std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              const uint32_t causes = wave->pending_alu_causes();
+              EXPECT_EQ(wave->trapsts(), 0x100U | causes);
+              if (cdna || semantics != ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                  operation != Packing::Halves) {
+                EXPECT_EQ(causes, 0u);
+              } else if (sample.clamp) {
+                EXPECT_EQ(causes, 0u);
+              } else if (sample.form == Form::Vop3 && sample.mode == 0xf0) {
+                EXPECT_EQ(causes, RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM);
+              } else {
+                EXPECT_EQ(causes & ~(RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM),
+                          0u);
+              }
               for (int lane = 0; lane < lanes; ++lane) {
                 const uint32_t old =
                     aliasing_offset < 3 ? input[aliasing_offset][lane] : 0xdeadbeef;
@@ -320,7 +345,8 @@ TEST(OlderPacking, Arithmetic) {
                   }
                   const uint32_t value = reference(
                       operation, a, b, operation == Packing::Accumulate ? old : input[2][lane],
-                      *wave, vop3 ? sample.absolute : 0, vop3 ? sample.negate : 0);
+                      *wave, vop3 ? sample.absolute : 0, vop3 ? sample.negate : 0,
+                      vop3 && sample.clamp && !cdna && operation == Packing::Halves);
                   if (sat && (sdwa || e32_high || (high && !gfx10))) {
                     expected = (old & 0xffff) | (value << 16);
                   } else if (sat && !cdna && !gfx10) {

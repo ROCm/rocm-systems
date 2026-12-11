@@ -200,7 +200,11 @@ TEST(OlderConversion16, Arithmetic) {
       if (cdna && lanes != 64) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+        if (cdna && semantics != ArithmeticSemantics::Loose) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -266,6 +270,7 @@ TEST(OlderConversion16, Arithmetic) {
             wave->set_vgpr_write_mask(dpp ? exec_mask : all);
             wave->set_mode_raw(sample.mode);
             wave->set_trapsts(0x100);
+            wave->clear_pending_alu_causes();
             cu->write_sgpr(wave->sgpr_alloc().base, 0x3fc03e00U);
             const auto &input = operation == 4 ? float_input : half_input;
             for (int lane = 0; lane < lanes; ++lane) {
@@ -307,8 +312,23 @@ TEST(OlderConversion16, Arithmetic) {
             }
             std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
             ASSERT_NE(instruction, nullptr);
+            const bool strict = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
             ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-            EXPECT_EQ(wave->trapsts(), 0x100U);
+            const uint32_t causes = wave->pending_alu_causes();
+            EXPECT_EQ(wave->trapsts(), 0x100U | causes);
+            // Scaled GFX10 SDWA narrowing rounds before OMOD in mode 3 too; its encoded OMOD
+            // suppresses the overflow cause.
+            const bool reports = !cdna && strict && !sdwa_scale;
+            if (!reports) {
+              EXPECT_EQ(causes, 0u);
+            } else if (sample.form == Form::Vop1 && sample.mode == 0xf0) {
+              // The ordinary fixture includes sNaNs, preserved subnormals and rounding
+              // boundaries.
+              constexpr uint32_t expected[] = {0x20, 0x28, 0x03, 0x03, 0x3b, 0x03};
+              EXPECT_EQ(causes, expected[operation]);
+            } else {
+              EXPECT_EQ(causes & ~0x3bu, 0u);
+            }
             for (int lane = 0; lane < lanes; ++lane) {
               const uint32_t old =
                   sample.alias ? (sdwa_scale ? 0x477fff00U : input[lane]) : 0xdeadbeefU;

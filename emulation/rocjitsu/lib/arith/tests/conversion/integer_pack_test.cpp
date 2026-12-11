@@ -54,7 +54,8 @@ void check_integer(Call call, IntegerConversion operation) {
 
 // Check byte/halfword packing with modifiers and aliases for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
-template <int Lanes, bool Gfx12, bool Exact = true, typename Call> void check_pack(Call call) {
+template <int Lanes, bool Gfx12, bool Exact = true, bool PreGfx12 = false, typename Call>
+void check_pack(Call call) {
   check_conversion<Lanes, 2, 1, 1, true>(
       call, conversion_inputs<Lanes>(16),
       [](uint64_t a, uint32_t b, uint32_t, uint32_t d, uint64_t flags, uint32_t mode) {
@@ -79,8 +80,9 @@ template <int Lanes, bool Gfx12, bool Exact = true, typename Call> void check_pa
       Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/true,
-      /*status_noop_exact=*/false, /*reports_status=*/Gfx12 && Exact);
+      /*separately_tested_modifiers=*/Gfx12 || PreGfx12 ? RJ_ARITH_ALU_CLAMP : 0,
+      /*status_free=*/true, /*status_noop_exact=*/false,
+      /*reports_status=*/(Gfx12 && Exact) || PreGfx12);
 }
 
 } // namespace
@@ -91,8 +93,42 @@ TEST(ConversionSatPkU8I16W32, Arithmetic) {
 }
 
 // Check byte/halfword packing with modifiers and aliases.
+// Native gfx1100/gfx1201 at MODE 0xf0. FI reads a high-half sNaN from
+// inactive lane 62. Only B's low subnormal in destination lane 63 participates.
+TEST(ConversionPackB32F16, DppRoutesOnlyAAndPreservesInactiveLanes) {
+  constexpr uint64_t exec = 1ull << 63;
+  const uint64_t route = RJ_ARITH_DPP16 | RJ_ARITH_DPP_FI |
+                         (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) | RJ_ARITH_DPP_ROW_MASK |
+                         RJ_ARITH_DPP_BANK_MASK | RJ_ARITH_ALU_HIGH_A;
+  for (bool gfx12 : {false, true}) {
+    auto call = gfx12 ? rj_arith_v_pack_b32_f16_w64_gfx12 : rj_arith_v_pack_b32_f16_w64;
+    for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+      const auto flags = cpu | (gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
+      {
+        const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        std::array<uint32_t, 64> a, b;
+        a.fill(0x80013000);
+        a[62] = 0x7c01bc00;
+        b.fill(0xbc000001);
+        b[62] = 0x7c003555;
+        auto expected = a;
+        expected[63] = gfx12 ? 0x00017e01 : 0x00017c01;
+        auto *out = a.data();
+        const auto *x = a.data(), *y = b.data();
+        uint32_t state = 0x10;
+        ASSERT_EQ(call(flags | policy, exec, route, &out, &x, &y, &state), RJ_ARITH_SUCCESS);
+        EXPECT_EQ(a, expected);
+        EXPECT_EQ(state, 0x11u);
+      }
+      EXPECT_EQ(call(flags | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec, route,
+                     nullptr, nullptr, nullptr, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+    }
+  }
+}
+
 TEST(ConversionPackB32F16W32Gfx11, Arithmetic) {
-  check_pack<32, false>(rj_arith_v_pack_b32_f16_w32);
+  check_pack<32, false, true, true>(rj_arith_v_pack_b32_f16_w32);
 }
 
 // Check byte/halfword packing with modifiers and aliases.
@@ -107,7 +143,7 @@ TEST(ConversionSatPkU8I16W64, Arithmetic) {
 
 // Check byte/halfword packing with modifiers and aliases.
 TEST(ConversionPackB32F16W64Gfx11, Arithmetic) {
-  check_pack<64, false>(rj_arith_v_pack_b32_f16_w64);
+  check_pack<64, false, true, true>(rj_arith_v_pack_b32_f16_w64);
 }
 
 // Check byte/halfword packing with modifiers and aliases.
@@ -183,13 +219,14 @@ TEST(ConversionPackB32F16W64Gfx950, Arithmetic) {
   check_pack<64, false, true>(rj_arith_v_pack_b32_f16_w64_gfx950);
 }
 
-// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 packing model across all 84 MODEs.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 packing model across all 84 MODEs,
+// including its pair classification and DX10_CLAMP status gate.
 TEST(ConversionPackB32F16W32Gfx10, Arithmetic) {
-  check_pack<32, false, true>(rj_arith_v_pack_b32_f16_w32_gfx10);
+  check_pack<32, false, true, true>(rj_arith_v_pack_b32_f16_w32_gfx10);
 }
 
 TEST(ConversionPackB32F16W64Gfx10, Arithmetic) {
-  check_pack<64, false, true>(rj_arith_v_pack_b32_f16_w64_gfx10);
+  check_pack<64, false, true, true>(rj_arith_v_pack_b32_f16_w64_gfx10);
 }
 
 // RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030):
@@ -215,6 +252,84 @@ TEST(ConversionPackB32F16W32Gfx1250, Arithmetic) {
 
 TEST(ConversionPackB32F16W64Gfx1250, Arithmetic) {
   check_pack<64, true, false>(rj_arith_v_pack_b32_f16_w64_gfx1250);
+}
+
+// MODE 0xf0 gfx1100/gfx1201 captures of v_pack_b32_f16 v2, v0.l, v1.l [clamp] with halves
+// 0xb800 and 0x0001: CLAMP writes 0x00010000 with no cause; without it 0x0001b800 + INPUT_DENORM.
+TEST(ConversionPackB32F16, ClampClampsHalvesAndSuppressesStatus) {
+  using W32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                      const uint32_t *const *, uint32_t *);
+  using W64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                      const uint32_t *const *, uint32_t *);
+  const W32 w32[] = {rj_arith_v_pack_b32_f16_w32, rj_arith_v_pack_b32_f16_w32_gfx12};
+  const W64 w64[] = {rj_arith_v_pack_b32_f16_w64, rj_arith_v_pack_b32_f16_w64_gfx12};
+  for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
+    for (uint64_t cpu : supported_cpu_levels()) {
+      {
+        const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        for (bool clamp : {false, true}) {
+          SCOPED_TRACE(::testing::Message()
+                       << gfx12 << '/' << cpu << '/' << semantics << '/' << clamp);
+          const uint64_t flags = cpu | semantics | (gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
+          const uint64_t mode = clamp ? RJ_ARITH_ALU_CLAMP : 0;
+          Registers<3, 64> r;
+          r.v[0][0] = r.v[0][63] = 0xdead0000U | 0xb800U;
+          r.v[1][0] = r.v[1][63] = 0xbeef0000U | 0x0001U;
+          r.v[2][0] = r.v[2][63] = 0x12345678U;
+          uint32_t status32 = 0x40, status64 = 0x40;
+          ASSERT_EQ(w32[gfx12](flags, 1U, mode, r.v + 2, r.v, r.v + 1, &status32),
+                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(w64[gfx12](flags, 1ULL << 63, mode, r.v + 2, r.v, r.v + 1, &status64),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(r.v[2][0], clamp ? 0x00010000U : 0x0001b800U);
+          EXPECT_EQ(r.v[2][63], clamp ? 0x00010000U : 0x0001b800U);
+          EXPECT_EQ(status32, clamp ? 0x40U : 0x42U);
+          EXPECT_EQ(status64, clamp ? 0x40U : 0x42U);
+        }
+      }
+    }
+  }
+}
+
+// gfx1100 (MODE 0xf0 and 0x1f0) and gfx1201 (MODE 0xf0) captures of v_pack_b32_f16 v2, v0.l,
+// v1.l clamp with halves 0x3e00 and sNaN 0x7c01, both with no exception: gfx1100 keeps the sNaN
+// unless DX10_CLAMP is set (0x7c013c00 vs 0x00003c00); gfx1201 always clamps it to zero.
+TEST(ConversionPackB32F16, ClampSignalingNanFollowsDx10Clamp) {
+  using W32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                      const uint32_t *const *, uint32_t *);
+  using W64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                      const uint32_t *const *, uint32_t *);
+  const W32 w32[] = {rj_arith_v_pack_b32_f16_w32, rj_arith_v_pack_b32_f16_w32_gfx12};
+  const W64 w64[] = {rj_arith_v_pack_b32_f16_w64, rj_arith_v_pack_b32_f16_w64_gfx12};
+  for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        // gfx12 entry points take no DX10_CLAMP control.
+        for (bool dx10_clamp : {bool(gfx12), true}) {
+          SCOPED_TRACE(::testing::Message()
+                       << gfx12 << '/' << cpu << '/' << semantics << '/' << dx10_clamp);
+          const uint64_t flags = cpu | semantics | (dx10_clamp ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
+          Registers<3, 64> r;
+          r.v[0][0] = r.v[0][63] = 0xdead0000U | 0x3e00U;
+          r.v[1][0] = r.v[1][63] = 0xbeef0000U | 0x7c01U;
+          r.v[2][0] = r.v[2][63] = 0x12345678U;
+          uint32_t status32 = 0x40, status64 = 0x40;
+          ASSERT_EQ(w32[gfx12](flags, 1U, RJ_ARITH_ALU_CLAMP, r.v + 2, r.v, r.v + 1, &status32),
+                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(
+              w64[gfx12](flags, 1ULL << 63, RJ_ARITH_ALU_CLAMP, r.v + 2, r.v, r.v + 1, &status64),
+              RJ_ARITH_SUCCESS);
+          const uint32_t expected = gfx12 || dx10_clamp ? 0x00003c00U : 0x7c013c00U;
+          EXPECT_EQ(r.v[2][0], expected);
+          EXPECT_EQ(r.v[2][63], expected);
+          EXPECT_EQ(status32, 0x40U);
+          EXPECT_EQ(status64, 0x40U);
+        }
+      }
+    }
+  }
 }
 
 // gfx1100 (W7900, mkm2) lanes: hw1100-noieee (2026-09-25, MODE.IEEE clear) keeps a signaling
@@ -243,8 +358,10 @@ TEST(ConversionPackB32F16Gfx12, StatusRules) {
   } cases[] = {
       {0x3c00U, 0x4000U, 0, 0},
       {0x7c01U, 0x3c00U, 0, RJ_ARITH_EXCEPTION_INVALID},
+      {0x3c00U, 0x7c01U, 0, RJ_ARITH_EXCEPTION_INVALID},
       {0x3c00U, 0x7e00U, 0, 0},
       {0x0001U, 0x3c00U, 0, RJ_ARITH_EXCEPTION_INPUT_DENORM},
+      {0x3c00U, 0x0001U, 0, RJ_ARITH_EXCEPTION_INPUT_DENORM},
       {0x0001U, 0x3c00U, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0},
       {0x7c01U, 0x0001U, 0, RJ_ARITH_EXCEPTION_INVALID},
       {0x0001U, 0x7c01U, 0, RJ_ARITH_EXCEPTION_INVALID},
@@ -262,6 +379,30 @@ TEST(ConversionPackB32F16Gfx12, StatusRules) {
                                                   r.v, r.v + 1, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80U | sample.causes);
+    }
+  }
+}
+
+TEST(ConversionPackB32F16, PreGfx12Dx10GateAndLaneSpecialPriority) {
+  for (auto call : {rj_arith_v_pack_b32_f16_w64_gfx10, rj_arith_v_pack_b32_f16_w64}) {
+    for (auto cpu : supported_cpu_levels()) {
+      {
+        const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        for (bool dx_off : {false, true}) {
+          Registers<3, 64> r;
+          r.v[0][62] = 0x00010000;
+          r.v[1][62] = 0x7e01;
+          r.v[0][63] = 0x7c010000;
+          r.v[1][63] = 1;
+          uint32_t status = 0x80;
+          const auto flags = cpu | policy | (dx_off ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+          ASSERT_EQ(call(flags, uint64_t{3} << 62, RJ_ARITH_ALU_HIGH_A, r.v, r.v, r.v + 1, &status),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(r.v[0][62], 0x7e010001u);
+          EXPECT_EQ(r.v[0][63], 0x00017c01u);
+          EXPECT_EQ(status, 0x80u | (dx_off ? RJ_ARITH_EXCEPTION_INVALID : 0));
+        }
+      }
     }
   }
 }

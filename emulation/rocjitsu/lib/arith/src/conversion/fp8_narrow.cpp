@@ -44,6 +44,9 @@ template <bool Bf8, bool Stochastic, bool Half = false, bool Gfx12PackedFp8 = fa
 int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b,
             Fp8NarrowPolicy policy = Fp8NarrowPolicy::Gfx12, uint32_t *excp_flag_user = nullptr) {
+  if (ReportStatus && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
         flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
@@ -188,6 +191,9 @@ int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *
                    const uint32_t *const *a, const uint32_t *const *b,
                    Fp8NarrowPolicy policy = Fp8NarrowPolicy::Gfx12,
                    uint32_t *excp_flag_user = nullptr) {
+  if (ReportStatus && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = convert<Bf8, Stochastic, Half, Gfx12PackedFp8, ReportStatus>(
           flags, 0, mode, nullptr, nullptr, nullptr, policy, excp_flag_user)) {

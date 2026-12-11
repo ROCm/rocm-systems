@@ -206,10 +206,14 @@ TEST(OlderConversion64, Arithmetic) {
       if (cdna && lanes != 64) {
         continue;
       }
-      {
+      for (auto semantics :
+           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+        if (cdna && semantics != ArithmeticSemantics::Loose) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {ArithmeticSemantics::Loose};
+        config.arithmetic = {semantics};
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -240,9 +244,8 @@ TEST(OlderConversion64, Arithmetic) {
           const bool dest_pair = operation < 3;
           for (const auto &sample : scenarios) {
             SCOPED_TRACE(::testing::Message()
-                         << family.arch << ':' << lanes << ':' << int(ArithmeticSemantics::Loose)
-                         << ':' << operation << ':' << sample.mode << ':'
-                         << sample.aliasing_offset);
+                         << family.arch << ':' << lanes << ':' << int(semantics) << ':' << operation
+                         << ':' << sample.mode << ':' << sample.aliasing_offset);
             const uint32_t destination = sample.aliasing_offset;
             const uint64_t all = lanes == 64 ? ~0ULL : 0xffffffffULL;
             const uint64_t exec_mask = all & 0x800000038000ffffULL;
@@ -250,6 +253,7 @@ TEST(OlderConversion64, Arithmetic) {
             wave->set_vgpr_write_mask(all);
             wave->set_mode_raw(sample.mode);
             wave->set_trapsts(0x100);
+            wave->clear_pending_alu_causes();
             std::array<std::array<uint32_t, 64>, 8> before{};
             for (int lane = 0; lane < lanes; ++lane) {
               for (int reg = 0; reg < 8; ++reg) {
@@ -276,7 +280,21 @@ TEST(OlderConversion64, Arithmetic) {
             std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
             ASSERT_NE(instruction, nullptr);
             ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-            EXPECT_EQ(wave->trapsts(), 0x100U);
+            const uint32_t causes = wave->pending_alu_causes();
+            EXPECT_EQ(wave->trapsts(), 0x100U | causes);
+            const bool reports = !cdna &&
+                                 semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+                                 operation >= 2;
+            if (!reports) {
+              EXPECT_EQ(causes, 0u);
+            } else if (!sample.vop3 && sample.mode == 0xf0) {
+              // The ordinary fixture includes sNaNs, preserved subnormals and rounding
+              // boundaries.
+              constexpr uint32_t expected[] = {0, 0, 0x03, 0x3b, 0x03, 0x03};
+              EXPECT_EQ(causes, expected[operation]);
+            } else {
+              EXPECT_EQ(causes & ~0x3bu, 0u);
+            }
             for (int lane = 0; lane < lanes; ++lane) {
               uint64_t expected = before[destination][lane];
               if (dest_pair) {

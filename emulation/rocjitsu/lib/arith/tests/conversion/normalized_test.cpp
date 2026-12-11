@@ -30,7 +30,7 @@ enum class Normalized {
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, int Operands, bool Cdna = false, bool Exact = true, bool Gfx950Mode3 = false,
           typename Call>
-void check_normalized(Call call, Normalized operation) {
+void check_normalized(Call call, Normalized operation, bool rdna = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(op < 2 ? 32 : 16);
   // Retain edge classes, but spend the other lanes inside the nonsaturated
@@ -73,7 +73,7 @@ void check_normalized(Call call, Normalized operation) {
       b = flush(b);
     }
     uint32_t result = normalized_reference(op, uint32_t(a), b, d, mode);
-    if constexpr (Cdna) {
+    if (Cdna) {
       if (!(mode & RJ_ARITH_ALU_HIGH_D)) {
         result &= 0xffffU;
       }
@@ -84,8 +84,9 @@ void check_normalized(Call call, Normalized operation) {
       call, input, ref, conversion_bits, modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/false,
-      /*status_noop_exact=*/Gfx950Mode3);
+      /*separately_tested_modifiers=*/0, /*status_free=*/rdna,
+      /*status_noop_exact=*/Gfx950Mode3, /*reports_status=*/rdna && Operands == 1,
+      /*reports_silent=*/rdna && Operands == 2, /*sample_dpp=*/true);
   if constexpr (Gfx950Mode3) {
     using Mask = WaveMask<Lanes>;
     for (uint64_t cpu : supported_cpu_levels()) {
@@ -121,82 +122,88 @@ void check_normalized(Call call, Normalized operation) {
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormI16F32W32, Arithmetic) {
-  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_i16_f32_w32, Normalized::SignedPackedFloat);
+  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_i16_f32_w32, Normalized::SignedPackedFloat, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormU16F32W32, Arithmetic) {
-  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_u16_f32_w32, Normalized::UnsignedPackedFloat);
+  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_u16_f32_w32, Normalized::UnsignedPackedFloat,
+                          true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormI16F16W32Gfx11, Arithmetic) {
-  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_i16_f16_w32, Normalized::SignedPackedHalf);
+  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_i16_f16_w32, Normalized::SignedPackedHalf, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormI16F16W32Gfx12, Arithmetic) {
-  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx12, Normalized::SignedPackedHalf);
+  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx12, Normalized::SignedPackedHalf,
+                          true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormU16F16W32Gfx11, Arithmetic) {
-  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_u16_f16_w32, Normalized::UnsignedPackedHalf);
+  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_u16_f16_w32, Normalized::UnsignedPackedHalf, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormU16F16W32Gfx12, Arithmetic) {
-  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx12, Normalized::UnsignedPackedHalf);
+  check_normalized<32, 2>(rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx12, Normalized::UnsignedPackedHalf,
+                          true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtNormI16F16W32, Arithmetic) {
-  check_normalized<32, 1>(rj_arith_v_cvt_norm_i16_f16_w32, Normalized::SignedHalf);
+  check_normalized<32, 1>(rj_arith_v_cvt_norm_i16_f16_w32, Normalized::SignedHalf, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtNormU16F16W32, Arithmetic) {
-  check_normalized<32, 1>(rj_arith_v_cvt_norm_u16_f16_w32, Normalized::UnsignedHalf);
+  check_normalized<32, 1>(rj_arith_v_cvt_norm_u16_f16_w32, Normalized::UnsignedHalf, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormI16F32W64, Arithmetic) {
-  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_i16_f32_w64, Normalized::SignedPackedFloat);
+  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_i16_f32_w64, Normalized::SignedPackedFloat, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormU16F32W64, Arithmetic) {
-  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_u16_f32_w64, Normalized::UnsignedPackedFloat);
+  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_u16_f32_w64, Normalized::UnsignedPackedFloat,
+                          true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormI16F16W64Gfx11, Arithmetic) {
-  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_i16_f16_w64, Normalized::SignedPackedHalf);
+  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_i16_f16_w64, Normalized::SignedPackedHalf, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormI16F16W64Gfx12, Arithmetic) {
-  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx12, Normalized::SignedPackedHalf);
+  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx12, Normalized::SignedPackedHalf,
+                          true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormU16F16W64Gfx11, Arithmetic) {
-  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_u16_f16_w64, Normalized::UnsignedPackedHalf);
+  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_u16_f16_w64, Normalized::UnsignedPackedHalf, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtPkNormU16F16W64Gfx12, Arithmetic) {
-  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx12, Normalized::UnsignedPackedHalf);
+  check_normalized<64, 2>(rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx12, Normalized::UnsignedPackedHalf,
+                          true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtNormI16F16W64, Arithmetic) {
-  check_normalized<64, 1>(rj_arith_v_cvt_norm_i16_f16_w64, Normalized::SignedHalf);
+  check_normalized<64, 1>(rj_arith_v_cvt_norm_i16_f16_w64, Normalized::SignedHalf, true);
 }
 
 // Check normalized conversion results and destination preservation.
 TEST(ConversionCvtNormU16F16W64, Arithmetic) {
-  check_normalized<64, 1>(rj_arith_v_cvt_norm_u16_f16_w64, Normalized::UnsignedHalf);
+  check_normalized<64, 1>(rj_arith_v_cvt_norm_u16_f16_w64, Normalized::UnsignedHalf, true);
 }
 
 TEST(ConversionCvtNormI16F16W32Gfx942, Arithmetic) {
@@ -414,63 +421,63 @@ TEST(ConversionCvtPkNormU16F32W64Gfx950, Arithmetic) {
 // RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 normalized conversion models across all
 // 84 MODEs; unary forms retain low-half zero-extension for shared older-CDNA callers.
 TEST(ConversionCvtNormI16F16W32Gfx10, Arithmetic) {
-  check_normalized<32, 1, true, true>(rj_arith_v_cvt_norm_i16_f16_w32_gfx10,
-                                      Normalized::SignedHalf);
+  check_normalized<32, 1, true, true>(rj_arith_v_cvt_norm_i16_f16_w32_gfx10, Normalized::SignedHalf,
+                                      true);
 }
 
 TEST(ConversionCvtNormI16F16W64Gfx10, Arithmetic) {
-  check_normalized<64, 1, true, true>(rj_arith_v_cvt_norm_i16_f16_w64_gfx10,
-                                      Normalized::SignedHalf);
+  check_normalized<64, 1, true, true>(rj_arith_v_cvt_norm_i16_f16_w64_gfx10, Normalized::SignedHalf,
+                                      true);
 }
 
 TEST(ConversionCvtNormU16F16W32Gfx10, Arithmetic) {
   check_normalized<32, 1, true, true>(rj_arith_v_cvt_norm_u16_f16_w32_gfx10,
-                                      Normalized::UnsignedHalf);
+                                      Normalized::UnsignedHalf, true);
 }
 
 TEST(ConversionCvtNormU16F16W64Gfx10, Arithmetic) {
   check_normalized<64, 1, true, true>(rj_arith_v_cvt_norm_u16_f16_w64_gfx10,
-                                      Normalized::UnsignedHalf);
+                                      Normalized::UnsignedHalf, true);
 }
 
 TEST(ConversionCvtPkNormI16F16W32Gfx10, Arithmetic) {
   check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx10,
-                                       Normalized::SignedPackedHalf);
+                                       Normalized::SignedPackedHalf, true);
 }
 
 TEST(ConversionCvtPkNormI16F16W64Gfx10, Arithmetic) {
   check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx10,
-                                       Normalized::SignedPackedHalf);
+                                       Normalized::SignedPackedHalf, true);
 }
 
 TEST(ConversionCvtPkNormU16F16W32Gfx10, Arithmetic) {
   check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx10,
-                                       Normalized::UnsignedPackedHalf);
+                                       Normalized::UnsignedPackedHalf, true);
 }
 
 TEST(ConversionCvtPkNormU16F16W64Gfx10, Arithmetic) {
   check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx10,
-                                       Normalized::UnsignedPackedHalf);
+                                       Normalized::UnsignedPackedHalf, true);
 }
 
 TEST(ConversionCvtPkNormI16F32W32Gfx10, Arithmetic) {
   check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f32_w32_gfx10,
-                                       Normalized::SignedPackedFloat);
+                                       Normalized::SignedPackedFloat, true);
 }
 
 TEST(ConversionCvtPkNormI16F32W64Gfx10, Arithmetic) {
   check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f32_w64_gfx10,
-                                       Normalized::SignedPackedFloat);
+                                       Normalized::SignedPackedFloat, true);
 }
 
 TEST(ConversionCvtPkNormU16F32W32Gfx10, Arithmetic) {
   check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f32_w32_gfx10,
-                                       Normalized::UnsignedPackedFloat);
+                                       Normalized::UnsignedPackedFloat, true);
 }
 
 TEST(ConversionCvtPkNormU16F32W64Gfx10, Arithmetic) {
   check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10,
-                                       Normalized::UnsignedPackedFloat);
+                                       Normalized::UnsignedPackedFloat, true);
 }
 
 // RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030).
@@ -519,4 +526,49 @@ TEST(ConversionNormalizedGfx11, ExactMatchesHardware) {
       rj_arith_v_cvt_pk_norm_i16_f16_w32, 0x100, 0, 0xfcca0001, 0x59ad0400, 0, 0, 0x20000U);
   rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
       rj_arith_v_cvt_pk_norm_u16_f16_w32, 0x1f0, 0, 0xb37c0400, 0xa4bb7e00, 0, 0, 4);
+}
+
+TEST(NormalizedHalfStatus, ClassifiesSelectedHalfBeforeAnAliasedWrite) {
+  uint32_t words[32] = {0x7c010001u};
+  uint32_t *d = words;
+  const uint32_t *a = words;
+  uint32_t state = 0x40;
+  const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  ASSERT_EQ(rj_arith_v_cvt_norm_i16_f16_w32_gfx12(flags, 1, RJ_ARITH_ALU_HIGH_A, &d, &a, &state),
+            RJ_ARITH_SUCCESS);
+  EXPECT_EQ(state, 0x40u | RJ_ARITH_EXCEPTION_INVALID);
+  words[0] = 0xabcd0001;
+  ASSERT_EQ(
+      rj_arith_v_cvt_norm_i16_f16_w32(flags | RJ_ARITH_FP_DX10_CLAMP_OFF, 1, 0, &d, &a, &state),
+      RJ_ARITH_SUCCESS);
+  EXPECT_EQ(state, 0x40u | RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM);
+}
+
+// MODE 0xf0 captures of v_cvt_norm_i16_f16_e64 (gfx1100, gfx1201): every nonzero OMOD suppresses
+// INVALID and INPUT_DENORM on gfx1100 only; CLAMP suppresses them on both.
+TEST(NormalizedHalfStatus, OmodSuppressesOnlyBeforeGfx12AndClampSuppressesEverywhere) {
+  using Entry =
+      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  const Entry entries[] = {rj_arith_v_cvt_norm_i16_f16_w32, rj_arith_v_cvt_norm_i16_f16_w32_gfx12};
+  for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
+    {
+      const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      for (const auto &[input, cause] : {std::pair{0x7c01u, 0x1u}, std::pair{0x0001u, 0x2u}}) {
+        for (uint64_t omod = 0; omod < 4; ++omod) {
+          for (uint64_t clamp : {uint64_t(0), uint64_t(RJ_ARITH_ALU_CLAMP)}) {
+            uint32_t words[32] = {input};
+            uint32_t *d = words + 0;
+            const uint32_t *a = words;
+            uint32_t state = 0;
+            ASSERT_EQ(entries[gfx12](semantics | (gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF), 1,
+                                     omod * RJ_ARITH_ALU_OMOD_2 | clamp, &d, &a, &state),
+                      RJ_ARITH_SUCCESS);
+            EXPECT_EQ(words[0] & 0xffffu, 0u);
+            EXPECT_EQ(state, clamp || (omod && !gfx12) ? 0u : cause)
+                << gfx12 << '/' << semantics << '/' << input << '/' << omod << '/' << clamp;
+          }
+        }
+      }
+    }
+  }
 }
