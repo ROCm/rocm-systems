@@ -126,6 +126,27 @@ TEST_F(Rdna1Memory, RawBuffersRespectUnboundResourcesAlignmentAndLdsExtent) {
   EXPECT_EQ(wf_->lds().read32(1024), 0xccccccccu);
 }
 
+TEST_F(Rdna1Memory, OutOfBoundsByteLoadMirrorsSharedVgprLanes) {
+  wf_->set_shared_vgpr_count(8);
+  wf_->set_exec(1);
+  vector(8, 0, 0xfeed1234u);
+  vector(8, 1, 0x87654321u);
+  ASSERT_EQ(vector(8, 32), 0xfeed1234u);
+  ASSERT_EQ(vector(8, 33), 0x87654321u);
+  scalar(0, 0x4000);
+  scalar(1, 0);
+  scalar(2, 4);
+  scalar(3, (3u << 28) | (20u << 12)); // Valid raw resource, four bytes.
+  memory_.write32(0x4004, 0xffffffffu);
+  const auto load =
+      rdna1::build_mubuf(rdna1::kBufferLoadUbyte, {.offset = 4, .vdata = 8, .soffset = 128});
+  ASSERT_NO_FATAL_FAILURE(issue(load));
+  EXPECT_EQ(vector(8, 0), 0u);
+  EXPECT_EQ(vector(8, 32), 0u);
+  EXPECT_EQ(vector(8, 1), 0x87654321u);
+  EXPECT_EQ(vector(8, 33), 0x87654321u);
+}
+
 class SparseTranslator final : public amdgpu::AddressSpaceTranslator {
 public:
   amdgpu::VmTranslationResult translate(uint64_t address, size_t size,
