@@ -71,12 +71,18 @@ function(rocprofv3_collector_parity_test _name)
         DEPENDS ${ARG_DEPENDS}
         TIMEOUT 120
         LABELS "integration-tests;collector"
+        # The reference run stays in process even with ROCPROF_COLLECTOR=1 inherited.
+        ENVIRONMENT "ROCPROF_COLLECTOR=0"
         FIXTURES_SETUP rocprofv3-test-collector-${_name}
         FIXTURES_REQUIRED rocprofv3-test-collector-${_name}-in-process-clean)
 
     rocprofiler_add_integration_execute_test(
         rocprofv3-test-collector-${_name}-collector
+        # Records a skip for the validate step, which otherwise fails on missing output.
         COMMAND
+            ${CMAKE_COMMAND} -DOUTPUT_DIR=${_collector}
+            "-DSKIP_REGEX=${collector-skip-regex}" -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_collector.cmake --
             $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --collector --hip-trace -d
             ${_collector} -o %pid% --output-format ${collector-formats} -- ${ARG_COMMAND}
         DEPENDS ${ARG_DEPENDS}
@@ -105,9 +111,8 @@ rocprofv3_collector_parity_test(transpose-threads DEPENDS transpose COMMAND
 rocprofv3_collector_parity_test(vector-ops-streams DEPENDS vector-ops COMMAND
                                 $<TARGET_FILE:vector-ops> 4 1)
 
-# A process tree: a shell that starts two traced processes and waits for both; one set of
-# files each. The semicolon is $<SEMICOLON>: a literal one would split the shell command
-# into two arguments, and the shell would exit without waiting for the background process.
+# A process tree: a shell that starts two traced processes, waits for both and fails when
+# either does; one set of files each.
 rocprofv3_collector_parity_test(
-    process-tree DEPENDS transpose COMMAND sh -c
-    "$<TARGET_FILE:transpose> 2 20 & $<TARGET_FILE:transpose> 2 20$<SEMICOLON> wait")
+    process-tree DEPENDS transpose COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/process_tree.sh
+    $<TARGET_FILE:transpose>)
