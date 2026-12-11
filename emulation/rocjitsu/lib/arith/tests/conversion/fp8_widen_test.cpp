@@ -46,9 +46,8 @@ void check_fp8_widen(Call call) {
                 (result & 0x7fff) == 0x7c00) {
               --result;
             }
-            // Only BF8 reaches FP16 subnormals; unsigned E5M3 keeps them.
-            if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && !(result & 0x7c00) &&
-                !(Arch == 1250 && (mode & RJ_ARITH_ALU_CLAMP))) {
+            // Of the OCP formats only BF8 reaches FP16 subnormals.
+            if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && !(result & 0x7c00)) {
               result &= 0x8000;
             }
             return result;
@@ -66,13 +65,13 @@ void check_fp8_widen(Call call) {
       },
       conversion_bits,
       (Packed ? RJ_ARITH_ALU_HIGH_A : RJ_ARITH_CVT_BYTE_3) |
-          (Arch == 1250 && !Half ? RJ_ARITH_ALU_CLAMP : 0) |
+          (Arch == 1250 ? RJ_ARITH_ALU_CLAMP : 0) |
           (Half ? RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_MASK |
-                      RJ_ARITH_ALU_HIGH_D | (Arch == 1250 ? 0 : RJ_ARITH_ALU_CLAMP)
+                      RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_CLAMP
                 : 0),
-      Arch != 1251, Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0,
-      // E5M3 FP16 widening refuses output flushing in strict modes; tested separately below.
-      Arch == 1250 && Half ? RJ_ARITH_ALU_CLAMP : 0);
+      // Strict modes refuse E5M3 (CLAMP) FP16 widening under output flushing, so the gfx1250 FP8
+      // sweep keeps CLAMP without the flush; E5M3OutputFlushRefusedInStrictModes covers the flush.
+      Arch != 1251, Half && Arch != 1250 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
 }
 } // namespace
 

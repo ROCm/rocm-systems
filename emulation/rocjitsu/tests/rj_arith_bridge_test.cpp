@@ -267,7 +267,8 @@ public:
 
 // Widening retains inherited format/NaN rules, selectors, aliases and masked stores.
 
-// FP8/BF8-to-half bindings retain selectors, NaN signs, finite saturation and inactive lanes.
+// FP8/BF8-to-half bindings retain selectors, canonical NaNs, finite saturation, MODE output
+// flushing and inactive lanes.
 // Mixed gfx1250 forms preserve narrow denormals, inline conversion, aliases and partial writes.
 // PACK retains half bits/NaN policy; byte conversions distinguish MODE rounding from legacy
 // truncation.
@@ -11925,6 +11926,61 @@ TEST(ArithBridgeTest, Gfx1250Fp8ToF16) {
       fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
   EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, 0), 0xbc004000U);
   EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, 1), 0x40003800U);
+}
+
+// MI455X gpu0 VALU captures, v_cvt_f16_bf8_e64 and v_cvt_pk_f16_bf8_e64 on BF8 0x81: 0x8100 when
+// MODE bit 7 allows FP16 output denormals (MODE 0xff, 0xf0, 0xa0) and 0x8000 when it does not
+// (0x0f, 0x50, 0x30, 0x00). MODE 0x7f is not captured; it carries the FP16 denormal field of 0x50.
+// The VOP1 encodings are not captured and are expected to match VOP3.
+TEST(ArithBridgeTest, Gfx1250Bf8ToF16OutputFlushFollowsMode) {
+  for (uint32_t mode : {0xffU, 0x7fU, 0x0fU}) {
+    for (bool vop1 : {false, true}) {
+      for (bool packed : {false, true}) {
+        for (bool high : {false, true}) {
+          if (packed && high) {
+            continue;
+          }
+          SCOPED_TRACE(::testing::Message() << std::hex << mode << " vop1=" << vop1
+                                            << " packed=" << packed << " high=" << high);
+          ArithmeticPolicy policy{};
+          policy.semantics = ArithmeticSemantics::BitExactStrict;
+          BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, policy);
+          fixture.wave->set_exec(0xfffffffdU);
+          fixture.wave->set_mode_raw(mode);
+          for (int lane = 0; lane < 32; ++lane) {
+            fixture.cu->write_vgpr(fixture.base(), lane, 0x00008181U);
+            fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x12345678U);
+          }
+          std::vector<uint32_t> words;
+          if (vop1) {
+            auto encoded =
+                cdna5::build_vop1(packed ? cdna5::kVCvtPkF16Bf8Vop1 : cdna5::kVCvtF16Bf8Vop1,
+                                  {.src0 = 256, .vdst = uint8_t(high ? 129 : 1)});
+            words.assign(encoded.begin(), encoded.end());
+          } else {
+            auto encoded =
+                cdna5::build_vop3(packed ? cdna5::kVCvtPkF16Bf8Vop3 : cdna5::kVCvtF16Bf8Vop3,
+                                  {.vdst = 1, .opsel = uint8_t(high ? 8 : 0), .src0 = 256});
+            words.assign(encoded.begin(), encoded.end());
+          }
+          auto instruction = fixture.decoder->decode_window(words);
+          ASSERT_TRUE(instruction.succeeded());
+          ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                          .succeeded());
+          const uint32_t half = mode & 0x80 ? 0x8100U : 0x8000U;
+          const uint32_t expected = packed ? half | half << 16
+                                    : high ? half << 16 | 0x5678U
+                                           : 0x12340000U | half;
+          for (int lane = 0; lane < 32; ++lane) {
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), 0x00008181U) << lane;
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, lane),
+                      lane == 1 ? 0x12345678U : expected)
+                << lane;
+          }
+        }
+      }
+    }
+  }
 }
 
 TEST(ArithBridgeTest, CdnaFp8Narrowing) {
