@@ -506,6 +506,29 @@ public:
                             uint32_t vgprs_per_wf = 0,
                             uint32_t pending_shader_engine_scratch_waves = 0) const;
 
+  /// @brief Count the workgroups this CU could hold at once if it were idle.
+  ///
+  /// @details Uses the same slot, scratch-slot, LDS, and per-SIMD VGPR limits
+  /// as can_accept_workgroup(), but ignores current occupancy. Every wave slot
+  /// has its own register blocks, so those never bind before slots do.
+  /// @param num_wfs Number of wavefronts in each workgroup; must be nonzero.
+  /// @param lds_bytes LDS bytes required by each workgroup.
+  /// @param scratch_wave_limit_per_se Exclusive upper bound on physical scratch
+  ///                                  scoreboard IDs eligible for this dispatch.
+  ///                                  With shader-engine scratch IDs
+  ///                                  (takes_shader_engine_scratch_ids()) it
+  ///                                  bounds the engine's IDs, which all of the
+  ///                                  engine's CUs share, rather than each
+  ///                                  slot's fixed ID.
+  /// @param vgprs_per_wf VGPRs each wavefront allocates. With a per-SIMD VGPR
+  ///                     file (simd_vgpr_capacity()) each SIMD holds only as
+  ///                     many wavefronts as its file fits; 0 skips that limit.
+  /// @returns The number of such workgroups that fit side by side, counting
+  ///          every one of the engine's shared scratch IDs as this CU's.
+  uint32_t idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds_bytes = 0,
+                                   uint32_t scratch_wave_limit_per_se = UINT32_MAX,
+                                   uint32_t vgprs_per_wf = 0) const;
+
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
 

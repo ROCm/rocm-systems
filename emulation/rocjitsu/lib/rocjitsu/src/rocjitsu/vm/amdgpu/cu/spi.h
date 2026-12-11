@@ -416,15 +416,32 @@ public:
         std::min<uint64_t>(max_bytes, std::numeric_limits<uint32_t>::max()));
   }
 
-  /// @brief Whether a pair the queue of @p entry allows can hold one of its
-  /// WGP-mode workgroups once idle, as allocate_workgroup() requires.
+  /// @brief Whether a WGP of this SPI could hold one WGP-mode workgroup of
+  /// @p entry once idle, as allocate_workgroup() places it.
+  /// @details The queue's mask must allow both halves of the WGP and the
+  /// paired LDS must hold the workgroup. allocate_workgroup() runs all of a
+  /// workgroup's waves on one half, so one half of the same WGP must also have
+  /// room for all of them, within the dispatch's scratch wave limit.
   bool can_place_wgp_workgroups(const DispatchEntry &entry) const {
     return std::ranges::any_of(wgps_, [&](const auto &wgp) {
+      if (!entry.allows_cu(wgp->cu0) || !entry.allows_cu(wgp->cu1)) {
+        return false;
+      }
       const rocjitsu::IsaFamily arch = wgp->cu0->arch();
       const uint64_t aligned = lds_allocation_bytes(arch, entry.group_segment_fixed_size);
-      return entry.allows_cu(wgp->cu0) && entry.allows_cu(wgp->cu1) &&
-             aligned <= wgp->lds.size_bytes() &&
-             (!arch_is_rdna(arch) || aligned <= arch_lds_bytes(arch));
+      if (aligned > wgp->lds.size_bytes() ||
+          (arch_is_rdna(arch) && aligned > arch_lds_bytes(arch))) {
+        return false;
+      }
+      if (entry.wfs_per_workgroup == 0) {
+        return true;
+      }
+      const auto holds_waves = [&](const ComputeUnitCore *half) {
+        return half->idle_workgroup_capacity(entry.wfs_per_workgroup, 0,
+                                             entry.scratch_wave_limit_per_se,
+                                             entry.vgprs_per_wf) != 0;
+      };
+      return holds_waves(wgp->cu0) || holds_waves(wgp->cu1);
     });
   }
 
