@@ -893,6 +893,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   // call, which never completes while the stream is gated behind work the caller enqueues later).
   // Not when SDMA cannot decrement atomically (ROCr then stores value - 1, computed at submit), nor
   // when the command is profiled: the ops of a chunk would write the same start and end timestamps.
+  // The signals of a call stay below the ring's cap (16 times ROC_SIGNAL_POOL_SIZE) for that many
+  // chunks of ops per engine group: about a million ops at the default pool size.
   constexpr size_t kSharedSignalChunk = 1024;
   const bool shareSignals = DEBUG_CLR_BATCH_SHARED_SIGNAL && dev().info().pcie_atomics64_ &&
                             gpu().timestamp() == nullptr;
