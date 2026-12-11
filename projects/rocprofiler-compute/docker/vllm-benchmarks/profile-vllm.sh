@@ -107,7 +107,7 @@ fi
 
 RESULTS="${BENCHMARK_RESULTS:-/results}"
 STAMP=$(date +%Y%m%dT%H%M%S)
-OUT="${RESULTS}/vllm-${MODE}-${STAMP}"
+OUT="${RESULTS}/vllm-${MODE}-${PROFILER}-${STAMP}"
 mkdir -p "$OUT"
 
 field() {
