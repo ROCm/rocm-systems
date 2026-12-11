@@ -391,11 +391,18 @@ hipError_t hipCreateTextureObject(hipTextureObject_t* pTexObject, const hipResou
   HIP_RETURN(ihipCreateTextureObject(pTexObject, pResDesc, pTexDesc, pResViewDesc));
 }
 
-static hipError_t destroyTextureObject(hipTextureObject_t texObject) {
+hipError_t ihipDestroyTextureObject(hipTextureObject_t texObject) {
   if (texObject == nullptr) {
     return hipSuccess;
   }
-  if (texObject->image != nullptr) {
+  amd::Device* device = hip::getCurrentDevice()->devices()[0];
+  const device::Info& info = device->info();
+  if (!info.imageSupport_) {
+    LogPrintfError("Texture not supported on the device %s", info.name_);
+    return hipErrorNotSupported;
+  }
+
+  if (texObject != nullptr && texObject->image) {
     texObject->image->release();
   }
 
@@ -406,19 +413,7 @@ static hipError_t destroyTextureObject(hipTextureObject_t texObject) {
   return ihipFree(texObject);
 }
 
-hipError_t ihipDestroyTextureObject(hipTextureObject_t texObject) {
-  if (texObject == nullptr) {
-    return hipSuccess;
-  }
-  const auto& info = hip::getCurrentDevice()->devices()[0]->info();
-  if (!info.imageSupport_) {
-    LogPrintfError("Texture not supported on the device %s", info.name_);
-    return hipErrorNotSupported;
-  }
-  return destroyTextureObject(texObject);
-}
-
-hipError_t ihipUnbindTexture(textureReference* texRef, int device) {
+hipError_t ihipUnbindTexture(textureReference* texRef) {
   hipError_t hip_error = hipSuccess;
 
   do {
@@ -427,13 +422,14 @@ hipError_t ihipUnbindTexture(textureReference* texRef, int device) {
       break;
     }
 
-    const auto& info = g_devices[device]->devices()[0]->info();
+    amd::Device* device = hip::getCurrentDevice()->devices()[0];
+    const device::Info& info = device->info();
     if (!info.imageSupport_) {
       LogPrintfError("Texture not supported on the device %s", info.name_);
       HIP_RETURN(hipErrorNotSupported);
     }
 
-    hip_error = destroyTextureObject(texRef->textureObject);
+    hip_error = ihipDestroyTextureObject(texRef->textureObject);
     if (hip_error != hipSuccess) {
       break;
     }
@@ -740,7 +736,7 @@ hipError_t hipBindTextureToMipmappedArray(const textureReference* texref,
 hipError_t hipUnbindTexture(const textureReference* texref) {
   HIP_INIT_API(hipUnbindTexture, texref);
 
-  HIP_RETURN(ihipUnbindTexture(const_cast<textureReference*>(texref), ihipGetDevice()));
+  HIP_RETURN(ihipUnbindTexture(const_cast<textureReference*>(texref)));
 }
 
 hipError_t hipBindTexture(size_t* offset, const textureReference* texref, const void* devPtr,

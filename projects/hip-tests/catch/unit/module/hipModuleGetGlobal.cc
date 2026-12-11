@@ -131,8 +131,8 @@ HIP_TEST_CASE(Unit_hipModuleGetGlobal_Negative_Dptr_And_Bytes_Are_Nullptr) {
   HIP_CHECK_ERROR(hipModuleGetGlobal(nullptr, nullptr, module, "int_var"), hipErrorInvalidValue);
 }
 
-// Test description: Loading device ptr from different device than the one on which the module
-// is loaded
+// hipModuleGetGlobal queries the supplied module, not the current device. Switching devices must
+// not change the address or size returned for that module's ordinary global.
 HIP_TEST_CASE(Unit_hipModuleGetGlobal_DiffDevice) {
   int numDevices = 0;
   HIP_CHECK(hipGetDeviceCount(&numDevices));

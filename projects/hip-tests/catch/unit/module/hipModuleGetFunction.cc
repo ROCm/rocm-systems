@@ -72,24 +72,25 @@ HIP_TEST_CASE(Unit_hipModuleGetFunction_NotFound_KeepsLastErrorClear) {
   HIP_CHECK(hipGetLastError());
 }
 
-// Test description: Loading kernel function from different device than the one on which the module
-// is loaded
+// hipModuleGetFunction queries the supplied module, not the current device. Switching devices must
+// not change the function handle returned for that module.
 HIP_TEST_CASE(Unit_hipModuleGetFunction_DiffDevice) {
-  int numDevices = 0;
-  HIP_CHECK(hipGetDeviceCount(&numDevices));
-  if (numDevices < 2) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
   }
 
-  HIP_CHECK(hipSetDevice(1));
+  int original_device = 0;
+  HIP_CHECK(hipGetDevice(&original_device));
+  HIP_CHECK(hipSetDevice((original_device + 1) % device_count));
   auto mg = ModuleGuard::InitModule("get_function_module.code");
   hipFunction_t load_device_kernel = nullptr;
   HIP_CHECK(hipModuleGetFunction(&load_device_kernel, mg.module(), "GlobalKernel"));
   REQUIRE(load_device_kernel != nullptr);
 
-  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipSetDevice(original_device));
   hipFunction_t other_device_kernel = nullptr;
   HIP_CHECK(hipModuleGetFunction(&other_device_kernel, mg.module(), "GlobalKernel"));
   REQUIRE(other_device_kernel == load_device_kernel);
-  HIP_CHECK(hipSetDevice(0));
 }

@@ -59,6 +59,7 @@ class PlatformState {
                              size_t* size_ptr);
   hipError_t GetDynTexRef(const char* hostVar, hipModule_t hmod, textureReference** texRef);
 
+  hipError_t RegisterTexRef(textureReference* texRef, hipModule_t hmod, std::string name);
   hipError_t GetDynTexGlobalVar(textureReference* texRef, hipDeviceptr_t* dev_ptr,
                                 size_t* size_ptr);
 

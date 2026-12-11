@@ -8,7 +8,6 @@
 #define HIP_GLOBAL_HPP
 
 #include <cstdint>
-#include <memory>
 #include <vector>
 #include <string>
 
@@ -81,7 +80,7 @@ class Var {
   size_t GetAlignment() const { return align_; }
   const std::string& GetName() const { return name_; }
 
-  textureReference* GetTextureRef(int device);
+  void* shadowVptr = nullptr;  //!< Host-side textureReference shadow; device-independent
 
   void* GetManagedVarPtr() const { return managedVarPtr_; }
   void SetManagedVarInfo(void* pointer, size_t size) {
@@ -99,8 +98,6 @@ class Var {
 
  private:
   std::vector<amd::Memory*> dMem_;  //!< Per-device memory objects; index matches g_devices
-  std::vector<std::unique_ptr<texture<char>>>
-      texture_refs_;                //!< Host texture reference per device; index matches g_devices
   std::string name_;                //!< Symbol name for code-object lookup (not a unique key)
   DeviceVarKind dVarKind_;          //!< Classification: regular, surface, texture, or managed
   size_t size_;                     //!< Size of the variable in bytes

@@ -906,7 +906,7 @@ namespace hip {
   extern hipError_t ResolveLibraryKernelIfCast(hipFunction_t& function, int device);
   // Return the device's function for a host symbol, function handle, or cast library kernel.
   extern hipError_t GetFunctionFromHandle(hipFunction_t* function, const void* handle, int device);
-  extern hipError_t ihipUnbindTexture(textureReference* texRef, int device);
+  extern hipError_t ihipUnbindTexture(textureReference* texRef);
   extern hipError_t ihipHostRegister(void* hostPtr, size_t sizeBytes, unsigned int flags);
   extern hipError_t ihipHostUnregister(void* hostPtr);
   extern hipError_t ihipGetDeviceProperties(hipDeviceProp_t* props, hipDevice_t device);

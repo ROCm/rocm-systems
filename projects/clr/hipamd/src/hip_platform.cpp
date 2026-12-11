@@ -1196,6 +1196,14 @@ hipError_t PlatformState::GetDynGlobalVar(const char* hostVar, hipModule_t hmod,
 }
 
 // ================================================================================================
+hipError_t PlatformState::RegisterTexRef(textureReference* texRef, hipModule_t hmod,
+                                         std::string name) {
+  std::scoped_lock lock(lock_);
+  texRef_map_.insert(std::make_pair(texRef, std::make_pair(hmod, name)));
+  return hipSuccess;
+}
+
+// ================================================================================================
 hipError_t PlatformState::GetDynTexGlobalVar(textureReference* texRef, hipDeviceptr_t* dev_ptr,
                                              size_t* size_ptr) {
   std::scoped_lock lock(lock_);
@@ -1214,10 +1222,6 @@ hipError_t PlatformState::GetDynTexGlobalVar(textureReference* texRef, hipDevice
   }
 
   const auto& entry = it->second;
-  // Texture binding uses the current GPU, so the module containing this reference must match it.
-  if (entry.device_id != ihipGetDevice()) {
-    return hipErrorInvalidDevice;
-  }
   amd::Memory* mem = nullptr;
   IHIP_RETURN_ONFAIL(entry.code_object->GetDeviceVar(&mem, tex_ref_entry.second, entry.device_id));
   *dev_ptr = memDevPtr(mem);
@@ -1238,9 +1242,7 @@ hipError_t PlatformState::GetDynTexRef(const char* hostVar, hipModule_t hmod,
   }
 
   const auto& entry = it->second;
-  const auto& info = g_devices[entry.device_id]->devices()[0]->info();
-  if (!info.imageSupport_) {
-    LogPrintfError("Texture not supported on the device %s", info.name_);
+  if (entry.owner == ModuleOwner::Library) {
     return hipErrorNotSupported;
   }
 
@@ -1251,9 +1253,11 @@ hipError_t PlatformState::GetDynTexRef(const char* hostVar, hipModule_t hmod,
     return hipErrorNotFound;
   }
 
-  auto* ref = entry.code_object->getVar(hostVar)->GetTextureRef(entry.device_id);
-  texRef_map_.try_emplace(ref, hmod, hostVar);
-  *texRef = ref;
+  hip::Var* var = entry.code_object->getVar(hostVar);
+  if (var->shadowVptr == nullptr) {
+    var->shadowVptr = new texture<char>();
+  }
+  *texRef = reinterpret_cast<textureReference*>(var->shadowVptr);
   return hipSuccess;
 }
 

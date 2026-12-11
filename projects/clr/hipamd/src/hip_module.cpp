@@ -1351,6 +1351,12 @@ hipError_t hipModuleGetTexRef(textureReference** texRef, hipModule_t hmod, const
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
 
+  const auto& info = hip::getCurrentDevice()->devices()[0]->info();
+  if (!info.imageSupport_) {
+    LogPrintfError("Texture not supported on the device %s", info.name_);
+    HIP_RETURN(hipErrorNotSupported);
+  }
+
   const hipError_t status = PlatformState::Instance().GetDynTexRef(name, hmod, texRef);
   if (status == hipErrorNotSupported) {
     HIP_RETURN(status);
@@ -1368,7 +1374,7 @@ hipError_t hipModuleGetTexRef(textureReference** texRef, hipModule_t hmod, const
   (*texRef)->format = HIP_AD_FORMAT_FLOAT;
   (*texRef)->numChannels = 1;
 
-  HIP_RETURN(hipSuccess);
+  HIP_RETURN(PlatformState::Instance().RegisterTexRef(*texRef, hmod, std::string(name)));
 }
 
 
