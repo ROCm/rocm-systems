@@ -2693,6 +2693,63 @@ TEST_F(SimulatedKfdTest, ProcessAddressedDoorbellMmapPublishesCanonicalMemfd) {
   EXPECT_EQ(driver->close(process_id), 0);
 }
 
+TEST_F(SimulatedKfdTest, DaemonGpuDoorbellUsesClientAllocationAddressUntilUnmapped) {
+  util::StringDiagnostic diagnostic;
+  auto result = create_test_vm(diagnostic.emitter());
+  ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+  auto vm = std::move(result).value();
+  rocjitsu::SimulatedKfd daemon(*vm.soc(), /*daemon_mode=*/true);
+  const uint32_t process_id = daemon.open_process();
+  ASSERT_NE(process_id, 0u);
+  uint32_t gpu_id = daemon.gpu_id();
+
+  kfd_ioctl_alloc_memory_of_gpu_args doorbell{};
+  doorbell.va_addr = 0x300000000ULL;
+  doorbell.size = 8192;
+  doorbell.gpu_id = gpu_id;
+  doorbell.flags = KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
+                   KFD_IOC_ALLOC_MEM_FLAGS_COHERENT;
+  ASSERT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &doorbell), 0);
+  void *view = daemon.mmap(process_id, reinterpret_cast<void *>(doorbell.va_addr), doorbell.size,
+                           PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+                           static_cast<off_t>(doorbell.mmap_offset));
+  ASSERT_NE(view, MAP_FAILED);
+  ASSERT_NE(reinterpret_cast<uint64_t>(view), doorbell.va_addr);
+  kfd_ioctl_map_memory_to_gpu_args map{};
+  map.handle = doorbell.handle;
+  map.n_devices = 1;
+  map.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
+  ASSERT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+  ASSERT_EQ(map.n_success, 1u);
+
+  const auto access = vm.soc()->gpu_vm().snapshot_vmid(process_id);
+  ASSERT_TRUE(access);
+  EXPECT_EQ(access->query_mtype(doorbell.va_addr), rocjitsu::amdgpu::Mtype::UC);
+  constexpr uint64_t kCursor = 80;
+  const uint64_t slot = doorbell.va_addr + sizeof(uint64_t);
+  ASSERT_EQ(access->write(slot, std::as_bytes(std::span(&kCursor, 1))),
+            rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  auto *monitor =
+      static_cast<uint64_t *>(daemon.find_process(process_id)->gpu(0).doorbell_monitor_page);
+  ASSERT_NE(monitor, nullptr);
+  EXPECT_EQ(monitor[1], kCursor);
+  EXPECT_EQ(static_cast<uint64_t *>(view)[1], kCursor);
+
+  kfd_ioctl_unmap_memory_from_gpu_args unmap{};
+  unmap.handle = doorbell.handle;
+  unmap.n_devices = 1;
+  unmap.device_ids_array_ptr = map.device_ids_array_ptr;
+  ASSERT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU, &unmap), 0);
+  EXPECT_EQ(unmap.n_success, 1u);
+  EXPECT_NE(access->write(slot, std::as_bytes(std::span(&kCursor, 1))),
+            rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  kfd_ioctl_free_memory_of_gpu_args free_args{};
+  free_args.handle = doorbell.handle;
+  EXPECT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &free_args), 0);
+  EXPECT_EQ(monitor[1], kCursor);
+  EXPECT_EQ(daemon.close(process_id), 0);
+}
+
 TEST_F(SimulatedKfdTest, FailedDaemonSdmaPointerInitializationRecyclesDoorbell) {
   util::StringDiagnostic test_vm_diagnostic;
   auto test_vm_result = create_test_vm(test_vm_diagnostic.emitter());
