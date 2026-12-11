@@ -40,6 +40,7 @@ ENV VIRTUAL_ENV=/rocm-venv \
     ROCM_PATH=/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core \
     BENCHMARK_RESULTS=/results \
     HF_HOME=/models \
+    TRITON_CACHE_DIR=/root/.cache/triton \
     FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
 
 COPY projects/rocprofiler-compute/docker/setup-rocprofiler-compute-develop.sh /usr/local/bin/setup-rocprofiler-compute-develop.sh
