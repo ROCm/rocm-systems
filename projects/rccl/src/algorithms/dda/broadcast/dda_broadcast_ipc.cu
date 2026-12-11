@@ -100,8 +100,8 @@ ncclResult_t ncclBroadcastDdaIpc(const void* send, void* recv, size_t count, ncc
   const uintptr_t addrs =
     reinterpret_cast<uintptr_t>(recv) | (comm->rank == root ? reinterpret_cast<uintptr_t>(send) : 0);
   const bool aligned = addrs % sizeof(uint4) == 0;
-  auto kernel = banked ? (aligned ? &ddaBroadcastIpcSimple<true, true> : &ddaBroadcastIpcSimple<true, false>)
-                       : (aligned ? &ddaBroadcastIpcSimple<false, true> : &ddaBroadcastIpcSimple<false, false>);
+  auto kernel = banked ? (aligned ? &ddaBroadcastIpcSimple<true, true> : &ddaBroadcastIpcSimple<true, false>) :
+                         (aligned ? &ddaBroadcastIpcSimple<false, true> : &ddaBroadcastIpcSimple<false, false>);
   hipExtLaunchKernelGGL(kernel, geom.first, geom.second, 0, stream, /*startEvent=*/nullptr,
                         rcclTakeAddonStopEvent(comm), /*flags=*/0, static_cast<const int8_t*>(send),
                         static_cast<int8_t*>(recv), bytes, comm->rank, root, peers, state->barrierHost);
