@@ -1063,7 +1063,8 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
             )
             assert_routes_symbol(body, f'rj_arith_{name.lower()}_w64_{suffix}')
             assert 'amdgpu::vop3_opsel(inst_)' in body
-            assert ('inst_.clamp' in body) == (suffix == 'gfx1250' and kind == 'FP8')
+            # gfx1250 passes CLAMP for FP8 and BF8 so bit-exact modes can refuse it.
+            assert ('inst_.clamp' in body) == (suffix == 'gfx1250')
             # MI300X and MI350X flush tiny FP8/BF8 results when MODE[7] is clear.
             assert ('!(wf.fp_denorm_mode_f16_f64() & 2)' in body) == (
                 arch in ('cdna3', 'cdna4')
@@ -1745,7 +1746,8 @@ def test_f16_to_fp8_migration(arch):
             assert ('execute_binary32' in body) == stochastic
             assert ('execute_unary32' in body) == (not stochastic)
             assert ('ALU_HIGH_A' in body) == stochastic
-            assert ('ALU_CLAMP' in body) == (kind == 'FP8')
+            # BF8 passes CLAMP too so bit-exact modes can refuse it.
+            assert 'inst_.clamp ? RJ_ARITH_ALU_CLAMP' in body
             assert 'destination_bytes' in body
 
 

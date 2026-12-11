@@ -2293,7 +2293,8 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         ]
         if stochastic:
             lines += [f'  modifiers |= ({selector} & 1) ? RJ_ARITH_ALU_HIGH_A : 0u;']
-    if (half or suffix == '_gfx1250') and '_FP8_' in mnemonic:
+    if arch == 'cdna5':
+        # FP8 CLAMP selects E5M3 and BF8 ignores it; bit-exact modes refuse both (no MI455X capture).
         lines += ['  modifiers |= inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u;']
     if stochastic:
         lines += [
