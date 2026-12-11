@@ -122,6 +122,8 @@ static void SetFlags(TestBase *test) {
   test->set_num_iteration(sRocrtstGlvalues->num_iterations);
   test->set_verbosity(sRocrtstGlvalues->verbosity);
   test->set_monitor_verbosity(sRocrtstGlvalues->monitor_verbosity);
+  test->set_duration_seconds(sRocrtstGlvalues->duration_seconds);
+  test->set_seed(sRocrtstGlvalues->seed);
 }
 
 static bool RunCustomTestProlog(TestBase *test) {
@@ -1390,6 +1392,8 @@ int main(int argc, char** argv) {
   settings.verbosity = 1;
   settings.monitor_verbosity = 0;
   settings.num_iterations = 5;
+  settings.duration_seconds = 0;
+  settings.seed = 0;
 
   if (ProcessCmdline(&settings, argc, argv)) {
     return 1;

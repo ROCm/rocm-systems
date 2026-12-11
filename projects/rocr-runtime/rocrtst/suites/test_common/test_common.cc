@@ -61,10 +61,12 @@ static const struct option long_options[] = {
   {"iterations", required_argument, nullptr, 'i'},
   {"verbose", required_argument, nullptr, 'v'},
   {"monitor_verbose", required_argument, nullptr, 'm'},
+  {"duration", required_argument, nullptr, 'd'},
+  {"seed", required_argument, nullptr, 's'},
 
   {nullptr, 0, nullptr, 0}
 };
-static const char* short_options = "i:v:m:r";
+static const char* short_options = "i:v:m:d:s:r";
 
 static void PrintHelp(void) {
   std::cout <<
@@ -84,7 +86,11 @@ static void PrintHelp(void) {
      "   0    -- don't read or print out any GPU monitor information;\n"
      "   1    -- print out all available monitor information before the first "
                  "test and after each test\n"
-     "   >= 2 -- print out even more monitor information (test specific)\n";
+     "   >= 2 -- print out even more monitor information (test specific)\n"
+     "--duration, -d <seconds>  run stress tests as soak tests for the "
+         "specified duration (overrides --iterations for stress tests)\n"
+     "--seed, -s <seed>         random seed for reproducible soak tests "
+         "(0 = time-based seed)\n";
 }
 
 uint32_t ProcessCmdline(RocrTstGlobals* test, int arg_cnt, char** arg_list) {
@@ -111,6 +117,14 @@ uint32_t ProcessCmdline(RocrTstGlobals* test, int arg_cnt, char** arg_list) {
 
       case 'm':
         test->monitor_verbosity = std::stoi(optarg);
+        break;
+
+      case 'd':
+        test->duration_seconds = std::stoi(optarg);
+        break;
+
+      case 's':
+        test->seed = std::stoull(optarg);
         break;
 
       case 'r':
