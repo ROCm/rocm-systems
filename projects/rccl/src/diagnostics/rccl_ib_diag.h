@@ -9,8 +9,8 @@
 
 struct ncclComm;
 
-// [RCCL] Additions to the NCCL ib_write_bw diagnostic (ib_write_bw.cc): the perftest memory selection, and a
-// separate 64-byte RDMA write latency check with ib_write_lat.
+// [RCCL] Additions to the NCCL ib_write_bw diagnostic: the perftest memory selection, and a separate 64-byte RDMA
+// write latency check with ib_write_lat. Defined in rccl_ib_write_lat.inc, which ib_write_bw.cc includes.
 
 // RCCL_DIAGNOSTICS_IB_MEMORY: which memory the perftest tools register.
 enum rcclDiagIbMemory : int {

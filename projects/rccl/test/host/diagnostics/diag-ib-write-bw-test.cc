@@ -1,8 +1,9 @@
 /*************************************************************************
  * Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
  *
- * Host-only microtests for src/diagnostics/ib_write_bw.cc, #include-d via DIAG_IB_WRITE_BW_CC_PATH to reach its
- * file-static helpers. Peers are simulated through the bootstrap seams; no test spawns ib_write_bw.
+ * Host-only microtests for src/diagnostics/ib_write_bw.cc and the RCCL rccl_ib_write_lat.inc it includes,
+ * #include-d via DIAG_IB_WRITE_BW_CC_PATH to reach their file-static helpers. Peers are simulated through the
+ * bootstrap seams; no test spawns perftest.
  *
  * See LICENSE.txt for license information
  ************************************************************************/
@@ -88,7 +89,6 @@ static void IbFree(void* ptr) {
 #define free(ptr) IbFree(ptr)
 
 #include DIAG_IB_WRITE_BW_CC_PATH
-#include DIAG_RCCL_IB_DIAG_CC_PATH
 
 #undef free
 #undef clockNano
@@ -116,6 +116,9 @@ constexpr char kClientOutput[] =
     " #bytes     #iterations    BW peak[Gb/sec]    BW average[Gb/sec]   MsgRate[Mpps]\n"
     " 65536      1000             97.52              97.44  \t\t   0.185852\n"
     "---------------------------------------------------------------------------------------\n";
+constexpr char kLatOutput[] =
+    " #bytes #iterations    t_min[usec]    t_max[usec]  t_typical[usec]    t_avg[usec]    t_stdev[usec]\n"
+    " 64       1000          2.24           7.60         3.50     \t       3.91        \t0.30\n";
 constexpr char kServerOutput[] = "****\n* Waiting for client to connect... *\n****\n";
 
 std::string DiagLine(const std::string& body) {
@@ -242,12 +245,14 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
       EXPECT_EQ(timeoutSec, IB_BW_TIMEOUT_SEC);
       EXPECT_EQ(outputSize, IB_BW_TOOL_OUTPUT_BYTES);
       EXPECT_EQ(truncated, nullptr);
-      const bool probe = std::string(command) == "ib_write_bw --help";
+      const bool latency = std::string(command).rfind("ib_write_lat", 0) == 0;
+      const bool probe = std::string(command) == (latency ? "ib_write_lat --help" : "ib_write_bw --help");
       if (!probe) {
         clientCommands_.push_back(command);
       }
-      DeliverChildOutput(probe ? help_ : clientOutput_, output, outputSize, nullptr, nullptr, truncated);
-      return probe ? scene_.probeExit : clientExit_;
+      DeliverChildOutput(probe ? help_ : (latency ? latOutput_ : clientOutput_), output, outputSize, nullptr, nullptr,
+                         truncated);
+      return probe ? (latency ? scene_.latProbeExit : scene_.probeExit) : clientExit_;
     };
     g_ncclDiagChildRunStream = [this](const char* command, int timeoutSec, char* output, int outputSize,
                                       ncclDiagChildLineFn onLine, void* ctx, bool* truncated) {
@@ -408,6 +413,7 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
     clientCommands_.clear();
     serverCommands_.clear();
     clientOutput_ = kClientOutput;
+    latOutput_ = kLatOutput;
     clientExit_ = 0;
     myVotes_.clear();
     gathers_ = 0;
@@ -439,6 +445,15 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
     double sample = -9;
     *out = CaptureStdout([&] { sample = runPair(comm_.get(), info_.data(), serverRank, clientRank, cross); });
     return sample;
+  }
+
+  std::string LatPairLine(const char* mode, int serverRank, int clientRank, const std::string& tail) {
+    const LocalInfo& server = info_[serverRank];
+    const LocalInfo& client = info_[clientRank];
+    return DiagLine(std::string("NCCL DIAG [INFO] net lat: mode=") + mode + " server_rank=" +
+                    std::to_string(serverRank) + " server_host=" + server.hostname + " server_device=" + server.device +
+                    " client_rank=" + std::to_string(clientRank) + " client_host=" + client.hostname +
+                    " client_device=" + client.device + " " + tail + " in comm 0x1234abcd");
   }
 
   std::string PairLine(const char* mode, int serverRank, int clientRank, const std::string& tail) {
@@ -494,12 +509,14 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
     int localNetDev = kNetDev;
     ncclResult_t localNetResult = ncclSuccess;
     int probeExit = 0;
+    int latProbeExit = 0;
     std::vector<int> localNetChannels;
   } scene_;
   std::vector<std::string> sysfs_ = {SysPath(""), SysPath("mlx5_0"), SysPath("mlx5_1")};
   std::vector<std::string> accessed_;
   std::string help_ = kHelp;
   std::string clientOutput_ = kClientOutput;
+  std::string latOutput_ = kLatOutput;
   int clientExit_ = 0;
   std::string serverOutput_ = kServerOutput;
   int serverExit_ = 0;
@@ -1617,6 +1634,242 @@ TEST_F(DiagIbWriteBwMicrotest, Run_DefaultMemoryKeepsTheNcclChoice) {
   const std::string out = CaptureStdout([&] { Run(); });
   EXPECT_NE(out.find("same-nic bw (across"), std::string::npos) << out;
   EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), kGpuFlags, nullptr)}));
+}
+
+// [RCCL] The ib_write_lat check of rccl_ib_write_lat.inc, which reuses the ib_write_bw helpers above.
+std::string LatInfoLine(const std::string& body) {
+  return DiagLine("NCCL DIAG [INFO] net lat: " + body + " in comm 0x1234abcd");
+}
+
+std::string LatCommand(int port, const char* memory, const char* serverHost) {
+  std::string command = "ib_write_lat -d mlx5_0 -i 1 -s 64 -p " + std::to_string(port) + " -n 1000" + memory;
+  return serverHost != nullptr ? command + " " + serverHost : command;
+}
+
+TEST_F(DiagIbWriteBwMicrotest, BuildLatencyCommand_GpuFlagsOnlyForGpuMemoryAndClientAppendsHost) {
+  const LocalInfo local = Info("me", "mlx5_1");
+  const LocalInfo server = Info("srv", "mlx5_0");
+  char out[IB_BW_COMMAND_BYTES];
+  const std::string fits = "ib_write_lat -d mlx5_1 -i 1 -s 64 -p 12345 -n 1000";
+  ASSERT_TRUE(buildLatencyCommand(out, sizeof(out), true, local, server, false, false, 5, 12345));
+  EXPECT_EQ(out, fits);
+  ASSERT_TRUE(buildLatencyCommand(out, sizeof(out), false, local, server, true, false, 5, 12345));
+  EXPECT_EQ(out, fits + " --use_rocm=5 srv");
+  ASSERT_TRUE(buildLatencyCommand(out, sizeof(out), true, local, server, true, true, 5, 12345));
+  EXPECT_EQ(out, fits + " --use_rocm=5 --use_rocm_dmabuf");
+  EXPECT_FALSE(buildLatencyCommand(out, static_cast<int>(fits.size()), true, local, server, false, false, 5, 12345));
+  EXPECT_FALSE(
+      buildLatencyCommand(out, static_cast<int>(fits.size()) + 4, false, local, server, false, false, 5, 12345));
+  EXPECT_FALSE(buildLatencyCommand(out, sizeof(out), false, local, Info("srv;id", "mlx5_0"), false, false, 5, 12345));
+  EXPECT_FALSE(buildLatencyCommand(out, sizeof(out), true, Info("me", "-x"), server, false, false, 5, 12345));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, ParseLatency_TakesTypicalFromOne64ByteRow) {
+  double typical = -5;
+  EXPECT_TRUE(parseLatency(kLatOutput, typical));
+  EXPECT_DOUBLE_EQ(typical, 3.50);
+  EXPECT_TRUE(parseLatency("64 1000 2 9 nan\n64 1000 2 9 4\n", typical));
+  EXPECT_DOUBLE_EQ(typical, 4);
+  for (const char* bad : {"", "64 1000 2 9\n4 5 6\n", "65 1000 2 9 4", "64 999 2 9 4", "64 1000 4 7 3",
+                          "64 1000 -1 7 3", "64 1000 2 3 4", "64 1000 0 0 0"}) {
+    EXPECT_FALSE(parseLatency(bad, typical)) << bad;
+  }
+  EXPECT_FALSE(parseLatency(nullptr, typical));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, DiscoverLatency_ProbesIbWriteLatOnly) {
+  BuildComm(0, {{0}, {1}});
+  scene_.probeExit = 127;  // a missing ib_write_bw does not matter here
+  LocalInfo local;
+  EXPECT_EQ(CaptureStdout([&] { discoverLatency(comm_.get(), &local); }), "");
+  EXPECT_FALSE(local.setupFailed);
+  EXPECT_STREQ(local.hostname, kSelfHost);
+  EXPECT_STREQ(local.device, "mlx5_0");
+  EXPECT_EQ(local.port, kPhysPort);
+  EXPECT_TRUE(local.cuda);
+  EXPECT_TRUE(local.dmabuf);
+  const std::vector<std::pair<std::function<void()>, std::string>> cases = {
+      {[] { g_gethostname = [](char*, size_t) { return -1; }; }, "cannot determine local hostname"},
+      {[this] { scene_.latProbeExit = 127; }, "ib_write_lat not found"},
+      {[this] { scene_.latProbeExit = 124; }, "capability probe timed out"},
+      {[this] { net_.name = "Socket"; }, "selected network plugin does not support IB"},
+      {[this] { scene_.devicesResult = ncclSystemError; }, "no usable IB device"},
+      {[this] { comm_->nChannels = 0; }, "no usable IB device"},
+      {[this] { scene_.localNetResult = ncclInternalError; }, "cannot select a local network device"},
+      {[this] { scene_.propsResult = ncclSystemError; }, "cannot select a local network device"},
+      {[this] { scene_.propName = "mlx5_7"; }, "cannot resolve the selected IB device"},
+  };
+  for (std::size_t i = 0; i < cases.size(); i++) {
+    SCOPED_TRACE(i);
+    InstallHooks();
+    BuildComm(0, {{0}, {1}});
+    scene_ = DiscoverScene();
+    cases[i].first();
+    EXPECT_EQ(CaptureStdout([&] { discoverLatency(comm_.get(), &local); }), LatInfoLine(cases[i].second));
+    EXPECT_TRUE(local.setupFailed);
+  }
+}
+
+TEST_F(DiagIbWriteBwMicrotest, ReportLatency_ListsSlowRanksOnlyAndIncompleteIsInfo) {
+  BuildTwoNodePair(0);
+  std::vector<double> sorted(4);
+  const RankBandwidth latency[4] = {{3.0, -1}, {2.0, -1}, {3.0, -1}, {5.0, -1}};
+  auto report = [&](const RankBandwidth* values, bool cross, bool complete, rcclDiagIbMemory pass) {
+    return CaptureStdout(
+        [&] { reportLatency(comm_.get(), info_.data(), values, sorted.data(), cross, complete, pass); });
+  };
+  EXPECT_EQ(report(latency, false, true, rcclDiagIbMemoryAuto),
+            LatInfoLine("2.00/3.00/5.00 us min/median/max same-nic 64 B write latency (across 4 ranks)") +
+                LatInfoLine("same-nic rank 3 (nodeB1): 5.00 us, >30% above median 3.00 us"));
+  const RankBandwidth even[4] = {{3.0, 4.0}, {3.0, -1}, {3.0, 4.0}, {3.0, 4.0}};
+  EXPECT_EQ(report(even, false, true, rcclDiagIbMemoryHost),
+            DiagLine("NCCL DIAG [OK] net lat: 3.00/3.00/3.00 us min/median/max same-nic host 64 B write latency "
+                     "(across 4 ranks) in comm 0x1234abcd"));
+  EXPECT_EQ(report(even, true, false, rcclDiagIbMemoryGpu),
+            LatInfoLine("4.00/4.00/4.00 us min/median/max cross-nic gpu 64 B write latency (across 3 ranks)"));
+  PlaceRank(2);
+  EXPECT_EQ(report(latency, false, true, rcclDiagIbMemoryAuto), "");
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunLatencyPair_HostMemoryByDefaultAndGpuFlagsForTheGpuPass) {
+  BuildTwoNodePair(0);
+  inbox_[kSync] = {Bytes(3.5)};
+  std::string out;
+  double sample = -9;
+  out = CaptureStdout([&] { sample = runLatencyPair(comm_.get(), info_.data(), 0, 2, false, rcclDiagIbMemoryAuto); });
+  EXPECT_DOUBLE_EQ(sample, 3.5);
+  EXPECT_EQ(out, "");
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{LatCommand(Port(0), "", nullptr)}));
+  EXPECT_EQ(log_, (std::vector<IbMsg>{
+                      {'S', 2, kReady, Bytes(true)}, {'R', 2, kSync, Bytes(3.5)}, {'S', 2, kSync, Bytes(3.5)}}));
+  ResetPairScene(2);
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(3.5)};
+  out = CaptureStdout([&] { sample = runLatencyPair(comm_.get(), info_.data(), 0, 2, false, rcclDiagIbMemoryGpu); });
+  EXPECT_DOUBLE_EQ(sample, 3.5);
+  EXPECT_EQ(clientCommands_, (std::vector<std::string>{LatCommand(Port(0), kGpuFlags, kSelfHost)}));
+  EXPECT_EQ(log_[1], (IbMsg{'S', 0, kSync, Bytes(3.5)}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunLatencyPair_ServerFailureOrMissingGpuSupportDropsTheSample) {
+  BuildTwoNodePair(0);
+  serverExit_ = 124;
+  inbox_[kSync] = {Bytes(3.5)};
+  double sample = -9;
+  std::string out =
+      CaptureStdout([&] { sample = runLatencyPair(comm_.get(), info_.data(), 0, 2, true, rcclDiagIbMemoryAuto); });
+  EXPECT_DOUBLE_EQ(sample, -1);
+  EXPECT_EQ(out, LatPairLine("cross", 0, 2, "memory=host tool run timed out"));
+  EXPECT_EQ(log_.back(), (IbMsg{'S', 2, kSync, Bytes(-1.0)}));
+  ResetPairScene(2);
+  info_[0].cuda = false;
+  inbox_[kReady] = {Bytes(false)};
+  inbox_[kSync] = {Bytes(-1.0)};
+  out = CaptureStdout([&] { sample = runLatencyPair(comm_.get(), info_.data(), 0, 2, false, rcclDiagIbMemoryGpu); });
+  EXPECT_DOUBLE_EQ(sample, -1);
+  EXPECT_EQ(out, LatPairLine("same", 0, 2, "memory=host GPU memory not supported by perftest"));
+  EXPECT_TRUE(clientCommands_.empty());
+  ResetPairScene(2);
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(-1.0)};
+  latOutput_ = "no rows\n";
+  out = CaptureStdout([&] { sample = runLatencyPair(comm_.get(), info_.data(), 0, 2, false, rcclDiagIbMemoryAuto); });
+  EXPECT_EQ(out, LatPairLine("same", 0, 2, "memory=host no latency data"));
+  EXPECT_EQ(log_[1], (IbMsg{'S', 0, kSync, Bytes(-1.0)}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunLatencySchedule_UsesItsOwnTimeout) {
+  for (int64_t timeout : {int64_t{0}, int64_t{2}}) {
+    SCOPED_TRACE(timeout);
+    ResetPairScene(0);
+    params_["RCCL_DIAGNOSTICS_IB_LAT_TIMEOUT"] = timeout;
+    params_["DIAGNOSTICS_IB_BW_TIMEOUT"] = 100;
+    const uint64_t limitNs = (timeout < 1 ? 5 : timeout) * 1000000000ULL;
+    uint64_t now = 1000;
+    g_ibClockNano = [&] {
+      uint64_t value = now;
+      now += limitNs / 2 + 1;
+      return value;
+    };
+    inbox_[kSync] = {Bytes(3.0)};
+    std::unique_ptr<bool[]> votes = std::make_unique<bool[]>(comm_->nRanks);
+    bool allPairsRan = true;
+    const std::string out = CaptureStdout([&] {
+      EXPECT_TRUE(runLatencySchedule(comm_.get(), info_.data(), votes.get(), false, rcclDiagIbMemoryAuto, result_,
+                                     allPairsRan));
+    });
+    EXPECT_EQ(out, LatInfoLine("test unable to complete in allocated time; ran 1 of 2 test phases"));
+    EXPECT_FALSE(allPairsRan);
+    EXPECT_DOUBLE_EQ(result_.direct, 3.0);
+  }
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunNet_BandwidthPerMemoryPassThenLatency) {
+  BuildTwoNodePair(0);
+  params_["RCCL_DIAGNOSTICS_IB_MEMORY"] = rcclDiagIbMemoryBoth;
+  for (int r = 1; r < 4; r++) {
+    bw_[r].direct = 5.0;
+  }
+  inbox_[kReady] = {Bytes(true), Bytes(true), Bytes(true), Bytes(true)};
+  inbox_[kSync] = {Bytes(5.0), Bytes(5.0), Bytes(5.0), Bytes(5.0), Bytes(5.0), Bytes(5.0), Bytes(5.0), Bytes(5.0)};
+  const std::string out = CaptureStdout([&] { rcclDiagRunNet(comm_.get()); });
+  std::size_t at = 0;
+  for (const char* mode : {"same-nic host bw", "same-nic gpu bw", "same-nic host 64 B", "same-nic gpu 64 B"}) {
+    at = out.find(mode, at);
+    EXPECT_NE(at, std::string::npos) << mode << "\n" << out;
+  }
+  EXPECT_EQ(
+      serverCommands_,
+      (std::vector<std::string>{Command("mlx5_0", Port(0), "", nullptr), Command("mlx5_0", Port(0), kGpuFlags, nullptr),
+                                LatCommand(Port(0), "", nullptr), LatCommand(Port(0), kGpuFlags, nullptr)}));
+  EXPECT_EQ(selfMemory_, rcclDiagIbMemoryBoth);
+  EXPECT_EQ(rcclDiagIbBwMemory, rcclDiagIbMemoryAuto);
+  EXPECT_EQ(gathers_, 1 + 5 + 5 + 1 + 4 + 4);
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunNet_EachCheckRunsWithoutTheOtherTool) {
+  BuildTwoNodePair(0);
+  scene_.latProbeExit = 127;
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(90.0), Bytes(90.0)};
+  std::string out = CaptureStdout([&] { rcclDiagRunNet(comm_.get()); });
+  EXPECT_NE(out.find("same-nic bw (across 1 ranks)"), std::string::npos) << out;
+  EXPECT_NE(out.find(LatInfoLine("ib_write_lat not found") + LatInfoLine("setup failed on rank 0 (1 of 4 ranks)")),
+            std::string::npos)
+      << out;
+  ResetPairScene(0);
+  scene_.latProbeExit = 0;
+  scene_.probeExit = 127;
+  for (int r = 1; r < 4; r++) {
+    bw_[r].direct = 3.5;
+  }
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(3.5), Bytes(3.5)};
+  out = CaptureStdout([&] { rcclDiagRunNet(comm_.get()); });
+  EXPECT_NE(out.find(NetInfo("setup failed on rank 0")), std::string::npos) << out;
+  EXPECT_NE(out.find("[OK] net lat: 3.50/3.50/3.50 us min/median/max same-nic 64 B write latency"), std::string::npos)
+      << out;
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{LatCommand(Port(0), "", nullptr)}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunNet_UnsafeNamesAndBootstrapFailures) {
+  BuildTwoNodePair(0);
+  scene_.probeExit = 127;
+  std::snprintf(info_[2].hostname, sizeof(info_[2].hostname), "%s", "$(reboot)");
+  std::string out = CaptureStdout([&] { rcclDiagRunNet(comm_.get()); });
+  EXPECT_NE(out.find(LatInfoLine("setup failed on rank 2 (1 of 4 ranks)")), std::string::npos) << out;
+  EXPECT_TRUE(serverCommands_.empty());
+  ResetPairScene(0);
+  gatherFailAt_ = 1;
+  EXPECT_EQ(CaptureStdout([&] { rcclDiagRunNet(comm_.get()); }),
+            DiagLine("NCCL DIAG [INFO] net: bootstrap failure, aborting checks in comm 0x1234abcd"));
+  EXPECT_EQ(gathers_, 1);
+  ResetPairScene(0);
+  scene_.probeExit = 127;
+  gatherFailAt_ = 4;  // memory, bandwidth setup, latency setup, then the first latency vote
+  EXPECT_NE(CaptureStdout([&] { rcclDiagRunNet(comm_.get()); }).find(LatInfoLine("bootstrap failure, aborting check")),
+            std::string::npos);
+  rcclDiagRunNet(nullptr);
 }
 
 }  // namespace

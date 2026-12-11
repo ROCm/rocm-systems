@@ -205,12 +205,14 @@ metric is reported separately. Findings never fail communicator initialization.
 
 The two checks are independent. Bandwidth runs first, then latency. Each check
 probes its own tool, so when only one tool is installed (for example in a
-container or VM), the other check still runs. When ``ib_write_lat`` is missing
-on any rank, rank 0 prints one line:
+container or VM), the other check still runs. When ``ib_write_lat`` is missing,
+each rank without it prints the reason and rank 0 prints a count, then the
+latency check is skipped:
 
 .. code:: none
 
-   NCCL DIAG [INFO] net lat: skipped: ib_write_lat not found on rank 0 (4 of 4 ranks) in comm 0x1234
+   NCCL DIAG [INFO] net lat: ib_write_lat not found in comm 0x1234
+   NCCL DIAG [INFO] net lat: setup failed on rank 0 (4 of 4 ranks) in comm 0x1234
 
 Each check has its own time limit, for each memory pass:
 ``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT`` for bandwidth and

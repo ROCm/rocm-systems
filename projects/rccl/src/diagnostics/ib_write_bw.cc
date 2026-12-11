@@ -675,4 +675,6 @@ bootstrapError:
   goto cleanup;
 }
 
+#include "rccl_ib_write_lat.inc" // [RCCL]
+
 #endif // NCCL_OS_LINUX

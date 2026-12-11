@@ -117,7 +117,7 @@ set(SRC_FILES
   diagnostics/p2p.h
   diagnostics/ib_write_bw.cc
   diagnostics/ib_write_bw.h
-  diagnostics/rccl_ib_diag.cc
+  diagnostics/rccl_ib_write_lat.inc
   diagnostics/rccl_ib_diag.h
   enqueue/enqueue.cc
   enqueue/mgmt_task_enq.cc
