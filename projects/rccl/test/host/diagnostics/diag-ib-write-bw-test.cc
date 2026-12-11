@@ -1641,8 +1641,10 @@ std::string LatInfoLine(const std::string& body) {
   return DiagLine("NCCL DIAG [INFO] net lat: " + body + " in comm 0x1234abcd");
 }
 
-std::string LatCommand(int port, const char* memory, const char* serverHost) {
-  std::string command = "ib_write_lat -d mlx5_0 -i 1 -s 64 -p " + std::to_string(port) + " -n 1000" + memory;
+std::string LatCommand(int port, const char* memory, const char* serverHost, const char* device = "mlx5_0",
+                       int ibPort = 1) {
+  std::string command = std::string("ib_write_lat -d ") + device + " -i " + std::to_string(ibPort) + " -s 64 -p " +
+                        std::to_string(port) + " -n 1000" + memory;
   return serverHost != nullptr ? command + " " + serverHost : command;
 }
 
@@ -1776,6 +1778,51 @@ TEST_F(DiagIbWriteBwMicrotest, RunLatencyPair_ServerFailureOrMissingGpuSupportDr
   out = CaptureStdout([&] { sample = runLatencyPair(comm_.get(), info_.data(), 0, 2, false, rcclDiagIbMemoryAuto); });
   EXPECT_EQ(out, LatPairLine("same", 0, 2, "memory=host no latency data"));
   EXPECT_EQ(log_[1], (IbMsg{'S', 0, kSync, Bytes(-1.0)}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunLatencyPair_ServerWithoutBannerSendsNotReady) {
+  BuildTwoNodePair(0);
+  serverOutput_ = "listening on port\n";
+  inbox_[kSync] = {Bytes(-1.0)};
+  double sample = 0;
+  const std::string out =
+      CaptureStdout([&] { sample = runLatencyPair(comm_.get(), info_.data(), 0, 2, true, rcclDiagIbMemoryAuto); });
+  EXPECT_DOUBLE_EQ(sample, -1);
+  EXPECT_EQ(out, "");
+  EXPECT_EQ(log_, (std::vector<IbMsg>{
+                      {'S', 2, kReady, Bytes(false)}, {'R', 2, kSync, Bytes(-1.0)}, {'S', 2, kSync, Bytes(-1.0)}}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunLatencyPair_CrossClientRunsItsOwnDeviceAndPortAgainstServerHost) {
+  BuildTwoNodePair(3);
+  info_[3].port = 2;
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(4.0)};
+  double sample = 0;
+  const std::string out =
+      CaptureStdout([&] { sample = runLatencyPair(comm_.get(), info_.data(), 0, 3, true, rcclDiagIbMemoryAuto); });
+  EXPECT_DOUBLE_EQ(sample, 4.0);
+  EXPECT_EQ(out, "");
+  EXPECT_EQ(clientCommands_, (std::vector<std::string>{LatCommand(Port(0), "", kSelfHost, "mlx5_1", 2)}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunLatency_CrossNicPhaseFillsTheCrossSummary) {
+  BuildTwoNodePair(0);
+  comm_->graphs[1].nChannels = 2;
+  comm_->graphs[1].crossNic = 1;
+  for (int r = 1; r < 4; r++) {
+    bw_[r] = {3.0, 4.0};
+  }
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(4.0), Bytes(3.0)};
+  const rcclDiagIbMemory passes[1] = {rcclDiagIbMemoryAuto};
+  const std::string out = CaptureStdout([&] { runLatency(comm_.get(), passes, 1); });
+  EXPECT_EQ(out, DiagLine("NCCL DIAG [OK] net lat: 3.00/3.00/3.00 us min/median/max same-nic 64 B write latency "
+                          "(across 4 ranks) in comm 0x1234abcd") +
+                     DiagLine("NCCL DIAG [OK] net lat: 4.00/4.00/4.00 us min/median/max cross-nic 64 B write latency "
+                              "(across 4 ranks) in comm 0x1234abcd"));
+  ASSERT_FALSE(log_.empty());
+  EXPECT_EQ(log_.front(), (IbMsg{'S', 3, kReady, Bytes(true)}));
 }
 
 TEST_F(DiagIbWriteBwMicrotest, RunLatencySchedule_UsesItsOwnTimeout) {

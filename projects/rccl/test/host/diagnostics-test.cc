@@ -86,7 +86,6 @@ static void DiagnosticsFree(void* ptr) {
 #define free(ptr) DiagnosticsFree(ptr)
 #define popen(command, mode) g_diagnosticsPopen(command, mode)
 #define pclose(stream) g_diagnosticsPclose(stream)
-#define ncclDiagRunIbWriteBw(comm) g_diagnosticsIbWriteBw(comm)
 #define rcclDiagRunNet(comm) g_diagnosticsIbWriteBw(comm)
 #define ncclDiagP2pRun(comm) g_diagnosticsP2pRun(comm)
 
@@ -94,7 +93,6 @@ static void DiagnosticsFree(void* ptr) {
 
 #undef ncclDiagP2pRun
 #undef rcclDiagRunNet
-#undef ncclDiagRunIbWriteBw
 #undef pclose
 #undef popen
 #undef free
