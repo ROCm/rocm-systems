@@ -228,22 +228,21 @@ void Device::checkAtomicSupport() {
     info_.pcie_atomics64_ = link_attrs[1].second == 1;
   }
 
-  // ROCr's SDMA blits take their atomic support from the link to a CPU agent (the first one), which is not
-  // necessarily the closest one chosen above, so every CPU agent has to support 64-bit atomics. A CPU agent on the
-  // same node (zero hops) has no link in ROCr, which then reports no atomics, unlike findLinkInfo above.
-  auto sdma_link_atomics64 = [this](const hsa_amd_memory_pool_t& pool) {
+  // ROCr's SDMA blits take their atomic support from the link between this GPU's node and the first
+  // CPU agent (cpu_agents_ follows ROCr's order), not from the closest CPU agent chosen above. A
+  // CPU agent on the same node (zero hops) has no link in ROCr, which then reports no atomics,
+  // unlike findLinkInfo above.
+  sdma_shared_signal_ = false;
+  if (!cpu_agents_.empty()) {
     int32_t hops = 0;
-    if (Hsa::agent_memory_pool_get_info(bkendDevice_, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS,
-                                        &hops) != HSA_STATUS_SUCCESS || hops <= 0) {
-      return false;
+    if (Hsa::agent_memory_pool_get_info(bkendDevice_, cpu_agents_[0].fine_grain_pool,
+                                        HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS,
+                                        &hops) == HSA_STATUS_SUCCESS && hops > 0) {
+      std::vector<amd::Device::LinkAttrType> attrs;
+      attrs.push_back(std::make_pair(LinkAttribute::kLinkAtomic64Support, 0));
+      sdma_shared_signal_ =
+          findLinkInfo(cpu_agents_[0].fine_grain_pool, &attrs) && attrs[0].second == 1;
     }
-    std::vector<amd::Device::LinkAttrType> attrs;
-    attrs.push_back(std::make_pair(LinkAttribute::kLinkAtomic64Support, 0));
-    return findLinkInfo(pool, &attrs) && attrs[0].second == 1;
-  };
-  sdma_shared_signal_ = sdma_link_atomics64(cpu_agent_info_->fine_grain_pool);
-  for (size_t i = 0; sdma_shared_signal_ && i < cpu_agents_.size(); ++i) {
-    sdma_shared_signal_ = sdma_link_atomics64(cpu_agents_[i].fine_grain_pool);
   }
 }
 
