@@ -451,7 +451,7 @@ TEST_F(DdaVecElementAdd, Bf16SumOfEightLinesRoundsOnce) {
   const std::vector<std::vector<uint16_t>> crafted = {
     {kOne, kTiny, kTiny, kTiny, kTiny, kTiny, kTiny, kTiny},  // 1 + 7 * 2^-8: per-add rounding stays at 1
     {kOne, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000},
-    {kMax, kMax, 0xFF7F, 0xFF7F, 0, 0, 0, 0},  // overflows past max finite and back in fp32
+    {kMax, 0x7B00, 0xFF7F, 0, 0, 0, 0, 0},  // max + half an ulp: fp32 stays finite and returns 2^119, bf16 ties to inf
     {kNan, kOne, kOne, kOne, kOne, kOne, kOne, kOne},
     {0x7F80, 0xFF80, 0, 0, 0, 0, 0, 0},  // inf - inf
     {0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001},  // subnormals
