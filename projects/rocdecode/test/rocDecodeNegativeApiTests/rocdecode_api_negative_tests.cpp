@@ -191,10 +191,14 @@ int RocDecodeApiNegativeTests::TestCreateDecoderSizeOutsideCaps() {
         } else {
             std::cout << "info: " << config_name << " reports no minimum size, minimum checks skipped" << std::endl;
         }
-        // Scenario 2: Same above the maximum
-        unsupported_sizes.push_back({decode_caps.max_width + 16, decode_caps.max_height});
-        unsupported_sizes.push_back({decode_caps.max_width, decode_caps.max_height + 16});
-        supported_sizes.push_back({decode_caps.max_width, decode_caps.max_height});
+        // Scenario 2: Same above the maximum, when the caps report one
+        if (decode_caps.max_width > 0 && decode_caps.max_height > 0) {
+            unsupported_sizes.push_back({decode_caps.max_width + 16, decode_caps.max_height});
+            unsupported_sizes.push_back({decode_caps.max_width, decode_caps.max_height + 16});
+            supported_sizes.push_back({decode_caps.max_width, decode_caps.max_height});
+        } else {
+            std::cout << "info: " << config_name << " reports no maximum size, maximum checks skipped" << std::endl;
+        }
         for (const auto &size : unsupported_sizes) {
             rocdecode_status = create_decoder(size.width, size.height);
             if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {

@@ -208,11 +208,12 @@ rocDecStatus VaapiVideoDecoder::InitializeDecoder() {
         return ROCDEC_NOT_SUPPORTED;
     }
     // A coded size outside the range in the caps would only fail later, when the VA surfaces or context are created,
-    // and be reported as a runtime error.
+    // and be reported as a runtime error. A maximum of 0 means the driver reported none, so it isn't checked.
     const uint32_t width = decoder_create_info_.width;
     const uint32_t height = decoder_create_info_.height;
     if (width < decode_caps.min_width || height < decode_caps.min_height ||
-        width > decode_caps.max_width || height > decode_caps.max_height) {
+        (decode_caps.max_width != 0 && width > decode_caps.max_width) ||
+        (decode_caps.max_height != 0 && height > decode_caps.max_height)) {
         CriticalLog(g_rocdec_logger, "The coded size " + ROCDEC_TOSTR(width) + "x" + ROCDEC_TOSTR(height) +
                     " is outside the supported range of " + ROCDEC_TOSTR(decode_caps.min_width) + "x" + ROCDEC_TOSTR(decode_caps.min_height) +
                     " to " + ROCDEC_TOSTR(decode_caps.max_width) + "x" + ROCDEC_TOSTR(decode_caps.max_height) + ".");
