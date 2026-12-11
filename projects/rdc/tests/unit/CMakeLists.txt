@@ -151,8 +151,9 @@ if(TARGET rdc_client)
     )
 
     # rdc_client_replies_tests: the client against a server whose replies state more
-    # entries than they carry. It links librdc_client for the generated gRPC service and
-    # messages, so that the process has one copy of them.
+    # entries than they carry, or carry more than the C API holds, and the deadlines of
+    # its calls. It links librdc_client for the generated gRPC service and messages, so
+    # that the process has one copy of them.
     add_executable(rdc_client_replies_tests ${SRC_DIR}/test_client_replies.cc)
     target_include_directories(
         rdc_client_replies_tests
@@ -340,9 +341,9 @@ add_test(NAME rdc_telemetry_tests COMMAND rdc_telemetry_tests)
 # rdc_smi_diag_tests: the AMD SMI checks of rdci diag (compute processes, node
 # topology, GPU parameters) and the diagnostic module that runs them. Compiles
 # RdcSmiDiagnosticImpl.cc and RdcDiagnosticModule.cc into the test, which defines
-# the amdsmi calls they make and the two SmiUtils functions they call
-# (get_processor_handle_from_id, Smi2RdcError), so it links neither librdc nor
-# amd_smi and runs on GPU-less CI. librdc_bootstrap provides the logger.
+# the amdsmi calls they make and the SmiUtils functions they call
+# (get_processor_handle_from_id and get_gpu_slot_from_entity), so it links neither
+# librdc nor amd_smi and runs on GPU-less CI. librdc_bootstrap provides the logger.
 add_executable(
     rdc_smi_diag_tests
     ${SRC_DIR}/test_smi_diag.cc
@@ -445,9 +446,9 @@ install(
 
 # rdc_notification_tests: the GPU events RdcNotificationImpl reports and the event mask each
 # GPU gets from its listeners, against fake AMD SMI event calls, and RdcWatchTableImpl's
-# listeners. Compiles RdcNotificationImpl.cc, RdcWatchTableImpl.cc and RdcGroupSettingsImpl.cc;
-# test_notifications.cc defines the AMD SMI calls, the SmiUtils.cc lookups and
-# ModifyCapability() they use, so it needs neither librdc nor amd_smi nor a GPU.
+# listeners. Compiles RdcNotificationImpl.cc, RdcWatchTableImpl.cc, RdcGroupSettingsImpl.cc and
+# RdcCacheManagerImpl.cc; test_notifications.cc defines the AMD SMI calls, the SmiUtils.cc lookups
+# and ModifyCapability() they use, so it needs neither librdc nor amd_smi nor a GPU.
 # librdc_bootstrap provides the logger, strncpy_with_null() and the entity codec.
 add_executable(
     rdc_notification_tests
@@ -455,6 +456,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcNotificationImpl.cc
     ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcWatchTableImpl.cc
     ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcGroupSettingsImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
 )
 target_include_directories(
     rdc_notification_tests
@@ -609,8 +611,9 @@ install(
 )
 
 # rdc_watch_table_tests: watches of destroyed groups, samples for every job and
-# health watch that holds them, and job stats from process events and power
-# samples. It compiles RdcWatchTableImpl.cc, RdcGroupSettingsImpl.cc and
+# health watch that holds them, job stats from process events and power
+# samples, the events that the cache keeps, rdc_field_get_value_since() and the
+# cache's sample count. It compiles RdcWatchTableImpl.cc, RdcGroupSettingsImpl.cc and
 # RdcCacheManagerImpl.cc instead of linking librdc and reads fields from a
 # recording telemetry module, so it needs no GPU; librdc_bootstrap provides the
 # logger.
@@ -848,6 +851,84 @@ if(BUILD_PROFILER)
     add_test(NAME rdc_rocp_field_tests COMMAND rdc_rocp_field_tests)
     install(
         TARGETS rdc_rocp_field_tests
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+        COMPONENT ${TESTS_COMPONENT}
+    )
+endif()
+
+# rdc_rocp_tests: the ROCp module (RdcRocpBase, its counter sampler and the module API of
+# RdcTelemetryLib.cc) against a link-time fake of the rocprofiler-sdk and HSA functions it calls
+# (fake_rocprofiler.cc), with the fake AMD SMI for the GPU table. It compiles the module's
+# sources, so it needs neither the profiler nor a GPU and links neither rocprofiler-sdk nor
+# hsa-runtime64; librdc_bootstrap provides the logger and the entity codec. It needs the SDK's
+# headers and HSA's, which are looked for under ROCM_DIR whatever BUILD_PROFILER says: without
+# them the target is not built and a marker is installed in its place, which
+# tests/ci/test_gtest_runner.py skips on. The SDK's headers include HIP's, which need HIP's
+# platform definition: the SDK's no-link target carries the include directories and definitions
+# of HIP, HSA and comgr without linking any of them.
+find_package(rocprofiler-sdk 1.1.0 HINTS ${ROCM_DIR}/lib/cmake CONFIG QUIET)
+find_path(RDC_ROCP_TEST_HSA_H hsa/hsa.h PATHS ${ROCM_DIR}/include NO_DEFAULT_PATH)
+message(STATUS "rocprofiler-sdk_FOUND=${rocprofiler-sdk_FOUND}")
+message(STATUS "RDC_ROCP_TEST_HSA_H=${RDC_ROCP_TEST_HSA_H}")
+
+if(
+    rocprofiler-sdk_FOUND
+    AND TARGET rocprofiler-sdk::rocprofiler-sdk-headers
+    AND TARGET rocprofiler-sdk::rocprofiler-sdk-external-nolink
+    AND RDC_ROCP_TEST_HSA_H
+)
+    add_executable(
+        rdc_rocp_tests
+        ${SRC_DIR}/test_rocp.cc
+        ${SRC_DIR}/fake_rocprofiler.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpCounterSampler.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/SmiUtils.cc
+    )
+    target_include_directories(
+        rdc_rocp_tests
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/include
+            ${COMMON_DIR}
+            ${AMD_SMI_INCLUDE_DIR}
+            ${RDC_ROCP_TEST_HSA_H}
+            ${RDC_ROCP_TEST_HSA_H}/hsa
+    )
+    target_link_libraries(
+        rdc_rocp_tests
+        PRIVATE
+            rocprofiler-sdk::rocprofiler-sdk-headers
+            rocprofiler-sdk::rocprofiler-sdk-external-nolink
+            rdc_bootstrap
+            rdc_fake_amdsmi
+            GTest::gtest_main
+            pthread
+            ${CMAKE_DL_LIBS}
+    )
+    set_target_properties(
+        rdc_rocp_tests
+        PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/fake_gpu:\$ORIGIN/../../../lib"
+    )
+    add_test(NAME rdc_rocp_tests COMMAND rdc_rocp_tests)
+    install(
+        TARGETS rdc_rocp_tests
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+        COMPONENT ${TESTS_COMPONENT}
+    )
+else()
+    # The exact negation of the guard above: the runner test skips the binary
+    # only when this marker is installed and the binary is not.
+    set(RDC_ROCP_TEST_MARKER ${CMAKE_CURRENT_BINARY_DIR}/rdc_rocp_tests.absent)
+    file(
+        WRITE ${RDC_ROCP_TEST_MARKER}
+        "rdc_rocp_tests was not built: rocprofiler-sdk_FOUND=${rocprofiler-sdk_FOUND} "
+        "(1.1.0 or later, with its headers and no-link targets), "
+        "hsa/hsa.h=${RDC_ROCP_TEST_HSA_H}, searched ${ROCM_DIR}\n"
+    )
+    install(
+        FILES ${RDC_ROCP_TEST_MARKER}
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
         COMPONENT ${TESTS_COMPONENT}
     )

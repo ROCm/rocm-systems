@@ -12,7 +12,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 // Check selected-byte conversion and its gfx-specific modifiers for the supplied entry point.
@@ -100,7 +99,6 @@ void check_byte_pack(Call call) {
     }
   }
 }
-
 } // namespace
 
 // Check selected-byte conversion and its gfx-specific modifiers.
@@ -268,13 +266,26 @@ TEST(ConversionCvtPkU8F32W64Gfx950, Arithmetic) {
   check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx950);
 }
 
-// gfx10/gfx115x/gfx908/gfx90a share the RDNA3 numeric model via loose-only _gfx10 wrappers.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 numeric model across all 84 MODEs.
 TEST(ConversionCvtPkU8F32W32Gfx10, Arithmetic) {
-  check_byte_pack<32, false, false>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10);
+  check_byte_pack<32, false, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10);
 }
 
 TEST(ConversionCvtPkU8F32W64Gfx10, Arithmetic) {
-  check_byte_pack<64, false, false>(rj_arith_v_cvt_pk_u8_f32_w64_gfx10);
+  check_byte_pack<64, false, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx10);
+}
+
+// RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030).
+TEST(ConversionCvtPkU8F32Gfx10, ExactMatchesHardware) {
+  expect_captured_conversion<3, 1>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10, 0, 0x3fc00000U, 0,
+                                   0xaabbccddU, 0, 0xaabbcc02U);
+  expect_captured_conversion<3, 1>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10, RJ_ARITH_FP_ROUND_ZERO,
+                                   0x3fc00000U, 0, 0xaabbccddU, 0, 0xaabbcc01U);
+  expect_captured_conversion<3, 1>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10, RJ_ARITH_FP_ROUND_UP,
+                                   0x00000001U, 2, 0xaabbccddU, 0, 0xaa01ccddU);
+  expect_captured_conversion<3, 1>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10,
+                                   RJ_ARITH_FP_ROUND_UP | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                                   0x00000001U, 2, 0xaabbccddU, 0, 0xaa00ccddU);
 }
 
 namespace {
@@ -330,19 +341,18 @@ void check_pkaccum_u8_f32_cdna(W32Fn fn_w32, W64Fn fn_w64) {
             RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       }
       EXPECT_EQ(dv[0], 0xdeadbeefU);
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_ALU_CLAMP),
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_ALU_CLAMP),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(dv[0], 0x11220244U);
 
       dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_ALU_ABS_B),
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_ALU_ABS_B),
                 RJ_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(dv[0], 0xdeadbeefU);
       EXPECT_EQ(status, 0x55U);
     }
   }
 }
-
 } // namespace
 
 // MI300X and MI350X captures: unmodified V_CVT_PKACCUM_U8_F32 honors guest FP32 rounding and

@@ -1814,6 +1814,92 @@ TEST_F(ConSanAnalysis, AdjacentEffectiveByteRangesAreDisjointWithNonemptyObserva
   EXPECT_TRUE(result.value().coverage_complete);
 }
 
+TEST_F(ConSanAnalysis, AsyncFromLdsChecksFullSourceRangeBeforeJoiningPeerWrite) {
+  Manifest &facts = test::manifest(capture_.header);
+  facts.target = 1250;
+  SiteFacts &source = facts.sites[1];
+  source.origin = AccessOrigin::AsyncFromLds;
+  source.width = 16;
+  source.original_size = source.prepared_guest_size = 12;
+  source.original_completion_wait = source.original_offset + source.original_size;
+  access(0, 0, 1, 124); // Peer writes the last dword of the 128-byte allocation.
+  for (const uint32_t offset : {112u, 120u, UINT32_MAX - 3u}) {
+    SCOPED_TRACE(offset);
+    access(1, 1, 1, offset);
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    const LdsRaceExecutionResult &execution = result.value().executions.front();
+    const bool in_bounds = offset == 112;
+    EXPECT_EQ(execution.coverage_complete, in_bounds);
+    EXPECT_EQ(execution.valid_observations, in_bounds ? 2u : 1u);
+    EXPECT_EQ(execution.cross_wave_pairs, in_bounds ? 1u : 0u);
+    EXPECT_EQ(execution.rejected_records, in_bounds ? 0u : 1u);
+    if (!in_bounds) {
+      EXPECT_TRUE(
+          std::ranges::any_of(execution.issues, [&source](const LdsRaceIntegrityIssue &issue) {
+            return issue.wave == 1 && issue.site == source.id &&
+                   issue.reason == "invalid_or_out_of_bounds_effective_range";
+          }));
+    }
+  }
+}
+
+TEST_F(ConSanAnalysis, TensorMasksIdentifySamplesOfOneWaveOperation) {
+  Manifest &facts = test::manifest(capture_.header);
+  facts.target = 1250;
+  facts.sites.front().access = AccessKind::Read;
+  SiteFacts &tensor = facts.sites[1];
+  tensor.origin = AccessOrigin::TensorToLds;
+  tensor.access = AccessKind::Write;
+  tensor.width = 0;
+  tensor.original_size = tensor.prepared_guest_size = 12;
+  tensor.original_completion_wait = tensor.original_offset + 12;
+  access(0, 0, 1, 4, 3);
+  access(1, 1, 1, 1, UINT32_MAX);
+  std::vector<uint8_t> &report = capture_.executions[0].report;
+  wire::write_u32(report, row(1) + wire::kRowTensorStatus, wire::kTensorSampled);
+  wire::write_u32(report, record(1, 1) + wire::kRecordFlags, wire::kTensorSampleMask);
+  for (const uint32_t width : {1u, 2u, 4u, 8u, 3u}) {
+    wire::write_u32(report, record(1, 1) + wire::kRecordWidth, width);
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    const LdsRaceExecutionResult &execution = result.value().executions.front();
+    EXPECT_TRUE(execution.tensor_element_sampling);
+    EXPECT_FALSE(execution.coverage_complete);
+    EXPECT_EQ(execution.collision_groups, 0u);
+    EXPECT_EQ(execution.cross_wave_lane_pairs, width >= 4 ? 2u : 0u);
+    EXPECT_EQ(execution.lost_occurrences, 0u);
+    EXPECT_EQ(execution.rejected_records, width == 3 ? 1u : 0u);
+  }
+}
+
+TEST_F(ConSanAnalysis, TensorStoreReadsConflictWithPeerWritesOnly) {
+  Manifest &facts = test::manifest(capture_.header);
+  facts.target = 1250;
+  SiteFacts &tensor = facts.sites[1];
+  tensor.origin = AccessOrigin::TensorFromLds;
+  tensor.access = AccessKind::Read;
+  tensor.width = 0;
+  tensor.original_size = tensor.prepared_guest_size = 12;
+  tensor.original_completion_wait = tensor.original_offset + 12;
+  access(0, 0, 1, 4, 3);
+  access(1, 1, 1, 1, UINT32_MAX);
+  std::vector<uint8_t> &report = capture_.executions[0].report;
+  wire::write_u32(report, row(1) + wire::kRowTensorStatus, wire::kTensorSampled);
+  wire::write_u32(report, record(1, 1) + wire::kRecordFlags, wire::kTensorSampleMask);
+  wire::write_u32(report, record(1, 1) + wire::kRecordWidth, 4);
+  for (AccessKind peer : {AccessKind::Read, AccessKind::Write}) {
+    facts.sites.front().access = peer;
+    const auto result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    const LdsRaceExecutionResult &execution = result.value().executions.front();
+    EXPECT_EQ(execution.valid_observations, 2u);
+    EXPECT_EQ(execution.cross_wave_lane_pairs, peer == AccessKind::Write ? 2u : 0u);
+    EXPECT_TRUE(execution.tensor_element_sampling);
+    EXPECT_FALSE(execution.coverage_complete);
+  }
+}
+
 TEST_F(ConSanAnalysis, OverlappingReadReadGroupsAreNotConflictCandidates) {
   test::manifest(capture_.header).sites[0].access = AccessKind::Read;
   access(0, 0, 1, 0, 3);

@@ -155,7 +155,7 @@ def test_single_vgpr_integer_bindings_match_public_signatures(name, count, kind)
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
-def test_generated_rj_arith_bodies_cannot_be_bypassed_by_legacy_simd(arch):
+def test_generated_vector_instructions_call_rj_arith(arch):
     root = (
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
@@ -199,6 +199,25 @@ def test_generated_rj_arith_bodies_cannot_be_bypassed_by_legacy_simd(arch):
             instruction = re.sub(r'Vop[123](?:SdstEnc)?$', '', match[1])
             if instruction not in expected:
                 continue
+            if (
+                expected[instruction] in CARRY32_NAMES
+                and '::execute_modifier_impl' in match[0]
+            ):
+                api = 'rj_arith_' + expected[instruction].lower()
+                if 'execute_native_dpp_carry' in body:
+                    reverse = 'true' if 'SUBREV' in expected[instruction] else 'false'
+                    assert f'arith::execute_native_dpp_carry<{reverse}>' in body
+                    for width in (32, 64):
+                        assert_routes_symbol(body, f'{api}_w{width}')
+                    assert 'try_execute_' not in body
+                    continue
+            if (
+                expected[instruction] == 'V_MOV_B32'
+                and '::execute_modifier_impl' in match[0]
+            ):
+                assert 'arith::execute_dpp_move<false>' in body
+                assert 'try_execute_' not in body
+                continue
             if expected[instruction] == 'V_ACCVGPR_MOV_B32' or (
                 expected[instruction] == 'V_MOV_B32' and match[1].endswith('Vop1')
             ):
@@ -214,8 +233,7 @@ def test_generated_rj_arith_bodies_cannot_be_bypassed_by_legacy_simd(arch):
                 assert_routes_symbol(
                     body, api + '_' + wave, f'{path.name} {match[1]} {wave}'
                 )
-            assert 'RJ_SIMD' not in body, match[1]
-            # SDWA placement still invokes rj-arith; reject legacy SIMD probes.
+
             assert 'try_execute_' not in body.replace(
                 'arith::try_execute_sdwa_integer32', ''
             ), match[1]
@@ -335,8 +353,7 @@ def test_wide_integer_bindings_and_generated_routing(arch):
                 assert_routes_symbol(
                     body, api + '_' + wave, f'{path.name} {match[1]} {wave}'
                 )
-            assert 'RJ_SIMD' not in body, match[1]
-            # SDWA placement still invokes rj-arith; reject legacy SIMD probes.
+
             assert 'try_execute_' not in body.replace(
                 'arith::try_execute_sdwa_integer32', ''
             ), match[1]
@@ -385,6 +402,7 @@ def test_integer16_bindings_own_arithmetic_but_not_dpp_routing(arch):
         / arch
     )
     counts = {1: 0, 2: 0, 3: 0}
+    half_move_dpp = set()
     for path in root.glob('*exec*.cpp'):
         source = path.read_text()
         for match in re.finditer(
@@ -395,17 +413,21 @@ def test_integer16_bindings_own_arithmetic_but_not_dpp_routing(arch):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
+            if match[1].startswith('VMovB16') and '::execute_modifier_impl' in match[0]:
+                assert 'arith::execute_dpp_move<true>' in body
+                half_move_dpp.add(match[1])
+                continue
             count = re.search(r'arith::execute_integer16<([123])>', body)
             if count is None:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
-            # SDWA placement still invokes rj-arith; reject legacy SIMD probes.
+
             assert 'try_execute_' not in body.replace(
                 'arith::try_execute_sdwa_integer32', ''
             ), match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             counts[int(count[1])] += 1
-    assert counts == {1: 8, 2: 2 * len(BINARY16), 3: 2 * len(TERNARY16)}
+    assert half_move_dpp == {'VMovB16Vop1', 'VMovB16Vop3'}
+    assert counts == {1: 6, 2: 2 * len(BINARY16), 3: 2 * len(TERNARY16)}
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
@@ -679,7 +701,8 @@ def test_cdna_integer_aliases_preserve_arithmetic_and_carry_snapshot(arch):
             src = ['a', 'b', 'c'] if name.startswith('V_MAD_') else ['a', 'b']
             body = gen_integer16(context(arch, name, ['d'], src, True))
             if name.startswith('V_MAD_LEGACY_'):
-                assert 'RJ_ARITH_ALU_CLAMP' not in body
+                # MI300A/MI350X saturate clamped legacy MAD; CDNA5 keeps the wrapping default.
+                assert ('RJ_ARITH_ALU_CLAMP' in body) == (arch != 'cdna5')
                 assert 'RJ_ARITH_ALU_HIGH_C' in body
             if name == 'V_SUBREV_U16' and arch != 'cdna5':
                 assert 'modifiers, d, b, &a' in body

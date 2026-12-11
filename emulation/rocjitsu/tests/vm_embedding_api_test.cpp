@@ -72,6 +72,7 @@ size_t keeper_lease_count() {
 }
 
 constexpr const char *kConfig = R"({
+  "config_version": 1,
   "num_threads":1,"cpu_dispatch_threads":1,
   "vm":{"arch":"cdna5","gpu":{"device":{
     "gpu_id":1250,"gfx_target_version":120500,"unique_id":1250,

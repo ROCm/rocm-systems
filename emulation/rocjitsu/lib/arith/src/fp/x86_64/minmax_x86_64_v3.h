@@ -12,7 +12,6 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-
 // Repair OMOD overflow for guest directed rounding, preserving infinities/NaNs.
 // FP16 selections are represented exactly in FP32 before and after scaling.
 template <int Width>
@@ -58,9 +57,8 @@ inline __m256d selection_omod_round(__m256d before, __m256d scaled, uint64_t fla
   return _mm256_blendv_pd(scaled, saturated, repair);
 }
 
-// Correct the x86 selection rules for NaNs and opposite-signed zeros.
-// Requires the default CPU FP environment. Bitwise NaN selection/quieting keeps
-// the Compatibility payload contract independent of compiler FP optimizations.
+// Correct the x86 selection rules for NaNs and opposite-signed zeros. Requires the default CPU FP
+// environment.
 template <bool Maximum, bool PropagateNaN> __m256 minmax(__m256 x, __m256 y) {
   auto x_nan = _mm256_cmp_ps(x, x, _CMP_UNORD_Q);
   auto quiet_bit = _mm256_castsi256_ps(_mm256_set1_epi32(0x00400000));
@@ -194,5 +192,4 @@ __m256 minmax3_legacy(__m256 x, __m256 y, __m256 z, bool ieee) {
   return minmax_legacy<SecondMaximum, FirstNaN>(minmax_legacy<FirstMaximum, FirstNaN>(x, y, ieee),
                                                 z, ieee);
 }
-
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

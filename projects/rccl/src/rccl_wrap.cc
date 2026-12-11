@@ -48,6 +48,7 @@ THE SOFTWARE.
 #include "algorithms/dda/dda_ll_region.h"
 #include "algorithms/gin/gin_alltoall.h"
 #include "group.h"
+#include "hier_host.h"
 #include "sym_kernels.h"
 #include "dev_runtime.h"
 #include "strongstream.h"
@@ -1135,6 +1136,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_AG_GIN_SDMA:
       *algoName = "AG-GIN";
       break;
+    case rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE:
+      *algoName = "HierAR";
+      break;
     default:
       WARN("Invalid algorithm value: %d", algo);
       return ncclInvalidArgument;
@@ -1359,7 +1363,7 @@ size_t rcclCeArNonRegCap(const ncclComm* comm) {
   if (param >= 0) return (size_t)param;
   // Read comm->archThresholds directly (not extAlgoArchTable) so that
   // RCCL_IGNORE_ARCH_TABLE does not substitute the nullptr-fallback 256 MiB
-  // default; the ZERO-policy override applies on the same basis as ncclCeInit.
+  // default; only the ZERO-policy override below supplies it.
   const size_t tableMax = (comm->archThresholds != nullptr)
       ? comm->archThresholds->ceNonRegMax[ncclFuncAllReduce] : 0;
   if (tableMax != 0) return tableMax;
@@ -2211,14 +2215,27 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     }
   #endif
 
-    // Symmetric-window lookup hoisted ahead of the symk signals: winRegType is needed
-    // for the symMaxR2 gate below, and the lookup is unconditional regardless, so
-    // pulling it up eliminates the redundant ncclDevrFindWindow inside
-    // isSymmetricKernelRequested when symk turns out to be requested.
+    // Symmetric-window lookup hoisted ahead of the host-hierarchical and symk signals:
+    // winRegType is needed for the symMaxR2 gate below, and the lookup is
+    // unconditional regardless, so pulling it up eliminates the redundant
+    // ncclDevrFindWindow inside isSymmetricKernelRequested when symk turns out to be
+    // requested.
     struct ncclDevrWindow* sendWin = nullptr;
     struct ncclDevrWindow* recvWin = nullptr;
     ncclDevrFindWindow(comm, sendbuff, &sendWin);
     ncclDevrFindWindow(comm, recvbuff, &recvWin);
+
+    // Host-hierarchical AllReduce. The first live call splits the comm, which is
+    // collective and blocking, so the context gates must agree on every rank.
+    // A failed split falls through to the paths below and is not retried.
+    if (ncclGroupDepth == 0 && !ceCapturing && !rcclCollectiveMustUseEnqueuePath(comm) &&
+        rcclAllReducePreferredBackends(comm) == RCCL_BACKEND_ALL &&
+        rcclHostHierAllReduceEligible(comm, count, datatype, op, sendWin != nullptr || recvWin != nullptr) &&
+        (query || rcclHostHierEnsure(comm) == ncclSuccess)) {
+      decision->algo = RCCL_HOST_HIER_ALLREDUCE;
+      return rcclSelectDone("AR", query, decision);
+    }
+
     const bool hasSysmemSegment =
       ncclDevrWindowHasSysmemSegment(sendWin) || ncclDevrWindowHasSysmemSegment(recvWin);
     ncclSymRegType_t winRegType;
@@ -2477,8 +2494,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
   // ceRegBeatsSymk: CE wins over symk within the arch table window; under DEFAULT (preferred=ALL) this
   // gates CE as preferred. Under ZERO (preferred=CE) qualifiesAsPreferred=true regardless of ceRegBeatsSymk.
   const bool ceRegBeatsSymk = !symEligible && ceRegInWindow;
-  // ZERO policy arm: ignores zero ceNonRegMax table entries (placeholder arches),
-  // caps at ceArMaxBytes. Suppressed only by explicit RCCL_FORCE_CE_ALLREDUCE=0.
+  // ZERO policy arm: window [arTwoShotMin, rcclCeArNonRegCap(comm)], whose cap ignores zero
+  // ceNonRegMax table entries (placeholder arches). Explicit RCCL_FORCE_CE_ALLREDUCE=0 suppresses it.
   const bool ceZeroStagedWindow = arCeZeroPolicy &&
       rcclParamForceCeAllReduce() != 0 &&
       rcclWindowFits(msgBytes, arTwoShotMin, rcclCeArNonRegCap(comm));
