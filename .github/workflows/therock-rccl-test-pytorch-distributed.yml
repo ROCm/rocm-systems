@@ -74,11 +74,13 @@ jobs:
         suite: ${{ fromJSON(inputs.suites != '' && inputs.suites || (inputs.test_scope == 'all' && '["c10d_nccl","c10d_nccl2","symmetric_memory","fsdp_dtensor"]' || '["c10d_nccl","c10d_nccl2"]')) }}
     container:
       image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:4150afe4759d14822f0e3f8930e1124f26e11f68b5c7b91ec9a02b20b1ebbb98
-      # A private IPC namespace with PyTorch CI's 10 GiB /dev/shm, not
-      # --ipc host. RCCL keeps per-communicator proxy state in /dev/shm, and
-      # tests that hold many communicators (FSDP/HSDP meshes) run out of it
-      # in PyTorch CI (ROCM-33640). With the host's /dev/shm that can never
-      # reproduce here. The harness checks the size (--expect-shm-gib).
+      # A private IPC namespace with a 10 GiB /dev/shm, not --ipc host. RCCL
+      # keeps per-communicator proxy state in /dev/shm, and tests that hold
+      # many communicators (FSDP/HSDP meshes) ran out of a 10 GiB /dev/shm on
+      # 8x MI300X (ROCM-33640; pytorch#198299, #202272, #202274). Upstream
+      # PyTorch CI gives its 2-GPU ROCm containers 8 GiB. With the host's
+      # /dev/shm that can never reproduce here. The harness checks the size
+      # (--expect-shm-gib).
       options: --shm-size=10g
         --group-add video
         --device /dev/kfd
@@ -152,8 +154,13 @@ jobs:
         timeout-minutes: ${{ (inputs.test_scope == 'all' || !contains(fromJSON('["c10d_nccl","c10d_nccl2"]'), matrix.suite)) && 150 || 60 }}
         env:
           NCCL_DEBUG: INFO
-          TORCH_NCCL_BLOCKING_WAIT: 1
-          TORCH_NCCL_ASYNC_ERROR_HANDLING: 1
+          # No TORCH_NCCL_* settings: the tests expect PyTorch's defaults, as
+          # in PyTorch CI, and set their own where they need others. With
+          # TORCH_NCCL_BLOCKING_WAIT=1, nccl2 starts no timeout watchdog and
+          # the tests of watchdog behavior fail.
+          # Unlike PyTorch CI, no HSA_ENABLE_IPC_MODE_LEGACY=1: it works around
+          # amdgpu bugs in the default dmabuf IPC path, which users get and
+          # which RCCL's IPC must be tested on.
           NOTIFY_EMAIL: ${{ inputs.notify_email }}
           # Falls back to repo secret when no webhook input is provided.
           # Empty on forked PRs (secrets unavailable) — only the notification

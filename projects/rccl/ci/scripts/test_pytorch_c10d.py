@@ -216,6 +216,12 @@ SUITES: dict[str, Suite] = {
             known_failures_file="known_failures_symmetric_memory.json",
             artifact_stem="pytorch_symmetric_memory",
             report_subject="RCCL PyTorch symmetric_memory Test",
+            # Fails in every run: Kineto records no barrier events
+            # (ROCM-31102), not RCCL. It runs first in SymmetricMemoryTest, and
+            # PyTorch then skips the rest of the class. PyTorch CI continues
+            # past a failing test in a new process; deselecting it lets the
+            # rest of the class run here too.
+            k_expr="not test_alloc_rendezvous_on_current_stream",
         ),
         # Many communicators alive at once (device meshes, FSDP/HSDP groups)
         # and RCCL's INFO log read as a contract. ROCM-33640, 33092. The files
@@ -238,9 +244,10 @@ SUITES: dict[str, Suite] = {
                 "tensor/test_view_ops.py",
                 "test_composability.py",
             ),
-            # 618 of 638 ran.
+            # 590 of 638 ran, not counting 28 CPU variants that
+            # PYTORCH_TESTING_DEVICE_ONLY_FOR now leaves out.
             min_ran={
-                "_composable/fsdp/test_fully_shard_comm.py": 101,
+                "_composable/fsdp/test_fully_shard_comm.py": 84,
                 "_composable/fsdp/test_fully_shard_frozen.py": 3,
                 "_composable/fsdp/test_fully_shard_mixed_precision.py": 28,
                 "_composable/fsdp/test_fully_shard_training.py": 62,
@@ -250,7 +257,7 @@ SUITES: dict[str, Suite] = {
                 "fsdp/test_hsdp_dtensor_state_dict.py": 7,
                 "tensor/test_redistribute.py": 117,
                 "tensor/test_utils.py": 61,
-                "tensor/test_view_ops.py": 123,
+                "tensor/test_view_ops.py": 115,
                 "test_composability.py": 18,
             },
             known_failures_file="known_failures_fsdp_dtensor.json",
@@ -531,6 +538,9 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str(pytorch_src / "test") + ":" + env.get("PYTHONPATH", "")
+    # As PyTorch CI sets for its ROCm and CUDA jobs: only the GPU variants of
+    # device-generic tests. The CPU variants don't use RCCL.
+    env["PYTORCH_TESTING_DEVICE_ONLY_FOR"] = "cuda"
 
     junit_xml = results_log.parent / f"{suite.artifact_stem}_results.xml"
 

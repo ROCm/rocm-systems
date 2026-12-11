@@ -156,6 +156,12 @@ class Registry(unittest.TestCase):
                         f"{s.artifact_stem}_summary.txt"):
                 self.assertTrue(any(fnmatch.fnmatch(out, p) for p in patterns), out)
 
+    def test_workflow_leaves_torch_nccl_settings_at_their_defaults(self):
+        # TORCH_NCCL_BLOCKING_WAIT=1 turns off nccl2's timeout watchdog.
+        text = "\n".join(line for line in WORKFLOW.read_text().splitlines()
+                         if not line.lstrip().startswith("#"))
+        self.assertNotIn("TORCH_NCCL_", text)
+
     def test_workflow_does_not_share_host_ipc(self):
         text = "\n".join(line for line in WORKFLOW.read_text().splitlines()
                          if not line.lstrip().startswith("#"))
@@ -424,6 +430,19 @@ class TeamsReport(unittest.TestCase):
         for channel in ("send_email_report", "send_teams_webhook"):
             self.assertEqual(mocks[channel].call_args.kwargs,
                              {"subject_prefix": "RCCL PyTorch c10d_nccl2 Test"})
+
+
+class PytestEnvironment(unittest.TestCase):
+    def test_only_the_gpu_variants_of_device_generic_tests_run(self):
+        # As in PyTorch CI; the CPU variants don't use RCCL.
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ), \
+                mock.patch.object(tp, "setup_report", tp.SetupFailureReport(tp.REPORT_SUBJECT)), \
+                mock.patch.object(tp.tempfile, "mkdtemp", return_value=d), \
+                mock.patch.object(tp.subprocess, "Popen") as popen:
+            popen.return_value.stdout = iter([])
+            popen.return_value.returncode = 0
+            tp.run_tests(Path(d), Path(d, "results.log"), FSDP, "all")
+        self.assertEqual(popen.call_args.kwargs["env"]["PYTORCH_TESTING_DEVICE_ONLY_FOR"], "cuda")
 
 
 class KnownFailuresThatPassed(unittest.TestCase):
