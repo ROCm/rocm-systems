@@ -524,8 +524,8 @@ impl Fixture {
                 match call {
                     connection::Call::Wait(args, event) if event.event_id == 19 => {
                         if state.loss == DeviceLoss::Pending {
-                            event.payload[0] = 42;
-                            event.payload[1] = 1;
+                            event.payload[0] = 0;
+                            event.payload[1] = 1 | (42_u64 << 32);
                             args.result = uapi::WAIT_COMPLETE;
                         } else {
                             args.result = uapi::WAIT_TIMEOUT;
