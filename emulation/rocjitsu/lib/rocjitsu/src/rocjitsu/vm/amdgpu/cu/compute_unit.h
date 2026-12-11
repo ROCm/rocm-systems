@@ -515,10 +515,16 @@ public:
   /// @param lds_bytes LDS bytes required by each workgroup.
   /// @param scratch_wave_limit_per_se Exclusive upper bound on physical scratch
   ///                                  scoreboard IDs eligible for this dispatch.
+  ///                                  With shader-engine scratch IDs
+  ///                                  (takes_shader_engine_scratch_ids()) it
+  ///                                  bounds the engine's IDs, which all of the
+  ///                                  engine's CUs share, rather than each
+  ///                                  slot's fixed ID.
   /// @param vgprs_per_wf VGPRs each wavefront allocates. With a per-SIMD VGPR
   ///                     file (simd_vgpr_capacity()) each SIMD holds only as
   ///                     many wavefronts as its file fits; 0 skips that limit.
-  /// @returns The number of such workgroups that fit side by side.
+  /// @returns The number of such workgroups that fit side by side, counting
+  ///          every one of the engine's shared scratch IDs as this CU's.
   uint32_t idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds_bytes = 0,
                                    uint32_t scratch_wave_limit_per_se = UINT32_MAX,
                                    uint32_t vgprs_per_wf = 0) const;

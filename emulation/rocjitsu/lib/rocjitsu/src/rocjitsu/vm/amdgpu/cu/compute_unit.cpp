@@ -1936,11 +1936,14 @@ uint32_t ComputeUnitCore::idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds
   // whose SIMD has room, so the workgroups together reach that total.
   const uint32_t simd_capacity = simd_vgpr_capacity();
   const bool by_simd = simd_capacity != 0 && vgprs_per_wf != 0;
+  // With shader-engine scratch IDs a slot's fixed ID does not matter, but the
+  // engine's CUs share its IDs, so this CU alone holds at most all of them.
+  const bool engine_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
   std::array<uint32_t, kMaxVgprFileSimds> simd_slots{};
   uint64_t slots = 0;
   const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
   for (size_t slot = 0; slot < slot_limit; ++slot) {
-    if (scratch_wave_limit_per_se != UINT32_MAX &&
+    if (scratch_wave_limit_per_se != UINT32_MAX && !engine_ids &&
         static_cast<uint64_t>(scratch_scoreboard_base_) + slot >= scratch_wave_limit_per_se) {
       continue;
     }
@@ -1955,6 +1958,10 @@ uint32_t ComputeUnitCore::idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds
     for (const uint32_t simd_slot_count : simd_slots) {
       slots += std::min(simd_slot_count, simd_waves);
     }
+  }
+  if (engine_ids) {
+    slots = std::min<uint64_t>(
+        slots, std::min(scratch_wave_limit_per_se, shader_engine_scratch_->waves_per_se()));
   }
   uint64_t capacity = slots / num_wfs;
   if (lds_bytes > 0) {

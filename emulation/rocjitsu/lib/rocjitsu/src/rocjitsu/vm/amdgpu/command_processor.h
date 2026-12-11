@@ -881,9 +881,10 @@ private:
   /// @brief Test whether this XCD could hold one workgroup of @p entry, or one
   /// whole cluster within a single shader engine, if its CUs were idle.
   /// @details Considers only CUs that dispatch_may_use_cu() accepts, with their
-  /// wave-slot, scratch-slot, LDS, and per-SIMD VGPR limits. A WGP-mode
-  /// workgroup needs a WGP that ShaderProcessorInput::can_place_wgp_workgroups()
-  /// accepts.
+  /// wave-slot, scratch-slot, LDS, and per-SIMD VGPR limits. The CUs of a
+  /// shader engine that share its scratch IDs hold together no more waves than
+  /// it has IDs below the dispatch's limit. A WGP-mode workgroup needs a WGP
+  /// that ShaderProcessorInput::can_place_wgp_workgroups() accepts.
   [[nodiscard]] bool fits_when_idle(const DispatchEntry &entry) const;
 
   /// @brief Give every peer XCD a copy of a packet that runs no shader.

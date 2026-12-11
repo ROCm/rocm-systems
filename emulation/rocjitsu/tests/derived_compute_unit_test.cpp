@@ -592,6 +592,60 @@ TEST_F(ShaderEngineScratchTest, IdsStayBelowTheEnginesScratchWaves) {
   EXPECT_EQ(again->scratch_scoreboard_id(), 1u);
 }
 
+TEST_F(ShaderEngineScratchTest, IdleCapacityCountsTheEnginesSharedIds) {
+  // CU 1's fixed IDs, 4 to 7, are all at or past a limit of 4, but it may take
+  // any of engine 0's four IDs below the limit.
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 4), 4u);
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(2, 0, 4), 2u);
+  // Its four scratch slots bound it too, and below the limit it never holds
+  // more IDs than the engine has.
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 100), 4u);
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 3), 3u);
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(4, 0, 3), 0u);
+  // CUs that keep their fixed IDs count only the slots whose IDs are below it.
+  for (auto &cu : cus)
+    cu->shared = false;
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 4), 0u);
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 6), 2u);
+}
+
+TEST_F(ShaderEngineScratchTest, FitsWhenIdleSharesTheEnginesIdsAmongItsCus) {
+  DispatchEntry entry;
+  entry.kind = DispatchPacketKind::Kernel;
+  entry.dispatch_id = 1;
+  entry.kernel_entry_pc = kProgram;
+  entry.total_wgs = entry.grid_wgs_x = 2;
+  entry.grid_yz_valid = true;
+  entry.sgprs_per_wf = 104;
+  entry.vgprs_per_wf = 32;
+  entry.kernel_wave_size = 64;
+  entry.wfs_per_workgroup = 1;
+  entry.scratch_wave_limit_per_se = 4;
+  // With only CU 1 enabled, its fixed IDs are past the limit, but it may take
+  // the engine's.
+  entry.enabled_cus = std::vector<ComputeUnitCore *>{cus[1].get()};
+  EXPECT_TRUE(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry));
+  for (auto &cu : cus)
+    cu->shared = false;
+  EXPECT_FALSE(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry));
+  for (auto &cu : cus)
+    cu->shared = true;
+
+  // A cluster of two three-wave workgroups needs six of engine 0's IDs, and
+  // only four are below the limit, although each of CUs 0 and 1 holds one
+  // such workgroup alone.
+  entry.enabled_cus = std::vector<ComputeUnitCore *>{cus[0].get(), cus[1].get()};
+  entry.wfs_per_workgroup = 3;
+  entry.cluster_size_x = 2;
+  entry.cluster_size_y = entry.cluster_size_z = 1;
+  ASSERT_EQ(cus[0]->idle_workgroup_capacity(3, 0, 4), 1u);
+  ASSERT_EQ(cus[1]->idle_workgroup_capacity(3, 0, 4), 1u);
+  EXPECT_FALSE(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry));
+  // A limit of 6 leaves the engine IDs for both.
+  entry.scratch_wave_limit_per_se = 6;
+  EXPECT_TRUE(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry));
+}
+
 TEST_F(ShaderEngineScratchTest, FixedCusCannotRestoreAnEngineId) {
   for (auto &cu : cus)
     cu->shared = false;
