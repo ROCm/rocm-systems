@@ -36,19 +36,7 @@ __launch_bounds__(512)
   // The per-shard loop is the same for a one-block message and a multi-block one,
   // so there is no fused whole-buffer copy and no second size cutoff in here.
   if constexpr (kCopyInKernel) {
-    // Every shard load issues before the stores: one round trip, not NRANKS (gfx9 vmcnt also counts stores).
-    T* const stage = bufs[selfRank];
-    for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-      uint4 v[NRANKS];
-#pragma unroll
-      for (int s = 0; s < NRANKS; ++s) {
-        v[s] = reinterpret_cast<const uint4*>(&sendbuff[idx + static_cast<size_t>(s) * count])[0];
-      }
-#pragma unroll
-      for (int s = 0; s < NRANKS; ++s) {
-        *reinterpret_cast<uint4*>(&stage[idx + static_cast<size_t>(s) * count]) = v[s];
-      }
-    }
+    stageShards<T, NRANKS>(sendbuff, bufs[selfRank], count, idxStart, idxStride);
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {

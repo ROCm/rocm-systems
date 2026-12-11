@@ -281,6 +281,24 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
   }
 }
 
+// Copies NRANKS shards of count elements from src into stage at this thread's indices, every load issued before the
+// stores: one round trip, not NRANKS (gfx9 vmcnt also counts stores).
+template <typename T, int NRANKS>
+static inline __device__ void stageShards(const T* src, T* stage, size_t count, const size_t idxStart,
+                                          const size_t idxStride) {
+  for (size_t idx = idxStart; idx < count; idx += idxStride) {
+    uint4 v[NRANKS];
+#pragma unroll
+    for (int s = 0; s < NRANKS; ++s) {
+      v[s] = reinterpret_cast<const uint4*>(&src[idx + static_cast<size_t>(s) * count])[0];
+    }
+#pragma unroll
+    for (int s = 0; s < NRANKS; ++s) {
+      *reinterpret_cast<uint4*>(&stage[idx + static_cast<size_t>(s) * count]) = v[s];
+    }
+  }
+}
+
 // Returns size_t: at >= 64 GiB the thread and warp counts exceed uint32, so narrow only after clamping.
 inline size_t divRoundUp(size_t a, size_t b) {
   size_t y = (a + b - 1) / b;
