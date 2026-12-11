@@ -1,10 +1,16 @@
 #!/bin/bash
 # Edit these profiling options in this file. They are not command-line options.
-# launch_stats collects one counter pass: grid size, workgroup size, registers, and LDS.
-COMPUTE_ARGS=(--set launch_stats)
+# Empty COMPUTE_ARGS is full rocprof-compute: every metric block, multiple replay passes.
+COMPUTE_ARGS=()
 
 # rocprofv3 has no --set. Edit this array for that profiler.
-ROCPROFV3_ARGS=(--kernel-trace --output-format rocpd)
+# --pmc is one pass. Extra --pmc groups replay the whole application.
+ROCPROFV3_ARGS=(
+    --kernel-trace
+    --pmc SQ_WAVES GRBM_COUNT GRBM_GUI_ACTIVE
+    --output-format csv
+    --marker-trace
+)
 
 set -euo pipefail
 
@@ -77,22 +83,30 @@ if ! [[ "$GPUS" =~ ^[1-9][0-9]*$ ]]; then
     echo "gpus must be a positive integer" >&2
     exit 2
 fi
+if [[ "$GPUS" -ne 1 ]]; then
+    echo "gpus must be 1: sglang_engine_offline.py is profiled on one GPU" >&2
+    exit 2
+fi
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
-WORKLOAD=(python "$ROOT/sglang_offline.py" --model "$MODEL" --gpus "$GPUS")
+WORKLOAD=(python "$ROOT/sglang_engine_offline.py" --model "$MODEL" --gpus "$GPUS")
 if [[ -n "$MODEL_WEIGHTS" ]]; then
     WORKLOAD+=(--model-weights "$MODEL_WEIGHTS")
 fi
 
 if [[ "$PROFILER" == rocprof-compute ]]; then
-    PROFILING_ARGS="${COMPUTE_ARGS[*]}"
+    if [[ ${#COMPUTE_ARGS[@]} -eq 0 ]]; then
+        PROFILING_ARGS="complete (all metric passes)"
+    else
+        PROFILING_ARGS="${COMPUTE_ARGS[*]}"
+    fi
 else
     PROFILING_ARGS="${ROCPROFV3_ARGS[*]}"
 fi
 
 RESULTS="${BENCHMARK_RESULTS:-/results}"
 STAMP=$(date +%Y%m%dT%H%M%S)
-OUT="${RESULTS}/sglang-${MODE}-${STAMP}"
+OUT="${RESULTS}/sglang-${MODE}-${PROFILER}-${STAMP}"
 mkdir -p "$OUT"
 
 field() {
@@ -114,9 +128,6 @@ field() {
     printf 'workload: %s\n' "${WORKLOAD[*]}"
     printf 'tp_size: %s\n' "$GPUS"
     printf 'results: %s\n' "$OUT"
-    if [[ "$GPUS" -gt 1 ]]; then
-        echo "note: tp_size > 1 starts one worker per GPU; counter files are expected to be empty"
-    fi
 } | tee "$OUT/run.log"
 
 set -o pipefail
