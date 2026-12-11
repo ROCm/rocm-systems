@@ -814,6 +814,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#host-signal-waits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Host Signal Waits
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2487,6 +2498,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#host-signal-waits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Host Signal Waits
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3169,6 +3191,71 @@ waiters simultaneously.</p>
 <li><code>RemoteDriver::close()</code> sends RPC_CLOSE to daemon</li>
 <li>Daemon calls <code>SimulatedDriver::close()</code> -&gt; <code>notify_closing()</code></li>
 </ol>
+<h3 id="host-signal-waits">Host Signal Waits<a class="headerlink" href="#host-signal-waits" title="Permanent link">&para;</a></h3>
+<p>HIP waits for kernel completion with an active HSA signal wait by default.
+For the GPU-only signals HIP creates, ROCr spins in user space without making
+a syscall. In local mode that spin occupies a host core for the whole
+simulated kernel, competing with the engine threads for the same cores.</p>
+<p>The interposer exports <code>hsa_signal_wait_scacquire</code>, <code>hsa_signal_wait_relaxed</code>
+and the deprecated <code>hsa_signal_wait_acquire</code>. When the active driver is the
+in-process <code>SimulatedKfd</code>, these waits sleep on a process-wide notifier
+(<code>HostSignalWaitNotifier</code>), a generation counter with a condition variable.
+The simulated KFD bumps that notifier on every interrupt and on every SDMA
+signal decrement. The command processor raises an interrupt after every
+signal-decrementing AQL completion (dispatch, barrier), including GPU-only
+signals whose event id is zero. SDMA interrupts only for signals with an event
+id, so its packet processor reports each signal decrement separately. A 1 ms
+poll interval bounds the latency for values that another host thread stores,
+which never notify. Remote (daemon) and guest drivers complete signals in
+another process, so those modes always forward to ROCr. Only ROCr's own wait
+checks ROCr's signal wait watchdog, so every wait also forwards unless the
+loaded runtime is known to have the watchdog disabled. ROCr reads
+<code>HSA_SIGNAL_WAIT_ABORT_TIMEOUT</code> each time <code>hsa_init()</code> loads the runtime. The
+interposer exports <code>HSA_AMD_TOOL_PRIORITY</code>, so ROCr treats it as a loaded tool:
+it calls the interposer's <code>OnLoad</code> while loading the runtime, after reading the
+variable, and its <code>OnUnload</code> when the last reference is released, however the
+client reached <code>hsa_init()</code>, including through <code>dlsym()</code> on a handle to ROCr.
+<code>OnLoad</code> records the value and <code>OnUnload</code> forgets it; neither calls into ROCr.
+Setting the variable only around <code>hsa_init()</code> therefore keeps the watchdog,
+and a new value takes effect after <code>hsa_shut_down()</code> and a new <code>hsa_init()</code>.
+Waits forward when ROCr skips loaded tools, as it does when a rocprofiler-sdk
+tool is active. A thread cancelled during a sleeping wait releases the
+notifier's lock and registration. ROCr's internal waits, such as its async
+event handler and internal blit copies, call ROCr directly and keep ROCr's own
+wait, as do <code>hsa_amd_signal_wait_any</code> and <code>hsa_amd_signal_wait_all</code>, which are
+not overridden.</p>
+<p>The <code>RJ_HOST_SIGNAL_WAIT</code> environment variable selects the behaviour:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sleep</code> (default)</td>
+<td>Sleep until a simulated completion or the poll interval.</td>
+</tr>
+<tr>
+<td><code>spin</code></td>
+<td>Forward every wait to ROCr unchanged (previous behaviour).</td>
+</tr>
+</tbody>
+</table>
+<p>Any other value terminates the process with a diagnostic on its first signal
+wait. The mode changes only how host threads wait, not how the simulator
+executes work. A program whose host thread submits work synchronously
+simulates identically in both modes. When the simulated timeline depends on
+when the host submits work, such as a runtime copy overlapping a kernel, the
+wake-up latency of <code>sleep</code> shifts that timing the way any host jitter does.</p>
+<p>Use <code>spin</code> when tracing HSA calls with an API tracer that wraps ROCr's API
+table, such as ROCTracer. A sleeping wait never calls ROCr's wait and samples
+the signal through ROCr's <code>hsa_signal_load_scacquire</code> or
+<code>hsa_signal_load_relaxed</code>, so the tracer records no callbacks for the
+<code>hsa_signal_wait_*</code> call and one load callback for each sample. With <code>spin</code>
+it records each wait's entry and exit and no extra loads. An active
+rocprofiler-sdk tool makes ROCr skip loaded tools, so waits already forward.</p>
 <h2 id="fd-management">Fd Management<a class="headerlink" href="#fd-management" title="Permanent link">&para;</a></h2>
 <h3 id="fd-reservation-dmtcp-pattern">Fd Reservation (DMTCP Pattern)<a class="headerlink" href="#fd-reservation-dmtcp-pattern" title="Permanent link">&para;</a></h3>
 <p>The driver reserves a contiguous fd range (4000-4255) for internal backing descriptors.
@@ -3219,6 +3306,10 @@ kernel 6.12.59+ and 6.15+.</p>
 <tr>
 <td><code>events.h/.cpp</code></td>
 <td>KFD event subsystem (create, set, wait, destroy)</td>
+</tr>
+<tr>
+<td><code>host_signal_wait.h/.cpp</code></td>
+<td>Sleeping host HSA signal waits woken by simulated completions</td>
 </tr>
 <tr>
 <td><code>tools/rocjitsu/main.cpp</code></td>
