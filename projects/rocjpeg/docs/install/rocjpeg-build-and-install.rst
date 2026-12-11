@@ -17,8 +17,8 @@ instructions.
 Prerequisites
 =============
 
-rocJPEG requires a supported AMD GPU. For more information, see :ref:`ROCm Core
-SDK components <rocm:release-components>`.
+rocJPEG requires a supported AMD GPU. For more information, see :ref:`ROCm
+installation prerequisites <rocm:rocm-prerequisites>`.
 
 * HIP runtime and development libraries
 * AMD Clang++ compiler (C++17 required)

@@ -29,7 +29,7 @@ Prerequisites
 =============
 
 rocDecode requires a supported AMD GPU. For more information, see :ref:`ROCm
-Core SDK components <rocm:release-components>`.
+installation prerequisites <rocm:rocm-prerequisites>`.
 
 Linux prerequisites
 -------------------
