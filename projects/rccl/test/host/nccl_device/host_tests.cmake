@@ -23,4 +23,4 @@ rccl_add_nccl_device_micro_binary(rccl-UnitTestsMicroNcclDeviceCore core-test.cc
 
 rccl_add_nccl_device_micro_binary(rccl-UnitTestsMicroNcclDeviceRequirements nccl-device-requirements-test.cc
   SOURCES
-    fakes/debug_fakes.cc)
+    fakes/debug_fakes.cc)  # ncclDebugLog, reached by NCCLCHECK in ncclGinBarrierSizeRequirement

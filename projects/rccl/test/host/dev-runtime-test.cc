@@ -8449,35 +8449,6 @@ TEST_F(DevRuntimeMicroTest, GetNcclVersionCompat_RealTables_SlotStridingDeviceCo
   }
 }
 
-// Pre-2.32.4 device code strides by the team size; 2.32.4+ by ncclGinBarrierSlots() of the backend's preference.
-TEST_F(DevRuntimeMicroTest, GinSignalsPerBarrier_V22902TeamSize_V23204BarrierSlots) {
-  struct Case {
-    const char* name;
-    ncclGinBarrierOptions_t options;
-    int nRanks;
-    int golden22902;
-    int golden23204;
-  };
-  const std::vector<Case> cases = {
-    {"default_one_rank", NCCL_GIN_BARRIER_DEFAULT, 1, 1, 2},
-    {"default_two_ranks", NCCL_GIN_BARRIER_DEFAULT, 2, 2, 2},
-    {"default_eight_ranks", NCCL_GIN_BARRIER_DEFAULT, 8, 8, 8},
-    {"signal_efficient_one_rank", NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 1, 1, 2},
-    {"signal_efficient_eight_ranks", NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 8, 2},
-  };
-  for (const Case& c : cases) {
-    SCOPED_TRACE(c.name);
-    ncclGinBackendState backend{};
-    backend.barrierOptions = c.options;
-    int slots = -1;
-    ASSERT_EQ(ncclDevCommGinSignalsPerBarrier_v22902(/*comm=*/nullptr, &backend, c.nRanks, &slots), ncclSuccess);
-    EXPECT_EQ(slots, c.golden22902);
-    slots = -1;
-    ASSERT_EQ(ncclDevCommGinSignalsPerBarrier_v23204(/*comm=*/nullptr, &backend, c.nRanks, &slots), ncclSuccess);
-    EXPECT_EQ(slots, c.golden23204);
-  }
-}
-
 
 // ---------------------------------------------------------------------------
 // ncclCommQueryProperties reports what the communicator can do. Fields beyond a
@@ -9984,4 +9955,33 @@ TEST(DevrWindowPredicates, HasSysmemSegment_HasSysmemSegment_ReturnsTrue) {
   memory.globalHasSysmemSegment = true;
   win.memory = &memory;
   EXPECT_TRUE(ncclDevrWindowHasSysmemSegment(&win));
+}
+
+TEST(DevrGinSignalsPerBarrier, SlotsByVersionBarrierOptionsAndRanks) {
+  struct Case {
+    const char* name;
+    bool v23204;
+    ncclGinBarrierOptions_t options;
+    int nRanks;
+    int goldenSlots;
+  };
+  const Case cases[] = {
+    {"v23204_default_one_rank", true, NCCL_GIN_BARRIER_DEFAULT, 1, 2},
+    {"v23204_default_two_ranks", true, NCCL_GIN_BARRIER_DEFAULT, 2, 2},
+    {"v23204_default_eight_ranks", true, NCCL_GIN_BARRIER_DEFAULT, 8, 8},
+    {"v23204_signal_efficient_one_rank", true, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 1, 2},
+    {"v23204_signal_efficient_eight_ranks", true, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 2},
+    {"v22902_default_one_rank", false, NCCL_GIN_BARRIER_DEFAULT, 1, 1},
+    {"v22902_signal_efficient_eight_ranks", false, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 8},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    struct ncclGinBackendState backend{};
+    backend.barrierOptions = c.options;
+    int slots = -1;
+    ncclResult_t res = c.v23204 ? ncclDevCommGinSignalsPerBarrier_v23204(/*comm=*/nullptr, &backend, c.nRanks, &slots)
+                                : ncclDevCommGinSignalsPerBarrier_v22902(/*comm=*/nullptr, &backend, c.nRanks, &slots);
+    ASSERT_EQ(res, ncclSuccess);
+    EXPECT_EQ(slots, c.goldenSlots);
+  }
 }

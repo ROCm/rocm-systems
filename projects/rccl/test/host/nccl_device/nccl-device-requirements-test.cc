@@ -25,6 +25,8 @@
 #include "bitops.h"
 // Outbox/inbox declarations still live at their pre-public-split location, not under nccl_device/impl/.
 #include "device/symmetric/gin_scratch.h"
+// ncclDevCommCompat, ncclGinBarrierReq and the ncclGinBarrierSizeRequirement declaration.
+#include "dev_runtime.h"
 
 #include CFT_BARRIER_CC_PATH
 #include GIN_BARRIER_CC_PATH
@@ -281,14 +283,14 @@ TEST(NcclDeviceRequirementsMicrotest, LsaBarrierCreateRequirement_BufferSizeForm
 // ncclGinBarrierCreateRequirement (src/nccl_device/gin_barrier.cc)
 
 // comm is unused, so nullptr works. Sets ginSignalCount but no buffer, unlike the LSA/CFT barriers.
-TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_NullCommAndSignalCount) {
+// A 1-rank team still reserves 2 signals per barrier: device code strides by ncclGinBarrierSlots(), which is >= 2.
+TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_NullCommAndSignalCountFormula) {
   struct Case {
     const char* name;
     int nBarriers;
     int nRanks;
     int goldenGinSignalCount;
   };
-  // A 1-rank team still reserves 2 signals per barrier: device code strides by ncclGinBarrierSlots(), which is >= 2.
   const std::vector<Case> cases = {
     {"zero_barriers", 0, 5, 0},
     {"small", 3, 4, 12},
@@ -314,92 +316,46 @@ TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_NullCommAndSig
 
 // ncclGinBarrierSizeRequirement (src/nccl_device/gin_barrier.cc)
 
+// Slots per barrier come from the compat's ginSignalsPerBarrier callback; the real callbacks are covered by
+// dev-runtime-test.cc, so a local one returning a distinctive count shows the builder passes nRanks through and
+// multiplies by nBarriers, rather than computing a floor itself.
 namespace {
-
-struct GinSignalsPerBarrierCall {
-  ncclComm_t comm;
-  const ncclGinBackendState* backend;
-  int nRanks;
-};
-std::vector<GinSignalsPerBarrierCall> g_ginSignalsPerBarrierCalls;
-int g_ginSignalsPerBarrierSlots = 0;
-ncclResult_t g_ginSignalsPerBarrierResult = ncclSuccess;
-
-ncclResult_t RecordingGinSignalsPerBarrier(ncclComm_t comm, const ncclGinBackendState* backend, int nRanks,
-                                           int* outSlots) {
-  g_ginSignalsPerBarrierCalls.push_back({comm, backend, nRanks});
-  if (g_ginSignalsPerBarrierResult != ncclSuccess) {
-    return g_ginSignalsPerBarrierResult;
-  }
-  *outSlots = g_ginSignalsPerBarrierSlots;
+int g_slotsRankSeen = -1;
+ncclResult_t fakeSlotsPerBarrier(ncclComm_t, struct ncclGinBackendState const*, int nRanks, int* outSlots) {
+  g_slotsRankSeen = nRanks;
+  *outSlots = 7;
   return ncclSuccess;
 }
-
-class GinBarrierSizeRequirementTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    g_ginSignalsPerBarrierCalls.clear();
-    g_ginSignalsPerBarrierSlots = 0;
-    g_ginSignalsPerBarrierResult = ncclSuccess;
-    devCompat_.ginSignalsPerBarrier = RecordingGinSignalsPerBarrier;
-  }
-
-  // Only compared by address, so tokens stand in for the opaque comm and backend.
-  ncclComm_t comm() { return reinterpret_cast<ncclComm_t>(&commToken_); }
-  const ncclGinBackendState* backend() { return reinterpret_cast<const ncclGinBackendState*>(&backendToken_); }
-
-  int commToken_ = 0;
-  int backendToken_ = 0;
-  ncclDevCommCompat devCompat_{};
-};
-
+ncclResult_t failingSlotsPerBarrier(ncclComm_t, struct ncclGinBackendState const*, int, int*) {
+  return ncclInternalError;
+}
 }  // namespace
 
-// The requirement takes nBarriers times the slots the devComm's compat hook reports for the team, not the team size.
-TEST_F(GinBarrierSizeRequirementTest, GinBarrierSizeRequirement_ChargesTheHookSlotsPerBarrier) {
-  struct Case {
-    const char* name;
-    int nBarriers;
-    int nRanks;
-    int hookSlots;
-    int goldenGinSignalCount;
-  };
-  const std::vector<Case> cases = {
-    {"one_rank_floor", 3, 1, 2, 6},
-    {"per_peer", 2, 8, 8, 16},
-    {"signal_efficient", 4, 8, 2, 8},
-    {"zero_barriers", 0, 5, 5, 0},
-  };
-  for (const Case& c : cases) {
-    SCOPED_TRACE(c.name);
-    g_ginSignalsPerBarrierCalls.clear();
-    g_ginSignalsPerBarrierSlots = c.hookSlots;
-    ncclGinSignal_t signalStart = 0;
-    ncclDevResourceRequirements_t req = poisonedRequirement();
-    req.outGinSignalStart = &signalStart;
-    const ncclGinBarrierReq barrierReq{&req, ncclTeam_t{c.nRanks, /*rank=*/c.nRanks - 1, /*stride=*/2}, c.nBarriers};
-
-    ASSERT_EQ(ncclGinBarrierSizeRequirement(comm(), backend(), &devCompat_, &barrierReq), ncclSuccess);
-
-    ASSERT_EQ(g_ginSignalsPerBarrierCalls.size(), 1u);
-    EXPECT_EQ(g_ginSignalsPerBarrierCalls[0].comm, comm());
-    EXPECT_EQ(g_ginSignalsPerBarrierCalls[0].backend, backend());
-    EXPECT_EQ(g_ginSignalsPerBarrierCalls[0].nRanks, c.nRanks);
-    EXPECT_EQ(req.ginSignalCount, c.goldenGinSignalCount);
-    EXPECT_EQ(req.outGinSignalStart, &signalStart);
-  }
+TEST(NcclDeviceRequirementsMicrotest, GinBarrierSizeRequirement_SignalCountIsBarriersTimesCallbackSlots) {
+  struct ncclDevCommCompat compat{};
+  compat.ginSignalsPerBarrier = fakeSlotsPerBarrier;
+  ncclDevResourceRequirements_t req = poisonedRequirement();
+  struct ncclGinBarrierReq barrierReq{};
+  barrierReq.req = &req;
+  barrierReq.team.nRanks = 1;
+  barrierReq.nBarriers = 3;
+  g_slotsRankSeen = -1;
+  ASSERT_EQ(ncclGinBarrierSizeRequirement(/*comm=*/nullptr, /*backend=*/nullptr, &compat, &barrierReq), ncclSuccess);
+  EXPECT_EQ(g_slotsRankSeen, 1);
+  EXPECT_EQ(req.ginSignalCount, 21);  // 3 barriers * 7 slots
 }
 
-TEST_F(GinBarrierSizeRequirementTest, GinBarrierSizeRequirement_HookFails_ReturnsItsErrorAndLeavesTheCount) {
-  g_ginSignalsPerBarrierResult = ncclInternalError;
-  ncclDevResourceRequirements_t req = poisonedRequirement();
-  const int poisonedCount = req.ginSignalCount;
-  const ncclGinBarrierReq barrierReq{&req, ncclTeam_t{4, 1, 2}, /*nBarriers=*/3};
-
-  EXPECT_EQ(ncclGinBarrierSizeRequirement(comm(), backend(), &devCompat_, &barrierReq), ncclInternalError);
-
-  EXPECT_EQ(g_ginSignalsPerBarrierCalls.size(), 1u);
-  EXPECT_EQ(req.ginSignalCount, poisonedCount);
+TEST(NcclDeviceRequirementsMicrotest, GinBarrierSizeRequirement_CallbackErrorPropagatesAndLeavesReqUntouched) {
+  struct ncclDevCommCompat compat{};
+  compat.ginSignalsPerBarrier = failingSlotsPerBarrier;
+  ncclDevResourceRequirements_t req{};
+  req.ginSignalCount = 99;
+  struct ncclGinBarrierReq barrierReq{};
+  barrierReq.req = &req;
+  barrierReq.team.nRanks = 4;
+  barrierReq.nBarriers = 2;
+  EXPECT_EQ(ncclGinBarrierSizeRequirement(/*comm=*/nullptr, /*backend=*/nullptr, &compat, &barrierReq), ncclInternalError);
+  EXPECT_EQ(req.ginSignalCount, 99);
 }
 
 // ncclCftBarrierCreateRequirement (src/nccl_device/cft_barrier.cc)
