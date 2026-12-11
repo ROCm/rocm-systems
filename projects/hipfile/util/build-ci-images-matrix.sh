@@ -12,18 +12,16 @@
 #     is built only when its image isn't already published.
 # A run that can't push images (a pull request from a fork) builds no nightly
 # image: use_published_nightly points each nightly row whose image isn't
-# published at the newest nightly image that is. If it changes a Dockerfile, it
-# builds every image, and passes them to the jobs as run artifacts
-# (plan_ci_images).
+# published at the newest nightly image that is. It can't change a Dockerfile
+# either, since its jobs couldn't use the images it built (plan_ci_images).
 #
 # Two ways to use it:
 #   Sourced (CI):  source build-ci-images-matrix.sh
-#                  -> sets shell vars build_CI_images_matrix, ci_images, and
-#                     published_ci_images (see plan_ci_images) from the env
-#                     vars CAN_PUSH_IMAGES, CHANGED_DOCKERFILE,
-#                     FULL_CI_IMAGES_MATRIX, CI_IMAGES, PUBLISHED_CI_IMAGES,
-#                     NIGHTLY_BUILD, NIGHTLY_RECENT_BUILDS, and
-#                     AIS_DEFAULT_CI_IMAGE_KEY (querying GHCR for nightly rows)
+#                  -> sets shell vars build_CI_images_matrix and ci_images (see
+#                     plan_ci_images) from the env vars CAN_PUSH_IMAGES,
+#                     CHANGED_DOCKERFILE, FULL_CI_IMAGES_MATRIX, CI_IMAGES,
+#                     NIGHTLY_BUILD, and NIGHTLY_RECENT_BUILDS (querying GHCR
+#                     for nightly rows)
 #   Tests:         bash build-ci-images-matrix.sh --test
 #
 # The only impurity is the registry-existence check, isolated behind
@@ -98,17 +96,15 @@ compute_build_set() {
 # ROCm's nightly publish (about 00:00 UTC) and the refresh by
 # hipfile-image-update-nightly.yml (about 08:00 UTC), or after that refresh
 # fails, so the older image is usually a day old.
-# Prints the updated ci_images on stdout, and, unless announce is "false", a
-# notice for each row it changes on stderr. Fails, with an error that says what
-# to do, if a row has no published image in recent_builds.
+# Prints the updated ci_images on stdout, and a notice for each row it changes
+# on stderr. Fails, with an error that says what to do, if a row has no
+# published image in recent_builds.
 # Args: ci_images (JSON map: "<sp>-<rv>" -> {ci_image, ci_image_cache})
 #       full_ci_images_matrix (JSON)
 #       nightly_build (the build id the nightly ci_images end with)
 #       recent_builds (space-separated build ids, newest first)
-#       announce ("false" or other; optional)
 use_published_nightly() {
   local ci_images="$1" full_ci_images_matrix="$2" nightly_build="$3" recent_builds="$4"
-  local announce="${5:-true}"
   local nightly_matrix key img prefix candidate fallback
 
   nightly_matrix=$(filter_nightly_rows "${full_ci_images_matrix}")
@@ -139,8 +135,7 @@ use_published_nightly() {
       return 1
     fi
 
-    [ "${announce}" = "false" ] \
-      || echo "::notice title=Using an older nightly CI image for ${key}::${img} isn't published yet, and this run can't build it, since a pull request from a fork gets a read-only GITHUB_TOKEN that can't push images. Using ${fallback} instead. hipfile-image-update-nightly.yml publishes each day's image at about 08:00 UTC; re-run this workflow after that to test with the newest nightly." >&2
+    echo "::notice title=Using an older nightly CI image for ${key}::${img} isn't published yet, and this run can't build it, since a pull request from a fork gets a read-only GITHUB_TOKEN that can't push images. Using ${fallback} instead. hipfile-image-update-nightly.yml publishes each day's image at about 08:00 UTC; re-run this workflow after that to test with the newest nightly." >&2
     ci_images=$(printf '%s' "${ci_images}" \
       | jq -c --arg k "${key}" --arg img "${fallback}" '.[$k].ci_image = $img')
   done
@@ -148,79 +143,36 @@ use_published_nightly() {
   printf '%s' "${ci_images}"
 }
 
-# Prints ci_images with a ci_image_artifact field in every entry: the name of
-# the run artifact that build_CI_image saves the image in, if share is "true",
-# and "" otherwise.
-# Args: ci_images (JSON map) share ("true" or other)
-with_artifact_names() {
-  local ci_images="$1" share="$2"
-  printf '%s' "${ci_images}" | jq -c --argjson share "$([ "${share}" = "true" ] && echo true || echo false)" \
-    'with_entries(.value.ci_image_artifact = (if $share then "hipfile-ci-image-" + .key else "" end))'
-}
-
 # Decides which images to build and which the jobs use, and sets:
 #   build_CI_images_matrix  the images build_CI_image builds
-#   ci_images               the images the jobs use, keyed like ci_images_in,
-#                           each with a ci_image_artifact field that names the
-#                           run artifact holding it, or is "" if the job pulls
-#                           it
-#   published_ci_images     published images, keyed the same, for jobs that
-#                           can only use one (CodeQL's job container). When
-#                           ci_images comes from run artifacts, it has only
-#                           published_key's image.
-# A run that can push builds what compute_build_set says, and its jobs pull
-# the images. A run that can't push:
-#   - without a Dockerfile change, builds nothing, and uses the published
-#     images, falling back to older nightly images where it has to;
-#   - with a Dockerfile change, builds every image without pushing, and passes
-#     them to the jobs as run artifacts. That's slow, since every job downloads
-#     and loads a multi-GB image, so it prints a notice that says so. Only
-#     published_key's image has to be published.
+#   ci_images               the images the jobs use, keyed like ci_images_in
+# A run that can push builds what compute_build_set says. A run that can't
+# push builds nothing, and uses the published images, falling back to older
+# nightly images where it has to. It fails, with an error that says what to
+# do, if it changes a Dockerfile, since its jobs couldn't use the images it
+# built.
 # Args: can_push ("true" or other) changed_dockerfile ("1" or other)
-#       full_ci_images_matrix (JSON)
-#       ci_images_in (JSON map, tagged for this run)
-#       published_ci_images_in (JSON map, tagged as hipfile-image-update*.yml
-#       publish them)
+#       full_ci_images_matrix (JSON) ci_images_in (JSON map)
 #       nightly_build recent_builds (as for use_published_nightly)
-#       published_key (the key of the image the jobs that need a published
-#       image use)
 plan_ci_images() {
   local can_push="$1" changed_dockerfile="$2" full_ci_images_matrix="$3"
-  local ci_images_in="$4" published_ci_images_in="$5" nightly_build="$6" recent_builds="$7"
-  local published_key="$8"
-  local published_matrix
+  local ci_images_in="$4" nightly_build="$5" recent_builds="$6"
 
   if [ "${can_push}" = "true" ]; then
     build_CI_images_matrix=$(compute_build_set \
       "${changed_dockerfile}" "${full_ci_images_matrix}" "${ci_images_in}") || return 1
-    ci_images=$(with_artifact_names "${ci_images_in}" false) || return 1
-    published_ci_images="${ci_images}"
+    ci_images="${ci_images_in}"
     return 0
   fi
 
   if [ "${changed_dockerfile}" = "1" ]; then
-    echo "::notice title=CI images are shared as artifacts::This pull request is from a fork and changes a CI Dockerfile. A fork gets a read-only GITHUB_TOKEN, so it can't push the CI images it builds. Instead, build_CI_image saves each image as a run artifact, and every job downloads and loads it. Expect this run to take noticeably longer than usual. CodeQL can only use a published image, so it analyzes with the newest published one, not this pull request's." >&2
-    build_CI_images_matrix="${full_ci_images_matrix}"
-    ci_images=$(with_artifact_names "${ci_images_in}" true) || return 1
-
-    # Only the jobs that need a published image use one, so only their row
-    # needs one. The notice above covers them, so a fallback isn't announced.
-    published_matrix=$(printf '%s' "${full_ci_images_matrix}" | jq -c --arg k "${published_key}" \
-      '{include: [.include[] | select(.supported_platforms + "-" + .rocm_versions == $k)]}') \
-      || return 1
-    published_ci_images=$(printf '%s' "${published_ci_images_in}" \
-      | jq -c --arg k "${published_key}" 'with_entries(select(.key == $k))') || return 1
-    published_ci_images=$(use_published_nightly "${published_ci_images}" \
-      "${published_matrix}" "${nightly_build}" "${recent_builds}" false) || return 1
-    published_ci_images=$(with_artifact_names "${published_ci_images}" false) || return 1
-    return 0
+    echo "::error title=CI images can't be changed from a fork::This pull request changes a CI Dockerfile in projects/hipfile/util/docker, but a pull request from a fork gets a read-only GITHUB_TOKEN, so it can't publish the images its jobs need. Ask a hipFile maintainer to run this change from a branch in ROCm/rocm-systems." >&2
+    return 1
   fi
 
-  published_ci_images=$(use_published_nightly "${published_ci_images_in}" \
+  ci_images=$(use_published_nightly "${ci_images_in}" \
     "${full_ci_images_matrix}" "${nightly_build}" "${recent_builds}") || return 1
-  published_ci_images=$(with_artifact_names "${published_ci_images}" false) || return 1
   build_CI_images_matrix='{"include":[]}'
-  ci_images="${published_ci_images}"
 }
 
 # --- test suite -----------------------------------------------------------
@@ -391,101 +343,54 @@ _run_tests() {
     "$(printf '%s\n' "${err}" | grep -c '^::error title=Unexpected nightly CI image name::')" 1 \
     || failures=$((failures+1))
 
-  # The same images, tagged for a pull request that changes a Dockerfile, and
-  # the expected maps: no artifacts, and every image in an artifact.
+  # The same images, tagged for a pull request that changes a Dockerfile.
   local IMAGES_PR
   IMAGES_PR=$(printf '%s' "${IMAGES_NEW}" \
     | jq -c '.[].ci_image |= sub(":latest-rocm"; ":refs-pull-42-merge-rocm")')
-  local NO_ARTIFACTS='.[].ci_image_artifact = ""'
-  # CodeQL's image, as AIS_DEFAULT_CI_IMAGE_KEY names it.
-  local KEY="ubuntu-nightly"
-  local build_CI_images_matrix ci_images published_ci_images
+  local build_CI_images_matrix ci_images
 
   echo
-  echo "Test 15: with_artifact_names names an artifact per key, or none"
-  _assert_json_eq "  share" "$(with_artifact_names "${IMAGES_PR}" true)" \
-    "$(printf '%s' "${IMAGES_PR}" | jq -c \
-        '.["ubuntu-7.2.2"].ci_image_artifact = "hipfile-ci-image-ubuntu-7.2.2"
-         | .["ubuntu-nightly"].ci_image_artifact = "hipfile-ci-image-ubuntu-nightly"
-         | .["rocky-nightly"].ci_image_artifact = "hipfile-ci-image-rocky-nightly"')" \
-    || failures=$((failures+1))
-  _assert_json_eq "  don't share" "$(with_artifact_names "${IMAGES_PR}" false)" \
-    "$(printf '%s' "${IMAGES_PR}" | jq -c "${NO_ARTIFACTS}")" || failures=$((failures+1))
-
-  echo
-  echo "Test 16: plan_ci_images, can push -> builds the missing nightly image, pulls"
+  echo "Test 15: plan_ci_images, can push -> builds the missing nightly image"
   _PUBLISHED="reg/rocky:latest-rocm-nightly-${NEW} reg/ubuntu:latest-rocm-nightly-${MID}"
-  plan_ci_images "true" "0" "${FULL_TWO_NIGHTLY}" "${IMAGES_NEW}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" "${KEY}" 2>/dev/null
+  plan_ci_images "true" "0" "${FULL_TWO_NIGHTLY}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" 2>/dev/null
   _assert_eq "  build_CI_images_matrix" "${build_CI_images_matrix}" \
     '{"include":[{"supported_platforms":"ubuntu","rocm_versions":"nightly"}]}' || failures=$((failures+1))
-  _assert_json_eq "  ci_images" "${ci_images}" \
-    "$(printf '%s' "${IMAGES_NEW}" | jq -c "${NO_ARTIFACTS}")" || failures=$((failures+1))
-  _assert_json_eq "  published_ci_images" "${published_ci_images}" "${ci_images}" \
-    || failures=$((failures+1))
+  _assert_json_eq "  ci_images" "${ci_images}" "${IMAGES_NEW}" || failures=$((failures+1))
 
   echo
-  echo "Test 17: plan_ci_images, can push, Dockerfile change -> builds everything, pulls"
-  plan_ci_images "true" "1" "${FULL_TWO_NIGHTLY}" "${IMAGES_PR}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" "${KEY}" 2>/dev/null
+  echo "Test 16: plan_ci_images, can push, Dockerfile change -> builds everything"
+  plan_ci_images "true" "1" "${FULL_TWO_NIGHTLY}" "${IMAGES_PR}" "${NEW}" "${RECENT}" 2>/dev/null
   _assert_eq "  build_CI_images_matrix" "${build_CI_images_matrix}" "${FULL_TWO_NIGHTLY}" \
     || failures=$((failures+1))
-  _assert_json_eq "  ci_images" "${ci_images}" \
-    "$(printf '%s' "${IMAGES_PR}" | jq -c "${NO_ARTIFACTS}")" || failures=$((failures+1))
+  _assert_json_eq "  ci_images" "${ci_images}" "${IMAGES_PR}" || failures=$((failures+1))
 
   echo
-  echo "Test 18: plan_ci_images, can't push -> builds nothing, uses the older image"
-  plan_ci_images "false" "0" "${FULL_TWO_NIGHTLY}" "${IMAGES_NEW}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" "${KEY}" 2>/dev/null
+  echo "Test 17: plan_ci_images, can't push -> builds nothing, uses the older image"
+  plan_ci_images "false" "0" "${FULL_TWO_NIGHTLY}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" 2>/dev/null
   _assert_eq "  build_CI_images_matrix" "${build_CI_images_matrix}" '{"include":[]}' \
     || failures=$((failures+1))
   _assert_json_eq "  ci_images" "${ci_images}" \
     "$(printf '%s' "${IMAGES_NEW}" | jq -c \
-        '.["ubuntu-nightly"].ci_image = "reg/ubuntu:latest-rocm-nightly-20260602-200"
-         | '"${NO_ARTIFACTS}")" \
-    || failures=$((failures+1))
-  _assert_json_eq "  published_ci_images" "${published_ci_images}" "${ci_images}" \
+        '.["ubuntu-nightly"].ci_image = "reg/ubuntu:latest-rocm-nightly-20260602-200"')" \
     || failures=$((failures+1))
 
   echo
-  echo "Test 19: plan_ci_images, can't push, Dockerfile change -> builds everything,"
-  echo "         shares it as artifacts, says so, and publishes the older image for CodeQL"
-  err=$(plan_ci_images "false" "1" "${FULL_TWO_NIGHTLY}" "${IMAGES_PR}" "${IMAGES_NEW}" \
-    "${NEW}" "${RECENT}" "${KEY}" 2>&1 >/dev/null)
-  plan_ci_images "false" "1" "${FULL_TWO_NIGHTLY}" "${IMAGES_PR}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" "${KEY}" 2>/dev/null
-  _assert_eq "  build_CI_images_matrix" "${build_CI_images_matrix}" "${FULL_TWO_NIGHTLY}" \
-    || failures=$((failures+1))
-  _assert_json_eq "  ci_images" "${ci_images}" "$(with_artifact_names "${IMAGES_PR}" true)" \
-    || failures=$((failures+1))
-  _assert_json_eq "  published_ci_images (CodeQL's only)" "${published_ci_images}" \
-    '{"ubuntu-nightly":{"ci_image":"reg/ubuntu:latest-rocm-nightly-20260602-200","ci_image_cache":"reg/ubuntu:latest-rocm-nightly-cache","ci_image_artifact":""}}' \
-    || failures=$((failures+1))
-  _assert_json_eq "  notice" \
-    "$(printf '%s\n' "${err}" | grep -c '^::notice title=CI images are shared as artifacts::')" 1 \
-    || failures=$((failures+1))
-  _assert_json_eq "  no fallback notices" \
-    "$(printf '%s\n' "${err}" | grep -c '^::notice title=Using an older')" 0 \
-    || failures=$((failures+1))
-
-  echo
-  echo "Test 20: plan_ci_images, can't push, Dockerfile change, only CodeQL's image"
-  echo "         published -> succeeds (the other platforms come from artifacts)"
-  _PUBLISHED="reg/ubuntu:latest-rocm-nightly-${OLD}"
-  plan_ci_images "false" "1" "${FULL_TWO_NIGHTLY}" "${IMAGES_PR}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" "${KEY}" 2>/dev/null
-  rc=$?
-  _assert_json_eq "  exit status" "${rc}" 0 || failures=$((failures+1))
-  _assert_json_eq "  published_ci_images" "${published_ci_images}" \
-    '{"ubuntu-nightly":{"ci_image":"reg/ubuntu:latest-rocm-nightly-20260601-100","ci_image_cache":"reg/ubuntu:latest-rocm-nightly-cache","ci_image_artifact":""}}' \
-    || failures=$((failures+1))
-  _assert_json_eq "  ci_images" "${ci_images}" "$(with_artifact_names "${IMAGES_PR}" true)" \
-    || failures=$((failures+1))
-
-  echo
-  echo "Test 21: plan_ci_images, can't push and nothing published -> fails, either way"
-  _PUBLISHED=""
-  plan_ci_images "false" "0" "${FULL_TWO_NIGHTLY}" "${IMAGES_NEW}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" "${KEY}" 2>/dev/null
+  echo "Test 18: plan_ci_images, can't push, Dockerfile change -> fails with an error,"
+  echo "         even with every image published"
+  _PUBLISHED="reg/ubuntu:latest-rocm-nightly-${NEW} reg/rocky:latest-rocm-nightly-${NEW}"
+  err=$(plan_ci_images "false" "1" "${FULL_TWO_NIGHTLY}" "${IMAGES_PR}" "${NEW}" "${RECENT}" 2>&1 >/dev/null)
   rc=$?
   _assert_json_eq "  exit status" "${rc}" 1 || failures=$((failures+1))
-  plan_ci_images "false" "1" "${FULL_TWO_NIGHTLY}" "${IMAGES_PR}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" "${KEY}" 2>/dev/null
+  _assert_json_eq "  error" \
+    "$(printf '%s\n' "${err}" | grep -c "^::error title=CI images can't be changed from a fork::")" 1 \
+    || failures=$((failures+1))
+
+  echo
+  echo "Test 19: plan_ci_images, can't push and nothing published -> fails"
+  _PUBLISHED=""
+  plan_ci_images "false" "0" "${FULL_TWO_NIGHTLY}" "${IMAGES_NEW}" "${NEW}" "${RECENT}" 2>/dev/null
   rc=$?
-  _assert_json_eq "  exit status (Dockerfile change)" "${rc}" 1 || failures=$((failures+1))
+  _assert_json_eq "  exit status" "${rc}" 1 || failures=$((failures+1))
 
   echo
   if [ "${failures}" -eq 0 ]; then
@@ -501,14 +406,12 @@ _run_tests() {
 # shell); when executed they are equal. So "!=" means "we are being sourced".
 # Do NOT set shell options at top level: sourcing must not mutate the caller.
 if [ "${BASH_SOURCE[0]}" != "${0}" ]; then
-  # plan_ci_images sets build_CI_images_matrix, ci_images, and
-  # published_ci_images for the sourcing CI step. The return makes the source
-  # command fail when it does.
+  # plan_ci_images sets build_CI_images_matrix and ci_images for the sourcing
+  # CI step. The return makes the source command fail when it does.
   # SC2153: the UPPER_CASE names are CI env vars, not typos of the lowercase args.
   # shellcheck disable=SC2153
   plan_ci_images "${CAN_PUSH_IMAGES}" "${CHANGED_DOCKERFILE}" "${FULL_CI_IMAGES_MATRIX}" \
-    "${CI_IMAGES}" "${PUBLISHED_CI_IMAGES}" "${NIGHTLY_BUILD}" "${NIGHTLY_RECENT_BUILDS}" \
-    "${AIS_DEFAULT_CI_IMAGE_KEY}" || return 1
+    "${CI_IMAGES}" "${NIGHTLY_BUILD}" "${NIGHTLY_RECENT_BUILDS}" || return 1
 else
   case "${1:-}" in
     --test) _run_tests ;;
