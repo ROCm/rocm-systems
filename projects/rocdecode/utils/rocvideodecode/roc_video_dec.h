@@ -290,6 +290,7 @@ class RocVideoDecoder {
         * @param max_width : Max. width for the output surface
         * @param max_height : Max. height for the output surface
         * @param clk_rate : FPS clock-rate
+        * @throws RocVideoDecodeException with ROCDEC_INVALID_PARAMETER if out_mem_type isn't an OutputSurfaceMemoryType value
         */
         RocVideoDecoder(int device_id,  OutputSurfaceMemoryType out_mem_type, rocDecVideoCodec codec, bool force_zero_latency = false,
                           const Rect *p_crop_rect = nullptr, bool extract_user_SEI_Message = false, uint32_t disp_delay = 0, int max_width = 0, int max_height = 0,
