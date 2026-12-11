@@ -369,7 +369,9 @@ class TestDefaultDriverHeader(unittest.TestCase):
         self.assertIn("Unable to get the process list for GPU 1", stderr)
         self.assertNotIn("Unable to get the process list", stdout)
         self.assertEqual(exit_code, _RETRY)
-        self.assertTrue(printed)
+        self.assertEqual(
+            [(proc["gpu"], proc["pid"]) for proc in printed[0]["processes"]], [(0, _PROCESS["pid"])]
+        )
 
     def test_missing_amdgpu_with_a_gpu_present_names_the_driver(self) -> None:
         with self.assertRaises(Exception) as ctx:

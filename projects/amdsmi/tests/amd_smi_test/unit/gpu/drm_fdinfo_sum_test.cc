@@ -2,20 +2,25 @@
 // SPDX-License-Identifier: MIT
 
 #include <gtest/gtest.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include "amd_smi/amdsmi.h"
 #include "amd_smi/impl/amd_smi_fdinfo.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
+#include "rocm_smi/rocm_smi_utils.h"
 #include "test_fixture_utils.h"
 #include "test_seccomp_utils.h"
 
@@ -84,24 +89,31 @@ amdsmi_proc_info_t Sum(const FdinfoDir& dir) {
 
 // A failed read of a directory's entries, and the status a call reports for it:
 // EIO's, and NOT_SUPPORTED for EPERM and ENOSYS, as a seccomp profile that
-// refuses the read gives them, not NO_PERM or UNKNOWN_ERROR.
+// refuses the read gives them, not NO_PERM or UNKNOWN_ERROR. ESRCH counts as
+// the process gone, as for the reads of its files: the call reports what it
+// reports for an empty directory. (The read of a directory of a process that
+// exited fails with ENOENT, which glibc's readdir() takes for its end.)
 struct DirReadFailure {
   int err;
-  amdsmi_status_t status;
+  std::optional<amdsmi_status_t> status;  // None: the status for an empty directory
 };
 constexpr DirReadFailure kDirReadFailures[] = {{EIO, AMDSMI_STATUS_UNEXPECTED_SIZE},
                                                {EPERM, AMDSMI_STATUS_NOT_SUPPORTED},
-                                               {ENOSYS, AMDSMI_STATUS_NOT_SUPPORTED}};
+                                               {ENOSYS, AMDSMI_STATUS_NOT_SUPPORTED},
+                                               {ESRCH, std::nullopt}};
 
 // Expects `call` to return each failure's status in a forked child whose reads
-// of directory entries fail with its errno. False where a seccomp filter cannot
-// be set.
-bool ExpectStatusWhereDirectoryReadsFail(const std::function<amdsmi_status_t()>& call) {
+// of directory entries fail with its errno; `empty_dir_status` is the status
+// `call` reports for an empty directory. False where a seccomp filter cannot be
+// set.
+bool ExpectStatusWhereDirectoryReadsFail(const std::function<amdsmi_status_t()>& call,
+                                         amdsmi_status_t empty_dir_status) {
   for (const DirReadFailure& failure : kDirReadFailures) {
+    const amdsmi_status_t expected = failure.status.value_or(empty_dir_status);
     const amdsmi_status_t status =
         RunWithCallsRefused([&] { return RefuseDirectoryReads(failure.err); },
                             [&] {
-                              EXPECT_EQ(call(), failure.status) << std::strerror(failure.err);
+                              EXPECT_EQ(call(), expected) << std::strerror(failure.err);
                               return AMDSMI_STATUS_SUCCESS;
                             });
     if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
@@ -303,10 +315,12 @@ TEST(GpuUnit, DrmFdinfoSumFailsWhereTheDirectoryCannotBeRead) {
   dir.Add("3", AmdgpuFdinfo(kBdf, 7, "1 MiB", "0 KiB", "0 KiB", 100, 10));
   dir.Add("4", AmdgpuFdinfo(kBdf, 8, "2 MiB", "0 KiB", "0 KiB", 200, 20));
   EXPECT_EQ(uint64_t{3} << 20, Sum(dir).memory_usage.vram_mem);
-  const bool is_filtered = ExpectStatusWhereDirectoryReadsFail([&] {
-    amdsmi_proc_info_t info{};
-    return smi_amdgpu_sum_drm_fdinfo(dir.path(), kBdf, &info);
-  });
+  const bool is_filtered = ExpectStatusWhereDirectoryReadsFail(
+      [&] {
+        amdsmi_proc_info_t info{};
+        return smi_amdgpu_sum_drm_fdinfo(dir.path(), kBdf, &info);
+      },
+      AMDSMI_STATUS_SUCCESS);
   if (!is_filtered) {
     GTEST_SKIP() << "A seccomp filter cannot be set";
   }
@@ -322,10 +336,43 @@ TEST(GpuUnit, DrmFdinfoShowsGpuFailsWhereTheDirectoryCannotBeRead) {
   ScopedOverride<std::string> proc_root(amd::smi::test_hooks::ProcRoot,
                                         amd::smi::test_hooks::SetProcRoot, root.path());
   EXPECT_EQ(smi_amdgpu_fdinfo_shows_gpu(4242, kBdf), AMDSMI_STATUS_SUCCESS);
-  if (!ExpectStatusWhereDirectoryReadsFail(
-          [] { return smi_amdgpu_fdinfo_shows_gpu(4242, kBdf); })) {
+  if (!ExpectStatusWhereDirectoryReadsFail([] { return smi_amdgpu_fdinfo_shows_gpu(4242, kBdf); },
+                                           AMDSMI_STATUS_NOT_FOUND)) {
     GTEST_SKIP() << "A seccomp filter cannot be set";
   }
+}
+
+// A line that a failed read cuts short is not returned, and the read's errno
+// is: getline() returns the part it read and sets the error indicator.
+TEST(GpuUnit, DrmFdinfoLineCutShortByAFailedReadIsNotRead) {
+  struct Source {
+    std::string text;
+    size_t pos = 0;
+  };
+  Source source{"pasid:\t32769\ndrm-memory-vram:\t1"};
+  cookie_io_functions_t io{};
+  io.read = [](void* cookie, char* buf, size_t size) -> ssize_t {
+    auto* src = static_cast<Source*>(cookie);
+    if (src->pos == src->text.size()) {
+      errno = EIO;
+      return -1;
+    }
+    const size_t n = std::min(size, src->text.size() - src->pos);
+    memcpy(buf, src->text.data() + src->pos, n);
+    src->pos += n;
+    return static_cast<ssize_t>(n);
+  };
+  FILE* file = fopencookie(&source, "r", io);
+  ASSERT_NE(file, nullptr);
+  {
+    amd::smi::LineReader lines(file);
+    const std::optional<std::string_view> first = lines.Next();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(*first, "pasid:\t32769");
+    EXPECT_FALSE(lines.Next().has_value()) << "the line the failed read cut short";
+    EXPECT_EQ(lines.Error(), EIO);
+  }
+  fclose(file);
 }
 
 // readdir() leaves errno as it was at the end of the directory, so an errno set
@@ -361,8 +408,19 @@ TEST(GpuUnit, DrmFdinfoSumReadsOnlyNumbersThatFit) {
   dir.Add("5", head + "drm-client-id:\t9\ndrm-engine-gfx:\t-1 ns\n" +
                    "drm-engine-enc:\t99999999999999999999 ns\n");
   dir.Add("6", head + "drm-client-id: 10 \ndrm-engine-gfx: 7 ns \ndrm-engine-enc:  3   ns\n");
+  // Without a pasid that is a number either, each fd counts on its own; read as
+  // all-ones, the two would be one client.
+  dir.Add("7", head + "pasid:\t-1\ndrm-memory-vram:\t4 KiB\n");
+  dir.Add("8", head + "pasid:\t-1\ndrm-memory-vram:\t8 KiB\n");
+  // A drm-client-id too large for 64 bits is not a number either.
+  dir.Add("9", head + "drm-client-id:\t99999999999999999999\npasid:\t32771\n" +
+                   "drm-memory-vram:\t16 KiB\n");
+  dir.Add("10", head + "drm-client-id:\t99999999999999999999\npasid:\t32772\n" +
+                    "drm-memory-vram:\t32 KiB\n");
+  dir.Add("11", head + "drm-client-id:\t11\ndrm-engine-gfx:\t99999999999999999999 ns\n" +
+                    "drm-engine-enc:\t-1 ns\n");
   const amdsmi_proc_info_t info = Sum(dir);
-  EXPECT_EQ(info.memory_usage.vram_mem, uint64_t{3} * 1024);
+  EXPECT_EQ(info.memory_usage.vram_mem, uint64_t{1 + 2 + 4 + 8 + 16 + 32} * 1024);
   EXPECT_EQ(info.engine_usage.gfx, 7U);
   EXPECT_EQ(info.engine_usage.enc, 3U);
 }

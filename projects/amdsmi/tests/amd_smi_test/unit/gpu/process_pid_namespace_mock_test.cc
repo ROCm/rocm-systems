@@ -332,10 +332,6 @@ class MockPidNamespace {
     return proc_.root() + "/" + std::to_string(pid) + "/fd/" + std::to_string(fd);
   }
 
-  // Whether the mock /proc is under /dev/, where its links would look like
-  // device nodes' (a TMPDIR under /dev/shm).
-  bool IsUnderDev() const { return proc_.root().rfind("/dev/", 0) == 0; }
-
   // Gives process `pid` an fd whose link a caller without CAP_DAC_OVERRIDE can
   // read but whose stat fails with EACCES, as for a file of a FUSE file system
   // that the caller may not use.
@@ -1512,10 +1508,33 @@ TEST(GpuUnit, PidNamespaceListsSkipFdsWhoseFilesAloneRefuseTheStatCalls) {
   }
 }
 
+// A process whose fd directory is gone, as once it has exited, is left out of
+// the listing; the open that failed for it is not taken for a failed read of
+// /proc.
+TEST(GpuUnit, PidNamespaceListsLeaveOutAProcessWhoseFdDirectoryIsGone) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  constexpr uint32_t kGone = 4336;
+  ns.AddProcess(kGone, true, Node::kNone, kKfdGpuId);
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(num_items, 1U) << "listed while its fd directory is there";
+  std::filesystem::remove_all(std::filesystem::path(ns.FdPath(kGone, 0)).parent_path());
+  num_items = 1;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 0U);
+}
+
 // Where statx() is refused, fstatat() can wait on the file system of the file it
-// stats, so the library stats only fds whose link names a path under /dev/: one
-// that holds /dev/kfd through another path is not found there, as where statx()
-// is allowed it is.
+// stats, so the library stats only fds whose link names a path under /dev/: a
+// process that holds /dev/kfd through another path is found by no call there.
+// Each call finds it where statx() is allowed, and where statx() is refused
+// but readlinkat() fails too, with an error other than ENOENT or EACCES, as
+// fstatat() then decides.
 TEST(GpuUnit, PidNamespaceListsStatOnlyFdsUnderDevWhereStatxIsRefused) {
   const auto files = FindGpuFiles();
   if (!files) {
@@ -1523,24 +1542,44 @@ TEST(GpuUnit, PidNamespaceListsStatOnlyFdsUnderDevWhereStatxIsRefused) {
   }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
-  if (ns.IsUnderDev()) {
-    GTEST_SKIP() << "The mock /proc is under /dev/";
-  }
   constexpr uint32_t kUnderDev = 4322;
   constexpr uint32_t kAliased = 4323;
   ns.AddProcess(kUnderDev, true, Node::kNone, kKfdGpuId);
-  ns.AddProcess(kAliased, false, Node::kNone, 0);
+  ns.AddProcess(kAliased, false, Node::kThisGpu, 0);
   ns.AddAliasedKfd(kAliased);
-  auto count = [] {
+  ScopedLocalReadsReuseMs reuse_period(0);
+  // Expects every call to find kAliased, by its render node on this GPU, or
+  // none to.
+  auto expect_aliased_found = [&](bool found) {
     uint32_t num_items = 0;
     EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
-    return num_items;
+    EXPECT_EQ(num_items, found ? 2U : 1U);
+    amdsmi_process_info_t info{};
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kAliased, &info),
+              found ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_NOT_FOUND);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kAliased, nullptr, &gpu_count),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(gpu_count, found ? 1U : 0U);
+    WaitOutProcessListCache();
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_SUCCESS);
+    std::vector<uint32_t> pids;
+    for (uint32_t i = 0; i < std::min<uint32_t>(num_processes, 8); ++i) {
+      pids.push_back(list[i].pid);
+    }
+    std::sort(pids.begin(), pids.end());
+    const std::vector<uint32_t> expected =
+        found ? std::vector<uint32_t>{kUnderDev, kAliased} : std::vector<uint32_t>{kUnderDev};
+    EXPECT_EQ(pids, expected);
   };
   // statx() reaches the device through the other path.
-  ASSERT_EQ(count(), 2U);
+  expect_aliased_found(true);
   for (const int err : {EPERM, ENOSYS}) {
     const amdsmi_status_t status = RunWithStatCallsRefused(err, Refused::kStatx, [&] {
-      EXPECT_EQ(count(), 1U);
+      expect_aliased_found(false);
       return AMDSMI_STATUS_SUCCESS;
     });
     if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
@@ -1548,6 +1587,20 @@ TEST(GpuUnit, PidNamespaceListsStatOnlyFdsUnderDevWhereStatxIsRefused) {
     }
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "statx() refused with " << strerror(err);
   }
+  const amdsmi_status_t status = RunWithCallsRefused(
+      [] {
+        return RefuseStatCalls(EPERM, Refused::kStatx) && RefuseCalls({__NR_readlinkat}, EPERM);
+      },
+      [&] {
+        char target[1];
+        const ssize_t len = readlinkat(AT_FDCWD, "/proc/self/exe", target, sizeof(target));
+        const int link_errno = errno;
+        EXPECT_EQ(len, -1);
+        EXPECT_EQ(link_errno, EPERM);
+        expect_aliased_found(true);
+        return AMDSMI_STATUS_SUCCESS;
+      });
+  EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "statx() and readlinkat() refused";
 }
 
 // With both statx() and fstatat() refused, a process none of whose fds links
@@ -1560,9 +1613,6 @@ TEST(GpuUnit, PidNamespaceCallsFindNoKfdWithoutFdsUnderDevWhereStatxAndFstatatAr
   }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
-  if (ns.IsUnderDev()) {
-    GTEST_SKIP() << "The mock /proc is under /dev/";
-  }
   constexpr uint32_t kNoDevFds = 4324;
   constexpr uint32_t kAliased = 4323;
   ns.AddProcess(kNoDevFds, false, Node::kNone, 0);

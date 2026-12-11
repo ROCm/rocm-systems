@@ -82,13 +82,14 @@ struct DrmMemory {
 
 // Sets `bytes` from an fdinfo line "<key> <n>[ <unit>]" whose key is `key`, as
 // Documentation/gpu/drm-usage-stats.rst prints it: <n> bytes with no unit, or
-// <n> KiB or MiB. Other lines leave it as it is.
-inline void ReadDrmMemoryLine(const std::string& line, const char* key, uint64_t* bytes) {
+// <n> KiB or MiB. Returns whether it did; other lines, and a value or unit it
+// cannot read, leave `bytes` as it is.
+inline bool ReadDrmMemoryLine(const std::string& line, const char* key, uint64_t* bytes) {
   uint64_t value = 0;
   char unit[8] = {};
   const int fields = sscanf(line.c_str(), "%*s %" SCNu64 " %7s", &value, unit);
   if (line.rfind(key, 0) != 0 || fields < 1) {
-    return;
+    return false;
   }
   if (fields == 1) {
     *bytes = value;
@@ -96,7 +97,10 @@ inline void ReadDrmMemoryLine(const std::string& line, const char* key, uint64_t
     *bytes = value * 1024;
   } else if (std::string(unit) == "MiB") {
     *bytes = value * 1024 * 1024;
+  } else {
+    return false;
   }
+  return true;
 }
 
 // The memory that the DRM client which process `pid` opened on `render_node`

@@ -115,8 +115,7 @@ bool ReadDrmMemory(pid_t pid, int fd, DrmMemory* out) {
          {std::pair<const char*, uint64_t*>{"drm-memory-vram:", &out->vram},
           std::pair<const char*, uint64_t*>{"drm-memory-gtt:", &out->gtt},
           std::pair<const char*, uint64_t*>{"drm-memory-cpu:", &out->cpu}}) {
-      if (line.rfind(key, 0) == 0) {
-        ReadDrmMemoryLine(line, key, bytes);
+      if (ReadDrmMemoryLine(line, key, bytes)) {
         ++keys;
       }
     }

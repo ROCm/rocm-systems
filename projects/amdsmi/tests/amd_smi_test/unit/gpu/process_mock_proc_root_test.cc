@@ -1226,6 +1226,8 @@ TEST(GpuUnit, ProcessListingFailsWhenKfdsProcessDirectoryCannotBeRead) {
   }
 }
 
+namespace {
+
 // Puts process `pid` on the GPU of KFD id `gpu_id` and PCI address `pdev`
 // through a KFD queue.
 void AddProcessOnGpu(MockProcessRoots* roots, uint32_t pid, uint64_t gpu_id, const char* pdev) {
@@ -1233,6 +1235,8 @@ void AddProcessOnGpu(MockProcessRoots* roots, uint32_t pid, uint64_t gpu_id, con
   AddKfdFilesForEveryGpu(&roots->kfd(), std::to_string(pid));
   AddProcess(&roots->proc(), pid, pdev);
 }
+
+}  // namespace
 
 // A call over several GPUs lists the KFD processes once: the GPUs' lists share
 // the first listing that succeeds, and each GPU still gets its own processes. A
@@ -1265,11 +1269,50 @@ TEST(GpuUnit, ProcessListByPidListsTheKfdProcessesOnce) {
   }
   EXPECT_EQ(gpu_of[kOnFirst], first.index());
   EXPECT_EQ(gpu_of[kOnSecond], second.index());
+  // The call's scope ended with it.
+  EXPECT_EQ(SmiKfdListingScope::Current(), nullptr);
   uint32_t num_processes = 4;
   amdsmi_proc_info_t list[4] = {};
   EXPECT_EQ(amdsmi_get_gpu_process_list(first.handle(), &num_processes, list),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(g_listings.load(), 2);
+}
+
+// A scope made inside another starts without a listing, and once it ends the
+// outer one is the thread's scope again, with its listing.
+TEST(GpuUnit, ProcessListingScopesNest) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  AddProcessOnGpu(&roots, 4275, kKfdGpuId, kBdfText);
+  TestGpu gpu;
+  ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
+  ScopedKfdProcessLister lister(CountListing);
+  ScopedProcessListCacheMs cache_period(0);
+  g_listings = 0;
+  auto list_processes = [&] {
+    uint32_t num_processes = 4;
+    amdsmi_proc_info_t list[4] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_processes, 1U);
+  };
+  ASSERT_EQ(SmiKfdListingScope::Current(), nullptr);
+  {
+    SmiKfdListingScope outer;
+    list_processes();
+    EXPECT_EQ(g_listings.load(), 1);
+    {
+      SmiKfdListingScope inner;
+      EXPECT_EQ(SmiKfdListingScope::Current(), &inner);
+      EXPECT_FALSE(inner.listing.has_value());
+      list_processes();
+      EXPECT_EQ(g_listings.load(), 2);
+    }
+    EXPECT_EQ(SmiKfdListingScope::Current(), &outer);
+    list_processes();
+    EXPECT_EQ(g_listings.load(), 2);
+  }
+  EXPECT_EQ(SmiKfdListingScope::Current(), nullptr);
 }
 
 // A listing that finds no KFD process is shared too.
