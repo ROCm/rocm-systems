@@ -79,6 +79,17 @@ inner_list_text(std::string_view value, std::string_view separator)
 }
 }  // namespace
 
+bool
+is_deprecated_spelling(const schema_param& param, std::string_view spelling)
+{
+    if(!param.deprecated)
+    {
+        return false;
+    }
+    const auto& spellings = param.deprecated->spellings;
+    return spellings.empty() || std::ranges::find(spellings, spelling) != spellings.end();
+}
+
 std::optional<std::vector<std::string>>
 split_list(std::string_view value, std::string_view separator)
 {
