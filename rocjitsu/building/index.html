@@ -954,6 +954,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../waitcheck/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Static wait checking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../isa-diagnostics/" class="md-nav__link">
         
   
@@ -1940,12 +1968,14 @@
 <li>C++20 compiler (GCC 13+, Clang 16+)</li>
 <li>Python 3.10+ (for ISA code generation, the VFIO guest launcher, and the Python execution API)</li>
 <li><code>runtimes/api-headers</code> from the same source checkout (HSA and Linux UAPI headers)</li>
+<li>zlib development headers and library for compressed HIP bundles</li>
 <li>ROCm toolchain (optional, for HIP test kernels and daemon tests)</li>
 </ul>
 <p>When VFIO is enabled, configuration fails immediately on CMake older than 3.28;
 the non-VFIO build keeps the repository-wide 3.22 minimum.</p>
 <p>Third-party dependencies (Google Test, FlatBuffers) are fetched
-automatically via CMake <code>FetchContent</code>.</p>
+automatically via CMake <code>FetchContent</code>. CMake uses an installed Zstandard
+package when available and otherwise fetches the pinned source archive.</p>
 <h2 id="quick-start">Quick start<a class="headerlink" href="#quick-start" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>cmake<span class="w"> </span>-B<span class="w"> </span>build<span class="w"> </span>-G<span class="w"> </span>Ninja<span class="w"> </span>-DCMAKE_BUILD_TYPE<span class="o">=</span>Release
 cmake<span class="w"> </span>--build<span class="w"> </span>build
