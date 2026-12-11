@@ -76,20 +76,27 @@ target_link_libraries(
     rocattach-ambient-configure-fixture PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
                                                 rocprofiler-sdk::tests-build-flags)
 
+set(rocattach-register-headers-target)
+if(TARGET rocprofiler-register::headers)
+    set(rocattach-register-headers-target rocprofiler-register::headers)
+elseif(TARGET rocprofiler-register::rocprofiler-register-headers)
+    set(rocattach-register-headers-target
+        rocprofiler-register::rocprofiler-register-headers)
+endif()
+
 if(TARGET rocprofiler-sdk::rocprofiler-sdk-common-library
-   AND TARGET rocprofiler-register::rocprofiler-register-headers)
-    add_executable(rocattach-duplicate-queue-callback-test)
-    target_sources(rocattach-duplicate-queue-callback-test
-                   PRIVATE duplicate_queue_callback_test.cpp)
-    target_include_directories(rocattach-duplicate-queue-callback-test
+   AND rocattach-register-headers-target)
+    add_executable(rocattach-queue-registration-test)
+    target_sources(rocattach-queue-registration-test PRIVATE queue_registration_test.cpp)
+    target_include_directories(rocattach-queue-registration-test
                                PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../source")
     target_link_libraries(
-        rocattach-duplicate-queue-callback-test
+        rocattach-queue-registration-test
         PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
                 rocprofiler-sdk::tests-build-flags
                 rocprofiler-sdk::rocprofiler-sdk-memcheck
                 rocprofiler-sdk::rocprofiler-sdk-common-library
-                rocprofiler-register::rocprofiler-register-headers)
+                ${rocattach-register-headers-target})
 endif()
 
 add_executable(rocattach-tool-path-validation-test)
@@ -262,18 +269,18 @@ rocprofiler_add_integration_execute_test(
         "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
     )
 
-if(TARGET rocattach-duplicate-queue-callback-test)
+if(TARGET rocattach-queue-registration-test)
     rocprofiler_add_integration_execute_test(
-        rocattach-duplicate-queue-callback-test-execute
-        TARGET rocattach-duplicate-queue-callback-test
-        DEPENDS rocattach-duplicate-queue-callback-test
+        rocattach-queue-registration-test-execute
+        TARGET rocattach-queue-registration-test
+        DEPENDS rocattach-queue-registration-test
         TIMEOUT 30
         LABELS "attachment"
         ENVIRONMENT "${rocattach-test-env}"
         DISABLED ${IS_DISABLED}
-        PASS_REGULAR_EXPRESSION "Duplicate queue callback test PASSED"
+        PASS_REGULAR_EXPRESSION "Queue registration test PASSED"
         FAIL_REGULAR_EXPRESSION
-            "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Duplicate queue callback test FAILED")
+            "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Queue registration test FAILED")
 endif()
 
 rocprofiler_add_integration_execute_test(
