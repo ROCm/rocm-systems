@@ -540,6 +540,13 @@ void append_daemon_entry(std::vector<DaemonListEntry> &entries, std::string targ
       {std::move(target), std::move(runtime_dir), std::move(socket_path), std::move(socket)});
 }
 
+std::string attach_target_for_named_daemon(const std::filesystem::path &runtime_dir) {
+  std::string target = runtime_dir.filename().string();
+  if (target == "default" || target.starts_with("-"))
+    return runtime_dir.string();
+  return target;
+}
+
 std::vector<DaemonListEntry> discover_daemons(const std::filesystem::path &runtime_root) {
   std::vector<DaemonListEntry> entries;
   const std::filesystem::path root = runtime_root;
@@ -556,19 +563,13 @@ std::vector<DaemonListEntry> discover_daemons(const std::filesystem::path &runti
         std::filesystem::symlink_status(it->path(), status_error);
     if (status_error || status.type() != std::filesystem::file_type::directory)
       continue;
-    if (it->path().filename().string() == "invocations")
-      continue;
     candidate_dirs.push_back(it->path());
   }
   std::ranges::sort(candidate_dirs, {},
                     [](const std::filesystem::path &path) { return path.filename().string(); });
 
-  for (const auto &dir : candidate_dirs) {
-    std::string target = dir.filename().string();
-    if (target == "default")
-      target = dir.string();
-    append_daemon_entry(entries, std::move(target), dir);
-  }
+  for (const auto &dir : candidate_dirs)
+    append_daemon_entry(entries, attach_target_for_named_daemon(dir), dir);
 
   std::vector<std::filesystem::path> invocation_dirs;
   error.clear();

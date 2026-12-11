@@ -238,7 +238,17 @@ the current runtime directory, and use `rocjitsu paths` or `rocjitsu paths
 invocation are listed with their runtime directory path as the attach target
 because they do not have a stable bare ID. A daemon in a child directory named
 `default` is also listed by path because `--attach default` is reserved for
-the default daemon socket in the runtime directory itself.
+the default daemon socket in the runtime directory itself. Flag-like child
+names such as `--daemon` are likewise listed by path because they would
+otherwise be parsed as launcher flags.
+
+Linux pathname Unix sockets are limited to 107 bytes. `rocjitsu ps` probes
+using the runtime-directory spelling in the current environment, so it may find
+a daemon through a short relative path or symlink even when the normalized
+display path is longer. Until attach mode uses an fd-based handoff, choose a
+physical runtime directory whose `<runtime>/daemon.sock` path fits that limit
+for clients you plan to attach; otherwise the attached application can fail
+when it first opens `/dev/kfd` with `ENAMETOOLONG`.
 
 `--attach --clear-env-vars` still uses the daemon socket selected by the
 launcher. If the child environment has no runtime-directory override, attach
