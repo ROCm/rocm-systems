@@ -20,7 +20,7 @@ digraph writer_architecture {
     }
 
     subgraph cluster_shared {
-        label="Shared (source/writers/shared)";
+        label="Common (source/writer_impl)";
         style=filled;
         color="#d5e8d5";
         fillcolor="#f0fff0";
@@ -28,32 +28,40 @@ digraph writer_architecture {
         writer_resources [label="writer_resources\nstorage, writer_context, flush", shape=box, fillcolor="#c0e0c0"];
         info_writer [label="info_writer\nnode, process, agent, thread,\nstream, queue, code object,\nkernel symbol, track, string", shape=box, fillcolor="#c0e0c0"];
         shared_ops [label="insert_operations\nsample, arg, string", shape=box, fillcolor="#c0e0c0"];
-        shared_stmts [label="statements/\ninfo, support, region", shape=box, fillcolor="#c0e0c0"];
         context [label="writer_context\nbackend, registry, validator,\nkey providers, uuid", shape=box, fillcolor="#c0e0c0"];
     }
 
     subgraph cluster_v1 {
-        label="API v1 (writers/api_v1)";
+        label="API v1 (writer_impl/v1)";
         style=filled;
         color="#f5e0c0";
         fillcolor="#fff8f0";
 
         version_writers_v1 [label="v1::version_writers", shape=box, fillcolor="#f0dcc0"];
         writers_v1 [label="region, kernel_dispatch, memory_copy,\nmemory_alloc, pmc_info, pmc_event,\ngraph_launch, hip_event", shape=box, fillcolor="#f0dcc0"];
-        stmts_v1 [label="statements/\nevent, kernel_dispatch, ...", shape=box, fillcolor="#f0dcc0"];
         common_v1 [label="common_insert_operations\nevent", shape=box, fillcolor="#f0dcc0"];
     }
 
     subgraph cluster_v2 {
-        label="API v2 (writers/api_v2)";
+        label="API v2 (writer_impl/v2)";
         style=filled;
         color="#e5ddf0";
         fillcolor="#f5f0ff";
 
         version_writers_v2 [label="v2::version_writers", shape=box, fillcolor="#ddd0f0"];
         writers_v2 [label="region, pmc_info, pmc_event", shape=box, fillcolor="#ddd0f0"];
-        stmts_v2 [label="statements/\nevent, pmc_info, pmc_event", shape=box, fillcolor="#ddd0f0"];
         common_v2 [label="common_insert_operations\nevent with parent_event_id", shape=box, fillcolor="#ddd0f0"];
+    }
+
+    subgraph cluster_statements {
+        label="Statements (source/writer_impl/statements)";
+        style=filled;
+        color="#e8e0c8";
+        fillcolor="#fffaf0";
+
+        shared_stmts [label="shared/\ninfo, support, region", shape=box, fillcolor="#f0e6c8"];
+        stmts_v1 [label="v1/\nevent, pmc, kernel_dispatch,\nmemory_copy, memory_alloc,\ngraph_launch, hip_event", shape=box, fillcolor="#f0e6c8"];
+        stmts_v2 [label="v2/\nevent, pmc_info, pmc_event", shape=box, fillcolor="#f0e6c8"];
     }
 
     writer_v1 -> writer_base [style=dotted, label="inherits"];

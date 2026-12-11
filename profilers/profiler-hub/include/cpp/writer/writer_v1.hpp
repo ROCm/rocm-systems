@@ -5,7 +5,8 @@
 // header and write
 //
 //   using namespace profiler_hub;
-//   writer_t writer{ "trace.db", uuid, api_v1 };   // writer_t<api_version::v1>
+//   auto storage = std::make_unique<storage_t>("trace.db", uuid, api_version::v1);
+//   writer_t writer{ std::move(storage) };                    // writer_t<api_version::v1>
 //   writer.insert_region_data(api::v1::region_data_t{ ... }, env);
 //
 // The struct names are the structs of API v1 (api_v1.hpp), and the writer takes
@@ -46,29 +47,10 @@ public:
     using hip_event_data_t       = api::v1::hip_event_data_t;
 
     /**
-     * @brief Create a writer that creates the RocPD schema of API v1 in a new file.
-     * @param database_path Path to the on-disk rocpd database. A file that already
-     * exists makes the constructor throw std::runtime_error.
-     * @param uuid Unique identifier embedded into the table names
+     * @brief Create a writer on a storage. A storage pointer gives the writer of API v1.
+     * @throws std::invalid_argument when the storage is null or was not created for API v1
      */
-    writer_t(const std::string& database_path,
-             const std::string& uuid,
-             api_tag<api_version::v1>);
-
-    /**
-     * @brief Create a writer on a storage.
-     * @throws std::invalid_argument when the storage was not created for API v1
-     */
-    writer_t(std::unique_ptr<storage_t> storage, api_tag<api_version::v1>);
-
-    /**
-     * @brief Create a writer on a storage of API v1. The version comes from the type of
-     * the storage, so `writer_t writer{ std::move(storage) }` needs no tag. A storage of
-     * another API version does not compile.
-     */
-    explicit writer_t(api_storage_t<api_version::v1> storage)
-    : writer_t(std::move(storage).release(), api_v1)
-    {}
+    explicit writer_t(std::unique_ptr<storage_t> storage);
 
     ~writer_t();
 

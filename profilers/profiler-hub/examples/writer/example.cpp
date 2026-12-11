@@ -4,8 +4,8 @@
 // Writes the same samples with API v1 (schema 3.0.4) and API v2 (schema 3.1.1), one file
 // for each version.
 //
-// The version is a choice of the program: the header gives the writer and the tag gives
-// the version. `writer_t<V>::region_data_t` is the struct of the version V, so the
+// The version is a choice of the program: the header gives the writer and the storage
+// gives the schema. `writer_t<V>::region_data_t` is the struct of the version V, so the
 // samples below have one struct for each version.
 
 #include <profiler-hub/cpp/writer/writer_v1.hpp>
@@ -13,7 +13,9 @@
 
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <type_traits>
 
 namespace
 {
@@ -78,13 +80,13 @@ register_context(Writer& writer)
     return env;
 }
 
-// Calls `function` with the tag of each API version.
+// Calls `function` with a constant that holds each API version.
 template <typename Function>
 void
 for_each_version(Function&& function)
 {
-    function(api_v1);
-    function(api_v2);
+    function(std::integral_constant<api_version, api_version::v1>{});
+    function(std::integral_constant<api_version, api_version::v2>{});
 }
 
 }  // namespace
@@ -101,7 +103,7 @@ main()
 
         const auto path =
             (dir / ("v" + std::to_string(static_cast<int>(version)) + ".db")).string();
-        writer_t   writer{ path, "demo", tag };
+        writer_t<version> writer{ std::make_unique<storage_t>(path, "demo", version) };
         const auto env = register_context(writer);
 
         writer.insert_region_data(sample<version>, env);

@@ -140,7 +140,7 @@ protected:
         std::filesystem::remove(m_db_path);
 
         auto writer = std::make_unique<writer_t<api_version::v1>>(
-            std::make_unique<storage_t>(m_db_path, m_uuid), api_v1);
+            std::make_unique<storage_t>(m_db_path, m_uuid));
         seed_one_region(*writer);
         writer->flush_in_memory_data_to_disk();
     }

@@ -1040,8 +1040,9 @@ rocpd_processor_t::rocpd_processor_t(const std::shared_ptr<metadata_registry>& m
         std::filesystem::remove(m_db_output_path);
     }
 
-    profiler_hub::api_storage_t storage{ m_db_output_path, uuid, profiler_hub::api_v1 };
-    m_writer = profiler_hub::make_writer(std::move(storage));
+    auto storage = std::make_unique<profiler_hub::storage_t>(m_db_output_path, uuid);
+    m_writer     = std::make_unique<profiler_hub::writer_t<profiler_hub::api_version::v1>>(
+        std::move(storage));
 }
 
 void

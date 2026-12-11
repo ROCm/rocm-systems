@@ -693,7 +693,8 @@ TEST_P(api_v2_mandatory_value_test, the_writer_accepts_or_rejects_the_call)
     {
         GTEST_SKIP() << "known bug: " << item.bug;
     }
-    writer_v2_t writer{ m_path, "schemauuid", api_v2 };
+    writer_v2_t writer{ std::make_unique<profiler_hub::storage_t>(
+        m_path, "schemauuid", profiler_hub::api_version::v2) };
 
     if(item.accepted)
     {

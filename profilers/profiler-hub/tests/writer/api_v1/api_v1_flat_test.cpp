@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Client view of API v1 through the flat header: one include, short struct names, and the
-// writer chosen by `api_v1`. The file is read back with plain SQLite.
+// writer made from a storage of API v1. The file is read back with plain SQLite.
 
 #include "profiler-hub/cpp/writer/writer_v1.hpp"
 
@@ -173,10 +173,10 @@ make_pmc_event(const scene_t& scene)
     return pmc_event;
 }
 
-TEST_F(api_v1_flat_test, writer_type_follows_the_tag)
+TEST_F(api_v1_flat_test, writer_type_follows_the_storage_pointer)
 {
-    // The tag decides the type at compile time.
-    using deduced = decltype(writer_t{ std::string{}, std::string{}, api_v1 });
+    // A storage pointer gives a writer of API v1.
+    using deduced = decltype(writer_t{ std::declval<std::unique_ptr<storage_t>>() });
     static_assert(std::is_same_v<deduced, writer_t<api_version::v1>>);
 
     // The short names are the structs of API v1.
@@ -189,7 +189,7 @@ TEST_F(api_v1_flat_test, writer_type_follows_the_tag)
 TEST_F(api_v1_flat_test, writes_every_v1_operation)
 {
     {
-        writer_t    writer{ m_path, k_uuid, api_v1 };
+        writer_t writer{ std::make_unique<storage_t>(m_path, k_uuid, api_version::v1) };
         const auto  scene         = register_scene(writer);
         const auto& env           = scene.env;
         const auto& kernel_symbol = scene.kernel_symbol;
@@ -251,14 +251,14 @@ TEST_F(api_v1_flat_test, writes_every_v1_operation)
 TEST_F(api_v1_flat_test, writer_rejects_a_storage_of_api_v2)
 {
     auto storage = std::make_unique<storage_t>(m_path, k_uuid, api_version::v2);
-    EXPECT_THROW((writer_t{ std::move(storage), api_v1 }), std::invalid_argument);
+    EXPECT_THROW((writer_t{ std::move(storage) }), std::invalid_argument);
 }
 
 std::unique_ptr<writer_t<api_version::v1>>
 open_writer(const std::string& path)
 {
     return std::make_unique<writer_t<api_version::v1>>(
-        std::make_unique<storage_t>(path, k_uuid, api_version::v1), api_v1);
+        std::make_unique<storage_t>(path, k_uuid, api_version::v1));
 }
 
 TEST_F(api_v1_flat_test, schema_3_0_4_stores_every_field_of_the_super_struct)

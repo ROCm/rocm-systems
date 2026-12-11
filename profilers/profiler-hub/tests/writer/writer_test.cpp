@@ -36,7 +36,7 @@ protected:
     [[nodiscard]] std::unique_ptr<writer_t<api_version::v1>> make_writer() const
     {
         return std::make_unique<writer_t<api_version::v1>>(
-            std::make_unique<storage_t>(m_db_path, m_uuid, api_version::v1), api_v1);
+            std::make_unique<storage_t>(m_db_path, m_uuid, api_version::v1));
     }
 
     // Registers a minimal node + process pair that most register_*/insert_* calls
@@ -128,14 +128,13 @@ TEST_F(writer_test, construct_storage_accepts_each_api_version)
 TEST_F(writer_test, writer_rejects_a_storage_of_another_api_version)
 {
     auto storage = std::make_unique<storage_t>(m_db_path, m_uuid, api_version::v2);
-    EXPECT_THROW((writer_t<api_version::v1>{ std::move(storage), api_v1 }),
+    EXPECT_THROW((writer_t<api_version::v1>{ std::move(storage) }),
                  std::invalid_argument);
 }
 
 TEST_F(writer_test, construct_with_null_storage_throws_invalid_argument)
 {
-    EXPECT_THROW((void) writer_t<api_version::v1>(nullptr, api_v1),
-                 std::invalid_argument);
+    EXPECT_THROW((void) writer_t<api_version::v1>(nullptr), std::invalid_argument);
 }
 
 TEST_F(writer_test, construct_with_valid_storage_succeeds)
@@ -145,9 +144,9 @@ TEST_F(writer_test, construct_with_valid_storage_succeeds)
 
 TEST_F(writer_test, construct_with_empty_uuid_throws_invalid_argument)
 {
-    EXPECT_THROW((void) writer_t<api_version::v1>(
-                     std::make_unique<storage_t>(m_db_path, ""), api_v1),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        (void) writer_t<api_version::v1>(std::make_unique<storage_t>(m_db_path, "")),
+        std::invalid_argument);
 }
 
 TEST_F(writer_test, register_node_info_is_readable_after_flush)

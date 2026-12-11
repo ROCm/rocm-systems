@@ -380,7 +380,8 @@ write_records(writer_v1_t& writer, const scene_t& scene)
 void
 write_scene(const std::string& path)
 {
-    writer_v1_t writer{ path, k_uuid, profiler_hub::api_v1 };
+    writer_v1_t writer{ std::make_unique<profiler_hub::storage_t>(
+        path, k_uuid, profiler_hub::api_version::v1) };
     const auto  scene = register_scene(writer);
     write_records(writer, scene);
     writer.flush_in_memory_data_to_disk();
@@ -870,8 +871,9 @@ protected:
     // A writer that has the info records of the schema registered.
     void start_writer()
     {
-        m_writer = std::make_unique<writer_v1_t>(
-            m_path, std::string{ k_uuid }, profiler_hub::api_v1);
+        m_writer =
+            std::make_unique<writer_v1_t>(std::make_unique<profiler_hub::storage_t>(
+                m_path, std::string{ k_uuid }, profiler_hub::api_version::v1));
         m_scene = register_scene(*m_writer);
     }
 

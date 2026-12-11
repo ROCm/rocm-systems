@@ -220,7 +220,7 @@ public:
         m_storage = std::make_unique<profiler_hub::storage_t>(m_database_path, m_uuid);
         m_writer =
             std::make_shared<profiler_hub::writer_t<profiler_hub::api_version::v1>>(
-                std::move(m_storage), profiler_hub::api_v1);
+                std::move(m_storage));
         setup_schema();
     }
 
@@ -307,7 +307,7 @@ public:
         m_storage = std::make_unique<profiler_hub::storage_t>(m_database_path, m_uuid);
         m_writer =
             std::make_shared<profiler_hub::writer_t<profiler_hub::api_version::v1>>(
-                std::move(m_storage), profiler_hub::api_v1);
+                std::move(m_storage));
     }
 
     void TearDown(const benchmark::State&) override

@@ -5,10 +5,12 @@
 // Every struct of each version is filled and written once. There is no check of the
 // result here, only the calls.
 //
-// The version is selected with the header and the tag:
+// The version is selected with the header and the storage:
 //
-//   API v1:  #include <profiler-hub/cpp/writer/writer_v1.hpp>   writer_t{ ..., api_v1 }
-//   API v2:  #include <profiler-hub/cpp/writer/writer_v2.hpp>   writer_t{ ..., api_v2 }
+//   API v1:  #include <profiler-hub/cpp/writer/writer_v1.hpp>
+//            writer_t{ std::move(storage) }
+//   API v2:  #include <profiler-hub/cpp/writer/writer_v2.hpp>
+//            writer_t<api_version::v2>{ std::move(storage) }
 //
 // A program that selects one version includes that header only. This file selects both,
 // to show both in one place.
@@ -19,11 +21,12 @@
 // A writer of one version does not take a struct of the other version. The method
 // use_api_v1_writer_with_an_api_v2_struct shows that call. It is not compiled.
 //
-// Three ways to make the writer, all of the same version:
-//   writer_t writer{ path, uuid, api_v1 };                  the writer makes the storage
-//   api_storage_t storage{ path, uuid, api_v1 };            the version is in the type of
-//   writer_t writer{ std::move(storage) };                  the storage, so no second tag
-//   auto writer = make_writer(std::move(storage));          the same, on the heap
+// The writer is made from a storage on the heap. A storage pointer gives the writer of
+// API v1. The type names another version:
+//   auto storage = std::make_unique<storage_t>(path, uuid, api_version::v1);
+//   writer_t writer{ std::move(storage) };                    writer_t<api_version::v1>
+//   auto storage = std::make_unique<storage_t>(path, uuid, api_version::v2);
+//   writer_t<api_version::v2> writer{ std::move(storage) };
 //
 // The order of the calls is the order of the references between the records:
 //   1. the context: node, process, thread, stream, queue, agent
@@ -54,9 +57,9 @@ using namespace profiler_hub;
 void
 use_api_v1(const std::string& path)
 {
-    // The storage makes a new file. The uuid is part of the names of the tables. The
-    // version is in the type of the storage, so the writer needs no second tag.
-    api_storage_t storage{ path, "run", api_v1 };
+    // The storage makes a new file. The uuid is part of the names of the tables. A
+    // storage pointer gives the writer of API v1.
+    auto     storage = std::make_unique<storage_t>(path, "run", api_version::v1);
     writer_t writer{ std::move(storage) };
 
     // ---- 1. the context ------------------------------------------------------------
@@ -409,7 +412,8 @@ use_api_v1(const std::string& path)
 void
 use_api_v2(const std::string& path)
 {
-    writer_t writer{ path, "run", api_v2 };
+    auto storage = std::make_unique<storage_t>(path, "run", api_version::v2);
+    writer_t<api_version::v2> writer{ std::move(storage) };
 
     // ---- 1. the context: the same structs as in API v1 -----------------------------
     api::v2::node_info_t node;
@@ -850,7 +854,7 @@ register_minimal_context(writer_base& writer)
 void
 use_api_v1_minimal(const std::string& path)
 {
-    writer_t writer{ path, "run", api_v1 };
+    writer_t writer{ std::make_unique<storage_t>(path, "run", api_version::v1) };
 
     const auto env   = register_minimal_context(writer);
     const auto agent = *env.agent_id;
@@ -921,9 +925,10 @@ use_api_v1_minimal(const std::string& path)
 void
 use_api_v2_minimal(const std::string& path)
 {
-    // The writer on the heap, of the version of the storage.
-    auto  writer_on_heap = make_writer(api_storage_t{ path, "run", api_v2 });
-    auto& writer         = *writer_on_heap;
+    // The writer on the heap.
+    auto writer_on_heap = std::make_unique<writer_t<api_version::v2>>(
+        std::make_unique<storage_t>(path, "run", api_version::v2));
+    auto& writer = *writer_on_heap;
 
     const auto env   = register_minimal_context(writer);
     const auto agent = *env.agent_id;
@@ -970,48 +975,40 @@ use_api_v2_minimal(const std::string& path)
 // ==== One example of each way to create a storage, a writer and a struct ==============
 
 // Each object is written to its own file under `dir`. API v2 uses the same forms with
-// api_v2, api_version::v2 and api::v2.
+// api_version::v2, writer_t<api_version::v2> and api::v2.
 void
 show_ways_to_create(const std::filesystem::path& dir)
 {
     const auto file = [&](const char* name) { return (dir / name).string(); };
 
-    // ---- storage: three ways -------------------------------------------------------
+    // ---- storage: two ways ---------------------------------------------------------
     // Two arguments. The schema is the schema of API v1.
     storage_t two_arguments{ file("storage_two_arguments.db"), "run" };
 
     // Three arguments. The enum names the version.
     storage_t with_enum{ file("storage_with_enum.db"), "run", api_version::v1 };
 
-    // The version is part of the type. The tag names the version.
-    api_storage_t typed{ file("storage_typed.db"), "run", api_v1 };
-    const auto    typed_storage = std::move(typed).release();
-
     std::cout << "storage, two arguments: schema "
               << two_arguments.get_writer_schema_version().to_string() << "\n"
               << "storage, with the enum: schema "
-              << with_enum.get_writer_schema_version().to_string() << "\n"
-              << "storage, version in the type: schema "
-              << typed_storage->get_writer_schema_version().to_string() << "\n";
+              << with_enum.get_writer_schema_version().to_string() << "\n";
 
-    // ---- writer: four ways ---------------------------------------------------------
-    // The writer makes the storage. The tag names the version.
-    writer_t writer_makes_storage{ file("writer_makes_storage.db"), "run", api_v1 };
-
-    // The version comes from the type of the storage, so the writer needs no tag.
-    api_storage_t storage_for_writer{ file("writer_from_storage.db"), "run", api_v1 };
-    writer_t      writer_from_storage{ std::move(storage_for_writer) };
-
-    // The same, on the heap.
-    auto writer_on_heap =
-        make_writer(api_storage_t{ file("writer_on_heap.db"), "run", api_v1 });
-
-    // An untyped storage on the heap, and the tag. The tag must be the version the
-    // storage was created for.
+    // ---- writer: three ways --------------------------------------------------------
+    // A storage pointer gives the writer of API v1.
     auto storage_pointer = std::make_unique<storage_t>(file("writer_from_pointer.db"),
                                                        "run",
                                                        api_version::v1);
-    writer_t writer_from_pointer{ std::move(storage_pointer), api_v1 };
+    writer_t writer_from_pointer{ std::move(storage_pointer) };
+
+    // The type names the version. The storage must be created for the same version.
+    auto storage_of_v2 = std::make_unique<storage_t>(file("writer_of_v2.db"),
+                                                     "run",
+                                                     api_version::v2);
+    writer_t<api_version::v2> writer_of_v2{ std::move(storage_of_v2) };
+
+    // The same, on the heap.
+    auto writer_on_heap = std::make_unique<writer_t<api_version::v1>>(
+        std::make_unique<storage_t>(file("writer_on_heap.db"), "run", api_version::v1));
 
     // ---- struct: four ways, all api::v1::region_data_t ----------------------------
     // Declare it, then set the fields.
@@ -1035,14 +1032,14 @@ show_ways_to_create(const std::filesystem::path& dir)
     api::v1::region_data_t by_copy = by_fields;
     by_copy.name                   = "by copy";
 
-    const auto env = register_minimal_context(writer_makes_storage);
-    writer_makes_storage.insert_region_data(by_fields, env);
-    writer_makes_storage.insert_region_data(by_value, env);
-    writer_makes_storage.insert_region_data(by_designated, env);
-    writer_makes_storage.insert_region_data(by_copy, env);
+    const auto env = register_minimal_context(writer_from_pointer);
+    writer_from_pointer.insert_region_data(by_fields, env);
+    writer_from_pointer.insert_region_data(by_value, env);
+    writer_from_pointer.insert_region_data(by_designated, env);
+    writer_from_pointer.insert_region_data(by_copy, env);
 
-    writer_makes_storage.flush_in_memory_data_to_disk();
-    writer_from_storage.flush_in_memory_data_to_disk();
+    writer_from_pointer.flush_in_memory_data_to_disk();
+    writer_of_v2.flush_in_memory_data_to_disk();
     writer_on_heap->flush_in_memory_data_to_disk();
     writer_from_pointer.flush_in_memory_data_to_disk();
 }
@@ -1056,14 +1053,15 @@ show_ways_to_create(const std::filesystem::path& dir)
 //     'const profiler_hub::writer_t<profiler_hub::api_version::v1>::region_data_t&'
 //     {aka 'const profiler_hub::api::v1::region_data_t&'}
 //
-// Two changes make it compile. Open the storage with api_v2 and include writer_v2.hpp,
-// or build the region with api::v1::region_data_t and drop parent_event_id.
+// Two changes make it compile. Open the storage with api_version::v2 and make a
+// writer_t<api_version::v2> (include writer_v2.hpp), or build the region with
+// api::v1::region_data_t and drop parent_event_id.
 #if 0
 void
 use_api_v1_writer_with_an_api_v2_struct(const std::string& path)
 {
-    api_storage_t storage{ path, "run", api_v1 };
-    writer_t      writer{ std::move(storage) };
+    auto     storage = std::make_unique<storage_t>(path, "run", api_version::v1);
+    writer_t writer{ std::move(storage) };
 
     api::v1::node_info_t node;
     node.node_id    = 1;

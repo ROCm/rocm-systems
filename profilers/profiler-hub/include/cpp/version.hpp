@@ -69,20 +69,6 @@ enum class api_version : int
 };
 
 /**
- * @brief Compile-time selector of an API version. api_v1 and api_v2 have distinct types,
- * so `writer_t writer{ path, uuid, api_v1 }` deduces writer_t<api_version::v1> and the
- * compiler, not a run-time check, decides which structs the writer accepts.
- */
-template <api_version V>
-struct api_tag
-{
-    static constexpr api_version value = V;
-};
-
-inline constexpr api_tag<api_version::v1> api_v1{};
-inline constexpr api_tag<api_version::v2> api_v2{};
-
-/**
  * @brief Writer of one API version. Only declared here. api_v1.hpp and api_v2.hpp each
  * define their own specialization, so a translation unit that did not include an API
  * version cannot use its writer (the type is incomplete).
@@ -90,18 +76,12 @@ inline constexpr api_tag<api_version::v2> api_v2{};
 template <api_version V>
 class writer_t;
 
-template <api_version V>
-writer_t(const std::string&, const std::string&, api_tag<V>) -> writer_t<V>;
-
-template <api_version V>
-writer_t(std::unique_ptr<storage_t>, api_tag<V>) -> writer_t<V>;
-
-template <api_version V>
-class api_storage_t;  // defined in storage.hpp
-
-/// A storage of version V gives a writer of version V.
-template <api_version V>
-writer_t(api_storage_t<V>) -> writer_t<V>;
+/// A storage on the heap gives a writer of API v1, so
+/// `writer_t writer{ std::move(storage) }` is a writer_t<api_version::v1>. For another
+/// version name the type: `writer_t<api_version::v2> writer{ std::move(storage) }`. A
+/// storage that was created for another version throws std::invalid_argument when the
+/// writer is made.
+writer_t(std::unique_ptr<storage_t>) -> writer_t<api_version::v1>;
 
 /**
  * @brief RocPD schema that a writer creates for an API version.

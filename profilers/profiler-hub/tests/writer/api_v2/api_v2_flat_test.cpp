@@ -63,8 +63,7 @@ protected:
     [[nodiscard]] std::unique_ptr<writer_t<api_version::v2>> open_writer() const
     {
         return std::make_unique<writer_t<api_version::v2>>(
-            std::make_unique<storage_t>(m_path, k_uuid, api_version::v2),
-            api_v2);
+            std::make_unique<storage_t>(m_path, k_uuid, api_version::v2));
     }
 
     std::string m_path;
@@ -151,10 +150,9 @@ make_pmc_event(const scene_t& scene, bool with_event = true)
     return pmc_event;
 }
 
-TEST_F(api_v2_flat_test, writer_type_follows_the_tag)
+TEST_F(api_v2_flat_test, writer_type_names_the_structs)
 {
-    using deduced = decltype(writer_t{ std::string{}, std::string{}, api_v2 });
-    static_assert(std::is_same_v<deduced, writer_t<api_version::v2>>);
+    using deduced = writer_t<api_version::v2>;
     static_assert(std::is_same_v<deduced::region_data_t, api::v2::region_data_t>);
     static_assert(std::is_same_v<deduced::pmc_info_t, api::v2::pmc_info_t>);
 }
@@ -332,13 +330,10 @@ TEST_F(api_v2_flat_test, an_unregistered_counter_is_rejected)
 
 TEST_F(api_v2_flat_test, the_writer_checks_the_schema_of_a_storage)
 {
-    auto reject = [this](api_version api, auto tag) {
-        auto storage = std::make_unique<storage_t>(m_path, k_uuid, api);
-        EXPECT_THROW((writer_t{ std::move(storage), tag }), std::invalid_argument);
-        std::filesystem::remove(m_path);
-    };
-    reject(api_version::v1, api_v2);
-    reject(api_version::v2, api_v1);
+    // A storage of API v1 does not make a writer of API v2.
+    auto storage = std::make_unique<storage_t>(m_path, k_uuid, api_version::v1);
+    EXPECT_THROW((writer_t<api_version::v2>{ std::move(storage) }),
+                 std::invalid_argument);
 }
 
 TEST_F(api_v2_flat_test, a_struct_that_is_not_written_yet_throws)

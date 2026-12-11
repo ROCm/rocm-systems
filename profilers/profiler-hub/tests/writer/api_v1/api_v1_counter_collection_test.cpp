@@ -37,7 +37,9 @@ protected:
                      .string();
         std::filesystem::remove(m_path);
 
-        m_writer = std::make_unique<writer_v1_t>(m_path, schema_v3_test::k_uuid, api_v1);
+        m_writer =
+            std::make_unique<writer_v1_t>(std::make_unique<profiler_hub::storage_t>(
+                m_path, schema_v3_test::k_uuid, profiler_hub::api_version::v1));
         register_records();
     }
 

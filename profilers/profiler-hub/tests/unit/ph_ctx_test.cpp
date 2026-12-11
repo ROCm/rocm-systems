@@ -42,7 +42,7 @@ protected:
     [[nodiscard]] std::unique_ptr<writer_t<api_version::v1>> make_writer() const
     {
         return std::make_unique<writer_t<api_version::v1>>(
-            std::make_unique<storage_t>(m_db_path, m_uuid), api_v1);
+            std::make_unique<storage_t>(m_db_path, m_uuid));
     }
 
     // Registers node/process/thread, a track matching that topology, and one

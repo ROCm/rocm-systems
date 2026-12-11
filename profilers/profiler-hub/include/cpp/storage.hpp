@@ -80,48 +80,4 @@ private:
     std::unique_ptr<impl> m_impl;
 };
 
-/**
- * @brief A storage that writes the schema of API version `V`. The version is part of the
- * type, so a writer made from it deduces the same version and no second tag is needed:
- *
- *   api_storage_t storage{ "trace.db", uuid, api_v1 };  // api_storage_t<api_version::v1>
- *   writer_t      writer{ std::move(storage) };         // writer_t<api_version::v1>
- *
- * Passing it to the writer of another version is a compile error.
- */
-template <api_version V>
-class api_storage_t
-{
-public:
-    /**
-     * @param database_path Path to the on-disk rocpd database
-     * @param uuid Unique identifier embedded into the table names
-     * @throws std::runtime_error when the file already exists
-     */
-    api_storage_t(const std::string& database_path, const std::string& uuid, api_tag<V>)
-    : m_storage{ std::make_unique<storage_t>(database_path, uuid, V) }
-    {}
-
-    /// @brief Hand the storage over, for example to a writer. Leaves this object empty.
-    [[nodiscard]] std::unique_ptr<storage_t> release() && { return std::move(m_storage); }
-
-private:
-    std::unique_ptr<storage_t> m_storage;
-};
-
-/**
- * @brief Create the writer of the version of `storage` on the heap. `make_unique` cannot
- * deduce a class template, so this function takes its place:
- *
- *   m_writer = make_writer(std::move(storage));  // unique_ptr<writer_t<api_version::v1>>
- *
- * The caller includes the header of that version (writer_v1.hpp or writer_v2.hpp).
- */
-template <api_version V>
-[[nodiscard]] std::unique_ptr<writer_t<V>>
-make_writer(api_storage_t<V> storage)
-{
-    return std::make_unique<writer_t<V>>(std::move(storage));
-}
-
 }  // namespace profiler_hub

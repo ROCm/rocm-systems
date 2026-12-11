@@ -19,7 +19,7 @@ struct agent_unique_id_t
     std::optional<std::string> agent_type;
     size_t                     type_index;
 
-    agent_unique_id_t(const api::v1::agent_unique_id_t& agent_unique_id)
+    agent_unique_id_t(const api::common::agent_unique_id_t& agent_unique_id)
     : agent_type(agent_unique_id.agent_type.has_value()
                      ? std::make_optional<std::string>(agent_unique_id.agent_type.value())
                      : std::nullopt)
@@ -66,11 +66,11 @@ struct track_info_t
 {
     std::optional<std::string> name;
 
-    api::v1::node_id_t                   node_id{};
-    std::optional<api::v1::process_id_t> process_id;
-    std::optional<api::v1::thread_id_t>  thread_id;
+    api::common::node_id_t                   node_id{};
+    std::optional<api::common::process_id_t> process_id;
+    std::optional<api::common::thread_id_t>  thread_id;
 
-    track_info_t(const api::v1::track_info_t& track_info)
+    track_info_t(const api::common::track_info_t& track_info)
     : name(track_info.name.has_value()
                ? std::make_optional<std::string>(track_info.name.value())
                : std::nullopt)

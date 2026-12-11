@@ -1,0 +1,17 @@
+2026-12-11T04:02:16-05:00
+Running /tmp/ph_develop_build/bin/profiler-hub_benchmarks
+Run on (16 X 3800 MHz CPU s)
+CPU Caches:
+  L1 Data 32 KiB (x8)
+  L1 Instruction 32 KiB (x8)
+  L2 Unified 512 KiB (x8)
+  L3 Unified 16384 KiB (x1)
+Load Average: 7.38, 5.00, 2.60
+***WARNING*** CPU scaling is enabled, the benchmark real time measurements may be noisy and will incur extra overhead.
+-----------------------------------------------------------------------------------------------------------------------------------
+Benchmark                                                                         Time             CPU   Iterations UserCounters...
+-----------------------------------------------------------------------------------------------------------------------------------
+parallel_writer_fixture/scaling_test/1/10000000/iterations:1/manual_time       26.6 s         0.104 s             1 events_per_sec=375.784k items_per_second=375.784k/s total_db_size_mb=308.402 total_events=10M
+parallel_writer_fixture/scaling_test/2/10000000/iterations:1/manual_time       69.0 s         0.197 s             1 events_per_sec=144.839k items_per_second=144.839k/s total_db_size_mb=616.805 total_events=10M
+parallel_writer_fixture/scaling_test/4/10000000/iterations:1/manual_time        138 s         0.406 s             1 events_per_sec=72.3778k items_per_second=72.3778k/s total_db_size_mb=1.23361k total_events=10M
+parallel_writer_fixture/scaling_test/8/10000000/iterations:1/manual_time        316 s         0.730 s             1 events_per_sec=31.6719k items_per_second=31.6719k/s total_db_size_mb=2.46722k total_events=10M

@@ -13,14 +13,18 @@ Run them with `ctest -L users`.
 
 ## The version of a writer
 
-The user picks the version with the header and the tag:
+The user picks the version with the header and the storage:
 
 ```cpp
 #include "profiler-hub/rocpd/writer_v1.hpp"   // or writer_v2.hpp
 using namespace rocprofiler::profiler_hub::rocpd;
 
-writer_t writer{ path, uuid, api_v1 };         // API v1, schema 3.0.4
-writer_t writer{ path, uuid, api_v2 };         // API v2, schema 3.1.1
+// API v1, schema 3.0.4
+writer_t writer{ std::make_unique<storage_t>(path, uuid, api_version::v1) };
+
+// API v2, schema 3.1.1
+writer_t<api_version::v2> writer{
+    std::make_unique<storage_t>(path, uuid, api_version::v2) };
 ```
 
 API v1 and API v2 share the records that did not change. The records that changed
@@ -42,10 +46,8 @@ checks the compiler message (`// error:` lines of the snippet).
 | A field of API v1 set on a struct of API v2 (`xcc` of a reading) | `05_a_field_of_v1_on_a_v2_struct` | no member named `xcc` |
 | A record that only API v2 has, used with API v1 (`blob_schema_info_t`) | `06_a_record_that_only_v2_has` | not a member of `api::v1` |
 | A call that API v2 does not have yet (`insert_memory_alloc_data`) | `07_a_call_that_api_v2_does_not_have` | no member named `insert_memory_alloc_data` |
-| A writer without the tag | `08_a_writer_without_the_version` | no matching constructor, deduction failed |
-| The enum value instead of the tag (`api_version::v1`) | `09_the_enum_instead_of_the_tag` | no matching constructor, deduction failed |
-| The tag of the other version in a writer of a fixed version | `10_the_tag_of_another_version` | no matching constructor |
-| A copy of a writer | `11_a_writer_is_not_copied` | use of deleted function (copy constructor) |
+| A path and a uuid instead of a storage | `08_a_path_instead_of_a_storage` | no matching constructor, deduction failed |
+| A copy of a writer | `09_a_writer_is_not_copied` | use of deleted function (copy constructor) |
 
 The deleted overloads in `writer_v1.hpp` and `writer_v2.hpp` are commented out. A struct
 of the other version is still a compile error, and the message is now `cannot convert

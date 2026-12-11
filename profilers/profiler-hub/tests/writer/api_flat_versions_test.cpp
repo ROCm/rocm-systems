@@ -101,39 +101,17 @@ static_assert(sizeof(v2::disassembly_data_t) > 0);
 static_assert(std::is_same_v<v1::node_info_t, v2::node_info_t>);
 static_assert(std::is_same_v<v1::trace_environment_t, v2::trace_environment_t>);
 
-// The tag picks the writer type.
-static_assert(
-    std::is_same_v<decltype(ph::writer_t{ std::string{}, std::string{}, ph::api_v1 }),
-                   writer_v1>);
-static_assert(
-    std::is_same_v<decltype(ph::writer_t{ std::string{}, std::string{}, ph::api_v2 }),
-                   writer_v2>);
+// A writer is made from a storage pointer. A pointer gives the writer of API v1, and
+// naming the type gives the writer of API v2.
+using storage_pointer = std::unique_ptr<ph::storage_t>;
 
-// The version of a storage is part of its type, and the writer takes it from there.
-using storage_v1 = ph::api_storage_t<ph::api_version::v1>;
-using storage_v2 = ph::api_storage_t<ph::api_version::v2>;
-
-static_assert(std::is_same_v<
-              decltype(ph::api_storage_t{ std::string{}, std::string{}, ph::api_v1 }),
-              storage_v1>);
-static_assert(std::is_same_v<
-              decltype(ph::api_storage_t{ std::string{}, std::string{}, ph::api_v2 }),
-              storage_v2>);
-static_assert(
-    std::is_same_v<decltype(ph::writer_t{ std::declval<storage_v1>() }), writer_v1>);
-static_assert(
-    std::is_same_v<decltype(ph::writer_t{ std::declval<storage_v2>() }), writer_v2>);
-static_assert(std::is_constructible_v<writer_v1, storage_v1>);
-static_assert(std::is_constructible_v<writer_v2, storage_v2>);
-// A storage of another version does not make the writer, and a storage is not copied.
-static_assert(!std::is_constructible_v<writer_v1, storage_v2>);
-static_assert(!std::is_constructible_v<writer_v2, storage_v1>);
-static_assert(!std::is_copy_constructible_v<storage_v1>);
-// make_writer gives the heap writer of the version of the storage.
-static_assert(std::is_same_v<decltype(ph::make_writer(std::declval<storage_v1>())),
-                             std::unique_ptr<writer_v1>>);
-static_assert(std::is_same_v<decltype(ph::make_writer(std::declval<storage_v2>())),
-                             std::unique_ptr<writer_v2>>);
+static_assert(std::is_same_v<decltype(ph::writer_t{ std::declval<storage_pointer>() }),
+                             writer_v1>);
+static_assert(std::is_constructible_v<writer_v1, storage_pointer>);
+static_assert(std::is_constructible_v<writer_v2, storage_pointer>);
+// The path and the uuid do not make a writer.
+static_assert(!std::is_constructible_v<writer_v1, std::string, std::string>);
+static_assert(!std::is_constructible_v<writer_v2, std::string, std::string>);
 
 // The schema the file got: 3.<minor>.<patch>, read with plain SQLite.
 std::string
@@ -158,32 +136,43 @@ schema_version_in(const std::string& path, const std::string& uuid)
     return parts[0] + "." + parts[1] + "." + parts[2];
 }
 
-TEST(api_flat_versions, a_writer_of_a_typed_storage_creates_its_schema)
+TEST(api_flat_versions, a_writer_of_a_storage_pointer_creates_its_schema)
 {
-    const auto dir = std::filesystem::temp_directory_path();
-    const auto v1  = (dir / "api_flat_storage_v1.db").string();
-    const auto v2  = (dir / "api_flat_storage_v2.db").string();
-    std::filesystem::remove(v1);
-    std::filesystem::remove(v2);
+    const auto dir  = std::filesystem::temp_directory_path();
+    const auto v1   = (dir / "api_flat_pointer_v1.db").string();
+    const auto v2   = (dir / "api_flat_pointer_v2.db").string();
+    const auto bad1 = (dir / "api_flat_pointer_bad1.db").string();
+    const auto bad2 = (dir / "api_flat_pointer_bad2.db").string();
+    for(const auto& path : { v1, v2, bad1, bad2 })
+        std::filesystem::remove(path);
 
     {
-        ph::api_storage_t storage{ v1, "storageuuid", ph::api_v1 };
-        ph::writer_t      writer{ std::move(storage) };
+        auto storage =
+            std::make_unique<ph::storage_t>(v1, "pointeruuid", ph::api_version::v1);
+        ph::writer_t writer{ std::move(storage) };
         static_assert(std::is_same_v<decltype(writer), writer_v1>);
         writer.flush_in_memory_data_to_disk();
     }
     {
-        ph::api_storage_t storage{ v2, "storageuuid", ph::api_v2 };
-        auto              writer = ph::make_writer(std::move(storage));
-        static_assert(std::is_same_v<decltype(writer), std::unique_ptr<writer_v2>>);
-        writer->flush_in_memory_data_to_disk();
+        auto storage =
+            std::make_unique<ph::storage_t>(v2, "pointeruuid", ph::api_version::v2);
+        ph::writer_t<ph::api_version::v2> writer{ std::move(storage) };
+        writer.flush_in_memory_data_to_disk();
     }
 
-    EXPECT_EQ(schema_version_in(v1, "storageuuid"), "3.0.4");
-    EXPECT_EQ(schema_version_in(v2, "storageuuid"), "3.1.1");
+    EXPECT_EQ(schema_version_in(v1, "pointeruuid"), "3.0.4");
+    EXPECT_EQ(schema_version_in(v2, "pointeruuid"), "3.1.1");
 
-    std::filesystem::remove(v1);
-    std::filesystem::remove(v2);
+    // A storage that was created for another version fails when the writer is made.
+    EXPECT_THROW(
+        ph::writer_t{ std::make_unique<ph::storage_t>(bad1, "pointeruuid", ph::api_version::v2) },
+        std::invalid_argument);
+    EXPECT_THROW(ph::writer_t<ph::api_version::v2>{ std::make_unique<ph::storage_t>(
+                     bad2, "pointeruuid", ph::api_version::v1) },
+                 std::invalid_argument);
+
+    for(const auto& path : { v1, v2, bad1, bad2 })
+        std::filesystem::remove(path);
 }
 
 TEST(api_flat_versions, each_version_maps_to_its_schema)

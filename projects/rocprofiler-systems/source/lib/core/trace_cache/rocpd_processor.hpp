@@ -11,7 +11,8 @@
 #include "trace_cache/sample_type.hpp"
 
 #include <profiler-hub/cpp/storage.hpp>
-#include <profiler-hub/cpp/writer/writer_v1.hpp>
+#include <profiler-hub/cpp/writer.hpp>
+#include <profiler-hub/cpp/writer_types.hpp>
 
 #include <string>
 #include <sys/types.h>

@@ -8,8 +8,8 @@
 // (event_data_t, kernel_dispatch_data_t and the pmc records are like that).
 //
 // Clients do not include this header. They include <profiler-hub/cpp/writer/api_v1.hpp>
-// or <profiler-hub/cpp/writer/api_v2.hpp>. The version enum, the tags that select a
-// version, and the writer_t declaration are in version.hpp. The operations that are the
+// or <profiler-hub/cpp/writer/api_v2.hpp>. The version enum and the writer_t
+// declaration are in version.hpp. The operations that are the
 // same in every version are in writer_base.hpp.
 #pragma once
 

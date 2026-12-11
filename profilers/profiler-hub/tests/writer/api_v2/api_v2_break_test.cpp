@@ -126,7 +126,9 @@ protected:
     // A writer on a new file, with one process registered.
     void start(const std::string& uuid = k_uuid)
     {
-        m_writer = std::make_unique<writer_v2_t>(m_path, uuid, api_v2);
+        m_writer =
+            std::make_unique<writer_v2_t>(std::make_unique<profiler_hub::storage_t>(
+                m_path, uuid, profiler_hub::api_version::v2));
         m_env    = register_process(*m_writer, process_ids_t{});
     }
 
@@ -286,7 +288,8 @@ expect_uuid_is_rejected_or_works(const std::string& path, const std::string& uui
     try
     {
         {
-            writer_v2_t writer{ path, uuid, api_v2 };
+            writer_v2_t writer{ std::make_unique<profiler_hub::storage_t>(
+                path, uuid, profiler_hub::api_version::v2) };
             register_process(writer, process_ids_t{});
             writer.flush_in_memory_data_to_disk();
         }
@@ -343,21 +346,25 @@ TEST_F(api_v2_break_test, a_path_that_exists_is_rejected_and_the_file_is_not_cha
     {
         std::ofstream{ m_path } << "keep me";
     }
-    EXPECT_THROW((writer_v2_t{ m_path, k_uuid, api_v2 }), std::runtime_error);
+    EXPECT_THROW((writer_v2_t{ std::make_unique<profiler_hub::storage_t>(
+                     m_path, k_uuid, profiler_hub::api_version::v2) }),
+                 std::runtime_error);
     EXPECT_EQ(std::filesystem::file_size(m_path), 7U);
 }
 
 TEST_F(api_v2_break_test, a_path_that_is_a_directory_is_rejected)
 {
     std::filesystem::create_directories(m_path);
-    EXPECT_ANY_THROW((writer_v2_t{ m_path, k_uuid, api_v2 }));
+    EXPECT_ANY_THROW((writer_v2_t{ std::make_unique<profiler_hub::storage_t>(
+        m_path, k_uuid, profiler_hub::api_version::v2) }));
     std::filesystem::remove_all(m_path);
 }
 
 // BUG: The writer takes an empty path and keeps the records in memory.
 TEST_F(api_v2_break_test, DISABLED_an_empty_path_is_rejected)
 {
-    EXPECT_ANY_THROW((writer_v2_t{ "", k_uuid, api_v2 }));
+    EXPECT_ANY_THROW((writer_v2_t{ std::make_unique<profiler_hub::storage_t>(
+        "", k_uuid, profiler_hub::api_version::v2) }));
 }
 
 TEST_F(api_v2_break_test, a_path_in_a_missing_directory_gets_its_directory)
@@ -366,7 +373,8 @@ TEST_F(api_v2_break_test, a_path_in_a_missing_directory_gets_its_directory)
                         "a" / "b" / "trace.db";
     std::filesystem::remove_all(nested.parent_path().parent_path().parent_path());
     {
-        writer_v2_t writer{ nested.string(), k_uuid, api_v2 };
+        writer_v2_t writer{ std::make_unique<profiler_hub::storage_t>(
+            nested.string(), k_uuid, profiler_hub::api_version::v2) };
         register_process(writer, process_ids_t{});
         writer.flush_in_memory_data_to_disk();
     }
@@ -378,7 +386,8 @@ TEST_F(api_v2_break_test, a_path_that_cannot_be_written_is_an_error_not_a_silent
 {
     // /proc accepts no new file. An error has to come before the call returns.
     const auto write = [] {
-        writer_v2_t writer{ "/proc/api_v2_break/trace.db", k_uuid, api_v2 };
+        writer_v2_t writer{ std::make_unique<profiler_hub::storage_t>(
+            "/proc/api_v2_break/trace.db", k_uuid, profiler_hub::api_version::v2) };
         register_process(writer, process_ids_t{});
         writer.flush_in_memory_data_to_disk();
     };
@@ -426,7 +435,9 @@ TEST_F(api_v2_break_test, a_second_writer_on_a_flushed_file_is_rejected)
 {
     start();
     flush_and_open();
-    EXPECT_THROW((writer_v2_t{ m_path, k_uuid, api_v2 }), std::runtime_error);
+    EXPECT_THROW((writer_v2_t{ std::make_unique<profiler_hub::storage_t>(
+                     m_path, k_uuid, profiler_hub::api_version::v2) }),
+                 std::runtime_error);
 }
 
 // ---- numbers at the edge
@@ -1239,13 +1250,12 @@ TEST_F(api_v2_break_test,
 TEST_F(api_v2_break_test, a_storage_of_api_v1_is_not_taken_by_the_writer_of_api_v2)
 {
     auto storage = std::make_unique<storage_t>(m_path, k_uuid, api_version::v1);
-    EXPECT_THROW((writer_v2_t{ std::move(storage), api_v2 }), std::invalid_argument);
+    EXPECT_THROW((writer_v2_t{ std::move(storage) }), std::invalid_argument);
 }
 
 TEST_F(api_v2_break_test, a_null_storage_is_rejected)
 {
-    EXPECT_THROW((writer_v2_t{ std::unique_ptr<storage_t>{}, api_v2 }),
-                 std::invalid_argument);
+    EXPECT_THROW((writer_v2_t{ std::unique_ptr<storage_t>{} }), std::invalid_argument);
 }
 
 // BUG: The writer has no lock. Concurrent inserts crash it (SIGSEGV).

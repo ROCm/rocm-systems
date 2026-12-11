@@ -8,5 +8,5 @@ using namespace profiler_hub;
 void
 make_a_writer()
 {
-    writer_t writer{ "trace.db", "uuid", api_v2 };
+    writer_t<api_version::v2> writer{ std::unique_ptr<storage_t>{} };
 }

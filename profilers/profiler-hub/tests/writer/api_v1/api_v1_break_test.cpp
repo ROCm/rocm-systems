@@ -125,7 +125,9 @@ protected:
     // A writer on a new file, with one process registered.
     void start(const std::string& uuid = k_uuid)
     {
-        m_writer = std::make_unique<writer_v1_t>(m_path, uuid, api_v1);
+        m_writer =
+            std::make_unique<writer_v1_t>(std::make_unique<profiler_hub::storage_t>(
+                m_path, uuid, profiler_hub::api_version::v1));
         m_env    = register_process(*m_writer, process_ids_t{});
     }
 
@@ -285,7 +287,8 @@ expect_uuid_is_rejected_or_works(const std::string& path, const std::string& uui
     try
     {
         {
-            writer_v1_t writer{ path, uuid, api_v1 };
+            writer_v1_t writer{ std::make_unique<profiler_hub::storage_t>(
+                path, uuid, profiler_hub::api_version::v1) };
             register_process(writer, process_ids_t{});
             writer.flush_in_memory_data_to_disk();
         }
@@ -342,21 +345,25 @@ TEST_F(api_v1_break_test, a_path_that_exists_is_rejected_and_the_file_is_not_cha
     {
         std::ofstream{ m_path } << "keep me";
     }
-    EXPECT_THROW((writer_v1_t{ m_path, k_uuid, api_v1 }), std::runtime_error);
+    EXPECT_THROW((writer_v1_t{ std::make_unique<profiler_hub::storage_t>(
+                     m_path, k_uuid, profiler_hub::api_version::v1) }),
+                 std::runtime_error);
     EXPECT_EQ(std::filesystem::file_size(m_path), 7U);
 }
 
 TEST_F(api_v1_break_test, a_path_that_is_a_directory_is_rejected)
 {
     std::filesystem::create_directories(m_path);
-    EXPECT_ANY_THROW((writer_v1_t{ m_path, k_uuid, api_v1 }));
+    EXPECT_ANY_THROW((writer_v1_t{ std::make_unique<profiler_hub::storage_t>(
+        m_path, k_uuid, profiler_hub::api_version::v1) }));
     std::filesystem::remove_all(m_path);
 }
 
 // BUG: The writer takes an empty path and keeps the records in memory.
 TEST_F(api_v1_break_test, DISABLED_an_empty_path_is_rejected)
 {
-    EXPECT_ANY_THROW((writer_v1_t{ "", k_uuid, api_v1 }));
+    EXPECT_ANY_THROW((writer_v1_t{ std::make_unique<profiler_hub::storage_t>(
+        "", k_uuid, profiler_hub::api_version::v1) }));
 }
 
 TEST_F(api_v1_break_test, a_path_in_a_missing_directory_gets_its_directory)
@@ -365,7 +372,8 @@ TEST_F(api_v1_break_test, a_path_in_a_missing_directory_gets_its_directory)
                         "a" / "b" / "trace.db";
     std::filesystem::remove_all(nested.parent_path().parent_path().parent_path());
     {
-        writer_v1_t writer{ nested.string(), k_uuid, api_v1 };
+        writer_v1_t writer{ std::make_unique<profiler_hub::storage_t>(
+            nested.string(), k_uuid, profiler_hub::api_version::v1) };
         register_process(writer, process_ids_t{});
         writer.flush_in_memory_data_to_disk();
     }
@@ -377,7 +385,8 @@ TEST_F(api_v1_break_test, a_path_that_cannot_be_written_is_an_error_not_a_silent
 {
     // /proc accepts no new file. An error has to come before the call returns.
     const auto write = [] {
-        writer_v1_t writer{ "/proc/api_v1_break/trace.db", k_uuid, api_v1 };
+        writer_v1_t writer{ std::make_unique<profiler_hub::storage_t>(
+            "/proc/api_v1_break/trace.db", k_uuid, profiler_hub::api_version::v1) };
         register_process(writer, process_ids_t{});
         writer.flush_in_memory_data_to_disk();
     };
@@ -425,7 +434,9 @@ TEST_F(api_v1_break_test, a_second_writer_on_a_flushed_file_is_rejected)
 {
     start();
     flush_and_open();
-    EXPECT_THROW((writer_v1_t{ m_path, k_uuid, api_v1 }), std::runtime_error);
+    EXPECT_THROW((writer_v1_t{ std::make_unique<profiler_hub::storage_t>(
+                     m_path, k_uuid, profiler_hub::api_version::v1) }),
+                 std::runtime_error);
 }
 
 // ---- numbers at the edge

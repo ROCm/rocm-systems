@@ -29,6 +29,7 @@ using namespace profiler_hub::api::v1;
 constexpr size_t COUNT_10K   = 10000;
 constexpr size_t COUNT_100K  = 100000;
 constexpr size_t COUNT_1000K = 1000000;
+constexpr size_t COUNT_10000K = 10000000;
 
 // ============================================================================
 // Per-Thread Context
@@ -52,7 +53,7 @@ struct thread_context
         const std::string uuid = std::to_string(thread_id);
         storage = std::make_unique<profiler_hub::storage_t>(database_path, uuid);
         writer  = std::make_shared<profiler_hub::writer_t<profiler_hub::api_version::v1>>(
-            std::move(storage), profiler_hub::api_v1);
+            std::move(storage));
 
         constexpr size_t node_id = 1;
         const size_t     pid     = 1000 + thread_id;
@@ -319,6 +320,11 @@ BENCHMARK_REGISTER_F(parallel_writer_fixture, scaling_test)
     ->Args({ 1, COUNT_1000K })
     ->Args({ 2, COUNT_1000K })
     ->Args({ 4, COUNT_1000K })
-    ->Args({ 8, COUNT_1000K });
+    ->Args({ 8, COUNT_1000K })
+    // 10000k events - very large stress test
+    ->Args({ 1, COUNT_10000K })
+    ->Args({ 2, COUNT_10000K })
+    ->Args({ 4, COUNT_10000K })
+    ->Args({ 8, COUNT_10000K });
 
 }  // namespace

@@ -3,7 +3,7 @@
 
 // The errors that a user sees when the program runs: which call, which exception type and
 // which message. Each test names the case, and the comment above it says what the user
-// did wrong. The tests that run with both API versions are typed tests (api_v1, api_v2).
+// did wrong. The tests that run with both API versions are typed tests (API v1, API v2).
 // The ones that only one version has follow them.
 //
 // Compile-time errors are in compile_errors/.
@@ -56,7 +56,7 @@ expect_error(Call&& call, std::string_view message)
 struct api1
 {
     using writer                              = writer_t<api_version::v1>;
-    static constexpr auto        tag          = api_v1;
+    static constexpr auto        version      = api_version::v1;
     static constexpr auto        other        = api_version::v2;
     static constexpr const char* name         = "api_v1";
     static constexpr const char* schema       = "3.0.4";
@@ -66,7 +66,7 @@ struct api1
 struct api2
 {
     using writer                              = writer_t<api_version::v2>;
-    static constexpr auto        tag          = api_v2;
+    static constexpr auto        version      = api_version::v2;
     static constexpr auto        other        = api_version::v1;
     static constexpr const char* name         = "api_v2";
     static constexpr const char* schema       = "3.1.1";
@@ -92,7 +92,8 @@ protected:
 
     void start()
     {
-        m_writer = std::make_unique<writer_type>(path(), k_uuid, Api::tag);
+        m_writer = std::make_unique<writer_type>(
+            std::make_unique<storage_t>(path(), k_uuid, Api::version));
 
         api::common::node_info_t node;
         node.node_id    = 1;
@@ -175,7 +176,8 @@ TYPED_TEST(run_time_errors, a_path_of_a_file_that_is_not_a_database)
     std::ofstream{ this->path() } << "keep me";
     expect_error<std::runtime_error>(
         [&] {
-            typename TypeParam::writer writer{ this->path(), k_uuid, TypeParam::tag };
+            typename TypeParam::writer writer{ std::make_unique<storage_t>(
+                this->path(), k_uuid, TypeParam::version) };
         },
         "file is not a database");
     EXPECT_EQ(std::filesystem::file_size(this->path()), 7U);
@@ -185,9 +187,11 @@ TYPED_TEST(run_time_errors, a_path_of_a_file_that_is_not_a_database)
 TYPED_TEST(run_time_errors, a_path_of_a_trace_that_exists)
 {
     {
-        typename TypeParam::writer first{ this->path(), k_uuid, TypeParam::tag };
+        typename TypeParam::writer first{ std::make_unique<storage_t>(
+            this->path(), k_uuid, TypeParam::version) };
     }
-    EXPECT_NO_THROW((typename TypeParam::writer{ this->path(), k_uuid, TypeParam::tag }));
+    EXPECT_NO_THROW((typename TypeParam::writer{
+        std::make_unique<storage_t>(this->path(), k_uuid, TypeParam::version) }));
 }
 
 // The path is a directory.
@@ -196,7 +200,8 @@ TYPED_TEST(run_time_errors, a_path_that_is_a_directory)
     std::filesystem::create_directories(this->path());
     expect_error<std::runtime_error>(
         [&] {
-            typename TypeParam::writer writer{ this->path(), k_uuid, TypeParam::tag };
+            typename TypeParam::writer writer{ std::make_unique<storage_t>(
+                this->path(), k_uuid, TypeParam::version) };
         },
         "unable to open database file");
     std::filesystem::remove_all(this->path());
@@ -207,7 +212,8 @@ TYPED_TEST(run_time_errors, a_uuid_with_a_hyphen)
 {
     expect_error<std::runtime_error>(
         [&] {
-            typename TypeParam::writer writer{ this->path(), "my-run", TypeParam::tag };
+            typename TypeParam::writer writer{ std::make_unique<storage_t>(
+                this->path(), "my-run", TypeParam::version) };
         },
         "syntax error");
 }
@@ -217,7 +223,7 @@ TYPED_TEST(run_time_errors, a_storage_of_the_other_api_version)
 {
     auto storage = std::make_unique<storage_t>(this->path(), k_uuid, TypeParam::other);
     expect_error<std::invalid_argument>(
-        [&] { typename TypeParam::writer writer{ std::move(storage), TypeParam::tag }; },
+        [&] { typename TypeParam::writer writer{ std::move(storage) }; },
         std::string{ "writes schema " } + TypeParam::schema + ", got schema " +
             TypeParam::other_schema);
 }
@@ -226,10 +232,7 @@ TYPED_TEST(run_time_errors, a_storage_of_the_other_api_version)
 TYPED_TEST(run_time_errors, a_null_storage)
 {
     expect_error<std::invalid_argument>(
-        [&] {
-            typename TypeParam::writer writer{ std::unique_ptr<storage_t>{},
-                                               TypeParam::tag };
-        },
+        [&] { typename TypeParam::writer writer{ std::unique_ptr<storage_t>{} }; },
         "Provided pointer to a non-existing storage!");
 }
 

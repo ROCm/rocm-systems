@@ -34,7 +34,7 @@ temp_trace_path(std::string_view prefix)
 make_trace_writer(const std::string& path)
 {
     return std::make_unique<writer_t<api_version::v1>>(
-        std::make_unique<storage_t>(path, std::string{ trace_uuid }), api_v1);
+        std::make_unique<storage_t>(path, std::string{ trace_uuid }));
 }
 
 /** Registers one node, process, thread and the matching track. */
