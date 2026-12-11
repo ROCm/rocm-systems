@@ -30,6 +30,8 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -337,6 +339,62 @@ TEST(ctf_reader, reports_decoding_errors)
     result = read_all(dir.path);
     EXPECT_FALSE(result.ok);
     EXPECT_NE(result.error.find("bad packet magic"), std::string::npos) << result.error;
+}
+
+TEST(ctf_reader, rejects_corrupt_lengths_and_packet_sizes)
+{
+    // Sequence lengths read from the trace, far beyond the packet: an error, without
+    // reading past the mapping or allocating for them.
+    const auto length_field = std::string{
+        "\t\tinteger { size = 64; align = 8; signed = 0; encoding = none; base = 10; } _n;\n"};
+    const auto layouts =
+        std::vector<std::string>{// text
+                                 length_field + "\t\tinteger { size = 8; align = 8; signed = 0; "
+                                                "encoding = UTF8; base = 10; } _s[ _n ];\n",
+                                 // integers
+                                 length_field + "\t\tinteger { size = 32; align = 8; signed = 0; "
+                                                "encoding = none; base = 10; } _a[ _n ];\n"};
+    for(const auto& fields : layouts)
+    {
+        for(auto length : {uint64_t{1} << 61, uint64_t{1} << 60, ~uint64_t{0}})
+        {
+            auto dir = scratch_dir{};
+            test::write_file(dir.path / "metadata",
+                             test::metadata_prologue(7) + test::metadata_event("p:seq", 0, fields));
+            auto packet = test::test_packet{};
+            packet.events.push_back(
+                {0, 10, 7, 1, [length](test::bit_writer* out) { test::put(out, length, 64); }});
+            test::write_stream(dir.path / "channel0_0", {packet});
+            auto result = read_all(dir.path);
+            EXPECT_FALSE(result.ok) << length;
+            EXPECT_NE(result.error.find("past the packet content"), std::string::npos)
+                << result.error;
+        }
+    }
+
+    // A second packet whose packet_size would wrap its end to the start of the file.
+    auto dir = scratch_dir{};
+    test::write_file(dir.path / "metadata", simple_metadata(7));
+    auto packet   = test::test_packet{};
+    packet.events = {simple_event(0, 10, 1)};
+    test::write_stream(dir.path / "channel0_0", {packet, packet});
+    auto bytes = std::string{};
+    {
+        auto file = std::ifstream{dir.path / "channel0_0", std::ios::binary};
+        bytes.assign(std::istreambuf_iterator<char>{file}, {});
+    }
+    ASSERT_EQ(bytes.size() % 2, 0u);
+    auto packet_bits = uint64_t{bytes.size() / 2 * 8};
+    auto encoded     = std::string(sizeof(uint64_t), '\0');
+    std::memcpy(encoded.data(), &packet_bits, sizeof(packet_bits));
+    auto at = bytes.find(encoded, bytes.size() / 2);
+    ASSERT_NE(at, std::string::npos);
+    auto wrapped = ~uint64_t{0} - packet_bits + 1;
+    std::memcpy(bytes.data() + at, &wrapped, sizeof(wrapped));
+    test::write_file(dir.path / "channel0_0", bytes);
+    auto result = read_all(dir.path);
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(result.error.find("packet sizes out of range"), std::string::npos) << result.error;
 }
 
 TEST(ctf_reader, finds_and_loads_traces)

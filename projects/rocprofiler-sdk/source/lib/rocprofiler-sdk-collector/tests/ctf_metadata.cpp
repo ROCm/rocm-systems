@@ -219,4 +219,17 @@ TEST(ctf_metadata, rejects_what_it_does_not_support)
         std::string::npos);
     EXPECT_NE(parse_error(base + "typealias integer { size = 65; } := huge;").find("1..64"),
               std::string::npos);
+
+    // Timestamps are divided by the clock frequency.
+    auto zero_freq = base;
+    zero_freq.replace(zero_freq.find("freq = 1000000000"), 17, "freq = 0");
+    EXPECT_NE(parse_error(zero_freq).find("clock frequency 0"), std::string::npos);
+
+    // Floating point is decoded little-endian only, like integers.
+    auto big_float = base + test::metadata_event(
+                                "p:f",
+                                6,
+                                "\t\tfloating_point { exp_dig = 8; mant_dig = 24; byte_order = be; "
+                                "align = 8; } _f;\n");
+    EXPECT_NE(parse_error(big_float).find("byte order be"), std::string::npos);
 }

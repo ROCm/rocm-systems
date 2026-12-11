@@ -306,6 +306,33 @@ TEST(join, does_not_pair_across_gaps)
     EXPECT_EQ(result.find(9, 3)->end, 520u);
 }
 
+TEST(join, does_not_nest_calls_in_a_call_open_across_a_gap)
+{
+    auto dir   = scratch_dir{};
+    auto trace = dir.path / "app-9";
+    fs::create_directories(trace);
+    test::write_file(trace / "metadata", join_metadata(9));
+    // The A started at 150 lost its exit in the gap, and no later exit arrives: B, entered
+    // after the gap, is a top-level call, not A's child, and A has no end.
+    auto packets = std::vector<test::test_packet>(3);
+    packets[0]   = {100, 200, 0, 0, {event(a_enter, 150, 9, 90)}};
+    packets[1]   = {300, 400, 4, 0, {}};
+    packets[2]   = {500, 600, 4, 0, {event(b_enter, 510, 9, 90), event(b_exit, 520, 9, 90)}};
+    test::write_stream(trace / "channel0_0", packets);
+
+    auto result = join(dir.path);
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(result.stats.lost_exits, 1u);
+    EXPECT_EQ(result.stats.open_at_stop, 0u);
+    ASSERT_EQ(result.calls.size(), 2u);
+    EXPECT_EQ(result.find(9, 1)->end, collector::no_end);
+    const auto* b = result.find(9, 2);
+    ASSERT_NE(b, nullptr);
+    EXPECT_EQ(b->end, 520u);
+    EXPECT_EQ(b->parent_id, 0u);
+    EXPECT_EQ(b->depth, 0u);
+}
+
 TEST(join, requires_thread_context)
 {
     auto dir   = scratch_dir{};

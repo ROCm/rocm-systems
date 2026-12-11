@@ -84,9 +84,10 @@ using api_call_callback = std::function<void(const api_call&)>;
 // An exit is paired with the innermost open call of the same API on its thread. When the
 // process's buffers discarded events between the two, the exit may belong to a call whose
 // enter was lost: such an exit is not paired (ambiguous_exits), and the open call is
-// reported with end = no_end (lost_exits). Gaps are known from the packet headers before
-// the events are read. Transport fields (_ms_*) are dropped; a ";k<bit>;" keyword suffix is
-// removed from event names.
+// reported with end = no_end (lost_exits). Likewise, open calls that span a gap end when the
+// next call on their thread enters, which is not nested in them. Gaps are known from the packet
+// headers before the events are read. Transport fields (_ms_*) are dropped; a ";k<bit>;" keyword
+// suffix is removed from event names.
 bool
 join_api_calls(const std::vector<ctf::trace_ptr>& traces,
                const api_call_callback&           on_call,

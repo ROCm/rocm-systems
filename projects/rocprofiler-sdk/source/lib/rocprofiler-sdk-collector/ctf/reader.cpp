@@ -177,7 +177,8 @@ private:
 
     void need(uint64_t bits) const
     {
-        if(m_pos + bits > m_limit) throw decode_error{"event extends past the packet content"};
+        if(m_pos > m_limit || bits > m_limit - m_pos)
+            throw decode_error{"event extends past the packet content"};
     }
 
     uint64_t read_bits(uint32_t size)
@@ -408,6 +409,16 @@ private:
         const auto& element = *declared.element;
         align(declared.alignment);
 
+        // A length read from the trace, bounded by what is left of the packet before it is
+        // multiplied or used to allocate: every element takes at least one bit.
+        auto remaining = (m_pos < m_limit) ? m_limit - m_pos : 0;
+        auto min_bits  = (element.kind == type_kind::integer && element.size > 0)
+                             ? uint64_t{element.size}
+                             : uint64_t{1};
+        if(length > remaining / min_bits)
+            throw decode_error{"array '" + name + "' of " + std::to_string(length) +
+                               " elements extends past the packet content"};
+
         auto value = field_value{};
         value.name = name;
         if(element.kind == type_kind::integer && element.size == 8 && element.is_text)
@@ -547,7 +558,10 @@ private:
         auto content_bits = packet_bits;
         if(const auto* v = find_value(values, "packet_size"); v != nullptr) packet_bits = v->u64;
         if(const auto* v = find_value(values, "content_size"); v != nullptr) content_bits = v->u64;
-        if(packet_bits == 0 || content_bits > packet_bits || start + packet_bits > size)
+        // Compared without adding to start, which a corrupt size could wrap; the content must
+        // also hold the headers just decoded.
+        if(packet_bits == 0 || content_bits > packet_bits || packet_bits > size - start ||
+           content_bits < m_dec.position() - start)
             throw decode_error{"packet sizes out of range"};
         m_packet_end  = start + packet_bits;
         m_content_end = start + content_bits;

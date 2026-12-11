@@ -146,6 +146,18 @@ public:
         auto& stack = m_threads[key];
         if(is_enter)
         {
+            // Open calls that span a discard gap may have ended in it; their exits are never
+            // paired across the gap, so they end here, and the new call is not nested in them.
+            if(!stack.empty() && lost_between(key.first, stack.back().start, event.timestamp))
+            {
+                while(!stack.empty())
+                {
+                    ++m_stats->lost_exits;
+                    report(std::move(stack.back()));
+                    stack.pop_back();
+                }
+            }
+
             auto call           = api_call{};
             call.provider       = std::move(provider);
             call.name           = std::move(api);
