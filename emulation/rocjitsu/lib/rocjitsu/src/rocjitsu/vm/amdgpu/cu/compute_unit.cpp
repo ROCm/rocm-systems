@@ -42,6 +42,7 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
@@ -459,20 +460,20 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
       l2_(l2), l1_scalar_(l2),
       l1_vector_(l2, memory ? memory->transaction_policy() : MemoryTransactionPolicy{},
                  host_cpu_flags()),
-      lds_(config.lds_size_kb), scalar_mem_pipeline_(&l1_scalar_),
+      inst_cache_(l2), lds_(config.lds_size_kb), scalar_mem_pipeline_(&l1_scalar_),
       global_mem_pipeline_(&l1_vector_, l2), local_mem_pipeline_() {
   // Admitted built-in architectures always provide a decoder.
   assert(decoder_ && "validated ComputeUnit architecture must provide a decoder");
 
   direct_alu_hints_ = config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
                       config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5;
-  inst_cache_.set_l2(l2_);
 
   // Decoded instructions use heap storage: cache entries and asynchronous
   // work can outlive an issue quantum and move between execution workers.
   // Do not install this decoder's pool on the constructing thread.
 
   wfs_.resize(config.num_wf_slots);
+  shader_engine_scratch_ids_.assign(config.num_wf_slots, kNoShaderEngineScratchId);
   sgpr_file_.init(config.num_wf_slots * config.sgprs_per_wf, config.sgprs_per_wf);
   sgpr_block_owners_.resize(config.num_wf_slots);
   if (std::has_single_bit(config.sgprs_per_wf)) {
@@ -628,6 +629,17 @@ Wavefront *ComputeUnitCore::dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t nu
 size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
                                      uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
                                      uint32_t scratch_wave_limit_per_se) {
+  // Find the shader engine's lowest free scratch IDs before taking this CU's
+  // wave-state lock: the search locks each CU of the engine in turn, and
+  // holding this CU's lock meanwhile would order CU locks against any thread
+  // that holds another. The IDs stay free until the wavefronts take them
+  // below, since only the command processor, one dispatch at a time, takes
+  // IDs; a wavefront halting meanwhile only frees more.
+  const bool engine_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
+  std::vector<uint32_t> engine_scratch_ids;
+  if (engine_ids) {
+    engine_scratch_ids = shader_engine_scratch_ids(scratch_wave_limit_per_se, waves.size()).lowest;
+  }
   std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
   assert(wfs_.size() == config_.num_wf_slots && "wavefront slots not properly initialized");
   // With per-SIMD VGPR files, the SIMDs' use grows with each wave placed here.
@@ -638,13 +650,16 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
   }
   size_t reserved = 0;
   for (Wavefront *&wave : waves) {
+    if (engine_ids && reserved == engine_scratch_ids.size()) {
+      break;
+    }
     uint32_t slot = config_.num_wf_slots;
     if (simd_capacity != 0) {
       // A free slot can sit on a SIMD whose file is full, so take the first
       // eligible free slot whose SIMD's file has room for the wave.
       const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
       for (size_t i = 0; i < slot_limit; ++i) {
-        if (slot_is_free_for(i, scratch_wave_limit_per_se) &&
+        if (slot_is_free_for(i, scratch_wave_limit_per_se, engine_ids) &&
             uint64_t{simd_used[simd_of(i)]} + num_vgprs <= simd_capacity) {
           slot = static_cast<uint32_t>(i);
           break;
@@ -669,12 +684,16 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
       // slot, none of the remaining slots can host this wave.
       if (slot >= config_.num_wf_slots ||
           (scratch_wave_limit_per_se != UINT32_MAX && slot >= scratch_slots_per_cu_) ||
-          uint64_t{scratch_scoreboard_base_} + slot >= scratch_wave_limit_per_se) {
+          (!engine_ids && uint64_t{scratch_scoreboard_base_} + slot >= scratch_wave_limit_per_se)) {
         break;
       }
     }
-    auto *wf =
-        dispatch_wf_at_locked(slot, wg_id, pc, num_sgprs, num_vgprs, wave_size, std::nullopt);
+    std::optional<uint32_t> shader_engine_scratch_id;
+    if (engine_ids) {
+      shader_engine_scratch_id = engine_scratch_ids[reserved];
+    }
+    auto *wf = dispatch_wf_at_locked(slot, wg_id, pc, num_sgprs, num_vgprs, wave_size, std::nullopt,
+                                     shader_engine_scratch_id);
     if (!wf) {
       break;
     }
@@ -687,16 +706,88 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
   return reserved;
 }
 
+std::optional<uint32_t> ComputeUnitCore::shader_engine_scratch_id(uint32_t slot) const {
+  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+  if (slot >= wfs_.size() || !wfs_[slot] || wfs_[slot]->is_halted() ||
+      shader_engine_scratch_ids_[slot] == kNoShaderEngineScratchId) {
+    return std::nullopt;
+  }
+  return shader_engine_scratch_ids_[slot];
+}
+
 size_t ComputeUnitCore::eligible_slot_limit(uint32_t scratch_wave_limit_per_se) const {
   return scratch_wave_limit_per_se == UINT32_MAX
              ? wfs_.size()
              : std::min<size_t>(wfs_.size(), scratch_slots_per_cu_);
 }
 
-bool ComputeUnitCore::slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se) const {
+bool ComputeUnitCore::slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se,
+                                       bool engine_ids) const {
+  // Shader-engine scratch IDs do not depend on the slot; the free IDs are
+  // counted separately (shader_engine_scratch_ids()).
+  if (engine_ids) {
+    return !wfs_[slot] || wfs_[slot]->is_halted();
+  }
   const uint64_t scratch_scoreboard_id = static_cast<uint64_t>(scratch_scoreboard_base_) + slot;
   return scratch_scoreboard_id < scratch_wave_limit_per_se &&
          (!wfs_[slot] || wfs_[slot]->is_halted());
+}
+
+bool ComputeUnitCore::takes_shader_engine_scratch_ids() const {
+  // Without the command processor's CU list, or with a CU of the engine that
+  // keeps fixed IDs, the allocator cannot see every reservation of the
+  // engine: a fixed ID of another CU may equal an ID this CU would take.
+  if (!shares_shader_engine_scratch_ids() || shader_engine_scratch_ == nullptr) {
+    return false;
+  }
+  return std::ranges::all_of(
+      shader_engine_scratch_->compute_units(), [&](const ComputeUnitCore *cu) {
+        return cu->shader_engine_id_ != shader_engine_id_ || cu->shares_shader_engine_scratch_ids();
+      });
+}
+
+std::vector<uint32_t> ComputeUnitCore::held_shader_engine_scratch_ids(uint32_t bound) const {
+  assert(shader_engine_scratch_ != nullptr && "shader-engine scratch IDs need the engine's CUs");
+  std::vector<uint32_t> held;
+  for (const ComputeUnitCore *cu : shader_engine_scratch_->compute_units()) {
+    if (cu->shader_engine_id_ != shader_engine_id_) {
+      continue;
+    }
+    std::lock_guard<std::recursive_mutex> wave_state_lock(cu->wave_state_mutex_);
+    for (size_t slot = 0; slot < cu->wfs_.size(); ++slot) {
+      const uint32_t id = cu->shader_engine_scratch_ids_[slot];
+      if (id < bound && cu->wfs_[slot] && !cu->wfs_[slot]->is_halted()) {
+        held.push_back(id);
+      }
+    }
+  }
+  std::ranges::sort(held);
+  assert(std::ranges::adjacent_find(held) == held.end() &&
+         "two live wavefronts hold one shader-engine scratch ID");
+  held.erase(std::ranges::unique(held).begin(), held.end());
+  return held;
+}
+
+ComputeUnitCore::ShaderEngineScratchIds
+ComputeUnitCore::shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se,
+                                           size_t lowest_count) const {
+  // The CP checks every scoreboard ID against its scratch waves per shader
+  // engine, the extent of the fixed ranges, as well as against the limit.
+  const uint32_t bound =
+      std::min(scratch_wave_limit_per_se, shader_engine_scratch_->waves_per_se());
+  // Each held ID is counted once, so the free count cannot wrap below zero.
+  const std::vector<uint32_t> held = held_shader_engine_scratch_ids(bound);
+  ShaderEngineScratchIds ids{static_cast<uint32_t>(bound - held.size()), {}};
+  ids.lowest.reserve(std::min<size_t>(lowest_count, ids.free));
+  auto next_held = held.begin();
+  for (uint32_t id = 0; id < bound && ids.lowest.size() < lowest_count; ++id) {
+    if (next_held != held.end() && *next_held == id) {
+      ++next_held;
+      continue;
+    }
+    ids.lowest.push_back(id);
+  }
+  return ids;
 }
 
 uint32_t ComputeUnitCore::simd_of(size_t slot) const {
@@ -725,15 +816,32 @@ Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint6
 Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
                                            uint32_t num_sgprs, uint32_t num_vgprs,
                                            uint32_t wave_size,
-                                           std::optional<uint32_t> register_block) {
+                                           std::optional<uint32_t> register_block,
+                                           std::optional<uint32_t> shader_engine_scratch_id) {
+  // A restored ID must be one this CU could have taken, and no live wavefront
+  // of the engine may hold it, or two waves would share a slice of scratch.
+  // Check before taking this CU's wave-state lock, as dispatch_wfs() does.
+  if (shader_engine_scratch_id) {
+    if (!takes_shader_engine_scratch_ids()) {
+      return nullptr;
+    }
+    const uint32_t bound = shader_engine_scratch_->waves_per_se();
+    if (*shader_engine_scratch_id >= bound ||
+        std::ranges::binary_search(held_shader_engine_scratch_ids(bound),
+                                   *shader_engine_scratch_id)) {
+      return nullptr;
+    }
+  }
   std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-  return dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block);
+  return dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block,
+                               shader_engine_scratch_id);
 }
 
-Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
-                                                  uint32_t num_sgprs, uint32_t num_vgprs,
-                                                  uint32_t wave_size,
-                                                  std::optional<uint32_t> register_block) {
+Wavefront *
+ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
+                                       uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
+                                       std::optional<uint32_t> register_block,
+                                       std::optional<uint32_t> shader_engine_scratch_id) {
   assert(wfs_.size() == config_.num_wf_slots && "wavefront slots not properly initialized");
   if (wf_id >= config_.num_wf_slots || (wfs_[wf_id] && !wfs_[wf_id]->is_halted())) {
     return nullptr;
@@ -796,7 +904,9 @@ Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id
   }
   wf->m0_ = 0;
   wf->set_shader_engine_id(shader_engine_id_);
-  wf->set_scratch_scoreboard_id(scratch_scoreboard_base_ + wf_id);
+  wf->set_scratch_scoreboard_id(
+      shader_engine_scratch_id.value_or(scratch_scoreboard_base_ + wf_id));
+  shader_engine_scratch_ids_[wf_id] = shader_engine_scratch_id.value_or(kNoShaderEngineScratchId);
   // Standalone dispatch supplies export storage and pre-populated GFX11 pixel
   // parameters. A graphics frontend may withhold either grant after dispatch.
   const bool gfx11 = arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5;
@@ -1491,6 +1601,13 @@ void ComputeUnitCore::finish_barrier_round(BarrierCounter &barrier, uint32_t dis
   BarrierCompletion completion =
       complete_barrier(dispatch_id, wg_id, completion_bit, round.generation, named_barrier_id);
   notify_barrier_complete(*plugin_group_, completion, round);
+  notify_barrier_released(completion.woken);
+}
+
+void ComputeUnitCore::notify_barrier_released(std::span<Wavefront *> woken) const {
+  if (on_barrier_resolved_ && !woken.empty()) {
+    on_barrier_resolved_(woken);
+  }
 }
 
 uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id) const {
@@ -1728,7 +1845,8 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
 
 bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
                                            uint32_t scratch_wave_limit_per_se,
-                                           uint32_t vgprs_per_wf) const {
+                                           uint32_t vgprs_per_wf,
+                                           uint32_t pending_shader_engine_scratch_waves) const {
   // Reject exhausted register allocations before scanning the wave slots.
   // Check SGPR register blocks.
   uint32_t free_sgpr = sgpr_file_.free_block_count();
@@ -1754,6 +1872,7 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
   // so a slot passed over stays unusable for the rest.
   const uint32_t simd_capacity = simd_vgpr_capacity();
   const bool place_by_simd = simd_capacity != 0 && vgprs_per_wf != 0 && num_wfs != 0;
+  const bool engine_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
   uint32_t free_slots = 0;
   if (!place_by_simd && scratch_wave_limit_per_se == UINT32_MAX &&
       uint64_t{scratch_scoreboard_base_} + wfs_.size() <= UINT32_MAX) {
@@ -1769,7 +1888,7 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
     }
     const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
     for (size_t slot = 0; slot < slot_limit && free_slots < num_wfs; ++slot) {
-      if (!slot_is_free_for(slot, scratch_wave_limit_per_se)) {
+      if (!slot_is_free_for(slot, scratch_wave_limit_per_se, engine_ids)) {
         continue;
       }
       if (place_by_simd) {
@@ -1786,6 +1905,15 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
     util::Logger::vm("CU ", this->name(), " can_accept_wg: REJECT free_slots=", free_slots,
                      " < num_wfs=", num_wfs, place_by_simd ? " (per-SIMD VGPR files)" : "");
     return false;
+  }
+  if (engine_ids) {
+    // Wavefronts planned on the engine's other CUs take free IDs first.
+    const uint32_t free_ids = shader_engine_scratch_ids(scratch_wave_limit_per_se).free;
+    if (free_ids < uint64_t{num_wfs} + pending_shader_engine_scratch_waves) {
+      util::Logger::vm("CU ", this->name(), " can_accept_wg: REJECT free_scratch_ids=", free_ids,
+                       " < num_wfs=", num_wfs, " + pending=", pending_shader_engine_scratch_waves);
+      return false;
+    }
   }
 
   if (lds_bytes > 0) {
@@ -2040,6 +2168,8 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   }
   const bool observe_routed_access =
       observes_memory_routing_ && plugin_group_->observes_memory_routing(wf);
+  // The plugins and the CU's routed-memory listener share one observation.
+  const bool build_routed_observation = observe_routed_access || routed_memory_listener_ != nullptr;
   const uint8_t decoded_route_tag = inst->data()->tag();
   bool normalized_to_local = false;
   uint64_t flat_local_lane_mask = 0;
@@ -2086,7 +2216,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       d.flat_local_allocation_end = d.lds_allocation->end;
     }
     if (flat_shared_lane_mask != 0) {
-      if (observe_routed_access) {
+      if (build_routed_observation) {
         std::ranges::copy_n(d.per_lane_addr.begin(), wf_size, pre_routing_address_storage.begin());
         pre_routing_addresses = {pre_routing_address_storage.data(), wf_size};
       }
@@ -2169,10 +2299,11 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
 
   const uint8_t route_tag = inst->data()->tag();
   if (route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Rdna2 &&
-      (deferred_gds_sources || observe_routed_access) &&
+      (deferred_gds_sources || build_routed_observation) &&
       (wf.mode_raw() & Wavefront::kRdna2MemoryViolationEnable)) {
     auto &data = *inst->data_as<VectorMemState>();
-    if (data.gds_m0) {
+    // An ordered count's M0 holds the logical wave ID, not a GDS allocation.
+    if (data.gds_m0 && !data.ordered_count) {
       // GDS receives every source on the export bus before it can report an address
       // error. No wave instruction can intervene before this synchronous response.
       LocalMemPipeline::capture_gds_violations(data, wf);
@@ -2186,10 +2317,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   }
   // After the aperture rewrite, before the pipeline takes the instruction:
   // this is the one point at which the space, the counter, and the addresses
-  // are all the ones the memory system is about to use. Gated on a plugin that
-  // wants it rather than on any plugin at all, because building the
-  // observation is real work on the per-instruction path and most plugins have
-  // no use for it.
+  // are all the ones the memory system is about to use. Built only for the
+  // listener or a plugin that wants it rather than for any plugin at all,
+  // because building the observation is real work on the per-instruction path
+  // and most plugins have no use for it.
   if (route_tag == LOCAL_MEM && !normalized_to_local) {
     auto &data = *inst->data_as<VectorMemState>();
     if (native_ds_atomic_misaligned(data, arch(),
@@ -2197,9 +2328,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       data.ds_memviol = true;
     }
   }
-  if (observe_routed_access) {
+  if (build_routed_observation) {
     report_routed_access(*inst, wf, route_tag, decoded_route_tag, normalized_to_local,
-                         pre_routing_addresses, flat_local_lane_mask, flat_dds_lane_mask);
+                         pre_routing_addresses, flat_local_lane_mask, flat_dds_lane_mask,
+                         observe_routed_access);
   }
   if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
@@ -2915,7 +3047,7 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
                                            bool normalized_to_local,
                                            std::span<const uint64_t> pre_routing_addresses,
                                            uint64_t flat_local_lane_mask,
-                                           uint64_t flat_dds_lane_mask) {
+                                           uint64_t flat_dds_lane_mask, bool notify_plugins) {
   std::vector<ImageSampleFootprint> image_footprints;
   std::array<uint64_t, 16> scalar_element_masks;
   MemoryAccessObservation access;
@@ -3074,7 +3206,14 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     break;
   }
 
-  plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, wf);
+  if (notify_plugins) {
+    plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, wf);
+  }
+  // The listener hears only of an access a pipeline is about to take.
+  if (routed_memory_listener_ && access.route != MemoryRoute::UNKNOWN &&
+      !wf.instruction_execution_failed()) {
+    routed_memory_listener_->memory_routed(access, inst, wf);
+  }
 }
 
 void ComputeUnitCore::update_wf_states() {
@@ -3169,6 +3308,7 @@ void ComputeUnitCore::update_waiting_wfs() {
       bwf->set_state(WfState::RUNNING);
       bwf->set_ready_cycle(cycle_counter_);
     }
+    notify_barrier_released(completion.woken);
   }
 }
 
@@ -3519,13 +3659,8 @@ template <bool EnableAsync, bool RetainedSync>
       }
     }
   }
-  // GFX10 MIMG has a two-bit NSA count at bits 2:1. Only NSA=3 needs
-  // a fifth word; shorter instructions must not fetch beyond the normal window.
-  constexpr uint32_t kMimgEncodingAndNsaMask = 0xfc000006u;
-  constexpr uint32_t kMimgWithThreeNsaWords = 0xf0000006u;
   if (fetch_outcome == VmAccessOutcome::Complete &&
-      (arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2) &&
-      (words[0] & kMimgEncodingAndNsaMask) == kMimgWithThreeNsaWords) {
+      instruction_fetch_bytes(arch(), words[0]) > kFirstFetchBytes) {
     fetch_outcome = fetch(fetch_pc + kFirstFetchBytes, &words.back(), sizeof(words.back()));
   }
 
@@ -3583,6 +3718,9 @@ template <bool EnableAsync, bool RetainedSync>
       active->clear_pending_alu_causes();
       active->clear_setreg_vgpr_msb_hazard();
       record_gws_instruction_progress(vmid);
+      if (active->recording_issue()) {
+        active->record_issued_encoding(active->pc, std::span(words).first(1));
+      }
       active->pc += sizeof(words[0]);
       return IssueOutcome::Issued;
     }
@@ -3616,6 +3754,12 @@ template <bool EnableAsync, bool RetainedSync>
   }
   Instruction *const inst = decoded.value().get();
   const uint64_t instruction_pc = active->pc;
+  if (active->recording_issue()) {
+    static_assert(DecodedInstructionCache::kNumWords <= Wavefront::kMaxIssuedEncodingWords);
+    active->record_issued_encoding(
+        instruction_pc,
+        std::span(words).first(static_cast<size_t>(inst->size()) / sizeof(words[0])));
+  }
   // Avoid building a closure of references to the decode key on every issue.
   const auto finish_issue = [&](IssueOutcome outcome) __attribute__((always_inline)) {
     if (reuse_decoded) {
@@ -4114,8 +4258,29 @@ template <bool EnableAsync, bool RetainedSync>
       handle_memory_access_failure(*active, tensor_outcome, issue_pc);
       return IssueOutcome::Issued;
     }
+    // The transfer charged and released TENSORCNT itself, outside the
+    // pipeline that records charges; record it as the pipeline would. A
+    // deferred transfer's charge was recorded when it was deferred.
+    active->record_issue_charge(WaitCounterType::TENSORCNT);
     active->pc += inst_size;
     return IssueOutcome::Issued;
+  }
+  // Only a memory op reaches a memory pipeline, which records what it
+  // charges. Any other instruction that counts, such as s_sendmsg_rtn_b32 or
+  // ds_bpermute_b32, completes as it executes; record what it counts in
+  // hardware, as a clocked driver reserved it. On RDNA4 a single-wave
+  // workgroup has no barrier to signal, and s_barrier_signal_isfirst is a
+  // no-op that counts nothing.
+  const bool signal_no_op = config_.arch == rocjitsu::IsaFamily::Rdna4 &&
+                            inst->amdgpu_operation() == Operation::S_BARRIER_SIGNAL_ISFIRST &&
+                            !active->cu().in_multiwave_workgroup();
+  if (active->recording_issue() && !inst->is_memory_op() && inst->is_memory_wait_producer() &&
+      !signal_no_op) {
+    const MemoryPipeline::WaitCounterTokens counters =
+        InstructionTiming::issue_counters(*inst, config_.arch);
+    for (uint8_t i = 0; i < counters.size; ++i) {
+      active->record_issue_charge(counters.types[i]);
+    }
   }
 
   // Ordinary non-memory instructions have no memory probe or fault to
@@ -4633,6 +4798,36 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
 
 bool ComputeUnitCore::step() { return step_impl<false>(); }
 
+MemoryPipeline::WaitCounterTokens ComputeUnitCore::issue_charges(uint32_t slot) const {
+  MemoryPipeline::WaitCounterTokens tokens;
+  if (slot >= wfs_.size() || !wfs_[slot]) {
+    return tokens;
+  }
+  // The record holds no more than the tokens do; see MemoryPipeline.
+  const std::span<const WaitCounterType> charges = wfs_[slot]->issue_charges();
+  std::ranges::copy(charges, tokens.types.begin());
+  tokens.size = static_cast<uint8_t>(charges.size());
+  return tokens;
+}
+
+ComputeUnitCore::IssuedInstruction ComputeUnitCore::issued_instruction(uint32_t slot) const {
+  if (slot >= wfs_.size() || !wfs_[slot]) {
+    return {};
+  }
+  return {.pc = wfs_[slot]->issued_pc(), .encoding = wfs_[slot]->issued_encoding()};
+}
+
+uint32_t ComputeUnitCore::instruction_fetch_bytes(rocjitsu::IsaFamily arch, uint32_t first_word) {
+  // GFX10 MIMG has a two-bit NSA count at bits 2:1. Only NSA=3 needs a fifth
+  // word; shorter instructions must not fetch beyond the normal window.
+  constexpr uint32_t kMimgEncodingAndNsaMask = 0xfc000006u;
+  constexpr uint32_t kMimgWithThreeNsaWords = 0xf0000006u;
+  const bool fifth_word =
+      (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2) &&
+      (first_word & kMimgEncodingAndNsaMask) == kMimgWithThreeNsaWords;
+  return InstructionCache::kFetchBytes + (fifth_word ? sizeof(uint32_t) : 0);
+}
+
 uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   assert(wfs_.size() <= 64 && "issue-cycle slot masks cover at most 64 wave slots");
   // The ownership a driver can lose without noticing: CommandProcessor's
@@ -4643,10 +4838,22 @@ uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   assert(!dispatch_worker_owned_ &&
          "a clocked driver needs a single CP dispatch thread, or the pool runs this CU");
   const InstructionFetchScope fetch_scope(*this);
+  // Only the selected waves record what they issue, and only for this cycle,
+  // so functional execution copies nothing into the record.
+  const auto for_each_selected_wave = [&](auto &&apply) {
+    for (uint64_t pending = selected_slots; pending != 0; pending &= pending - 1) {
+      const auto slot = static_cast<size_t>(std::countr_zero(pending));
+      if (slot < wfs_.size() && wfs_[slot]) {
+        apply(*wfs_[slot]);
+      }
+    }
+  };
+  for_each_selected_wave([](Wavefront &wf) { wf.begin_issue_record(); });
   // The clocked driver times each instruction itself, so it takes the
   // ordinary issue path rather than the batched asynchronous MMA window.
   uint64_t issued = 0;
   (void)step_impl<false>(nullptr, 0, false, selected_slots, &issued);
+  for_each_selected_wave([](Wavefront &wf) { wf.end_issue_record(); });
   return issued;
 }
 

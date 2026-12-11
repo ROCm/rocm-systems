@@ -7073,6 +7073,28 @@ TEST(MemoryWaitFootprintTest, Fp16ComparisonsTrackOnlyTheSelectedGfx10Bytes) {
   }
 }
 
+// Compact F16 DWORD consumes its low half unless the SDWA sign modifier
+// opens the full word. Byte and word selectors keep their physical position.
+TEST(MemoryWaitFootprintTest, Gfx10SdwaFloatCompareWaitsMatchSelectedBytes) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0x7d942af9, 0x06060014}, // F16 CMP EQ, DWORD/DWORD
+      {0x7d942af9, 0x06160014}, // DWORD/DWORD, NEG A
+      {0x7d942af9, 0x26060014}, // DWORD/DWORD, ABS B
+      {0x7db42af9, 0x04050014}, // F16 CMPX EQ, high A, low B
+      {0x7c042af9, 0x01000014}, // F32 CMP EQ, BYTE_0/BYTE_1
+      {0x7d902af9, 0x24150014}, // F16 CMP F, NEG high A, ABS low B
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned wave : {32u, 64u}) {
+      for (const auto &encoding : cases) {
+        SCOPED_TRACE(testing::Message()
+                     << arch << " W" << wave << " extension=" << std::hex << encoding[1]);
+        check_vector_footprints(arch, wave, 32, {encoding});
+      }
+    }
+  }
+}
+
 TEST(MemoryWaitFootprintTest, MullitDppReadsOriginalBCAndRoutedA) {
   const std::vector<std::vector<uint32_t>> cases{
       {0xd618841e, 0x845a2aea, 0xde54c114}, // DPP8 CLAMP with B/C VGPRs.
@@ -7273,7 +7295,33 @@ TEST_F(MemoryWaitScoreboardTest, Gfx10DppDropsSuppressedDestinationHazard) {
   }
 }
 
-// Keep DOT4 source observations and memory-wait preflight consistent under DPP masks.
+// Hardware-encoded DPP8/16 witnesses. The observer and the pending-byte
+// scoreboard must agree on routed A, lane-local B/C and preserved destination bytes.
+TEST(MemoryWaitFootprintTest, RoutedFREXPSelectionAndRounding) {
+  for (unsigned width : {32u, 64u}) {
+    for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+      check_vector_footprints(arch, width, 52,
+                              {
+                                  {0x7e64b8fa, 0xff011128}, // CEIL_F16 ROW_SHR:1, FI=0, BC=0
+                                  {0x1e6452fa, 0xff051128}, // MIN_F32 ROW_SHR:1, FI=1
+                              });
+    }
+    check_vector_footprints(
+        rocjitsu::IsaFamily::Rdna3, width, 52,
+        {
+            {0xd5db4832, 0x000000e9, 0xde54c128}, // FLOOR_F16 high halves, DPP8
+            {0xd5c00132, 0x200000fa, 0xff051128}, // FREXP_MANT_F32 -abs(A), FI
+            {0xd64c5832, 0x04aa52fa, 0x2f051128}, // MAX3_F16, high A/B/D, row mask 2
+        });
+    check_vector_footprints(
+        rocjitsu::IsaFamily::Rdna4, width, 52,
+        {
+            {0xd7660132, 0x600252fa, 0xff051128}, // MAXIMUM_F32 signed operands
+            {0xd62f5832, 0x04aa52e9, 0xde54c128}, // MINIMUM3_F16 high halves, DPP8
+        });
+  }
+}
+
 TEST(MemoryWaitFootprintTest, CubeDppReadsRoutedXAndParticipatingYZ) {
   // v_cubeid_f32_e64_dpp v4, v0, v1, v2 row_shr:1 fi:1
   const std::vector<std::vector<uint32_t>> words{
@@ -7288,6 +7336,7 @@ TEST(MemoryWaitFootprintTest, CubeDppReadsRoutedXAndParticipatingYZ) {
   }
 }
 
+// Keep DOT4 source observations and memory-wait preflight consistent under DPP masks.
 TEST(MemoryWaitFootprintTest, Dot4DppFiltersSourceHazards) {
   rdna4::Vop3pVopDpp16MachineInst raw{};
   raw.encoding = 0xcc;

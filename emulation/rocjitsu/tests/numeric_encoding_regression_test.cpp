@@ -1123,8 +1123,11 @@ TEST_P(OlderHalfFma, FusedFormsGuestRoundingAndHalfWrites) {
     forms.push_back(vop3_form(494, false, true)); // FMA_LEGACY_F16
     if (arch == rocjitsu::IsaFamily::Cdna1) {
       forms.push_back(vop3_form(291, true, true)); // Fused MAC_F16 VOP3, unlike gfx90a.
-      forms.push_back(
-          {{(35U << 25) | (4U << 17) | (1U << 9) | 256U, 0}, 0x3c00, 0xdead0001}); // MAC_F16 VOP2
+      // MI100 clears VDST[31:16] for v_mac_f16_e32 as for the VOP3 form.
+      forms.push_back({{(35U << 25) | (4U << 17) | (1U << 9) | 256U, 0},
+                       0x3c00,
+                       0xdead0001,
+                       true}); // MAC_F16 VOP2
     }
   } else {
     forms.push_back(vop3_form(310, true, false)); // FMAC_F16 VOP3
@@ -1599,10 +1602,9 @@ TEST_P(OlderHalfSelection, QualificationAndInactiveExec) {
         put(4, 0xdeadbeef);
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
-        const bool rejected =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                           semantics == ArithmeticSemantics::BitExactStrict));
+        const bool rejected = exec_mask && cdna &&
+                              (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                               semantics == ArithmeticSemantics::BitExactStrict);
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), rejected);
         EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !rejected && !suppressed ? (cdna ? 0x3c00U : 0xdead3c00U)

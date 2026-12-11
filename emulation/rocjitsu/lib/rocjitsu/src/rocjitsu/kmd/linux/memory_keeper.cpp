@@ -11,6 +11,7 @@
 
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <poll.h>
@@ -51,17 +52,16 @@ struct Channel {
   LIST_ENTRY(Channel) links;
 };
 
+// The keeper runs after exec with its own allocator. Pack these small
+// records into heap pages, retaining zero-filled storage for wire data.
 template <typename T> T *allocate_record() {
-  auto result = host_call(libc_passthrough().mmap, ::mmap, nullptr, sizeof(T),
-                          PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (result == MAP_FAILED) {
-    return nullptr;
-  }
-  return new (reinterpret_cast<void *>(result)) T{};
+  void *storage = std::calloc(1, sizeof(T));
+  return storage ? new (storage) T{} : nullptr;
 }
 
 template <typename T> void free_record(T *record) {
-  host_call(libc_passthrough().munmap, ::munmap, record, sizeof(T));
+  record->~T();
+  std::free(record);
 }
 
 void release_region(Region *region) {

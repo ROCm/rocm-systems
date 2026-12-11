@@ -3530,6 +3530,12 @@ Input parameters:
 
 Output: Temperature as integer in millidegrees Celsius
 
+Note: Setting the environment variable `RSMI_DISABLE_REVISIONED_BOARD_TEMPS=1` makes GPU
+board and baseboard sensor types on tables that use the newer sensor layout, and
+`GPUBOARD_VDDIO_HBM_B`/`D` on tables of the older layout, raise `AMDSMI_STATUS_NOT_SUPPORTED`.
+The newer layout renumbers sensor IDs, so falling back to the older map would mislabel readings;
+`VDDIO_HBM_B`/`D` are exposed only via the revisioned support.
+
 Exceptions that can be thrown by `amdsmi_get_temp_metric` function:
 
 * `AmdSmiLibraryException`

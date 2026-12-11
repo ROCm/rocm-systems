@@ -40,9 +40,11 @@
 #include <charconv>
 #include <cstdlib>
 #include <limits>
-#include <regex>
+#include <locale>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -264,18 +266,21 @@ uint32_t default_vgprs_per_wf(rocjitsu::IsaFamily arch) {
   return 256;
 }
 
+// Link expressions and range names are borrowed from the FlatBuffer during expansion.
+using LinkVariables = std::unordered_map<std::string_view, int32_t>;
+
 enum class TokType { NUMBER, IDENT, OP2, OP1, LPAREN, RPAREN, END_TOK };
 
 struct Tok {
   TokType type;
   int32_t num = 0;
-  std::string str;
+  std::string_view str;
   char ch = '\0';
 };
 
 class Lexer {
 public:
-  explicit Lexer(const std::string &e) : e_(e) {}
+  explicit Lexer(std::string_view e) : e_(e) {}
 
   util::FailureOr<Tok> next(util::DiagnosticEmitter emit_error) {
     skip();
@@ -292,7 +297,7 @@ public:
       return Tok{TokType::RPAREN, 0, "", ')'};
     }
     if (pos_ + 1 < e_.size()) {
-      std::string s2 = e_.substr(pos_, 2);
+      std::string_view s2 = e_.substr(pos_, 2);
       if (s2 == "==" || s2 == "!=" || s2 == "<=" || s2 == ">=" || s2 == "&&" || s2 == "||") {
         pos_ += 2;
         return Tok{TokType::OP2, 0, s2, '\0'};
@@ -314,12 +319,12 @@ public:
       return Tok{TokType::NUMBER, v, "", '\0'};
     }
     if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
-      std::string id;
+      const size_t start = pos_;
       while (pos_ < e_.size() &&
              (std::isalnum(static_cast<unsigned char>(e_[pos_])) || e_[pos_] == '_')) {
-        id += e_[pos_++];
+        ++pos_;
       }
-      return Tok{TokType::IDENT, 0, id, '\0'};
+      return Tok{TokType::IDENT, 0, e_.substr(start, pos_ - start), '\0'};
     }
     return emit_error.emit() << "Bad char in expr: '" << c << "'";
   }
@@ -330,18 +335,21 @@ private:
       ++pos_;
     }
   }
-  std::string e_;
+  std::string_view e_;
   size_t pos_ = 0;
 };
 
 class Parser {
 public:
-  Parser(const std::string &e, const std::unordered_map<std::string, int32_t> &v,
-         util::DiagnosticEmitter emit_error)
+  Parser(std::string_view e, const LinkVariables &v, util::DiagnosticEmitter emit_error)
       : lex_(e), vars_(v), e_(e), emit_error_(emit_error) {}
   util::FailureOr<int32_t> run() {
     if (adv().failed()) {
       return util::Result::failure();
+    }
+    // A bracketed range variable needs only one lookup.
+    if (cur_.type == TokType::IDENT && cur_.str.size() == e_.size()) {
+      return p_atom();
     }
     auto r = p_or();
     if (r.failed()) {
@@ -363,7 +371,7 @@ private:
     return util::Result::success();
   }
   bool is1(char c) { return cur_.type == TokType::OP1 && cur_.ch == c; }
-  bool is2(const std::string &s) { return cur_.type == TokType::OP2 && cur_.str == s; }
+  bool is2(std::string_view s) { return cur_.type == TokType::OP2 && cur_.str == s; }
 
   util::FailureOr<int32_t> p_or() {
     auto l = p_and();
@@ -551,21 +559,19 @@ private:
   }
 
   Lexer lex_;
-  const std::unordered_map<std::string, int32_t> &vars_;
-  std::string e_;
+  const LinkVariables &vars_;
+  std::string_view e_;
   util::DiagnosticEmitter emit_error_;
   Tok cur_;
 };
 
-util::FailureOr<int32_t> eval_expr(const std::string &expr,
-                                   const std::unordered_map<std::string, int32_t> &vars,
+util::FailureOr<int32_t> eval_expr(std::string_view expr, const LinkVariables &vars,
                                    util::DiagnosticEmitter emit_error) {
   Parser p(expr, vars, emit_error);
   return p.run();
 }
 
-util::FailureOr<bool> eval_where(const std::string &w,
-                                 const std::unordered_map<std::string, int32_t> &vars,
+util::FailureOr<bool> eval_where(std::string_view w, const LinkVariables &vars,
                                  util::DiagnosticEmitter emit_error) {
   if (w.empty()) {
     return true;
@@ -577,67 +583,102 @@ util::FailureOr<bool> eval_where(const std::string &w,
   return value.value() != 0;
 }
 
-util::FailureOr<std::string> subst_vars(const std::string &pat,
-                                        const std::unordered_map<std::string, int32_t> &v,
+util::FailureOr<std::string> subst_vars(std::string_view pat, const LinkVariables &v,
                                         util::DiagnosticEmitter emit_error) {
   std::string r;
-  size_t i = 0;
-  while (i < pat.size()) {
-    if (pat[i] == '[') {
-      auto j = pat.find(']', i);
-      if (j == std::string::npos) {
-        return emit_error.emit() << "Unmatched '[' in: " << pat;
-      }
-      auto e = pat.substr(i + 1, j - i - 1);
-      if (e.find(':') != std::string::npos) {
-        r += pat.substr(i, j - i + 1);
-      } else {
-        auto value = eval_expr(e, v, emit_error);
-        if (value.failed()) {
-          return util::Result::failure();
-        }
-        r += std::to_string(value.value());
-      }
-      i = j + 1;
-    } else {
-      r += pat[i++];
+  size_t pos = 0;
+  while (pos < pat.size()) {
+    const size_t open = pat.find('[', pos);
+    if (open == std::string_view::npos) {
+      r += pat.substr(pos);
+      break;
     }
+    r += pat.substr(pos, open - pos);
+    const size_t close = pat.find(']', open + 1);
+    if (close == std::string_view::npos) {
+      return emit_error.emit() << "Unmatched '[' in: " << pat;
+    }
+    const auto expr = pat.substr(open + 1, close - open - 1);
+    if (expr.find(':') != std::string_view::npos) {
+      r += pat.substr(open, close - open + 1);
+    } else {
+      auto value = eval_expr(expr, v, emit_error);
+      if (value.failed()) {
+        return util::Result::failure();
+      }
+      r += std::to_string(value.value());
+    }
+    pos = close + 1;
   }
   return r;
 }
 
-util::FailureOr<std::vector<std::string>> expand_range(const std::string &pat,
-                                                       util::DiagnosticEmitter emit_error) {
-  static const std::regex re(R"(^(\w*)\[(\d+):(\d+)\](.*)$)");
-  std::smatch m;
-  if (!std::regex_match(pat, m, re)) {
-    return std::vector<std::string>{pat};
+// Borrow the unexpanded name while counting component copies or constructing
+// children. A literal name has no numeric part and contributes one copy.
+struct ComponentNames {
+  std::string_view prefix;
+  std::string_view suffix;
+  std::optional<uint32_t> first;
+  uint32_t count;
+
+  std::string name(uint32_t index) const {
+    std::string result(prefix);
+    if (first) {
+      result += std::to_string(*first + index);
+      result += suffix;
+    }
+    return result;
   }
-  auto pfx = m[1].str();
+};
+
+util::FailureOr<ComponentNames> parse_component_names(std::string_view pat,
+                                                      util::DiagnosticEmitter emit_error) {
+  // Keep the original ECMAScript grammar, including locale character classes
+  // and a single-line suffix. Nonmatching names are literal.
+  static const std::locale locale;
+  ComponentNames literal{pat, {}, {}, 1};
+  const auto open = pat.find('[');
+  if (open == pat.npos) {
+    return literal;
+  }
+  const auto prefix = pat.substr(0, open);
+  const auto &ctype = std::use_facet<std::ctype<char>>(locale);
+  if (!std::ranges::all_of(
+          prefix, [&](char c) { return c == '_' || ctype.is(std::ctype_base::alnum, c); })) {
+    return literal;
+  }
+  const char *end = pat.data() + pat.size();
+  const char *first = pat.data() + open + 1;
+  const char *colon = ctype.scan_not(std::ctype_base::digit, first, end);
+  if (colon == first || colon == end || *colon != ':') {
+    return literal;
+  }
+  const char *last = colon + 1;
+  const char *close = ctype.scan_not(std::ctype_base::digit, last, end);
+  if (close == last || close == end || *close != ']') {
+    return literal;
+  }
+  const std::string_view suffix(close + 1, end);
+  if (suffix.find_first_of("\r\n") != suffix.npos) {
+    return literal;
+  }
   unsigned long parsed_start = 0, parsed_end = 0;
-  auto s_text = m[2].str(), e_text = m[3].str();
-  if (std::from_chars(s_text.data(), s_text.data() + s_text.size(), parsed_start).ec !=
-          std::errc{} ||
-      std::from_chars(e_text.data(), e_text.data() + e_text.size(), parsed_end).ec != std::errc{}) {
+  if (std::from_chars(first, colon, parsed_start).ec != std::errc{} ||
+      std::from_chars(last, close, parsed_end).ec != std::errc{}) {
     return emit_error.emit() << "Range bound out of unsigned long range in: " << pat;
   }
   // Preserve the old stoul-to-uint32_t narrowing behavior for component ranges.
   auto range_start = static_cast<uint32_t>(parsed_start);
   auto range_end = static_cast<uint32_t>(parsed_end);
-  auto sfx = m[4].str();
-  std::vector<std::string> out;
-  for (uint32_t i = range_start; i < range_end; ++i) {
-    out.push_back(pfx + std::to_string(i) + sfx);
-  }
-  return out;
+  return ComponentNames{prefix, suffix, range_start,
+                        range_end > range_start ? range_end - range_start : 0};
 }
 
-util::Result
-iterate_for(const flatbuffers::Vector<flatbuffers::Offset<fb::ForRange>> *ranges,
-            const std::string &where, util::DiagnosticEmitter emit_error,
-            std::function<util::Result(const std::unordered_map<std::string, int32_t> &)> fn) {
+util::Result iterate_for(const flatbuffers::Vector<flatbuffers::Offset<fb::ForRange>> *ranges,
+                         std::string_view where, util::DiagnosticEmitter emit_error,
+                         std::function<util::Result(const LinkVariables &)> fn) {
   if (!ranges || ranges->size() == 0) {
-    std::unordered_map<std::string, int32_t> empty;
+    LinkVariables empty;
     auto condition = eval_where(where, empty, emit_error);
     if (condition.failed()) {
       return util::Result::failure();
@@ -648,15 +689,15 @@ iterate_for(const flatbuffers::Vector<flatbuffers::Offset<fb::ForRange>> *ranges
     return util::Result::success();
   }
   struct R {
-    std::string name;
+    std::string_view name;
     uint32_t lo, hi;
   };
   std::vector<R> rv;
   for (auto *fr : *ranges) {
-    rv.push_back({fr->var_name() ? fr->var_name()->str() : "", fr->start(), fr->end()});
+    rv.push_back({fr->var_name() ? fr->var_name()->string_view() : "", fr->start(), fr->end()});
   }
 
-  std::unordered_map<std::string, int32_t> vars;
+  LinkVariables vars;
   std::function<util::Result(size_t)> go = [&](size_t d) -> util::Result {
     if (d == rv.size()) {
       auto condition = eval_where(where, vars, emit_error);
@@ -680,40 +721,36 @@ iterate_for(const flatbuffers::Vector<flatbuffers::Offset<fb::ForRange>> *ranges
   return go(0);
 }
 
-util::FailureOr<std::vector<simdojo::LinkSpec>> expand_link(const fb::LinkDef *ld,
-                                                            util::DiagnosticEmitter emit_error) {
-  std::vector<simdojo::LinkSpec> out;
+util::Result expand_link(const fb::LinkDef *ld, std::vector<simdojo::LinkSpec> &out,
+                         util::DiagnosticEmitter emit_error) {
   auto lat = ld->latency();
   auto wt = ld->weight();
   if (ld->pattern() && ld->pattern()->size() > 0) {
-    auto p = ld->pattern()->str();
+    auto p = ld->pattern()->string_view();
     auto ar = p.find(" -> ");
-    if (ar == std::string::npos) {
+    if (ar == std::string_view::npos) {
       return emit_error.emit() << "Link pattern missing ' -> ': " << p;
     }
     auto sp = p.substr(0, ar), dp = p.substr(ar + 4);
-    std::string we = (ld->where_expr() && ld->where_expr()->size()) ? ld->where_expr()->str() : "";
-    auto result =
-        iterate_for(ld->for_ranges(), we, emit_error,
-                    [&](const std::unordered_map<std::string, int32_t> &v) -> util::Result {
-                      auto src = subst_vars(sp, v, emit_error);
-                      if (src.failed()) {
-                        return util::Result::failure();
-                      }
-                      auto dst = subst_vars(dp, v, emit_error);
-                      if (dst.failed()) {
-                        return util::Result::failure();
-                      }
-                      out.push_back({std::move(src.value()), std::move(dst.value()), lat, wt});
-                      return util::Result::success();
-                    });
-    if (result.failed()) {
-      return util::Result::failure();
-    }
-  } else if (ld->src() && ld->dst()) {
+    std::string_view we = ld->where_expr() ? ld->where_expr()->string_view() : "";
+    return iterate_for(ld->for_ranges(), we, emit_error,
+                       [&](const LinkVariables &v) -> util::Result {
+                         auto src = subst_vars(sp, v, emit_error);
+                         if (src.failed()) {
+                           return util::Result::failure();
+                         }
+                         auto dst = subst_vars(dp, v, emit_error);
+                         if (dst.failed()) {
+                           return util::Result::failure();
+                         }
+                         out.push_back({std::move(src.value()), std::move(dst.value()), lat, wt});
+                         return util::Result::success();
+                       });
+  }
+  if (ld->src() && ld->dst()) {
     out.push_back({ld->src()->str(), ld->dst()->str(), lat, wt});
   }
-  return out;
+  return util::Result::success();
 }
 
 using AsyncResources = std::shared_ptr<amdgpu::matrix_coexecution::ExecutionResources>;
@@ -811,11 +848,20 @@ parse_compute_unit_config(const CfgMap &cfg, rocjitsu::IsaFamily arch, rj_code_t
   return cc;
 }
 
+struct ComponentContext {
+  simdojo::ExecMode mode;
+  rocjitsu::IsaFamily arch;
+  rj_code_target_id_t target;
+  amdgpu::GpuMemory *memory;
+  const AsyncResources &resources;
+  ComponentExecutionConfig execution;
+  amdgpu::L2Cache *l2;
+};
+
 using ComponentResult = util::FailureOr<std::unique_ptr<simdojo::Component>>;
-using FactoryFn = std::function<ComponentResult(
-    const std::string &name, const CfgMap &cfg, simdojo::ExecMode mode, rocjitsu::IsaFamily arch,
-    rj_code_target_id_t target, amdgpu::GpuMemory *mem, const AsyncResources &resources,
-    ComponentExecutionConfig execution, util::DiagnosticEmitter emit_error)>;
+using FactoryFn = std::function<ComponentResult(const std::string &name, const CfgMap &cfg,
+                                                const ComponentContext &context,
+                                                util::DiagnosticEmitter emit_error)>;
 
 using FactoryMap = std::unordered_map<std::string, FactoryFn>;
 
@@ -833,45 +879,35 @@ private:
 const FactoryMap &factories(BuildMode build_mode) {
   static const FactoryMap full_factories = [] {
     std::unordered_map<std::string, FactoryFn> f;
-    f["composite"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode,
-                        rocjitsu::IsaFamily, rj_code_target_id_t, amdgpu::GpuMemory *,
-                        const AsyncResources &, ComponentExecutionConfig,
+    f["composite"] = [](const std::string &n, const CfgMap &, const ComponentContext &,
                         util::DiagnosticEmitter) -> ComponentResult {
       auto c = std::make_unique<simdojo::CompositeComponent>(n);
       c->set_weight(0);
       return std::unique_ptr<simdojo::Component>(std::move(c));
     };
-    f["soc"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode mode,
-                  rocjitsu::IsaFamily arch, rj_code_target_id_t, amdgpu::GpuMemory *mem,
-                  const AsyncResources &, ComponentExecutionConfig,
+    f["soc"] = [](const std::string &n, const CfgMap &, const ComponentContext &ctx,
                   util::DiagnosticEmitter) -> ComponentResult {
-      auto soc = std::make_unique<SoC>(n, mem, arch);
-      soc->set_exec_mode(mode);
+      auto soc = std::make_unique<SoC>(n, ctx.memory, ctx.arch);
+      soc->set_exec_mode(ctx.mode);
       return std::unique_ptr<simdojo::Component>(std::move(soc));
     };
-    f["xcd"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode mode, rocjitsu::IsaFamily,
-                  rj_code_target_id_t, amdgpu::GpuMemory *, const AsyncResources &,
-                  ComponentExecutionConfig, util::DiagnosticEmitter) -> ComponentResult {
-      return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::Xcd>(n, mode));
+    f["xcd"] = [](const std::string &n, const CfgMap &, const ComponentContext &ctx,
+                  util::DiagnosticEmitter) -> ComponentResult {
+      return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::Xcd>(n, ctx.mode));
     };
-    f["shader_engine"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode,
-                            rocjitsu::IsaFamily, rj_code_target_id_t, amdgpu::GpuMemory *,
-                            const AsyncResources &, ComponentExecutionConfig,
+    f["shader_engine"] = [](const std::string &n, const CfgMap &, const ComponentContext &,
                             util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::ShaderEngine>(n));
     };
 
-    f["gpu_memory"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode,
-                         rocjitsu::IsaFamily, rj_code_target_id_t, amdgpu::GpuMemory *,
-                         const AsyncResources &, ComponentExecutionConfig,
+    f["gpu_memory"] = [](const std::string &n, const CfgMap &, const ComponentContext &,
                          util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::GpuMemory>(n));
     };
 
-    f["iod"] = [](const std::string &n, const CfgMap &cfg, simdojo::ExecMode, rocjitsu::IsaFamily,
-                  rj_code_target_id_t, amdgpu::GpuMemory *mem, const AsyncResources &,
-                  ComponentExecutionConfig, util::DiagnosticEmitter emit_error) -> ComponentResult {
-      if (!mem) {
+    f["iod"] = [](const std::string &n, const CfgMap &cfg, const ComponentContext &ctx,
+                  util::DiagnosticEmitter emit_error) -> ComponentResult {
+      if (!ctx.memory) {
         return emit_error.emit() << "IOD requires gpu_memory";
       }
       amdgpu::Iod::Config ic{};
@@ -880,47 +916,39 @@ const FactoryMap &factories(BuildMode build_mode) {
         return util::Result::failure();
       }
       ic.num_hbm_stacks = num_hbm_stacks.value();
-      return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::Iod>(n, ic, mem));
+      return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::Iod>(n, ic, ctx.memory));
     };
 
-    f["l2_cache"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode, rocjitsu::IsaFamily,
-                       rj_code_target_id_t, amdgpu::GpuMemory *mem, const AsyncResources &,
-                       ComponentExecutionConfig, util::DiagnosticEmitter) -> ComponentResult {
+    f["l2_cache"] = [](const std::string &n, const CfgMap &, const ComponentContext &ctx,
+                       util::DiagnosticEmitter) -> ComponentResult {
       auto l2 = std::make_unique<amdgpu::L2Cache>(n);
-      l2->set_backing_memory(mem);
-      l2->set_legacy_maintenance_memory(mem);
+      l2->set_backing_memory(ctx.memory);
+      l2->set_legacy_maintenance_memory(ctx.memory);
       return std::unique_ptr<simdojo::Component>(std::move(l2));
     };
 
-    f["memory_side_cache"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode,
-                                rocjitsu::IsaFamily, rj_code_target_id_t, amdgpu::GpuMemory *mem,
-                                const AsyncResources &, ComponentExecutionConfig,
+    f["memory_side_cache"] = [](const std::string &n, const CfgMap &, const ComponentContext &ctx,
                                 util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::MemorySideCache>(
-          n, std::make_shared<amdgpu::DeviceCacheCoherence>(), mem));
+          n, std::make_shared<amdgpu::DeviceCacheCoherence>(), ctx.memory));
     };
 
-    f["command_processor"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode mode,
-                                rocjitsu::IsaFamily arch, rj_code_target_id_t, amdgpu::GpuMemory *,
-                                const AsyncResources &, ComponentExecutionConfig,
+    f["command_processor"] = [](const std::string &n, const CfgMap &, const ComponentContext &ctx,
                                 util::DiagnosticEmitter) -> ComponentResult {
-      auto cp = std::make_unique<amdgpu::CommandProcessor>(n, mode);
-      cp->configure_for_arch(arch);
+      auto cp = std::make_unique<amdgpu::CommandProcessor>(n, ctx.mode);
+      cp->configure_for_arch(ctx.arch);
       return std::unique_ptr<simdojo::Component>(std::move(cp));
     };
 
-    f["compute_unit"] = [](const std::string &n, const CfgMap &cfg, simdojo::ExecMode mode,
-                           rocjitsu::IsaFamily arch, rj_code_target_id_t target,
-                           amdgpu::GpuMemory *mem, const AsyncResources &resources,
-                           ComponentExecutionConfig execution,
+    f["compute_unit"] = [](const std::string &n, const CfgMap &cfg, const ComponentContext &ctx,
                            util::DiagnosticEmitter emit_error) -> ComponentResult {
-      util::FailureOr<amdgpu::ComputeUnitCore::Config> maybe_cu_config =
-          parse_compute_unit_config(cfg, arch, target, resources, execution, emit_error);
+      util::FailureOr<amdgpu::ComputeUnitCore::Config> maybe_cu_config = parse_compute_unit_config(
+          cfg, ctx.arch, ctx.target, ctx.resources, ctx.execution, emit_error);
       if (maybe_cu_config.failed()) {
         return util::Result::failure();
       }
-      auto compute_unit = amdgpu::ComputeUnitCore::create(n, maybe_cu_config.value(), mem, nullptr,
-                                                          mode, emit_error);
+      auto compute_unit = amdgpu::ComputeUnitCore::create(n, maybe_cu_config.value(), ctx.memory,
+                                                          ctx.l2, ctx.mode, emit_error);
       if (!compute_unit) {
         return util::Result::failure();
       }
@@ -933,13 +961,11 @@ const FactoryMap &factories(BuildMode build_mode) {
   }
   static const FactoryMap validation_factories = [] {
     FactoryMap result = full_factories;
-    result["compute_unit"] = [](const std::string &name, const CfgMap &cfg, simdojo::ExecMode,
-                                rocjitsu::IsaFamily arch, rj_code_target_id_t target,
-                                amdgpu::GpuMemory *, const AsyncResources &resources,
-                                ComponentExecutionConfig execution,
+    result["compute_unit"] = [](const std::string &name, const CfgMap &cfg,
+                                const ComponentContext &ctx,
                                 util::DiagnosticEmitter emit_error) -> ComponentResult {
-      auto maybe_cu_config =
-          parse_compute_unit_config(cfg, arch, target, resources, execution, emit_error);
+      auto maybe_cu_config = parse_compute_unit_config(cfg, ctx.arch, ctx.target, ctx.resources,
+                                                       ctx.execution, emit_error);
       if (maybe_cu_config.failed()) {
         return util::Result::failure();
       }
@@ -951,6 +977,13 @@ const FactoryMap &factories(BuildMode build_mode) {
       return std::unique_ptr<simdojo::Component>(
           std::make_unique<ValidatedComputeUnit>(name, cu_config));
     };
+    // Cache nodes have no configuration fields to validate. Keep them as
+    // leaves without allocating storage or registering coherence domains.
+    auto cache = [](const std::string &name, const auto &...) -> ComponentResult {
+      return std::make_unique<simdojo::Component>(name);
+    };
+    result["l2_cache"] = cache;
+    result["memory_side_cache"] = cache;
     return result;
   }();
   return validation_factories;
@@ -1001,6 +1034,20 @@ util::Result apply_cu_overrides(CfgMap &cfg, const CfgMap &overrides,
   return util::Result::success();
 }
 
+// A CU uses the first L2 under its grandparent, typically an XCD.
+amdgpu::L2Cache *find_cu_l2(const simdojo::Node *parent) {
+  const auto *group =
+      parent ? dynamic_cast<simdojo::CompositeComponent *>(parent->parent()) : nullptr;
+  if (group) {
+    for (const auto &child : group->children()) {
+      if (auto *l2 = dynamic_cast<amdgpu::L2Cache *>(child.get())) {
+        return l2;
+      }
+    }
+  }
+  return nullptr;
+}
+
 util::Result
 build_children(simdojo::CompositeComponent *parent,
                const flatbuffers::Vector<flatbuffers::Offset<fb::ComponentDef>> *children,
@@ -1012,7 +1059,7 @@ build_children(simdojo::CompositeComponent *parent,
     return util::Result::success();
   }
   for (auto *cd : *children) {
-    auto np = cd->name() ? cd->name()->str() : "";
+    auto np = cd->name() ? cd->name()->string_view() : std::string_view{};
     auto tp = cd->type() ? cd->type()->str() : "composite";
     if (validate_cu_arithmetic_entries(*cd, emit_error).failed()) {
       return util::Result::failure();
@@ -1029,18 +1076,22 @@ build_children(simdojo::CompositeComponent *parent,
       return util::Result::failure();
     }
 
-    auto names = expand_range(np, emit_error);
+    auto names = parse_component_names(np, emit_error);
     if (names.failed()) {
       return util::Result::failure();
     }
-    for (auto &n : names.value()) {
+    // Bind an existing L2 at construction so the CU need not retain a private
+    // instruction-coherence domain until the entire topology is assembled.
+    auto *l2 = tp == "compute_unit" ? find_cu_l2(parent) : nullptr;
+    for (uint32_t index = 0; index < names.value().count; ++index) {
+      const auto n = names.value().name(index);
       auto &fmap = factories(build_mode);
       auto it = fmap.find(tp);
       if (it == fmap.end()) {
         return emit_error.emit() << "Unknown type: " << tp;
       }
       auto maybe_comp =
-          it->second(n, cfg, mode, arch, target, mem, resources, execution, emit_error);
+          it->second(n, cfg, {mode, arch, target, mem, resources, execution, l2}, emit_error);
       if (maybe_comp.failed()) {
         return util::Result::failure();
       }
@@ -1204,19 +1255,9 @@ void set_cu_l2(simdojo::CompositeComponent *root) {
     if (!cu) {
       continue;
     }
-    auto *se = cu->parent();
-    if (!se) {
-      continue;
-    }
-    auto *xcd = se->parent();
-    if (!xcd || !static_cast<simdojo::Component *>(xcd)->is_composite()) {
-      continue;
-    }
-    for (auto &ch : static_cast<simdojo::CompositeComponent *>(xcd)->children()) {
-      if (auto *l2 = dynamic_cast<amdgpu::L2Cache *>(ch.get())) {
-        cu->set_l2(l2);
-        break;
-      }
+    // A cache declared after the shader engine is available only now.
+    if (auto *l2 = find_cu_l2(cu->parent())) {
+      cu->set_l2(l2);
     }
   }
 }
@@ -1255,8 +1296,8 @@ util::FailureOr<TopologyBuildResult> build_topology(
   if (it == f.end()) {
     return emit_error.emit() << "Unknown component type for root: " << rt;
   }
-  auto maybe_root_comp =
-      it->second(rn, root_cfg, mode, arch, target, nullptr, resources, execution, emit_error);
+  auto maybe_root_comp = it->second(
+      rn, root_cfg, {mode, arch, target, nullptr, resources, execution, nullptr}, emit_error);
   if (maybe_root_comp.failed()) {
     return util::Result::failure();
   }
@@ -1309,12 +1350,8 @@ util::FailureOr<TopologyBuildResult> build_topology(
 
   if (topology_def->links()) {
     for (auto *ld : *topology_def->links()) {
-      auto links = expand_link(ld, emit_error);
-      if (links.failed()) {
+      if (expand_link(ld, result.link_specs, emit_error).failed()) {
         return util::Result::failure();
-      }
-      for (auto &ls : links.value()) {
-        result.link_specs.push_back(std::move(ls));
       }
     }
   }
@@ -1401,11 +1438,12 @@ util::FailureOr<ExecutionTopology> execution_topology(const fb::ComponentDef *ro
     return util::Result::success();
   };
   auto count = [emit_error](const fb::ComponentDef *c) -> util::FailureOr<uint64_t> {
-    auto names = expand_range(c->name() ? c->name()->str() : "", emit_error);
+    auto names = parse_component_names(c->name() ? c->name()->string_view() : std::string_view{},
+                                       emit_error);
     if (names.failed()) {
       return util::Result::failure();
     }
-    return names.value().size();
+    return uint64_t{names.value().count};
   };
   ExecutionTopology result;
   auto visit = [&](auto &&self, const fb::ComponentDef *node, uint64_t copies) -> util::Result {
