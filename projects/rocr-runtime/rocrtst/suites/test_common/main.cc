@@ -62,6 +62,7 @@
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
+#include "suites/functional/concurrent_first_copy.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/self_modifying_code.h"
@@ -535,6 +536,15 @@ TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignalsMultiEntry) {
     if (!RunCustomTestProlog(&dt)) return;
     dt.ManyDepSignalsMultiEntryTest();
     RunCustomTestEpilog(&dt);
+}
+
+// Named in the MemoryCopyEngine_ family so that the tier lists and the platform block
+// lists that match MemoryCopyEngine_* cover it.
+TEST(rocrtstFunc, MemoryCopyEngine_Concurrent_First_D2H) {
+    ConcurrentFirstCopyTest cf;
+    if (!RunCustomTestProlog(&cf)) return;
+    cf.TestConcurrentFirstDeviceToHostCopy();
+    RunCustomTestEpilog(&cf);
 }
 
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
