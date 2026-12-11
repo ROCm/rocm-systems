@@ -9,6 +9,7 @@
 #ifndef NCCL_DEVICE_H_
 #define NCCL_DEVICE_H_
 
+#include "nccl_device/rccl_arch.h"
 #include "nccl.h"
 #include "rccl_float8.h"
 #if ROCM_VERSION >= 60000
@@ -68,7 +69,7 @@ extern const char* ncclProtoStr[NCCL_NUM_PROTOCOLS];
 // every kernel pays the LDS: 167KB of 320KB at 16KB/warp. The arch check cannot move to CMake:
 // it must be zero on every device pass that is not gfx1250, or those kernels reserve LDS they
 // can never use. Host and non-gfx1250 passes therefore see 0 and the member disappears.
-#if ENABLE_TDM_SIMPLE && (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if ENABLE_TDM_SIMPLE && IS_GFX125X
 #define RCCL_TDM_STAGE_BYTES_PER_WARP 16384
 #else
 #define RCCL_TDM_STAGE_BYTES_PER_WARP 0
@@ -196,7 +197,7 @@ static_assert(NCCL_LL_CLEAN_MASK % NCCL_STEPS == 0, "Invalid NCCL_LL_CLEAN_MASK 
  * comm->ll128LineElems / comm->ll128DataElems (and proxyState->* in the net proxy). */
 
 #if __HIP_DEVICE_COMPILE__
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if IS_GFX125X
 #define NCCL_LL128_LINESIZE 128
 #else
 #define NCCL_LL128_LINESIZE 64
@@ -220,7 +221,7 @@ static_assert(NCCL_LL_CLEAN_MASK % NCCL_STEPS == 0, "Invalid NCCL_LL_CLEAN_MASK 
  * rcclLL128ShmemElemsPerThreadFromArch() (archinfo.h) or comm->ll128ShmemElemsPerThread
  * instead. */
 #if __HIP_DEVICE_COMPILE__
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if IS_GFX125X
 #define NCCL_LL128_SHMEM_ELEMS_PER_THREAD 32
 #else
 #define NCCL_LL128_SHMEM_ELEMS_PER_THREAD 8

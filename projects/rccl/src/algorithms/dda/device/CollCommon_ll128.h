@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "../../../include/nccl_device/rccl_arch.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -81,7 +82,7 @@ __device__ __forceinline__ bool ddaLL128WaitFlag(const uint64_t* flagAddr, uint6
 // Wait until this wave's wire stores have completed (gfx1250; a no-op elsewhere),
 // e.g. before the kernel publishes its LL epoch.
 __device__ __forceinline__ void ddaLL128WaitStores() {
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if IS_GFX125X
   asm volatile("s_wait_storecnt 0x0" ::: "memory");
 #endif
 }
@@ -120,7 +121,7 @@ static_assert(kDdaLL128WireBytesPerSlice % (int)kDdaLL128LineBytes == 0,
 // Per-arch line and warp. Line (8B words) the hardware makes visible at once:
 // 128B on gfx1250 via the cooperative 8x16B store, 64B (4 lanes of b128) on
 // gfx9. Warp is the wave size (32 on gfx1250, 64 on gfx9). Device code only.
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if IS_GFX125X
 constexpr int kDdaLL128ArchLineElems = 16;
 constexpr int kDdaLL128ArchWarp = 32;
 #else

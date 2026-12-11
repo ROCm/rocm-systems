@@ -23,6 +23,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
 
+#include "rccl_arch.h"
 #include <cstdint>
 
 // Defines a series of global address space pointers.  Casting to these
@@ -37,7 +38,7 @@ using u16_gptr = __attribute__((address_space(1))) uint16_t*;
 using u8_gptr = __attribute__((address_space(1))) uint8_t*;
 
 #ifdef __HIP_DEVICE_COMPILE__
-#if (defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))) && \
+#if (defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X) && \
   __has_builtin(__builtin_amdgcn_global_load_b128) && __has_builtin(__builtin_amdgcn_global_store_b128) && \
   !defined(DWORDX4_INTRINSICS_FORCE_OFF)
 #define RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS 1
@@ -67,7 +68,7 @@ __host__ __device__ inline bool rcclSimplePostSendRegisteredOrP2p(const CollWork
 }
 
 #ifdef __HIP_DEVICE_COMPILE__
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && \
+#if IS_GFX125X && \
   __has_builtin(__builtin_amdgcn_cooperative_atomic_load_8x16B) && \
   __has_builtin(__builtin_amdgcn_cooperative_atomic_store_8x16B) && \
   !defined(COOPERATIVE_ATOMIC_INTRINSICS_FORCE_OFF)
@@ -94,7 +95,7 @@ typedef __attribute__((address_space(1))) v4i* v4i_gptr;
 // System-scope 128-bit load/store for the device-API headers. Prefer the av builtins: upstream LLVM (e.g.
 // Triton) lacks the AMD-only global_{load,store}_b128 intrinsics. Both lower to the same instructions.
 #ifdef __HIP_DEVICE_COMPILE__
-#if (defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))) && \
+#if (defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X) && \
   __has_builtin(__builtin_amdgcn_av_load_b128) && __has_builtin(__builtin_amdgcn_av_store_b128) && \
   !defined(DWORDX4_INTRINSICS_FORCE_OFF)
 #define RCCL_HAVE_AV_B128_BUILTINS 1
@@ -119,7 +120,7 @@ typedef __attribute__((address_space(1))) v4i* v4i_gptr;
 // cuMem/VMM hung; uncached (hipDeviceMallocUncached) did not. System-scope
 // b128 load *and* store both observe the peer. Restricted to gfx1250, the
 // only arch measured. Following up with HIP/compilers.
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS && (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS && IS_GFX125X
 #define RCCL_LL_FIFO_SYS_SCOPE 1
 #else
 #define RCCL_LL_FIFO_SYS_SCOPE 0

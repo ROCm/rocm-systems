@@ -6,6 +6,7 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
+#include "../include/nccl_device/rccl_arch.h"
 #include "rccl_metadata.h"
 #include "network/unpack/unpack.h"
 #include "coll_sizes.h"
@@ -72,7 +73,7 @@ class Primitives<T, RedOp, Fan, Direct,
       // gfx942/gfx950/gfx1250 all use intra-block fence; __threadfence() is
       // device-wide and doesn't add system-scope ordering here.
       // To be revisited for correctness on gfx1250
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
       barrier_generic(__threadfence_block(), nworkers, barrier_next, barriers);
 #else
       barrier_generic(__threadfence(), nworkers, barrier_next, barriers);
@@ -101,7 +102,7 @@ class Primitives<T, RedOp, Fan, Direct,
   inline __device__ void patBarrier() {
     constexpr int nPatWorkers = isHierarchical ? NCCL_PAT_MULTI_RPN_NWORKERS : NCCL_PAT_NWORKERS;
     // To be revisited for correctness on gfx1250
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
     barrier_generic(__threadfence_block(), nPatWorkers, barrier_next_pat, barriers_pat);
 #else
     barrier_generic(__threadfence(), nPatWorkers, barrier_next_pat, barriers_pat);
@@ -141,7 +142,7 @@ class Primitives<T, RedOp, Fan, Direct,
     // Compiler-only barrier so the payload loads after the poll cannot be hoisted above the relaxed load.
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     return value;
-#elif defined(__gfx1200__) || defined(__gfx1201__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#elif defined(__gfx1200__) || defined(__gfx1201__) || IS_GFX125X
     return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
 #else
     return __atomic_load_n(ptr, __ATOMIC_RELAXED);
@@ -250,7 +251,7 @@ class Primitives<T, RedOp, Fan, Direct,
   inline __device__ void postPeer(bool dataStored) {
     if (skip_fence) {
       __atomic_signal_fence(__ATOMIC_SEQ_CST);
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if IS_GFX125X
       // To be revisited for correctness and performance on gfx1250
       barrier_generic(asm volatile("s_wait_loadcnt 0x0\n\ts_wait_storecnt 0x0"), nworkers, barrier_next, barriers);
 #else

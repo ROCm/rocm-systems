@@ -491,7 +491,7 @@ __host__ __device__ __forceinline__ bool llIsFlagThread(int wid) {
 #endif
 
 // Writes the device-pass value of TDM_LL128_ON into result[0]. The host pass
-// cannot evaluate it: TDM_SUPPORTED keys on __gfx1250__, never defined off-device.
+// cannot evaluate it: TDM_SUPPORTED keys on IS_GFX125X, which is 0 off-device.
 __global__ void kLl128TdmOnProbe(int* result) {
   if (threadIdx.x == 0 && blockIdx.x == 0)
     result[0] = (TDM_SUPPORTED && ENABLE_TDM_PRIM_LL128) ? 1 : 0;

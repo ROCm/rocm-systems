@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include "../../../include/nccl_device/rccl_arch.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -139,7 +140,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
 
   const int tid = threadIdx.x;
   const int lane = tid % kDdaLL128Warp;
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if IS_GFX125X
   // Wave32: a warp is one wave, so its index is wave-uniform and slice and scratch line addresses stay scalar.
   const int warp = __builtin_amdgcn_readfirstlane(tid / kDdaLL128Warp);
 #else

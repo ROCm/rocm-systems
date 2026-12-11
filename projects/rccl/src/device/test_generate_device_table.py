@@ -187,7 +187,7 @@ class DeviceTableGenerationTest(unittest.TestCase):
         # Every reg=1 (LL128) SendRecv declaration must sit inside the arch guard...
         guarded = re.findall(
             r"#if \(defined\(__gfx942__\) \|\| defined\(__gfx950__\) \|\| "
-            r"\(defined\(__gfx1250__\) \|\| defined\(__gfx1250_strict__\)\)\)"
+            r"\(defined\(__gfx1250__\) \|\| defined\(__gfx1250_strict__\) \|\| defined\(__gfx1251__\)\)\)"
             r" && defined\(ENABLE_LL128\)\n"
             r"__device__ void (ncclDevFunc_SendRecv\w*_1)\(\);\n#endif",
             self.header,

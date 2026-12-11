@@ -7,6 +7,7 @@
 
 #ifndef NCCL_SYM_KERNELS_H_
 #define NCCL_SYM_KERNELS_H_
+#include "nccl_device/rccl_arch.h"
 #include "nccl.h"
 #include "nccl_device.h"
 #include "nccl_common.h"
@@ -802,7 +803,7 @@ constexpr int ncclSymkAlign256BDeepBytePerChunk =
   ncclSymkGetBytesPerChunk(ncclSymkMinWarpsPerBlock, ncclSymkAlign256BDeepUnrollPacks);
 
 // [RCCL] Core asserts for TDM-powered kernels.  Do not remove the static asserts.
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if IS_GFX125X
 constexpr int ncclSymkTileSmemBudget = 320 << 10; // gfx1250 has 320KiB of LDS
 static_assert(ncclSymkWarpsPerBlock * ncclTmaShmemScratchWarpSize() <= ncclSymkTileSmemBudget,
               "async-tile staging windows do not fit gfx1250's per-block LDS budget");

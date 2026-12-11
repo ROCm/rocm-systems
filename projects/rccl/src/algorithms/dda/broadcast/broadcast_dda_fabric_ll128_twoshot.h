@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include "../../../include/nccl_device/rccl_arch.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -275,7 +276,7 @@ __global__ void ddaBroadcastFabricLL128TwoShot(
                               gwarp, wstride, lane, flagLane, flag, params);
   }
 
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if IS_GFX125X
   asm volatile("s_wait_storecnt 0x0" ::: "memory");
 #endif
   __syncthreads();

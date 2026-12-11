@@ -56,6 +56,7 @@ THE SOFTWARE.
 /// of this file under "IMPLEMENTATION NOTES"; the public API is right here.
 #pragma once
 
+#include "../../include/nccl_device/rccl_arch.h"
 #include <hip/hip_runtime.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -89,7 +90,7 @@ THE SOFTWARE.
 #define __has_include(x) 0
 #endif
 // Host-evaluable toolchain capability. TDM_SUPPORTED (below) keys on device arch
-// macros (e.g. __gfx1250__) that are never defined during the host pass, so it is
+// macros (via IS_GFX125X) that are never defined during the host pass, so it is
 // always 0 in host code and cannot gate the host-side IsTdmCopySupported() check.
 // The descriptor header's presence is the reliable host-visible proxy for toolchain
 // support (__has_builtin for the amdgcn intrinsic is unreliable in the host/x86
@@ -102,7 +103,7 @@ THE SOFTWARE.
 #define TDM_TOOLCHAIN_AVAILABLE 0
 #endif
 
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_tensor_load_to_lds) && TDM_TOOLCHAIN_AVAILABLE
+#if IS_GFX125X && __has_builtin(__builtin_amdgcn_tensor_load_to_lds) && TDM_TOOLCHAIN_AVAILABLE
                                   /* extend: || (defined(__gfxNNNN__) && ...) */
 #define TDM_SUPPORTED 1
 #else

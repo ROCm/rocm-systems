@@ -23,6 +23,7 @@
 #ifndef ROCBLAS_FLOAT8_H
 #define ROCBLAS_FLOAT8_H
 
+#include "nccl_device/rccl_arch.h"
 #include <stdint.h>
 #include <hip/hip_version.h>
 
@@ -41,7 +42,7 @@ typedef struct {
 // __cplusplus < 201103L || (!defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__))
 #elif HIP_VERSION >= 60300000 && (!__HIP_DEVICE_COMPILE__ || defined(__gfx942__) || defined(__gfx950__) || \
                                   defined(__gfx1170__) || defined(__gfx1171__) || defined(__gfx1200__) ||    \
-                                  defined(__gfx1201__) || (defined(__gfx1250__) || defined(__gfx1250_strict__)))
+                                  defined(__gfx1201__) || IS_GFX125X)
 
 #include <hip/hip_fp8.h>
 
@@ -94,7 +95,7 @@ typedef short shortx2_t __attribute__((ext_vector_type(2)));
 typedef short __attribute__((ext_vector_type(2))) __amd_shortx2_storage_t;
 typedef float float2_t __attribute__((ext_vector_type(2)));
 
-#if __HIP_DEVICE_COMPILE__ && (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if __HIP_DEVICE_COMPILE__ && IS_GFX125X
 #define RCCL_FP8_HAS_PK8 1
 
 typedef unsigned int fp8x8_storage_t __attribute__((ext_vector_type(2)));
@@ -129,7 +130,7 @@ inline __device__ rccl_float8 hadd(rccl_float8 x, rccl_float8 y) {
   } u{0};
   u.i16_vec = __builtin_amdgcn_cvt_scalef32_pk_fp8_f16(u.i16_vec, v1, /* scale */ 1.f, 0);
   return u.fp8[0];
-#elif __HIP_DEVICE_COMPILE__ && (defined(__gfx942__) || (defined(__gfx1250__) || defined(__gfx1250_strict__)))
+#elif __HIP_DEVICE_COMPILE__ && (defined(__gfx942__) || IS_GFX125X)
 
   float2_t v;
   uint32_t ival = 0;
@@ -163,7 +164,7 @@ inline __device__ rccl_bfloat8 hadd_b(rccl_bfloat8 x, rccl_bfloat8 y) {
   } u1{0};
   u1.i16_vec = __builtin_amdgcn_cvt_scalef32_pk_bf8_f16(u1.i16_vec, v1, /* scale */ 1.f, 0);
   return u1.fp8[0];
-#elif __HIP_DEVICE_COMPILE__ && (defined(__gfx942__) || (defined(__gfx1250__) || defined(__gfx1250_strict__)))
+#elif __HIP_DEVICE_COMPILE__ && (defined(__gfx942__) || IS_GFX125X)
 
   float2_t v;
   uint32_t ival = 0;
@@ -196,7 +197,7 @@ inline __device__ fp8x2_storage_t hadd2(fp8x2_storage_t x, fp8x2_storage_t y) {
   } u{0};
   u.i16_vec = __builtin_amdgcn_cvt_scalef32_pk_fp8_f16(u.i16_vec, v1, /* scale */ 1.f, 0);
   return u.fp8;
-#elif __HIP_DEVICE_COMPILE__ && (defined(__gfx942__) || (defined(__gfx1250__) || defined(__gfx1250_strict__)))
+#elif __HIP_DEVICE_COMPILE__ && (defined(__gfx942__) || IS_GFX125X)
   float2_t v;
   uint32_t ival = 0;
   asm volatile("v_pk_add_f32 %0, %1, %2"
@@ -229,7 +230,7 @@ inline __device__ fp8x2_storage_t hadd2_b(fp8x2_storage_t x, fp8x2_storage_t y) 
   } u{0};
   u.i16_vec = __builtin_amdgcn_cvt_scalef32_pk_bf8_f16(u.i16_vec, v1, /* scale */ 1.f, 0);
   return u.fp8;
-#elif __HIP_DEVICE_COMPILE__ && (defined(__gfx942__) || (defined(__gfx1250__) || defined(__gfx1250_strict__)))
+#elif __HIP_DEVICE_COMPILE__ && (defined(__gfx942__) || IS_GFX125X)
   float2_t v;
   uint32_t ival = 0;
   asm volatile("v_pk_add_f32 %0, %1, %2"
@@ -517,7 +518,7 @@ struct rccl_float8 {
 
   constexpr inline HIP_HOST_DEVICE rccl_float8(const rccl_float8& a) : data(a.data) {}
 
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
     // device specific optimized F8 down-conversion code
 
   template <bool stochastic_rounding = false>
@@ -552,7 +553,7 @@ struct rccl_float8 {
 #endif // __gfx942__
 
     // constructor from float
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
 
     // NOTE: ON-DEVICE... always optimal bias
   explicit HIP_DEVICE rccl_float8(float v, rocblas_hip_f8_rounding_mode rm = rocblas_hip_f8_rounding_mode::standard,
@@ -592,7 +593,7 @@ struct rccl_float8 {
     : rccl_float8((float)v, rm, rng) {}
 
     // convert to float
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
     // upcast using device specific intrinsic
   explicit inline HIP_DEVICE operator float() const {
     float fval;
@@ -651,7 +652,7 @@ struct rccl_bfloat8 {
 
   constexpr inline HIP_HOST_DEVICE rccl_bfloat8(const rccl_bfloat8& a) : data(a.data) {}
 
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
     // device specific optimized F8 down-conversion code
 
   template <bool stochastic_rounding = false>
@@ -686,7 +687,7 @@ struct rccl_bfloat8 {
 #endif // __gfx942__
 
     // constructor from float
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
 
     // NOTE: ON-DEVICE... always optimal bias
   explicit HIP_DEVICE rccl_bfloat8(float v, rocblas_hip_f8_rounding_mode rm = rocblas_hip_f8_rounding_mode::standard,
@@ -726,7 +727,7 @@ struct rccl_bfloat8 {
     : rccl_bfloat8((float)v, rm, rng) {}
 
     // convert to float
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
     // upcast using device specific intrinsic
   explicit inline HIP_DEVICE operator float() const {
     float fval;
@@ -1056,7 +1057,7 @@ template <
   typename std::enable_if<
     (!(std::is_same<T, Ta>{}) && (std::is_same<T, rccl_float8>{} || std::is_same<T, rccl_bfloat8>{})), int>::type = 0>
 inline __host__ __device__ T explicit_downcast(Ta a, uint32_t rng) {
-#if defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if defined(__gfx942__) || defined(__gfx950__) || IS_GFX125X
     // NOTE: we are directly calling cast_to_f8_from_f32 instead of constructor to optimize away one runtime branch
   T val;
   if (std::is_same<T, rccl_float8>::value)

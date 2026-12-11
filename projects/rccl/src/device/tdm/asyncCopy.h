@@ -23,6 +23,7 @@ THE SOFTWARE.
 #ifndef __ASYNCCOPY_H
 #define __ASYNCCOPY_H
 
+#include "../../include/nccl_device/rccl_arch.h"
 #include "cachePolicy.h"
 #include "syncPolicy.h"   // shared SyncPolicy encoding (same as tdmCopy.h)
 #include "../uniform.h"   // shared wave-uniformity hints
@@ -38,7 +39,7 @@ THE SOFTWARE.
 // Unlike tdmCopy.h this keys the include on header availability rather than
 // TDM_SUPPORTED, because the descriptor types must be nameable in every compilation
 // pass that parses those wrappers, not just a gfx1250 device pass.
-// Deliberately NOT gated on __gfx1250__: arch macros are undefined in the host pass,
+// Deliberately NOT gated on IS_GFX125X: arch macros are undefined in the host pass,
 // so adding one here would force this to 0 for every host caller and make the
 // host-side capability queries report unsupported on real gfx1250 hardware.
 #ifndef TDM_TOOLCHAIN_AVAILABLE
@@ -63,7 +64,7 @@ THE SOFTWARE.
 // multi-arch build (e.g. --amdgpu_targets gfx950 gfx1250) compiles this header
 // once per target, and naming a gfx1250-only builtin on any other device pass is
 // a hard error -- so every body that emits one has to be gated on these.
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_global_load_async_to_lds_b128)
+#if IS_GFX125X && __has_builtin(__builtin_amdgcn_global_load_async_to_lds_b128)
                                   /* extend: || (defined(__gfxNNNN__) && ...) */
 #define ASYNC_COPY_SUPPORTED 1
 #else
@@ -73,7 +74,7 @@ THE SOFTWARE.
 // Same condition as tdmCopy.h's copy, kept #ifndef-guarded so the two headers can
 // be included together in either order.
 #ifndef TDM_SUPPORTED
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_tensor_load_to_lds) && TDM_TOOLCHAIN_AVAILABLE
+#if IS_GFX125X && __has_builtin(__builtin_amdgcn_tensor_load_to_lds) && TDM_TOOLCHAIN_AVAILABLE
                                   /* extend: || (defined(__gfxNNNN__) && ...) */
 #define TDM_SUPPORTED 1
 #else

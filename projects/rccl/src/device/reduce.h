@@ -5,13 +5,14 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
+#include "../include/nccl_device/rccl_arch.h"
 #include "device.h"
 #include "collectives.h"
 #include "primitives.h"
 
 namespace {
 template <typename T, typename RedOp, typename Proto>
-#if defined(USE_INDIRECT_FUNCTION_CALL) && !defined(__gfx942__) && !defined(__gfx950__) && (!defined(__gfx1250__) && !defined(__gfx1250_strict__))
+#if defined(USE_INDIRECT_FUNCTION_CALL) && !defined(__gfx942__) && !defined(__gfx950__) && !IS_GFX125X
 __device__ void runRing(int tid, int nthreads, struct ncclDevWorkColl* work) {
 #else
 __device__ __attribute__((noinline)) void runRing(int tid, int nthreads, struct ncclDevWorkColl* work) {
