@@ -8439,6 +8439,45 @@ TEST_F(NcclVersionCompatTest, VersionCheckDisabled_FallsThroughToLookup) {
   EXPECT_EQ(out, &ncclDevCommCompat_v22902);
 }
 
+// With the real records, device code from 2.32.4 up to this library resolves to the v23204 record.
+TEST_F(DevRuntimeMicroTest, GetNcclVersionCompat_RealTables_SlotStridingDeviceCodeSelectsV23204) {
+  for (int version : {NCCL_VERSION(2, 32, 4), NCCL_VERSION_CODE}) {
+    SCOPED_TRACE(version);
+    ncclDevCommCompat* out = nullptr;
+    ASSERT_EQ(getNcclVersionCompat(version, &out), ncclSuccess);
+    EXPECT_EQ(out, &ncclDevCommCompat_v23204);
+  }
+}
+
+// Pre-2.32.4 device code strides by the team size; 2.32.4+ by ncclGinBarrierSlots() of the backend's preference.
+TEST_F(DevRuntimeMicroTest, GinSignalsPerBarrier_V22902TeamSize_V23204BarrierSlots) {
+  struct Case {
+    const char* name;
+    ncclGinBarrierOptions_t options;
+    int nRanks;
+    int golden22902;
+    int golden23204;
+  };
+  const std::vector<Case> cases = {
+    {"default_one_rank", NCCL_GIN_BARRIER_DEFAULT, 1, 1, 2},
+    {"default_two_ranks", NCCL_GIN_BARRIER_DEFAULT, 2, 2, 2},
+    {"default_eight_ranks", NCCL_GIN_BARRIER_DEFAULT, 8, 8, 8},
+    {"signal_efficient_one_rank", NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 1, 1, 2},
+    {"signal_efficient_eight_ranks", NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 8, 2},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    ncclGinBackendState backend{};
+    backend.barrierOptions = c.options;
+    int slots = -1;
+    ASSERT_EQ(ncclDevCommGinSignalsPerBarrier_v22902(/*comm=*/nullptr, &backend, c.nRanks, &slots), ncclSuccess);
+    EXPECT_EQ(slots, c.golden22902);
+    slots = -1;
+    ASSERT_EQ(ncclDevCommGinSignalsPerBarrier_v23204(/*comm=*/nullptr, &backend, c.nRanks, &slots), ncclSuccess);
+    EXPECT_EQ(slots, c.golden23204);
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // ncclCommQueryProperties reports what the communicator can do. Fields beyond a
@@ -9460,6 +9499,103 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount
   EXPECT_EQ(allocationSize, 96u);
   // A failed cuMemCreate is never counted.
   EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+}
+
+// The signal regions are sized by the signal count ncclGinDevCommSetup settled on for its backend, not the request.
+TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsSignalCount) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
+  reqs.ginContextCount = 1;
+  reqs.ginSignalCount = 1;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  ScopedHook ginSetup(g_devrGinDevCommSetup,
+                      [](ncclComm*, ncclDevCommRequirements const*, ncclDevResourceRequirements*,
+                         ncclGinBarrierReq const*, int, ncclDevComm* devComm, uint32_t, ncclDevCommCompat const*) {
+                        devComm->ginContextCount = 1;
+                        devComm->ginSignalCount = 5;
+                        return ncclSuccess;
+                      });
+
+  size_t allocationSize = 0;
+  ScopedHook create(g_hipMemCreate,
+                    [&](hipMemGenericAllocationHandle_t*, size_t size, const hipMemAllocationProp*,
+                        unsigned long long) {
+                      allocationSize = size;
+                      return hipErrorInvalidValue;
+                    });
+
+  EXPECT_NE(Create(), ncclSuccess);
+  EXPECT_EQ(ginSetup.calls, 1);
+  EXPECT_EQ(create.calls, 1);
+  // 1 context * 5 signals * 8 bytes, for the shadow and the Anvil region alike.
+  EXPECT_EQ(allocationSize, 80u);
+}
+
+// NCCL's four GIN barrier pools reach ncclGinDevCommSetup with their own requirement node, team and count.
+TEST_F(DevrCommCreateInternalTest, GinDevCommSetup_GetsEachBarrierPoolWithItsTeamAndCount) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
+  reqs.barrierCount = 3;
+  reqs.railGinBarrierCount = 5;
+  reqs.worldGinBarrierCount = 7;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  comm->devrState.ginEnabled = true;  // already connected: go straight to setup
+  const ncclTeam_t kRail{2, 1, 4};
+  ScopedHook rail(g_ncclTeamRail, [&](ncclComm_t) { return kRail; });
+  std::vector<ncclGinBarrierReq> seen;
+  std::vector<ncclDevResourceRequirements*> nodes;
+  ScopedHook setup(g_devrGinDevCommSetup,
+                   [&](ncclComm*, ncclDevCommRequirements const*, ncclDevResourceRequirements* resReqs,
+                       ncclGinBarrierReq const* barrierReqs, int nBarrierReqs, ncclDevComm*, uint32_t,
+                       ncclDevCommCompat const*) {
+                     seen.assign(barrierReqs, barrierReqs + nBarrierReqs);
+                     for (ncclDevResourceRequirements* rr = resReqs; rr != nullptr; rr = rr->next) {
+                       nodes.push_back(rr);
+                     }
+                     return ncclInternalError;
+                   });
+
+  EXPECT_EQ(Create(), ncclInternalError);
+
+  // The list runs world, rail, LSA, hybrid dense, hybrid rail, hybrid LSA.
+  ASSERT_EQ(nodes.size(), 6u);
+  ASSERT_EQ(seen.size(), 4u);
+  const ncclTeam_t world = ncclTeamWorld(comm);
+  const ncclTeam_t dense{comm->nRanks, comm->rank, 1};
+  const struct {
+    ncclDevResourceRequirements* node;
+    ncclTeam_t team;
+    int nBarriers;
+  } expected[] = {{nodes[4], kRail, 3}, {nodes[3], dense, 3}, {nodes[1], kRail, 5}, {nodes[0], world, 7}};
+  for (int i = 0; i < 4; i++) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(seen[i].req, expected[i].node);
+    EXPECT_EQ(seen[i].team.nRanks, expected[i].team.nRanks);
+    EXPECT_EQ(seen[i].team.rank, expected[i].team.rank);
+    EXPECT_EQ(seen[i].team.stride, expected[i].team.stride);
+    EXPECT_EQ(seen[i].nBarriers, expected[i].nBarriers);
+  }
+}
+
+// A rail-connected devComm has no dense GIN barrier, so that pool reaches setup with zero barriers.
+TEST_F(DevrCommCreateInternalTest, GinDevCommSetup_RailConnection_PassesNoDenseBarriers) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_RAIL;
+  reqs.barrierCount = 3;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_RAIL;
+  comm->devrState.ginEnabled = true;
+  std::vector<ncclGinBarrierReq> seen;
+  ScopedHook setup(g_devrGinDevCommSetup,
+                   [&](ncclComm*, ncclDevCommRequirements const*, ncclDevResourceRequirements*,
+                       ncclGinBarrierReq const* barrierReqs, int nBarrierReqs, ncclDevComm*, uint32_t,
+                       ncclDevCommCompat const*) {
+                     seen.assign(barrierReqs, barrierReqs + nBarrierReqs);
+                     return ncclInternalError;
+                   });
+
+  EXPECT_EQ(Create(), ncclInternalError);
+
+  ASSERT_EQ(seen.size(), 4u);
+  EXPECT_EQ(seen[0].nBarriers, 3);
+  EXPECT_EQ(seen[1].nBarriers, 0);
 }
 
 // The resource window is counted once cuMemCreate succeeds, and a failure before its
