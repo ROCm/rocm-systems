@@ -950,7 +950,7 @@ internal slot.
         | The per-peer count becomes the largest power of two that does not
         | exceed the channel pool divided by the configured peer limit
         | (``ncclConfig_t::maxP2pPeers`` when set, otherwise the communicator
-        | size).
+        | size), up to 128 channels.
         | Unset is on for gfx1250 and off elsewhere. ``0`` leaves the tuned
         | count. Any other value, including ``-1``, turns tiling on.
         | On multi-node gfx942, a value other than unset or ``0`` also skips
@@ -967,12 +967,19 @@ internal slot.
         | gives each peer more channels, affecting ``ncclSend``/``ncclRecv`` and
         | the send/recv-based collectives (all-to-all, scatter, gather). It does
         | not restrict which peers a rank is allowed to communicate with.
-        | It is read in two places only: the per-peer channel tiling enabled by
-        | ``RCCL_SATURATE_P2P_NCHANNELS`` (on by default for gfx1250 only), and
-        | the multi-node per-peer reduction, which requires more than one node
-        | and ``NCCL_NCHANNELS_PER_NET_PEER`` / ``nChannelsPerNetPeer`` unset.
-        | A single-node job on another architecture with default settings is
-        | therefore unaffected.
+        | The per-peer channel count is sized from it in three places only: the
+        | per-peer channel tiling enabled by ``RCCL_SATURATE_P2P_NCHANNELS`` (on
+        | by default for gfx1250 only), the single-node reduction for GPUs split
+        | into compute partitions, and the multi-node per-peer reduction, which
+        | requires more than one node and ``NCCL_NCHANNELS_PER_NET_PEER`` /
+        | ``nChannelsPerNetPeer`` unset.
+        | Scheduling also reads it on every architecture: below the communicator
+        | size, a send/recv starts from the whole per-peer count instead of its
+        | share across all ranks. Message size and transport limits can still
+        | lower the final count. A transfer to one peer then tends to use more
+        | channels, and send/recv-based collectives on the same communicator
+        | share them across peers and can run slower.
+        | The per-peer count never exceeds 128 channels.
       - | Integer value, ``1`` to the number of ranks (default: unset, which
         | means the number of ranks in the communicator)
         | Values ``<= 0`` are ignored and a message is logged.

@@ -1793,6 +1793,8 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
 
       nChannels[dir] = std::min(nChannels[dir], regChannels);
     }
+    // An empty part gets no proxy steps, but the device still runs it as a zero-byte transfer that waits for one.
+    if (bytes[dir] > 0) nChannels[dir] = ncclP2pNonEmptyParts(nChannels[dir], bytes[dir]);
     // Update number of channels propagated to the profiler
     if (p2pTasks[dir]) p2pTasks[dir]->nChannels = nChannels[dir];
   }
@@ -1998,7 +2000,11 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
   // Compute how much to split operations
   // Try to use all channels, but one channel per operation.
   int minChannelsPerPeer = comm->p2pnChannelsPerPeer;
-  while (minChannelsPerPeer * nRanks > comm->p2pnChannels && minChannelsPerPeer > 1) minChannelsPerPeer /= 2;
+  // Policy: a peer limit below the communicator size means a rank talks to only that many peers at once, so
+  // each send/recv starts from the whole per-peer count instead of its share across every rank.
+  if (comm->p2pMaxPeers <= 0 || comm->p2pMaxPeers >= nRanks) {
+    while (minChannelsPerPeer * nRanks > comm->p2pnChannels && minChannelsPerPeer > 1) minChannelsPerPeer /= 2;
+  }
 
   int planMaxCTAs = MAXCHANNELS;
   while (comm->planner.nTasksP2p != 0) {
