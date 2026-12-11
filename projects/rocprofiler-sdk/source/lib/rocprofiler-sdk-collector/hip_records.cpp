@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <string_view>
 #include <tuple>
@@ -56,19 +57,42 @@ struct field_ref
     const ctf::field_value* value  = nullptr;
 };
 
+// Whether the probes write a field at capture_level: below the field's level they write a
+// placeholder (0 or ""), which is not a value.
+bool
+is_recorded(const schema_field& field, uint32_t capture_level)
+{
+    return capture_rank(field.capture) <= capture_level;
+}
+
+// The recorded fields of values with the given role ("argument", "result").
+std::vector<field_ref>
+recorded_fields(const std::vector<ctf::field_value>& values,
+                const schema_event&                  event,
+                std::string_view                     role,
+                uint32_t                             capture_level)
+{
+    auto result = std::vector<field_ref>{};
+    for(const auto& value : values)
+    {
+        const auto* field = find_schema_field(event, value.name);
+        if(field != nullptr && field->role == role && is_recorded(*field, capture_level))
+            result.push_back({field, &value});
+    }
+    return result;
+}
+
 class arg_source
 {
 public:
-    arg_source(const api_call& call, const schema_event& event, string_store* strings)
+    arg_source(const api_call&     call,
+               const schema_event& event,
+               uint32_t            capture_level,
+               string_store*       strings)
     : m_event{event}
     , m_strings{strings}
-    {
-        for(const auto& value : call.arguments)
-        {
-            const auto* field = find_schema_field(event, value.name);
-            if(field != nullptr && field->role == "argument") m_fields.push_back({field, &value});
-        }
-    }
+    , m_fields{recorded_fields(call.arguments, event, "argument", capture_level)}
+    {}
 
     // The fields of the parameter for the member at position of count members: the
     // parameter of the member's name, else the one at the same position when the counts
@@ -288,11 +312,23 @@ struct dispatch_table<ROCPROFILER_HIP_TABLE_ID_Compiler>
 
 template <typename RetT>
 void
-set_retval(rocprofiler_hip_api_retval_t* retval, const api_call& call, string_store* strings)
+set_retval(rocprofiler_hip_api_retval_t* retval,
+           const api_call&               call,
+           const schema_event*           exit,
+           uint32_t                      capture_level,
+           string_store*                 strings)
 {
-    const ctf::field_value* result = nullptr;
-    for(const auto& itr : call.results)
-        if(itr.name == "result") result = &itr;
+    if(exit == nullptr) return;
+    auto fields = recorded_fields(call.results, *exit, "result", capture_level);
+
+    // A struct returned by value is recorded flattened (result_x, result_y, ...).
+    if constexpr(std::is_same<RetT, hipChannelFormatDesc>::value)
+    {
+        assign(&retval->hipChannelFormatDesc_retval, fields, strings);
+        return;
+    }
+
+    const auto* result = single(fields);
     if(result == nullptr) return;
 
     if constexpr(std::is_same<RetT, hipError_t>::value)
@@ -318,7 +354,11 @@ set_retval(rocprofiler_hip_api_retval_t* retval, const api_call& call, string_st
 // ------------------------------------------------------------------------------------ //
 
 using fill_function   = uint32_t (*)(rocprofiler_hip_api_args_t*, const arg_source&);
-using retval_function = void (*)(rocprofiler_hip_api_retval_t*, const api_call&, string_store*);
+using retval_function = void (*)(rocprofiler_hip_api_retval_t*,
+                                 const api_call&,
+                                 const schema_event*,
+                                 uint32_t,
+                                 string_store*);
 
 struct hip_api_entry
 {
@@ -338,10 +378,14 @@ buffer_kind(size_t table)
 }
 
 #define COLLECTOR_HIP_RETVAL(TABLE, FUNC_PTR)                                                      \
-    [](rocprofiler_hip_api_retval_t* retval, const api_call& call, string_store* strings) {        \
+    [](rocprofiler_hip_api_retval_t* retval,                                                       \
+       const api_call&               call,                                                         \
+       const schema_event*           exit,                                                         \
+       uint32_t                      capture_level,                                                \
+       string_store*                 strings) {                                                                    \
         using return_type =                                                                        \
             decltype(return_type_of(std::declval<dispatch_table<TABLE>::type>().FUNC_PTR));        \
-        set_retval<return_type>(retval, call, strings);                                            \
+        set_retval<return_type>(retval, call, exit, capture_level, strings);                       \
     }
 
 #define HIP_API_INFO_DEFINITION_0(TABLE, API_ID, FUNC, FUNC_PTR)                                   \
@@ -446,15 +490,32 @@ find_hip_operation(const std::string&                 api,
     return true;
 }
 
+uint32_t
+capture_rank(std::string_view level)
+{
+    if(level == "full") return 2;
+    if(level == "scalars") return 1;
+    return 0;
+}
+
+uint32_t
+get_target_capture_level()
+{
+    const auto* value = std::getenv("ROCM_TRACE_CAPTURE");
+    if(value != nullptr && std::string_view{value} == "none") return 0;
+    if(value != nullptr && std::string_view{value} == "scalars") return 1;
+    return 2;
+}
+
 hip_record_status
 make_hip_api_record(const api_call&                                  call,
                     const schema_event&                              enter,
                     const schema_event*                              exit,
                     const clock_conversion&                          clocks,
+                    uint32_t                                         capture_level,
                     string_store*                                    strings,
                     rocprofiler_buffer_tracing_hip_api_ext_record_t* record)
 {
-    (void) exit;
     auto status = hip_record_status{};
     std::memset(static_cast<void*>(record), 0, sizeof(*record));
     record->size = sizeof(*record);
@@ -472,9 +533,9 @@ make_hip_api_record(const api_call&                                  call,
     record->end_timestamp =
         (call.end == no_end) ? record->start_timestamp : to_boottime(clocks, call.end);
 
-    auto source         = arg_source{call, enter, strings};
+    auto source         = arg_source{call, enter, capture_level, strings};
     status.missing_args = entry->fill_args(&record->args, source);
-    entry->retval(&record->retval, call, strings);
+    entry->retval(&record->retval, call, exit, capture_level, strings);
     return status;
 }
 }  // namespace collector
