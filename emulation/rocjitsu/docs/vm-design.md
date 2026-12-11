@@ -205,6 +205,14 @@ ring extent. An unavailable access retains the snapshot and exact progress for a
 later retry; faulted or malformed work becomes terminal after any required cursor
 publication.
 
+The extended-count legacy SDMA layout used by CDNA4 accepts the plain
+20-dword large sub-window copy packet (subopcode 36). It uses byte
+strides, 32-bit coordinates and 48-bit slice pitches. Both this layout and
+the 13-dword rectangle use the same range checks and resumable row copies.
+Standalone atomic add packets support 32-bit counters (operation 15) and
+64-bit operands (operation 47). Only the 64-bit form can publish an HSA
+signal through the mailbox and interrupt callback.
+
 `COPY_LINEAR_SWAP` supports disjoint, adjacent, and identical operand ranges.
 Partially overlapping ranges are unsupported: the processor rejects them before
 writing either operand and logs the packet operands `address_a` and `address_b`

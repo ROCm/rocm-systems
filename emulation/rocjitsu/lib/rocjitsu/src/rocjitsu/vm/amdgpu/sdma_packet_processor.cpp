@@ -57,14 +57,18 @@ constexpr uint8_t kOpHdpFlush = 0x26;
 constexpr uint8_t kSubopLinear = 0;
 constexpr uint8_t kSubopLinearRect = 4;
 constexpr uint8_t kSubopLinearSwap = 9;
+constexpr uint8_t kSubopLargeSubWindow = 36;
 constexpr uint8_t kSubopFence64 = 2;
 constexpr uint8_t kSubopPollMemory64 = 5;
+constexpr uint8_t kAtomicAdd32 = 15;
+constexpr uint8_t kAtomicAdd64 = 47;
 
 constexpr std::size_t kTransferBytes = 4096;
 constexpr std::size_t kSwapSteps = 4;
 constexpr std::size_t kCopyLinearDwords = 7;
 constexpr std::size_t kCopyBroadcastDwords = 9;
 constexpr std::size_t kCopyLinearRectDwords = 13;
+constexpr std::size_t kCopyLargeSubWindowDwords = 20;
 constexpr std::size_t kFenceDwords = 4;
 constexpr std::size_t kFence64Dwords = 5;
 constexpr std::size_t kTrapDwords = 2;
@@ -198,8 +202,8 @@ public:
     bool retire_on_fault = false;
     bool rectangular = false;
     bool swapping = false;
-    uint32_t rect_row_bytes = 0;
-    uint32_t rect_rows = 0;
+    uint64_t rect_row_bytes = 0;
+    uint64_t rect_rows = 0;
     uint64_t src_pitch = 0;
     uint64_t dst_pitch = 0;
     uint64_t src_slice = 0;
@@ -405,6 +409,10 @@ private:
       if (subopcode == kSubopLinearRect) {
         return need(kCopyLinearRectDwords);
       }
+      if (subopcode == kSubopLargeSubWindow) {
+        return dialect_ == SdmaPacketDialect::LegacyExtendedCount ? need(kCopyLargeSubWindowDwords)
+                                                                  : PacketExtent{};
+      }
       if (subopcode == kSubopLinearSwap) {
         // This selects compatible packet layouts, not device capabilities.
         // CDNA2 and RDNA2 also use LegacyExtendedCount; ROCr gates submission
@@ -433,8 +441,11 @@ private:
       return need(kTrapDwords);
     case kOpPollRegmem:
       return need(gfx11_plus() && subopcode == kSubopPollMemory64 ? kPoll64Dwords : kPollDwords);
-    case kOpAtomic:
-      return ((header >> 25) & 0x7f) == 47 ? need(kAtomicDwords) : PacketExtent{};
+    case kOpAtomic: {
+      const uint32_t operation = header >> 25;
+      const bool plain_add32 = operation == kAtomicAdd32 && util::bits(header, 8, 24) == 0;
+      return operation == kAtomicAdd64 || plain_add32 ? need(kAtomicDwords) : PacketExtent{};
+    }
     case kOpConstantFill:
       return need(kFillDwords);
     case kOpPtePde:
@@ -533,8 +544,8 @@ private:
     case kOpCopy: {
       operation.kind = Kind::Copy;
       constexpr uint8_t kSubopLinearBroadcast = 16;
-      if (subopcode == kSubopLinearRect) {
-        if (!decode_linear_rect(frame, operation)) {
+      if (subopcode == kSubopLinearRect || subopcode == kSubopLargeSubWindow) {
+        if (!decode_linear_rect(frame, operation, subopcode == kSubopLargeSubWindow)) {
           return SdmaPacketExecutionOutcome::Malformed;
         }
         break;
@@ -634,9 +645,15 @@ private:
     case kOpAtomic:
       operation.kind = Kind::Atomic;
       operation.address = join(word(frame, 1), word(frame, 2));
-      operation.value = join(word(frame, 3), word(frame, 4));
-      operation.completes_signal =
-          static_cast<int64_t>(operation.value) < 0 && callbacks_.deliver_interrupt;
+      if ((header >> 25) == kAtomicAdd32) {
+        operation.count = sizeof(uint32_t);
+        operation.value = word(frame, 3);
+      } else {
+        operation.count = sizeof(uint64_t);
+        operation.value = join(word(frame, 3), word(frame, 4));
+        operation.completes_signal =
+            static_cast<int64_t>(operation.value) < 0 && callbacks_.deliver_interrupt;
+      }
       break;
     case kOpConstantFill:
       operation.kind = Kind::Fill;
@@ -749,9 +766,9 @@ private:
   }
 
   SdmaPacketExecutionOutcome atomic_fetch_add(Operation &operation, uint64_t address,
-                                              uint64_t amount) {
+                                              uint32_t width, uint64_t amount) {
     if (!operation.cas_expected_valid) {
-      const AtomicLoadResult loaded = access_->atomic_load(address, sizeof(uint64_t));
+      const AtomicLoadResult loaded = access_->atomic_load(address, width);
       if (loaded.outcome != VmAccessOutcome::Complete) {
         return map_outcome(loaded.outcome);
       }
@@ -759,8 +776,10 @@ private:
       operation.cas_expected_valid = true;
     }
     for (;;) {
-      const AtomicCompareExchangeResult exchanged = access_->compare_exchange(
-          address, sizeof(uint64_t), operation.cas_expected, operation.cas_expected + amount);
+      const uint64_t sum = operation.cas_expected + amount;
+      const AtomicCompareExchangeResult exchanged =
+          access_->compare_exchange(address, width, operation.cas_expected,
+                                    width == sizeof(uint32_t) ? static_cast<uint32_t>(sum) : sum);
       if (exchanged.outcome != VmAccessOutcome::Complete) {
         return map_outcome(exchanged.outcome);
       }
@@ -773,69 +792,77 @@ private:
     }
   }
 
-  // COPY_LINEAR_RECT. Counts in the packet are stored as value-1. Pitches and the
-  // slice are in elements. RDNA4 and Gfx1250 use the GFX12 field placement.
-  // Earlier dialects, including the CDNA4 layout hipMemcpy2D submits, use the
-  // pre-GFX12 placement. A non-zero endian swap is rejected: the rectangle copy
-  // that reaches this path does not set one, and swapping would publish different
-  // bytes than the packet asked for.
-  bool decode_linear_rect(const Frame &frame, Operation &operation) {
+  // Normalize the packed rectangle and the byte-oriented large sub-window into
+  // the same resumable copy. Pitches and extents encode value minus one.
+  bool decode_linear_rect(const Frame &frame, Operation &operation, bool large) {
     const bool gfx12_rect = gfx12_linear_rect();
     const uint32_t element = util::bits(word(frame, 0), 29, 31);
-    if (element > 4 || !has(frame, kCopyLinearRectDwords)) {
+    if (large) {
+      // Support the plain byte layout only. Slice pitches have 48 bits.
+      if ((word(frame, 0) >> 16) != 0 || (word(frame, 8) >> 16) != 0 ||
+          (word(frame, 16) >> 16) != 0) {
+        return false;
+      }
+    } else if (element > 4 || (!gfx12_rect && (util::bits(word(frame, 12), 16, 17) != 0 ||
+                                               util::bits(word(frame, 12), 24, 25) != 0))) {
+      // The pre-GFX12 packed layout can request unsupported endian swapping.
       return false;
     }
     const uint64_t element_bytes = uint64_t{1} << element;
-    // Highest bit of each field: GFX12 widens the offsets, pitches, and rectangle size.
     const int xy_last = gfx12_rect ? 15 : 13;
     const int z_last = gfx12_rect ? 13 : 10;
     const int pitch_first = gfx12_rect ? 16 : 13;
 
-    const uint32_t src_off_x = util::bits(word(frame, 3), 0, xy_last);
-    const uint32_t src_off_y = util::bits(word(frame, 3), 16, 16 + xy_last);
-    const uint32_t src_off_z = util::bits(word(frame, 4), 0, z_last);
-    const uint64_t src_pitch_elements = util::bits(word(frame, 4), pitch_first, 31) + uint64_t{1};
-    const uint32_t dst_off_x = util::bits(word(frame, 8), 0, xy_last);
-    const uint32_t dst_off_y = util::bits(word(frame, 8), 16, 16 + xy_last);
-    const uint32_t dst_off_z = util::bits(word(frame, 9), 0, z_last);
-    const uint64_t dst_pitch_elements = util::bits(word(frame, 9), pitch_first, 31) + uint64_t{1};
-    const uint64_t rect_x = util::bits(word(frame, 11), 0, xy_last) + uint64_t{1};
-    const uint64_t rect_y = util::bits(word(frame, 11), 16, 16 + xy_last) + uint64_t{1};
-    const uint64_t rect_z = util::bits(word(frame, 12), 0, z_last) + uint64_t{1};
-    if (!gfx12_rect &&
-        (util::bits(word(frame, 12), 16, 17) != 0 || util::bits(word(frame, 12), 24, 25) != 0)) {
-      return false;
-    }
-
-    // A one-slice copy can still name a nonzero Z origin. The slice field is
-    // stored as value-minus-one, including when the copy itself has one slice.
-    const uint64_t src_slice_elements =
-        (gfx12_rect ? word(frame, 5) : util::bits(word(frame, 5), 0, 27)) + uint64_t{1};
-    const uint64_t dst_slice_elements =
-        (gfx12_rect ? word(frame, 10) : util::bits(word(frame, 10), 0, 27)) + uint64_t{1};
-
-    const std::optional<uint64_t> src_pitch = util::checked_mul(src_pitch_elements, element_bytes);
-    const std::optional<uint64_t> dst_pitch = util::checked_mul(dst_pitch_elements, element_bytes);
-    const std::optional<uint64_t> src_slice = util::checked_mul(src_slice_elements, element_bytes);
-    const std::optional<uint64_t> dst_slice = util::checked_mul(dst_slice_elements, element_bytes);
-    const std::optional<uint64_t> row_bytes = util::checked_mul(rect_x, element_bytes);
+    struct Operand {
+      uint64_t base;
+      uint32_t x;
+      uint32_t y;
+      uint32_t z;
+      uint64_t pitch;
+      uint64_t slice;
+    };
+    const auto operand = [&](std::size_t at) -> Operand {
+      const uint64_t base = join(word(frame, at), word(frame, at + 1));
+      if (large) {
+        return {.base = base,
+                .x = word(frame, at + 2),
+                .y = word(frame, at + 3),
+                .z = word(frame, at + 4),
+                .pitch = word(frame, at + 5) + uint64_t{1},
+                .slice = join(word(frame, at + 6), word(frame, at + 7)) + 1};
+      }
+      const uint64_t pitch = util::bits(word(frame, at + 3), pitch_first, 31);
+      const uint64_t slice =
+          gfx12_rect ? word(frame, at + 4) : util::bits(word(frame, at + 4), 0, 27);
+      return {.base = base,
+              .x = util::bits(word(frame, at + 2), 0, xy_last),
+              .y = util::bits(word(frame, at + 2), 16, 16 + xy_last),
+              .z = util::bits(word(frame, at + 3), 0, z_last),
+              .pitch = (pitch + 1) * element_bytes,
+              .slice = (slice + 1) * element_bytes};
+    };
+    const Operand src = operand(1);
+    const Operand dst = operand(large ? 9 : 6);
+    const uint64_t rect_x =
+        (large ? word(frame, 17) : util::bits(word(frame, 11), 0, xy_last)) + uint64_t{1};
+    const uint64_t rect_y =
+        (large ? word(frame, 18) : util::bits(word(frame, 11), 16, 16 + xy_last)) + uint64_t{1};
+    const uint64_t rect_z =
+        (large ? word(frame, 19) : util::bits(word(frame, 12), 0, z_last)) + uint64_t{1};
+    const uint64_t row_bytes = rect_x * element_bytes;
     const std::optional<uint64_t> row_count = util::checked_mul(rect_y, rect_z);
-    if (!src_pitch || !dst_pitch || !src_slice || !dst_slice || !row_bytes || !row_count ||
-        *row_bytes > std::numeric_limits<uint32_t>::max() ||
-        rect_y > std::numeric_limits<uint32_t>::max()) {
+    if (!row_count) {
       return false;
     }
-    const std::optional<uint64_t> total_bytes = util::checked_mul(*row_bytes, *row_count);
+    const std::optional<uint64_t> total_bytes = util::checked_mul(row_bytes, *row_count);
     if (!total_bytes) {
       return false;
     }
 
-    const auto origin_address = [&](uint32_t low, uint32_t high, uint64_t off_x, uint64_t off_y,
-                                    uint64_t off_z, uint64_t pitch,
-                                    uint64_t slice) -> std::optional<uint64_t> {
-      const std::optional<uint64_t> x_bytes = util::checked_mul(off_x, element_bytes);
-      const std::optional<uint64_t> y_bytes = util::checked_mul(off_y, pitch);
-      const std::optional<uint64_t> z_bytes = util::checked_mul(off_z, slice);
+    const auto origin_address = [&](const Operand &op) -> std::optional<uint64_t> {
+      const std::optional<uint64_t> x_bytes = util::checked_mul(uint64_t{op.x}, element_bytes);
+      const std::optional<uint64_t> y_bytes = util::checked_mul(uint64_t{op.y}, op.pitch);
+      const std::optional<uint64_t> z_bytes = util::checked_mul(uint64_t{op.z}, op.slice);
       if (!x_bytes || !y_bytes || !z_bytes) {
         return std::nullopt;
       }
@@ -844,16 +871,16 @@ private:
         address = util::checked_add(*address, *z_bytes);
       }
       if (address) {
-        address = util::checked_add(join(low, high), *address);
+        address = util::checked_add(op.base, *address);
       }
-      const std::optional<uint64_t> y_span = util::checked_mul(rect_y - 1, pitch);
-      const std::optional<uint64_t> z_span = util::checked_mul(rect_z - 1, slice);
+      const std::optional<uint64_t> y_span = util::checked_mul(rect_y - 1, op.pitch);
+      const std::optional<uint64_t> z_span = util::checked_mul(rect_z - 1, op.slice);
       if (!address || !y_span || !z_span) {
         return std::nullopt;
       }
       std::optional<uint64_t> span = util::checked_add(*y_span, *z_span);
       if (span) {
-        span = util::checked_add(*span, *row_bytes);
+        span = util::checked_add(*span, row_bytes);
       }
       if (!span || !valid_range(*address, *span)) {
         return std::nullopt;
@@ -861,10 +888,8 @@ private:
       return address;
     };
 
-    const std::optional<uint64_t> source = origin_address(
-        word(frame, 1), word(frame, 2), src_off_x, src_off_y, src_off_z, *src_pitch, *src_slice);
-    const std::optional<uint64_t> destination = origin_address(
-        word(frame, 6), word(frame, 7), dst_off_x, dst_off_y, dst_off_z, *dst_pitch, *dst_slice);
+    const std::optional<uint64_t> source = origin_address(src);
+    const std::optional<uint64_t> destination = origin_address(dst);
     if (!source || !destination) {
       return false;
     }
@@ -874,17 +899,17 @@ private:
     operation.destinations[0] = *destination;
     operation.destination_count = 1;
     operation.count = *total_bytes;
-    operation.rect_row_bytes = static_cast<uint32_t>(*row_bytes);
-    operation.rect_rows = static_cast<uint32_t>(rect_y);
-    operation.src_pitch = *src_pitch;
-    operation.dst_pitch = *dst_pitch;
-    operation.src_slice = *src_slice;
-    operation.dst_slice = *dst_slice;
+    operation.rect_row_bytes = row_bytes;
+    operation.rect_rows = rect_y;
+    operation.src_pitch = src.pitch;
+    operation.dst_pitch = dst.pitch;
+    operation.src_slice = src.slice;
+    operation.dst_slice = dst.slice;
     return true;
   }
 
   static uint64_t rectangular_address(uint64_t base, uint64_t pitch, uint64_t slice,
-                                      uint32_t row_bytes, uint32_t rows, uint64_t completed) {
+                                      uint64_t row_bytes, uint64_t rows, uint64_t completed) {
     const uint64_t row = completed / row_bytes;
     const uint64_t column = completed % row_bytes;
     const uint64_t z = row / rows;
@@ -941,7 +966,7 @@ private:
         uint64_t room = operation.count - operation.completed;
         if (operation.rectangular) {
           const uint64_t column = operation.completed % operation.rect_row_bytes;
-          room = std::min(room, static_cast<uint64_t>(operation.rect_row_bytes) - column);
+          room = std::min(room, operation.rect_row_bytes - column);
         }
         operation.chunk_size = static_cast<std::size_t>(std::min<uint64_t>(kTransferBytes, room));
         if (operation.swapping) {
@@ -1014,8 +1039,9 @@ private:
       if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
         return SdmaPacketExecutionOutcome::Unavailable;
       }
-      const SdmaPacketExecutionOutcome outcome = atomic_fetch_add(
-          operation, operation.signal_address, uint64_t{0} - operation.signal_data);
+      const SdmaPacketExecutionOutcome outcome =
+          atomic_fetch_add(operation, operation.signal_address, sizeof(uint64_t),
+                           uint64_t{0} - operation.signal_data);
       if (outcome != SdmaPacketExecutionOutcome::Complete) {
         return outcome;
       }
@@ -1159,8 +1185,9 @@ private:
       operation.phase = 2;
     }
     if (operation.phase == 2) {
+      const auto width = static_cast<uint32_t>(operation.count);
       MemoryIngressAdmission admitted =
-          admit_memory_ingress(operation.address, sizeof(uint64_t), VmAccessKind::Atomic);
+          admit_memory_ingress(operation.address, width, VmAccessKind::Atomic);
       if (admitted.outcome != VmAccessOutcome::Complete) {
         return map_outcome(admitted.outcome);
       }
@@ -1172,7 +1199,7 @@ private:
         return SdmaPacketExecutionOutcome::Unavailable;
       }
       const SdmaPacketExecutionOutcome outcome =
-          atomic_fetch_add(operation, operation.address, operation.value);
+          atomic_fetch_add(operation, operation.address, width, operation.value);
       if (outcome != SdmaPacketExecutionOutcome::Complete) {
         return outcome;
       }
