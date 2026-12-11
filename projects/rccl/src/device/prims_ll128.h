@@ -28,6 +28,14 @@
 #define RCCL_LL128_HW_LANE_ENABLE 0
 #endif
 
+// Issue every user-buffer slot load in loadRegsBegin() without per-lane guards. Only measured on
+// gfx1250; other targets keep the guarded loads.
+#if defined(__gfx1250_strict__) || defined(__gfx1250__)
+#define RCCL_LL128_LOAD_ALL_SLOTS 1
+#else
+#define RCCL_LL128_LOAD_ALL_SLOTS 0
+#endif
+
 #ifndef RCCL_USE_WBINVL1_VOL
 #if defined(__GFX8__) || defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__)
 #define RCCL_USE_WBINVL1_VOL 1
@@ -313,6 +321,23 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload, Metadata,
        * defer that shuffle, which incurs a dependency stall, until after other
        * memops are launched by the caller.
        */
+#if RCCL_LL128_LOAD_ALL_SLOTS
+      /* Guarding each load per lane makes it a conditional write of regs, and
+       * the copies register allocation then puts right after a load wait for
+       * it, serializing the slice. A slot past eltN reads the 16-byte block
+       * holding the last element instead, which stays inside the buffer. A flag
+       * thread's odd slots reread its neighbour's block, as
+       * ddaLL128LoadRegsBegin() does; Finish() and the flag overwrite them, so
+       * what they load is never used.
+       */
+      const int lastBlock = (eltN - 1) & -EltPer16B;
+      const int flagShift = flagThread ? 1 : 0;
+#pragma unroll
+      for (int g = 0; g < WordPerThread / 2; g++) {
+        const int slot = g % 2 ? ix[g] - flagShift : ix[g];
+        loadUser128((uint64_t*)(src + min(slot * EltPer16B, lastBlock)), regs[2 * g + 0], regs[2 * g + 1]);
+      }
+#else
 #pragma unroll
       for (int g = 0; g < WordPerThread / 2; g++) {
         if (!flagThread || g % 2 == 0) {
@@ -320,6 +345,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload, Metadata,
             loadUser128((uint64_t*)(src + ix[g] * EltPer16B), regs[2 * g + 0], regs[2 * g + 1]);
         }
       }
+#endif
     } else {
 #if TDM_LL128_ON
       // This fallback stages through the same per-warp scratch the TDM store leg
