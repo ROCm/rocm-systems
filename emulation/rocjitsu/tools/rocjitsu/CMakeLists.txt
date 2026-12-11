@@ -18,10 +18,6 @@ target_compile_definitions(rocjitsu_cli_launch_preload PRIVATE _GNU_SOURCE)
 target_link_libraries(rocjitsu_cli_launch_preload PUBLIC ${CMAKE_DL_LIBS})
 rj_configure_target(rocjitsu_cli_launch_preload TOOL)
 
-add_library(rocjitsu_cli_json STATIC json_output.cpp)
-target_include_directories(rocjitsu_cli_json PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-rj_configure_target(rocjitsu_cli_json TOOL)
-
 file(
     GLOB _rj_profile_config_sources
     CONFIGURE_DEPENDS

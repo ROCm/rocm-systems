@@ -11,6 +11,7 @@
 #include "rocjitsu/code/text_padding.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
 #include <cassert>
@@ -29,17 +30,29 @@ namespace rocjitsu {
 
 namespace {
 
-bool is_block_terminator(const Instruction &inst) {
-  return is_program_path_terminator(inst) ||
-         (inst.flags() & (BRANCH | COND_BRANCH | INDIRECT_BRANCH | INDIRECT_CALL));
+// Exception returns write PC without an INDIRECT_BRANCH flag. Their
+// successor is unknown. Trap entry retains its separate handler policy.
+bool is_indirect_branch(const Instruction &inst) {
+  constexpr uint64_t other_transfers =
+      BRANCH | COND_BRANCH | INDIRECT_CALL | PROGRAM_TERMINATOR | SOFTWARE_TRAP;
+  return (inst.flags() & INDIRECT_BRANCH) ||
+         ((inst.flags() & WRITES_PC) && !(inst.flags() & other_transfers));
 }
 
-bool has_no_static_successor(const Instruction &inst) {
+bool is_block_terminator(const Instruction &inst, rocjitsu::IsaFamily arch,
+                         bool trap_two_may_resume) {
+  return is_program_path_terminator(inst, arch, !trap_two_may_resume) ||
+         (trap_two_may_resume && is_software_trap_two(inst, arch)) ||
+         (inst.flags() & (BRANCH | COND_BRANCH | INDIRECT_CALL)) || is_indirect_branch(inst);
+}
+
+bool has_no_static_successor(const Instruction &inst, rocjitsu::IsaFamily arch,
+                             bool trap_two_may_resume) {
   // Indirect calls return to the fallthrough block; indirect branches do not
   // expose a statically-known successor in this local CFG, except for the
   // fallthrough of a fork or join.
-  return is_program_path_terminator(inst) ||
-         ((inst.flags() & INDIRECT_BRANCH) && !indirect_branch_falls_through(inst));
+  return is_program_path_terminator(inst, arch, !trap_two_may_resume) ||
+         (is_indirect_branch(inst) && !indirect_branch_falls_through(inst));
 }
 
 bool is_unconditional_branch(const Instruction &inst) {
@@ -107,13 +120,14 @@ struct BasicBlock::DecodedSection {
   std::vector<std::unique_ptr<Instruction>> instructions;
   std::vector<IndirectCallFixup> indirect_targets;
   std::vector<PcAddressBuilder> pc_address_builders;
+  std::unordered_set<uint64_t> trap_padding_exits;
 };
 
 BasicBlock::BasicBlock(uint64_t start_offset) : start_offset_(start_offset) {}
 
-void BasicBlock::add_instruction(std::unique_ptr<Instruction> inst) {
+void BasicBlock::add_instruction(std::unique_ptr<Instruction> inst, bool terminates) {
   size_ += static_cast<uint32_t>(inst->size());
-  has_terminator_ = is_block_terminator(*inst);
+  has_terminator_ = terminates;
   ++num_instructions_;
   inst->parent_ = this;
   instructions_.push_back(*inst);
@@ -187,12 +201,12 @@ BasicBlock::build(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamily ar
                    std::move(emit_error));
 }
 
-FailureOr<std::vector<std::unique_ptr<BasicBlock>>>
-BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamily arch,
-                       DecodeErrorEmitter emit_error, std::span<const uint64_t> extra_leaders,
-                       ExternalEntryPolicy entry_policy,
-                       std::span<const uint64_t> extra_split_points, DecodedSection *prepared,
-                       std::span<const CodeRange> permitted_ranges, rj_code_target_id_t target_id) {
+FailureOr<std::vector<std::unique_ptr<BasicBlock>>> BasicBlock::build_impl(
+    const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamily arch, DecodeErrorEmitter emit_error,
+    std::span<const uint64_t> extra_leaders, ExternalEntryPolicy entry_policy,
+    std::span<const uint64_t> extra_split_points, DecodedSection *prepared,
+    std::span<const CodeRange> permitted_ranges, rj_code_target_id_t target_id, uint8_t wave_size,
+    bool trap_two_may_resume, std::optional<IndirectRegisterBounds> register_bounds) {
   std::vector<std::unique_ptr<BasicBlock>> blocks;
 
   for (const auto *sec : co.text_sections()) {
@@ -200,10 +214,12 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
     std::vector<std::unique_ptr<Instruction>> decoded;
     std::vector<IndirectCallFixup> recovered_indirect_targets;
     std::vector<PcAddressBuilder> pc_address_builders;
+    std::unordered_set<uint64_t> trap_padding_exits;
     if (prepared) {
       decoded = std::move(prepared->instructions);
       recovered_indirect_targets = std::move(prepared->indirect_targets);
       pc_address_builders = std::move(prepared->pc_address_builders);
+      trap_padding_exits = std::move(prepared->trap_padding_exits);
     }
     const uint64_t section_end = sec->size();
     std::unordered_set<uint64_t> calls_before_alignment;
@@ -234,7 +250,8 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
             // A noreturn call can end a function. Check its targets after
             // indirect discovery and call/return classification.
             calls_before_alignment.insert(previous.src_loc());
-          } else if (!has_no_static_successor(previous) && !is_unconditional_branch(previous)) {
+          } else if (!has_no_static_successor(previous, arch, trap_two_may_resume) &&
+                     !is_unconditional_branch(previous)) {
             return emit_error.emit() << "fallthrough into alignment at byte " << byte_offset;
           }
           byte_offset += sizeof(uint32_t);
@@ -288,7 +305,8 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
       discovery_entries.push_back(decoded.front()->src_loc());
       recovered_indirect_targets =
           discover_indirect_branch_edges(decoded_span, text, arch, discovery_entries, entry_policy,
-                                         &pc_address_builders, extra_split_points, {}, target_id);
+                                         &pc_address_builders, extra_split_points, {}, target_id,
+                                         wave_size, false, trap_two_may_resume, register_bounds);
     }
 
     std::set<uint64_t> leaders;
@@ -329,7 +347,7 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
         leaders.insert(decoded[i + 1]->src_loc());
       }
 
-      if (is_block_terminator(inst) && next_offset < section_end) {
+      if (is_block_terminator(inst, arch, trap_two_may_resume) && next_offset < section_end) {
         leaders.insert(next_offset);
       }
 
@@ -354,16 +372,15 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
       while (i < decoded.size()) {
         const uint64_t inst_offset = decoded[i]->src_loc();
         const uint64_t next_offset = inst_offset + static_cast<uint64_t>(decoded[i]->size());
-        const bool terminates = is_block_terminator(*decoded[i]);
-        current->add_instruction(std::move(decoded[i]));
+        const bool terminates = is_block_terminator(*decoded[i], arch, trap_two_may_resume);
+        current->add_instruction(std::move(decoded[i]), terminates);
         ++i;
 
         const bool decode_gap =
             i >= decoded.size() ? next_offset < section_end : decoded[i]->src_loc() != next_offset;
         const Instruction &last = *current->terminator();
-        const bool can_fall_through =
-            !is_program_path_terminator(last) && !is_unconditional_branch(last) &&
-            ((last.flags() & INDIRECT_BRANCH) == 0 || indirect_branch_falls_through(last));
+        const bool can_fall_through = !has_no_static_successor(last, arch, trap_two_may_resume) &&
+                                      !is_unconditional_branch(last);
         // Range bounds are not evidence that a callee ends here. Apply this
         // distinction before call/return classification can prune continuations.
         const bool padding_permitted =
@@ -383,7 +400,8 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
         // would be translated verbatim in one build and given a terminator in the next.
         const bool reaches_section_end =
             arch == rocjitsu::IsaFamily::Cdna5 && i >= decoded.size() && next_offset >= section_end;
-        if (can_fall_through && (reaches_gfx1250_zero || reaches_section_end)) {
+        if (can_fall_through && (reaches_gfx1250_zero || reaches_section_end ||
+                                 trap_padding_exits.contains(last.src_loc()))) {
           current->has_terminator_ = true;
           current->has_implicit_terminator_ = true;
         }
@@ -503,10 +521,11 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
       if (term == nullptr) {
         continue;
       }
-      if ((term->flags() & (INDIRECT_BRANCH | INDIRECT_CALL)) && !term->branch_offset_bytes()) {
+      if ((is_indirect_branch(*term) || (term->flags() & INDIRECT_CALL)) &&
+          !term->branch_offset_bytes()) {
         block.note_successor_issue(SuccessorIssue::IndirectControlFlow);
       }
-      if (has_no_static_successor(*term)) {
+      if (has_no_static_successor(*term, arch, trap_two_may_resume)) {
         continue;
       }
 
@@ -660,11 +679,11 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
         // program exit would skip both missing-target checks below, and an unresolved taken target
         // would then leave has_unknown_exit false -- classifying the callee NonReturning and
         // deleting the caller's continuation.
-        const bool has_branch_exit = term->branch_offset_bytes().has_value() ||
-                                     (flags & (INDIRECT_BRANCH | INDIRECT_CALL)) != 0;
+        const bool indirect = is_indirect_branch(*term) || (flags & INDIRECT_CALL);
+        const bool has_branch_exit = term->branch_offset_bytes().has_value() || indirect;
         const bool is_program_exit = (block->has_implicit_terminator() && !has_branch_exit) ||
-                                     is_program_path_terminator(*term);
-        if ((flags & (INDIRECT_BRANCH | INDIRECT_CALL)) != 0) {
+                                     is_program_path_terminator(*term, arch, !trap_two_may_resume);
+        if (indirect) {
           const auto &fixups = block->static_indirect_call_fixups();
           if (fixups.empty() ||
               std::ranges::any_of(fixups, &IndirectCallFixup::source_incomplete)) {
@@ -678,7 +697,7 @@ BasicBlock::build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFami
               has_unknown_exit = true;
             }
           }
-          if (!is_unconditional_branch(*term) && (flags & INDIRECT_BRANCH) == 0 &&
+          if (!is_unconditional_branch(*term) &&
               block_by_offset.find(block->end_offset()) == block_by_offset.end()) {
             has_unknown_exit = true;
           }
@@ -809,7 +828,8 @@ BasicBlock::build_cfg(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamil
       return emit_error.emit() << "full-section CFG does not accept ranges or decode seeds";
     }
     return build_impl(co, decoder, arch, std::move(emit_error), options.entries,
-                      options.entry_policy, options.split_points, nullptr, {}, target_id);
+                      options.entry_policy, options.split_points, nullptr, {}, target_id,
+                      options.wave_size, options.trap_two_may_resume, options.register_bounds);
   }
   if (options.entry_policy != ExternalEntryPolicy::ExplicitOnly) {
     return emit_error.emit() << "reachable CFG requires explicit external entries";
@@ -918,6 +938,7 @@ BasicBlock::build_cfg(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamil
       std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(section.data()), section.size());
   DecodedSection prepared;
   auto &decoded = prepared.instructions;
+  std::optional<TextAlignmentGaps> trap_alignment_gaps;
   size_t analyzed_size = 0;
   size_t work_index = 0;
   std::vector<uint64_t> ordered_seeds(decode_seeds.begin(), decode_seeds.end());
@@ -987,9 +1008,34 @@ BasicBlock::build_cfg(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamil
             enqueue(static_cast<uint64_t>(target), true);
           }
         }
-        if (is_block_terminator(inst)) {
-          if (!has_no_static_successor(inst) && !is_unconditional_branch(inst)) {
-            enqueue(next_offset, false);
+        if (is_block_terminator(inst, arch, options.trap_two_may_resume)) {
+          if (!has_no_static_successor(inst, arch, options.trap_two_may_resume) &&
+              !is_unconditional_branch(inst)) {
+            bool gap_after_trap = false;
+            if (options.trap_two_may_resume && is_software_trap_two(inst, arch) &&
+                next_offset < section_end && section_end - next_offset >= sizeof(uint32_t) &&
+                words[next_offset / sizeof(uint32_t)] == 0) {
+              // A sized function and verified zero alignment gap can end this
+              // path only if the first zero word cannot execute. On GFX9 it
+              // encodes V_CNDMASK_B32, which can read and overwrite v0.
+              if (!trap_alignment_gaps) {
+                trap_alignment_gaps.emplace(co, arch, /*for_resumable_trap=*/true);
+              }
+              gap_after_trap = trap_alignment_gaps->contains(next_offset) &&
+                               !trap_alignment_gaps->contains(next_offset - 1);
+              if (gap_after_trap) {
+                auto successor = decoder.decode_window(
+                    std::span<const uint32_t>(words + next_offset / sizeof(uint32_t),
+                                              (section_end - next_offset) / sizeof(uint32_t)),
+                    next_offset, DecodeErrorEmitter{});
+                gap_after_trap = successor.failed();
+              }
+            }
+            if (gap_after_trap) {
+              prepared.trap_padding_exits.insert(inst.src_loc());
+            } else {
+              enqueue(next_offset, false);
+            }
           }
           break;
         }
@@ -1006,7 +1052,9 @@ BasicBlock::build_cfg(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamil
       prepared.pc_address_builders.clear();
       prepared.indirect_targets = discover_indirect_branch_edges(
           decoded_insts, text, arch, entry_offsets, ExternalEntryPolicy::ExplicitOnly,
-          &prepared.pc_address_builders, split_points, decode_seeds, target_id);
+          &prepared.pc_address_builders, split_points, decode_seeds, target_id, options.wave_size,
+          options.verify_closed_zero_bank_calls, options.trap_two_may_resume,
+          options.register_bounds);
       analyzed_size = decoded.size();
       for (const IndirectCallFixup &fixup : prepared.indirect_targets) {
         if (!is_decoded_start(fixup.source_target_offset)) {
@@ -1045,7 +1093,8 @@ BasicBlock::build_cfg(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamil
   // This shares block/call construction without decoding or analyzing twice.
   return build_impl(co, decoder, arch, std::move(emit_error), entry_offsets,
                     ExternalEntryPolicy::ExplicitOnly, split_points, &prepared, merged_ranges,
-                    target_id);
+                    target_id, options.wave_size, options.trap_two_may_resume,
+                    options.register_bounds);
 }
 
 } // namespace rocjitsu

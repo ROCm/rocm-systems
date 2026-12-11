@@ -2,14 +2,586 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/code/analysis/waitcheck/state.h"
+#include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/operand.h"
 
 #include <algorithm>
 #include <tuple>
 
 namespace rocjitsu::waitcheck_detail {
+
+bool WaitcheckStateOps::tracks_d16_subregisters(rocjitsu::IsaFamily arch, uint32_t flags,
+                                                uint8_t hsa_abi) {
+  if (arch_is_cdna_4_or_lower(arch) || arch == rocjitsu::IsaFamily::Cdna5) {
+    const auto machine = flags & EF_AMDGPU_MACH;
+    // Vega 10 and Renoir do not support SRAM ECC. On ECC-capable machines,
+    // only an image explicitly compiled for ECC off proves half writeback.
+    return (arch == rocjitsu::IsaFamily::Cdna1 &&
+            (machine == EF_AMDGPU_MACH_AMDGCN_GFX900 || machine == EF_AMDGPU_MACH_AMDGCN_GFX90C)) ||
+           (hsa_abi >= ELFABIVERSION_AMDGPU_HSA_V4 && hsa_abi <= ELFABIVERSION_AMDGPU_HSA_V6 &&
+            (flags & EF_AMDGPU_FEATURE_SRAMECC_V4) == EF_AMDGPU_FEATURE_SRAMECC_OFF_V4);
+  }
+  // These families preserve the unselected half at memory writeback. VALU
+  // operand uses remain conservative when their selection is unknown.
+  return arch_is_rdna(arch);
+}
+
+std::optional<PartialRegisterAccess>
+WaitcheckStateOps::partial_d16_load_def(const Instruction &inst, bool tracks_halves) {
+  if (!tracks_halves || !inst.is_memory_op()) {
+    return std::nullopt;
+  }
+
+  const std::string_view mnemonic = inst.mnemonic();
+  if ((mnemonic.find("load") == std::string_view::npos && !mnemonic.starts_with("ds_read_")) ||
+      mnemonic.find("d16") == std::string_view::npos) {
+    return std::nullopt;
+  }
+
+  // Packed format XY produces two half values in one full destination VGPR.
+  // Image D16 results depend on the component mask and resource format.
+  if (mnemonic.starts_with("image_") || mnemonic.find("format_xy") != std::string_view::npos ||
+      mnemonic.find("format_d16_xy") != std::string_view::npos) {
+    return std::nullopt;
+  }
+
+  const Operand *dst = inst.dst_operand(0);
+  if (!dst) {
+    return std::nullopt;
+  }
+  auto ref = dst->to_register_ref();
+  if (!ref || ref->cls != RegClass::VGPR || ref->width != 1) {
+    return std::nullopt;
+  }
+
+  const uint8_t mask =
+      mnemonic.find("d16_hi") != std::string_view::npos ? kVgprHigh16Mask : kVgprLow16Mask;
+  return PartialRegisterAccess{*ref, mask};
+}
+
+bool WaitcheckStateOps::is_completion_counter(WaitCounterKind counter) {
+  return counter != WaitCounterKind::X && counter != WaitCounterKind::VmVsrc &&
+         counter != WaitCounterKind::VaVdst && counter != WaitCounterKind::Depctr;
+}
+
+namespace {
+// The scalar input and the primary counter have different event kinds.
+bool gfx10_has_primary(const std::vector<PendingEvent> &primary, const PendingEvent &source,
+                       WaitEventKind kind) {
+  bool matched = false;
+  for (const auto &event : primary) {
+    if (event.kind != kind || event.section_name != source.section_name ||
+        event.section_offset != source.section_offset || event.file_offset != source.file_offset ||
+        event.instruction != source.instruction) {
+      continue;
+    }
+    matched = true;
+    if (!event.present_on_all_paths ||
+        (kind != WaitEventKind::Ds && (!event.check_uses || event.regs.none()))) {
+      return false;
+    }
+  }
+  return matched;
+}
+
+bool has_conditional_route(WaitEventKind kind) {
+  return kind == WaitEventKind::FlatLoad || kind == WaitEventKind::FlatStore;
+}
+
+bool gfx10_flat_wait_credit_is_ordered(WaitCounterKind counter, WaitEventKind kind,
+                                       rocjitsu::IsaFamily arch) {
+  // GFX10 legacy FLAT reports VM/LGKM counter decrements in order even when the
+  // result takes the other route. This says nothing about an unused route's
+  // ability to force an older request out when its queue reaches capacity.
+  return (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2) &&
+         has_conditional_route(kind) &&
+         ((counter == WaitCounterKind::Load && kind == WaitEventKind::FlatLoad) ||
+          counter == WaitCounterKind::Ds);
+}
+
+std::optional<uint32_t> explicit_wait_order_kind(WaitCounterKind counter, WaitEventKind kind,
+                                                 rocjitsu::IsaFamily arch) {
+  if (gfx10_flat_wait_credit_is_ordered(counter, kind, arch)) {
+    const auto model = amdgpu::waitcnt_model(arch).value();
+    if (const auto normalized =
+            WaitcheckTarget::normalized_hardware_event_kind(counter, kind, model)) {
+      return WaitcheckTarget::completion_order_kind(counter, *normalized, arch);
+    }
+  }
+  return WaitcheckTarget::completion_order_kind(counter, kind, arch);
+}
+
+bool gfx11_flat_ds(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch) {
+  return counter == WaitCounterKind::Ds && has_conditional_route(kind) &&
+         (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5);
+}
+
+bool lacks_guaranteed_completion_position(WaitCounterKind counter, WaitEventKind kind,
+                                          rocjitsu::IsaFamily arch, bool exec_nonzero) {
+  // GFX9 FLAT may report an unused-route completion ahead of an older routed
+  // request. GFX10 orders counter decrements, so its explicit partial waits
+  // can use the credit; counter-capacity inference is restricted separately.
+  if (has_conditional_route(kind) && amdgpu::legacy_flat_issues_both_counter_domains(arch) &&
+      !gfx10_flat_wait_credit_is_ordered(counter, kind, arch)) {
+    return true;
+  }
+  // A live VMcnt/VScnt position forces issue on GFX11. A live LGKM position
+  // alone does not. Queue summaries are upper bounds, so a different VMEM
+  // instruction may already have completed.
+  if (gfx11_flat_ds(counter, kind, arch) && !exec_nonzero) {
+    return true;
+  }
+  // CDNA5 3.2.2.1: ASYNC may remain outstanding while the LDS arrive skips
+  // with EXEC=0 and DSCNT=0. A possible issue cannot age an older ASYNC load.
+  if (kind == WaitEventKind::AsyncBarrier && !exec_nonzero) {
+    return true;
+  }
+  return has_conditional_route(kind) && !WaitcheckTarget::flat_issues_both_counters(arch);
+}
+} // namespace
+
+std::optional<uint32_t> WaitcheckStateOps::guaranteed_issue_order(WaitCounterKind counter,
+                                                                  WaitEventKind kind,
+                                                                  rocjitsu::IsaFamily arch,
+                                                                  bool exec_nonzero) {
+  // A younger credit may age an older result only when its completion
+  // position is guaranteed, independently of the lanes' route.
+  if (lacks_guaranteed_completion_position(counter, kind, arch, exec_nonzero)) {
+    return std::nullopt;
+  }
+  return explicit_wait_order_kind(counter, kind, arch);
+}
+
+bool WaitcheckStateOps::ordered_waw(const PendingEvent &event,
+                                    std::span<const ClassifiedEvent> incoming,
+                                    rocjitsu::IsaFamily arch) {
+  WaitEventKind ordered = event.kind;
+  if (event.counter == WaitCounterKind::Load && amdgpu::has_ordered_vmem_writeback(arch)) {
+    // Only the VMEM facet of an older FLAT result can be superseded by a
+    // native VMEM write. The incoming generic FLAT route remains unknown.
+    if (ordered == WaitEventKind::FlatLoad) {
+      ordered = WaitEventKind::VmemNoSamplerLoad;
+    }
+    if (ordered != WaitEventKind::VmemNoSamplerLoad && ordered != WaitEventKind::Sample &&
+        ordered != WaitEventKind::Bvh) {
+      return false;
+    }
+  } else if (!(event.counter == WaitCounterKind::Ds && ordered == WaitEventKind::Ds) &&
+             !(event.counter == WaitCounterKind::Exp && ordered == WaitEventKind::LdsDirect &&
+               amdgpu::has_ordered_lds_direct_writeback(arch))) {
+    return false;
+  }
+  return std::ranges::any_of(incoming, [&](const ClassifiedEvent &other) {
+    return other.counter == event.counter && other.kind == ordered &&
+           other.registers == TrackedRegisterSource::Defs;
+  });
+}
+
+void WaitcheckStateOps::apply_admission(PendingState &state, const Instruction &inst,
+                                        std::span<const ClassifiedEvent> events,
+                                        rocjitsu::IsaFamily arch, bool after_source_reads) {
+  for (const auto &event : events) {
+    // Only CDNA5 reserves FLAT slots before reading its address. RDNA4 and
+    // older targets check the source before queue admission can retire it.
+    const bool post_source_flat =
+        has_conditional_route(event.kind) && arch != rocjitsu::IsaFamily::Cdna5;
+    if (post_source_flat != after_source_reads) {
+      continue;
+    }
+    const bool translation = event.counter == WaitCounterKind::X;
+    if (translation) {
+      // A definite CDNA5 VMEM translation reserves one of 63 ordered X positions.
+      if (arch != rocjitsu::IsaFamily::Cdna5 || !is_xcnt_vmem_kind(event.kind) ||
+          !state.exec_nonzero || has_xcnt_smem(state)) {
+        continue;
+      }
+    } else if (!is_completion_counter(event.counter) ||
+               (has_conditional_route(event.kind) &&
+                amdgpu::legacy_flat_issues_both_counter_domains(arch)) ||
+               lacks_guaranteed_completion_position(event.counter, event.kind, arch,
+                                                    state.exec_nonzero)) {
+      continue;
+    }
+    // Only a guaranteed younger completion position can force an older
+    // result out when the counter reaches capacity.
+    const auto capacity = maximum_dependency_wait(arch, event.counter).value() + 1;
+    const uint32_t remaining = capacity - (translation ? 1 : issue_units(inst, event, arch));
+    const auto idx = counter_index(event.counter);
+    const bool reaches_capacity =
+        std::ranges::any_of(
+            state.pending[idx],
+            [&](const auto &pending) { return pending.min_younger >= remaining; }) ||
+        std::ranges::any_of(state.pending_event_ages[idx].values, [&](uint8_t age) {
+          return age != kNoPendingEventAge && age >= remaining;
+        });
+    if (translation) {
+      if (reaches_capacity) {
+        apply_xcnt_group_wait(state, remaining);
+      }
+      continue;
+    }
+    const auto &translations = state.pending[counter_index(WaitCounterKind::X)];
+    const bool releases_translation = std::ranges::any_of(translations, [&](const auto &pending) {
+      return vm_vsrc_event_implied_by_wait(pending.kind, event.counter) &&
+             pending.min_younger_primary >= remaining;
+    });
+    if (reaches_capacity || releases_translation) {
+      (void)apply_memory_wait(state, event.counter, remaining, arch);
+    }
+  }
+}
+
+std::optional<bool> WaitcheckStateOps::constant_exec_nonzero(const Instruction &inst,
+                                                             uint32_t wave_size) {
+  const auto name = inst.mnemonic();
+  if (name != "s_mov_b64" && name != "s_mov_b32") {
+    return std::nullopt;
+  }
+  const auto *dst = inst.dst_operand(0);
+  const auto *src = inst.src_operand(0);
+  if (!dst || !dst->has_register_selector() ||
+      dst->encoding_value() != static_cast<int>(amdgpu::kExecSelectorFirst) || !src) {
+    return std::nullopt;
+  }
+  const auto value = src->const_value();
+  if (!value) {
+    return std::nullopt;
+  }
+  if (static_cast<uint32_t>(*value) != 0 ||
+      (name == "s_mov_b64" && wave_size == 64 && *value != 0)) {
+    return true;
+  }
+  if (wave_size == 32 || name == "s_mov_b64") {
+    return false;
+  }
+  return std::nullopt;
+}
+
+void WaitcheckStateOps::update_expert_valu_mask(PendingState &state, const Instruction &inst,
+                                                const RegisterSet &defs, uint32_t wave_size,
+                                                uint32_t allocated_sgprs, bool writes_exec) {
+  if (wave_size != 32) {
+    if (writes_exec) {
+      const auto nonzero = constant_exec_nonzero(inst, wave_size);
+      state.expert_exec_empty = nonzero == false;
+      state.expert_exec_nonzero = nonzero == true;
+      state.expert_valu_may_skip = !state.expert_exec_nonzero;
+    }
+    return;
+  }
+  auto &saved = state.expert_saved_nonzero_exec;
+  const auto *dst = inst.dst_operand(0);
+  const auto *src = inst.src_operand(0);
+  const auto low_exec = [](const Operand *op) {
+    return op && op->has_register_selector() && op->encoding_value() == amdgpu::kExecSelectorFirst;
+  };
+  const auto saved_selector = [](const Operand *op) -> std::optional<unsigned> {
+    if (op && op->has_register_selector() &&
+        static_cast<unsigned>(op->encoding_value()) <= amdgpu::kVccSelectorLast) {
+      return static_cast<unsigned>(op->encoding_value());
+    }
+    return std::nullopt;
+  };
+  bool restore = false;
+  const auto name = inst.mnemonic();
+  if (saved.any()) {
+    if (low_exec(dst) &&
+        (name == "s_mov_b32" || (name == "s_or_b32" && preserves_exec_lanes(inst)))) {
+      for (int i = 0; i < inst.num_src_operands(); ++i) {
+        const auto selector = saved_selector(inst.src_operand(i));
+        restore |= selector && saved.test(*selector);
+      }
+    }
+    if (saved.test(amdgpu::kVccSelectorFirst) || saved.test(amdgpu::kVccSelectorLast)) {
+      // VOPC and VOP2 carry use fieldless VCC destinations. RegisterSet also
+      // represents both scalar halves as one alias, so kill both conservatively.
+      bool writes_vcc = defs.contains({RegClass::VCC, 0, 1});
+      for (int i = 0; !writes_vcc && i < inst.num_dst_operands(); ++i) {
+        const auto *op = inst.dst_operand(i);
+        writes_vcc = op && op->to_special_reg_class() == RegClass::VCC;
+      }
+      if (writes_vcc) {
+        saved.reset(amdgpu::kVccSelectorFirst);
+        saved.reset(amdgpu::kVccSelectorLast);
+      }
+    }
+    if ((inst.flags() & INDIRECT_CALL) || name.starts_with("s_call") ||
+        name.starts_with("s_movrel") || name.starts_with("s_setpc") ||
+        name.starts_with("s_set_pc") || name.starts_with("s_rfe")) {
+      saved.reset();
+    } else {
+      defs.for_each([&](RegisterRef reg) {
+        if (reg.cls == RegClass::SGPR) {
+          for (unsigned i = reg.index; i < reg.index + reg.width && i < saved.size(); ++i) {
+            saved.reset(i);
+          }
+        }
+      });
+    }
+  }
+  const bool copies_exec = name == "s_mov_b32" && low_exec(src);
+  if (state.expert_exec_nonzero && (saves_old_exec_b32(name) || copies_exec)) {
+    const auto selector = saved_selector(dst);
+    const bool vcc = selector && *selector >= amdgpu::kVccSelectorFirst;
+    if (selector && (*selector < allocated_sgprs || vcc)) {
+      const RegisterRef reg{
+          vcc ? RegClass::VCC : RegClass::SGPR,
+          static_cast<uint16_t>(vcc ? *selector - amdgpu::kVccSelectorFirst : *selector), 1};
+      const bool pending = std::ranges::any_of(state.pending, [&](const auto &queue) {
+        return std::ranges::any_of(queue, [&](const PendingEvent &event) {
+          return (event.check_uses || event.check_defs) && event.regs.contains(reg);
+        });
+      });
+      const bool unstable = vcc ? state.sgpr_hazards.vcc_hazard != 0
+                                : (state.sgpr_hazards.valu_hazards.test(*selector) ||
+                                   state.sgpr_hazards.salu_hazards.test(*selector));
+      if (!pending && !unstable) {
+        saved.set(*selector);
+      }
+    }
+  }
+  if (!writes_exec) {
+    return;
+  }
+  const auto nonzero = constant_exec_nonzero(inst, wave_size);
+  state.expert_exec_empty = nonzero == false;
+  state.expert_exec_nonzero =
+      nonzero == true || restore || (state.expert_exec_nonzero && preserves_exec_lanes(inst));
+  state.expert_valu_may_skip = !state.expert_exec_nonzero;
+}
+
+std::optional<uint32_t>
+WaitcheckStateOps::track_issue_units(PendingState &state, const Instruction &inst,
+                                     const ClassifiedEvent &event, const RegisterSet &defs,
+                                     rocjitsu::IsaFamily arch, uint32_t wave_size) {
+  const auto units = issue_units(inst, event, arch);
+  if (event.counter != WaitCounterKind::VaVdst) {
+    return units;
+  }
+  if (!state.expert_valu_may_skip ||
+      expert_valu_issues_without_active_lanes(inst, defs, arch, wave_size)) {
+    return units;
+  }
+  if (state.expert_exec_empty) {
+    return std::nullopt;
+  }
+  return 0;
+}
+
+bool WaitcheckStateOps::preserves_exec_lanes(const Instruction &inst) {
+  const auto name = inst.mnemonic();
+  if (name != "s_or_b32" && name != "s_or_b64") {
+    return false;
+  }
+  const auto *dst = inst.dst_operand(0);
+  if (!dst || !dst->has_register_selector()) {
+    return false;
+  }
+  const auto selector = dst->encoding_value();
+  if (selector != amdgpu::kExecSelectorFirst &&
+      !(name == "s_or_b32" && selector == amdgpu::kExecSelectorFirst + 1)) {
+    return false;
+  }
+  // The unmodified half is preserved too. The second operand may have any value.
+  for (int i = 0; i < inst.num_src_operands(); ++i) {
+    const auto *op = inst.src_operand(i);
+    if (op->has_register_selector() && op->encoding_value() == selector) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool WaitcheckStateOps::saves_old_exec_b32(std::string_view mnemonic) {
+  return mnemonic.starts_with("s_") && mnemonic.ends_with("_saveexec_b32");
+}
+
+bool WaitcheckStateOps::vm_source_results_allocated(const Instruction &inst,
+                                                    rocjitsu::IsaFamily arch,
+                                                    const VgprMsbState &banks, uint32_t min_vgprs) {
+  for (int i = 0; i < inst.num_dst_operands(); ++i) {
+    const auto *dst = inst.dst_operand(i);
+    const auto reg = dst->decoded_vgpr();
+    if (!reg) {
+      continue;
+    }
+    // Complex memory encodings can return an extra status word or a variable number
+    // of results. Leave their issue conditional unless an older primary forces it.
+    if (!(inst.flags() & SIMPLE_MEMORY_RESULT) || (inst.flags() & RESERVES_UNWRITTEN_VGPR)) {
+      return false;
+    }
+    uint32_t base = reg->index;
+    if (arch == rocjitsu::IsaFamily::Cdna5 && dst->vgpr_msb_role() != amdgpu::VgprMsbRole::None) {
+      base += 256u * (banks.known ? banks.for_role(dst->vgpr_msb_role()) : 3u);
+    }
+    if (base + reg->width > min_vgprs) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool WaitcheckStateOps::dedicated_source_issues(const Instruction &inst) {
+  const auto name = inst.mnemonic();
+  if (name.starts_with("global_store_") || name.starts_with("scratch_store_")) {
+    return inst.num_dst_operands() == 0 || !inst.dst_operand(0)->decoded_vgpr();
+  }
+  return (name.starts_with("global_load_") || name.starts_with("scratch_load_")) &&
+         (inst.flags() & SIMPLE_MEMORY_RESULT) && inst.num_dst_operands() == 1 &&
+         inst.dst_operand(0)->decoded_vgpr().has_value();
+}
+
+uint8_t WaitcheckStateOps::dedicated_source_primary(WaitEventKind kind) {
+  if (kind == WaitEventKind::VmemNoSamplerLoad) {
+    return 1;
+  }
+  return kind == WaitEventKind::VmemStore ? 2 : 0;
+}
+
+bool WaitcheckStateOps::pending_source_forces_issue(WaitEventKind older, WaitEventKind younger,
+                                                    bool empty_exec) {
+  // A live operand implies its primary queue has not completed. Dedicated
+  // reads, writes, samples and BVH requests have separate primary counters
+  // even though they share a source FIFO (RDNA4/CDNA5 ISA 3.2.2.1).
+  if (has_conditional_route(older) && has_conditional_route(younger)) {
+    return empty_exec; // Either live FLAT route prevents an empty-EXEC skip.
+  }
+  return older == younger &&
+         (older == WaitEventKind::Ds || older == WaitEventKind::VmemNoSamplerLoad ||
+          older == WaitEventKind::VmemStore || older == WaitEventKind::Sample ||
+          older == WaitEventKind::Bvh);
+}
+
+void WaitcheckStateOps::age_events(PendingState &state, const PendingEvent &event,
+                                   rocjitsu::IsaFamily arch, uint32_t maximum_wait, uint32_t units,
+                                   bool expanded_source_issues, bool results_allocated,
+                                   bool ordered_xdl) {
+  const size_t idx = counter_index(event.counter);
+  const uint32_t max_age = event.counter == WaitCounterKind::VmVsrc ? 62 : maximum_wait;
+  const bool completion = is_completion_counter(event.counter);
+  const auto incoming =
+      completion ? guaranteed_issue_order(event.counter, event.kind, arch, state.exec_nonzero)
+                 : std::nullopt;
+  const bool expert_source =
+      event.counter == WaitCounterKind::VmVsrc && arch != rocjitsu::IsaFamily::Rdna1;
+  const auto same_source_order = [&](WaitEventKind older) {
+    const auto model = amdgpu::waitcnt_model(arch).value();
+    return normalized_hardware_event_kind(event.counter, older, model) ==
+           normalized_hardware_event_kind(event.counter, event.kind, model);
+  };
+  auto age = [&](WaitEventKind older, auto &value, bool active_source = false,
+                 bool primary_live = false) {
+    // Direct async VMEM may need to retain its sources for replay. Its X
+    // position is unqualified, so neither side can use it to prove X ordering.
+    if (event.counter == WaitCounterKind::X &&
+        (is_async_transfer_kind(event.kind) || is_async_transfer_kind(older))) {
+      return;
+    }
+    if (event.counter == WaitCounterKind::VaVdst && older != event.kind) {
+      // While the older operation is outstanding, so are its younger
+      // same-pipe positions and each later ordered XDL. Only the WMMA
+      // half of a scaled instruction contributes across pipes.
+      if (ordered_xdl && units) {
+        value = std::min<uint32_t>(value + 1u, max_age);
+      }
+      return;
+    }
+    if (expert_source) {
+      // The single VM_VSRC bound applies separately to each FIFO. An
+      // unrelated PIPE cannot make an earlier source arbitrarily young.
+      if (!same_source_order(older)) {
+        return;
+      }
+      if (!primary_live &&
+          !pending_source_forces_issue(older, event.kind, state.expert_exec_empty) &&
+          !(results_allocated && (state.exec_nonzero || active_source))) {
+        return;
+      }
+    }
+    if (!completion ||
+        (incoming && explicit_wait_order_kind(event.counter, older, arch) == incoming)) {
+      value = std::min<uint32_t>(value + units, max_age);
+    }
+  };
+  // Stores have a primary counter position without a register-result event. A
+  // live dedicated store source implies its STORECNT is still outstanding, so
+  // even a dedicated store with empty EXEC must issue its primary position.
+  if (event.counter == WaitCounterKind::Store && event.kind == WaitEventKind::VmemStore &&
+      amdgpu::supports_expert_scheduling(arch)) {
+    for (auto &source : state.pending[counter_index(WaitCounterKind::VmVsrc)]) {
+      if (source.kind == WaitEventKind::VmemStore) {
+        source.min_younger_primary =
+            std::min<uint32_t>(maximum_wait, source.min_younger_primary + units);
+      }
+    }
+  }
+  if (arch == rocjitsu::IsaFamily::Cdna5 && incoming) {
+    // X and primary sequence numbers diverge as soon as different VMEM families
+    // interleave. Count only definitely-issued younger credits in the same FIFO.
+    for (auto &translation : state.pending[counter_index(WaitCounterKind::X)]) {
+      const bool same_completion =
+          (is_async_transfer_kind(translation.kind) && event.counter == WaitCounterKind::Async) ||
+          (is_xcnt_vmem_event(translation) &&
+           vm_vsrc_event_implied_by_wait(translation.kind, event.counter));
+      // An outstanding routed FLAT source implies a live completion queue.
+      // Another FLAT of the same family occupies both queues on gfx1250,
+      // even when its lanes select a different route. Count it once on its
+      // VMEM facet. Either FIFO can then certify the same minimum age.
+      const bool same_flat = has_conditional_route(translation.kind) &&
+                             translation.kind == event.kind && event.counter != WaitCounterKind::Ds;
+      if (same_completion && (!has_conditional_route(translation.kind) || same_flat) &&
+          completion_order_kind(event.counter, translation.kind, arch) == incoming) {
+        translation.min_younger_primary =
+            std::min<uint32_t>(maximum_wait, translation.min_younger_primary + units);
+      }
+    }
+  }
+  auto &ages = state.pending_event_ages[idx].values;
+  for (size_t kind = 0; kind < ages.size(); ++kind) {
+    if (ages[kind] != kNoPendingEventAge) {
+      age(static_cast<WaitEventKind>(kind), ages[kind]);
+    }
+  }
+  ages[static_cast<size_t>(event.kind)] = 0;
+  for (auto &pending : state.pending[idx]) {
+    if (ordered_xdl && units && !pending.wmma_wait_states && inherits_wmma_window(pending.kind)) {
+      pending.wmma_wait_states = event.wmma_wait_states;
+    }
+    if (ordered_xdl && units && pending.min_younger_core < pending.wmma_wait_states &&
+        pending.wmma_operands.independent(event.wmma_operands)) {
+      // An independent WMMA fills a VALU slot only inside the window.
+      // Its one ordered matrix position is counted separately below.
+      ++pending.min_younger_core;
+    }
+    if (pending.wmma_wait_states && event.kind == WaitEventKind::ValuCore && units) {
+      // One core VALU is one instruction-position and one VA_VDST credit.
+      pending.min_younger_core = static_cast<uint8_t>(std::min<uint32_t>(
+          pending.min_younger_core + 1, pending.wmma_wait_states + maximum_wait));
+    }
+    if (!incoming && pending.implies_active_exec &&
+        gfx11_flat_ds(event.counter, event.kind, arch) &&
+        completion_order_kind(event.counter, pending.kind, arch) ==
+            completion_order_kind(event.counter, event.kind, arch)) {
+      pending.min_younger = std::min<uint32_t>(pending.min_younger + units, max_age);
+    } else {
+      const bool active = pending.implies_active_exec &&
+                          (!pending.crossed_exec_expansion || expanded_source_issues);
+      const uint8_t primary = dedicated_source_primary(event.kind);
+      age(pending.kind, pending.min_younger, active, pending.younger_source_primaries & primary);
+      // A potentially pending earlier store is not evidence. The active
+      // source must be younger than this one on the same ordered VM FIFO.
+      if (expert_source && primary && (state.exec_nonzero || active) && expanded_source_issues &&
+          results_allocated && !event.regs.none() && same_source_order(pending.kind)) {
+        pending.younger_source_primaries |= primary;
+      }
+    }
+  }
+}
 
 namespace {
 bool flat_has_other_pending_counters(const PendingState &state, WaitEventKind kind,
@@ -48,13 +620,15 @@ uint32_t VgprMsbState::for_role(amdgpu::VgprMsbRole role) const {
 
 bool WaitcheckStateOps::same_event_identity(const PendingEvent &lhs, const PendingEvent &rhs) {
   return lhs.counter == rhs.counter && lhs.kind == rhs.kind && lhs.regs == rhs.regs &&
+         lhs.guaranteed_replay_sources == rhs.guaranteed_replay_sources &&
+         lhs.may_skip_replay_sources == rhs.may_skip_replay_sources &&
+         lhs.vcc_halves == rhs.vcc_halves && lhs.exec_halves == rhs.exec_halves &&
          lhs.partial_reg == rhs.partial_reg && lhs.partial_reg_mask == rhs.partial_reg_mask &&
          lhs.special_reg == rhs.special_reg && lhs.barrier_id == rhs.barrier_id &&
-         lhs.produces_regs == rhs.produces_regs && lhs.check_uses == rhs.check_uses &&
-         lhs.check_defs == rhs.check_defs && lhs.check_exec_defs == rhs.check_exec_defs &&
-         lhs.section_name == rhs.section_name && lhs.section_offset == rhs.section_offset &&
-         lhs.file_offset == rhs.file_offset && lhs.instruction == rhs.instruction &&
-         lhs.check_memory_order == rhs.check_memory_order &&
+         lhs.check_uses == rhs.check_uses && lhs.check_defs == rhs.check_defs &&
+         lhs.check_exec_defs == rhs.check_exec_defs && lhs.section_name == rhs.section_name &&
+         lhs.section_offset == rhs.section_offset && lhs.file_offset == rhs.file_offset &&
+         lhs.instruction == rhs.instruction && lhs.check_memory_order == rhs.check_memory_order &&
          lhs.check_program_end == rhs.check_program_end &&
          lhs.check_counter_parity_order == rhs.check_counter_parity_order;
 }
@@ -69,14 +643,16 @@ bool WaitcheckStateOps::register_set_less(const RegisterSet &lhs, const Register
 }
 
 bool WaitcheckStateOps::event_identity_less(const PendingEvent &lhs, const PendingEvent &rhs) {
-  const auto lhs_key = std::tie(
-      lhs.section_name, lhs.section_offset, lhs.file_offset, lhs.instruction, lhs.counter, lhs.kind,
-      lhs.barrier_id, lhs.produces_regs, lhs.check_uses, lhs.check_defs, lhs.check_exec_defs,
-      lhs.check_memory_order, lhs.check_program_end, lhs.check_counter_parity_order);
-  const auto rhs_key = std::tie(
-      rhs.section_name, rhs.section_offset, rhs.file_offset, rhs.instruction, rhs.counter, rhs.kind,
-      rhs.barrier_id, rhs.produces_regs, rhs.check_uses, rhs.check_defs, rhs.check_exec_defs,
-      rhs.check_memory_order, rhs.check_program_end, rhs.check_counter_parity_order);
+  const auto lhs_key =
+      std::tie(lhs.section_name, lhs.section_offset, lhs.file_offset, lhs.instruction, lhs.counter,
+               lhs.kind, lhs.guaranteed_replay_sources, lhs.may_skip_replay_sources, lhs.barrier_id,
+               lhs.check_uses, lhs.check_defs, lhs.check_exec_defs, lhs.check_memory_order,
+               lhs.check_program_end, lhs.check_counter_parity_order);
+  const auto rhs_key =
+      std::tie(rhs.section_name, rhs.section_offset, rhs.file_offset, rhs.instruction, rhs.counter,
+               rhs.kind, rhs.guaranteed_replay_sources, rhs.may_skip_replay_sources, rhs.barrier_id,
+               rhs.check_uses, rhs.check_defs, rhs.check_exec_defs, rhs.check_memory_order,
+               rhs.check_program_end, rhs.check_counter_parity_order);
   if (lhs_key != rhs_key) {
     return lhs_key < rhs_key;
   }
@@ -89,52 +665,117 @@ bool WaitcheckStateOps::event_identity_less(const PendingEvent &lhs, const Pendi
   if (lhs.partial_reg_mask != rhs.partial_reg_mask) {
     return lhs.partial_reg_mask < rhs.partial_reg_mask;
   }
+  if (lhs.vcc_halves != rhs.vcc_halves) {
+    return lhs.vcc_halves < rhs.vcc_halves;
+  }
+  if (lhs.exec_halves != rhs.exec_halves) {
+    return lhs.exec_halves < rhs.exec_halves;
+  }
   return register_set_less(lhs.regs, rhs.regs);
+}
+
+void VaVdstHazardState::merge_hazard(Key key, const VaVdstHazard &hazard) {
+  auto [it, inserted] = hazards.try_emplace(key, hazard);
+  if (!inserted && hazard < it->second) {
+    it->second = hazard;
+  }
+}
+
+std::pair<const VaVdstHazard *, uint32_t> VaVdstHazardState::requirement(uint16_t reg) const {
+  if (auto it = hazards.find({reg, true}); it != hazards.end()) {
+    return {&it->second, 0};
+  }
+  if (auto it = hazards.find({reg, false}); it != hazards.end()) {
+    return {&it->second, it->second.age};
+  }
+  return {nullptr, 0};
+}
+
+bool VaVdstHazardState::contains_producer(uint16_t reg, const SgprHazardProducer &producer) const {
+  for (bool trans : {false, true}) {
+    if (auto it = hazards.find({reg, trans});
+        it != hazards.end() && it->second.producer == producer) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void WaitcheckStateOps::merge_va_vdst_hazards(VaVdstHazardState &dst,
                                               const VaVdstHazardState &src) {
-  for (const auto &[index, src_hazard] : src.hazards) {
-    auto [dst_it, inserted] = dst.hazards.try_emplace(index, src_hazard);
-    if (inserted) {
-      continue;
-    }
-    VaVdstHazard &dst_hazard = dst_it->second;
-    if (dst_hazard == src_hazard) {
-      continue;
-    }
-
-    dst_hazard.trans_since = dst_hazard.trans_since || src_hazard.trans_since;
-    dst_hazard.age = dst_hazard.trans_since ? 0 : std::min(dst_hazard.age, src_hazard.age);
+  for (const auto &[key, hazard] : src.hazards) {
+    dst.merge_hazard(key, hazard);
   }
 }
 
 void WaitcheckStateOps::merge_delay_alu(std::vector<PendingDelayAlu> &dst,
                                         const std::vector<PendingDelayAlu> &src) {
-  std::vector<PendingDelayAlu> common;
-  for (DelayAluEffect effect : {DelayAluEffect::Valu, DelayAluEffect::Salu}) {
-    auto earliest = [effect](const std::vector<PendingDelayAlu> &delays) {
-      std::optional<uint8_t> result;
-      for (const PendingDelayAlu &delay : delays) {
-        if (delay.effect == effect && (!result || delay.countdown < *result)) {
-          result = delay.countdown;
-        }
-      }
-      return result;
-    };
-    const auto lhs = earliest(dst);
-    const auto rhs = earliest(src);
-    // A delayed clear is guaranteed only if every incoming path scheduled
-    // one. Wait until the latest of their earliest guaranteed clears.
-    if (lhs && rhs) {
-      common.push_back({std::max(*lhs, *rhs), effect});
-    }
+  // Moving a clear later could retire a write that followed the earlier clear.
+  std::erase_if(dst, [&](const PendingDelayAlu &delay) {
+    return std::ranges::find(src, delay) == src.end();
+  });
+}
+
+void ScalarOffsetValues::merge(const ScalarOffsetValues &other) {
+  if (count == 0 || *this == other) {
+    return;
   }
-  dst = std::move(common);
+  // A single masked instruction can establish more alternatives. At joins
+  // preserve identical sets, but bound unions to the existing four-value limit.
+  constexpr unsigned join_limit = 4;
+  if (other.count == 0 || count > join_limit || other.count > join_limit) {
+    *this = {};
+    return;
+  }
+  for (uint32_t value : other.values()) {
+    if (std::ranges::find(values(), value) != values().end()) {
+      continue;
+    }
+    if (count == join_limit) {
+      *this = {};
+      return;
+    }
+    literals[count++] = value;
+  }
+  std::ranges::sort(literals.begin(), literals.begin() + count);
 }
 
 void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
+  if (dst.vector_skip != src.vector_skip) {
+    dst.vector_skip.reset();
+  }
+  dst.expert_exec_empty &= src.expert_exec_empty;
+  dst.expert_valu_may_skip |= src.expert_valu_may_skip;
+  dst.expert_exec_nonzero &= src.expert_exec_nonzero;
+  dst.expert_saved_nonzero_exec &= src.expert_saved_nonzero_exec;
+  dst.saved_nonzero_if_exec_empty &= src.saved_nonzero_if_exec_empty;
+  dst.exec_empty &= src.exec_empty;
+  dst.exec_nonzero &= src.exec_nonzero;
   dst.previous_vm_vsrc_zero_wait &= src.previous_vm_vsrc_zero_wait;
+  if (dst.prefetch_enabled != src.prefetch_enabled) {
+    dst.prefetch_enabled.reset();
+  }
+  dst.m0.merge(src.m0);
+  for (auto it = dst.sgpr_offsets.begin(); it != dst.sgpr_offsets.end();) {
+    const auto other = src.sgpr_offsets.find(it->first);
+    if (other != src.sgpr_offsets.end()) {
+      it->second.merge(other->second);
+      if (it->second.count != 0) {
+        ++it;
+        continue;
+      }
+    }
+    it = dst.sgpr_offsets.erase(it);
+  }
+  if (dst.gpr_index.enabled != src.gpr_index.enabled) {
+    dst.gpr_index.enabled.reset();
+  }
+  if (dst.gpr_index.roles != src.gpr_index.roles) {
+    dst.gpr_index.roles.reset();
+  }
+  if (dst.gpr_index.offset != src.gpr_index.offset) {
+    dst.gpr_index.offset.reset();
+  }
   if (dst.vgpr_msb != src.vgpr_msb) {
     dst.vgpr_msb = {.mode = 0, .known = false};
   }
@@ -142,11 +783,10 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
     dst.expert_scheduling = {.enabled = true, .known = false};
   }
   for (size_t i = 0; i < kCounterCount; ++i) {
-    // Presence and old-value proofs do not change hardware issue order.
+    // Path coverage does not change hardware issue order.
     const bool same_order = std::ranges::equal(
         dst.pending[i], src.pending[i], [](const PendingEvent &lhs, const PendingEvent &rhs) {
-          return same_event_identity(lhs, rhs) && lhs.min_younger == rhs.min_younger &&
-                 lhs.min_younger_in_fifo == rhs.min_younger_in_fifo;
+          return same_event_identity(lhs, rhs) && lhs.min_younger == rhs.min_younger;
         });
     if (!dst.pending[i].empty() && !src.pending[i].empty() && !same_order) {
       dst.uncertain_order[i] = true;
@@ -154,12 +794,6 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
     for (PendingEvent &event : dst.pending[i]) {
       const auto position = std::ranges::lower_bound(src.pending[i], event, event_identity_less);
       const bool found = position != src.pending[i].end() && same_event_identity(*position, event);
-      if (!found || !position->present_on_all_paths) {
-        if (event.present_on_all_paths) {
-          event.ready_on_absent_paths = event.regs;
-        }
-        event.ready_on_absent_paths &= found ? position->ready_on_absent_paths : src.ready_regs;
-      }
       event.present_on_all_paths &= found && position->present_on_all_paths;
     }
     for (size_t kind = 0; kind < kWaitEventKindCount; ++kind) {
@@ -175,23 +809,44 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
       auto position = std::ranges::lower_bound(dst.pending[i], event, event_identity_less);
       if (position == dst.pending[i].end() || !same_event_identity(*position, event)) {
         position = dst.pending[i].insert(position, event);
-        if (position->present_on_all_paths) {
-          position->ready_on_absent_paths = position->regs;
-        }
-        position->ready_on_absent_paths &= dst.ready_regs;
         position->present_on_all_paths = false;
       } else {
+        position->implies_active_exec &= event.implies_active_exec;
+        position->gfx10_flat_drained &= event.gfx10_flat_drained;
+        position->crossed_exec_expansion |= event.crossed_exec_expansion;
+        position->tensor_store_reads_lds_only &= event.tensor_store_reads_lds_only;
+        position->younger_source_primaries &= event.younger_source_primaries;
         position->min_younger = std::min(position->min_younger, event.min_younger);
-        position->min_younger_in_fifo =
-            std::min(position->min_younger_in_fifo, event.min_younger_in_fifo);
-        position->old_value_regs &= event.old_value_regs;
+        if (position->wmma_operands != event.wmma_operands) {
+          position->wmma_operands = {};
+        }
+        if (position->wmma_wait_states != event.wmma_wait_states) {
+          position->wmma_wait_states = 0;
+        }
+        position->min_younger_core = std::min(position->min_younger_core, event.min_younger_core);
+        position->min_younger_primary =
+            std::min(position->min_younger_primary, event.min_younger_primary);
       }
     }
   }
-  // Missing-event coverage above needs each predecessor's original readiness.
-  dst.ready_regs &= src.ready_regs;
   merge_sgpr_hazards(dst.sgpr_hazards, src.sgpr_hazards);
   merge_va_vdst_hazards(dst.va_vdst_hazards, src.va_vdst_hazards);
+  if (dst.trans_exec_copy != src.trans_exec_copy) {
+    dst.trans_exec_copy.reset();
+  }
+  for (const auto &[key, hazard] : src.trans_result_hazards) {
+    auto [it, inserted] = dst.trans_result_hazards.try_emplace(key, hazard);
+    if (inserted) {
+      continue;
+    }
+    auto &merged = it->second;
+    if (merged.nonzero_if_exec_empty != hazard.nonzero_if_exec_empty) {
+      merged.nonzero_if_exec_empty.reset();
+    }
+    merged.slots = std::max(merged.slots, hazard.slots);
+    merged.slots_after_trans = std::max(merged.slots_after_trans, hazard.slots_after_trans);
+    merged.implies_active_exec &= hazard.implies_active_exec;
+  }
   dst.vgpr_msb_setreg_hazard = dst.vgpr_msb_setreg_hazard || src.vgpr_msb_setreg_hazard;
   if (!dst.async_barrier_post_wait && src.async_barrier_post_wait) {
     dst.async_barrier_post_wait = src.async_barrier_post_wait;
@@ -222,61 +877,6 @@ WaitcheckStateOps::merge_predecessors(std::span<const size_t> predecessors,
   return merged;
 }
 
-bool WaitcheckStateOps::same_register_generation(const PendingEvent &lhs, const PendingEvent &rhs) {
-  return lhs.produces_regs && rhs.produces_regs && lhs.regs == rhs.regs &&
-         lhs.section_name == rhs.section_name && lhs.section_offset == rhs.section_offset &&
-         lhs.file_offset == rhs.file_offset && lhs.instruction == rhs.instruction;
-}
-
-void WaitcheckStateOps::make_retired_generations_ready(
-    PendingState &state, std::span<const PendingEvent> retired_events) {
-  for (const PendingEvent &retired : retired_events) {
-    if (!retired.produces_regs) {
-      continue;
-    }
-    retired.regs.for_each([&](RegisterRef reg) {
-      if (!retired.present_on_all_paths && !retired.ready_on_absent_paths.contains(reg)) {
-        return;
-      }
-      if (reg.cls != RegClass::VGPR && reg.cls != RegClass::ACC_VGPR) {
-        return;
-      }
-      const bool generation_still_pending =
-          std::ranges::any_of(state.pending, [&](const std::vector<PendingEvent> &events) {
-            return std::ranges::any_of(events, [&](const PendingEvent &pending) {
-              return pending.regs.contains(reg) && same_register_generation(retired, pending);
-            });
-          });
-      if (generation_still_pending) {
-        return;
-      }
-
-      state.ready_regs.expand(reg);
-      for (auto &events : state.pending) {
-        for (PendingEvent &pending : events) {
-          if (pending.produces_regs && pending.regs.contains(reg)) {
-            pending.old_value_regs.expand(reg);
-          }
-        }
-      }
-    });
-  }
-}
-
-template <typename Predicate>
-void WaitcheckStateOps::retire_events(PendingState &state, std::vector<PendingEvent> &events,
-                                      Predicate should_retire) {
-  std::vector<PendingEvent> retired_events;
-  std::erase_if(events, [&](const PendingEvent &event) {
-    if (!should_retire(event)) {
-      return false;
-    }
-    retired_events.push_back(event);
-    return true;
-  });
-  make_retired_generations_ready(state, retired_events);
-}
-
 void WaitcheckStateOps::apply_wait_to_event_ages(PendingState &state, WaitCounterKind counter,
                                                  uint32_t count) {
   auto &ages = state.pending_event_ages[counter_index(counter)].values;
@@ -292,13 +892,16 @@ void WaitcheckStateOps::apply_wait(PendingState &state, WaitCounterKind counter,
   auto &pending = state.pending[idx];
   apply_wait_to_event_ages(state, counter, count);
   if (count == 0) {
-    retire_events(state, pending, [](const PendingEvent &) { return true; });
+    pending.clear();
     state.pending_smem[idx] = false;
     state.uncertain_order[idx] = false;
     return;
   }
-  retire_events(state, pending,
-                [count](const PendingEvent &event) { return event.min_younger >= count; });
+  std::erase_if(pending, [count](const PendingEvent &event) {
+    return event.min_younger +
+               wmma_core_wait_bound(event.min_younger_core, event.wmma_wait_states) >=
+           count;
+  });
   if (pending.empty()) {
     state.uncertain_order[idx] = false;
   }
@@ -306,14 +909,8 @@ void WaitcheckStateOps::apply_wait(PendingState &state, WaitCounterKind counter,
 
 util::Result WaitcheckStateOps::apply_kmcnt_wait(PendingState &state, uint32_t count,
                                                  rocjitsu::IsaFamily arch) {
-  const auto out_of_order = counter_out_of_order(state, WaitCounterKind::Km, arch);
-  if (out_of_order.failed()) {
+  if (amdgpu::waitcnt_model(arch).failed()) {
     return util::Result::failure();
-  }
-  // LLVM cannot use a partial wait to advance any part of a counter whose
-  // pending event kinds may complete out of order.
-  if (count != 0 && out_of_order.value()) {
-    return util::Result::success();
   }
   apply_wait(state, WaitCounterKind::Km, count);
   apply_xcnt_wait_implied_by_kmcnt(state, count);
@@ -347,7 +944,7 @@ void WaitcheckStateOps::apply_filtered_vm_vsrc_wait(PendingState &state, Predica
   const size_t idx = counter_index(WaitCounterKind::VmVsrc);
   auto &pending = state.pending[idx];
   if (count == 0) {
-    retire_events(state, pending, is_implied);
+    std::erase_if(pending, is_implied);
     retire_event_kind_ages(state, WaitCounterKind::VmVsrc, is_implied);
     if (pending.empty()) {
       state.uncertain_order[idx] = false;
@@ -379,7 +976,7 @@ void WaitcheckStateOps::apply_filtered_vm_vsrc_wait(PendingState &state, Predica
     return;
   }
   const uint32_t youngest_retired_age = matching_ages[count];
-  retire_events(state, pending, [&](const PendingEvent &event) {
+  std::erase_if(pending, [&](const PendingEvent &event) {
     return is_implied(event) && event.min_younger >= youngest_retired_age;
   });
   retire_event_kind_ages(state, WaitCounterKind::VmVsrc, is_implied, youngest_retired_age);
@@ -402,11 +999,6 @@ bool WaitcheckStateOps::is_xcnt_smem_event(const PendingEvent &event) {
 
 bool WaitcheckStateOps::is_xcnt_vmem_event(const PendingEvent &event) {
   return event.counter == WaitCounterKind::X && is_xcnt_vmem_kind(event.kind);
-}
-
-bool WaitcheckStateOps::is_xcnt_store_event(const PendingEvent &event) {
-  return event.counter == WaitCounterKind::X &&
-         (event.kind == WaitEventKind::VmemStore || event.kind == WaitEventKind::FlatStore);
 }
 
 template <typename Predicate>
@@ -446,14 +1038,34 @@ void WaitcheckStateOps::apply_xcnt_wait(PendingState &state, uint32_t count) {
 }
 
 template <typename Predicate>
-void WaitcheckStateOps::retire_xcnt_group(PendingState &state, Predicate belongs_to_group) {
+void WaitcheckStateOps::retire_xcnt_group(PendingState &state, Predicate belongs_to_group,
+                                          uint32_t count) {
   const size_t idx = counter_index(WaitCounterKind::X);
   auto &pending = state.pending[idx];
-  retire_events(state, pending, belongs_to_group);
-  retire_event_kind_ages(state, WaitCounterKind::X, belongs_to_group);
+  std::erase_if(pending, [&](const PendingEvent &event) {
+    return belongs_to_group(event) && event.min_younger >= count;
+  });
+  retire_event_kind_ages(state, WaitCounterKind::X, belongs_to_group, count);
   if (pending.empty()) {
     state.uncertain_order[idx] = false;
   }
+}
+
+void WaitcheckStateOps::apply_xcnt_smem_group_wait(PendingState &state) {
+  // Different incoming paths may carry different groups. Only the opposite
+  // group is guaranteed to drain when this instruction issues.
+  retire_xcnt_group(state, is_xcnt_smem_event, 0);
+}
+
+void WaitcheckStateOps::apply_xcnt_group_wait(PendingState &state, uint32_t count) {
+  // Switching translations or ordering a VMEM write only retires definite
+  // group members. A possible async replay source needs its own completion
+  // or a full architectural X drain.
+  if (count && has_xcnt_smem(state)) {
+    return;
+  }
+  retire_xcnt_group(
+      state, [](const PendingEvent &event) { return !is_async_transfer_kind(event.kind); }, count);
 }
 
 void WaitcheckStateOps::apply_xcnt_wait_implied_by_kmcnt(PendingState &state, uint32_t count) {
@@ -463,24 +1075,61 @@ void WaitcheckStateOps::apply_xcnt_wait_implied_by_kmcnt(PendingState &state, ui
   if (!has_xcnt_event(state, is_xcnt_smem_event)) {
     return;
   }
-  if (has_xcnt_event(state, is_xcnt_vmem_event)) {
-    retire_xcnt_group(state, is_xcnt_smem_event);
-    return;
-  }
-  apply_xcnt_wait(state, 0);
+  retire_xcnt_group(state, is_xcnt_smem_event);
 }
 
-void WaitcheckStateOps::apply_xcnt_wait_implied_by_loadcnt(PendingState &state, uint32_t count) {
-  if (!has_xcnt_event(state, is_xcnt_vmem_event) || has_xcnt_event(state, is_xcnt_store_event)) {
-    return;
-  }
-  if (has_xcnt_event(state, is_xcnt_smem_event)) {
-    if (count == 0) {
-      retire_xcnt_group(state, is_xcnt_vmem_event);
+template <typename Predicate>
+void WaitcheckStateOps::retire_completed_xcnt(PendingState &state, Predicate completed) {
+  const size_t index = counter_index(WaitCounterKind::X);
+  auto &translations = state.pending[index];
+  // A completed translation also proves that older VMEM translations have
+  // finished. Compare X ages only on an ordered path, using an event present
+  // on every path, and never let a scalar-group alternative establish a prefix.
+  std::optional<uint32_t> prefix_age;
+  // Equal saturated ages do not establish relative order between two sources.
+  const auto maximum_x_age =
+      maximum_dependency_wait(rocjitsu::IsaFamily::Cdna5, WaitCounterKind::X).value();
+  if (!state.uncertain_order[index] && !has_xcnt_smem(state)) {
+    for (const auto &event : translations) {
+      // An outstanding VMEM can force both FLAT counter positions even
+      // with an invalid result. A joint completion still orders the prefix.
+      const bool counted = !event.may_skip_replay_sources || event.kind == WaitEventKind::FlatLoad;
+      if (is_xcnt_vmem_event(event) && counted && event.present_on_all_paths && completed(event) &&
+          event.min_younger < maximum_x_age) {
+        prefix_age = std::min(prefix_age.value_or(event.min_younger), event.min_younger);
+      }
     }
-    return;
   }
-  apply_xcnt_wait(state, count);
+  auto in_prefix = [&](uint32_t age) { return prefix_age && age >= *prefix_age; };
+  std::erase_if(translations, [&](const PendingEvent &event) {
+    return completed(event) || (is_xcnt_vmem_event(event) && in_prefix(event.min_younger));
+  });
+  if (prefix_age) {
+    retire_event_kind_ages(state, WaitCounterKind::X, is_xcnt_vmem_event, *prefix_age);
+  }
+}
+
+void WaitcheckStateOps::apply_xcnt_wait_implied_by_memory(PendingState &state,
+                                                          WaitCounterKind counter, uint32_t count) {
+  auto linked = [&](const PendingEvent &event) {
+    if (is_async_transfer_kind(event.kind)) {
+      return counter == WaitCounterKind::Async;
+    }
+    return is_xcnt_vmem_event(event) && vm_vsrc_event_implied_by_wait(event.kind, counter) &&
+           !flat_has_other_pending_counters(state, event.kind, counter);
+  };
+  retire_completed_xcnt(state, [&](const PendingEvent &event) {
+    return linked(event) && event.min_younger_primary >= count;
+  });
+  // A primary zero proves every request of its class complete, including
+  // summary-only entries. A partial wait only proves the ordered prefix.
+  if (count == 0) {
+    retire_event_kind_ages(state, WaitCounterKind::X, linked);
+  }
+  const size_t index = counter_index(WaitCounterKind::X);
+  if (state.pending[index].empty()) {
+    state.uncertain_order[index] = false;
+  }
 }
 
 bool WaitcheckStateOps::scalar_memory_makes_counter_out_of_order(const PendingState &state,
@@ -498,10 +1147,9 @@ bool WaitcheckStateOps::counter_has_event_kind(const PendingState &state, WaitCo
 bool WaitcheckStateOps::flat_memory_makes_counter_out_of_order(const PendingState &state,
                                                                WaitCounterKind counter,
                                                                rocjitsu::IsaFamily arch) {
-  // Unlike runtime requests, a static FLAT store has no proven VMEM route.
-  // Its possible Store position cannot establish partial retirement, including
-  // for an older ordinary store when the FLAT request might use only LDS.
-  if (counter == WaitCounterKind::Store &&
+  // Legacy FLAT stores can use an unknown memory path. GFX11 and GFX12 FLAT
+  // instructions issue both queue positions even when all lanes use one route.
+  if (counter == WaitCounterKind::Store && !flat_issues_both_counters(arch) &&
       counter_has_event_kind(state, counter, WaitEventKind::FlatStore)) {
     return true;
   }
@@ -553,19 +1201,16 @@ util::FailureOr<bool> WaitcheckStateOps::counter_out_of_order(const PendingState
 
 util::Result WaitcheckStateOps::apply_counter_wait(PendingState &state, WaitCounterKind counter,
                                                    uint32_t count, rocjitsu::IsaFamily arch) {
-  if (counter == WaitCounterKind::Exp && amdgpu::has_typed_export_waits(arch) && count) {
-    // EXPCNT <= n bounds each ordered type separately, even in a mixed queue.
-    // The newest request of any one type may still be pending at a nonzero wait.
-    retire_events(state, state.pending[counter_index(counter)], [count](const PendingEvent &event) {
-      return event.min_younger_in_fifo >= count;
-    });
+  // The GFX10.1 scalar-write scheduling hazard has only a zero-wait proof.
+  if (arch == rocjitsu::IsaFamily::Rdna1 && counter == WaitCounterKind::VmVsrc && count != 0) {
     return util::Result::success();
   }
   const auto out_of_order = counter_out_of_order(state, counter, arch);
   if (out_of_order.failed()) {
     return util::Result::failure();
   }
-  if (count != 0 && out_of_order.value()) {
+  if (count != 0 && counter != WaitCounterKind::VaVdst && counter != WaitCounterKind::VmVsrc &&
+      !is_completion_counter(counter) && out_of_order.value()) {
     return util::Result::success();
   }
   apply_wait(state, counter, count);
@@ -575,8 +1220,25 @@ util::Result WaitcheckStateOps::apply_counter_wait(PendingState &state, WaitCoun
 util::FailureOr<uint32_t> WaitcheckStateOps::dependency_required_count(const PendingState &state,
                                                                        const PendingEvent &event,
                                                                        rocjitsu::IsaFamily arch) {
-  if (event.counter == WaitCounterKind::Exp && amdgpu::has_typed_export_waits(arch)) {
-    return event.min_younger_in_fifo;
+  if (event.kind == WaitEventKind::Gfx10ScalarSource) {
+    return 0;
+  }
+  if (event.counter == WaitCounterKind::VaVdst) {
+    const auto maximum = maximum_dependency_wait(arch, event.counter);
+    if (maximum.failed()) {
+      return util::Result::failure();
+    }
+    const auto core_bound =
+        static_cast<uint32_t>(wmma_core_wait_bound(event.min_younger_core, event.wmma_wait_states));
+    return std::min(maximum.value(), event.min_younger + core_bound);
+  }
+  if (is_completion_counter(event.counter) || event.counter == WaitCounterKind::VmVsrc) {
+    if (amdgpu::waitcnt_model(arch).failed()) {
+      return util::Result::failure();
+    }
+    return event.counter == WaitCounterKind::VmVsrc
+               ? std::min(event.min_younger, maximum_dependency_wait(arch, event.counter).value())
+               : event.min_younger;
   }
   const auto out_of_order = counter_out_of_order(state, event.counter, arch);
   if (out_of_order.failed()) {
@@ -585,7 +1247,11 @@ util::FailureOr<uint32_t> WaitcheckStateOps::dependency_required_count(const Pen
   if (state.uncertain_order[counter_index(event.counter)] || out_of_order.value()) {
     return 0;
   }
-  return event.min_younger;
+  const auto max_wait = maximum_dependency_wait(arch, event.counter);
+  if (max_wait.failed()) {
+    return util::Result::failure();
+  }
+  return std::min(event.min_younger, max_wait.value());
 }
 
 bool WaitcheckStateOps::same_operation(const PendingEvent &lhs, const PendingEvent &rhs) {
@@ -596,15 +1262,56 @@ bool WaitcheckStateOps::same_operation(const PendingEvent &lhs, const PendingEve
 
 util::Result WaitcheckStateOps::apply_memory_wait(PendingState &state, WaitCounterKind counter,
                                                   uint32_t count, rocjitsu::IsaFamily arch) {
-  const auto out_of_order = counter_out_of_order(state, counter, arch);
-  if (out_of_order.failed()) {
+  if (amdgpu::waitcnt_model(arch).failed()) {
     return util::Result::failure();
   }
-  // SIInsertWaitcnts cannot use a nonzero wait to retire a particular event
-  // while scalar memory is pending on this counter. This notably covers
-  // legacy LGKMCNT shared by SMEM and DS operations.
-  if (count != 0 && out_of_order.value()) {
-    return util::Result::success();
+  if (amdgpu::supports_expert_scheduling(arch) &&
+      (counter == WaitCounterKind::Store || counter == WaitCounterKind::Load)) {
+    const uint8_t primary = dedicated_source_primary(counter == WaitCounterKind::Store
+                                                         ? WaitEventKind::VmemStore
+                                                         : WaitEventKind::VmemNoSamplerLoad);
+    for (auto &source : state.pending[counter_index(WaitCounterKind::VmVsrc)]) {
+      source.younger_source_primaries &= ~primary;
+    }
+  }
+  if (arch == rocjitsu::IsaFamily::Rdna1 && count == 0 &&
+      (counter == WaitCounterKind::Store || counter == WaitCounterKind::Load)) {
+    // A dedicated request with a proven active issue has read its inputs by
+    // the full drain. A store need not retain a register payload. A load's
+    // result record can already have retired at an earlier partial wait.
+    const auto kind = counter == WaitCounterKind::Store ? WaitEventKind::VmemStore
+                                                        : WaitEventKind::VmemNoSamplerLoad;
+    std::erase_if(state.pending[counter_index(WaitCounterKind::VmVsrc)],
+                  [kind](const auto &source) {
+                    return source.gfx10_vmem_primary == kind && source.implies_active_exec;
+                  });
+  }
+  if (arch == rocjitsu::IsaFamily::Rdna1 && count == 0 &&
+      (counter == WaitCounterKind::Load || counter == WaitCounterKind::Ds)) {
+    // Generic FLAT needs both routes. Record a full drain before removing
+    // its matching primary facet. A missing facet proves no progress.
+    constexpr unsigned both = (1u << static_cast<unsigned>(WaitCounterKind::Load)) |
+                              (1u << static_cast<unsigned>(WaitCounterKind::Ds));
+    const auto &primary = state.pending[counter_index(counter)];
+    auto &sources = state.pending[counter_index(WaitCounterKind::VmVsrc)];
+    for (auto &source : sources) {
+      if (source.kind == WaitEventKind::Gfx10ScalarSource && source.implies_active_exec &&
+          source.gfx10_vmem_primary == WaitEventKind::FlatLoad &&
+          gfx10_has_primary(primary, source, WaitEventKind::FlatLoad)) {
+        source.gfx10_flat_drained |= 1u << counter_index(counter);
+      }
+    }
+    std::erase_if(sources,
+                  [](const PendingEvent &source) { return source.gfx10_flat_drained == both; });
+  }
+  if (arch == rocjitsu::IsaFamily::Rdna1 && counter == WaitCounterKind::Ds && count == 0) {
+    // An active DS request has read its scalar inputs by completion.
+    // Match the same primary request on every incoming path.
+    const auto &primary = state.pending[counter_index(counter)];
+    std::erase_if(state.pending[counter_index(WaitCounterKind::VmVsrc)], [&](const auto &source) {
+      return source.kind == WaitEventKind::Gfx10ScalarSource && source.implies_active_exec &&
+             gfx10_has_primary(primary, source, WaitEventKind::Ds);
+    });
   }
   if (count != 0) {
     // A primary-counter wait can complete an operation even when a younger
@@ -618,14 +1325,16 @@ util::Result WaitcheckStateOps::apply_memory_wait(PendingState &state, WaitCount
       return vm_vsrc_event_implied_by_wait(source.kind, counter) && age != kNoPendingEventAge &&
              age >= count && !flat_has_other_pending_counters(state, source.kind, counter);
     };
-    retire_events(state, sources, [&](const PendingEvent &source) {
+    std::erase_if(sources, [&](const PendingEvent &source) {
       if (!vm_vsrc_event_implied_by_wait(source.kind, counter) ||
           flat_has_other_pending_counters(state, source.kind, counter)) {
         return false;
       }
       // The primary kind's newest request being complete proves the entire
       // kind complete, including operations with no materialized primary facet.
-      if (kind_completed(source)) {
+      if (kind_completed(source) ||
+          (counter == WaitCounterKind::Store && source.kind == WaitEventKind::VmemStore &&
+           source.min_younger_primary >= count)) {
         return true;
       }
       bool covered_on_all_paths = false;
@@ -650,9 +1359,13 @@ util::Result WaitcheckStateOps::apply_memory_wait(PendingState &state, WaitCount
     }
   }
   apply_wait(state, counter, count);
-  apply_implied_vm_vsrc_wait(state, counter, count);
-  if (counter == WaitCounterKind::Load) {
-    apply_xcnt_wait_implied_by_loadcnt(state, count);
+  // Partial waits above use the operation's actual completion FIFO. A count
+  // over VM_VSRC alone cannot distinguish ordered results from invalidates.
+  if (count == 0) {
+    apply_implied_vm_vsrc_wait(state, counter, count);
+  }
+  if (arch == rocjitsu::IsaFamily::Cdna5) {
+    apply_xcnt_wait_implied_by_memory(state, counter, count);
   }
   return util::Result::success();
 }
@@ -723,6 +1436,21 @@ util::Result WaitcheckStateOps::apply_wait_fields(PendingState &state, const Wai
   if (amdgpu::waitcnt_model(arch).failed()) {
     return util::Result::failure();
   }
+  const auto ds = fields[counter_index(WaitCounterKind::Ds)];
+  const auto load = fields[counter_index(WaitCounterKind::Load)];
+  const auto store = fields[counter_index(WaitCounterKind::Store)];
+  if (arch == rocjitsu::IsaFamily::Cdna5 && ds && (load || store)) {
+    // A translation can complete through either the VMEM or LDS path. A
+    // combined wait proves it is safe when both thresholds cover the same
+    // operation, independently of addresses or routing of individual lanes.
+    retire_completed_xcnt(state, [&](const PendingEvent &event) {
+      if (!has_conditional_route(event.kind)) {
+        return false;
+      }
+      const auto primary = event.kind == WaitEventKind::FlatLoad ? load : store;
+      return primary && event.min_younger_primary >= std::max(*ds, *primary);
+    });
+  }
   for (size_t i = 0; i < fields.size(); ++i) {
     if (!fields[i]) {
       continue;
@@ -735,6 +1463,7 @@ util::Result WaitcheckStateOps::apply_wait_fields(PendingState &state, const Wai
     case WaitCounterKind::Ds:
     case WaitCounterKind::Sample:
     case WaitCounterKind::Bvh:
+    case WaitCounterKind::Async:
       if (apply_memory_wait(state, counter, count, arch).failed()) {
         return util::Result::failure();
       }
@@ -748,9 +1477,11 @@ util::Result WaitcheckStateOps::apply_wait_fields(PendingState &state, const Wai
       apply_xcnt_wait(state, count);
       break;
     case WaitCounterKind::VaVdst:
+      if (count == 0) {
+        state.trans_result_hazards.clear();
+      }
       std::erase_if(state.va_vdst_hazards.hazards, [count](const auto &entry) {
-        const VaVdstHazard &hazard = entry.second;
-        return count == 0 || (!hazard.trans_since && hazard.age >= count);
+        return count == 0 || (!entry.first.second && entry.second.age >= count);
       });
       if (apply_counter_wait(state, counter, count, arch).failed()) {
         return util::Result::failure();
@@ -768,6 +1499,9 @@ util::Result WaitcheckStateOps::apply_wait_fields(PendingState &state, const Wai
 
 util::Result WaitcheckStateOps::apply_embedded_waitcnt(PendingState &state, const Instruction &inst,
                                                        rocjitsu::IsaFamily arch) {
+  if (releases_gfx10_scalar_sources(inst, arch)) {
+    apply_wait(state, WaitCounterKind::VmVsrc, 0);
+  }
   const auto fields = embedded_wait_fields(inst, arch);
   if (fields.failed()) {
     return util::Result::failure();
@@ -778,9 +1512,27 @@ util::Result WaitcheckStateOps::apply_embedded_waitcnt(PendingState &state, cons
   return util::Result::success();
 }
 
+util::FailureOr<std::optional<amdgpu::WaitFields>>
+WaitcheckStateOps::resolved_wait_fields(const PendingState &state, const Instruction &inst,
+                                        rocjitsu::IsaFamily arch) {
+  if (const auto *operand = relative_wait_operand(inst, arch)) {
+    const auto ref = operand->to_register_ref();
+    if (ref && ref->cls == RegClass::SGPR) {
+      const auto it = state.sgpr_offsets.find(ref->index);
+      if (it != state.sgpr_offsets.end()) {
+        return explicit_wait_fields(inst, arch, it->second.values());
+      }
+    }
+  }
+  return explicit_wait_fields(inst, arch);
+}
+
 util::Result WaitcheckStateOps::apply_waitcnt(PendingState &state, const Instruction &inst,
                                               rocjitsu::IsaFamily arch) {
-  const auto fields = explicit_wait_fields(inst, arch);
+  if (releases_gfx10_scalar_sources(inst, arch)) {
+    apply_wait(state, WaitCounterKind::VmVsrc, 0);
+  }
+  const auto fields = resolved_wait_fields(state, inst, arch);
   if (fields.failed()) {
     return util::Result::failure();
   }
@@ -790,8 +1542,10 @@ util::Result WaitcheckStateOps::apply_waitcnt(PendingState &state, const Instruc
   if (inst.amdgpu_operation() == amdgpu::Operation::S_WAIT_IDLE) {
     VgprMsbState vgpr_msb = state.vgpr_msb;
     ExpertSchedulingState expert_scheduling = state.expert_scheduling;
+    const auto prefetch_enabled = state.prefetch_enabled;
     state = {};
     state.vgpr_msb = vgpr_msb;
+    state.prefetch_enabled = prefetch_enabled;
     state.expert_scheduling = expert_scheduling;
     return util::Result::success();
   }
