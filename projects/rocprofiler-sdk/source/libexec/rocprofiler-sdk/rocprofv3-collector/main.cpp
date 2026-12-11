@@ -157,23 +157,25 @@ struct trace_domains
 struct read_state
 {
     trace_domains      domains = {};
-    std::set<uint32_t> pids    = {};  // first pass: the traced processes
-    // first pass: each process's first start and last end, for a process that is gone
+    std::set<uint32_t> pids    = {};  // the traced processes
+    // each process's first start and last end, for a process that is gone
     std::map<uint32_t, std::pair<uint64_t, uint64_t>> bounds = {};
-    uint32_t                pid        = 0;  // second pass: the process being written
-    uint64_t                written    = 0;
-    rocprofiler_collector_t collector  = {};
-    std::string             schema_dir = {};
+    // each process's records, from one read of the trace; their strings stay valid until
+    // the collector is destroyed
+    std::map<uint32_t, std::vector<rocprofiler_buffer_tracing_hip_api_ext_record_t>> records   = {};
+    rocprofiler_collector_t                                                          collector = {};
+    std::string schema_dir                                                                     = {};
 };
 
 void
-collect_pids(const rocprofiler_buffer_tracing_hip_api_ext_record_t* record,
-             const rocprofiler_collector_call_info_t*               info,
-             void*                                                  user_data)
+collect_records(const rocprofiler_buffer_tracing_hip_api_ext_record_t* record,
+                const rocprofiler_collector_call_info_t*               info,
+                void*                                                  user_data)
 {
     auto* state = static_cast<read_state*>(user_data);
     if(!state->domains.wants(record->kind)) return;
     state->pids.emplace(info->pid);
+    state->records[info->pid].push_back(*record);
     auto [itr, inserted] = state->bounds.try_emplace(
         info->pid, std::make_pair(record->start_timestamp, record->end_timestamp));
     if(!inserted)
@@ -181,20 +183,6 @@ collect_pids(const rocprofiler_buffer_tracing_hip_api_ext_record_t* record,
         itr->second.first  = std::min(itr->second.first, record->start_timestamp);
         itr->second.second = std::max(itr->second.second, record->end_timestamp);
     }
-}
-
-void
-buffer_records(const rocprofiler_buffer_tracing_hip_api_ext_record_t* record,
-               const rocprofiler_collector_call_info_t*               info,
-               void*                                                  user_data)
-{
-    auto* state = static_cast<read_state*>(user_data);
-    if(info->pid != state->pid || !state->domains.wants(record->kind)) return;
-    // The stream a call used is known in process from stream tracing; here it is not.
-    tool::write_ring_buffer(
-        tool::tool_buffer_tracing_hip_api_ext_record_t{*record, rocprofiler_stream_id_t{}},
-        ::domain_type::HIP);
-    ++state->written;
 }
 
 bool
@@ -216,7 +204,7 @@ read_records(read_state* state, rocprofiler_collector_hip_api_callback_t callbac
                      log_prefix);
     if(!check(status, "reading the trace")) return false;
 
-    if(callback == collect_pids)
+    if(callback == collect_records)
     {
         if(stats.traces_skipped > 0)
             std::fprintf(stderr,
@@ -481,7 +469,8 @@ main(int argc, char** argv)
     check(rocprofiler_collector_stop(state.collector), "stopping tracing");
 
     // One set of output files per traced process, as the in-process tool writes.
-    if(read_records(&state, collect_pids))
+    // One read of the trace for every process.
+    if(read_records(&state, collect_records))
     {
         if(state.pids.empty())
             std::fprintf(stderr,
@@ -517,9 +506,14 @@ main(int argc, char** argv)
                 metadata.process_end_ns   = state.bounds[traced].second;
             }
             tool::set_output_process({static_cast<pid_t>(traced), parent, command_line});
-            state.pid     = traced;
-            state.written = 0;
-            if(read_records(&state, buffer_records)) write_outputs(cfg, metadata);
+            // The stream a call used is known in process from stream tracing; here it is not.
+            for(const auto& record : state.records[traced])
+                tool::write_ring_buffer(
+                    tool::tool_buffer_tracing_hip_api_ext_record_t{record,
+                                                                   rocprofiler_stream_id_t{}},
+                    ::domain_type::HIP);
+            state.records.erase(traced);
+            write_outputs(cfg, metadata);
         }
         tool::reset_output_process();
     }
