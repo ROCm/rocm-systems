@@ -29,6 +29,7 @@
 
 #include <dlfcn.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -68,6 +69,13 @@ read_hip_api_calls(const read_request&                      request,
                    string_store*                            strings,
                    rocprofiler_collector_read_statistics_t* statistics)
 {
+    // Phase times, logged at info level (ROCPROFILER_LOG_LEVEL=info).
+    using clock_type = std::chrono::steady_clock;
+    auto elapsed_ms  = [](clock_type::time_point from, clock_type::time_point to) {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    };
+    auto t_begin = clock_type::now();
+
     auto stats = rocprofiler_collector_read_statistics_t{};
     std::memset(&stats, 0, sizeof(stats));
     stats.size         = sizeof(stats);
@@ -81,6 +89,8 @@ read_hip_api_calls(const read_request&                      request,
         ROCP_ERROR << "[rocprofiler-sdk-collector] " << error;
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_PROBE_SCHEMA;
     }
+    auto t_schema = clock_type::now();
+
     // Fields below the targets' capture level hold placeholders, not values.
     const auto capture_level = get_target_capture_level();
 
@@ -105,10 +115,14 @@ read_hip_api_calls(const read_request&                      request,
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE;
     }
 
-    auto on_call = [&](const api_call& call) {
+    auto t_metadata  = clock_type::now();
+    auto build_time  = clock_type::duration{};
+    auto caller_time = clock_type::duration{};
+    auto on_call     = [&](const api_call& call) {
         if(call.provider != hip_provider) return;
-        auto enter = schema.events.find(call.name + "_enter");
-        auto exit  = schema.events.find(call.name + "_exit");
+        auto t_call = clock_type::now();
+        auto enter  = schema.events.find(call.name + "_enter");
+        auto exit   = schema.events.find(call.name + "_exit");
         if(enter == schema.events.end())
         {
             ++stats.unknown_calls;
@@ -143,7 +157,10 @@ read_hip_api_calls(const read_request&                      request,
             ++stats.calls_args_incomplete;
         }
         ++stats.calls;
+        auto t_built = clock_type::now();
+        build_time += t_built - t_call;
         if(request.hip_api_callback) request.hip_api_callback(&record, &info, request.user_data);
+        caller_time += clock_type::now() - t_built;
     };
 
     auto joined = join_statistics{};
@@ -152,6 +169,17 @@ read_hip_api_calls(const read_request&                      request,
         ROCP_ERROR << "[rocprofiler-sdk-collector] " << error;
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE;
     }
+    auto t_end = clock_type::now();
+    ROCP_INFO << "[rocprofiler-sdk-collector] read " << joined.read.events << " events in "
+              << elapsed_ms(t_begin, t_end) << " ms: schema " << elapsed_ms(t_begin, t_schema)
+              << " ms, trace metadata " << elapsed_ms(t_schema, t_metadata)
+              << " ms, decoding and joining "
+              << (elapsed_ms(t_metadata, t_end) -
+                  std::chrono::duration<double, std::milli>(build_time + caller_time).count())
+              << " ms, building records "
+              << std::chrono::duration<double, std::milli>(build_time).count()
+              << " ms, caller's callback "
+              << std::chrono::duration<double, std::milli>(caller_time).count() << " ms";
     stats.events           = joined.read.events;
     stats.discarded_events = joined.read.discarded;
     stats.unmatched_exits  = joined.unmatched_exits;
