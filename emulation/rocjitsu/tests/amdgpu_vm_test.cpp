@@ -2473,9 +2473,29 @@ TEST(RdnaDispatchTest, NestedXcdProcessorsRegisterOnlyTheirOwnShaderEngines) {
 }
 
 /// A shader engine outside an XCD, with GPUVM attached as a SoC would attach it.
-/// The engine is the root, or sits in a composite with the memory and L2. It
-/// holds its own command processor and two compute units, directly or in a WGP.
+/// The engine holds its own command processor and two compute units, directly
+/// or in a WGP.
 struct ShaderEngineOutsideAnXcd {
+  /// Where the engine and its memory and L2 sit.
+  enum class Layout : uint8_t {
+    Root,           ///< The engine is the root and holds the memory and L2.
+    L2BesideEngine, ///< A composite holds the memory, the L2 and the engine.
+    L2InEngine,     ///< A composite holds only the engine, which holds the rest.
+  };
+  static constexpr std::array kLayouts{Layout::Root, Layout::L2BesideEngine, Layout::L2InEngine};
+
+  static const char *name(Layout layout) {
+    switch (layout) {
+    case Layout::Root:
+      return "Root";
+    case Layout::L2BesideEngine:
+      return "L2BesideEngine";
+    case Layout::L2InEngine:
+      return "L2InEngine";
+    }
+    return "?";
+  }
+
   config::LoadedConfig loaded;
   amdgpu::GpuVm vm;
   std::unique_ptr<simdojo::SimulationEngine> engine;
@@ -2486,35 +2506,48 @@ struct ShaderEngineOutsideAnXcd {
   amdgpu::L2Cache *l2 = nullptr;
   amdgpu::GpuMemory *memory = nullptr;
 
-  void initialize(std::string_view arch, bool wrapped, bool declared_wgp) {
+  void initialize(std::string_view arch, Layout layout, bool declared_wgp) {
     const std::string header = R"({"config_version": 1, "max_ticks": 10000, "num_threads": 1,
         "vm": {"arch": ")" + std::string(arch) +
                                R"("}, "topology": {"root": )";
     const std::string cus = R"({"name": "cu[0:2]", "type": "compute_unit"})";
     const std::string se_json =
         R"({"name": "se", "type": "shader_engine", "children": [)" +
-        std::string(wrapped ? "" : R"({"name": "vram", "type": "gpu_memory"},
+        std::string(layout == Layout::L2BesideEngine ? ""
+                                                     : R"({"name": "vram", "type": "gpu_memory"},
               {"name": "l2", "type": "l2_cache"},)") +
         R"({"name": "cp", "type": "command_processor"},)" +
         (declared_wgp ? R"({"name": "wgp0", "type": "wgp", "children": [)" + cus + "]}" : cus) +
         "]}";
-    const std::string json = header +
-                             (wrapped ? R"({"name": "gpu", "type": "composite", "children": [
+    std::string json = header;
+    switch (layout) {
+    case Layout::Root:
+      json += se_json;
+      break;
+    case Layout::L2BesideEngine:
+      json += R"({"name": "gpu", "type": "composite", "children": [
               {"name": "vram", "type": "gpu_memory"},
               {"name": "l2", "type": "l2_cache"},)" +
-                                            se_json + "]}"
-                                      : se_json) +
-                             R"(, "links": []}})";
+              se_json + "]}";
+      break;
+    case Layout::L2InEngine:
+      json += R"({"name": "gpu", "type": "composite", "children": [)" + se_json + "]}";
+      break;
+    }
+    json += R"(, "links": []}})";
     ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
     auto *root = dynamic_cast<simdojo::CompositeComponent *>(loaded.build_result.root.get());
     ASSERT_NE(root, nullptr);
-    se = dynamic_cast<amdgpu::ShaderEngine *>(wrapped ? root->find_child("se") : root);
+    se = dynamic_cast<amdgpu::ShaderEngine *>(layout == Layout::Root ? root
+                                                                     : root->find_child("se"));
     ASSERT_NE(se, nullptr);
     cp = dynamic_cast<amdgpu::CommandProcessor *>(se->find_child("cp"));
-    l2 = dynamic_cast<amdgpu::L2Cache *>(root->find_child("l2"));
+    l2 = dynamic_cast<amdgpu::L2Cache *>(layout == Layout::L2BesideEngine ? root->find_child("l2")
+                                                                          : se->find_child("l2"));
     ASSERT_NE(cp, nullptr);
     ASSERT_NE(l2, nullptr);
-    // The compute units use the L2 beside their engine, also inside a WGP.
+    // The compute units use the L2 beside their engine, or else the engine's
+    // own, also inside a WGP.
     ASSERT_EQ(se->num_compute_units(), 2u);
     for (const auto *cu : se->compute_units()) {
       ASSERT_EQ(cu->l2(), l2) << cu->full_path();
@@ -2565,15 +2598,15 @@ void append_pm4(std::vector<uint32_t> &words, amdgpu::Pm4Opcode opcode,
 
 TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdRunsCuAndWgpModeWorkgroups) {
   using namespace rocjitsu::amdhsa;
-  for (unsigned variant = 0; variant < 8; ++variant) {
-    const bool declared_wgp = (variant & 4u) != 0;
-    const bool wrapped = (variant & 2u) != 0;
+  for (unsigned variant = 0; variant < 4 * ShaderEngineOutsideAnXcd::kLayouts.size(); ++variant) {
+    const auto layout = ShaderEngineOutsideAnXcd::kLayouts[variant / 4];
+    const bool declared_wgp = (variant & 2u) != 0;
     const bool wgp_mode = (variant & 1u) != 0;
     SCOPED_TRACE(declared_wgp);
-    SCOPED_TRACE(wrapped);
+    SCOPED_TRACE(ShaderEngineOutsideAnXcd::name(layout));
     SCOPED_TRACE(wgp_mode);
     ShaderEngineOutsideAnXcd f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", wrapped, declared_wgp));
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", layout, declared_wgp));
     EXPECT_EQ(f.se->compute_units(), f.cp->compute_units());
     EXPECT_EQ(amdgpu::CommandProcessorPlacementTestAccess::spis(*f.cp),
               std::vector<amdgpu::ShaderProcessorInput *>{&f.se->spi()});
@@ -2600,13 +2633,13 @@ TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdRunsCuAndWgpModeWorkgroups) {
 
 TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdMaintainsItsL2ForCommandWrites) {
   constexpr uint64_t kCode = 0x8000, kIb = 0x4000, kValue = 0x7000;
-  for (unsigned layout = 0; layout < 4; ++layout) {
-    const bool declared_wgp = (layout & 2u) != 0;
-    const bool wrapped = (layout & 1u) != 0;
+  for (unsigned variant = 0; variant < 2 * ShaderEngineOutsideAnXcd::kLayouts.size(); ++variant) {
+    const auto layout = ShaderEngineOutsideAnXcd::kLayouts[variant / 2];
+    const bool declared_wgp = (variant & 1u) != 0;
     SCOPED_TRACE(declared_wgp);
-    SCOPED_TRACE(wrapped);
+    SCOPED_TRACE(ShaderEngineOutsideAnXcd::name(layout));
     ShaderEngineOutsideAnXcd f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna2", wrapped, declared_wgp));
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna2", layout, declared_wgp));
     const uint32_t shader[] = {
         0xf4000080,
         0xfa000000, // s_load_dword s2, s[0:1], 0
@@ -2635,13 +2668,13 @@ TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdMaintainsItsL2ForCommandWrites) {
 
 TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdSharesOneOrderedAppendCounter) {
   constexpr uint64_t kCode = 0x8000, kIb = 0x4000;
-  for (unsigned layout = 0; layout < 4; ++layout) {
-    const bool declared_wgp = (layout & 2u) != 0;
-    const bool wrapped = (layout & 1u) != 0;
+  for (unsigned variant = 0; variant < 2 * ShaderEngineOutsideAnXcd::kLayouts.size(); ++variant) {
+    const auto layout = ShaderEngineOutsideAnXcd::kLayouts[variant / 2];
+    const bool declared_wgp = (variant & 1u) != 0;
     SCOPED_TRACE(declared_wgp);
-    SCOPED_TRACE(wrapped);
+    SCOPED_TRACE(ShaderEngineOutsideAnXcd::name(layout));
     ShaderEngineOutsideAnXcd f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna2", wrapped, declared_wgp));
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna2", layout, declared_wgp));
     const uint32_t shader[] = {
         0x93fcff02,    0x000c0006, // s_bfe_u32 m0, s2, {offset=6, width=12}
         0x7e020281,                // v_mov_b32 v1, 1

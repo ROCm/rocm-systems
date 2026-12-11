@@ -1073,9 +1073,9 @@ util::Result check_workgroup_processor(const simdojo::Component *parent,
   return util::Result::success();
 }
 
-// A CU uses the first L2 beside its shader engine, typically in an XCD. A
-// WGP's compute units share their shader engine's L2, and a shader engine at
-// the topology root holds its own L2.
+// A CU uses the first L2 beside its shader engine, typically in an XCD, or
+// else the first L2 in the shader engine itself, as at the topology root. A
+// WGP's compute units share their shader engine's L2.
 amdgpu::L2Cache *find_cu_l2(const simdojo::Node *parent) {
   if (dynamic_cast<const amdgpu::WorkgroupProcessor *>(parent)) {
     parent = parent->parent();
@@ -1083,16 +1083,24 @@ amdgpu::L2Cache *find_cu_l2(const simdojo::Node *parent) {
   if (!parent) {
     return nullptr;
   }
-  const auto *group = dynamic_cast<const simdojo::CompositeComponent *>(
-      parent->parent() ? parent->parent() : parent);
-  if (group) {
+  const auto first_l2 = [](const simdojo::Node *node) -> amdgpu::L2Cache * {
+    const auto *group = dynamic_cast<const simdojo::CompositeComponent *>(node);
+    if (!group) {
+      return nullptr;
+    }
     for (const auto &child : group->children()) {
       if (auto *l2 = dynamic_cast<amdgpu::L2Cache *>(child.get())) {
         return l2;
       }
     }
+    return nullptr;
+  };
+  if (parent->parent()) {
+    if (auto *l2 = first_l2(parent->parent())) {
+      return l2;
+    }
   }
-  return nullptr;
+  return first_l2(parent);
 }
 
 util::Result
