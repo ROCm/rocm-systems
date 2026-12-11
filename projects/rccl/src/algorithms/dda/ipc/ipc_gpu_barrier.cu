@@ -51,12 +51,12 @@ __host__ DeviceMailbox::DeviceMailbox(int nRanks, int nBlocks, void* flagsBuf)
 
 __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
                                       const std::array<DeviceMailbox, NRANKS>& allMailboxes, DdaKernelParams params,
-                                      FlagType* stagingBankCtl)
+                                      FlagType* barrierCtl)
   : nBlocks_(nBlocks),
     selfRank_(selfRank),
     allMailboxes_(allMailboxes),
     params_(params),
-    stagingBankCtl_(stagingBankCtl) {
+    barrierCtl_(barrierCtl) {
   assert(nRanks == NRANKS);
 }
 
@@ -105,15 +105,15 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
   // After the exchange, so a local failure here still lets every rank agree on ready = 0 in ncclDdaIpcCommInit.
   // A separate small allocation avoids stale writes from a revoked comm under a known runtime coherence issue.
   // Zeroed epochs make every block's first barrier post epoch 1 on every rank.
-  auto ctlBuf = std::make_unique<DeviceBuffer>(kIpcStagingBankCtlBytes);
-  if (ctlBuf->get() == nullptr || cudaMemset(ctlBuf->get(), 0, kIpcStagingBankCtlBytes) != cudaSuccess) {
+  auto ctlBuf = std::make_unique<DeviceBuffer>(kIpcBarrierCtlBytes);
+  if (ctlBuf->get() == nullptr || cudaMemset(ctlBuf->get(), 0, kIpcBarrierCtlBytes) != cudaSuccess) {
     WARN("IpcGpuBarrier::mallocAndInit: barrier control words allocation or zero fill failed");
     return {std::move(resources), IpcGpuBarrier{}};
   }
 
   IpcGpuBarrier barrier(nRanks, nBlocks, selfRank, allMailboxes, params, static_cast<FlagType*>(ctlBuf->get()));
 
-  resources->stagingBankCtlBuf = std::move(ctlBuf);
+  resources->barrierCtlBuf = std::move(ctlBuf);
   resources->initialized = true;
   return {std::move(resources), barrier};
 }

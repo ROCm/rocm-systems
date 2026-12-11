@@ -62,7 +62,7 @@ struct BarrierImage {
   int selfRank;
   std::array<DeviceMailbox, kRanks> mailboxes;
   DdaKernelParams params;
-  uint32_t* stagingBankCtl;
+  uint32_t* barrierCtl;
 };
 static_assert(sizeof(MailboxImage) == sizeof(DeviceMailbox), "DeviceMailbox layout changed");
 static_assert(sizeof(BarrierImage) == sizeof(IpcGpuBarrier), "IpcGpuBarrier layout changed");
@@ -77,8 +77,8 @@ DeviceMailbox makeMailbox(uint32_t* flags, int nBlocks = kBlocks) {
 }
 
 IpcGpuBarrier makeBarrier(int selfRank, const std::vector<DeviceMailbox>& mailboxes, DdaKernelParams params = {},
-                          int nBlocks = kBlocks, uint32_t* stagingBankCtl = nullptr) {
-  BarrierImage img{nBlocks, selfRank, {}, params, stagingBankCtl};
+                          int nBlocks = kBlocks, uint32_t* barrierCtl = nullptr) {
+  BarrierImage img{nBlocks, selfRank, {}, params, barrierCtl};
   for (int r = 0; r < kRanks; ++r) {
     img.mailboxes[r] = mailboxes[r];
   }
@@ -321,7 +321,7 @@ void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
     // Mailbox flags and control words always use the production DeviceBuffer allocation.
     void* d = allocZeroed(flagBytes, Alloc::kUncached);
     void* a = allocZeroed(flagBytes, Alloc::kUncached);
-    ctl[r] = static_cast<uint32_t*>(allocZeroed(dda::common::kIpcStagingBankCtlBytes, Alloc::kUncached));
+    ctl[r] = static_cast<uint32_t*>(allocZeroed(dda::common::kIpcBarrierCtlBytes, Alloc::kUncached));
     allocations.insert(allocations.end(), {bufs[r], d, a, ctl[r]});
     dataMb[r] = makeMailbox(static_cast<uint32_t*>(d), blocks);
     ackMb[r] = makeMailbox(static_cast<uint32_t*>(a), blocks);
@@ -463,7 +463,7 @@ void runStickyAbortTest() {
   const uint32_t raised = 1;
   HIP_CHECK(hipMalloc(&abortFlag, sizeof(uint32_t)));
   HIP_CHECK(hipMemcpy(abortFlag, &raised, sizeof(raised), hipMemcpyHostToDevice));
-  uint32_t* ctl = static_cast<uint32_t*>(allocZeroed(dda::common::kIpcStagingBankCtlBytes, Alloc::kUncached));
+  uint32_t* ctl = static_cast<uint32_t*>(allocZeroed(dda::common::kIpcBarrierCtlBytes, Alloc::kUncached));
 
   hipLaunchKernelGGL(abortedBarrierStaysSilent, dim3(kBlocks), dim3(64), 0, nullptr,
                      makeBarrier(kSelf, mailboxes, DdaKernelParams{abortFlag}, kBlocks, ctl));
@@ -483,20 +483,20 @@ void runStickyAbortTest() {
   HIP_EXPECT(hipFree(ctl));
 
   // A block that starts aborted touches no control word: neither the bank counters nor its epoch.
-  std::vector<uint32_t> initialControl(dda::common::kIpcStagingBankCtlBytes / sizeof(uint32_t), 0u);
+  std::vector<uint32_t> initialControl(dda::common::kIpcBarrierCtlBytes / sizeof(uint32_t), 0u);
   initialControl[dda::common::kIpcStagingBankCallWord] = 17u;
   initialControl[dda::common::kIpcEpochWordBase] = 5u;
   std::vector<uint32_t> observedControl(initialControl.size());
-  uint32_t* bankControl = static_cast<uint32_t*>(allocZeroed(dda::common::kIpcStagingBankCtlBytes, Alloc::kUncached));
-  HIP_CHECK(hipMemcpy(bankControl, initialControl.data(), dda::common::kIpcStagingBankCtlBytes, hipMemcpyHostToDevice));
+  uint32_t* barrierControl = static_cast<uint32_t*>(allocZeroed(dda::common::kIpcBarrierCtlBytes, Alloc::kUncached));
+  HIP_CHECK(hipMemcpy(barrierControl, initialControl.data(), dda::common::kIpcBarrierCtlBytes, hipMemcpyHostToDevice));
   hipLaunchKernelGGL(preAbortedBankedBarrierKeepsCounters, dim3(1), dim3(64), 0, nullptr,
-                     makeBarrier(kSelf, mailboxes, DdaKernelParams{abortFlag}, kBlocks, bankControl));
+                     makeBarrier(kSelf, mailboxes, DdaKernelParams{abortFlag}, kBlocks, barrierControl));
   HIP_CHECK(hipGetLastError());
   HIP_CHECK(hipDeviceSynchronize());
-  HIP_CHECK(hipMemcpy(observedControl.data(), bankControl, dda::common::kIpcStagingBankCtlBytes,
+  HIP_CHECK(hipMemcpy(observedControl.data(), barrierControl, dda::common::kIpcBarrierCtlBytes,
                       hipMemcpyDeviceToHost));
   EXPECT_EQ(initialControl, observedControl);
-  HIP_EXPECT(hipFree(bankControl));
+  HIP_EXPECT(hipFree(barrierControl));
 
   HIP_EXPECT(hipFree(abortFlag));
   for (uint32_t* f : flags) {

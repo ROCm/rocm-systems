@@ -237,8 +237,8 @@ protected:
     kMailboxExport,
     kMailboxOpen,
     kMailboxZero,
-    kBankControlAlloc,
-    kBankControlZero
+    kBarrierControlAlloc,
+    kBarrierControlZero
   };
   static constexpr int kFailRank = 3;
   bool failsHere(Fail failure) const { return fail_ == failure && t_rank == kFailRank; }
@@ -269,7 +269,7 @@ protected:
 
   // The control-word fill fails after both exports, so every rank cleans up with its scratch and mailbox exported.
   void expectUnconfirmedCleanupRetainsExports(int expectedOpenMappings) {
-    fail_ = Fail::kBankControlZero;
+    fail_ = Fail::kBarrierControlZero;
     initializeDdaIpcForAllRanks();
     EXPECT_EQ(0, bootstrap_.timeouts);
     EXPECT_EQ(0, bootstrap_.desyncs);
@@ -338,7 +338,7 @@ protected:
     g_hipExtMallocWithFlags, [this](void** ptr, size_t size, unsigned) {
     const bool isScratch = size == DDA_IPC_BUFFER_SIZE;
     if ((isScratch && failsHere(Fail::kScratchAlloc)) || (!isScratch && failsHere(Fail::kMailboxAlloc)) ||
-        (size == dda::common::kIpcStagingBankCtlBytes && failsHere(Fail::kBankControlAlloc))) {
+        (size == dda::common::kIpcBarrierCtlBytes && failsHere(Fail::kBarrierControlAlloc))) {
       *ptr = nullptr;
       return hipErrorOutOfMemory;
     }
@@ -378,7 +378,7 @@ protected:
       return hipErrorInvalidValue;
     }
     if (failsHere(Fail::kMailboxZero) ||
-        (bytes == dda::common::kIpcStagingBankCtlBytes && failsHere(Fail::kBankControlZero))) {
+        (bytes == dda::common::kIpcBarrierCtlBytes && failsHere(Fail::kBarrierControlZero))) {
       return hipErrorInvalidValue;
     }
     std::lock_guard<std::mutex> lock(memoryMu_);
@@ -464,9 +464,9 @@ TEST_F(DdaIpcLifecycleMicrotest, NormalDestroyClosesPeerMappingsBeforeSerialComm
   EXPECT_EQ(2 * kRanks * (kRanks - 1), openMappingCount());
   // Every rank's barrier zero-fills its control words (bank counters, barrier epochs) and keeps them live past init.
   for (int rank = 0; rank < kRanks; ++rank) {
-    const auto& ctlBuf = comms_[rank]->ddaIpcBarrierState->resources->stagingBankCtlBuf;
+    const auto& ctlBuf = comms_[rank]->ddaIpcBarrierState->resources->barrierCtlBuf;
     ASSERT_NE(nullptr, ctlBuf) << "rank " << rank;
-    EXPECT_EQ(dda::common::kIpcStagingBankCtlBytes, zeroFills_[ctlBuf->get()]) << "rank " << rank;
+    EXPECT_EQ(dda::common::kIpcBarrierCtlBytes, zeroFills_[ctlBuf->get()]) << "rank " << rank;
     EXPECT_EQ(1u, liveAllocations_.count(ctlBuf->get())) << "rank " << rank;
   }
 
@@ -558,12 +558,12 @@ TEST_F(DdaIpcLifecycleMicrotest, MailboxZeroFailureOnOneRankClosesImportsBeforeF
   expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kMailboxZero);
 }
 
-TEST_F(DdaIpcLifecycleMicrotest, BankControlAllocFailureOnOneRankClosesImportsBeforeFreeingExports) {
-  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kBankControlAlloc);
+TEST_F(DdaIpcLifecycleMicrotest, BarrierControlAllocFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kBarrierControlAlloc);
 }
 
-TEST_F(DdaIpcLifecycleMicrotest, BankControlZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
-  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kBankControlZero);
+TEST_F(DdaIpcLifecycleMicrotest, BarrierControlZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kBarrierControlZero);
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, FailedImportCloseRetainsExportsAndReportsSystemErrorOnEveryRank) {

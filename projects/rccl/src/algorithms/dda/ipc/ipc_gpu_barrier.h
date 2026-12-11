@@ -61,8 +61,8 @@ constexpr int kIpcStagingBankCallWord = 0;
 constexpr int kIpcStagingBankArrivedWord = 1;
 constexpr int kIpcEpochWordBase = 16;
 constexpr int kIpcEpochMaxBlocks = 48;
-constexpr size_t kIpcStagingBankCtlBytes = 256;
-static_assert(kIpcStagingBankCtlBytes >= (kIpcEpochWordBase + kIpcEpochMaxBlocks) * sizeof(uint32_t));
+constexpr size_t kIpcBarrierCtlBytes = 256;
+static_assert(kIpcBarrierCtlBytes >= (kIpcEpochWordBase + kIpcEpochMaxBlocks) * sizeof(uint32_t));
 
 __host__ __device__ constexpr int ipcStagingBankOfCall(uint32_t call) {
   return static_cast<int>(call & 1u);
@@ -130,7 +130,7 @@ struct IpcGpuBarrierResources {
   bool initialized = false;
   std::unique_ptr<ncclIpcMemHandler> ipcMemHandler;
   std::unique_ptr<DeviceBuffer> selfMailboxBuf;
-  std::unique_ptr<DeviceBuffer> stagingBankCtlBuf;
+  std::unique_ptr<DeviceBuffer> barrierCtlBuf;
 };
 
 class IpcGpuBarrier {
@@ -171,13 +171,13 @@ public:
     uint32_t arrivedBefore = ~0u;
     if (threadIdx.x < NRANKS && !aborted) {
       const int peerRank = threadIdx.x;
-      FlagType* const epochWord = stagingBankCtl_ + kIpcEpochWordBase + blockIdx.x;
+      FlagType* const epochWord = barrierCtl_ + kIpcEpochWordBase + blockIdx.x;
       const uint32_t epoch = __scoped_atomic_load_n(epochWord, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) + 1u;
       allMailboxes_[peerRank].postEpoch<hasPreviousMemAccess>(selfRank_, blockIdx.x, epoch);
       if constexpr (kStagingBankArrive) {
         if (peerRank == 0) {
           // Relaxed: each used counter read fed a staging store before the barrier, so it returned before this arrival.
-          arrivedBefore = __scoped_atomic_fetch_add(stagingBankCtl_ + kIpcStagingBankArrivedWord, 1u, __ATOMIC_RELAXED,
+          arrivedBefore = __scoped_atomic_fetch_add(barrierCtl_ + kIpcStagingBankArrivedWord, 1u, __ATOMIC_RELAXED,
                                                     __MEMORY_SCOPE_DEVICE);
         }
       }
@@ -190,7 +190,7 @@ public:
     if constexpr (kStagingBankArrive) {
       if (threadIdx.x == 0 && ipcStagingBankLastArrival(arrivedBefore, gridDim.x)) {
         // RMWs keep an overlapping call's arrivals. Two banked kernels in flight on a comm break its banks for good.
-        FlagType* const ctl = stagingBankCtl_;
+        FlagType* const ctl = barrierCtl_;
         __scoped_atomic_fetch_sub(ctl + kIpcStagingBankArrivedWord, gridDim.x, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
         __scoped_atomic_fetch_add(ctl + kIpcStagingBankCallWord, 1u, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
       }
@@ -204,7 +204,7 @@ public:
   template <bool kBanked, typename T>
   __device__ __forceinline__ T* const* stagingBuffers(T* const* bufs) const {
     if constexpr (kBanked) {
-      const uint32_t call = __scoped_atomic_load_n(stagingBankCtl_ + kIpcStagingBankCallWord, __ATOMIC_RELAXED,
+      const uint32_t call = __scoped_atomic_load_n(barrierCtl_ + kIpcStagingBankCallWord, __ATOMIC_RELAXED,
                                                    __MEMORY_SCOPE_DEVICE);
       return bufs + NRANKS * ipcStagingBankOfCall(call);
     } else {
@@ -226,10 +226,10 @@ private:
   int selfRank_{-1};
   std::array<DeviceMailbox, NRANKS> allMailboxes_;
   DdaKernelParams params_{};
-  FlagType* stagingBankCtl_{nullptr};
+  FlagType* barrierCtl_{nullptr};
 
   __host__ IpcGpuBarrier(int nRanks, int nBlocks, int selfRank, const std::array<DeviceMailbox, NRANKS>& allMailboxes,
-                         DdaKernelParams params, FlagType* stagingBankCtl);
+                         DdaKernelParams params, FlagType* barrierCtl);
 };
 
 } // namespace dda::common
