@@ -922,6 +922,44 @@ TEST(ArithBridgeTest, FloatUnaryRejectedStateReportingDoesNotCommit) {
   }
 }
 
+// Probe 7 observed that BC=0 preserves the destination and clears a previously set carry.
+// Use an overflowing live addend to distinguish this from computing carry with a zero source.
+TEST(ArithBridgeTest, Rdna12DppInactiveSourceClearsCarryButKeepsDestination) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned lanes : {32U, 64U}) {
+      for (bool bound : {false, true}) {
+        for (bool would_carry : {false, true}) {
+          BridgeFixture f(arch, lanes, ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+          ASSERT_FALSE(::testing::Test::HasFatalFailure());
+          f.wave->set_mode_raw(0);
+          // Lane 1 active; row_shr:1 makes it read inactive lane 0.
+          f.wave->set_exec(2ULL);
+          f.wave->set_vcc(2ULL); // carry-in set for lane 1
+          const uint32_t src0_inactive = would_carry ? 0xffffffffU : 0x11111111U;
+          const uint32_t addend = would_carry ? UINT32_MAX : 0U;
+          f.cu->write_vgpr(f.base(), 0, src0_inactive);
+          f.cu->write_vgpr(f.base(), 1, 0x22222222U);
+          f.cu->write_vgpr(f.base() + 1, 1, addend);
+          f.cu->write_vgpr(f.base() + 2, 1, 0xdeadbeefU);
+          const std::array<uint32_t, 2> words{
+              rdna1::build_vop2(rdna1::kVAddCoCiU32Vop2,
+                                {.src0 = amdgpu::SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
+              0xff000000U | (amdgpu::dpp::ROW_SHR1 << 8) | (uint32_t(bound) << 19)};
+          auto inst = f.decoder->decode_window(words);
+          ASSERT_TRUE(inst.succeeded());
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          // BOUND_CTRL=0: destination preserved. BOUND_CTRL=1: zero supplied, so it writes.
+          const uint32_t expected = bound ? (0U + addend + 1U) : 0xdeadbeefU;
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 1), expected) << "bound=" << bound;
+          // BC=1 computes carry from the zero fallback and the live addend.
+          EXPECT_EQ(f.wave->vcc(), bound && would_carry ? 2ULL : 0ULL)
+              << "bound=" << bound << " carry=" << would_carry;
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Rdna3BinaryRaisesUnderflowOnlyWithoutEncodedOmod) {
   for (auto semantics : {ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     for (uint8_t omod : {0u, 1u}) {

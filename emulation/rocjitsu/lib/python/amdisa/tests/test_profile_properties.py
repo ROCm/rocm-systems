@@ -269,8 +269,10 @@ def test_dpp_suppressed_compare_policy(profile, expected):
         (Cdna1Profile(), False),
         (Cdna2Profile(), True),
         (Cdna4Profile(), True),
-        (Rdna1Profile(), False),
-        (Rdna2Profile(), False),
+        # RX 5700 XT, RX 6800 XT and RX 9070 XT agree (Probe 7, rdna-carry-probe-1210):
+        # a DPP-suppressed lane keeps its destination but writes the carry as 0.
+        (Rdna1Profile(), True),
+        (Rdna2Profile(), True),
         (Rdna3Profile(), True),
         (Rdna3_5Profile(), True),
         (Rdna4Profile(), True),
