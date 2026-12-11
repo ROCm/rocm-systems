@@ -120,6 +120,7 @@ def offline_soc(
     membw_analysis: bool,
     set_selected: Optional[str] = None,
     soc_class: Type[OmniSoC_Base] = OmniSoC_Base,
+    pc_sampling: bool = False,
 ) -> OmniSoC_Base:
     """OmniSoC_Base that detects counters from the metric views without a GPU.
     With one XCD and one L2 bank, each TCC channel template expands to channel 0
@@ -128,6 +129,7 @@ def offline_soc(
         filter_blocks=filter_blocks,
         membw_analysis=membw_analysis,
         set_selected=set_selected,
+        pc_sampling=pc_sampling,
     )
     machine_specs = SimpleNamespace(
         gpu_arch=gpu_arch,
@@ -595,6 +597,7 @@ def test_post_profiling_roofline_gating(
     args.device = 0
     args.filter_blocks = filter_blocks
     args.set_selected = None
+    args.pc_sampling = False
     args.output_directory = str(tmp_path)
     mock_benchmark = MagicMock()
     monkeypatch.setattr(
@@ -611,20 +614,30 @@ def test_post_profiling_roofline_gating(
 
 
 @pytest.mark.parametrize(
-    ("filter_blocks", "set_selected", "selected"),
+    ("filter_blocks", "set_selected", "pc_sampling", "selected"),
     [
-        pytest.param([], None, True, id="full_profile"),
-        pytest.param(["4.1.1"], None, True, id="metric_view_id_in_roofline"),
-        pytest.param(["toy.flops"], None, True, id="metric_roofline_also_shows"),
-        pytest.param(["2.1.1"], None, False, id="metric_view_id_in_another_block"),
-        pytest.param([], "compute_thruput_util", False, id="set"),
+        pytest.param([], None, False, True, id="full_profile"),
+        pytest.param(["4.1.1"], None, False, True, id="metric_view_id_in_roofline"),
+        pytest.param(["toy.flops"], None, False, True, id="metric_roofline_also_shows"),
+        pytest.param(
+            ["2.1.1"], None, False, False, id="metric_view_id_in_another_block"
+        ),
+        pytest.param([], "compute_thruput_util", False, False, id="set"),
+        pytest.param([], None, True, False, id="pc_sampling_only"),
+        pytest.param(["4"], None, True, True, id="pc_sampling_with_roofline_block"),
     ],
 )
-def test_roofline_runs_for_a_roofline_selection_but_never_with_set(
-    monkeypatch, filter_blocks: list[str], set_selected: Optional[str], selected: bool
+def test_roofline_runs_for_a_roofline_selection_but_not_with_set_or_pc_sampling(
+    monkeypatch,
+    filter_blocks: list[str],
+    set_selected: Optional[str],
+    pc_sampling: bool,
+    selected: bool,
 ) -> None:
     common.use_toy_views(monkeypatch)
-    soc = offline_soc("gfx942", filter_blocks, False, set_selected)
+    soc = offline_soc(
+        "gfx942", filter_blocks, False, set_selected, pc_sampling=pc_sampling
+    )
     assert soc.roofline_selected() is selected
 
 

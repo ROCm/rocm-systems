@@ -218,11 +218,14 @@ class OmniSoC_Base:
 
     def roofline_selected(self) -> bool:
         """Return True if the profile runs the roofline benchmark. It runs when -b
-        selects nothing or selects the roofline block, and never with --set."""
+        selects nothing or selects the roofline block, and never with --set or
+        --pc-sampling alone."""
         args = self.get_args()
-        return not getattr(args, "set_selected", None) and selects_roofline(
-            args.filter_blocks, self.__arch
-        )
+        if getattr(args, "set_selected", None) or is_only_pc_sampling(
+            getattr(args, "pc_sampling", False), args.filter_blocks
+        ):
+            return False
+        return selects_roofline(args.filter_blocks, self.__arch)
 
     @demarcate
     def detect_counters(self) -> Tuple[Set[str], List[str]]:

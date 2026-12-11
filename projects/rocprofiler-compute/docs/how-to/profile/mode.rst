@@ -218,7 +218,8 @@ Notice the two main stages in ROCm Compute Profiler's **default** profiling rout
    (omitting any filters you have provided).
 
 2. The second stage runs the roofline benchmark to measure the roofline ceilings
-   (skipped when ``-b`` or ``--set`` selects blocks that do not include block 4).
+   (skipped with ``--set``, with ``--pc-sampling`` alone, or when ``-b`` leaves out
+   block 4).
 
 At the end of profiling, you can find all resulting ``csv`` files in a
 :ref:`SoC <def-soc>`-specific target directory; for
