@@ -1853,6 +1853,15 @@ threshold table introduced for gfx1250.
       - | ``1``: Use the TDM (default).
         | ``0``: Use vector loads and stores.
 
+    * - | ``RCCL_DDA_A2A_TDM_VEC_BYTES``
+        | Bytes of each 8 KiB tile that the peer-major TDM ``ncclAllToAll`` push copies
+          to a peer through registers while the tile's TDM transfers are in flight.
+          The push to the rank itself and the copies out of the scratch stay all TDM.
+          Applies only with 16-byte aligned buffers; ragged last tiles stay all TDM.
+      - | ``3072``: Default.
+        | ``2048``, ``4096``: Smaller or larger vector share.
+        | ``0`` (or any other value): All TDM.
+
     * - | ``RCCL_DDA_IPC_BANKED_SCRATCH``
         | Banked scratch for single-node DDA IPC flat ``ncclAllReduce``,
           ``ncclAllGather``, ``ncclReduceScatter`` and ``ncclAllToAll`` calls whose

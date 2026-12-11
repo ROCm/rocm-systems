@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 // Push model: each rank writes its chunks into peers' scratch instead of reading from them.
@@ -43,6 +44,10 @@ RCCL_PARAM(DdaA2APushPeerPieces, "DDA_A2A_PUSH_PEER_PIECES", 0);
 // Dedicated drains copy received data from local scratch to recvbuff. All ranks must use the same value.
 // Forced to 0 with RCCL_DDA_A2A_PUSH_PEER_EPOCH=0 (see ddaAllToAllFabricPeerDrain).
 RCCL_PARAM(DdaA2APushPeerDrain, "DDA_A2A_PUSH_PEER_DRAIN", -1);
+// RCCL_DDA_A2A_TDM_VEC_BYTES: bytes of each 8 KiB tile the peer-major TDM push copies to a peer through registers,
+// while the tile's TDM legs are in flight. 3072 (default), 2048 or 4096; 0 (or any other value) pushes all of it
+// through TDM.
+RCCL_PARAM(DdaA2ATdmVecBytes, "DDA_A2A_TDM_VEC_BYTES", 3072);
 
 namespace {
 
@@ -224,19 +229,32 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
       const uint8_t* sendBytes = static_cast<const uint8_t*>(sendbuff);
       uint8_t* recvBytes = static_cast<uint8_t*>(recvbuff);
       uint8_t* const* scratch = reinterpret_cast<uint8_t* const*>(d_ipcbuffs);
-      const ncclResult_t prep = ddaAllToAllFabricTdmPrepare<
-          dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>>();
-      if (prep == ncclSuccess) {
+      const int64_t vecBytes = rcclParamDdaA2ATdmVecBytes();
+      // Returns false when the kernel cannot get its LDS, so the all-peer TDM push runs instead.
+      auto launchPeer = [&](auto vec) {
+        constexpr auto kernel =
+            &dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers, decltype(vec)::value>;
+        if (ddaAllToAllFabricTdmPrepare<kernel>() != ncclSuccess) return false;
         const unsigned pieces = ddaAllToAllFabricPeerPieces(count, 32);
         INFO(NCCL_COLL,
              "DDA fabric AllToAll: launching peer-major TDM push kernel: nRanks=%d count=%zu tile=%d grid=%u "
-             "block=%u blocksPerPeer=%d smem=%d pieces=%u drain=%u",
-             nRanks, count, tileBytes, peerGrid.x, pg.block.x, pg.blocksPerPeer, smemBytes, pieces, drain);
+             "block=%u blocksPerPeer=%d smem=%d pieces=%u drain=%u vecBytes=%d",
+             nRanks, count, tileBytes, peerGrid.x, pg.block.x, pg.blocksPerPeer, smemBytes, pieces, drain,
+             decltype(vec)::value);
         const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-        hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>),
-                              peerGrid, pg.block, smemBytes, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0,
-                              scratch, recvBytes, sendBytes, count, comm->rank, nRanks, pg.blocksPerPeer, pieces, drain,
-                              barrierHost);
+        hipExtLaunchKernelGGL(kernel, peerGrid, pg.block, smemBytes, stream, /*startEvent=*/nullptr, stopEvent,
+                              /*flags=*/0, scratch, recvBytes, sendBytes, count, comm->rank, nRanks, pg.blocksPerPeer,
+                              pieces, drain, barrierHost);
+        return true;
+      };
+      bool launched;
+      switch (vecBytes) {
+        case 2048: launched = launchPeer(std::integral_constant<int, 2048>{}); break;
+        case 3072: launched = launchPeer(std::integral_constant<int, 3072>{}); break;
+        case 4096: launched = launchPeer(std::integral_constant<int, 4096>{}); break;
+        default: launched = launchPeer(std::integral_constant<int, 0>{}); break;
+      }
+      if (launched) {
         CUDACHECK(cudaGetLastError());
         return ncclSuccess;
       }
