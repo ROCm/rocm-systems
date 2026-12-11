@@ -8,8 +8,11 @@
 
 #include "CeTestHelpers.hpp"
 #include "DeviceBufferHelpers.hpp"
+#include "DevrWindowTestHelpers.hpp"
 #include "MPIHelpers.hpp"
 #include "MPITestBase.hpp"
+#include "MultiSegmentTestSupport.hpp"
+#include "MultiSegmentVmmHelpers.hpp"
 #include "ResourceGuards.hpp"
 #include "SymmetricBufferHelpers.hpp"
 #include "TestChecks.hpp"
@@ -17,7 +20,7 @@
 
 // For RCCL_CE_HIER_SELECTED_TAG, so the assertion cannot drift from the emitter.
 #include "ce_coll.h"
-// For the ncclHierCeAvailable prerequisite fields the scale-out cases gate on.
+// For the ncclComm fields ceHierCommReady and the scale-out cases read.
 #include <comm.h>
 // rcclGetCollImplInfo / RCCL_CE_REGISTERED: -A 1 must name the CE path that ran.
 #include "rccl_common.h"
@@ -256,15 +259,9 @@ protected:
     // marker. Distinguish "this machine cannot do it" (skip) from "prerequisites
     // are present but the path was not taken" (fail), so a stack without GIN/RMA
     // does not report a red for behaving correctly.
-    bool scaleOutPrerequisitesMet()
+    bool scaleOutPrerequisitesMet(bool putsToEveryRank = false)
     {
-        auto* comm = static_cast<ncclComm*>(getActiveCommunicator());
-        if(comm == nullptr)
-            return false;
-
-        return comm->nNodes > 1 && !ncclDevrIsOneLsaTeam(comm) &&
-               comm->symmetricSupport && comm->hostRmaSupport &&
-               comm->config.numRmaCtx > 0;
+        return ceHierCommReady(static_cast<ncclComm*>(getActiveCommunicator()), putsToEveryRank);
     }
 
     void assertHierarchicalCEPathTaken(int rank, const char* context)
@@ -452,8 +449,8 @@ protected:
         ASSERT_EQ(ncclSuccess, createTestCommunicator());
 
         if(requireScaleOut && !scaleOutPrerequisitesMet())
-            GTEST_SKIP() << "Hierarchical CE prerequisites absent on this communicator; "
-                            "needs symmetric memory (GIN backend) and an RMA context";
+            GTEST_SKIP() << "Hierarchical CE prerequisites absent; needs multiple nodes, an LSA team covering "
+                            "each node, symmetric memory, and the internal RMA context";
 
         int rank{}, nRanks{};
         ncclCommUserRank(getActiveCommunicator(), &rank);
@@ -566,9 +563,9 @@ protected:
 
         ASSERT_EQ(ncclSuccess, createTestCommunicator());
 
-        if(requireScaleOut && !scaleOutPrerequisitesMet())
-            GTEST_SKIP() << "Hierarchical CE prerequisites absent on this communicator; "
-                            "needs symmetric memory (GIN backend) and an RMA context";
+        if(requireScaleOut && !scaleOutPrerequisitesMet(/*putsToEveryRank=*/true))
+            GTEST_SKIP() << "Hierarchical CE prerequisites absent; needs multiple nodes, an LSA team covering "
+                            "each node, symmetric memory, the internal RMA context and RMA puts to every rank";
 
         int rank{}, nRanks{};
         ncclCommUserRank(getActiveCommunicator(), &rank);
@@ -698,9 +695,9 @@ protected:
 
         ASSERT_EQ(ncclSuccess, createTestCommunicator());
 
-        if(requireScaleOut && !scaleOutPrerequisitesMet())
-            GTEST_SKIP() << "Hierarchical CE prerequisites absent on this communicator; "
-                            "needs symmetric memory (GIN backend) and an RMA context";
+        if(requireScaleOut && !scaleOutPrerequisitesMet(/*putsToEveryRank=*/true))
+            GTEST_SKIP() << "Hierarchical CE prerequisites absent; needs multiple nodes, an LSA team covering "
+                            "each node, symmetric memory, the internal RMA context and RMA puts to every rank";
 
         int rank{}, nRanks{};
         ncclCommUserRank(getActiveCommunicator(), &rank);
@@ -1039,7 +1036,10 @@ protected:
         }
     }
 
-    // Max/Min on symmetric windows: symk does not request non-Sum, so after the first call CE 2-shot can take over from registered.
+    // Max/Min/Prod on symmetric windows: symk does not request non-Sum, so after the first call CE 2-shot can take over from registered.
+    // Prod uses a 1.0/2.0 fill so the product across ranks is at most 2^nRanks and exact in float32.
+    // Period 3, not 2: at 2 ranks a period-2 fill gives every element one 1.0 and one 2.0, so the
+    // product equals the max and a Prod routed to the Max reducer would still pass.
     void runCeOnlyAllReduce(ncclRedOp_t op, const char* testId)
     {
         if(!validateTestPrerequisites(kMinRanks2))
@@ -1079,7 +1079,11 @@ protected:
         ASSERT_EQ(ncclSuccess, allocSymBuf(bytes, sendSym));
         ASSERT_EQ(ncclSuccess, allocSymBuf(bytes, recvSym));
 
-        const auto value = [](int r, size_t i) {
+        const auto value = [op](int r, size_t i) {
+            if(op == ncclProd)
+            {
+                return ((i + static_cast<size_t>(r)) % 3) ? 2.0f : 1.0f;
+            }
             return static_cast<float>((i + static_cast<size_t>(r) * kCeOnlyRankStride) % kCeOnlyValueRange);
         };
         ASSERT_EQ(hipSuccess, initializeBufferWithPattern<float>(sendSym.ptr, count,
@@ -1088,7 +1092,13 @@ protected:
             float acc = value(0, i);
             for(int r = 1; r < nRanks; ++r)
             {
-                acc = (op == ncclMax) ? std::max(acc, value(r, i)) : std::min(acc, value(r, i));
+                switch(op)
+                {
+                    case ncclMax: acc = std::max(acc, value(r, i)); break;
+                    case ncclMin: acc = std::min(acc, value(r, i)); break;
+                    case ncclProd: acc *= value(r, i); break;
+                    default: ADD_FAILURE() << "runCeOnlyAllReduce: unsupported op " << op; break;
+                }
             }
             return acc;
         };
@@ -1191,6 +1201,14 @@ TEST_F(CeMPI_AllReduce, TwoChunkNoReuse24MiB)
     const size_t count = 24ull * 1024 * 1024 / sizeof(float);
     runAllReduce(kMinRanks8, count, ncclSum, "CeMPI_AllReduce/TwoChunkNoReuse24MiB",
                  /*minChunksPerShard=*/0, /*exactChunksPerShard=*/2, /*iterations=*/2);
+}
+
+// CE-MPI-AR-10: Prod on symmetric windows, same selection as CE-MPI-AR-07. No other
+// CE test uses Prod, so this is the only case that runs ReduceOp<T, ncclProd>::apply
+// in the CE local reduce kernel.
+TEST_F(CeMPI_AllReduce, ProdOp)
+{
+    runCeOnlyAllReduce(ncclProd, "CeMPI_AllReduce/ProdOp");
 }
 
 // ===========================================================================
@@ -1672,6 +1690,346 @@ TEST_F(CeMPI_Stress, InterleavedCEAllGatherAndSMAllReduce)
     }
 
     assertCEPathTaken("CeMPI_Stress/InterleavedCEAllGatherAndSMAllReduce");
+}
+
+// GPU multi-segment windows. Elastic rejection is UBR_MultiSegment.CE_Elastic_Gating.
+class CeMPI_MultiSegment : public CeMPITest
+{
+protected:
+    static constexpr int    kMaxRanks = 32;
+    static constexpr size_t kSegBytes = 2u * 1024 * 1024;
+
+    void skipUnlessHierarchical(bool putsToEveryRank)
+    {
+        if(!validateTestPrerequisites(kMinRanks4, kMaxRanks))
+        {
+            GTEST_SKIP() << "Need 4 to " << kMaxRanks << " MPI ranks";
+            return;
+        }
+        if(!isScaleOutTopology())
+        {
+            GTEST_SKIP() << "Need at least 2 nodes and 2 MPI ranks per node";
+            return;
+        }
+        ASSERT_EQ(ncclSuccess, createTestCommunicator());
+        if(!scaleOutPrerequisitesMet(putsToEveryRank))
+        {
+            // The topology fits, so this skip would hide the whole job; RCCL_TEST_NET_MSEG_REQUIRE=1 fails it.
+            RCCLTestHelpers::MsegPrereq{"RCCL_TEST_NET_MSEG_REQUIRE"}.FailIfRequired(
+                "hierarchical CE is not available on a scale-out job");
+            GTEST_SKIP() << "Hierarchical CE requires multiple nodes, an LSA team covering each node, "
+                            "symmetric memory, and the internal RMA context";
+            return;
+        }
+    }
+
+    void skipUnlessSingleNode()
+    {
+        if(!validateTestPrerequisites(kMinRanks2, kMaxRanks))
+        {
+            GTEST_SKIP() << "Need 2 to " << kMaxRanks << " MPI ranks";
+            return;
+        }
+        if(isMultiNodeTest())
+        {
+            GTEST_SKIP() << "Single-node CE requires exactly one node";
+            return;
+        }
+        ASSERT_EQ(ncclSuccess, createTestCommunicator());
+        auto* comm = static_cast<ncclComm*>(getActiveCommunicator());
+        if(comm == nullptr || comm->nNodes != 1)
+        {
+            GTEST_SKIP() << "Single-node CE requires nNodes == 1";
+            return;
+        }
+    }
+
+    static constexpr int    kNumSegments = 2;
+    static constexpr size_t kVaAlign     = 2u * 1024 * 1024;
+
+    bool allocPair(bool allGather, int nRanks,
+                   RCCLTestHelpers::MultiSegmentVmmBuffer& send,
+                   RCCLTestHelpers::MultiSegmentVmmBuffer& recv)
+    {
+        int dev = 0;
+        if(hipGetDevice(&dev) != hipSuccess)
+            return false;
+        auto alloc = [dev](size_t segBytes, RCCLTestHelpers::MultiSegmentVmmBuffer* out) {
+            const std::vector<RCCLTestHelpers::VmmSegSpec> specs(kNumSegments, {segBytes});
+            return RCCLTestHelpers::AllocSegmentedVmm(dev, specs, out, kVaAlign);
+        };
+        if(!alloc(kSegBytes, &send))
+            return false;
+        const size_t recvSeg = allGather ? send.totalSize * static_cast<size_t>(nRanks) / kNumSegments
+                                         : kSegBytes;
+        return alloc(recvSeg, &recv);
+    }
+
+    enum class Coll { AllGather, AlltoAll, AlltoAllv, Scatter, Gather, AllReduce };
+
+    void run(Coll coll, const char* testId, bool hierarchical = true)
+    {
+        if(hierarchical)
+            skipUnlessHierarchical(coll == Coll::AlltoAll || coll == Coll::AlltoAllv);
+        else
+            skipUnlessSingleNode();
+        if(rcclTestSkipRecorded() || ::testing::Test::HasFatalFailure())
+            return;
+
+        int rank = 0, nRanks = 0;
+        ncclCommUserRank(getActiveCommunicator(), &rank);
+        ncclCommCount(getActiveCommunicator(), &nRanks);
+        const bool exchange = coll == Coll::AlltoAll || coll == Coll::AlltoAllv;
+        if(exchange && nRanks >= 8 && !isCeAlltoAllDispatchConfigured())
+        {
+            GTEST_SKIP() << "CE AlltoAll needs RCCL_DDA_ENABLE=0; DDA IPC claims AlltoAll first";
+            return;
+        }
+
+        const bool gatherLayout = coll == Coll::AllGather || coll == Coll::Gather;
+        const bool scatter       = coll == Coll::Scatter;
+        RCCLTestHelpers::MultiSegmentVmmBuffer smallWin, largeWin;
+        const bool allocated = allocPair(gatherLayout || scatter, nRanks, smallWin, largeWin);
+        auto vmmCleanup = RCCLTestGuards::makeScopeGuard([&]() {
+            RCCLTestHelpers::FreeMultiSegmentVmm(smallWin);
+            RCCLTestHelpers::FreeMultiSegmentVmm(largeWin);
+        });
+        const std::string why = mpiCoordinatedSkipReason(
+            !allocated, "multi-segment VMM allocation unavailable");
+        if(!why.empty())
+        {
+            GTEST_SKIP() << why;
+            return;
+        }
+        // allocPair(true) builds a small send and an nRanks-times receive.
+        // Scatter is that pair swapped.
+        RCCLTestHelpers::MultiSegmentVmmBuffer& send = scatter ? largeWin : smallWin;
+        RCCLTestHelpers::MultiSegmentVmmBuffer& recv = scatter ? smallWin : largeWin;
+
+        const size_t elemBytes = sizeof(float);
+        size_t count = 0;
+        if(gatherLayout)
+        {
+            ASSERT_EQ(send.totalSize % elemBytes, 0u);
+            count = send.totalSize / elemBytes;
+            ASSERT_GE(recv.totalSize, count * static_cast<size_t>(nRanks) * elemBytes);
+        }
+        else if(scatter)
+        {
+            ASSERT_EQ(recv.totalSize % elemBytes, 0u);
+            count = recv.totalSize / elemBytes;
+            ASSERT_GE(send.totalSize, count * static_cast<size_t>(nRanks) * elemBytes);
+        }
+        else if(coll == Coll::AllReduce)
+        {
+            ASSERT_EQ(send.totalSize, recv.totalSize);
+            ASSERT_EQ(send.totalSize % elemBytes, 0u);
+            count = send.totalSize / elemBytes;
+            if(nRanks <= 0 || count % static_cast<size_t>(nRanks) != 0)
+            {
+                GTEST_SKIP() << "CE AllReduce requires count divisible by nRanks";
+                return;
+            }
+        }
+        else
+        {
+            ASSERT_EQ(send.totalSize, recv.totalSize);
+            if(send.totalSize % (static_cast<size_t>(nRanks) * elemBytes) != 0)
+            {
+                GTEST_SKIP() << "element count is not divisible by nRanks";
+                return;
+            }
+            count = send.totalSize / (static_cast<size_t>(nRanks) * elemBytes);
+        }
+
+        ncclWindow_t sendWin = nullptr;
+        ncclWindow_t recvWin = nullptr;
+        auto winCleanup = RCCLTestGuards::makeScopeGuard([&]() {
+            if(sendWin) ncclCommWindowDeregister(getActiveCommunicator(), sendWin);
+            if(recvWin) ncclCommWindowDeregister(getActiveCommunicator(), recvWin);
+        });
+        ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(
+            getActiveCommunicator(), send.ptr, send.totalSize, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
+        ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(
+            getActiveCommunicator(), recv.ptr, recv.totalSize, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
+        ASSERT_MPI_HELPER(expectDevrWindowSegments(
+            getActiveCommunicator(), send.ptr, kNumSegments, /*hasSysmem=*/false));
+        ASSERT_MPI_HELPER(expectDevrWindowSegments(
+            getActiveCommunicator(), recv.ptr, kNumSegments, /*hasSysmem=*/false));
+        if(hierarchical)
+        {
+            // ncclHierCeAvailable declines a window whose RMA registration the backend skipped.
+            auto* comm = static_cast<ncclComm*>(getActiveCommunicator());
+            ncclDevrWindow* sendDevr = nullptr;
+            ncclDevrWindow* recvDevr = nullptr;
+            ASSERT_MPI_EQ(ncclSuccess, ncclDevrFindWindow(comm, send.ptr, &sendDevr));
+            ASSERT_MPI_EQ(ncclSuccess, ncclDevrFindWindow(comm, recv.ptr, &recvDevr));
+            const RCCLTestHelpers::MsegPrereq netPrereq{"RCCL_TEST_NET_MSEG_REQUIRE"};
+            if(netPrereq.Skip(ncclDevrGetRmaWin(sendDevr, 0) == nullptr || ncclDevrGetRmaWin(recvDevr, 0) == nullptr,
+                              "A window has no RMA registration"))
+            {
+                GTEST_SKIP() << "a window has no RMA registration, so hierarchical CE is not selected";
+                return;
+            }
+        }
+
+        constexpr int kRoot = 0;
+        // Per-index values, so a copy that repeats or swaps a segment changes the result.
+        auto blockValue = [count](size_t j) { return ceRankIndexValueFloat(static_cast<int>(j / count), j % count); };
+        if(coll == Coll::AllGather || coll == Coll::Gather)
+        {
+            ASSERT_EQ(hipSuccess, initializeBufferWithPattern<float>(
+                send.ptr, count, [rank](size_t i) { return ceRankIndexValueFloat(rank, i); }));
+            if(coll == Coll::AllGather)
+            {
+                ASSERT_EQ(ncclSuccess, ncclAllGather(
+                    send.ptr, recv.ptr, count, ncclFloat32,
+                    getActiveCommunicator(), getActiveStream()));
+            }
+            else
+            {
+                ASSERT_EQ(ncclSuccess, ncclGather(
+                    send.ptr, recv.ptr, count, ncclFloat32, kRoot,
+                    getActiveCommunicator(), getActiveStream()));
+            }
+            ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+            if(coll == Coll::AllGather || rank == kRoot)
+            {
+                ASSERT_TRUE(verifyBufferData<float>(recv.ptr, count * static_cast<size_t>(nRanks), blockValue));
+            }
+        }
+        else if(scatter)
+        {
+            if(rank == kRoot)
+            {
+                ASSERT_EQ(hipSuccess, initializeBufferWithPattern<float>(
+                    send.ptr, count * static_cast<size_t>(nRanks), blockValue));
+            }
+            ASSERT_EQ(ncclSuccess, ncclScatter(
+                send.ptr, recv.ptr, count, ncclFloat32, kRoot,
+                getActiveCommunicator(), getActiveStream()));
+            ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+            ASSERT_TRUE(verifyBufferData<float>(
+                recv.ptr, count, [rank](size_t i) { return ceRankIndexValueFloat(rank, i); }));
+        }
+        else if(coll == Coll::AllReduce)
+        {
+            ASSERT_EQ(hipSuccess, initializeBufferWithPattern<float>(
+                send.ptr, count, [rank](size_t i) { return ceRankIndexValueFloat(rank, i); }));
+            ASSERT_EQ(ncclSuccess, ncclAllReduce(
+                send.ptr, recv.ptr, count, ncclFloat32, ncclSum,
+                getActiveCommunicator(), getActiveStream()));
+            ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+            ASSERT_TRUE(verifyBufferData<float>(
+                recv.ptr, count, [nRanks](size_t i) { return ceRankIndexSumFloat(nRanks, i); }));
+        }
+        else
+        {
+            const size_t totalElem = count * static_cast<size_t>(nRanks);
+            const size_t halfCount = count / 2;
+            ASSERT_EQ(hipSuccess, initializeBufferWithPattern<float>(
+                send.ptr, totalElem, [rank, nRanks, count, halfCount](size_t i) {
+                    return static_cast<float>(rank * nRanks + i / count + 1) +
+                           (i % count >= halfCount ? kUpperHalfBias : 0.0f);
+                }));
+            if(coll == Coll::AlltoAll)
+            {
+                ASSERT_EQ(ncclSuccess, ncclAlltoAll(
+                    send.ptr, recv.ptr, count, ncclFloat32,
+                    getActiveCommunicator(), getActiveStream()));
+            }
+            else
+            {
+                size_t counts[kMaxRanks] = {};
+                size_t displs[kMaxRanks] = {};
+                for(int i = 0; i < nRanks; ++i)
+                {
+                    counts[i] = count;
+                    displs[i] = count * static_cast<size_t>(i);
+                }
+                ASSERT_EQ(ncclSuccess, ncclAlltoAllv(
+                    send.ptr, counts, displs, recv.ptr, counts, displs, ncclFloat32,
+                    getActiveCommunicator(), getActiveStream()));
+            }
+            ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+            ASSERT_TRUE(verifyBufferData<float>(
+                recv.ptr, totalElem, [count, nRanks, rank, halfCount](size_t i) {
+                    return static_cast<float>((i / count) * nRanks + rank + 1) +
+                           (i % count >= halfCount ? kUpperHalfBias : 0.0f);
+                }));
+        }
+
+        // Gather, Scatter and AlltoAllv have no unified selector to query; their log checks below are the contract.
+        const bool queryable = coll == Coll::AllGather || coll == Coll::AlltoAll || coll == Coll::AllReduce;
+        if(queryable && (coll == Coll::AllReduce ? isCeAllReduceExpected() : isCeExpected()))
+        {
+            const ncclFunc_t func = coll == Coll::AllGather  ? ncclFuncAllGather
+                                    : coll == Coll::AlltoAll ? ncclFuncAlltoAll
+                                                             : ncclFuncAllReduce;
+            int algo = 0, proto = 0, nChannels = 0;
+            ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(getActiveCommunicator(), func, count, ncclFloat32, ncclSum,
+                                                       send.ptr, recv.ptr, /*graphCapturing=*/0, &algo, &proto,
+                                                       &nChannels))
+                << testId << ": rcclGetCollImplInfo failed";
+            EXPECT_TRUE(coll == Coll::AllReduce ? isCeAllReduceAlgo(algo)
+                                                : algo == static_cast<int>(RCCL_CE_REGISTERED))
+                << testId << ": rcclGetCollImplInfo reports algo " << algo << ", not a CE path";
+        }
+
+        if(coll == Coll::AllReduce)
+            assertCEAllReducePathTaken(testId);
+        else if(scatter || coll == Coll::Gather)
+            assertCEPathTakenOnRoot(kRoot, rank, testId);
+        else
+            assertCEPathTaken(testId);
+        if(hierarchical)
+            assertHierarchicalCEPathTaken(rank, testId);
+        else if(rank == 0)
+        {
+            EXPECT_EQ(readAllLogs().find(RCCL_CE_HIER_SELECTED_TAG), std::string::npos)
+                << testId << ": single-node CE logged the hierarchical marker";
+        }
+    }
+};
+
+TEST_F(CeMPI_MultiSegment, HierarchicalAllGather)
+{
+    run(Coll::AllGather, "CeMPI_MultiSegment/HierarchicalAllGather");
+}
+
+TEST_F(CeMPI_MultiSegment, HierarchicalAlltoAll)
+{
+    run(Coll::AlltoAll, "CeMPI_MultiSegment/HierarchicalAlltoAll");
+}
+
+TEST_F(CeMPI_MultiSegment, SingleNodeAllGather)
+{
+    run(Coll::AllGather, "CeMPI_MultiSegment/SingleNodeAllGather", /*hierarchical=*/false);
+}
+
+TEST_F(CeMPI_MultiSegment, SingleNodeAlltoAll)
+{
+    run(Coll::AlltoAll, "CeMPI_MultiSegment/SingleNodeAlltoAll", /*hierarchical=*/false);
+}
+
+TEST_F(CeMPI_MultiSegment, SingleNodeAlltoAllv)
+{
+    run(Coll::AlltoAllv, "CeMPI_MultiSegment/SingleNodeAlltoAllv", /*hierarchical=*/false);
+}
+
+TEST_F(CeMPI_MultiSegment, SingleNodeScatter)
+{
+    run(Coll::Scatter, "CeMPI_MultiSegment/SingleNodeScatter", /*hierarchical=*/false);
+}
+
+TEST_F(CeMPI_MultiSegment, SingleNodeGather)
+{
+    run(Coll::Gather, "CeMPI_MultiSegment/SingleNodeGather", /*hierarchical=*/false);
+}
+
+TEST_F(CeMPI_MultiSegment, SingleNodeAllReduce)
+{
+    run(Coll::AllReduce, "CeMPI_MultiSegment/SingleNodeAllReduce", /*hierarchical=*/false);
 }
 
 #endif // MPI_TESTS_ENABLED

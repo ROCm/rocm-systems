@@ -11,9 +11,9 @@ diagnostics. This page documents each variable's default value, allowed values,
 and effect. Plugin selection uses JSON config entries or the rocjitsu CLI
 `--plugin` flag; plugin sinks are configured with the JSON `sinks` object.
 
-For plugin configuration details, see
-[Execution plugin system](../conceptual/execution-plugins.md). For command-line
-options that interact with these variables, see [rocjitsu CLI reference](rocjitsu-cli.md).
+See the [execution plugin guide](../conceptual/execution-plugins.md) for plugin
+configuration, including [wait checking for the race plugin](../conceptual/execution-plugins.md#race-detector).
+The [rocjitsu CLI reference](rocjitsu-cli.md) lists the command-line options.
 
 ## Diagnostic logging
 
@@ -36,16 +36,6 @@ Selects which trace log groups print at runtime.
 | **Default** | All groups compiled in (unset) |
 | **Allowed values** | `OFF`, `ALL`, a comma-separated list of `VM`, `CP`, `DBT_HOOKS`, `PLUGINS`, `DRIVER` (case-insensitive), or a numeric bitmask such as `0x3` |
 | **Effect** | Enables the listed groups when `RJ_LOG` is `info` or higher. A group prints only if it was also compiled in with the CMake option `-DRJ_LOG_GROUPS=...` (default `OFF`, which compiles every group out). |
-
-## Execution mode
-
-### `RJ_FORCE_SCALAR`
-
-```{note}
-The default value, allowed values, and precise effect of
-`RJ_FORCE_SCALAR` are not yet documented. Documenting this variable
-requires inspection of the simulation engine's scalar execution path.
-```
 
 ## Path resolution
 

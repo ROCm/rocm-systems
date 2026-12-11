@@ -8,6 +8,7 @@
 #include "algorithms/dda/broadcast/dda_broadcast.h"
 
 #include "algorithms/dda/broadcast/broadcast_dda_fabric_ll.h"
+#include "algorithms/dda/dda_ll_region.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
 #include "checks.h"
 #include "comm.h"
@@ -30,7 +31,6 @@ RCCL_PARAM(DdaLLBcThreads, "DDA_LL_BC_THREADS", kDdaLLBcDefaultThreads);
 
 namespace {
 
-using dda::common::ddaBankSize;
 using dda::common::ddaLLBcSlotPkts;
 
 constexpr size_t kDdaLLBcMaxChunks = 8;
@@ -75,14 +75,28 @@ size_t ncclBroadcastDdaBlockBudget(const ncclComm* comm) {
 }
 
 bool ncclBroadcastDdaFabricLLEligible(ncclComm* comm, size_t count, ncclDataType_t datatype) {
-  if (comm == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) return false;
-  if (comm->ddaFabricMemHandler == nullptr && comm->ddaIpcMemHandler == nullptr) return false;
-  if (comm->nRanks < 2 || comm->nRanks > dda::common::kDdaMaxNranks) return false;
-  if (count == 0) return false;
+  if (comm == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+    return false;
+  }
+  if (comm->ddaFabricMemHandler == nullptr && comm->ddaIpcMemHandler == nullptr) {
+    return false;
+  }
+  if (comm->nRanks < 2 || comm->nRanks > dda::common::kDdaMaxNranks) {
+    return false;
+  }
+  if (count == 0) {
+    return false;
+  }
   const size_t bytes = count * ncclTypeSize(datatype);
-  if (bytes % 16 != 0) return false;
-  if (bytes > rcclDdaLLThreshold(comm, ncclFuncBroadcast)) return false;
-  if ((bytes >> 3) > ddaLLBcSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) return false;
+  if (bytes % 16 != 0) {
+    return false;
+  }
+  if (bytes > rcclDdaLLThreshold(comm, ncclFuncBroadcast)) {
+    return false;
+  }
+  if ((bytes >> 3) > ddaLLBcSlotPkts(nccl_dda_detail::ddaLLRegion(comm).bank, comm->nRanks)) {
+    return false;
+  }
   // Both the root and the non-root grid must fit the epoch cells.
   const dim3 r = ddaLLBcGrid(comm, /*isRoot=*/true, bytes);
   const dim3 n = ddaLLBcGrid(comm, /*isRoot=*/false, bytes);
@@ -107,8 +121,8 @@ ncclResult_t ncclBroadcastDdaFabricLL(const void* sendbuff, void* recvbuff, size
     reinterpret_cast<uintptr_t>(recvbuff) | (isRoot ? reinterpret_cast<uintptr_t>(sendbuff) : 0);
   const bool aligned = addrs % sizeof(uint32_t) == 0;
 
-  char* const* peers = reinterpret_cast<char* const*>(comm->ddaPeerPtrsDev);
-  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
+  const nccl_dda_detail::DdaLLRegion region = nccl_dda_detail::ddaLLRegion(comm);
+  char* const* peers = reinterpret_cast<char* const*>(region.peers);
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
 
   INFO(NCCL_COLL, "DDA Broadcast LL: nRanks=%d root=%d bytes=%zu grid=%ux%u block=%u aligned=%d", comm->nRanks, root,
@@ -119,12 +133,12 @@ ncclResult_t ncclBroadcastDdaFabricLL(const void* sendbuff, void* recvbuff, size
     hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL<true>), grid, dim3(threads), 0, stream,
                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<char*>(recvbuff),
                           static_cast<const char*>(sendbuff), bytes, comm->rank, comm->nRanks, root,
-                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, bankSize, params);
+                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, region.bank, params);
   } else {
     hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL<false>), grid, dim3(threads), 0, stream,
                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<char*>(recvbuff),
                           static_cast<const char*>(sendbuff), bytes, comm->rank, comm->nRanks, root,
-                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, bankSize, params);
+                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, region.bank, params);
   }
   CUDACHECK(cudaGetLastError());
   return ncclSuccess;

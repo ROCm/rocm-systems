@@ -11,9 +11,9 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/workgroup_key.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
-#include "rocjitsu/vm/amdgpu/workgroup_key.h"
 #include "rocjitsu/vm/virtual_machine.h"
 
 #include "checkpoint_generated.h"
@@ -570,6 +570,13 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           if (!w || w->is_halted()) {
             continue;
           }
+          // Restore rebuilds every CU with fixed scratch IDs, so an ID taken
+          // from the shader engine's shared IDs could not be held again
+          // (restore_checkpoint() rejects one).
+          if (cu->shader_engine_scratch_id(i)) {
+            return emit_error.emit() << "Cannot checkpoint a wave holding a shader-engine scratch "
+                                        "ID: restored compute units keep fixed scratch IDs";
+          }
 
           // The group record contains only workgroup/trap barrier counters.
           // A nonzero named-barrier state means its allocation or membership
@@ -629,6 +636,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
                (w->memory_wait_scoreboard() && !w->memory_wait_scoreboard()->empty()))) {
             return emit_error.emit()
                    << "Cannot checkpoint pending AMDGPU memory or wait state on " << cu->name();
+          }
+          if (w->alu_trap_pending()) {
+            return emit_error.emit() << "Cannot checkpoint a wave awaiting an ALU trap";
           }
           if (w->memory_trap_pending()) {
             return emit_error.emit() << "Cannot checkpoint a wave awaiting a memory trap";
@@ -1006,6 +1016,9 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
     engine_config.num_threads = result.execution_threads.engines;
   }
 
+  // Dispatch is local to the restoring host. Checkpoints carry guest arithmetic policy.
+  result.host_cpu_flags = resolve_host_cpu_flags();
+  vm_config.soc.xcd.shader_engine.compute_unit.host_cpu_flags = result.host_cpu_flags;
   result.async_resources = make_async_execution_resources(result.execution_threads.helpers);
   vm_config.soc.xcd.shader_engine.compute_unit.async_resources = result.async_resources;
 
@@ -1269,13 +1282,23 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
 
           const uint32_t wave_size =
               wf_state->kernel_wave_size() == 0 ? cu->wf_size() : wf_state->kernel_wave_size();
+          const flatbuffers::Optional<uint32_t> scratch_id = wf_state->shader_engine_scratch_id();
+          // A CU that keeps fixed scratch IDs could hand the restored wave's
+          // ID to another wave, which would then share its scratch.
+          if (scratch_id && !cu->takes_shader_engine_scratch_ids()) {
+            return emit_error.emit() << "Cannot restore a shader-engine scratch ID onto a compute "
+                                        "unit with fixed scratch IDs";
+          }
           auto *wf = cu->dispatch_wf_at(wf_state->wf_id(), wf_state->wg_id(), wf_state->pc(),
                                         num_sgprs, num_vgprs, wave_size,
-                                        blocks ? std::optional{blocks->Get(wi)} : std::nullopt);
+                                        blocks ? std::optional{blocks->Get(wi)} : std::nullopt,
+                                        scratch_id ? std::optional{*scratch_id} : std::nullopt);
           if (!wf) {
             return emit_error.emit()
                    << (blocks
                            ? "Failed to restore wavefront into its recorded slot or register block"
+                       : scratch_id
+                           ? "Failed to restore wavefront into its recorded slot or scratch ID"
                            : "Failed to restore wavefront into its recorded slot");
           }
 
