@@ -174,8 +174,8 @@ rocDecGetDecodeStatus(rocDecDecoderHandle decoder_handle, int pic_idx, RocdecDec
 
 /*********************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecReconfigureDecoder(rocDecDecoderHandle decoder_handle, RocdecReconfigureDecoderInfo *reconfig_params)
-//! Used to reuse single decoder for multiple clips. Currently supports resolution change, resize params
-//! params, target area params change for same codec. Must be called during RocdecParserParams::pfn_sequence_callback
+//! Used to reuse single decoder for multiple clips. Currently supports resolution change and display area change
+//! for same codec. Must be called during RocdecParserParams::pfn_sequence_callback
 /*********************************************************************************************************/
 rocDecStatus ROCDECAPI
 rocDecReconfigureDecoder(rocDecDecoderHandle decoder_handle, RocdecReconfigureDecoderInfo *reconfig_params) {
@@ -202,7 +202,7 @@ rocDecReconfigureDecoder(rocDecDecoderHandle decoder_handle, RocdecReconfigureDe
 /************************************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecGetVideoFrame(rocDecDecoderHandle decoder_handle, int pic_idx, unsigned int *dev_mem_ptr,
 //!         unsigned int *horizontal_pitch, RocdecProcParams *vid_postproc_params);
-//! Post-process and map video frame corresponding to pic_idx for use in HIP. Returns HIP device pointer and associated
+//! Map video frame corresponding to pic_idx for use in HIP. Returns HIP device pointer and associated
 //! pitch(horizontal stride) of the video frame. Returns device memory pointers for each plane (Y, U and V) separately.
 //! Please note that this API is a blocking call. If the video frame associated with the pic_idx is not ready, the call
 //! will wait for the decoding to complete before mapping the video frame for use in HIP.

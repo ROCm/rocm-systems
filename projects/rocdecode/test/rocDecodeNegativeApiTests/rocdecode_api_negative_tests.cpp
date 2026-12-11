@@ -123,8 +123,38 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         return EXIT_FAILURE;
     }
 
-    // Create a valid decoder_handle - This step ensures a valid decoder_handle_ is available for subsequent negative testing of other rocDecode APIs.
+    // Scenario 8: Request scaling (target size differs from display_rect size), which is not supported.
+    // A display_rect with no area stands for the whole 1920x1080 frame, so 960x1080 is scaling too.
     decoder_create_info_.bit_depth_minus_8 = 2;
+    struct {
+        decltype(decoder_create_info_.display_rect) display_rect;
+        uint32_t target_width;
+        uint32_t target_height;
+    } const scaling_requests[] = {
+        {{0, 0, 1920, 1080}, 960, 540},
+        {{0, 0, 1920, 1080}, 1920, 1088},
+        {{0, 0, 960, 0}, 960, 1080},
+    };
+    for (const auto &request : scaling_requests) {
+        decoder_create_info_.display_rect = request.display_rect;
+        decoder_create_info_.target_width = request.target_width;
+        decoder_create_info_.target_height = request.target_height;
+        rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &decoder_create_info_);
+        if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
+            std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Create a valid decoder_handle - This step ensures a valid decoder_handle_ is available for subsequent negative testing of other rocDecode APIs.
+    decoder_create_info_.display_rect = {0, 0, 1920, 1080};
+    decoder_create_info_.target_width = 1920;
+    decoder_create_info_.target_height = 1080;
     rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &decoder_create_info_);
     if (rocdecode_status != ROCDEC_SUCCESS) {
         std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
@@ -257,9 +287,80 @@ int RocDecodeApiNegativeTests::TestInvalidReconfigureDecoder() {
         return EXIT_FAILURE;
     }
 
+    // Scenario 6: Request scaling (target size differs from display_rect size), which is not supported
+    reconfig_params.bit_depth_minus_8 = decoder_create_info_.bit_depth_minus_8;
+    reconfig_params.num_decode_surfaces = decoder_create_info_.num_decode_surfaces;
+    reconfig_params.display_rect = {0, 0, 1920, 1080};
+    reconfig_params.target_width = 960;
+    reconfig_params.target_height = 540;
+    rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
+    if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
+        std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+
     return EXIT_SUCCESS;
 }
 
+int RocDecodeApiNegativeTests::TestFailedReconfigureDecoder() {
+    std::cout << "info: Executing test cases for using the decoder after a failed rocDecReconfigureDecoder" << std::endl;
+    // 100000x100000 fails in vaCreateSurfaces; 9000x9000 gets its surfaces but fails in vaCreateContext
+    const uint32_t unsupported_sizes[] = {100000, 9000};
+    for (uint32_t size : unsupported_sizes) {
+        // Scenario 1: Reconfigure to a resolution the hardware cannot decode
+        RocdecReconfigureDecoderInfo reconfig_params = {};
+        reconfig_params.width = size;
+        reconfig_params.height = size;
+        reconfig_params.target_width = reconfig_params.width;
+        reconfig_params.target_height = reconfig_params.height;
+        reconfig_params.num_decode_surfaces = decoder_create_info_.num_decode_surfaces;
+        reconfig_params.bit_depth_minus_8 = decoder_create_info_.bit_depth_minus_8;
+        rocDecStatus rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
+        if (rocdecode_status != ROCDEC_RUNTIME_ERROR) {
+            std::cerr << "Expected ROCDEC_RUNTIME_ERROR but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+
+        // Scenario 2: Decode, query and map on the decoder that failed to reconfigure; each call must return an error
+        RocdecPicParams pic_params = {};
+        rocdecode_status = rocDecDecodeFrame(decoder_handle_, &pic_params);
+        if (rocdecode_status != ROCDEC_RUNTIME_ERROR) {
+            std::cerr << "Expected ROCDEC_RUNTIME_ERROR but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        RocdecDecodeStatus decode_status = {};
+        rocdecode_status = rocDecGetDecodeStatus(decoder_handle_, 0, &decode_status);
+        if (rocdecode_status != ROCDEC_RUNTIME_ERROR) {
+            std::cerr << "Expected ROCDEC_RUNTIME_ERROR but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        void *dev_mem_ptr[3] = {};
+        uint32_t horizontal_pitch[3] = {};
+        RocdecProcParams vid_postproc_params = {};
+        rocdecode_status = rocDecGetVideoFrame(decoder_handle_, 0, dev_mem_ptr, horizontal_pitch, &vid_postproc_params);
+        if (rocdecode_status != ROCDEC_RUNTIME_ERROR) {
+            std::cerr << "Expected ROCDEC_RUNTIME_ERROR but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+
+        // Scenario 3: Reconfigure back to the original resolution; the decoder must recover
+        reconfig_params.width = decoder_create_info_.width;
+        reconfig_params.height = decoder_create_info_.height;
+        reconfig_params.target_width = reconfig_params.width;
+        reconfig_params.target_height = reconfig_params.height;
+        rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocdecode_status = rocDecGetDecodeStatus(decoder_handle_, 0, &decode_status);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+    return EXIT_SUCCESS;
+}
 
 int RocDecodeApiNegativeTests::TestinvalidGetVideoFrame() {
     std::cout << "info: Executing negative test cases for the rocDecGetVideoFrame API" << std::endl;
@@ -480,7 +581,8 @@ int RocDecodeApiNegativeTests::TestinvalidDestroyBitstreamReader() {
 
 int RocDecodeApiNegativeTests::RunTests() {
     if (TestInvalidCreateDecoder() || TestInvalidDestroyDecoder() || TestInvalidGetDecoderCaps() || TestInvalidDecodeFrame() ||
-        TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
+        TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestFailedReconfigureDecoder() ||
+        TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
         TestinvalidGetBitstreamPicData() || TestinvalidDestroyBitstreamReader()) {

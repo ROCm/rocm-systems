@@ -1,4 +1,5 @@
 {
+  "config_version": 1,
   "exec_mode": "functional",
   "vm": {
     "arch": "rdna1",

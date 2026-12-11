@@ -78,7 +78,6 @@
 #include "suites/performance/signal_hint_cost.h"
 #include "suites/negative/memory_allocate_negative_tests.h"
 #include "suites/negative/queue_validation.h"
-#include "suites/negative/signal_exhaustion_error_handler.h"
 #include "suites/stress/memory_concurrent_tests.h"
 #include "suites/stress/queue_write_index_concurrent_tests.h"
 #include "suites/test_common/test_case_template.h"
@@ -1032,6 +1031,14 @@ TEST(rocrtstFunc, VirtMemory_Interprocess_HostPool_Test) {
     RunCustomTestEpilog(&vmt);
 }
 
+// ROCM-35365: needs three GPUs. Skips otherwise.
+TEST(rocrtstFunc, VirtMemory_Interprocess_PeerGpu_HostAccess_Test) {
+    if (rocrtst::SkipOnWsl("CPU-agent vmem set_access unavailable on WSL/DXG")) return;
+    VirtMemoryTestInterProcess vmt(PoolType::kPeerGpuHostAccess);
+    if (!RunCustomTestProlog(&vmt)) return;
+    RunCustomTestEpilog(&vmt);
+}
+
 TEST(rocrtstFunc, VirtMemory_FabricExport_Readiness_Test) {
   VirtMemoryTestBasic vmt;
   if (!RunCustomTestProlog(&vmt)) return;
@@ -1234,13 +1241,6 @@ TEST(rocrtstNeg, DISABLED_Queue_Validation_InvalidWorkGroupSize) {
     if (!RunCustomTestProlog(&qv)) return;
     qv.QueueValidationForInvalidWorkGroupSize();
     RunCustomTestEpilog(&qv);
-}
-
-TEST(rocrtstNeg, System_Error_Handler_Signal_Exhaustion) {
-    SignalExhaustionErrorHandlerTest st;
-    if (!RunCustomTestProlog(&st)) return;
-    st.TestSystemErrorHandlerAfterSignalExhaustion();
-    RunCustomTestEpilog(&st);
 }
 
 TEST(rocrtstStress, Memory_Concurrent_Allocate_Test) {

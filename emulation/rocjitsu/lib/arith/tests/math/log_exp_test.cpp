@@ -10,6 +10,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 #include "rj_arith/rj_arith.h"
+#include "rj_cpu/rj_cpu.h"
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <random>
@@ -109,14 +110,14 @@ TEST(MathTrans, OutputOverflowIgnoresGuestRounding) {
       {rj_arith_v_rcp_f16_w32_gfx12, 0x0400U, 0x7c00U},
   };
   for (auto cpu : supported_cpu_levels()) {
-    for (auto semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    {
       for (const auto &test : cases) {
         Registers<2, 32> r;
         r.v[0][0] = test.input;
         r.v[1][0] = 0; // FP16 writes preserve the other half.
         uint32_t status = 0;
-        ASSERT_EQ(test.call(cpu | semantics | RJ_ARITH_FP_ROUND_ZERO, 1, RJ_ARITH_ALU_OMOD_4,
-                            r.v + 1, r.v, &status),
+        ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_ROUND_ZERO, 1,
+                            RJ_ARITH_ALU_OMOD_4, r.v + 1, r.v, &status),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][0], test.expected);
       }
@@ -133,7 +134,7 @@ TEST(MathExpF32, VectorModelParity) {
   for (bool gfx12 : {false, true}) {
     auto call = gfx12 ? rj_arith_v_exp_f32_w32_gfx12 : rj_arith_v_exp_f32_w32;
     for (uint64_t cpu : supported_cpu_levels()) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_CPU_BASELINE) {
         continue;
       }
       std::minstd_rand rng;

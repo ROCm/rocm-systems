@@ -106,4 +106,9 @@ public:
 
     static std::optional<size_t> device_stream_pool_size();
 };
+
+/// @brief Get a boolean value from the environment
+///
+/// Accepts "true" or "false", ignoring case. Defined in environment.cpp.
+template <> std::optional<bool> Environment::get<bool>(const char *key);
 }

@@ -12,6 +12,8 @@ import re
 
 import pytest
 
+from rj_arith_headers import assert_routes_symbol
+
 _ROCJITSU = Path(__file__).resolve().parents[3]
 _GENERATED = _ROCJITSU / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
 _TEMPLATE = Path(__file__).resolve().parents[1] / 'codegen/execute/rj_arith_vopd.py'
@@ -45,10 +47,11 @@ class TestVopdCndmaskWaveMask:
         assert 'read_scalar64' not in line
         if path.parent.name in ('rdna3', 'rdna4'):
             assert 'const uint32_t condition' in text
-            assert 'rj_arith_v_dual_cndmask_b32_w32' in text
+            assert_routes_symbol(text, 'rj_arith_v_dual_cndmask_b32_w32')
 
     @pytest.mark.parametrize('path', _vopd_exec_files(), ids=lambda p: p.parent.name)
     def test_generated_file_includes_the_helper(self, path):
         assert (
-            '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"' in path.read_text()
+            '#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"'
+            in path.read_text()
         )

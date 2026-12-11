@@ -10,11 +10,11 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -52,7 +52,7 @@ template <int M, int Batch> void check_f64_mfma() {
       }
     }
   }
-  for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+  for (auto semantics : {ArithmeticSemantics::Loose}) {
     ComputeUnitCore::Config config{};
     config.arch = rocjitsu::IsaFamily::Cdna2;
     config.arithmetic = {semantics};
@@ -139,10 +139,8 @@ template <int M, int Batch> void check_f64_mfma() {
             const int reg = 2 * (batch * (M * M / 64) + row / (64 / M));
             const int batch_groups = (64 + M * M - 1) / (M * M);
             const int lane = batch % batch_groups * M + row % (64 / M) * batch_groups * M + col;
-            double value = inline_c ? (semantics == ArithmeticSemantics::Compatibility
-                                           ? double(std::bit_cast<float>(0x3e22f983U))
-                                           : 0x1.45f306dc9c882p-3)
-                                    : read_pair(input, bank, 16 + reg, lane);
+            double value =
+                inline_c ? (0x1.45f306dc9c882p-3) : read_pair(input, bank, 16 + reg, lane);
             for (int k = 0; k < 4; ++k) {
               value = std::fma(read_pair(input, 0, 0, batch * M + k * M * Batch + row),
                                read_pair(input, 0, 8, batch * M + k * M * Batch + col), value);

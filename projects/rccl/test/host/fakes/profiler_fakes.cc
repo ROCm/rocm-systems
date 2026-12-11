@@ -23,6 +23,7 @@ ASSERT_HOOK_MATCHES_PROD(g_profilerStartCollApiEvent, ncclProfilerStartCollApiEv
 ASSERT_HOOK_MATCHES_PROD(g_profilerStopCollApiEvent, ncclProfilerStopCollApiEvent);
 ASSERT_HOOK_MATCHES_PROD(g_profilerStartP2pApiEvent, ncclProfilerStartP2pApiEvent);
 ASSERT_HOOK_MATCHES_PROD(g_profilerStopP2pApiEvent, ncclProfilerStopP2pApiEvent);
+ASSERT_HOOK_MATCHES_PROD(g_profilerStartP2pCollApiEvent, ncclProfilerStartP2pCollApiEvent);
 ASSERT_HOOK_MATCHES_PROD(g_profilerStartGroupEvent, ncclProfilerStartGroupEvent);
 ASSERT_HOOK_MATCHES_PROD(g_profilerStopGroupEvent, ncclProfilerStopGroupEvent);
 ASSERT_HOOK_MATCHES_PROD(g_profilerStartTaskEvents, ncclProfilerStartTaskEvents);
@@ -41,6 +42,10 @@ std::vector<void*> g_proxyTraceDumps;
 // Generic lambda can be assigned to all the std::function hooks below
 // Unlike a template function, does not need explicit template arguments.
 constexpr auto DefaultProfilerLambda = [](auto&&...) -> ncclResult_t { return ncclSuccess; };
+ncclResult_t DefaultProfilerStartP2pCollApiEvent(struct ncclInfo*, bool, bool* started) {
+  *started = false;
+  return ncclSuccess;
+}
 }  // namespace
 
 std::vector<void*> ProfilerProxyTraceDumps() {
@@ -57,6 +62,8 @@ std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartCollApiEvent 
 std::function<ncclResult_t()> g_profilerStopCollApiEvent = DefaultProfilerLambda;
 std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartP2pApiEvent = DefaultProfilerLambda;
 std::function<ncclResult_t()> g_profilerStopP2pApiEvent = DefaultProfilerLambda;
+std::function<ncclResult_t(struct ncclInfo*, bool, bool*)> g_profilerStartP2pCollApiEvent =
+    DefaultProfilerStartP2pCollApiEvent;
 
 std::function<ncclResult_t(struct ncclKernelPlan*)> g_profilerStartGroupEvent = DefaultProfilerLambda;
 std::function<ncclResult_t(struct ncclKernelPlan*)> g_profilerStopGroupEvent = DefaultProfilerLambda;
@@ -84,6 +91,7 @@ void ResetProfilerFakes() {
   g_profilerStopCollApiEvent = DefaultProfilerLambda;
   g_profilerStartP2pApiEvent = DefaultProfilerLambda;
   g_profilerStopP2pApiEvent = DefaultProfilerLambda;
+  g_profilerStartP2pCollApiEvent = DefaultProfilerStartP2pCollApiEvent;
   g_profilerStartGroupEvent = DefaultProfilerLambda;
   g_profilerStopGroupEvent = DefaultProfilerLambda;
   g_profilerStartTaskEvents = DefaultProfilerLambda;
@@ -120,6 +128,9 @@ ncclResult_t ncclProfilerStartP2pApiEvent(struct ncclInfo* info, bool isGraphCap
 }
 ncclResult_t ncclProfilerStopP2pApiEvent() {
   return g_profilerStopP2pApiEvent();
+}
+ncclResult_t ncclProfilerStartP2pCollApiEvent(struct ncclInfo* info, bool isGraphCaptured, bool* started) {
+  return g_profilerStartP2pCollApiEvent(info, isGraphCaptured, started);
 }
 
 ncclResult_t ncclProfilerStartGroupEvent(struct ncclKernelPlan* plan) {
