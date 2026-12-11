@@ -50,6 +50,8 @@
 #include "lib/rocprofiler-sdk/kfd/kfd_profiler.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_reader.hpp"
 #include "lib/rocprofiler-sdk/kfd/signal_less.hpp"
+#include "lib/rocprofiler-sdk/pc_sampling/hsa_adapter.hpp"
+#include "lib/rocprofiler-sdk/pc_sampling/queue_hooks.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/tracing/tracing.hpp"
 
@@ -427,14 +429,24 @@ get_doorbell_tls()
     return _v;
 }
 
+// Inline workers can outlive queue destruction. Store only submission metadata,
+// never a reference to the Queue in a deferred completion.
+struct inline_completion_session
+{
+    rocprofiler_thread_id_t                   tid            = {};
+    rocprofiler_timestamp_t                   enqueue_ts     = {};
+    context::correlation_id*                  correlation_id = nullptr;
+    queue_info_session_t::packet_data_array_t packet_data    = {};
+};
+
 // One in-flight completion wait: a batch's completion signal, the value it was
 // enqueued at (the signal drops below this once the kernel completes), and the
 // session whose completion bookkeeping runs when it does.
 struct pending_completion
 {
-    hsa_signal_t                          completion_signal = {};
-    hsa_signal_value_t                    starting_value    = 0;
-    std::shared_ptr<queue_info_session_t> session           = {};
+    hsa_signal_t                               completion_signal = {};
+    hsa_signal_value_t                         starting_value    = 0;
+    std::shared_ptr<inline_completion_session> session           = {};
 };
 
 using pending_completion_vector_t = std::vector<pending_completion>;
@@ -528,13 +540,6 @@ ring_buffer_writer(const void* pkts, uint64_t pkt_count)
 
 namespace
 {
-bool
-context_filter(const context::context* ctx)
-{
-    return (ctx->is_tracing_one_of(ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
-                                   ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH));
-}
-
 template <typename Integral>
 Integral
 bit_extract(Integral x, int first, int last)
@@ -690,7 +695,7 @@ has_completed(const pending_completion& pending)
 // `dispatch_times` is parallel to session->packet_data, and empty for a batch that never completed.
 struct retired_batch
 {
-    std::shared_ptr<queue_info_session_t>        session        = {};
+    std::shared_ptr<inline_completion_session>   session        = {};
     std::vector<kernel_dispatch::profiling_time> dispatch_times = {};
 };
 
@@ -698,7 +703,8 @@ struct retired_batch
 // emit_dispatch_records needs is copied out first, because the signal returns to the pool.
 // `completed` is false for a batch whose signal never dropped.
 retired_batch
-release_completion_signals(const std::shared_ptr<queue_info_session_t>& session, bool completed)
+release_completion_signals(const std::shared_ptr<inline_completion_session>& session,
+                           bool                                              completed)
 {
     auto batch = retired_batch{session, {}};
 
@@ -707,7 +713,8 @@ release_completion_signals(const std::shared_ptr<queue_info_session_t>& session,
     for(auto& packet : session->packet_data)
     {
         if(completed)
-            batch.dispatch_times.emplace_back(kernel_dispatch::get_dispatch_time(*session, packet));
+            batch.dispatch_times.emplace_back(
+                kernel_dispatch::get_dispatch_time(session->enqueue_ts, packet));
 
         if(packet.pooled_signal)
         {
@@ -743,7 +750,10 @@ emit_dispatch_records(retired_batch&& batch)
         auto& packet = session.packet_data[i];
 
         if(emit_records)
-            kernel_dispatch::dispatch_complete(session, packet, batch.dispatch_times[i]);
+            kernel_dispatch::dispatch_complete(
+                _corr_id, session.tid, packet, batch.dispatch_times[i]);
+
+        pc_sampling::kernel_dispatch_phase_exit_hook(packet, _corr_id);
 
         // we need to decrement this reference count at the end of the functions
         if(_corr_id)
@@ -904,7 +914,6 @@ signal_less_batch_eligible(Queue*                                            que
     // Cheapest gate first: with the feature off this is one relaxed load.
     if(kfd::signal_less_child_stale()) return false;
     if(!kfd::signal_less_feature_enabled()) return false;
-
     const auto _gpu_id = queue->get_agent().get_rocp_agent()->gpu_id;
     if(!kfd::ensure_reader_session(static_cast<uint32_t>(_gpu_id))) return false;
     const auto _gpu = static_cast<uint32_t>(_gpu_id);
@@ -955,9 +964,9 @@ signal_less_batch_eligible(Queue*                                            que
 // teardown before the GPU wrote its timestamps. The group is created once and destroyed only by
 // ~completion_monitor.
 void
-retire_completion_async(completion_monitor&                          mon,
-                        const std::shared_ptr<queue_info_session_t>& session,
-                        bool                                         completed)
+retire_completion_async(completion_monitor&                               mon,
+                        const std::shared_ptr<inline_completion_session>& session,
+                        bool                                              completed)
 {
     auto batch = release_completion_signals(session, completed);
 
@@ -1206,22 +1215,13 @@ write_interceptor(Queue*                                queue,
 
     // `> 0` catches only the tail after finalize completes; the wrapper's wider `!= 0` is what
     // turns producers away during the teardown window itself.
-    if(registration::get_fini_status() > 0)
+    if(registration::get_fini_status() > 0 || pkt_count == 0)
     {
         writer(packets, pkt_count);
         return;
     }
 
     ROCP_INFO << fmt::format("write_interceptor called with pkt_count={}", pkt_count);
-
-    auto _contexts = context::get_active_contexts(context_filter);
-
-    // We have no packets or no one who needs to be notified, do nothing.
-    if(pkt_count == 0 || _contexts.empty())
-    {
-        writer(packets, pkt_count);
-        return;
-    }
 
     // unique sequence id for the dispatch (global across all queues, matches SDK contract)
     static auto sequence_counter = std::atomic<rocprofiler_dispatch_id_t>{0};
@@ -1264,6 +1264,18 @@ write_interceptor(Queue*                                queue,
     tracing::populate_contexts(ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
                                ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
                                tracing_data_v);
+    // Sampled agents need dispatch correlation even before the sampling context starts.
+    const auto pcs_id =
+        pc_sampling::configured_context_id_on_agent(queue->get_agent().get_rocp_agent()->id);
+    if(!pcs_id && tracing_data_v.callback_contexts.empty() &&
+       tracing_data_v.buffered_contexts.empty())
+    {
+        writer(packets, pkt_count);
+        return;
+    }
+
+    const auto* pcs_ctx = pcs_id ? context::get_active_context(*pcs_id) : nullptr;
+    if(pcs_ctx) tracing_data_v.external_correlation_ids.emplace(pcs_ctx, tracing::empty_user_data);
 
     // all packets should have the same correlation id so we can just look at the first one to
     // get the correlation id for the entire batch of packets
@@ -1300,8 +1312,7 @@ write_interceptor(Queue*                                queue,
 
     using packet_writer_fn_t = std::function<void(packet_vector_t &&)>;
 
-    auto process_packet_batch = [&queue, &corr_id, tracing_data_v, &deferred_completions](
-                                    const rocprofiler_packet* _packets,
+    auto process_packet_batch = [&](const rocprofiler_packet* _packets,
                                     uint64_t                  _num_packets,
                                     uint64_t                  _base_pkt_index,
                                     const packet_writer_fn_t& _writer) {
@@ -1315,11 +1326,10 @@ write_interceptor(Queue*                                queue,
 
         using packet_data_array_t = queue_info_session_t::packet_data_array_t;
 
-        auto _info_session = queue_info_session_t{.queue          = *queue,
-                                                  .tid            = thr_id,
-                                                  .enqueue_ts     = common::timestamp_ns(),
-                                                  .correlation_id = corr_id,
-                                                  .packet_data    = packet_data_array_t{}};
+        auto _info_session = inline_completion_session{.tid            = thr_id,
+                                                       .enqueue_ts     = common::timestamp_ns(),
+                                                       .correlation_id = corr_id,
+                                                       .packet_data    = packet_data_array_t{}};
 
         // Decided once for the whole batch, before any packet is modified. All
         // packets in a batch share one queue, hence one owner_window.
@@ -1327,12 +1337,13 @@ write_interceptor(Queue*                                queue,
         kfd::window_ptr _signal_less_window = {};
         // Non-const: the register_batch refusal path clears it so the post-loop
         // signal-path block runs and builds the async waiter for the fallback.
-        bool _signal_less_batch = signal_less_batch_eligible(queue,
-                                                             _packets,
-                                                             _num_packets,
-                                                             _base_pkt_index,
-                                                             &_signal_less_keys,
-                                                             &_signal_less_window);
+        // Use the same sampling decision for the completion path and reference acquisition.
+        bool _signal_less_batch = !pcs_id && signal_less_batch_eligible(queue,
+                                                                        _packets,
+                                                                        _num_packets,
+                                                                        _base_pkt_index,
+                                                                        &_signal_less_keys,
+                                                                        &_signal_less_window);
         auto _signal_less_regs  = std::vector<kfd::signal_less_hub_t::registration>{};
 
         // Parallel to _info_session.packet_data: for each dispatch packet, the index
@@ -1526,6 +1537,21 @@ write_interceptor(Queue*                                queue,
                 thr_id,
                 ROCPROFILER_EXTERNAL_CORRELATION_REQUEST_KERNEL_DISPATCH);
 
+#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+            // packets are forwarded 1:1, so packet i lands at _base_pkt_index + i in the ring
+            if(pcs_id)
+            {
+                pc_sampling::hsa::notify_inline_dispatch(
+                    queue->intercept_queue(),
+                    _base_pkt_index + i,
+                    pcs_ctx,
+                    corr_id,
+                    _packet_data.tracing_data.external_correlation_ids,
+                    dispatch_id);
+                _packet_data.owns_pc_sampling_ref = true;
+            }
+#endif
+
             if(_signal_less_batch && _signal_less_keys[i].has_value())
             {
                 auto _reg           = kfd::signal_less_hub_t::registration{};
@@ -1574,7 +1600,7 @@ write_interceptor(Queue*                                queue,
 
         auto last_completion_signal = null_signal;
         auto current_signal_value   = hsa_signal_value_t{0};
-        auto _shared_info_session   = std::shared_ptr<queue_info_session_t>{};
+        auto _shared_info_session   = std::shared_ptr<inline_completion_session>{};
 
         // Register the whole batch BEFORE the writer publishes any packet, so a
         // firmware record can never arrive for a dispatch the hub has not seen.
@@ -1649,7 +1675,8 @@ write_interceptor(Queue*                                queue,
                 last_completion_signal.handle,
                 current_signal_value);
 
-            _shared_info_session = std::make_shared<queue_info_session_t>(std::move(_info_session));
+            _shared_info_session =
+                std::make_shared<inline_completion_session>(std::move(_info_session));
         }
 
         // Copy packets into the real queue before creating the completion wait. The caller
@@ -2265,8 +2292,12 @@ absorb_bypass_into_shadow()
 void
 notify_queue_interposition_consumer_context_started(const context::context* ctx)
 {
-    if(!context_needs_queue_interposition_tracing(ctx)) return;
+    if(context_needs_queue_interposition_tracing(ctx)) add_queue_interposition_consumer();
+}
 
+void
+add_queue_interposition_consumer()
+{
     const auto prev = s_active_queue_interposition_consumers.load(std::memory_order_acquire);
 
     // First consumer: bring shadow up to hardware before intercept is trusted.

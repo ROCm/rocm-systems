@@ -27,6 +27,7 @@
 
 #    include "lib/common/logging.hpp"
 #    include "lib/common/static_object.hpp"
+#    include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/hsa_adapter.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/ioctl/ioctl_adapter.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/utils.hpp"
@@ -132,6 +133,10 @@ post_hsa_init_start_active_service()
 
         // Mark HSA as initialized
         is_hsa_initialized().store(true);
+
+        // A sampler can start in the middle of a running kernel. Keep one consumer for
+        // the lifetime of the configured sessions, independent of context start/stop.
+        ::rocprofiler::hsa::queue_interposition::add_queue_interposition_consumer();
 
         // Start any services that are already enabled
         for(auto* service : services_to_configure)

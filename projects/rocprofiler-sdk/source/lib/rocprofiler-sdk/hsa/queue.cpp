@@ -284,8 +284,10 @@ AsyncSignalHandler(hsa_signal_value_t /*signal_v*/, void* data)
 
     for(auto& packet : queue_info_session.packet_data)
     {
-        auto dispatch_time = kernel_dispatch::get_dispatch_time(queue_info_session, packet);
-        kernel_dispatch::dispatch_complete(queue_info_session, packet, dispatch_time);
+        auto dispatch_time =
+            kernel_dispatch::get_dispatch_time(queue_info_session.enqueue_ts, packet);
+        kernel_dispatch::dispatch_complete(
+            queue_info_session.correlation_id, queue_info_session.tid, packet, dispatch_time);
 
         // Calls our internal callbacks to callers who need to be notified post
         // kernel execution.
@@ -303,12 +305,7 @@ AsyncSignalHandler(hsa_signal_value_t /*signal_v*/, void* data)
 
         // PC sampling completion is no longer routed through the per-queue
         // callback registry; invoke its hook explicitly.
-        pc_sampling::kernel_dispatch_phase_exit_hook(&queue_info_session.queue,
-                                                     packet.kernel_packet,
-                                                     _session,
-                                                     packet,
-                                                     packet.instrumentation_packets,
-                                                     dispatch_time);
+        pc_sampling::kernel_dispatch_phase_exit_hook(packet, queue_info_session.correlation_id);
 
         // SPM completion is migrated off the callback registry (see WriteInterceptor); invoke
         // it explicitly here.
@@ -977,11 +974,16 @@ WriteInterceptor(const void* packets,
             }
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-            if(pc_sampling::is_pc_sample_service_configured(queue.get_agent().get_rocp_agent()->id))
+            if(auto pcs_id = pc_sampling::configured_context_id_on_agent(
+                   queue.get_agent().get_rocp_agent()->id))
             {
                 transformed_packets.emplace_back(
                     pc_sampling::hsa::generate_marker_packet_for_kernel(
-                        corr_id, _packet_data.tracing_data.external_correlation_ids, dispatch_id));
+                        context::get_registered_context(*pcs_id),
+                        corr_id,
+                        _packet_data.tracing_data.external_correlation_ids,
+                        dispatch_id));
+                _packet_data.owns_pc_sampling_ref = true;
             }
 #endif
 
