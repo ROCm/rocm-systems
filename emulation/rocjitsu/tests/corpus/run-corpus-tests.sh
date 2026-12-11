@@ -16,6 +16,7 @@
 #   --rerun-timeout N    Overall failed-test rerun budget (default: 1200)
 #   --sanitizer MODE     Launcher instrumentation: none, clang-asan, or gcc-asan
 #   --ubsan              The launcher has UBSan; omit cases too slow to run with it
+#   --check-guitar-hero-digests Compare Guitar Hero results to hardware
 #   --race-tests         Also run the RocJITsu race-detector HIP corpus
 #   --require-race-cases Fail a race target whose suite runs no cases
 #   --rerun-failed       Rerun only tests that failed the soft-timeout pass
@@ -51,6 +52,7 @@ warn_perf=false
 sanitizer_mode=none
 ubsan=false
 race_tests=false
+check_guitar_hero_digests=false
 require_race_cases=false
 
 # These cases mainly test problem size, and UBSan instrumentation makes them
@@ -63,7 +65,7 @@ ubsan_excluded_cases=(
 usage() {
   echo "Usage: $0 [--workers N] [--soft-timeout N] [--hard-timeout N] [--rerun-timeout N]" \
     "[--sanitizer none|clang-asan|gcc-asan] [--ubsan] [--race-tests]" \
-    "[--require-race-cases] [--rerun-failed] [--warn-perf]" >&2
+    "[--check-guitar-hero-digests] [--require-race-cases] [--rerun-failed] [--warn-perf]" >&2
 }
 
 targets=(
@@ -134,6 +136,10 @@ while (( $# )); do
       ;;
     --rerun-failed)
       rerun_failed=true
+      shift
+      ;;
+    --check-guitar-hero-digests)
+      check_guitar_hero_digests=true
       shift
       ;;
     --race-tests)
@@ -284,11 +290,22 @@ run_pytest() {
   # command's captured diagnostics. Foreground mode keeps timeout and its child
   # in the supervisor-owned process group. Pytest gets cleanup headroom as a failsafe.
   local pytest_timeout_seconds=$((timeout_seconds + 15))
+  local digest_wrapper=()
+  if [[ "${check_guitar_hero_digests}" == true && "${suites}" == iree,kernels ]]; then
+    mkdir -p "${target_artifact_dir}" || return
+    local digest_dir
+    digest_dir="$(mktemp -d "${target_artifact_dir}/guitar-hero-digests.XXXXXXXX")" || return
+    digest_wrapper=(
+      python3 "${ROCJITSU_SOURCE_DIR}/tests/corpus/check-guitar-hero-digests.py"
+      "${target_name}" "${digest_dir}"
+    )
+  fi
   local run_wrapper=(
     "${run_wrapper_prefix[@]}"
     setpriv --pdeathsig TERM
     "${corpus_process_supervisor}"
     timeout --foreground --signal=TERM --kill-after=5s "${timeout_seconds}s"
+    "${digest_wrapper[@]}"
     "${rocjitsu_launcher}"
     --config "${config_path}"
     --cpu-thread-budget "${cpu_thread_budget}"
@@ -325,7 +342,10 @@ run_pytest() {
       "${pytest_environment[@]}" "${pytest_cmd[@]}" --timeout "${pytest_timeout_seconds}" "$@"
     return
   fi
-  "${pytest_environment[@]}" "${pytest_cmd[@]}" --timeout "${pytest_timeout_seconds}" "$@"
+  "${pytest_environment[@]}" "${pytest_cmd[@]}" --timeout "${pytest_timeout_seconds}" "$@" || return $?
+  if (( ${#digest_wrapper[@]} )); then
+    "${digest_wrapper[@]}"
+  fi
 }
 
 for target in "${targets[@]}"; do

@@ -90,6 +90,20 @@ sys.exit(1 if os.getenv("CORPUS_TEST_FAIL") and target == "gfx950" and "--last-f
         self.assertTrue(all(self.option(c, '--suite') == 'iree,kernels' for c in calls))
         self.assertTrue(all('-k' not in c['args'] for c in calls))
 
+    def test_digest_check_reuses_simulator_pass_and_requires_captures(self):
+        result, calls = self.run_script('--check-guitar-hero-digests', '--race-tests')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Missing Guitar Hero digest capture:', result.stderr)
+        self.assertEqual(len(calls), 9)
+        checker = str(SOURCE_DIR / 'tests/corpus/check-guitar-hero-digests.py')
+        for call in calls:
+            wrapper = shlex.split(self.option(call, '--run-wrapper'))
+            if self.option(call, '--suite') == 'race':
+                self.assertNotIn(checker, wrapper)
+            else:
+                self.assertLess(wrapper.index('timeout'), wrapper.index(checker))
+                self.assertLess(wrapper.index(checker), wrapper.index('--config'))
+
     def test_ubsan_excludes_slow_simulator_cases_from_every_pass(self):
         self.env['CORPUS_TEST_FAIL'] = '1'
         result, calls = self.run_script('--ubsan', '--race-tests', '--rerun-failed')

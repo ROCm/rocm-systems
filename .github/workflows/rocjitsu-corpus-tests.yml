@@ -64,6 +64,7 @@ env:
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
+  # TODO: Update this pin and the corpus_ref default after rocjitsu-test-corpus#149 merges.
   ROCJITSU_DBT_CORPUS_REF: d6e07803bde1a9e78532a517905dce650d082cc8
   # Earlier corpus pins that predate corpus/runtime/file-limits. Only manual
   # comparisons against these SHAs, different from the shared pin, may skip.
@@ -848,6 +849,9 @@ jobs:
             --rerun-failed
             --warn-perf
           )
+          if [[ "${{ matrix.name }}" == "release" ]]; then
+            corpus_test_flags+=(--check-guitar-hero-digests)
+          fi
           if [[ "${{ matrix.run_race_corpus }}" == "true" ]]; then
             corpus_test_flags+=(--race-tests)
             # The shared pin has cases for every race target, so an empty
