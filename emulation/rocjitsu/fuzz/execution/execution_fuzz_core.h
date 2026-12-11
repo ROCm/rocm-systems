@@ -75,7 +75,6 @@ struct RunStats {
   uint64_t l2_backing_reads = 0;
   /// @brief Resolved arithmetic flags for a single input, including any host fallback.
   uint64_t arithmetic_flags = 0;
-  bool force_scalar = false;
 };
 
 std::optional<FuzzTarget> parse_target(std::string_view name);
@@ -92,7 +91,9 @@ rj_code_target_id_t target_id(FuzzTarget target);
 uint32_t terminating_instruction(FuzzTarget target);
 
 /// @brief Align a raw program and append terminators plus decoder and CU fetch padding.
-std::vector<uint8_t> terminated_program(std::span<const uint8_t> instructions, FuzzTarget target);
+util::FailureOr<std::vector<uint8_t>> terminated_program(std::span<const uint8_t> instructions,
+                                                         FuzzTarget target,
+                                                         util::DiagnosticEmitter diagnostic = {});
 bool targets_cover_amdgpu_execution_registry();
 std::optional<FuzzTarget> indexed_target(uint8_t index);
 

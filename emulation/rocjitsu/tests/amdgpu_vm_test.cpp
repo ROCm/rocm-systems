@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 #include "aql_queue.h"
+#include "command_processor_placement_test_access.h"
 #include "compute_unit_test_util.h"
 #include "config_test_util.h"
 #include "halt_snapshot_plugin.h"
 #include "instruction_failure_test_util.h"
 #include "legacy_gpu_memory_fixture.h"
+#include "mfma_f64_test_dispatch.h"
+#include "mfma_half_test_dispatch.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "gws_test_encoding.h"
@@ -32,6 +35,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wf_scheduler.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
@@ -39,9 +45,6 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/amdgpu/wf_scheduler.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -82,8 +85,8 @@ RJ_DIAGNOSTIC_POP
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
@@ -107,36 +110,6 @@ RJ_DIAGNOSTIC_POP
 namespace rocjitsu::amdgpu {
 
 using GpuMemoryTestAccess = LegacyAddressSpaceTestAccess;
-
-class CommandProcessorPlacementTestAccess {
-public:
-  static std::pair<uint32_t, VmAccessOutcome> place(CommandProcessor &cp, DispatchEntry &entry) {
-    std::lock_guard lock(cp.hw_queue_mutex_);
-    const auto result = cp.dispatch_workgroups(entry);
-    return {result.dispatched, result.outcome};
-  }
-
-  static std::shared_ptr<Pm4ScratchPool> pending_pm4_scratch(CommandProcessor &cp) {
-    std::lock_guard lock(cp.hw_queue_mutex_);
-    for (auto &queue : cp.compute_queues_) {
-      for (auto &entry : queue.dispatches.entries) {
-        if (entry.pm4_scratch_pool) {
-          return entry.pm4_scratch_pool;
-        }
-      }
-    }
-    return {};
-  }
-
-  static void retire(CommandProcessor &cp, const DispatchEntry &entry, uint32_t workgroup) {
-    for (auto *cu : cp.cus_) {
-      cu->abort_workgroup(entry.dispatch_id, workgroup);
-    }
-    for (auto *spi : cp.spis_) {
-      spi->release_wgp_workgroup(entry.dispatch_id, workgroup);
-    }
-  }
-};
 
 class CommandProcessorCacheTestAccess {
 public:
@@ -253,7 +226,7 @@ struct VmFixture {
       }
     }
 
-    std::string json = R"({"max_ticks":)" + std::to_string(max_ticks) +
+    std::string json = R"({"config_version":1,"max_ticks":)" + std::to_string(max_ticks) +
                        R"(,"num_threads":1,"vm":{"arch":")" + std::string(arch) +
                        R"("},)"
                        R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
@@ -667,9 +640,8 @@ TEST(ComputeUnitConfigTest, DirectFactoryDiagnosesRejectedConfiguration) {
     for (auto mode : {simdojo::ExecMode::FUNCTIONAL, simdojo::ExecMode::CLOCKED}) {
       diagnostic("");
       std::unique_ptr<amdgpu::ComputeUnitCore> compute_unit;
-      EXPECT_NO_THROW(compute_unit =
-                          amdgpu::ComputeUnitCore::create("rejected", test_case.config, nullptr,
-                                                          nullptr, mode, diagnostic.emitter()));
+      compute_unit = amdgpu::ComputeUnitCore::create("rejected", test_case.config, nullptr, nullptr,
+                                                     mode, diagnostic.emitter());
       EXPECT_EQ(compute_unit, nullptr);
       EXPECT_EQ(diagnostic.message(), test_case.message);
     }
@@ -714,9 +686,9 @@ TEST(ComputeUnitConfigTest, DirectFactoryDiagnosesUnsupportedExecutionMode) {
   };
   util::StringDiagnostic diagnostic;
   std::unique_ptr<amdgpu::ComputeUnitCore> compute_unit;
-  EXPECT_NO_THROW(compute_unit = amdgpu::ComputeUnitCore::create(
-                      "rejected", config, nullptr, nullptr, static_cast<simdojo::ExecMode>(255),
-                      diagnostic.emitter()));
+  compute_unit =
+      amdgpu::ComputeUnitCore::create("rejected", config, nullptr, nullptr,
+                                      static_cast<simdojo::ExecMode>(255), diagnostic.emitter());
   EXPECT_EQ(compute_unit, nullptr);
   EXPECT_EQ(diagnostic.message(), "Unsupported execution mode for ComputeUnit");
 }
@@ -820,9 +792,8 @@ TEST(ComputeUnitConfigTest, DirectFactoryRejectsTargetFromAnotherArchitecture) {
 
   util::StringDiagnostic diagnostic;
   std::unique_ptr<amdgpu::ComputeUnitCore> compute_unit;
-  EXPECT_NO_THROW(compute_unit = amdgpu::ComputeUnitCore::create("cu", config, &memory, &l2,
-                                                                 simdojo::ExecMode::FUNCTIONAL,
-                                                                 diagnostic.emitter()));
+  compute_unit = amdgpu::ComputeUnitCore::create(
+      "cu", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL, diagnostic.emitter());
   EXPECT_EQ(compute_unit, nullptr);
   EXPECT_EQ(diagnostic.message(),
             "concrete GPU target does not belong to the configured architecture");
@@ -948,7 +919,7 @@ TEST(LdsAllocationTest, ZeroLdsDispatchKeepsCuBackingUnmaterialized) {
 
   ASSERT_EQ(f.cu()->lds().materialized_size_bytes(), 0u);
   queue.dispatch(kernel_object, /*grid_size_x=*/32, /*workgroup_size_x=*/32);
-  ASSERT_NO_THROW(f.engine->run());
+  f.engine->run();
   EXPECT_EQ(f.cu()->lds().materialized_size_bytes(), 0u);
 }
 
@@ -965,7 +936,7 @@ TEST(LdsAllocationTest, DescriptorFixedSizeMaterializesWorkgroupBacking) {
 
   ASSERT_EQ(f.cu()->lds().materialized_size_bytes(), 0u);
   queue.dispatch(kernel_object, /*grid_size_x=*/32, /*workgroup_size_x=*/32);
-  ASSERT_NO_THROW(f.engine->run());
+  f.engine->run();
 
   constexpr uint32_t kAlignedStaticLdsBytes = 1792;
   EXPECT_GE(f.cu()->lds().materialized_size_bytes(), kAlignedStaticLdsBytes);
@@ -1018,7 +989,7 @@ TEST(LdsAllocationTest, PacketGroupSizeMaterializesDynamicWorkgroupBacking) {
 
   ASSERT_EQ(f.cu()->lds().materialized_size_bytes(), 0u);
   queue.submit(packet);
-  ASSERT_NO_THROW(f.engine->run());
+  f.engine->run();
 
   constexpr uint32_t kAlignedDynamicLdsBytes = 6400;
   EXPECT_GE(f.cu()->lds().materialized_size_bytes(), kAlignedDynamicLdsBytes);
@@ -1246,7 +1217,7 @@ TEST(RdnaDispatchTest, Gfx10SubvectorScratchChecksTheFirstRealAccess) {
         test::AqlQueue queue(f.mem(), f.cp());
         queue.dispatch(kernel, width, width);
         testing::internal::CaptureStderr();
-        EXPECT_NO_THROW(f.engine->run());
+        f.engine->run();
         const auto log = testing::internal::GetCapturedStderr();
         ASSERT_EQ(f.engine->last_exit().code, 0) << log;
         const bool loop_write =
@@ -1448,7 +1419,7 @@ TEST(RdnaDispatchTest, Gfx1030GdsTrapPreservesCountersAndEarlierSourcesAtTheSame
           f.write_kernel(0x1000, code, sizeof(code), 104, 8, 0, 0, false, 0, 0, width == 32);
       test::AqlQueue queue(f.mem(), f.cp());
       queue.dispatch(kernel, 1, width);
-      ASSERT_NO_THROW(f.engine->run());
+      f.engine->run();
       EXPECT_EQ(entry->exp, std::vector<uint64_t>{previous_read ? 2u : 1u});
       EXPECT_EQ(entry->ds, std::vector<uint64_t>{1u});
       EXPECT_EQ(f.cu()->memory_wait_diagnostic_count(), previous_read ? 1u : 0u);
@@ -1601,7 +1572,7 @@ TEST(RdnaDispatchTest, Gfx1030DeferredMemoryViolationUsesTheRetiredPc) {
       wave->set_runtime_suspended(false);
       f.cu()->schedule_work();
     }
-    ASSERT_NO_THROW(f.engine->run());
+    f.engine->run();
     ASSERT_EQ(halts->snapshots().size(), 1u);
     const auto &snap = halts->snapshots().front();
     EXPECT_EQ(snap.sgpr(9), kGfx10TrapstsDpRate | 1u << 8);
@@ -1623,7 +1594,7 @@ TEST(RdnaDispatchTest, Gfx1030StatusInTgReflectsLaunchedWorkgroupSize) {
                                                  0, /*wavefront_size32=*/true);
     test::AqlQueue queue(fixture.mem(), fixture.cp());
     queue.dispatch(kernel, threads, threads);
-    ASSERT_NO_THROW(fixture.engine->run());
+    fixture.engine->run();
     ASSERT_EQ(snapshots->snapshots().size(), (threads + 31u) / 32u);
     for (const auto &wave : snapshots->snapshots()) {
       EXPECT_EQ(wave.sgpr(12), threads > 32 ? 1u : 0u);
@@ -1657,7 +1628,7 @@ TEST(RdnaDispatchTest, Gfx1030TfeChecksDescriptorVgprsInsideLargerCuBlock) {
         fixture.write_kernel(0x1000, code, sizeof(code), 104, 16, 0, 0, false, 0, 0, wave32);
     test::AqlQueue queue(fixture.mem(), fixture.cp());
     queue.dispatch(kernel, 32, 32);
-    ASSERT_NO_THROW(fixture.engine->run());
+    fixture.engine->run();
     ASSERT_EQ(snapshots->snapshots().size(), 1u);
     const auto &wave = snapshots->snapshots().front();
     ASSERT_EQ(wave.wf_size, wave32 ? 32u : 64u);
@@ -1765,7 +1736,7 @@ TEST(RdnaDispatchTest, Gfx1030NullifiedMemoryTuplePreservesThePendingScalarSourc
           test::AqlQueue queue(f.mem(), f.cp());
           queue.dispatch(kernel, 32, 32);
           testing::internal::CaptureStderr();
-          EXPECT_NO_THROW(f.engine->run());
+          f.engine->run();
           const auto log = testing::internal::GetCapturedStderr();
           EXPECT_EQ(f.engine->last_exit().code, 0) << log;
           const bool probe_reads = fits || form == Form::Image || form == Form::NoReturnAtomic;
@@ -1822,7 +1793,7 @@ TEST(RdnaDispatchTest, Gfx1030SuppressedRegisterReturnPreservesTheNextConsumerHa
         test::AqlQueue queue(fixture.mem(), fixture.cp());
         queue.dispatch(kernel, 32, 32);
         testing::internal::CaptureStderr();
-        EXPECT_NO_THROW(fixture.engine->run());
+        fixture.engine->run();
         const auto diagnostic = testing::internal::GetCapturedStderr();
         EXPECT_EQ(fixture.cu()->memory_wait_diagnostic_count(), waited ? 0u : 1u) << diagnostic;
         if (waited) {
@@ -1873,7 +1844,7 @@ TEST(RdnaDispatchTest, Gfx1030DsStoresUseTheIssuingWavesVgprZeroForUnallocatedWo
         const auto kernel = fixture.write_kernel(0x1000, code, sizeof(code), 104, 16, 0, 1024);
         test::AqlQueue queue(fixture.mem(), fixture.cp());
         queue.dispatch(kernel, 64, 64);
-        ASSERT_NO_THROW(fixture.engine->run());
+        fixture.engine->run();
         ASSERT_EQ(halts->snapshots().size(), 2u);
         for (const auto &wave : halts->snapshots()) {
           ASSERT_EQ(wave.num_vgprs, 16u);
@@ -1906,7 +1877,7 @@ TEST(RdnaDispatchTest, Gfx1030GwsReadsVgprZeroFromItsFirstActiveLaneForUnallocat
     const auto kernel = fixture.write_kernel(0x1000, code, sizeof(code), 104, 16);
     test::AqlQueue queue(fixture.mem(), fixture.cp());
     queue.dispatch(kernel, 32, 32);
-    ASSERT_NO_THROW(fixture.engine->run());
+    fixture.engine->run();
     EXPECT_EQ(halts->snapshots().size(), 1u);
   }
 }
@@ -1961,7 +1932,7 @@ TEST(RdnaDispatchTest, DescriptorSelectsCoherentWaveWidthAndVgprGranule) {
     test::AqlQueue queue(fixture.mem(), fixture.cp());
     queue.dispatch(kernel_object, /*workgroup_size=*/64, /*grid_size=*/64);
 
-    ASSERT_NO_THROW(fixture.engine->run());
+    fixture.engine->run();
     ASSERT_FALSE(snapshots->snapshots().empty());
     EXPECT_EQ(snapshots->snapshots().size(), wave32 ? 2u : 1u);
     for (const auto &snapshot : snapshots->snapshots()) {
@@ -2266,7 +2237,7 @@ TEST(RdnaDispatchTest, WgpModeCombinesSiblingCuLdsCapacity) {
     test::AqlQueue queue(f.mem(), f.cp());
     queue.dispatch(ko, 128, 64);
 
-    EXPECT_NO_THROW(f.engine->run());
+    f.engine->run();
     EXPECT_EQ(f.cu(0)->lds().size_bytes(), kPerCuLdsBytes);
     EXPECT_EQ(f.se()->spi().max_wgp_lds_bytes(), kWgpLdsBytes);
 
@@ -2292,7 +2263,7 @@ TEST(RdnaDispatchTest, Gfx1030LdsAllocReportsBothHalvesOfTheWgp) {
                                              /*wgp_mode=*/true, 0, 0, width == 32);
       test::AqlQueue queue(f.mem(), f.cp());
       queue.dispatch(kernel, 2 * width, width);
-      ASSERT_NO_THROW(f.engine->run());
+      f.engine->run();
       const auto &waves = halts->snapshots();
       ASSERT_EQ(waves.size(), 2u);
       EXPECT_NE(waves[0].wg_id, waves[1].wg_id);
@@ -2336,7 +2307,7 @@ TEST(RdnaDispatchTest, Gfx10AqlChecksEachWorkgroupsLdsLimit) {
           packet.kernel_object = kernel;
           packet.group_segment_size = packet_requests_more ? requested : 0;
           queue.submit(packet);
-          ASSERT_NO_THROW(f.engine->run());
+          f.engine->run();
           EXPECT_EQ(f.cp()->queue_faulted_for_test(1, 0), requested > limit);
           ASSERT_EQ(halts->snapshots().size(), requested <= limit ? 1u : 0u);
           if (requested <= limit) {
@@ -2414,7 +2385,7 @@ TEST(RdnaDispatchTest, Gfx115xRejectsWorkgroupAbove64KiBInWgpMode) {
                                          /*wgp_mode=*/true);
   test::AqlQueue queue(f.mem(), f.cp());
   queue.dispatch(kernel, 64, 64);
-  EXPECT_NO_THROW(f.engine->run());
+  f.engine->run();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_TRUE(snap->snapshots().empty());
 }
@@ -2430,9 +2401,68 @@ TEST(RdnaDispatchTest, Rdna4RejectsWorkgroupAbove64KiBInWgpMode) {
                                          /*wgp_mode=*/true);
   test::AqlQueue queue(f.mem(), f.cp());
   queue.dispatch(kernel, 64, 64);
-  EXPECT_NO_THROW(f.engine->run());
+  f.engine->run();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_TRUE(snap->snapshots().empty());
+}
+
+TEST(RdnaDispatchTest, NestedXcdProcessorsRegisterOnlyTheirOwnShaderEngines) {
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(R"({
+    "config_version": 1,
+    "num_threads": 1, "vm": {"arch": "rdna4"},
+    "topology": {"root": {"name": "soc", "type": "soc", "children": [
+      {"name": "vram", "type": "gpu_memory"},
+      {"name": "outer", "type": "xcd", "children": [
+        {"name": "inner", "type": "xcd", "children": [
+          {"name": "l2", "type": "l2_cache"},
+          {"name": "cp", "type": "command_processor"},
+          {"name": "se", "type": "shader_engine", "children": [
+            {"name": "cu", "type": "compute_unit"}
+          ]}
+        ]},
+        {"name": "l2", "type": "l2_cache"},
+        {"name": "cp", "type": "command_processor"},
+        {"name": "se", "type": "shader_engine", "children": [
+          {"name": "cu", "type": "compute_unit"}
+        ]}
+      ]}
+    ]}, "links": []}
+  })",
+                                                  loaded));
+  ASSERT_EQ(loaded.build_result.xcds.size(), 2u);
+  for (auto *xcd : loaded.build_result.xcds) {
+    auto *cp = xcd->command_processor();
+    ASSERT_NE(cp, nullptr);
+    const auto &spis = amdgpu::CommandProcessorPlacementTestAccess::spis(*cp);
+    ASSERT_EQ(spis.size(), 1u);
+    EXPECT_EQ(spis.front(), &xcd->shader_engine(0)->spi());
+    EXPECT_EQ(spis.front()->compute_units(), cp->compute_units());
+  }
+}
+
+TEST(RdnaDispatchTest, RetirementReleasesOnlyTheIssuingShaderEngine) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 10, 64, 128, 256, 2));
+  amdgpu::DispatchEntry entry{};
+  entry.dispatch_id = 7;
+  entry.wgp_mode = true;
+  entry.group_segment_fixed_size = 1024;
+  auto &first = f.se(0)->spi();
+  auto &second = f.se(1)->spi();
+  // Identical reservation keys expose any attempt to find the issuer by scanning.
+  ASSERT_TRUE(first.allocate_workgroup(entry, 0).has_value());
+  auto placement = second.allocate_workgroup(entry, 0);
+  ASSERT_TRUE(placement.has_value());
+  auto *cu = placement->cu;
+  auto *wave = cu->dispatch_wf(0, 0, 32, 8);
+  ASSERT_NE(wave, nullptr);
+  wave->set_dispatch_id(entry.dispatch_id);
+  cu->begin_workgroup(entry.dispatch_id, 0, 1);
+  cu->with_wave_state_locked([&] { wave->halt(); });
+
+  EXPECT_FALSE(second.release_wgp_workgroup(entry.dispatch_id, 0));
+  EXPECT_TRUE(first.release_wgp_workgroup(entry.dispatch_id, 0));
 }
 
 TEST(RdnaDispatchTest, ZeroLdsReservationKeepsWgpBackingUnmaterialized) {
@@ -2553,7 +2583,7 @@ TEST(AqlDispatchTest, Cdna4AccumulatorOffsetBoundsReturningDsAtomics) {
     f.set_accum_offset(kernel, split);
     test::AqlQueue queue(f.mem(), f.cp());
     queue.dispatch(kernel, 64, 64);
-    ASSERT_NO_THROW(f.engine->run());
+    f.engine->run();
     ASSERT_EQ(snap->snapshots().size(), 1u);
     EXPECT_EQ(snap->snapshots().front().vgpr(2, 0), split == 32 ? 29u : 17u);
   }
@@ -2613,7 +2643,7 @@ TEST(AqlDispatchTest, InitializesModeFromComputePgmRsrc1) {
     test::AqlQueue queue(f.mem(), f.cp());
     queue.dispatch(ko, 64, 64);
 
-    EXPECT_NO_THROW(f.engine->run());
+    f.engine->run();
     ASSERT_GE(snap->snapshots().size(), 1u);
     for (const auto &wf : snap->snapshots()) {
       EXPECT_EQ(wf.mode_raw, mode_case.expected_mode);
@@ -2653,7 +2683,7 @@ TEST(AqlDispatchTest, AdmittedWavesShareTheDispatchVmSnapshot) {
   const uint64_t kernel = fixture.write_kernel(0x1000, code, sizeof(code));
   test::AqlQueue queue(fixture.mem(), fixture.cp());
   queue.dispatch(kernel, /*grid_size=*/128, /*workgroup_size=*/64);
-  ASSERT_NO_THROW(fixture.engine->run());
+  fixture.engine->run();
 
   EXPECT_EQ(observed->dispatched, 4u);
   EXPECT_TRUE(observed->all_share_access);
@@ -2809,10 +2839,19 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
     void onAmdgpuDispatchExecutionBegin(uint32_t) override { before_setup_(); }
 
     void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) override {
+      ASSERT_NE(wf.vm_access(), nullptr);
+      EXPECT_TRUE(wf.vm_access()->is_current());
+      if (preloaded_values.empty()) {
+        identity = wf.vm_access()->cache_identity();
+      }
+      EXPECT_EQ(wf.vm_access()->cache_identity(), identity);
+      cu_ids.push_back(wf.cu().id());
       preloaded_values.push_back(wf.debug_read_sgpr(0));
       scratch_bases.push_back(wf.scratch_base());
     }
 
+    uint64_t identity = 0;
+    std::vector<simdojo::ComponentID> cu_ids;
     std::vector<uint32_t> preloaded_values;
     std::vector<uint64_t> scratch_bases;
 
@@ -2831,7 +2870,14 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       SCOPED_TRACE(testing::Message()
                    << "scratch=" << scratch << ", root_change=" << static_cast<int>(root_change));
       VmFixture fixture;
-      ASSERT_NO_FATAL_FAILURE(fixture.initialize("cdna5", /*num_cus=*/1, /*num_wf_slots=*/2));
+      // Retry a revoked preload with one wave on each CU to exercise replacement
+      // of CU-local owners captured before the preload failed.
+      const bool parallel_retry = !scratch && root_change == RootChange::Invalidate;
+      ASSERT_NO_FATAL_FAILURE(
+          fixture.initialize("cdna5", parallel_retry ? 2 : 1, parallel_retry ? 1 : 2));
+      if (parallel_retry) {
+        fixture.soc_ptr->set_dispatch_threads(2);
+      }
       auto translator = std::make_shared<amdgpu::IdentityAddressSpaceTranslator>();
       auto physical = std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fixture.mem());
       uint32_t snapshot_faults = 0;
@@ -2907,7 +2953,7 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       queue.exception_event_id = kExceptionEvent;
       queue.exception_event_sink = owner.sink();
       fixture.cp()->register_queue(queue);
-      auto packet = make_dispatch_packet(kernel, kCompletionSignal, 64, 64);
+      auto packet = make_dispatch_packet(kernel, kCompletionSignal, 64, parallel_retry ? 32 : 64);
       packet.kernarg_address = reinterpret_cast<void *>(kKernargAddress);
       fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
                                 queue.ring_base_va);
@@ -2930,6 +2976,9 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       }
       if (observed->preloaded_values.size() != 2) {
         continue;
+      }
+      if (parallel_retry) {
+        EXPECT_NE(observed->cu_ids[0], observed->cu_ids[1]);
       }
       if (scratch) {
         EXPECT_GT(allocations, 0u);
@@ -3185,18 +3234,11 @@ TEST(AqlDispatchTest, ConcurrentRootReplacementPreservesAdmittedDispatchSnapshot
   const bool replacement_started = replacements.load(std::memory_order_acquire) >= 16;
 
   gate->release();
-  bool first_quantum_ran = false;
-  std::exception_ptr execution_error;
-  try {
-    first_quantum_ran = execution.get();
-    fixture.engine->run();
-  } catch (...) {
-    execution_error = std::current_exception();
-  }
+  const bool first_quantum_ran = execution.get();
+  fixture.engine->run();
   stop_replacing.store(true, std::memory_order_release);
   const bool replacements_succeeded = replacement.get();
 
-  EXPECT_EQ(execution_error, nullptr);
   ASSERT_TRUE(replacement_started);
   EXPECT_TRUE(replacements_succeeded);
   EXPECT_TRUE(first_quantum_ran);
@@ -3214,7 +3256,7 @@ TEST(RdnaDispatchTest, Gfx1250DoesNotEnableWgpMode) {
   test::AqlQueue queue(f.mem(), f.cp());
   queue.dispatch(ko, 64, 64);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(f.cp()->dispatched_count(), 0u);
@@ -3243,7 +3285,7 @@ TEST(RdnaDispatchTest, CuModeRejectsLdsRequestAboveOneCu) {
   test::AqlQueue queue(f.mem(), f.cp());
   queue.dispatch(ko, 64, 64);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(f.cp()->dispatched_count(), 0u);
@@ -3258,7 +3300,7 @@ TEST(RdnaDispatchTest, WgpModeRejectsLdsRequestAboveSiblingPair) {
   test::AqlQueue queue(f.mem(), f.cp());
   queue.dispatch(ko, 64, 64);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(f.cp()->dispatched_count(), 0u);
@@ -3273,7 +3315,7 @@ TEST(RdnaDispatchTest, WgpModeRequiresConfiguredSiblingCuPair) {
   test::AqlQueue queue(f.mem(), f.cp());
   queue.dispatch(ko, 64, 64);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(f.cp()->dispatched_count(), 0u);
@@ -3410,13 +3452,11 @@ TEST(GpuMemoryTest, CommandTranslationCachesReleaseAndRestoreNestedOwners) {
     const amdgpu::LegacyAddressSpace::ScopedPteCache outer;
     outer_state = translate(7);
     EXPECT_FALSE(outer_state.expired());
-    try {
+    {
       const amdgpu::LegacyAddressSpace::ScopedPteCache inner;
       inner_state = translate(8);
       EXPECT_FALSE(inner_state.expired());
       EXPECT_FALSE(outer_state.expired());
-      throw std::runtime_error("unwind command");
-    } catch (const std::runtime_error &) {
     }
     EXPECT_TRUE(inner_state.expired());
     EXPECT_FALSE(outer_state.expired());
@@ -4219,6 +4259,31 @@ TEST(GpuMemoryTest, FullPageUnmapAndRemapRefreshesCachedBacking) {
   }
 }
 
+TEST(GpuMemoryThreadingTest, ExclusiveProbeDrainsContendedBackingReaders) {
+  using Access = amdgpu::LegacyAddressSpaceTestAccess;
+  uint64_t storage = 0;
+  auto &stripe = *Access::backing_atomic_mutex_for(&storage);
+  // Enter the contended reader path without depending on a scheduling race.
+  auto first = Access::lock_contended_reader(stripe);
+  auto *primary = first.mutex();
+  first.unlock();
+  auto reader = stripe.lock_copy(/*write=*/false);
+  ASSERT_NE(reader.mutex(), primary);
+  auto probe = std::async(std::launch::async,
+                          [&] { return std::unique_lock(stripe, std::try_to_lock).owns_lock(); });
+  EXPECT_FALSE(probe.get());
+  reader.unlock();
+
+  // A refused probe must keep reading open on the shards. A successful
+  // writer must close it and return subsequent readers to the primary.
+  EXPECT_NE(stripe.lock_copy(/*write=*/false).mutex(), primary);
+  {
+    std::unique_lock writer(stripe, std::try_to_lock);
+    ASSERT_TRUE(writer.owns_lock());
+  }
+  EXPECT_EQ(stripe.lock_copy(/*write=*/false).mutex(), primary);
+}
+
 TEST(GpuMemoryThreadingTest, SplitMappedAtomicLocksEveryBackingStripe) {
   rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
   constexpr uint32_t kPid = 7;
@@ -4430,6 +4495,27 @@ TEST(GpuMemoryThreadingTest, SharedFileAliasesSerializeCopiesAndAtomics) {
     must_wait_for_alias(
         [&] { return space.try_copy_contiguous(kAlias, bytes.data(), bytes.size(), kPid, false); });
     EXPECT_EQ(std::memcmp(bytes.data(), &replacement, sizeof(replacement)), 0);
+#if !defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+    // Hold a stripe through the first mapping and read two rows through the other.
+    amdgpu::GpuVm vm;
+    amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
+    auto epoch = std::make_shared<std::atomic<uint64_t>>(1);
+    const auto binding = adapter.register_address_space(
+        kPid, {.page_table = &process.page_table_,
+               .page_table_mutex = &process.page_table_mutex_,
+               .page_table_generation = process.page_table_generation(),
+               .request_mutex = process.page_table_request_mutex(),
+               .local_grant_epoch = epoch,
+               .local_grant = [](uint64_t, size_t) {
+                 return amdgpu::VmLocalGrant{kAlias, kAlias + kPageSize, 1};
+               }});
+    const auto access = vm.snapshot(binding);
+    ASSERT_TRUE(access);
+    std::array<std::byte, 2 * sizeof(replacement)> rows{};
+    must_wait_for_alias(
+        [&] { return access->try_read_rows(kAlias, 64, sizeof(replacement), rows) == 2; });
+    EXPECT_EQ(std::memcmp(rows.data(), &replacement, sizeof(replacement)), 0);
+#endif
   }
 }
 
@@ -4624,6 +4710,39 @@ TEST(GpuMemoryThreadingTest, IndependentL2sReadWholeMappedLinePublications) {
 }
 
 #if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
+TEST(GpuMemoryTest, WholePageReadFaultAcrossHostPagesPublishesNoPrefix) {
+  using namespace amdgpu;
+  constexpr uint32_t vmid = 7;
+  constexpr uint64_t page = 0x40000000;
+  constexpr size_t page_size = KfdProcess::kPageSize;
+  constexpr size_t size = kMaxMemoryTransactionBytes;
+  constexpr uint64_t address = page + page_size - size;
+  auto *storage = static_cast<uint8_t *>(
+      mmap(nullptr, 2 * page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(storage, MAP_FAILED);
+  const auto unmap = [](uint8_t *p) { EXPECT_EQ(munmap(p, 2 * page_size), 0); };
+  std::unique_ptr<uint8_t, decltype(unmap)> pages(storage, unmap);
+  KfdProcess process(vmid);
+  rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
+  process.map_pages(page, storage + size / 2, page_size);
+  memory.register_process(vmid, &process.page_table_, &process.page_table_mutex_,
+                          process.page_table_generation());
+  auto &space = memory.legacy_address_space(vmid);
+  std::array<uint8_t, size> dst;
+  dst.fill(0xa5);
+  const auto original = dst;
+  ASSERT_EQ(mprotect(storage + page_size, page_size, PROT_NONE), 0);
+  const auto refused = space.read_step(address, dst, vmid);
+  EXPECT_EQ(refused.outcome, CopyOutcome::Faulted);
+  EXPECT_EQ(refused.completed_bytes, 0u);
+  EXPECT_EQ(dst, original);
+  ASSERT_EQ(mprotect(storage + page_size, page_size, PROT_READ | PROT_WRITE), 0);
+  const auto retried = space.read_step(address, dst, vmid);
+  EXPECT_EQ(retried.outcome, CopyOutcome::Complete);
+  EXPECT_EQ(retried.completed_bytes, size);
+  EXPECT_EQ(dst, (std::array<uint8_t, size>{}));
+}
+
 TEST(GpuMemoryThreadingTest, GuardedLineCopyReleasesStripesAfterHostFault) {
   constexpr uint32_t kPid = 7;
   constexpr uint64_t kAddress = 0x40000000;
@@ -4712,6 +4831,589 @@ TEST(GpuMemoryTest, IdentityMappedEntryStillEnforcesItsExtent) {
   EXPECT_EQ(memory.resolve_host_ptr(gpu_va, kPid, kAllocationSize + 1), nullptr);
   EXPECT_EQ(memory.resolve_host_ptr(gpu_va + kAllocationSize, kPid), nullptr);
 }
+
+TEST(GpuMemoryTest, RoutedReadRechecksGrantPublicationBeforeAdmission) {
+  using namespace amdgpu;
+  constexpr uint32_t vmid = 7;
+  constexpr uint64_t address = 0x40000000;
+  uint8_t backing = 42;
+  KfdProcess process(vmid);
+  process.map_pages(address, &backing, 1);
+  auto epoch = std::make_shared<std::atomic<uint64_t>>(1);
+  bool retire = false;
+  GpuMemory memory("memory");
+  GpuVm vm;
+  LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto binding = adapter.register_address_space(
+      vmid, {.page_table = &process.page_table_,
+             .page_table_mutex = &process.page_table_mutex_,
+             .page_table_generation = process.page_table_generation(),
+             .request_mutex = process.page_table_request_mutex(),
+             .access_admission =
+                 [](uint64_t, size_t, VmAccessKind) {
+                   return VmAccessAdmission{.outcome = VmAccessOutcome::Faulted};
+                 },
+             .local_grant_epoch = epoch,
+             .local_grant =
+                 [&](uint64_t, size_t) {
+                   if (epoch->load() == 2 && retire) {
+                     epoch->store(3);
+                     return VmLocalGrant{address, address + 1, 2};
+                   }
+                   return epoch->load() == 1 ? VmLocalGrant{address, address + 1, 1}
+                                             : VmLocalGrant{};
+                 },
+             .data_route =
+                 [&](uint64_t, size_t, VmAccessKind) {
+                   // The deferred-route probe sees no grant in epoch 2. Race the
+                   // subsequent synchronous route lookup with retirement.
+                   retire = true;
+                   return LegacyDataRoute{.first_extent_bytes = 1};
+                 }});
+  const auto access = vm.snapshot(binding);
+  ASSERT_TRUE(access);
+  std::array<std::byte, 1> dst{};
+  ASSERT_EQ(access->read(address, dst), VmAccessOutcome::Complete);
+  EXPECT_EQ(dst.front(), std::byte{42});
+  epoch->store(2);
+  dst.front() = std::byte{23};
+  EXPECT_EQ(access->read(address, dst), VmAccessOutcome::Faulted);
+  EXPECT_EQ(epoch->load(), 3u);
+  EXPECT_EQ(dst.front(), std::byte{23});
+}
+
+class StridedReadMemory {
+public:
+  static constexpr uint32_t kPid = 7;
+  static constexpr uint64_t kRead = 0x40000000, kAlias = 0x50000000;
+  static constexpr size_t kPage = KfdProcess::kPageSize;
+  alignas(kPage) std::array<uint8_t, 2 * kPage> bytes{};
+  KfdProcess process{kPid};
+  amdgpu::GpuMemory memory;
+  amdgpu::GpuVm vm;
+  std::shared_ptr<std::atomic<uint64_t>> epoch = std::make_shared<std::atomic<uint64_t>>(1);
+  bool allow = true;
+  amdgpu::LegacyGpuVmAdapter adapter{vm, &memory};
+  amdgpu::AddressSpaceHandle handle;
+
+  explicit StridedReadMemory(amdgpu::MemoryTransactionPolicy transactions = {})
+      : memory("memory", transactions) {
+    handle = adapter.register_address_space(
+        kPid, {.page_table = &process.page_table_,
+               .page_table_mutex = &process.page_table_mutex_,
+               .page_table_generation = process.page_table_generation(),
+               .request_mutex = process.page_table_request_mutex(),
+               .mutation_epoch = process.page_table_mutation_epoch(),
+               .page_table_cache_state = process.page_table_cache_state(),
+               .local_grant_epoch = epoch,
+               .local_grant = [this](uint64_t, size_t) {
+                 return allow ? amdgpu::VmLocalGrant{kRead, kAlias + kPage, 1}
+                              : amdgpu::VmLocalGrant{};
+               }});
+  }
+};
+
+TEST(GpuMemoryTest, MtypeSlotRefillReplacesPrivateHintsAndReadCoverage) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr uint64_t first = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  // A full private page and a partial application mapping share a policy slot.
+  constexpr uint64_t second = first + 488 * page;
+  memory.process.map_pages(first, memory.bytes.data(), page, Mtype::UC,
+                           KfdProcess::HostExtentOwner::DriverSealedRam);
+  memory.process.map_pages(second, memory.bytes.data() + page, 8, Mtype::RW);
+  auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  VmMtypeCache cache;
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::UC);
+  EXPECT_TRUE(access->cached_private_uc_hint(first, cache));
+  EXPECT_EQ(access->query_mtype(second, cache), Mtype::RW);
+  EXPECT_FALSE(access->cached_private_uc_hint(second, cache));
+  EXPECT_FALSE(access->cached_private_ram_mtype(second, cache));
+  auto grant = access->local_grant_view(second, page);
+  ASSERT_TRUE(grant);
+  EXPECT_FALSE(access->has_cached_read_coverage(second, 128, cache, grant));
+
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::UC);
+  memory.process.set_page_mtype(first, page, Mtype::CC);
+  EXPECT_FALSE(access->cached_private_ram_mtype(first, cache));
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::CC);
+  EXPECT_FALSE(access->cached_private_uc_hint(first, cache));
+  EXPECT_EQ(access->cached_private_ram_mtype(first, cache), Mtype::CC);
+}
+
+TEST(GpuMemoryTest, CachedReadProbeRequiresLiveGrantAndCompletePage) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr uint64_t address = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  memory.process.map_pages(address, memory.bytes.data(), page);
+  auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  auto grant = access->local_grant_view(address, page);
+  ASSERT_TRUE(grant);
+  VmMtypeCache cache;
+  const auto covered = [&] { return access->has_cached_read_coverage(address, 128, cache, grant); };
+  EXPECT_FALSE(covered());
+  ASSERT_TRUE(access->query_mtype(address, cache));
+#if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+  EXPECT_FALSE(covered());
+#else
+  ASSERT_TRUE(covered());
+  EXPECT_TRUE(access->has_cached_read_coverage(address + page - 128, 128, cache, grant));
+#endif
+  EXPECT_FALSE(access->has_cached_read_coverage(address + page - 127, 128, cache, grant));
+  EXPECT_FALSE(access->has_cached_read_coverage(address, 0, cache, grant));
+  EXPECT_FALSE(access->has_cached_read_coverage(address, SIZE_MAX, cache, grant));
+
+  // The grant, MTYPE epoch and copied PTE generation can retire independently.
+  memory.epoch->fetch_add(1);
+  EXPECT_FALSE(covered());
+  grant = access->local_grant_view(address, page);
+  {
+    std::unique_lock request(*memory.process.page_table_request_mutex());
+    memory.process.page_table_cache_state()->invalidate_and_wait();
+  }
+  EXPECT_FALSE(covered());
+  memory.process.unmap_pages(address, page);
+  memory.process.map_pages(address, memory.bytes.data(), 8);
+  ASSERT_TRUE(access->query_mtype(address, cache));
+  EXPECT_FALSE(covered());
+  EXPECT_EQ(access->query_access(address, 8, VmAccessKind::Read), VmAccessOutcome::Complete);
+  EXPECT_EQ(access->query_access(address, 128, VmAccessKind::Read), VmAccessOutcome::Faulted);
+
+  memory.process.map_pages(address, memory.bytes.data(), page);
+  ASSERT_TRUE(access->query_mtype(address, cache));
+  ASSERT_TRUE(memory.vm.invalidate(memory.handle));
+  EXPECT_FALSE(covered());
+  const auto next = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(next);
+  EXPECT_FALSE(
+      next->has_cached_read_coverage(address, 128, cache, next->local_grant_view(address, page)));
+  ASSERT_TRUE(next->query_mtype(address, cache));
+  EXPECT_FALSE(next->has_cached_read_coverage(address, 128, cache, grant));
+}
+
+TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  Mem fixture;
+  constexpr size_t width = 128, stride = 2 * Mem::kPage;
+  for (unsigned row = 0; row < 2; ++row) {
+    std::fill_n(fixture.bytes.data() + row * width, width, row + 1);
+    fixture.process.map_pages(Mem::kRead + row * stride, fixture.bytes.data() + row * width, width);
+  }
+  std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
+  ASSERT_TRUE(access);
+  std::array<std::byte, 3 * width> dst;
+  dst.fill(std::byte{0x5a});
+#if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+  // Sanitized accesses use the ordinary page walk to clip allocator extents.
+  EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 0u);
+  EXPECT_TRUE(access->try_read_contiguous(Mem::kRead, std::span(dst).first(width)));
+  EXPECT_FALSE(access->try_read_contiguous(Mem::kRead + 2 * stride, std::span(dst).last(width)));
+#else
+  ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 2u);
+  for (size_t i = 0; i < dst.size(); ++i) {
+    ASSERT_EQ(dst[i], (i < width ? std::byte{1} : i < 2 * width ? std::byte{2} : std::byte{0x5a}));
+  }
+  fixture.process.unmap_pages(Mem::kRead, width);
+  fixture.process.map_pages(Mem::kRead, fixture.bytes.data() + width, width);
+  fixture.process.map_pages(Mem::kRead + 2 * stride, fixture.bytes.data(), width);
+  ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 3u);
+  EXPECT_EQ(dst.front(), std::byte{2});
+  EXPECT_EQ(dst.back(), std::byte{1});
+#endif
+  const auto saved = dst;
+  EXPECT_EQ(access->try_read_rows(Mem::kRead + Mem::kPage - 4, stride, width, dst), 0u);
+  EXPECT_EQ(access->try_read_rows(Mem::kRead, width, width, dst), 0u);
+  EXPECT_EQ(access->try_read_rows(UINT64_MAX - width, stride, width, dst), 0u);
+  fixture.allow = false;
+  fixture.epoch->fetch_add(1);
+  EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 0u);
+  ASSERT_TRUE(fixture.adapter.unregister_address_space(fixture.handle));
+  EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 0u);
+  EXPECT_EQ(dst, saved);
+}
+
+#if !defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+TEST(GpuMemoryTest, LocalUcWordsRequireCurrentPolicyAndStopAtGrantRetirement) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  Mem fixture;
+  const std::array<uint32_t, 4> expected{11, 22, 33, 44};
+  std::memcpy(fixture.bytes.data(), expected.data(), sizeof(expected));
+  fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::UC);
+  const auto access = fixture.vm.snapshot(fixture.handle);
+  ASSERT_TRUE(access);
+  const auto grant = access->local_grant_view(Mem::kRead, sizeof(expected));
+  ASSERT_TRUE(grant);
+  std::array<uint32_t, 4> dst{};
+  uint32_t attempted = 0;
+  const auto count = [&](uint64_t ea) {
+    EXPECT_EQ(ea, Mem::kRead + sizeof(uint32_t) * attempted);
+    ++attempted;
+  };
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::RW, count),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(dst, expected);
+  EXPECT_EQ(attempted, dst.size());
+
+  // A grant can survive a PTE change. The old PTE's UC policy cannot.
+  fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::RW);
+  attempted = 0;
+  dst.fill(0);
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::RW, count),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(attempted, 0u);
+
+  // Instruction UC still applies. Retire the grant after the second word
+  // has been admitted so subsequent words must take the ordinary path.
+  const auto retire = [&](uint64_t ea) {
+    count(ea);
+    if (attempted == 2) {
+      fixture.epoch->fetch_add(1);
+    }
+  };
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::UC, retire),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(attempted, 2u);
+  EXPECT_EQ(dst, (std::array<uint32_t, 4>{11, 22, 0, 0}));
+}
+
+TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMappedAlias) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  constexpr size_t width = 256, stride = 512;
+  constexpr unsigned rounds = 2000;
+  for (const auto policy : {MemoryTransactionPolicy{}, MemoryTransactionPolicy::unqualified_64()}) {
+    for (const auto owner :
+         {KfdProcess::HostExtentOwner::Application, KfdProcess::HostExtentOwner::DriverSealedRam}) {
+      Mem fixture(policy);
+      // Shift host storage so a single GPU transaction needs two backing stripes.
+      auto *host = fixture.bytes.data() + 64;
+      fixture.process.map_pages(Mem::kRead, host, 1024, Mtype::UC, owner);
+      fixture.process.map_pages(Mem::kAlias, host, 1024, Mtype::UC, owner);
+      std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
+      ASSERT_TRUE(access);
+      L2Cache writer("writer");
+      writer.set_backing_memory(&fixture.memory);
+      writer.set_gpu_vm(&fixture.vm);
+      constexpr unsigned num_readers = 4;
+      std::barrier start(num_readers + 1);
+      std::atomic<bool> failed{false};
+      std::thread producer([&] {
+        std::array<uint32_t, kMaxMemoryTransactionBytes / sizeof(uint32_t)> words;
+        start.arrive_and_wait();
+        for (unsigned epoch = 1; epoch <= rounds; ++epoch) {
+          words.fill(epoch);
+          for (size_t row = 0; row < 2; ++row) {
+            for (size_t col = 0; col <= width; col += policy.bytes()) {
+              if (writer.write(Mem::kAlias + row * stride + col,
+                               reinterpret_cast<const uint8_t *>(words.data()), policy.bytes(),
+                               Mtype::UC, Mem::kPid) != VmAccessOutcome::Complete) {
+                failed.store(true, std::memory_order_relaxed);
+              }
+            }
+          }
+        }
+      });
+      const auto read = [&] {
+        start.arrive_and_wait();
+        std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
+        for (unsigned i = 0; i < rounds; ++i) {
+          const uint64_t address = Mem::kRead + (i % 2) * sizeof(uint32_t);
+          if (access->try_read_rows(address, stride, width,
+                                    std::as_writable_bytes(std::span(dst))) != 2) {
+            failed.store(true, std::memory_order_relaxed);
+          }
+          for (size_t row = 0; row < 2; ++row) {
+            for (size_t col = 0; col < width;) {
+              const size_t chunk = policy.chunk_size(address + row * stride + col, width - col);
+              const auto words = std::span(dst).subspan((row * width + col) / sizeof(uint32_t),
+                                                        chunk / sizeof(uint32_t));
+              if (!std::ranges::all_of(words,
+                                       [&](uint32_t value) { return value == words.front(); })) {
+                failed.store(true, std::memory_order_relaxed);
+              }
+              col += chunk;
+            }
+          }
+        }
+      };
+      // Repeated reads contend on both stripes while the alias writes
+      // require exclusive access to each whole transaction.
+      std::array<std::thread, num_readers> readers;
+      for (auto &reader : readers) {
+        reader = std::thread(read);
+      }
+      for (auto &reader : readers) {
+        reader.join();
+      }
+      producer.join();
+      ASSERT_FALSE(failed.load()) << "transaction bytes " << policy.bytes();
+      std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
+      ASSERT_EQ(
+          access->try_read_rows(Mem::kRead, stride, width, std::as_writable_bytes(std::span(dst))),
+          2u);
+      EXPECT_TRUE(std::ranges::all_of(dst, [](uint32_t value) { return value == rounds; }));
+    }
+  }
+}
+
+TEST(GpuMemoryThreadingTest, StridedReadStaysOnOneMappingDuringConcurrentRemap) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  constexpr size_t width = 128, stride = 256, rows = 8;
+  constexpr unsigned rounds = 128;
+  Mem fixture;
+  auto *first_page = fixture.bytes.data();
+  auto *second_page = first_page + Mem::kPage;
+  std::fill_n(first_page, Mem::kPage, uint8_t{0x11});
+  std::fill_n(second_page, Mem::kPage, uint8_t{0x22});
+  ASSERT_EQ(fixture.process.map_pages(Mem::kRead, first_page, Mem::kPage),
+            KfdProcess::PageTableMutationResult::Applied);
+  const std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
+  ASSERT_TRUE(access);
+  std::array<std::byte, rows * width> dst{};
+  std::barrier phase(2);
+  std::thread remap([&] {
+    for (unsigned i = 0; i < rounds; ++i) {
+      phase.arrive_and_wait();
+      EXPECT_EQ(fixture.process.map_pages(Mem::kRead, i % 2 ? first_page : second_page, Mem::kPage),
+                KfdProcess::PageTableMutationResult::Applied);
+      phase.arrive_and_wait();
+    }
+  });
+  for (unsigned i = 0; i < rounds; ++i) {
+    phase.arrive_and_wait();
+    EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), rows);
+    phase.arrive_and_wait();
+    EXPECT_TRUE(dst.front() == std::byte{0x11} || dst.front() == std::byte{0x22});
+    EXPECT_TRUE(std::ranges::all_of(dst, [&](std::byte b) { return b == dst.front(); }));
+    // The next remap waits at the first barrier until this read completes.
+    EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), rows);
+    const std::byte expected = i % 2 ? std::byte{0x11} : std::byte{0x22};
+    EXPECT_TRUE(std::ranges::all_of(dst, [&](std::byte b) { return b == expected; }));
+  }
+  remap.join();
+}
+
+TEST(GpuMemoryThreadingTest, StridedReadWaitsForBothHostStripesOfOneTransaction) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  Mem fixture;
+  constexpr size_t width = kMaxMemoryTransactionBytes, stride = 2 * width;
+  auto *host = fixture.bytes.data() + width / 2;
+  fixture.process.map_pages(Mem::kRead, host, stride + width);
+  std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
+  ASSERT_TRUE(access);
+  const std::array stripes{GpuMemoryTestAccess::backing_atomic_mutex_for(host),
+                           GpuMemoryTestAccess::backing_atomic_mutex_for(host + width - 1)};
+  ASSERT_NE(stripes[0], stripes[1]);
+  for (const size_t half : {0u, 1u}) {
+    std::array<std::byte, 2 * width> dst{};
+    std::promise<void> started;
+    auto ready = started.get_future();
+    std::unique_lock lock(*stripes[half]);
+    auto read = std::async(std::launch::async, [&] {
+      started.set_value();
+      return access->try_read_rows(Mem::kRead, stride, width, dst);
+    });
+    ready.wait();
+    const auto status = read.wait_for(std::chrono::milliseconds(10));
+    std::fill_n(host + half * width / 2, width / 2, 0x5a);
+    lock.unlock();
+    ASSERT_EQ(read.get(), 2u);
+    EXPECT_EQ(status, std::future_status::timeout);
+    EXPECT_EQ(dst[half * width / 2], std::byte{0x5a});
+  }
+}
+
+#if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
+TEST(GpuMemoryTest, StridedReadPublishesOnlyRowsBeforeAHostFault) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  constexpr size_t width = 256, stride = Mem::kPage / 2, rows = 8;
+  // Two rows per page. The third host page loses its protection after mapping.
+  auto *host = static_cast<uint8_t *>(
+      mmap(nullptr, rows * stride, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(host, MAP_FAILED);
+  const auto unmap = [](uint8_t *ptr) { munmap(ptr, rows * stride); };
+  const std::unique_ptr<uint8_t, decltype(unmap)> mapping(host, unmap);
+  for (size_t i = 0; i < rows * stride; ++i) {
+    host[i] = static_cast<uint8_t>(i * 37 + i / stride);
+  }
+  for (const auto policy : {MemoryTransactionPolicy{}, MemoryTransactionPolicy::unqualified_64()}) {
+    Mem fixture(policy);
+    fixture.process.map_pages(Mem::kRead, host, rows * stride);
+    std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
+    ASSERT_TRUE(access);
+    std::array<std::byte, rows * width> expected, dst;
+    for (size_t row = 0; row < rows; ++row) {
+      std::memcpy(expected.data() + row * width, host + row * stride, width);
+    }
+
+    ASSERT_EQ(mprotect(host + 2 * Mem::kPage, Mem::kPage, PROT_NONE), 0);
+    dst.fill(std::byte{0x5a});
+    // The fifth row is the first on the protected page.
+    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 4u);
+    for (size_t i = 0; i < dst.size(); ++i) {
+      ASSERT_EQ(dst[i], i < 4 * width ? expected[i] : std::byte{0x5a}) << i;
+    }
+    // The refused row reports its fault through the ordinary read.
+    EXPECT_NE(access->read(Mem::kRead + 4 * stride, std::span(dst).subspan(4 * width, width)),
+              VmAccessOutcome::Complete);
+    // Rows after the protected page are still readable as their own run.
+    ASSERT_EQ(access->try_read_rows(Mem::kRead + 6 * stride, stride, width,
+                                    std::span(dst).subspan(6 * width)),
+              2u);
+    EXPECT_TRUE(std::ranges::equal(std::span(dst).subspan(6 * width),
+                                   std::span(expected).subspan(6 * width)));
+
+    ASSERT_EQ(mprotect(host + 2 * Mem::kPage, Mem::kPage, PROT_READ | PROT_WRITE), 0);
+    dst.fill(std::byte{0x5a});
+    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), rows);
+    EXPECT_EQ(dst, expected);
+  }
+}
+
+#endif
+
+TEST(GpuMemoryTest, StridedReadRunsMixOwnersPagesAndExtents) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  constexpr size_t width = 96, stride = Mem::kPage / 4, pages = 16, rows = 4 * pages;
+  static_assert(rows == GpuVmAccess::kMaxReadRows);
+  alignas(Mem::kPage) std::array<uint8_t, (pages + 1) * Mem::kPage> host;
+  // Host storage sits 40 bytes into its pages: transactions cross host
+  // stripes, and no row crosses a host page.
+  uint8_t *base = host.data() + 40;
+  for (size_t i = 0; i < pages * Mem::kPage; ++i) {
+    base[i] = static_cast<uint8_t>(i * 131 + i / 251);
+  }
+  for (const auto policy : {MemoryTransactionPolicy{}, MemoryTransactionPolicy::unqualified_64()}) {
+    Mem fixture(policy);
+    // Alternate guarded and driver-sealed pages, in reverse host order.
+    for (size_t page = 0; page < pages; ++page) {
+      fixture.process.map_pages(Mem::kRead + page * Mem::kPage,
+                                base + (pages - 1 - page) * Mem::kPage, Mem::kPage, Mtype::RW,
+                                page % 3 == 1 ? KfdProcess::HostExtentOwner::DriverSealedRam
+                                              : KfdProcess::HostExtentOwner::Application);
+    }
+    std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
+    ASSERT_TRUE(access);
+    for (const uint64_t offset : {0u, 8u, 100u}) {
+      std::vector<std::byte> expected(rows * width), dst(rows * width, std::byte{0x5a});
+      for (size_t row = 0; row < rows; ++row) {
+        ASSERT_EQ(access->read(Mem::kRead + offset + row * stride,
+                               std::span(expected).subspan(row * width, width)),
+                  VmAccessOutcome::Complete);
+      }
+      ASSERT_EQ(access->try_read_rows(Mem::kRead + offset, stride, width, dst), rows);
+      EXPECT_EQ(dst, expected) << "offset " << offset << " transaction " << policy.bytes();
+    }
+
+    // A page with two host extents ends the run at its first row.
+    constexpr size_t split = 9;
+    fixture.process.unmap_pages(Mem::kRead + split * Mem::kPage, Mem::kPage);
+    fixture.process.map_pages(Mem::kRead + split * Mem::kPage, base, Mem::kPage / 2);
+    fixture.process.map_pages(Mem::kRead + split * Mem::kPage + Mem::kPage / 2,
+                              base + 3 * Mem::kPage, Mem::kPage / 2);
+    std::vector<std::byte> dst(rows * width, std::byte{0x5a});
+    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 4 * split);
+    for (size_t row = 0; row < rows; ++row) {
+      std::array<std::byte, width> want;
+      want.fill(std::byte{0x5a});
+      if (row < 4 * split) {
+        ASSERT_EQ(access->read(Mem::kRead + row * stride, std::span(want)),
+                  VmAccessOutcome::Complete);
+      }
+      ASSERT_TRUE(std::ranges::equal(std::span(dst).subspan(row * width, width), want)) << row;
+    }
+  }
+}
+
+TEST(GpuMemoryThreadingTest, StridedReadStopsAtTheRowAfterItsGrantRetires) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  constexpr size_t width = kMaxMemoryTransactionBytes, stride = 4 * width, rows = 6;
+  for (const auto owner :
+       {KfdProcess::HostExtentOwner::Application, KfdProcess::HostExtentOwner::DriverSealedRam}) {
+    Mem fixture;
+    std::fill(fixture.bytes.begin(), fixture.bytes.end(), 0x33);
+    fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::RW, owner);
+    std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
+    ASSERT_TRUE(access);
+    std::array<std::byte, rows * width> dst;
+    dst.fill(std::byte{0x5a});
+    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), rows);
+    dst.fill(std::byte{0x5a});
+
+    // The read admits the first row and then waits for its backing stripe.
+    // Retiring the grant meanwhile must decline every later row, although the
+    // whole run resolved while the grant was live.
+    std::promise<void> started;
+    auto ready = started.get_future();
+    std::unique_lock lock(*GpuMemoryTestAccess::backing_atomic_mutex_for(fixture.bytes.data()));
+    auto read = std::async(std::launch::async, [&] {
+      started.set_value();
+      return access->try_read_rows(Mem::kRead, stride, width, dst);
+    });
+    ready.wait();
+    const auto status = read.wait_for(std::chrono::milliseconds(20));
+    // No grant is published at this epoch, and views of older epochs lapse.
+    fixture.epoch->store(UINT64_MAX);
+    lock.unlock();
+    const size_t copied = read.get();
+    EXPECT_EQ(status, std::future_status::timeout);
+    // A reader that had not yet admitted the first row copies nothing.
+    ASSERT_LE(copied, 1u);
+    for (size_t i = 0; i < dst.size(); ++i) {
+      ASSERT_EQ(dst[i], i < copied * width ? std::byte{0x33} : std::byte{0x5a}) << i;
+    }
+  }
+}
+
+TEST(GpuMemoryTest, StridedReadsMatchOrdinaryReadsAcrossL2Writeback) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  constexpr size_t width = 128, stride = 512;
+  Mem fixture;
+  fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::RW);
+  std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
+  ASSERT_TRUE(access);
+  L2Cache cache("l2");
+  cache.set_backing_memory(&fixture.memory);
+  cache.set_gpu_vm(&fixture.vm);
+  std::array<uint8_t, width> line;
+  line.fill(0xa5);
+  static_assert(width == L2Cache::LINE_SIZE);
+  ASSERT_EQ(cache.write(Mem::kRead, line.data(), width, Mtype::CC, Mem::kPid),
+            VmAccessOutcome::Complete);
+  ASSERT_EQ(cache.writeback_line(Mem::kRead + stride, line.data(), Mtype::RW, Mem::kPid),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(fixture.bytes[stride], 0);
+  for (const bool flush : {false, true}) {
+    if (flush) {
+      ASSERT_EQ(cache.flush_all(Mem::kPid), VmAccessOutcome::Complete);
+    }
+    std::array<std::byte, 2 * width> expected{}, actual{};
+    for (size_t row = 0; row < 2; ++row) {
+      ASSERT_EQ(
+          access->read(Mem::kRead + row * stride, std::span(expected).subspan(row * width, width)),
+          VmAccessOutcome::Complete);
+    }
+    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, actual), 2u);
+    EXPECT_EQ(expected, actual);
+    EXPECT_EQ(actual.front(), std::byte{0xa5});
+    if (flush) {
+      EXPECT_EQ(actual.back(), std::byte{0xa5});
+    }
+  }
+}
+#endif
 
 #if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
 TEST(GpuMemoryTest, SanitizedLocalGrantReadsLiveBytesBesideAPoisonedGap) {
@@ -5623,6 +6325,78 @@ TEST(GpuMemoryTest, UnregisteredVmidPassthroughRespectsUserSpaceLimit) {
   EXPECT_EQ(memory.resolve_host_ptr(kUserSpaceLimit + 0x123), nullptr);
   IdentityHostPage page;
   EXPECT_EQ(memory.resolve_host_ptr(page.addr() + 0x40), page.data + 0x40);
+}
+
+TEST(GpuMemoryTest, PassthroughStrictAccessesFaultOnNullAndAboveUserSpaceLimit) {
+  amdgpu::GpuMemory backing("passthrough_fault_mem");
+  amdgpu::LegacyAddressSpace as(backing);
+  constexpr uint32_t kPid = 7;
+
+  KfdProcess process(kPid);
+  ASSERT_TRUE(as.register_process(kPid, &process.page_table_, &process.page_table_mutex_,
+                                  process.page_table_generation())
+                  .succeeded());
+  as.set_process_passthrough(kPid, true);
+
+  struct RecordingReporter final : amdgpu::MemoryFaultReporter {
+    std::vector<uint64_t> addresses;
+    void report_memory_fault(uint32_t, uint64_t addr, amdgpu::MemoryFaultCause) override {
+      addresses.push_back(addr);
+    }
+  } reporter;
+  as.set_process_fault_reporter(kPid, &reporter);
+
+  // 0x8 is where a translated atomic lands when its base is null and the field
+  // offset is eight bytes, so it must fault like the null address itself.
+  for (uint64_t bad_addr : {uint64_t{0}, uint64_t{0x8}, uint64_t{0x0000800000000000ULL},
+                            uint64_t{0x0000fffffffffffcULL}, uint64_t{0x0001fffffffffffcULL}}) {
+    SCOPED_TRACE(testing::Message() << std::hex << "addr=0x" << bad_addr);
+    std::array<uint8_t, 4> buf{0x11, 0x22, 0x33, 0x44};
+    reporter.addresses.clear();
+    EXPECT_EQ(as.read_step(bad_addr, buf, kPid).outcome, amdgpu::CopyOutcome::Faulted);
+    EXPECT_EQ(reporter.addresses, (std::vector<uint64_t>{bad_addr}));
+
+    reporter.addresses.clear();
+    EXPECT_EQ(as.write_step(bad_addr, buf, kPid).outcome, amdgpu::CopyOutcome::Faulted);
+    EXPECT_EQ(reporter.addresses, (std::vector<uint64_t>{bad_addr}));
+
+    reporter.addresses.clear();
+    uint64_t loaded = 0xdeadbeefULL;
+    EXPECT_EQ(as.atomic_load(bad_addr, 4, loaded, kPid), amdgpu::CopyOutcome::Faulted);
+    EXPECT_EQ(reporter.addresses, (std::vector<uint64_t>{bad_addr}));
+
+    reporter.addresses.clear();
+    EXPECT_EQ(
+        as.atomic_modify_strict(bad_addr, 4, [](uint8_t *) {}, kPid), amdgpu::CopyOutcome::Faulted);
+    EXPECT_EQ(reporter.addresses, (std::vector<uint64_t>{bad_addr}));
+  }
+}
+
+TEST(GpuMemoryTest, MisalignedDualAddressDsAtomicAndVmidZeroL2AtomicReject) {
+  amdgpu::VectorMemState ds(amdgpu::LOCAL_MEM);
+  ds.atomic_op = amdgpu::AtomicOp::SWAP;
+  ds.elem_size = 4;
+  ds.ds2_active = true;
+  ds.per_lane_addr[0] = 0x10;
+  ds.ds2_per_lane_addr[0] = 0x12; // Misaligned secondary address.
+  EXPECT_TRUE(amdgpu::native_ds_atomic_misaligned(ds, rocjitsu::IsaFamily::Rdna4, 1u));
+  EXPECT_TRUE(amdgpu::native_ds_atomic_misaligned(ds, rocjitsu::IsaFamily::Cdna5, 1u));
+  ds.ds2_per_lane_addr[0] = 0x14;
+  EXPECT_FALSE(amdgpu::native_ds_atomic_misaligned(ds, rocjitsu::IsaFamily::Rdna4, 1u));
+
+  amdgpu::GpuMemory backing("atomic_align_mem");
+  amdgpu::L2Cache l2("atomic_align_l2");
+  l2.set_backing_memory(&backing);
+  backing.write64(0x100, 0x1122334455667788ULL);
+  bool mutated = false;
+  EXPECT_EQ(l2.atomic_rmw(
+                0x102, 4, [&](uint8_t *, uint32_t) { mutated = true; }, /*vmid=*/0),
+            amdgpu::VmAccessOutcome::Malformed);
+  EXPECT_EQ(l2.atomic_rmw(
+                0x104, 8, [&](uint8_t *, uint32_t) { mutated = true; }, /*vmid=*/0),
+            amdgpu::VmAccessOutcome::Malformed);
+  EXPECT_FALSE(mutated);
+  EXPECT_EQ(backing.read64(0x100), 0x1122334455667788ULL);
 }
 
 /// @brief An identity translation must resolve only to a live host page.
@@ -6727,7 +7501,7 @@ TEST(GpuMemoryTest, RegisteredVmidBlockMissUsesClientMemory) {
 }
 
 TEST(VmLifecycleTest, CreateAndDestroy) {
-  std::string json = R"({"max_ticks":10000,"num_threads":1,
+  std::string json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -6783,13 +7557,13 @@ TEST(VmLifecycleTest, CreateAndDestroy) {
 }
 
 TEST(VmLifecycleTest, MissingArchFails) {
-  const char *json = R"({"vm":{"gpu":{"num_shader_engines":1}}})";
+  const char *json = R"({"config_version":1,"vm":{"gpu":{"num_shader_engines":1}}})";
   rj_vm_t *handle = nullptr;
   EXPECT_NE(rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &handle), ROCJITSU_STATUS_SUCCESS);
 }
 
 TEST(VmLifecycleTest, InvalidArchFails) {
-  const char *json = R"({"vm":{"arch":"bogus"}})";
+  const char *json = R"({"config_version":1,"vm":{"arch":"bogus"}})";
   rj_vm_t *handle = nullptr;
   EXPECT_NE(rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &handle), ROCJITSU_STATUS_SUCCESS);
 }
@@ -6867,6 +7641,37 @@ TEST(RdnaDispatchTest, PackedTidHonorsRequestedComponents) {
       EXPECT_EQ(wf0->vgpr(0, 9), amdgpu::pack_workitem_id({1, 1, 0}, component_count));
       EXPECT_EQ(wf1->vgpr(0, 8), amdgpu::pack_workitem_id({0, 1, 1}, component_count));
       EXPECT_EQ(wf1->vgpr(0, 31), amdgpu::pack_workitem_id({7, 3, 1}, component_count));
+    }
+  }
+}
+
+TEST(RdnaDispatchTest, PackedTidAcrossRowsAndInactiveTail) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 1, 10, /*lds_size_kb=*/64, /*sgprs_per_wf=*/128));
+  const auto endpgm = build_s_endpgm(f.cu()->arch());
+  ASSERT_TRUE(endpgm.succeeded());
+  const uint32_t code[] = {endpgm.value()};
+  auto *snap = f.capture_halts();
+  test::AqlQueue queue(f.mem(), f.cp());
+  hsa_kernel_dispatch_packet_t pkt{};
+  pkt.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  pkt.setup = 3;
+  pkt.workgroup_size_x = pkt.grid_size_x = 19;
+  pkt.workgroup_size_y = pkt.grid_size_y = 2;
+  pkt.workgroup_size_z = pkt.grid_size_z = 2;
+  pkt.kernel_object = f.write_kernel(0x1000, code, sizeof(code), 104, 32, 2, 0, false, 2);
+  queue.submit(pkt);
+  step_until_halted(*f.engine, {f.cu()});
+
+  ASSERT_EQ(snap->snapshots().size(), 3u);
+  for (uint32_t w = 0; w < 3; ++w) {
+    const auto *wf = snap->by_wf_id(w);
+    ASSERT_NE(wf, nullptr);
+    EXPECT_EQ(wf->exec, w == 2 ? 0xfffu : UINT32_MAX);
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint32_t flat = w * 32 + lane;
+      EXPECT_EQ(wf->vgpr(0, lane),
+                amdgpu::pack_workitem_id({flat % 19, flat / 19 % 2, flat / 38}, 2));
     }
   }
 }
@@ -7609,7 +8414,9 @@ TEST(CommandProcessorTest, AqlPublicationWaitsForFirstDoorbell) {
   EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(20, 0));
 }
 
-TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) {
+class ScratchRequestCloseTest : public ::testing::TestWithParam<bool> {};
+
+TEST_P(ScratchRequestCloseTest, HandlesBusyInactiveSignal) {
   using namespace rocjitsu::amdhsa;
 
   constexpr uint32_t kProcessId = 7;
@@ -7689,6 +8496,16 @@ TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) 
       << "queue removal must wait for the scratch notification to be published";
   EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 1u);
 
+  if (GetParam()) {
+    EXPECT_EQ(fixture.cp()->prepare_close_queue_registration(registration,
+                                                             amdgpu::QueueCloseMode::Destroy),
+              amdgpu::QueuePrepareCloseStatus::Ready);
+    EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 0u);
+    EXPECT_EQ(fixture.mem()->read64(kQueueSignal + kSignalValueOffset), 1u);
+    EXPECT_EQ(scratch_requests, 0u);
+    return;
+  }
+
   fixture.mem()->write64(kQueueSignal + kSignalValueOffset, 0);
   fixture.cp()->notify_queue_doorbell(registration, 1);
   for (uint32_t step = 0; step < 32 && scratch_requests == 0; ++step) {
@@ -7720,6 +8537,11 @@ TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) 
       << "a delivered scratch request is runtime-owned and must not pin queue teardown";
   EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 0u);
 }
+
+INSTANTIATE_TEST_SUITE_P(ScratchRequest, ScratchRequestCloseTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &test) {
+                           return test.param ? "Destroy" : "Graceful";
+                         });
 
 TEST(CommandProcessorTest, KfdQueueHonorsAsyncScratchCutoffsAndTracksPerXccUse) {
   using namespace rocjitsu::amdhsa;
@@ -8259,6 +9081,41 @@ TEST_P(WavefrontSlotTest, LowerBarrierWaiterResumesAfterSparseHigherSlotRetires)
   EXPECT_FALSE(cu->has_active_wfs());
 }
 
+TEST_P(WavefrontSlotTest, BarrierResolvedCallbackGetsTheWavesSBarrierReleases) {
+  const auto &[arch, wave_size] = GetParam();
+  constexpr uint32_t kSlots = 4;
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(arch, 1, kSlots));
+  auto *cu = f.cu();
+  constexpr uint64_t kCode = 0x1000;
+  util::FailureOr<uint32_t> s_endpgm = build_s_endpgm(cu->arch());
+  ASSERT_TRUE(s_endpgm.succeeded());
+  const std::array code = {s_endpgm.value()};
+  f.mem()->load_image(reinterpret_cast<const uint8_t *>(code.data()), sizeof(code), kCode);
+  auto *first = cu->dispatch_wf_at(0, 7, kCode, 104, 256, wave_size);
+  auto *second = cu->dispatch_wf_at(1, 7, kCode, 104, 256, wave_size);
+  auto *other = cu->dispatch_wf_at(2, 8, kCode, 104, 256, wave_size);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(other, nullptr);
+  std::vector<std::vector<amdgpu::Wavefront *>> released;
+  cu->set_on_barrier_resolved([&](std::span<amdgpu::Wavefront *> waves) {
+    for (const amdgpu::Wavefront *wave : waves) {
+      EXPECT_EQ(wave->state(), amdgpu::WfState::RUNNING);
+    }
+    released.emplace_back(waves.begin(), waves.end());
+  });
+  // Both waves of workgroup 7 wait in a single-instruction s_barrier; the
+  // next step releases them together. Workgroup 8 never waits.
+  first->set_state(amdgpu::WfState::BARRIER);
+  second->set_state(amdgpu::WfState::BARRIER);
+  static_cast<void>(cu->step());
+  EXPECT_EQ(released, (std::vector<std::vector<amdgpu::Wavefront *>>{{first, second}}));
+  while (cu->step()) {
+  }
+  EXPECT_EQ(released.size(), 1u);
+}
+
 INSTANTIATE_TEST_SUITE_P(Cdna, WavefrontSlotTest,
                          ::testing::Values(WavefrontSlotTestParam{"cdna3", 64},
                                            WavefrontSlotTestParam{"cdna4", 64},
@@ -8591,7 +9448,7 @@ TEST_P(IsaTest, VendorSpecificBarrierValueRejectsInvalidCondition) {
   invalid_queue.submit(barrier);
   independent_queue.barrier_and();
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(0xF0110000), 1u)
@@ -8751,7 +9608,7 @@ TEST(CommandProcessorAqlTest, BlockingBarriersRetireBeforeUnsupportedSuccessorFa
     queue.submit(unsupported);
 
     for (uint32_t i = 0; i < 100 && !f.cp()->queue_faulted_for_test(1, 0); ++i) {
-      EXPECT_NO_THROW((void)f.engine->step());
+      (void)f.engine->step();
     }
 
     EXPECT_EQ(completion_signal_value(f.mem(), kPriorCompletionSignal), 0);
@@ -8824,10 +9681,10 @@ TEST(CommandProcessorAqlTest, Pm4IbRetiresBeforeUnsupportedSuccessorFaultsQueue)
   queue.submit(pm4_ib);
   queue.submit(unsupported);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_FALSE(f.cp()->queue_faulted_for_test(1, 0));
   for (uint32_t i = 0; i < 100 && !f.cp()->queue_faulted_for_test(1, 0); ++i) {
-    EXPECT_NO_THROW((void)f.engine->step());
+    (void)f.engine->step();
   }
   EXPECT_EQ(completion_signal_value(f.mem(), kPriorCompletionSignal), 0);
   EXPECT_EQ(completion_signal_value(f.mem(), kPm4CompletionSignal), 0);
@@ -9082,7 +9939,7 @@ TEST(CommandProcessorGwsPlacementTest, UnsatisfiedGwsGridFailsWithoutCompletion)
     queue.submit(make_dispatch_packet(ko, kSignal, /*grid_size_x=*/192,
                                       /*workgroup_size_x=*/64));
 
-    ASSERT_NO_THROW(f.engine->run());
+    f.engine->run();
     EXPECT_FALSE(f.cu()->has_active_wfs());
     EXPECT_EQ(failure_pc.load(), 0x1040u);
     EXPECT_EQ(completion_signal_value(f.mem(), kSignal), 1);
@@ -9129,7 +9986,7 @@ TEST(CommandProcessorAqlTest, PhysicalScratchWithoutBackingAbortsTheQueue) {
     test::AqlQueue queue(f.mem(), f.cp());
     queue.submit(make_dispatch_packet(ko, kSignal, 32, 32));
     testing::internal::CaptureStderr();
-    ASSERT_NO_THROW(f.engine->run());
+    f.engine->run();
     const std::string warnings = testing::internal::GetCapturedStderr();
     EXPECT_FALSE(f.cu()->has_active_wfs());
     EXPECT_EQ(completion_signal_value(f.mem(), kSignal), 1);
@@ -9182,7 +10039,7 @@ TEST(CommandProcessorAqlTest, InvalidPm4IbFaultsWithoutCompletionOrSuccessorExec
         queue.submit(invalid);
         queue.submit(test::make_pm4_ib_packet(0xa000, 5));
         for (unsigned i = 0; i < 100 && !f.cp()->queue_faulted_for_test(1, 0); ++i) {
-          EXPECT_NO_THROW((void)f.engine->step());
+          (void)f.engine->step();
         }
         EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
         EXPECT_EQ(completion_signal_value(f.mem(), signal), 1);
@@ -9377,7 +10234,7 @@ TEST_P(IsaTest, VendorSpecificRejectsUnsupportedFormats) {
     unsupported_queue.submit(packet);
     independent_queue.barrier_and();
 
-    EXPECT_NO_THROW((void)f.engine->step());
+    (void)f.engine->step();
     EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
     EXPECT_EQ(f.mem()->read64(0xF0110000), 1u)
         << "an unsupported packet faulted an independent AQL queue";
@@ -9394,7 +10251,7 @@ TEST(ClusterDispatchTest, RejectsClusterThatCannotFitWithoutSpinning) {
   queue.dispatch_clustered(ko, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
                            /*workgroup_size_x=*/32);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u)
       << "a faulted dispatch retains its packet until queue teardown";
@@ -9417,7 +10274,7 @@ TEST(ClusterDispatchTest, AccountsForPerWorkgroupLdsAlignmentWhenPlanningCluster
                            /*workgroup_size_x=*/32, /*kernarg_addr=*/0,
                            /*group_segment_size=*/1025);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u)
       << "a faulted dispatch retains its packet until queue teardown";
@@ -9438,7 +10295,7 @@ TEST(ClusterDispatchTest, ParallelCdna5RetiresClusterAfterWorkersRejoin) {
   queue.dispatch_clustered(ko, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
                            /*workgroup_size_x=*/32);
 
-  ASSERT_NO_THROW(f.engine->run());
+  f.engine->run();
   EXPECT_FALSE(f.cu(0)->has_active_wfs());
   EXPECT_FALSE(f.cu(1)->has_active_wfs());
   EXPECT_TRUE(f.cp()
@@ -9478,13 +10335,13 @@ TEST(ClusterDispatchTest, CuMaskRestrictsEveryClusterWorkgroup) {
 
   f.cp()->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0,
                                  amdgpu::QueueCuSelection(std::in_place));
-  ASSERT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_EQ(f.mem()->read64(signal + 8), 1u);
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(f.cp()->dispatched_workgroups(), 0u);
   f.cp()->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, selected);
 
-  ASSERT_NO_THROW(f.engine->run());
+  f.engine->run();
   EXPECT_EQ(f.mem()->read64(signal + 8), 0u);
   EXPECT_EQ(f.cp()->dispatched_workgroups(), 6u);
   for (uint32_t cu = 0; cu < 4; ++cu) {
@@ -9527,7 +10384,7 @@ TEST(ClusterDispatchTest, ReclaimsLdsBetweenClusterWaves) {
   test::AqlQueue queue(f.mem(), f.cp());
   queue.submit(ext);
 
-  EXPECT_NO_THROW(f.engine->run());
+  f.engine->run();
   EXPECT_EQ(f.mem()->read64(kSignal + kSignalValueOffset), 0u);
   EXPECT_FALSE(f.cu(0)->has_active_wfs());
   EXPECT_FALSE(f.cu(1)->has_active_wfs());
@@ -9608,7 +10465,7 @@ TEST(ClusterDispatchTest, RejectsExtKernelDispatchWithZeroClusterShape) {
   test::AqlQueue queue(f.mem(), f.cp());
   queue.submit(ext);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(f.cp()->dispatched_count(), 0u);
@@ -9639,7 +10496,7 @@ TEST(ClusterDispatchTest, RejectsExtKernelDispatchGridOverflow) {
   test::AqlQueue queue(f.mem(), f.cp());
   queue.submit(ext);
 
-  EXPECT_NO_THROW((void)f.engine->step());
+  (void)f.engine->step();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(f.cp()->dispatched_count(), 0u);
@@ -9683,7 +10540,8 @@ TEST_P(IsaTest, MultipleWavesPerWorkgroup) {
 }
 
 TEST_P(IsaTest, RunToCompletion) {
-  std::string json = R"({"max_ticks":10000,"num_threads":1,"vm":{"arch":")" + arch() +
+  std::string json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":")" +
+                     arch() +
                      R"("},)"
                      R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
                      R"({"name":"vram","type":"gpu_memory"},)"
@@ -9878,7 +10736,7 @@ TEST(AqlDispatchTest, Fp16OvflDescriptorControlsFp8ConversionResult) {
     test::AqlQueue queue(f.mem(), f.cp());
     queue.dispatch(ko, 64, 64);
 
-    ASSERT_NO_THROW(f.engine->run());
+    f.engine->run();
     ASSERT_EQ(snap->snapshots().size(), 1u);
     EXPECT_EQ((snap->snapshots().front().mode_raw & amdgpu::Wavefront::FP16_OVFL_BIT) != 0,
               fp16_ovfl);
@@ -9934,7 +10792,7 @@ TEST(RdnaDispatchTest, WgpModeRoutesDsWritesThroughSiblingLdsPool) {
   test::AqlQueue queue(f.mem(), f.cp());
   queue.dispatch(ko, 32, 32);
 
-  ASSERT_NO_THROW(f.engine->run());
+  f.engine->run();
 
   EXPECT_EQ(lower->lds->read32(kAddress), 0x12345678u);
   EXPECT_EQ(lower->lds->read32(kPerCuLdsBytes + kAddress), kValue);
@@ -10233,7 +11091,7 @@ TEST(AqlDispatchTest, PoolFindsWavesAdmittedBeforeEngineAttachment) {
 
 TEST(AqlDispatchTest, PoolContinuationLetsPeerCommandProcessorSatisfyPollingWave) {
   util::StringDiagnostic admission_diagnostic;
-  const char *json = R"({"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna4"},
+  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna4"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"xcd0","type":"xcd","children":[
@@ -10768,35 +11626,35 @@ TEST_P(IsaTest, MfmaF16Accumulation) {
   uint32_t vb = wf->vgpr_alloc().base;
 
   // Test v_mfma_f32_16x16x32_f16: M=16, N=16, K=32, B=1, in_bits=16
-  // Set up src0 (A matrix) at vb+10 (8 VGPRs for 32 FP16 packed as 16 dwords)
-  // Set up src1 (B matrix) at vb+18 (8 VGPRs)
-  // Set up dst/src2 (accumulator) at vb+256 (4 VGPRs, AccVGPR bank)
+  // Each packed FP16 source occupies four Wave64 VGPRs.
+  // Set up src1 (B matrix) at vb+18 (4 VGPRs)
+  // Set up dst/src2 (accumulator) at vb+128 (4 VGPRs)
 
   // Fill A and B with known FP16 values (all 1.0h = 0x3C00)
   uint32_t packed_ones = 0x3C003C00; // two FP16 1.0 values
-  for (uint32_t r = 0; r < 8; r++) {
+  for (uint32_t r = 0; r < 4; r++) {
     for (uint32_t lane = 0; lane < 64; lane++) {
       cu->write_vgpr(vb + 10 + r, lane, packed_ones); // A
       cu->write_vgpr(vb + 18 + r, lane, packed_ones); // B
     }
   }
 
-  // Zero the accumulator (AccVGPR bank at +256)
+  // Zero the accumulator.
   for (uint32_t r = 0; r < 4; r++) {
     for (uint32_t lane = 0; lane < 64; lane++) {
-      cu->write_vgpr(vb + 256 + r, lane, 0);
+      cu->write_vgpr(vb + 128 + r, lane, 0);
     }
   }
 
   // Execute MFMA: D[16x16] = 0 + A[16x32] * B[32x16]
   // With all-ones inputs, each output element = sum of K=32 products of 1.0*1.0 = 32.0
-  uint32_t dst = vb + 256;
+  uint32_t dst = vb + 128;
   uint32_t s0 = vb + 10;
   uint32_t s1 = vb + 18;
-  uint32_t s2 = vb + 256;
+  uint32_t s2 = vb + 128;
   uint32_t const_acc = amdgpu::ACC_FROM_VGPR;
-  amdgpu::exec_f32<16, 16, 32, 1>(*cu, 16, dst, s0, s1, s2, amdgpu::extract_f16,
-                                  amdgpu::extract_f16, const_acc);
+  rocjitsu::test::execute_mfma_half_shape<false, 16, 16, 32>(*cu, dst, s0, s1, s2, const_acc, 0, 0,
+                                                             0);
 
   // Verify: every output element should be exactly 32.0f
   float expected = 32.0f;
@@ -10817,60 +11675,6 @@ TEST_P(IsaTest, MfmaF16Accumulation) {
     }
   }
   EXPECT_EQ(mismatches, 0u) << mismatches << "/256 elements differ";
-}
-
-TEST_P(IsaTest, MfmaF16AccumulationPatterned) {
-  VmFixture f;
-  ASSERT_NO_FATAL_FAILURE(f.initialize(arch()));
-
-  // Resident scratch wave (see MfmaF16Accumulation): driven directly, not to endpgm.
-  auto *cu = f.cu();
-  auto *wf = f.dispatch_scratch_wf();
-  ASSERT_NE(wf, nullptr);
-  uint32_t vb = wf->vgpr_alloc().base;
-
-  // Test with patterned data: A[i][k] = (i+1) as FP16, B[k][j] = 1.0h
-  // Expected: C[i][j] = (i+1) * K = (i+1) * 32
-  for (uint32_t r = 0; r < 8; r++) {
-    for (uint32_t lane = 0; lane < 64; lane++) {
-      // B = all ones
-      cu->write_vgpr(vb + 18 + r, lane, 0x3C003C00);
-      // A = row-dependent value: use lane to determine row
-      // input_loc maps (row, k) to (vgpr_offset, lane, sub_element)
-      // For simplicity, just use uniform values per lane
-      cu->write_vgpr(vb + 10 + r, lane, 0x3C003C00); // 1.0
-    }
-  }
-
-  // Zero accumulator
-  for (uint32_t r = 0; r < 4; r++) {
-    for (uint32_t lane = 0; lane < 64; lane++) {
-      cu->write_vgpr(vb + 256 + r, lane, 0);
-    }
-  }
-
-  // Execute MFMA with zero accumulator (const_acc = 0.0f)
-  uint32_t dst = vb + 256;
-  amdgpu::exec_f32<16, 16, 32, 1>(*cu, 16, dst, vb + 10, vb + 18, dst, amdgpu::extract_f16,
-                                  amdgpu::extract_f16, std::bit_cast<uint32_t>(0.0f));
-
-  // With const_acc=0.0, all outputs should be 32.0 (sum of 32 ones*ones)
-  float expected = 32.0f;
-  uint32_t mismatches = 0;
-  for (uint32_t row = 0; row < 16; row++) {
-    for (uint32_t col = 0; col < 16; col++) {
-      auto out = amdgpu::output_loc_32(16, 16, row, col, 0);
-      float got = std::bit_cast<float>(cu->read_vgpr(dst + out.reg, out.lane));
-      if (got != expected) {
-        if (mismatches < 5) {
-          ADD_FAILURE() << "MFMA patterned: C[" << row << "][" << col << "] = " << got
-                        << " (expected " << expected << ")";
-        }
-        mismatches++;
-      }
-    }
-  }
-  EXPECT_EQ(mismatches, 0u);
 }
 
 void init_mfma_f64_neg_inputs(amdgpu::ComputeUnitCore *cu, uint32_t s0, uint32_t s1, uint32_t s2,
@@ -10920,7 +11724,7 @@ void expect_mfma_f64_neg_modifier(const std::string &arch) {
   auto *wf = f.dispatch_scratch_wf();
   ASSERT_NE(wf, nullptr);
   uint32_t vb = wf->vgpr_alloc().base;
-  uint32_t dst = vb + amdgpu::ACC_VGPR_OFFSET;
+  uint32_t dst = vb + 128;
   uint32_t s0 = vb + 10;
   uint32_t s1 = vb + 20;
   uint32_t s2 = dst;
@@ -10929,14 +11733,16 @@ void expect_mfma_f64_neg_modifier(const std::string &arch) {
 
   // CDNA f64 MFMA uses the BLGP bit range as NEG[2:0]. NEG=5 negates A and C:
   // D = -C + (-A * B) * K = -1 + (-1 * 1) * 4 = -5.
-  amdgpu::exec_f64(*cu, 4, 4, 4, 4, dst, s0, s1, s2, amdgpu::ACC_FROM_VGPR, 5);
+  rocjitsu::test::execute_mfma_f64_shape(*cu, 4, 4, 4, 4, dst, s0, s1, s2, amdgpu::ACC_FROM_VGPR,
+                                         5);
   expect_mfma_f64_outputs(cu, dst, -5.0);
 
   init_mfma_f64_neg_inputs(cu, s0, s1, s2);
 
   // NEG=2 isolates the B operand negate bit:
   // D = C + (A * -B) * K = 1 + (1 * -1) * 4 = -3.
-  amdgpu::exec_f64(*cu, 4, 4, 4, 4, dst, s0, s1, s2, amdgpu::ACC_FROM_VGPR, 2);
+  rocjitsu::test::execute_mfma_f64_shape(*cu, 4, 4, 4, 4, dst, s0, s1, s2, amdgpu::ACC_FROM_VGPR,
+                                         2);
   expect_mfma_f64_outputs(cu, dst, -3.0);
 }
 
@@ -11228,7 +12034,7 @@ TEST(MubufLdsTest, LoadDwordLdsAppliesInstOffset) {
 
     test::AqlQueue queue(f.mem(), f.cp());
     queue.dispatch(ko, 64, 64);
-    ASSERT_NO_THROW(f.engine->run());
+    f.engine->run();
 
     for (uint32_t lane = 0; lane < 64; ++lane) {
       EXPECT_EQ(f.cu()->lds().read32(kLdsBase + lane * 4), 0xA0000000u | lane)
@@ -11352,7 +12158,7 @@ TEST(MubufRangeCheckTest, CdnaAppliesTheRawSoffsetPolicyAndClipsLoadsAndStoresPe
 
     test::AqlQueue queue(f.mem(), f.cp());
     queue.dispatch(ko, 64, 64);
-    ASSERT_NO_THROW(f.engine->run());
+    f.engine->run();
     f.cu()->flush_all();
     ASSERT_EQ(snap->snapshots().size(), 1u);
     const auto &wf = snap->snapshots().front();
@@ -11471,7 +12277,7 @@ TEST(MubufAddTidTest, CdnaAddsLaneTimesStride) {
 
     test::AqlQueue queue(f.mem(), f.cp());
     queue.dispatch(ko, 64, 64);
-    ASSERT_NO_THROW(f.engine->run());
+    f.engine->run();
     f.cu()->flush_all();
     ASSERT_EQ(snap->snapshots().size(), 1u);
     const auto &wf = snap->snapshots().front();
@@ -12165,6 +12971,7 @@ TEST(AqlDispatchTest, UnimplementedInstructionReportsFailureThroughEngineStep) {
 }
 
 TEST(AqlDispatchTest, InstructionFailuresDoNotCompleteDispatchOrBarrier) {
+  using namespace rocjitsu::plugins::race_detector;
   struct InstructionCase {
     std::span<const uint32_t> words;
     std::string_view detail;
@@ -12189,6 +12996,16 @@ TEST(AqlDispatchTest, InstructionFailuresDoNotCompleteDispatchOrBarrier) {
         auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
         auto probe = std::make_unique<CancellationLifecyclePlugin>();
         auto *observations = probe.get();
+        auto race_plugin = std::make_unique<RaceDetectorPlugin>();
+        const auto *race = race_plugin.get();
+        std::vector<std::weak_ptr<WaveRaceState>> detectors;
+        observations->on_launch = [&](amdgpu::Wavefront &wave) {
+          const auto *state =
+              static_cast<RaceWavefrontState *>(wave.plugin_state(race->slot_index()));
+          ASSERT_NE(state, nullptr);
+          detectors.emplace_back(state->race_state);
+        };
+        ASSERT_TRUE(group->add(std::move(race_plugin)));
         ASSERT_TRUE(group->add(std::move(probe)));
         f.soc_ptr->set_plugin_group(group);
         const uint64_t kernel =
@@ -12227,6 +13044,9 @@ TEST(AqlDispatchTest, InstructionFailuresDoNotCompleteDispatchOrBarrier) {
         EXPECT_EQ(observations->halts, 0u);
         EXPECT_EQ(observations->completed_workgroups, 0u);
         EXPECT_EQ(observations->completed_dispatches, 0u);
+        ASSERT_EQ(detectors.size(), observations->launches);
+        for (const auto &detector : detectors)
+          EXPECT_TRUE(detector.expired());
         for (uint32_t cu = 0; cu < 2; ++cu) {
           EXPECT_TRUE(f.cu(cu)->is_idle());
           EXPECT_TRUE(f.cu(cu)->can_accept_workgroup(10, 60 * 1024));
@@ -12690,62 +13510,6 @@ INSTANTIATE_TEST_SUITE_P(FailureKinds, AqlQueueFailureConcurrencyTest, testing::
                            return info.param ? "VmFault" : "InstructionFailure";
                          });
 
-class ThrowingIssuePlugin final : public ExecutionPlugin {
-public:
-  enum Hook { Before, After, Halt };
-  explicit ThrowingIssuePlugin(Hook hook) : ExecutionPlugin("throwing_issue"), hook_(hook) {}
-
-  void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &,
-                                        amdgpu::Wavefront &) override {
-    fail_at(Before);
-  }
-  void onAmdgpuAfterExecuteInstruction(uint64_t, const Instruction &,
-                                       amdgpu::Wavefront &) override {
-    fail_at(After);
-  }
-  void onAmdgpuWavefrontHalted(amdgpu::Wavefront &) override { fail_at(Halt); }
-
-private:
-  void fail_at(Hook hook) {
-    if (hook == hook_) {
-      throw std::runtime_error("injected issue hook failure");
-    }
-  }
-  Hook hook_;
-};
-
-TEST(AqlDispatchTest, ThrowingIssueHooksReclaimDecodedInstruction) {
-  for (auto hook :
-       {ThrowingIssuePlugin::Before, ThrowingIssuePlugin::After, ThrowingIssuePlugin::Halt}) {
-    SCOPED_TRACE(hook);
-    VmFixture f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize("cdna4"));
-    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-    ASSERT_TRUE(group->add(std::make_unique<ThrowingIssuePlugin>(hook)));
-    f.soc_ptr->set_plugin_group(group);
-    // An indirect branch to zero halts outside execute_instruction().
-    const util::FailureOr<uint32_t> maybe_code =
-        hook == ThrowingIssuePlugin::Halt ? build_s_setpc_b64(0, rocjitsu::IsaFamily::Cdna4)
-                                          : util::FailureOr<uint32_t>(0xBE800000u);
-    ASSERT_TRUE(maybe_code.succeeded());
-    const uint32_t code = maybe_code.value();
-    f.write_kernel(0x1000, &code, sizeof(code));
-    ASSERT_NE(f.dispatch_scratch_wf(), nullptr);
-
-    // Count instruction frees on this thread, including non-sanitized builds.
-    // The guard restores the decoder's allocator hooks before fixture teardown.
-    Instruction::ScopedHeapAllocation heap_allocation;
-    uint32_t deallocations = 0;
-    Instruction::alloc_pool_ = &deallocations;
-    Instruction::dealloc_fn_ = [](void *counter, void *ptr) {
-      ++*static_cast<uint32_t *>(counter);
-      ::operator delete(ptr);
-    };
-    EXPECT_THROW((void)f.cu()->step(), std::runtime_error);
-    EXPECT_EQ(deallocations, 1u);
-  }
-}
-
 TEST(AqlDispatchTest, WorkerYieldReturnsToEventLoopBeforeResuming) {
   constexpr uint32_t kSSleep = 0xBF8E0001u;
   VmFixture f;
@@ -13167,6 +13931,67 @@ TEST(Pm4DispatchTest, NativeRingFetchesRaw57BitBranchTarget) {
   EXPECT_TRUE(f.cp()->unregister_pm4_queue_registration(registration));
 }
 
+TEST(Pm4DispatchTest, Gfx10Wave64SharedVgprsAliasAcrossHalves) {
+  const uint32_t shader[] = {
+      0x4a040081, // v_add_nc_u32 v2, 1, v0 (lane + 1)
+      0xbefe0380, // s_mov_b32 exec_lo, 0
+      0x7e100302, // v_mov_b32 v8, v2 (upper half writes 33..64)
+      0xbeff0380, // s_mov_b32 exec_hi, 0
+      0xbefe03c1, // s_mov_b32 exec_lo, -1
+      0x7e100302, // v_mov_b32 v8, v2 (lower half writes 1..32)
+      0xbeff03c1, // s_mov_b32 exec_hi, -1
+      0x7e060308, // v_mov_b32 v3, v8
+      SOPP_S_ENDPGM,
+  };
+  for (auto arch : {"rdna1", "rdna2"}) {
+    for (bool shared : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << arch << " shared=" << shared);
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize(arch));
+      auto *halts = f.capture_halts();
+      amdgpu::ComputeQueueConfig queue;
+      queue.queue_id = 71;
+      ASSERT_TRUE(f.cp()->register_drm_queue(std::move(queue)));
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(shader), sizeof(shader), 0x8000);
+      const uint32_t words[] = {
+          0xc0037600,
+          amdgpu::kPm4ComputeNumThreadX,
+          64,
+          1,
+          1,
+          0xc0027600,
+          amdgpu::kPm4ComputePgmLo,
+          0x80,
+          0,
+          0xc0017600,
+          amdgpu::kPm4ComputePgmRsrc1,
+          shared ? 1u : 3u, // 8 or 16 private VGPRs
+          0xc0017600,
+          amdgpu::kPm4ComputePgmRsrc3Gfx10,
+          shared ? 1u : 0u,
+          0xc0031500,
+          1,
+          1,
+          1,
+          1,
+      };
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(words), sizeof(words), 0x4000);
+      amdgpu::Pm4Submission submission;
+      submission.buffers.push_back({0x4000, std::size(words)});
+      std::vector<bool> completions;
+      submission.complete = [&](bool ok) { completions.push_back(ok); };
+      ASSERT_TRUE(f.cp()->submit_pm4(71, 0, std::move(submission)));
+      f.engine->run();
+      ASSERT_EQ(completions, std::vector<bool>{true});
+      ASSERT_EQ(halts->snapshots().size(), 1u);
+      const auto &wave = halts->snapshots().back();
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(wave.vgpr(3, lane), (shared ? lane % 32 : lane) + 1) << lane;
+      }
+    }
+  }
+}
+
 TEST(Pm4DispatchTest, Gfx10OrderedAppendReturnsCountsInGridOrder) {
   for (const auto *arch : {"rdna1", "rdna2"}) {
     for (bool per_group : {false, true}) {
@@ -13495,6 +14320,7 @@ TEST(Pm4DispatchTest, InstructionFailureReclaimsWgpReservationsForOtherQueues) {
 }
 
 TEST(AqlDispatchTest, ForcedCloseCancelsWavesAndReclaimsLdsWithoutCompletion) {
+  using namespace rocjitsu::plugins::race_detector;
   for (std::string_view arch : {"cdna4", "rdna1", "cdna5"}) {
     SCOPED_TRACE(arch);
     const bool wgp = arch == "rdna1";
@@ -13504,7 +14330,16 @@ TEST(AqlDispatchTest, ForcedCloseCancelsWavesAndReclaimsLdsWithoutCompletion) {
     ASSERT_NO_FATAL_FAILURE(f.initialize(arch, 2, 10, /*lds_size_kb=*/60, 128));
     auto lifecycle = std::make_unique<CancellationLifecyclePlugin>();
     auto *observed = lifecycle.get();
+    auto race_plugin = std::make_unique<RaceDetectorPlugin>();
+    const auto *race = race_plugin.get();
+    std::vector<std::weak_ptr<WaveRaceState>> detectors;
+    observed->on_launch = [&](amdgpu::Wavefront &wave) {
+      const auto *state = static_cast<RaceWavefrontState *>(wave.plugin_state(race->slot_index()));
+      ASSERT_NE(state, nullptr);
+      detectors.emplace_back(state->race_state);
+    };
     auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    ASSERT_TRUE(group->add(std::move(race_plugin)));
     ASSERT_TRUE(group->add(std::move(lifecycle)));
     f.soc_ptr->set_plugin_group(group);
     const uint32_t code[] = {SOPP_S_NOP, clustered ? 0xBFB00000u : SOPP_S_ENDPGM};
@@ -13542,6 +14377,9 @@ TEST(AqlDispatchTest, ForcedCloseCancelsWavesAndReclaimsLdsWithoutCompletion) {
     EXPECT_EQ(observed->completed_workgroups, 0u);
     EXPECT_EQ(observed->completed_dispatches, 0u);
     EXPECT_EQ(completion_signal_value(f.mem(), 0x3000), 1);
+    ASSERT_EQ(detectors.size(), observed->launches);
+    for (const auto &detector : detectors)
+      EXPECT_TRUE(detector.expired());
     EXPECT_TRUE(f.cu(0)->is_idle());
     EXPECT_TRUE(f.cu(1)->is_idle());
     EXPECT_TRUE(f.cp()->cluster_lds_targets(1, 0, 3).empty());
@@ -13561,6 +14399,9 @@ TEST(AqlDispatchTest, ForcedCloseCancelsWavesAndReclaimsLdsWithoutCompletion) {
     EXPECT_EQ(observed->completed_workgroups, 2u);
     EXPECT_EQ(observed->completed_dispatches, 1u);
     EXPECT_EQ(observed->launches, observed->cancellations + observed->halts);
+    ASSERT_EQ(detectors.size(), observed->launches);
+    for (const auto &detector : detectors)
+      EXPECT_TRUE(detector.expired());
   }
 }
 
@@ -13614,6 +14455,7 @@ TEST(ClusterDispatchTest, RollbackCancellationWaitsForRuntimeWaveStateSnapshot) 
 
 TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) {
   using namespace rocjitsu::amdhsa;
+  using namespace rocjitsu::plugins::race_detector;
   for (uint32_t dispatch_threads : {1u, 2u}) {
     SCOPED_TRACE(dispatch_threads);
     VmFixture f;
@@ -13626,8 +14468,17 @@ TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) 
     ASSERT_TRUE(address_space);
     auto lifecycle = std::make_unique<CancellationLifecyclePlugin>();
     auto *observed = lifecycle.get();
+    auto race_plugin = std::make_unique<RaceDetectorPlugin>();
+    const auto *race = race_plugin.get();
+    std::vector<std::weak_ptr<WaveRaceState>> detectors;
     uint32_t invalidations = 0;
     observed->on_launch = [&](amdgpu::Wavefront &wave) {
+      const auto *state = static_cast<RaceWavefrontState *>(wave.plugin_state(race->slot_index()));
+      ASSERT_NE(state, nullptr);
+      if (observed->launches == 2) {
+        EXPECT_TRUE(detectors.front().expired());
+      }
+      detectors.emplace_back(state->race_state);
       EXPECT_EQ(wave.debug_read_sgpr(0), 0x12345678u);
       if (invalidations == 0) {
         ASSERT_TRUE(f.soc_ptr->gpu_vm().invalidate(address_space));
@@ -13635,6 +14486,7 @@ TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) 
       }
     };
     auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    ASSERT_TRUE(group->add(std::move(race_plugin)));
     ASSERT_TRUE(group->add(std::move(lifecycle)));
     f.soc_ptr->set_plugin_group(group);
     const uint32_t end = 0xBFB00000u;
@@ -13665,6 +14517,8 @@ TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) 
     queue.submit(packet);
     ASSERT_TRUE(f.engine->step());
     EXPECT_EQ(observed->cancellations, 1u);
+    ASSERT_EQ(detectors.size(), 1u);
+    EXPECT_TRUE(detectors.front().expired());
     // Retrying cleanup of the already-rolled-back workgroup cannot notify twice.
     for (uint32_t repeat = 0; repeat < 2; ++repeat) {
       for (uint32_t cu = 0; cu < 2; ++cu) {
@@ -13680,6 +14534,9 @@ TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) 
     EXPECT_EQ(observed->halts, 2u);
     EXPECT_EQ(observed->completed_workgroups, 2u);
     EXPECT_EQ(observed->completed_dispatches, 1u);
+    ASSERT_EQ(detectors.size(), 3u);
+    for (const auto &detector : detectors)
+      EXPECT_TRUE(detector.expired());
     EXPECT_EQ(completion_signal_value(f.mem(), 0x3000), 0);
     EXPECT_FALSE(f.cp()->queue_faulted_for_test(1, process_id));
     EXPECT_TRUE(f.cu(0)->is_idle());
@@ -13801,7 +14658,7 @@ TEST(Pm4DispatchTest, Gfx1030Rsrc2EnablesMemoryViolationsAtLaunch) {
       submission.buffers.push_back({ib, uint32_t(words.size())});
       submission.complete = [&](bool success) { completions.push_back(success); };
       ASSERT_TRUE(f.cp()->submit_pm4(71, 0, std::move(submission)));
-      ASSERT_NO_THROW(f.engine->run());
+      f.engine->run();
       EXPECT_EQ(f.mem()->read32(output), 1u | (uint32_t(enabled) << 20));
       EXPECT_EQ(completions, std::vector<bool>{!enabled});
       EXPECT_EQ(f.cp()->queue_faulted_for_test(71, 0), enabled);
@@ -13856,7 +14713,7 @@ TEST(Pm4DispatchTest, ScratchExhaustionFailsQueueWithoutCompletionOrSuccessorEff
     ++completions;
   };
   ASSERT_TRUE(fixture.cp()->submit_pm4(71, 0, std::move(submission)));
-  EXPECT_NO_THROW(fixture.engine->run());
+  fixture.engine->run();
   ASSERT_NE(observed->lease, nullptr);
   EXPECT_EQ(completions, 1u);
   EXPECT_TRUE(fixture.cp()->queue_faulted_for_test(71, 0));
@@ -14003,7 +14860,12 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
         ASSERT_TRUE(f.cp()->register_drm_queue(std::move(queue)));
         const bool gfx11 = std::string_view(arch) == "rdna3" || std::string_view(arch) == "rdna3_5";
         const uint32_t end_program = legacy ? 0xbf810000 : 0xbfb00000;
-        if (gfx11) {
+        if (legacy) {
+          // s_add_u32 s4, s0, s2; s_addc_u32 s5, s1, 0
+          // s_setreg_b32 hwreg(HW_REG_FLAT_SCR_LO/HI), s4/s5
+          const uint32_t prologue[] = {0x80040200, 0x82058001, 0xb984f814, 0xb985f815, end_program};
+          std::memcpy(code_backing.data(), prologue, sizeof(prologue));
+        } else if (gfx11) {
           // s_getreg_b32 s4, hwreg(HW_REG_STATUS, 29, 1)
           const uint32_t code_words[] = {0xb8840742, end_program};
           std::memcpy(code_backing.data(), code_words, sizeof(code_words));
@@ -14018,9 +14880,14 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
         packet(amdgpu::Pm4Opcode::SetShReg,
                {amdgpu::kPm4ComputeNumThreadX, wave_size * 2 + 2, 1, 1});
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmLo, uint32_t(code >> 8), 0});
-        packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1});
-        packet(amdgpu::Pm4Opcode::SetShReg,
-               {amdgpu::kPm4ComputeScratchLo, uint32_t(scratch >> 8), 0});
+        if (legacy) {
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1u | (2u << 1)});
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeUserData0, uint32_t(scratch), 0});
+        } else {
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1});
+          packet(amdgpu::Pm4Opcode::SetShReg,
+                 {amdgpu::kPm4ComputeScratchLo, uint32_t(scratch >> 8), 0});
+        }
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeTmpringSize, 3u | (units << 12)});
         packet(amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (wave_size == 32 ? 1u << 15 : 0)});
         std::memcpy(ib_backing.data(), words.data(), words.size() * 4);

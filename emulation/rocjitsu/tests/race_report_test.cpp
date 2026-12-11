@@ -5,6 +5,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/plugins/plugin_exports.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "util/result.h"
@@ -20,13 +21,14 @@
 #include <regex>
 #include <span>
 #include <sstream>
-#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
 using namespace rocjitsu::plugins::race_detector;
+using rocjitsu::InstructionSnapshot;
 using rocjitsu::amdgpu::WaitCounterType;
 namespace cdna4 = rocjitsu::cdna4;
 
@@ -233,19 +235,62 @@ TEST(RaceReportTraceTest, ContextCountsExecutionsBeforeCompactionAndKeepsGapsSep
   EXPECT_NE(odd_report.find("2 executions, through PC 0x118\n"), std::string::npos);
 }
 
-TEST(RaceReportConfigTest, ValidatesTraceContextAtConstruction) {
+TEST(RaceReportConfigTest, ValidatesTraceContextAtInitialization) {
   for (const char *config : {static_cast<const char *>(nullptr), "", "{}", R"({"trace_context":2})",
                              R"({"trace_context":3})", R"({"trace_context":256})"}) {
     SCOPED_TRACE(config ? config : "null");
-    EXPECT_NO_THROW({ RaceDetectorPlugin plugin(config); });
+    RaceDetectorPlugin plugin;
+    EXPECT_TRUE(plugin.initialize(config).succeeded());
   }
   for (const char *config :
        {"{", "[]", "null", R"({"trace_context":-1})", R"({"trace_context":0})",
         R"({"trace_context":1})", R"({"trace_context":257})", R"({"trace_context":1e30})",
         R"({"trace_context":2.5})", R"({"trace_context":true})", R"({"trace_context":"128"})"}) {
     SCOPED_TRACE(config);
-    EXPECT_THROW({ RaceDetectorPlugin plugin(config); }, std::invalid_argument);
+    RaceDetectorPlugin plugin;
+    util::StringDiagnostic diagnostic;
+    EXPECT_TRUE(plugin.initialize(config, diagnostic.emitter()).failed());
+    EXPECT_FALSE(diagnostic.message().empty());
   }
+}
+
+TEST(RaceReportConfigTest, FactoryRejectsInvalidConfiguration) {
+  struct RejectionCase {
+    const char *config;
+    const char *reason;
+  };
+  const RejectionCase cases[] = {
+      {"{", "configuration is not valid JSON"},
+      {"[]", "configuration must be an object"},
+      {R"({"trace_context":1})", "'trace_context' must be an integer between 2 and 256"},
+      {R"({"trace_context":257})", "'trace_context' must be an integer between 2 and 256"}};
+  for (const RejectionCase &test : cases) {
+    SCOPED_TRACE(test.config);
+    testing::internal::CaptureStderr();
+    std::unique_ptr<rocjitsu::ExecutionPlugin> plugin(
+        rocjitsu::create_plugin_instance<RaceDetectorPlugin>(test.config));
+    const std::string diagnostic = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(plugin, nullptr);
+    EXPECT_NE(diagnostic.find("create failed: Race plugin"), std::string::npos) << diagnostic;
+    EXPECT_NE(diagnostic.find(test.reason), std::string::npos) << diagnostic;
+    EXPECT_EQ(diagnostic.find("ROCJITSU RACE DETECTION SUMMARY"), std::string::npos) << diagnostic;
+    EXPECT_EQ(diagnostic.find("No races detected."), std::string::npos) << diagnostic;
+  }
+  testing::internal::CaptureStderr();
+  std::unique_ptr<rocjitsu::ExecutionPlugin> plugin(
+      rocjitsu::create_plugin_instance<RaceDetectorPlugin>(R"({"trace_context":2})"));
+  EXPECT_NE(plugin, nullptr);
+  plugin.reset();
+  const std::string summary = testing::internal::GetCapturedStderr();
+  EXPECT_NE(summary.find("ROCJITSU RACE DETECTION SUMMARY"), std::string::npos) << summary;
+  EXPECT_NE(summary.find("No races detected."), std::string::npos) << summary;
+}
+
+TEST(RaceReportConfigTest, DefaultConstructedPluginEmitsSummary) {
+  testing::internal::CaptureStderr();
+  { RaceDetectorPlugin plugin; }
+  const std::string summary = testing::internal::GetCapturedStderr();
+  EXPECT_NE(summary.find("No races detected."), std::string::npos) << summary;
 }
 
 TEST(RaceReportTraceTest, RepeatedPcWithDifferentBytesSelectsTheMatchingEncoding) {
@@ -352,10 +397,8 @@ TEST(RaceReportTraceDeathTest, AssertsReversedExecutionOrder) {
 }
 #endif
 
-TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletionStates) {
-  using Space = RaceViolation::Space;
+TEST(RaceReportDescriptionTest, DescribesLdsDirectionsAcrossCompletionStates) {
   const struct {
-    Space space;
     MemoryEventType event_type;
     bool write;
     int owner;
@@ -364,34 +407,26 @@ TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletio
     const char *hazard;
     const char *operation;
   } cases[] = {
-      {Space::VGPR, MemoryEventType::GLOBAL_TO_VGPR, false, 0, false, "VGPR v2", "RAW",
-       "load into VGPRs"},
-      {Space::VGPR, MemoryEventType::LDS_TO_VGPR, true, 0, false, "VGPR v2", "WAW",
-       "load into VGPRs"},
-      {Space::SGPR, MemoryEventType::GLOBAL_TO_SGPR, false, 0, false, "SGPR s2", "RAW",
-       "load into SGPRs"},
-      {Space::TTMP, MemoryEventType::GLOBAL_TO_TTMP, true, 0, false, "TTMP ttmp2", "WAW",
-       "load into TTMPs"},
-      {Space::LDS, MemoryEventType::VGPR_TO_LDS, false, 1, false, "LDS byte 2", "RAW",
+      {MemoryEventType::VGPR_TO_LDS, false, 1, false, "LDS byte 2", "RAW",
        "transfer from VGPRs into LDS"},
-      {Space::LDS, MemoryEventType::VGPR_TO_LDS, false, 1, true, "LDS byte 2", "RAW",
+      {MemoryEventType::VGPR_TO_LDS, false, 1, true, "LDS byte 2", "RAW",
        "transfer from VGPRs into LDS"},
-      {Space::LDS, MemoryEventType::LDS_TO_VGPR, true, 1, false, "LDS byte 2", "WAR",
+      {MemoryEventType::LDS_TO_VGPR, true, 1, false, "LDS byte 2", "WAR",
        "transfer from LDS into VGPRs"},
-      {Space::LDS, MemoryEventType::LDS_TO_VGPR, true, 1, true, "LDS byte 2", "WAR",
+      {MemoryEventType::LDS_TO_VGPR, true, 1, true, "LDS byte 2", "WAR",
        "transfer from LDS into VGPRs"},
-      {Space::LDS, MemoryEventType::LDS_TO_GLOBAL, true, 1, false, "LDS byte 2", "WAR",
+      {MemoryEventType::LDS_TO_GLOBAL, true, 1, false, "LDS byte 2", "WAR",
        "transfer from LDS into global memory"},
-      {Space::LDS, MemoryEventType::GLOBAL_TO_LDS, false, 0, false, "LDS byte 2", "RAW",
-       "load into LDS"},
-      {Space::LDS, MemoryEventType::GLOBAL_TO_LDS, false, 1, true, "LDS byte 2", "RAW",
-       "load into LDS"},
+      {MemoryEventType::GLOBAL_TO_LDS, false, 0, false, "LDS byte 2", "RAW", "load into LDS"},
+      {MemoryEventType::GLOBAL_TO_LDS, false, 1, true, "LDS byte 2", "RAW", "load into LDS"},
   };
   for (const auto &test : cases) {
     SCOPED_TRACE(test.operation);
-    RaceDetector detector(2, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+    RaceDetector detector(2, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+    IntervalSet footprint;
+    footprint.append(2, 3);
     const EventId event = detector.allocateEventId(
-        WaveId{test.owner}, testInstruction(0x100), test.event_type, {2}, 1, 0xf, {},
+        WaveId{test.owner}, testInstruction(0x100), test.event_type, std::move(footprint),
         CounterObligations(WaitCounterType::LGKMCNT, MemoryOrderClass::LDS), MemoryOrderClass::LDS);
     if (test.complete) {
       for (const auto obligation : detector.events().counterObligations(event)) {
@@ -399,13 +434,10 @@ TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletio
       }
       detector.markEventWaveComplete(event);
     }
-    const RaceViolation violation{
-        test.space, 2,
-        0,          test.space == Space::SGPR || test.space == Space::TTMP ? -1 : 3,
-        test.write, Dim3d(1, 2, 3),
-        event};
+    const RaceViolation violation{2, 0, 3, test.write, Dim3d(1, 2, 3), event};
     const std::string report =
-        formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4);
+        formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4)
+            .value();
     EXPECT_NE(report.find(test.resource), std::string::npos);
     EXPECT_NE(report.find(std::string("(") + test.hazard + ")"), std::string::npos);
     EXPECT_NE(report.find(std::string("Conflict: ") + test.operation + " at PC 0x100"),
@@ -434,19 +466,21 @@ TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletio
 }
 
 TEST(RaceReportDescriptionTest, ReportsOnlyRemainingCounterObligationsAfterAPartialWait) {
-  RaceDetector detector(1, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+  RaceDetector detector(1, Dim3d(0), [](RaceViolation) {}, {}, 65536);
   const EventId event = detector.allocateEventId(
-      WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_VGPR, {2}, 1, 0xf, {},
+      WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_LDS, {},
       CounterObligations(WaitCounterType::LOADCNT, MemoryOrderClass::UNORDERED,
                          WaitCounterType::DSCNT),
       MemoryOrderClass::UNORDERED);
-  const RaceViolation violation{RaceViolation::Space::VGPR, 2, 0, 0, false, Dim3d(0), event};
+  const RaceViolation violation{2, 0, 0, false, Dim3d(0), event};
   EXPECT_NE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna4)
+                .value()
                 .find("pending counters: loadcnt, dscnt."),
             std::string::npos);
   EXPECT_FALSE(detector.satisfyEventWaitCounter(event, WaitCounterType::DSCNT));
   const std::string report =
-      formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna4);
+      formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna4)
+          .value();
   EXPECT_NE(report.find("pending counters: loadcnt."), std::string::npos);
   EXPECT_EQ(report.find("dscnt"), std::string::npos);
 }
@@ -475,36 +509,39 @@ TEST(RaceReportDescriptionTest, ArchitecturalCounterNamesPreservePendingSubsetCh
   };
   for (const auto &test : cases) {
     SCOPED_TRACE(test.both);
-    RaceDetector detector(1, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+    RaceDetector detector(1, Dim3d(0), [](RaceViolation) {}, {}, 65536);
     const EventId event = detector.allocateEventId(
-        WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_VGPR, {2}, 1, 0xf, {},
+        WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_LDS, {},
         CounterObligations(test.first, MemoryOrderClass::UNORDERED, test.second),
         MemoryOrderClass::UNORDERED);
-    const RaceViolation violation{RaceViolation::Space::VGPR, 2, 0, 0, false, Dim3d(0), event};
+    const RaceViolation violation{2, 0, 0, false, Dim3d(0), event};
     const std::string prefix =
-        "Race on VGPR v2 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).\n"
+        "Race on LDS byte 2 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).\n"
         "  Current access: read at PC 0x200.\n"
-        "  Conflict: load into VGPRs at PC 0x100, wave 0.\n"
+        "  Conflict: load into LDS at PC 0x100, wave 0.\n"
         "  Completion for wave 0 is not guaranteed; pending counters: ";
-    EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, test.arch),
+    EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, test.arch).value(),
               prefix + test.both + ".\n");
     EXPECT_FALSE(detector.satisfyEventWaitCounter(event, test.first));
-    EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, test.arch),
+    EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, test.arch).value(),
               prefix + test.remaining + ".\n");
   }
 }
 
 TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
-  RaceDetector detector(2, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+  RaceDetector detector(2, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+  IntervalSet footprint;
+  footprint.append(16, 17);
   const EventId event = detector.allocateEventId(
-      WaveId{1}, testInstruction(0x100), MemoryEventType::LDS_TO_VGPR, {2}, 1, 0xf, {},
+      WaveId{1}, testInstruction(0x100), MemoryEventType::LDS_TO_VGPR, std::move(footprint),
       CounterObligations(WaitCounterType::LGKMCNT, MemoryOrderClass::LDS), MemoryOrderClass::LDS);
   for (const auto obligation : detector.events().counterObligations(event)) {
     detector.satisfyEventWaitCounter(event, obligation.wait_counter_type());
   }
   detector.markEventWaveComplete(event);
-  const RaceViolation violation{RaceViolation::Space::LDS, 16, 0, 3, true, Dim3d(1, 2, 3), event};
-  EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna3),
+  const RaceViolation violation{16, 0, 3, true, Dim3d(1, 2, 3), event};
+  EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna3)
+                .value(),
             "Race on LDS byte 16 [workgroup (1, 2, 3), wave 0, lane 3]: write-after-read (WAR).\n"
             "  Current access: write at PC 0x200.\n"
             "  Conflict: transfer from LDS into VGPRs at PC 0x100, wave 1.\n"
@@ -513,21 +550,25 @@ TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
 }
 
 TEST(RaceReportDescriptionTest, RejectsUnavailableAndRetiredConflicts) {
-  RaceDetector detector(1, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
-  RaceViolation violation{RaceViolation::Space::VGPR, 2, 0, 0, false, Dim3d(0), {}};
-  EXPECT_THROW(
-      formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4),
-      std::out_of_range);
+  RaceDetector detector(1, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+  RaceViolation violation{2, 0, 0, false, Dim3d(0), {}};
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4,
+                                    diagnostic.emitter())
+                  .failed());
+  EXPECT_EQ(diagnostic.message(), "race violation references an unavailable conflicting event");
   violation.conflictingEvent = detector.allocateEventId(
-      WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_VGPR, {2}, 1, 0xf, {},
+      WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_LDS, {},
       CounterObligations(WaitCounterType::VMCNT, MemoryOrderClass::VMEM), MemoryOrderClass::VMEM);
-  EXPECT_THROW(
-      formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Invalid),
-      std::invalid_argument);
+  EXPECT_TRUE(formatRaceDescription(violation, detector.events(), 0x200,
+                                    rocjitsu::IsaFamily::Invalid, diagnostic.emitter())
+                  .failed());
+  EXPECT_EQ(diagnostic.message(), "race report has an unsupported architecture");
   detector.retireEvent(violation.conflictingEvent);
-  EXPECT_THROW(
-      formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4),
-      std::logic_error);
+  EXPECT_TRUE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4,
+                                    diagnostic.emitter())
+                  .failed());
+  EXPECT_EQ(diagnostic.message(), "race violation references a retired memory event");
 }
 
 static_assert(sizeof(InstructionSnapshot) == 32);

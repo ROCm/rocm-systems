@@ -2,15 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vmm/vfu/vfio_target_grants.h"
+#include "rocjitsu/vm/amdgpu/device_cache_line.h"
 
 #include "rocjitsu/vmm/vfu/vfio_device_host.h"
+
+#include "util/shared_memory.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
-#include <cstring>
+#include <cstddef>
+#include <cstdint>
 #include <fcntl.h>
 #include <limits>
+#include <memory>
+#include <span>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -32,7 +38,7 @@ retain_peer_effects(std::shared_ptr<std::vector<amdgpu::VmTransferEffectGate::Pe
         if (held_effect) {
           for (const auto &weak_wake : wakes) {
             if (const auto wake = weak_wake.lock()) {
-              wake->notify();
+              wake->notify_if_waiting();
             }
           }
         }
@@ -49,18 +55,26 @@ VfioQuiesceWake::~VfioQuiesceWake() {
   }
 }
 
-void VfioQuiesceWake::notify() const noexcept {
-  if (fd_ < 0) {
+void VfioQuiesceWake::set_waiting(bool waiting) noexcept {
+  const std::lock_guard lock(mutex_);
+  waiting_ = waiting;
+}
+
+void VfioQuiesceWake::notify_if_waiting() noexcept {
+  // The producer drops its last gate permit before taking this lock. Either
+  // the ensuing drain check observes that drop, or the waiter is already armed.
+  const std::lock_guard lock(mutex_);
+  if (!waiting_ || fd_ < 0) {
     return;
   }
   const uint64_t one = 1;
-  (void)::write(fd_, &one, sizeof(one));
+  while (::write(fd_, &one, sizeof(one)) < 0 && errno == EINTR) {
+  }
 }
 
 VfioTargetGrants::VfioTargetGrants(std::size_t host_count)
     : hosts_(host_count, nullptr), wakes_(host_count), gpu_ids_(host_count, 0),
-      quiescing_(host_count, false), failed_peer_range_records_(host_count, false),
-      admission_lifetime_(std::make_shared<AdmissionLifetime>()) {
+      quiescing_(host_count, false), admission_lifetime_(std::make_shared<AdmissionLifetime>()) {
   admission_lifetime_->owner = this;
 }
 
@@ -160,14 +174,8 @@ std::optional<uint64_t> VfioTargetGrants::register_standard_map(uint32_t request
       return std::nullopt;
     }
     if (!requester_host->can_route_peer(gpu_ids_[owner->function])) {
-      try {
-        remember_peer_range_locked({requester, session->generation()}, region.guest_phys,
-                                   region.length);
-      } catch (...) {
-        // The protocol cannot reject DMA_MAP. Deny all copies for this host
-        // until its session retires if a rejected peer interval cannot be kept.
-        failed_peer_range_records_[requester] = true;
-      }
+      remember_peer_range_locked({requester, session->generation()}, region.guest_phys,
+                                 region.length);
       return std::nullopt;
     }
     if (next_standard_map_id_ == UINT64_MAX) {
@@ -369,23 +377,15 @@ std::optional<uint64_t> VfioTargetGrants::register_map(uint32_t requester, const
                     .requester_session = requester_session,
                     .owner_session = owner_session,
                     .effect_gate = std::make_shared<amdgpu::VmTransferEffectGate>()};
-  const auto [entry, inserted] = grants_.emplace(key, grant);
+  const bool inserted = grants_.emplace(key, grant).second;
   if (!inserted) {
     return std::nullopt;
   }
-  try {
-    // Allocate the new node before changing any retained tombstones. If that
-    // allocation fails, an old peer range must not fall through to guest RAM.
-    remember_peer_range_locked(session, map.iova, map.size);
-    if (highest != highest_map_ids_.end()) {
-      highest->second = map.map_id;
-    } else {
-      highest_map_ids_.emplace(session, map.map_id);
-    }
-  } catch (...) {
-    grants_.erase(entry);
-    failed_peer_range_records_[requester] = true;
-    throw;
+  remember_peer_range_locked(session, map.iova, map.size);
+  if (highest != highest_map_ids_.end()) {
+    highest->second = map.map_id;
+  } else {
+    highest_map_ids_.emplace(session, map.map_id);
   }
   return requester_generation;
 }
@@ -422,7 +422,6 @@ void VfioTargetGrants::revoke_session(uint32_t ordinal, uint64_t generation) {
     }
     highest_map_ids_.erase({ordinal, generation});
     known_peer_ranges_.erase({ordinal, generation});
-    failed_peer_range_records_[ordinal] = false;
   }
   for (;;) {
     std::shared_ptr<amdgpu::VmTransferEffectGate> gate;
@@ -485,10 +484,10 @@ VfioTargetGrants::retain_effect(std::optional<amdgpu::VmTransferEffectGate::Perm
       [retained = std::move(retained), requester_wake, owner_wake]() mutable {
         retained.reset();
         if (const auto wake = requester_wake.lock()) {
-          wake->notify();
+          wake->notify_if_waiting();
         }
         if (const auto wake = owner_wake.lock()) {
-          wake->notify();
+          wake->notify_if_waiting();
         }
       });
 }
@@ -503,10 +502,6 @@ VfioTargetGrants::PeerPreparation VfioTargetGrants::prepare_peer(uint32_t reques
             .snapshot = {}};
   }
   const std::lock_guard lock(mutex_);
-  if (requester < failed_peer_range_records_.size() && failed_peer_range_records_[requester]) {
-    return {
-        .kind = PeerKind::Rejected, .outcome = simdojo::DmaAccessOutcome::Faulted, .snapshot = {}};
-  }
   auto it = grants_.lower_bound({requester, iova});
   if (it != grants_.begin()) {
     const auto prior = std::prev(it);
@@ -610,7 +605,7 @@ amdgpu::MemoryIngressAdmission VfioTargetGrants::admit_peer(const PeerSnapshot &
       // grant as before rather than treating unrelated zero IDs as aliases.
       selected.push_back({snapshot.requester_ordinal, &grant});
     } else {
-      constexpr uint64_t kLineSize = CanonicalLineFreshness::kLineSize;
+      constexpr uint64_t kLineSize = amdgpu::kDeviceCacheLineBytes;
       const uint64_t first_line = snapshot.backing_offset & ~(kLineSize - 1);
       const uint64_t last_line_byte =
           (snapshot.backing_offset + snapshot.length - 1) | (kLineSize - 1);
@@ -696,9 +691,6 @@ VfioTargetGrants::PrepareResult VfioTargetGrants::prepare(uint32_t requester,
   std::vector<Candidate> candidates;
   {
     const std::lock_guard lock(mutex_);
-    if (requester < failed_peer_range_records_.size() && failed_peer_range_records_[requester]) {
-      return {.outcome = simdojo::DmaAccessOutcome::Faulted, .segments = {}};
-    }
     const SessionKey session{requester, requester_generation};
     uint64_t uncovered_begin = iova;
     auto it = grants_.lower_bound({requester, iova});
@@ -767,12 +759,72 @@ VfioTargetGrants::PrepareResult VfioTargetGrants::prepare(uint32_t requester,
   return result;
 }
 
+namespace {
+
+/// @brief A peer's granted BAR bytes, reached only through util/shared_memory.h.
+/// @details simdojo::RetainedMemoryRange::from_mapping() would copy these with
+/// memmove, which is a plain access to bytes the owning device and its guest
+/// reach atomically, and may store a byte twice.
+class PeerBarRange final : public simdojo::BackingRangeAccess {
+public:
+  PeerBarRange(std::shared_ptr<std::byte> first_byte, uint64_t backing_id, uint64_t base_offset,
+               std::size_t extent) noexcept
+      : first_byte_(std::move(first_byte)), backing_id_(backing_id), base_offset_(base_offset),
+        extent_(extent) {}
+
+  [[nodiscard]] uint64_t base_offset() const noexcept override { return base_offset_; }
+  [[nodiscard]] std::size_t extent() const noexcept override { return extent_; }
+  [[nodiscard]] uint64_t backing_id() const noexcept override { return backing_id_; }
+
+  [[nodiscard]] bool read(uint64_t backing_offset, std::span<std::byte> result) noexcept override {
+    if (!contains(backing_offset, result.size())) {
+      return false;
+    }
+    util::load_once(result.data(), first_byte_.get() + (backing_offset - base_offset_),
+                    result.size());
+    return true;
+  }
+
+  [[nodiscard]] bool write(uint64_t backing_offset,
+                           std::span<const std::byte> bytes) noexcept override {
+    if (!contains(backing_offset, bytes.size())) {
+      return false;
+    }
+    util::store_once(first_byte_.get() + (backing_offset - base_offset_), bytes.data(),
+                     bytes.size());
+    return true;
+  }
+
+private:
+  [[nodiscard]] bool contains(uint64_t backing_offset, std::size_t length) const noexcept {
+    return backing_offset >= base_offset_ && backing_offset - base_offset_ <= extent_ &&
+           length <= extent_ - (backing_offset - base_offset_);
+  }
+
+  std::shared_ptr<std::byte> first_byte_;
+  uint64_t backing_id_;
+  uint64_t base_offset_;
+  std::size_t extent_;
+};
+
+} // namespace
+
+amdgpu::GpuBackingRange VfioTargetGrants::PeerSnapshot::retain_backing_range() const noexcept {
+  if (mapped_bytes == nullptr) {
+    return {owner_gpu_id, {}};
+  }
+  return {owner_gpu_id,
+          simdojo::RetainedMemoryRange(
+              std::make_shared<PeerBarRange>(mapped_bytes, backing_id, backing_offset, length),
+              backing_offset, length)};
+}
+
 void VfioTargetGrants::PreparedSegment::copy(std::span<std::byte> bytes, bool to_guest) const {
   assert(bytes.size() == length && mapped_bytes != nullptr && owner_lease);
   if (to_guest) {
-    std::memmove(mapped_bytes.get(), bytes.data(), length);
+    util::store_once(mapped_bytes.get(), bytes.data(), length);
   } else {
-    std::memmove(bytes.data(), mapped_bytes.get(), length);
+    util::load_once(bytes.data(), mapped_bytes.get(), length);
   }
 }
 

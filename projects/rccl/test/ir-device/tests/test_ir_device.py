@@ -27,6 +27,19 @@ import subprocess
 
 import pytest
 
+_C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+
+
+def _disassemble(paths, bitcode):
+    """Textual IR of `bitcode`, from llvm-dis."""
+    return subprocess.run([os.path.join(paths.LLVM_BIN, "llvm-dis"), bitcode, "-o", "-"],
+                          stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
+
+
+def _exported(ir):
+    """Names of the definitions in textual IR that are neither internal nor private."""
+    return set(re.findall(r"^define (?!internal |private )[^@\n]*@(\w+)\(", ir, re.M))
+
 
 @pytest.mark.ir_device
 @pytest.mark.peer_pointer
@@ -35,6 +48,17 @@ def test_get_peer_pointer_team(run_gtest, summarize_gtest):
     proc, log = run_gtest("IRDeviceTest.A_GetPeerPointerTeam",
                           "ir_peer_pointer.log")
     summarize_gtest(proc, log, "ncclGetPeerPointerTeam")
+
+
+@pytest.mark.ir_device
+@pytest.mark.lsa_barrier
+@pytest.mark.gin_barrier
+@pytest.mark.composite_barrier
+def test_session_size_getters(run_gtest, summarize_gtest):
+    """[A2] ncclLsaBarrierSession_C_size and its GIN/composite peers return the
+    session struct sizes the consumer compiles against."""
+    proc, log = run_gtest("IRDeviceTest.A2_SessionSizeGetters", "ir_session_size.log")
+    summarize_gtest(proc, log, "session size getters")
 
 
 @pytest.mark.ir_device
@@ -60,7 +84,8 @@ def test_coop_sync(run_gtest, summarize_gtest):
 @pytest.mark.ir_device
 @pytest.mark.lsa_barrier
 def test_lsa_barrier_session(run_gtest, summarize_gtest):
-    """[B7] ncclLsaBarrierSession structural check (+ runtime cases skipped)."""
+    """[B7] ncclLsaBarrierSession structural check, Init/Sync/Destroy on a
+    one-rank stand-in communicator (+ multi-rank runtime cases skipped)."""
     proc, log = run_gtest("IRDeviceTest.B7*", "ir_lsa_barrier.log")
     summarize_gtest(proc, log, "ncclLsaBarrierSession")
 
@@ -69,11 +94,12 @@ def test_lsa_barrier_session(run_gtest, summarize_gtest):
 @pytest.mark.gin_barrier
 @pytest.mark.composite_barrier
 def test_bucket_c_symbols_linkable(run_gtest, summarize_gtest):
-    """[C0] All four bucket-C thunks resolve/export from librccl_device.bc.
+    """[C0] All seven bucket-C thunks resolve/export from librccl_device.bc.
 
-    Takes the device address of ncclGinBarrierSession{Init,Sync} and
-    ncclBarrierSession{Init,Sync}; a missing/renamed/internalized export
-    fails the device link or yields a null address. No live resources needed.
+    Takes the device address of ncclGinBarrierSession{Init,InitAllContexts,
+    Sync,Destroy} and ncclBarrierSession{Init,Sync,Destroy}; a
+    missing/renamed/internalized export fails the device link or yields a
+    null address. No live resources needed.
     """
     proc, log = run_gtest("IRDeviceTest.C0_BucketCSymbolsLinkable",
                           "ir_bucket_c_symbols.log")
@@ -94,6 +120,62 @@ def test_composite_barrier_session(run_gtest, summarize_gtest):
     """[C2] composite ncclBarrierSession structural check (+ runtime skipped)."""
     proc, log = run_gtest("IRDeviceTest.C2*", "ir_composite_barrier.log")
     summarize_gtest(proc, log, "ncclBarrierSession")
+
+
+@pytest.mark.ir_device
+@pytest.mark.lsa_barrier
+@pytest.mark.gin_barrier
+@pytest.mark.composite_barrier
+def test_barrier_session_exports(ir_bitcode, paths):
+    """[B7/C] librccl_device.bc exports every barrier-session thunk the wrapper declares.
+
+    A thunk reaches consumers only through NCCL_IR_EXPORT: without it the
+    bitcode build internalizes the definition, and the consumer-side
+    declaration has C++ linkage. The names, session size getters included,
+    are read from nccl_device_wrapper.h, so an entry point a sync adds is
+    covered too, and every one nccl_device_wrapper__impl.h defines must be
+    declared there. They are checked against the non-internal definitions
+    llvm-dis finds in the Makefile-built bitcode and against the public-API
+    lists in bindings/ir/CMakeLists.txt (-DNCCL_EMIT_LLVM_IR=ON) and
+    bindings/ir/Makefile.
+    """
+    ir_dir = os.path.join(paths.RCCL_DIR, "bindings", "ir")
+    session_api = re.compile(r"\b(nccl\w*BarrierSession(?:Init|Arrive|Wait|Sync|Destroy|_C_size)\w*)\s*\(")
+
+    def session_names(source):
+        with open(os.path.join(ir_dir, source)) as fh:
+            return set(session_api.findall(_C_COMMENT.sub("", fh.read())))
+
+    declared = session_names("nccl_device_wrapper.h")
+    assert {"ncclLsaBarrierSessionInit", "ncclBarrierSessionSync", "ncclLsaBarrierSession_C_size"} <= declared, (
+        f"could not read the barrier-session declarations: {sorted(declared)}")
+    # A definition without a declaration is never exported, and the checks below start from the declarations.
+    undeclared = session_names("nccl_device_wrapper__impl.h") - declared
+    assert not undeclared, (
+        f"defined in nccl_device_wrapper__impl.h but not declared in nccl_device_wrapper.h: {sorted(undeclared)}")
+
+    exported = _exported(_disassemble(paths, ir_bitcode))
+
+    with open(os.path.join(ir_dir, "CMakeLists.txt")) as fh:
+        public_api = re.search(r"^set\(RCCL_DEVICE_BC_PUBLIC_API\b(.*?)\)", fh.read(), re.M | re.S)
+    assert public_api, "could not read set(RCCL_DEVICE_BC_PUBLIC_API ...) in bindings/ir/CMakeLists.txt"
+    listed = set(re.sub(r"#[^\n]*", "", public_api.group(1)).split())
+
+    # NCCL_IR_EXPORT's `retain` keeps a thunk in the Makefile-built bitcode whether or not
+    # its name is in RCCL_DEVICE_BC_PUBLIC_API, so the bitcode check cannot catch a name
+    # missing from the Makefile's list. Read the list itself.
+    with open(os.path.join(ir_dir, "Makefile")) as fh:
+        make_api = re.search(r"^RCCL_DEVICE_BC_PUBLIC_API\s*:=(.*)$",
+                             fh.read().replace("\\\n", " "), re.M)
+    assert make_api, "could not read RCCL_DEVICE_BC_PUBLIC_API := ... in bindings/ir/Makefile"
+    make_listed = set(re.findall(r"\bnccl\w*", make_api.group(1)))
+
+    problems = [f"{where}: missing {', '.join(sorted(declared - have))}"
+                for where, have in ((f"exported from {ir_bitcode}", exported),
+                                    ("bindings/ir/CMakeLists.txt public API", listed),
+                                    ("bindings/ir/Makefile public API", make_listed))
+                if declared - have]
+    assert not problems, "barrier-session thunks: " + "; ".join(problems)
 
 
 @pytest.mark.ir_device
@@ -125,9 +207,7 @@ def test_reduce_copy_typed_exports(ir_bitcode, paths):
         f"could not read the ReduceCopy op/type matrix: ops={ops} types={types}")
     expected = {f"{op}_{t}" for kind, op in ops for t in types[kind]}
 
-    ir = subprocess.run([os.path.join(paths.LLVM_BIN, "llvm-dis"), ir_bitcode, "-o", "-"],
-                        stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
-    exported = set(re.findall(r"^define (?!internal |private )[^@\n]*@(\w+)\(", ir, re.M))
+    exported = _exported(_disassemble(paths, ir_bitcode))
     thunk = re.compile(r"(?:%s)_[A-Z][A-Z0-9]*$" % "|".join(op for _, op in ops))
     problems = []
 
@@ -225,3 +305,109 @@ def test_composite_barrier_session_functional_mpi(run_gin_mpi_gtest, summarize_g
         "ir_composite_barrier_mpi.log",
     )
     summarize_gtest(proc, log, "composite barrier functional (2-rank)")
+
+
+# Every device-API helper that does a system-scope 128-bit access. librccl_device.bc covers only
+# the GIN proxy descriptor store: the LL all-to-all, flow LL/LL128 and hip_compat helpers are not in
+# its public API. One kernel per helper, so the check can name the helper that regressed.
+_B128_PROBE_SRC = r"""
+#include "nccl.h"
+#include "nccl_device.h"
+// nccl_device.h pulls the flow helpers in only under __CUDACC_EXTENDED_LAMBDA__; they stand alone.
+#include "nccl_device/impl/flow__ll_funcs.h"
+#include "nccl_device/impl/flow__ll128_funcs.h"
+extern "C" __global__ void compat_store(void* p, uint32_t a) { nccl_st_volatile_v4_u32(p, a, a + 1, a + 2, a + 3); }
+extern "C" __global__ void compat_load(const void* p, uint32_t* o) {
+  uint32_t a, b, c, d;
+  nccl_ld_volatile_v4_u32(p, a, b, c, d);
+  o[0] = a ^ b ^ c ^ d;
+}
+extern "C" __global__ void lla2a_store(uint32_t* p, uint32_t a) { amdLLA2aStoreLine(p, a, a + 1, a + 2, a + 3); }
+extern "C" __global__ void lla2a_load(const uint32_t* p, uint32_t* o) {
+  uint32_t a, b, c, d;
+  amdLLA2aLoadLine(p, a, b, c, d);
+  o[0] = a ^ b ^ c ^ d;
+}
+extern "C" __global__ void flow_ll_store(ncclLLFifoLine* p, uint64_t d, uint32_t f) { ncclFlowLLStore(p, d, f); }
+extern "C" __global__ void flow_ll_load(ncclLLFifoLine* p, uint32_t f, uint32_t* abortFlag, uint64_t* o) {
+  o[0] = ncclFlowLLLoad(p, f, abortFlag);
+}
+extern "C" __global__ void flow_ll128_store(uint64_t* p, uint64_t lo, uint64_t hi) { ncclFlowLL128Store128(p, lo, hi); }
+extern "C" __global__ void flow_ll128_load(const uint64_t* p, uint64_t* o) {
+  uint64_t lo, hi;
+  ncclFlowLL128Load128(p, lo, hi);
+  o[0] = lo ^ hi;
+}
+"""
+
+_PROBE_KERNELS = ("compat_store", "compat_load", "lla2a_store", "lla2a_load",
+                  "flow_ll_store", "flow_ll_load", "flow_ll128_store", "flow_ll128_load")
+# Kernels whose helper takes its 128-bit system-scope path on each arch: hip_compat only on
+# gfx942/gfx950, and the flow LL FIFO only on gfx1250 (RCCL_LL_FIFO_SYS_SCOPE).
+_PROBE_B128_KERNELS = {
+    "gfx942": set(_PROBE_KERNELS) - {"flow_ll_store", "flow_ll_load"},
+    "gfx950": set(_PROBE_KERNELS) - {"flow_ll_store", "flow_ll_load"},
+    "gfx1250": set(_PROBE_KERNELS) - {"compat_store", "compat_load"},
+}
+
+_LEGACY_B128 = r"@llvm\.amdgcn\.global\.(?:store|load)\.b128\b"
+
+
+def _has_av_b128(paths, arch):
+    """True if the compiler offers __builtin_amdgcn_av_{store,load}_b128 for `arch`; False if not, or if
+    it cannot target `arch` at all."""
+    proc = subprocess.run(
+        [paths.AMDCLANGPP, "-x", "hip", "--cuda-device-only", f"--offload-arch={arch}", "-E", "-"],
+        input="#if __has_builtin(__builtin_amdgcn_av_store_b128) && __has_builtin(__builtin_amdgcn_av_load_b128)\n"
+        "RCCL_AV_B128_AVAILABLE\n#endif\n",
+        capture_output=True, text=True,
+    )
+    return proc.returncode == 0 and "RCCL_AV_B128_AVAILABLE" in proc.stdout
+
+
+def _kernel_bodies(ir):
+    """Map each `define` in textual IR to its body."""
+    return {m.group(1): m.group(2) for m in re.finditer(r"^define [^\n]*@(\w+)\([^\n]*\{\n(.*?)^\}", ir, re.S | re.M)}
+
+
+@pytest.mark.ir_device
+def test_b128_accesses_use_upstream_builtins(ir_bitcode, paths, tmp_path):
+    """The device API's 128-bit system-scope accesses use __builtin_amdgcn_av_{store,load}_b128
+    when the compiler has them. The AMD-only llvm.amdgcn.global.{store,load}.b128 they replace
+    abort upstream-LLVM consumers such as Triton, while AMD's LLVM lowers both to the same
+    instructions, so only the IR can tell them apart. Checks librccl_device.bc (the GIN proxy
+    descriptor store) and a probe of the LL all-to-all, flow LL/LL128 and hip_compat helpers, which
+    the bitcode does not contain. The probe is also compiled for gfx1250, where the flow LL FIFO
+    takes its 128-bit path, when the compiler can target it.
+    """
+    if paths.ARCH not in _PROBE_B128_KERNELS:
+        # RCCL_HAVE_AV_B128_BUILTINS (rccl_ptr.h) covers only these arches; others keep the 64-bit fallback.
+        pytest.skip(f"the device API has no 128-bit system-scope path on {paths.ARCH}")
+    if not _has_av_b128(paths, paths.ARCH):
+        pytest.skip(f"compiler lacks __builtin_amdgcn_av_{{store,load}}_b128 for {paths.ARCH}")
+
+    bitcode_ir = _disassemble(paths, ir_bitcode)
+    legacy = sorted(set(re.findall(_LEGACY_B128, bitcode_ir)))
+    assert not legacy, f"{ir_bitcode} still calls the AMD-only {legacy}; use RCCL_STORE_B128_SYS / RCCL_LOAD_B128_SYS"
+    # Not vacuous: the GIN barrier's proxy descriptor writes are 128-bit stores.
+    assert re.search(r"@llvm\.amdgcn\.av\.store\.b128", bitcode_ir), f"no 128-bit system-scope store in {ir_bitcode}"
+
+    src = tmp_path / "b128_probe.hip"
+    src.write_text(_B128_PROBE_SRC)
+    archs = [paths.ARCH] + (["gfx1250"] if paths.ARCH != "gfx1250" and _has_av_b128(paths, "gfx1250") else [])
+    for arch in archs:
+        probe = subprocess.run(
+            [paths.AMDCLANGPP, "-x", "hip", "--cuda-device-only", f"--offload-arch={arch}", "-O3",
+             "-D__HIP_PLATFORM_AMD__=1", "-DNCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1",
+             f"-I{paths.HIPIFY_INC}", f"-I{os.path.join(paths.HIPIFY_INC, 'nccl_device')}", f"-I{paths.GENERATED_INC}",
+             "-emit-llvm", "-S", "-o", "-", str(src)],
+            capture_output=True, text=True,
+        )
+        assert probe.returncode == 0, f"compiling the b128 probe for {arch} failed:\n{probe.stderr[-2000:]}"
+        bodies = _kernel_bodies(probe.stdout)
+        assert set(_PROBE_KERNELS) <= set(bodies), f"{arch}: probe kernels missing from IR: {set(_PROBE_KERNELS) - set(bodies)}"
+        legacy = {k for k in _PROBE_KERNELS if re.search(_LEGACY_B128, bodies[k])}
+        assert not legacy, f"{arch}: these helpers still call the AMD-only global b128 builtins: {sorted(legacy)}"
+        # Not vacuous: every helper with a 128-bit path on this arch must reach the av intrinsic.
+        missing = {k for k in _PROBE_B128_KERNELS.get(arch, ()) if not re.search(r"@llvm\.amdgcn\.av\.(?:store|load)\.b128", bodies[k])}
+        assert not missing, f"{arch}: no av b128 access in {sorted(missing)}"

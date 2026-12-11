@@ -25,14 +25,14 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/soc.h"
 
 #include "rocjitsu/isa/register_set.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
@@ -767,6 +767,7 @@ struct PluginFixture {
                std::to_string(i) + R"(","latency":1,"weight":10})";
     }
     std::string json = std::format(R"({{
+      "config_version": 1,
       "max_ticks":10000,"num_threads":1,"exec_mode":"functional",
       "async_helper_threads":{},
       "vm":{{"arch":"{}","gpu":{{"device":{{"wave_front_size":{},

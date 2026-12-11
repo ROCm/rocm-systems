@@ -11,7 +11,6 @@
 #include <type_traits>
 
 namespace {
-
 // Compare SIMD against inherited scalar arithmetic using deterministic raw inputs.
 // Selected goldens separately pin the intermediate precision and half rounding.
 template <int Lanes, int Half, typename Call> void check(Call call) {
@@ -20,9 +19,7 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
   std::minstd_rand random;
   uint32_t a[Lanes], b[Lanes], c[Lanes], expected[Lanes], actual[Lanes];
   const uint32_t *ap = a, *bp = b, *cp = c;
-  const uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE,
-                                RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                                RJ_ARITH_SEMANTICS_COMPATIBILITY};
+  const uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT};
   for (int batch = 0; batch < 8; ++batch) {
     for (int lane = 0; lane < Lanes; ++lane) {
       a[lane] = uint32_t(random()) << 1;
@@ -55,8 +52,8 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
             expected[lane] = c[lane];
           }
           uint32_t *out = expected;
-          ASSERT_EQ(call(flags | RJ_ARITH_SEMANTICS_COMPATIBILITY, Mask(-1), mode, &out, &ap, &bp,
-                         &cp, nullptr),
+          ASSERT_EQ(call(flags | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(-1), mode, &out,
+                         &ap, &bp, &cp, nullptr),
                     RJ_ARITH_SUCCESS);
           if (!fp && !mode) {
             if constexpr (Half < 0) {
@@ -80,8 +77,8 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
               out = actual;
               const uint32_t *alias = actual;
               uint32_t status = 0x12345678U;
-              ASSERT_EQ(call(flags | cpu | semantics[batch % 3], exec_mask, mode, &out, &ap, &bp,
-                             &alias, &status),
+              ASSERT_EQ(call(flags | cpu | semantics[batch % std::size(semantics)], exec_mask, mode,
+                             &out, &ap, &bp, &alias, &status),
                         RJ_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x12345678U);
               for (int lane = 0; lane < Lanes; ++lane) {
@@ -100,12 +97,12 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
     c[0] = 0x03e1;
     uint32_t *out = actual;
     const uint32_t mode = RJ_ARITH_MIX_F16_A | RJ_ARITH_MIX_F16_B | RJ_ARITH_MIX_F16_C;
-    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_COMPATIBILITY, Mask(1), mode, &out, &ap, &bp, &cp, nullptr),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1), mode, &out, &ap, &bp, &cp, nullptr),
+        RJ_ARITH_SUCCESS);
     EXPECT_EQ((actual[0] >> (Half * 16)) & 0xffffU, 0xe5a2U);
   }
 }
-
 } // namespace
 
 // FP32 output ignores guest rounding while retaining source selection and modifiers.
@@ -120,4 +117,190 @@ TEST(MixedMad, Half) {
   check<64, 0>(rj_arith_v_mad_mixlo_f16_w64);
   check<32, 1>(rj_arith_v_mad_mixhi_f16_w32);
   check<64, 1>(rj_arith_v_mad_mixhi_f16_w64);
+}
+
+TEST(MixedMad, Gfx950ExactAndContracts) {
+  const auto cpus = rocjitsu::arith::test::supported_cpu_levels();
+  auto check_half = [&]<int Lanes, int Half>(auto call) {
+    using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
+    uint32_t a[Lanes]{}, b[Lanes]{}, c[Lanes]{}, d[Lanes]{};
+    const uint32_t *ap = a, *bp = b, *cp = c;
+    uint32_t *dp = d;
+    // Direct single-round mixed FMA gives 0xe5a1 on MI350X while preserving the unselected half.
+    a[0] = 0x4782U;
+    b[0] = 0xda00U;
+    c[0] = 0x03e1U;
+    const uint32_t mode = RJ_ARITH_MIX_F16_A | RJ_ARITH_MIX_F16_B | RJ_ARITH_MIX_F16_C;
+    for (uint64_t cpu : cpus) {
+      for (uint64_t sem :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        a[0] = 0x4782U;
+        b[0] = 0xda00U;
+        c[0] = 0x03e1U;
+        d[0] = 0xa5a55a5aU;
+        uint32_t status = 0x12345678U;
+        ASSERT_EQ(
+            call(cpu | sem | RJ_ARITH_FP_IEEE_MODE, Mask(1), mode, &dp, &ap, &bp, &cp, &status),
+            RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x12345678U);
+        EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0xe5a1U);
+        EXPECT_EQ((d[0] >> ((1 - Half) * 16)) & 0xffffU,
+                  (0xa5a55a5aU >> ((1 - Half) * 16)) & 0xffffU);
+
+        // Split F16/F32 input denormals: flushing F16 inputs drops subnormal C=0x03e1 (-> 0xe5a2),
+        // while preserving F16 inputs with F32 input flush keeps C=0x03e1 (-> 0xe5a1).
+        ASSERT_EQ(call(cpu | sem | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16, Mask(1), mode, &dp, &ap,
+                       &bp, &cp, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x12345678U);
+        EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0xe5a2U);
+        ASSERT_EQ(call(cpu | sem | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                           RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
+                       Mask(1), mode, &dp, &ap, &bp, &cp, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x12345678U);
+        EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0xe5a1U);
+
+        // Asymmetric half output-only vs input-only flushing (0x0400 * 0x3800 + 0 = 0x0200):
+        a[0] = 0x0400U;
+        b[0] = 0x3800U;
+        c[0] = 0U;
+        ASSERT_EQ(call(cpu | sem | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                           RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                       Mask(1), mode, &dp, &ap, &bp, &cp, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0x0200U);
+        ASSERT_EQ(call(cpu | sem | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, Mask(1), mode, &dp, &ap, &bp,
+                       &cp, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0x0000U);
+
+        // Half outputs quiet sNaN payloads even when IEEE=0 (MI350X wave3c).
+        a[0] = 0x7c05U;
+        b[0] = 0x3c00U;
+        c[0] = 0U;
+        ASSERT_EQ(call(cpu | sem, Mask(1), mode, &dp, &ap, &bp, &cp, &status), RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x12345678U);
+        EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0x7e05U);
+      }
+      // Loose retains the fast FP32-intermediate SIMD path (0xe5a2).
+      a[0] = 0x4782U;
+      b[0] = 0xda00U;
+      c[0] = 0x03e1U;
+      d[0] = 0xa5a55a5aU;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_IEEE_MODE, Mask(1), mode, &dp,
+                     &ap, &bp, &cp, nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0xe5a2U);
+      // DPP flags, reserved semantics, and invalid F16 input-denorm encoding return INVALID_FLAGS
+      // without modifying outputs.
+      d[0] = 0xdeadbeefU;
+      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1), mode | (1ULL << 32),
+                     &dp, &ap, &bp, &cp, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(d[0], 0xdeadbeefU);
+      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1),
+                     mode | (1ULL << 32), &dp, &ap, &bp, &cp, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(d[0], 0xdeadbeefU);
+      EXPECT_EQ(call(cpu | (4ULL << 16), Mask(1), mode, &dp, &ap, &bp, &cp, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(d[0], 0xdeadbeefU);
+      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE |
+                         RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK,
+                     Mask(1), mode, &dp, &ap, &bp, &cp, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(d[0], 0xdeadbeefU);
+    }
+  };
+  check_half.template operator()<32, 0>(rj_arith_v_mad_mixlo_f16_w32_gfx950);
+  check_half.template operator()<64, 0>(rj_arith_v_mad_mixlo_f16_w64_gfx950);
+  check_half.template operator()<32, 1>(rj_arith_v_mad_mixhi_f16_w32_gfx950);
+  check_half.template operator()<64, 1>(rj_arith_v_mad_mixhi_f16_w64_gfx950);
+
+  // FP32 mixed FMA honors guest rounding, symmetric and asymmetric denormal flushing,
+  // bit_exact_strict_with_fp_status zero-TRAPSTS execution, and IEEE=1 sNaN quieting vs IEEE=0
+  // sNaN preservation (MI350X wave2_3f and wave3c captures).
+  for (uint64_t cpu : cpus) {
+    uint32_t a[64]{}, b[64]{}, c[64]{}, d[64]{};
+    const uint32_t *ap = a, *bp = b, *cp = c;
+    uint32_t *dp = d;
+    a[0] = 0x3f800000U;
+    b[0] = 0x3f800000U;
+    c[0] = 0x33800000U; // 2^-24 tie: RNE -> 1.0, RTP -> nextafter(1.0, +inf)
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                                                    RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_ROUND_UP,
+                                                1ULL, 0, &dp, &ap, &bp, &cp, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x3f800001U);
+
+    // MI350X wave2_3f row 2 (symmetric allow_all vs flush_all):
+    a[0] = 0x80000000U;
+    b[0] = 0xa526e039U;
+    c[0] = 0x0052cc02U;
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                                                    RJ_ARITH_FP_IEEE_MODE,
+                                                1ULL, 0, &dp, &ap, &bp, &cp, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x0052cc02U);
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx950(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE |
+                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                  1ULL, 0, &dp, &ap, &bp, &cp, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x00000000U);
+
+    // Asymmetric output-only (FP_DENORM_32=1) vs input-only (FP_DENORM_32=2) flushing on
+    // 0x00800000 * 0.5 + 0 = 0x00400000 across bit_exact_best_effort, bit_exact_strict, and
+    // bit_exact_strict_with_fp_status (MI350X wave3c).
+    a[0] = 0x00800000U;
+    b[0] = 0x3f000000U;
+    c[0] = 0U;
+    for (uint64_t sem :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      uint32_t status = 0xa5a55a5aU;
+      ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx950(cpu | sem | RJ_ARITH_FP_IEEE_MODE |
+                                                      RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                                  1ULL, 0, &dp, &ap, &bp, &cp, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(d[0], 0x00000000U);
+      EXPECT_EQ(status, 0xa5a55a5aU);
+
+      ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx950(cpu | sem | RJ_ARITH_FP_IEEE_MODE |
+                                                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                                                  1ULL, 0, &dp, &ap, &bp, &cp, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(d[0], 0x00400000U);
+      EXPECT_EQ(status, 0xa5a55a5aU);
+    }
+
+    // MI350X wave2_3f row 32 + wave3c: IEEE=1 quiets sNaN while IEEE=0 preserves sNaN, and mode 3
+    // leaves trapsts untouched.
+    a[0] = 0x7f800005U;
+    b[0] = 0x7f800000U;
+    c[0] = 0xbf2a33e3U;
+    uint32_t status = 0x77777777U;
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx950(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE,
+                  1ULL, 0, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7fc00005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                          1ULL, 0, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                          1U, 0, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0x77777777U);
+  }
 }

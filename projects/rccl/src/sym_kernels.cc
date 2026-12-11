@@ -18,6 +18,7 @@
 #if defined(__HIP_PLATFORM_AMD__)
 #include "tdm/tdmCopy.h" // TDM_TOOLCHAIN_AVAILABLE, for ncclSymkTmaAvailable()
 #endif
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cfloat>
@@ -73,14 +74,14 @@ constexpr ncclSymkKernelMask kernelMask_AR =
   1ull << ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST | 1ull << ncclSymkKernelId_AllReduce_Ring_Simple |
   1ull << ncclSymkKernelId_AllReduce_Tree_Simple | 1ull << ncclSymkKernelId_AllReduce_Ring_LL |
   1ull << ncclSymkKernelId_AllReduce_Tree_LL | 1ull << ncclSymkKernelId_AllReduce_Ring_LL128 |
-  1ull << ncclSymkKernelId_AllReduce_Tree_LL128;
+  1ull << ncclSymkKernelId_AllReduce_Tree_LL128 | 1ull << ncclSymkKernelId_AllReduce_HierLsaLDST;
 
 constexpr ncclSymkKernelMask kernelMask_RS =
   1ull << ncclSymkKernelId_ReduceScatter_LD | 1ull << ncclSymkKernelId_ReduceScatter_LDMC |
   1ull << ncclSymkKernelId_ReduceScatter_TmaLD | 1ull << ncclSymkKernelId_ReduceScatter_LL |
   1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD | 1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC |
   1ull << ncclSymkKernelId_ReduceScatter_Ring_Simple | 1ull << ncclSymkKernelId_ReduceScatter_Ring_LL |
-  1ull << ncclSymkKernelId_ReduceScatter_Ring_LL128;
+  1ull << ncclSymkKernelId_ReduceScatter_Ring_LL128 | 1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST;
 
 constexpr ncclSymkKernelMask kernelMask_LSA =
   1ull << ncclSymkKernelId_AllReduce_AGxLL_R | 1ull << ncclSymkKernelId_AllReduce_AGxLLMC_R |
@@ -123,10 +124,13 @@ constexpr ncclSymkKernelMask kernelMask_Tma =
   1ull << ncclSymkKernelId_ReduceScatter_TmaLD;
 
 constexpr ncclSymkKernelMask kernelMask_DynamicSmem = (kernelMask_GinOnly & kernelMask_RS) | kernelMask_Tma;
+constexpr ncclSymkKernelMask kernelMask_ReduceScatterGin = kernelMask_GinOnly & kernelMask_RS;
 
 // Needs the LSA team to factor into equal-size packages
-constexpr ncclSymkKernelMask kernelMask_Hier =
-  1ull << ncclSymkKernelId_AllGather_HierLsaST | 1ull << ncclSymkKernelId_AllGather_HierLsaTmaST;
+constexpr ncclSymkKernelMask kernelMask_Hier = 1ull << ncclSymkKernelId_AllGather_HierLsaST |
+                                               1ull << ncclSymkKernelId_AllGather_HierLsaTmaST |
+                                               1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST |
+                                               1ull << ncclSymkKernelId_AllReduce_HierLsaLDST;
 
 constexpr ncclSymkKernelMask kernelMask_Symk = (kernelMask_AG | kernelMask_AR | kernelMask_RS) & ~kernelMask_Genk;
 
@@ -263,6 +267,12 @@ static ncclSymkKernelMask kernelMask_coll(ncclFunc_t coll) {
 NCCL_PARAM(SymGinKernelsEnable, "SYM_GIN_KERNELS_ENABLE", 1)
 NCCL_PARAM(SymkLLScratchSize, "SYMK_LL_SCRATCH_SIZE", 256 << 10)
 NCCL_PARAM(SymRsGinChunkSize, "SYM_RS_GIN_CHUNK_SIZE", -1)
+NCCL_PARAM(SymGinBuffMaxSize, "SYM_GINBUFF_MAX_SIZE", 0)
+// Pipelining in the hierarchical AllReduce. -1 = tuned, 0 or 1 = forced.
+NCCL_PARAM(SymHierPipeline, "SYM_HIER_PIPELINE", -1)
+// Blocks and chunk bytes of the hierarchical kernels. 0 = tuned.
+NCCL_PARAM(SymHierCtas, "SYM_HIER_CTAS", 0)
+NCCL_PARAM(SymHierChunkBytes, "SYM_HIER_CHUNK_BYTES", 0)
 
 // [RCCL] Anvil SDMA reaches a GIN peer only through its slot in this rank's LSA window, and every
 // rail peer of the GIN kernels is outside the LSA team.
@@ -394,6 +404,15 @@ static void getRequirements_gin(struct ncclComm* comm, int* out_nBlocks, size_t*
     // GIN could be throttled by LSA work
     double ginBwRenorm = std::min(lsaBw / lsaMul, ginBw / ginMul) * ginMul;
     size_t bufSize = ginBwRenorm * (ginLat + smLat);
+    if (ncclParamSymGinBuffMaxSize() > 0) {
+      // NCCL_SYM_GINBUFF_MAX_SIZE caps the staging estimate in bytes. It is rounded up to a power of two
+      // per block below and kept at or above two chunks so the kernel's pipeline depth holds.
+      size_t maxBufSize = std::max((size_t)ncclParamSymGinBuffMaxSize(), 2 * ncclSymkRsGinChunkBytes());
+      bufSize = std::min(bufSize, maxBufSize);
+      if (comm->rank == 0 && pow2Up(bufSize) > (size_t)ncclParamSymGinBuffMaxSize())
+        ATTN("NCCL_SYM_GINBUFF_MAX_SIZE=%ld: rounded to the next higher power of 2, %zu bytes per block",
+             (long)ncclParamSymGinBuffMaxSize(), pow2Up(bufSize));
+    }
     int nBlocks = ncclTuningCalcSatBlocksReduceScatterRailA2A(comm, ldmc);
     if (comm->rank == 0) {
       double minLsaGinEffBw = std::min(lsaBw / lsaMul, ginBw / ginMul);
@@ -405,35 +424,31 @@ static void getRequirements_gin(struct ncclComm* comm, int* out_nBlocks, size_t*
   }
 }
 
-// 0 keeps the compiled-in default.
-NCCL_PARAM(SymAgHierCtas, "SYM_AG_HIER_CTAS", 0);
-NCCL_PARAM(SymAgHierChunkBytes, "SYM_AG_HIER_CHUNK_BYTES", 0);
+static constexpr int64_t ncclSymkHierChunkBytesEnvMax = int64_t(1) << 30;
 
-static constexpr int64_t ncclSymkAgHierMaxChunkBytesEnv = int64_t(1) << 30;
-
-int ncclSymkAgHierMaxBlocksLimit() {
-  int64_t requested = ncclParamSymAgHierCtas();
-  if (requested < 1) return ncclSymkAgHierMaxBlocks;
+int ncclSymkHierCtas() {
+  int64_t requested = ncclParamSymHierCtas();
+  if (requested < 1) return 0;
   if (requested > MAXCHANNELS) {
     static std::once_flag warned;
     std::call_once(warned, [&] {
-      INFO(NCCL_ENV, "NCCL_SYM_AG_HIER_CTAS=%lld exceeds %d, using %d", (long long)requested, MAXCHANNELS, MAXCHANNELS);
+      INFO(NCCL_ENV, "NCCL_SYM_HIER_CTAS=%lld exceeds %d, using %d", (long long)requested, MAXCHANNELS, MAXCHANNELS);
     });
     return MAXCHANNELS;
   }
   return static_cast<int>(requested);
 }
 
-size_t ncclSymkAgHierMaxChunkBytesLimit() {
-  int64_t requested = ncclParamSymAgHierChunkBytes();
-  if (requested < 1) return ncclSymkAgHierMaxChunkBytes;
-  if (requested > ncclSymkAgHierMaxChunkBytesEnv) {
+size_t ncclSymkHierChunkBytes() {
+  int64_t requested = ncclParamSymHierChunkBytes();
+  if (requested < 1) return 0;
+  if (requested > ncclSymkHierChunkBytesEnvMax) {
     static std::once_flag warned;
     std::call_once(warned, [&] {
-      INFO(NCCL_ENV, "NCCL_SYM_AG_HIER_CHUNK_BYTES=%lld exceeds %lld, using %lld", (long long)requested,
-           (long long)ncclSymkAgHierMaxChunkBytesEnv, (long long)ncclSymkAgHierMaxChunkBytesEnv);
+      INFO(NCCL_ENV, "NCCL_SYM_HIER_CHUNK_BYTES=%lld exceeds %lld, using %lld", (long long)requested,
+           (long long)ncclSymkHierChunkBytesEnvMax, (long long)ncclSymkHierChunkBytesEnvMax);
     });
-    return static_cast<size_t>(ncclSymkAgHierMaxChunkBytesEnv);
+    return static_cast<size_t>(ncclSymkHierChunkBytesEnvMax);
   }
   return static_cast<size_t>(requested);
 }
@@ -454,8 +469,8 @@ bool ncclSymkIsGfx1250(struct ncclComm* comm) {
 }
 #endif
 
-// The hierarchical AllGather is tuned and validated only on gfx1250 in partition mode.
-bool ncclSymkAgHierAvailable(struct ncclComm* comm) {
+// The hierarchical kernels are validated only on gfx1250 in partition mode.
+bool ncclSymkHierAvailable(struct ncclComm* comm) {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   return ncclSymkIsGfx1250(comm) && comm->hasMloPart;
 #else
@@ -484,22 +499,69 @@ static int computeHierScaleInSize(struct ncclComm* comm) {
   return size;
 }
 
-// Packages the hierarchical AllGather spans, or 0 where it can't run: it needs gfx1250 in partition
-// mode and an LSA team of at least two equal packages, so there is a cross-package hop to save.
-int ncclSymkAgHierGroups(struct ncclComm* comm) {
+// Packages the hierarchical kernels (AllGather, ReduceScatter and AllReduce) span, or 0 where they can't run: they
+// need gfx1250 in partition mode and an LSA team of at least two equal packages, so there is a cross-package hop to
+// save.
+int ncclSymkHierGroups(struct ncclComm* comm) {
   int scaleIn = comm->symkState.kcomm.hierScaleInSize;
-  if (!ncclSymkAgHierAvailable(comm) || scaleIn <= 0) return 0;
+  if (!ncclSymkHierAvailable(comm) || scaleIn <= 0) return 0;
   int lsaRanks = ncclTeamLsa(comm).nRanks;
   if (lsaRanks < comm->nRanks || lsaRanks % scaleIn != 0 || lsaRanks / scaleIn < 2) return 0;
   return lsaRanks / scaleIn;
 }
 
-int ncclSymkAgHierLaunchBlocks(struct ncclComm* comm, int nBlocks) {
-  int nGroups = ncclSymkAgHierGroups(comm);
-  if (nGroups == 0) return nBlocks;
-  nBlocks = std::min(nBlocks, comm->symkState.agHierMaxBlocks);
-  int nUsed = ncclSymkAgHierG0Blocks(nBlocks, nGroups) + (nGroups - 1) * ncclSymkAgHierGroupBlocks(nBlocks, nGroups);
-  return std::min(nBlocks, nUsed);
+// The chunk a hierarchical kernel may use: at most the communicator's chunk, which is what the slots hold, aligned
+// down to the slots' alignment and never below it.
+static uint32_t ncclSymkHierFitChunk(struct ncclComm* comm, size_t want) {
+  size_t chunk = std::min<size_t>(want, comm->symkState.kcomm.hierChunkSize);
+  return uint32_t(std::max<size_t>(chunk & ~(ncclSymkHierSlotsAlign - 1), ncclSymkHierSlotsAlign));
+}
+
+// Launch settings of the hierarchical kernels, one case per kernel. The hierarchical AllReduce is tuned by sweeps
+// of threads, pipeline, blocks and chunk on float sum with registered buffers. NCCL_SYM_HIER_CHUNK_BYTES overrides
+// the ReduceScatter and AllReduce chunk and NCCL_SYM_HIER_PIPELINE the AllReduce pipeline. The AllGather picks its
+// chunk on the device, under the cap init took from NCCL_SYM_HIER_CHUNK_BYTES.
+bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kernelId, size_t nBytes, int nBlocks,
+                              struct ncclSymkHierTuning* tuning) {
+  *tuning = ncclSymkHierTuning{nBlocks, 0, false, comm->symkState.kcomm.hierChunkSize};
+  size_t chunkOverride = ncclSymkHierChunkBytes();
+  switch (kernelId) {
+  case ncclSymkKernelId_AllGather_HierLsaST:
+  case ncclSymkKernelId_AllGather_HierLsaTmaST: {
+    int nGroups = ncclSymkHierGroups(comm);
+    if (nGroups == 0) return false;
+    nBlocks = std::min(nBlocks, comm->symkState.hierMaxBlocks);
+    int nUsed = ncclSymkAgHierG0Blocks(nBlocks, nGroups) + (nGroups - 1) * ncclSymkAgHierGroupBlocks(nBlocks, nGroups);
+    tuning->blocks = std::min(nBlocks, nUsed);
+    return true;
+  }
+  case ncclSymkKernelId_ReduceScatter_HierLsaLDST: {
+    size_t busBytes = size_t(comm->nRanks) * nBytes;
+    tuning->blocks = busBytes < (16 << 20) ? 64 : busBytes < (64 << 20) ? 80 : ncclSymkHierMaxBlocks;
+    // Each block handles nBytes / nBlocks; small ones take the small chunk so their blocks get enough rounds.
+    size_t blockBytes = nBlocks > 0 ? nBytes / nBlocks : nBytes;
+    if (chunkOverride > 0) {
+      tuning->chunkBytes = ncclSymkHierFitChunk(comm, chunkOverride);
+    } else if (blockBytes < ncclSymkHierChunkSwitchBlockBytes) {
+      tuning->chunkBytes = uint32_t(std::min<size_t>(ncclSymkHierMinChunkBytes, tuning->chunkBytes));
+    }
+    return true;
+  }
+  case ncclSymkKernelId_AllReduce_HierLsaLDST: {
+    if (!ncclSymkHierAvailable(comm)) return false;
+    bool big = nBytes > (size_t(64) << 20);
+    tuning->blocks = big ? 88 : 64;
+    tuning->threads = big ? ncclSymkHierArMaxThreads : ncclSymkMaxThreads;
+    tuning->pipeline = big;
+    size_t chunkBytes = big ? 32 << 10 : 128 << 10;
+    tuning->chunkBytes = ncclSymkHierFitChunk(comm, chunkOverride > 0 ? chunkOverride : chunkBytes);
+    int64_t pipelineOverride = ncclParamSymHierPipeline();
+    if (pipelineOverride >= 0) tuning->pipeline = pipelineOverride != 0;
+    return true;
+  }
+  default:
+    return false;
+  }
 }
 
 ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
@@ -515,14 +577,16 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     }
 
     symk->kcomm.hierScaleInSize = computeHierScaleInSize(comm);
-    symk->kcomm.hierMaxChunkBytes = static_cast<uint32_t>(ncclSymkAgHierMaxChunkBytesLimit());
-    int agHierBlocks = std::max(ncclSymkAgHierMaxBlocksLimit(), ncclSymkAgHierTmaMaxBlocks);
-    symk->agHierMaxBlocks = agHierBlocks;
-    int agHierGroups = ncclSymkAgHierGroups(comm);
-    if (ncclSymkAgHierAvailable(comm) && symk->kcomm.hierScaleInSize == 0) {
+    symk->kcomm.hierMaxChunkBytes = static_cast<uint32_t>(ncclSymkHierChunkBytes());
+    int hierBlocks = ncclSymkHierRows();
+    symk->hierMaxBlocks = hierBlocks;
+    symk->kcomm.hierChunkSize = ncclSymkHierMinChunkBytes;
+    int hierGroups = ncclSymkHierGroups(comm);
+    if (ncclSymkHierAvailable(comm) && symk->kcomm.hierScaleInSize == 0) {
       INFO(NCCL_INIT,
-           "Symmetric hierarchical AllGather off: ranks do not form two or more consecutive, equal-size groups "
-           "per physical device (nRanks %d)", comm->nRanks);
+           "Symmetric hierarchical kernel off: ranks do not form two or more consecutive, equal-size groups "
+           "per physical device (nRanks %d)",
+           comm->nRanks);
     }
     struct ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
     int lsaRanks = ncclTeamLsa(comm).nRanks;
@@ -530,7 +594,8 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     // Disable LSA multicast for cross-clique since NVLS isn't available across cliques.
     symk->hasLsaMultimem = ncclNvlsSymmetricMultimemEnabled(comm) && lsaRanks > 2 && !comm->p2pCrossClique;
     reqs.lsaMultimem = symk->hasLsaMultimem;
-    reqs.lsaBarrierCount = agHierGroups > 0 ? std::max(ncclSymkMaxBlocks, agHierBlocks) : ncclSymkMaxBlocks;
+    reqs.lsaBarrierCount =
+      hierGroups > 0 ? std::max(ncclSymkMaxBlocks, hierBlocks) : ncclSymkMaxBlocks;
     reqs.ginStrongSignalsRequired = false;
     reqs.ginVaSignalsRequired = false;
 
@@ -551,13 +616,43 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     reqs.resourceRequirementsList = &lla2aReq;
 
     struct ncclDevResourceRequirements hierPushFlagsReq = {};
-    if (agHierGroups > 0) {
-      hierPushFlagsReq.bufferSize =
-          size_t(agHierBlocks) * ncclSymkAgHierFlagStride(agHierGroups) * sizeof(uint64_t);
+    struct ncclDevResourceRequirements hierSlotsReq = {};
+    struct ncclDevResourceRequirements hierFlagsReq = {};
+    if (hierGroups > 0) {
+      hierPushFlagsReq.bufferSize = size_t(hierBlocks) * ncclSymkAgHierFlagStride(hierGroups) * sizeof(uint64_t);
       hierPushFlagsReq.bufferAlign = 128;
       hierPushFlagsReq.outBufferHandle = &symk->kcomm.hierPushFlags;
       hierPushFlagsReq.next = reqs.resourceRequirementsList;
       reqs.resourceRequirementsList = &hierPushFlagsReq;
+    }
+    if (hierGroups > 0 && ncclTeamLsa(comm).nRanks == comm->nRanks) {
+      // Slots hold a chunk per other package for two rounds of every block, so the chunk size decides how
+      // much memory they take.
+      size_t slotEntries = size_t(hierBlocks) * 2 * (hierGroups - 1);
+      // The largest chunk a launch may pick, or less if the budget can't hold it. The chunk stays a multiple of
+      // the slots' alignment.
+      size_t chunk = std::min<size_t>(ncclSymkHierMaxChunkBytes, ncclSymkHierSlotsMaxBytes / slotEntries);
+      chunk = std::max<size_t>(chunk & ~(ncclSymkHierSlotsAlign - 1), ncclSymkHierSlotsAlign);
+      symk->kcomm.hierChunkSize = uint32_t(chunk);
+      INFO(NCCL_INIT,
+           "Symmetric hierarchical ReduceScatter/AllReduce: %d packages, %u bytes per round "
+           "(smaller launches use less), slots %zu bytes",
+           hierGroups, symk->kcomm.hierChunkSize, slotEntries * symk->kcomm.hierChunkSize);
+
+      hierSlotsReq.bufferSize = slotEntries * symk->kcomm.hierChunkSize;
+      hierSlotsReq.bufferAlign = ncclSymkHierSlotsAlign;
+      hierSlotsReq.outBufferHandle = &symk->kcomm.hierSlotsBuf;
+      hierSlotsReq.next = nullptr;
+      struct ncclDevResourceRequirements** tail = &reqs.resourceRequirementsList;
+      while (*tail != nullptr) tail = &(*tail)->next;
+      *tail = &hierSlotsReq;
+
+      hierFlagsReq.bufferSize =
+        size_t(hierBlocks) * ncclSymkHierFlagsPerBlock(hierGroups) * sizeof(uint64_t);
+      hierFlagsReq.bufferAlign = 128;
+      hierFlagsReq.outBufferHandle = &symk->kcomm.hierFlagsBuf;
+      hierFlagsReq.next = reqs.resourceRequirementsList;
+      reqs.resourceRequirementsList = &hierFlagsReq;
     }
 
     size_t alltoAllLLScratchBudget = alltoAllLLNeedsResources ? ncclSymkAlltoAllLLScratchBudget() : 0;
@@ -600,6 +695,7 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
                       "the LSA team (lsaSize=%d, nRanks=%d)",
            lsaRanks, comm->nRanks);
     }
+    struct ncclDevResourceRequirements* baseResourceList = reqs.resourceRequirementsList;
     if (ncclParamSymGinKernelsEnable() && needGin && !symk->ginBackendUnsupported) {
       ncclSymkKernelMask enabledGinKernels = kernelMask_GinOnly | kernelMask_A2A;
       bool needAlltoAllGin = (enabledGinKernels & kernelMask_A2A) != 0 &&
@@ -660,8 +756,32 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
       }
     }
 
-    NCCLCHECK(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
-                                         /*deviceCodeVersion=*/NCCL_VERSION_CODE));
+    bool hadRmaProxy = comm->globalRmaProxySupport;
+    ncclResult_t devrRet = ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
+                                                      /*deviceCodeVersion=*/NCCL_VERSION_CODE);
+    bool ginDisabled = reqs.ginConnectionType != NCCL_GIN_CONNECTION_NONE &&
+                       comm->globalGinSupport == NCCL_GIN_CONNECTION_NONE;
+    bool rmaDisabled = hadRmaProxy && !comm->globalRmaProxySupport;
+    if (devrRet == ncclInvalidUsage && (ginDisabled || rmaDisabled)) {
+      // [RCCL] All ranks agreed that a rank has no usable GIN/RMA NIC (e.g. cross-domain NIC on
+      // gfx1250) and disabled globalGinSupport / globalRmaProxySupport. Fall back to non-GIN,
+      // non-RMA symmetric init so NET-only jobs still complete ncclCommInitRank.
+      if (ginDisabled) {
+        symk->ginBackendUnsupported = true;
+        comm->globalRmaProxySupport = false;
+        INFO(NCCL_INIT,
+             "Symmetric GIN kernels disabled: GIN connect unavailable (no usable NIC); falling back to non-GIN");
+        reqs.ginConnectionType = NCCL_GIN_CONNECTION_NONE;
+        reqs.ginStrongSignalsRequired = false;
+        reqs.ginVaSignalsRequired = false;
+        reqs.barrierCount = 0;
+        reqs.resourceRequirementsList = baseResourceList;
+      }
+      NCCLCHECK(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
+                                           /*deviceCodeVersion=*/NCCL_VERSION_CODE));
+    } else {
+      NCCLCHECK(devrRet);
+    }
     symk->kcomm.workStarted = comm->profiler.symWorkStarted;
     symk->kcomm.workCompleted = comm->profiler.symWorkCompleted;
     symk->kcomm.workPhases = comm->profiler.symWorkPhases;
@@ -793,6 +913,13 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   kmask &= ~kernelMask_Genk;
 #endif
 
+  // [RCCL] GIN RS kernels hold the per-LSA-team partial in T before avg, so f16/fp8 overflow (AICOMRCCL-4021).
+  // A one-rank LSA team posts its input directly, so nothing is narrowed there.
+  if (coll == ncclFuncReduceScatter && red == ncclDevSumPostDiv && ncclTeamLsa(comm).nRanks > 1 &&
+      (ty == ncclFloat16 || ty == ncclFloat8e4m3 || ty == ncclFloat8e5m2)) {
+    kmask &= ~kernelMask_ReduceScatterGin;
+  }
+
   bool const hasGin = ncclParamSymGinKernelsEnable() != 0 && !comm->symkState.ginBackendUnsupported &&
                       !ginWindowsUnregistered;
   bool const hasMultipleLsaTeams = ncclTeamLsa(comm).nRanks < comm->nRanks;
@@ -810,7 +937,10 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
     kmask &= ~kernelMask_A2A;
   }
 
-  if (ncclSymkAgHierGroups(comm) == 0) kmask &= ~kernelMask_Hier;
+  if (ncclSymkHierGroups(comm) == 0) kmask &= ~kernelMask_Hier;
+  if (red != ncclDevSum || (ty != ncclFloat32 && ty != ncclBfloat16)) {
+    kmask &= ~(1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST | 1ull << ncclSymkKernelId_AllReduce_HierLsaLDST);
+  }
   return kmask;
 }
 

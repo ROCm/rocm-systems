@@ -19,10 +19,8 @@
 #include <chrono>
 #include <cstdio>
 #include <dirent.h>
-#include <exception>
 #include <fcntl.h>
 #include <filesystem>
-#include <new>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -892,9 +890,8 @@ int GuestKfd::close() {
     // real, because readiness can be republished while the close is pending.
     if (wait_leases_ > 0) {
       close_deferred_ = true;
-      // Hand the replacement overlay over NOW. The drain runs from a destructor, which
-      // is noexcept, so an allocation there would turn a bad_alloc into a terminate on
-      // the way out of an ioctl -- and it would put an allocate/free on every wait.
+      // Prepare the replacement overlay here so draining the last wait lease
+      // does not allocate a replacement on every wait.
       deferred_overlay_ = std::move(fresh_overlay);
       ready_.store(false, std::memory_order_release);
     } else {
@@ -942,37 +939,14 @@ int GuestKfd::wait_events(unsigned long request, void *arg) {
     return -(errno != 0 ? errno : ENODEV);
   }
 
-  int rc = 0;
-  std::exception_ptr failure;
-  try {
-    // Forward a null arg unchanged rather than dereferencing it for the timeout: the
-    // kernel answers it with EFAULT/EINVAL, and the interposer must reproduce that
-    // failure instead of segfaulting inside the caller's ioctl().
-    //
-    // The simulator serves the wait itself and begin_local_shutdown() can wake it, so it
-    // takes ONE ordinary blocking forward -- slicing it would add repolling that buys
-    // nothing. Only the kernel, which nothing in this process can interrupt, needs the
-    // wait broken into cancellable slices.
-    if (!arg || execution_driver_) {
-      rc = forward_ioctl(request, arg);
-    } else {
-      rc = forward_wait_events_bounded(request, arg);
-    }
-  } catch (...) {
-    failure = std::current_exception();
-  }
+  // Forward null unchanged: the kernel supplies EFAULT/EINVAL. Simulator waits
+  // can be woken directly; only hardware waits need cancellable bounded slices.
+  const int rc = (!arg || execution_driver_) ? forward_ioctl(request, arg)
+                                             : forward_wait_events_bounded(request, arg);
 
-  // EVERY exit drops the lease here, never on the way out through ~WaitLease -- including
-  // the exceptional one, which is why a throw is caught and held rather than allowed to
-  // unwind through it. Dropping the last lease can run a deferred final close, and tearing
-  // a backend down allocates; a destructor is implicitly noexcept, so a bad_alloc there
-  // terminates the process rather than propagating, and under unwinding it would do so
-  // with a first exception already in flight. The result is captured by now, so nothing
-  // this does can disturb it.
+  // Drop the lease after forwarding has released its locks. The last lease can
+  // complete a deferred final close without disturbing the captured result.
   lease.release();
-  if (failure) {
-    std::rethrow_exception(failure);
-  }
   return rc;
 }
 
@@ -1572,13 +1546,9 @@ bool GuestKfd::is_doorbell_range(const void *addr, size_t length) const {
   return execution_driver_ && execution_driver_->is_doorbell_range(addr, length);
 }
 
-void *GuestKfd::mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags,
-                                                     int fd, off_t offset) {
-  if (execution_driver_) {
-    return execution_driver_->mmap_replacing_client_doorbell_views(addr, length, prot, flags, fd,
-                                                                   offset);
-  }
-  return libc_passthrough().mmap(addr, length, prot, flags, fd, offset);
+void *GuestKfd::replace_client_views(void *addr, const FixedMappingExtent &extent,
+                                     const std::function<void *()> &map) {
+  return execution_driver_ ? execution_driver_->replace_client_views(addr, extent, map) : map();
 }
 
 void GuestKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, uint64_t>> ranges,

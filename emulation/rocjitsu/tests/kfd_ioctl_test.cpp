@@ -27,19 +27,18 @@
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
-#include "rocjitsu/vm/amdgpu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
-#include "rocjitsu/vm/fabric_backing_kfd.h"
-#include "rocjitsu/vm/fabric_endpoint.h"
+#include "rocjitsu/vm/peer_memory_fabric.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
@@ -167,7 +166,7 @@ public:
     std::lock_guard set_lock(cache.set_mutex(line_address));
     simdojo::CacheTag *tag = cache.cache_.allocate(line_address, vmid);
     cache.cache_.write_line(line_address, bytes.data(), 0, L2Cache::LINE_SIZE, vmid);
-    tag->cache_identity = cache_identity;
+    cache.set_tag_identity(*tag, cache_identity);
     tag->admission_generation = generation;
     tag->dirty = true;
     tag->coherence = simdojo::CoherenceState::MODIFIED;
@@ -314,7 +313,8 @@ ssize_t read_backing_bytes(int fd, void *buffer, size_t size, off_t offset) {
 uint32_t build_branch_word(rocjitsu::IsaFamily arch) {
   auto word = rocjitsu::build_s_branch(-1, arch);
   if (word.failed()) {
-    throw std::runtime_error("cannot encode branch for KFD test");
+    ADD_FAILURE() << "cannot encode branch for KFD test";
+    std::abort();
   }
   return word.value();
 }
@@ -322,17 +322,19 @@ uint32_t build_branch_word(rocjitsu::IsaFamily arch) {
 uint32_t build_endpgm_word(rocjitsu::IsaFamily arch) {
   auto word = rocjitsu::build_s_endpgm(arch);
   if (word.failed()) {
-    throw std::runtime_error("cannot encode endpgm for KFD test");
+    ADD_FAILURE() << "cannot encode endpgm for KFD test";
+    std::abort();
   }
   return word.value();
 }
 
 rocjitsu::config::SystemPeerRouteProjection
-project_routes_or_throw(const rocjitsu::config::SystemGraph &graph, std::string_view node) {
+project_test_routes(const rocjitsu::config::SystemGraph &graph, std::string_view node) {
   util::StringDiagnostic diagnostic;
   auto routes = graph.local_peer_routes(diagnostic.emitter(), node);
   if (routes.failed()) {
-    throw std::runtime_error(diagnostic.message());
+    ADD_FAILURE() << diagnostic.message();
+    std::abort();
   }
   return std::move(routes.value());
 }
@@ -754,12 +756,13 @@ TEST(KfdProcessGrantIndexTest, ConcurrentReadersObservePublicationAndRevocation)
   using rocjitsu::KfdProcess;
   constexpr uint32_t kGpuId = 42;
   constexpr uint64_t kVa = 0x20000;
+  constexpr size_t kBytes = 0x1000;
   constexpr size_t kReaderCount = 4;
   constexpr uint64_t kPublications = 200;
   KfdProcess process(123);
   KfdProcess::GpuAllocation allocation{};
   allocation.gpu_va = kVa;
-  allocation.size = 0x1000;
+  allocation.size = kBytes;
   allocation.gpu_id = kGpuId;
   allocation.domain = KfdProcess::GpuGrantDomain::Vram;
   allocation.local_backing_owner =
@@ -798,7 +801,7 @@ TEST(KfdProcessGrantIndexTest, ConcurrentReadersObservePublicationAndRevocation)
         }
       } while (!revoked.load(std::memory_order_acquire));
       EXPECT_FALSE(process.gpu_access_grant(kGpuId, kVa, 4).allowed);
-      EXPECT_FALSE(process.gpu_access_grant(kGpuId, kVa + 0x2000, 4).allowed);
+      EXPECT_TRUE(process.gpu_access_grant(kGpuId, kVa + 0x2000, 4).allowed);
       EXPECT_TRUE(process.gpu_local_alias_snapshot()->empty());
       EXPECT_FALSE(process.gpu_alias_grant_current(original_alias));
     });
@@ -812,7 +815,7 @@ TEST(KfdProcessGrantIndexTest, ConcurrentReadersObservePublicationAndRevocation)
   {
     std::lock_guard lock(process.alloc_mutex_);
     process.allocations_.clear();
-    process.fail_closed_gpu_grants_locked();
+    process.retire_gpu_range_locked(kVa, kBytes);
     process.publish_gpu_grants_locked();
   }
   revoked.store(true, std::memory_order_release);
@@ -871,12 +874,16 @@ TEST(GpuAliasIngressGateTest, MultiAliasAdmissionClosesAndDrainsOnOwnerContinuat
   auto held = gate->try_acquire(keys);
   ASSERT_TRUE(held);
   ASSERT_TRUE(*held);
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
   uint32_t drained = 0;
-  ASSERT_TRUE(gate->close_batch(keys, post, [&] { ++drained; }));
+  ASSERT_TRUE(gate->close_batch(keys, post, [&] {
+    ++drained;
+    return 0;
+  }));
   EXPECT_TRUE(gate->closed(first));
   EXPECT_FALSE(gate->discard_failed(first));
   EXPECT_FALSE(gate->try_acquire(keys));
@@ -906,7 +913,10 @@ TEST(GpuAliasIngressGateTest, MultiAliasAdmissionClosesAndDrainsOnOwnerContinuat
   }
   EXPECT_EQ(gate->tracked_generation_count(), 0u);
 
-  ASSERT_TRUE(gate->close(idle, post, [&] { ++drained; }));
+  ASSERT_TRUE(gate->close(idle, post, [&] {
+    ++drained;
+    return 0;
+  }));
   ASSERT_EQ(owner_queue.size(), 1u);
   EXPECT_FALSE(gate->reopen(idle));
   owner_queue.back()();
@@ -915,16 +925,25 @@ TEST(GpuAliasIngressGateTest, MultiAliasAdmissionClosesAndDrainsOnOwnerContinuat
   EXPECT_TRUE(gate->reopen(idle));
 
   const rocjitsu::GpuAliasIngressGate::Key failed{1, 404, 0x4000, 7, 14};
-  ASSERT_TRUE(gate->close(failed, post, [] { throw std::runtime_error("maintenance failed"); }));
+  ASSERT_TRUE(gate->close(failed, post, [] { return -EIO; }));
   ASSERT_EQ(owner_queue.size(), 1u);
-  EXPECT_FALSE(gate->retry_closed(failed, post, [&] { ++drained; }));
+  EXPECT_FALSE(gate->retry_closed(failed, post, [&] {
+    ++drained;
+    return 0;
+  }));
   EXPECT_FALSE(gate->discard_failed(failed));
-  EXPECT_THROW(owner_queue.back()(), std::runtime_error);
+  EXPECT_EQ(owner_queue.back()(), -EIO);
   EXPECT_FALSE(gate->reopen(failed));
   EXPECT_EQ(gate->tracked_generation_count(), 1u);
   owner_queue.clear();
-  ASSERT_TRUE(gate->retry_closed(failed, post, [&] { ++drained; }));
-  EXPECT_FALSE(gate->retry_closed(failed, post, [&] { ++drained; }));
+  ASSERT_TRUE(gate->retry_closed(failed, post, [&] {
+    ++drained;
+    return 0;
+  }));
+  EXPECT_FALSE(gate->retry_closed(failed, post, [&] {
+    ++drained;
+    return 0;
+  }));
   EXPECT_FALSE(gate->discard_failed(failed));
   ASSERT_EQ(owner_queue.size(), 1u);
   owner_queue.back()();
@@ -934,9 +953,9 @@ TEST(GpuAliasIngressGateTest, MultiAliasAdmissionClosesAndDrainsOnOwnerContinuat
   EXPECT_EQ(gate->tracked_generation_count(), 0u);
 
   const rocjitsu::GpuAliasIngressGate::Key abandoned{1, 505, 0x5000, 7, 15};
-  ASSERT_TRUE(gate->close(abandoned, post, [] { throw std::runtime_error("abandoned"); }));
+  ASSERT_TRUE(gate->close(abandoned, post, [] { return -EIO; }));
   ASSERT_EQ(owner_queue.size(), 1u);
-  EXPECT_THROW(owner_queue.back()(), std::runtime_error);
+  EXPECT_EQ(owner_queue.back()(), -EIO);
   owner_queue.clear();
   EXPECT_TRUE(gate->closed(abandoned));
   EXPECT_TRUE(gate->discard_failed(abandoned));
@@ -967,10 +986,18 @@ TEST(GpuAliasIngressGateTest, LocalPermitsJoinExactCloseAndCrossThreadRelease) {
                        return gate->try_acquire_local(other, worker_cache);
                      }).get();
   ASSERT_TRUE(independent);
-  std::function<void()> posted;
+  std::function<int()> posted;
   int drained = 0;
-  ASSERT_TRUE(
-      gate->close_batch(keys, [&](auto done) { posted = std::move(done); }, [&] { ++drained; }));
+  ASSERT_TRUE(gate->close_batch(
+      keys,
+      [&](auto done) {
+        posted = std::move(done);
+        return true;
+      },
+      [&] {
+        ++drained;
+        return 0;
+      }));
   EXPECT_FALSE(gate->try_acquire_local(first, cache));
   EXPECT_TRUE(gate->try_acquire_local(other, cache));
   a.reset();
@@ -1021,9 +1048,10 @@ TEST(GpuAliasIngressGateTest, CopiedDrainAuthorityExpiresAfterOwnerContinuation)
   auto gate = std::make_shared<Gate>();
   const Gate::Key alias{1, 101, 0x1000, 7, 11};
   const std::array keys{alias};
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
   std::optional<Gate::DrainAuthority> retained;
   bool owner_admitted = false;
@@ -1031,9 +1059,13 @@ TEST(GpuAliasIngressGateTest, CopiedDrainAuthorityExpiresAfterOwnerContinuation)
     retained = authority;
     EXPECT_FALSE(gate->try_acquire(keys));
     auto permit = gate->try_acquire_for_drained_owner(keys, authority);
-    ASSERT_TRUE(permit);
+    EXPECT_TRUE(permit);
+    if (!permit) {
+      return -EIO;
+    }
     owner_admitted = true;
     permit->reset();
+    return 0;
   }));
   ASSERT_EQ(owner_queue.size(), 1u);
   EXPECT_TRUE(gate->closed(alias));
@@ -1054,32 +1086,33 @@ TEST(GpuAliasIngressGateTest, ExclusiveCloseClaimBlocksIndependentKeysThroughRet
   const rocjitsu::GpuAliasIngressGate::Key other_process{2, 202, 0x2000, 8, 12};
   const std::array first_key{first};
   const std::array other_key{other_process};
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
 
-  ASSERT_TRUE(gate->close(first, post, [] { throw std::runtime_error("first failed"); }));
+  ASSERT_TRUE(gate->close(first, post, [] { return -EIO; }));
   ASSERT_EQ(owner_queue.size(), 1u);
-  EXPECT_FALSE(gate->close(other_process, post, [] {}));
+  EXPECT_FALSE(gate->close(other_process, post, [] { return 0; }));
   EXPECT_FALSE(gate->closed(other_process));
   EXPECT_EQ(gate->tracked_generation_count(), 1u);
   EXPECT_TRUE(gate->try_acquire(other_key));
-  EXPECT_THROW(owner_queue.front()(), std::runtime_error);
+  EXPECT_EQ(owner_queue.front()(), -EIO);
   owner_queue.clear();
   EXPECT_TRUE(gate->closed(first));
-  EXPECT_FALSE(gate->close(other_process, post, [] {}));
+  EXPECT_FALSE(gate->close(other_process, post, [] { return 0; }));
   EXPECT_FALSE(gate->closed(other_process));
 
-  ASSERT_TRUE(gate->retry_closed(first, post, [] {}));
+  ASSERT_TRUE(gate->retry_closed(first, post, [] { return 0; }));
   ASSERT_EQ(owner_queue.size(), 1u);
-  EXPECT_FALSE(gate->close(other_process, post, [] {}));
+  EXPECT_FALSE(gate->close(other_process, post, [] { return 0; }));
   owner_queue.front()();
   owner_queue.clear();
-  EXPECT_FALSE(gate->close(other_process, post, [] {}));
+  EXPECT_FALSE(gate->close(other_process, post, [] { return 0; }));
   ASSERT_TRUE(gate->reopen(first));
   EXPECT_EQ(gate->tracked_generation_count(), 0u);
-  ASSERT_TRUE(gate->close(other_process, post, [] {}));
+  ASSERT_TRUE(gate->close(other_process, post, [] { return 0; }));
   ASSERT_EQ(owner_queue.size(), 1u);
   EXPECT_TRUE(gate->closed(other_process));
   owner_queue.front()();
@@ -1093,27 +1126,28 @@ TEST(GpuAliasIngressGateTest, BatchAdoptsFailedSingleCloseClaim) {
   const rocjitsu::GpuAliasIngressGate::Key sibling{1, 202, 0x2000, 7, 12};
   const rocjitsu::GpuAliasIngressGate::Key unrelated{2, 303, 0x3000, 8, 13};
   const std::array keys{failed, sibling};
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
 
-  ASSERT_TRUE(gate->close(failed, post, [] { throw std::runtime_error("failed"); }));
+  ASSERT_TRUE(gate->close(failed, post, [] { return -EIO; }));
   ASSERT_EQ(owner_queue.size(), 1u);
-  EXPECT_THROW(owner_queue.front()(), std::runtime_error);
+  EXPECT_EQ(owner_queue.front()(), -EIO);
   owner_queue.clear();
   EXPECT_TRUE(gate->closed(failed));
   EXPECT_FALSE(gate->closed(sibling));
-  ASSERT_TRUE(gate->close_batch(keys, post, [] {}));
+  ASSERT_TRUE(gate->close_batch(keys, post, [] { return 0; }));
   ASSERT_EQ(owner_queue.size(), 1u);
   EXPECT_TRUE(gate->closed(failed));
   EXPECT_TRUE(gate->closed(sibling));
-  EXPECT_FALSE(gate->close(unrelated, post, [] {}));
+  EXPECT_FALSE(gate->close(unrelated, post, [] { return 0; }));
   owner_queue.front()();
   owner_queue.clear();
-  EXPECT_FALSE(gate->close(unrelated, post, [] {}));
+  EXPECT_FALSE(gate->close(unrelated, post, [] { return 0; }));
   ASSERT_TRUE(gate->reopen_batch(keys));
-  ASSERT_TRUE(gate->close(unrelated, post, [] {}));
+  ASSERT_TRUE(gate->close(unrelated, post, [] { return 0; }));
   ASSERT_EQ(owner_queue.size(), 1u);
   owner_queue.front()();
   EXPECT_TRUE(gate->reopen(unrelated));
@@ -1124,19 +1158,20 @@ TEST(GpuAliasIngressGateTest, DiscardFailedCloseReleasesExclusiveClaim) {
   auto gate = std::make_shared<rocjitsu::GpuAliasIngressGate>();
   const rocjitsu::GpuAliasIngressGate::Key failed{1, 101, 0x1000, 7, 11};
   const rocjitsu::GpuAliasIngressGate::Key other_process{2, 202, 0x2000, 8, 12};
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
 
-  ASSERT_TRUE(gate->close(failed, post, [] { throw std::runtime_error("failed"); }));
+  ASSERT_TRUE(gate->close(failed, post, [] { return -EIO; }));
   ASSERT_EQ(owner_queue.size(), 1u);
-  EXPECT_THROW(owner_queue.front()(), std::runtime_error);
+  EXPECT_EQ(owner_queue.front()(), -EIO);
   owner_queue.clear();
-  EXPECT_FALSE(gate->close(other_process, post, [] {}));
+  EXPECT_FALSE(gate->close(other_process, post, [] { return 0; }));
   EXPECT_TRUE(gate->discard_failed(failed));
   EXPECT_EQ(gate->tracked_generation_count(), 0u);
-  ASSERT_TRUE(gate->close(other_process, post, [] {}));
+  ASSERT_TRUE(gate->close(other_process, post, [] { return 0; }));
   ASSERT_EQ(owner_queue.size(), 1u);
   owner_queue.front()();
   EXPECT_TRUE(gate->reopen(other_process));
@@ -1155,12 +1190,16 @@ TEST(GpuAliasIngressGateTest, BatchClosesAtomicallyAndRetriesFailedMaintenance) 
   auto held_requester = gate->try_acquire(requester_key);
   ASSERT_TRUE(held_owner);
   ASSERT_TRUE(held_requester);
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
   uint32_t drained = 0;
-  ASSERT_TRUE(gate->close_batch(keys, post, [&] { ++drained; }));
+  ASSERT_TRUE(gate->close_batch(keys, post, [&] {
+    ++drained;
+    return 0;
+  }));
   EXPECT_TRUE(gate->closed(owner));
   EXPECT_TRUE(gate->closed(requester));
   EXPECT_FALSE(gate->closed(unrelated));
@@ -1177,26 +1216,40 @@ TEST(GpuAliasIngressGateTest, BatchClosesAtomicallyAndRetriesFailedMaintenance) 
   ASSERT_TRUE(gate->reopen_batch(keys));
   EXPECT_EQ(gate->tracked_generation_count(), 0u);
 
-  ASSERT_TRUE(
-      gate->close_batch(keys, post, [] { throw std::runtime_error("maintenance failed"); }));
+  ASSERT_TRUE(gate->close_batch(keys, post, [] { return -EIO; }));
   ASSERT_EQ(owner_queue.size(), 1u);
-  EXPECT_THROW(owner_queue.back()(), std::runtime_error);
+  EXPECT_EQ(owner_queue.back()(), -EIO);
   owner_queue.clear();
   EXPECT_FALSE(gate->reopen_batch(keys));
-  EXPECT_FALSE(gate->close_batch(keys, post, [&] { ++drained; }));
-  ASSERT_TRUE(gate->retry_closed_batch(keys, post, [&] { ++drained; }));
-  EXPECT_FALSE(gate->retry_closed_batch(keys, post, [&] { ++drained; }));
+  EXPECT_FALSE(gate->close_batch(keys, post, [&] {
+    ++drained;
+    return 0;
+  }));
+  ASSERT_TRUE(gate->retry_closed_batch(keys, post, [&] {
+    ++drained;
+    return 0;
+  }));
+  EXPECT_FALSE(gate->retry_closed_batch(keys, post, [&] {
+    ++drained;
+    return 0;
+  }));
   ASSERT_EQ(owner_queue.size(), 1u);
   owner_queue.back()();
   owner_queue.clear();
   EXPECT_EQ(drained, 2u);
   ASSERT_TRUE(gate->reopen_batch(keys));
 
-  const auto failed_post = [](std::function<void()>) { throw std::runtime_error("post failed"); };
-  EXPECT_FALSE(gate->close_batch(keys, failed_post, [&] { ++drained; }));
+  const auto failed_post = [](std::function<int()>) { return false; };
+  EXPECT_FALSE(gate->close_batch(keys, failed_post, [&] {
+    ++drained;
+    return 0;
+  }));
   EXPECT_TRUE(gate->closed(owner));
   EXPECT_TRUE(gate->closed(requester));
-  ASSERT_TRUE(gate->retry_closed_batch(keys, post, [&] { ++drained; }));
+  ASSERT_TRUE(gate->retry_closed_batch(keys, post, [&] {
+    ++drained;
+    return 0;
+  }));
   ASSERT_EQ(owner_queue.size(), 1u);
   owner_queue.back()();
   owner_queue.clear();
@@ -1204,19 +1257,22 @@ TEST(GpuAliasIngressGateTest, BatchClosesAtomicallyAndRetriesFailedMaintenance) 
   EXPECT_TRUE(gate->reopen_batch(keys));
   EXPECT_EQ(gate->tracked_generation_count(), 0u);
 
-  ASSERT_TRUE(gate->close(owner, post, [] { throw std::runtime_error("single failed"); }));
+  ASSERT_TRUE(gate->close(owner, post, [] { return -EIO; }));
   ASSERT_EQ(owner_queue.size(), 1u);
-  EXPECT_THROW(owner_queue.back()(), std::runtime_error);
+  EXPECT_EQ(owner_queue.back()(), -EIO);
   owner_queue.clear();
-  ASSERT_TRUE(gate->close_batch(keys, post, [&] { ++drained; }));
+  ASSERT_TRUE(gate->close_batch(keys, post, [&] {
+    ++drained;
+    return 0;
+  }));
   ASSERT_EQ(owner_queue.size(), 1u);
   owner_queue.back()();
   owner_queue.clear();
   EXPECT_EQ(drained, 4u);
   EXPECT_TRUE(gate->reopen_batch(keys));
 
-  ASSERT_TRUE(gate->close(owner, post, [] {}));
-  EXPECT_FALSE(gate->close_batch(keys, post, [] {}));
+  ASSERT_TRUE(gate->close(owner, post, [] { return 0; }));
+  EXPECT_FALSE(gate->close_batch(keys, post, [] { return 0; }));
   ASSERT_EQ(owner_queue.size(), 1u);
   owner_queue.back()();
   owner_queue.clear();
@@ -1237,9 +1293,10 @@ TEST(GpuAliasIngressGateTest, BatchDrainAuthorityAdmitsItsKeysOnlyDuringOwnerCon
   const std::array requester_key{requester};
   const std::array unrelated_key{unrelated};
   const std::array mixed_keys{owner, unrelated};
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
   std::optional<Gate::DrainAuthority> retained;
   bool owner_admitted = false;
@@ -1249,15 +1306,22 @@ TEST(GpuAliasIngressGateTest, BatchDrainAuthorityAdmitsItsKeysOnlyDuringOwnerCon
     EXPECT_FALSE(gate->try_acquire(requester_key));
     EXPECT_TRUE(gate->try_acquire(unrelated_key));
     auto permit = gate->try_acquire_for_drained_owner(keys, authority);
-    ASSERT_TRUE(permit);
+    EXPECT_TRUE(permit);
+    if (!permit) {
+      return -EIO;
+    }
     owner_admitted = true;
     permit->reset();
     auto mixed_permit = gate->try_acquire_for_drained_owner(mixed_keys, authority);
-    ASSERT_TRUE(mixed_permit);
+    EXPECT_TRUE(mixed_permit);
+    if (!mixed_permit) {
+      return -EIO;
+    }
     mixed_permit->reset();
     EXPECT_FALSE(gate->final_writeback_done(authority).value_or(true));
     EXPECT_TRUE(gate->mark_final_writeback_done(authority));
     EXPECT_TRUE(gate->final_writeback_done(authority).value_or(false));
+    return 0;
   }));
   ASSERT_EQ(owner_queue.size(), 1u);
   EXPECT_TRUE(gate->closed(owner));
@@ -1359,10 +1423,13 @@ TEST(GpuAliasIngressGateTest, EffectReleaseWaitsForBypassAndExcludesRetirement) 
   const std::array selected{owner, importer};
   const std::array owner_key{owner};
   const std::array unrelated_key{unrelated};
-  std::function<void()> pending;
-  const auto post = [&](std::function<void()> continuation) { pending = std::move(continuation); };
+  std::function<int()> pending;
+  const auto post = [&](std::function<int()> continuation) {
+    pending = std::move(continuation);
+    return true;
+  };
 
-  ASSERT_TRUE(gate->close(owner, post, [] {}));
+  ASSERT_TRUE(gate->close(owner, post, [] { return 0; }));
   EXPECT_FALSE(gate->try_freeze_for_effect(selected));
   ASSERT_TRUE(pending);
   pending();
@@ -1373,15 +1440,15 @@ TEST(GpuAliasIngressGateTest, EffectReleaseWaitsForBypassAndExcludesRetirement) 
   ASSERT_TRUE(window);
   auto bypass = gate->try_acquire_for_effect(owner_key, *window);
   ASSERT_TRUE(bypass);
-  EXPECT_FALSE(gate->close(unrelated, post, [] {}));
-  EXPECT_FALSE(gate->close_batch(selected, post, [] {}));
+  EXPECT_FALSE(gate->close(unrelated, post, [] { return 0; }));
+  EXPECT_FALSE(gate->close_batch(selected, post, [] { return 0; }));
   EXPECT_FALSE(gate->closed(unrelated));
   window->reset();
   EXPECT_FALSE(gate->try_acquire_for_effect(owner_key, *window));
   EXPECT_TRUE(gate->closed(owner));
   EXPECT_TRUE(gate->closed(importer));
   EXPECT_FALSE(gate->close_claimed());
-  EXPECT_FALSE(gate->close(unrelated, post, [] {}));
+  EXPECT_FALSE(gate->close(unrelated, post, [] { return 0; }));
   EXPECT_FALSE(gate->try_freeze_for_effect(unrelated_key));
   EXPECT_TRUE(gate->try_acquire(unrelated_key));
 
@@ -1390,7 +1457,7 @@ TEST(GpuAliasIngressGateTest, EffectReleaseWaitsForBypassAndExcludesRetirement) 
   EXPECT_FALSE(gate->closed(importer));
   EXPECT_FALSE(gate->close_claimed());
   EXPECT_EQ(gate->tracked_generation_count(), 0u);
-  ASSERT_TRUE(gate->close(unrelated, post, [] {}));
+  ASSERT_TRUE(gate->close(unrelated, post, [] { return 0; }));
   ASSERT_TRUE(pending);
   pending();
   EXPECT_TRUE(gate->reopen(unrelated));
@@ -2323,14 +2390,18 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   process->map_pages(kKernelAddress, code.data(), code.size());
 
   alignas(4096) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
-  alignas(64) std::array<uint64_t, 8> pointers{};
+  // Idle publication reads queue_inactive_signal relative to write_dispatch_id.
+  alignas(4096) amd_queue_t descriptor{};
+  process->map_pages(reinterpret_cast<uint64_t>(&descriptor), &descriptor, sizeof(descriptor));
+  auto &read_id = const_cast<uint64_t &>(descriptor.read_dispatch_id);
+  auto &write_id = const_cast<uint64_t &>(descriptor.write_dispatch_id);
   kfd_ioctl_create_queue_args queue{};
   queue.gpu_id = rdna ? 8716u : kGpuId;
   queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
   queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
   queue.ring_size = sizeof(ring);
-  queue.read_pointer_address = reinterpret_cast<uint64_t>(&pointers[0]);
-  queue.write_pointer_address = reinterpret_cast<uint64_t>(&pointers[1]);
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&read_id);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&write_id);
   queue.queue_percentage = 100;
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
   void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
@@ -2375,7 +2446,7 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   packet.kernel_object = kKernelAddress;
   std::atomic_ref<uint16_t>(packet.header)
       .store(HSA_PACKET_TYPE_KERNEL_DISPATCH, std::memory_order_release);
-  std::atomic_ref<uint64_t>(pointers[1]).store(1, std::memory_order_release);
+  std::atomic_ref<uint64_t>(write_id).store(1, std::memory_order_release);
   std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(0, std::memory_order_release);
 
   // Exercise the real host-polled KFD path. A direct event injection can run
@@ -2384,12 +2455,11 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   // the monitor wall-clock opportunities to observe the release-store while
   // continuing to drain the simulated work it schedules.
   for (unsigned i = 0;
-       i < 2000 && std::atomic_ref<uint64_t>(pointers[0]).load(std::memory_order_acquire) != 1;
-       ++i) {
+       i < 2000 && std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != 1; ++i) {
     (void)engine_->step();
     std::this_thread::sleep_for(std::chrono::microseconds(50));
   }
-  EXPECT_EQ(std::atomic_ref<uint64_t>(pointers[0]).load(std::memory_order_acquire), 1u);
+  EXPECT_EQ(std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire), 1u);
   for (unsigned i = 0; i < 200; ++i) {
     (void)engine_->step();
   }
@@ -2414,6 +2484,7 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
   // The driver retains doorbell mappings until process teardown in TearDown().
   process->unmap_pages(kKernelAddress, code.size());
+  process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
 }
 
 INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdCuMaskPlacementTest,
@@ -2476,7 +2547,7 @@ INSTANTIATE_TEST_SUITE_P(
     KfdTargets, KfdNativePm4Test,
     ::testing::Values(KfdNativePm4Target{"gfx1100", "gfx1100_w7900.json", kRdna3GpuId},
                       KfdNativePm4Target{"gfx1201", "gfx1201_r9700.json", 8716},
-                      KfdNativePm4Target{"gfx1151", "gfx1151.json", 5510}),
+                      KfdNativePm4Target{"gfx1151", "gfx1151_8060s.json", 36524}),
     [](const ::testing::TestParamInfo<KfdNativePm4Target> &info) { return info.param.name; });
 
 class KfdAqlPm4Test : public KfdIoctlTest,
@@ -2533,14 +2604,17 @@ TEST_P(KfdAqlPm4Test, ExecutesEveryXcdAndRetainsBlockedIndirectBuffer) {
   queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
   queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
   queue.ring_size = sizeof(ring);
-  queue.read_pointer_address = data_va;
-  queue.write_pointer_address = data_va + 8;
+  alignas(4096) amd_queue_t descriptor{};
+  process->map_pages(reinterpret_cast<uint64_t>(&descriptor), &descriptor, sizeof(descriptor));
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&descriptor.read_dispatch_id);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&descriptor.write_dispatch_id);
   queue.queue_percentage = 100;
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
   void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
                                  static_cast<off_t>(queue.doorbell_offset));
   ASSERT_NE(doorbell, MAP_FAILED);
-  std::atomic_ref<uint64_t>(data[1]).store(2, std::memory_order_release);
+  std::atomic_ref<uint64_t>(const_cast<uint64_t &>(descriptor.write_dispatch_id))
+      .store(2, std::memory_order_release);
   std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(1, std::memory_order_release);
   // The KFD monitor retries blocked IBs on a host thread at a wall-clock cadence.
   // Idle step() calls can finish before its next wake, so allow host progress
@@ -2587,6 +2661,7 @@ TEST_P(KfdAqlPm4Test, ExecutesEveryXcdAndRetainsBlockedIndirectBuffer) {
   kfd_ioctl_destroy_queue_args destroy{};
   destroy.queue_id = queue.queue_id;
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+  process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
 }
 
 TEST_P(KfdNativePm4Test, ReleaseInterruptUsesContextAndMarkedMailboxes) {
@@ -3492,10 +3567,12 @@ protected:
       graph.links = {{"e0", "sw", rocjitsu::config::SystemLinkClass::ScaleUp},
                      {"e1", "sw", rocjitsu::config::SystemLinkClass::ScaleUp}};
     }
-    auto routes = project_routes_or_throw(graph, "local");
+    auto routes = project_test_routes(graph, "local");
     ASSERT_EQ(routes.routes().size(), install_peer_route() ? 1u : 0u);
-    machine_->install_peer_routes(std::move(routes), engine_.topology(),
-                                  simdojo::ExecMode::FUNCTIONAL);
+    ASSERT_TRUE(machine_
+                    ->install_peer_routes(std::move(routes), engine_.topology(),
+                                          simdojo::ExecMode::FUNCTIONAL)
+                    .succeeded());
     ASSERT_TRUE(engine_.create().succeeded());
     engine_.register_as_primary();
     started_ = true;
@@ -3608,11 +3685,22 @@ TEST_F(KfdPeerBindingTest, ProductionProviderPublishesTwoDirtyPeerRunsBeforeFabr
                                                            process_id_, kSecondDirtyOffset));
   const uint64_t epoch = machine_->soc(0)->cache_coherence()->current_epoch();
 
-  auto effect_backing = rocjitsu::make_fabric_backing(
+  // A strided load must leave both dirty runs for the fabric read to publish.
+  std::array<std::byte, 8> rows;
+  rows.fill(std::byte{0xcc});
+  EXPECT_EQ(access->try_read_rows(allocation.va_addr + kFirstDirtyOffset,
+                                  kSecondDirtyOffset - kFirstDirtyOffset, 4, rows),
+            0u);
+  EXPECT_TRUE(std::ranges::all_of(rows, [](std::byte value) { return value == std::byte{0xcc}; }));
+  EXPECT_EQ(full_grant.backing.bytes()[kFirstDirtyOffset], std::byte{0x11});
+  EXPECT_EQ(full_grant.backing.bytes()[kSecondDirtyOffset], std::byte{0x22});
+  EXPECT_EQ(machine_->soc(0)->cache_coherence()->current_epoch(), epoch);
+
+  auto effect_backing =
       process->gpu_peer_backing_grant(kRequester, allocation.va_addr + kFirstDirtyOffset, 1)
-          .backing);
-  ASSERT_TRUE(effect_backing);
-  auto read = machine_->fabric_endpoint()->prepare_read(
+          .backing.retain_backing_range();
+  ASSERT_TRUE(effect_backing.storage);
+  auto read = machine_->peer_memory_fabric()->prepare_read(
       kRequester, kOwner, std::move(effect_backing), access->retain_effect_gate());
   ASSERT_TRUE(read);
   read.operation->submit();
@@ -3695,7 +3783,7 @@ TEST_F(KfdPeerBindingTest, QueuedPeerWriteRejectsRetiredAndReboundRequesterGrant
   EXPECT_EQ(outcome, VmAccessOutcome::Revoked);
   EXPECT_EQ(progress, 0u);
   EXPECT_EQ(backing.bytes()[0], std::byte{0x12});
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
 }
 
 TEST_F(KfdPeerBindingTest, QueuedPeerReadRejectsIncompleteRequesterHostExtent) {
@@ -3766,8 +3854,8 @@ TEST_F(KfdPeerBindingTest, QueuedPeerReadRejectsIncompleteRequesterHostExtent) {
   EXPECT_EQ(progress, 0u);
   EXPECT_EQ(result, unchanged_result);
   EXPECT_TRUE(std::ranges::equal(backing.bytes(), payload));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 1u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
 }
 
 TEST_F(KfdPeerBindingTest, AdmittedPeerWriteDrainsBeforeRequesterUnmap) {
@@ -3823,7 +3911,7 @@ TEST_F(KfdPeerBindingTest, AdmittedPeerWriteDrainsBeforeRequesterUnmap) {
   auto entered_future = entered.get_future();
   std::promise<void> release;
   auto release_future = release.get_future().share();
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   endpoint->set_effect_probe_for_testing([&] {
     entered.set_value();
     release_future.wait();
@@ -3925,7 +4013,7 @@ TEST_F(KfdPeerBindingTest, ImportedPeerRemainsLiveAfterExporterFreeAndClose) {
   EXPECT_EQ(outcome, VmAccessOutcome::Complete);
   EXPECT_EQ(progress, payload.size());
   EXPECT_EQ(backing.bytes()[0], payload[0]);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 1u);
   EXPECT_EQ(driver_->close(importer_id), 0);
 }
 
@@ -4241,7 +4329,7 @@ TEST_F(KfdPeerClientMappingTest, Pm4DataPacketsTransferThroughCanonicalPeerBacki
   EXPECT_EQ(std::memcmp(hosts[0] + 672, source.data(), source.size()), 0);
   const std::array<uint8_t, 7> filled{0x12, 0x34, 0x56, 0x78, 0x12, 0x34, 0x56};
   EXPECT_EQ(std::memcmp(hosts[0] + 704, filled.data(), filled.size()), 0);
-  EXPECT_GT(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_GT(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
   for (const auto &allocation : allocations) {
     kfd_ioctl_free_memory_of_gpu_args free{};
     free.handle = allocation.handle;
@@ -4596,10 +4684,12 @@ protected:
     if (connect_second_requester()) {
       graph.links.push_back({"second_ep", "switch", rocjitsu::config::SystemLinkClass::ScaleUp});
     }
-    auto routes = project_routes_or_throw(graph, "local");
+    auto routes = project_test_routes(graph, "local");
     ASSERT_EQ(routes.routes().size(), connect_second_requester() ? 3u : 1u);
-    machine_->install_peer_routes(std::move(routes), engine_.topology(),
-                                  simdojo::ExecMode::FUNCTIONAL);
+    ASSERT_TRUE(machine_
+                    ->install_peer_routes(std::move(routes), engine_.topology(),
+                                          simdojo::ExecMode::FUNCTIONAL)
+                    .succeeded());
     ASSERT_TRUE(engine_.create().succeeded());
     engine_.register_as_primary();
     started_ = true;
@@ -4676,15 +4766,19 @@ TEST_F(KfdPeerBindingTest, CanonicalOwnerCuIngressRetriesAndRechecksLiveBinding)
   EXPECT_EQ(driver_->join_gpu_aliases(process_id_, kOwner, *pinned, spans).outcome,
             VmAccessOutcome::Complete);
 
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
   bool drained = false;
   auto held = driver_->admit_gpu_alias_ingress(process_id_, kOwner, *access, spans);
   ASSERT_EQ(held.outcome, VmAccessOutcome::Complete);
   ASSERT_TRUE(held.permit);
-  ASSERT_TRUE(driver_->close_gpu_alias_ingress(alias, post, [&] { drained = true; }));
+  ASSERT_TRUE(driver_->close_gpu_alias_ingress(alias, post, [&] {
+    drained = true;
+    return 0;
+  }));
   EXPECT_TRUE(owner_queue.empty());
   EXPECT_EQ(driver_->admit_gpu_alias_ingress(process_id_, kOwner, *access, spans).outcome,
             VmAccessOutcome::Unavailable);
@@ -4745,7 +4839,10 @@ TEST_F(KfdPeerBindingTest, CanonicalOwnerCuIngressRetriesAndRechecksLiveBinding)
   };
   address_regs();
   drained = false;
-  ASSERT_TRUE(driver_->close_gpu_alias_ingress(alias, post, [&] { drained = true; }));
+  ASSERT_TRUE(driver_->close_gpu_alias_ingress(alias, post, [&] {
+    drained = true;
+    return 0;
+  }));
   ASSERT_EQ(owner_queue.size(), 1u); // No admitted effect remains.
   EXPECT_FALSE(driver_->reopen_gpu_alias_ingress(alias));
   cu->step();
@@ -4766,7 +4863,10 @@ TEST_F(KfdPeerBindingTest, CanonicalOwnerCuIngressRetriesAndRechecksLiveBinding)
   address_regs();
   cu->write_sgpr(wave->sgpr_alloc().base + 2, kWritten);
   drained = false;
-  ASSERT_TRUE(driver_->close_gpu_alias_ingress(alias, post, [&] { drained = true; }));
+  ASSERT_TRUE(driver_->close_gpu_alias_ingress(alias, post, [&] {
+    drained = true;
+    return 0;
+  }));
   cu->step();
   ASSERT_EQ(wave->state(), rocjitsu::amdgpu::WfState::VM_RETRY);
   std::memcpy(&observed, backing.data(), sizeof(observed));
@@ -4898,11 +4998,12 @@ TEST_F(KfdPeerBindingTest, CanonicalOwnerSdmaWriteRetriesClosedIngressAndNewAlia
     return value;
   };
 
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
-  ASSERT_TRUE(driver_->close_gpu_alias_ingress(old_alias, post, [] {}));
+  ASSERT_TRUE(driver_->close_gpu_alias_ingress(old_alias, post, [] { return 0; }));
   ASSERT_EQ(owner_queue.size(), 1u);
   const uint64_t first_cursor = publish_write(0, kFirst);
   ASSERT_TRUE(scheduler.wait_for_blocked_packet_for_test(process_id_, queue.queue_id,
@@ -4929,7 +5030,7 @@ TEST_F(KfdPeerBindingTest, CanonicalOwnerSdmaWriteRetriesClosedIngressAndNewAlia
   });
   ASSERT_NE(new_alias_it, remapped->end());
   EXPECT_NE(new_alias_it->admission_generation, old_alias.admission_generation);
-  ASSERT_TRUE(driver_->close_gpu_alias_ingress(old_alias, post, [] {}));
+  ASSERT_TRUE(driver_->close_gpu_alias_ingress(old_alias, post, [] { return 0; }));
   ASSERT_EQ(owner_queue.size(), 1u);
   const uint64_t second_cursor = publish_write(5, kSecond);
   ASSERT_TRUE(scheduler.synchronize_host_queue_for_test(process_id_, queue.queue_id));
@@ -7866,12 +7967,12 @@ TEST_F(KfdTwoRequesterBindingTest, CanonicalAliasSnapshotFollowsGpuGrantsAndBack
   ASSERT_TRUE(second_import);
   EXPECT_EQ(second_import->backing_id, owner_alias->backing_id);
   EXPECT_NE(second_import->admission_generation, imported_alias->admission_generation);
-  const auto first_view = rocjitsu::make_fabric_backing(
-      process->gpu_peer_backing_grant(kOwner, first.va_addr, 1).backing);
-  const auto imported_view = rocjitsu::make_fabric_backing(
-      importer->gpu_peer_backing_grant(kOwner, imported.va_addr, 1).backing);
-  EXPECT_EQ(first_view.backing_id(), owner_alias->backing_id);
-  EXPECT_EQ(imported_view.backing_id(), owner_alias->backing_id);
+  const auto first_view =
+      process->gpu_peer_backing_grant(kOwner, first.va_addr, 1).backing.retain_backing_range();
+  const auto imported_view =
+      importer->gpu_peer_backing_grant(kOwner, imported.va_addr, 1).backing.retain_backing_range();
+  EXPECT_EQ(first_view.storage.backing_id(), owner_alias->backing_id);
+  EXPECT_EQ(imported_view.storage.backing_id(), owner_alias->backing_id);
 
   ASSERT_EQ(map_gpu(process_id_, first.handle, kFirstRequester), 0);
   ASSERT_EQ(map_gpu(process_id_, first.handle, kSecondRequester), 0);
@@ -7981,7 +8082,7 @@ TEST_F(KfdMissingPeerRouteTest, PublicPeerMapRejectsAbsentSameNodeRouteBeforePub
   const auto process = driver_->find_process(process_id_);
   ASSERT_NE(process, nullptr);
   ASSERT_TRUE(process->gpu_peer_backing_grant(kOwner, allocation.va_addr, 4).backing);
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   ASSERT_TRUE(endpoint->can_route(kFirstRequester, kOwner));
   ASSERT_FALSE(endpoint->can_route(kSecondRequester, kOwner));
@@ -8041,7 +8142,7 @@ TEST_F(KfdTwoRequesterBindingTest, PublicPeerMapsRemainIndependentAcrossRequeste
       process->gpu_peer_backing_grant(kOwner, allocation.va_addr + kOffset, initial.size()).backing;
   ASSERT_TRUE(owner_backing);
   std::ranges::copy(initial, owner_backing.bytes().begin());
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   ASSERT_TRUE(endpoint->can_route(kFirstRequester, kOwner));
   ASSERT_TRUE(endpoint->can_route(kSecondRequester, kOwner));
@@ -8241,7 +8342,7 @@ TEST_F(KfdPeerBindingTest, IpcExportPublishesDirtyOwnerBytesBeforeUncachedPeerAl
   }
   ASSERT_EQ(outcome, VmAccessOutcome::Complete);
   EXPECT_EQ(progress, updated.size());
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 1u);
   owner_value = 0;
   imported_value = 0;
   EXPECT_EQ(owner_l2->read(allocation.va_addr + kOffset, &owner_value, 1, Mtype::UC, process_id_),
@@ -8332,7 +8433,7 @@ TEST_F(KfdPeerBindingTest, PublicPeerMapAdmitsImportedAliasAndUnmapRejectsQueued
       requester_access->read(imported.va_addr + kReadOffset, denied, denied_progress, denied_token),
       VmAccessOutcome::Faulted);
   EXPECT_EQ(denied_progress, 0u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 0u);
 
   uint32_t requester_id = kRequester;
   kfd_ioctl_map_memory_to_gpu_args requester_map{};
@@ -8401,7 +8502,7 @@ TEST_F(KfdPeerBindingTest, PublicPeerMapAdmitsImportedAliasAndUnmapRejectsQueued
     cu->step();
   }
   EXPECT_EQ(cu->read_sgpr_storage(wave->sgpr_alloc().base), kPeerWord);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 1u);
 
   constexpr uint32_t kStoredWord = 0xfedcba98u;
   wave->pc = code_va + 12;
@@ -8422,11 +8523,11 @@ TEST_F(KfdPeerBindingTest, PublicPeerMapAdmitsImportedAliasAndUnmapRejectsQueued
   ASSERT_TRUE(stored_backing);
   std::memcpy(&observed_store, stored_backing.data(), sizeof(observed_store));
   EXPECT_EQ(observed_store, kStoredWord);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 2u);
 
   // Stop accepting endpoint work while the public peer grant remains live.
   // Restore the endpoint before the remaining transfer and fixture teardown.
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   endpoint->shutdown();
   std::array<std::byte, 4> disconnected{};
   std::size_t disconnected_progress = 0;
@@ -8452,8 +8553,8 @@ TEST_F(KfdPeerBindingTest, PublicPeerMapAdmitsImportedAliasAndUnmapRejectsQueued
       requester_access->write(imported.va_addr + kPendingOffset, pending_payload, progress, token),
       VmAccessOutcome::Unavailable);
   ASSERT_TRUE(token.pending());
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 3u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 3u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 2u);
 
   kfd_ioctl_unmap_memory_from_gpu_args unmap{};
   unmap.handle = imported.handle;
@@ -8469,7 +8570,7 @@ TEST_F(KfdPeerBindingTest, PublicPeerMapAdmitsImportedAliasAndUnmapRejectsQueued
                                    denied_token),
             VmAccessOutcome::Faulted);
   EXPECT_EQ(denied_progress, 0u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 3u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 3u);
 
   VmAccessOutcome pending_outcome = VmAccessOutcome::Unavailable;
   for (int attempt = 0; attempt < 8 && pending_outcome == VmAccessOutcome::Unavailable; ++attempt) {
@@ -8480,8 +8581,8 @@ TEST_F(KfdPeerBindingTest, PublicPeerMapAdmitsImportedAliasAndUnmapRejectsQueued
   EXPECT_EQ(pending_outcome, VmAccessOutcome::Revoked);
   EXPECT_EQ(progress, 0u);
   EXPECT_TRUE(std::ranges::equal(pending_backing.bytes(), before_pending));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 3u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 3u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 2u);
   importer->unmap_pages(code_va, kBytes);
   EXPECT_EQ(driver_->close(importer_id), 0);
 }
@@ -8596,10 +8697,10 @@ TEST_F(KfdPeerBindingTest, LivePeerEffectSelectsDistinctVaAliasesWithoutFlushing
     outcome = requester_access->write(imported.va_addr + kEffectOffset, payload, progress, token);
   }
   ASSERT_EQ(outcome, VmAccessOutcome::Complete)
-      << "submissions=" << machine_->fabric_endpoint()->diagnostics().submissions
-      << " effects=" << machine_->fabric_endpoint()->diagnostics().effects;
+      << "submissions=" << machine_->peer_memory_fabric()->diagnostics().submissions
+      << " effects=" << machine_->peer_memory_fabric()->diagnostics().effects;
   EXPECT_EQ(progress, payload.size());
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 1u);
   const auto written = owner_process->gpu_peer_backing_grant(
       kOwner, allocation.va_addr + kEffectOffset, payload.size());
   ASSERT_TRUE(written.backing);
@@ -8678,8 +8779,8 @@ TEST_F(KfdPeerBindingTest, ImportedPeerFreeAndVaReuseRejectQueuedWriteWithoutEff
             VmAccessOutcome::Unavailable);
   ASSERT_TRUE(token.pending());
   EXPECT_EQ(progress, 0u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 1u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
 
   kfd_ioctl_free_memory_of_gpu_args free{};
   free.handle = imported.handle;
@@ -8708,7 +8809,7 @@ TEST_F(KfdPeerBindingTest, ImportedPeerFreeAndVaReuseRejectQueuedWriteWithoutEff
   EXPECT_EQ(requester_access->classify_data_route(import_va + kOffset, replacement_value.size(),
                                                   VmAccessKind::Read),
             VmDataRoute::Local);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
 
   VmAccessOutcome outcome = VmAccessOutcome::Unavailable;
   for (int attempt = 0; attempt < 8 && outcome == VmAccessOutcome::Unavailable; ++attempt) {
@@ -8720,8 +8821,8 @@ TEST_F(KfdPeerBindingTest, ImportedPeerFreeAndVaReuseRejectQueuedWriteWithoutEff
   EXPECT_TRUE(std::ranges::equal(old_backing.bytes(), old_before));
   EXPECT_TRUE(std::ranges::equal(std::span(replacement_bytes, replacement_value.size()),
                                  replacement_value));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 1u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
 
   std::array<std::byte, 4> observed{};
   EXPECT_EQ(requester_access->read(import_va + kOffset, observed), VmAccessOutcome::Complete);
@@ -8881,10 +8982,10 @@ TEST_F(KfdPeerBindingTest, ProductionSdmaCopiesBetweenLocalAndPeerBacking) {
 
   ASSERT_TRUE(submit_copy(reinterpret_cast<uint64_t>(local.data()), peer.va_addr, 0));
   EXPECT_TRUE(std::ranges::equal(backing.backing.bytes(), payload));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 1u);
   ASSERT_TRUE(submit_copy(peer.va_addr, reinterpret_cast<uint64_t>(local.data() + 16), 7));
   EXPECT_TRUE(std::ranges::equal(std::span(local).subspan(16, kPayloadBytes), payload));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 2u);
 
   // Peer MAP is intentionally closed in this phase. Revoke the directed
   // fixture grant after the queue has posted its endpoint request but before
@@ -8919,7 +9020,7 @@ TEST_F(KfdPeerBindingTest, ProductionSdmaCopiesBetweenLocalAndPeerBacking) {
             kRevokedProducer);
   EXPECT_TRUE(std::ranges::equal(backing.backing.bytes().subspan(32, kPayloadBytes),
                                  retained_before_revocation));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 2u);
   const auto requester_handle = machine_->soc(0)->gpu_vm().find_vmid(process_id_);
   ASSERT_TRUE(requester_handle);
   const auto requester_access = machine_->soc(0)->gpu_vm().snapshot_pinned(*requester_handle);
@@ -8930,7 +9031,7 @@ TEST_F(KfdPeerBindingTest, ProductionSdmaCopiesBetweenLocalAndPeerBacking) {
   EXPECT_EQ(requester_access->read(peer.va_addr + 32, denied, progress, token),
             rocjitsu::amdgpu::VmAccessOutcome::Faulted);
   EXPECT_EQ(progress, 0u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 2u);
 
   kfd_ioctl_destroy_queue_args destroy{};
   destroy.queue_id = queue.queue_id;
@@ -9063,12 +9164,12 @@ TEST_F(KfdPeerBindingTest, ImportedPeerAliasCopiesBothDirectionsThroughKfdSdmaQu
   ASSERT_TRUE(submit_copy(reinterpret_cast<uint64_t>(local.data()), imported.va_addr, 0));
   EXPECT_TRUE(std::ranges::equal(imported_backing.bytes(), payload));
   EXPECT_TRUE(std::ranges::equal(owner_backing.bytes(), payload));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 1u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 1u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 1u);
   ASSERT_TRUE(submit_copy(imported.va_addr, reinterpret_cast<uint64_t>(local.data() + 16), 7));
   EXPECT_TRUE(std::ranges::equal(std::span(local).subspan(16, kPayloadBytes), payload));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, 2u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 2u);
 
   kfd_ioctl_destroy_queue_args destroy{};
   destroy.queue_id = queue.queue_id;
@@ -9169,7 +9270,7 @@ TEST_F(KfdPeerBindingTest, CuScalarAndVectorPeerReadsReuseRequesterCache) {
   wave->set_address_space(*handle);
   wave->set_exec(1);
 
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   auto issue_scalar = [&](size_t offset) {
     wave->pc = code_va;
@@ -9307,6 +9408,20 @@ TEST_F(KfdPeerBindingTest, CuScalarAndVectorPeerReadsReuseRequesterCache) {
   run_scalar(kDelayedOffset, kDelayedAfter);
   EXPECT_GT(endpoint->diagnostics().effects, before_refetch)
       << "a stale reply must not install a requester cache line";
+
+  // Maintenance on the imported alias of a different line must allow this
+  // sampled reply to populate the requester caches.
+  constexpr size_t kPendingOffset = 1536;
+  issue_scalar(kPendingOffset);
+  ASSERT_EQ(wave->state(), rocjitsu::amdgpu::WfState::VM_RETRY);
+  const uint64_t before_pending = endpoint->diagnostics().effects;
+  ASSERT_TRUE(engine_.step());
+  ASSERT_EQ(endpoint->diagnostics().effects, before_pending + 1);
+  write_alias(kDelayedOffset, kDelayedAfter);
+  finish_scalar(0);
+  const uint64_t after_unrelated_write = endpoint->diagnostics().effects;
+  run_scalar(kPendingOffset, 0);
+  EXPECT_EQ(endpoint->diagnostics().effects, after_unrelated_write);
 
   // A completed peer read keeps its architectural result if its VM access is
   // invalidated before CU polling, but its old cache namespace cannot receive
@@ -9683,7 +9798,7 @@ TEST_F(KfdPeerBindingTest, ControlledRequesterCuStoreRefreshesCachedPeerLine) {
   writer_wave->set_process_id(process_id_);
   writer_wave->set_address_space(*owner_handle);
   writer_wave->set_exec(1);
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
 
   const auto read_peer = [&](rocjitsu::amdgpu::ComputeUnitCore *cu, auto *wave, uint64_t code_va,
@@ -9902,7 +10017,7 @@ TEST_F(KfdPeerBindingTest, ControlledRequesterWriteRetriesBusyCanonicalAlias) {
   ASSERT_TRUE(handle);
   const auto access = machine_->soc(0)->gpu_vm().snapshot_pinned(*handle);
   ASSERT_TRUE(access);
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   const auto before = endpoint->diagnostics();
   std::array<std::byte, sizeof(kAfter)> payload{};
@@ -10066,8 +10181,9 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
     wave->set_address_space(*handle);
     wave->set_exec(1);
   }
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
+  // All three payloads are nonzero. Stop on a stale reply too, before issuing another load.
   const auto read_vector = [&](uint32_t expected) {
     reader_wave->pc = code_va;
     units[0]->write_sgpr(reader_wave->sgpr_alloc().base + 4, static_cast<uint32_t>(address));
@@ -10076,7 +10192,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
     units[0]->write_vgpr(reader_wave->vgpr_alloc().base + 1, 0, 0);
     units[0]->step();
     for (int attempt = 0;
-         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) != expected;
+         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) == 0;
          ++attempt) {
       (void)engine_.step();
       units[0]->step();
@@ -10146,6 +10262,18 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
 
   read_vector(kAfter);
   EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 2);
+
+  // Model a direct backing write protected by device-wide maintenance.
+  // After V$ and L2 miss, no IOD may return the previous peer value.
+  constexpr uint32_t kExternal = 0x42434445u;
+  {
+    auto lease = machine_->soc(0)->cache_coherence()->acquire_cache_maintenance(
+        rocjitsu::amdgpu::DeviceCacheOperation::WritebackInvalidate);
+    ASSERT_FALSE(lease.failed());
+    std::memcpy(backing.backing.data() + kOffset, &kExternal, sizeof(kExternal));
+  }
+  read_vector(kExternal);
+  EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 3);
   process->unmap_pages(code_va, kBytes);
 }
 
@@ -10189,7 +10317,7 @@ TEST_F(KfdPeerBindingTest, QueuedSameLinePeerWriteFollowsFirstEffect) {
   ASSERT_TRUE(handle);
   const auto access = machine_->soc(0)->gpu_vm().snapshot_pinned(*handle);
   ASSERT_TRUE(access);
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
 
   std::array<std::byte, sizeof(kFirst)> first_bytes{};
@@ -10373,7 +10501,7 @@ TEST_F(KfdPeerBindingTest, ControlledOwnerWriteUsesSelectedLocalEffectForCanonic
             VmDataRoute::Local);
   EXPECT_EQ(access->resolve_host_pointer(address, original.size()), nullptr);
   EXPECT_FALSE(access->try_write_contiguous(address, owner_bytes));
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   const auto before = endpoint->diagnostics();
   std::size_t progress = 0;
@@ -10569,7 +10697,7 @@ TEST_F(KfdPeerBindingTest, ControlledOwnerWritePreservesDisjointDirtyLocalLine) 
     EXPECT_EQ(wave->state(), rocjitsu::amdgpu::WfState::RUNNING);
     EXPECT_EQ(cu->read_sgpr_storage(wave->sgpr_alloc().base), expected);
   };
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   const uint64_t before_fill = endpoint->diagnostics().effects;
   read_requester(0x78563412u);
@@ -10621,7 +10749,6 @@ TEST_F(KfdPeerBindingTest, ControlledOwnerWritePreservesDisjointDirtyLocalLine) 
 }
 
 TEST_F(KfdPeerBindingTest, ScopedMaintenanceRejectsOmittedDirtyImportedAlias) {
-  using rocjitsu::amdgpu::CacheMaintenanceUnavailable;
   using rocjitsu::amdgpu::DeviceCacheAliasScope;
   using rocjitsu::amdgpu::DeviceCacheCoherence;
   using rocjitsu::amdgpu::DeviceCacheDomain;
@@ -10712,18 +10839,16 @@ TEST_F(KfdPeerBindingTest, ScopedMaintenanceRejectsOmittedDirtyImportedAlias) {
   ASSERT_EQ(witness->backing_offset, scopes[0].backing_offset);
   const uint64_t epoch = domains[0].coherence->current_epoch();
   const uint64_t writes = l2->backing_write_transactions();
-  EXPECT_THROW(
-      {
-        [[maybe_unused]] auto leases = DeviceCacheCoherence::acquire_scoped_alias_maintenance_group(
-            domains, scopes,
-            [&](uint32_t, uint32_t, uint64_t,
-                size_t) -> rocjitsu::amdgpu::PreparedCanonicalWriteback {
-              ADD_FAILURE() << "an absent selected line must not resolve a writeback";
-              throw util::Exception(std::string_view("unexpected selected dirty line"));
-            },
-            resolve_witness);
+  auto refused = DeviceCacheCoherence::acquire_scoped_alias_maintenance_group(
+      domains, scopes,
+      [&](uint32_t, uint32_t, uint64_t, size_t) -> rocjitsu::amdgpu::PreparedCanonicalWriteback {
+        ADD_FAILURE() << "an absent selected line must not resolve a writeback";
+        std::abort();
       },
-      CacheMaintenanceUnavailable);
+      resolve_witness);
+  ASSERT_TRUE(refused.succeeded());
+  EXPECT_EQ(refused.value().outcome, rocjitsu::amdgpu::CacheMaintenanceOutcome::Retry);
+  EXPECT_TRUE(refused.value().leases.empty());
   EXPECT_EQ(owner_grant.backing.bytes()[kDirtyByte], std::byte{0x31});
   EXPECT_TRUE(
       KfdPreparedProviderTestAccess::dirty_l2_byte(*l2, imported.va_addr, importer_id, kDirtyByte));
@@ -10739,7 +10864,7 @@ TEST_F(KfdOwnerNoPeerRouteTest, ControlledOwnerWriteUsesEndpointWithoutPeerRoute
   constexpr size_t kOffset = 32;
   const std::array<std::byte, 4> bytes{std::byte{0x11}, std::byte{0x22}, std::byte{0x33},
                                        std::byte{0x44}};
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   EXPECT_FALSE(endpoint->can_route(kRequester, kOwner));
   EXPECT_TRUE(endpoint->routes().empty());
@@ -10861,11 +10986,11 @@ TEST_F(KfdPeerBindingTest, ControlledOwnerCuStoreUsesLocalEffect) {
   cu->write_sgpr(wave->sgpr_alloc().base, static_cast<uint32_t>(address));
   cu->write_sgpr(wave->sgpr_alloc().base + 1, static_cast<uint32_t>(address >> 32));
   cu->write_sgpr(wave->sgpr_alloc().base + 2, kStoredWord);
-  const auto before = machine_->fabric_endpoint()->diagnostics();
+  const auto before = machine_->peer_memory_fabric()->diagnostics();
   cu->step();
   ASSERT_EQ(wave->state(), rocjitsu::amdgpu::WfState::VM_RETRY);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().submissions, before.submissions + 1);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, before.effects);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().submissions, before.submissions + 1);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, before.effects);
   uint32_t observed = 0;
   std::memcpy(&observed, backing.backing.data(), sizeof(observed));
   EXPECT_EQ(observed, kInitialWord);
@@ -10877,7 +11002,7 @@ TEST_F(KfdPeerBindingTest, ControlledOwnerCuStoreUsesLocalEffect) {
   EXPECT_EQ(wave->state(), rocjitsu::amdgpu::WfState::RUNNING);
   std::memcpy(&observed, backing.backing.data(), sizeof(observed));
   EXPECT_EQ(observed, kStoredWord);
-  const auto after = machine_->fabric_endpoint()->diagnostics();
+  const auto after = machine_->peer_memory_fabric()->diagnostics();
   EXPECT_EQ(after.effects, before.effects + 1);
   EXPECT_EQ(after.request_messages, before.request_messages);
   EXPECT_EQ(after.response_messages, before.response_messages);
@@ -10974,7 +11099,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledOwnerSdmaWriteAndFillPreserveDisjointD
   wave->set_process_id(process_id_);
   wave->set_address_space(*requester_handle);
   wave->set_exec(1);
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   const auto read_requester = [&](uint32_t expected) {
     wave->pc = code_va;
@@ -11284,7 +11409,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledOwnerSdmaCopyAndFillRefreshCachedReque
   wave->set_process_id(process_id_);
   wave->set_address_space(*requester_handle);
   wave->set_exec(1);
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   const auto read_requester = [&](uint32_t expected) {
     wave->pc = code_va;
@@ -11577,7 +11702,7 @@ TEST_F(KfdCdna5PeerClientMappingTest,
   wave->set_process_id(process_id_);
   wave->set_address_space(*requester_handle);
   wave->set_exec(1);
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   const auto read_requester = [&](uint32_t expected) {
     wave->pc = code_va;
@@ -11866,7 +11991,7 @@ TEST_F(KfdCdna5PeerBindingTest, ProductionAqlTensorStoreRefreshesCachedRequester
     EXPECT_EQ(requester_wave->state(), WfState::RUNNING);
     return requester_cu->read_sgpr_storage(requester_wave->sgpr_alloc().base + 4);
   };
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   EXPECT_EQ(load_scalar(), kOriginal);
   const auto filled = endpoint->diagnostics();
@@ -11889,7 +12014,7 @@ TEST_F(KfdCdna5PeerBindingTest, ProductionAqlTensorStoreRefreshesCachedRequester
   class InitializeTensorStore final : public rocjitsu::ExecutionPlugin {
   public:
     InitializeTensorStore(uint32_t process_id, uint64_t address, std::array<uint32_t, 4> values,
-                          rocjitsu::FabricEndpoint &endpoint, const void *backing_word)
+                          rocjitsu::PeerMemoryFabric &endpoint, const void *backing_word)
         : ExecutionPlugin("initialize-tensor-store"), process_id_(process_id), address_(address),
           values_(values), endpoint_(endpoint), backing_word_(backing_word) {}
 
@@ -11941,7 +12066,7 @@ TEST_F(KfdCdna5PeerBindingTest, ProductionAqlTensorStoreRefreshesCachedRequester
     uint32_t process_id_;
     uint64_t address_;
     std::array<uint32_t, 4> values_;
-    rocjitsu::FabricEndpoint &endpoint_;
+    rocjitsu::PeerMemoryFabric &endpoint_;
     const void *backing_word_;
   };
   auto group = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
@@ -12144,7 +12269,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledOwnerTensorDmaStoresRefreshCachedReque
     return requester_cu->read_sgpr_storage(requester_wave->sgpr_alloc().base + 4);
   };
 
-  auto *endpoint = machine_->fabric_endpoint();
+  auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
   EXPECT_EQ(load_scalar(kCoalescedOffset), kCoalescedOriginal);
   EXPECT_EQ(load_scalar(kSingleOffset), kSingleOriginal);
@@ -12703,7 +12828,7 @@ TEST_F(KfdPeerBindingTest, ControlledPeerCacheHitSurvivesRefusedOwnerDirtyWriteb
   };
 
   load_scalar();
-  const uint64_t filled_effects = machine_->fabric_endpoint()->diagnostics().effects;
+  const uint64_t filled_effects = machine_->peer_memory_fabric()->diagnostics().effects;
   ASSERT_GT(filled_effects, 0u);
   auto *owner_l2 = machine_->soc(1)->xcd(0)->l2_cache();
   ASSERT_NE(owner_l2, nullptr);
@@ -12742,19 +12867,21 @@ TEST_F(KfdPeerBindingTest, ControlledPeerCacheHitSurvivesRefusedOwnerDirtyWriteb
       *owner_msc, allocation.va_addr + kMscOffset, process_id_));
   const std::array domains{
       rocjitsu::amdgpu::DeviceCacheDomain{machine_->soc(1)->cache_coherence(), kOwner}};
-  EXPECT_THROW((void)rocjitsu::amdgpu::DeviceCacheCoherence::acquire_cache_maintenance_group(
-                   domains, rocjitsu::amdgpu::DeviceCacheOperation::WritebackInvalidate,
-                   KfdPreparedProviderTestAccess::ordinary_resolver(*driver_)),
-               rocjitsu::amdgpu::CacheMaintenanceUnavailable);
+  auto refused = rocjitsu::amdgpu::DeviceCacheCoherence::acquire_cache_maintenance_group(
+      domains, rocjitsu::amdgpu::DeviceCacheOperation::WritebackInvalidate,
+      KfdPreparedProviderTestAccess::ordinary_resolver(*driver_));
+  ASSERT_TRUE(refused.succeeded());
+  EXPECT_EQ(refused.value().outcome, rocjitsu::amdgpu::CacheMaintenanceOutcome::Retry);
+  EXPECT_TRUE(refused.value().leases.empty());
   EXPECT_TRUE(KfdPreparedProviderTestAccess::dirty_l2_byte(*owner_l2, allocation.va_addr,
                                                            process_id_, kOffset));
   uint32_t canonical = 0;
   std::memcpy(&canonical, backing.backing.data() + kOffset, sizeof(canonical));
   EXPECT_EQ(canonical, kOriginal);
   EXPECT_EQ(backing.backing.bytes()[kMscOffset], std::byte{0});
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, filled_effects);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, filled_effects);
   load_scalar();
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, filled_effects);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, filled_effects);
 
   process->unmap_pages(code_va, kBytes);
   kfd_ioctl_free_memory_of_gpu_args free{};
@@ -12814,7 +12941,7 @@ TEST_F(KfdPeerBindingTest, UnrelatedDrainCannotPublishControlledDirtyLine) {
       *owner_l2, allocations[1].va_addr, process_id_, owner_access->cache_identity(),
       protected_grant.admission.generation, dirty_bytes);
   const uint64_t before_writes = owner_l2->backing_write_transactions();
-  const uint64_t before_effects = machine_->fabric_endpoint()->diagnostics().effects;
+  const uint64_t before_effects = machine_->peer_memory_fabric()->diagnostics().effects;
 
   kfd_ioctl_free_memory_of_gpu_args free_a{};
   free_a.handle = allocations[0].handle;
@@ -12823,7 +12950,7 @@ TEST_F(KfdPeerBindingTest, UnrelatedDrainCannotPublishControlledDirtyLine) {
   EXPECT_TRUE(KfdPreparedProviderTestAccess::dirty_l2_byte(*owner_l2, allocations[1].va_addr,
                                                            process_id_, kDirtyOffset));
   EXPECT_EQ(owner_l2->backing_write_transactions(), before_writes);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, before_effects);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, before_effects);
 
   // The failed A drain remains closed. Remove only the test-created B writer,
   // then retry A and retire B through their ordinary KFD ownership paths.
@@ -12971,7 +13098,7 @@ TEST_F(KfdPeerBindingTest, ProductionAqlCompletionRetriesAfterSelectedPeerWriteb
   ASSERT_EQ(requester_access->classify_data_route(controlled.va_addr + kDirtyOffset, 1,
                                                   rocjitsu::amdgpu::VmAccessKind::Read),
             rocjitsu::amdgpu::VmDataRoute::Deferred);
-  const uint64_t before_peer_effects = machine_->fabric_endpoint()->diagnostics().effects;
+  const uint64_t before_peer_effects = machine_->peer_memory_fabric()->diagnostics().effects;
   std::array<std::byte, 1> observed{};
   std::size_t progress = 0;
   rocjitsu::amdgpu::VmTransferToken token;
@@ -12985,7 +13112,7 @@ TEST_F(KfdPeerBindingTest, ProductionAqlCompletionRetriesAfterSelectedPeerWriteb
   EXPECT_EQ(progress, observed.size());
   EXPECT_EQ(observed[0], std::byte{0xa5});
   EXPECT_EQ(backing.backing.bytes()[kDirtyOffset], std::byte{0xa5});
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, before_peer_effects + 1);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, before_peer_effects + 1);
   EXPECT_FALSE(KfdPreparedProviderTestAccess::dirty_l2_byte(*owner_l2, controlled.va_addr,
                                                             process_id_, kDirtyOffset));
 
@@ -13202,7 +13329,7 @@ TEST_F(KfdPeerBindingTest, RoutesOnlyGrantedLeasedPeerChunksAndRetainsPreparedBa
   EXPECT_EQ(access->read(allocation.va_addr, denied_bytes, denied_progress, denied_token),
             VmAccessOutcome::Faulted);
   EXPECT_EQ(denied_progress, 0u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
   {
     std::lock_guard lock(process->alloc_mutex_);
     process->allocations_.at(allocation.handle).gpu_id = kOwner;
@@ -13223,7 +13350,7 @@ TEST_F(KfdPeerBindingTest, RoutesOnlyGrantedLeasedPeerChunksAndRetainsPreparedBa
   // page table, even though that host mapping is present.
   EXPECT_EQ(access->read(allocation.va_addr, value, progress, token), VmAccessOutcome::Faulted);
   EXPECT_EQ(progress, 0u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
 
   kfd_ioctl_ipc_export_handle_args exported{};
   exported.handle = allocation.handle;
@@ -13245,7 +13372,7 @@ TEST_F(KfdPeerBindingTest, RoutesOnlyGrantedLeasedPeerChunksAndRetainsPreparedBa
   EXPECT_EQ(access->read(allocation.va_addr, denied_bytes, denied_progress, denied_token),
             VmAccessOutcome::Faulted);
   EXPECT_EQ(denied_progress, 0u);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 0u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 0u);
   {
     std::lock_guard lock(process->alloc_mutex_);
     process->allocations_.at(allocation.handle).gpu_id = kOwner;
@@ -13279,7 +13406,7 @@ TEST_F(KfdPeerBindingTest, RoutesOnlyGrantedLeasedPeerChunksAndRetainsPreparedBa
   }
   ASSERT_EQ(mixed_outcome, VmAccessOutcome::Complete);
   EXPECT_EQ(mixed_result, mixed_payload);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 2u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 2u);
 
   // Fetch a real gfx9 scalar load from the requester's KFD binding. The
   // instruction must wait for the endpoint, while a second load from the
@@ -13335,14 +13462,14 @@ TEST_F(KfdPeerBindingTest, RoutesOnlyGrantedLeasedPeerChunksAndRetainsPreparedBa
     cu->step();
   }
   EXPECT_EQ(cu->read_sgpr_storage(wave->sgpr_alloc().base), kPeerWord);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 3u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 3u);
 
   wave->pc = code_va;
   cu->write_sgpr(wave->sgpr_alloc().base, static_cast<uint32_t>(local_va + kBytes - 8));
   cu->write_sgpr(wave->sgpr_alloc().base + 1, static_cast<uint32_t>((local_va + kBytes - 8) >> 32));
   cu->step();
   EXPECT_EQ(cu->read_sgpr_storage(wave->sgpr_alloc().base), kLocalWord);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 3u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 3u);
 
   auto peer_store = process->gpu_peer_backing_grant(kRequester, allocation.va_addr + 20, 4).backing;
   ASSERT_TRUE(peer_store);
@@ -13362,7 +13489,7 @@ TEST_F(KfdPeerBindingTest, RoutesOnlyGrantedLeasedPeerChunksAndRetainsPreparedBa
   uint32_t observed_peer_store = 0;
   std::memcpy(&observed_peer_store, peer_store.data(), sizeof(observed_peer_store));
   EXPECT_EQ(observed_peer_store, kStoredPeerWord);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 4u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 4u);
 
   constexpr uint32_t kStoredLocalWord = 0x10203040u;
   wave->pc = code_va + 12;
@@ -13373,7 +13500,7 @@ TEST_F(KfdPeerBindingTest, RoutesOnlyGrantedLeasedPeerChunksAndRetainsPreparedBa
   uint32_t observed_local_store = 0;
   std::memcpy(&observed_local_store, local_bytes.data() + kBytes - 8, sizeof(observed_local_store));
   EXPECT_EQ(observed_local_store, kStoredLocalWord);
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 4u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 4u);
 
   const std::array<std::byte, 4> payload{std::byte{0x11}, std::byte{0x22}, std::byte{0x33},
                                          std::byte{0x44}};
@@ -13393,7 +13520,7 @@ TEST_F(KfdPeerBindingTest, RoutesOnlyGrantedLeasedPeerChunksAndRetainsPreparedBa
   EXPECT_EQ(outcome, VmAccessOutcome::Revoked);
   EXPECT_EQ(progress, 0u);
   EXPECT_TRUE(std::ranges::equal(retained.bytes(), retained_before));
-  EXPECT_EQ(machine_->fabric_endpoint()->diagnostics().effects, 4u);
+  EXPECT_EQ(machine_->peer_memory_fabric()->diagnostics().effects, 4u);
   process->unmap_pages(local_va, kBytes);
   process->unmap_pages(code_va, kBytes);
 }
@@ -13447,6 +13574,11 @@ TEST_F(KfdIoctlTest, KfdGpuMapGrantsGatePinnedVmAccess) {
     ASSERT_TRUE(first_grant);
     const auto view = first->local_grant_view(allocation.va_addr, 1);
     EXPECT_TRUE(view.covers(allocation.va_addr, host.size()));
+    EXPECT_TRUE(view.covers(allocation.va_addr + host.size() - 1, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr - 1, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr + host.size(), 1));
+    EXPECT_FALSE(view.covers(UINT64_MAX, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr, SIZE_MAX));
     EXPECT_FALSE(view.covers(allocation.va_addr, 0));
     EXPECT_FALSE(view.covers(allocation.va_addr + host.size() - 1, 2));
     EXPECT_FALSE(first->local_admission(allocation.va_addr + host.size() - 1, 2));
@@ -13533,6 +13665,22 @@ TEST_F(KfdIoctlTest, AdjacentGrantedBosPermitCoalescedVectorReadAndWrite) {
                         /*non_temporal=*/false, /*request_l1_bypass=*/false, 2, pid),
             VmAccessOutcome::Faulted);
   EXPECT_TRUE(std::ranges::all_of(read_bytes, [](uint8_t byte) { return byte == 0xee; }));
+
+  // The second page was resident before unmapping. A store to that lane must
+  // fault without changing its backing, while the first page remains writable.
+  const std::array<uint8_t, 8> replacement{8, 7, 6, 5, 4, 3, 2, 1};
+  {
+    GpuVmAccessBatchGuard quantum;
+    EXPECT_EQ(vector.store(lane_addresses, 0b10, 4, 1, replacement.data(), Mtype::RW,
+                           /*non_temporal=*/false, 2, pid),
+              VmAccessOutcome::Faulted);
+    EXPECT_EQ(vector.store(lane_addresses, 0b01, 4, 1, replacement.data(), Mtype::RW,
+                           /*non_temporal=*/false, 2, pid),
+              VmAccessOutcome::Complete);
+  }
+  EXPECT_TRUE(
+      std::ranges::equal(std::span(replacement).first(4), std::span(host).subspan(4092, 4)));
+  EXPECT_TRUE(std::ranges::equal(std::span(write_bytes).last(4), std::span(host).subspan(4096, 4)));
 
   for (const auto &allocation : allocations) {
     kfd_ioctl_free_memory_of_gpu_args free{};
@@ -13983,6 +14131,87 @@ TEST_F(KfdIoctlTest, DriverScratchGrantRevokesBeforeFreeUnmapsBacking) {
   EXPECT_EQ(cached_read, VmAccessOutcome::Faulted);
   EXPECT_EQ(value, 0xffffffffu);
   EXPECT_EQ(free_result, 0);
+}
+
+TEST_F(KfdIoctlTest, FixedDoorbellReplacementPublishesOnce) {
+  constexpr size_t kPage = 4096;
+  const uint32_t process_id = driver_->local_process_id();
+  auto process = driver_->find_process(process_id);
+  ASSERT_NE(process, nullptr);
+  const auto access = soc_->gpu_vm().snapshot_vmid(process_id);
+  ASSERT_TRUE(access);
+  const off_t doorbell_offset =
+      static_cast<off_t>(rocjitsu::KFD_MMAP_TYPE_DOORBELL | rocjitsu::kfd_mmap_gpu_id(kGpuId));
+
+  for (uint32_t flags : {KFD_IOC_ALLOC_MEM_FLAGS_VRAM, KFD_IOC_ALLOC_MEM_FLAGS_GTT,
+                         KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC,
+                         KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC}) {
+    SCOPED_TRACE(flags);
+    const auto release_reservation = [](void *address) {
+      EXPECT_EQ(::munmap(address, 3 * kPage), 0);
+    };
+    void *reserved =
+        ::mmap(nullptr, 3 * kPage, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(reserved, MAP_FAILED);
+    std::unique_ptr<void, decltype(release_reservation)> reservation(reserved, release_reservation);
+    void *target = static_cast<std::byte *>(reserved) + kPage;
+    const uint64_t target_address = reinterpret_cast<uint64_t>(target);
+    const uint64_t unrelated_address = reinterpret_cast<uint64_t>(reserved);
+
+    kfd_ioctl_alloc_memory_of_gpu_args allocation{};
+    allocation.va_addr = target_address;
+    allocation.size = kPage;
+    allocation.gpu_id = kGpuId;
+    allocation.flags = flags | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocation), 0);
+    ASSERT_EQ(driver_->mmap(target, kPage, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+                            static_cast<off_t>(allocation.mmap_offset)),
+              target);
+    // VRAM export creates a canonical alias; GTT retains its UC host mapping.
+    if (flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM) {
+      kfd_ioctl_ipc_export_handle_args exported{};
+      exported.handle = allocation.handle;
+      exported.gpu_id = kGpuId;
+      ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported), 0);
+    }
+    uint32_t gpu_id = kGpuId;
+    kfd_ioctl_map_memory_to_gpu_args map{};
+    map.handle = allocation.handle;
+    map.n_devices = 1;
+    map.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+    kfd_ioctl_free_memory_of_gpu_args free{};
+    free.handle = allocation.handle;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &free), 0);
+    ASSERT_FALSE(process->gpu_access_grant(kGpuId, target_address, 1).allowed);
+    ASSERT_TRUE(process->gpu_access_grant(kGpuId, unrelated_address, 1).allowed);
+    ASSERT_EQ(process->retired_identity_views_.size(), 1u);
+
+    const uint64_t publication = process->gpu_grant_publication().load();
+    bool observed_host_change = false;
+    void *mapped = driver_->mmap_observing_host_vma_change(
+        target, kPage, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, doorbell_offset, [&] {
+          observed_host_change = true;
+          // The host replacement must retain the old grant until the complete
+          // doorbell transaction can publish its new permissions.
+          EXPECT_EQ(process->gpu_grant_publication().load(), publication);
+          EXPECT_FALSE(process->gpu_access_grant(kGpuId, target_address, 1).allowed);
+          EXPECT_TRUE(process->gpu_access_grant(kGpuId, unrelated_address, 1).allowed);
+        });
+    ASSERT_EQ(mapped, target) << errno;
+    EXPECT_TRUE(observed_host_change);
+    EXPECT_EQ(process->gpu_grant_publication().load(), publication + 1);
+    EXPECT_TRUE(process->retired_identity_views_.empty());
+    EXPECT_TRUE(process->gpu_access_grant(kGpuId, target_address, 1).allowed);
+    EXPECT_TRUE(process->gpu_access_grant(kGpuId, unrelated_address, 1).allowed);
+    EXPECT_EQ(access->atomic_store(target_address, sizeof(uint64_t), 97),
+              rocjitsu::amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(*static_cast<uint64_t *>(target), 97u);
+    EXPECT_EQ(access->atomic_store(unrelated_address, sizeof(uint64_t), 91),
+              rocjitsu::amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(*static_cast<uint64_t *>(reserved), 91u);
+    EXPECT_EQ(driver_->munmap(target, kPage), 0);
+  }
 }
 
 TEST_F(KfdIoctlTest, FreedFixedBoViewsRetireWithHostChanges) {
@@ -17392,11 +17621,12 @@ TEST_P(KfdPreparedSdmaTest, ClosedUnrelatedDirtyAliasRetriesFenceWithoutEffect) 
       *l2, local.va, process_id_, local.cache_identity, local.record.admission_generation, dirty);
   const uint64_t writes = l2->backing_write_transactions();
 
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
-  ASSERT_TRUE(driver_->close_gpu_alias_ingress(local.record, post, [] {}));
+  ASSERT_TRUE(driver_->close_gpu_alias_ingress(local.record, post, [] { return 0; }));
   struct ClosureGuard {
     std::function<void()> cleanup;
     ~ClosureGuard() {
@@ -17610,11 +17840,12 @@ TEST_P(KfdPreparedSdmaTest, CuVmidZeroAtomicRetainsKfdDirtyGrantBoundary) {
                                                       closed.cache_identity,
                                                       closed.record.admission_generation, dirty);
 
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
-  ASSERT_TRUE(driver_->close_gpu_alias_ingress(closed.record, post, [] {}));
+  ASSERT_TRUE(driver_->close_gpu_alias_ingress(closed.record, post, [] { return 0; }));
   struct ClosureGuard {
     std::function<void()> cleanup;
     ~ClosureGuard() {
@@ -17712,11 +17943,12 @@ TEST_P(KfdPreparedSdmaTest, CuAtomicRetriesClosedDirtyAliasBeforeAnyEffect) {
                                                       target.cache_identity,
                                                       target.record.admission_generation, msc_line);
 
-  std::vector<std::function<void()>> owner_queue;
-  const auto post = [&](std::function<void()> continuation) {
+  std::vector<std::function<int()>> owner_queue;
+  const auto post = [&](std::function<int()> continuation) {
     owner_queue.push_back(std::move(continuation));
+    return true;
   };
-  ASSERT_TRUE(driver_->close_gpu_alias_ingress(closed.record, post, [] {}));
+  ASSERT_TRUE(driver_->close_gpu_alias_ingress(closed.record, post, [] { return 0; }));
   struct ClosureGuard {
     std::function<void()> cleanup;
     ~ClosureGuard() {
@@ -18688,6 +18920,114 @@ TEST_F(KfdIoctlCdna5Test, ZeroRingSizeNormalizesAndNullBaseSuspendsAql) {
   process->unmap_pages(reinterpret_cast<uint64_t>(&queue_descriptor), sizeof(queue_descriptor));
 }
 
+enum class ScratchNotificationFault { MissingSignal, StatusStore, MailboxStore };
+
+class KfdScratchNotificationFaultTest
+    : public KfdIoctlCdna5Test,
+      public ::testing::WithParamInterface<ScratchNotificationFault> {};
+
+TEST_P(KfdScratchNotificationFaultTest, DestroyReturnsEioAndReleasesDoorbell) {
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kKernelAddress = 0x10000;
+  constexpr uint64_t kSignalAddress = 0x20000;
+  // The GPU VM rejects this address before attempting host passthrough.
+  constexpr uint64_t kUnmappedAddress = 0x800000000000ULL;
+  constexpr uint32_t kPrivateBytes = 288;
+  const uint32_t pid = driver_->local_process_id();
+  auto process = driver_->find_process(pid);
+  ASSERT_NE(process, nullptr);
+
+  alignas(4096) std::array<uint8_t, 4096> code{};
+  kernel_descriptor_t descriptor{};
+  descriptor.private_segment_fixed_size = kPrivateBytes;
+  descriptor.kernel_code_entry_byte_offset = sizeof(descriptor);
+  std::memcpy(code.data(), &descriptor, sizeof(descriptor));
+  process->map_pages(kKernelAddress, code.data(), code.size());
+
+  // The scratch status can be written, but its mailbox points to an unmapped page.
+  alignas(4096) std::array<uint64_t, 8> signal{};
+  signal[2] = kUnmappedAddress;
+  process->map_pages(kSignalAddress, signal.data(), sizeof(signal));
+
+  alignas(4096) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+  alignas(4096) amd_queue_v2_t queue_descriptor{};
+  if (GetParam() == ScratchNotificationFault::StatusStore) {
+    queue_descriptor.queue_inactive_signal.handle = kUnmappedAddress;
+  } else if (GetParam() == ScratchNotificationFault::MailboxStore) {
+    queue_descriptor.queue_inactive_signal.handle = kSignalAddress;
+  }
+  process->map_pages(reinterpret_cast<uint64_t>(&queue_descriptor), &queue_descriptor,
+                     sizeof(queue_descriptor));
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kCdna5GpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = sizeof(ring);
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&queue_descriptor.read_dispatch_id);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&queue_descriptor.write_dispatch_id);
+  create.queue_percentage = 100;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  const uint64_t doorbell_offset = create.doorbell_offset;
+  void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                 static_cast<off_t>(doorbell_offset));
+  ASSERT_NE(doorbell, MAP_FAILED);
+
+  auto &packet = ring.front();
+  packet.setup = 1;
+  packet.workgroup_size_x = packet.grid_size_x = 64;
+  packet.workgroup_size_y = packet.workgroup_size_z = 1;
+  packet.grid_size_y = packet.grid_size_z = 1;
+  packet.private_segment_size = kPrivateBytes;
+  packet.kernel_object = kKernelAddress;
+  packet.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  __atomic_store_n(&queue_descriptor.write_dispatch_id, 1, __ATOMIC_RELEASE);
+  std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(1, std::memory_order_release);
+
+  const auto faulted = [&] {
+    bool found = false;
+    soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+      found |= cp->queue_faulted_for_test(create.queue_id, pid);
+    });
+    return found;
+  };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!faulted() && std::chrono::steady_clock::now() < deadline) {
+    (void)engine_->step();
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
+  }
+  ASSERT_TRUE(faulted());
+  EXPECT_EQ(__atomic_load_n(&queue_descriptor.read_dispatch_id, __ATOMIC_ACQUIRE), 0u);
+  if (GetParam() == ScratchNotificationFault::MailboxStore) {
+    EXPECT_NE(signal[1], 0u);
+  }
+
+  kfd_ioctl_destroy_queue_args destroy{};
+  destroy.queue_id = create.queue_id;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EIO);
+  EXPECT_EQ(soc_->queue_registry().active_queues(), 0u);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EINVAL);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  EXPECT_EQ(create.doorbell_offset, doorbell_offset);
+  destroy.queue_id = create.queue_id;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(ScratchNotification, KfdScratchNotificationFaultTest,
+                         ::testing::Values(ScratchNotificationFault::MissingSignal,
+                                           ScratchNotificationFault::StatusStore,
+                                           ScratchNotificationFault::MailboxStore),
+                         [](const ::testing::TestParamInfo<ScratchNotificationFault> &test) {
+                           switch (test.param) {
+                           case ScratchNotificationFault::MissingSignal:
+                             return "MissingSignal";
+                           case ScratchNotificationFault::StatusStore:
+                             return "StatusStore";
+                           case ScratchNotificationFault::MailboxStore:
+                             return "MailboxStore";
+                           }
+                           return "";
+                         });
+
 TEST_F(KfdIoctlCdna5Test, UpdateQueueValidatesRingAndRejectsMissingQueue) {
   kfd_ioctl_update_queue_args update{};
   update.queue_id = 0xdeadbeef;
@@ -19001,7 +19341,8 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
   auto group = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
   ASSERT_TRUE(group->add(std::move(lifecycle)));
   soc_->set_plugin_group(group);
-  auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  auto *queue_owner = soc_->xcd(0)->command_processor();
+  auto *cu = queue_owner->compute_units().front();
   if (GetParam().registered) {
     void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
                                    static_cast<off_t>(create.doorbell_offset));
@@ -19035,11 +19376,12 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
       for (auto *candidate : cp->compute_units()) {
         if (candidate->wf(observed->waves.front()->wf_id()) == observed->waves.front()) {
           cu = candidate;
+          queue_owner = cp;
         }
       }
     });
-    EXPECT_TRUE(cu->command_processor()->has_dispatch_for_test(
-        create.queue_id, driver_->local_process_id(), observed->waves.front()->dispatch_id()));
+    EXPECT_TRUE(queue_owner->has_dispatch_for_test(create.queue_id, driver_->local_process_id(),
+                                                   observed->waves.front()->dispatch_id()));
   } else {
     auto *unregistered = cu->dispatch_wf(0, entry_pc, /*sgprs=*/96, /*vgprs=*/4);
     ASSERT_NE(unregistered, nullptr);
@@ -19130,8 +19472,7 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
   for (auto *resident : observed->waves) {
     EXPECT_TRUE(resident->is_halted());
   }
-  EXPECT_TRUE(cu->command_processor()->queue_faulted_for_test(create.queue_id,
-                                                              driver_->local_process_id()));
+  EXPECT_TRUE(queue_owner->queue_faulted_for_test(create.queue_id, driver_->local_process_id()));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -19344,7 +19685,8 @@ TEST_F(KfdIoctlCdna5Test, RuntimeTrapInterruptSignalsQueueExceptionFromM0) {
   pending_peer.total_wgs = 1;
   pending_peer.kind = rocjitsu::amdgpu::DispatchPacketKind::Kernel;
   const uint64_t peer_workgroups = peer_cp->dispatched_workgroups();
-  peer_cp->accept_fanout_shard(std::move(pending_peer));
+  // GCC 13 warns about moving the vector in the disengaged enabled_cus optional.
+  peer_cp->accept_fanout_shard(pending_peer);
 
   cu->step(); // Enter the configured trap handler.
   cu->step(); // Load a doorbell-only M0 value.
@@ -27725,6 +28067,102 @@ TEST(Gfx10KfdTest, AllDeviceOrdinalsUseTheHardwareApertureTags) {
   }
 }
 
+TEST_F(KfdIoctlTest, QueueDeletionReportsOnlyTheOwningDeviceToTheDebugger) {
+  constexpr uint32_t kSecondGpuId = kGpuId + 1;
+  auto first_soc = load_standalone_soc(CONFIG_PATH);
+  auto second_soc = load_standalone_soc(CONFIG_PATH);
+  ASSERT_NE(first_soc, nullptr);
+  ASSERT_NE(second_soc, nullptr);
+  rocjitsu::SimulatedKfd multi_gpu_driver({first_soc.get(), second_soc.get()},
+                                          {kGpuId, kSecondGpuId});
+  std::vector<rocjitsu::config::KfdDeviceConfig> devices(2, loaded_.device);
+  devices[1].gpu_id = kSecondGpuId;
+  devices[1].location_id++;
+  devices[1].drm_render_minor++;
+  multi_gpu_driver.setup_topology(devices, soc_->num_xcds());
+  ASSERT_GE(multi_gpu_driver.open(), 0);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  constexpr uint64_t deleted = KFD_EC_MASK(EC_DEVICE_QUEUE_DELETE);
+  enable.enable.exception_mask = deleted;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  kfd_ioctl_create_event_args signal{};
+  signal.event_type = KFD_IOC_EVENT_SIGNAL;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_CREATE_EVENT, &signal), 0);
+
+  alignas(4096) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  for (uint32_t id : {kGpuId, kSecondGpuId}) {
+    kfd_ioctl_create_queue_args create{};
+    create.gpu_id = id;
+    create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+    create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+    create.ring_size = ring.size();
+    create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+    create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+    ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+    kfd_ioctl_destroy_queue_args destroy{};
+    destroy.queue_id = create.queue_id;
+    ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+    uint64_t notification = 0;
+    ASSERT_EQ(::read(enable.enable.dbg_fd, &notification, sizeof(notification)),
+              static_cast<ssize_t>(sizeof(notification)));
+    EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EINVAL);
+  }
+
+  // Clear the first device through a truncated snapshot. The second device
+  // still owns a deletion, even though both raised the same exception bit.
+  kfd_dbg_device_info_entry entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = enable.pid;
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT;
+  snapshot.device_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&entry);
+  snapshot.device_snapshot.num_devices = 1;
+  snapshot.device_snapshot.entry_size = sizeof(entry);
+  snapshot.device_snapshot.exception_mask = deleted;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  EXPECT_EQ(entry.gpu_id, kGpuId);
+  EXPECT_EQ(entry.exception_status, deleted);
+
+  kfd_ioctl_dbg_trap_args query{};
+  query.pid = enable.pid;
+  query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+  EXPECT_EQ(query.query_debug_event.queue_id, 0u);
+  EXPECT_EQ(query.query_debug_event.gpu_id, kSecondGpuId);
+  EXPECT_EQ(query.query_debug_event.exception_mask, deleted);
+
+  uint8_t buffer = 42;
+  kfd_ioctl_dbg_trap_args info{};
+  info.pid = enable.pid;
+  info.op = KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO;
+  info.query_exception_info.source_id = kSecondGpuId;
+  info.query_exception_info.exception_code = EC_DEVICE_QUEUE_DELETE;
+  info.query_exception_info.info_ptr = reinterpret_cast<uint64_t>(&buffer);
+  info.query_exception_info.info_size = sizeof(buffer);
+  info.query_exception_info.clear_exception = 1;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &info), 0);
+  EXPECT_EQ(info.query_exception_info.info_size, 0u);
+  EXPECT_EQ(buffer, 42);
+  EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &info), -ENODATA);
+  EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &query), -EAGAIN);
+
+  kfd_event_data data{};
+  data.event_id = signal.event_id;
+  data.signal_event_data.last_event_age = 1;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uint64_t>(&data);
+  wait.num_events = 1;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+  EXPECT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_TIMEOUT);
+  multi_gpu_driver.close();
+}
+
 TEST_F(KfdIoctlTest, DbgTrapDeviceSnapshotEnumeratesMultipleAgentsWithCallerStride) {
   constexpr uint32_t kSecondGpuId = kGpuId + 1;
   auto first_soc = load_standalone_soc(CONFIG_PATH);
@@ -29403,6 +29841,8 @@ TEST_P(KfdPendingMemorySaveTest, SnapshotDrainsRetainedLoadsBeforeCapturingRegis
   create.queue_percentage = 100;
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
   auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  // Disable host passthrough so an unmapped page stays Unavailable until mapped.
+  driver_->set_process_passthrough_for_testing(process->process_id(), false);
   auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kernel, create.queue_id, cu);
   ASSERT_NE(wave, nullptr);
   ASSERT_FALSE(wave->wait_counters().empty());
@@ -29512,6 +29952,8 @@ TEST_F(KfdIoctlTest, RuntimeSnapshotSettlesTheWaveAfterARetainedFault) {
   create.ctx_save_restore_size = area_size;
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
   auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  // Disable host passthrough so an unmapped page stays Unavailable until mapped.
+  driver_->set_process_passthrough_for_testing(process->process_id(), false);
   auto *first = fault_a_wave_on_a_scalar_load(soc_, driver_, kernel, create.queue_id, cu);
   ASSERT_NE(first, nullptr);
   auto *second = cu->dispatch_wf(1, kernel, 16, 4);
@@ -30014,7 +30456,8 @@ void run_on_runtime_queue(rocjitsu::SimulatedKfd &driver, rocjitsu::SoC &soc, ui
                           uint64_t code_va, std::span<const uint32_t> access,
                           const std::function<void(rocjitsu::amdgpu::ComputeUnitCore &,
                                                    rocjitsu::amdgpu::Wavefront &)> &setup,
-                          RuntimeQueueObservation &observed) {
+                          RuntimeQueueObservation &observed, unsigned max_steps = 4,
+                          const std::function<void(rocjitsu::amdgpu::Wavefront &)> &inspect = {}) {
   constexpr uint32_t kEvent = 83, kEndpgm = 0xBFB00000u;
   auto process = driver.find_process(driver.local_process_id());
   ASSERT_NE(process, nullptr);
@@ -30079,11 +30522,15 @@ void run_on_runtime_queue(rocjitsu::SimulatedKfd &driver, rocjitsu::SoC &soc, ui
   setup(*cu, *wave);
   testing::internal::CaptureStderr();
   // MEMVIOL is delivered before the next instruction issues.
-  for (unsigned step = 0; step < 4 && observed.published.empty() && !wave->is_halted(); ++step) {
+  for (unsigned step = 0; step < max_steps && observed.published.empty() && !wave->is_halted();
+       ++step) {
     cu->step();
   }
   observed.warnings = testing::internal::GetCapturedStderr();
   observed.trapsts = wave->trapsts();
+  if (inspect) {
+    inspect(*wave);
+  }
   if (observed.sample_lds) {
     observed.lds_dword1 = wave->lds().read32(4);
   }
@@ -30103,7 +30550,223 @@ void run_on_runtime_queue(rocjitsu::SimulatedKfd &driver, rocjitsu::SoC &soc, ui
   }
 }
 
+/// An ALU cause that bit_exact_strict_with_fp_status reports on each RDNA target.
+/// rocjitsu has no mode-3 V_MUL_F32 status model before gfx12, so gfx10 uses the
+/// CLAMP-signaling V_CMP_F_F32 INVALID rule, gfx1100 V_RCP_IFLAG_F32(0) INT_DIV0, and
+/// gfx1151/gfx1201 square 0x7f61b1e6 with S_MUL_F32 (OVERFLOW | INEXACT).
+struct Mode3AluCause {
+  std::vector<uint32_t> code; ///< Raises the cause from v1, or s0 when scalar.
+  bool scalar;
+  uint32_t source; ///< Initial v1 or s0.
+  uint32_t cause;  ///< TRAPSTS / EXCP_FLAG_USER bits.
+  uint32_t result; ///< v1, or s1 when scalar, after the instruction.
+};
+
+Mode3AluCause mode3_alu_cause(uint32_t gpu_id) {
+  if (gpu_id == 10649 || gpu_id == 14637) {
+    // v_cmp_f_f32_e64 s[4:5], v1, v1 clamp
+    return {{0xd4008004u, 0x00020301u}, false, 0x7fc00000u, 0x1u, 0x7fc00000u};
+  }
+  if (gpu_id == kRdna3GpuId) {
+    // v_rcp_iflag_f32 v1, v1
+    return {{0x7e025701u}, false, 0u, 0x40u, 0x7f800000u};
+  }
+  // s_mul_f32 s1, s0, s0
+  return {{0xa2010000u}, true, 0x7f61b1e6u, 0x28u, 0x7f800000u};
+}
+
+/// Restore mode 3 before dispatch: the default Loose policy reports no ALU causes.
+void select_fp_status_semantics(rocjitsu::SoC &soc) {
+  soc.xcd(0)->command_processor()->compute_units().front()->restore_arithmetic_policy(
+      {rocjitsu::amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+}
+
 } // namespace
+
+struct RdnaAluTrapTarget {
+  const char *name;
+  const char *config;
+  uint32_t gpu_id;
+  bool runtime_traps;
+};
+
+class KfdRdnaAluTrapTest : public KfdIoctlTest,
+                           public ::testing::WithParamInterface<RdnaAluTrapTarget> {
+protected:
+  void SetUp() override { SetUpWithConfig(std::string(CONFIG_DIR) + "/" + GetParam().config); }
+};
+
+TEST_P(KfdRdnaAluTrapTest, UnboundRocrQueueUsesVisibleTrapEnable) {
+  const auto &target = GetParam();
+  select_fp_status_semantics(*soc_);
+  const auto trigger = mode3_alu_cause(target.gpu_id);
+  std::vector<uint32_t> code;
+  for (int i = 0; i < 4; ++i) {
+    code.insert(code.end(), trigger.code.begin(), trigger.code.end());
+  }
+  const uint32_t cause = trigger.cause;
+  RuntimeQueueObservation observed;
+  run_on_runtime_queue(
+      *driver_, *soc_, target.gpu_id, 0x600000000ull, code,
+      [&](auto &cu, auto &wave) {
+        uint32_t enabled = 0;
+        EXPECT_EQ(rocjitsu::amdgpu::read_hwreg_field(wave, 2u | (6u << 6), enabled),
+                  rocjitsu::amdgpu::HwregAccessResult::Success);
+        EXPECT_EQ(enabled, target.runtime_traps);
+        if (wave.uses_separate_trap_ctrl()) {
+          wave.set_gfx12_trap_ctrl_raw(cause);
+        } else {
+          wave.set_mode_raw(cause << 12);
+        }
+        wave.set_trapsts(cause); // TRAP_EN gates delivery of a newly raised, already sticky cause.
+        if (trigger.scalar) {
+          cu.write_sgpr(wave.sgpr_alloc().base, trigger.source);
+        } else {
+          cu.write_vgpr(wave.vgpr_alloc().base + 1, 0, trigger.source);
+        }
+      },
+      observed);
+  const std::vector<uint64_t> expected =
+      target.runtime_traps ? std::vector<uint64_t>{KFD_EC_MASK(EC_QUEUE_WAVE_MATH_ERROR)}
+                           : std::vector<uint64_t>{};
+  EXPECT_EQ(observed.published, expected);
+  EXPECT_EQ(observed.trapsts & 0x7fu, cause);
+  EXPECT_FALSE(observed.vm_fault_event);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Rdna, KfdRdnaAluTrapTest,
+    ::testing::Values(RdnaAluTrapTarget{"Gfx1010", "gfx1010_rx5700xt.json", 10649, true},
+                      RdnaAluTrapTarget{"Gfx1030", "gfx1030_rx6800xt.json", 14637, true},
+                      RdnaAluTrapTarget{"Gfx1100", "gfx1100_w7900.json", kRdna3GpuId, false},
+                      RdnaAluTrapTarget{"Gfx1201", "gfx1201_r9700.json", 8716, true}),
+    [](const auto &info) { return info.param.name; });
+
+struct RocrBoundAluTrapTarget {
+  const char *name;
+  const char *config;
+  uint32_t gpu_id;
+  bool debugger;
+  bool trap_en; ///< Expected STATUS.TRAP_EN.
+  bool delivered;
+};
+
+class KfdRocrBoundAluTrapTest : public KfdIoctlTest,
+                                public ::testing::WithParamInterface<RocrBoundAluTrapTarget> {
+protected:
+  void SetUp() override { SetUpWithConfig(std::string(CONFIG_DIR) + "/" + GetParam().config); }
+};
+
+// The k_trap probe captured 2026-12-07 without a debugger, ROCr having bound its
+// trap handler. gfx10/11 clear MODE.DX10_CLAMP and set MODE.EXCP_EN=0x7f; gfx12
+// writes TRAP_CTRL[6:0]=0x7f instead. Each squares 0x7f61b1e6 with v_mul_f32:
+// - gfx1010 (RX 5700 XT, shark-mkm-4): the queue aborts (EC 0x1016) from the handler.
+// - gfx1100 (W7900, shark-mkm-2): completes, 0x7f800000, TRAPSTS 0x28, STATUS
+//   0x00018020 (TRAP_EN=0). KFD clears MES trap_en on GC 11.0.0-11.0.3 until a
+//   debugger activates traps (kfd_dbg_has_cwsr_workaround); GC 11.5 keeps it set.
+// - gfx1201 (R9700, shark-mkm-2; RX 9070 XT, shark-mkm-4): completes, 0x7f800000,
+//   EXCP_FLAG_USER 0x28, STATUS 0x00010040 (TRAP_EN=1), TRAP_CTRL reads 0: the
+//   user write of the privileged register is dropped.
+// The replay keeps those enables and trap owners in mode 3, raising the cause with
+// mode3_alu_cause(): gfx1151/gfx1201 square the same value with S_MUL_F32.
+TEST_P(KfdRocrBoundAluTrapTest, AluTrapFollowsTheQueueTrapEnable) {
+  const auto &target = GetParam();
+  select_fp_status_semantics(*soc_);
+  const auto trigger = mode3_alu_cause(target.gpu_id);
+  constexpr uint64_t kCode = 0x600000000ull, kHandler = 0x600010000ull;
+  const bool gfx10 = target.gpu_id == 10649 || target.gpu_id == 14637;
+  const bool gfx12 = target.gpu_id == 8716;
+  const uint32_t setreg = gfx10 ? 0xba800000u : 0xb9800000u;
+  const uint32_t getreg = gfx10 ? 0xb9000000u : 0xb8800000u;
+  const uint32_t spin = gfx10 ? 0xbf82ffffu : 0xbfa0ffffu; // s_branch -1
+  std::vector<uint32_t> code;
+  if (gfx12) {
+    // s_setreg_imm32_b32 hwreg(EXCP_FLAG_USER, 0, 7), 0
+    // s_setreg_imm32_b32 hwreg(TRAP_CTRL, 0, 7), 0x7f
+    code = {setreg | 0x3012u, 0, setreg | 0x3013u, 0x7f};
+  } else {
+    // s_setreg_imm32_b32 hwreg(MODE, 8, 1), 0
+    // s_setreg_imm32_b32 hwreg(TRAPSTS, 0, 7), 0
+    // s_setreg_imm32_b32 hwreg(MODE, 12, 7), 0x7f
+    code = {setreg | 0x0201u, 0, setreg | 0x3003u, 0, setreg | 0x3301u, 0x7f};
+  }
+  // s_mov_b32 s0, source or v_mov_b32 v1, source; then the mode-3 cause instruction.
+  code.insert(code.end(), {trigger.scalar ? 0xbe8000ffu : 0x7e0202ffu, trigger.source});
+  code.insert(code.end(), trigger.code.begin(), trigger.code.end());
+  // s_getreg_b32 s8, the sticky flags; s_getreg_b32 s9, hwreg(STATUS)
+  code.insert(code.end(), {getreg | (gfx12 ? 0x083012u : 0x083003u), getreg | 0x09f802u});
+  if (gfx12) {
+    code.push_back(getreg | 0x0af813u); // s_getreg_b32 s10, hwreg(TRAP_CTRL)
+  }
+  code.push_back(spin);
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  alignas(4096) std::array<uint32_t, 1024> handler{};
+  handler[0] = spin;
+  process->map_pages(kHandler, handler.data(), sizeof(handler));
+  kfd_ioctl_set_trap_handler_args trap{};
+  trap.gpu_id = target.gpu_id;
+  trap.tba_addr = kHandler;
+  trap.tma_addr = kHandler + 0x800;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_TRAP_HANDLER, &trap), 0);
+  // ROCr enables the runtime with or without a debugger, so on gfx1100 only the
+  // debugger may set the queue's TRAP_EN.
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  if (target.debugger) {
+    kfd_ioctl_dbg_trap_args enable{};
+    enable.pid = static_cast<uint32_t>(getpid());
+    enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+    enable.enable.dbg_fd = make_debug_fd();
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  }
+  RuntimeQueueObservation observed;
+  bool in_handler = false;
+  uint64_t pc = 0;
+  uint32_t sticky = 0, status = 0, trap_ctrl = ~0u, result = 0, saved_status = 0;
+  rocjitsu::amdgpu::ComputeUnitCore *core = nullptr;
+  run_on_runtime_queue(
+      *driver_, *soc_, target.gpu_id, kCode, code, [&](auto &cu, auto &) { core = &cu; }, observed,
+      16,
+      [&](rocjitsu::amdgpu::Wavefront &wave) {
+        in_handler = wave.in_trap_handler();
+        pc = wave.pc;
+        saved_status = wave.ttmp(12);
+        sticky = wave.debug_read_sgpr(8);
+        status = wave.debug_read_sgpr(9);
+        trap_ctrl = wave.debug_read_sgpr(10);
+        result = trigger.scalar ? wave.debug_read_sgpr(1)
+                                : core->read_vgpr(wave.vgpr_alloc().base + 1, 0);
+      });
+  EXPECT_TRUE(observed.published.empty());
+  EXPECT_EQ(result, trigger.result);
+  EXPECT_EQ(observed.trapsts & 0x7fu, trigger.cause);
+  EXPECT_EQ(in_handler, target.delivered);
+  if (target.delivered) {
+    EXPECT_EQ(pc, kHandler);
+    EXPECT_EQ((saved_status >> 6) & 1u, 1u); // The handler's interrupted STATUS.TRAP_EN.
+    return;
+  }
+  EXPECT_EQ(pc, kCode + 4 * (code.size() - 1));
+  EXPECT_EQ(sticky, trigger.cause);
+  EXPECT_EQ((status >> 6) & 1u, uint32_t{target.trap_en});
+  if (gfx12) {
+    EXPECT_EQ(trap_ctrl, 0u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Rdna, KfdRocrBoundAluTrapTest,
+    ::testing::Values(
+        RocrBoundAluTrapTarget{"Gfx1010", "gfx1010_rx5700xt.json", 10649, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1030", "gfx1030_rx6800xt.json", 14637, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1100", "gfx1100_w7900.json", kRdna3GpuId, false, false, false},
+        RocrBoundAluTrapTarget{"Gfx1100Debugger", "gfx1100_w7900.json", kRdna3GpuId, true, true,
+                               true},
+        RocrBoundAluTrapTarget{"Gfx1151", "gfx1151_8060s.json", 36524, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1201", "gfx1201_r9700.json", 8716, false, true, false}),
+    [](const auto &info) { return info.param.name; });
 
 // A memory instruction rejected before translation raises no VM fault event, so
 // it must reach the runtime as a status ROCr handles directly: a wave abort for
@@ -30613,6 +31276,54 @@ void KfdIoctlTest::check_rejected_memory_violation(bool private_atomic) {
 
 TEST_F(KfdIoctlTest, DbgTrapRejectedMemoryViolationFallsBackToRuntime) {
   check_rejected_memory_violation(false);
+}
+
+// An atomic rejected by its pre-RMW check must still raise the memory-exception
+// event a load raises. Halting the queue without it leaves the runtime waiting
+// on a dispatch that never completes.
+TEST_F(KfdIoctlTest, UnmappedGlobalAtomicRaisesMemoryExceptionEvent) {
+  constexpr uint64_t kKernelAddress = 0x600000000ULL;
+  constexpr uint64_t kUnmapped = 0x700000040ULL;
+  constexpr std::array<uint32_t, 3> kCode{0xdd098000u,
+                                          0x007f0102u,  // global_atomic_add v0, v[2:3], v1, off sc0
+                                          0xbf810000u}; // s_endpgm
+  std::vector<uint8_t> code_page(4096);
+  std::memcpy(code_page.data(), kCode.data(), sizeof(kCode));
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+
+  kfd_ioctl_create_event_args event{};
+  event.event_type = KFD_IOC_EVENT_MEMORY;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_EVENT, &event), 0);
+
+  rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty())
+      cu = cp->compute_units().front();
+  });
+  ASSERT_NE(cu, nullptr);
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kKernelAddress, /*sgprs=*/16, /*vgprs=*/4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(driver_->local_process_id());
+  wave->set_dispatch_id(7);
+  wave->set_exec(1);
+  const auto base = wave->vgpr_alloc().base;
+  cu->write_vgpr(base + 1, 0, 1u);
+  cu->write_vgpr(base + 2, 0, static_cast<uint32_t>(kUnmapped));
+  cu->write_vgpr(base + 3, 0, static_cast<uint32_t>(kUnmapped >> 32));
+  cu->step();
+
+  kfd_event_data fault{};
+  fault.event_id = event.event_id;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uint64_t>(&fault);
+  wait.num_events = 1;
+  wait.wait_for_all = 1;
+  wait.timeout = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+  EXPECT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_COMPLETE);
+  EXPECT_EQ(fault.memory_exception_data.va, kUnmapped);
 }
 
 TEST_F(KfdIoctlCdna5Test, RejectedPrivateAtomicApertureViolationPreservesCwsrCause) {

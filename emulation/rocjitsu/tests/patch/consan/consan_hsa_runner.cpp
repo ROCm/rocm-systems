@@ -1,9 +1,13 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "aql_packet.h"
+#include "group_flat_oracle.h"
+#include "native_d16_oracle.h"
 #include "rocjitsu/code/consan/target.h"
 #include "rocjitsu/hooks/consan/api.h"
 #include "rocjitsu/hooks/consan/testing.h"
+#include "transpose_oracle.h"
 
 #include <hsa/hsa.h>
 #include <hsa/hsa_ext_amd.h>
@@ -23,6 +27,51 @@
 #include <vector>
 
 namespace {
+
+namespace aql = rocjitsu::consan::test;
+
+constexpr uint32_t kTensorAliasGlobalIncrementWords = 1u << 16;
+
+// Word 0 starts the global tensor, word 8 holds per-thread state, and word
+// 72 starts the issuing wave's readback of the entire eight-word LDS region.
+bool check_tensor_layout(std::string_view mode, const std::vector<uint32_t> &last_output) {
+  std::array<uint32_t, 8> lds{}, global{};
+  for (uint32_t i = 0; i < lds.size(); ++i) {
+    lds[i] = 100 + i;
+    global[i] = 1000 + i;
+  }
+  if (mode == "tensor_store_b32_rank2") {
+    global[0] = lds[0];
+    global[3] = lds[2];
+  } else if (mode == "tensor_store_b32_iterate") {
+    global[0] = lds[0];
+    global[3] = lds[4];
+  } else if (mode.ends_with("_scatter")) {
+    lds[1] = lds[0];
+    lds[5] = lds[4];
+    global[3] = lds[0];
+  } else if (mode.ends_with("_gather")) {
+    lds[0] = lds[1] = global[3];
+    lds[2] = 0;
+  } else {
+    lds[0] = global[0];
+    lds[1] = global[1];
+    if (!mode.ends_with("_alias")) {
+      const uint32_t second = mode.ends_with("_padding") ? 3 : mode.ends_with("_iterate") ? 4 : 2;
+      lds[second] = global[3];
+      lds[second + 1] = global[4];
+    }
+  }
+  for (uint32_t i = 0; i < lds.size(); ++i) {
+    if (last_output[72 + i] != lds[i] || last_output[i] != global[i]) {
+      std::cerr << mode << " tensor layout word " << i << " LDS=" << last_output[72 + i]
+                << " expected=" << lds[i] << " global=" << last_output[i]
+                << " expected=" << global[i] << '\n';
+      return false;
+    }
+  }
+  return true;
+}
 
 struct Agents {
   hsa_agent_t cpu{}, gpu{};
@@ -96,15 +145,43 @@ hsa_amd_memory_pool_t fine_pool(hsa_agent_t cpu) {
   return found;
 }
 
+// Match the source layout of the CDNA direct-to-LDS publication kernel.
+constexpr uint32_t direct_lds_source_word(uint32_t word) {
+  if (word < 64)
+    return 0xd7200000u | (word * 17 + 3);
+  const uint32_t component = word - 64;
+  return 0xd7300000u | ((component / 4) << 4) | (component % 4);
+}
+
+constexpr uint32_t async_source_word(uint32_t word) { return 0x12501f01u + word * 0x01030507u; }
+
+// Staged slots use 1, 1, 2 and 4 dwords per lane for B8, B32, B64 and B128.
+constexpr uint32_t async_expected_word(uint32_t word, bool from_lds) {
+  const uint32_t words_per_lane = word < 64 ? 1 : word < 128 ? 2 : 4;
+  const uint32_t array_words = 32 * words_per_lane;
+  const uint32_t array_start = word < 32 ? 0 : word < 64 ? 32 : word < 128 ? 64 : 128;
+  const uint32_t source = array_start + (word - array_start + words_per_lane) % array_words;
+  const uint32_t payload = from_lds ? 0x1250b001u + source * 4 : async_source_word(source);
+  return word < 32 ? payload & 0xffu : payload;
+}
+
 int run(int argc, char **argv) {
   if (argc < 5) {
-    std::cerr << "Usage: consan_hsa_runner ORIGINAL ENTRY LAUNCHES MODE "
-                 "[--baseline] "
-                 "[--bad-geometry] [--profiling] [--reuse-signal] [--target GPU] [--wave-size N] "
-                 "[--threads N] [--test-statistics] [--batch-barrier-and|--batch-barrier-or] "
-                 "[--separate-barrier] [--high-lane] [--workgroups N] [--amd-signals]\n"
-                 "MODE: grouped, grouped_sync, defined, synchronized, mixed, wide_u16, wide_i16, "
-                 "wide_b64, wide_b128, observe\n";
+    std::cerr
+        << "Usage: consan_hsa_runner ORIGINAL ENTRY LAUNCHES MODE "
+           "[--baseline] [--application-dispatch] "
+           "[--bad-geometry] [--profiling] [--reuse-signal] [--target GPU] [--wave-size N] "
+           "[--threads N] [--test-statistics] [--batch-barrier-and|--batch-barrier-or] "
+           "[--separate-barrier] [--high-lane] [--workgroups N] [--amd-signals] "
+           "[--dynamic-group-bytes N]\n"
+           "MODE: grouped, grouped_sync, defined, synchronized, mixed, wide_u8, wide_i8, "
+           "wide_b8_peer, wide_d16_u8, wide_d16_i8, wide_d16_u16, wide_d16_peer, wide_u16, "
+           "wide_i16, "
+           "wide_b64, wide_b96, wide_b128, atomic_u32_count, atomic_u64_count, atomic_f32_count, "
+           "atomic_f64_count, atomic_cas_count, flat_half_values, flat_b64_values, "
+           "flat_b128_values, transpose_BITS_SCENARIO, direct_lds_correct, direct_lds_unordered, "
+           "async_to_lds_correct, async_to_lds_unordered, async_from_lds_correct, "
+           "async_from_lds_unordered, tensor_load_SCENARIO, tensor_store_SCENARIO, observe\n";
     return 3;
   }
   uint32_t launches = 0;
@@ -114,21 +191,76 @@ int run(int argc, char **argv) {
     return 3;
   }
   const std::string_view mode(argv[4]);
-  const bool defined = mode == "defined";
+  uint32_t transpose_bits = 0;
+  std::string_view transpose_scenario;
+  if (mode.starts_with("transpose_")) {
+    const std::string_view suffix = mode.substr(10);
+    const char *end = suffix.data() + suffix.size();
+    const auto parsed_bits = std::from_chars(suffix.data(), end, transpose_bits);
+    if (parsed_bits.ec != std::errc{} || parsed_bits.ptr == end || *parsed_bits.ptr != '_' ||
+        (transpose_bits != 4 && transpose_bits != 6 && transpose_bits != 8 &&
+         transpose_bits != 16)) {
+      return 3;
+    }
+    transpose_scenario = {parsed_bits.ptr + 1, end};
+    if (transpose_scenario != "full" && transpose_scenario != "empty" &&
+        transpose_scenario != "partial" && transpose_scenario != "overlap" &&
+        transpose_scenario != "adjacent" && transpose_scenario != "short") {
+      return 3;
+    }
+  }
+  const uint32_t flat_width = mode == "flat_b64_values" ? 8 : mode == "flat_b128_values" ? 16 : 0;
+  const bool uniform_subword = mode.starts_with("uniform_b8_") || mode.starts_with("uniform_b16_");
+  const bool flat_half = mode == "flat_half_values";
+  const bool tensor_iterate_alias = mode == "tensor_load_b32_iterate_alias";
+  const bool tensor_layout =
+      mode == "tensor_load_b32_rank2" || mode == "tensor_store_b32_rank2" ||
+      mode == "tensor_load_b32_padding" || mode == "tensor_load_b32_gather" ||
+      mode == "tensor_store_b32_scatter" || mode == "tensor_load_b32_iterate" ||
+      mode == "tensor_store_b32_iterate" || tensor_iterate_alias;
+  const bool tensor_extent = mode == "tensor_load_b32_extent";
+  const bool tensor_multi = mode == "tensor_load_multi";
+  const bool tensor_two_writers = mode == "tensor_load_b32_two_writers";
+  const bool tensor_store = mode.starts_with("tensor_store_");
+  const bool tensor_masked = mode == "tensor_store_b32_masked";
+  const uint32_t tensor_width =
+      mode == "tensor_load_b8_overlap" || mode == "tensor_store_b8_readread"      ? 1
+      : mode == "tensor_load_b16_overlap" || mode == "tensor_store_b16_overlap"   ? 2
+      : mode == "tensor_load_b64_adjacent" || mode == "tensor_store_b64_adjacent" ? 8
+      : mode == "tensor_load_b32_overlap" || tensor_multi || tensor_layout || tensor_extent ||
+              tensor_two_writers || mode == "tensor_store_b32_mixed" || tensor_masked
+          ? 4
+          : 0;
+  const bool async_transfer = mode == "async_to_lds_correct" || mode == "async_to_lds_unordered" ||
+                              mode == "async_from_lds_correct" ||
+                              mode == "async_from_lds_unordered";
+  const bool direct_lds = mode == "direct_lds_correct" || mode == "direct_lds_unordered";
+  const bool atomic_cas = mode == "atomic_cas_count";
+  const bool atomic_wide = mode == "atomic_u64_count" || mode == "atomic_f64_count";
+  const bool defined =
+      mode == "defined" || mode == "atomic_u32_count" || mode == "atomic_f32_count";
   const bool grouped = mode == "grouped" || mode == "grouped_sync";
   const bool group_barrier = mode == "grouped_sync";
   const bool mixed = mode == "mixed";
   const bool synchronized = mode == "synchronized" || mixed;
-  const uint32_t wide_width = mode == "wide_u16" || mode == "wide_i16" ? 2
-                              : mode == "wide_b64"                     ? 8
-                              : mode == "wide_b128"                    ? 16
-                                                                       : 0;
-  if (!defined && !synchronized && !grouped && wide_width == 0 && mode != "observe") {
+  const bool d16 = mode == "wide_d16_u8" || mode == "wide_d16_i8" || mode == "wide_d16_u16" ||
+                   mode == "wide_d16_peer";
+  const uint32_t wide_width = mode == "wide_u8" || mode == "wide_i8" || mode == "wide_b8_peer" ? 1
+                              : mode == "wide_u16" || mode == "wide_i16"                       ? 2
+                              : mode == "wide_b64"                                             ? 8
+                              : mode == "wide_b96"                                             ? 12
+                              : mode == "wide_b128"                                            ? 16
+                                                                                               : 0;
+  if (!uniform_subword && !flat_width && !flat_half && !atomic_wide && !atomic_cas && !defined &&
+      !synchronized && !grouped && wide_width == 0 && !d16 && !transpose_bits && !direct_lds &&
+      !async_transfer && !tensor_width && mode != "observe") {
     return 3;
   }
   std::string_view target = "gfx1100";
   uint32_t threads = 64, wave_size = 32, workgroups = 1;
+  uint32_t dynamic_group_bytes = 0;
   bool baseline = false, bad_geometry = false, profiling = false, reuse_signal = false;
+  bool application_dispatch = false;
   bool test_statistics = false, separate_barrier = false, high_lane = false, amd_signals = false;
   uint16_t barrier_type = 0;
   for (int index = 5; index < argc; ++index) {
@@ -137,6 +269,8 @@ int run(int argc, char **argv) {
       high_lane = true;
     } else if (option == "--baseline") {
       baseline = true;
+    } else if (option == "--application-dispatch") {
+      application_dispatch = true;
     } else if (option == "--bad-geometry") {
       bad_geometry = true;
     } else if (option == "--profiling") {
@@ -154,12 +288,14 @@ int run(int argc, char **argv) {
       separate_barrier = true;
     } else if (option == "--target" && index + 1 < argc) {
       target = argv[++index];
-    } else if ((option == "--threads" || option == "--wave-size" || option == "--workgroups") &&
+    } else if ((option == "--threads" || option == "--wave-size" || option == "--workgroups" ||
+                option == "--dynamic-group-bytes") &&
                index + 1 < argc) {
       const char *value = argv[++index];
-      uint32_t &number = option == "--threads"     ? threads
-                         : option == "--wave-size" ? wave_size
-                                                   : workgroups;
+      uint32_t &number = option == "--threads"      ? threads
+                         : option == "--wave-size"  ? wave_size
+                         : option == "--workgroups" ? workgroups
+                                                    : dynamic_group_bytes;
       const std::from_chars_result conversion =
           std::from_chars(value, value + std::strlen(value), number);
       if (conversion.ec != std::errc{} || *conversion.ptr != '\0') {
@@ -171,13 +307,34 @@ int run(int argc, char **argv) {
   }
   const rocjitsu::consan::TargetProfile *profile = rocjitsu::consan::target_profile(target);
   if (profile == nullptr || !rocjitsu::consan::supports_wave(*profile, wave_size) || threads == 0 ||
-      threads > 1024 || workgroups == 0 || workgroups > 32) {
+      threads > 1024 || workgroups == 0 || workgroups > 32 || dynamic_group_bytes > 65536) {
     return 3;
   }
+  if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
+    return 3;
+  if ((async_transfer || tensor_width) &&
+      (target != "gfx1250" || threads != 64 || wave_size != 32 || workgroups != 1))
+    return 3;
+  const uint32_t transfer_words = async_transfer ? 256u : (target == "gfx942" ? 64u : 320u);
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
-  const uint32_t output_words = std::max((wide_width ? 4u : 1u) * wave_count * workgroups, 2u);
+  const uint32_t tensor_state_word = tensor_two_writers ? 128u : 8u;
+  const uint32_t output_words =
+      tensor_iterate_alias             ? kTensorAliasGlobalIncrementWords + 2
+      : tensor_layout                  ? 80
+      : tensor_width                   ? tensor_state_word + threads
+      : (async_transfer || direct_lds) ? 2 * transfer_words + threads
+      : uniform_subword                ? 4u
+      : transpose_bits                 ? 4u * threads * workgroups
+      : flat_width                     ? (2 * flat_width / 4) * wave_count * workgroups
+      : flat_half                      ? 6u * wave_count * workgroups
+                  : std::max(((wide_width || d16 || atomic_cas) ? 4u : (atomic_wide ? 2u : 1u)) *
+                                 wave_count * workgroups,
+                             2u);
   const size_t output_bytes = output_words * sizeof(uint32_t);
   if (baseline && (bad_geometry || profiling || reuse_signal || test_statistics || barrier_type)) {
+    return 3;
+  }
+  if (application_dispatch && (barrier_type || separate_barrier || reuse_signal || bad_geometry)) {
     return 3;
   }
   if (separate_barrier && (!barrier_type || !bad_geometry)) {
@@ -275,7 +432,7 @@ int run(int argc, char **argv) {
        !require(hsa_executable_symbol_get_info(
                     symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE, &group_bytes),
                 "LDS extent") ||
-       kernarg_bytes != 16 || kernel == 0)) {
+       kernarg_bytes != 16 || kernel == 0 || group_bytes > 65536 - dynamic_group_bytes)) {
     result = 20;
   }
   const hsa_amd_memory_pool_t pool = fine_pool(hardware.cpu);
@@ -337,24 +494,47 @@ int run(int argc, char **argv) {
     std::memcpy(static_cast<uint8_t *>(arguments) + 4, &wave_count, 4);
     std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, 8);
     std::memset(output, 0, output_bytes);
+    if (tensor_width) {
+      auto *words = static_cast<uint32_t *>(output);
+      if (tensor_layout) {
+        for (uint32_t word = 0; word < 8; ++word)
+          words[word] = 1000 + word;
+        if (tensor_iterate_alias) {
+          // Both iterations write the same LDS slots and carry identical values.
+          words[kTensorAliasGlobalIncrementWords] = words[0];
+          words[kTensorAliasGlobalIncrementWords + 1] = words[1];
+        }
+      } else {
+        words[0] = tensor_store ? 0xaaaaaaaaU : 0xf4c38167u;
+        words[1] = tensor_store ? 0xaaaaaaaaU : 0xb598273du;
+        // These workgroups run outside a cluster, so the multicast mask is zero.
+        words[2] = (tensor_width == 8 ? 3u : tensor_width / 2) << 16;
+        words[5] = 0xfeedaa55u;
+      }
+    }
+    if (direct_lds || mode.starts_with("async_to_lds_")) {
+      for (uint32_t word = 0; word < transfer_words; ++word)
+        static_cast<uint32_t *>(output)[word] =
+            async_transfer ? async_source_word(word) : direct_lds_source_word(word);
+    }
     if (barrier_type && !require(create_completion(&barrier_signal), "barrier completion")) {
       result = 21;
       break;
     }
-    const uint64_t packet_count = barrier_type ? 2 : 1;
+    const uint64_t packet_count = barrier_type || application_dispatch ? 2 : 1;
     const uint64_t write_index = hsa_queue_add_write_index_relaxed(queue, packet_count);
     auto *packet = static_cast<hsa_kernel_dispatch_packet_t *>(queue->base_address) +
                    (write_index & (queue->size - 1));
-    std::memset(packet, 0, sizeof(*packet));
+    aql::clear_packet_body(*packet);
     packet->setup = 1;
     packet->workgroup_size_x = static_cast<uint16_t>(threads);
     packet->workgroup_size_y = packet->workgroup_size_z = 1;
     packet->grid_size_x = threads * workgroups + uint32_t{bad_geometry};
     packet->grid_size_y = packet->grid_size_z = 1;
-    packet->group_segment_size = group_bytes;
+    packet->group_segment_size = group_bytes + dynamic_group_bytes;
     packet->kernel_object = kernel;
     packet->kernarg_address = arguments;
-    packet->completion_signal = signal;
+    packet->completion_signal = application_dispatch ? hsa_signal_t{} : signal;
     const uint16_t header = (HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE) |
                             (1u << HSA_PACKET_HEADER_BARRIER) |
                             (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
@@ -362,20 +542,31 @@ int run(int argc, char **argv) {
     if (barrier_type) {
       auto *barrier = reinterpret_cast<hsa_barrier_and_packet_t *>(queue->base_address) +
                       ((write_index + 1) & (queue->size - 1));
-      std::memset(barrier, 0, sizeof(*barrier));
+      aql::clear_packet_body(*barrier);
       barrier->dep_signal[0] = signal;
       barrier->completion_signal = barrier_signal;
-      barrier->header =
-          separate_barrier
-              ? uint16_t{HSA_PACKET_TYPE_INVALID}
-              : barrier_type | (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
-                    (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+      if (!separate_barrier) {
+        const uint16_t barrier_header =
+            barrier_type | (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+            (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+        aql::publish_packet_header(barrier->header, barrier_header);
+      }
+    }
+    if (application_dispatch) {
+      // This application-owned barrier supplies its host wait while the original
+      // dispatch has null completion, matching the application tools profile.
+      auto *barrier = reinterpret_cast<hsa_barrier_and_packet_t *>(queue->base_address) +
+                      ((write_index + 1) & (queue->size - 1));
+      aql::clear_packet_body(*barrier);
+      barrier->completion_signal = signal;
+      const uint16_t barrier_header = (header & ~uint16_t{0xff}) | HSA_PACKET_TYPE_BARRIER_AND;
+      aql::publish_packet_header(barrier->header, barrier_header);
     }
     // Host wall time includes simulator/driver work and completion forwarding;
     // it is not a profiling timestamp from the GPU.
     const auto dispatch_started = std::chrono::steady_clock::now();
     // Keep the second header invalid for the separate-callback control.
-    __atomic_store_n(reinterpret_cast<uint16_t *>(packet), header, __ATOMIC_RELEASE);
+    aql::publish_packet_header(packet->header, header);
     hsa_signal_store_screlease(queue->doorbell_signal,
                                separate_barrier ? write_index : write_index + packet_count - 1);
     if (separate_barrier) {
@@ -388,7 +579,7 @@ int run(int argc, char **argv) {
       const uint16_t barrier_header =
           barrier_type | (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
           (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-      __atomic_store_n(&barrier->header, barrier_header, __ATOMIC_RELEASE);
+      aql::publish_packet_header(barrier->header, barrier_header);
       hsa_signal_store_screlease(queue->doorbell_signal, write_index + 1);
     }
     if (barrier_type) {
@@ -425,9 +616,117 @@ int run(int argc, char **argv) {
     std::memcpy(last_output.data(), output, output_bytes);
     std::cout << "launch=" << index + 1 << " input=" << input << " output=" << last_output[0] << ','
               << last_output[1] << '\n';
+    if (tensor_width) {
+      const uint32_t mask = tensor_width == 1 ? 0xffu : tensor_width == 2 ? 0xffffu : ~0u;
+      if (tensor_layout) {
+        if (!check_tensor_layout(mode, last_output))
+          result = 23;
+      } else if (tensor_extent) {
+        if (last_output[3] >> 16 != 0x8167u) {
+          std::cerr << mode << " retained tensor bytes mismatch\n";
+          result = 23;
+        }
+      } else if (tensor_store) {
+        const uint64_t payload = 0xb598273df4c38167ull;
+        const uint64_t observed = last_output[0] | (uint64_t{last_output[1]} << 32);
+        for (uint32_t byte = 0; byte < 8; ++byte) {
+          const uint8_t expected =
+              byte < tensor_width && !tensor_masked ? payload >> (8 * byte) : 0xaa;
+          const uint8_t actual = observed >> (8 * byte);
+          // Lane 29 in the peer wave can replace the second source byte with 61.
+          if (actual != expected &&
+              !(mode == "tensor_store_b16_overlap" && byte == 1 && actual == 61)) {
+            std::cerr << mode << " tensor destination mismatch at byte " << byte << '\n';
+            result = 23;
+          }
+        }
+      } else if (!tensor_two_writers && ((last_output[3] & mask) != (0xf4c38167u & mask) ||
+                                         (tensor_width == 8 && last_output[4] != 0xb598273du) ||
+                                         (tensor_multi && last_output[5] != 0))) {
+        std::cerr << mode << " tensor payload mismatch\n";
+        result = 23;
+      }
+      const uint32_t exec = tensor_width == 8 || tensor_multi ? 0
+                            : tensor_width == 1               ? ~0u
+                                                              : 0x81000009u;
+      for (uint32_t tid = 0; tid < threads; ++tid) {
+        const uint32_t updated = (exec >> (tid % wave_size)) & 1u;
+        if (last_output[tensor_state_word + tid] != (0x1250c000u + tid + updated + 0x81000009u)) {
+          std::cerr << mode << " tensor state mismatch at thread " << tid << '\n';
+          result = 23;
+          break;
+        }
+      }
+    }
+    if (direct_lds || async_transfer) {
+      if (mode.ends_with("_correct")) {
+        for (uint32_t word = 0; word < transfer_words; ++word) {
+          const uint32_t source_word = target == "gfx942" ? (word + 1) % 64 : word;
+          const uint32_t expected =
+              async_transfer ? async_expected_word(word, mode == "async_from_lds_correct")
+                             : direct_lds_source_word(source_word);
+          if (last_output[transfer_words + word] != expected) {
+            std::cerr << mode << " payload mismatch at word " << word << '\n';
+            result = 23;
+            break;
+          }
+        }
+      }
+      // Direct-to-LDS controls include the guest M0 readbacks.
+      const uint32_t m0_sum = target == "gfx942" ? 0x10000u : 0x40000u + 256u;
+      const uint32_t control = async_transfer ? 0x1250a000u : 0xd7100000u + m0_sum;
+      for (uint32_t thread = 0; thread < threads; ++thread) {
+        if (last_output[2 * transfer_words + thread] != control + thread) {
+          std::cerr << mode << " control mismatch at thread " << thread << '\n';
+          result = 23;
+          break;
+        }
+      }
+    }
+    if (uniform_subword) {
+      const std::array<uint32_t, 4> expected =
+          rocjitsu::consan::test::uniform_subword_output(mode, target);
+      if (!std::equal(expected.begin(), expected.end(), last_output.begin())) {
+        result = 23;
+      }
+    }
     if (defined) {
       for (uint32_t wave = 0; wave < wave_count; ++wave) {
-        if (last_output[wave] != input + wave) {
+        const uint32_t expected = mode == "atomic_f32_count"
+                                      ? 0x40200000u
+                                      : input + wave + (mode == "atomic_u32_count" ? 2u : 0u);
+        if (last_output[wave] != expected) {
+          result = 23;
+        }
+      }
+    }
+    if (flat_width || flat_half) {
+      for (uint32_t wave = 0; wave < wave_count; ++wave) {
+        const std::vector<uint32_t> expected =
+            flat_width ? rocjitsu::consan::test::flat_wide_output(flat_width, input, wave)
+                       : rocjitsu::consan::test::flat_half_output(target, wave);
+        for (size_t word = 0; word < expected.size(); ++word) {
+          const uint32_t observed = last_output[wave * expected.size() + word];
+          if (observed != expected[word]) {
+            std::cerr << "wave " << wave << " word " << word << " expected " << expected[word]
+                      << " observed " << observed << '\n';
+            result = 23;
+          }
+        }
+      }
+    }
+    if (atomic_cas) {
+      for (uint32_t wave = 0; wave < wave_count; ++wave) {
+        const std::array<uint32_t, 4> expected = {input, wave == 0 ? 0x2468u : input,
+                                                  1008 + 8 * wave, 0};
+        if (!std::equal(expected.begin(), expected.end(), last_output.begin() + 4 * wave))
+          result = 23;
+      }
+    }
+    if (atomic_wide) {
+      const uint32_t expected_high = mode == "atomic_f64_count" ? 0x40040000u : 4u;
+      for (uint32_t wave = 0; wave < wave_count; ++wave) {
+        if (last_output[2 * wave] != 0 || last_output[2 * wave + 1] != expected_high) {
           result = 23;
         }
       }
@@ -442,18 +741,42 @@ int run(int argc, char **argv) {
         }
       }
     }
-    if (wide_width) {
+    if (transpose_bits) {
+      // Partial EXEC on gfx950 is an undefined input used only for the simulator diagnosis.
+      if (target != "gfx950" || transpose_scenario != "partial") {
+        for (uint32_t thread = 0; thread < threads * workgroups; ++thread) {
+          const auto expected = rocjitsu::consan::test::transpose_output(
+              thread % wave_size, transpose_bits, target == "gfx950", transpose_scenario);
+          if (!std::equal(expected.begin(), expected.end(), last_output.begin() + 4 * thread)) {
+            result = 23;
+          }
+        }
+      }
+    } else if (wide_width || d16) {
       for (uint32_t wave = 0; wave < wave_count; ++wave) {
         std::array<uint32_t, 4> expected{input + wave, 0x01234567u, 0x76543210u, 0xa5a5a5a5u};
-        if (mode == "wide_i16") {
+        if (mode == "wide_d16_peer") {
+          expected = {input + wave, 0x89abcdefu, 0x13579bdfu, 0xfedcba98u};
+        } else if (d16) {
+          expected = rocjitsu::consan::test::d16_output(target, wave, mode == "wide_d16_u16",
+                                                        mode == "wide_d16_i8");
+        } else if (wide_width == 1) {
+          const uint32_t byte = (0x80u + input + wave) & 0xffu;
+          expected[0] = mode == "wide_i8" && (byte & 0x80) ? (0xffffff00u | byte) : byte;
+          if (mode != "wide_b8_peer") {
+            expected[1] = (byte << 24) | 0x00234567u;
+          }
+        } else if (mode == "wide_i16") {
           expected[0] += 0xffff8000u;
         } else if (wide_width == 2) {
           expected[0] += 0x8000u;
         } else {
           expected[1] = 0x89abcdefu;
         }
-        if (wide_width == 16) {
+        if (wide_width >= 12) {
           expected[2] = 0x13579bdfu;
+        }
+        if (wide_width == 16) {
           expected[3] = 0xfedcba98u;
         }
         if (high_lane && wave * wave_size + wave_size - 1 >= threads) {
@@ -552,13 +875,4 @@ int run(int argc, char **argv) {
 
 } // namespace
 
-int main(int argc, char **argv) {
-  try {
-    return run(argc, argv);
-  } catch (const std::exception &error) {
-    std::cerr << "HSA runner tool failure: " << error.what() << '\n';
-    // An exception is not completion; process teardown reclaims its HSA
-    // resources rather than freeing allocations a GPU may still be using.
-    ::_exit(3);
-  }
-}
+int main(int argc, char **argv) { return run(argc, argv); }

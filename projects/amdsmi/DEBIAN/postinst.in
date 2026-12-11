@@ -3,17 +3,55 @@
 do_configureLogrotate() {
   local packageName="amd-smi-lib"
   local logPath=/var/log/amd_smi_lib
-  local logFile="${logPath}/AMD-SMI-lib.log"
+  local logName=AMD-SMI-lib.log
+  local logFile="${logPath}/${logName}"
   local logrotateConfFile=/etc/logrotate.d/amd_smi.conf
 
-  mkdir -p "${logPath}"
-  touch "${logFile}"
-  # Relax permissions on the operational log file only so non-root processes
-  # in the same group can append to it. 0664 keeps it group-writable but not
-  # world-writable. Do NOT use chmod -R here: recursing would also make the log
-  # directory and sibling files (e.g. postinst.log) writable, which would let a
-  # local user tamper with files under a root-owned log directory (CWE-732).
-  chmod 0664 "${logFile}"
+  # root would re-mode and sweep whatever a symlink points at.
+  if [ -L "${logPath}" ]; then
+    echo "[WARNING] ${logPath} is a symlink; leaving its target untouched."
+    return 1
+  fi
+  mkdir -p -- "${logPath}"
+  # Work from the directory itself so a swap after the check cannot redirect
+  # root; the resolved path must still be the expected one.
+  (
+    cd -P -- "${logPath}" || exit 1
+    if [ "$(pwd -P)" != "$(cd -P -- "${logPath%/*}" && pwd -P)/${logPath##*/}" ]; then
+      echo "[WARNING] ${logPath} does not resolve to itself; leaving it untouched."
+      exit 1
+    fi
+    # Re-assert on every install and upgrade: older packages left this directory
+    # world-writable, and mkdir -p keeps an existing directory's mode.
+    chown root:root -- . || exit 1
+    chmod 0755 . || exit 1
+    # Drop what could redirect or outlive the root touch and chown below: links,
+    # foreign-owned and non-regular files, and a group/other-writable live log.
+    # Root-owned directories (e.g. a mount point) are skipped.
+    find . -mindepth 1 -maxdepth 1 ! -type d \
+      \( ! -type f -o -links +1 -o ! -user root \
+      -o -name "${logName}" \( -perm -020 -o -perm -002 \) \) -exec rm -f -- {} +
+    # A foreign dir stays writable by its owner; a rotated name evicts real rotations.
+    find . -mindepth 1 -maxdepth 1 -type d ! -user root \
+      -exec rm -rf --one-file-system -- {} +
+    # Keep remaining root-owned files (rotated copies inherit the old log mode)
+    # but clear group/other write.
+    find . -mindepth 1 -maxdepth 1 -type f \
+      \( -perm -020 -o -perm -002 \) -exec chmod go-w -- {} +
+    # touch cannot turn a directory at the log path into a file.
+    if [ -d "./${logName}" ]; then
+      rm -rf --one-file-system -- "./${logName}"
+    fi
+    if [ -L "./${logName}" ] || { [ -e "./${logName}" ] && [ ! -f "./${logName}" ]; }; then
+      echo "[WARNING] ${logFile} is not a regular file and could not be removed; skipping."
+      exit 1
+    fi
+    # The sweep leaves no group/other-writable log and umask 022 makes a new one
+    # 0644, so no chmod is needed; one would loosen a log an admin set to 0600.
+    umask 022
+    touch "./${logName}"
+    chown root:root -- "./${logName}"
+  ) || return 1
 
   if ! command -v logrotate &>/dev/null; then
     echo "[WARNING] Detected logrotate is not installed."\

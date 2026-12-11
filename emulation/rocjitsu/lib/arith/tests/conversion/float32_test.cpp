@@ -11,7 +11,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 enum class Conversion32 {
@@ -26,7 +25,7 @@ enum class Conversion32 {
 // Check FP32/integer conversion results, modifiers, and aliasing for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, bool Gfx12, bool Exact = true, typename Call>
-void check_float32(Call call, Conversion32 operation) {
+void check_float32(Call call, Conversion32 operation, bool preserves_status = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(32);
   if (op < 2) {
@@ -50,7 +49,7 @@ void check_float32(Call call, Conversion32 operation) {
     input.v[0][Lanes - 1] = 0x01000001;
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t rounding : {uint64_t{0}, RJ_ARITH_FP_ROUND_UP}) {
-        ASSERT_EQ(invoke_conversion(call, cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | rounding,
+        ASSERT_EQ(invoke_conversion(call, cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | rounding,
                                     exec_mask, 0, d, nullptr, a),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(input.v[6][Lanes - 1], rounding ? 0x4b800001U : 0x4b800000U);
@@ -81,9 +80,9 @@ void check_float32(Call call, Conversion32 operation) {
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/false);
+      /*separately_tested_modifiers=*/0, /*status_free=*/preserves_status,
+      /*status_noop_exact=*/false, /*reports_status=*/Gfx12 && Exact && op < 2);
 }
-
 } // namespace
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -128,12 +127,14 @@ TEST(ConversionCvtU32F32W32Gfx12, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtNearestI32F32W32, Arithmetic) {
-  check_float32<32, false>(rj_arith_v_cvt_nearest_i32_f32_w32, Conversion32::Nearest);
+  check_float32<32, false>(rj_arith_v_cvt_nearest_i32_f32_w32, Conversion32::Nearest,
+                           /*preserves_status=*/true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtFloorI32F32W32, Arithmetic) {
-  check_float32<32, false>(rj_arith_v_cvt_floor_i32_f32_w32, Conversion32::Floor);
+  check_float32<32, false>(rj_arith_v_cvt_floor_i32_f32_w32, Conversion32::Floor,
+                           /*preserves_status=*/true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -178,12 +179,14 @@ TEST(ConversionCvtU32F32W64Gfx12, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtNearestI32F32W64, Arithmetic) {
-  check_float32<64, false>(rj_arith_v_cvt_nearest_i32_f32_w64, Conversion32::Nearest);
+  check_float32<64, false>(rj_arith_v_cvt_nearest_i32_f32_w64, Conversion32::Nearest,
+                           /*preserves_status=*/true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtFloorI32F32W64, Arithmetic) {
-  check_float32<64, false>(rj_arith_v_cvt_floor_i32_f32_w64, Conversion32::Floor);
+  check_float32<64, false>(rj_arith_v_cvt_floor_i32_f32_w64, Conversion32::Floor,
+                           /*preserves_status=*/true);
 }
 
 // gfx1201 captures: guest rounding of wide integers, saturation of infinities and finite
@@ -273,64 +276,187 @@ TEST(ConversionCvtNearestI32F32W64Gfx1250, Arithmetic) {
                                   Conversion32::Nearest);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
+// CDNA3/4 integer-to-F32 entries validate instruction controls before declining status.
+TEST(ConversionCvtF32IntegerCdna, InvalidModifiersPrecedeUnsupportedStatus) {
+  auto check = [](auto convert) {
+    for (uint64_t exec : {uint64_t(0), UINT64_MAX}) {
+      const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      EXPECT_EQ(convert(flags, exec, RJ_ARITH_ALU_ABS_A, nullptr, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(convert(flags, exec, 0, nullptr, nullptr), RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    }
+  };
+  check(rj_arith_v_cvt_f32_i32_w32_gfx942);
+  check(rj_arith_v_cvt_f32_i32_w64_gfx942);
+  check(rj_arith_v_cvt_f32_u32_w32_gfx942);
+  check(rj_arith_v_cvt_f32_u32_w64_gfx942);
+  check(rj_arith_v_cvt_f32_i32_w32_gfx950);
+  check(rj_arith_v_cvt_f32_i32_w64_gfx950);
+  check(rj_arith_v_cvt_f32_u32_w32_gfx950);
+  check(rj_arith_v_cvt_f32_u32_w64_gfx950);
+}
+
+// gfx942 shares the RDNA3 model and matches MI300X captures.
 TEST(ConversionCvtF32I32W32Gfx942, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_f32_i32_w32_gfx942, Conversion32::SignedToFloat);
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_i32_w32_gfx942, Conversion32::SignedToFloat);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtF32I32W64Gfx942, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_f32_i32_w64_gfx942, Conversion32::SignedToFloat);
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_i32_w64_gfx942, Conversion32::SignedToFloat);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtF32U32W32Gfx942, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_f32_u32_w32_gfx942, Conversion32::UnsignedToFloat);
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_u32_w32_gfx942, Conversion32::UnsignedToFloat);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtF32U32W64Gfx942, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_f32_u32_w64_gfx942, Conversion32::UnsignedToFloat);
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_u32_w64_gfx942, Conversion32::UnsignedToFloat);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtI32F32W32Gfx942, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_i32_f32_w32_gfx942, Conversion32::FloatToSigned);
+  check_float32<32, false, true>(rj_arith_v_cvt_i32_f32_w32_gfx942, Conversion32::FloatToSigned);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtI32F32W64Gfx942, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_i32_f32_w64_gfx942, Conversion32::FloatToSigned);
+  check_float32<64, false, true>(rj_arith_v_cvt_i32_f32_w64_gfx942, Conversion32::FloatToSigned);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtU32F32W32Gfx942, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_u32_f32_w32_gfx942, Conversion32::FloatToUnsigned);
+  check_float32<32, false, true>(rj_arith_v_cvt_u32_f32_w32_gfx942, Conversion32::FloatToUnsigned);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtU32F32W64Gfx942, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_u32_f32_w64_gfx942, Conversion32::FloatToUnsigned);
+  check_float32<64, false, true>(rj_arith_v_cvt_u32_f32_w64_gfx942, Conversion32::FloatToUnsigned);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtFloorI32F32W32Gfx942, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_floor_i32_f32_w32_gfx942, Conversion32::Floor);
+  check_float32<32, false, true>(rj_arith_v_cvt_floor_i32_f32_w32_gfx942, Conversion32::Floor);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtFloorI32F32W64Gfx942, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_floor_i32_f32_w64_gfx942, Conversion32::Floor);
+  check_float32<64, false, true>(rj_arith_v_cvt_floor_i32_f32_w64_gfx942, Conversion32::Floor);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtNearestI32F32W32Gfx942, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_nearest_i32_f32_w32_gfx942, Conversion32::Nearest);
+  check_float32<32, false, true>(rj_arith_v_cvt_nearest_i32_f32_w32_gfx942, Conversion32::Nearest);
 }
 
-// gfx942/gfx950 inherit the RDNA3 model but stay loose-only until the CDNA captures are reviewed.
 TEST(ConversionCvtNearestI32F32W64Gfx942, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx942, Conversion32::Nearest);
+  check_float32<64, false, true>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx942, Conversion32::Nearest);
+}
+
+// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures.
+TEST(ConversionCvtF32I32W32Gfx950, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_i32_w32_gfx950, Conversion32::SignedToFloat);
+}
+
+TEST(ConversionCvtF32I32W64Gfx950, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_i32_w64_gfx950, Conversion32::SignedToFloat);
+}
+
+TEST(ConversionCvtF32U32W32Gfx950, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_u32_w32_gfx950, Conversion32::UnsignedToFloat);
+}
+
+TEST(ConversionCvtF32U32W64Gfx950, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_u32_w64_gfx950, Conversion32::UnsignedToFloat);
+}
+
+TEST(ConversionCvtI32F32W32Gfx950, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_i32_f32_w32_gfx950, Conversion32::FloatToSigned);
+}
+
+TEST(ConversionCvtI32F32W64Gfx950, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_i32_f32_w64_gfx950, Conversion32::FloatToSigned);
+}
+
+TEST(ConversionCvtU32F32W32Gfx950, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_u32_f32_w32_gfx950, Conversion32::FloatToUnsigned);
+}
+
+TEST(ConversionCvtU32F32W64Gfx950, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_u32_f32_w64_gfx950, Conversion32::FloatToUnsigned);
+}
+
+TEST(ConversionCvtFloorI32F32W32Gfx950, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_floor_i32_f32_w32_gfx950, Conversion32::Floor);
+}
+
+TEST(ConversionCvtFloorI32F32W64Gfx950, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_floor_i32_f32_w64_gfx950, Conversion32::Floor);
+}
+
+TEST(ConversionCvtNearestI32F32W32Gfx950, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_nearest_i32_f32_w32_gfx950, Conversion32::Nearest);
+}
+
+TEST(ConversionCvtNearestI32F32W64Gfx950, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx950, Conversion32::Nearest);
+}
+
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 numeric model across all 84 MODEs.
+TEST(ConversionCvtF32I32W32Gfx10, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_i32_w32_gfx10, Conversion32::SignedToFloat);
+}
+
+TEST(ConversionCvtF32I32W64Gfx10, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_i32_w64_gfx10, Conversion32::SignedToFloat);
+}
+
+TEST(ConversionCvtF32U32W32Gfx10, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_u32_w32_gfx10, Conversion32::UnsignedToFloat);
+}
+
+TEST(ConversionCvtF32U32W64Gfx10, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_u32_w64_gfx10, Conversion32::UnsignedToFloat);
+}
+
+TEST(ConversionCvtI32F32W32Gfx10, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_i32_f32_w32_gfx10, Conversion32::FloatToSigned);
+}
+
+TEST(ConversionCvtI32F32W64Gfx10, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_i32_f32_w64_gfx10, Conversion32::FloatToSigned);
+}
+
+TEST(ConversionCvtU32F32W32Gfx10, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_u32_f32_w32_gfx10, Conversion32::FloatToUnsigned);
+}
+
+TEST(ConversionCvtU32F32W64Gfx10, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_u32_f32_w64_gfx10, Conversion32::FloatToUnsigned);
+}
+
+TEST(ConversionCvtFloorI32F32W32Gfx10, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_floor_i32_f32_w32_gfx10, Conversion32::Floor,
+                                 /*preserves_status=*/true);
+}
+
+TEST(ConversionCvtFloorI32F32W64Gfx10, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_floor_i32_f32_w64_gfx10, Conversion32::Floor,
+                                 /*preserves_status=*/true);
+}
+
+TEST(ConversionCvtNearestI32F32W32Gfx10, Arithmetic) {
+  check_float32<32, false, true>(rj_arith_v_cvt_nearest_i32_f32_w32_gfx10, Conversion32::Nearest,
+                                 /*preserves_status=*/true);
+}
+
+TEST(ConversionCvtNearestI32F32W64Gfx10, Arithmetic) {
+  check_float32<64, false, true>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx10, Conversion32::Nearest,
+                                 /*preserves_status=*/true);
+}
+
+// RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030).
+TEST(ConversionFloat32Gfx10, ExactMatchesHardware) {
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_f32_i32_w32_gfx10, 0x1f5, 0, 0x7fffffff, 0, 0, 0, 0x4f000000U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_f32_i32_w32_gfx10, 0x1fa, 0, 0x7fffffff, 0, 0, 0, 0x4effffffU);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_f32_u32_w32_gfx10, 0x100, RJ_ARITH_ALU_OMOD_2, 1, 0, 0, 0, 0x40000000U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_i32_f32_w32_gfx10, 0x1f0, 0, 0x7f7fffff, 0, 0, 0, 0x7fffffffU);
 }
 
 // gfx1100 (W7900, mkm2) lanes: hw1100-noieee (2026-09-25, MODE.IEEE clear) for 0x1f0/0x100 and
@@ -365,4 +491,51 @@ TEST(ConversionFloat32Gfx11, ExactMatchesHardware) {
       rj_arith_v_cvt_nearest_i32_f32_w32, 0x1f0, 0, 0x3fc00000, 0, 0, 0, 2);
   rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
       rj_arith_v_cvt_nearest_i32_f32_w32, 0x1f0, 0, 0xbfc00000, 0, 0, 0, 0xffffffffU);
+}
+
+// gfx1201 hardware-verified status for v_cvt_f32_{i,u}32: INX only, suppressed by OMOD/CLAMP.
+TEST(ConversionCvtF32IntGfx12, StatusRules) {
+  using namespace rocjitsu::arith::test;
+  const struct {
+    bool is_unsigned;
+    uint32_t input;
+    uint32_t mode;
+    uint32_t causes;
+  } cases[] = {
+      {false, 0x01000000U, 0, 0},
+      {false, 0x01000001U, 0, RJ_ARITH_EXCEPTION_INEXACT},
+      {false, 0x01000001U, RJ_ARITH_ALU_OMOD_2, 0},
+      {false, 0x01000001U, RJ_ARITH_ALU_CLAMP, 0},
+      {true, 0x01000000U, 0, 0},
+      {true, 0xffffffffU, 0, RJ_ARITH_EXCEPTION_INEXACT},
+      {true, 0xffffffffU, RJ_ARITH_ALU_CLAMP, 0},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (const auto &sample : cases) {
+      Registers<2, 32> r;
+      r.v[0][0] = sample.input;
+      uint32_t status = 0x80U;
+      auto fn =
+          sample.is_unsigned ? rj_arith_v_cvt_f32_u32_w32_gfx12 : rj_arith_v_cvt_f32_i32_w32_gfx12;
+      ASSERT_EQ(fn(cpu | semantics, 1U, sample.mode, r.v + 1, r.v, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U | sample.causes);
+    }
+  }
+}
+
+// An inexact input restricted to the upper half must reach the caller's sticky word.
+TEST(ConversionCvtF32I32W64Gfx12, Lane63Status) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    Registers<2, 64> r;
+    r.v[0][63] = 0x01000001U;
+    uint32_t status = 0x80U;
+    ASSERT_EQ(
+        rj_arith_v_cvt_f32_i32_w64_gfx12(cpu | semantics, 1ULL << 63, 0, r.v + 1, r.v, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][63], 0x4b800000U);
+    EXPECT_EQ(status, 0xa0U);
+  }
 }

@@ -7,11 +7,12 @@
 #include "rj_arith/detail/rj_arith_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/sop1.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include "util/log.h"
@@ -698,6 +699,9 @@ void SSendmsgRtnB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
 void SCeilF32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -717,15 +721,19 @@ void SCeilF32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SFloorF32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -745,15 +753,19 @@ void SFloorF32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void STruncF32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -773,15 +785,19 @@ void STruncF32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SRndneF32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -801,15 +817,19 @@ void SRndneF32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCvtF32I32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -830,15 +850,19 @@ void SCvtF32I32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCvtF32U32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -859,15 +883,19 @@ void SCvtF32U32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCvtI32F32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -887,15 +915,19 @@ void SCvtI32F32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCvtU32F32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -915,15 +947,19 @@ void SCvtU32F32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCvtF16F32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -950,15 +986,19 @@ void SCvtF16F32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCvtF32F16Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -981,15 +1021,19 @@ void SCvtF32F16Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCvtHiF32F16Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -1012,15 +1056,19 @@ void SCvtHiF32F16Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCeilF16Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -1040,15 +1088,19 @@ void SCeilF16Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SFloorF16Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -1068,15 +1120,19 @@ void SFloorF16Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void STruncF16Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -1096,15 +1152,19 @@ void STruncF16Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SRndneF16Sop1::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (wf.ieee_mode()) {
     flags |= RJ_ARITH_FP_IEEE_MODE;
   }
@@ -1124,10 +1184,11 @@ void SRndneF16Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   registers.write_scalar(sdst, result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
+  if (wf.instruction_execution_failed()) {
+    return;
   }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 } // namespace rdna3_5

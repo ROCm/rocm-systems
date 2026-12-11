@@ -9,17 +9,20 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate metadata controls before reading operands; integer arithmetic is exact in every mode.
 template <int M, int K, bool Wmma>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *index) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+
   constexpr uint64_t allowed = Wmma ? RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B |
                                           RJ_ARITH_WMMA_CLAMP | RJ_ARITH_SWMMAC_INDEX_KEY_1
                                     : 0x7fULL;
   const bool clamp = Wmma ? (controls & RJ_ARITH_WMMA_CLAMP) : (flags & RJ_ARITH_FP16_OVFL);
+  // MI300A and MI350X saturate after every 16 stored products (32 logical K).
+  const bool clamp_per_pass = clamp && K > 32;
   if (int error = validate(flags, controls & ~allowed,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -42,19 +45,30 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  // The 16-column K=128 tile reduces faster in two AVX2 halves.
-  if (K != 128 && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
-    sparse_matrix_i8_x86_64_v4<M, K, Wmma>(controls, clamp, d, a, b, index);
-    return RJ_ARITH_SUCCESS;
+  // The 32-column forms use the dedicated x86-64-v4 kernel; 16-column forms
+  // use Zen4 VNNI (single-pass) or x86-64-v3 (both single-pass and per-pass).
+  if constexpr (!Wmma && M == 32) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      sparse_matrix_i8_x86_64_v4<M, K, Wmma>(controls, clamp, clamp_per_pass, d, a, b, index);
+      return RJ_ARITH_SUCCESS;
+    }
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_AVX512VNNI)
+  if constexpr (!Wmma && M == 16) {
+    if (!clamp_per_pass && cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
+      sparse_matrix_i8_avx512vnni<M, K>(controls, clamp, d, a, b, index);
+      return RJ_ARITH_SUCCESS;
+    }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
-    sparse_matrix_i8_x86_64_v3<M, K, Wmma>(controls, clamp, d, a, b, index);
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    sparse_matrix_i8_x86_64_v3<M, K, Wmma>(controls, clamp, clamp_per_pass, d, a, b, index);
     return RJ_ARITH_SUCCESS;
   }
 #endif
-  sparse_matrix_i8_kernel<M, K, Wmma>(controls, clamp, d, a, b, index);
+  sparse_matrix_i8_kernel<M, K, Wmma>(controls, clamp, clamp_per_pass, d, a, b, index);
   return RJ_ARITH_SUCCESS;
 }
 } // namespace
@@ -66,10 +80,26 @@ int rj_arith_v_smfmac_i32_16x16x64_i8_w64(uint64_t flags, uint64_t controls, uin
   return evaluate<16, 64, false>(flags, controls, d, a, b, index);
 }
 
+// Update D from compressed A, selected dense B, and its original accumulator on gfx950.
+int rj_arith_v_smfmac_i32_16x16x64_i8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b,
+                                                 const uint32_t *const *index) {
+  return evaluate<16, 64, false>(flags, controls, d, a, b, index);
+}
+
 // Update D from compressed A, selected dense B, and its original accumulator.
 int rj_arith_v_smfmac_i32_32x32x32_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           const uint32_t *const *index) {
+  return evaluate<32, 32, false>(flags, controls, d, a, b, index);
+}
+
+// Update D from compressed A, selected dense B, and its original accumulator on gfx950.
+int rj_arith_v_smfmac_i32_32x32x32_i8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b,
+                                                 const uint32_t *const *index) {
   return evaluate<32, 32, false>(flags, controls, d, a, b, index);
 }
 
