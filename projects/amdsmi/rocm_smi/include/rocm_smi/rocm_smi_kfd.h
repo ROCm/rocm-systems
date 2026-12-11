@@ -92,61 +92,51 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
                          std::unordered_set<uint64_t>* gpu_set);
 
 // Whether process pid still runs as a KFD process: KFD has a directory named
-// pid, which it removes when the process exits. In a PID namespace other than
-// the initial one, where KFD does not name processes by this namespace's PIDs,
-// whether this namespace's process pid runs with /dev/kfd open.
+// pid or, in a PID namespace other than the initial one, this namespace's
+// process pid has /dev/kfd open.
 bool KfdProcessExists(uint32_t pid);
 
-// Whether a GetProcessInfoForPID() error means that the process exited during
-// the read: KFD removes its files (ENODEV), then its directory (ESRCH, or any
-// error once the directory is gone). In a PID namespace other than the initial
-// one, ESRCH means that no process pid of that namespace has /dev/kfd open.
+// Whether GetProcessInfoForPID()'s error `err` means that the process exited
+// during the read: ENODEV, ESRCH, or any error once KFD's directory is gone (in
+// another PID namespace, ESRCH: no process pid there has /dev/kfd open).
 bool KfdProcessExitedDuringRead(uint32_t pid, int err);
 
 // pid with every KFD statistic not available: all-ones in each field.
 rsmi_process_info_t MakeUnavailableProcessInfo(uint32_t pid);
 
-// Sets `is_in_gtt` to whether amdgpu places the memory that KFD allocates as VRAM
-// on rocm_smi device `dv_ind` in GTT, as it does on an APU with less VRAM than
-// GTT: KFD then offers more local memory than the GPU has VRAM. The VRAM total
-// is the device's mem_info_vram_total; for a partition whose node has none, that
-// of the first partition of its GPU that has one; and 0 where no partition has
-// one, as amdgpu then manages no VRAM (an MI300A in native mode). Returns 0, or
-// errno when KFD's size or a VRAM total cannot be read, leaving `is_in_gtt` false.
+// Sets `is_in_gtt` to whether amdgpu places what KFD allocates as VRAM on
+// rocm_smi device `dv_ind` in GTT: KFD offers more local memory than the VRAM
+// total, as on an APU. A partition without a VRAM total uses that of its GPU's
+// first partition with one; with none, the total is 0 (an MI300A in native
+// mode). Returns 0, or errno when a size cannot be read, leaving it false.
 int KfdVramIsInGtt(uint32_t dv_ind, bool* is_in_gtt);
 
 // The directory of KFD's per-process directories, /sys/class/kfd/kfd/proc.
 const char* KFDProcPathRoot();
 
-// Test-only hook to point KFDProcPathRoot() at a mock tree; nullptr restores
-// the real one. Its directories are read as named by this process's PIDs where
-// SetProcPathRootForTesting()'s tree names the initial PID namespace. `path` is
-// not copied: it and the tree must outlive the hook. Hidden, as amd_smi's
-// AMDSMI_TEST_HOOK hides its hooks, so that no shared library exports it.
+// Test-only: points KFDProcPathRoot() at a mock tree, read by this process's
+// PIDs where SetProcPathRootForTesting()'s tree names the initial PID namespace;
+// nullptr restores it. `path` and the tree must outlive the hook. Hidden, as
+// amd_smi's AMDSMI_TEST_HOOK hides its hooks, so no shared library exports it.
 __attribute__((visibility("hidden"))) void SetKFDProcPathRootForTesting(const char* path);
 
-// Test-only hook to read processes from a mock /proc tree (its devices file,
-// self/ns/pid and each <pid>/fd, <pid>/maps and <pid>/stat); nullptr restores
-// /proc. Without a self/ns/pid that names the initial PID namespace, the tree
-// is read as from another one. amd_smi reads /proc through a hook of its own,
-// test_hooks::SetProcRoot(), which a mock sets to the same tree. `path` is not
-// copied: it and the tree must outlive the hook. Hidden, like
-// SetKFDProcPathRootForTesting().
+// Test-only: reads processes from a mock /proc tree (devices, self/ns/pid, and
+// each <pid>/fd, maps and stat), as from another PID namespace unless its
+// self/ns/pid names the initial one; nullptr restores /proc. amd_smi's own hook,
+// test_hooks::SetProcRoot(), must name the same tree. `path` and the tree must
+// outlive the hook. Hidden, like SetKFDProcPathRootForTesting().
 __attribute__((visibility("hidden"))) void SetProcPathRootForTesting(const char* path);
 
-// Test-only hook to set for how many milliseconds a read made for a process of
-// another PID namespace is reused: its GPUs, by GetProcessGPUs(), and the
-// majors of /proc/devices, by a lookup of one such process; one period for
-// both, so a test cannot set them apart. 500 by default, which a negative
-// `ms` restores. Hidden, like SetKFDProcPathRootForTesting().
+// Test-only: sets for how many milliseconds a read for a process of another PID
+// namespace is reused (its GPUs, and a lookup's /proc/devices majors); a negative
+// `ms` restores the default reuse period (kLocalReadsReuse in rocm_smi_kfd.cc).
+// Hidden, like SetKFDProcPathRootForTesting().
 __attribute__((visibility("hidden"))) void SetLocalReadsReuseMsForTesting(int64_t ms);
 
 // Whether this process runs in a PID namespace other than the initial one, by
-// whose PIDs KFD names its process directories, as <proc root>/self/ns/pid says;
-// read once per process. In another, as in a container that does not share the
-// host's, such a directory can be another process's, so processes are read from
-// this namespace's /proc instead. A self/ns/pid that cannot be read counts as
-// another namespace.
+// whose PIDs KFD names its process directories (<proc root>/self/ns/pid, read
+// once per process; one that cannot be read counts as another namespace). There,
+// processes are read from this namespace's /proc instead.
 bool IsKfdPidNamespaced();
 
 int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_count);
