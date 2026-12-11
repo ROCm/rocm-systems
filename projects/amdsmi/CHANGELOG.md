@@ -175,6 +175,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amd-smi` failing with "No module named 'amdsmi'" when a version manager or virtualenv shadows `python3`**.
+  - The executable now detects that its interpreter cannot import the amdsmi library and re-execs under a system Python that can (e.g. when mise, asdf or pyenv shadows `python3` while the distro package installed the library for the system Python). Set `AMDSMI_NO_REEXEC=1` to disable the search.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 

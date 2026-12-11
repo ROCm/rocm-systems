@@ -33,6 +33,91 @@ logging.debug("AMDSMI_ASIC_INFO_CACHE_MS = %sms", asic_info_cache_ms)
 process_info_cache_ms = os.environ.setdefault("AMDSMI_PROCESS_INFO_CACHE_MS", "100")
 logging.debug("AMDSMI_PROCESS_INFO_CACHE_MS = %sms", process_info_cache_ms)
 
+
+def _imports_amdsmi(python):
+    """Return True if *python* can import the amdsmi library package."""
+    import subprocess
+
+    try:
+        return (
+            subprocess.call(
+                [python, "-c", "import amdsmi"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            == 0
+        )
+    except OSError:
+        return False
+
+
+def _system_python_candidates(search_path="/usr/bin:/usr/local/bin"):
+    """System interpreters to try when this one cannot import the library.
+
+    Distro packages install the amdsmi library for the system Python, but the
+    amd-smi executable keeps its ``#!/usr/bin/env python3`` shebang, so
+    interpreters that shadow ``python3`` on PATH (mise, asdf, pyenv,
+    virtualenvs) end up unable to import it. Returns the system ``python3``
+    first, then versioned interpreters, newest first. *search_path* exists so
+    tests can point the lookup at stub interpreters.
+    """
+    import os
+    import re
+    import shutil
+
+    candidates = []
+    python3 = shutil.which("python3", path=search_path)
+    if python3:
+        candidates.append(python3)
+    seen = {os.path.realpath(p) for p in candidates}
+    pattern = re.compile(r"python3\.\d{1,2}$")
+    versioned = []
+    for directory in search_path.split(os.pathsep):
+        if not os.path.isdir(directory):
+            continue
+        for name in os.listdir(directory):
+            if not pattern.match(name):
+                continue
+            path = os.path.join(directory, name)
+            # Symlink farms (python3.11 -> python3) resolve to an interpreter
+            # already queued; dedupe on the resolved path.
+            resolved = os.path.realpath(path)
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            versioned.append(path)
+    versioned.sort(key=lambda p: int(p.rsplit(".", 1)[1]), reverse=True)
+    candidates.extend(versioned)
+    return candidates
+
+
+# amdsmi_init below exits the process with its own ImportError handler, so a
+# missing library has to be detected before that import: when this interpreter
+# cannot import the amdsmi library (version managers and virtualenvs shadow
+# python3 on PATH while the system package manager installed it for the system
+# Python), re-exec under a system interpreter that can. AMDSMI_NO_REEXEC=1
+# disables the search.
+try:
+    import amdsmi  # noqa: F401
+except ImportError:
+    if os.name == "posix" and os.environ.get("AMDSMI_NO_REEXEC") != "1":
+        me = os.path.realpath(sys.executable)
+        for interp in _system_python_candidates():
+            if os.path.realpath(interp) == me:
+                continue
+            if _imports_amdsmi(interp):
+                os.execve(
+                    interp,
+                    [interp, os.path.abspath(__file__)] + sys.argv[1:],
+                    dict(os.environ, AMDSMI_NO_REEXEC="1"),
+                )
+        print(
+            "amd-smi: no system Python interpreter found that can import the "
+            "amdsmi library (AMDSMI_NO_REEXEC=1 disables this search)",
+            file=sys.stderr,
+        )
+
+
 try:
     from amdsmi_init import *
     from amdsmi_helpers import AMDSMIHelpers
