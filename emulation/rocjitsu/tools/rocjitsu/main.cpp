@@ -85,8 +85,8 @@ namespace {
 
 constexpr int kDaemonReadyTimeoutMs = 30'000;
 
-int run_daemon_server(const char *config_path, const std::string &socket_path = {},
-                      int ready_fd = -1, bool trace_fabric_effects = false) {
+int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, const char *config_path,
+                      const std::string &socket_path, int ready_fd, bool trace_fabric_effects) {
   sigset_t daemon_signals;
   sigemptyset(&daemon_signals);
   sigaddset(&daemon_signals, SIGINT);
@@ -122,8 +122,10 @@ int run_daemon_server(const char *config_path, const std::string &socket_path = 
   // Daemon clients live in other processes. Their host views inside this
   // dedicated server are installed and removed by the simulator.
   host_mapping_lock().set_mapping_changes_observed(true);
-  if (rj_daemon_start_with_options(json.c_str(), resolved_socket_path.c_str(), &options, &daemon) !=
-      ROCJITSU_STATUS_SUCCESS) {
+  const auto status =
+      rj_daemon_start_with_options(json.c_str(), resolved_socket_path.c_str(), &options, &daemon);
+  parse_scope.reset();
+  if (status != ROCJITSU_STATUS_SUCCESS) {
     std::cerr << std::format("rocjitsu: failed to start daemon from {} at {}\n", config_path,
                              resolved_socket_path);
     if (ready_fd >= 0)
@@ -1737,6 +1739,7 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 
+  std::optional<config::ConfigParseScope> parse_scope{std::in_place};
   if (!load_dbt_guest_config())
     return 1;
 
@@ -1815,7 +1818,7 @@ int main(int argc, char *argv[]) {
   }
 
   if (daemon_mode && !has_app)
-    return run_daemon_server(abs_config.c_str(), {}, -1, fabric_effect_trace);
+    return run_daemon_server(parse_scope, abs_config.c_str(), {}, -1, fabric_effect_trace);
 
   if (!has_app) {
     std::cerr << "rocjitsu: no application specified after --\n";
@@ -1952,7 +1955,8 @@ int main(int argc, char *argv[]) {
         close(ready_pipe[1]);
         return 1;
       }
-      return run_daemon_server(abs_config.c_str(), socket_path, ready_pipe[1], fabric_effect_trace);
+      return run_daemon_server(parse_scope, abs_config.c_str(), socket_path, ready_pipe[1],
+                               fabric_effect_trace);
     }
 
     close(ready_pipe[1]);
@@ -2007,6 +2011,7 @@ int main(int argc, char *argv[]) {
     cleanup_runtime_files(invocation_runtime_dir);
     return 1;
   }
+  parse_scope.reset();
   rocjitsu::launcher::execvp_with_environment(app_argv[0], app_argv, launch_environment);
 
   std::cerr << std::format("rocjitsu: execvp failed: {}\n", strerror(errno));

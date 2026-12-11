@@ -7020,7 +7020,15 @@ def test_generated_vop2_dpp_carry_mask(
     source = _execution_source_path(
         arch_root / 'vop2.cpp', _profile_for_arch(arch)
     ).read_text()
-    clears_masked = arch in ('gfx1250', 'rdna3', 'rdna3_5', 'rdna4')
+    clears_masked = arch in (
+        'cdna2',
+        'cdna3',
+        'cdna4',
+        'gfx1250',
+        'rdna3',
+        'rdna3_5',
+        'rdna4',
+    )
     carry_rule = (
         'final_result &= dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask;'
         if clears_masked
@@ -7055,10 +7063,11 @@ def test_generated_vop2_dpp_carry_mask(
             assert 'apply_dpp(' not in body and 'apply_dpp8(' not in body
             assert 'dpp_old_vcc_' not in body
             continue
-        assert 'uint64_t dpp_old_exec_ = wf.exec();' in body
         if clears_masked:
             assert 'dpp_old_vcc_' not in body
+            assert 'dpp_source_suppressed_result' not in body
         else:
+            assert 'uint64_t dpp_old_exec_ = wf.exec();' in body
             assert 'uint64_t dpp_old_vcc_ = wf.vcc();' in body
             assert 'dpp_source_write_mask_ = dpp_plan_.source_write_mask;' in body
             merge_start = body.index(carry_rule)

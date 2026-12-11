@@ -180,7 +180,7 @@ __m512d nan_priority(Fp64 op, __m512d value, __m512d x, __m512d y, __m512d z, bo
 template <Fp64 op, bool NanPriority>
 bool evaluate(uint64_t flags, uint32_t instruction_flags, const uint32_t *const *a,
               const uint32_t *const *b, const uint32_t *const *c, uint32_t (&result)[2][32],
-              bool quiet_snan, bool native_math, bool cdna) {
+              bool quiet_snan, bool native_math, bool cdna, bool skip_tiny_products) {
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   const bool flush = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   __mmask8 nan = 0;
@@ -206,7 +206,7 @@ bool evaluate(uint64_t flags, uint32_t instruction_flags, const uint32_t *const 
       break;
     }
     // Products judge tininess after rounding; ADD results are exact on the subnormal grid.
-    if (!cdna && (op == Fp64::Mul || op == Fp64::Fma) &&
+    if (!skip_tiny_products && (op == Fp64::Mul || op == Fp64::Fma) &&
         ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
          (instruction_flags & RJ_ARITH_ALU_OMOD_MASK))) {
       value = flush_tiny_products(value, x, y, z, rounding);
@@ -249,19 +249,20 @@ bool evaluate(uint64_t flags, uint32_t instruction_flags, const uint32_t *const 
 template <Fp64 op>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t *const *d,
          const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-         bool quiet_snan, bool native_math, bool cdna) {
+         bool quiet_snan, bool native_math, bool cdna, bool skip_tiny_products) {
   uint32_t result[2][32];
   // A NaN source or an invalid operation always yields a NaN. Loose keeps the native first pass.
   if constexpr (op == Fp64::Add || op == Fp64::Mul || op == Fp64::Fma) {
     if (evaluate<op, false>(flags, instruction_flags, a, b, c, result, quiet_snan, native_math,
-                            cdna)) {
+                            cdna, skip_tiny_products)) {
       if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_LOOSE) {
-        evaluate<op, true>(flags, instruction_flags, a, b, c, result, quiet_snan, native_math,
-                           cdna);
+        evaluate<op, true>(flags, instruction_flags, a, b, c, result, quiet_snan, native_math, cdna,
+                           skip_tiny_products);
       }
     }
   } else {
-    evaluate<op, false>(flags, instruction_flags, a, b, c, result, quiet_snan, native_math, cdna);
+    evaluate<op, false>(flags, instruction_flags, a, b, c, result, quiet_snan, native_math, cdna,
+                        skip_tiny_products);
   }
   // Delay writes until every input has been consumed, including cross-half aliases.
   for (int reg = 0; reg < 2; ++reg) {
@@ -276,44 +277,45 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
 
 void fp64_x86_64_v4(Fp64 op, uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                     uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                    const uint32_t *const *c, bool quiet_snan, bool native_math, bool cdna) {
+                    const uint32_t *const *c, bool quiet_snan, bool native_math, bool cdna,
+                    bool skip_tiny_products) {
   switch (op) {
   case Fp64::Rcp:
     return run<Fp64::Rcp>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan, native_math,
-                          cdna);
+                          cdna, skip_tiny_products);
   case Fp64::Rsq:
     return run<Fp64::Rsq>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan, native_math,
-                          cdna);
+                          cdna, skip_tiny_products);
   case Fp64::Sqrt:
     return run<Fp64::Sqrt>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan, native_math,
-                           cdna);
+                           cdna, skip_tiny_products);
   case Fp64::Add:
     return run<Fp64::Add>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan, native_math,
-                          cdna);
+                          cdna, skip_tiny_products);
   case Fp64::Mul:
     return run<Fp64::Mul>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan, native_math,
-                          cdna);
+                          cdna, skip_tiny_products);
   case Fp64::Fma:
     return run<Fp64::Fma>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan, native_math,
-                          cdna);
+                          cdna, skip_tiny_products);
   case Fp64::Trunc:
     return run<Fp64::Trunc>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan,
-                            native_math, cdna);
+                            native_math, cdna, skip_tiny_products);
   case Fp64::Ceil:
     return run<Fp64::Ceil>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan, native_math,
-                           cdna);
+                           cdna, skip_tiny_products);
   case Fp64::Rndne:
     return run<Fp64::Rndne>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan,
-                            native_math, cdna);
+                            native_math, cdna, skip_tiny_products);
   case Fp64::Floor:
     return run<Fp64::Floor>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan,
-                            native_math, cdna);
+                            native_math, cdna, skip_tiny_products);
   case Fp64::Fract:
     return run<Fp64::Fract>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan,
-                            native_math, cdna);
+                            native_math, cdna, skip_tiny_products);
   case Fp64::FrexpMant:
     return run<Fp64::FrexpMant>(flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan,
-                                native_math, cdna);
+                                native_math, cdna, skip_tiny_products);
   default:
     __builtin_unreachable();
   }

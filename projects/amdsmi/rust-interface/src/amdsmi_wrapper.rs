@@ -339,7 +339,7 @@ impl AmdsmiTemperatureTypeT {
 }
 impl AmdsmiTemperatureTypeT {
     pub const AmdsmiTemperatureTypeGpuboardLast: AmdsmiTemperatureTypeT =
-        AmdsmiTemperatureTypeT::AmdsmiTemperatureTypeGpuboardVddan075;
+        AmdsmiTemperatureTypeT::AmdsmiTemperatureTypeGpuboardVddcrHbmD;
 }
 impl AmdsmiTemperatureTypeT {
     pub const AmdsmiTemperatureTypeBaseboardUbbFpga: AmdsmiTemperatureTypeT =
@@ -366,6 +366,28 @@ pub enum AmdsmiTemperatureTypeT {
     AmdsmiTemperatureTypeGpuboardNodeOamXVdd18Vr = 103,
     AmdsmiTemperatureTypeGpuboardNodeOamX04HbmBVr = 104,
     AmdsmiTemperatureTypeGpuboardNodeOamX04HbmDVr = 105,
+    AmdsmiTemperatureTypeGpuboardNodeIbc1 = 106,
+    AmdsmiTemperatureTypeGpuboardNodeIbc2 = 107,
+    AmdsmiTemperatureTypeGpuboardNodeIbc3 = 108,
+    AmdsmiTemperatureTypeGpuboardNodeVdd18Pol = 109,
+    AmdsmiTemperatureTypeGpuboardNodeVdd18HbmBPol = 110,
+    AmdsmiTemperatureTypeGpuboardNodeVdd18HbmDPol = 111,
+    AmdsmiTemperatureTypeGpuboardNode54vFuse = 112,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor0 = 113,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor1 = 114,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor2 = 115,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor3 = 116,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor4 = 117,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor5 = 118,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor6 = 119,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor7 = 120,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor8 = 121,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor9 = 122,
+    AmdsmiTemperatureTypeGpuboardNodeGpuThermalSensor0 = 123,
+    AmdsmiTemperatureTypeGpuboardNodeGpuThermalSensor1 = 124,
+    AmdsmiTemperatureTypeGpuboardNodeGpuThermalSensor2 = 125,
+    AmdsmiTemperatureTypeGpuboardNodeGpuThermalSensor3 = 126,
+    AmdsmiTemperatureTypeGpuboardNodeFpga = 127,
     AmdsmiTemperatureTypeGpuboardNodeLast = 149,
     AmdsmiTemperatureTypeGpuboardVrFirst = 150,
     AmdsmiTemperatureTypeGpuboardVddcrVdd1 = 151,
@@ -393,6 +415,12 @@ pub enum AmdsmiTemperatureTypeT {
     AmdsmiTemperatureTypeGpuboardVddio065UcieamA = 173,
     AmdsmiTemperatureTypeGpuboardVddio065UcieamC = 174,
     AmdsmiTemperatureTypeGpuboardVddan075 = 175,
+    AmdsmiTemperatureTypeGpuboardVddcrX0 = 176,
+    AmdsmiTemperatureTypeGpuboardVddcrX1 = 177,
+    AmdsmiTemperatureTypeGpuboardVddioHbmB = 178,
+    AmdsmiTemperatureTypeGpuboardVddioHbmD = 179,
+    AmdsmiTemperatureTypeGpuboardVddcrHbmB = 180,
+    AmdsmiTemperatureTypeGpuboardVddcrHbmD = 181,
     AmdsmiTemperatureTypeGpuboardVrLast = 199,
     AmdsmiTemperatureTypeBaseboardFirst = 200,
     AmdsmiTemperatureTypeBaseboardUbbFront = 201,
@@ -417,6 +445,11 @@ pub enum AmdsmiTemperatureTypeT {
     AmdsmiTemperatureTypeBaseboardOam45673v3Vr = 220,
     AmdsmiTemperatureTypeBaseboardIbcHsc = 221,
     AmdsmiTemperatureTypeBaseboardIbc = 222,
+    AmdsmiTemperatureTypeBaseboardAmcThermalFpgaDx = 223,
+    AmdsmiTemperatureTypeBaseboardAmcThermalSensor1 = 224,
+    AmdsmiTemperatureTypeBaseboardAmcThermalSensor2 = 225,
+    AmdsmiTemperatureTypeBaseboardAmcThermalSensor3 = 226,
+    AmdsmiTemperatureTypeBaseboardAmcThermalSensor4 = 227,
     AmdsmiTemperatureTypeBaseboardLast = 249,
 }
 impl AmdsmiFwBlockT {
@@ -1675,6 +1708,24 @@ const _: () = {
         [::std::mem::offset_of!(AmdsmiLinkMetricsT, links) - 8usize];
     ["Offset of field: AmdsmiLinkMetricsT::reserved"]
         [::std::mem::offset_of!(AmdsmiLinkMetricsT, reserved) - 3592usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct AmdsmiCpuLinkT {
+    pub package_id: u32,
+    pub link_type: AmdsmiLinkTypeT,
+    pub reserved: [u64; 4usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of AmdsmiCpuLinkT"][::std::mem::size_of::<AmdsmiCpuLinkT>() - 40usize];
+    ["Alignment of AmdsmiCpuLinkT"][::std::mem::align_of::<AmdsmiCpuLinkT>() - 8usize];
+    ["Offset of field: AmdsmiCpuLinkT::package_id"]
+        [::std::mem::offset_of!(AmdsmiCpuLinkT, package_id) - 0usize];
+    ["Offset of field: AmdsmiCpuLinkT::link_type"]
+        [::std::mem::offset_of!(AmdsmiCpuLinkT, link_type) - 4usize];
+    ["Offset of field: AmdsmiCpuLinkT::reserved"]
+        [::std::mem::offset_of!(AmdsmiCpuLinkT, reserved) - 8usize];
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -5300,6 +5351,13 @@ extern "C" {
     ) -> AmdsmiStatusT;
 }
 extern "C" {
+    pub fn amdsmi_get_gpu_cpu_links(
+        processor_handle: AmdsmiProcessorHandle,
+        num_cpu_links: *mut u32,
+        cpu_links: *mut AmdsmiCpuLinkT,
+    ) -> AmdsmiStatusT;
+}
+extern "C" {
     pub fn amdsmi_get_link_topology(
         processor_handle_src: AmdsmiProcessorHandle,
         processor_handle_dst: AmdsmiProcessorHandle,
@@ -5886,6 +5944,10 @@ extern "C" {
 }
 extern "C" {
     pub fn amdsmi_reset_ttm_pages_limit() -> AmdsmiStatusT;
+}
+impl AmdsmiHawkInsertionPriorityT {
+    pub const AmdsmiHawkInsertionPriorityLast: AmdsmiHawkInsertionPriorityT =
+        AmdsmiHawkInsertionPriorityT::AmdsmiHawkInsertionPriorityDynamic;
 }
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]

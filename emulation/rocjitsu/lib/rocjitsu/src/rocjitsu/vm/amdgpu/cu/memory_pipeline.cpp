@@ -147,6 +147,15 @@ void MemoryPipeline::release_wait_counters(Wavefront &wf, const WaitCounterToken
   }
 }
 
+void MemoryPipeline::record_issue_charges(Wavefront &wf, const WaitCounterTokens &counters) {
+  if (!wf.recording_issue()) {
+    return;
+  }
+  for (uint8_t i = 0; i < counters.size; ++i) {
+    wf.record_issue_charge(counters.types[i]);
+  }
+}
+
 VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
                                                std::unique_ptr<Instruction> &inst) {
   assert(inst.get() == entry.inst);
@@ -207,6 +216,8 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
   if (access == VmAccessOutcome::Unavailable)
     statistics_.unavailable();
   if (access == VmAccessOutcome::Unavailable && retain_unavailable) {
+    // The retry keeps its counters until it completes or is cancelled.
+    record_issue_charges(wf, counters);
     issued_.push({.inst = inst.release(),
                   .wf = &wf,
                   .counters = counters,
@@ -242,13 +253,19 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
     inst.reset();
     return access;
   }
-  return complete_entry({.inst = inst.get(),
-                         .wf = &wf,
-                         .counters = counters,
-                         .wave_generation = wf.dispatch_generation(),
-                         .issue_pc = wf.pc,
-                         .routing_observed = routing_observed},
-                        inst);
+  const VmAccessOutcome outcome = complete_entry({.inst = inst.get(),
+                                                  .wf = &wf,
+                                                  .counters = counters,
+                                                  .wave_generation = wf.dispatch_generation(),
+                                                  .issue_pc = wf.pc,
+                                                  .routing_observed = routing_observed},
+                                                 inst);
+  // A faulted access released its counters above, and a rejected writeback
+  // releases them in complete_entry(). Only an accepted access charges them.
+  if (outcome == VmAccessOutcome::Complete) {
+    record_issue_charges(wf, counters);
+  }
+  return outcome;
 }
 
 VmAccessOutcome MemoryPipeline::issue(Instruction *inst, Wavefront &wf) {
@@ -272,6 +289,7 @@ void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
   statistics_.unavailable();
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
+  record_issue_charges(wf, counters);
   issued_.push({.inst = inst,
                 .wf = &wf,
                 .counters = counters,
@@ -689,6 +707,19 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
   uint32_t *dst[4];
   for (uint32_t r = 0; r < reg_count; ++r)
     dst[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst_reg_base + r));
+  // Each address of a dual B64 load has its own interleaved pair of dwords.
+  // Split a full wave at a fixed stride without dispatching twice per instruction.
+  if (d.ds2_active && d.elem_size == sizeof(uint64_t) && reg_count == 2 &&
+      d.atomic_op == AtomicOp::NONE && lanes == wave_mask) {
+    const uint32_t size = d.wf_size;
+    const auto *src = response.data();
+    for (uint32_t lane = 0; lane < size; ++lane) {
+      std::memcpy(dst[0] + lane, src, sizeof(uint32_t));
+      std::memcpy(dst[1] + lane, src + sizeof(uint32_t), sizeof(uint32_t));
+      src += sizeof(uint64_t);
+    }
+    return true;
+  }
   vgpr_writeback::write_back(cu.host_cpu_flags(), *format, dst, cu.sram_ecc(), d.wf_size, lanes,
                              response.data());
   return true;
@@ -2047,7 +2078,7 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
                              const uint8_t *src) {
   assert(addresses.size() == 32 || addresses.size() == 64);
   assert((dst != nullptr) != (src != nullptr));
-  end = std::min<uint64_t>(end, data_.size());
+  end = std::min<uint64_t>(end, materialized_bytes_);
   if (end < base || bytes_per_lane == 0 || bytes_per_lane > end - base) {
     return false;
   }
@@ -2060,9 +2091,9 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
       contiguous_ds_lanes(cpu_flags, addresses.data(), active, bytes_per_lane, bytes) ==
           addresses.size()) {
     if (dst) {
-      std::memcpy(dst, data_.data() + first, bytes);
+      std::memcpy(dst, data_.get() + first, bytes);
     } else {
-      std::memcpy(data_.data() + first, src, bytes);
+      std::memcpy(data_.get() + first, src, bytes);
     }
     return true;
   }
@@ -2079,7 +2110,7 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
   }
 
   const auto transfer = [&]<unsigned Bytes>() {
-    auto *backing = data_.data();
+    auto *backing = data_.get();
     if (auto *out = dst) {
       for (uint64_t address : addresses) {
         std::memcpy(out, backing + address, Bytes);

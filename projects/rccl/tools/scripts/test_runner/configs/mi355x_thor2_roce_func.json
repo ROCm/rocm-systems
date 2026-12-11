@@ -2285,6 +2285,31 @@
           "test_filter": "SendRecv.UserBufferRegister"
         },
         {
+          "name": "SendRecv.LegacyLLExtendsPastPerChannelThreshold",
+          "description": "Legacy LL extends past the per-channel P2P_LL_THRESHOLD when the payload fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsPastPerChannelThreshold"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep",
+          "description": "Legacy LL stays SIMPLE when the payload no longer fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap",
+          "description": "Legacy LL stays SIMPLE above the channel-bound cap even though one LL step still fits (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap"
+        },
+        {
+          "name": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits",
+          "description": "Legacy LL extends when the LL channel plan carries exactly the payload (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload",
+          "description": "Legacy LL stays SIMPLE when the LL plan carries half the payload (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload"
+        },
+        {
           "name": "P2pMaxCtas",
           "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
           "test_filter": "P2pMaxCtas.*"
@@ -2463,6 +2488,21 @@
           "name": "CollTraceUtils.getSizeMb",
           "description": "CollTrace utils get size MB",
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_MONOTONIC gets host API events stamped by RCCL on that clock",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_REALTIME gets host API events stamped on that clock, not on CLOCK_MONOTONIC",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock",
+          "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter",
+          "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"
         },
         {
           "name": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents",

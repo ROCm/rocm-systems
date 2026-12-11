@@ -63,6 +63,7 @@ TEST(Pm4FactoryTest, GetGpuIdPrefixOrderingIsPreserved)
     EXPECT_EQ(Pm4Factory::GetGpuId("gfx1151"), GFX115X_GPU_ID);
     EXPECT_EQ(Pm4Factory::GetGpuId("gfx1200"), GFX12_GPU_ID);
     EXPECT_EQ(Pm4Factory::GetGpuId("gfx1250"), MI450_GPU_ID);
+    EXPECT_EQ(Pm4Factory::GetGpuId("gfx1251"), GFX1251_GPU_ID);
     EXPECT_EQ(Pm4Factory::GetGpuId("gfx942"), MI300_GPU_ID);
     EXPECT_EQ(Pm4Factory::GetGpuId("gfx950"), MI350_GPU_ID);
     EXPECT_EQ(Pm4Factory::GetGpuId("gfxJunk"), INVAL_GPU_ID);

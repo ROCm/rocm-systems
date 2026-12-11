@@ -290,7 +290,8 @@ hipError_t ihipGraphAddMemsetNode(hip::GraphNode** pGraphNode, hip::Graph* graph
 hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFunction,
                                         dim3& gridDim, dim3& blockDim, void**& args,
                                         size_t& sharedMemBytes, dim3& clusterDim,
-                                        bool& clusterDimsSpecified) {
+                                        bool& clusterDimsSpecified,
+                                        const amd::DynDataPrefetchConfig* dynDataPrefetchConfig) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
           "[hipGraph] Current capture node LaunchKernel on stream : %p (cluster %u,%u,%u%s)",
           stream, clusterDim.x, clusterDim.y, clusterDim.z,
@@ -318,6 +319,11 @@ hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFu
                              s->DeviceId(), 0, 0, 0, nodeClusterDim);
   if (status != hipSuccess) {
     return status;
+  }
+  // Keep the launch's dynamic data prefetch regions on the node; otherwise the replayed
+  // dispatch silently loses them.
+  if (dynDataPrefetchConfig != nullptr && dynDataPrefetchConfig->isEnabled()) {
+    static_cast<hip::GraphKernelNode*>(pGraphNode)->SetDynDataPrefetchConfig(*dynDataPrefetchConfig);
   }
   s->SetLastCapturedNode(pGraphNode);
   return hipSuccess;
