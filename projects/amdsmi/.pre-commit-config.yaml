@@ -105,6 +105,15 @@ repos:
         additional_dependencies: [libclang==18.1.1]
         pass_filenames: false
         files: ^projects/amdsmi/(tests/abi_check/abi_gate|abi/)
+    -   id: amdsmi-api-summary-tests
+        name: amd-smi API summary tests
+        description: >-
+            Test the API coverage report parser (tests/api_summary.py) on
+            synthetic input and on include/amd_smi/amdsmi.h.
+        entry: python3 -B projects/amdsmi/tests/api_summary_test.py
+        language: system
+        pass_filenames: false
+        files: ^projects/amdsmi/tests/api_summary(_test)?\.py$
     -   id: amdsmi-license-headers
         name: amd-smi SPDX license headers
         description: >-
