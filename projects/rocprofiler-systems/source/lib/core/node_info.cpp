@@ -39,6 +39,7 @@ node_info::node_info()
     if(!(ifs >> machine_id) || machine_id.empty())
     {
         LOG_WARNING("Error: Unable to read machine ID from /etc/machine-id!");
+        return;
     }
 
     hash =

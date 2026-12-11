@@ -135,10 +135,17 @@ get_control_session()
 }
 
 void
-set_metadata_process_start_timestamp(std::uint64_t timestamp)
+set_metadata_process_start_timestamps()
 {
-    auto process_info  = trace_cache::get_metadata_registry().get_process_info();
-    process_info.start = timestamp;
+    // Read and save BOOTTIME-to-wall-clock mapping that Perfetto uses to align traces
+    // from different nodes.
+    const auto timeline_ns = clocks::timeline::now_ns();
+    const auto realtime_ns =
+        static_cast<std::uint64_t>(clocks::read(CLOCK_REALTIME).count());
+
+    auto process_info = trace_cache::get_metadata_registry().get_process_info();
+    process_info.start_timeline_ns = timeline_ns;
+    process_info.start_realtime_ns = realtime_ns;
     trace_cache::get_metadata_registry().set_process(process_info);
 }
 
@@ -146,7 +153,7 @@ void
 set_metadata_process_end_timestamp(std::uint64_t timestamp)
 {
     auto process_info = trace_cache::get_metadata_registry().get_process_info();
-    process_info.end  = timestamp;
+    process_info.end_timeline_ns = timestamp;
     trace_cache::get_metadata_registry().set_process(process_info);
 }
 
@@ -429,14 +436,15 @@ rocprofsys_preinit_cache()
     std::stringstream _extdata_stream;
     config::print_settings_json(_extdata_stream);
 
-    trace_cache::get_metadata_registry().set_process(
-        { .pid         = getpid(),
-          .ppid        = getppid(),
-          .command     = _command,
-          .environment = dump_environment(capture_process_environment()),
-          .extdata     = _extdata_stream.str(),
-          .start       = 0,
-          .end         = 0 });
+    // Keep the timestamps: rocprofsys_init_hidden() can write the start timestamps
+    // before rocprofsys_init_tooling_hidden() calls this function.
+    auto process_info        = trace_cache::get_metadata_registry().get_process_info();
+    process_info.pid         = getpid();
+    process_info.ppid        = getppid();
+    process_info.command     = _command;
+    process_info.environment = dump_environment(capture_process_environment());
+    process_info.extdata     = _extdata_stream.str();
+    trace_cache::get_metadata_registry().set_process(process_info);
 }
 
 void
@@ -1067,7 +1075,7 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
         }
     });
 
-    set_metadata_process_start_timestamp(clocks::timeline::now_ns());
+    set_metadata_process_start_timestamps();
 
     if(get_debug_env() || get_verbose_env() > 2)
     {
