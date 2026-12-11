@@ -35,9 +35,16 @@ on:
       - converted_to_draft
   workflow_dispatch:
     inputs:
+      build_variant:
+        type: choice
+        description: "ASAN variant: host-asan (host-only instrumentation) or asan (full device-side instrumentation). Pull requests always use host-asan. Pair asan with linux_amdgpu_families, since gfx90a has no asan build."
+        options:
+          - host-asan
+          - asan
+        default: host-asan
       linux_amdgpu_families:
         type: string
-        description: "Insert comma-separated list of Linux GPU families to build and test. ex: gfx94X, gfx120X"
+        description: "Insert comma-separated list of Linux GPU families to build and test. ex: gfx94X, gfx120X. Empty uses gfx90a."
         default: ""
       pr_labels:
         type: string
@@ -68,7 +75,7 @@ jobs:
   ci:
     uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@8baa8989894548e31d10c7730504a088b529091e # 2026-12-11 (TheRock#10638)
     with:
-      build_variant: host-asan
+      build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # A string, not a boolean: the called workflow only reads the literals
       # "true" and "false" as an explicit choice.
       run_rocm_tests: "true"
