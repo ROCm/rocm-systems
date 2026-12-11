@@ -551,6 +551,14 @@ simulates identically in both modes. When the simulated timeline depends on
 when the host submits work, such as a runtime copy overlapping a kernel, the
 wake-up latency of `sleep` shifts that timing the way any host jitter does.
 
+Use `spin` when tracing HSA calls with an API tracer that wraps ROCr's API
+table, such as ROCTracer. A sleeping wait never calls ROCr's wait and samples
+the signal through ROCr's `hsa_signal_load_scacquire` or
+`hsa_signal_load_relaxed`, so the tracer records no callbacks for the
+`hsa_signal_wait_*` call and one load callback for each sample. With `spin`
+it records each wait's entry and exit and no extra loads. An active
+rocprofiler-sdk tool makes ROCr skip loaded tools, so waits already forward.
+
 ## Fd Management
 
 ### Fd Reservation (DMTCP Pattern)

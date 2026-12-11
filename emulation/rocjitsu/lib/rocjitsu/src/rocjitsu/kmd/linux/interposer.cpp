@@ -8042,6 +8042,10 @@ hsa_signal_value_t interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder order
     settings.notifier = &rocjitsu::HostSignalWaitNotifier::instance();
     settings.timestamp_frequency = hsa_timestamp_frequency(rocr);
   }
+  // A sleeping wait never calls ROCr's wait and samples the signal through
+  // ROCr's exported loads, so a tracer that wraps ROCr's API table, such as
+  // ROCTracer, records one load per sample and no wait. RJ_HOST_SIGNAL_WAIT=spin
+  // forwards every wait, which keeps it traced.
   return rocjitsu::wait_hsa_signal(rocr.signal, settings, order, signal, condition, compare_value,
                                    timeout_hint, wait_state_hint);
 }
