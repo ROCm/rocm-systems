@@ -430,7 +430,12 @@ private:
         else if(kind == "clock")
         {
             if(key == "name") clock->name = value_text(value);
-            if(key == "freq") clock->frequency = static_cast<uint64_t>(parse_integer(value));
+            if(key == "freq")
+            {
+                // Timestamps are divided by it.
+                clock->frequency = static_cast<uint64_t>(parse_integer(value));
+                if(clock->frequency == 0) throw parse_error{value.line, "clock frequency 0"};
+            }
             if(key == "offset_s") clock->offset_s = parse_integer(value);
             if(key == "offset") clock->offset = parse_integer(value);
         }
@@ -562,6 +567,8 @@ private:
         {
             if(key == "exp_dig") result.exp_dig = static_cast<uint32_t>(parse_integer(value));
             if(key == "mant_dig") result.mant_dig = static_cast<uint32_t>(parse_integer(value));
+            if(key == "byte_order" && value.text != "le" && value.text != "native")
+                throw parse_error{value.line, "byte order " + value.text + " not supported"};
             if(key == "align")
             {
                 result.alignment = static_cast<uint32_t>(parse_integer(value));
