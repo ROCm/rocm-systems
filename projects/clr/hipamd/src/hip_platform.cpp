@@ -161,6 +161,7 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
 
   // Return optimal block size: min of ALU limit and requested size
   *bestBlockSize = std::min(alu_limited_threads, aligned_input_size);
+
   // Calculate blocks per CU for full occupancy, capped by wavefront-slot and LDS limits.
   // Use waves derived from bestBlockSize (not aligned_input_size) so the cap
   // matches the block size that numBlocksPerGrid is computed for.
@@ -175,6 +176,11 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
       bestBlocksPerCU = std::min(bestBlocksPerCU, best_wave_limit);
     }
   }
+
+  if (named_barriers_limit_per_cu == 0) {
+    bestBlocksPerCU = 0;
+  }
+
   const uint32_t maxCUs = (wrkGrpInfo->isWGPMode_ != device.settings().enableWgpMode_)
       ? (wrkGrpInfo->isWGPMode_
           ? device.info().maxComputeUnits_ / 2
