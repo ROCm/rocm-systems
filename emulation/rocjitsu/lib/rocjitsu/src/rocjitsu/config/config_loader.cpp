@@ -1204,9 +1204,11 @@ void set_cu_locations(simdojo::CompositeComponent *root, rocjitsu::IsaFamily arc
   }
 
   // The hardware WGP of a CU follows from its place in its shader array: on
-  // RDNA3 and RDNA4, CUs 2k and 2k+1 of an array share WGP_ID k; on gfx1250
-  // each CU is a WGP. Declared WGPs must group CUs the same way, or the
-  // geometry would report WGP IDs that contradict them, so it stays unknown.
+  // RDNA3 and RDNA4, CUs 2k and 2k+1 of an array share WGP_ID k. On gfx1250
+  // one compute unit component models both physical CUs of a WGP and has its
+  // own WGP_ID, so a declared WGP there holds one compute unit. Declared WGPs
+  // must group compute units the same way, or the geometry would report WGP IDs
+  // that contradict them, so it stays unknown and WGP_ID reads are unsupported.
   uint32_t cus_per_hw_wgp = 0;
   if (arch == rocjitsu::IsaFamily::Cdna5) {
     cus_per_hw_wgp = 1;

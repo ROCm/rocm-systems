@@ -367,7 +367,9 @@ component ports using pattern expressions with loop variables.
 gfx1250 `WAVE_HW_ID1.WGP_ID` reads require a shader-array width
 (`vm.gpu.device.num_cu_per_sh`) of 1–16. Every shader engine, including groups
 with direct CU children, must have `num_shader_arrays_per_engine * num_cu_per_sh`
-compute units. If this geometry disagrees with the component hierarchy, the
+compute units. Each gfx1250 `compute_unit` models both physical CUs of a WGP,
+so a `wgp` component there holds one `compute_unit`. If this geometry disagrees
+with the component hierarchy, including a `wgp` of two compute units, the
 loader warns once per GPU and leaves the shader-array width unknown. Reads
 with unknown or unrepresentable geometry issue an `s_getreg_b32` warning and
 write zero.
