@@ -15,7 +15,7 @@
 // run via "rocprof-sys-run" or "rocprof-sys-sample" (LD_PRELOAD mode).
 
 #include <cstdio>
-#include <omp.h>  // NOLINT(clang-diagnostic-error)
+#include <omp.h>
 
 // ----- DT_INIT_ARRAY constructor -------------------------------------------
 // Called before main() while the C/C++ runtime is still setting up.
