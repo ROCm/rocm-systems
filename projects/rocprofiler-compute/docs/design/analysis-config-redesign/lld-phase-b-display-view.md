@@ -164,7 +164,7 @@ selection read the views, with each metric from the metric library:
 | Analyze panel configs | `generate_configs()`, `rocprof_compute_analyze/analysis_base.py` | `arch_panel_configs()`, `metric_views/analysis_views.py`: `views_to_panel_configs()` of the arch's views |
 | `--list-metrics` | `_build_arch_metric_details()`, `rocprof_compute_base.py` | `arch_panel_configs()` |
 | Memory chart | The memory chart panel of the analyze panel configs, `utils/tty.py` | `arch_panel_configs()` |
-| `-b` panel aliases (analyze, profile, `--list-metrics`, `--list-blocks`) | `get_arch_panel_id_to_alias()`, `utils/utils_common.py` | The `alias` of each view |
+| `-b` panel aliases (analyze, profile, `--list-metrics`) | `get_arch_panel_id_to_alias()`, `utils/utils_common.py` | The `alias` of each view |
 | Profile counters (no filter, `-b`, `--set`) and metric-aware counter grouping | `detect_counters()` and `_default_metric_ids()`, `rocprof_compute_soc/soc_base.py` | The metric ids that the selection shows (`load_views()` and `view_metric_ids()`, `metric_views/loader.py`), with their counters from `MetricLibrary.get_counters_for_metrics()` |
 | Collectables and built-in variables | `Collectables.of_arch()`, `rocprof_compute_soc/metric_library/loader.py` | The formulas of `MetricLibrary.collectables` |
 | Counter grouping inspector, membw tree spec check | `tools/` | The metrics of the views (`load_views()`, `metric_views/loader.py`) and the metric library |

@@ -60,6 +60,11 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Removed the analyze option `--normal-unit` (`-n`). Analyze aggregates metrics over dispatches, which was the default. A metric that is normalized, for example per cycle, says so in its formula and description.
   * Units, table titles and the Memory Chart heading no longer name a normalization unit.
 
+* Removed the options deprecated in ROCm 10.3:
+  * Use `--list-metrics` instead of `--list-blocks` and `--list-available-metrics`. `--list-metrics` does not list the per-channel metrics of the L2 Cache (per Channel) block.
+  * Use `--roofline`, `--roofline-bench-only` and `--roofline-device` instead of `--roof-only`, `--bench-only` and `--device`.
+  * Use `-b` without block 4, or `--set`, instead of `--no-roof`. Both skip roofline.
+
 ### Optimized
 
 * Some profiles need fewer application replay passes on gfx908, gfx90a, gfx942, gfx950 and gfx1250.

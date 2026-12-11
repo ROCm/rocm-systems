@@ -81,7 +81,6 @@ pythonpath = [
 
 markers = [
     "misc",
-    "list_metrics",
     "filter_block",
     "max_stat",
     "time_unit",

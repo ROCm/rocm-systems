@@ -218,7 +218,8 @@ Notice the two main stages in ROCm Compute Profiler's **default** profiling rout
    (omitting any filters you have provided).
 
 2. The second stage runs the roofline benchmark to measure the roofline ceilings
-   (skipped when ``-b`` or ``--set`` selects blocks that do not include block 4).
+   (skipped with ``--set``, with ``--pc-sampling`` alone, or when ``-b`` leaves out
+   block 4).
 
 At the end of profiling, you can find all resulting ``csv`` files in a
 :ref:`SoC <def-soc>`-specific target directory; for
@@ -410,8 +411,8 @@ rocprof-compute exits with an error:
 * **Blocks:** ``-b`` and its aliases ``--speed-of-light``, ``--memory-chart``,
   and ``--roofline``, in any combination.
 * **A metric set:** ``--set``. See :ref:`profiling-metric-sets`.
-* **Only the roofline benchmark:** ``--roofline-bench-only``. It also can't be used
-  with the deprecated ``--no-roof``. See :ref:`roofline-bench-only`.
+* **Only the roofline benchmark:** ``--roofline-bench-only``. See
+  :ref:`roofline-bench-only`.
 
 Without any of these options, profile mode collects every block.
 
@@ -855,7 +856,7 @@ This is useful for:
 * Re-generating ``roofline.csv`` in an existing workload directory without re-profiling.
 * Running the microbenchmark on a system where only HIP is available (no rocprofiler-sdk needed).
 
-``--roofline-bench-only`` can't be used with ``-b``, its aliases, ``--set`` or ``--no-roof``.
+``--roofline-bench-only`` can't be used with ``-b``, its aliases or ``--set``.
 
 .. code-block:: shell-session
 
