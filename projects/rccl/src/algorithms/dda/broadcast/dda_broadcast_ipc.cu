@@ -20,8 +20,11 @@ using dda::common::ddaUserStoreLine;
 // (ncclBroadcastDdaIpcEligible), so no line runs past the user buffers. kAligned is per rank and only picks
 // how a thread touches the user buffers; the lines each thread moves are the same, so blocks pair up across ranks.
 template <bool kBanked, bool kAligned>
-__global__ void ddaBroadcastIpcSimple(const int8_t* send, int8_t* recv, size_t bytes, int rank, int root,
-                                      int8_t* const* peers, const dda::common::IpcGpuBarrier barrier) {
+#if defined(USE_ROCM)
+__launch_bounds__(512)
+#endif
+  __global__ void ddaBroadcastIpcSimple(const int8_t* send, int8_t* recv, size_t bytes, int rank, int root,
+                                        int8_t* const* peers, const dda::common::IpcGpuBarrier barrier) {
   bool aborted = false;  // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
   int8_t* const stage = barrier.stagingBuffers<kBanked>(peers)[root];
   const size_t start = (static_cast<size_t>(blockDim.x) * blockIdx.x + threadIdx.x) * sizeof(uint4);
