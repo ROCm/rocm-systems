@@ -250,6 +250,10 @@ class OmniSoC_Base:
         counters = self._profile_library().get_counters_for_metrics(
             list(dict.fromkeys(metric_ids))
         )
+        if not counters:
+            # Top Stats reads the dispatches of a counter pass, so a profile
+            # whose metric filter blocks read no counter still collects one.
+            counters = {"GRBM_GUI_ACTIVE"}
         counters = self._expand_tcc_template_counters(counters)
 
         return counters, filter_blocks
@@ -346,35 +350,42 @@ class OmniSoC_Base:
 
         # Point to counter definition
         old_rocprofiler_metrics_path = os.environ.get("ROCPROFILER_METRICS_PATH")
-        with open(
-            config.rocprof_compute_home
-            / "rocprof_compute_soc"
-            / "profile_configs"
-            / "sdk_config.yaml",
-            encoding="utf-8",
-        ) as filename:
-            sdk_config = yaml.safe_load(filename)
-        os.environ["ROCPROFILER_METRICS_PATH"] = create_temp_rocprofiler_metrics_path(
-            sdk_config, self.__arch
-        )
+        if not mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
+            with open(
+                config.rocprof_compute_home
+                / "rocprof_compute_soc"
+                / "profile_configs"
+                / "sdk_config.yaml",
+                encoding="utf-8",
+            ) as filename:
+                sdk_config = yaml.safe_load(filename)
+            os.environ["ROCPROFILER_METRICS_PATH"] = (
+                create_temp_rocprofiler_metrics_path(sdk_config, self.__arch)
+            )
 
-        counters = rocprofv3_avail_interface.get_counters(
-            args.rocprofiler_sdk_tool_path
-        )
+        try:
+            counters = rocprofv3_avail_interface.get_counters(
+                args.rocprofiler_sdk_tool_path
+            )
+        finally:
+            if not mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
+                # Delete counter definition temporary directory
+                shutil.rmtree(
+                    os.environ["ROCPROFILER_METRICS_PATH"], ignore_errors=True
+                )
+                # Reset env. var.
+                if old_rocprofiler_metrics_path is None:
+                    del os.environ["ROCPROFILER_METRICS_PATH"]
+                else:
+                    os.environ["ROCPROFILER_METRICS_PATH"] = (
+                        old_rocprofiler_metrics_path
+                    )
+
         rocprof_counters = {
             counter.name
             for counter in counters[list(counters.keys())[0]]
             if hasattr(counter, "block") or hasattr(counter, "expression")
         }
-        # Delete counter definition temporary directory
-        if os.environ.get("ROCPROFILER_METRICS_PATH"):
-            shutil.rmtree(os.environ["ROCPROFILER_METRICS_PATH"], ignore_errors=True)
-        # Reset env. var.
-        if old_rocprofiler_metrics_path is None:
-            del os.environ["ROCPROFILER_METRICS_PATH"]
-        else:
-            os.environ["ROCPROFILER_METRICS_PATH"] = old_rocprofiler_metrics_path
-
         return rocprof_counters
 
     @demarcate

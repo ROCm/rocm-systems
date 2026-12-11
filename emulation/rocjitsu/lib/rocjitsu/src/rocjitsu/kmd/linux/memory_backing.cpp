@@ -25,6 +25,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <limits>
+#include <linux/magic.h>
+#include <linux/memfd.h>
 #include <mutex>
 #include <new>
 #include <poll.h>
@@ -34,10 +36,13 @@
 #include <sys/prctl.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+#include <vector>
 
 #if defined(__SANITIZE_ADDRESS__)
 #define RJ_MEMORY_BACKING_WITH_ASAN 1
@@ -1138,6 +1143,60 @@ bool kmd::is_device_memory_backing(int fd) {
          name.substr(kMemfdPrefix.size()).starts_with(kDeviceBackingNamePrefix);
 }
 
+std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags, int fd) {
+  size_t page = static_cast<size_t>(::getpagesize());
+  bool huge = false;
+  bool temporary = false;
+  if (flags & MAP_ANONYMOUS) {
+    fd = -1;
+    if (flags & MAP_HUGETLB) {
+      // A zero size selector asks for the host's default huge page size.
+      // An empty memfd reports it without reserving any huge pages.
+      const unsigned selector = static_cast<unsigned>(flags) >> MAP_HUGE_SHIFT;
+      fd = static_cast<int>(syscall(SYS_memfd_create, "rocjitsu_hugetlb",
+                                    MFD_CLOEXEC | MFD_HUGETLB | (selector << MFD_HUGE_SHIFT)));
+      if (fd < 0) {
+        return std::nullopt;
+      }
+      temporary = true;
+    }
+  } else {
+    kmd::KeeperTokenIdentity identity;
+    if (identify(fd, identity)) {
+      if (identity.shmid >= 0) {
+        fd = -1; // The keeper's System V regions use base pages.
+      } else {
+        fd = request_reopen(fd, identity.mode, kmd::KeeperOperation::OpenFile);
+        if (fd < 0) {
+          return std::nullopt;
+        }
+        temporary = true;
+      }
+    }
+  }
+  if (fd >= 0) {
+    struct statfs fs {};
+    const int rc = ::fstatfs(fd, &fs);
+    const int error = errno;
+    if (temporary) {
+      host_close_fd(fd);
+    }
+    if (rc != 0) {
+      errno = error;
+      return std::nullopt;
+    }
+    huge = fs.f_type == HUGETLBFS_MAGIC;
+    if (huge) {
+      page = static_cast<size_t>(fs.f_bsize);
+    }
+  }
+  if (!length || !page || length > SIZE_MAX - (page - 1)) {
+    errno = EINVAL;
+    return std::nullopt;
+  }
+  return FixedMappingExtent{((length + page - 1) / page) * page, huge};
+}
+
 int stat_memory_backing(int fd, struct stat *result) {
   if (host_call(libc_passthrough().fstat_fn, ::fstat, fd, result) != 0) {
     return -1;
@@ -1369,6 +1428,28 @@ int check_memory_backing_size(int fd, size_t size) {
   }
   errno = EINVAL;
   return -1;
+}
+
+int copy_resident_host_pages(void *destination, const void *source, size_t length) {
+  const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  std::vector<uint8_t> resident((length + page_size - 1) / page_size);
+  if (syscall(SYS_mincore, source, length, resident.data()) != 0) {
+    return -1;
+  }
+  copy_resident_pages(destination, source, length, page_size, resident);
+  return 0;
+}
+
+void copy_resident_pages(void *destination, const void *source, size_t length, size_t page_size,
+                         std::span<const uint8_t> resident) {
+  auto *dst = static_cast<uint8_t *>(destination);
+  const auto *src = static_cast<const uint8_t *>(source);
+  for (size_t i = 0; i < resident.size() && i * page_size < length; ++i) {
+    if (resident[i] & 1) {
+      size_t off = i * page_size;
+      std::memcpy(dst + off, src + off, std::min(page_size, length - off));
+    }
+  }
 }
 
 void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {

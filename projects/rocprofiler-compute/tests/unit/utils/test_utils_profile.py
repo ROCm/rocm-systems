@@ -695,10 +695,20 @@ def test_run_prof_success_ignores_outdated_firmware_warning(tmp_path, monkeypatc
     assert errors == []
 
 
-def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("uses_sdk_definitions", "metrics_path"),
+    [
+        pytest.param(False, "/tmp/metrics_path", id="local_definitions"),
+        pytest.param(True, None, id="sdk_definitions"),
+    ],
+)
+def test_run_prof_rocprofv3_builds_command_and_env(
+    tmp_path, monkeypatch, uses_sdk_definitions, metrics_path
+):
     """run_prof (rocprofv3 backend) assembles the command with an absolute agent
-    index, the input file, and the passed-through options, and seeds the
-    counter-definition env var."""
+    index, the input file, and the passed-through options. It points the
+    counter-definition env var at the local definitions, unless the GPU uses the
+    counter definitions that rocprofiler-sdk ships."""
     fname = tmp_path / "pmc_perf_test.yaml"
     fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n")
     workload_dir = str(tmp_path / "workload")
@@ -710,8 +720,13 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
         captured["env"] = new_env
         return (True, "success")
 
+    monkeypatch.delenv("ROCPROFILER_METRICS_PATH", raising=False)
     monkeypatch.setattr("utils.utils_common._rocprof_cmd", "rocprofv3")
     monkeypatch.setattr("utils.utils_profile.capture_subprocess_output", fake_capture)
+    monkeypatch.setattr(
+        "utils.utils_profile.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: uses_sdk_definitions,
+    )
     monkeypatch.setattr(
         "utils.utils_profile.create_temp_rocprofiler_metrics_path",
         lambda sdk_config, arch, parent_dir: str(tmp_path / "metrics_path"),
@@ -732,7 +747,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
         str(fname),
         "--arg",
     ]
-    assert "ROCPROFILER_METRICS_PATH" in captured["env"]
+    assert captured["env"].get("ROCPROFILER_METRICS_PATH") == metrics_path
 
 
 @mock.patch("importlib.import_module", return_value=SUBMODULE_DISCOVERY_PACKAGE)

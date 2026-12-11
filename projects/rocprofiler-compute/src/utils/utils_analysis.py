@@ -24,7 +24,6 @@ from utils.utils_common import (
     NATIVE_KERNEL_SYMBOLS_PREFIX,
     NATIVE_MARKERS_PREFIX,
 )
-from utils.utils_counter_defs import UNIT_COUNTER
 
 # Canonical column-name preference order for Percent of Peak lookups
 VALUE_COL_PREFERENCE: tuple[str, ...] = ("Avg", "Value")
@@ -155,11 +154,6 @@ def validate_workload(path: str) -> None:
                 f"Found empty cells in {file_path}.\nProfiling data could be corrupt.",
             )
             break
-
-
-def add_unit_counter(df: pd.DataFrame) -> None:
-    """Add the UNIT_COUNTER column in place: 1 per dispatch, so SUM == N."""
-    df[UNIT_COUNTER] = 1
 
 
 @demarcate

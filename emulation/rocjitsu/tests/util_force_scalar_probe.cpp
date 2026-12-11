@@ -9,7 +9,7 @@
 /// observe that boundary, which is why it needs a separate module: the test
 /// dlopens this one and compares what it reports against the host's own gate.
 
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 extern "C" __attribute__((visibility("default"))) bool rj_probe_force_scalar() {
   return util::force_scalar();

@@ -32,7 +32,7 @@ LISTED_METRIC_DETAILS = {
         "Percent",
         " ".join(["Counts the cycles the VALU was busy."] * 6),
     ),
-    "2.1.1": ("VALU Instructions", "Instr per normUnit", "Short."),
+    "2.1.1": ("VALU Instructions", "Instr", "Short."),
     "18": ("L2 Cache (per Channel)", "", ""),
     "18.1": ("Aggregate Stats", "", ""),
     "18.1.0": ("L2 Cache Hit Rate", "Percent", ""),

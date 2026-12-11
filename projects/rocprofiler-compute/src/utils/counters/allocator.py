@@ -31,7 +31,7 @@ def metric_counter_sets(
     counter_sets = []
     for expressions in metric_expressions:
         formula_counters, _ = extract_counters_and_variables(
-            "\n".join(expressions), collectables, include_supported_denom=False
+            "\n".join(expressions), collectables
         )
         channel_prefixes = tuple(
             name for name in formula_counters if name.endswith("[")

@@ -35,6 +35,7 @@ class GraphNode;
 class GraphExecBase;
 class GraphExecClassic;
 class GraphExecSegmented;
+class ChildGraphNode;
 class UserObject;
 class GraphKernelNode;
 class GraphMemAllocNode;
@@ -337,12 +338,42 @@ class GraphNode : public hipGraphNodeDOTAttribute {
     captureCtx_.kernArgMgr = kernArgMgr;
     captureCtx_.capturedKernelName = &capturedKernelName_;
 
+    hipError_t capture_status = hipSuccess;
     for (auto& command : commands_) {
-      command->setPktCapturingState(true, &captureCtx_);
-      // Enqueue command to capture GPU Packet. The packet is not submitted to the device.
-      // The packet is stored in gpuPacket_ and submitted during graph launch.
-      command->submit(*(command->queue())->vdev());
+      if (capture_status == hipSuccess) {
+        command->setPktCapturingState(true, &captureCtx_);
+        // Enqueue command to capture GPU Packet. The packet is not submitted to the device.
+        // The packet is stored in gpuPacket_ and submitted during graph launch.
+        command->submit(*(command->queue())->vdev());
+        if (command->status() < CL_COMPLETE) {
+          capture_status = hipErrorOutOfMemory;
+        }
+      }
       command->release();
+    }
+    // Commands are captured and released. Clear them from the object.
+    commands_.clear();
+
+    if (capture_status == hipSuccess && gpuPacketScratch_.empty()) {
+      capture_status = hipErrorUnknown;
+    }
+    if (capture_status != hipSuccess) {
+      // Packet batches still point at this node's previous packets, including the buffers the
+      // failed capture took over for reuse. Hand those back and free only the new buffers.
+      auto restoreReusedPackets = [](std::vector<uint8_t*>& packets,
+                                     std::vector<uint8_t*>& scratch) {
+        for (size_t packetIndex = 0; packetIndex < scratch.size(); ++packetIndex) {
+          if (packetIndex < packets.size() && packets[packetIndex] == nullptr) {
+            packets[packetIndex] = scratch[packetIndex];
+          } else {
+            delete[] scratch[packetIndex];
+          }
+        }
+        scratch.clear();
+      };
+      restoreReusedPackets(gpuPackets_, gpuPacketScratch_);
+      restoreReusedPackets(gpuMetadataPackets_, gpuMetadataPacketScratch_);
+      return capture_status;
     }
 
     // The metadata capture path appends one metadata packet per AQL packet, but
@@ -373,11 +404,7 @@ class GraphNode : public hipGraphNodeDOTAttribute {
         }
       }
     }
-
-    // Commands are captured and released. Clear them from the object.
-    commands_.clear();
-
-    return gpuPackets_.empty() ? hipErrorUnknown : status;
+    return hipSuccess;
   }
   hip::Stream* GetQueue() const { return stream_; }
 
@@ -780,6 +807,7 @@ class Graph {
   /// returns all the nodes in the graph
   const std::vector<Node>& GetNodes() const { return vertices_; }
   const std::vector<Node>& GetTopoOrder() const { return topoOrder_; }
+  bool HasSegments() const { return !segments_.empty(); }
   //! Returns an owned copy of the update topological order.
   std::vector<Node> GetUpdateTopoOrder();
   /// returns all the edges in the graph
@@ -1056,7 +1084,17 @@ class Graph {
 
   std::unordered_map<Node, Node> clonedNodes_;
 
+ public:
+  //! The child graph node holding this graph, or null for a standalone graph. Lets a node
+  //! inside a child graph be mapped back to its ChildGraphNode without RTTI.
+  ChildGraphNode* GetOwningNode() const { return owningNode_; }
+  void SetOwningNode(ChildGraphNode* node) { owningNode_ = node; }
+
+  //! True for an executable graph (GraphExecBase and derived), false for a graph being built.
+  virtual bool IsExec() const { return false; }
+
  private:
+  ChildGraphNode* owningNode_ = nullptr;
   friend class GraphExecBase;
   friend class GraphExecSegmented;
   friend class GraphExecClassic;
@@ -1161,12 +1199,15 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
     }
     parallel_streams_.clear();
     std::scoped_lock lock(graphExecSetLock_);
-    // Normally erased in hipGraphExecDestroy(), but child graph nodes use delete directly.
+    // Normally already erased by hipGraphExecDestroy() or ~ChildGraphNode(); kept as a backstop.
     graphExecSet_.erase(this);
   }
 
   //! Check executable graphs validity
   static bool isGraphExecValid(GraphExecBase* pGraphExec);
+
+  bool IsExec() const override { return true; }
+
   // Completion callback for a graph launch: re-arms and returns the launch's
   // pooled signals, then drops the launch's reference on the GraphExecBase.
   static void OnLaunchComplete(cl_event event, cl_int command_exec_status, void* user_data);
@@ -1178,7 +1219,7 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
 
   //! A node of this instantiated graph, paired with the exec object that owns its
   //! segment/packet state. For a top-level node that is this graphExec; for a node
-  //! inside a child graph it is the ChildGraphNode holding that node.
+  //! inside a child graph it is the child exec held by the ChildGraphNode.
   struct ResolvedExecNode {
     GraphNode* node = nullptr;
     GraphExecBase* owner = nullptr;
@@ -1519,17 +1560,37 @@ class GraphExecSegmented : public GraphExecBase {
 };
 
 
-class ChildGraphNode : public GraphNode, public GraphExecSegmented {
+//! A graph node that runs a nested graph.
+//!
+//! The node holds its child graph instead of being one, and owns it:
+//!  - A node in a graph that is being built (at any nesting depth, including nodes copied by
+//!    hipGraphClone) holds a plain Graph; childExec_ is null.
+//!  - A node in an executable graph (at any nesting depth) holds a GraphExecSegmented, also
+//!    pointed to by childExec_. That object is both the child's topology and its execution
+//!    state (segments, streams, packet batches), so the parent exec uses GetChildGraph()
+//!    directly as the child's exec (e.g. segment.child_graph_ptr).
+//! Graph::clone picks the form from the destination graph, so childExec_ != nullptr exactly
+//! when the node belongs to an exec.
+class ChildGraphNode : public GraphNode {
  protected:
-  // Copy Constructor. This is protected to prevent accidental copies causing unexpected behaviors.
-  ChildGraphNode(const ChildGraphNode& rhs) : GraphNode(rhs), GraphExecSegmented() {
-    rhs.Graph::clone(this, /*clonesNodes=*/true);
+  //! Copies rhs. The child is cloned into a new GraphExecSegmented when forExec is set,
+  //! otherwise into a plain Graph.
+  ChildGraphNode(const ChildGraphNode& rhs, bool forExec) : GraphNode(rhs) {
+    if (forExec) {
+      childExec_ = new GraphExecSegmented();
+      rhs.childGraph_->clone(childExec_, /*cloneNodes=*/true);
+      childGraph_ = childExec_;
+    } else {
+      childGraph_ = rhs.childGraph_->clone();
+    }
+    childGraph_->SetOwningNode(this);
     graphCaptureStatus_ = rhs.graphCaptureStatus_;
   }
 
  public:
-  ChildGraphNode(Graph* g) : GraphNode(hipGraphNodeTypeGraph, "solid", "rectangle"), GraphExecSegmented() {
-    g->clone(this);
+  ChildGraphNode(Graph* g) : GraphNode(hipGraphNodeTypeGraph, "solid", "rectangle") {
+    childGraph_ = g->clone();
+    childGraph_->SetOwningNode(this);
     graphCaptureStatus_ = false;
   }
 
@@ -1540,14 +1601,35 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
       command->release();
     }
     commands_.clear();
+    if (childExec_ != nullptr) {
+      // hipDeviceGraphMemTrim may hold a reference on the child exec, so drop the ownership
+      // reference like hipGraphExecDestroy() does instead of deleting it.
+      childExec_->SetOwningNode(nullptr);
+      {
+        std::scoped_lock lock(GraphExecBase::graphExecSetLock_);
+        GraphExecBase::graphExecSet_.erase(childExec_);
+      }
+      childExec_->release();
+    } else {
+      delete childGraph_;
+    }
   }
 
-  // Delete copy-assignment operator to prevent accidental copies causing unexpected behaviors.
+  // Copies must go through clone() / CloneForExec() so the child is cloned, not shared.
+  ChildGraphNode(const ChildGraphNode&) = delete;
   ChildGraphNode& operator=(const ChildGraphNode&) = delete;
 
-  GraphNode* clone() const override { return new ChildGraphNode(*this); }
+  //! Copy for a graph being built: the child stays a plain Graph.
+  GraphNode* clone() const override { return new ChildGraphNode(*this, /*forExec=*/false); }
 
-  Graph* GetChildGraph() override { return this; }
+  //! Copy for an executable graph: the child becomes a GraphExecSegmented.
+  GraphNode* CloneForExec() const { return new ChildGraphNode(*this, /*forExec=*/true); }
+
+  //! The child graph. For a node of an executable graph this is also the child's exec.
+  Graph* GetChildGraph() override { return childGraph_; }
+
+  //! The child's exec state. Null unless this node belongs to an executable graph.
+  GraphExecSegmented* GetChildExec() const { return childExec_; }
 
   void SetGraphCaptureStatus(bool status) { graphCaptureStatus_ = status; }
 
@@ -1555,53 +1637,13 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   bool GraphCaptureEnabled() override { return graphCaptureStatus_; }
 
-  std::vector<Node>& GetChildGraphNodeOrder() { return topoOrder_; }
-
   void SetStream(hip::Stream* stream) override { stream_ = stream; }
 
   bool TopologicalOrder(std::vector<Node>& TopoOrder) override {
-    return Graph::TopologicalOrder(TopoOrder);
+    return childGraph_->TopologicalOrder(TopoOrder);
   }
 
-  hipError_t EnqueueCommands(hip::Stream* stream) override {
-    // Note: For segmented graphs, EnqueueSegment now calls EnqueueSegmentedGraph recursively
-    // This method is kept as a fallback for non-segmented execution or legacy paths
-    if (graphCaptureStatus_ || !segments_.empty()) {
-      // Use hierarchical segment-based enqueue via EnqueueSegmentedGraph
-      // Use this child graph's own parallel_streams_, so pass empty vector
-      hipError_t status = hipSuccess;
-      amd::Command* last_cmd = EnqueueSegmentedGraph(stream, {}, &status);
-
-      if (last_cmd != nullptr) {
-        // This is a fallback path - we don't need to track the command
-        last_cmd->release();
-      }
-
-      if (status != hipSuccess) {
-        ClPrint(amd::LOG_ERROR, amd::LOG_CODE,
-                "[hipGraph] ChildGraphNode::EnqueueCommands failed with status=%d", status);
-      }
-      return status;
-    } else {
-      // Classic path: no segments, no AQL capture — walk topoOrder_ directly.
-      // Populate topoOrder_ on first launch if not yet done.
-      if (topoOrder_.empty()) {
-        Graph::TopologicalOrder(topoOrder_);
-      }
-      for (auto* node : topoOrder_) {
-        node->SetStream(stream);
-        hipError_t status = node->CreateCommand(node->GetQueue());
-        if (status != hipSuccess) {
-          return status;
-        }
-        status = node->EnqueueCommands(stream);
-        if (status != hipSuccess) {
-          return status;
-        }
-      }
-    }
-    return hipSuccess;
-  }
+  hipError_t EnqueueCommands(hip::Stream* stream) override;
 
   hipError_t SetParams(const Graph* childGraph) {
     if (!HasSameTopology(childGraph)) {
@@ -1612,8 +1654,7 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   hipError_t SetParams(GraphNode* node) override {
     const ChildGraphNode* childGraphNode = static_cast<ChildGraphNode const*>(node);
-    return SetParamsInternal(static_cast<const Graph*>(childGraphNode),
-                             parentAllowsKernargReuse_);
+    return SetParamsInternal(childGraphNode->childGraph_, parentAllowsKernargReuse_);
   }
 
   //! Set by the parent exec's BeginAQLPacketUpdates with its kernarg-reuse decision.
@@ -1621,7 +1662,7 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   bool HasSameTopology(const Graph* childGraph) const {
     const std::vector<Node>& newNodes = childGraph->GetNodes();
-    const std::vector<Node>& oldNodes = Graph::GetNodes();
+    const std::vector<Node>& oldNodes = childGraph_->GetNodes();
     if (newNodes.size() != oldNodes.size()) {
       return false;
     }
@@ -1653,41 +1694,24 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   bool HasSameTopology(const GraphNode* node) const override {
     const ChildGraphNode* childGraphNode = static_cast<const ChildGraphNode*>(node);
-    return HasSameTopology(static_cast<const Graph*>(childGraphNode));
+    return HasSameTopology(childGraphNode->childGraph_);
   }
 
   virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
-    return std::to_string(GraphNode::GetID()) + "\n" + "graph_" + std::to_string(Graph::GetID());
+    return std::to_string(GraphNode::GetID()) + "\n" + "graph_" +
+        std::to_string(childGraph_->GetID());
   }
 
   virtual void GenerateDOT(std::ostream& fout, hipGraphDebugDotFlags flag) override {
-    Graph::GenerateDOT(fout, flag);
+    childGraph_->GenerateDOT(fout, flag);
   }
 
  private:
-  hipError_t SetParamsInternal(const Graph* childGraph, bool allowKernargReuse) {
-    const std::vector<Node>& newNodes = childGraph->GetNodes();
-    const std::vector<Node>& oldNodes = Graph::GetNodes();
-    BeginAQLPacketUpdates(allowKernargReuse);
-    MAKE_SCOPE_GUARD(endAQLPacketUpdates, [&]() { EndAQLPacketUpdates(); });
-    for (std::vector<Node>::size_type i = 0; i != newNodes.size(); i++) {
-      if (!oldNodes[i]->NeedsRecapture() && oldNodes[i]->HasSameParams(newNodes[i])) {
-        continue;
-      }
-      hipError_t status = oldNodes[i]->SetParams(newNodes[i]);
-      if (status != hipSuccess) {
-        return status;
-      }
-      status = UpdateAQLPacket(oldNodes[i]);
-      oldNodes[i]->SetNeedsRecapture(status != hipSuccess);
-      if (status != hipSuccess) {
-        return status;
-      }
-    }
-    return hipSuccess;
-  }
+  hipError_t SetParamsInternal(const Graph* childGraph, bool allowKernargReuse);
 
   bool graphCaptureStatus_;
+  Graph* childGraph_ = nullptr;              //!< Owned; see the class comment.
+  GraphExecSegmented* childExec_ = nullptr;  //!< == childGraph_ in an exec, else null.
   bool parentAllowsKernargReuse_ = false;
 };
 
@@ -2732,6 +2756,12 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
   }
 
   hipMemcpyKind GetMemcpyKind() const override { return kind_; }
+
+  void GetLinearParams(void** dst, const void** src, size_t* count) const {
+    *dst = dst_;
+    *src = src_;
+    *count = count_;
+  }
 
   GraphMemcpyNodeKind GetMemcpyNodeKind() const override { return GraphMemcpyNodeKind::OneD; }
 
@@ -4243,6 +4273,141 @@ class hipGraphBatchMemOpNode : public GraphNode {
   hipError_t SetParams(GraphNode* node) override {
     const hipGraphBatchMemOpNode* other = static_cast<hipGraphBatchMemOpNode const*>(node);
     return SetParams(&other->batchMemOpNodeParam_);
+  }
+};
+
+// A hipMemcpyBatchAsync batch as a single node. The batch is submitted as one or more
+// amd::Batch*MemoryCommand, so the copies within it are unordered with respect to each other.
+class GraphMemcpyBatchNode : public GraphNode {
+  std::vector<void*> dsts_;
+  std::vector<void*> srcs_;
+  std::vector<size_t> sizes_;
+  std::vector<hipMemcpyAttributes> attrs_;
+  std::vector<size_t> attrsIdxs_;
+
+  void copyParams(const hipMemcpyBatchNodeParams* params) {
+    // Deep-copy every array: the caller's storage may be freed before the graph is launched.
+    dsts_.assign(params->dsts, params->dsts + params->count);
+    srcs_.assign(params->srcs, params->srcs + params->count);
+    sizes_.assign(params->sizes, params->sizes + params->count);
+    if (params->numAttrs > 0) {
+      attrs_.assign(params->attrs, params->attrs + params->numAttrs);
+      attrsIdxs_.assign(params->attrsIdxs, params->attrsIdxs + params->numAttrs);
+    } else {
+      attrs_.clear();
+      attrsIdxs_.clear();
+    }
+  }
+
+  // The count and the attributes are fixed once the node is instantiated; only the pointers and
+  // sizes may change. hipMemcpyAttributes carries hint fields, so it is compared bytewise.
+  bool HasSameBatchLayout(size_t count, const hipMemcpyAttributes* attrs, const size_t* attrsIdxs,
+                          size_t numAttrs) const {
+    return count == sizes_.size() && numAttrs == attrs_.size() &&
+           (numAttrs == 0 ||
+            (std::memcmp(attrs, attrs_.data(), numAttrs * sizeof(hipMemcpyAttributes)) == 0 &&
+             std::equal(attrsIdxs, attrsIdxs + numAttrs, attrsIdxs_.begin())));
+  }
+
+ protected:
+  // Copy constructor is needed for cloning the node, but it should not be used for any other
+  // purpose. To prevent accidental misuse, the copy-assignment operator is deleted.
+  GraphMemcpyBatchNode(const GraphMemcpyBatchNode& rhs)
+      : GraphNode(rhs),
+        dsts_(rhs.dsts_),
+        srcs_(rhs.srcs_),
+        sizes_(rhs.sizes_),
+        attrs_(rhs.attrs_),
+        attrsIdxs_(rhs.attrsIdxs_) {}
+
+ public:
+  GraphMemcpyBatchNode(const hipMemcpyBatchNodeParams* params)
+      : GraphNode(hipGraphNodeTypeMemcpyBatch, "solid", "rectangle", "MEMCPY_BATCH_NODE") {
+    copyParams(params);
+  }
+
+  // Delete copy-assignment operator to prevent accidental copies causing unexpected behaviors.
+  GraphMemcpyBatchNode& operator=(const GraphMemcpyBatchNode&) = delete;
+
+  GraphNode* clone() const override { return new GraphMemcpyBatchNode(*this); }
+
+  hipError_t CreateCommand(hip::Stream* stream) override {
+    hipError_t status = GraphNode::CreateCommand(stream);
+    if (status != hipSuccess) {
+      return status;
+    }
+    std::vector<hipExtMemcpyAttributes> extAttrs =
+        ihipToExtMemcpyAttributes(attrs_.empty() ? nullptr : attrs_.data(), attrs_.size());
+    return ihipMemcpyBatchCreateCommands(
+        dsts_.data(), srcs_.data(), sizes_.data(), /*sizesDst=*/nullptr, /*waits=*/nullptr,
+        /*signals=*/nullptr, sizes_.size(), extAttrs.empty() ? nullptr : extAttrs.data(),
+        attrsIdxs_.empty() ? nullptr : attrsIdxs_.data(), attrs_.size(), *stream, commands_);
+  }
+
+  // The returned arrays alias the node's own storage: they stay valid until the node is destroyed
+  // or its parameters are set.
+  void GetParams(hipMemcpyBatchNodeParams* params) {
+    params->count = sizes_.size();
+    params->dsts = dsts_.data();
+    params->srcs = srcs_.data();
+    params->sizes = sizes_.data();
+    params->attrs = attrs_.empty() ? nullptr : attrs_.data();
+    params->attrsIdxs = attrsIdxs_.empty() ? nullptr : attrsIdxs_.data();
+    params->numAttrs = attrs_.size();
+    params->ctx = nullptr;
+  }
+
+  // With exec, the parameters update an instantiated node, which only accepts new pointers and
+  // sizes.
+  hipError_t SetParams(const hipMemcpyBatchNodeParams* params, bool exec) {
+    if (exec &&
+        !HasSameBatchLayout(params->count, params->attrs, params->attrsIdxs, params->numAttrs)) {
+      return hipErrorInvalidValue;
+    }
+    copyParams(params);
+    return hipSuccess;
+  }
+
+  // Used by hipGraphExecUpdate to copy the updated graph node's parameters onto the executable
+  // node, under the same rule as hipGraphExecNodeSetParams.
+  hipError_t SetParams(GraphNode* node) override {
+    const GraphMemcpyBatchNode* batchNode = static_cast<const GraphMemcpyBatchNode*>(node);
+    if (!HasSameBatchLayout(batchNode->sizes_.size(), batchNode->attrs_.data(),
+                            batchNode->attrsIdxs_.data(), batchNode->attrs_.size())) {
+      return hipErrorInvalidValue;
+    }
+    dsts_ = batchNode->dsts_;
+    srcs_ = batchNode->srcs_;
+    sizes_ = batchNode->sizes_;
+    return hipSuccess;
+  }
+
+  bool HasSameParams(const GraphNode* node) const override {
+    const GraphMemcpyBatchNode* batchNode = static_cast<const GraphMemcpyBatchNode*>(node);
+    return dsts_ == batchNode->dsts_ && srcs_ == batchNode->srcs_ &&
+           sizes_ == batchNode->sizes_ &&
+           HasSameBatchLayout(batchNode->sizes_.size(), batchNode->attrs_.data(),
+                              batchNode->attrsIdxs_.data(), batchNode->attrs_.size());
+  }
+
+  virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
+    size_t total_bytes = 0;
+    for (size_t size : sizes_) {
+      total_bytes += size;
+    }
+    std::string label = std::to_string(GetID()) + "\n" + label_ + "\n" +
+                        std::to_string(sizes_.size()) + " copies, " +
+                        std::to_string(total_bytes) + " bytes";
+    if (flag == hipGraphDebugDotFlagsMemcpyBatchNodeParams ||
+        flag == hipGraphDebugDotFlagsVerbose) {
+      char entry[128];
+      for (size_t copy_idx = 0; copy_idx < sizes_.size(); ++copy_idx) {
+        snprintf(entry, sizeof(entry), "\n[%zu] %p -> %p, %zu bytes", copy_idx, srcs_[copy_idx],
+                 dsts_[copy_idx], sizes_[copy_idx]);
+        label += entry;
+      }
+    }
+    return label;
   }
 };
 

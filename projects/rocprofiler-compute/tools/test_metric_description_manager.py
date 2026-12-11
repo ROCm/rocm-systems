@@ -15,7 +15,7 @@ SECTIONS = {"1.1": "Busy metrics"}
 DETAILS = {
     "1": ("Block", "", ""),
     "1.1": ("Busy", "", ""),
-    "1.1.0": ("Busy Cycles", "(Cycles + $normUnit)", "Cycles the block is busy."),
+    "1.1.0": ("Busy Cycles", "Cycles", "Cycles the block is busy."),
     "1.2": ("Stalls", "", ""),
     "1.2.0": ("Stall Cycles", "Cycles", "Cycles the block is stalled."),
 }
@@ -32,7 +32,7 @@ def test_the_docs_get_the_library_text_of_each_listed_table():
             "Busy Cycles": {
                 "plain": "Cycles the block is busy.",
                 "rst": "Cycles the block is busy.",
-                "unit": "Cycles per Normalization Unit",
+                "unit": "Cycles",
             }
         }
     }

@@ -14,7 +14,6 @@
 #include <type_traits>
 
 namespace {
-
 // Check the low/high VGPR mapping, masked stores and target semantics support.
 template <int Lanes, bool Exact = false, typename Call> void check_variant(Call call) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -81,7 +80,7 @@ template <int Lanes, typename Call> void check_accumulator_alias(Call call) {
     uint32_t *d[] = {words[0], words[1]};
     const uint32_t *a[] = {words[0], words[1]};
     uint32_t state = 0;
-    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY;
+    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
     ASSERT_EQ(call(flags, Mask(1), RJ_ARITH_ALU_ABS_C, d, a, a, &state),
               RJ_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(words[1][0], 0x3ff00000U);
@@ -103,8 +102,8 @@ template <int Lanes, typename Call> void check_min_normal(Call call) {
       const uint32_t *a[] = {av[0], av[1]}, *b[] = {bv[0], bv[1]};
       uint32_t *d[] = {dv[0], dv[1]};
       uint32_t status = 0;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                         (uint64_t(rounding) << 24),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                         RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                      1, 0, d, a, b, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(dv[0][0], 0U);

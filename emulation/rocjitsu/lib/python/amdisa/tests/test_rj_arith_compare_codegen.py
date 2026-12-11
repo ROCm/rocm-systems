@@ -327,7 +327,6 @@ def test_gfx1150_comparison_bindings_own_signaling_policy(name):
         assert f'execute_float_compare<{bits}>' in body
         assert 'RJ_ARITH_FP_DX10_CLAMP_OFF' in body
         assert '/*observe_full_exec=*/false' in body
-        assert ('gfx1150_constant_compare_reads_inputs' in body) == constant
         assert ('RJ_ARITH_ALU_HIGH_A' in body) == (bits == 16 and vop3)
         assert 'execute_compare_with_exceptions' not in body
         if name.startswith('V_CMPX_'):
@@ -449,7 +448,6 @@ def test_gfx908_float_comparisons_have_no_legacy_status_bypass(name):
         )
         assert f'execute_float_compare_wave64<{bits}>(wf, {api},' in body
         assert 'record_signaling_compare' not in body
-        assert ('RJ_ARITH_SEMANTICS_COMPATIBILITY' in body) == (constant and vop3)
         if name.startswith('V_CMPX_'):
             assert (
                 'write_wave_mask_scalar(dst, wf, result)'
@@ -528,7 +526,6 @@ def test_gfx10_float_comparisons_use_library_status(arch, name):
         assert f'{api}_w32_gfx10, {api}_w64_gfx10,' in body
         assert f'execute_float_compare<{bits}>' in body
         assert 'execute_compare_with_exceptions' not in body
-        assert ('RJ_ARITH_SEMANTICS_COMPATIBILITY' in body) == (constant and vop3)
         assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body) == (
             constant and vop3
         )

@@ -21,10 +21,10 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/simd_test_hooks.h"
 
 #include <algorithm>
@@ -39,7 +39,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Floating destinations check decoder/API binding against the separately tested
 // scalar conversion APIs; integer destinations use independent bounded arithmetic.
 uint32_t reference(int operation, uint32_t raw, const Wavefront &wave, unsigned omod, bool clamp,
@@ -51,7 +50,7 @@ uint32_t reference(int operation, uint32_t raw, const Wavefront &wave, unsigned 
     const unsigned destination_denorm =
         wide ? wave.fp_denorm_mode_f32() : wave.fp_denorm_mode_f16_f64();
     const unsigned rounding = wide ? wave.fp_round_mode_f32() : wave.fp_round_mode_f16_f64();
-    uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | (uint64_t(rounding) << 24);
+    uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24);
     flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
     flags |= wave.dx10_clamp() ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF;
     flags |= !wide && wave.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
@@ -211,7 +210,7 @@ TEST(OlderConversion16, Arithmetic) {
       }
       for (bool scalar : {false, true}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -361,6 +360,5 @@ TEST(OlderConversion16, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

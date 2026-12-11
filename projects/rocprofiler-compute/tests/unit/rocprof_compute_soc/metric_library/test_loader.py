@@ -48,9 +48,9 @@ compute.salu_util:
     "gfx_c2": """\
 compute.mfma_flops_f8:
   name: MFMA FLOPs (F8)
-  formula: 512 * SUM(SQ_INSTS_VALU_MFMA_MOPS_F8) / SUM($denom)
+  formula: 512 * AVG(SQ_INSTS_VALU_MFMA_MOPS_F8)
   unit: FLOP
-  description: F8 MFMA operations per normUnit.
+  description: F8 MFMA operations.
 """,
     "gfx_c3": """\
 remove:
@@ -272,8 +272,7 @@ def test_id_defined_in_two_files_fails(family):
 
 def test_counters_come_from_formula_peak_and_collectables(family):
     """Counters come only from formula and peak, of metrics from any file of the chain.
-    The library's collectables resolve to counters, and the unit denominators
-    (SQ_WAVES) are always added, as in detect_counters()."""
+    The library's collectables resolve to counters."""
     write_file(family / "gfx_base" / "wave.yaml", WAVE_METRIC)
     write_file(
         family / "gfx_base" / "collectables.yaml",
@@ -289,7 +288,6 @@ def test_counters_come_from_formula_peak_and_collectables(family):
         "SQ_ACTIVE_INST_VALU",
         "SQ_INSTS_VALU_MFMA_MOPS_F8",
         "GRBM_GUI_ACTIVE",
-        "SQ_WAVES",
         "SQ_WAVE_CYCLES",
         "SQ_BUSY_CYCLES",
     } <= selected
@@ -305,21 +303,13 @@ def test_counters_of_unknown_metric_ids_fail(family):
 def test_shipped_library_loads():
     for arch in loader.METRIC_LIBRARY_PARENT_ARCH:
         library = MetricLibrary.load(loader.default_metric_library_dir(), arch)
-        assert library.metrics and library.collectables
+        assert library.metrics
 
 
 def test_gfx1250_reads_gui_active_from_its_sum():
     assert (
         Collectables.of_arch("gfx1250")["GRBM_GUI_ACTIVE_PER_XCD"]
         == "GRBM_GUI_ACTIVE_sum / $num_xcd"
-    )
-
-
-@pytest.mark.parametrize("gpu_arch", ["gfx942", "gfx1151"])
-def test_other_archs_read_gui_active(gpu_arch):
-    assert (
-        Collectables.of_arch(gpu_arch)["GRBM_GUI_ACTIVE_PER_XCD"]
-        == "GRBM_GUI_ACTIVE / $num_xcd"
     )
 
 

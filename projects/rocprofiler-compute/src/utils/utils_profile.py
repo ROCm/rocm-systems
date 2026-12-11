@@ -27,6 +27,7 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
+from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import (
     NATIVE_AGENTS_PREFIX,
     NATIVE_COUNTERS_PREFIX,
@@ -288,43 +289,16 @@ def run_prof(
 
     new_env = os.environ.copy()
 
-    # Counter definitions
-    with open(
-        config.rocprof_compute_home
-        / "rocprof_compute_soc"
-        / "profile_configs"
-        / "sdk_config.yaml",
-        encoding="utf-8",
-    ) as filename:
-        sdk_config = yaml.safe_load(filename)
-    # Extra counter definitions
-    for fname in fnames if multiple_files else [fnames]:
-        fname_path = Path(fname)
-        counter_def_fname = fname_path.parent / (
-            "counter_def_" + fname_path.name[len("pmc_perf_") :]
+    metrics_path: Optional[Path] = None
+    if not mi_gpu_specs.uses_sdk_counter_definitions(arch):
+        metrics_path = _write_counter_definitions(
+            fnames if multiple_files else [fnames], profiler_options, arch
         )
-        if counter_def_fname.exists():
-            with open(Path(counter_def_fname), encoding="utf-8") as file:
-                sdk_config["rocprofiler-sdk"]["counters"].extend(
-                    yaml.safe_load(file)["rocprofiler-sdk"]["counters"]
-                )
-    # Set counter definitions. An attach target reads them from its own /tmp.
-    attach_pid = (
-        profiler_options.get("ROCPROF_ATTACH_PID")
-        if isinstance(profiler_options, dict)
-        else None
-    )
-    metrics_parent = (
-        PROCFS_ROOT / str(attach_pid) / "root" / "tmp" if attach_pid else Path("/tmp")
-    )
-    metrics_path = Path(
-        create_temp_rocprofiler_metrics_path(sdk_config, arch, metrics_parent)
-    )
-    new_env["ROCPROFILER_METRICS_PATH"] = f"/tmp/{metrics_path.name}"
-    console_debug(
-        "Adding env var for counter definitions: "
-        f"ROCPROFILER_METRICS_PATH={new_env['ROCPROFILER_METRICS_PATH']}"
-    )
+        new_env["ROCPROFILER_METRICS_PATH"] = f"/tmp/{metrics_path.name}"
+        console_debug(
+            "Adding env var for counter definitions: "
+            f"ROCPROFILER_METRICS_PATH={new_env['ROCPROFILER_METRICS_PATH']}"
+        )
 
     time_1 = time.time()
 
@@ -363,7 +337,8 @@ def run_prof(
                 [get_rocprof_cmd()] + options, new_env=new_env, profileMode=True
             )
     finally:
-        shutil.rmtree(metrics_path, ignore_errors=True)
+        if metrics_path is not None:
+            shutil.rmtree(metrics_path, ignore_errors=True)
 
     time_2 = time.time()
     console_debug(
@@ -545,6 +520,41 @@ def get_submodules(package_name: str) -> List[str]:
             submodules.append(pretty_name)
 
     return submodules
+
+
+def _write_counter_definitions(
+    pmc_files: List[str], profiler_options: ProfilerOptions, arch: str
+) -> Path:
+    """Write the counter definitions for rocprofiler-sdk to a new temporary directory
+    and return it. They come from sdk_config.yaml and the counter_def file next to
+    each pmc file. An attach target reads them from its own /tmp."""
+    with open(
+        config.rocprof_compute_home
+        / "rocprof_compute_soc"
+        / "profile_configs"
+        / "sdk_config.yaml",
+        encoding="utf-8",
+    ) as filename:
+        sdk_config = yaml.safe_load(filename)
+    for fname in pmc_files:
+        fname_path = Path(fname)
+        counter_def_fname = fname_path.parent / (
+            "counter_def_" + fname_path.name[len("pmc_perf_") :]
+        )
+        if counter_def_fname.exists():
+            with open(Path(counter_def_fname), encoding="utf-8") as file:
+                sdk_config["rocprofiler-sdk"]["counters"].extend(
+                    yaml.safe_load(file)["rocprofiler-sdk"]["counters"]
+                )
+    attach_pid = (
+        profiler_options.get("ROCPROF_ATTACH_PID")
+        if isinstance(profiler_options, dict)
+        else None
+    )
+    metrics_parent = (
+        PROCFS_ROOT / str(attach_pid) / "root" / "tmp" if attach_pid else Path("/tmp")
+    )
+    return Path(create_temp_rocprofiler_metrics_path(sdk_config, arch, metrics_parent))
 
 
 @contextmanager

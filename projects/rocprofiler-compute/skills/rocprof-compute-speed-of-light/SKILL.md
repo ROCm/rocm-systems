@@ -146,9 +146,3 @@ rocprof-compute analyze --path ./workloads/<name>/<gpu_model> -k <kernel_id> -b 
 
 Read it when the system-level table shows compute near peak and you need to
 know which pipeline is responsible.
-
-## 5. Normalization
-
-`-n` changes the unit for the entire report, not one metric. Leave it at
-`per_kernel` for Speed-of-Light. The peaks are expressed to match the default,
-and switching units makes the peak comparison harder to read, not easier.

@@ -165,7 +165,7 @@ Memory chart - Instruction Cache:
   L1I Requests:
     plain: Total Instruction Cache fetch requests.
     rst: Total Instruction Cache fetch requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   ICache Utilization:
     plain: Percentage of shader-busy cycles the Instruction Cache is serving requests.
     rst: Percentage of shader-busy cycles the Instruction Cache is serving requests.
@@ -194,7 +194,7 @@ Memory chart - Scalar Data Cache:
   sL1D Requests:
     plain: Total Scalar Data Cache requests.
     rst: Total Scalar Data Cache requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Dcache Utilization:
     plain: Percentage of WGP cycles the Scalar Data Cache is serving requests.
     rst: Percentage of WGP cycles the Scalar Data Cache is serving requests.
@@ -231,15 +231,15 @@ Memory chart - GL0 Cache (Vector L0):
   GL0 Read Requests:
     plain: Number of GL0 read requests.
     rst: Number of GL0 read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0 Write Requests:
     plain: Number of GL0 write requests.
     rst: Number of GL0 write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0 Atomic Requests:
     plain: Number of GL0 atomic requests.
     rst: Number of GL0 atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0 Hit Rate:
     plain: Percentage of GL0 cache requests that hit in the cache.
     rst: Percentage of GL0 cache requests that hit in the cache.
@@ -248,23 +248,23 @@ Memory chart - LDS (Local Data Share):
   LDS Load Instructions:
     plain: Number of LDS load instructions processed by TXA.
     rst: Number of LDS load instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   LDS Store Instructions:
     plain: Number of LDS store instructions processed by TXA.
     rst: Number of LDS store instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   LDS Atomics Instructions:
     plain: Number of LDS atomic instructions processed by TXA.
     rst: Number of LDS atomic instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   TXA Async Load Instruction:
     plain: Number of async load instructions processed by TXA.
     rst: Number of async load instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   TXA Async Store Instruction:
     plain: Number of async store instructions processed by TXA.
     rst: Number of async store instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   LDS Utilization:
     plain: Percentage of VMW-busy cycles the LDS controller is executing an LDS operation.
     rst: Percentage of VMW-busy cycles the LDS controller is executing an LDS operation.
@@ -304,11 +304,11 @@ Memory chart - LDS (Local Data Share):
   TDM Async Load Requests:
     plain: Number of TDM async load requests processed by TXA.
     rst: Number of TDM async load requests processed by TXA.
-    unit: Requests per Normalization Unit
+    unit: Requests
   TDM Async Store Requests:
     plain: Number of TDM async store requests processed by TXA.
     rst: Number of TDM async store requests processed by TXA.
-    unit: Requests per Normalization Unit
+    unit: Requests
 Memory chart - GL0-GL1 Interface:
   GL0-GL1 Read Bandwidth:
     plain: The number of bytes per second of read requests from the GL0 cache to the GL1 cache.
@@ -757,224 +757,224 @@ WGP Wavefront Instruction Mix:
   Total Instructions:
     plain: Total instructions issued.
     rst: Total instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Internal:
     plain: 'Number of internal SQ instructions issued: bookkeeping or other work that is not visible to the user.'
     rst: 'Number of internal SQ instructions issued: bookkeeping or other work that is not visible to the user.'
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - VALU:
     plain: Number of VALU instructions issued. The VALU runs arithmetic and logic operations across all work-items in a wavefront. High VALU counts indicate compute-intensive kernels.
     rst: Number of VALU instructions issued. The VALU runs arithmetic and logic operations across all work-items in a wavefront. High VALU counts indicate compute-intensive kernels.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - SALU:
     plain: Number of SALU instructions issued. The SALU runs operations on values that are uniform across the wavefront. Efficient kernels often have a balance of VALU and SALU operations.
     rst: Number of SALU instructions issued. The SALU runs operations on values that are uniform across the wavefront. Efficient kernels often have a balance of VALU and SALU operations.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - SMEM:
     plain: Number of scalar memory (SMEM) instructions issued. SMEM loads constant and uniform data through the scalar cache. High counts may indicate heavy use of constant buffers or kernel arguments.
     rst: Number of scalar memory (SMEM) instructions issued. SMEM loads constant and uniform data through the scalar cache. High counts may indicate heavy use of constant buffers or kernel arguments.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Transcendental:
     plain: Number of transcendental VALU instructions issued. These are hardware approximations such as sin, cos and log on the VALU.
     rst: Number of transcendental VALU instructions issued. These are hardware approximations such as sin, cos and log on the VALU.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Double Precision:
     plain: Number of double-precision VALU instructions issued.
     rst: Number of double-precision VALU instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - VMEM:
     plain: Number of vector memory (VMEM) instructions issued, including global, buffer and texture operations. High VMEM counts relative to VALU may indicate memory-bound workloads.
     rst: Number of vector memory (VMEM) instructions issued, including global, buffer and texture operations. High VMEM counts relative to VALU may indicate memory-bound workloads.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - LDS:
     plain: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
     rst: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
 WGP VMEM Instruction Mix:
   Instructions - VMEM Flat:
     plain: Number of flat-addressed VMEM instructions issued.
     rst: Number of flat-addressed VMEM instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Global Scratch:
     plain: Number of global/scratch VMEM instructions issued.
     rst: Number of global/scratch VMEM instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Flat Load:
     plain: Number of flat-addressed load instructions issued.
     rst: Number of flat-addressed load instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Flat Store:
     plain: Number of flat-addressed store instructions issued.
     rst: Number of flat-addressed store instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Buffer Load:
     plain: Number of buffer load instructions issued.
     rst: Number of buffer load instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Buffer Store:
     plain: Number of buffer store instructions issued.
     rst: Number of buffer store instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Global Scratch Load:
     plain: Number of global/scratch load instructions issued.
     rst: Number of global/scratch load instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Global Scratch Store:
     plain: Number of global/scratch store instructions issued.
     rst: Number of global/scratch store instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Global Scratch Atomics:
     plain: Number of global/scratch atomic instructions issued.
     rst: Number of global/scratch atomic instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - VMEM Atomic Return:
     plain: Number of returning VMEM atomic instructions issued.
     rst: Number of returning VMEM atomic instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - VMEM Atomic Non-Return:
     plain: Number of non-returning VMEM atomic instructions issued.
     rst: Number of non-returning VMEM atomic instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Multicast Load:
     plain: Number of multicast load instructions issued.
     rst: Number of multicast load instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Async Load:
     plain: Number of asynchronous memory load instructions (TDM async loads) issued.
     rst: Number of asynchronous memory load instructions (TDM async loads) issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - Async Store:
     plain: Number of asynchronous memory store instructions (TDM async stores) issued.
     rst: Number of asynchronous memory store instructions (TDM async stores) issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - TDM:
     plain: Number of Tensor Data Mover instructions issued.
     rst: Number of Tensor Data Mover instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
 WGP LDS Instruction Mix:
   Total LDS Instructions:
     plain: Total LDS instructions issued.
     rst: Total LDS instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - LDS Load:
     plain: Number of LDS load instructions issued.
     rst: Number of LDS load instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - LDS Store:
     plain: Number of LDS store instructions issued.
     rst: Number of LDS store instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - LDS Atomic Return:
     plain: Number of returning LDS atomic instructions issued.
     rst: Number of returning LDS atomic instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - LDS Atomic Non-Return:
     plain: Number of non-returning LDS atomic instructions issued.
     rst: Number of non-returning LDS atomic instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   Instructions - LDS Other:
     plain: Number of miscellaneous LDS operations issued.
     rst: Number of miscellaneous LDS operations issued.
-    unit: Count per Normalization Unit
+    unit: Count
 WGP VALU Instruction Mix:
   Total VALU Instructions:
     plain: Number of VALU instructions issued. The VALU runs arithmetic and logic operations across all work-items in a wavefront. High VALU counts indicate compute-intensive kernels.
     rst: Number of VALU instructions issued. The VALU runs arithmetic and logic operations across all work-items in a wavefront. High VALU counts indicate compute-intensive kernels.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU Instructions - Trans:
     plain: Number of transcendental VALU instructions issued. These are hardware approximations such as sin, cos and log on the VALU.
     rst: Number of transcendental VALU instructions issued. These are hardware approximations such as sin, cos and log on the VALU.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU Instructions - Double Precision:
     plain: Number of double-precision VALU instructions issued.
     rst: Number of double-precision VALU instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU Instructions - CMACC:
     plain: Number of instructions issued that execute on the CMACC (core multiply-accumulate) pipeline.
     rst: Number of instructions issued that execute on the CMACC (core multiply-accumulate) pipeline.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU Instructions - SMACC:
     plain: Number of instructions issued that execute on the SMACC (side multiply-accumulate / transcendental) pipeline.
     rst: Number of instructions issued that execute on the SMACC (side multiply-accumulate / transcendental) pipeline.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU Instructions - XDL:
     plain: Number of instructions issued that execute on the XDL (eXtreme Deep Learning / WMMA) pipeline.
     rst: Number of instructions issued that execute on the XDL (eXtreme Deep Learning / WMMA) pipeline.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU Instructions - WMMA:
     plain: Number of WMMA instructions issued.
     rst: Number of WMMA instructions issued.
-    unit: Count per Normalization Unit
+    unit: Count
 WGP VALU FLOPs and IOPs Counting:
   VALU Integer Operations:
     plain: Total integer operations executed by VALU.
     rst: Total integer operations executed by VALU.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU FP Operations - FP16:
     plain: Total FP16 operations executed by VALU.
     rst: Total FP16 operations executed by VALU.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU FP Operations - FP16 Trans:
     plain: Total FP16 transcendental operations executed by VALU.
     rst: Total FP16 transcendental operations executed by VALU.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU FP Operations - FP32:
     plain: Total FP32 operations executed by VALU.
     rst: Total FP32 operations executed by VALU.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU FP Operations - FP32 Trans:
     plain: Total FP32 transcendental operations executed by VALU.
     rst: Total FP32 transcendental operations executed by VALU.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU FP Operations - FP64:
     plain: Total FP64 operations executed by VALU.
     rst: Total FP64 operations executed by VALU.
-    unit: Count per Normalization Unit
+    unit: Count
   VALU FP Operations - FP64 Trans:
     plain: Total FP64 transcendental operations executed by VALU.
     rst: Total FP64 transcendental operations executed by VALU.
-    unit: Count per Normalization Unit
+    unit: Count
 WGP WMMA Instruction FLOPs and IOPs Counting:
   WMMA FP Operations - FP32:
     plain: Total FP32 WMMA instruction dispatches.
     rst: Total FP32 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA FP Operations - FP64:
     plain: Total FP64 WMMA instruction dispatches.
     rst: Total FP64 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA FP Operations - FP16:
     plain: Total FP16 WMMA instruction dispatches.
     rst: Total FP16 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA FP Operations - BF16:
     plain: Total BF16 WMMA instruction dispatches.
     rst: Total BF16 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA FP Operations - FP8:
     plain: Total FP8 WMMA instruction dispatches.
     rst: Total FP8 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA FP Operations - FP6:
     plain: Total FP6 WMMA instruction dispatches.
     rst: Total FP6 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA FP Operations - FP4:
     plain: Total FP4 WMMA instruction dispatches.
     rst: Total FP4 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA FP Operations - FP6FP4:
     plain: Total mixed FP6/FP4 WMMA instruction dispatches.
     rst: Total mixed FP6/FP4 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA Int Operations - Int8:
     plain: Total Int8 WMMA instruction dispatches.
     rst: Total Int8 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
   WMMA Int Operations - Int4:
     plain: Total Int4 WMMA instruction dispatches.
     rst: Total Int4 WMMA instruction dispatches.
-    unit: Count per Normalization Unit
+    unit: Count
 WGP Instruction Issue Stalls:
   TDM Issue Stall Rate:
     plain: Percentage of WGP-busy cycles the TDM pipeline cannot accept a new instruction.
@@ -1057,7 +1057,7 @@ WGP Scalar Data Cache:
   sL1D Load Bytes:
     plain: The number of bytes loaded through the Scalar Data Cache by scalar memory loads.
     rst: The number of bytes loaded through the Scalar Data Cache by scalar memory loads.
-    unit: Bytes per Normalization Unit
+    unit: Bytes
 WGP SQC-GL1 Interface:
   Interface Stall Rate:
     plain: Percentage of cycles the SQC-GL1 interface is stalled.
@@ -1076,103 +1076,103 @@ Shader-TXA Requests - LDS:
   LDS Instructions:
     plain: Total LDS instructions processed by TXA.
     rst: Total LDS instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   LDS Load Instructions:
     plain: Number of LDS load instructions processed by TXA.
     rst: Number of LDS load instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   LDS Store Instructions:
     plain: Number of LDS store instructions processed by TXA.
     rst: Number of LDS store instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   LDS Atomics Instructions:
     plain: Number of LDS atomic instructions processed by TXA.
     rst: Number of LDS atomic instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
 Shader-TXA Requests - VMEM:
   Buffer Instructions:
     plain: Total buffer VMEM instructions processed by TXA.
     rst: Total buffer VMEM instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Buffer Load Instructions:
     plain: Number of buffer load instructions processed by TXA.
     rst: Number of buffer load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Buffer Store Instructions:
     plain: Number of buffer store instructions processed by TXA.
     rst: Number of buffer store instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Buffer Atomics Instructions:
     plain: Number of buffer atomic instructions processed by TXA.
     rst: Number of buffer atomic instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Flat Instructions:
     plain: Total flat-addressed VMEM instructions processed by TXA.
     rst: Total flat-addressed VMEM instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Flat Load Instructions:
     plain: Number of flat-addressed load instructions processed by TXA.
     rst: Number of flat-addressed load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Flat Store Instructions:
     plain: Number of flat-addressed store instructions processed by TXA.
     rst: Number of flat-addressed store instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Flat Atomics Instructions:
     plain: Number of flat-addressed atomic instructions processed by TXA.
     rst: Number of flat-addressed atomic instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
 Shader-TXA Requests - Async Load and Store:
   Async Load Instruction:
     plain: Number of async load instructions processed by TXA.
     rst: Number of async load instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   Async Store Instruction:
     plain: Number of async store instructions processed by TXA.
     rst: Number of async store instructions processed by TXA.
-    unit: Instructions per Normalization Unit
+    unit: Instructions
   Cluster Load Instruction:
     plain: Number of cluster load instructions processed by TXA.
     rst: Number of cluster load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Async Cluster Load Instruction:
     plain: Number of async cluster load instructions processed by TXA.
     rst: Number of async cluster load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Async Barrier Instruction:
     plain: Number of async barrier instructions processed by TXA.
     rst: Number of async barrier instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
 Shader-TXA Requests - TDM:
   TDM Instructions:
     plain: Total TDM instructions processed by TXA.
     rst: Total TDM instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   TDM Async Load Requests:
     plain: Number of TDM async load requests processed by TXA.
     rst: Number of TDM async load requests processed by TXA.
-    unit: Requests per Normalization Unit
+    unit: Requests
   TDM Async Store Requests:
     plain: Number of TDM async store requests processed by TXA.
     rst: Number of TDM async store requests processed by TXA.
-    unit: Requests per Normalization Unit
+    unit: Requests
   TDM Async Cluster Load Requests:
     plain: Number of TDM async cluster load requests processed by TXA.
     rst: Number of TDM async cluster load requests processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   TDM Async Barrier Requests:
     plain: Number of TDM async barrier requests processed by TXA.
     rst: Number of TDM async barrier requests processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
 Shader-TXA Requests - Block Load and Store:
   Block Load Instruction:
     plain: Number of block load instructions processed by TXA.
     rst: Number of block load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
   Block Store Instruction:
     plain: Number of block store instructions processed by TXA.
     rst: Number of block store instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Count
 Shader-TXA Interface:
   Request Bus Utilization:
     plain: Percentage of cycles the Shader-to-TXA request bus is carrying a request.
@@ -1261,15 +1261,15 @@ Cache Requests:
   Total Requests:
     plain: Total GL0 cache requests.
     rst: Total GL0 cache requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - Read:
     plain: Number of GL0 read requests.
     rst: Number of GL0 read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - Write:
     plain: Number of GL0 write requests.
     rst: Number of GL0 write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Request Stall Rate:
     plain: Percentage of VMW-busy cycles the GL0 cache cannot accept a new request.
     rst: Percentage of VMW-busy cycles the GL0 cache cannot accept a new request.
@@ -1281,15 +1281,15 @@ Cache Requests:
   Total GL0 Sectors:
     plain: Total cache sectors involved in GL0 requests.
     rst: Total cache sectors involved in GL0 requests.
-    unit: Count per Normalization Unit
+    unit: Count
   GL0 Read Sectors:
     plain: Number of GL0 cache sectors read.
     rst: Number of GL0 cache sectors read.
-    unit: Count per Normalization Unit
+    unit: Count
   GL0 Write Sectors:
     plain: Number of GL0 cache sectors written.
     rst: Number of GL0 cache sectors written.
-    unit: Count per Normalization Unit
+    unit: Count
 Cache Lookup:
   Cache Lookup Hit Rate:
     plain: Percentage of GL0 cache requests that hit in the cache.
@@ -1417,7 +1417,7 @@ Set-Slot Dynamics:
   GL0-GL1 Read Requests:
     plain: Number of GL0-GL1 read requests.
     rst: Number of GL0-GL1 read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0-GL1 Read Bandwidth:
     plain: The number of bytes per second of read requests from the GL0 cache to the GL1 cache.
     rst: The number of bytes per second of read requests from the GL0 cache to the GL1 cache.
@@ -1425,7 +1425,7 @@ Set-Slot Dynamics:
   GL0-GL1 Write Requests:
     plain: Number of GL0-GL1 write requests.
     rst: Number of GL0-GL1 write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0-GL1 Write Bandwidth:
     plain: The number of bytes per second of write requests from the GL0 cache to the GL1 cache.
     rst: The number of bytes per second of write requests from the GL0 cache to the GL1 cache.
@@ -1433,23 +1433,23 @@ Set-Slot Dynamics:
   GL0-GL1 Atomic Requests - With Return:
     plain: Number of returning GL0-GL1 atomic requests.
     rst: Number of returning GL0-GL1 atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0-GL1 Atomic Requests - Without Return:
     plain: Number of non-returning GL0-GL1 atomic requests.
     rst: Number of non-returning GL0-GL1 atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0-GL1 Cluster Request:
     plain: Number of GL0-GL1 cluster-scoped read requests.
     rst: Number of GL0-GL1 cluster-scoped read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0-GL1 Prefetch Request - CU Scope:
     plain: Number of CU-scoped GL0-GL1 prefetch requests.
     rst: Number of CU-scoped GL0-GL1 prefetch requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL0-GL1 Prefetch Request - GL2 Scope:
     plain: Number of GL2-scoped GL0-GL1 prefetch requests.
     rst: Number of GL2-scoped GL0-GL1 prefetch requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
 'GL0-GL1 Interface: Latency':
   GL0-GL1 Read Latency:
     plain: Average GL0-GL1 read latency.
@@ -1480,7 +1480,7 @@ GL0-UTCL0 Interface:
   UTCL0 Requests:
     plain: Total address translation requests sent to UTCL0.
     rst: Total address translation requests sent to UTCL0.
-    unit: Requests per Normalization Unit
+    unit: Requests
   UTCL0 Thrash Stall Rate:
     plain: Percentage of VMW-busy cycles the UTCL0 TLB is thrashing.
     rst: Percentage of VMW-busy cycles the UTCL0 TLB is thrashing.
@@ -1489,31 +1489,31 @@ UTCL0-UTCL1 Interface:
   UTCL0-UTCL1 Requests:
     plain: Number of UTCL0 TLB misses forwarded to UTCL1.
     rst: Number of UTCL0 TLB misses forwarded to UTCL1.
-    unit: Requests per Normalization Unit
+    unit: Requests
   UTCL0-UTCL1 Requests - Internal Retry:
     plain: Number of UTCL0-UTCL1 translation requests retried internally.
     rst: Number of UTCL0-UTCL1 translation requests retried internally.
-    unit: Requests per Normalization Unit
+    unit: Requests
   UTCL0-UTCL1 Returns:
     plain: Number of translation results returned from UTCL1 to UTCL0.
     rst: Number of translation results returned from UTCL1 to UTCL0.
-    unit: Count per Normalization Unit
+    unit: Count
   UTCL0-UTCL1 Returns - Permission Fault:
     plain: Number of UTCL1 returns with a page permission fault.
     rst: Number of UTCL1 returns with a page permission fault.
-    unit: Count per Normalization Unit
+    unit: Count
   UTCL0-UTCL1 Returns - XNACK Retry:
     plain: Number of UTCL1 returns requiring an XNACK retry.
     rst: Number of UTCL1 returns requiring an XNACK retry.
-    unit: Count per Normalization Unit
+    unit: Count
   UTCL0-UTCL1 Returns - Partial Resident Fault:
     plain: Number of UTCL1 returns for partially-resident address spaces.
     rst: Number of UTCL1 returns for partially-resident address spaces.
-    unit: Count per Normalization Unit
+    unit: Count
   UTCL0-UTCL1 Returns - No Retry Fault:
     plain: Number of UTCL1 returns with a non-retriable fault.
     rst: Number of UTCL1 returns with a non-retriable fault.
-    unit: Count per Normalization Unit
+    unit: Count
   UTCL1 Request Latency:
     plain: Average UTCL0-to-UTCL1 translation latency.
     rst: Average UTCL0-to-UTCL1 translation latency.
@@ -1596,7 +1596,7 @@ GL1A Processing:
   GL1A Requests:
     plain: Total requests arbitrated by GL1 Arbiter.
     rst: Total requests arbitrated by GL1 Arbiter.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1A Request Latency:
     plain: ''
     rst: ''
@@ -1618,23 +1618,23 @@ GL1C Request:
   GL1C Requests:
     plain: Total requests processed by GL1.
     rst: Total requests processed by GL1.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1 Read Requests:
     plain: Number of GL1 read requests.
     rst: Number of GL1 read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1 Write Requests:
     plain: Number of GL1 write requests.
     rst: Number of GL1 write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C Requests - Atomic with Return:
     plain: Number of returning GL1 atomic requests.
     rst: Number of returning GL1 atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C Requests - Atomic Without Return:
     plain: Number of non-returning GL1 atomic requests.
     rst: Number of non-returning GL1 atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
 GL1C Request Bandwidth:
   GL1C Request Bandwidth - Read:
     plain: The number of bytes per second of read requests to the GL1 cache.
@@ -1652,11 +1652,11 @@ GL1C Multicast:
   GL1C Multicast Request - 128B:
     plain: Number of 128-byte multicast requests processed by GL1 Cache.
     rst: Number of 128-byte multicast requests processed by GL1 Cache.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C Multicast Request - 256B:
     plain: Number of 256-byte multicast requests processed by GL1 Cache.
     rst: Number of 256-byte multicast requests processed by GL1 Cache.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C Request Bandwidth - Multicast:
     plain: The number of bytes per second of multicast requests to the GL1 cache.
     rst: The number of bytes per second of multicast requests to the GL1 cache.
@@ -1685,43 +1685,43 @@ GL1C-GLARB Interface:
   GL1C-GLARB Read Requests:
     plain: Number of GL1 to Graphics Level Arbiter read requests.
     rst: Number of GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Read Requests - 32B:
     plain: Number of 32-byte GL1 to Graphics Level Arbiter read requests.
     rst: Number of 32-byte GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Read Requests - 64B:
     plain: Number of 64-byte GL1 to Graphics Level Arbiter read requests.
     rst: Number of 64-byte GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1-GL2 Read Requests (128B):
     plain: Number of 128-byte GL1 to Graphics Level Arbiter read requests.
     rst: Number of 128-byte GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Read Requests - 256B:
     plain: Number of 256-byte GL1 to Graphics Level Arbiter read requests.
     rst: Number of 256-byte GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Write Requests:
     plain: Number of GL1C to Graphics Level Arbiter write requests.
     rst: Number of GL1C to Graphics Level Arbiter write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Write Requests - 32B:
     plain: Number of 32-byte GL1 to Graphics Level Arbiter write requests.
     rst: Number of 32-byte GL1 to Graphics Level Arbiter write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Write Requests - 64B:
     plain: Number of 64-byte GL1 to Graphics Level Arbiter write requests.
     rst: Number of 64-byte GL1 to Graphics Level Arbiter write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Write Requests - 128B:
     plain: Number of 128-byte GL1 to Graphics Level Arbiter write requests.
     rst: Number of 128-byte GL1 to Graphics Level Arbiter write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Write Requests - 256B:
     plain: Number of 256-byte GL1 to Graphics Level Arbiter write requests.
     rst: Number of 256-byte GL1 to Graphics Level Arbiter write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL1C-GLARB Read Latency:
     plain: ''
     rst: ''
@@ -1741,7 +1741,7 @@ GL1C-GLARB Interface:
   GL1C-GLARB Write ACKs:
     plain: Number of write acknowledgments received from Graphics Level Arbiter by GL1.
     rst: Number of write acknowledgments received from Graphics Level Arbiter by GL1.
-    unit: Count per Normalization Unit
+    unit: Count
 GLARBA Processing:
   GLARBA Utilization:
     plain: Percentage of cycles the Graphics Level Arbiter is processing requests.
@@ -1758,7 +1758,7 @@ GLARBA Processing:
   GLARBA Requests:
     plain: Total requests arbitrated by Graphics Level Arbiter.
     rst: Total requests arbitrated by Graphics Level Arbiter.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GLARBA Request Latency:
     plain: ''
     rst: ''
@@ -1780,23 +1780,23 @@ GLARBC Request:
   GLARBC Requests:
     plain: Total requests forwarded by Graphics Level Arbiter to GL2.
     rst: Total requests forwarded by Graphics Level Arbiter to GL2.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GLARBC Requests - Read:
     plain: Number of Graphics Level Arbiter read requests.
     rst: Number of Graphics Level Arbiter read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GLARBC Requests - Write:
     plain: Number of Graphics Level Arbiter write requests.
     rst: Number of Graphics Level Arbiter write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GLARBC Requests - Atomic with Return:
     plain: Number of returning Graphics Level Arbiter atomic requests.
     rst: Number of returning Graphics Level Arbiter atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GLARBC Requests - Atomic Without Return:
     plain: Number of non-returning Graphics Level Arbiter atomic requests.
     rst: Number of non-returning Graphics Level Arbiter atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
 GLARBC Request Bandwidth:
   GLARBC Request Bandwidth - Read:
     plain: The number of bytes per second of read requests from the Graphics Level Arbiter to the GL2 cache.
@@ -1809,7 +1809,7 @@ GLARBC Request Bandwidth:
   GLARBC-Client Write ACKs:
     plain: Number of write acknowledgments returned from Graphics Level Arbiter to GL1 clients.
     rst: Number of write acknowledgments returned from Graphics Level Arbiter to GL1 clients.
-    unit: Count per Normalization Unit
+    unit: Count
 GLARBC-GL2 Interface:
   GLARBC-GL2 Read Latency:
     plain: Average Graphics Level Arbiter to GL2 read latency.
@@ -1822,7 +1822,7 @@ GLARBC-GL2 Interface:
   GLARBC-GL2 Write ACKs:
     plain: Number of write acknowledgments received from GL2 by Graphics Level Arbiter.
     rst: Number of write acknowledgments received from GL2 by Graphics Level Arbiter.
-    unit: Count per Normalization Unit
+    unit: Count
 GL2A Processing:
   Utilization:
     plain: Percentage of cycles the GL2 Arbiter is distributing requests across GL2 Cache partitions.
@@ -1831,19 +1831,19 @@ GL2A Processing:
   GL2A-GL2C0 Request:
     plain: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 0.
     rst: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 0.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL2A-GL2C1 Request:
     plain: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 1.
     rst: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 1.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL2A-GL2C2 Request:
     plain: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 2.
     rst: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 2.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL2A-GL2C3 Request:
     plain: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 3.
     rst: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 3.
-    unit: Requests per Normalization Unit
+    unit: Requests
   GL2A-GL2C0 Request Stall Rate:
     plain: Percentage of GL2 Arbiter busy cycles when it's stalled forwarding to GL2 Cache partition 0.
     rst: Percentage of GL2 Arbiter busy cycles when it's stalled forwarding to GL2 Cache partition 0.
@@ -2172,55 +2172,55 @@ CHC Requests:
   Total Requests:
     plain: Total Central Hub Buffer requests.
     rst: Total Central Hub Buffer requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - Read:
     plain: Number of Central Hub Buffer read requests.
     rst: Number of Central Hub Buffer read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - 32B Read:
     plain: Number of 32-byte Central Hub Buffer read requests.
     rst: Number of 32-byte Central Hub Buffer read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - 64B Read:
     plain: Number of 64-byte Central Hub Buffer read requests.
     rst: Number of 64-byte Central Hub Buffer read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - 128B Read:
     plain: Number of 128-byte Central Hub Buffer read requests.
     rst: Number of 128-byte Central Hub Buffer read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - 256B Read:
     plain: Number of 256-byte Central Hub Buffer read requests.
     rst: Number of 256-byte Central Hub Buffer read requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - Write:
     plain: Number of Central Hub Buffer write requests.
     rst: Number of Central Hub Buffer write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - 32B Write:
     plain: Number of 32-byte Central Hub Buffer write requests.
     rst: Number of 32-byte Central Hub Buffer write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - 64B Write:
     plain: Number of 64-byte Central Hub Buffer write requests.
     rst: Number of 64-byte Central Hub Buffer write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - 128B Write:
     plain: Number of 128-byte Central Hub Buffer write requests.
     rst: Number of 128-byte Central Hub Buffer write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - 256B Write:
     plain: Number of 256-byte Central Hub Buffer write requests.
     rst: Number of 256-byte Central Hub Buffer write requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - Atomic with Return:
     plain: Number of returning Central Hub Buffer atomic requests.
     rst: Number of returning Central Hub Buffer atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Requests - Atomic without Return:
     plain: Number of non-returning Central Hub Buffer atomic requests.
     rst: Number of non-returning Central Hub Buffer atomic requests.
-    unit: Requests per Normalization Unit
+    unit: Requests
 CHC Bandwidth and Latency:
   CHC Bandwidth - Read:
     plain: The number of bytes per second read through the Central Hub Buffer.
@@ -2246,11 +2246,11 @@ UTCL1 Metrics:
   Total Requests from UTCL0:
     plain: Total address translation requests received by UTCL1 from UTCL0.
     rst: Total address translation requests received by UTCL1 from UTCL0.
-    unit: Requests per Normalization Unit
+    unit: Requests
   Total Returns to UTCL0:
     plain: Total translation results returned from UTCL1 to UTCL0.
     rst: Total translation results returned from UTCL1 to UTCL0.
-    unit: Count per Normalization Unit
+    unit: Count
   UTCL1 Lookup Hit Rate:
     plain: Percentage of UTCL1 TLB requests that hit.
     rst: Percentage of UTCL1 TLB requests that hit.
@@ -2258,11 +2258,11 @@ UTCL1 Metrics:
   UTCL1-UTCL2 Requests:
     plain: Number of UTCL1 TLB misses forwarded to UTCL2.
     rst: Number of UTCL1 TLB misses forwarded to UTCL2.
-    unit: Requests per Normalization Unit
+    unit: Requests
   UTCL1-UTCL2 Returns:
     plain: Number of translation results returned from UTCL2 to UTCL1.
     rst: Number of translation results returned from UTCL2 to UTCL1.
-    unit: Count per Normalization Unit
+    unit: Count
   UTCL1-UTCL2 Request Latency:
     plain: Average UTCL1-to-UTCL2 translation latency.
     rst: Average UTCL1-to-UTCL2 translation latency.

@@ -4,9 +4,8 @@
 
 """Pre-commit hook: validate membw tree spec metric names.
 
-Checks:
-  1. Every metric referenced in the tree spec exists in the membw tables of the views.
-  2. No tree-referenced metric formula contains $denom.
+Checks that every metric referenced in the tree spec exists in the membw tables of
+the views.
 """
 
 import sys
@@ -79,15 +78,6 @@ def validate() -> list[str]:
             errors.append(
                 f"[{arch}] tree spec references metric not in the views: {metric!r}"
             )
-
-        # Tree metrics must use hardware cycle denominators, not $denom
-        for metric in sorted(tree_keys & frozenset(view_metrics)):
-            formula = view_metrics[metric]
-            if "$denom" in formula:
-                errors.append(
-                    f"[{arch}] tree metric {metric!r} uses $denom "
-                    f"in its formula -- must use hardware cycle denominators"
-                )
 
         for gid, template in tree_spec.guidance_templates.items():
             for match in _METRIC_THRESHOLD_RE.finditer(template):

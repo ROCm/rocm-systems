@@ -22,6 +22,7 @@ from rocprof_compute_soc.metric_library.loader import (
     default_metric_library_dir,
 )
 from rocprof_compute_soc.metric_views.loader import (
+    BUILT_IN_VIEWS,
     iter_view_metrics,
     load_views,
 )
@@ -451,9 +452,12 @@ def test_detect_counters_reads_only_metric_expressions(
 @pytest.mark.parametrize("gpu_arch", CONFIG_ARCHS)
 def test_panel_counters_add_up_to_full_profile(gpu_arch: str) -> None:
     """On the shipped views, the counters of each panel (-b <panel>) add up to
-    the default profile, and with panel 30 to --membw-analysis."""
+    the default profile, and with panel 30 to --membw-analysis. Top Stats and
+    System Info show no metrics, so they are left out."""
     counters_by_file: dict[str, set[str]] = {}
     for panel_id in load_views(gpu_arch):
+        if panel_id in BUILT_IN_VIEWS:
+            continue
         soc = offline_soc(gpu_arch, [str(panel_id // 100)], membw_analysis=True)
         counters_by_file[f"{panel_id:04d}"], _ = soc.detect_counters()
     membw_file = str(MEMBW_ANALYSIS_PANEL_ID)
@@ -623,3 +627,34 @@ def test_roofline_runs_for_a_roofline_selection_but_never_with_set(
     common.use_toy_views(monkeypatch)
     soc = offline_soc("gfx942", filter_blocks, False, set_selected)
     assert soc.roofline_selected() is selected
+
+
+@pytest.mark.parametrize(
+    "uses_sdk_definitions",
+    [
+        pytest.param(False, id="local_definitions"),
+        pytest.param(True, id="sdk_definitions"),
+    ],
+)
+def test_supported_counters_write_local_definitions_unless_sdk_ones_are_used(
+    monkeypatch, tmp_path: Path, uses_sdk_definitions: bool
+) -> None:
+    soc = _make_soc(PERFMON_CONFIG)
+    create_local_definitions = MagicMock(return_value=str(tmp_path / "definitions"))
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: uses_sdk_definitions,
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.create_temp_rocprofiler_metrics_path",
+        create_local_definitions,
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.rocprofv3_avail_interface.get_counters",
+        lambda _sdk_tool_path: {
+            "agent": [SimpleNamespace(name="SQ_WAVES", block="SQ")]
+        },
+    )
+
+    assert soc.get_rocprof_supported_counters() == {"SQ_WAVES"}
+    assert create_local_definitions.called is not uses_sdk_definitions
