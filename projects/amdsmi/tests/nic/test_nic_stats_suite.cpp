@@ -1262,6 +1262,12 @@ static void test_interface_port_info_reports_driver_not_loaded_when_every_port_i
   auto info = std::make_unique<smi_nic_port_info_t>();
   check("port info reports DRIVER_NOT_LOADED when no port has a driver",
         smi_get_nic_port_info(ctx, kFakeNicBdf, info.get()) == SMI_NIC_STATUS_DRIVER_NOT_LOADED);
+  // amdsmi_get_nic_port_info() returns these ports with AMDSMI_STATUS_SUCCESS, so they are filled.
+  check("with every port unbound, port info keeps the port in its slot", info->num_ports == 1);
+  check("with every port unbound, info index 0 is ethA",
+        std::string(info->ports[0].netdev) == "ethA");
+  check("with every port unbound, the port reports N/A link state",
+        std::string(info->ports[0].link_state) == "N/A");
   smi_nic_destroy_context(ctx);
 }
 

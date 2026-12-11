@@ -10460,6 +10460,9 @@ amdsmi_status_t amdsmi_get_nic_numa_info(amdsmi_processor_handle processor_handl
  *
  *  @platform{host} @platform{gpu_bm_linux}
  *
+ *  @details Reads the port state on every call, over the ports found at ::amdsmi_init(). A port
+ *  whose driver is unbound is still reported, as @p info describes, with ::AMDSMI_STATUS_SUCCESS.
+ *
  *  @param[in] processor_handle NIC for which to query
  *
  *  @param[out] info reference to the nic port info struct.
@@ -10504,7 +10507,10 @@ amdsmi_status_t amdsmi_get_nic_port_ifindex(amdsmi_processor_handle processor_ha
  *  @details A NIC whose RDMA driver is absent (for example, ionic_rdma blacklisted)
  *  is still enumerated: this call returns ::AMDSMI_STATUS_SUCCESS with a zeroed
  *  struct. Check @p info->num_rdma_dev rather than the return value to tell
- *  whether any RDMA device was reported.
+ *  whether any RDMA device was reported. The state is read on every call, over the RDMA devices
+ *  found at ::amdsmi_init(): a device whose RDMA driver is unbound after that is left out (with
+ *  none left, the struct is zeroed), and a device that appears later is not reported. The MTUs
+ *  are probed on the first call and not refreshed.
  *
  *  @param[in] processor_handle NIC for which to query
  *
@@ -10534,9 +10540,9 @@ amdsmi_status_t amdsmi_get_nic_rdma_dev_info(amdsmi_processor_handle processor_h
  *  is not supported.
  *
  *  @param[in] processor_handle NIC for which to query
- *  @param[in] rdma_port_index index of the RDMA port to query, counted from 0 across the
- *    NIC's RDMA devices in the order of ::amdsmi_nic_rdma_devices_info_t (each device's
- *    ports in turn)
+ *  @param[in] rdma_port_index index of the RDMA port to query, counted from 0 across the RDMA
+ *    devices ::amdsmi_get_nic_rdma_dev_info() returns at the time of the call, in its order
+ *    (each device's ports in turn)
  *  @param[in,out] num_stats pointer to the number of statistics
  *    - Input: maximum number of statistics that stats array can hold; ignored if stats is NULL
  *    - Output: number of statistics available

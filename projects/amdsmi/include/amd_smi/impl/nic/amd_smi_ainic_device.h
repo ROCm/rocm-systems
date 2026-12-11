@@ -45,18 +45,16 @@ class AMDSmiAINICDevice : public AMDSmiProcessor {
   const amdsmi_nic_driver_info_t& driver() const { return ai_nic_info_.driver; }
   const amdsmi_nic_numa_info_t& numa() const { return ai_nic_info_.numa; }
   const amdsmi_nic_port_info_t& port() const { return ai_nic_info_.port; }
-  // The RDMA MTU is probed on first use (the probe forks per port); every read that returns an
-  // MTU goes through get_rdma_dev() or amd_query_nic_info(), which copy under the fill's lock.
-  void get_rdma_dev(amdsmi_nic_rdma_devices_info_t& rdma_dev) const;
-  // For readers that only need which RDMA devices and ports exist, not their MTU.
-  const amdsmi_nic_rdma_devices_info_t& rdma_dev_without_mtu() const {
-    return ai_nic_info_.rdma_dev;
-  }
+  // The RDMA MTU is probed on first use (the probe forks per port) and read under the fill's
+  // lock. read_rdma_dev() reads the RDMA info now and sets that MTU on it, matching by device
+  // name and port number.
+  amdsmi_status_t read_rdma_dev(amdsmi_nic_rdma_devices_info_t& rdma_dev) const;
   uint8_t nic_type() const { return ai_nic_info_.type; }
   uint32_t capability() const { return ai_nic_info_.capability; }
   uint64_t bdf() const { return ai_nic_info_.bus.bdf.as_uint; }
 
  private:
+  void copy_rdma_mtu(amdsmi_nic_rdma_devices_info_t& rdma_dev) const;
   void fill_rdma_mtu_once_locked() const;
 
   // Mutable: only the RDMA MTU fields change after construction, under m_rdma_mtu_mutex.

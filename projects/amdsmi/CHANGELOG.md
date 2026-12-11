@@ -175,6 +175,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed AI NIC port and RDMA state never updating after initialization**.  
+  - Port and RDMA queries for an AI NIC returned the state read at initialization, so a long-running program never saw a link or RDMA port go down or come back. They now read the current state on every call.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
