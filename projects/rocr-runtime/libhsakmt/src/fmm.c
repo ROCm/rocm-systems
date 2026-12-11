@@ -240,6 +240,13 @@ enum svm_aperture_type {
 	SVM_APERTURE_NUM
 };
 
+/* How paged host memory is backed when a userptr BO is not used */
+enum svm_paged_mem_mode {
+	SVM_PAGED_MEM_OFF = 0,  /* never SVM, fall through to GTT */
+	SVM_PAGED_MEM_ON,       /* always SVM */
+	SVM_PAGED_MEM_AUTO      /* SVM only where KFD refuses userptr */
+};
+
 /* The main structure for dGPU Shared Virtual Memory Management */
 typedef struct {
 	/* Two apertures can have different MTypes (for coherency) */
@@ -253,7 +260,7 @@ typedef struct {
 
 	/* whether to use userptr for paged memory */
 	bool userptr_for_paged_mem;
-	bool svm_for_paged_mem;
+	enum svm_paged_mem_mode svm_for_paged_mem;
 
 	/* whether to check userptrs on registration */
 	bool check_userptr;
@@ -429,7 +436,7 @@ int hsakmt_kfdcontext_init_fmm_context(HsaKFDContext *ctx)
 	ctx->fmm_context->svm.dgpu_aperture = NULL;
 	ctx->fmm_context->svm.dgpu_alt_aperture = NULL;
 	ctx->fmm_context->svm.userptr_for_paged_mem = false;
-	ctx->fmm_context->svm.svm_for_paged_mem = true;
+	ctx->fmm_context->svm.svm_for_paged_mem = SVM_PAGED_MEM_AUTO;
 	ctx->fmm_context->svm.check_userptr = false;
 	ctx->fmm_context->svm.reserve_svm = false;
 	ctx->fmm_context->svm.disable_cache = false;
@@ -3137,15 +3144,22 @@ static void *fmm_allocate_host_gpu(HsaKFDContext *ctx,
 	 * userptr BO invalidates its PTEs instead of preempting the queues,
 	 * which the mmu-notifier path cannot do for a stalled wave.
 	 */
-	bool use_userptr = fmm_ctx->svm.userptr_for_paged_mem &&
-			   !fmm_ctx->gpu_mem[gpu_mem_id].stall_on_retry_fault;
+	bool userptr_refused = fmm_ctx->gpu_mem[gpu_mem_id].stall_on_retry_fault;
+	bool use_userptr = fmm_ctx->svm.userptr_for_paged_mem && !userptr_refused;
+
+	/* SVM backs paged memory where userptr is unused. Under AUTO that is
+	 * only where KFD refused it, since reusing a released SVM VA corrupts
+	 * the GPU's mappings (see hsakmt_fmm_init_process_apertures).
+	 */
+	bool use_svm = ctx->hsakmt_is_svm_api_supported &&
+		       (fmm_ctx->svm.svm_for_paged_mem == SVM_PAGED_MEM_ON ||
+			(fmm_ctx->svm.svm_for_paged_mem == SVM_PAGED_MEM_AUTO &&
+			 userptr_refused));
 
 	/* Paged memory is allocated as a userptr mapping, non-paged
 	 * memory is allocated from KFD
 	 */
-	if (!mflags.ui32.NonPaged &&
-	    (use_userptr ||
-	     (fmm_ctx->svm.svm_for_paged_mem && ctx->hsakmt_is_svm_api_supported))) {
+	if (!mflags.ui32.NonPaged && (use_userptr || use_svm)) {
 		int advice = MADV_NORMAL;
 
 		/* set madvise flags to HUGEPAGE always for 2MB pages */
@@ -3974,11 +3988,26 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 	pagedUserptr = getenv("HSA_USERPTR_FOR_PAGED_MEM");
 	fmm_ctx->svm.userptr_for_paged_mem = (!pagedUserptr || strcmp(pagedUserptr, "0"));
 
-	/* Back paged memory with SVM when userptr is off. GTT is capped well
-	 * below system memory, so keep it for NonPaged allocations only.
+	/* Back paged memory with SVM when userptr is not used. GTT is capped
+	 * well below system memory, so SVM is the better backing where userptr
+	 * is unavailable - but reusing a released SVM VA currently leaves the
+	 * GPU on the page mappings of the previous allocation, so host-to-device
+	 * copies out of a re-taken buffer deliver bytes the CPU never wrote
+	 * there, with no error and nothing logged (issue #16457).
+	 *
+	 * Unset therefore means AUTO: take SVM only on a node where KFD refuses
+	 * userptr and GTT is the sole alternative, and fall through to GTT where
+	 * userptr was merely turned off by hand, as it did before 10.2. Set to a
+	 * non-0 value for SVM everywhere userptr is unused, or to 0 for GTT
+	 * everywhere. AUTO can go away once KFD rebuilds an svm_range's GPU
+	 * mappings when the VA it covers is unmapped and mapped again.
 	 */
 	pagedSvm = getenv("HSA_SVM_FOR_PAGED_MEM");
-	fmm_ctx->svm.svm_for_paged_mem = (!pagedSvm || strcmp(pagedSvm, "0"));
+	if (!pagedSvm)
+		fmm_ctx->svm.svm_for_paged_mem = SVM_PAGED_MEM_AUTO;
+	else
+		fmm_ctx->svm.svm_for_paged_mem = strcmp(pagedSvm, "0") ?
+			SVM_PAGED_MEM_ON : SVM_PAGED_MEM_OFF;
 
 	if (hsakmt_use_model || !ctx->hsakmt_is_primary_ctx)
 		fmm_ctx->svm.userptr_for_paged_mem = false;
