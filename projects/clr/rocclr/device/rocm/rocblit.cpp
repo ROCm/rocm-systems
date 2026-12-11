@@ -894,7 +894,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   // Not when SDMA cannot decrement atomically (ROCr then stores value - 1, computed at submit), nor
   // when the command is profiled: the ops of a chunk would write the same start and end timestamps.
   constexpr size_t kSharedSignalChunk = 1024;
-  const bool shareSignals = DEBUG_CLR_BATCH_SHARED_SIGNAL && dev().SdmaSharedSignalSupported() &&
+  const bool shareSignals = DEBUG_CLR_BATCH_SHARED_SIGNAL && dev().info().pcie_atomics64_ &&
                             gpu().timestamp() == nullptr;
 
   // Assigns the completion signals of the ops (one per op, or one per chunk when sharing) and submits
