@@ -978,6 +978,65 @@ TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
 }
 
 
+// Every window registered with regMrSym is pushed on the head of cComm->rmaMrHead, and write-only GET finds the window
+// it serves from by walking that list (IbCastRmaFindMr). Deregistration must unlink exactly its own entry, from the
+// head, the middle or the tail, and leave the others reachable.
+TEST_F(NetIbCastGinMicrotest, RegMrSym_DeregMrSym_MaintainTheWindowListThatFindMrWalks) {
+  cComm_.allGather = MrAllGather;
+  // Two pages apart, so the MR cache cannot fold one window into another's registration.
+  alignas(4096) static char windows[3][2 * 4096];
+  void* h[3] = {};
+  for (int i = 0; i < 3; i++) {
+    ASSERT_EQ(IbCastRmaIbProxy.regMrSym(&cComm_, windows[i], sizeof(windows[i]), NCCL_PTR_HOST, 0, &h[i]),
+              ncclSuccess);
+  }
+  auto addr = [&](int i, size_t off) { return (uint64_t)(uintptr_t)windows[i] + off; };
+  auto next = [&](int i) { return static_cast<struct IbCastRmaProxyMrHandle*>(h[i])->next; };
+
+  // Newest first: c -> b -> a.
+  EXPECT_EQ(cComm_.rmaMrHead, h[2]);
+  EXPECT_EQ(next(2), h[1]);
+  EXPECT_EQ(next(1), h[0]);
+  EXPECT_EQ(next(0), nullptr);
+  for (int i = 0; i < 3; i++) EXPECT_EQ(IbCastRmaFindMr(&cComm_, addr(i, 16), 8), h[i]) << i;
+
+  // The middle entry: the head now points past it, and the other two are still found.
+  ASSERT_EQ(IbCastRmaIbProxy.deregMrSym(&cComm_, h[1]), ncclSuccess);
+  EXPECT_EQ(cComm_.rmaMrHead, h[2]);
+  EXPECT_EQ(next(2), h[0]);
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, addr(1, 16), 8), nullptr);
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, addr(0, 16), 8), h[0]);
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, addr(2, 16), 8), h[2]);
+
+  // The head.
+  ASSERT_EQ(IbCastRmaIbProxy.deregMrSym(&cComm_, h[2]), ncclSuccess);
+  EXPECT_EQ(cComm_.rmaMrHead, h[0]);
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, addr(2, 16), 8), nullptr);
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, addr(0, 16), 8), h[0]);
+
+  // The last one: the list is empty.
+  ASSERT_EQ(IbCastRmaIbProxy.deregMrSym(&cComm_, h[0]), ncclSuccess);
+  EXPECT_EQ(cComm_.rmaMrHead, nullptr);
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, addr(0, 16), 8), nullptr);
+}
+
+// A window covers a range only if the whole range lies inside it.
+TEST_F(NetIbCastGinMicrotest, FindMr_OnlyAWindowThatCoversTheWholeRangeMatches) {
+  cComm_.allGather = MrAllGather;
+  alignas(4096) static char window[2 * 4096];
+  void* h = nullptr;
+  ASSERT_EQ(IbCastRmaIbProxy.regMrSym(&cComm_, window, sizeof(window), NCCL_PTR_HOST, 0, &h), ncclSuccess);
+  const uint64_t base = (uint64_t)(uintptr_t)window;
+  const uint64_t end = base + sizeof(window);
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, base, sizeof(window)), h);  // exactly the window
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, end - 64, 64), h);          // ends exactly at its end
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, end - 63, 64), nullptr);    // one byte past the end
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, base - 1, 64), nullptr);    // starts one byte below
+  EXPECT_EQ(IbCastRmaFindMr(&cComm_, end, 8), nullptr);          // starts at the end
+  EXPECT_EQ(IbCastRmaFindMr(nullptr, base, 8), nullptr);         // no comm
+  ASSERT_EQ(IbCastRmaIbProxy.deregMrSym(&cComm_, h), ncclSuccess);
+}
+
 class NetIbCastGinDataMicrotest : public NetIbCastGinMicrotest {
  protected:
   void SetUp() override {
@@ -1571,10 +1630,13 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IGet_PostsWriteWithImmNotRead) {
 // ROCM-35349: the NIC rejects RDMA READ in write-only mode, so iflush posts no work request. The request carries no
 // events and completes on its first test. (dst_ is a host window here, so the GPU touch is not taken.)
 TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_PostsNoReadAndCompletesOnTheFirstTest) {
+  ScopedHook gpuCopy(g_hipMemcpyAsync,
+                     [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipSuccess; });
   void* request = nullptr;
   ASSERT_EQ(IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &request), ncclSuccess);
   ASSERT_NE(request, nullptr);
   EXPECT_TRUE(posted_.empty());
+  EXPECT_EQ(gpuCopy.calls, 0);  // a host window has no GPU touch
   auto* req = static_cast<struct ncclIbRequest*>(request);
   EXPECT_EQ(req->type, NCCL_NET_IB_REQ_FLUSH);
   EXPECT_EQ(req->events[0], 0);
@@ -1586,12 +1648,127 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_PostsNoReadAndCompletesOnTheFirstT
   EXPECT_TRUE(posted_.empty());
 }
 
+// On a GPU window the flush is a one-byte device-to-host copy of the first byte of the local window on the
+// private stream, waited for before the request is handed back. (It does not order earlier inbound writes; see the
+// comment on IbCastRmaFlushReadGpu.) Dropping the touch, copying a different range, or not waiting would fail here.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_CopiesTheFirstByteOfTheLocalWindowAndWaitsForIt) {
+  dst_.type = NCCL_PTR_CUDA;
+  struct Copy {
+    void* dst;
+    const void* src;
+    size_t bytes;
+    hipMemcpyKind kind;
+    hipStream_t stream;
+  };
+  std::vector<Copy> copies;
+  std::vector<hipStream_t> syncs;
+  // The private stream is created on first use, once per thread and device.
+  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
+    *s = reinterpret_cast<hipStream_t>(0x7e57);
+    return hipSuccess;
+  });
+  ScopedHook copy(g_hipMemcpyAsync, [&](void* d, const void* s, size_t n, hipMemcpyKind k, hipStream_t st) {
+    copies.push_back({d, s, n, k, st});
+    EXPECT_TRUE(syncs.empty()) << "the wait must follow the copy";
+    return hipSuccess;
+  });
+  ScopedHook sync(g_hipStreamSynchronize, [&](hipStream_t st) {
+    syncs.push_back(st);
+    return hipSuccess;
+  });
+  void* request = nullptr;
+  ASSERT_EQ(IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &request), ncclSuccess);
+  ASSERT_NE(request, nullptr);
+  ASSERT_EQ(copies.size(), 1u);
+  EXPECT_EQ(copies[0].src, reinterpret_cast<const void*>(dst_.base_vas[proxyCtx_[0].rank]));  // our own entry
+  EXPECT_EQ(copies[0].bytes, 1u);
+  EXPECT_EQ(copies[0].kind, hipMemcpyDeviceToHost);
+  EXPECT_NE(copies[0].dst, nullptr);
+  EXPECT_NE(copies[0].stream, nullptr);
+  ASSERT_EQ(syncs.size(), 1u);
+  EXPECT_EQ(syncs[0], copies[0].stream);
+  EXPECT_TRUE(posted_.empty());  // no work request either
+  auto* req = static_cast<struct ncclIbRequest*>(request);
+  EXPECT_EQ(req->type, NCCL_NET_IB_REQ_FLUSH);
+  EXPECT_EQ(req->events[0], 0);
+}
+
 TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlot_AddsOnTheHostCell) {
+  // Put this slot at the end of a credit batch, with the credit target set, so the same pass also publishes the head.
+  constexpr uint64_t kBatchEnd = IBCAST_GIN_READPOS_BATCH;
+  constexpr uint64_t kReadPosAddr = 0xA000;
   uint64_t cell = 10;
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[(kBatchEnd - 1) % IBCAST_GIN_MAILBOX_DEPTH].op = IBCAST_GIN_OP_ATOMIC;
+  rx[(kBatchEnd - 1) % IBCAST_GIN_MAILBOX_DEPTH].cellAddr = (uint64_t)(uintptr_t)&cell;
+  rx[(kBatchEnd - 1) % IBCAST_GIN_MAILBOX_DEPTH].addend = 3;
+  struct ibv_mr readPosMr {};
+  readPosMr.lkey = 0x91;
+  peers_[1].rxMailbox = rx;
+  peers_[1].readPos = kBatchEnd - 1;
+  peers_[1].lastPublished = 0;
+  peers_[1].readPosMr = &readPosMr;
+  peers_[1].peerReadPosAddr = kReadPosAddr;
+  peers_[1].peerReadPosRkey = 0x82;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++) return 0;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  EXPECT_EQ(cell, 13u);
+  EXPECT_EQ(peers_[1].readPos, kBatchEnd);
+  // The consumed slot's receive entry is posted back to the RQ, exactly once.
+  EXPECT_EQ(postRecv_.calls, 1);
+  // And the batch it completed is acknowledged with one write of the head into the producer's remoteReadPos.
+  ASSERT_EQ(posted_.size(), 1u);
+  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE);
+  EXPECT_EQ(Posted(0).wr.rdma.remote_addr, kReadPosAddr);
+  EXPECT_EQ(Posted(0).wr.rdma.rkey, 0x82u);
+  EXPECT_EQ(postedSges_[0].addr, (uint64_t)(uintptr_t)&peers_[1].readPos);
+  EXPECT_EQ(postedSges_[0].lkey, 0x91u);
+  EXPECT_EQ(peers_[1].lastPublished, kBatchEnd);
+}
+
+// A signal into GPU memory is applied by the progress thread as a read-modify-write on the private stream: copy the cell
+// out, wait, add, copy it back, wait. The wait between the read and the write is what keeps the add from using a stale
+// value.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlotOnACudaCell_ReadsAddsAndWritesBackOnThePrivateStream) {
+  uint64_t cell = 10;  // stands in for device memory: the fake copies are host copies
+  std::vector<std::string> order;
+  hipStream_t copyStream[2] = {nullptr, nullptr};
+  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
+    *s = reinterpret_cast<hipStream_t>(0x7e57);
+    return hipSuccess;
+  });
+  ScopedHook copy(g_hipMemcpyAsync, [&](void* d, const void* s, size_t n, hipMemcpyKind k, hipStream_t st) {
+    EXPECT_EQ(n, sizeof(uint64_t));
+    if (k == hipMemcpyDeviceToHost) {
+      EXPECT_EQ(s, &cell);
+      copyStream[0] = st;
+      order.push_back("read");
+    } else {
+      EXPECT_EQ(k, hipMemcpyHostToDevice);
+      EXPECT_EQ(d, &cell);
+      copyStream[1] = st;
+      order.push_back("write");
+    }
+    memcpy(d, s, n);
+    return hipSuccess;
+  });
+  ScopedHook sync(g_hipStreamSynchronize, [&](hipStream_t) {
+    order.push_back("wait");
+    return hipSuccess;
+  });
   IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
   rx[0].op = IBCAST_GIN_OP_ATOMIC;
   rx[0].cellAddr = (uint64_t)(uintptr_t)&cell;
   rx[0].addend = 3;
+  rx[0].isCuda = 1;
   peers_[1].rxMailbox = rx;
   ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
     if (pollCalls_++) return 0;
@@ -1604,7 +1781,49 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlot_AddsOnTheHostCell) {
   });
   ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
   EXPECT_EQ(cell, 13u);
+  EXPECT_EQ(order, (std::vector<std::string>{"read", "wait", "write", "wait"}));
+  EXPECT_NE(copyStream[0], nullptr);
+  EXPECT_EQ(copyStream[0], copyStream[1]);  // one stream for the whole update
   EXPECT_EQ(peers_[1].readPos, 1u);
+}
+
+// Once a request's one signaled work request completes on the send CQ, test() reports it done and releases it. Before
+// that it reports not done and keeps the request, and it never reports done twice.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Test_PutSignalCompletesOnItsSendCqeAndIsReportedDoneOnce) {
+  for (size_t size : {size_t(0), size_t(128)}) {
+    SCOPED_TRACE(::testing::Message() << "size=" << size);
+    void* request = nullptr;
+    ASSERT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, &src_, size, 0, &dst_, 1, 8, &sig_, 5,
+                                           NCCL_NET_SIGNAL_OP_ADD, size != 0, 0, &request),
+              ncclSuccess);
+    auto* req = static_cast<struct ncclIbRequest*>(request);
+    ASSERT_EQ(req->events[0], 1);  // the unsignaled data write adds none; the IMM write is the one signaled WR
+    const uint64_t wrId = req - send_->base.reqs;
+    bool deliver = false;
+    int polls = 0;
+    // A pass polls the recv CQ and then the send CQ of the peer on the same fake CQ: the send completion is the second.
+    ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+      if (!deliver || polls++ % 2 == 0) return 0;
+      deliver = false;
+      memset(wc, 0, sizeof(*wc));
+      wc->status = IBV_WC_SUCCESS;
+      wc->opcode = IBV_WC_RDMA_WRITE;
+      wc->wr_id = wrId;
+      return 1;
+    });
+    int done = -1;
+    ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, request, &done), ncclSuccess);
+    EXPECT_EQ(done, 0);
+    EXPECT_EQ(req->events[0], 1);
+    EXPECT_NE(req->type, NCCL_NET_IB_REQ_UNUSED);
+
+    deliver = true;
+    ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, request, &done), ncclSuccess);
+    EXPECT_EQ(done, 1);
+    EXPECT_EQ(req->events[0], 0);
+    EXPECT_EQ(req->type, NCCL_NET_IB_REQ_UNUSED);  // released
+    posted_.clear();
+  }
 }
 
 // Which operation a slot holds is decided by slot->op alone. Whatever the NIC puts in imm_data, including a value that
@@ -1761,6 +1980,108 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Test_GetCompletesOnGetDataSlotNotTheReque
   ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, request, &done), ncclSuccess);
   EXPECT_EQ(done, 1);
   EXPECT_EQ(req->type, NCCL_NET_IB_REQ_UNUSED);
+}
+
+// The target serves a GET only from a registered window that covers the whole requested range. A range that sticks out
+// of the window by one byte, on either side, or lies past it, is refused with nothing posted and the slot left
+// unconsumed; the last byte of the window is still served.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_GetSlot_ServesOnlyRangesInsideARegisteredWindow) {
+  const uint64_t winBase = 0x20, winEnd = 0x20 + 0x20000;
+  struct Case {
+    uint64_t src;
+    uint64_t size;
+    bool served;
+    const char* what;
+  };
+  const Case cases[] = {
+      {winEnd - 64, 64, true, "ends exactly at the end of the window"},
+      {winBase, 64, true, "starts exactly at the start of the window"},
+      {winEnd - 63, 64, false, "ends one byte past the window"},
+      {winBase - 1, 64, false, "starts one byte below the window"},
+      {winEnd, 8, false, "starts at the end of the window"},
+      {winEnd + 0x1000, 8, false, "lies well past the window"},
+  };
+  for (const Case& tc : cases) {
+    SCOPED_TRACE(tc.what);
+    IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+    rx[0].op = IBCAST_GIN_OP_GET;
+    rx[0].srcAddr = tc.src;
+    rx[0].dstAddr = 0xABC0;
+    rx[0].size = tc.size;
+    rx[0].dstRkey = 0x99;
+    peers_[1].rxMailbox = rx;
+    peers_[1].readPos = peers_[1].lastPublished = peers_[1].writePos = peers_[1].remoteReadPos = 0;
+    peers_[1].pendingGetData = 0;
+    posted_.clear();
+    pollCalls_ = 0;
+    ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+      if (pollCalls_++) return 0;
+      memset(wc, 0, sizeof(*wc));
+      wc->status = IBV_WC_SUCCESS;
+      wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+      wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+      wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+      return 1;
+    });
+    ncclResult_t res = ncclSuccess;
+    std::string log = CaptureLog([&] { res = IbCastRmaIbProxy.rmaProgress(proxyCtx_); });
+    if (tc.served) {
+      EXPECT_EQ(res, ncclSuccess) << log;
+      EXPECT_EQ(posted_.size(), 2u);  // the data write and the GET_DATA slot
+      EXPECT_EQ(peers_[1].readPos, 1u);
+    } else {
+      EXPECT_EQ(res, ncclInvalidUsage);
+      EXPECT_TRUE(LogHas(log, "no local MR covering")) << log;
+      EXPECT_TRUE(posted_.empty());
+      EXPECT_EQ(peers_[1].pendingGetData, 0u);
+      EXPECT_EQ(peers_[1].readPos, 0u);
+    }
+  }
+}
+
+// Two gets in flight to one peer. Each GET_DATA slot that arrives completes the oldest get still outstanding, so the
+// completions follow the order the gets were issued in.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_TwoGetsInFlight_EachGetDataSlotCompletesTheOldestFirst) {
+  void *r1 = nullptr, *r2 = nullptr;
+  ASSERT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 4, &dst_, 32, 12, &src_, 1, 0, &r1), ncclSuccess);
+  ASSERT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 8, &dst_, 32, 16, &src_, 1, 0, &r2), ncclSuccess);
+  auto* req1 = static_cast<struct ncclIbRequest*>(r1);
+  auto* req2 = static_cast<struct ncclIbRequest*>(r2);
+  ASSERT_NE(req1, req2);
+  ASSERT_EQ(peers_[1].getFifoCount, 2);
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = rx[1].op = IBCAST_GIN_OP_GET_DATA;
+  peers_[1].rxMailbox = rx;
+  int inbox = 0;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++ || inbox == 0) return 0;
+    inbox--;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  auto pass = [&] {
+    pollCalls_ = 0;
+    EXPECT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  };
+  inbox = 1;
+  pass();
+  EXPECT_EQ(req1->events[0], 0);  // the first get, not the latest
+  EXPECT_EQ(req2->events[0], 1);
+  EXPECT_EQ(peers_[1].getFifoCount, 1);
+  inbox = 1;
+  pass();
+  EXPECT_EQ(req2->events[0], 0);
+  EXPECT_EQ(peers_[1].getFifoCount, 0);
+  EXPECT_EQ(peers_[1].outstandingGetData, 0u);
+  int done = -1;
+  ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, r1, &done), ncclSuccess);
+  EXPECT_EQ(done, 1);
+  ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, r2, &done), ncclSuccess);
+  EXPECT_EQ(done, 1);
 }
 
 // Credit return. peers_[1] is both ends of the ring to peer 1 here: the outbound ring (writePos, remoteReadPos) and the
@@ -2090,6 +2411,240 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_BindsProgressAndSta
   EXPECT_TRUE(sawWriteOnly);
   EXPECT_EQ(IbCastRmaIbProxy.rmaProgress, IbCastRmaIbProxyProgress);
   EXPECT_NE(static_cast<struct IbCastRmaIbProxyCtx*>(ctx)->peers, nullptr);
+}
+
+// What the mailbox exchange sent and what it "received" from each peer, one entry per allToAll call (one per context).
+struct A2AExchange {
+  int calls = 0;
+  std::vector<std::vector<IbCastGinWriteOnlyXchg>> sent;
+};
+A2AExchange g_a2a;
+
+// What the peer p of context c says about the ring it exposes to us: unique per (context, peer) in every field.
+IbCastGinWriteOnlyXchg FakePeerXchg(int c, int p) {
+  IbCastGinWriteOnlyXchg x {};
+  x.mailboxAddr = 0x100000 * (c + 1) + 0x1000 * (p + 1);
+  x.readPosAddr = 0x900000 * (c + 1) + 0x1000 * (p + 1);
+  x.mailboxRkey = 0x1000 * (c + 1) + 0x10 * (p + 1);
+  x.readPosRkey = 0x2000 * (c + 1) + 0x10 * (p + 1);
+  return x;
+}
+
+ncclResult_t FakeAllToAll(struct CastIbGinCollComm* cComm, void* src, void* recv, size_t len) {
+  EXPECT_EQ(len, sizeof(IbCastGinWriteOnlyXchg));
+  auto* mine = static_cast<IbCastGinWriteOnlyXchg*>(src);
+  g_a2a.sent.emplace_back(mine, mine + cComm->nranks);
+  const int c = g_a2a.calls++;
+  for (int p = 0; p < cComm->nranks; p++) static_cast<IbCastGinWriteOnlyXchg*>(recv)[p] = FakePeerXchg(c, p);
+  return ncclSuccess;
+}
+
+// Each context exposes its own mailbox and credit cell to each peer; what the peer says back is recorded for that same
+// (context, peer) and used for the writes toward it. An identity exchange could not tell the entries apart.
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_ExchangesPerPeerPerContextAndRecordsWhatEachPeerSent) {
+  params_.Set("RCCL_IB_CAST_WRITE_ONLY", 1);
+  g_a2a = A2AExchange{};
+  cComm_.allGather = HandleAllGather;
+  cComm_.allToAll = FakeAllToAll;
+  cComm_.ib.pd = &pd_;
+  char ring[4 * sizeof(int)];
+  base_ = ring;
+  void* ctx = nullptr;
+  ASSERT_EQ(Create(2, kAllPeers, &ctx), ncclSuccess);
+  auto* gc = static_cast<struct IbCastRmaIbProxyCtx*>(ctx);
+  ASSERT_EQ(g_a2a.calls, 2);
+  ASSERT_EQ(g_a2a.sent.size(), 2u);
+  int checked = 0;
+  for (int c = 0; c < 2; c++) {
+    ASSERT_NE(gc[c].peers, nullptr);
+    ASSERT_EQ(g_a2a.sent[c].size(), 4u);
+    for (int p = 0; p < 4; p++) {
+      SCOPED_TRACE(::testing::Message() << "context " << c << " peer " << p);
+      const IbCastGinPeerCtrl& peer = gc[c].peers[p];
+      if (gc[c].fullSendComm[p] == nullptr || gc[c].fullRecvComm[p] == nullptr) continue;
+      checked++;
+      ASSERT_NE(peer.rxMailbox, nullptr);
+      ASSERT_NE(peer.rxMr, nullptr);
+      ASSERT_NE(peer.remoteReadPosMr, nullptr);
+      // What we sent: this context's own ring and credit cell for this peer, with the rkeys of their registrations.
+      const IbCastGinWriteOnlyXchg& m = g_a2a.sent[c][p];
+      EXPECT_EQ(m.mailboxAddr, (uint64_t)(uintptr_t)peer.rxMailbox);
+      EXPECT_EQ(m.mailboxRkey, peer.rxMr->rkey);
+      EXPECT_EQ(m.readPosAddr, (uint64_t)(uintptr_t)&peer.remoteReadPos);
+      EXPECT_EQ(m.readPosRkey, peer.remoteReadPosMr->rkey);
+      // What we recorded: exactly what this peer sent in this context.
+      const IbCastGinWriteOnlyXchg t = FakePeerXchg(c, p);
+      EXPECT_EQ(peer.peerMailboxAddr, t.mailboxAddr);
+      EXPECT_EQ(peer.peerMailboxRkey, t.mailboxRkey);
+      EXPECT_EQ(peer.peerReadPosAddr, t.readPosAddr);
+      EXPECT_EQ(peer.peerReadPosRkey, t.readPosRkey);
+      // Nothing is shared between contexts or between peers.
+      if (c == 1) EXPECT_NE(m.mailboxAddr, g_a2a.sent[0][p].mailboxAddr);
+      for (int q = 0; q < p; q++) EXPECT_NE(m.mailboxAddr, g_a2a.sent[c][q].mailboxAddr);
+    }
+  }
+  EXPECT_GE(checked, 2 * 2);
+}
+
+// RCCL_IB_CAST_WRITE_ONLY=-1 (auto): the mode is chosen from what the probe found on the devices of the merged device.
+TEST_F(NetIbCastGinContextMicrotest, LocalWriteOnly_AutoMode_FollowsTheProbeResultsOfTheMergedDevice) {
+  // A second physical device behind the same merged device, to check that every device is looked at.
+  IbCastNDevs = 2;
+  IbCastMergedDevs[0].vProps.ndevs = 2;
+  IbCastMergedDevs[0].vProps.devs[0] = 0;
+  IbCastMergedDevs[0].vProps.devs[1] = 1;
+  IbCastDevs[1].rdmaReadSupported = IbCastDevs[1].atomicSupported = 1;
+  auto set = [&](int read0, int atomic0, int read1, int atomic1) {
+    IbCastDevs[0].rdmaReadSupported = read0;
+    IbCastDevs[0].atomicSupported = atomic0;
+    IbCastDevs[1].rdmaReadSupported = read1;
+    IbCastDevs[1].atomicSupported = atomic1;
+  };
+  params_.Set("RCCL_IB_CAST_WRITE_ONLY", -1);
+  set(1, 1, 1, 1);
+  EXPECT_FALSE(IbCastRmaLocalWriteOnly(0)) << "everything is supported";
+  set(0, 1, 1, 1);
+  EXPECT_TRUE(IbCastRmaLocalWriteOnly(0)) << "device 0 cannot READ";
+  set(1, 0, 1, 1);
+  EXPECT_TRUE(IbCastRmaLocalWriteOnly(0)) << "device 0 has no atomics";
+  set(1, 1, 0, 1);
+  EXPECT_TRUE(IbCastRmaLocalWriteOnly(0)) << "the second device cannot READ";
+  set(1, 1, 1, 0);
+  EXPECT_TRUE(IbCastRmaLocalWriteOnly(0)) << "the second device has no atomics";
+  set(-1, -1, -1, -1);
+  EXPECT_FALSE(IbCastRmaLocalWriteOnly(0)) << "unprobed is not a failed probe";
+  set(0, 0, 0, 0);
+  EXPECT_FALSE(IbCastRmaLocalWriteOnly(-1)) << "no such merged device";
+  EXPECT_FALSE(IbCastRmaLocalWriteOnly(IbCastNMergedDevs)) << "no such merged device";
+  // The explicit settings win over the probe in both directions.
+  params_.Set("RCCL_IB_CAST_WRITE_ONLY", 0);
+  EXPECT_FALSE(IbCastRmaLocalWriteOnly(0));
+  params_.Set("RCCL_IB_CAST_WRITE_ONLY", 1);
+  set(1, 1, 1, 1);
+  EXPECT_TRUE(IbCastRmaLocalWriteOnly(0));
+  IbCastNDevs = 1;
+}
+
+// Through CreateContext: in auto mode a device that failed the READ probe makes the context write-only, the handle
+// says so, and a device that passed both probes leaves it on the native path.
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_AutoMode_StampsTheHandleFromTheProbeResults) {
+  params_.Set("RCCL_IB_CAST_WRITE_ONLY", -1);
+  cComm_.allGather = HandleAllGather;
+  cComm_.allToAll = FakeAllToAll;
+  cComm_.ib.pd = &pd_;
+  char ring[4 * sizeof(int)];
+  base_ = ring;
+  for (int readSupported : {0, 1}) {
+    SCOPED_TRACE(::testing::Message() << "rdmaReadSupported=" << readSupported);
+    IbCastRmaBindNative();
+    IbCastDevs[0].rdmaReadSupported = readSupported;
+    connectPeers_.clear();
+    acceptPeers_.clear();
+    bool stamped = false;
+    ScopedHook connect(g_ibCastConnectImpl,
+                       [&](void*, int, void* handle, void** sendComm, ncclNetDeviceHandle_t**, int) {
+                         stamped = ((struct ncclIbHandle*)handle)->isRmaWriteOnly;
+                         *sendComm = peerSends_[connectPeers_.size()].get();
+                         connectPeers_.push_back(0);
+                         return ncclSuccess;
+                       });
+    void* ctx = nullptr;
+    ASSERT_EQ(Create(1, kAllPeers, &ctx), ncclSuccess);
+    auto* gc = static_cast<struct IbCastRmaIbProxyCtx*>(ctx);
+    EXPECT_EQ(stamped, readSupported == 0);
+    EXPECT_EQ(gc[0].peers != nullptr, readSupported == 0);
+    EXPECT_EQ(IbCastRmaIbProxy.rmaProgress != nullptr, readSupported == 0);
+    // Fresh stubs for the next round.
+    peerSends_.clear();
+    peerRecvs_.clear();
+    for (int i = 0; i < 16; i++) {
+      peerSends_.emplace_back();
+      peerRecvs_.emplace_back();
+    }
+  }
+  IbCastDevs[0].rdmaReadSupported = 1;
+}
+
+// The four registrations of every peer's control ring are released with the context, and nothing else is.
+TEST_F(NetIbCastGinContextMicrotest, DestroyContext_WriteOnly_DeregistersEveryRegistrationSetupMade) {
+  params_.Set("RCCL_IB_CAST_WRITE_ONLY", 1);
+  cComm_.allGather = HandleAllGather;
+  cComm_.allToAll = FakeAllToAll;
+  cComm_.ib.pd = &pd_;
+  char ring[4 * sizeof(int)];
+  base_ = ring;
+  std::vector<struct ibv_mr*> issued, released;
+  ScopedHook reg(g_ibvRegMr, [&](struct ibv_mr** ret, struct ibv_pd*, void*, size_t, int) {
+    *ret = NewMr();
+    issued.push_back(*ret);
+    return ncclSuccess;
+  });
+  void* ctx = nullptr;
+  ASSERT_EQ(Create(1, kAllPeers, &ctx), ncclSuccess);
+  // What setup registered: rx, tx, readPos and remoteReadPos of every connected peer. (Create also registers the
+  // barrier ring of the collective comm, which is not the context's to release.)
+  auto* gc = static_cast<struct IbCastRmaIbProxyCtx*>(ctx);
+  std::vector<struct ibv_mr*> expected;
+  int connected = 0;
+  for (int p = 0; p < gc[0].nranks; p++) {
+    if (gc[0].fullSendComm[p] == nullptr || gc[0].fullRecvComm[p] == nullptr) continue;
+    connected++;
+    const IbCastGinPeerCtrl& peer = gc[0].peers[p];
+    for (struct ibv_mr* mr : {peer.rxMr, peer.txMr, peer.readPosMr, peer.remoteReadPosMr}) {
+      ASSERT_NE(mr, nullptr);
+      expected.push_back(mr);
+      EXPECT_NE(std::find(issued.begin(), issued.end(), mr), issued.end());
+    }
+  }
+  ASSERT_GE(connected, 2);
+  ScopedHook dereg(g_ibvDeregMr, [&](struct ibv_mr* mr) {
+    released.push_back(mr);
+    return ncclSuccess;
+  });
+  ScopedHook closeRecv(g_ibCastCloseRecv, [](void*) { return ncclSuccess; });
+  ScopedHook closeSend(g_ibCastCloseSend, [](void*) { return ncclSuccess; });
+  ASSERT_EQ(IbCastRmaIbProxy.destroyContext(ctx), ncclSuccess);
+  auto sorted = [](std::vector<struct ibv_mr*> v) {
+    std::sort(v.begin(), v.end());
+    return v;
+  };
+  EXPECT_EQ(sorted(released), sorted(expected));
+  EXPECT_EQ(gc[0].peers, nullptr);
+  EXPECT_FALSE(gc[0].writeOnly);
+}
+
+// Setup fails part-way: every registration that did succeed is released, and the ones that did not are not.
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMidway_ReleasesTheOnesThatSucceeded) {
+  params_.Set("RCCL_IB_CAST_WRITE_ONLY", 1);
+  cComm_.allGather = HandleAllGather;
+  cComm_.allToAll = FakeAllToAll;
+  cComm_.ib.pd = &pd_;
+  char ring[4 * sizeof(int)];
+  base_ = ring;
+  // Registration #7 is the third one (readPos) of the second connected peer: six succeed before it.
+  constexpr int kFailAt = 7;
+  int regs = 0;
+  std::vector<struct ibv_mr*> issued, released;
+  ScopedHook reg(g_ibvRegMr, [&](struct ibv_mr** ret, struct ibv_pd*, void*, size_t, int) {
+    if (++regs == kFailAt) return ncclSystemError;
+    *ret = NewMr();
+    issued.push_back(*ret);
+    return ncclSuccess;
+  });
+  ScopedHook dereg(g_ibvDeregMr, [&](struct ibv_mr* mr) {
+    released.push_back(mr);
+    return ncclSuccess;
+  });
+  void* ctx = reinterpret_cast<void*>(0x1);
+  EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);
+  EXPECT_EQ(ctx, nullptr);
+  EXPECT_EQ(regs, kFailAt);  // setup stopped at the failure
+  ASSERT_EQ(issued.size(), 6u);
+  auto sorted = [](std::vector<struct ibv_mr*> v) {
+    std::sort(v.begin(), v.end());
+    return v;
+  };
+  EXPECT_EQ(sorted(released), sorted(issued));
 }
 
 }  // namespace

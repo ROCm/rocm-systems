@@ -5,12 +5,15 @@
  ************************************************************************/
 
 // Host-only microtests for src/transport/net_ib_cast/capability.cc (NET_IB_CAST_CAPABILITY_CC_PATH):
-// the UD and RDMA READ probes the resiliency features depend on, over fake verbs.
+// the UD, RDMA READ and FETCH_ADD probes the resiliency features and the write-only GIN mode depend on, over fake
+// verbs.
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "../../../common/LogCapture.hpp"
 #include "net-ib-cast-test-common.h"
@@ -78,10 +81,21 @@ class NetIbCastCapabilityMicrotest : public ::testing::Test {
         *ret = Stops(Fail::CreateCq) ? nullptr : &cq_;
         return Stops(Fail::CreateCq) ? ncclSystemError : ncclSuccess;
       }};
+  // The access mask each probe registers its buffer with. A fixture that runs one probe pins that probe's mask in
+  // expectedRegAccess_, so a READ probe that registers for ATOMIC (or the reverse) fails. 0 means both probes run
+  // and either mask is accepted for any single call; regAccesses_ then shows that each probe registered its own.
+  static constexpr int kReadRegAccess = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ;
+  static constexpr int kAtomicRegAccess = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_ATOMIC;
+  int expectedRegAccess_ = 0;
+  std::vector<int> regAccesses_;
   HookOf<decltype(g_ibvRegMr)> regMr_{g_ibvRegMr, [this](struct ibv_mr** ret, struct ibv_pd*, void* addr, size_t,
                                                          int access) {
-                                        EXPECT_TRUE(access == (IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ) ||
-                                                    access == (IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_ATOMIC));
+                                        regAccesses_.push_back(access);
+                                        if (expectedRegAccess_ != 0) {
+                                          EXPECT_EQ(access, expectedRegAccess_);
+                                        } else {
+                                          EXPECT_TRUE(access == kReadRegAccess || access == kAtomicRegAccess);
+                                        }
                                         mr_.addr = addr;
                                         mr_.lkey = 0x11;
                                         mr_.rkey = 0x22;
@@ -143,7 +157,14 @@ TEST_F(NetIbCastCapabilityMicrotest, ProbeDevices_NoResiliencyFeature_ProbesRead
   EXPECT_EQ(dev_->udSupported, -1);
   EXPECT_NE(dev_->rdmaReadSupported, -1);
   EXPECT_NE(dev_->atomicSupported, -1);
-  EXPECT_GE(allocPd_.calls, 2);
+  // READ and FETCH_ADD allocate one PD each: a probe that ran twice would pass a >= 2 check.
+  EXPECT_EQ(allocPd_.calls, 2);
+  // Each probe registers its own buffer with its own mask, once.
+  std::vector<int> masks = regAccesses_;
+  std::sort(masks.begin(), masks.end());
+  std::vector<int> want = {kReadRegAccess, kAtomicRegAccess};
+  std::sort(want.begin(), want.end());
+  EXPECT_EQ(masks, want);
 }
 
 
@@ -223,6 +244,7 @@ class NetIbCastCapabilityReadMicrotest : public NetIbCastCapabilityMicrotest {
     params_.Set("IB_RESILIENCY_PORT_FAILOVER", 1);
     // Skip the FETCH_ADD probe so this fixture only drives the READ path.
     dev_->atomicSupported = 1;
+    expectedRegAccess_ = kReadRegAccess;
   }
   // The loopback READ: copies the source word into the destination, as the NIC would.
   HookOf<decltype(g_fakePostSend)> postSend_{g_fakePostSend, [this](struct ibv_qp* qp, struct ibv_send_wr* wr,
@@ -362,6 +384,7 @@ class NetIbCastCapabilityAtomicMicrotest : public NetIbCastCapabilityMicrotest {
     NetIbCastCapabilityMicrotest::SetUp();
     // Skip the READ probe so this fixture only drives FETCH_ADD.
     dev_->rdmaReadSupported = 1;
+    expectedRegAccess_ = kAtomicRegAccess;
   }
   HookOf<decltype(g_fakePostSend)> postSend_{g_fakePostSend, [this](struct ibv_qp* qp, struct ibv_send_wr* wr,
                                                                     struct ibv_send_wr**) {
@@ -419,6 +442,54 @@ TEST_F(NetIbCastCapabilityAtomicMicrotest, ProbeAtomic_SuccessWithoutTheAdd_IsUn
   ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess);
   EXPECT_EQ(dev_->atomicSupported, 0);
 }
+
+TEST_F(NetIbCastCapabilityAtomicMicrotest, ProbeAtomic_PollFails_IsUnsupportedAndReleasesEverything) {
+  pollResult_ = -1;
+  ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess);
+  EXPECT_EQ(dev_->atomicSupported, 0);
+  EXPECT_EQ(pollCq_.calls, 1);
+  EXPECT_EQ(destroyedQps_, 1);
+  EXPECT_EQ(deregs_, 1);
+  EXPECT_EQ(destroyedCqs_, 1);
+  EXPECT_EQ(deallocs_, 1);
+}
+
+TEST_F(NetIbCastCapabilityAtomicMicrotest, ProbeAtomic_NeverCompletes_GivesUpAfterTheTimeout) {
+  pollResult_ = 0;
+  const uint64_t start = clockNano();
+  ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess);
+  EXPECT_GE(clockNano() - start, NCCL_IB_CAP_RDMA_READ_PROBE_TIMEOUT_NS);
+  EXPECT_EQ(dev_->atomicSupported, 0);
+  EXPECT_GT(pollCq_.calls, 1);
+  // The QP goes before the buffer the NIC may still be adding into, then the rest.
+  EXPECT_EQ(destroyedQps_, 1);
+  EXPECT_EQ(deregs_, 1);
+  EXPECT_EQ(destroyedCqs_, 1);
+  EXPECT_EQ(deallocs_, 1);
+}
+
+class NetIbCastCapabilityAtomicFailMicrotest : public NetIbCastCapabilityAtomicMicrotest,
+                                               public ::testing::WithParamInterface<Fail> {};
+
+// Same step sequence as the READ probe, so the same release rules: whatever was acquired before the failing step is
+// released, and nothing is posted or polled.
+TEST_P(NetIbCastCapabilityAtomicFailMicrotest, ProbeAtomic_AnySetupStepFails_IsUnsupportedAndReleases) {
+  fail_ = GetParam();
+  ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess);
+  EXPECT_EQ(dev_->atomicSupported, 0);
+  EXPECT_EQ(pollCq_.calls, 0);
+  EXPECT_EQ(deallocs_, fail_ == Fail::AllocPd ? 0 : 1);
+  EXPECT_EQ(destroyedCqs_, fail_ == Fail::AllocPd || fail_ == Fail::CreateCq ? 0 : 1);
+  EXPECT_EQ(deregs_, fail_ == Fail::AllocPd || fail_ == Fail::CreateCq || fail_ == Fail::RegMr ? 0 : 1);
+  const bool qpMade = fail_ != Fail::AllocPd && fail_ != Fail::CreateCq && fail_ != Fail::RegMr &&
+                      fail_ != Fail::CreateQp && fail_ != Fail::NoQp;
+  EXPECT_EQ(destroyedQps_, qpMade ? 1 : 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(NetIbCastCapability, NetIbCastCapabilityAtomicFailMicrotest,
+                         ::testing::Values(Fail::AllocPd, Fail::CreateCq, Fail::RegMr, Fail::CreateQp, Fail::NoQp,
+                                           Fail::GidIndex, Fail::QueryGid, Fail::Init, Fail::Rtr, Fail::Rts,
+                                           Fail::PostSend));
 
 TEST_F(NetIbCastCapabilityReadMicrotest, ProbeDevices_AlreadyProbed_IsNotProbedAgain) {
   dev_->rdmaReadSupported = 0;

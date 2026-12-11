@@ -4600,22 +4600,22 @@
         {
           "name": "GIN_WriteOnly_IPutBasic",
           "description": "Write-only: iput RDMA write completes and data matches",
-          "test_filter": "*GinMPITest.IPutBasic*"
+          "test_filter": "*RmaMPITest.IPutBasic*"
         },
         {
           "name": "GIN_WriteOnly_IGetBasic",
           "description": "Write-only: iget emulated via WRITE_WITH_IMM reverse-write returns correct data",
-          "test_filter": "*GinMPITest.IGetBasic*"
+          "test_filter": "*RmaMPITest.IGetBasic*"
         },
         {
           "name": "GIN_WriteOnly_IPutSignal",
           "description": "Write-only: put-with-signal (atomic inc/add emulated with IMM + CPU apply) completes with correct signal count",
-          "test_filter": "*GinMPITest.IPutSignalInc*:*GinMPITest.IPutSignalAdd*"
+          "test_filter": "*RmaMPITest.IPutSignalInc*:*RmaMPITest.IPutSignalAdd*"
         },
         {
           "name": "GIN_WriteOnly_MultipleInflight",
           "description": "Write-only: multiple outstanding iput/iget complete without corruption",
-          "test_filter": "*GinMPITest.MultipleInflightIPuts*:*GinMPITest.MultipleInflightIGets*"
+          "test_filter": "*RmaMPITest.MultipleInflightIPuts*:*RmaMPITest.MultipleInflightIGets*"
         },
         {
           "name": "GIN_WriteOnly_GetFlush_Visibility",
@@ -4657,17 +4657,17 @@
         {
           "name": "GIN_NativePinned_IPutBasic",
           "description": "Native: iput RDMA write completes and data matches",
-          "test_filter": "*GinMPITest.IPutBasic*"
+          "test_filter": "*RmaMPITest.IPutBasic*"
         },
         {
           "name": "GIN_NativePinned_IGetBasic",
           "description": "Native: iget RDMA read returns correct data",
-          "test_filter": "*GinMPITest.IGetBasic*"
+          "test_filter": "*RmaMPITest.IGetBasic*"
         },
         {
           "name": "GIN_NativePinned_IPutSignal",
           "description": "Native: put-with-signal (RDMA atomic) completes with correct signal count",
-          "test_filter": "*GinMPITest.IPutSignalInc*:*GinMPITest.IPutSignalAdd*"
+          "test_filter": "*RmaMPITest.IPutSignalInc*:*RmaMPITest.IPutSignalAdd*"
         },
         {
           "name": "GIN_NativePinned_GetFlush_Visibility",

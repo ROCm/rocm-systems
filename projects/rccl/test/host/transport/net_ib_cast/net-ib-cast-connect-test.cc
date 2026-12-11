@@ -1950,9 +1950,13 @@ TEST_F(NetIbCastConnectHandshakeMicrotest, Rma_UsesOneQpAndAFlushQp) {
   h.isRMA = true;
   ncclIbSendComm* s = nullptr;
   ncclIbRecvComm* r = nullptr;
+  const int recvsBefore = verbs_.postRecvs;
   ASSERT_EQ(Handshake(&h, lc, &s, &r), ncclSuccess);
   EXPECT_EQ(s->base.nqps, 1);
   EXPECT_EQ(r->base.nqps, 1);
+  // Only write-only RMA consumes receive queue entries (WRITE_WITH_IMM); a native RMA comm must not prepost any.
+  EXPECT_FALSE(r->prepostReceiveWorkRequests);
+  EXPECT_EQ(verbs_.postRecvs, recvsBefore);
   EXPECT_FALSE(s->useCtsOffload);
   EXPECT_EQ(r->flushEnabled, 1);
   EXPECT_NE(r->devs[0].gpuFlush.qp.qp, nullptr);
