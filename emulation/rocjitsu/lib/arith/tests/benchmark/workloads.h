@@ -14,10 +14,10 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
-#include <memory>
-
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -106,44 +106,30 @@ util::FailureOr<double> measure(Call call, Operands &r, uint64_t flags, double m
 // Return the cached host-supported CPU levels for benchmark registration.
 const std::vector<uint64_t> &cpu_levels();
 
-// Register supported CPU/semantics combinations and finite/one-NaN variants for an instruction.
+using Probe = std::function<int(Operands &, uint64_t)>;
+using Sample = std::function<util::FailureOr<double>(Operands &, uint64_t, double, uint64_t &)>;
+
+// Share row construction across instructions. Only the probe and timing loop depend on Call.
+void register_workload(std::vector<Benchmark> &cases, const char *category, const char *instruction,
+                       OperandLayout layout, const char *variant, const Probe &call,
+                       const Sample &sample);
+
 template <typename Call>
 void add(std::vector<Benchmark> &cases, const char *category, const char *instruction, Call call,
          OperandLayout layout = OperandLayout::Default, const char *variant = "") {
-  for (bool one_nan_lane : {false, true}) {
-    auto operands = std::make_shared<Operands>(instruction, one_nan_lane, layout);
-    if (one_nan_lane && !operands->floating_point) {
-      break;
-    }
-    const uint64_t modes[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                              RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
-    const char *names[] = {"loose", "bit_exact_strict", "bit_exact_strict_with_fp_status"};
-    for (int mode = 0; mode < 3; ++mode) {
-      for (uint64_t cpu : cpu_levels()) {
-        Benchmark row;
-        row.non_finite_inputs = one_nan_lane ? "one NaN lane" : "";
-        row.category = category;
-        row.instruction = instruction;
-        row.wave = operands->wave;
-        if (*variant) {
-          row.variants.push_back(variant);
-        }
-        if (operands->accumulator_registers != 0) {
-          row.variants.push_back("accumulator reset");
-        }
-        row.semantics = names[mode];
-        row.cpu = rj_cpu_name(cpu);
-        uint64_t flags = modes[mode] | cpu;
-        operands->reset();
-        row.api_status = operands->valid ? call(*operands, flags) : RJ_ARITH_ERROR_INVALID_FLAGS;
-        if (row.api_status == RJ_ARITH_SUCCESS) {
-          row.sample = [operands, flags, call, iterations = uint64_t(0)](double min_ms) mutable {
-            return measure(call, *operands, flags, min_ms, iterations);
-          };
-        }
-        cases.push_back(std::move(row));
-      }
-    }
+  if constexpr (std::is_empty_v<Call> && std::is_trivially_default_constructible_v<Call>) {
+    // Function pointers let std::function reuse the same wrappers for all captureless lambdas.
+    register_workload(
+        cases, category, instruction, layout, variant,
+        +[](Operands &r, uint64_t flags) { return Call{}(r, flags); },
+        +[](Operands &r, uint64_t flags, double ms, uint64_t &iterations) {
+          return measure(Call{}, r, flags, ms, iterations);
+        });
+  } else {
+    register_workload(cases, category, instruction, layout, variant, call,
+                      [call](Operands &r, uint64_t flags, double ms, uint64_t &iterations) {
+                        return measure(call, r, flags, ms, iterations);
+                      });
   }
 }
 
