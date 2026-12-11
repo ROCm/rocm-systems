@@ -58,6 +58,7 @@ ENV VIRTUAL_ENV=/rocm-venv \
     ROCPROFILER_COMPUTE_VENV=/opt/rocprofiler-compute-venv \
     BENCHMARK_RESULTS=/results \
     HF_HOME=/models \
+    TRITON_CACHE_DIR=/root/.cache/triton \
     AITER_USE_SYSTEM_TRITON=1 \
     SGLANG_USE_AITER=1
 
