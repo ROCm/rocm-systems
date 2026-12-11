@@ -98,6 +98,11 @@ _FakeTemperatureType = enum.Enum(
         "BASEBOARD_OAM_4_5_6_7_3V3_VR",
         "BASEBOARD_IBC_HSC",
         "BASEBOARD_IBC",
+        "BASEBOARD_AMC_THERMAL_FPGA_DX",
+        "BASEBOARD_AMC_THERMAL_SENSOR_1",
+        "BASEBOARD_AMC_THERMAL_SENSOR_2",
+        "BASEBOARD_AMC_THERMAL_SENSOR_3",
+        "BASEBOARD_AMC_THERMAL_SENSOR_4",
     ],
 )
 

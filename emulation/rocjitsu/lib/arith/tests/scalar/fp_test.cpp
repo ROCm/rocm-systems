@@ -614,7 +614,7 @@ const rocjitsu::arith::test::ScalarCapture s_add_f32_captures[] = {
 };
 
 TEST(s_add_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_add_f32(f, 0, d, a, b, status);
       },
@@ -655,7 +655,7 @@ const rocjitsu::arith::test::ScalarCapture s_sub_f32_captures[] = {
 };
 
 TEST(s_sub_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_sub_f32(f, 0, d, a, b, status);
       },
@@ -706,7 +706,7 @@ const rocjitsu::arith::test::ScalarCapture s_mul_f32_captures[] = {
 };
 
 TEST(s_mul_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_mul_f32(f, 0, d, a, b, status);
       },
@@ -751,7 +751,7 @@ const rocjitsu::arith::test::ScalarCapture s_add_f16_captures[] = {
 };
 
 TEST(s_add_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_add_f16(f, 0, d, a, b, status);
       },
@@ -792,7 +792,7 @@ const rocjitsu::arith::test::ScalarCapture s_sub_f16_captures[] = {
 };
 
 TEST(s_sub_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_sub_f16(f, 0, d, a, b, status);
       },
@@ -841,7 +841,7 @@ const rocjitsu::arith::test::ScalarCapture s_mul_f16_captures[] = {
 };
 
 TEST(s_mul_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_mul_f16(f, 0, d, a, b, status);
       },
@@ -890,7 +890,7 @@ const rocjitsu::arith::test::ScalarCapture s_fmac_f16_captures[] = {
 };
 
 TEST(s_fmac_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_fmac_f16(f, 0, d, a, b, status);
       },
@@ -939,7 +939,7 @@ const rocjitsu::arith::test::ScalarCapture s_fmac_f32_captures[] = {
 };
 
 TEST(s_fmac_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_fmac_f32(f, 0, d, a, b, status);
       },
@@ -976,7 +976,7 @@ const rocjitsu::arith::test::ScalarCapture s_fmaak_f32_captures[] = {
 };
 
 TEST(s_fmaak_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto c, auto status) {
         return rj_arith_s_fmaak_f32(f, 0, d, a, b, c, status);
       },
@@ -1019,7 +1019,7 @@ const rocjitsu::arith::test::ScalarCapture s_fmamk_f32_captures[] = {
 };
 
 TEST(s_fmamk_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto c, auto status) {
         return rj_arith_s_fmamk_f32(f, 0, d, a, c, b, status);
       },
@@ -1057,7 +1057,7 @@ const rocjitsu::arith::test::ScalarCapture s_min_num_f32_captures[] = {
 };
 
 TEST(s_min_num_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_min_num_f32(f, 0, d, a, b, status);
       },
@@ -1092,7 +1092,7 @@ const rocjitsu::arith::test::ScalarCapture s_max_num_f32_captures[] = {
 };
 
 TEST(s_max_num_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_max_num_f32(f, 0, d, a, b, status);
       },
@@ -1127,7 +1127,7 @@ const rocjitsu::arith::test::ScalarCapture s_minimum_f32_captures[] = {
 };
 
 TEST(s_minimum_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_minimum_f32(f, 0, d, a, b, status);
       },
@@ -1162,7 +1162,7 @@ const rocjitsu::arith::test::ScalarCapture s_maximum_f32_captures[] = {
 };
 
 TEST(s_maximum_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_maximum_f32(f, 0, d, a, b, status);
       },
@@ -1184,7 +1184,7 @@ const rocjitsu::arith::test::ScalarCapture s_min_num_f16_captures[] = {
 };
 
 TEST(s_min_num_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_min_num_f16(f, 0, d, a, b, status);
       },
@@ -1206,7 +1206,7 @@ const rocjitsu::arith::test::ScalarCapture s_max_num_f16_captures[] = {
 };
 
 TEST(s_max_num_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_max_num_f16(f, 0, d, a, b, status);
       },
@@ -1228,7 +1228,7 @@ const rocjitsu::arith::test::ScalarCapture s_minimum_f16_captures[] = {
 };
 
 TEST(s_minimum_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_minimum_f16(f, 0, d, a, b, status);
       },
@@ -1250,7 +1250,7 @@ const rocjitsu::arith::test::ScalarCapture s_maximum_f16_captures[] = {
 };
 
 TEST(s_maximum_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
         return rj_arith_s_maximum_f16(f, 0, d, a, b, status);
       },

@@ -20,30 +20,10 @@
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
 // Return the index of the highest set bit. Value must be nonzero.
+// One hardware bit-scan per half: a nonzero Uint128 always has a nonzero half to scan.
 inline int division_top_bit(Uint128 value) {
-  uint64_t high = uint64_t(value >> 64), word = high ? high : uint64_t(value);
-  int top = high ? 64 : 0;
-  if (word >> 32) {
-    word >>= 32;
-    top += 32;
-  }
-  if (word >> 16) {
-    word >>= 16;
-    top += 16;
-  }
-  if (word >> 8) {
-    word >>= 8;
-    top += 8;
-  }
-  if (word >> 4) {
-    word >>= 4;
-    top += 4;
-  }
-  if (word >> 2) {
-    word >>= 2;
-    top += 2;
-  }
-  return top + int(word >> 1);
+  const uint64_t high = uint64_t(value >> 64), low = uint64_t(value);
+  return high ? 127 - countl_zero(high) : 63 - countl_zero(low);
 }
 
 // Shift right, retaining a sticky bit for every discarded nonzero bit.
@@ -103,14 +83,12 @@ division_round(Uint128 significand, int exponent, bool negative, bool omod,
            (rounding == 0 ? normal_guard
                           : (normal_guard || normal_sticky) && rounding == (negative ? 2U : 1U));
   };
-  if (exceptions && !omod && (guard || sticky)) {
-    *exceptions |= RJ_ARITH_EXCEPTION_INEXACT;
-
-    // Test tininess after guest rounding at normal precision, before restricting
-    // the exponent (verified on MI350X across RNE and RTZ).
-    if (highest + exponent < 1 - F::bias && !reaches_normal()) {
-      *exceptions |= RJ_ARITH_EXCEPTION_UNDERFLOW;
-    }
+  // Test tininess after guest rounding at normal precision, before restricting the exponent
+  // (verified on MI350X across RNE and RTZ). An exact tiny result that output flushing replaces
+  // with zero is also inexact and underflows (RDNA; gfx950 rejects status with output flushing).
+  const bool tiny = highest + exponent < 1 - F::bias && !reaches_normal();
+  if (exceptions && !omod && (guard || sticky || (tiny && flush_output))) {
+    *exceptions |= RJ_ARITH_EXCEPTION_INEXACT | (tiny ? RJ_ARITH_EXCEPTION_UNDERFLOW : 0);
   }
   if (flush_output && shift > normal_shift && !reaches_normal()) {
     return sign;

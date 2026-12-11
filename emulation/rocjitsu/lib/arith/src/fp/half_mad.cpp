@@ -131,7 +131,8 @@ int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
-  mode = rocjitsu::arith::rdna3_output_modifiers(flags, mode);
+  // FP16 output flushing is mandatory here, so OMOD is gated by IEEE alone, not by FP16 DENORM.
+  mode = rocjitsu::arith::rdna3_output_modifiers(flags | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, mode);
   const bool exact = rocjitsu::arith::is_exact(flags) || (flags & RJ_ARITH_FP_ROUND_MASK);
   for (int offset = 0; offset < int(sizeof(Mask) * 8); offset += 32) {
     const auto evaluate = exact ? separately_rounded_mad_gfx950 : mad;

@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mfma_lane_permutation.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/rdna_compare_input.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
@@ -1070,12 +1071,37 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
        operation == Operation::V_SUBREV_NC_U32 || operation == Operation::V_SUBREV_CO_CI_U32) &&
       (wf.cu().arch() == rocjitsu::IsaFamily::Rdna3 ||
        wf.cu().arch() == rocjitsu::IsaFamily::Rdna4);
-  const Operand *routed_source = reverse_dpp ? inst.src_operand(1) : modifiers.src0;
-  // Floating DOT4 filters its non-routed source observations with its destinations.
-  const bool filtered_dot4 =
+  const bool split_packed_dpp = (modifiers.dpp || modifiers.dpp8) &&
+                                operation == Operation::V_PK_FMAC_F16 &&
+                                (wf.cu().arch() == rocjitsu::IsaFamily::Rdna3 ||
+                                 wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5 ||
+                                 wf.cu().arch() == rocjitsu::IsaFamily::Rdna4);
+  const bool packed_accumulate_dpp =
+      split_packed_dpp ||
+      ((modifiers.dpp || modifiers.dpp8) && operation == Operation::V_PK_FMAC_F16 &&
+       (wf.cu().arch() == rocjitsu::IsaFamily::Rdna1 ||
+        wf.cu().arch() == rocjitsu::IsaFamily::Rdna2));
+  // The compact packed accumulator is an implicit source before the encoded A and B.
+  const Operand *routed_source =
+      (reverse_dpp || packed_accumulate_dpp) ? inst.src_operand(1) : modifiers.src0;
+  // Floating DOT4, RDNA3+ CUBE (execute_dpp_ternary32) and the native-DPP LDEXP/DIV_FIXUP routes
+  // (execute_dpp_ldexp_or_fixup) filter their non-routed source observations with their
+  // destinations.
+  const bool rdna_cube =
+      (operation == Operation::V_CUBEID_F32 || operation == Operation::V_CUBESC_F32 ||
+       operation == Operation::V_CUBETC_F32 || operation == Operation::V_CUBEMA_F32) &&
+      (wf.cu().arch() == rocjitsu::IsaFamily::Rdna3 ||
+       wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5 ||
+       wf.cu().arch() == rocjitsu::IsaFamily::Rdna4);
+  const bool float_dot4 =
       wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 &&
       (operation == Operation::V_DOT4_F32_BF8_BF8 || operation == Operation::V_DOT4_F32_BF8_FP8 ||
        operation == Operation::V_DOT4_F32_FP8_BF8 || operation == Operation::V_DOT4_F32_FP8_FP8);
+  const bool native_dpp_ldexp_or_fixup =
+      arch_is_rdna(wf.cu().arch()) &&
+      (operation == Operation::V_LDEXP_F16 || operation == Operation::V_LDEXP_F32 ||
+       operation == Operation::V_DIV_FIXUP_F16);
+  const bool destination_filtered_sources = rdna_cube || float_dot4 || native_dpp_ldexp_or_fixup;
   uint64_t source_lanes = lanes;
   uint64_t src0_lanes = lanes;
   uint64_t destination_lanes = lanes;
@@ -1087,7 +1113,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
                                  modifiers.inactive_uses_bound_ctrl)
             : dpp::make_dpp8_plan(wf.wf_size(), modifiers.control, modifiers.fi, wf.exec());
     destination_lanes &= plan.row_bank_mask & plan.source_write_mask;
-    if (filtered_dot4) {
+    if (destination_filtered_sources) {
       source_lanes = destination_lanes;
     }
     src0_lanes = dpp::dpp_physical_source_mask(plan, lanes, wf.wf_size());
@@ -1533,6 +1559,11 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     if (!reg || reg->cls == RegClass::ACC_VGPR) {
       return;
     }
+    if (!write && split_packed_dpp && op == routed_source) {
+      access(*reg, destination_lanes, 0x3, false);
+      access(*reg, src0_lanes, 0xc, false);
+      return;
+    }
     // gfx1201 DPP8/DPP16 SUBREV substitutes zero for a scalar/inline SRC1.
     if (!write && reverse_dpp && (modifiers.dpp || modifiers.dpp8) && op == routed_source &&
         reg->cls != RegClass::VGPR && wf.cu().arch() == rocjitsu::IsaFamily::Rdna4) {
@@ -1550,6 +1581,12 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     if (!write && !destination_lanes && modifiers.dpp && reg->cls != RegClass::VGPR &&
         wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5 && operation == Operation::V_ADD_F32 &&
         op == inst.src_operand(1)) {
+      return;
+    }
+    // With no DPP-written lane, native LDEXP/DIV_FIXUP and the DPP ternary CUBE/DOT4 route
+    // (execute_dpp_ternary32) never read their scalar B/C.
+    if (!write && destination_filtered_sources && (modifiers.dpp || modifiers.dpp8) &&
+        !destination_lanes && reg->cls != RegClass::VGPR && op != routed_source) {
       return;
     }
     if (!write && op == modifiers.dpp_masked_compare_rhs) {
@@ -1650,7 +1687,8 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
       }
     }
   };
-  if (!modifiers.constant_float_compare) {
+  if (!modifiers.constant_float_compare ||
+      rdna_constant_compare_reads_inputs(wf.cu().arithmetic_flags(), wf.dx10_clamp())) {
     for (int i = 0; i < inst.num_src_operands(); ++i) {
       if (!inst.tracks_explicit_source(i)) {
         continue;

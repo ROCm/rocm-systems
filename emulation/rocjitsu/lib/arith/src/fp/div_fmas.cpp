@@ -92,6 +92,18 @@ template <int Width, bool Rdna3, bool Cdna = false, bool Gfx950 = false>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         uint32_t condition, uint32_t *fp_status) {
+  // CDNA and gfx950 keep their calibrated status gates below; other RDNA targets require
+  // storage and suppress status under clamping.
+  if (!Cdna && !Gfx950 && exec_mask && !fp_status && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if constexpr (!Cdna && !Gfx950) {
+    if (rocjitsu::arith::reports_fp_status(flags) &&
+        ((mode & RJ_ARITH_ALU_CLAMP) ||
+         (Rdna3 && (!(flags & RJ_ARITH_FP_DX10_CLAMP_OFF) || (mode & RJ_ARITH_ALU_OMOD_MASK))))) {
+      flags = rocjitsu::arith::without_fp_status(flags);
+    }
+  }
   // RDNA3/CDNA4 output scaling is disabled with IEEE or preserved output denormals.
   if constexpr (Rdna3) {
     if (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)) {
@@ -105,7 +117,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                                     ? ((flags & RJ_ARITH_FP_ROUND_MASK) &&
                                        (flags & RJ_ARITH_FP_ROUND_MASK) != RJ_ARITH_FP_ROUND_ZERO)
                                     : (flags & RJ_ARITH_FP_ROUND_MASK) != 0;
-  if (rocjitsu::arith::reports_fp_status(flags) &&
+  if ((Cdna || Gfx950) && rocjitsu::arith::reports_fp_status(flags) &&
       ((Rdna3 && !Gfx950) || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || unmeasured_round ||
        (Gfx950 && ((mode & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS))) ||
        !rocjitsu::arith::is_exact(flags))) {
@@ -140,6 +152,12 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                              : (Rdna3 ? rj_arith_v_fma_f64_w32 : rj_arith_v_fma_f64_w32_gfx12);
     return fma(native_flags, exec_mask, mode, d, a, b, c, nullptr);
   }
+  // On RDNA the vector status path covers round-to-nearest without output flushing; other
+  // status-reporting unscaled results use the scalar path. gfx950 keeps its calibrated vector
+  // status for RNE and RTZ.
+  [[maybe_unused]] const bool vector_status = Gfx950 || !report ||
+                                              (mode & RJ_ARITH_ALU_OMOD_MASK) ||
+                                              (!flush_output && !(flags & RJ_ARITH_FP_ROUND_MASK));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (Width == 32 && !Cdna) {
     if (!condition && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4) &&
@@ -149,14 +167,14 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       return RJ_ARITH_SUCCESS;
     }
   }
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (vector_status && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::div_fmas_x86_64_v4<Width>(exec_mask, mode, d, a, b, c, condition, flags,
                                                report ? fp_status : nullptr, quiet_nan, Cdna);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (vector_status && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::div_fmas_x86_64_v3<Width>(exec_mask, mode, d, a, b, c, condition, flags,
                                                report ? fp_status : nullptr, quiet_nan, Cdna);
     return RJ_ARITH_SUCCESS;
@@ -177,6 +195,9 @@ template <int Width, bool Rdna3, bool Cdna = false, bool Gfx950 = false>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
                uint64_t condition, uint32_t *fp_status) {
+  if (!Cdna && !Gfx950 && exec_mask && !fp_status && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = run<Width, Rdna3, Cdna, Gfx950>(flags, 0, mode, nullptr, nullptr, nullptr,
                                                   nullptr, 0, fp_status)) {
     return error;
@@ -535,4 +556,48 @@ int rj_arith_v_div_fmas_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *c, uint64_t condition,
                                        uint32_t *trapsts) {
   return run_gfx950<64, 64>(flags, exec_mask, instruction_flags, d, a, b, c, condition, trapsts);
+}
+
+int rj_arith_v_div_fmas_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t condition,
+                                      uint32_t *fp_status) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fmas_f32_w32_gfx942
+                           : rj_arith_v_div_fmas_f32_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, condition, fp_status);
+}
+
+int rj_arith_v_div_fmas_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint64_t condition,
+                                      uint32_t *fp_status) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fmas_f32_w64_gfx942
+                           : rj_arith_v_div_fmas_f32_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, condition, fp_status);
+}
+
+int rj_arith_v_div_fmas_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t condition,
+                                      uint32_t *fp_status) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fmas_f64_w32_gfx942
+                           : rj_arith_v_div_fmas_f64_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, condition, fp_status);
+}
+
+int rj_arith_v_div_fmas_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint64_t condition,
+                                      uint32_t *fp_status) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fmas_f64_w64_gfx942
+                           : rj_arith_v_div_fmas_f64_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, condition, fp_status);
 }

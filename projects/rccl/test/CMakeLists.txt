@@ -337,6 +337,7 @@ if(BUILD_TESTS)
     GinPluginInitFailTests.cpp
     GinRmaPluginVersionTests.cpp
     plugin/net_reload_plugin.cpp
+    ProfilerV8TimestampTests.cpp
     ProfilerPluginCloseTests.cpp
     InspectorRingDropTests.cpp
     ProfilerApiEventRankTests.cpp
@@ -407,6 +408,16 @@ if(BUILD_TESTS)
   # keeps it linkable here but out of .dynsym, as rccl-UnitTestsFixturesDebug does below.
   target_compile_options(rccl-UnitTests PRIVATE
     -fvisibility=hidden -fvisibility-inlines-hidden)
+
+  # ProfilerV8TimestampTests: a working plugin that exports ncclProfiler_v8 only, so it has to be
+  # loaded by path like the stub rather than through STATIC_PLUGIN, where the v7 test plugins live.
+  add_library(rccl-test-profiler-v8 SHARED plugin/profiler_v8_stamp_plugin.cpp)
+  add_dependencies(rccl-UnitTests rccl-test-profiler-v8)
+  target_compile_definitions(rccl-UnitTests PRIVATE
+    RCCL_TEST_PROFILER_V8_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-v8>")
+  install(TARGETS rccl-test-profiler-v8
+    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT tests)
 
   # External test profiler, built from standalone plugin headers and installed beside the test.
   add_library(rccl-test-profiler-multi SHARED plugin/profiler_multi_plugin.cpp)
@@ -529,8 +540,6 @@ if(BUILD_TESTS)
       # foreign -I (e.g. an unrelated /opt/rocm rccl) satisfy the include and mask
       # a genuinely non-GIN build.
       list(APPEND TEST_FIXTURE_SOURCE_FILES
-        gin/GinAnvilIpcTableHost_test.cpp
-        ../src/gin/gin_anvil_ipc_table_host.cc
         device/sdma/anvil_stub_quiet_count.cpp
         device/GinAnvilIpcDevice_test.cpp
         device/GinRocshmemGdaTemplate_test.cpp
@@ -596,7 +605,6 @@ if(BUILD_TESTS)
     # device pass cannot see. Compile the hipified copies host-only, as librccl does.
     set(_GIN_ANVIL_PLUGIN_SRCS
       ${PROJECT_BINARY_DIR}/hipify/src/gin/gin_plugin_anvil_sdma.cc
-      ${PROJECT_BINARY_DIR}/hipify/src/gin/gin_anvil_ipc_table_host.cc
     )
     set_source_files_properties(${_GIN_ANVIL_PLUGIN_SRCS} PROPERTIES GENERATED TRUE)
 
@@ -1215,6 +1223,7 @@ if(BUILD_TESTS)
       transport/NetIbMPI/NetIbWqeLatMonTests.cpp
       transport/RmaMPI/RmaMPITests.cpp
       transport/RmaMPI/RmaMultiSegmentMPITests.cpp
+      transport/RmaMPI/RmaMultiSegmentElasticMPITests.cpp
       transport/NetIbMPI/StressTests.cpp
       transport/NetIbMPI/QpSharingTests.cpp
       transport/GinDeviceMPITests.cpp
@@ -1223,12 +1232,17 @@ if(BUILD_TESTS)
       ImplicitLaunchOrderMPITests.cpp
       CommMPITests.cpp
       PatForcedMPITests.cpp
+      DirectAllGatherProfilerMPITests.cpp
       BootstrapTlsMPITests.cpp
       BootstrapStrayPeerMPITests.cpp
       NChannelsPerNetPeerMPITests.cpp
+      A2aNetPeerEnvelopeMPITests.cpp
       MaxP2pPeersMPITests.cpp
       GdrFlushFlagProtoSwitchMPITests.cpp
       RegistrationMPITests.cpp
+      multisegment/MultiSegmentRegistrationMPITests.cpp
+      multisegment/MultiSegmentCollectiveMPITests.cpp
+      multisegment/MultiSegmentCeMPITests.cpp
       HostApiMPITests.cpp
       HostApiCustomGinPluginMPITests.cpp
       GinConnectLeakMPITests.cpp
@@ -1314,8 +1328,9 @@ if(BUILD_TESTS)
 
     list(APPEND RCCL_TEST_EXECUTABLES rccl-UnitTestsMPI)
 
-    # Recorder profiler plugin for ProfilerKernelChMPITests and PatForcedMPITests. Unlike
-    # rccl-test-profiler-stub it is a working profiler: it records what RCCL
+    # Recorder profiler plugin for ProfilerKernelChMPITests, PatForcedMPITests and
+    # DirectAllGatherProfilerMPITests. Unlike rccl-test-profiler-stub it is a
+    # working profiler: it records what RCCL
     # delivers so the test can check it. It builds against the standalone headers
     # an external plugin ships with rather than RCCL's own, and it lands and
     # installs beside the test binary, which is where the test looks for it.

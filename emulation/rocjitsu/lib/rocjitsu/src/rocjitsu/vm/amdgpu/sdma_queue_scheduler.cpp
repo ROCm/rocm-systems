@@ -268,17 +268,13 @@ QueueSubmissionStatus SdmaQueueScheduler::notify(Handle handle, uint64_t produce
   return QueueSubmissionStatus::Accepted;
 }
 
-QueuePrepareCloseStatus
-SdmaQueueScheduler::prepare_detach(Handle handle, QueuePreemptionState *preemption) noexcept {
-  return detach(handle, false, preemption);
-}
-
 bool SdmaQueueScheduler::detach(Handle handle) noexcept {
-  return detach(handle, true, nullptr) == QueuePrepareCloseStatus::Ready;
+  return prepare_detach(handle, QueueCloseMode::ForceCancel) == QueuePrepareCloseStatus::Ready;
 }
 
-QueuePrepareCloseStatus SdmaQueueScheduler::detach(Handle handle, bool force,
-                                                   QueuePreemptionState *preemption) noexcept {
+QueuePrepareCloseStatus
+SdmaQueueScheduler::prepare_detach(Handle handle, QueueCloseMode mode,
+                                   QueuePreemptionState *preemption) noexcept {
   std::shared_ptr<QueueRecord> queue;
   {
     std::unique_lock lock(mutex_);
@@ -292,11 +288,11 @@ QueuePrepareCloseStatus SdmaQueueScheduler::detach(Handle handle, bool force,
     condition_.notify_all();
     condition_.wait(lock, [&queue]() { return !queue->service_active_; });
 
-    if (!force && queue->ring_consumer_.in_flight()) {
+    const bool cancel = mode == QueueCloseMode::ForceCancel ||
+                        (mode == QueueCloseMode::Destroy && queue->ring_consumer_.can_destroy());
+    if (!cancel && queue->ring_consumer_.in_flight()) {
       const QueuePrepareCloseStatus status =
-          queue->ring_consumer_.terminal() && queue->ring_consumer_.publication_pending()
-              ? QueuePrepareCloseStatus::Faulted
-              : QueuePrepareCloseStatus::Busy;
+          queue->terminal_ ? QueuePrepareCloseStatus::Faulted : QueuePrepareCloseStatus::Busy;
       queue->closing_ = false;
       if (status == QueuePrepareCloseStatus::Busy && queue->enabled_ && !queue->terminal_) {
         queue->retry_pending_ = true;
@@ -307,8 +303,8 @@ QueuePrepareCloseStatus SdmaQueueScheduler::detach(Handle handle, bool force,
     }
 
     // The worker can retain a QueueRecord after publishing service_active_=false.
-    // Cancel its deferred owner effect before detach reports force-close done.
-    if (force) {
+    // Cancel its deferred owner effect before detach reports completion.
+    if (cancel) {
       queue->ring_consumer_.cancel_in_flight();
     } else if (preemption != nullptr) {
       *preemption = {.consumer_cursor = queue->ring_consumer_.initialized_cursor(),

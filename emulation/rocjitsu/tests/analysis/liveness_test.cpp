@@ -430,7 +430,7 @@ TEST(RegisterSetTest, FlatStoragePreservesAllRegisterClassesInLivenessUpdate) {
   gen.expand({RegClass::VCC, 0, 1});
   const RegisterSet expected = (source - kill) | gen;
   const uint64_t *sources[] = {source.bit_words().data()};
-  for (uint64_t cpu : {RJ_CPU_BASELINE, host_cpu_flags()}) {
+  for (uint64_t cpu : {RJ_CPU_BASELINE, resolve_host_cpu_flags()}) {
     RegisterSet in, out;
     EXPECT_TRUE(rj_array_update_liveness_u64(cpu, in.bit_words().data(), out.bit_words().data(),
                                              kill.bit_words().data(), gen.bit_words().data(),
@@ -8796,6 +8796,41 @@ TEST(GeneratedInstDefUse, Vop2DppFullRowMaskDoesNotReadDestination) {
   auto cdna4_bc1 = decode_cdna4({kVop2AddWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
   ASSERT_NE(cdna4_bc1, nullptr);
   EXPECT_FALSE(InstDefUse(*cdna4_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
+}
+
+// RDNA1/2 DPP16 leaves a lane unwritten when FI=0, BC=0 and the in-range source lane is
+// inactive (gfx1010/gfx1036), so row_ror:1 can preserve vdst. This covers the native
+// arithmetic routes and the generic DPP path (V_MIN_F32 here) alike.
+TEST(GeneratedInstDefUse, Gfx10NativeDppInactiveSourceReadsDestination) {
+  constexpr uint32_t kFi = 1u << 18;
+  constexpr uint32_t kRotate = kDppFullMasks | kDppCtrlRowRor1 | 2u;
+  constexpr auto vop1 = [](uint32_t op) { return (0x3Fu << 25) | (5u << 17) | (op << 9) | 250u; };
+  constexpr auto vop2 = [](uint32_t op) { return (op << 25) | (5u << 17) | (3u << 9) | 250u; };
+  struct Case {
+    uint32_t word0;
+    uint32_t word1;
+    bool reads;
+  };
+  constexpr Case cases[] = {
+      {vop2(3), kRotate, true},                  // v_add_f32
+      {vop1(32), kRotate, true},                 // v_fract_f32
+      {vop2(3), kRotate | kFi, false},           // FI=1 reads the inactive lane.
+      {vop2(3), kRotate | kDppBoundCtrl, false}, // BC=1 writes zero.
+      {vop2(15), kRotate, true},                 // v_min_f32
+  };
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    for (const auto &test : cases) {
+      const std::array words{test.word0, test.word1};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      SCOPED_TRACE(std::string(inst->mnemonic()) + " " + std::to_string(test.word1));
+      InstDefUse idu(*inst, 32);
+      EXPECT_TRUE(idu.defs.contains({RegClass::VGPR, 5, 1}));
+      EXPECT_EQ(idu.uses.contains({RegClass::VGPR, 5, 1}), test.reads);
+    }
+  }
 }
 
 TEST(GeneratedInstDefUse, Vop2SdwaPreserveReadsDestination) {

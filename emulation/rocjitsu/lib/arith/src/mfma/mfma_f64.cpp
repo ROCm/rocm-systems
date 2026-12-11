@@ -212,11 +212,7 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   }
   const uint64_t neg = controls & 7ULL;
   const uint64_t abs_mask = (controls >> 3) & 7ULL;
-  const bool qualified = neg == 0 && abs_mask <= 4;
-  if (!qualified && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-  if (!is_exact(flags) || !qualified) {
+  if (!is_exact(flags)) {
     if (abs_mask == 0) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
       if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
