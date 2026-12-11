@@ -159,6 +159,9 @@ typedef struct rocprofiler_callback_tracing_hipfile_api_data_t
 
 /**
  * @brief ROCProfiler Code Object Load Tracer Callback Record.
+ *
+ * Late replay retains a copy of each live memory-backed image. Callbacks borrow the storage:
+ * do not free the memory or close the descriptor.
  */
 typedef struct rocprofiler_callback_tracing_code_object_load_data_t
 {
@@ -443,7 +446,7 @@ typedef struct rocprofiler_callback_tracing_hip_graph_data_t
  *
  * @param [in] record Callback record data
  * @param [in,out] user_data This parameter can be used to retain information in between the enter
- * and exit phases.
+ * and exit phases, or between a code object or device kernel symbol LOAD and its matching UNLOAD.
  * @param [in] callback_data User data provided when configuring the callback tracing service
  */
 typedef void (*rocprofiler_callback_tracing_cb_t)(rocprofiler_callback_tracing_record_t record,
@@ -507,6 +510,21 @@ typedef int (*rocprofiler_callback_tracing_operation_args_cb_t)(
  * rocprofiler record the timestamps, do not require synchronous notifications of the API calls, and
  * want to lowest possible overhead, use the
  * @see BUFFER_TRACING_SERVICE.
+ *
+ * @anchor code_object_callback_delivery
+ * @par Code object tracing
+ * ::rocprofiler_start_context synchronously reports subscribed LOADs for live objects and
+ * available symbols on the calling thread. Restart does not repeat LOADs already delivered.
+ *
+ * A late HIP host registration is reported at the next freeze or replay if still loaded.
+ *
+ * UNLOAD receives the context's LOAD `user_data`, even after stop, but never after client
+ * finalization. All object UNLOADs for an object precede its device symbol UNLOADs; context
+ * order is unspecified. Host symbols have no UNLOAD.
+ *
+ * @warning Code object callbacks run under a process-wide recursive lock and can nest.
+ * Do not hold locks they need when starting a context or triggering a code object event.
+ * Callbacks must not load or destroy HSA executables or wait for a thread doing so.
  *
  * @param [in] context_id Context to associate the service with
  * @param [in] kind The domain of the callback tracing service

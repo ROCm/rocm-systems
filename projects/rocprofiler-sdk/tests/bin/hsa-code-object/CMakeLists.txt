@@ -95,3 +95,27 @@ find_package(
 target_link_libraries(hsa_code_object_testapp PRIVATE hsa-runtime64::hsa-runtime64)
 
 add_dependencies(hsa_code_object_testapp generate_hsaco_targets_code_object)
+
+add_executable(code-object-context-replay context-replay.cpp)
+target_link_libraries(
+    code-object-context-replay
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk rocprofiler-sdk::tests-common-library
+            hsa-runtime64::hsa-runtime64 ${CMAKE_DL_LIBS})
+add_dependencies(code-object-context-replay generate_hsaco_targets_code_object)
+
+rocprofiler_add_integration_execute_test(
+    code-object-context-replay
+    TARGET code-object-context-replay
+    TIMEOUT 60
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    ENVIRONMENT "ROCPROFILER_LIBRARY_CTOR=0")
+
+foreach(storage memory file)
+    rocprofiler_add_integration_execute_test(
+        code-object-context-replay-first-${storage}
+        TARGET code-object-context-replay
+        ARGS first-${storage}
+        TIMEOUT 60
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+        ENVIRONMENT "ROCPROFILER_LIBRARY_CTOR=0")
+endforeach()

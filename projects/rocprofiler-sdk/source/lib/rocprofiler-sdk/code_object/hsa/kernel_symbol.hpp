@@ -22,17 +22,14 @@
 
 #pragma once
 
-#include "lib/common/synchronized.hpp"
-#include "lib/rocprofiler-sdk/context/context.hpp"
+#include "lib/common/utility.hpp"
 
+#include <rocprofiler-sdk/callback_tracing.h>
 #include <rocprofiler-sdk/fwd.h>
 #include <rocprofiler-sdk/hsa.h>
 
-#include <atomic>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
-#include <vector>
 
 namespace rocprofiler
 {
@@ -40,12 +37,6 @@ namespace code_object
 {
 namespace hsa
 {
-using context_t                = context::context;
-using user_data_t              = rocprofiler_user_data_t;
-using context_user_data_map_t  = std::unordered_map<const context_t*, user_data_t>;
-using synchronized_user_data_t = common::Synchronized<context_user_data_map_t>;
-using context_array_t          = context::context_array_t;
-
 struct kernel_symbol
 {
     using kernel_symbol_data_t =
@@ -54,22 +45,19 @@ struct kernel_symbol
     kernel_symbol()  = default;
     ~kernel_symbol() = default;
 
-    kernel_symbol(const kernel_symbol&) = delete;
-    kernel_symbol(kernel_symbol&&) noexcept;
+    kernel_symbol(const kernel_symbol&)     = delete;
+    kernel_symbol(kernel_symbol&&) noexcept = default;
 
     kernel_symbol& operator=(const kernel_symbol&) = delete;
-    kernel_symbol& operator                        =(kernel_symbol&&) noexcept;
+    kernel_symbol& operator=(kernel_symbol&&) noexcept = default;
 
-    std::atomic<bool> beg_notified = false;
-    std::atomic<bool> end_notified = false;
     // zero until the symbol's host function is registered; identical for every context
-    std::atomic<uint64_t>    host_function_id = 0;
-    const std::string*       name             = nullptr;
-    hsa_executable_t         hsa_executable   = {};
-    hsa_agent_t              hsa_agent        = {};
-    hsa_executable_symbol_t  hsa_symbol       = {};
-    kernel_symbol_data_t     rocp_data = common::init_public_api_struct(kernel_symbol_data_t{});
-    synchronized_user_data_t user_data = {};
+    uint64_t                host_function_id = 0;
+    const std::string*      name             = nullptr;
+    hsa_executable_t        hsa_executable   = {};
+    hsa_agent_t             hsa_agent        = {};
+    hsa_executable_symbol_t hsa_symbol       = {};
+    kernel_symbol_data_t    rocp_data = common::init_public_api_struct(kernel_symbol_data_t{});
 };
 
 bool

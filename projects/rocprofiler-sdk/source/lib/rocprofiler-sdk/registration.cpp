@@ -804,6 +804,7 @@ invoke_client_configure(std::optional<client_library>& itr)
     else
     {
         context::deactivate_client_contexts(itr->internal_client_id);
+        code_object::forget_client(itr->internal_client_id);
         context::deregister_client_contexts(itr->internal_client_id);
     }
 
@@ -974,6 +975,7 @@ invoke_client_detaches()
         if(itr && itr->configure_attach_result && itr->configure_attach_result->tool_detach)
         {
             context::stop_client_contexts(itr->internal_client_id);
+            code_object::forget_client(itr->internal_client_id);
 
             hsa::async_copy_sync();
             hsa::queue_controller_sync();
@@ -1022,6 +1024,7 @@ invoke_client_finalizer(rocprofiler_client_id_t client_id)
            itr->mutable_client_id.handle == client_id.handle)
         {
             context::stop_client_contexts(itr->internal_client_id);
+            code_object::forget_client(itr->internal_client_id);
             if(itr->configure_result && itr->configure_result->finalize)
             {
                 ROCP_INFO << fmt::format("invoking tool finalize for {} :: {} :: {} :: {} :: {}",

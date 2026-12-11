@@ -22,17 +22,15 @@
 
 #pragma once
 
-#include "lib/common/synchronized.hpp"
 #include "lib/rocprofiler-sdk/code_object/hsa/kernel_symbol.hpp"
-#include "lib/rocprofiler-sdk/context/context.hpp"
 
 #include <rocprofiler-sdk/fwd.h>
 #include <rocprofiler-sdk/hsa.h>
+#include <rocprofiler-sdk/cxx/operators.hpp>
 
-#include <atomic>
-#include <cstdint>
+#include <hsa/hsa_ven_amd_loader.h>
+#include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace rocprofiler
@@ -41,12 +39,6 @@ namespace code_object
 {
 namespace hsa
 {
-using context_t                = context::context;
-using user_data_t              = rocprofiler_user_data_t;
-using context_user_data_map_t  = std::unordered_map<const context_t*, user_data_t>;
-using synchronized_user_data_t = common::Synchronized<context_user_data_map_t>;
-using context_array_t          = context::context_array_t;
-
 struct code_object
 {
     using code_object_data_t = rocprofiler_callback_tracing_code_object_load_data_t;
@@ -56,26 +48,19 @@ struct code_object
     ~code_object() = default;
 
     code_object(const code_object&) = delete;
-    code_object(code_object&&) noexcept;
+    code_object(code_object&&)      = delete;
 
     code_object& operator=(const code_object&) = delete;
-    code_object& operator                      =(code_object&&) noexcept;
+    code_object& operator=(code_object&&) = delete;
 
-    std::atomic<bool>        beg_notified    = false;
-    std::atomic<bool>        end_notified    = false;
+    // Blocks replay once teardown starts; protected by the notification mutex.
+    bool                     unloading       = false;
     const std::string*       uri             = nullptr;
     hsa_executable_t         hsa_executable  = {};
     hsa_loaded_code_object_t hsa_code_object = {};
     code_object_data_t       rocp_data       = common::init_public_api_struct(code_object_data_t{});
     symbol_array_t           symbols         = {};
-    context_array_t          contexts        = {};
-    synchronized_user_data_t user_data       = {};
-};
-
-struct code_object_unload
-{
-    code_object*                object  = nullptr;
-    std::vector<kernel_symbol*> symbols = {};
+    std::vector<char> image = {};  // freeze-time contents of a memory-backed object for replay
 };
 
 bool

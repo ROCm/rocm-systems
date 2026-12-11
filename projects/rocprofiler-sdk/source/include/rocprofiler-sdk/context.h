@@ -53,6 +53,10 @@ rocprofiler_create_context(rocprofiler_context_id_t* context_id) ROCPROFILER_API
 /**
  * @brief Start context.
  *
+ * Code object LOAD callbacks may run on the calling thread before this function returns.
+ * Do not hold locks they need.
+ * See @ref code_object_callback_delivery "code object callback delivery".
+ *
  * @param [in] context_id Identifier for context to be activated
  * @return ::rocprofiler_status_t
  */
@@ -61,6 +65,8 @@ rocprofiler_start_context(rocprofiler_context_id_t context_id) ROCPROFILER_API;
 
 /**
  * @brief Stop context.
+ *
+ * Stop sends no code object callbacks; UNLOADs matching earlier LOADs may still arrive.
  *
  * @param [in] context_id Identifier for context to be deactivated
  * @return ::rocprofiler_status_t
