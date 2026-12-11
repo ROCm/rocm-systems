@@ -2658,17 +2658,22 @@ TEST_F(GinDeviceTest, WorldBarrierPutFence_NoAutoFlushUsesDenseGinBarrier) {
 }
 
 // ---------------------------------------------------------------------------
-// GinBarrierSlots_*: a barrier session strides its pool by ncclGinBarrierSlots(), so barrier k of a 1-rank rail team
-//   sits 2 signals past barrier k - 1 (the 2-slot floor the host reserves), and a wider team keeps one slot per rank.
+// GinBarrierSlots_*: sessions stride by ncclGinBarrierSlots(), 2 signals per barrier on a 1-rank team, else 1 per rank.
 // ---------------------------------------------------------------------------
 
 #if !NCCL_GIN_ROCSHMEM_GDA_ENABLE && !NCCL_GIN_ANVIL_SDMA_ENABLE
-template <typename TeamTag>
+// AllContexts picks the ncclGinAllContexts constructor, which computes the stride separately from the ncclGin one.
+template <typename TeamTag, bool AllContexts>
 __global__ void kernelGinBarrierSlotsSync(ncclDevComm comm, uint32_t barrierIndex, uint64_t timeoutCycles,
                                           ncclResult_t* ret) {
-  ncclGin gin{comm, /*contextIndex=*/0};
-  ncclGinBarrierSession<ncclCoopCta> bar(ncclCoopCta(), gin, TeamTag{}, barrierIndex);
-  *ret = bar.sync(ncclCoopCta(), cuda::memory_order_relaxed, ncclGinFenceLevel::Put, timeoutCycles);
+  if constexpr (AllContexts) {
+    ncclGinBarrierSession<ncclCoopCta> bar(ncclCoopCta(), ncclGinAllContexts(comm), TeamTag{}, barrierIndex);
+    *ret = bar.sync(ncclCoopCta(), cuda::memory_order_relaxed, ncclGinFenceLevel::Put, timeoutCycles);
+  } else {
+    ncclGin gin{comm, /*contextIndex=*/0};
+    ncclGinBarrierSession<ncclCoopCta> bar(ncclCoopCta(), gin, TeamTag{}, barrierIndex);
+    *ret = bar.sync(ncclCoopCta(), cuda::memory_order_relaxed, ncclGinFenceLevel::Put, timeoutCycles);
+  }
 }
 #endif
 
@@ -2680,7 +2685,8 @@ struct GinBarrierSlotsResult {
 
 // Barrier `barrierIndex` of a Put-fenced session on world rank `rank`; every signal has arrived, so the waits pass.
 template <typename TeamTag>
-static bool runGinBarrierSlots(int nRanks, int lsaSize, int rank, uint32_t barrierIndex, GinBarrierSlotsResult* res) {
+static bool runGinBarrierSlots(int nRanks, int lsaSize, int rank, uint32_t barrierIndex, bool allContexts,
+                               GinBarrierSlotsResult* res) {
 #if NCCL_GIN_ROCSHMEM_GDA_ENABLE || NCCL_GIN_ANVIL_SDMA_ENABLE
   return false;
 #else
@@ -2732,7 +2738,11 @@ static bool runGinBarrierSlots(int nRanks, int lsaSize, int rank, uint32_t barri
   comm.ginContextCount = 1;
   comm.ginConnectionStride = comm.ginContextStride = 1;
 
-  kernelGinBarrierSlotsSync<TeamTag><<<1, 1>>>(comm, barrierIndex, kProxyShortTimeoutCycles, d_ret.ptr);
+  if (allContexts) {
+    kernelGinBarrierSlotsSync<TeamTag, true><<<1, 1>>>(comm, barrierIndex, kProxyShortTimeoutCycles, d_ret.ptr);
+  } else {
+    kernelGinBarrierSlotsSync<TeamTag, false><<<1, 1>>>(comm, barrierIndex, kProxyShortTimeoutCycles, d_ret.ptr);
+  }
   EXPECT_EQ(hipGetLastError(), hipSuccess);
   EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
   res->ret = d_ret.download();
@@ -2750,31 +2760,35 @@ static bool runGinBarrierSlots(int nRanks, int lsaSize, int rank, uint32_t barri
 TEST_F(GinDeviceTest, GinBarrierSlots_OneRankRailTeam_StridesByTwo) {
   constexpr int kNRanks = 4;
   constexpr int kRank = 2;
-  for (uint32_t barrierIndex : {0u, 1u, 3u}) {
-    SCOPED_TRACE(barrierIndex);
-    GinBarrierSlotsResult res{};
-    if (!runGinBarrierSlots<ncclTeamTagRail>(kNRanks, /*lsaSize=*/kNRanks, kRank, barrierIndex, &res)) {
-      GTEST_SKIP() << kRocshmemGinSkip;
+  for (bool allContexts : {false, true}) {
+    for (uint32_t barrierIndex : {0u, 1u, 3u}) {
+      SCOPED_TRACE(testing::Message() << "allContexts=" << allContexts << " barrierIndex=" << barrierIndex);
+      GinBarrierSlotsResult res{};
+      if (!runGinBarrierSlots<ncclTeamTagRail>(kNRanks, /*lsaSize=*/kNRanks, kRank, barrierIndex, allContexts, &res)) {
+        GTEST_SKIP() << kRocshmemGinSkip;
+      }
+      EXPECT_EQ(res.ret, ncclSuccess);
+      EXPECT_EQ(res.pis, (std::vector<uint32_t>{0u, 0u, 1u, 0u})) << "a 1-rank rail team signals only itself";
+      EXPECT_EQ(res.signalIds[kRank], 1u + 2u * barrierIndex);
     }
-    EXPECT_EQ(res.ret, ncclSuccess);
-    EXPECT_EQ(res.pis, (std::vector<uint32_t>{0u, 0u, 1u, 0u})) << "a 1-rank rail team signals only itself";
-    EXPECT_EQ(res.signalIds[kRank], 1u + 2u * barrierIndex);
   }
 }
 
 TEST_F(GinDeviceTest, GinBarrierSlots_ThreeRankWorldTeam_StridesByTeamSize) {
   constexpr int kNRanks = 3;
   constexpr int kRank = 1;
-  for (uint32_t barrierIndex : {0u, 2u}) {
-    SCOPED_TRACE(barrierIndex);
-    GinBarrierSlotsResult res{};
-    if (!runGinBarrierSlots<ncclTeamTagWorld>(kNRanks, /*lsaSize=*/1, kRank, barrierIndex, &res)) {
-      GTEST_SKIP() << kRocshmemGinSkip;
+  for (bool allContexts : {false, true}) {
+    for (uint32_t barrierIndex : {0u, 2u}) {
+      SCOPED_TRACE(testing::Message() << "allContexts=" << allContexts << " barrierIndex=" << barrierIndex);
+      GinBarrierSlotsResult res{};
+      if (!runGinBarrierSlots<ncclTeamTagWorld>(kNRanks, /*lsaSize=*/1, kRank, barrierIndex, allContexts, &res)) {
+        GTEST_SKIP() << kRocshmemGinSkip;
+      }
+      EXPECT_EQ(res.ret, ncclSuccess);
+      EXPECT_EQ(res.pis, (std::vector<uint32_t>(kNRanks, 1u))) << "a Put-fenced barrier signals every team rank";
+      const uint32_t ownSlot = 1u + 3u * barrierIndex + kRank;
+      EXPECT_EQ(res.signalIds, (std::vector<uint32_t>(kNRanks, ownSlot)));
     }
-    EXPECT_EQ(res.ret, ncclSuccess);
-    EXPECT_EQ(res.pis, (std::vector<uint32_t>(kNRanks, 1u))) << "a Put-fenced barrier signals every team rank";
-    const uint32_t ownSlot = 1u + 3u * barrierIndex + kRank;
-    EXPECT_EQ(res.signalIds, (std::vector<uint32_t>(kNRanks, ownSlot)));
   }
 }
 
