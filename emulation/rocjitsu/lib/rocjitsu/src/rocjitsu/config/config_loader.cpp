@@ -17,6 +17,7 @@
 
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
@@ -1272,6 +1273,20 @@ void do_wire_cps(simdojo::CompositeComponent *root) {
       assert(cu && "Full-mode CP wiring requires a constructed compute unit");
       cp->add_compute_unit(cu);
     });
+    // An XCD registers its L2 and GWS store with its own processor. A processor
+    // outside an XCD maintains the L2s of its compute units, and they share one
+    // GWS store so ordered-append and GWS operations see one device state.
+    if (dynamic_cast<amdgpu::Xcd *>(par)) {
+      continue;
+    }
+    for (auto *cu : cp->compute_units()) {
+      if (cu->l2()) {
+        cp->add_l2_cache(cu->l2());
+      }
+    }
+    [[maybe_unused]] const util::Result wired =
+        cp->set_gws_device(std::make_shared<amdgpu::GwsDevice>());
+    assert(wired.succeeded() && "Idle compute units must accept a shared GWS store");
   }
 }
 

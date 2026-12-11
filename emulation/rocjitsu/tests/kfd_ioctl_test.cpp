@@ -2583,11 +2583,17 @@ INSTANTIATE_TEST_SUITE_P(
 struct WgpFanOutCase {
   bool xcd1_paired; // Otherwise XCD 1 holds two single-CU WGPs.
   bool masked;      // Enable every compute unit through the queue's CU mask.
+  // Without LDS and with more workgroups, the grid resembles a vector add.
+  uint32_t workgroups = 2;
+  uint32_t lds_kb = 64;
 };
 
 void PrintTo(const WgpFanOutCase &test, std::ostream *out) {
   *out << (test.xcd1_paired ? "PairOnEachXcd" : "SingleCuWgpsOnXcd1")
        << (test.masked ? "_Masked" : "_Unmasked");
+  if (test.workgroups != 2 || test.lds_kb != 64) {
+    *out << "_" << test.workgroups << "Workgroups_" << test.lds_kb << "KiBLds";
+  }
 }
 
 /// Two RDNA4 XCDs of one shader engine with two compute units each.
@@ -2638,13 +2644,13 @@ protected:
 
 TEST_P(KfdWgpFanOutTest, WgpModeWorkRunsOnlyOnXcdsWithAPair) {
   using namespace rocjitsu::amdhsa;
-  constexpr uint32_t kWorkgroups = 2;
+  const uint32_t workgroups = GetParam().workgroups;
   constexpr uint32_t kWaveSize = 32;
   constexpr uint64_t kKernelAddress = 0x10000;
   alignas(4096) std::array<uint8_t, 4096> code{};
   kernel_descriptor_t kd{};
   kd.kernel_code_entry_byte_offset = sizeof(kd);
-  kd.group_segment_fixed_size = 64u * 1024;
+  kd.group_segment_fixed_size = GetParam().lds_kb * 1024;
   RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
   RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, 1);
   std::memcpy(code.data(), &kd, sizeof(kd));
@@ -2692,7 +2698,7 @@ TEST_P(KfdWgpFanOutTest, WgpModeWorkRunsOnlyOnXcdsWithAPair) {
     packet.setup = 1;
     packet.workgroup_size_x = kWaveSize;
     packet.workgroup_size_y = packet.workgroup_size_z = 1;
-    packet.grid_size_x = kWorkgroups * kWaveSize;
+    packet.grid_size_x = workgroups * kWaveSize;
     packet.grid_size_y = packet.grid_size_z = 1;
     packet.kernel_object = kKernelAddress;
     std::atomic_ref<uint16_t>(packet.header)
@@ -2710,8 +2716,8 @@ TEST_P(KfdWgpFanOutTest, WgpModeWorkRunsOnlyOnXcdsWithAPair) {
     // An XCD without a pair takes no share of the grid, whichever XCD owns it.
     const std::vector<uint64_t> after = soc_->dispatched_workgroups_per_xcd();
     ASSERT_EQ(after.size(), 2u);
-    EXPECT_EQ(after[0] - before[0], GetParam().xcd1_paired ? 1u : 2u);
-    EXPECT_EQ(after[1] - before[1], GetParam().xcd1_paired ? 1u : 0u);
+    EXPECT_EQ(after[0] - before[0], GetParam().xcd1_paired ? workgroups / 2 : workgroups);
+    EXPECT_EQ(after[1] - before[1], GetParam().xcd1_paired ? workgroups / 2 : 0u);
     kfd_ioctl_destroy_queue_args destroy{};
     destroy.queue_id = queue.queue_id;
     EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
@@ -2722,8 +2728,8 @@ TEST_P(KfdWgpFanOutTest, WgpModeWorkRunsOnlyOnXcdsWithAPair) {
 
 INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdWgpFanOutTest,
                          ::testing::Values(WgpFanOutCase{true, false}, WgpFanOutCase{true, true},
-                                           WgpFanOutCase{false, false},
-                                           WgpFanOutCase{false, true}));
+                                           WgpFanOutCase{false, false}, WgpFanOutCase{false, true},
+                                           WgpFanOutCase{false, false, 16, 0}));
 
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();
