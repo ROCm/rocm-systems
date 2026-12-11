@@ -40,6 +40,13 @@ const void* Kernel() {
   return KernelPtr(&dda::common::ddaReduceScatterIpc<T, 8, false, kCopyInKernel>);
 }
 
+template <bool kCopyInKernel, bool kBanked, bool kAligned>
+const void* FloatKernel() {
+  return KernelPtr(&dda::common::ddaReduceScatterIpc<float, 8, false, kCopyInKernel, kBanked, kAligned>);
+}
+
+void* Addr(uintptr_t a) { return reinterpret_cast<void*>(a); }
+
 class DdaReduceScatterIpcMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -137,10 +144,19 @@ TEST_F(DdaReduceScatterIpcMicrotest, Eligible_PerRankBytesMustBeMultipleOf16) {
   EXPECT_TRUE(Eligible(16, ncclBfloat16));
 }
 
-TEST_F(DdaReduceScatterIpcMicrotest, Eligible_BuffersMustBe16ByteAligned) {
-  void* const misaligned = reinterpret_cast<void*>(0x1008);
-  EXPECT_FALSE(ncclReduceScatterDdaIpcEligible(mock_.get(), misaligned, kRecvbuff, 4, ncclFloat32, ncclSum));
-  EXPECT_FALSE(ncclReduceScatterDdaIpcEligible(mock_.get(), kSendbuff, misaligned, 4, ncclFloat32, ncclSum));
+// Every rank must decide alike, so a rank with buffers off 16 B alignment gets its peers' answer at every size.
+TEST_F(DdaReduceScatterIpcMicrotest, Eligible_ReadsNoBufferPointer) {
+  void* const buffers[] = {kSendbuff, kRecvbuff, Addr(0x1008), Addr(0x2004), nullptr};
+  for (size_t recvcount : {size_t{4}, size_t{2}, size_t{8192}, kShardCutoffFloats, kShardCutoffFloats + 4}) {
+    const bool want = Eligible(recvcount);
+    for (void* send : buffers) {
+      for (void* recv : buffers) {
+        EXPECT_EQ(ncclReduceScatterDdaIpcEligible(mock_.get(), send, recv, recvcount, ncclFloat32, ncclSum), want)
+          << "recvcount " << recvcount << " send " << send << " recv " << recv;
+      }
+    }
+  }
+  EXPECT_TRUE(ncclReduceScatterDdaIpcEligible(mock_.get(), Addr(0x1008), Addr(0x2004), 4, ncclFloat32, ncclSum));
 }
 
 TEST_F(DdaReduceScatterIpcMicrotest, Eligible_WholeSendBufferMustFitScratch) {
@@ -253,6 +269,30 @@ TEST_F(DdaReduceScatterIpcMicrotest, Launch_GridFollowsShardAndCapsAt24) {
     EXPECT_EQ(g_ddaLaunches[0].grid.x, c.blocks) << "count " << c.count;
     EXPECT_EQ(g_ddaLaunches[0].block.x, c.threads) << "count " << c.count;
   }
+}
+
+// Each rank picks its own instance from the buffers its kernel touches; the host copy reads sendbuff at any address.
+TEST_F(DdaReduceScatterIpcMicrotest, Launch_AlignedInstanceFollowsTheBuffersThisRankTouches) {
+  const auto kernelFor = [&](const void* send, void* recv, size_t recvcount) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclReduceScatterDdaIpc(send, recv, recvcount, ncclFloat32, ncclSum, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<const float*>(3), send);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<float*>(1), recv);
+    return g_ddaLaunches.at(0).kernel;
+  };
+  ASSERT_NE((FloatKernel<true, false, true>()), (FloatKernel<true, false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (FloatKernel<true, false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x1008), kRecvbuff, 4), (FloatKernel<true, false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2004), 8192), (FloatKernel<true, false, false>()));
+  // In place: recvbuff is this rank's shard of sendbuff, 16 B aligned only when sendbuff and the shard are.
+  EXPECT_EQ(kernelFor(Addr(0x1004), Addr(0x1004 + 2 * 16), 4), (FloatKernel<true, false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x1000 + 2 * 16), 4), (FloatKernel<true, false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x1008), kRecvbuff, kShardCutoffFloats), (FloatKernel<false, false, true>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2008), kShardCutoffFloats), (FloatKernel<false, false, false>()));
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, reinterpret_cast<void*>(0xBA0));
+  EXPECT_EQ(kernelFor(Addr(0x1002), kRecvbuff, 4), (FloatKernel<true, true, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (FloatKernel<true, true, true>()));
 }
 
 void* const kStagingBankPeerPtrsDev = reinterpret_cast<void*>(0xBA0);

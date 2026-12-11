@@ -65,20 +65,26 @@ static ncclResult_t ncclReduceScatterDdaIpcTyped(const void* sendbuff, void* rec
   if (!copyInKernel) {
     CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, totalCount * sizeof(T), cudaMemcpyDeviceToDevice, stream));
   }
-  if (copyInKernel) {
-    // In-kernel staging of every shard: banked whenever the whole input fits a bank.
-    bool banked = false;
-    T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, totalCount * sizeof(T), &banked);
-    hipExtLaunchKernelGGL((banked ? &dda::common::ddaReduceScatterIpc<T, kDdaNranks, false, true, true>
-                                  : &dda::common::ddaReduceScatterIpc<T, kDdaNranks, false, true>),
-                          grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
-                          static_cast<T*>(recvbuff), recvcount, static_cast<const T*>(sendbuff), comm->rank,
-                          barrierHost);
-  } else {
-    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterIpc<T, kDdaNranks, false, false>), grid, block, 0, stream,
-                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff),
-                          recvcount, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
-  }
+  // This rank's instance: aligned when the buffers its kernel touches are; the host copy reads sendbuff at any address.
+  const bool aligned = dda::common::ddaUserBuffers16ByteAligned(copyInKernel ? sendbuff : recvbuff, recvbuff);
+  dda::common::ddaPickAligned(aligned, [&](auto a) {
+    constexpr bool kAligned = decltype(a)::value;
+    if (copyInKernel) {
+      // In-kernel staging of every shard: banked whenever the whole input fits a bank.
+      bool banked = false;
+      T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, totalCount * sizeof(T), &banked);
+      hipExtLaunchKernelGGL((banked ? &dda::common::ddaReduceScatterIpc<T, kDdaNranks, false, true, true, kAligned>
+                                    : &dda::common::ddaReduceScatterIpc<T, kDdaNranks, false, true, false, kAligned>),
+                            grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
+                            static_cast<T*>(recvbuff), recvcount, static_cast<const T*>(sendbuff), comm->rank,
+                            barrierHost);
+    } else {
+      hipExtLaunchKernelGGL((dda::common::ddaReduceScatterIpc<T, kDdaNranks, false, false, false, kAligned>), grid,
+                            block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs,
+                            static_cast<T*>(recvbuff), recvcount, static_cast<const T*>(sendbuff), comm->rank,
+                            barrierHost);
+    }
+  });
   CUDACHECK(cudaGetLastError());
 
   return ncclSuccess;
@@ -127,10 +133,7 @@ bool ncclReduceScatterDdaIpcEligible(ncclComm* comm, const void* sendbuff, void*
     return false;
   }
 
-  if (!dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff)) {
-    return false;
-  }
-
+  // No buffer pointer is read, so every rank decides alike; the launch picks each rank's aligned or unaligned kernel.
   return true;
 }
 

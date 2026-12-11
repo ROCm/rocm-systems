@@ -66,10 +66,15 @@ static ncclResult_t ncclAllGatherDdaIpcTyped(const void* sendbuff, void* recvbuf
   T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, sendcount * sizeof(T), &banked);
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllGatherIpc<T, kDdaNranks, false, true>
-                                : &dda::common::ddaAllGatherIpc<T, kDdaNranks, false>),
-                        grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
-                        static_cast<T*>(recvbuff), sendcount, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+  // This rank's instance: aligned when both of its buffers are.
+  dda::common::ddaPickAligned(dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff), [&](auto a) {
+    constexpr bool kAligned = decltype(a)::value;
+    hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllGatherIpc<T, kDdaNranks, false, true, kAligned>
+                                  : &dda::common::ddaAllGatherIpc<T, kDdaNranks, false, false, kAligned>),
+                          grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
+                          static_cast<T*>(recvbuff), sendcount, static_cast<const T*>(sendbuff), comm->rank,
+                          barrierHost);
+  });
 
   CUDACHECK(cudaGetLastError());
 
@@ -111,9 +116,7 @@ bool ncclAllGatherDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
     return false;
   }
 
-  if (!dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff)) {
-    return false;
-  }
+  // No buffer pointer is read, so every rank decides alike; the launch picks each rank's aligned or unaligned kernel.
 
   return true;
 }

@@ -557,6 +557,7 @@ struct SimpleOp {
   bool inPlace;
   int root;            // Broadcast only
   size_t offsetBytes;  // of every user buffer from its 256 B-aligned allocation
+  int offsetRank = -1; // the one rank whose buffers take offsetBytes; -1 for every rank
   // Filled by prepare().
   void* sendBuf = nullptr;
   void* recvBuf = nullptr;
@@ -626,10 +627,11 @@ protected:
     const size_t recvBytes = recvCount(op) * elem;
     const size_t sendBytes = sendCount(op) * elem;
     const size_t bufBytes = op.inPlace ? std::max(recvBytes, sendBytes) : recvBytes;
+    const size_t offset = op.offsetRank < 0 || op.offsetRank == rank_ ? op.offsetBytes : 0;
     void* alloc = nullptr;
     ASSERT_MPI_EQ(hipSuccess, hipMalloc(&alloc, bufBytes + 256));
     op.recvGuard.set(alloc);
-    char* base = static_cast<char*>(alloc) + op.offsetBytes;
+    char* base = static_cast<char*>(alloc) + offset;
     // 0xFF is NaN in both types, so an element the kernel never writes cannot match.
     ASSERT_MPI_EQ(hipSuccess, hipMemset(alloc, 0xFF, bufBytes + 256));
     op.recvBuf = base;
@@ -643,7 +645,7 @@ protected:
     } else {
       ASSERT_MPI_EQ(hipSuccess, hipMalloc(&alloc, sendBytes + 256));
       op.sendGuard.set(alloc);
-      op.sendBuf = static_cast<char*>(alloc) + op.offsetBytes;
+      op.sendBuf = static_cast<char*>(alloc) + offset;
     }
     fillSend(op);
   }
@@ -672,6 +674,7 @@ protected:
     return std::string(name) + " count=" + std::to_string(op.count) + (op.dtype == ncclFloat32 ? " fp32" : " bf16") +
            (op.inPlace ? " in-place" : " out-of-place") + " generation=" + std::to_string(op.generation) +
            " offset=" + std::to_string(op.offsetBytes) +
+           (op.offsetRank >= 0 ? " on rank " + std::to_string(op.offsetRank) : "") +
            (op.func == ncclFuncBroadcast ? " root=" + std::to_string(op.root) : "");
   }
 
@@ -820,6 +823,51 @@ TEST_F(DdaIpcMPI_Simple, InterleavedCalls) {
     ops.emplace_back(ncclFuncReduceScatter, ncclBfloat16, 8, round == 2);
   }
   runSimple(ops);
+}
+
+// One rank's buffers sit one element off 16 B alignment. Eligibility reads no pointer, so every rank still takes DDA IPC
+// (checked before the launch, so a split fails instead of hanging) and that rank runs the unaligned instance. Each
+// collective's kernels and staging paths, both places, the odd rank moving; every rank's data is checked.
+TEST_F(DdaIpcMPI_Simple, OneRankMisaligned) {
+  struct Case {
+    ncclFunc_t func;
+    ncclDataType_t dtype;
+    size_t count;
+  };
+  const Case cases[] = {
+    {ncclFuncAllReduce, ncclFloat32, 4},             // one block, the former LL window
+    {ncclFuncAllReduce, ncclBfloat16, 1024},         // one block
+    {ncclFuncAllReduce, ncclFloat32, 65536},         // flat, 24 blocks
+    {ncclFuncAllReduce, ncclFloat32, 65568},         // tree, staged in the kernel
+    {ncclFuncAllReduce, ncclFloat32, 3u << 19},      // tree, copied by the host
+    {ncclFuncReduceScatter, ncclFloat32, 4},         // staged in the kernel
+    {ncclFuncReduceScatter, ncclBfloat16, 8192},     // staged in the kernel, 8 blocks
+    {ncclFuncReduceScatter, ncclFloat32, 1u << 18},  // 1 MiB shards, copied by the host
+    {ncclFuncAllGather, ncclFloat32, 1024},
+    {ncclFuncAllGather, ncclBfloat16, 8192},
+    {ncclFuncAlltoAll, ncclFloat32, 32},             // staged in the kernel
+    {ncclFuncAlltoAll, ncclBfloat16, 4096},          // 8 KiB per peer, copied by the host
+    {ncclFuncBroadcast, ncclFloat32, 4096},
+  };
+  const bool bc = bcDdaIpcExpected(getActiveCommunicator());
+  int k = 0;
+  for (const Case& c : cases) {
+    if (c.func == ncclFuncBroadcast && !bc) {
+      continue;
+    }
+    for (bool inPlace : {false, true}) {
+      if (inPlace && c.func == ncclFuncAlltoAll) {
+        continue;
+      }
+      std::vector<SimpleOp> ops;
+      ops.emplace_back(c.func, c.dtype, c.count, inPlace, k % nRanks_, elemBytes(c.dtype));
+      ops.back().offsetRank = (3 * k + 1) % nRanks_;
+      ++k;
+      if (!runSimple(ops)) {
+        return;
+      }
+    }
+  }
 }
 
 // Captured Simple calls replayed 50 times with fresh data, eager calls with other grids between replays.

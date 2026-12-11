@@ -16,7 +16,8 @@
 namespace dda::common {
 
 // kBanked: stage in this call's staging bank, no trailing barrier; ipcbuffs then holds both banks' peer pointers.
-template <typename T, int NRANKS, bool hasAcc, bool kBanked = false>
+// kAligned as in ddaAllReduceFlatIpc.
+template <typename T, int NRANKS, bool hasAcc, bool kBanked = false, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -35,12 +36,13 @@ __launch_bounds__(512)
 
   // It is expensive to launch hipMemcpyAsync on ROCm
   // Move data copy here. Each block copies part of sendbuff data
-  copyFromSrcToDest<T>(sendbuff, bufs[selfRank], idxStart, idxEnd, idxStride);
+  copyFromSrcToDest<T, kAligned>(sendbuff, bufs[selfRank], idxStart, idxEnd, idxStride);
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
     barrierAborted);
 
-  allGather<T, NRANKS, /*kBatchPeers=*/true>(bufs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride, false);
+  allGather<T, NRANKS, /*kBatchPeers=*/true, kAligned>(bufs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride,
+                                                       false);
 
   // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
   barrier.syncAfterPeerReads<kBanked>(barrierAborted);

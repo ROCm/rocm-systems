@@ -39,6 +39,13 @@ const void* Kernel() {
   return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel>);
 }
 
+template <bool kStagingCopyInKernel, bool kBanked, bool kAligned>
+const void* KernelOf() {
+  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel, kBanked, kAligned>);
+}
+
+void* Addr(uintptr_t a) { return reinterpret_cast<void*>(a); }
+
 class DdaAlltoallIpcMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -123,6 +130,21 @@ TEST_F(DdaAlltoallIpcMicrotest, Eligible_WholeSendBufferMustFitScratch) {
   EXPECT_TRUE(Eligible(16));
   EXPECT_FALSE(Eligible(20));
   EXPECT_TRUE(Eligible(32, ncclFloat16));
+}
+
+// Every rank must decide alike, so a rank with buffers off 16 B alignment gets its peers' answer at every size.
+TEST_F(DdaAlltoallIpcMicrotest, Eligible_ReadsNoBufferPointer) {
+  void* const buffers[] = {kSendbuff, kRecvbuff, Addr(0x1004), Addr(0x2002), nullptr};
+  for (size_t count : {size_t{4}, size_t{2}, kSingleBlockFloats - 4, kSingleBlockFloats}) {
+    const bool want = Eligible(count);
+    for (void* send : buffers) {
+      for (void* recv : buffers) {
+        EXPECT_EQ(ncclAllToAllDdaIpcEligible(mock_.get(), send, recv, count, ncclFloat32), want)
+          << "count " << count << " send " << send << " recv " << recv;
+      }
+    }
+  }
+  EXPECT_TRUE(ncclAllToAllDdaIpcEligible(mock_.get(), Addr(0x1004), Addr(0x2002), 4, ncclFloat32));
 }
 
 TEST_F(DdaAlltoallIpcMicrotest, Launch_UnsupportedDatatypeReturnsInvalidArgument) {
@@ -219,6 +241,27 @@ TEST_F(DdaAlltoallIpcMicrotest, Blocks_SizedOnBytesNotElements) {
 }
 
 void* const kStagingBankPeerPtrsDev = reinterpret_cast<void*>(0xBA0);
+
+// Each rank picks its own instance from the buffers its kernel touches; the host copy reads sendbuff at any address.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_AlignedInstanceFollowsTheBuffersThisRankTouches) {
+  const auto kernelFor = [&](const void* send, void* recv, size_t count) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllToAllDdaIpc(send, recv, count, ncclFloat32, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<const int8_t*>(3), send);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<int8_t*>(1), recv);
+    return g_ddaLaunches.at(0).kernel;
+  };
+  ASSERT_NE((KernelOf<true, false, true>()), (KernelOf<true, false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (KernelOf<true, false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff, 4), (KernelOf<true, false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2008), 4), (KernelOf<true, false, false>()));
+  EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff, kSingleBlockFloats), (KernelOf<false, false, true>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2002), kSingleBlockFloats), (KernelOf<false, false, false>()));
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, kStagingBankPeerPtrsDev);
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2004), 4), (KernelOf<true, true, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (KernelOf<true, true, true>()));
+}
 
 // In-kernel staging is banked; the host copy keeps the unbanked scratch and its trailing barrier.
 TEST_F(DdaAlltoallIpcMicrotest, Launch_BankedScratchBanksOnlyTheInKernelCopy) {

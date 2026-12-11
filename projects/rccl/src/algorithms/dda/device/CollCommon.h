@@ -139,12 +139,41 @@ static inline __device__ uint4 vecElementAdd(const uint4& a, const uint4& b) {
   return res;
 }
 
-template <typename T>
+// One 16 B line of a user buffer: a vector access when this rank's buffers are 16 B aligned (ddaPickAligned), else a
+// copy at the element's alignment, which is correct at any address. The lines a thread moves are the same either way.
+// The Simple kernels below keep their original statement for kAligned, so its code is the same as before, and call
+// these only for the unaligned instance.
+template <bool kAligned, typename T>
+static inline __device__ uint4 ddaUserLoadLine(const T* src) {
+  if constexpr (kAligned) {
+    return reinterpret_cast<const uint4*>(src)[0];
+  } else {
+    uint4 v;
+    __builtin_memcpy(&v, src, sizeof(v));
+    return v;
+  }
+}
+
+template <bool kAligned, typename T>
+static inline __device__ void ddaUserStoreLine(T* dst, const uint4& v) {
+  if constexpr (kAligned) {
+    *reinterpret_cast<uint4*>(dst) = v;
+  } else {
+    __builtin_memcpy(dst, &v, sizeof(v));
+  }
+}
+
+// kAligned: srcbuff is 16 B aligned (ddaUserLoadLine); destbuff always is.
+template <typename T, bool kAligned = true>
 static inline __device__ void copyFromSrcToDest(const T* __restrict__ srcbuff, T* __restrict__ destbuff,
                                                 const size_t idxStart, const size_t idxEnd, const size_t idxStride) {
   static_assert(is_supported_type_v<T>, "dda: unsupported element type");
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-    *reinterpret_cast<uint4*>(&destbuff[idx]) = reinterpret_cast<const uint4*>(&srcbuff[idx])[0];
+    if constexpr (kAligned) {
+      *reinterpret_cast<uint4*>(&destbuff[idx]) = reinterpret_cast<const uint4*>(&srcbuff[idx])[0];
+    } else {
+      *reinterpret_cast<uint4*>(&destbuff[idx]) = ddaUserLoadLine<false>(&srcbuff[idx]);
+    }
   }
 }
 
@@ -187,8 +216,8 @@ static inline __device__ uint4 ddaSumBf16LinesFp32(const uint4 (&vals)[NRANKS]) 
 //                      peer loop is partially unrolled 8-wide, covering any clique up to
 //                      kDdaMaxNranks.
 // kBatchPeers (NRANKS_CT > 0): every peer load issues before the first add, so the remote reads overlap; bf16 without
-// acc then sums in fp32 and rounds once.
-template <typename T, int NRANKS_CT, bool hasAcc, bool kBatchPeers = false>
+// acc then sums in fp32 and rounds once. kAligned: destbuff is 16 B aligned (ddaUserStoreLine).
+template <typename T, int NRANKS_CT, bool hasAcc, bool kBatchPeers = false, bool kAligned = true>
 static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* __restrict__ destbuff,
                                             const T* __restrict__ acc, int selfRank, int nRanksRuntime,
                                             const size_t idxStart, const size_t idxEnd, const size_t idxStride,
@@ -222,7 +251,11 @@ static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* 
           sum = vecElementAdd<T>(sum, vals[r]);
         }
       }
-      *reinterpret_cast<uint4*>(&destbuff[destIdx]) = sum;
+      if constexpr (kAligned) {
+        *reinterpret_cast<uint4*>(&destbuff[destIdx]) = sum;
+      } else {
+        ddaUserStoreLine<false>(&destbuff[destIdx], sum);
+      }
       continue;
     }
 
@@ -235,14 +268,18 @@ static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* 
     }
     sum = vecElementAdd<T>(sum, srcVals[(nRanks - 1) & 1]);
 
-    *reinterpret_cast<uint4*>(&destbuff[destIdx]) = *reinterpret_cast<const uint4*>(&sum);
+    if constexpr (kAligned) {
+      *reinterpret_cast<uint4*>(&destbuff[destIdx]) = *reinterpret_cast<const uint4*>(&sum);
+    } else {
+      ddaUserStoreLine<false>(&destbuff[destIdx], sum);
+    }
   }
 }
 
 // Unified all-gather helper for both the IPC and fabric paths. See reduceScatter
 // above for the NRANKS_CT / nRanksRuntime / unroll and kBatchPeers semantics; batched,
-// every peer load issues before the first store (gfx9 vmcnt also counts stores).
-template <typename T, int NRANKS_CT, bool kBatchPeers = false>
+// every peer load issues before the first store (gfx9 vmcnt also counts stores). kAligned as in reduceScatter.
+template <typename T, int NRANKS_CT, bool kBatchPeers = false, bool kAligned = true>
 static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __restrict__ destbuff, int selfRank,
                                         int nRanksRuntime, const size_t idxStart, const size_t idxEnd,
                                         const size_t idxStride, bool enable_offset) {
@@ -262,7 +299,11 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
 #pragma unroll
       for (int r = 0; r < kUnroll; ++r) {
         const int srcRank = (selfRank + r) % kUnroll;
-        *reinterpret_cast<uint4*>(&destbuff[idx + static_cast<size_t>(srcRank) * idxEnd]) = vals[r];
+        if constexpr (kAligned) {
+          *reinterpret_cast<uint4*>(&destbuff[idx + static_cast<size_t>(srcRank) * idxEnd]) = vals[r];
+        } else {
+          ddaUserStoreLine<false>(&destbuff[idx + static_cast<size_t>(srcRank) * idxEnd], vals[r]);
+        }
       }
       continue;
     }
@@ -276,21 +317,29 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
       } else {
         srcIdx = idx;
       }
-      *reinterpret_cast<uint4*>(&destbuff[destIdx]) = reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0];
+      if constexpr (kAligned) {
+        *reinterpret_cast<uint4*>(&destbuff[destIdx]) = reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0];
+      } else {
+        ddaUserStoreLine<false>(&destbuff[destIdx], reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0]);
+      }
     }
   }
 }
 
 // Copies NRANKS shards of count elements from src into stage at this thread's indices, every load issued before the
-// stores: one round trip, not NRANKS (gfx9 vmcnt also counts stores).
-template <typename T, int NRANKS>
+// stores: one round trip, not NRANKS (gfx9 vmcnt also counts stores). kAligned: src is 16 B aligned (ddaUserLoadLine).
+template <typename T, int NRANKS, bool kAligned = true>
 static inline __device__ void stageShards(const T* src, T* stage, size_t count, const size_t idxStart,
                                           const size_t idxStride) {
   for (size_t idx = idxStart; idx < count; idx += idxStride) {
     uint4 v[NRANKS];
 #pragma unroll
     for (int s = 0; s < NRANKS; ++s) {
-      v[s] = reinterpret_cast<const uint4*>(&src[idx + static_cast<size_t>(s) * count])[0];
+      if constexpr (kAligned) {
+        v[s] = reinterpret_cast<const uint4*>(&src[idx + static_cast<size_t>(s) * count])[0];
+      } else {
+        v[s] = ddaUserLoadLine<false>(&src[idx + static_cast<size_t>(s) * count]);
+      }
     }
 #pragma unroll
     for (int s = 0; s < NRANKS; ++s) {
@@ -319,9 +368,8 @@ inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
   return count < elementsPerThread * kDdaSimpleThreads;
 }
 
-// copyFromSrcToDest loads user buffers as uint4, so both pointers have to be
-// 16-byte aligned. Shared by the IPC eligibility checks, and by the fabric LL128
-// launchers to pick their kernels' user-buffer access (never their eligibility).
+// True when both user buffers are 16-byte aligned. The IPC Simple and fabric LL128 launchers use it to pick each rank's
+// user-buffer access (ddaPickAligned), never their eligibility, so every rank still decides alike.
 inline bool ddaUserBuffers16ByteAligned(const void* sendbuff, const void* recvbuff) {
   return (reinterpret_cast<uintptr_t>(sendbuff) % 16) == 0 &&
          (reinterpret_cast<uintptr_t>(recvbuff) % 16) == 0;

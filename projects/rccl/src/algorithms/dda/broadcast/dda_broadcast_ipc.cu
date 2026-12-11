@@ -5,6 +5,7 @@
 
 #include "algorithms/dda/broadcast/dda_broadcast.h"
 #include "algorithms/dda/dda_init_detail.h"
+#include "algorithms/dda/device/CollCommon.h"
 #include "checks.h"
 #include "comm.h"
 #include "rccl_common.h"
@@ -12,26 +13,8 @@
 
 namespace {
 
-// One 16B line of a user buffer: a vector access when this rank's buffers are 16B aligned, else bytewise.
-template <bool kAligned>
-__device__ __forceinline__ uint4 ddaBcLoadLine(const int8_t* src) {
-  if constexpr (kAligned) {
-    return *reinterpret_cast<const uint4*>(src);
-  } else {
-    uint4 v;
-    __builtin_memcpy(&v, src, sizeof(v));
-    return v;
-  }
-}
-
-template <bool kAligned>
-__device__ __forceinline__ void ddaBcStoreLine(int8_t* dst, uint4 v) {
-  if constexpr (kAligned) {
-    *reinterpret_cast<uint4*>(dst) = v;
-  } else {
-    __builtin_memcpy(dst, &v, sizeof(v));
-  }
-}
+using dda::common::ddaUserLoadLine;
+using dda::common::ddaUserStoreLine;
 
 // The root stages its buffer in its own staging, then every rank copies it out. bytes is a multiple of 16
 // (ncclBroadcastDdaIpcEligible), so no line runs past the user buffers. kAligned is per rank and only picks
@@ -46,13 +29,13 @@ __global__ void ddaBroadcastIpcSimple(const int8_t* send, int8_t* recv, size_t b
 
   if (rank == root) {
     for (size_t i = start; i < bytes; i += stride) {
-      *reinterpret_cast<uint4*>(stage + i) = ddaBcLoadLine<kAligned>(send + i);
+      *reinterpret_cast<uint4*>(stage + i) = ddaUserLoadLine<kAligned>(send + i);
     }
   }
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(aborted);
   if (rank != root || recv != send) {
     for (size_t i = start; i < bytes; i += stride) {
-      ddaBcStoreLine<kAligned>(recv + i, *reinterpret_cast<const uint4*>(stage + i));
+      ddaUserStoreLine<kAligned>(recv + i, *reinterpret_cast<const uint4*>(stage + i));
     }
   }
   // Peers finish reading the root's staging before its next call reuses it; a banked call skips it.

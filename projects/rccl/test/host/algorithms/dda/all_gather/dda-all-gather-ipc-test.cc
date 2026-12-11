@@ -35,6 +35,13 @@ const void* Kernel() {
   return KernelPtr(&dda::common::ddaAllGatherIpc<int8_t, 8, false>);
 }
 
+template <bool kBanked, bool kAligned>
+const void* KernelOf() {
+  return KernelPtr(&dda::common::ddaAllGatherIpc<int8_t, 8, false, kBanked, kAligned>);
+}
+
+void* Addr(uintptr_t a) { return reinterpret_cast<void*>(a); }
+
 class DdaAllGatherIpcMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -126,6 +133,21 @@ TEST_F(DdaAllGatherIpcMicrotest, Eligible_ScratchCheckUsesGatheredTotal) {
   EXPECT_TRUE(g_ddaLaunches.empty());
 }
 
+// Every rank must decide alike, so a rank with buffers off 16 B alignment gets its peers' answer at every size.
+TEST_F(DdaAllGatherIpcMicrotest, Eligible_ReadsNoBufferPointer) {
+  void* const buffers[] = {kSendbuff, kRecvbuff, Addr(0x1004), Addr(0x2002), nullptr};
+  for (size_t sendcount : {size_t{4}, size_t{2}, size_t{2048}, size_t{1u << 16}}) {
+    const bool want = Eligible(sendcount);
+    for (void* send : buffers) {
+      for (void* recv : buffers) {
+        EXPECT_EQ(ncclAllGatherDdaIpcEligible(mock_.get(), send, recv, sendcount, ncclFloat32), want)
+          << "sendcount " << sendcount << " send " << send << " recv " << recv;
+      }
+    }
+  }
+  EXPECT_TRUE(ncclAllGatherDdaIpcEligible(mock_.get(), Addr(0x1004), Addr(0x2002), 4, ncclFloat32));
+}
+
 TEST_F(DdaAllGatherIpcMicrotest, Launch_UnsupportedDatatypeReturnsInvalidArgument) {
   for (ncclDataType_t datatype : {ncclInt8, ncclInt32, ncclUint64, ncclFloat64}) {
     EXPECT_EQ(Run(16, datatype), ncclInvalidArgument) << "datatype " << datatype;
@@ -190,6 +212,28 @@ TEST_F(DdaAllGatherIpcMicrotest, Blocks_SizedOnBytesNotElements) {
 }
 
 void* const kStagingBankPeerPtrsDev = reinterpret_cast<void*>(0xBA0);
+
+// Each rank picks its own instance: the 16 B one only when both of its buffers are 16 B aligned.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_AlignedInstanceFollowsThisRanksBuffers) {
+  const auto kernelFor = [&](const void* send, void* recv) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllGatherDdaIpc(send, recv, 256, ncclFloat32, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<const int8_t*>(3), send);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<int8_t*>(1), recv);
+    return g_ddaLaunches.at(0).kernel;
+  };
+  ASSERT_NE((KernelOf<false, true>()), (KernelOf<false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff), (KernelOf<false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff), (KernelOf<false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2008)), (KernelOf<false, false>()));
+  // In place: sendbuff is this rank's shard of recvbuff.
+  EXPECT_EQ(kernelFor(Addr(0x2000 + 6 * 1024), kRecvbuff), (KernelOf<false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x2002 + 6 * 1024), Addr(0x2002)), (KernelOf<false, false>()));
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(1024, kStagingBankPeerPtrsDev);
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2004)), (KernelOf<true, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff), (KernelOf<true, true>()));
+}
 
 // The banked footprint is the shard this rank stages, not the gathered total.
 TEST_F(DdaAllGatherIpcMicrotest, Launch_BankedScratchBanksAShardThatFitsABank) {

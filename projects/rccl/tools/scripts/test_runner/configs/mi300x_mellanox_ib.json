@@ -70,6 +70,14 @@
             "RCCL_DDA_IPC_BANKED_SCRATCH": "0",
             "UT_DDA_FABRIC_REQUIRE_INIT": "1"
           }
+        },
+        {
+          "name": "DDA_IpcUnbankedMisalignedRank_8Ranks",
+          "description": "DDA IPC Simple collectives with one rank's buffers off 16-byte alignment, banked scratch off: every rank takes DDA and the odd rank runs the unaligned unbanked kernels",
+          "test_filter": "DdaIpcMPI_Simple.OneRankMisaligned",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
+          }
         }
       ]
     },
