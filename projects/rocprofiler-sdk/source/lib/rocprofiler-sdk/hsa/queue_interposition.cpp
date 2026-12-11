@@ -41,6 +41,7 @@
 #include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/code_object/code_object.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
+#include "lib/rocprofiler-sdk/hsa/device_signal_pool.hpp"
 #include "lib/rocprofiler-sdk/hsa/hsa.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
 #include "lib/rocprofiler-sdk/hsa/signal_pool.hpp"
@@ -73,6 +74,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -603,6 +605,11 @@ public:
     hsa_signal_t                                          wake_signal = {};
     std::atomic<monitor_state>                            state       = {monitor_state::stopped};
 
+    // Scoped to the running monitor: the last hsa_shut_down closes these before
+    // ROCr invalidates handles; a later hsa_init starts with fresh agent pools.
+    common::Synchronized<std::unordered_map<uint64_t, std::shared_ptr<device_signal_pool>>>
+        device_pools = {};
+
     // Guards the thread handle so start and stop exclude each other: move-assigning onto a joinable
     // handle calls std::terminate. Both make their `state` transition under this lock, so the loser
     // waits for the winner to finish rather than racing it. Lock order: this before `incoming`.
@@ -623,6 +630,35 @@ get_completion_monitor()
 {
     static auto*& _v = common::static_object<completion_monitor>::construct();
     return *_v;
+}
+
+std::shared_ptr<device_signal_pool>
+get_device_signal_pool(hsa_agent_t agent)
+{
+    auto&                               mon = get_completion_monitor();
+    std::shared_ptr<device_signal_pool> result{};
+    auto                                lookup = [&](const auto& pools) {
+        if(mon.state.load(std::memory_order_acquire) != monitor_state::active) return true;
+        auto it = pools.find(agent.handle);
+        if(it == pools.end()) return false;
+        result = it->second;
+        return true;
+    };
+    try
+    {
+        mon.device_pools.ulock(lookup, [&](auto& pools) {
+            if(!lookup(pools))
+            {
+                result = create_device_signal_pool(agent, *get_core_table(), *get_amd_ext_table());
+                pools.emplace(agent.handle, result);  // cache negative capability queries too
+            }
+            return true;
+        });
+    } catch(const std::bad_alloc&)
+    {
+        return {};
+    }
+    return result;
 }
 
 // The single gate every wrapper consults: true means pass straight through to the next
@@ -709,7 +745,13 @@ release_completion_signals(const std::shared_ptr<queue_info_session_t>& session,
         if(completed)
             batch.dispatch_times.emplace_back(kernel_dispatch::get_dispatch_time(*session, packet));
 
-        if(packet.pooled_signal)
+        if(packet.device_pooled)
+        {
+            // No host decrement on a device signal. An unproven completion is
+            // never returned to the free list, including during forced teardown.
+            if(completed) release_device_signal(*session->device_pool, packet.completion_signal);
+        }
+        else if(packet.pooled_signal)
         {
             // Back to the pool only once the GPU is done with it: Queue::create_signal re-acquires
             // the same handle a released slot held, so a signal a running kernel will still
@@ -1335,6 +1377,9 @@ write_interceptor(Queue*                                queue,
                                                              &_signal_less_window);
         auto _signal_less_regs  = std::vector<kfd::signal_less_hub_t::registration>{};
 
+        if(!_signal_less_batch && has_private_ordered_tail(_packets, _num_packets))
+            _info_session.device_pool = get_device_signal_pool(queue->get_agent().get_hsa_agent());
+
         // Parallel to _info_session.packet_data: for each dispatch packet, the index
         // in transformed_packets of its SUBMITTED packet plus whether it is the ext
         // form. transformed_packets also holds pass-through and barrier/interrupt
@@ -1360,11 +1405,12 @@ write_interceptor(Queue*                                queue,
             return nullptr;
         };
 
-        // The three signal-path steps, factored so the normal !_signal_less_batch
-        // branch and the register_batch refusal fallback cannot drift: borrow a pooled signal if
-        // the app supplied none, bump its value by 1, and record it on the packet.
-        // Returns the completion signal written into pd.kernel_packet.
-        auto apply_signal_path = [&create_signal](packet_data_t& pd, bool is_ext) -> hsa_signal_t {
+        // Only the GPU packet sees the private timing signal. The monitor still
+        // waits on the ordinary host signal at the tail. Existing application
+        // signals retain the add/subtract protocol even inside an eligible batch.
+        auto apply_signal_path = [&create_signal](packet_data_t&      pd,
+                                                  bool                is_ext,
+                                                  device_signal_pool* pool) -> hsa_signal_t {
             (void) is_ext;
 #if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
             auto& _cs = is_ext ? pd.kernel_packet.ext_kernel_dispatch.completion_signal
@@ -1372,6 +1418,16 @@ write_interceptor(Queue*                                queue,
 #else
             auto& _cs = pd.kernel_packet.kernel_dispatch.completion_signal;
 #endif
+            if(_cs == null_signal && pool)
+            {
+                _cs = acquire_device_signal(*pool);
+                if(_cs != null_signal)
+                {
+                    pd.device_pooled     = true;
+                    pd.completion_signal = _cs;
+                    return _cs;
+                }
+            }
             if(_cs == null_signal) pd.pooled_signal = create_signal(&_cs);
             get_core_table()->hsa_signal_add_scacq_screl_fn(_cs, 1);
             pd.completion_signal = _cs;
@@ -1477,8 +1533,10 @@ write_interceptor(Queue*                                queue,
 
             if(!_signal_less_batch)
             {
-                // No barrier packet: borrow a pooled signal if needed, bump by 1, record it.
-                apply_signal_path(_packet_data, is_ext_kernel_dispatch);
+                apply_signal_path(
+                    _packet_data,
+                    is_ext_kernel_dispatch,
+                    (i + 1 < _num_packets) ? _info_session.device_pool.get() : nullptr);
             }
 
             // computes the "size" based on the offset of reserved_padding field
@@ -1597,7 +1655,7 @@ write_interceptor(Queue*                                queue,
             for(size_t k = 0; k < _info_session.packet_data.size(); ++k)
             {
                 auto&      _pd  = _info_session.packet_data[k];
-                const auto _sig = apply_signal_path(_pd, _dispatch_pkt_index[k].is_ext);
+                const auto _sig = apply_signal_path(_pd, _dispatch_pkt_index[k].is_ext, nullptr);
                 // Mirror the replayed signal into the SUBMITTED packet, whose index in
                 // transformed_packets differs from k (pass-through/barrier packets).
                 auto& _tp = transformed_packets[_dispatch_pkt_index[k].transformed_index];
@@ -1706,6 +1764,27 @@ hw_queue_retired_locked(const QueueState& state, uint64_t submit_pos)
     return true;
 }
 }  // namespace
+
+bool
+has_private_ordered_tail(const rocprofiler_packet* packets, size_t count)
+{
+    // A caller-owned signal could also be decremented by another queue. Only a
+    // profiler-owned, ordered tail is an unambiguous witness for recycling these signals.
+    if(count < 2) return false;
+    const auto& tail = packets[count - 1];
+    if(!is_dispatch_packet(tail) ||
+       (tail.kernel_dispatch.header & (1u << HSA_PACKET_HEADER_BARRIER)) == 0u)
+        return false;
+
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
+    if(bit_extract(tail.kernel_dispatch.header,
+                   HSA_PACKET_HEADER_TYPE,
+                   HSA_PACKET_HEADER_TYPE + HSA_PACKET_HEADER_WIDTH_TYPE - 1) ==
+       HSA_PACKET_TYPE_VENDOR_SPECIFIC)
+        return tail.ext_kernel_dispatch.completion_signal.handle == 0;
+#endif
+    return tail.kernel_dispatch.completion_signal.handle == 0;
+}
 
 // Precondition: caller holds state.drain_mu. gate_lock still orders the
 // admission_closed store against the publishing critical sections.
@@ -2439,6 +2518,12 @@ stop_completion_monitor()
         // precedes it is retired here, and one that follows is declined.
         move_incoming_to_active(mon);
         force_retire_all(mon);
+
+        mon.device_pools.wlock([](auto& pools) {
+            for(auto& entry : pools)
+                if(entry.second) close_device_signal_pool(*entry.second);
+            pools.clear();
+        });
 
         get_core_table()->hsa_signal_destroy_fn(mon.wake_signal);
         mon.wake_signal = {};
