@@ -1,4 +1,4 @@
-# AI Agent Guidelines — rocprofiler-compute
+# AI Agent Guidelines: rocprofiler-compute
 
 ## README
 
