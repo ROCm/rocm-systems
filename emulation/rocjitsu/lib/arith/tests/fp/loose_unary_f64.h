@@ -28,7 +28,7 @@ template <int Lanes, typename Call, typename Reference>
 void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool check_omod = true,
                            bool accepts_exact = true, bool reports_integral = false,
                            bool frexp = false, bool reports_fract = false,
-                           double unmodified_positive_normal_best_effort_rtol = 1e-14) {
+                           double positive_normal_best_effort_rtol = 1e-14) {
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
@@ -106,12 +106,14 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
                 }
               }
               const double input_value = fp_value(read_fp(input.v, lane, 64), 64);
-              if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT && mode == 0 &&
+              double x = modified_fp(input_value, mode, 0);
+              double value = reference(x);
+              const bool modifiers_are_noops =
+                  mode == 0 || (mode == RJ_ARITH_ALU_CLAMP && value > 0 && value <= 1);
+              if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT && modifiers_are_noops &&
                   input_value > 0 && std::isnormal(input_value)) {
                 relaxed_lanes |= uint64_t{1} << lane;
               }
-              double x = modified_fp(input_value, mode, 0);
-              double value = reference(x);
               if (mode & RJ_ARITH_ALU_CLAMP) {
                 value = !(value > 0) ? 0 : std::min(value, 1.0);
               }
@@ -125,7 +127,7 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
             }
             expect_fp_result<64>(input, r, expected_registers, exec_mask, aliasing_offset, mode,
                                  RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-14, /*rtol=*/1e-14,
-                                 relaxed_lanes, unmodified_positive_normal_best_effort_rtol);
+                                 relaxed_lanes, positive_normal_best_effort_rtol);
           }
         }
       }
