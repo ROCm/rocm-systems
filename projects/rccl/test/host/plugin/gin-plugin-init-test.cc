@@ -26,6 +26,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "nccl.h"
 #include "comm.h"
@@ -56,9 +57,24 @@ ncclGin_t IbCastGinIbGdaki{};
 // File-scope getNcclGin_v13/v14/v15 pointers in gin.cc take these addresses
 // even if the load path is --gc-sections'd away. Coverage instrumentation
 // can also keep the rest of gin.cc live, so stub every remaining extern.
-ncclGin_t* getNcclGin_v13(void*) { return nullptr; }
-ncclGin_t* getNcclGin_v14(void*) { return nullptr; }
-ncclGin_t* getNcclGin_v15(void*) { return nullptr; }
+
+// GinPluginLoadTest sets g_ginV13..V15 to model a library that exports that version's symbol.
+static ncclGin_t* g_ginV13 = nullptr;
+static ncclGin_t* g_ginV14 = nullptr;
+static ncclGin_t* g_ginV15 = nullptr;
+static std::vector<int> g_ginProbes;
+ncclGin_t* getNcclGin_v13(void*) {
+  g_ginProbes.push_back(13);
+  return g_ginV13;
+}
+ncclGin_t* getNcclGin_v14(void*) {
+  g_ginProbes.push_back(14);
+  return g_ginV14;
+}
+ncclGin_t* getNcclGin_v15(void*) {
+  g_ginProbes.push_back(15);
+  return g_ginV15;
+}
 
 int64_t ncclParamGinEnable() { return 1; }
 int64_t ncclParamGinType() { return -1; }
@@ -83,8 +99,13 @@ ncclGin_t ncclGinProxy{};
 int ncclGinProxyVersion = 14;
 
 char* ncclPluginLibPaths[6] = {};
-void* ncclOpenGinPluginLib(const char*) { return nullptr; }
-ncclResult_t ncclClosePluginLib(void*, ncclPluginType) { return ncclSuccess; }
+static void* g_ginLib = nullptr;
+static int g_ginLibCloses = 0;
+void* ncclOpenGinPluginLib(const char*) { return g_ginLib; }
+ncclResult_t ncclClosePluginLib(void*, ncclPluginType) {
+  ++g_ginLibCloses;
+  return ncclSuccess;
+}
 void* ncclGetNetPluginLib(ncclPluginType) { return nullptr; }
 const char* ncclGetPluginLibName(ncclPluginType) { return ""; }
 
@@ -259,6 +280,40 @@ TEST_F(GinFinalizeTest, NeverConnected_NoBackendsIsANoOp) {
   EXPECT_EQ(pluginLibs[0].refCount, kInitialRefCount);
 }
 
+// NCCL 2.32.6 (b3314a2d): a splitShare child gets its parent's backends, plugin context included, but none of
+// the parent's connections, so it connects its own team.
+TEST_F(GinFinalizeTest, InitFromParent_CopiesBackendsWithoutConnections) {
+  void* const ctx = reinterpret_cast<void*>(0x1111);
+  void* const parentComms[2] = {reinterpret_cast<void*>(0x2222), reinterpret_cast<void*>(0x2223)};
+  addActiveBackend(ctx);
+  struct ncclGinState* parent = &comm_.ginState;
+  parent->supported = true;
+  parent->connected = true;
+  parent->backends[0].ginType = NCCL_GIN_TYPE_PROXY;
+  parent->backends[0].ginCommCount = 2;
+  parent->backends[0].ginComms[0] = parentComms[0];
+  parent->backends[0].ginComms[1] = parentComms[1];
+  auto child = std::make_unique<ncclComm>();
+  child->sharedRes = comm_.sharedRes;  // splitShare=1
+
+  ASSERT_EQ(ncclGinInitFromParent(child.get(), &comm_), ncclSuccess);
+
+  const struct ncclGinState* gs = &child->ginState;
+  EXPECT_TRUE(gs->supported);
+  EXPECT_FALSE(gs->connected);
+  ASSERT_EQ(gs->numActiveBackends, 1);
+  EXPECT_EQ(gs->backends[0].ncclGin, &gin_);
+  EXPECT_EQ(gs->backends[0].ginInstance, ctx);
+  EXPECT_EQ(gs->backends[0].ginType, NCCL_GIN_TYPE_PROXY);
+  EXPECT_EQ(gs->backends[0].ginCommCount, 0);
+  EXPECT_EQ(gs->backends[0].ginComms[0], nullptr);
+  EXPECT_EQ(gs->backends[0].ginComms[1], nullptr);
+  EXPECT_TRUE(parent->connected);
+  EXPECT_EQ(parent->backends[0].ginCommCount, 2);
+  EXPECT_EQ(parent->backends[0].ginComms[0], parentComms[0]);
+  EXPECT_EQ(parent->backends[0].ginComms[1], parentComms[1]);
+}
+
 // A new shared split after a sibling's host finalize must not re-arm supported
 // (that would let it reconnect through a ginInstance whose owning comm may be
 // freed), nor finalize the records early: ncclGinFinalize owns that.
@@ -423,8 +478,8 @@ TEST(GinTypeListTest, EmptyGinTypeCountsAsUnset) {
 }
 
 // Which communicators keep Anvil SDMA next to PROXY (gin_anvil_reach.h): every
-// single-host communicator, and across hosts only a fabric pod within Anvil's
-// peer table size whose ranks all opted in. MI300X and MI350 never form a pod:
+// single-host communicator, and across hosts only a fabric pod of at most
+// kGinAnvilMaxRanks ranks that all opted in. MI300X and MI350 never form a pod:
 // ginAnvilFabricMemCapable needs gfx1250 with MNNVL. MNNVL is set per rank, so
 // a rank outside the pod (fabricMem false) still takes the vote its peers take
 // and votes no; otherwise they would wait for it in the allgather.
@@ -488,8 +543,9 @@ INSTANTIATE_TEST_SUITE_P(
         AnvilReachCase{"FabricPod", 2, 8, true, true, true, true, 1},
         AnvilReachCase{"FabricPodOnlyPeersOptIn", 2, 8, true, false, true, false, 1},
         AnvilReachCase{"FabricPodOnlyThisRankOptIn", 2, 8, true, true, false, false, 1},
-        AnvilReachCase{"FabricPodAtRankCap", 4, kGinAnvilIpcMaxRanks, true, true, true, true, 1},
-        AnvilReachCase{"FabricPodAboveRankCap", 4, kGinAnvilIpcMaxRanks + 1, true, true, true, false, 0},
+        AnvilReachCase{"FabricPod8P32G", 8, 32, true, true, true, true, 1},
+        AnvilReachCase{"FabricPodAtRankCap", 4, kGinAnvilMaxRanks, true, true, true, true, 1},
+        AnvilReachCase{"FabricPodAboveRankCap", 4, kGinAnvilMaxRanks + 1, true, true, true, false, 0},
         AnvilReachCase{"FabricPodRailConnected", 2, 8, true, true, true, false, 0, false},
         AnvilReachCase{"SingleHostRailConnected", 1, 4, true, true, true, true, 0, false}),
     [](const ::testing::TestParamInfo<AnvilReachCase>& info) { return std::string(info.param.name); });
@@ -600,6 +656,70 @@ TEST_F(GinPluginInitTest, KeepsContextWhenDevicesSucceed) {
   EXPECT_EQ(fake_.finalizeCalls, 0);
   ASSERT_NE(ctx_, nullptr);
   EXPECT_EQ(ctx_, fake_.lastCtx);
+}
+
+// ncclGinPluginLoad probes the GIN API versions newest first and keeps the first symbol the library exports.
+class GinPluginLoadTest : public ::testing::Test {
+ protected:
+  ncclGin_t v13_{}, v14_{}, v15_{};
+  ginPluginLib_t lib_{};
+
+  void SetUp() override {
+    ResetLoaderSeams();
+    g_ginLib = reinterpret_cast<void*>(0x6e1);
+    std::strncpy(lib_.name, "libfake-gin.so", MAX_STR_LEN - 1);
+    lib_.state = ncclGinPluginStateLoadReady;
+  }
+  void TearDown() override { ResetLoaderSeams(); }
+
+  static void ResetLoaderSeams() {
+    g_ginV13 = g_ginV14 = g_ginV15 = nullptr;
+    g_ginProbes.clear();
+    g_ginLib = nullptr;
+    g_ginLibCloses = 0;
+  }
+
+  ncclResult_t Load() { return ncclGinPluginLoad(&lib_); }
+};
+
+TEST_F(GinPluginLoadTest, PrefersV15WhenEveryVersionIsExported) {
+  g_ginV13 = &v13_;
+  g_ginV14 = &v14_;
+  g_ginV15 = &v15_;
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(&v15_, lib_.ncclGin);
+  EXPECT_EQ(15, lib_.version);
+  EXPECT_EQ(ncclGinPluginStateInitReady, lib_.state);
+  EXPECT_EQ(g_ginProbes, std::vector<int>{15});
+}
+
+TEST_F(GinPluginLoadTest, FallsBackToV14) {
+  g_ginV13 = &v13_;
+  g_ginV14 = &v14_;
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(&v14_, lib_.ncclGin);
+  EXPECT_EQ(14, lib_.version);
+  EXPECT_EQ(ncclGinPluginStateInitReady, lib_.state);
+  EXPECT_EQ(g_ginProbes, (std::vector<int>{15, 14}));
+}
+
+TEST_F(GinPluginLoadTest, FallsBackToV13) {
+  g_ginV13 = &v13_;
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(&v13_, lib_.ncclGin);
+  EXPECT_EQ(13, lib_.version);
+  EXPECT_EQ(ncclGinPluginStateInitReady, lib_.state);
+  EXPECT_EQ(g_ginProbes, (std::vector<int>{15, 14, 13}));
+}
+
+TEST_F(GinPluginLoadTest, FailsAndClosesTheLibraryWhenNoVersionIsExported) {
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(nullptr, lib_.ncclGin);
+  EXPECT_EQ(nullptr, lib_.dlHandle);
+  EXPECT_EQ(0, lib_.version);
+  EXPECT_EQ(ncclGinPluginStateLoadFailed, lib_.state);
+  EXPECT_EQ(1, g_ginLibCloses);
+  EXPECT_EQ(g_ginProbes, (std::vector<int>{15, 14, 13}));
 }
 
 }  // namespace

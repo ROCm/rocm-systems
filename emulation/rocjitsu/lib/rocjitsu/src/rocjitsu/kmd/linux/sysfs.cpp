@@ -331,8 +331,9 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
   queue_file(node_dir + "/gpu_id", gpu_id.str());
   queue_file(node_dir + "/name", gpu.marketing_name + "\n");
 
-  const DebugTopology topology = kmd::effective_topology_for(
-      gpu.gfx_target_version, gpu.capability, gpu.capability2, gpu.debug_prop, gpu.revision_id);
+  const DebugTopology topology =
+      kmd::effective_topology_for(gpu.gfx_target_version, gpu.capability, gpu.capability2,
+                                  gpu.debug_prop, gpu.revision_id, gpu.backend_debugging);
 
   uint32_t p2p_links = publish_peer_links ? total_gpus - 1 : 0;
 

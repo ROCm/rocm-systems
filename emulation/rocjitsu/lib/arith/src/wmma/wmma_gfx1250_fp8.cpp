@@ -18,9 +18,9 @@ template <int K, bool Bf8A, bool Bf8B, bool Packed>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+
   [[maybe_unused]] const uint64_t implementation_flags = flags;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(
           flags,
           controls & ~uint64_t(kWmmaInstructionFlags | (Packed ? RJ_ARITH_WMMA_INLINE_C : 0)),
@@ -33,10 +33,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   uint32_t inline_word = 0;
   const uint32_t *inline_c[] = {&inline_word};
   if constexpr (Packed) {
-    if (compatibility) {
-      // Preserve the legacy packed-C signs and full-width inline constant.
-      controls &= ~(RJ_ARITH_WMMA_ABS_C | RJ_ARITH_WMMA_NEG_C);
-    } else if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_ARITH_WMMA_INLINE_C) {
       inline_word = as_bits(f16_to_float(uint16_t(c[0][0])));
       c = inline_c;
     }

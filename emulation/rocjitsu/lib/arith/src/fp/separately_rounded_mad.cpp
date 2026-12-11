@@ -7,6 +7,7 @@
 #include "common/alu.h"
 #include "common/validation.h"
 #include "fp/fma.h"
+#include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_register.h"
 #include "rj_cpu/rj_cpu.h"
@@ -14,7 +15,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Evaluate scalar/default or directed fallback arithmetic. Inputs may alias D;
 // both rounded stages finish before masked publication. Requires validated flags.
 template <bool Legacy, typename Mask>
@@ -112,7 +112,7 @@ template <bool Legacy, typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+
   if (int error = validate(flags, instruction_flags & ~uint64_t(kFma32InstructionFlags),
                            kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -160,14 +160,33 @@ template <bool Legacy, typename Mask>
 int run_gfx1010(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
                 const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if constexpr (!Legacy) {
+    // The only routed separately rounded RDNA1 form is VOP2 MAC. DPP routes
+    // the unmodified A word, then applies source signs. C is the old destination.
+    if (instruction_flags >> 32) {
+      const uint32_t allowed =
+          (instruction_flags & RJ_ARITH_DPP8)
+              ? 0u
+              : RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B;
+      if (uint32_t(instruction_flags) & ~allowed) {
+        return RJ_ARITH_ERROR_INVALID_FLAGS;
+      }
+      // Neither the two rounded stages nor the route publishes a cause, even
+      // for a signaling NaN. This instruction does not require status storage.
+      flags = without_fp_status(flags);
+      return execute_routed_wave(flags, exec_mask, instruction_flags, a, nullptr,
+                                 [&](Mask writes, const uint32_t *const *routed) {
+                                   return run_gfx1010<false>(
+                                       flags, writes, uint32_t(instruction_flags), d, routed, b, c);
+                                 });
+    }
+  }
+
   if (int error = validate(flags, instruction_flags & ~uint64_t(kFma32InstructionFlags),
                            kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if (reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  // The separately rounded gfx1010 MAD and MAC instructions preserve TRAPSTS.
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
@@ -227,7 +246,6 @@ int run_gfx1010(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint
     return rj_arith_v_mov_b32_w64(move_flags, exec_mask, 0, d, &out);
   }
 }
-
 } // namespace
 
 // Compute separately rounded A*B+C, preserving inactive lanes; FP status is unsupported.
