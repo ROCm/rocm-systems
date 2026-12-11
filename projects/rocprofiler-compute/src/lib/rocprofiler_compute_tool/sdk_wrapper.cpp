@@ -110,3 +110,10 @@ void SdkWrapperImpl::query_available_agents(rocprofiler_query_available_agents_c
                                                         user_data),
                      "query available agents");
 }
+
+rocprofiler_timestamp_t SdkWrapperImpl::get_timestamp()
+{
+    rocprofiler_timestamp_t timestamp = 0;
+    ROCPROFILER_CALL(rocprofiler_get_timestamp(&timestamp), "get timestamp");
+    return timestamp;
+}

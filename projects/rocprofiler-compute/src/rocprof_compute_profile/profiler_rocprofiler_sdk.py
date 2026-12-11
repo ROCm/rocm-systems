@@ -79,7 +79,12 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
         })
 
         if args.trace_ml_api is not None:
-            options["ROCPROF_MARKER_API_TRACE"] = "1"
+            # Only one tool traces ROCTX ranges: the native tool when it runs.
+            options[
+                "ROCPROF_ML_API_TRACE"
+                if native_tool_path
+                else "ROCPROF_MARKER_API_TRACE"
+            ] = "1"
 
         if args.iteration_multiplexing:
             options.update({
