@@ -91,6 +91,7 @@ groups:
     - rocrtstFunc.Signal_Create_Concurrently
     - rocrtstFunc.Memory_Available
     - rocrtstPerf.Memory_Async_Copy
+    - rocrtstPerf.Memory_Async_Copy_Blit
 
   Extended:
     - rocrtstNeg.Memory_Negative_Tests
@@ -235,6 +236,7 @@ platforms:
       - rocrtstFunc.Memory_Max_Mem
       - rocrtstFunc.Memory_Available  # Uses max & available mem; not accurate
       - rocrtstPerf.Memory_Async_Copy # NUMA topology test; may be skipped on single-node systems
+      - rocrtstPerf.Memory_Async_Copy_Blit
       # These negative tests require device exceptions to call
       # error callback. It doesn't currently do this.
       - rocrtstNeg.*
