@@ -1316,6 +1316,47 @@ TEST_P(BufferFormatExecutionTest, NarrowStoreRoutingUsesQualifiedSelectorPattern
   }
 }
 
+TEST_P(BufferFormatExecutionTest, Cdna4SingleChannelUntypedLoadReplication) {
+  if (GetParam() != rocjitsu::IsaFamily::Cdna4) {
+    GTEST_SKIP() << "This replication rule is specific to gfx950";
+  }
+  auto decoder = Decoder::create(GetParam());
+  wf->set_exec(1);
+  memory.write32(0x1000, 0x44332211U);
+  constexpr uint32_t mixed = 5u << 3 | 1u << 6 | 7u << 9; // {0, Y, 1, W}
+  struct Case {
+    uint32_t format;
+    uint32_t selectors;
+    bool d16;
+    std::array<uint32_t, 4> expected;
+  };
+  const Case cases[] = {
+      {5, identity, false, {0x11, 0x11, 0x11, 0x11}}, {5, mixed, false, {0, 0x11, 1, 0x11}},
+      {18, identity, false, {0x11, 0x22, 0, 0}},      {5, identity, true, {0x11, 0}},
+      {18, identity, true, {0x00220011, 0}},
+  };
+  const auto base = wf->vgpr_alloc().base;
+  for (const auto &test : cases) {
+    SCOPED_TRACE(testing::Message() << test.format << ':' << test.selectors << ':' << test.d16);
+    descriptor(test.format, 16, test.selectors);
+    const auto opcode =
+        test.d16 ? cdna4::kBufferLoadFormatD16XyzwMubuf : cdna4::kBufferLoadFormatXyzwMubuf;
+    const auto words = cdna4::build_mubuf(opcode, {.vdata = 8, .srsrc = 1, .soffset = 128});
+    std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
+    for (uint32_t reg = 0; reg < 4; ++reg) {
+      cu->write_vgpr(base + 8 + reg, 0, 0xdeadbeefU);
+    }
+    ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
+    amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), &l2);
+    ASSERT_EQ(pipeline.issue(instruction.release(), *wf), amdgpu::VmAccessOutcome::Complete);
+    for (uint32_t reg = 0; reg < 4; ++reg) {
+      const uint32_t expected = test.d16 && reg >= 2 ? 0xdeadbeefU : test.expected[reg];
+      EXPECT_EQ(cu->read_vgpr(base + 8 + reg, 0), expected);
+    }
+  }
+}
+
 TEST_P(BufferFormatExecutionTest, RdnaNarrowLoadSelectorsWrapOnlyForUntypedFormats) {
   if (GetParam() != rocjitsu::IsaFamily::Rdna3 && GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
       GetParam() != rocjitsu::IsaFamily::Rdna4) {

@@ -3414,6 +3414,17 @@ TEST(Cdna4Dot2Vop3pExecutionTest, Bf16WidensAsBf16) {
     EXPECT_EQ(cu->read_vgpr(vb + 3, 0), std::bit_cast<uint32_t>(expected));
   }
 
+  // Inline FP32 0.5 has bits 0x3f000000, so the packed BF16 halves are {0, 0.5}.
+  // The distinct factors {3, 4} distinguish this from a numeric low-half conversion.
+  cu->write_vgpr(vb + 2, 0, 0);
+  const auto inline_words = cdna4::build_vop3p(
+      cdna4::kVDot2F32Bf16Vop3p,
+      {.vdst = 3, .op_sel_hi_2 = 1, .src0 = 240, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
+  std::unique_ptr<Instruction> inline_inst(decode_valid(*decoder, inline_words.data()));
+  ASSERT_NE(inline_inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inline_inst.get(), *wf).succeeded());
+  EXPECT_EQ(cu->read_vgpr(vb + 3, 0), std::bit_cast<uint32_t>(2.0f));
+
   if (!wf->is_halted()) {
     wf->halt();
   }

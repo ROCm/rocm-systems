@@ -9,6 +9,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 
+#include <algorithm>
 #include <bit>
 #include <gtest/gtest.h>
 
@@ -112,37 +113,38 @@ TEST(Dot2F32Bf16W64Gfx950, Arithmetic) {
   check<64, true, false>(rj_arith_v_dot2_f32_bf16_w64_gfx950);
 }
 
-TEST(Dot2F32Bf16W64Gfx950, HardwareAccumulationRounding) {
-  constexpr unsigned lane = 52;
-  uint32_t a[64]{}, b[64]{}, c[64]{}, d[64]{};
-  a[lane] = 0x3f003f80U;
-  b[lane] = 0x39804a00U;
-  c[lane] = 0x3f300000U;
-  const uint32_t *av[] = {a}, *bv[] = {b}, *cv[] = {c};
-  uint32_t *dv[] = {d};
-  ASSERT_EQ(rj_arith_v_dot2_f32_bf16_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                                uint64_t{1} << lane, 0, dv, av, bv, cv, nullptr),
-            RJ_ARITH_SUCCESS);
-  EXPECT_EQ(d[lane], 0x4a000002U);
-}
-
-TEST(Dot2F32Bf16W64Gfx950, ProductOverflowAndSubnormals) {
-  constexpr uint32_t a[64] = {0xdf805f80U, 0xdf805f80U, 0xdf805f80U,
-                              0x00005f80U, 0x00000080U, 0x00000040U};
-  constexpr uint32_t b[64] = {0x5f005f00U, 0x5f005f80U, 0x5f805f80U,
-                              0x00005f80U, 0x00003f00U, 0x00003f80U};
-  constexpr uint32_t c[64] = {0, 0, 0, 0xff000000U, 0, 0};
-  constexpr uint32_t expected[] = {0,           0x7f800000U, 0xffc00000U,
-                                   0x7f800000U, 0x00400000U, 0x00400000U};
-  uint32_t d[64]{};
-  const uint32_t *av[] = {a}, *bv[] = {b}, *cv[] = {c};
-  uint32_t *dv[] = {d};
-  ASSERT_EQ(rj_arith_v_dot2_f32_bf16_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0x3f, 0,
-                                                dv, av, bv, cv, nullptr),
-            RJ_ARITH_SUCCESS);
-  for (unsigned lane = 0; lane < 6; ++lane) {
-    EXPECT_EQ(d[lane], expected[lane]);
-  }
+TEST(Dot2F32Bf16Gfx950, HardwareRoundingOverflowAndSubnormals) {
+  const auto check_captured = []<int Lanes, bool Accumulate>(auto call) {
+    constexpr unsigned rounding_lane = Lanes - 12;
+    uint32_t a[Lanes] = {0xdf805f80U, 0xdf805f80U, 0xdf805f80U,
+                         0x00005f80U, 0x00000080U, 0x00000040U};
+    uint32_t b[Lanes] = {0x5f005f00U, 0x5f005f80U, 0x5f805f80U,
+                         0x00005f80U, 0x00003f00U, 0x00003f80U};
+    uint32_t c[Lanes] = {0, 0, 0, 0xff000000U, 0, 0};
+    a[rounding_lane] = 0x3f003f80U;
+    b[rounding_lane] = 0x39804a00U;
+    c[rounding_lane] = 0x3f300000U;
+    uint32_t d[Lanes]{};
+    if constexpr (Accumulate) {
+      std::copy_n(c, Lanes, d);
+    }
+    const uint32_t *av[] = {a}, *bv[] = {b}, *cv[] = {c};
+    uint32_t *dv[] = {d};
+    constexpr WaveMask<Lanes> exec_mask = (WaveMask<Lanes>{1} << rounding_lane) | 0x3f;
+    ASSERT_EQ((invoke_dot<Accumulate, true>(call, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                            exec_mask, 0, dv, av, bv, cv, nullptr)),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[rounding_lane], 0x4a000002U);
+    constexpr uint32_t expected[] = {0,           0x7f800000U, 0xffc00000U,
+                                     0x7f800000U, 0x00400000U, 0x00400000U};
+    for (unsigned lane = 0; lane < std::size(expected); ++lane) {
+      EXPECT_EQ(d[lane], expected[lane]) << lane;
+    }
+  };
+  check_captured.operator()<32, false>(rj_arith_v_dot2_f32_bf16_w32_gfx950);
+  check_captured.operator()<64, false>(rj_arith_v_dot2_f32_bf16_w64_gfx950);
+  check_captured.operator()<32, true>(rj_arith_v_dot2c_f32_bf16_w32_gfx950);
+  check_captured.operator()<64, true>(rj_arith_v_dot2c_f32_bf16_w64_gfx950);
 }
 
 // Check this instruction form with shared inputs and contract checks.

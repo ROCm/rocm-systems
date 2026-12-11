@@ -306,7 +306,7 @@ int rj_arith_v_dot2c_f32_bf16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
-  return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
+  return dot_gfx950<true, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
 }
 
 // Accumulate two packed products; unsupported requests do not change D or FP status.
@@ -314,7 +314,7 @@ int rj_arith_v_dot2c_f32_bf16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
-  return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
+  return dot_gfx950<true, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
 }
 
 int rj_arith_v_dot2_f32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,

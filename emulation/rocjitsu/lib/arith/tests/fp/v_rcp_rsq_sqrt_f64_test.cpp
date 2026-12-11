@@ -307,34 +307,40 @@ TEST(FpNativeMathCdna, Arithmetic) {
         call, [](double x) { return 1.0 / x; }, call == rj_arith_v_rcp_f64_w32_gfx1250, false,
         /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
         /*reports_fract=*/false,
-        /*best_effort_rtol=*/call == rj_arith_v_rcp_f64_w32_gfx942 ? 1e-7 : 1e-14);
+        /*unmodified_positive_normal_best_effort_rtol=*/call == rj_arith_v_rcp_f64_w32_gfx942
+            ? 1e-7
+            : 1e-14);
   }
   for (auto call : {rj_arith_v_rsq_f64_w32_gfx942, rj_arith_v_rsq_f64_w32_gfx1250}) {
     check_loose_unary_f64<32>(
         call, [](double x) { return 1.0 / std::sqrt(x); }, call == rj_arith_v_rsq_f64_w32_gfx1250,
         false, /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
         /*reports_fract=*/false,
-        /*best_effort_rtol=*/call == rj_arith_v_rsq_f64_w32_gfx942 ? 1e-7 : 1e-14);
+        /*unmodified_positive_normal_best_effort_rtol=*/call == rj_arith_v_rsq_f64_w32_gfx942
+            ? 1e-7
+            : 1e-14);
   }
   for (auto call : {rj_arith_v_sqrt_f64_w32_gfx942, rj_arith_v_sqrt_f64_w32_gfx1250}) {
     check_loose_unary_f64<32>(
         call, [](double x) { return std::sqrt(x); }, call == rj_arith_v_sqrt_f64_w32_gfx1250, false,
         /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
         /*reports_fract=*/false,
-        /*best_effort_rtol=*/call == rj_arith_v_sqrt_f64_w32_gfx942 ? 1e-7 : 1e-14);
+        /*unmodified_positive_normal_best_effort_rtol=*/call == rj_arith_v_sqrt_f64_w32_gfx942
+            ? 1e-7
+            : 1e-14);
   }
   check_loose_unary_f64<64>(
       rj_arith_v_rcp_f64_w64_gfx942, [](double x) { return 1.0 / x; }, false, false,
       /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false, /*reports_fract=*/false,
-      /*best_effort_rtol=*/1e-7);
+      /*unmodified_positive_normal_best_effort_rtol=*/1e-7);
   check_loose_unary_f64<64>(
       rj_arith_v_rsq_f64_w64_gfx942, [](double x) { return 1.0 / std::sqrt(x); }, false, false,
       /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false, /*reports_fract=*/false,
-      /*best_effort_rtol=*/1e-7);
+      /*unmodified_positive_normal_best_effort_rtol=*/1e-7);
   check_loose_unary_f64<64>(
       rj_arith_v_sqrt_f64_w64_gfx942, [](double x) { return std::sqrt(x); }, false, false,
       /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false, /*reports_fract=*/false,
-      /*best_effort_rtol=*/1e-7);
+      /*unmodified_positive_normal_best_effort_rtol=*/1e-7);
   // OMOD uses the inherited scale-then-flush order, including a subnormal
   // reciprocal promoted to a normal value. Guest rounding does not alter this core.
   for (uint64_t cpu : supported_cpu_levels()) {
