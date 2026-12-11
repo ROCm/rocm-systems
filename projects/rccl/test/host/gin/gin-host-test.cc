@@ -63,6 +63,7 @@ struct GinBarrierSizeCall {
 };
 std::vector<GinBarrierSizeCall> g_ginBarrierSizeCalls;
 int g_ginSignalsPerBarrier = 0;
+ncclResult_t g_ginBarrierSizeResult = ncclSuccess;
 
 namespace {
 
@@ -116,6 +117,7 @@ ncclResult_t GinCommCountAllGather(void*, void* allData, int size) {
 void ResetGinHostGlobals() {
   g_ginBarrierSizeCalls.clear();
   g_ginSignalsPerBarrier = 0;
+  g_ginBarrierSizeResult = ncclSuccess;
   g_nLocalGinDevs = 1;
   g_peerGinCommCount = -1;
   g_peerGinCommCountRanks = 2;
@@ -177,6 +179,9 @@ ncclResult_t ncclGinBarrierSizeRequirement(struct ncclComm*, struct ncclGinBacke
                                            struct ncclDevCommCompat const* devCompat,
                                            struct ncclGinBarrierReq const* barrierReq) {
   g_ginBarrierSizeCalls.push_back({backend, devCompat, barrierReq});
+  if (g_ginBarrierSizeResult != ncclSuccess) {
+    return g_ginBarrierSizeResult;
+  }
   barrierReq->req->ginSignalCount = barrierReq->nBarriers * g_ginSignalsPerBarrier;
   return ncclSuccess;
 }
@@ -1777,6 +1782,53 @@ TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_ResourceAndBarrierRequirements
   EXPECT_EQ(17, plainStart);              // 5 + 12
   EXPECT_EQ(19, devComm_.ginSignalCount);  // 5 + 12 + 2
   EXPECT_EQ(19, lastConfig().nSignals);
+}
+
+// Every one of NCCL's barrier requirements is sized, and each later requirement starts after the resized ones.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_TwoBarrierRequirements_SizesBothAndAssignsSignalsInListOrder) {
+  g_ginSignalsPerBarrier = 3;
+  auto reqs = proxyReqs();
+  reqs.ginSignalCount = 5;
+
+  ncclGinSignal_t firstStart = -1, secondStart = -1;
+  ncclDevResourceRequirements second{};
+  second.ginSignalCount = 1000;
+  second.outGinSignalStart = &secondStart;
+  ncclDevResourceRequirements first{};
+  first.next = &second;
+  first.ginSignalCount = 1000;
+  first.outGinSignalStart = &firstStart;
+  ncclGinBarrierReq barrierReqs[2] = {{&first, ncclTeam_t{1, 0, 1}, /*nBarriers=*/4},
+                                      {&second, ncclTeam_t{8, 3, 1}, /*nBarriers=*/2}};
+  ncclDevCommCompat devCompat{};
+
+  ASSERT_EQ(ncclSuccess, ncclGinDevCommSetup(comm(), &reqs, &first, barrierReqs, 2, &devComm_, NCCL_VERSION_CODE,
+                                             &devCompat));
+
+  ASSERT_EQ(2u, g_ginBarrierSizeCalls.size());
+  EXPECT_EQ(&barrierReqs[0], g_ginBarrierSizeCalls[0].barrierReq);
+  EXPECT_EQ(&barrierReqs[1], g_ginBarrierSizeCalls[1].barrierReq);
+  EXPECT_EQ(12, first.ginSignalCount);
+  EXPECT_EQ(6, second.ginSignalCount);
+  EXPECT_EQ(5, firstStart);
+  EXPECT_EQ(17, secondStart);
+  EXPECT_EQ(23, devComm_.ginSignalCount);
+  EXPECT_EQ(23, lastConfig().nSignals);
+}
+
+// A barrier requirement that cannot be sized for the backend fails that backend before it creates any context.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_BarrierRequirementSizingFails_FailsWithoutCreatingContexts) {
+  g_ginBarrierSizeResult = ncclInternalError;
+  auto reqs = proxyReqs();
+  ncclDevResourceRequirements barrier{};
+  ncclGinBarrierReq barrierReqs[1] = {{&barrier, ncclTeam_t{1, 0, 1}, /*nBarriers=*/4}};
+  ncclDevCommCompat devCompat{};
+
+  EXPECT_NE(ncclSuccess, ncclGinDevCommSetup(comm(), &reqs, &barrier, barrierReqs, 1, &devComm_, NCCL_VERSION_CODE,
+                                             &devCompat));
+
+  EXPECT_EQ(1u, g_ginBarrierSizeCalls.size());
+  EXPECT_EQ(0, fake_.createContextCalls);
 }
 
 // A rail request takes its stride from the rail team.
