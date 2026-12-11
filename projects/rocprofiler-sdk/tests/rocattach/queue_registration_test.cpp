@@ -159,8 +159,10 @@ mock_set_mask(const hsa_queue_t*, uint32_t count, const uint32_t* mask)
     return descriptor_state.mask_status;
 }
 
+// ROCr headers use either bool or int here; the table field selects the matching instantiation.
+template <typename EnabledT>
 hsa_status_t
-mock_enable_profiling(hsa_queue_t*, bool)
+mock_enable_profiling(hsa_queue_t*, EnabledT)
 {
     descriptor_state.calls.emplace_back("profiling");
     return descriptor_state.profiling_status;
@@ -298,7 +300,7 @@ bool
 test_reduced_cu_mask_is_published()
 {
     reset_descriptor_mocks();
-    descriptor_state.mask_status = HSA_STATUS_CU_MASK_REDUCED;
+    descriptor_state.mask_status = static_cast<hsa_status_t>(HSA_STATUS_CU_MASK_REDUCED);
     auto mask                    = uint32_t{0x3};
     auto desc                    = make_descriptor(&mask);
     auto observer                = publish_observer{&desc};
