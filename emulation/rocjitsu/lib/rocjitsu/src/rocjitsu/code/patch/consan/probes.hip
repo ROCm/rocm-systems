@@ -3,6 +3,7 @@
 
 #include "rocjitsu/code/consan/contract.h"
 #include "rocjitsu/code/patch/consan/probes.h"
+#include "rocjitsu/code/patch/consan/tensor_layout.h"
 #include "rocjitsu/code/patch/consan/wave_state.h"
 
 using u32 = unsigned int;
@@ -85,7 +86,7 @@ static __device__ __attribute__((always_inline)) u64 effective_address(u32 addre
   return relative + static_cast<int>(uniform(immediate));
 }
 
-template <bool Transpose, bool ScalarBase = false, bool SampleCells = false>
+template <bool Transpose, bool ScalarBase = false, bool SampleCells = false, bool Tensor = false>
 static __device__ __attribute__((always_inline)) void
 record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
               u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width, u32 access_flags,
@@ -175,7 +176,9 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
         record[wire::kRecordAnchorExec / 4] = u32(anchor_exec);
         record[wire::kRecordAnchorExec / 4 + 1] = u32(anchor_exec >> 32);
       }
-      const u32 mask_kind = Transpose ? wire::kExactTransposeRequestMask : wire::kExactGuestMask;
+      constexpr u32 mask_kind = Tensor      ? wire::kTensorSampleMask
+                                : Transpose ? wire::kExactTransposeRequestMask
+                                            : wire::kExactGuestMask;
       record[wire::kRecordFlags / 4] = mask_kind | (offset >> 32 ? 2u : 0u);
       publish(record + wire::kRecordCommit / 4, wire::kAccessCommitted);
     }
@@ -219,6 +222,90 @@ __device__ auto rj_consan_sampled_access_keepalive = &rj_consan_sampled_access;
 __device__ auto rj_consan_sampled_transpose_keepalive = &rj_consan_sampled_transpose;
 
 #if defined(__gfx1250__)
+static __device__ __attribute__((always_inline)) void
+record_tensor(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
+              const rocjitsu::consan::TensorFields &fields, u32 flags, u32 cell_mask,
+              u32 cell_offset) {
+  GlobalWords dispatch = context(low, high);
+  if (excluded(dispatch, workgroup))
+    return;
+  const u32 wave = uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE;
+  GlobalWords output = row(dispatch, wave, stride, workgroup);
+  const rocjitsu::consan::TensorLayout layout =
+      rocjitsu::consan::tensor_layout(fields, uniform(dispatch[wire::kContextGroupBytes / 4]));
+  const u32 status = uniform(layout.status);
+  if (status == wire::kTensorSampled) {
+    const u32 serial_lo = uniform(dispatch[wire::kContextSerial / 4]);
+    const u32 serial_hi = uniform(dispatch[wire::kContextSerial / 4 + 1]);
+    const u32 phase = uniform(output[wire::kRowFinalPhase / 4]);
+    // Mix the dispatch and workgroup separately to decorrelate from workgroup
+    // selection. Mix the wave before XORing the lane to avoid permuting the same
+    // 32 samples across neighboring waves.
+    const u32 seed = (serial_lo * 0x9e3779b9u) ^ (serial_hi * 0x7feb352du) ^
+                     (uniform(workgroup) * 0x165667b1u) ^ (wave * 0xc2b2ae35u) ^
+                     (uniform(site) * 0x85ebca6bu) ^ (phase * 0x27d4eb2fu);
+    u32 hash = (seed ^ lane_id()) * 0x9e3779b9u;
+    hash ^= hash >> 16;
+    const u32 index = (u64{hash} * layout.elements) >> 32;
+    const u32 iteration_hash = hash * 0x85ebca6bu + 0x9e3779b9u;
+    const u32 iteration = (u64{iteration_hash} * layout.iterations) >> 32;
+    const bool valid =
+        !fields.store || rocjitsu::consan::tensor_store_sample(fields, layout, index);
+    const u32 samples = __builtin_amdgcn_ballot_w32(valid);
+    const u32 address =
+        fields.base + static_cast<u32>(rocjitsu::consan::tensor_byte(layout, index, iteration));
+    record_access<false, false, true, true>(
+        low, high, first_workitem, stride, workgroup, site, address, 0, samples, 0, layout.width,
+        flags & ~(rocjitsu::consan::kTensorStoreBit | rocjitsu::consan::kTensorAliasBit), 0, 1,
+        cell_mask, cell_offset);
+  }
+  if (lane_id() == 0)
+    output[wire::kRowTensorStatus / 4] |= status;
+}
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_tensor(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
+                 u32 descriptor, u32 base, u32 control, u32 bounds_low, u32 bounds_middle,
+                 u32 bounds_tile, u32 tile, u32 flags, u32 cell_mask, u32 cell_offset) {
+  const rocjitsu::consan::TensorFields fields = {
+      .descriptor = uniform(descriptor),
+      .base = uniform(base),
+      .control = uniform(control),
+      .bounds_low = uniform(bounds_low),
+      .bounds_middle = uniform(bounds_middle),
+      .bounds_tile = uniform(bounds_tile),
+      .tile = uniform(tile),
+      .d2 = {},
+      .d3 = {},
+      .store = (uniform(flags) & rocjitsu::consan::kTensorStoreBit) != 0,
+      .alias = false};
+  record_tensor(low, high, first_workitem, stride, workgroup, site, fields, flags, cell_mask,
+                cell_offset);
+}
+__device__ auto rj_consan_tensor_keepalive = &rj_consan_tensor;
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_tensor_extended(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
+                          u32 site, u32 descriptor, u32 base, u32 control, u32 bounds_low,
+                          u32 bounds_middle, u32 bounds_tile, u32 tile, u32 flags, u32 cell_mask,
+                          u32 cell_offset, u32 d2_0, u32 d2_1, u32 d2_2, u32 d2_3, u32 d3_0,
+                          u32 d3_1, u32 d3_2, u32 d3_3) {
+  // Geometry is uniform. Keep the gather-only index words in their incoming
+  // VGPRs so the recorder and the saved guest SGPRs fit in one wave.
+  const rocjitsu::consan::TensorFields fields = {
+      .descriptor = uniform(descriptor),
+      .base = uniform(base),
+      .control = uniform(control),
+      .bounds_low = uniform(bounds_low),
+      .bounds_middle = uniform(bounds_middle),
+      .bounds_tile = uniform(bounds_tile),
+      .tile = uniform(tile),
+      .d2 = {uniform(d2_0), uniform(d2_1), d2_2, uniform(d2_3)},
+      .d3 = {d3_0, uniform(d3_1), uniform(d3_2), d3_3},
+      .store = (uniform(flags) & rocjitsu::consan::kTensorStoreBit) != 0,
+      .alias = (uniform(flags) & rocjitsu::consan::kTensorAliasBit) != 0};
+  record_tensor(low, high, first_workitem, stride, workgroup, site, fields, flags, cell_mask,
+                cell_offset);
+}
+__device__ auto rj_consan_tensor_extended_keepalive = &rj_consan_tensor_extended;
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_flat_scalar(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
                       u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width,

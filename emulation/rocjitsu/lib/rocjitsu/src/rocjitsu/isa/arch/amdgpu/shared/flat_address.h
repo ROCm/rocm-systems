@@ -4,7 +4,7 @@
 #pragma once
 
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 /// \NPI Qualify workgroup addressing and bounds when adding an ISA.
 namespace rocjitsu::amdgpu {

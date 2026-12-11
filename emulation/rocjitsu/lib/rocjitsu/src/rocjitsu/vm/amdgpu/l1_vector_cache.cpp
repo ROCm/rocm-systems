@@ -40,8 +40,8 @@ uint64_t fully_valid_lane_mask(std::span<const uint64_t> element_lane_masks, uin
 // bounding a transfer by its transaction also bounds it by its cache line.
 static_assert(L1VectorCache::LINE_SIZE % kMaxMemoryTransactionBytes == 0);
 
-L1VectorCache::L1VectorCache(L2Cache *l2, MemoryTransactionPolicy transactions)
-    : l2_(l2), transactions_(transactions),
+L1VectorCache::L1VectorCache(L2Cache *l2, MemoryTransactionPolicy transactions, uint64_t cpu_flags)
+    : l2_(l2), transactions_(transactions), cpu_flags_(cpu_flags),
       registered_domain_(l2_ ? l2_->coherence_domain() : nullptr),
       coherence_epoch_(registered_domain_ ? registered_domain_->current_epoch() : 0) {
   if (registered_domain_) {
@@ -778,7 +778,7 @@ VmAccessOutcome L1VectorCache::load(const uint64_t *addrs, uint64_t lane_mask, u
   const uint64_t full_lane_mask = fully_valid_lane_mask(element_lane_masks, lane_mask);
   VmAccessOutcome outcome = VmAccessOutcome::Complete;
   for_each_coalesced_lane_run(
-      addrs, full_lane_mask, wf_size, stride, transactions_,
+      cpu_flags_, addrs, full_lane_mask, wf_size, stride, transactions_,
       [this, dst, addrs, stride, non_temporal, request_l1_bypass, vmid, &mtypes,
        &outcome](const CoalescedLaneRun &run) {
         outcome = run.lane_ordered
@@ -958,7 +958,7 @@ VmAccessOutcome L1VectorCache::store(const uint64_t *addrs, uint64_t lane_mask, 
   const uint64_t full_lane_mask = fully_valid_lane_mask(element_lane_masks, lane_mask);
   VmAccessOutcome outcome = VmAccessOutcome::Complete;
   for_each_coalesced_lane_run(
-      addrs, full_lane_mask, wf_size, stride, transactions_,
+      cpu_flags_, addrs, full_lane_mask, wf_size, stride, transactions_,
       [this, src, addrs, stride, non_temporal, vmid, &mtypes,
        &outcome](const CoalescedLaneRun &run) {
         ++store_l2_writes_;

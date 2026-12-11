@@ -620,6 +620,7 @@ struct ncclPeerInfo {
   int nvmlDev;
   int gdrSupport;
   bool hasFineGrain;
+  uint32_t rasDiagGeneration; // Rank 0 identifies each requested init-time report in the peer allgather.
   uint64_t hostHash;
   uint64_t pidHash;
   dev_t shmDev;
@@ -711,6 +712,12 @@ struct ncclComm {
   struct ncclProxyConnector* gproxyConn;
   struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next> legacyRegCleanupQueue;
   bool peerInfoValid;
+  bool rasRegistered; // Local RAS registration succeeded for this communicator.
+  // Init diagnostics state and steady_clock deadlines are protected by rasDiagInitMutex.
+  bool rasInitDiagReceived;
+  bool rasInitDiagFinished; // The response was sent, or rank 0 finished writing its report.
+  int64_t rasInitDiagDeliveryDeadline;
+  int64_t rasInitDiagDeadline; // steady_clock ticks, or zero when no wait is armed.
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU
   float minNetBw; // Minimum bw of any network device local to a rank

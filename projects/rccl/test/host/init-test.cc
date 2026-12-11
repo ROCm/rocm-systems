@@ -1208,6 +1208,35 @@ TEST_F(InitMicrotest, P2pSchedule_NetGroups_RecordA2aPeerRange_NoPxnCountsEveryR
   EXPECT_EQ(4, c.get()->p2pA2aMaxPeers);
 }
 
+// 3 nodes x 4 ranks, groupSize 2 -> 6 groups, visited as recv groups 0,5,3,4,1,2; only 0 and 1 are local.
+// p2pnChannels 2 puts two groups in each epoch: {0,5} {3,4} {1,2} -> 2, 4 and 2 NET peers without PXN.
+TEST_F(InitMicrotest, P2pSchedule_NetGroups_A2aPeerRangeSpansUnevenEpochs) {
+  SetParams({{"P2P_SCHEDULE_GROUP_SIZE", 2}});
+  g_pxnDisable = [](ncclComm*) { return 1; };
+  P2pScheduleComm c(/*nNodes=*/3, /*node=*/0, /*localRank=*/0, /*nRanks=*/12,
+                    /*maxLocalRanks=*/4, {4, 4, 4});
+  c.get()->p2pnChannels = 2;
+  ASSERT_EQ(ncclSuccess, ncclP2pSchedule(c.get()));
+  EXPECT_EQ(2, c.get()->p2pA2aMinPeers);
+  EXPECT_EQ(4, c.get()->p2pA2aMaxPeers);
+}
+
+// Same 6 groups, but p2pnChannels 4 over p2pnChannelsPerPeer 4 makes an epoch one group wide, so the
+// local groups 0 and 1 are epochs of their own with no NET peers and every other epoch sees exactly 2.
+// Keeping the divisor matters here: without it an epoch would span 4 groups and the max would be 6.
+// Keeping the zero skip matters too: the local epochs would otherwise drag the min to 0.
+TEST_F(InitMicrotest, P2pSchedule_NetGroups_A2aPeerRangeSkipsLocalOnlyEpochs) {
+  SetParams({{"P2P_SCHEDULE_GROUP_SIZE", 2}});
+  g_pxnDisable = [](ncclComm*) { return 1; };
+  P2pScheduleComm c(/*nNodes=*/3, /*node=*/0, /*localRank=*/0, /*nRanks=*/12,
+                    /*maxLocalRanks=*/4, {4, 4, 4});
+  c.get()->p2pnChannels = 4;
+  c.get()->p2pnChannelsPerPeer = 4;
+  ASSERT_EQ(ncclSuccess, ncclP2pSchedule(c.get()));
+  EXPECT_EQ(2, c.get()->p2pA2aMinPeers);
+  EXPECT_EQ(2, c.get()->p2pA2aMaxPeers);
+}
+
 // Every peer resolves in the local topo, so no epoch has NET peers and the INT_MAX sentinel collapses to 0.
 TEST_F(InitMicrotest, P2pSchedule_SingleNode_NoNetPeers_A2aRangeIsZero) {
   P2pScheduleComm c(/*nNodes=*/1, /*node=*/0, /*localRank=*/0, /*nRanks=*/4,
@@ -7449,6 +7478,83 @@ TEST_F(InitMicrotest, CommDestroySync_AbortedCommStillClosesDdaIpcPeerMappingsLo
   EXPECT_EQ(1, closeMappings.calls);
 }
 
+TEST_F(InitMicrotest, InitRasDiagnostics_OnlyArmsWaitAfterRootQueuesTheRequest) {
+  auto comm = std::make_unique<ncclComm>();
+  ncclPeerInfo peers[2]{};
+  comm->peerInfo = peers;
+  comm->nRanks = 2;
+  comm->rasRegistered = true;
+  bool queued = false;
+  ncclResult_t triggerResult = ncclSystemError;
+  ScopedHook run(g_ncclRunRasDiagnostics, [&](ncclComm*) { return triggerResult; });
+  ScopedHook broadcast(g_bootstrapBroadcast, [&](void*, int rank, int, int root, void* data, int size) {
+    EXPECT_EQ(0, root);
+    EXPECT_EQ(sizeof(bool), static_cast<size_t>(size));
+    if (rank == root) queued = *static_cast<bool*>(data);
+    else *static_cast<bool*>(data) = queued;
+    return ncclSuccess;
+  });
+  ScopedHook expect(g_ncclRasCommExpectDiagnostics, [&](ncclComm* c) { EXPECT_EQ(comm.get(), c); });
+
+  comm->rank = 1;
+  SetParams({{"RUN_RAS_DIAGNOSTICS", 1}});
+  EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get())); // Rank 0 did not request diagnostics.
+  EXPECT_EQ(0, broadcast.calls);
+  EXPECT_EQ(0, expect.calls);
+
+  peers[0].rasDiagGeneration = 1;
+  for (auto result : {ncclSystemError, ncclSuccess}) {
+    triggerResult = result;
+    comm->rank = 0;
+    EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+    comm->rank = 1;
+    SetParams({{"RUN_RAS_DIAGNOSTICS", 0}}); // Remote rank uses the root's decision.
+    EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+    EXPECT_EQ(result == ncclSuccess ? 2 : 0, expect.calls);
+  }
+  ASSERT_TRUE(queued);
+  comm->rasRegistered = false;
+  EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+  EXPECT_EQ(2, expect.calls); // The unregistered rank has no RAS entry that could release a wait.
+  EXPECT_EQ(2, run.calls);
+  EXPECT_EQ(5, broadcast.calls);
+}
+
+TEST_F(InitMicrotest, CommDestroySync_WaitsForInitTimeRasDiagnosticsBeforeTeardown) {
+  Teardown_LifecycleComm c;
+  Teardown_AllowStreamCaptureExchange();
+  std::vector<std::string> order;
+  const ncclComm* waitedComm = nullptr;
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [&](const ncclComm* comm) {
+    waitedComm = comm;
+    order.push_back("wait");
+  });
+  ScopedHook setDevice(g_hipSetDevice, [&](int) {
+    order.push_back("setDevice");
+    return hipSuccess;
+  });
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(1, wait.calls);
+  EXPECT_EQ(c.get(), waitedComm);
+  ASSERT_FALSE(order.empty());
+  EXPECT_EQ("wait", order.front());
+}
+
+TEST_F(InitMicrotest, CommDestroySync_AbortedComm_DoesNotWaitForRasDiagnostics) {
+  Teardown_LifecycleComm c;
+  *c.get()->abortFlag = 1;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(0, wait.calls);
+}
+
 TEST_F(InitMicrotest, CommDestroySync_SetDeviceFails_ReturnsErrorWithoutDestroyingCollTrace) {
   Teardown_LifecycleComm c;
   ScopedHook setDevice(g_hipSetDevice, [](int) { return hipErrorInvalidDevice; });
@@ -8061,6 +8167,26 @@ TEST_F(InitMicrotest, CommFinalize_NonBlockingRevokedComm_PublishesTheErrorAsAsy
   EXPECT_EQ(ncclInvalidUsage, c.get()->asyncResult);
 }
 
+TEST_F(InitMicrotest, CommFinalize_NonBlocking_WaitsForRasDiagnosticsOnlyInTheLaunchedJob) {
+  Teardown_LifecycleComm c;
+  c.get()->config.blocking = 0;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+
+  EXPECT_EQ(ncclSuccess, ncclCommFinalize_impl(c.get()));
+  EXPECT_EQ(0, wait.calls);
+  ASSERT_EQ(1, rec.calls);
+  EXPECT_EQ(Teardown_JobFn(commDestroySync), rec.func);
+
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+  EXPECT_EQ(ncclSuccess, rec.func(rec.job));
+  EXPECT_EQ(1, wait.calls);
+  rec.Release();
+}
+
 // --- ncclCommDestroy_impl (init.cc:3905) ---
 TEST_F(InitMicrotest, CommDestroy_NullComm_ReturnsSuccessWithoutLaunching) {
   Teardown_LaunchRecord rec;
@@ -8081,6 +8207,20 @@ TEST_F(InitMicrotest, CommDestroy_ValidComm_SetsDestroyFlagAndLaunchesReclaim) {
   EXPECT_EQ(c.get(), rec.comm);
   EXPECT_EQ(c.get(), reinterpret_cast<ncclCommFinalizeAsyncJob*>(rec.job)->comm);
   EXPECT_EQ(0u, c.abortFlag());  // destroy must not raise the abort flags that abort does
+  rec.Release();
+}
+
+TEST_F(InitMicrotest, CommDestroy_LeavesTheRasDiagnosticsWaitToTheReclaimJob) {
+  Teardown_LifecycleComm c;
+  c.get()->config.blocking = 0;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+
+  EXPECT_EQ(ncclSuccess, ncclCommDestroy_impl(c.get()));
+  EXPECT_EQ(0, wait.calls);
+  EXPECT_EQ(1, rec.calls);
+  EXPECT_EQ(Teardown_JobFn(commReclaim), rec.func);
   rec.Release();
 }
 
@@ -10965,6 +11105,57 @@ TEST_F(InitMicrotest, CommGrow_LastRankIsBoundary_ReceivesHandle) {
 
   EXPECT_EQ(1, bcast.calls);
   EXPECT_EQ(1, spy.rec().nId);
+  Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
+}
+
+// NCCL 2.32.6: existing ranks ignore the uniqueId argument; only new ranks use it.
+TEST_F(InitMicrotest, CommGrow_MiddleRank_IgnoresCallerUniqueId) {
+  Grow_AllowHostAlloc();
+  Grow_ParentComm parent;
+  ScopedHook bcast(g_bcastGrowHandle, [&](struct ncclBootstrapHandle*, ncclComm*, bool) {
+    ADD_FAILURE() << "only ranks 0 and N-1 receive the grow handle";
+    return ncclSuccess;
+  });
+  Grow_LaunchSpy spy;
+  ncclComm_t out = nullptr;
+  const ncclUniqueId callerId = Grow_MakeUniqueId(0xA5);
+
+  ASSERT_EQ(ncclSuccess, Grow_RunExisting(parent.get(), kGrow_TargetRanks, &callerId, &out, nullptr));
+
+  ASSERT_EQ(1, spy.calls());
+  EXPECT_EQ(0, spy.rec().nId) << "an existing middle rank must not bootstrap from the caller's uniqueId";
+  EXPECT_FALSE(spy.rec().hasCommId);
+  Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
+}
+
+TEST_F(InitMicrotest, CommGrow_SingleRankParent_UsesReceivedHandleNotCallerUniqueId) {
+  Grow_AllowHostAlloc();
+  Grow_ParentComm parent;
+  parent->nRanks = 1;
+  parent->rank = 0;
+  ncclBootstrapHandle sent{};
+  std::memset(&sent, 0x3C, sizeof(sent));
+  sent.magic = hashCombine(kGrow_ParentMagic, 1);
+  ScopedHook bcast(g_bcastGrowHandle, [&](struct ncclBootstrapHandle* h, ncclComm*, bool isRoot) {
+    EXPECT_FALSE(isRoot);
+    *h = sent;
+    return ncclSuccess;
+  });
+  Grow_LaunchSpy spy;
+  ncclComm_t out = nullptr;
+  const ncclUniqueId callerId = Grow_MakeUniqueId(0xA5);
+
+  ASSERT_EQ(ncclSuccess, Grow_RunExisting(parent.get(), /*nRanks=*/2, &callerId, &out, nullptr));
+
+  EXPECT_EQ(1, bcast.calls) << "a one-rank parent is its own boundary rank and must receive the handle";
+  ASSERT_EQ(1, spy.calls());
+  EXPECT_EQ(1, spy.rec().nId);
+  ASSERT_TRUE(spy.rec().hasCommId);
+  EXPECT_EQ(0, std::memcmp(&spy.rec().commId, &sent, sizeof(sent))) << "the caller's uniqueId must be ignored";
+  const auto* commIdBytes = reinterpret_cast<const unsigned char*>(&spy.rec().commId);
+  EXPECT_TRUE(std::all_of(commIdBytes + sizeof(sent), commIdBytes + sizeof(ncclUniqueId),
+                          [](unsigned char byte) { return byte == 0; }))
+      << "no caller-id bytes may survive past the handle";
   Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
 }
 

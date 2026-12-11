@@ -135,7 +135,7 @@ binaries instead of exposing portable state to assert.
 | `graph_debug` | 2 |
 | `graph_event` | 3 |
 | `graph_exec_lifecycle` | 5 |
-| `graph_generic_node` | 5 |
+| `graph_generic_node` | 6 |
 | `graph_host` | 3 |
 | `graph_id` | 8 |
 | `graph_instantiate_params` | 2 |

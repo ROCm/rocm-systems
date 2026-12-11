@@ -8,11 +8,11 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/sopc.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -332,6 +332,9 @@ void SCmpLgU64Sopc::execute_impl(amdgpu::Wavefront &wf) {
 void SCmpLtF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -342,22 +345,23 @@ void SCmpLtF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_lt_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_lt_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpLtF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -368,22 +372,23 @@ void SCmpLtF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_lt_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_lt_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpEqF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -394,22 +399,23 @@ void SCmpEqF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_eq_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_eq_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpEqF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -420,22 +426,23 @@ void SCmpEqF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_eq_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_eq_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpLeF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -446,22 +453,23 @@ void SCmpLeF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_le_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_le_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpLeF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -472,22 +480,23 @@ void SCmpLeF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_le_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_le_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpGtF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -498,22 +507,23 @@ void SCmpGtF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_gt_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_gt_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpGtF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -524,22 +534,23 @@ void SCmpGtF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_gt_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_gt_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpLgF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -550,22 +561,23 @@ void SCmpLgF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_lg_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_lg_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpLgF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -576,22 +588,23 @@ void SCmpLgF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_lg_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_lg_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpGeF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -602,22 +615,23 @@ void SCmpGeF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_ge_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_ge_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpGeF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -628,22 +642,23 @@ void SCmpGeF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_ge_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_ge_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpOF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -654,22 +669,23 @@ void SCmpOF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_o_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_o_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpOF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -680,22 +696,23 @@ void SCmpOF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_o_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_o_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpUF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -706,22 +723,23 @@ void SCmpUF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_u_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_u_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpUF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -732,22 +750,23 @@ void SCmpUF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_u_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_u_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNgeF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -758,22 +777,23 @@ void SCmpNgeF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_nge_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_nge_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNgeF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -784,22 +804,23 @@ void SCmpNgeF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_nge_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_nge_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNlgF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -810,22 +831,23 @@ void SCmpNlgF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_nlg_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_nlg_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNlgF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -836,22 +858,23 @@ void SCmpNlgF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_nlg_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_nlg_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNgtF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -862,22 +885,23 @@ void SCmpNgtF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_ngt_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_ngt_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNgtF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -888,22 +912,23 @@ void SCmpNgtF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_ngt_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_ngt_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNleF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -914,22 +939,23 @@ void SCmpNleF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_nle_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_nle_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNleF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -940,22 +966,23 @@ void SCmpNleF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_nle_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_nle_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNeqF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -966,22 +993,23 @@ void SCmpNeqF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_neq_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_neq_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNeqF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -992,22 +1020,23 @@ void SCmpNeqF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_neq_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_neq_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNltF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f32() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -1018,22 +1047,23 @@ void SCmpNltF32Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_nlt_f32(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_nlt_f32_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 void SCmpNltF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::RegisterAccess registers(wf);
   uint64_t flags = wf.cu().arithmetic_flags();
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
   if (!(wf.fp_denorm_mode_f16_f64() & 1u)) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
@@ -1044,17 +1074,15 @@ void SCmpNltF16Sopc::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmp_nlt_f16(flags, 0, &result, input0, input1, &causes);
+  const int status = rj_arith_s_cmp_nlt_f16_gfx1150(flags, 0, &result, input0, input1, &causes);
   if (status != RJ_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   wf.write_scc(result);
-  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {
-    wf.set_trapsts(wf.trapsts() | causes);
-    wf.raise_alu_causes(causes);
-  }
+  wf.set_trapsts(wf.trapsts() | causes);
+  wf.raise_alu_causes(causes);
 }
 
 } // namespace rdna3_5
