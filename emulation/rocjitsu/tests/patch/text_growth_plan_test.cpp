@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -34,6 +35,9 @@ struct SectionSpec {
   uint64_t offset = 0;
   uint64_t size = 0;
   uint64_t align = 1;
+  uint32_t link = 0;
+  uint32_t info = 0;
+  uint64_t entsize = 0;
   std::span<const uint8_t> contents = {}; // Zero-filled when empty.
 };
 
@@ -187,10 +191,10 @@ std::vector<uint8_t> make_layout_elf(std::span<const SectionSpec> sections,
                           .sh_addr = spec.vaddr,
                           .sh_offset = spec.offset,
                           .sh_size = spec.size,
-                          .sh_link = 0,
-                          .sh_info = 0,
+                          .sh_link = spec.link,
+                          .sh_info = spec.info,
                           .sh_addralign = spec.align,
-                          .sh_entsize = 0};
+                          .sh_entsize = spec.entsize};
   }
   const size_t symtab_index = sections.size() + 1;
   headers[symtab_index] = {.sh_name = symtab_name,
@@ -816,6 +820,211 @@ TEST(TextGrowthPlan, ReplacementRefusesAForeignKernelEntryAtTheTextEnd) {
   EXPECT_NE(result.edit_error->message.find("kernel entry"), std::string::npos)
       << result.edit_error->message;
   EXPECT_TRUE(result.elf_bytes.empty());
+}
+
+// The default layout plus a target-less `.rela.dyn` below `.text` holding @p records, and
+// optionally a LOAD above `.text` that growth leaves in place.
+constexpr uint64_t kRelocationsVaddr = 0x180;
+constexpr size_t kRelocationsIndex = 5;
+constexpr uint64_t kLeftInPlaceVaddr = 0x2800;
+
+struct RelocationLayout {
+  uint64_t dynamic_vaddr = kDynamicVaddr;
+  bool load_left_in_place = false;
+  // Size of the LOAD holding .dynamic; above 0x20 it also loads bytes no section covers.
+  uint64_t dynamic_load_size = 0x20;
+};
+
+std::vector<uint8_t> make_relocation_elf(std::span<const Elf64_Rela> records,
+                                         const RelocationLayout &layout = {}) {
+  const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t *>(records.data()),
+                                       records.size_bytes());
+  std::vector<SectionSpec> sections = storage_sections(layout.dynamic_vaddr);
+  sections.push_back({.name = ".rela.dyn",
+                      .type = SHT_RELA,
+                      .flags = SHF_ALLOC,
+                      .vaddr = kRelocationsVaddr,
+                      .offset = kRelocationsVaddr,
+                      .size = bytes.size(),
+                      .align = 8,
+                      .entsize = sizeof(Elf64_Rela),
+                      .contents = bytes});
+  std::vector<SegmentSpec> segments = storage_segments(layout.dynamic_vaddr);
+  segments[1].filesz = layout.dynamic_load_size;
+  segments[1].memsz = layout.dynamic_load_size;
+  if (layout.load_left_in_place) {
+    segments.insert(segments.begin() + 1, {.flags = kRead,
+                                           .offset = 0,
+                                           .vaddr = kLeftInPlaceVaddr,
+                                           .filesz = 0x40,
+                                           .memsz = 0x40,
+                                           .align = 1});
+  }
+  return make_layout_elf(sections, segments, storage_symbols());
+}
+
+Elf64_Rela relative64(uint64_t place, uint64_t addend) {
+  return {
+      .r_offset = place, .r_info = R_AMDGPU_RELATIVE64, .r_addend = static_cast<int64_t>(addend)};
+}
+
+// Replaces .text with kGrowth more bytes. Returns the relocation record afterwards, or nullopt
+// when replace_text refuses, in which case the image must be unchanged.
+std::optional<Elf64_Rela> relocation_after_growth(const std::vector<uint8_t> &image) {
+  const AmdGpuCodeObject object(image.data(), image.size());
+  EXPECT_TRUE(object.is_valid());
+  CodeObjectPatcher patcher(object);
+  const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
+  if (!patcher.replace_text(text)) {
+    EXPECT_EQ(std::move(patcher).emit(), image);
+    return std::nullopt;
+  }
+  const Elf64_Shdr relocations = patcher.section_headers()[kRelocationsIndex];
+  return test_support::read_elf_struct_for_test<Elf64_Rela>(std::move(patcher).emit(),
+                                                            relocations.sh_offset);
+}
+
+// A RELATIVE64 addend is a stored pointer and moves by the address rule: refused at the old .text
+// end, in the hole and past the last LOAD; moved by the delta in a gap and at the last LOAD's end.
+TEST(TextGrowthPlan, ReplaceTextMovesRelativeAddendsByTheRule) {
+  struct Case {
+    uint64_t addend;
+    std::optional<uint64_t> moved;
+  };
+  const std::array<Case, 5> cases = {{
+      {.addend = kTextEnd, .moved = std::nullopt},
+      {.addend = kTextEnd + 0x800, .moved = std::nullopt},
+      {.addend = kLoadEnd + 1, .moved = std::nullopt},
+      {.addend = kGapVaddr, .moved = kGapVaddr + kDelta},
+      {.addend = kLoadEnd, .moved = kLoadEnd + kDelta},
+  }};
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.addend);
+    const Elf64_Rela record = relative64(kDataVaddr, test_case.addend);
+    const std::optional<Elf64_Rela> after =
+        relocation_after_growth(make_relocation_elf(std::span(&record, 1)));
+    ASSERT_EQ(after.has_value(), test_case.moved.has_value());
+    if (after) {
+      EXPECT_EQ(static_cast<uint64_t>(after->r_addend), *test_case.moved);
+      EXPECT_EQ(after->r_offset, kDataVaddr + kDelta);
+    }
+  }
+}
+
+// A write address names a byte: it moves in a gap between moved storage, and is refused in the
+// hole, at the end of the last LOAD, and inside a LOAD left in place.
+TEST(TextGrowthPlan, ReplaceTextMovesWriteAddressesByTheRule) {
+  struct Case {
+    uint64_t place;
+    bool load_left_in_place;
+    std::optional<uint64_t> moved;
+  };
+  const std::array<Case, 4> cases = {{
+      {.place = kGapVaddr, .load_left_in_place = false, .moved = kGapVaddr + kDelta},
+      {.place = kTextEnd + 0x800, .load_left_in_place = false, .moved = std::nullopt},
+      {.place = kLoadEnd, .load_left_in_place = false, .moved = std::nullopt},
+      {.place = kLeftInPlaceVaddr + 0x10, .load_left_in_place = true, .moved = std::nullopt},
+  }};
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.place);
+    const Elf64_Rela record = relative64(test_case.place, kTextVaddr - 0x100);
+    const std::optional<Elf64_Rela> after = relocation_after_growth(make_relocation_elf(
+        std::span(&record, 1), {.load_left_in_place = test_case.load_left_in_place}));
+    ASSERT_EQ(after.has_value(), test_case.moved.has_value());
+    if (after) {
+      EXPECT_EQ(after->r_offset, *test_case.moved);
+      EXPECT_EQ(static_cast<uint64_t>(after->r_addend), kTextVaddr - 0x100);
+    }
+  }
+}
+
+// A translated getpc literal names its data target by address: a target in a gap moves; a target
+// at the old .text end, even where storage starts there, and a target inside .text are refused.
+TEST(TextGrowthPlan, ReplaceTextRebasesDataTargetsByTheRule) {
+  struct Case {
+    uint64_t dynamic_vaddr;
+    uint64_t target;
+    std::optional<uint64_t> moved;
+  };
+  const std::array<Case, 3> cases = {{
+      {.dynamic_vaddr = kDynamicVaddr, .target = kGapVaddr, .moved = kGapVaddr + kDelta},
+      {.dynamic_vaddr = kTextEnd, .target = kTextEnd, .moved = std::nullopt},
+      {.dynamic_vaddr = kDynamicVaddr, .target = kTextVaddr + 0x10, .moved = std::nullopt},
+  }};
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.target);
+    const std::vector<uint8_t> image = make_storage_elf(test_case.dynamic_vaddr);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    ASSERT_TRUE(object.is_valid());
+    CodeObjectPatcher patcher(object);
+    const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
+    const PcRelativeDataRelocation relocation = {.target_getpc_offset = 0,
+                                                 .target_literal_offset = 8,
+                                                 .source_target_vaddr = test_case.target};
+    const bool replaced = patcher.replace_text(text, {}, std::span(&relocation, 1));
+    ASSERT_EQ(replaced, test_case.moved.has_value());
+    if (!replaced) {
+      continue;
+    }
+    const std::vector<uint8_t> patched = std::move(patcher).emit();
+    const uint64_t literal =
+        test_support::read_elf_struct_for_test<uint64_t>(patched, kTextOffset + 8);
+    EXPECT_EQ(literal, *test_case.moved - (kTextVaddr + sizeof(uint32_t)));
+  }
+}
+
+// The loader applies every target-less record whose write address is in a LOAD, sectioned or
+// not, so the addend of such a record follows the address rule too.
+TEST(TextGrowthPlan, ReplaceTextMovesAddendsOfUnsectionedWrites) {
+  constexpr uint64_t kUnsectioned = kDynamicVaddr + 0x28;
+  const RelocationLayout layout = {.dynamic_load_size = 0x40};
+  const Elf64_Rela to_data = relative64(kUnsectioned, kDataVaddr);
+  const std::optional<Elf64_Rela> after =
+      relocation_after_growth(make_relocation_elf(std::span(&to_data, 1), layout));
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->r_offset, kUnsectioned + kDelta);
+  EXPECT_EQ(static_cast<uint64_t>(after->r_addend), kDataVaddr + kDelta);
+
+  const Elf64_Rela to_text_end = relative64(kUnsectioned, kTextEnd);
+  EXPECT_FALSE(relocation_after_growth(make_relocation_elf(std::span(&to_text_end, 1), layout)));
+}
+
+// Records are rewritten only after every one passes: a refused second record leaves the first,
+// which would move, as it was.
+TEST(TextGrowthPlan, ReplaceTextWritesNoAddressUntilEveryRecordPasses) {
+  const std::array<Elf64_Rela, 2> records = {relative64(kGapVaddr, kTextVaddr - 0x100),
+                                             relative64(kTextEnd + 0x800, kTextVaddr - 0x100)};
+  EXPECT_FALSE(relocation_after_growth(make_relocation_elf(records)));
+}
+
+// A relocation section that targets nonallocated metadata holds section-relative offsets, not
+// addresses, so growth leaves them alone even when one equals a moved address.
+TEST(TextGrowthPlan, ReplaceTextLeavesMetadataRelocationOffsetsAlone) {
+  constexpr size_t kMetadataIndex = 5;
+  constexpr size_t kMetadataRelocationsIndex = 6;
+  const Elf64_Rela record = relative64(kDataVaddr, 0);
+  const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t *>(&record), sizeof(record));
+  std::vector<SectionSpec> sections = storage_sections();
+  sections.push_back({.name = ".debug_info", .offset = 0x490, .size = 0x10});
+  sections.push_back({.name = ".rela.debug_info",
+                      .type = SHT_RELA,
+                      .offset = 0x4a0,
+                      .size = bytes.size(),
+                      .align = 8,
+                      .info = kMetadataIndex,
+                      .entsize = sizeof(Elf64_Rela),
+                      .contents = bytes});
+  const std::vector<uint8_t> image =
+      make_layout_elf(sections, storage_segments(), storage_symbols());
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  CodeObjectPatcher patcher(object);
+  const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
+  ASSERT_TRUE(patcher.replace_text(text));
+  const Elf64_Shdr relocations = patcher.section_headers()[kMetadataRelocationsIndex];
+  const Elf64_Rela after = test_support::read_elf_struct_for_test<Elf64_Rela>(
+      std::move(patcher).emit(), relocations.sh_offset);
+  EXPECT_EQ(after.r_offset, kDataVaddr);
 }
 
 } // namespace
