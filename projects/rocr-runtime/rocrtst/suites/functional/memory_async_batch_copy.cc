@@ -762,7 +762,8 @@ void MemoryAsyncBatchCopy::SwapTest() {
   // Several swaps in one op.
   {
     Resources res;
-    constexpr size_t kStride = 16 * kPage;
+    // One page wider than the largest entry, so every entry keeps a checked tail.
+    constexpr size_t kStride = 17 * kPage;
     const size_t entry_sizes[] = {4096, 8192, 65536};
     constexpr uint32_t n = 3;
     const size_t total = n * kStride;
@@ -1028,9 +1029,17 @@ void MemoryAsyncBatchCopy::DependencyTest() {
   constexpr int kGateHoldMs = 150;
   constexpr int kFirstCheckMs = 75;
 
-  for (const uint32_t num_deps : {1u, 2u}) {
+  // Two dependencies are also released in reverse order, so a runtime that waits
+  // only on the entry that opens last cannot pass by finishing early.
+  struct DepCase {
+    uint32_t num_deps;
+    bool reverse;
+  };
+  for (const DepCase dc : {DepCase{1, false}, DepCase{2, false}, DepCase{2, true}}) {
+    const uint32_t num_deps = dc.num_deps;
     Resources res;
-    const std::string tag = std::to_string(num_deps) + " dependent signal(s)";
+    const std::string tag = std::to_string(num_deps) + " dependent signal(s)" +
+                            (dc.reverse ? ", released in reverse order" : "");
 
     hsa_signal_t gate[2];
     ASSERT_TRUE(NewSignal(res, 1, &gate[0]));
@@ -1065,9 +1074,16 @@ void MemoryAsyncBatchCopy::DependencyTest() {
     released[0] = false;
     released[1] = false;
     const auto t0 = std::chrono::steady_clock::now();
+    std::vector<uint32_t> order;
+    for (uint32_t k = 0; k < num_deps; ++k) {
+      order.push_back(dc.reverse ? num_deps - 1 - k : k);
+    }
+    // The gate released last. Its checks apply while it is still closed.
+    const uint32_t last = order[num_deps - 1];
     std::thread opener([&]() {
-      for (uint32_t k = 0; k < num_deps; ++k) {
-        std::this_thread::sleep_until(t0 + milliseconds(kGateHoldMs * (k + 1)));
+      for (uint32_t j = 0; j < num_deps; ++j) {
+        const uint32_t k = order[j];
+        std::this_thread::sleep_until(t0 + milliseconds(kGateHoldMs * (j + 1)));
         released[k] = true;
         hsa_signal_store_screlease(gate[k], 0);
       }
@@ -1086,7 +1102,7 @@ void MemoryAsyncBatchCopy::DependencyTest() {
       const hsa_signal_value_t v = hsa_signal_load_scacquire(done);
       bool untouched = true;
       for (uint32_t i = 0; i < kOps; ++i) untouched = untouched && IsPoison(h_dst[i], kSize);
-      if (!released[num_deps - 1].load()) {
+      if (!released[last].load()) {
         EXPECT_EQ(static_cast<hsa_signal_value_t>(kOps), v)
             << tag << ": batch completed while a dependency was still set";
         EXPECT_TRUE(untouched) << tag << ": a copy wrote its destination before the dependency "
