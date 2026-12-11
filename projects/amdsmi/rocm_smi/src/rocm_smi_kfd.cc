@@ -109,48 +109,6 @@ struct GpuCharMajors {
   uint32_t drm = 0;
 };
 
-namespace {
-
-// Reads a file line by line, as getline() does, into a buffer it frees.
-class LineReader {
- public:
-  explicit LineReader(FILE* file) : file_(file) {}
-  ~LineReader() { free(line_); }
-  LineReader(const LineReader&) = delete;
-  LineReader& operator=(const LineReader&) = delete;
-
-  // The next line, without its newline, valid until the next call; nullopt at
-  // the end of the file or where a read fails (see Error()).
-  std::optional<std::string_view> Next() {
-    errno = 0;  // So that a read error that sets none is not taken for an earlier one.
-    const ssize_t len = getline(&line_, &size_, file_);
-    const int read_errno = errno;
-    // getline() returns -1 where a read fails, which sets the error indicator,
-    // or where it runs out of memory, which sets neither. A line that a failed
-    // read cut short is not returned.
-    if (len < 0 || ferror(file_)) {
-      error_ = (ferror(file_) || !feof(file_)) ? (read_errno != 0 ? read_errno : EIO) : 0;
-      return std::nullopt;
-    }
-    std::string_view line(line_, static_cast<size_t>(len));
-    if (!line.empty() && line.back() == '\n') {
-      line.remove_suffix(1);
-    }
-    return line;
-  }
-
-  // 0, or the errno of the read that ended the lines.
-  int Error() const { return error_; }
-
- private:
-  FILE* file_;
-  char* line_ = nullptr;
-  size_t size_ = 0;
-  int error_ = 0;
-};
-
-}  // namespace
-
 // The path of /proc/devices, under ProcPathRoot().
 static std::string ProcDevicesPath() { return std::string(ProcPathRoot()) + "/devices"; }
 
@@ -474,11 +432,6 @@ static bool MayReadFdLink(int fd_dir_fd, const char* name) {
   char target[1];  // Only whether readlinkat() fails matters, not the link.
   return readlinkat(fd_dir_fd, name, target, sizeof(target)) >= 0 || errno != EACCES;
 }
-
-// The errno of a failed read of the entries of a directory in /proc: ENOTSUP
-// where a seccomp profile refuses the read, with EPERM or ENOSYS, as where it
-// refuses both stat calls.
-static int DirReadErrno(int err) { return (err == EPERM || err == ENOSYS) ? ENOTSUP : err; }
 
 // Opens the directory `path` to read files through; negative, with errno
 // set, where it cannot be opened.

@@ -9,18 +9,22 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <iomanip>
 #include <iosfwd>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <queue>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -40,6 +44,49 @@
 #endif
 
 namespace amd::smi {
+
+// Reads a file line by line, as getline() does, into a buffer it frees.
+class LineReader {
+ public:
+  explicit LineReader(FILE* file) : file_(file) {}
+  ~LineReader() { free(line_); }
+  LineReader(const LineReader&) = delete;
+  LineReader& operator=(const LineReader&) = delete;
+
+  // The next line, without its newline, valid until the next call; nullopt at
+  // the end of the file or where a read fails (see Error()).
+  std::optional<std::string_view> Next() {
+    errno = 0;  // So that a read error that sets none is not taken for an earlier one.
+    const ssize_t len = getline(&line_, &size_, file_);
+    const int read_errno = errno;
+    // getline() returns -1 where a read fails, which sets the error indicator,
+    // or where it runs out of memory, which sets neither. A line that a failed
+    // read cut short is not returned.
+    if (len < 0 || ferror(file_)) {
+      error_ = (ferror(file_) || !feof(file_)) ? (read_errno != 0 ? read_errno : EIO) : 0;
+      return std::nullopt;
+    }
+    std::string_view line(line_, static_cast<size_t>(len));
+    if (!line.empty() && line.back() == '\n') {
+      line.remove_suffix(1);
+    }
+    return line;
+  }
+
+  // 0, or the errno of the read that ended the lines.
+  int Error() const { return error_; }
+
+ private:
+  FILE* file_;
+  char* line_ = nullptr;
+  size_t size_ = 0;
+  int error_ = 0;
+};
+
+// The errno of a failed read of a directory's entries: ENOTSUP where a seccomp
+// profile refuses the read (EPERM or ENOSYS), which would otherwise read as a
+// caller who may not read the directory, or as an unknown error.
+inline int DirReadErrno(int err) { return (err == EPERM || err == ENOSYS) ? ENOTSUP : err; }
 
 pthread_mutex_t* GetMutex(uint32_t dv_ind);
 int SameFile(const std::string fileA, const std::string fileB);
