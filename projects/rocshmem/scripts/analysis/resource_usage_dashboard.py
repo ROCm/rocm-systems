@@ -777,8 +777,8 @@ function dynPanel(s, m) {
   }
   box.append(ul);
   if (!CT[s].has_ir)
-    box.append(el("div", "why", "Why each callee is not norecurse needs the post-LTO IR, which this " +
-      "cached call tree predates; rerun with --force-rebuild --call-tree to include it."));
+    box.append(el("div", "why", "Why each callee is not norecurse needs the post-LTO IR: this JSON was " +
+      "written without `resource_call_tree.py json --ir postlto.bc`."));
   return box;
 }
 
@@ -840,7 +840,7 @@ function renderBlame() {
                           `${CT[s].n_dyn} of ${CT[s].kernels.length} kernels use a dynamic stack`));
     if (!CT[s].blame.length) {
       c.append(el("div", "why", CT[s].has_ir || !CT[s].n_dyn ? "none" :
-        "needs the post-LTO IR; rerun with --force-rebuild --call-tree"));
+        "needs the post-LTO IR (json --ir postlto.bc)"));
     } else {
       const t = el("table");
       const hr = el("tr");

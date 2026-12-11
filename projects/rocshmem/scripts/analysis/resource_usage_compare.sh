@@ -186,6 +186,14 @@ else
 fi
 
 TOOLS_DIR="$PROJECT_DIR/scripts/analysis"
+# Project dir relative to the git top level ("" when the project is the repo
+# root, "projects/rocshmem/" in the rocm-systems monorepo): the same project
+# inside a commit's worktree is "$worktree/$PROJECT_GIT_PREFIX".
+PROJECT_GIT_PREFIX="$(git -C "$PROJECT_DIR" rev-parse --show-prefix)"
+# Base arch without target-ID features (gfx950:sramecc+:xnack- -> gfx950):
+# DeviceBitcode.cmake names librocshmem_device_<arch>.bc after it. The full
+# GPU_TARGET is still what gets compiled for.
+GPU_ARCH="${GPU_TARGET%%:*}"
 
 # Must match resource_usage_diff.py's NUMERIC_COLS -- these are the valid
 # --sort-by values.
@@ -333,14 +341,44 @@ measure_device_bitcode() {
     --out "$out_csv" --top 0 >&2
 }
 
+CALL_TREE_PROBE_FILE="${CALL_TREE_PROBE:-$TOOLS_DIR/probes/device_api_probe.hip}"
+
+# Identifies what a cached call tree was produced from: the probe source, the
+# target, and a format version (bump it when the way call trees are made
+# changes, so stale caches are rejected instead of silently reused).
+_call_tree_fingerprint() {
+  { echo "call-tree-v2 $GPU_TARGET"; cat "$CALL_TREE_PROBE_FILE"; } | sha256sum | cut -d' ' -f1
+}
+
+# _call_tree_state <cache_dir> -> "ok", "missing" or "stale"
+_call_tree_state() {
+  local dir="$1/call-tree"
+  if [[ ! -f "$dir/probe.s" || ! -f "$dir/call_tree.json" ]]; then
+    echo missing
+  elif [[ "$(cat "$dir/fingerprint" 2>/dev/null)" != "$(_call_tree_fingerprint)" ]]; then
+    echo stale
+  else
+    echo ok
+  fi
+}
+
 # measure_call_tree <bc> <worktree> <build_dir> <out_dir>
 # LTO-links the probe kernels against the bitcode (headers from the same
 # worktree/build) and records each kernel's per-function resource tree.
 measure_call_tree() {
   local bc_file="$1" worktree="$2" build_dir="$3" out_dir="$4"
-  local probe="${CALL_TREE_PROBE:-$TOOLS_DIR/probes/device_api_probe.hip}"
+  local probe="$CALL_TREE_PROBE_FILE"
+  # The worktree is of the whole git repo; the project (and its public
+  # headers) may sit in a subdirectory of it, e.g. projects/rocshmem/ in the
+  # rocm-systems monorepo. The build's include/ only has generated headers.
+  local src="$worktree/$PROJECT_GIT_PREFIX"
   local -a incs=(--include "$build_dir/include/rocshmem" --include "$build_dir/include"
-                 --include "$worktree/include/rocshmem" --include "$worktree/include")
+                 --include "$src/include/rocshmem" --include "$src/include")
+  if [[ ! -f "$src/include/rocshmem/rocshmem.hpp" ]]; then
+    echo "  [call-tree] warning: no $src/include/rocshmem/rocshmem.hpp -- skipping call tree" >&2
+    echo "  (probes would compile against installed headers that may not match the bitcode)" >&2
+    return 0
+  fi
   # MPI include dirs the bitcode was built with (rocshmem_config.h may define
   # HAVE_EXTERNAL_MPI); same keys as resource_call_tree.py's
   # _cmake_cache_includes(), which can't be used here because its --build-dir
@@ -367,25 +405,17 @@ measure_call_tree() {
   # The norecurse reasons need the post-LTO IR, which is deleted below, so
   # the dashboard's JSON has to be written now.
   python3 "$ct" json "$out_dir/probe.s" --ir "$out_dir/postlto.bc" -o "$out_dir/call_tree.json"
+  _call_tree_fingerprint >"$out_dir/fingerprint"
   # The code object, IR and assembly are large; keep only the assembly, which
   # is what diff needs.
   rm -f "$out_dir"/probe*.bc "$out_dir/postlto.bc" "$out_dir/probe.hsaco"
 }
 
 # call_tree_json <cache_dir> -> prints the path to that commit's call-tree JSON,
-# or nothing if the commit has no call tree. Caches written before the JSON
-# existed only have probe.s: regenerate from it (without the norecurse
-# reasons, which need the deleted post-LTO IR).
+# or nothing if it has no call tree matching the current probe/target.
 call_tree_json() {
-  local dir="$1/call-tree"
-  [[ -f "$dir/probe.s" ]] || return 0
-  if [[ ! -f "$dir/call_tree.json" ]]; then
-    python3 "$TOOLS_DIR/resource_call_tree.py" json "$dir/probe.s" -o "$dir/call_tree.json" >&2 || {
-      echo "  [call-tree] warning: could not write $dir/call_tree.json" >&2
-      return 0
-    }
-  fi
-  echo "$dir/call_tree.json"
+  [[ "$(_call_tree_state "$1")" == ok ]] && echo "$1/call-tree/call_tree.json"
+  return 0
 }
 
 # measure_commit <commit> <sha> <extra_build_args> -> prints the path to that
@@ -401,9 +431,15 @@ measure_commit() {
 
   if [[ -f "$csv" && "$FORCE_REBUILD" == false ]]; then
     echo "  [$key] cached -> $csv" >&2
-    if [[ "$CALL_TREE" == true && ! -f "$cache_dir/call-tree/probe.s" ]]; then
-      echo "  [$key] note: no cached call tree for this commit; pass --force-rebuild" >&2
-      echo "         to build it (it needs the commit's worktree headers)." >&2
+    if [[ "$CALL_TREE" == true ]]; then
+      case "$(_call_tree_state "$cache_dir")" in
+        missing)
+          echo "  [$key] note: no cached call tree for this commit; pass --force-rebuild" >&2
+          echo "         to build it (it needs the commit's worktree headers)." >&2 ;;
+        stale)
+          echo "  [$key] note: the cached call tree was made from a different probe, target" >&2
+          echo "         or tool version; ignoring it. Pass --force-rebuild to redo it." >&2 ;;
+      esac
     fi
     echo "$csv"
     return
@@ -454,7 +490,7 @@ measure_commit() {
   )
 
   if [[ "$CALL_TREE" == true ]]; then
-    local ct_bc="$build_dir/librocshmem_device_${GPU_TARGET}.bc"
+    local ct_bc="$build_dir/librocshmem_device_${GPU_ARCH}.bc"
     if [[ -f "$ct_bc" ]]; then
       measure_call_tree "$ct_bc" "$worktree" "$build_dir" "$cache_dir/call-tree"
     else
@@ -476,7 +512,7 @@ measure_commit() {
   # produced it -- measure its whole-program opt -O3 codegen too, not just
   # the production library's cost-gated-LTO numbers. rocSHMEM-specific:
   # silently skipped (note below) for any other project's build.
-  local bc_file="$build_dir/librocshmem_device_${GPU_TARGET}.bc"
+  local bc_file="$build_dir/librocshmem_device_${GPU_ARCH}.bc"
   local bitcode_csv="$cache_dir/res-${key}-bitcode.csv"
   if [[ -f "$bc_file" ]]; then
     measure_device_bitcode "$bc_file" "$GPU_TARGET" "$CONFIG_LABEL" "$key" "$bitcode_csv"
