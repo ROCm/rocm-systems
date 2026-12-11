@@ -23,8 +23,9 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `A2_SessionSizeGetters` | `ncclLsaBarrierSession_C_size`, `ncclGinBarrierSession_C_size`, `ncclBarrierSession_C_size` match the session struct sizes |
 | `B1_CoopInitThread` | `ncclCoopAnyInitThread` + `ncclCoopSize/ThreadRank/NumThreads` |
 | `B2_CoopInitWarp` | `ncclCoopAnyInitWarp` + accessors |
-| `B3a_…/B3b_…/B3c_…/B3d_CoopInitLanes_*` | `ncclCoopAnyInitLanes` — full/sparse/single-bit/lane-63 masks |
-| `B3g_CoopCoalesced_PartialWaveKeepsUpperLanes` | `__activemask()` and `ncclCoopCoalesced()` after `nccl_device_wrapper.h` keep lanes 32-63 of a partial wave64 |
+| `B3a_…/B3b_…/B3c_…/B3d_…/B3e_CoopInitLanes_*` | `ncclCoopAnyInitLanes` with full, sparse, single-bit and lane-63 masks, and a lanes 32-63 mask that sizes the group 32 on wave64 and 0 on wave32 |
+| `B3f_CoopTileLaneMask_AlignedGroupOfFour` | `ncclCoopTile<4>::laneMask()` returns each lane's aligned group of four lanes |
+| `B3g_CoopCoalesced_PartialWaveActiveLanes` | `__activemask()` and `ncclCoopGetLaneMask(ncclCoopCoalesced())` after `nccl_device_wrapper.h`: with lanes 0-3, 40-47 and 63 of a wave64 active (0-3, 20-27 and 31 on wave32), every active lane reads exactly that mask |
 | `B4a_…/B4b_CoopInitWarpSpan_*` | `ncclCoopAnyInitWarpSpan` — 1-warp and 2-warp spans |
 | `B5_CoopInitCta` | `ncclCoopAnyInitCta` — block sizes 64 and 128 |
 | `B6_CoopSync` | `ncclCoopSync` — all five coop types |
