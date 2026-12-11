@@ -1,0 +1,1425 @@
+{
+  "benchmark_results": [
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gpt_oss.window_batch4_seq3072",
+      "name": "Windowed attention",
+      "operation": "Attention",
+      "problem": {
+        "batch": 4,
+        "dtype": "bf16",
+        "head_dimension": 64,
+        "key_value_heads": 8,
+        "query_heads": 64,
+        "sequence": 3072,
+        "window": 128
+      },
+      "status": "completed",
+      "suite": "GPT-OSS",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.955232438
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gpt_oss.causal_seq2560",
+      "name": "Full causal attention",
+      "operation": "Attention",
+      "problem": {
+        "batch": 1,
+        "dtype": "bf16",
+        "head_dimension": 64,
+        "key_value_heads": 8,
+        "query_heads": 64,
+        "sequence": 2560,
+        "window": 0
+      },
+      "status": "completed",
+      "suite": "GPT-OSS",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.552736315
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.persistent_1024x4096x4096",
+      "name": "FP16 persistent matmul",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 4096,
+        "dtype": "fp16",
+        "reduction": 4096,
+        "rows": 1024
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.624283389
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.grouped_4x2048",
+      "name": "FP16 grouped GEMM",
+      "operation": "Grouped GEMM",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp16",
+        "groups": 4,
+        "reduction": 2048,
+        "rows": 2048
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.52192247
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.mlp_w1_m64",
+      "name": "FP8 MLP first projection",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 18432,
+        "dtype": "fp8",
+        "reduction": 7168,
+        "rows": 64
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.297180393
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.mlp_w2_m64",
+      "name": "FP8 MLP second projection",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 7168,
+        "dtype": "fp8",
+        "reduction": 18432,
+        "rows": 64
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.327866692
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "tensile.bf16_streamk_4096x4096x4096",
+      "name": "BF16 Stream-K 4096x4096x4096",
+      "operation": "GEMM",
+      "problem": {
+        "dtype": "bf16",
+        "k": 4096,
+        "m": 4096,
+        "n": 4096,
+        "variant": "bf16_streamk"
+      },
+      "status": "completed",
+      "suite": "TensileLite",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.773478438
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "tensile.mxfp8_subtile_4096x4096x4096",
+      "name": "MXFP8 subtile 4096x4096x4096",
+      "operation": "GEMM",
+      "problem": {
+        "dtype": "mxfp8",
+        "k": 4096,
+        "m": 4096,
+        "n": 4096,
+        "variant": "mxfp8_subtile"
+      },
+      "status": "completed",
+      "suite": "TensileLite",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.252761185
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.softmax_131072x2048",
+      "name": "FP32 softmax",
+      "operation": "Softmax",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp32",
+        "rows": 131072
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.058662126
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.layernorm_131072x2048",
+      "name": "FP32 layer normalization",
+      "operation": "Layer normalization",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp32",
+        "epsilon": 0.00001,
+        "rows": 131072
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.448270399
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.act_quant_32768x8192",
+      "name": "BF16 activation quantization to FP8",
+      "operation": "Activation quantization",
+      "problem": {
+        "columns": 8192,
+        "dtype": "bf16",
+        "rows": 32768
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        4.467208238
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.weight_dequant_32768x8192",
+      "name": "FP8 weight dequantization to FP32",
+      "operation": "Weight dequantization",
+      "problem": {
+        "columns": 8192,
+        "dtype": "fp8",
+        "rows": 32768
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx950",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.300805211
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gpt_oss.causal_seq2560",
+      "name": "Full causal attention",
+      "operation": "Attention",
+      "problem": {
+        "batch": 1,
+        "dtype": "bf16",
+        "head_dimension": 64,
+        "key_value_heads": 8,
+        "query_heads": 64,
+        "sequence": 2560,
+        "window": 0
+      },
+      "status": "completed",
+      "suite": "GPT-OSS",
+      "target": "gfx950",
+      "thread_policy": "single",
+      "timing_results_s": [
+        47.731099241
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.persistent_1024x4096x4096",
+      "name": "FP16 persistent matmul",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 4096,
+        "dtype": "fp16",
+        "reduction": 4096,
+        "rows": 1024
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx950",
+      "thread_policy": "single",
+      "timing_results_s": [
+        17.719635811
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.grouped_4x2048",
+      "name": "FP16 grouped GEMM",
+      "operation": "Grouped GEMM",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp16",
+        "groups": 4,
+        "reduction": 2048,
+        "rows": 2048
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx950",
+      "thread_policy": "single",
+      "timing_results_s": [
+        13.276133632
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.mlp_w1_m64",
+      "name": "FP8 MLP first projection",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 18432,
+        "dtype": "fp8",
+        "reduction": 7168,
+        "rows": 64
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx950",
+      "thread_policy": "single",
+      "timing_results_s": [
+        7.63519656
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "tensile.bf16_streamk_4096x4096x4096",
+      "name": "BF16 Stream-K 4096x4096x4096",
+      "operation": "GEMM",
+      "problem": {
+        "dtype": "bf16",
+        "k": 4096,
+        "m": 4096,
+        "n": 4096,
+        "variant": "bf16_streamk"
+      },
+      "status": "completed",
+      "suite": "TensileLite",
+      "target": "gfx950",
+      "thread_policy": "single",
+      "timing_results_s": [
+        22.664550037
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gpt_oss.window_batch4_seq3072",
+      "name": "Windowed attention",
+      "operation": "Attention",
+      "problem": {
+        "batch": 4,
+        "dtype": "bf16",
+        "head_dimension": 64,
+        "key_value_heads": 8,
+        "query_heads": 64,
+        "sequence": 3072,
+        "window": 128
+      },
+      "status": "completed",
+      "suite": "GPT-OSS",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.050054796
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gpt_oss.causal_seq2560",
+      "name": "Full causal attention",
+      "operation": "Attention",
+      "problem": {
+        "batch": 1,
+        "dtype": "bf16",
+        "head_dimension": 64,
+        "key_value_heads": 8,
+        "query_heads": 64,
+        "sequence": 2560,
+        "window": 0
+      },
+      "status": "completed",
+      "suite": "GPT-OSS",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.876860909
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.persistent_1024x4096x4096",
+      "name": "FP16 persistent matmul",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 4096,
+        "dtype": "fp16",
+        "reduction": 4096,
+        "rows": 1024
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.609482348
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.grouped_4x2048",
+      "name": "FP16 grouped GEMM",
+      "operation": "Grouped GEMM",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp16",
+        "groups": 4,
+        "reduction": 2048,
+        "rows": 2048
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.509270894
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.mlp_w1_m256",
+      "name": "FP8 MLP first projection",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 18432,
+        "dtype": "fp8",
+        "reduction": 7168,
+        "rows": 256
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.605174766
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.mlp_w2_m256",
+      "name": "FP8 MLP second projection",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 7168,
+        "dtype": "fp8",
+        "reduction": 18432,
+        "rows": 256
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.61508388
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "tensile.bf16_subtile_4096x4096x4096",
+      "name": "BF16 subtile 4096x4096x4096",
+      "operation": "GEMM",
+      "problem": {
+        "dtype": "bf16",
+        "k": 4096,
+        "m": 4096,
+        "n": 4096,
+        "variant": "bf16_subtile"
+      },
+      "status": "completed",
+      "suite": "TensileLite",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.33211895
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "tensile.mxfp4_streamk_4096x4096x4096",
+      "name": "MXFP4 Stream-K 4096x4096x4096",
+      "operation": "GEMM",
+      "problem": {
+        "dtype": "mxfp4",
+        "k": 4096,
+        "m": 4096,
+        "n": 4096,
+        "variant": "mxfp4_streamk"
+      },
+      "status": "completed",
+      "suite": "TensileLite",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.906117483
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.mlp_w1_m3072",
+      "name": "FP8 MLP first projection, 3072 tokens",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 18432,
+        "configuration": "large_tile",
+        "dtype": "fp8",
+        "reduction": 7168,
+        "rows": 3072
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        4.83393564
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.mlp_w2_m3072",
+      "name": "FP8 MLP second projection, 3072 tokens",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 7168,
+        "configuration": "large_tile",
+        "dtype": "fp8",
+        "reduction": 18432,
+        "rows": 3072
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        4.899714848
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.grouped_4x3584",
+      "name": "FP16 grouped GEMM, 4 groups of 3584x3584x3584",
+      "operation": "Grouped GEMM",
+      "problem": {
+        "columns": 3584,
+        "configuration": "large_tile",
+        "dtype": "fp16",
+        "groups": 4,
+        "reduction": 3584,
+        "rows": 3584
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.632066588
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.persistent_8192x8192x4096",
+      "name": "FP16 persistent matmul, 8192 x 8192 x 4096",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 8192,
+        "configuration": "large_tile",
+        "dtype": "fp16",
+        "reduction": 4096,
+        "rows": 8192
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        2.738197557
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.softmax_131072x2048",
+      "name": "FP32 softmax",
+      "operation": "Softmax",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp32",
+        "rows": 131072
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.207430205
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.layernorm_131072x2048",
+      "name": "FP32 layer normalization",
+      "operation": "Layer normalization",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp32",
+        "epsilon": 0.00001,
+        "rows": 131072
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.512837357
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.act_quant_32768x8192",
+      "name": "BF16 activation quantization to FP8",
+      "operation": "Activation quantization",
+      "problem": {
+        "columns": 8192,
+        "dtype": "bf16",
+        "rows": 32768
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        4.114937601
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.weight_dequant_32768x8192",
+      "name": "FP8 weight dequantization to FP32",
+      "operation": "Weight dequantization",
+      "problem": {
+        "columns": 8192,
+        "dtype": "fp8",
+        "rows": 32768
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx1250",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.341277307
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gpt_oss.causal_seq2560",
+      "name": "Full causal attention",
+      "operation": "Attention",
+      "problem": {
+        "batch": 1,
+        "dtype": "bf16",
+        "head_dimension": 64,
+        "key_value_heads": 8,
+        "query_heads": 64,
+        "sequence": 2560,
+        "window": 0
+      },
+      "status": "completed",
+      "suite": "GPT-OSS",
+      "target": "gfx1250",
+      "thread_policy": "single",
+      "timing_results_s": [
+        25.044301283
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.persistent_1024x4096x4096",
+      "name": "FP16 persistent matmul",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 4096,
+        "dtype": "fp16",
+        "reduction": 4096,
+        "rows": 1024
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1250",
+      "thread_policy": "single",
+      "timing_results_s": [
+        21.637903193
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.grouped_4x2048",
+      "name": "FP16 grouped GEMM",
+      "operation": "Grouped GEMM",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp16",
+        "groups": 4,
+        "reduction": 2048,
+        "rows": 2048
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1250",
+      "thread_policy": "single",
+      "timing_results_s": [
+        14.878595564
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "deepseek.mlp_w1_m256",
+      "name": "FP8 MLP first projection",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 18432,
+        "dtype": "fp8",
+        "reduction": 7168,
+        "rows": 256
+      },
+      "status": "completed",
+      "suite": "DeepSeek",
+      "target": "gfx1250",
+      "thread_policy": "single",
+      "timing_results_s": [
+        19.822554406
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "tensile.bf16_subtile_4096x4096x4096",
+      "name": "BF16 subtile 4096x4096x4096",
+      "operation": "GEMM",
+      "problem": {
+        "dtype": "bf16",
+        "k": 4096,
+        "m": 4096,
+        "n": 4096,
+        "variant": "bf16_subtile"
+      },
+      "status": "completed",
+      "suite": "TensileLite",
+      "target": "gfx1250",
+      "thread_policy": "single",
+      "timing_results_s": [
+        8.451933184
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.persistent_1024x4096x4096",
+      "name": "FP16 persistent matmul",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 4096,
+        "dtype": "fp16",
+        "reduction": 4096,
+        "rows": 1024
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        4.254526601
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.grouped_4x2048",
+      "name": "FP16 grouped GEMM",
+      "operation": "Grouped GEMM",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp16",
+        "groups": 4,
+        "reduction": 2048,
+        "rows": 2048
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        3.432641405
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.softmax_65536x2048",
+      "name": "FP32 softmax, 65536 x 2048",
+      "operation": "Softmax",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp32",
+        "rows": 65536
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.526662164
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.layernorm_65536x2048",
+      "name": "FP32 layer normalization, 65536 x 2048",
+      "operation": "Layer normalization",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp32",
+        "epsilon": 0.00001,
+        "rows": 65536
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.628292046
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gluon.copy_2d_fp32_16384x8192",
+      "name": "FP32 2D strided layout-converting copy",
+      "operation": "Layout conversion",
+      "problem": {
+        "columns": 8192,
+        "dtype": "fp32",
+        "rows": 16384
+      },
+      "status": "completed",
+      "suite": "Gluon",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.77160032
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "full_tensile.valu_3072x2048x1024",
+      "name": "FP32 VALU GEMM",
+      "operation": "GEMM",
+      "problem": {
+        "beta": 0,
+        "dtype": "fp32",
+        "k": 1024,
+        "m": 3072,
+        "n": 2048,
+        "variant": "valu"
+      },
+      "status": "completed",
+      "suite": "Tensile",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.98830706
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "full_tensile.tensor_2048x2048x16x64",
+      "name": "FP32 two-summation tensor contraction",
+      "operation": "Tensor contraction",
+      "problem": {
+        "beta": 1,
+        "dtype": "fp32",
+        "i": 2048,
+        "j": 2048,
+        "k": 16,
+        "l": 64,
+        "variant": "tensor"
+      },
+      "status": "completed",
+      "suite": "Tensile",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        3.559114391
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "full_tensile.splitk_3072x2048x1536_gsu3",
+      "name": "FP32 split-K GEMM, GSU3",
+      "operation": "Split-K GEMM",
+      "problem": {
+        "beta": 1,
+        "dtype": "fp32",
+        "gsu": 3,
+        "k": 1536,
+        "m": 3072,
+        "n": 2048,
+        "variant": "splitk"
+      },
+      "status": "completed",
+      "suite": "Tensile",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        9.12215543
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "full_tensile.pointer_8x1024x1024x1024",
+      "name": "FP32 pointer-array batched GEMM",
+      "operation": "Batched GEMM",
+      "problem": {
+        "batch": 8,
+        "beta": 1,
+        "dtype": "fp32",
+        "k": 1024,
+        "m": 1024,
+        "n": 1024,
+        "variant": "pointer"
+      },
+      "status": "completed",
+      "suite": "Tensile",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        3.167749023
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "llama.rope_128x4096x32",
+      "name": "FP32 RoPE, independent-vector batching",
+      "operation": "RoPE",
+      "problem": {
+        "dtype": "fp32",
+        "heads": 4096,
+        "k": 128,
+        "tokens": 32
+      },
+      "status": "completed",
+      "suite": "llama.cpp",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.488678059
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "llama.matvec_q4_4096x32768",
+      "name": "Q4_0 decode matrix-vector product",
+      "operation": "Quantized matrix-vector product",
+      "problem": {
+        "dtype": "fp32",
+        "k": 4096,
+        "rows": 32768,
+        "tokens": 1
+      },
+      "status": "completed",
+      "suite": "llama.cpp",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.505743933
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "llama.gather_q8_4096x1024x4096",
+      "name": "Q8_0 embedding gather",
+      "operation": "Quantized embedding gather",
+      "problem": {
+        "dtype": "fp32",
+        "k": 4096,
+        "rows": 1024,
+        "tokens": 4096
+      },
+      "status": "completed",
+      "suite": "llama.cpp",
+      "target": "gfx1100",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.516556351
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gluon.copy_fp32_100663296",
+      "name": "FP32 1D memory copy",
+      "operation": "Copy",
+      "problem": {
+        "dtype": "fp32",
+        "elements": 100663296
+      },
+      "status": "completed",
+      "suite": "Gluon",
+      "target": "gfx1100",
+      "thread_policy": "single",
+      "timing_results_s": [
+        12.043402486
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "llama.matvec_q4_4096x32768",
+      "name": "Q4_0 decode matrix-vector product",
+      "operation": "Quantized matrix-vector product",
+      "problem": {
+        "dtype": "fp32",
+        "k": 4096,
+        "rows": 32768,
+        "tokens": 1
+      },
+      "status": "completed",
+      "suite": "llama.cpp",
+      "target": "gfx1100",
+      "thread_policy": "single",
+      "timing_results_s": [
+        7.622954818
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.persistent_1024x4096x4096",
+      "name": "FP16 persistent matmul",
+      "operation": "GEMM",
+      "problem": {
+        "columns": 4096,
+        "dtype": "fp16",
+        "reduction": 4096,
+        "rows": 1024
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        3.424882096
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.grouped_4x2048",
+      "name": "FP16 grouped GEMM",
+      "operation": "Grouped GEMM",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp16",
+        "groups": 4,
+        "reduction": 2048,
+        "rows": 2048
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        2.338972749
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.softmax_65536x2048",
+      "name": "FP32 softmax, 65536 x 2048",
+      "operation": "Softmax",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp32",
+        "rows": 65536
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.558218398
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "triton.layernorm_65536x2048",
+      "name": "FP32 layer normalization, 65536 x 2048",
+      "operation": "Layer normalization",
+      "problem": {
+        "columns": 2048,
+        "dtype": "fp32",
+        "epsilon": 0.00001,
+        "rows": 65536
+      },
+      "status": "completed",
+      "suite": "Triton",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.50909941
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gluon.copy_2d_fp32_16384x8192",
+      "name": "FP32 2D strided layout-converting copy",
+      "operation": "Layout conversion",
+      "problem": {
+        "columns": 8192,
+        "dtype": "fp32",
+        "rows": 16384
+      },
+      "status": "completed",
+      "suite": "Gluon",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.432432568
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "full_tensile.valu_3072x2048x1024",
+      "name": "FP32 VALU GEMM",
+      "operation": "GEMM",
+      "problem": {
+        "beta": 0,
+        "dtype": "fp32",
+        "k": 1024,
+        "m": 3072,
+        "n": 2048,
+        "variant": "valu"
+      },
+      "status": "completed",
+      "suite": "Tensile",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.327981408
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "full_tensile.tensor_2048x2048x16x64",
+      "name": "FP32 two-summation tensor contraction",
+      "operation": "Tensor contraction",
+      "problem": {
+        "beta": 1,
+        "dtype": "fp32",
+        "i": 2048,
+        "j": 2048,
+        "k": 16,
+        "l": 64,
+        "variant": "tensor"
+      },
+      "status": "completed",
+      "suite": "Tensile",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        2.67177857
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "full_tensile.splitk_3072x2048x1536_gsu3",
+      "name": "FP32 split-K GEMM, GSU3",
+      "operation": "Split-K GEMM",
+      "problem": {
+        "beta": 1,
+        "dtype": "fp32",
+        "gsu": 3,
+        "k": 1536,
+        "m": 3072,
+        "n": 2048,
+        "variant": "splitk"
+      },
+      "status": "completed",
+      "suite": "Tensile",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        7.125393799
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "full_tensile.pointer_8x1024x1024x1024",
+      "name": "FP32 pointer-array batched GEMM",
+      "operation": "Batched GEMM",
+      "problem": {
+        "batch": 8,
+        "beta": 1,
+        "dtype": "fp32",
+        "k": 1024,
+        "m": 1024,
+        "n": 1024,
+        "variant": "pointer"
+      },
+      "status": "completed",
+      "suite": "Tensile",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.808008667
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "llama.rope_128x4096x32",
+      "name": "FP32 RoPE, independent-vector batching",
+      "operation": "RoPE",
+      "problem": {
+        "dtype": "fp32",
+        "heads": 4096,
+        "k": 128,
+        "tokens": 32
+      },
+      "status": "completed",
+      "suite": "llama.cpp",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        1.252096202
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "llama.matvec_q4_4096x32768",
+      "name": "Q4_0 decode matrix-vector product",
+      "operation": "Quantized matrix-vector product",
+      "problem": {
+        "dtype": "fp32",
+        "k": 4096,
+        "rows": 32768,
+        "tokens": 1
+      },
+      "status": "completed",
+      "suite": "llama.cpp",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.390471687
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "llama.gather_q8_4096x1024x4096",
+      "name": "Q8_0 embedding gather",
+      "operation": "Quantized embedding gather",
+      "problem": {
+        "dtype": "fp32",
+        "k": 4096,
+        "rows": 1024,
+        "tokens": 4096
+      },
+      "status": "completed",
+      "suite": "llama.cpp",
+      "target": "gfx1201",
+      "thread_policy": "default",
+      "timing_results_s": [
+        0.360870597
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "gluon.copy_fp32_100663296",
+      "name": "FP32 1D memory copy",
+      "operation": "Copy",
+      "problem": {
+        "dtype": "fp32",
+        "elements": 100663296
+      },
+      "status": "completed",
+      "suite": "Gluon",
+      "target": "gfx1201",
+      "thread_policy": "single",
+      "timing_results_s": [
+        9.739004859
+      ]
+    },
+    {
+      "error": null,
+      "exit_code": 0,
+      "id": "llama.matvec_q4_4096x32768",
+      "name": "Q4_0 decode matrix-vector product",
+      "operation": "Quantized matrix-vector product",
+      "problem": {
+        "dtype": "fp32",
+        "k": 4096,
+        "rows": 32768,
+        "tokens": 1
+      },
+      "status": "completed",
+      "suite": "llama.cpp",
+      "target": "gfx1201",
+      "thread_policy": "single",
+      "timing_results_s": [
+        6.120976509
+      ]
+    }
+  ],
+  "execution_summary": {
+    "benchmark_suite": "performance-v2",
+    "finished_at": "2026-12-11T07:20:31.636619Z",
+    "samples": 1,
+    "timeout_seconds": 1200.0,
+    "timestamp": "2026-12-11T07:02:54.927844Z",
+    "wall_time_s": 1056.7087910389528,
+    "warmups": 0
+  },
+  "provenance": {
+    "auxiliary": {
+      "amd-torch-device-gfx1100": "2.14.0a0+rocm10.1.0a20260812",
+      "amd-torch-device-gfx1201": "2.14.0a0+rocm10.1.0a20260812",
+      "amd-torch-device-gfx1250": "2.14.0a0+rocm10.1.0a20260812",
+      "amd-torch-device-gfx950": "2.14.0a0+rocm10.1.0a20260812",
+      "python": "3.12.15",
+      "rocm-sdk-devel": "10.1.0a20260812",
+      "rocm-sdk-device-gfx1100": "10.1.0a20260812",
+      "rocm-sdk-device-gfx1201": "10.1.0a20260812",
+      "rocm-sdk-device-gfx1250": "10.1.0a20260812",
+      "rocm-sdk-device-gfx950": "10.1.0a20260812",
+      "rocm-sdk-libraries": "10.1.0a20260812",
+      "torch": "2.14.0a0+rocm10.1.0a20260812",
+      "triton": "3.8.0+git675c5987.rocm10.1.0a20260812"
+    },
+    "corpus": {
+      "corpus_commit_sha": "970fb7cb6d94f818a6dd65f9a928eeee26edce7a",
+      "corpus_commit_timestamp": "2026-11-18T11:52:50Z"
+    },
+    "machine": {
+      "cpu": "x86_64",
+      "hostname": "d4b200191771",
+      "kernel": "7.0.0-38-generic",
+      "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39"
+    },
+    "rocjitsu": {
+      "rocjitsu_commit_sha": "5c839caa5db377e243152bc5123e4f51d37a4a22",
+      "rocjitsu_commit_timestamp": "2026-12-10T21:42:06Z",
+      "rocm_sdk_version": "10.1.0a20260812"
+    }
+  },
+  "publication": {
+    "id": "github-48654312285-attempt-1",
+    "machine_label": "shark10-ci",
+    "source": {
+      "base": {
+        "branch": "develop",
+        "commit": "93c41ae7e0c2a9e6219c8dcfca143d2d667ca58a"
+      },
+      "branch": "develop",
+      "message": "[rocjitsu] Test BVH triangle rounding through the public instruction (#18089)",
+      "pull_request": null
+    },
+    "tensile_commit_sha": "dd77374194a3ea1a7258cd54f87af6747b6362a5",
+    "trigger": "auto",
+    "workflow_commit_sha": "5c839caa5db377e243152bc5123e4f51d37a4a22"
+  },
+  "schema_version": 1
+}
