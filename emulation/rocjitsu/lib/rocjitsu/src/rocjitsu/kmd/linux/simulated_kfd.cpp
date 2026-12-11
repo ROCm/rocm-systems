@@ -4039,8 +4039,8 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
              },
          .raw_write_gate = proc->raw_write_gate_,
          .data_route =
-             [proc, gpu_id = gpu.gpu_id, endpoint_access](uint64_t address, std::size_t size,
-                                                          amdgpu::VmAccessKind access) {
+             [proc, gpu_id = gpu.gpu_id, endpoint_access, daemon = daemon_mode_](
+                 uint64_t address, std::size_t size, amdgpu::VmAccessKind access) {
                const auto grant = proc->gpu_access_grant(gpu_id, address, size);
                amdgpu::LegacyDataRoute route{
                    // An allowed zero-extent grant found no overlapping allocation
@@ -4075,11 +4075,7 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                  }
                } else if (grant.peer_candidate) {
                  route.route = amdgpu::VmDataRoute::Faulted;
-                 if (access != amdgpu::VmAccessKind::Read &&
-                     access != amdgpu::VmAccessKind::Write) {
-                   return route;
-                 }
-                 if (grant.mixed_peer_owners) {
+                 if (access == amdgpu::VmAccessKind::Execute || grant.mixed_peer_owners) {
                    return route;
                  }
                  const auto endpoint = endpoint_access.lock();
@@ -4087,6 +4083,18 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                    return route;
                  }
                  std::lock_guard lock(endpoint->mutex);
+                 if (access == amdgpu::VmAccessKind::Atomic) {
+                   // The daemon maps the same backing at both UC aliases. Use
+                   // the strict VM atomic instead of a split fabric read/write.
+                   if (daemon && grant.peer_atomic_backing && endpoint->endpoint &&
+                       endpoint->endpoint->allows_functional_atomic(gpu_id,
+                                                                    grant.peer_owner_gpu_id)) {
+                     route.route = amdgpu::VmDataRoute::Local;
+                     route.candidate = amdgpu::LegacyDeferredCandidate::None;
+                     route.synchronous_peer_atomic = true;
+                   }
+                   return route;
+                 }
                  if (endpoint->endpoint &&
                      endpoint->endpoint->can_route(gpu_id, grant.peer_owner_gpu_id)) {
                    route.route = amdgpu::VmDataRoute::Deferred;
