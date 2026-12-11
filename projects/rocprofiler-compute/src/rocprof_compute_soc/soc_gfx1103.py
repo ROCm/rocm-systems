@@ -16,7 +16,7 @@ class gfx1103_soc(OmniSoC_Base):
         self.set_arch("gfx1103")
         self.set_perfmon_config(mi_gpu_specs.get_perfmon_config("gfx1103"))
 
-        # Best-effort bank count; Phoenix / Hawk Point iGPU.
+        # No confirmed l2_banks in mi_gpu_spec.yaml for gfx1103 yet.
         self._mspec.l2_banks = 8
         self._mspec.lds_banks_per_cu = 32
         self._mspec.pipes_per_gpu = 2

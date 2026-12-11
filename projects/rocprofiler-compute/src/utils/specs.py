@@ -139,6 +139,23 @@ def totall2_banks(
     return None
 
 
+def resolve_l2_banks(
+    gpu_arch: Optional[str],
+    gpu_model: Optional[str],
+    soc_l2_banks: Optional[Union[str, int]],
+) -> Optional[str]:
+    """Resolve GL2C channels per XCD from mi_gpu_spec.yaml, else the SoC value."""
+    looked_up = mi_gpu_specs.get_l2_banks(gpu_arch, gpu_model)
+    if looked_up is not None:
+        return str(looked_up)
+    if soc_l2_banks is not None:
+        return str(soc_l2_banks)
+    console_warning(
+        f"No l2_banks in mi_gpu_spec.yaml for arch={gpu_arch!r} model={gpu_model!r}"
+    )
+    return None
+
+
 def set_cache_sizes(
     gpu_model: str,
     num_cu: int,
@@ -834,7 +851,14 @@ class MachineSpecs:
     )
     l2_banks: Optional[str] = field(
         default=None,
-        metadata={"show_in_table": True},
+        metadata={
+            "doc": (
+                "GL2C channels per XCD from mi_gpu_spec.yaml "
+                "(design.l2_banks, else the arch default)."
+            ),
+            "name": "L2 Banks",
+            "show_in_table": True,
+        },
     )
     total_l2_chan: Optional[str] = field(
         default=None,
@@ -911,6 +935,7 @@ class MachineSpecs:
 
     def finalize_soc_fields(self, gpu_info: Dict[str, Any]) -> None:
         """Derive shared SoC-dependent fields. Subclasses override and call super()."""
+        self.l2_banks = resolve_l2_banks(self.gpu_arch, self.gpu_model, self.l2_banks)
         self.total_l2_chan = totall2_banks(
             self.gpu_arch,
             self.gpu_model,

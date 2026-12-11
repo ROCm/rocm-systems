@@ -285,6 +285,40 @@ def test_reconstruct_specs_from_sysinfo_warns_on_another_version(monkeypatch):
         "3.1.0. Analyze supports only workloads from the same version."
     ]
 
+def test_resolve_l2_banks_prefers_yaml_over_soc():
+    assert specs.resolve_l2_banks("gfx1100", "navi31_1", "99") == "24"
+    assert specs.resolve_l2_banks("gfx1101", "navi32_4", None) == "16"
+
+
+@pytest.mark.misc
+def test_resolve_l2_banks_soc_fallback_when_yaml_missing():
+    # SoC modules assign an int; coerce to the sysinfo string form.
+    assert specs.resolve_l2_banks("gfx1103", "phoenix_hawkpoint", 8) == "8"
+
+
+@pytest.mark.misc
+def test_finalize_soc_fields_sets_navi3_l2_banks_from_yaml():
+    """Navi3 SoC modules no longer hardcode l2_banks; finalize fills it."""
+    spec = MachineSpecsRDNA(
+        gpu_arch="gfx1100",
+        gpu_model="navi31_1",
+        se_per_gpu=6,
+        sa_per_se=2,
+    )
+    gpu_info = {
+        "num_compute_units": 96,
+        "gpu_cache_info": {},
+        "vram_bit_width": 384,
+        "perf_level": "AUTO",
+    }
+    with patch.object(specs, "set_cache_sizes", return_value={}), patch.object(
+        specs.mi_gpu_specs, "get_num_dies", return_value=1
+    ):
+        spec.finalize_soc_fields(gpu_info)
+
+    assert spec.l2_banks == "24"
+    assert spec.total_l2_chan == "24"
+
 
 @pytest.mark.misc
 def test_reconstruct_specs_from_sysinfo_missing_version_raises():

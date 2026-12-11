@@ -10,6 +10,7 @@
 #   |-- series: the specific series; mi50, mi100, mi200, mi300
 #       |-- architecture: currently, only mi300 gpus hold different architectures
 #           |-- perfmon_config, copy from aqlprofile from gfxip/gfx<version>/gfx<version>_block_info.h block counter registers
+#           |-- l2_banks # GL2C channels per XCD; arch default when a model has no override
 #           |-- gpu model
 #           |-- chip_ids: chip id is specific to the environment the gpu is being used on
 #               | -- physical
@@ -24,6 +25,7 @@
 #               | -- physical_aid # Number of physical AIDs (CDNA)
 #               | -- logical_partitions_per_die # Logical AID partitions per physical AID (CDNA)
 #               | -- memory_levels # Cache and memory levels supported by the arch
+#               | -- l2_banks # Per-SKU override of the arch default (confirmed values only)
 #           |-- roofline: ceilings the roofline benchmark measures (archs without it have none)
 #               | -- bandwidth # Memory levels with a bandwidth ceiling
 #               | -- valu # Data types with a VALU ceiling
@@ -379,6 +381,8 @@ mi_gpu_spec:
   - gpu_series: rdna3
     gpu_archs:
       - gpu_arch: gfx1100
+        # Confirmed for RX 7900 XTX. Per-SKU design.l2_banks overrides when set.
+        l2_banks: 24
         perfmon_config:
           SQ: 8
           TA: 2
@@ -417,6 +421,9 @@ mi_gpu_spec:
               physical: 29771  # 0x744B  Radeon PRO W7900D
           - gpu_model: navi31_5
             design:
+              # Confirmed GL2C channel counts for this chip ID differ by SKU
+              # (RX 7900 XTX: 24, RX 7900 XT: 20). No design.l2_banks until a
+              # SKU discriminator is available. Uses the gfx1100 arch default.
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
             chip_ids:
               physical: 29772  # 0x744C  RX 7900 XTX / XT / GRE
@@ -426,6 +433,8 @@ mi_gpu_spec:
             chip_ids:
               physical: 29790  # 0x745E  Radeon PRO W7800
       - gpu_arch: gfx1101
+        # Confirmed for RX 7800 XT. Per-SKU design.l2_banks overrides when set.
+        l2_banks: 16
         perfmon_config:
           SQ: 8
           TA: 2
@@ -457,10 +466,14 @@ mi_gpu_spec:
               physical: 29808  # 0x7470  Radeon PRO W7700
           - gpu_model: navi32_4
             design:
+              # Confirmed for RX 7800 XT (16). RX 7700 XT on this chip ID has no
+              # confirmed value yet, so there is no design.l2_banks override.
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
             chip_ids:
               physical: 29822  # 0x747E  RX 7800 XT / 7700 XT
       - gpu_arch: gfx1102
+        # Confirmed for RX 7600 XT. Per-SKU design.l2_banks overrides when set.
+        l2_banks: 8
         perfmon_config:
           SQ: 8
           TA: 2

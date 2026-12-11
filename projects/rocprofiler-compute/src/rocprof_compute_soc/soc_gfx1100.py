@@ -16,8 +16,6 @@ class gfx1100_soc(OmniSoC_Base):
         self.set_arch("gfx1100")
         self.set_perfmon_config(mi_gpu_specs.get_perfmon_config("gfx1100"))
 
-        # Best-effort bank count; not confirmed against hardware docs.
-        self._mspec.l2_banks = 24
         self._mspec.lds_banks_per_cu = 32
         self._mspec.pipes_per_gpu = 2
 
