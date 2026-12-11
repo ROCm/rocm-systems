@@ -51,6 +51,9 @@
 
 #include "compiler.h"
 #include "dev_runtime.h"
+
+extern int64_t rcclParamPxnRecv(); // transport/net.cc
+
 using namespace rccl;
 
 struct ncclKernelMatch {
@@ -1739,7 +1742,9 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
 
     if (p2pTasks[dir] && p2pTasks[dir]->allowUB) {
       if (network[dir]) {
-        bool pxnUsed = !ncclPxnDisable(comm) && comm->isAllNvlink && comm->maxLocalRanks > 1;
+        // Receive-side PXN (RCCL_PXN_RECV) stages every relayed receive, so no end may register.
+        bool pxnUsed =
+          rcclParamPxnRecv() != 0 || (!ncclPxnDisable(comm) && comm->isAllNvlink && comm->maxLocalRanks > 1);
         if (bytes[dir] > 0 && proxySameProcess[dir] && protocol[dir] == NCCL_PROTO_SIMPLE && (!pxnUsed)) {
           int regFlag = 0;
           NCCLCHECKGOTO(ncclCalloc(&handles[dir], nChannelsMax), ret, cleanup);

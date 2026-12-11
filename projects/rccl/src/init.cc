@@ -165,6 +165,7 @@ extern int64_t ncclParamRasEnable();
 extern int64_t ncclParamP2pLL128Enable();
 extern int64_t ncclParamTreeCompact();
 extern int64_t ncclParamSymCTAs();
+extern int64_t rcclParamPxnRecv(); // transport/net.cc
 
 // Whether this communicator may use GIN. MI300X CPX stamps mloPart on every partition, so without
 // NCCL_GIN_MLOPART every CPX rank would turn GIN off and fall back to a path that can't export its
@@ -2069,6 +2070,23 @@ static ncclResult_t startInitRasDiagnostics(struct ncclComm* comm) {
   return ncclSuccess;
 }
 
+// Receive-side PXN through the proxy of the rank next to the NIC (RCCL_PXN_RECV=2): attach to the proxies
+// this rank may receive through. This has to happen during init, the op pool of a proxy is unlinked once
+// init is over; recvSetup only relays through a proxy that was attached here.
+static ncclResult_t rcclRecvPxnAttachProxies(struct ncclComm* comm) {
+  if (rcclParamPxnRecv() != 2) return ncclSuccess;
+  int* relayRanks = NULL;
+  int nranks = 0;
+  NCCLCHECK(rcclTopoGetRecvPxnRanks(comm, &relayRanks, &nranks));
+  ncclResult_t ret = ncclSuccess;
+  for (int r = 0; r < nranks && ret == ncclSuccess; r++) {
+    struct ncclProxyConnector proxyConn;
+    ret = ncclProxyConnect(comm, TRANSPORT_NET, 0, relayRanks[r], &proxyConn);
+  }
+  free(relayRanks);
+  return ret;
+}
+
 static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* parent,
                                        uint64_t timers[TIMERS_INIT_COUNT]) {
   // We use 2 AllGathers
@@ -3198,6 +3216,9 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
                       ret, fail);
       }
     }
+
+    // Receive-side PXN through a neighbour's proxy does not depend on send-side PXN.
+    NCCLCHECKGOTO(rcclRecvPxnAttachProxies(comm), ret, fail);
 
     if (ncclParamNvbPreconnect()) {
       // Connect p2p when using NVB path

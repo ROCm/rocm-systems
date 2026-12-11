@@ -1251,6 +1251,7 @@ ncclResult_t ncclProxyConnect(struct ncclComm* comm, int transport, int send, in
     NCCLCHECK(ncclCalloc(&sharedProxyState->peerSocks, peerArraySize));
     NCCLCHECK(ncclCalloc(&sharedProxyState->proxyOps, peerArraySize));
     NCCLCHECK(ncclCalloc(&sharedProxyState->sharedDevMems, peerArraySize));
+    NCCLCHECK(ncclCalloc(&sharedProxyState->sharedRecvDevMems, peerArraySize));
     for (int i = 0; i < peerArraySize; ++i) {
       NCCLCHECK(ncclSocketSetFd(-1, &sharedProxyState->peerSocks[i]));
     }
@@ -2327,6 +2328,11 @@ ncclResult_t ncclProxyStop(struct ncclComm* comm) {
                 CUDACHECK(cudaIpcCloseMemHandle(sharedProxyState->sharedDevMems[i]));
               }
             }
+            if (sharedProxyState->sharedRecvDevMems[i]) {
+              if (!ncclCuMemEnable()) {
+                CUDACHECK(cudaIpcCloseMemHandle(sharedProxyState->sharedRecvDevMems[i]));
+              }
+            }
             int type = ncclProxyMsgClose;
             (void)ncclSocketSend(sharedProxyState->peerSocks + i, &type, sizeof(int));
             NCCLCHECK(ncclSocketClose(sharedProxyState->peerSocks + i));
@@ -2354,6 +2360,7 @@ ncclResult_t ncclProxyDestroy(struct ncclComm* comm) {
     free(sharedProxyState->peerSocks);
     free(sharedProxyState->proxyOps);
     free(sharedProxyState->sharedDevMems);
+    free(sharedProxyState->sharedRecvDevMems);
     expectedProxyResponseFree(sharedProxyState);
     delete sharedProxyState;
   }

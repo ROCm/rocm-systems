@@ -715,6 +715,37 @@ internal slot.
       - | ``0``: Disabled (default).
         | ``1``: Enabled.
 
+    * - | ``RCCL_PXN_RECV``
+        | Receive-side PXN for network traffic. When the GPU of a rank is not
+          the GPU next to the NIC it receives on, the NIC writes into a staging
+          buffer on the GPU next to the NIC (the relay), and the receiving rank
+          reads it from there over the GPU-to-GPU link.
+        | For point-to-point connections (send/receive, AlltoAll, Gather,
+          Scatter) the relay is the GPU next to the NIC, when it is linked to
+          the receiving GPU over XGMI, reaches the NIC through PCI switches only
+          (``NCCL_PXN_C2C=1`` also accepts a C2C link) and supports GPUDirect
+          RDMA on that NIC. Otherwise the rank receives into its own GPU, as
+          with ``0``.
+        | The variable does not depend on send-side PXN
+          (``NCCL_PXN_DISABLE``, ``NCCL_P2P_PXN_LEVEL``) and leaves the send
+          path as it is. Ring and tree connections are relayed only when
+          send-side PXN is enabled and routes the connection through another
+          GPU; that GPU is then the relay.
+        | With a non-zero value, network send and receive operations do not
+          register user buffers and always use the staging buffers. Set the
+          same value on every rank.
+        | A relayed connection is reported as ``/PXNRECV`` (``1``) or
+          ``/PXNRECV/proxy`` (``2``) in the channel lines of
+          ``NCCL_DEBUG=INFO`` with ``NCCL_DEBUG_SUBSYS=INIT``.
+      - | ``0``: Disabled (default).
+        | ``1``: The proxy thread of the receiving rank allocates the staging
+          buffer on the relay GPU and serves the receive. The relay GPU must be
+          visible to the process of the receiving rank; if it is not, the rank
+          receives into its own GPU.
+        | ``2``: The proxy thread of the rank that owns the relay GPU serves
+          the receive. That rank must be on the same host and in the same
+          communicator. Not available with network plugins of API version 4.
+
     * - | ``NCCL_GIN_MLOPART``
         | Allows GPU-initiated networking (GIN) on a communicator that includes
           a rank on a GPU partition. Without this variable, one partitioned
