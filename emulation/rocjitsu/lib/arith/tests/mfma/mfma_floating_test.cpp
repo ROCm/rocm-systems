@@ -1089,3 +1089,69 @@ TEST(MfmaBroadcast, BF16HardwareCapture) {
   expect_hardware_broadcast<32, 4, 16>(rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64, encode);
   expect_hardware_broadcast<32, 4, 16>(rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx950, encode);
 }
+
+TEST(MfmaFloating, Gfx950SingleBlockEncodedBlgpMatchesPublicApi) {
+  struct Case {
+    Entry entry;
+    int rows;
+    int depth;
+    int elements_per_word;
+    uint32_t a_ones;
+    uint32_t b_ones;
+  };
+  const Case cases[] = {
+      {rj_arith_v_mfma_f32_16x16x16_f16_w64_gfx950, 16, 16, 2, 0x3c003c00U, 0x3c003c00U},
+      {rj_arith_v_mfma_f32_32x32x8_f16_w64_gfx950, 32, 8, 2, 0x3c003c00U, 0x3c003c00U},
+      {rj_arith_v_mfma_f32_16x16x32_f16_w64, 16, 32, 2, 0x3c003c00U, 0x3c003c00U},
+      {rj_arith_v_mfma_f32_32x32x16_f16_w64, 32, 16, 2, 0x3c003c00U, 0x3c003c00U},
+      {rj_arith_v_mfma_f32_16x16x16_bf16_w64_gfx950, 16, 16, 2, 0x3f803f80U, 0x3f803f80U},
+      {rj_arith_v_mfma_f32_32x32x8_bf16_w64_gfx950, 32, 8, 2, 0x3f803f80U, 0x3f803f80U},
+      {rj_arith_v_mfma_f32_16x16x32_bf16_w64, 16, 32, 2, 0x3f803f80U, 0x3f803f80U},
+      {rj_arith_v_mfma_f32_32x32x16_bf16_w64, 32, 16, 2, 0x3f803f80U, 0x3f803f80U},
+      {rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950, 16, 32, 4, 0x38383838U, 0x38383838U},
+      {rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950, 32, 16, 4, 0x38383838U, 0x38383838U},
+      {rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950, 16, 32, 4, 0x38383838U, 0x3c3c3c3cU},
+      {rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950, 32, 16, 4, 0x38383838U, 0x3c3c3c3cU},
+      {rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950, 16, 32, 4, 0x3c3c3c3cU, 0x38383838U},
+      {rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950, 32, 16, 4, 0x3c3c3c3cU, 0x38383838U},
+      {rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950, 16, 32, 4, 0x3c3c3c3cU, 0x3c3c3c3cU},
+      {rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950, 32, 16, 4, 0x3c3c3c3cU, 0x3c3c3c3cU},
+  };
+  for (const Case &test : cases) {
+    const int inputs = test.rows * test.depth / (64 * test.elements_per_word);
+    const int outputs = test.rows * test.rows / 64;
+    std::array<std::array<uint32_t, 64>, 4> left{}, right{}, rotated{};
+    std::array<std::array<uint32_t, 64>, 16> accumulator{}, result{}, expected{};
+    const uint32_t *a[4], *b[4], *permuted[4], *c[16];
+    uint32_t *d[16], *reference[16];
+    for (int reg = 0; reg < inputs; ++reg) {
+      left[reg].fill(test.a_ones);
+      for (int lane = 0; lane < 64; ++lane) {
+        right[reg][lane] = lane < 32 ? 0 : test.b_ones;
+        rotated[reg][lane] = (lane + 16) % 64 < 32 ? 0 : test.b_ones;
+      }
+      a[reg] = left[reg].data();
+      b[reg] = right[reg].data();
+      permuted[reg] = rotated[reg].data();
+    }
+    for (int reg = 0; reg < outputs; ++reg) {
+      c[reg] = accumulator[reg].data();
+      d[reg] = result[reg].data();
+      reference[reg] = expected[reg].data();
+    }
+    for (uint64_t cpu : supported_cpu_levels()) {
+      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+      ASSERT_EQ(test.entry(flags, 1ULL << RJ_ARITH_MFMA_BLGP_SHIFT, d, a, b, c), RJ_ARITH_SUCCESS);
+      for (int reg = 0; reg < outputs; ++reg) {
+        for (uint32_t value : result[reg]) {
+          EXPECT_EQ(value, std::bit_cast<uint32_t>(float(test.depth / 2)))
+              << "cpu=" << cpu << " rows=" << test.rows << " depth=" << test.depth;
+        }
+      }
+      // BLGP=3 retains the encoded rotation; it has no native capture in this regression.
+      ASSERT_EQ(test.entry(flags, 0, reference, a, permuted, c), RJ_ARITH_SUCCESS);
+      ASSERT_EQ(test.entry(flags, 3ULL << RJ_ARITH_MFMA_BLGP_SHIFT, d, a, b, c), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(result, expected) << "cpu=" << cpu << " rows=" << test.rows;
+    }
+  }
+}

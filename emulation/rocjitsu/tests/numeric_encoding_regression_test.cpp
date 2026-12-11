@@ -387,13 +387,21 @@ TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
         {0xff800023, 0xffc00023},
         {0x7fc12345, 0x7fc12345},
     }};
-    for (const auto &[input, expected] : inputs) {
-      put(0, input);
-      check(vop1(cdna4::kVExpLegacyF32Vop1), expected);
-      check(vop3(cdna4::kVExpLegacyF32Vop3), expected);
-      check(vop1(cdna4::kVLogLegacyF32Vop1), expected);
-      check(vop3(cdna4::kVLogLegacyF32Vop3), expected);
+    for (bool ieee : {false, true}) {
+      wave_->set_mode_raw(0xf0 | (ieee ? 1U << 9 : 0));
+      for (const auto &[input, ieee_result] : inputs) {
+        const uint32_t expected = !ieee && input == 0xff800023 ? input : ieee_result;
+        put(0, input);
+        check(vop1(cdna4::kVExpLegacyF32Vop1), expected);
+        check(vop3(cdna4::kVExpLegacyF32Vop3), expected);
+        check(vop1(cdna4::kVLogLegacyF32Vop1), expected);
+        check(vop3(cdna4::kVLogLegacyF32Vop3), expected);
+      }
     }
+    wave_->set_mode_raw(0xf0); // IEEE off, input and output denormals preserved.
+    put(0, 0xbf800000);
+    check(vop3(cdna4::kVExpLegacyF32Vop3, 0, 1), 0);
+    check(vop3(cdna4::kVLogLegacyF32Vop3, 0, 1), 0);
     return;
   }
 

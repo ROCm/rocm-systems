@@ -12427,7 +12427,7 @@ class CodeGenerator:
                                 and mfma_blocks == 1
                             )
                             # In single-block reduced-precision floating MFMA,
-                            # gfx950 uses the original B lanes regardless of BLGP.
+                            # gfx950 captures use the original B lanes for BLGP=1.
                             ignore_blgp = (
                                 arch == 'cdna4'
                                 and mfma_blocks == 1
@@ -12437,7 +12437,7 @@ class CodeGenerator:
                                 )
                             )
                             blgp = (
-                                '0'
+                                'static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp)'
                                 if ignore_blgp
                                 else 'static_cast<uint8_t>(inst_.blgp)'
                             )

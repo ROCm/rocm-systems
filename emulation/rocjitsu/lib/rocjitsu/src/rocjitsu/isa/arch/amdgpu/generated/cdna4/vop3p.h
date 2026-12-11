@@ -399,7 +399,8 @@ public:
   VMfmaF3216x16x32Bf16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -426,7 +427,8 @@ public:
   VMfmaF3232x32x16Bf16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -679,7 +681,8 @@ public:
   VMfmaF3232x32x8F16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -695,7 +698,8 @@ public:
   VMfmaF3216x16x16F16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -792,7 +796,8 @@ public:
   VMfmaF3216x16x32F16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -808,7 +813,8 @@ public:
   VMfmaF3232x32x16F16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -917,7 +923,8 @@ public:
   VMfmaF3232x32x8Bf16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -933,7 +940,8 @@ public:
   VMfmaF3216x16x16Bf16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -1029,7 +1037,8 @@ public:
   VMfmaF3216x16x32Bf8Bf8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -1045,7 +1054,8 @@ public:
   VMfmaF3216x16x32Bf8Fp8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -1061,7 +1071,8 @@ public:
   VMfmaF3216x16x32Fp8Bf8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -1077,7 +1088,8 @@ public:
   VMfmaF3216x16x32Fp8Fp8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -1093,7 +1105,8 @@ public:
   VMfmaF3232x32x16Bf8Bf8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -1109,7 +1122,8 @@ public:
   VMfmaF3232x32x16Bf8Fp8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -1125,7 +1139,8 @@ public:
   VMfmaF3232x32x16Fp8Bf8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
@@ -1141,7 +1156,8 @@ public:
   VMfmaF3232x32x16Fp8Fp8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   amdgpu::MfmaBroadcast mfma_broadcast() const {
-    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid), 0, 0, false};
+    return {static_cast<uint8_t>(inst_.cbsz), static_cast<uint8_t>(inst_.abid),
+            static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp), 0, false};
   }
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();

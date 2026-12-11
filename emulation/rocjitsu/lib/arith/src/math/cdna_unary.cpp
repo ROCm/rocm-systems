@@ -43,8 +43,8 @@ int sdwa_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_fl
       });
 }
 
-// On gfx950, both legacy SFU encodings reduce ordinary inputs to signed
-// zero and quiet NaNs without changing their payload.
+// On gfx950, both legacy SFU encodings reduce ordinary inputs to signed zero.
+// IEEE mode quiets NaNs and suppresses output scaling.
 template <typename Mask>
 int legacy_gfx950_numeric(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                           const uint32_t *const *a, uint32_t *) {
@@ -55,7 +55,8 @@ int legacy_gfx950_numeric(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_
           validate(flags, mode & ~controls, kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if ((flags & RJ_ARITH_FP_IEEE_MODE) || !(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+  const bool ieee = flags & RJ_ARITH_FP_IEEE_MODE;
+  if (ieee) {
     mode &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK);
   }
   using F = IeeeFormat<32>;
@@ -69,7 +70,7 @@ int legacy_gfx950_numeric(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_
         bits ^= F::sign;
       }
       const bool nan = (bits & ~F::sign) > F::infinity;
-      const uint32_t result = nan ? bits | F::quiet : bits & F::sign;
+      const uint32_t result = nan ? bits | (ieee ? F::quiet : 0U) : bits & F::sign;
       const uint32_t output_mode =
           uint32_t(mode) & ~(nan && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? RJ_ARITH_ALU_CLAMP : 0u);
       d[0][lane] = float_output<32>(result, output_mode);

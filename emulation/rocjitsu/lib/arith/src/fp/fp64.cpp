@@ -179,15 +179,20 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     }
   }
   if constexpr (NativeMath && Rdna3 && !LegacyNative) {
+    constexpr uint32_t allowed = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_CLAMP;
     if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT &&
-        instruction_flags == 0 && exec_mask != 0) {
-      // gfx942 agrees with the TRANS model on unmodified positive normal operands.
-      // Retain the inherited path for special operands and output modifiers.
+        !(instruction_flags & ~allowed)) {
+      // Use the TRANS model for positive normal operands when ABS and CLAMP leave
+      // the input and result unchanged.
+      constexpr uint64_t one = 0x3ff0000000000000ULL;
       uint32_t trans_mask = 0;
       for (uint32_t active = exec_mask; active; active &= active - 1) {
         const unsigned lane = unsigned(__builtin_ctz(active));
         const uint32_t high = a[1][lane];
-        if (high >= 0x00100000U && high < 0x7ff00000U) {
+        const uint64_t input = (uint64_t(high) << 32) | a[0][lane];
+        const bool clamp_noop = Op == rocjitsu::arith::Fp64::Sqrt ? input <= one : input >= one;
+        if (high >= 0x00100000U && high < 0x7ff00000U &&
+            (!(instruction_flags & RJ_ARITH_ALU_CLAMP) || clamp_noop)) {
           trans_mask |= uint32_t{1} << lane;
         }
       }

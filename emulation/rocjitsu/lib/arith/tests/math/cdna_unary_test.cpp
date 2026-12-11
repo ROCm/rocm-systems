@@ -200,7 +200,8 @@ TEST(CdnaMath, LegacyExp) {
 }
 
 TEST(CdnaMath, Gfx950LegacyExpLogSignedZeroAndNan) {
-  constexpr uint64_t best_effort = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_IEEE_MODE;
+  constexpr uint64_t best_effort = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+  constexpr uint64_t ieee = best_effort | RJ_ARITH_FP_IEEE_MODE;
   uint32_t input[64] = {0x7f800001U, 0xff800023U, 0x7f800000U, 0xff800000U,
                         0x7fc12345U, 0x80000001U, 0xbf800000U, 0x3f800000U};
   const uint32_t *src[] = {input};
@@ -210,19 +211,24 @@ TEST(CdnaMath, Gfx950LegacyExpLogSignedZeroAndNan) {
        {rj_arith_v_exp_legacy_f32_w64_gfx950, rj_arith_v_log_legacy_f32_w64_gfx950}) {
     uint32_t result[64]{};
     uint32_t *dst[] = {result};
-    ASSERT_EQ(operation(best_effort, 0xff, 0, dst, src, nullptr), RJ_ARITH_SUCCESS);
+    ASSERT_EQ(operation(ieee, 0xff, 0, dst, src, nullptr), RJ_ARITH_SUCCESS);
     for (unsigned lane = 0; lane < 8; ++lane) {
       EXPECT_EQ(result[lane], expected[lane]);
     }
-    ASSERT_EQ(operation(best_effort, 1ULL << 6, RJ_ARITH_ALU_OMOD_HALF, dst, src, nullptr),
+    ASSERT_EQ(operation(ieee, 1ULL << 6, RJ_ARITH_ALU_OMOD_HALF, dst, src, nullptr),
               RJ_ARITH_SUCCESS);
     EXPECT_EQ(result[6], 0x80000000U);
-    ASSERT_EQ(operation(best_effort, 1ULL << 4, RJ_ARITH_ALU_CLAMP, dst, src, nullptr),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(operation(ieee, 1ULL << 4, RJ_ARITH_ALU_CLAMP, dst, src, nullptr), RJ_ARITH_SUCCESS);
     EXPECT_EQ(result[4], 0U);
-    ASSERT_EQ(operation(best_effort, 1ULL << 1, RJ_ARITH_ALU_NEG_A, dst, src, nullptr),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(operation(ieee, 1ULL << 1, RJ_ARITH_ALU_NEG_A, dst, src, nullptr), RJ_ARITH_SUCCESS);
     EXPECT_EQ(result[1], 0x7fc00023U);
+    for (uint64_t denorm : {uint64_t{0}, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
+      ASSERT_EQ(operation(best_effort | denorm, 1ULL | (1ULL << 6), RJ_ARITH_ALU_OMOD_2, dst, src,
+                          nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(result[0], 0x7f800001U);
+      EXPECT_EQ(result[6], 0U);
+    }
   }
 }
 

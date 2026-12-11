@@ -9614,7 +9614,11 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
                         )
                     )
                 )
-                blgp = '0' if native_gfx950_b else 'static_cast<uint8_t>(inst_.blgp)'
+                blgp = (
+                    'static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp)'
+                    if native_gfx950_b
+                    else 'static_cast<uint8_t>(inst_.blgp)'
+                )
                 assert (
                     'return {static_cast<uint8_t>(inst_.cbsz), '
                     'static_cast<uint8_t>(inst_.abid), '
@@ -10311,11 +10315,9 @@ def test_half_mfma_migration_retains_bank_resolution(arch, format, shape):
     )
     assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64' + target)
     assert 'arithmetic_flags()' in body
-    controls = 'broadcast' if arch == 'cdna4' else 'inst_'
+    controls = 'broadcast' if arch == 'cdna4' and batch > 1 else 'inst_'
     for field in ('cbsz', 'abid', 'blgp'):
         assert f'{controls}.{field}' in body
-    if arch == 'cdna4':
-        assert 'inst_.blgp' not in body
     assert 'std::optional<uint32_t>(const_acc)' in body
     if arch == 'cdna2':
         assert 'fp_denorm_mode_f32()' not in body

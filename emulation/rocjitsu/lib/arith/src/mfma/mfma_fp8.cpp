@@ -36,6 +36,11 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
+  if constexpr (!Fnuz) {
+    if (((controls >> RJ_ARITH_MFMA_BLGP_SHIFT) & 7) == 1) {
+      controls &= ~(7ULL << RJ_ARITH_MFMA_BLGP_SHIFT);
+    }
+  }
   // Only the captured gfx942 forms with default source controls are qualified.
   if constexpr (Fnuz) {
     if (is_exact(flags) && !controls) {

@@ -405,10 +405,16 @@ TEST(FpNativeMathCdna, Gfx942BestEffortUsesTransResult) {
     for (auto call : operations) {
       Registers<4, 64> registers;
       write_fp(registers.v, lane, 64, fp_bits(3.0, 64));
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, uint64_t{1} << lane, 0,
-                     registers.v + 2, registers.v, nullptr),
-                RJ_ARITH_SUCCESS);
-      EXPECT_EQ(read_fp(registers.v + 2, lane, 64), expected[operation++]);
+      for (uint32_t mode :
+           {0U, RJ_ARITH_ALU_ABS_A, RJ_ARITH_ALU_CLAMP, RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_CLAMP}) {
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, uint64_t{1} << lane, mode,
+                       registers.v + 2, registers.v, nullptr),
+                  RJ_ARITH_SUCCESS);
+        const uint64_t result =
+            operation == 2 && (mode & RJ_ARITH_ALU_CLAMP) ? fp_bits(1.0, 64) : expected[operation];
+        EXPECT_EQ(read_fp(registers.v + 2, lane, 64), result) << mode;
+      }
+      ++operation;
     }
   }
 }
