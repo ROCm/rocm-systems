@@ -584,3 +584,26 @@ TEST(parser_precedence, apply_resolved_reports_every_rejection)
                   "unknown parameter 'bogus'; invalid value '9' for parameter 'freq'");
     }
 }
+
+TEST(parser_precedence,
+     an_implicit_command_line_value_ranks_between_preset_and_command_line)
+{
+    const auto without_command_line = resolve_precedence({
+        source_with(config_source::implicit_command_line,
+                    { { "trace", str_value("bare") } }),
+        source_with(config_source::preset, { { "trace", str_value("preset") } }),
+        source_with(config_source::environment, { { "trace", str_value("env") } }),
+    });
+    EXPECT_EQ(format_value(without_command_line.at("trace").value), "bare");
+    EXPECT_EQ(without_command_line.at("trace").source,
+              config_source::implicit_command_line);
+
+    const auto with_command_line = resolve_precedence({
+        source_with(config_source::command_line, { { "trace", str_value("cli") } }),
+        source_with(config_source::implicit_command_line,
+                    { { "trace", str_value("bare") } }),
+        source_with(config_source::preset, { { "trace", str_value("preset") } }),
+    });
+    EXPECT_EQ(format_value(with_command_line.at("trace").value), "cli");
+    EXPECT_EQ(with_command_line.at("trace").source, config_source::command_line);
+}

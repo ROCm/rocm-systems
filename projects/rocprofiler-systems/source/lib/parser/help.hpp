@@ -21,9 +21,12 @@ namespace rocprofsys::parser
  * category or, when no category has that name, to the parameter it spells: its arg
  * or one of arg_aliases, such as "--output-format", whatever that parameter's level.
  * @p max_level basic omits advanced parameters. advanced includes them. A row's usage
- * line lists arg and then each of arg_aliases, as in "--output-format, -f <value>".
- * Every shown row prints its description, choices, details, environment name, and
- * default. The choices are its own, then the names its registered backend lists. A
+ * line lists arg and each of arg_aliases, the short ones first, as in
+ * "-f, --output-format <value>". A deprecated spelling is not on the usage line.
+ * Every shown row prints its description, choices, details, the "deprecated:" line,
+ * environment name, and default. The choices are its own, then the names its registered
+ * backend lists. The "deprecated:" line reads "deprecated: use <replacement>" for a
+ * deprecated row, and "deprecated: <spellings>, use <replacement>" for spellings. A
  * null @p backends skips that lookup.
  */
 [[nodiscard]] std::string
@@ -32,8 +35,9 @@ format_help(const schema& config_schema, param_level max_level = param_level::ba
 
 /**
  * One line per parameter, grouped as format_help() groups them: arg and each of
- * arg_aliases, then the description, which starts in the same column on every line.
- * The details are left out.
+ * arg_aliases, the short ones first, then the description, which starts in the same
+ * column on every line. The details are left out, and so are a deprecated row and a
+ * deprecated spelling.
  * @p max_level is as in format_help().
  */
 [[nodiscard]] std::string

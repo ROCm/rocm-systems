@@ -54,7 +54,11 @@ validate_values(const schema& config_schema, const typed_values_t& values);
  *
  * Reports invalid defaults and assigns values, unknown parameter ids in rules and
  * effect fields, and inverted or non-integer bounds. A value the catalog assigns is
- * checked as is_valid_value() checks any text for its target.
+ * checked as is_valid_value() checks any text for its target. A deprecation with no
+ * replacement, or that lists a spelling the row does not have or every spelling it has,
+ * is refused. An implicit_value needs arg and an arg_min_count of 0 and must be valid
+ * for the row. A separator must not be empty, and needs a non-list row that takes more
+ * than one token.
  */
 [[nodiscard]] std::vector<violation>
 validate_schema(const schema& config_schema);

@@ -393,3 +393,178 @@ TEST(parser_schema_validator, catalog_check_reports_structural_errors)
     EXPECT_TRUE(has_violation(errors, "unknown parameter 'absent'"));
     EXPECT_FALSE(has_violation(errors, "unknown category"));
 }
+
+namespace
+{
+/// A row with the spellings "--sampling-freq", "-f", and "--freq", given @p deprecated.
+schema_param
+deprecated_row(deprecation deprecated)
+{
+    auto param        = make_param(param_type::number);
+    param.arg         = "--sampling-freq";
+    param.arg_aliases = { "-f", "--freq" };
+    param.deprecated  = std::move(deprecated);
+    return param;
+}
+
+std::vector<violation>
+catalog_errors_for(schema_param param)
+{
+    schema value{};
+    add_checked(value, std::move(param));
+    return validate_schema(value);
+}
+}  // namespace
+
+TEST(parser_schema_validator,
+     catalog_check_accepts_a_deprecated_spelling_and_a_deprecated_row)
+{
+    EXPECT_TRUE(catalog_errors_for(deprecated_row({ .replacement = "--sampling-freq",
+                                                    .spellings   = { "--freq" } }))
+                    .empty());
+    EXPECT_TRUE(
+        catalog_errors_for(deprecated_row({ .replacement = "--other", .spellings = {} }))
+            .empty());
+}
+
+TEST(parser_schema_validator, catalog_check_refuses_a_deprecation_with_no_replacement)
+{
+    const auto errors =
+        catalog_errors_for(deprecated_row({ .replacement = "", .spellings = {} }));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().message,
+              "parameter 'param' is deprecated with no replacement");
+}
+
+TEST(parser_schema_validator, catalog_check_refuses_a_deprecated_spelling_the_row_lacks)
+{
+    const auto errors = catalog_errors_for(
+        deprecated_row({ .replacement = "--new", .spellings = { "--missing" } }));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(
+        errors.front().message,
+        "parameter 'param' deprecates spelling '--missing', which it does not have");
+}
+
+TEST(parser_schema_validator, catalog_check_refuses_deprecating_every_spelling_one_by_one)
+{
+    const auto errors = catalog_errors_for(deprecated_row(
+        { .replacement = "--new", .spellings = { "--sampling-freq", "-f", "--freq" } }));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().message,
+              "parameter 'param' deprecates every spelling it has; deprecate the "
+              "parameter instead");
+}
+
+TEST(parser_schema_validator,
+     catalog_check_refuses_a_deprecated_spelling_of_a_row_without_arg)
+{
+    auto param        = make_param(param_type::number);
+    param.deprecated  = deprecation{ .replacement = "--new", .spellings = { "--old" } };
+    const auto errors = catalog_errors_for(std::move(param));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().message,
+              "parameter 'param' deprecates spelling '--old', which it does not have");
+}
+
+namespace
+{
+schema_param
+optional_value_row(param_type type, std::string implicit)
+{
+    auto param           = make_param(type);
+    param.arg            = "--cpu";
+    param.arg_min_count  = 0;
+    param.arg_max_count  = 1;
+    param.implicit_value = std::move(implicit);
+    return param;
+}
+}  // namespace
+
+TEST(parser_schema_validator, catalog_check_accepts_an_implicit_value_the_row_accepts)
+{
+    EXPECT_TRUE(
+        catalog_errors_for(optional_value_row(param_type::integer, "100")).empty());
+    EXPECT_TRUE(
+        catalog_errors_for(optional_value_row(param_type::enumeration_list, "")).empty());
+}
+
+TEST(parser_schema_validator, catalog_check_refuses_an_implicit_value_the_row_refuses)
+{
+    for(const auto* text : { "", "many" })
+    {
+        const auto errors =
+            catalog_errors_for(optional_value_row(param_type::integer, text));
+        ASSERT_EQ(errors.size(), 1U) << text;
+        EXPECT_EQ(errors.front().message,
+                  std::string{ "parameter 'param' has an invalid implicit value '" } +
+                      text + "'");
+    }
+}
+
+TEST(parser_schema_validator,
+     catalog_check_needs_arg_and_a_minimum_of_zero_for_an_implicit_value)
+{
+    const std::string expected = "parameter 'param' has an implicit value, which needs "
+                                 "arg and an arg_min_count of 0";
+
+    auto no_arg = optional_value_row(param_type::integer, "100");
+    no_arg.arg.reset();
+    auto no_minimum = optional_value_row(param_type::integer, "100");
+    no_minimum.arg_min_count.reset();
+    auto one_minimum          = optional_value_row(param_type::integer, "100");
+    one_minimum.arg_min_count = 1;
+    for(auto* row : { &no_arg, &no_minimum, &one_minimum })
+    {
+        const auto errors = catalog_errors_for(*row);
+        ASSERT_EQ(errors.size(), 1U);
+        EXPECT_EQ(errors.front().message, expected);
+    }
+}
+
+namespace
+{
+schema_param
+joined_row(param_type type, std::string separator)
+{
+    auto param          = make_param(type);
+    param.arg           = "--configs";
+    param.arg_min_count = 1;
+    param.arg_max_count = 3;
+    param.separator     = std::move(separator);
+    return param;
+}
+}  // namespace
+
+TEST(parser_schema_validator,
+     catalog_check_accepts_a_separator_on_a_row_that_takes_several_tokens)
+{
+    EXPECT_TRUE(catalog_errors_for(joined_row(param_type::string, ":")).empty());
+}
+
+TEST(parser_schema_validator, catalog_check_refuses_an_empty_separator)
+{
+    const auto errors = catalog_errors_for(joined_row(param_type::string, ""));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().message, "parameter 'param' has an empty separator");
+}
+
+TEST(parser_schema_validator, catalog_check_refuses_a_separator_on_a_list)
+{
+    const auto errors = catalog_errors_for(joined_row(param_type::enumeration_list, ":"));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().message,
+              "parameter 'param' is a list, which always joins its tokens with the list "
+              "separator");
+}
+
+TEST(parser_schema_validator,
+     catalog_check_refuses_a_separator_on_a_row_that_takes_one_token)
+{
+    auto param          = joined_row(param_type::string, ":");
+    param.arg_max_count = 1;
+    const auto errors   = catalog_errors_for(std::move(param));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().message,
+              "parameter 'param' has a separator but takes at most one token");
+}

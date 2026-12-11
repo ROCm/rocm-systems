@@ -95,6 +95,14 @@ refused_part(const schema_param& param, const std::string& text)
     return text;
 }
 
+/// What joins the tokens of an option that is not a list: its separator, else
+/// k_list_separator.
+std::string_view
+token_separator(const schema_param& param)
+{
+    return param.separator ? std::string_view{ *param.separator } : k_list_separator;
+}
+
 std::string
 join_tokens(const std::vector<std::string>& tokens, std::size_t start, std::size_t count,
             std::string_view separator)
@@ -207,6 +215,7 @@ private:
             // booleans such as "-qv"; store_bundle() returns false if it is not one.
             return store_bundle(token);
         }
+        warn_if_deprecated(*param, name);
         if(equals_at != std::string_view::npos)
         {
             // "--name=value" supplies exactly one token. It ignores arg_min_count and
@@ -234,6 +243,10 @@ private:
         else if(!tokens.empty())
         {
             store_tokens(param, tokens);
+        }
+        else if(param.implicit_value)
+        {
+            m_result.store_implicit_if_valid(param, *param.implicit_value);
         }
         else if(param.type == param_type::boolean)
         {
@@ -278,7 +291,7 @@ private:
         if(param.type != param_type::enumeration_list)
         {
             m_result.store_if_valid(
-                param, join_tokens(tokens, 0, tokens.size(), k_list_separator));
+                param, join_tokens(tokens, 0, tokens.size(), token_separator(param)));
             return;
         }
         const auto text   = join_list(tokens, k_list_separator);
@@ -324,6 +337,21 @@ private:
         return tokens;
     }
 
+    /// Once per spelling, so "--freq 1 --freq 2" warns once.
+    void warn_if_deprecated(const schema_param& param, std::string_view spelling)
+    {
+        if(!param.deprecated || !is_deprecated_spelling(param, spelling))
+        {
+            return;
+        }
+        auto message = fmt::format("'{}' is deprecated. Use '{}' instead.", spelling,
+                                   param.deprecated->replacement);
+        if(std::ranges::find(m_result.warnings, message) == m_result.warnings.end())
+        {
+            m_result.warnings.push_back(std::move(message));
+        }
+    }
+
     void report_missing(const schema_param& param)
     {
         m_result.errors.push_back(
@@ -336,23 +364,24 @@ private:
         {
             return false;
         }
-        std::vector<const schema_param*> flags;
+        std::vector<std::pair<const schema_param*, std::string>> flags;
         flags.reserve(token.size() - 1);
         for(std::size_t index = 1; index < token.size(); ++index)
         {
-            const auto  name  = std::string{ '-' } + token[index];
+            auto        name  = std::string{ '-' } + token[index];
             const auto* param = m_schema.find_param_by_arg(name);
             if(param == nullptr || param->type != param_type::boolean)
             {
                 return false;
             }
-            flags.push_back(param);
+            flags.emplace_back(param, std::move(name));
         }
-        for(const auto* param : flags)
+        for(const auto& [param, name] : flags)
         {
+            warn_if_deprecated(*param, name);
             m_result.store_if_valid(*param, "true");
         }
-        refuse_plain_words(*flags.back());
+        refuse_plain_words(*flags.back().first);
         return true;
     }
 
