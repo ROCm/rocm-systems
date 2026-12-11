@@ -522,6 +522,8 @@ private:
                       RequestMtypeResolver &mtypes, uint64_t generation);
 
   // A borrowed snapshot must be routed by this cache's VM and own the local grant.
+  VmAccessOutcome read_impl(uint64_t addr, uint8_t *dst, uint32_t size, Mtype mtype, uint32_t vmid,
+                            const VmLocalGrantView *local, const GpuVmAccess *borrowed);
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                              const VmLocalGrantView *local, const GpuVmAccess *borrowed = nullptr);
   VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
