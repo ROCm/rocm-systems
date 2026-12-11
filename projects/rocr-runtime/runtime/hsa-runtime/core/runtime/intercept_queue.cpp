@@ -390,6 +390,9 @@ void InterceptQueue::StoreRelaxed(hsa_signal_value_t value) {
   if (!overflow_.empty()) {
     const AqlPacket* pending = &overflow_[overflow_head_];
     const uint64_t pending_count = overflow_.size() - overflow_head_;
+    // Submit() trusts the marker count to size the copy; a wrong count would read past pending.
+    assert(overflow_markers_ == CountInterceptMarkerPackets(pending, pending_count) &&
+           "Packet intercept error: overflow marker count out of sync.\n");
     uint64_t submitted_count = Submit(pending, pending_count, overflow_markers_);
 
     if (submitted_count < pending_count) {

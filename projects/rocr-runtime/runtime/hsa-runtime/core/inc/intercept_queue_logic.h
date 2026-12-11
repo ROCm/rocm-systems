@@ -22,6 +22,8 @@ struct SubmitPlan {
   // Packets remain, none is pending and no barrier can be inserted: nothing on the device will
   // wake this queue, so the caller must arrange its own wake-up. Reachable only while
   // retired_slots hides slots the read index has already released (see PlanSubmit).
+  // InterceptQueue::EnsureDrainWakeup() re-derives this from overflow_ and the retry flag
+  // after the whole rewrite; the field documents and tests the planner's side of that contract.
   bool needs_wakeup;
 };
 
