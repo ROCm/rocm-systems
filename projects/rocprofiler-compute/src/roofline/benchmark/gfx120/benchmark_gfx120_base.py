@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Shared benchmark kernels and setup for Navi 44 and Navi 48."""
+"""Shared benchmark kernels and setup for the gfx120 family."""
 
 import utils.hip_interface as hip
 
@@ -23,7 +23,7 @@ WMMA_FLOPS_PER_INSTRUCTION = 2 * 16**3
 
 
 class Bench_gfx120(benchmark_gfx12_base.Bench_gfx12):
-    """Configure the GL0 and WMMA benchmarks shared by gfx1200 and gfx1201."""
+    """Configure the GL0 and WMMA benchmarks."""
 
     def __init__(self, device_id: int, cache_sizes: dict, gpu_arch: str) -> None:
         super().__init__(device_id, cache_sizes, gpu_arch)

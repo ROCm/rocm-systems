@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Roofline benchmarks for Navi 48."""
+"""Roofline benchmarks for gfx1201."""
 
 from . import benchmark_gfx120_base
 
