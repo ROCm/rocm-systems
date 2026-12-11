@@ -14,6 +14,7 @@ namespace rocprofsys::cpu_snap
  * Call after trace-cache storage has started: the sampler stores its data there.
  * @throws cpu_snap::error When cpu-snap cannot sample, e.g. the application already
  *         handles cpu-snap's real-time signal.
+ * @throws std::invalid_argument When the sampling frequency rounds to 0 Hz.
  */
 void
 setup();

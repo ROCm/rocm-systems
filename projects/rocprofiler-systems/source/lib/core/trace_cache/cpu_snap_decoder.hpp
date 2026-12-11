@@ -12,16 +12,10 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace rocprofsys::trace_cache
 {
-/// How logs and messages name cpu-snap to users, who select it with
-/// ROCPROFSYS_USE_EXPERIMENTAL_CALLSTACK_SAMPLER.
-inline constexpr std::string_view k_cpu_snap_display_name =
-    "experimental call-stack sampler";
-
 /**
  * @brief Calculates the start of the slice that ends at the current sample.
  *

@@ -23,6 +23,7 @@
 #include "library/pmc/collectors/nic/sample.hpp"
 #include "library/thread_info.hpp"
 #include "logger/debug.hpp"
+#include "services/callstack/sampler.hpp"
 
 #include <array>
 #include <profiler-hub/cpp/storage.hpp>
@@ -1101,7 +1102,7 @@ rocpd_processor_t::finalize_processing()
     if(m_cpu_snap_dropped_slices_count > 0)
     {
         LOG_WARNING("{}: {} slice(s) of {} unregistered thread(s) left out of {}",
-                    k_cpu_snap_display_name, m_cpu_snap_dropped_slices_count,
+                    callstack::k_cpu_snap_display_name, m_cpu_snap_dropped_slices_count,
                     m_cpu_snap_dropped_threads_tids.size(), m_db_output_path);
     }
 

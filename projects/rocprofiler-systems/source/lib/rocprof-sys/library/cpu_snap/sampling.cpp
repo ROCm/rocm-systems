@@ -7,7 +7,6 @@
 #include "core/config.hpp"
 #include "core/thread_list/internal_thread_list.hpp"
 #include "core/trace_cache/cache_manager.hpp"
-#include "core/trace_cache/cpu_snap_decoder.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "library/cpu_snap/config.hpp"
 #include "logger/debug.hpp"
@@ -35,9 +34,9 @@ namespace
 // calls them subscribes after setup() and shuts down before post_process().
 std::unique_ptr<callstack::sampler> g_sampler;
 
-// cpu-snap's sink, called on the sampler's worker thread. cpu-snap catches and counts
-// what it throws (chunk_framer::emit_to_sink); a chunk lost that way leaves a gap in
-// the chunk numbering, which the decoder reports.
+// cpu-snap's sink, called on the sampler's worker thread and in its stop(). What it
+// throws ends this process's stream: the worker logs it and stops draining, and the
+// sampler's stop() passes it on to stop() below.
 void
 store_chunk(std::span<const std::byte> chunk)
 {
@@ -73,7 +72,7 @@ setup()
     g_sampler = std::make_unique<callstack::sampler>(std::move(cfg));
     g_sampler->start();
     LOG_INFO("{}: sampling wall time (signal trigger) at {} Hz",
-             trace_cache::k_cpu_snap_display_name, settings.freq_hz);
+             callstack::k_cpu_snap_display_name, settings.freq_hz);
 }
 
 void
@@ -117,11 +116,11 @@ stop()
     } catch(const std::runtime_error& e)
     {
         LOG_ERROR("{}: flushing the last samples failed, they are lost: {}",
-                  trace_cache::k_cpu_snap_display_name, e.what());
+                  callstack::k_cpu_snap_display_name, e.what());
     } catch(const std::bad_alloc& e)
     {
         LOG_ERROR("{}: flushing the last samples failed, they are lost: {}",
-                  trace_cache::k_cpu_snap_display_name, e.what());
+                  callstack::k_cpu_snap_display_name, e.what());
     }
 }
 
@@ -139,7 +138,7 @@ post_process()
         fmt::format("{}: {} samples on up to {} threads; {} lost to a full signal ring, "
                     "{} dropped by the pipeline, {} internal errors, {} failed thread "
                     "rescans",
-                    trace_cache::k_cpu_snap_display_name, g_sampler->total_samples(),
+                    callstack::k_cpu_snap_display_name, g_sampler->total_samples(),
                     g_sampler->tracked_threads(), lost, dropped,
                     g_sampler->streaming_internal_errors(), g_sampler->rescan_failures());
     // This line is the only report of lost and dropped samples.
@@ -155,7 +154,7 @@ post_process()
     if(g_sampler->worker_failed())
     {
         LOG_WARNING("{}: the sampler's worker thread failed; later samples are missing",
-                    trace_cache::k_cpu_snap_display_name);
+                    callstack::k_cpu_snap_display_name);
     }
 
     g_sampler.reset();

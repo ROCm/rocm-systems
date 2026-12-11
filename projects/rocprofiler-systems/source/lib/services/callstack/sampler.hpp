@@ -36,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <thread>
 #include <variant>
 
@@ -50,6 +51,9 @@
 
 namespace rocprofsys::callstack
 {
+
+inline constexpr std::string_view k_cpu_snap_display_name =
+    "experimental call-stack sampler";
 
 /**
  * @brief Per-thread CPU stack recorder.
@@ -129,9 +133,9 @@ public:
         signal_attr_options   signal{};
 
         /**
-         * Optional log sink (empty = logging off, no cost). Receives
-         * lifecycle and diagnostic messages; see logger.hpp for the
-         * threading contract. Never called per sample or from a signal handler.
+         * Log sink for the thread tracker's warnings (empty = not logged); see
+         * cpu-snap's logger.hpp for the threading contract. Never called per sample
+         * or from a signal handler. The sampler itself logs with LOG_*.
          */
         ::cpu_snap::sampling::log_sink logger{};
     };
@@ -142,7 +146,7 @@ public:
      * Validates @p cfg. Does not arm any timer yet.
      *
      * @param cfg Configuration (see sampler::config).
-     * @throws cpu_snap::config_error When signal.sample_freq_hz is zero.
+     * @throws std::invalid_argument When signal.sample_freq_hz is zero.
      */
     explicit sampler(config cfg);
 

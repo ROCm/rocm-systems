@@ -6,6 +6,7 @@
 // the heavy bodies and builds the signal trigger at construction.
 
 #include "services/callstack/sampler.hpp"
+#include "logger/debug.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -13,7 +14,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
-#include <string>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -25,10 +26,8 @@
 
 #include <cpu_snap/core/frame_limits.hpp>
 #include <cpu_snap/core/types.hpp>
-#include <cpu_snap/error.hpp>
 #include <cpu_snap/sampling/clock_kind.hpp>
 #include <cpu_snap/sampling/fork_registry.hpp>
-#include <cpu_snap/sampling/logger.hpp>
 #include <cpu_snap/sampling/streaming_pipeline.hpp>
 #include <cpu_snap/sampling/thread_tracker.hpp>
 #include <cpu_snap/sampling/triggers/signal/backend.hpp>
@@ -39,9 +38,7 @@ namespace rocprofsys::callstack
 namespace
 {
 
-using ::cpu_snap::config_error;
 using ::cpu_snap::sampling::clock_kind;
-using ::cpu_snap::sampling::log_level;
 
 namespace internal = ::cpu_snap::sampling::internal;
 namespace triggers = ::cpu_snap::sampling::triggers;
@@ -62,7 +59,7 @@ validate_config(const sampler::config& cfg)
 {
     if(cfg.signal.sample_freq_hz == 0)
     {
-        throw config_error("signal.sample_freq_hz must be > 0");
+        throw std::invalid_argument("signal.sample_freq_hz must be > 0");
     }
 }
 
@@ -80,21 +77,6 @@ make_signal_config(const sampler::config& cfg) noexcept
     };
 }
 
-[[nodiscard]] std::string
-describe_exception(std::exception_ptr error)
-{
-    try
-    {
-        std::rethrow_exception(std::move(error));
-    } catch(const std::exception& e)
-    {
-        return e.what();
-    } catch(...)
-    {
-        return "unknown error";
-    }
-}
-
 }  // namespace
 
 sampler::sampler(config cfg)
@@ -106,11 +88,9 @@ sampler::sampler(config cfg)
 
     m_backend = std::make_unique<triggers::signal::backend>(make_signal_config(m_cfg));
 
-    internal::emit(m_cfg.logger, k_clock, log_level::info, [&] {
-        return "configuration: backend=signal clock=boottime unwind=dwarf (auto_best) "
-               "freq=" +
-               std::to_string(m_cfg.signal.sample_freq_hz) + "Hz";
-    });
+    LOG_INFO("{}: configuration: backend=signal clock=boottime unwind=dwarf (auto_best) "
+             "freq={}Hz",
+             k_cpu_snap_display_name, m_cfg.signal.sample_freq_hz);
 }
 
 sampler::~sampler()
@@ -176,10 +156,8 @@ sampler::start()
         throw;
     }
 
-    internal::emit(m_cfg.logger, k_clock, log_level::info, [this] {
-        return "sampler started: backend=signal freq=" +
-               std::to_string(m_cfg.signal.sample_freq_hz) + " unwind=dwarf";
-    });
+    LOG_INFO("{}: sampler started: backend=signal freq={} unwind=dwarf",
+             k_cpu_snap_display_name, m_cfg.signal.sample_freq_hz);
 }
 
 void
@@ -252,12 +230,10 @@ sampler::stop()
         }
     }
 
-    internal::emit(m_cfg.logger, k_clock, log_level::info, [this] {
-        return "sampler stopped: samples=" + std::to_string(total_samples()) +
-               " dropped=" + std::to_string(streaming_dropped_samples()) +
-               " internal_errors=" + std::to_string(streaming_internal_errors()) +
-               " live_stack_samples=" + std::to_string(unwinder_live_stack_samples());
-    });
+    LOG_INFO("{}: sampler stopped: samples={} dropped={} internal_errors={} "
+             "live_stack_samples={}",
+             k_cpu_snap_display_name, total_samples(), streaming_dropped_samples(),
+             streaming_internal_errors(), unwinder_live_stack_samples());
 }
 
 void
@@ -336,13 +312,11 @@ sampler::worker_loop() noexcept
         }
     }
     // Worker must not propagate to std::terminate.
-    catch(...)
+    catch(const std::exception& e)
     {
         m_worker_failed.store(true, std::memory_order_release);
-        internal::emit(m_cfg.logger, k_clock, log_level::error, [] {
-            return "worker thread terminated by an exception: " +
-                   describe_exception(std::current_exception());
-        });
+        LOG_ERROR("{}: worker thread terminated by an exception: {}",
+                  k_cpu_snap_display_name, e.what());
     }
 }
 

@@ -22,6 +22,7 @@ target_link_libraries(
     rocprofiler-systems-callstack-service
     PUBLIC cpu_snap::core cpu_snap::sampling
     PRIVATE
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>
 )

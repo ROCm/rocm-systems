@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "core/trace_cache/cpu_snap_decoder.hpp"
 #include "logger/debug.hpp"
 #include "services/callstack/sampler.hpp"
 
@@ -51,8 +50,8 @@ make_sampler_config(const sampler_settings& settings)
 inline void
 forward_log_record(const ::cpu_snap::sampling::log_record& record)
 {
+    using callstack::k_cpu_snap_display_name;
     using ::cpu_snap::sampling::log_level;
-    using trace_cache::k_cpu_snap_display_name;
 
     switch(record.level)
     {
