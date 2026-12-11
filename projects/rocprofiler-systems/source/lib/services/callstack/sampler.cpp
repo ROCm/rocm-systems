@@ -87,10 +87,6 @@ sampler::sampler(config cfg)
                       k_include_main_thread, m_cfg.is_excluded_thread);
 
     m_backend = std::make_unique<triggers::signal::backend>(make_signal_config(m_cfg));
-
-    LOG_INFO("{}: configuration: backend=signal clock=boottime unwind=dwarf (auto_best) "
-             "freq={}Hz",
-             k_cpu_snap_display_name, m_cfg.sample_freq_hz);
 }
 
 sampler::~sampler()
@@ -155,9 +151,6 @@ sampler::start()
         rollback_start();
         throw;
     }
-
-    LOG_INFO("{}: sampler started: backend=signal freq={} unwind=dwarf",
-             k_cpu_snap_display_name, m_cfg.sample_freq_hz);
 }
 
 void
