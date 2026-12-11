@@ -345,6 +345,15 @@ get_link_map()
     return chain;
 }
 
+enum class client_phase
+{
+    pending,
+    startup_initializing,
+    late_initializing,
+    ready,
+    finalizing,
+};
+
 struct client_library
 {
     client_library() = default;
@@ -369,6 +378,16 @@ struct client_library
     rocprofiler_client_id_t                     internal_client_id      = {};
     rocprofiler_client_id_t                     mutable_client_id       = {};
     bool                                        configured_by_attach    = false;
+
+    // The registration mutex guards lifecycle claims, not tool callbacks.
+    client_phase phase              = client_phase::pending;
+    bool         finalize_requested = false;
+
+    bool is_initializing() const
+    {
+        return phase == client_phase::startup_initializing ||
+               phase == client_phase::late_initializing;
+    }
 
     std::string_view get_name() const
     {
@@ -433,7 +452,9 @@ emplace_client(Tp&                                 data,
         if(itr && *itr == _client_v)
         {
             ROCP_INFO << fmt::format(
-                "found matching client library for '{}' :: {}", _name, itr->get_name());
+                "found matching client library for '{}' :: {}",
+                _name,
+                itr->is_initializing() ? std::string_view{itr->name} : itr->get_name());
             return itr;
         }
     }
@@ -711,20 +732,6 @@ get_clients()
     return _v;
 }
 
-uint64_t
-get_num_clients()
-{
-    uint64_t val = 0;
-    if(get_clients())
-    {
-        for(auto& itr : *get_clients())
-        {
-            if(itr && itr->configure_result != nullptr) val += 1;
-        }
-    }
-    return val;
-}
-
 using mutex_t       = std::mutex;
 using scoped_lock_t = std::unique_lock<mutex_t>;
 
@@ -735,8 +742,25 @@ get_registration_mutex()
     return _v;
 }
 
+uint64_t
+get_num_clients()
+{
+    auto     lock = scoped_lock_t{get_registration_mutex()};
+    uint64_t val  = 0;
+    if(get_clients())
+    {
+        for(auto& itr : *get_clients())
+        {
+            if(itr && itr->configure_result != nullptr) val += 1;
+        }
+    }
+    return val;
+}
+
+std::atomic<unsigned int> client_cleanup_count{0};
+
 bool
-invoke_client_configure(std::optional<client_library>& itr)
+invoke_client_configure(std::optional<client_library>& itr, scoped_lock_t& lock)
 {
     if(!itr->configure_func)
     {
@@ -746,7 +770,7 @@ invoke_client_configure(std::optional<client_library>& itr)
         return false;
     }
 
-    if(get_invoked_configures().find(itr->configure_func) != get_invoked_configures().end())
+    if(!get_invoked_configures().emplace(itr->configure_func).second)
     {
         ROCP_INFO << "rocprofiler::registration::invoke_client_configure() attempted to "
                      "invoke configure function from "
@@ -764,35 +788,35 @@ invoke_client_configure(std::optional<client_library>& itr)
                   << ")";
     }
 
+    lock.unlock();
     auto* _result = itr->configure_func(ROCPROFILER_VERSION,
                                         ROCPROFILER_VERSION_STRING,
                                         itr->internal_client_id.handle - get_client_offset(),
                                         &itr->mutable_client_id);
+    auto  _result_copy =
+        _result ? std::make_unique<rocprofiler_tool_configure_result_t>(*_result) : nullptr;
+    // rocprofiler-register sets this while propagating API tables during attach.
+    const auto configured_by_attach =
+        _result != nullptr &&
+        common::get_env_optional("ROCPROFILER_REGISTER_TOOL_ATTACHED").has_value();
+    auto* _attach_result =
+        (_result && itr->configure_attach_func)
+            ? itr->configure_attach_func(ROCPROFILER_VERSION,
+                                         ROCPROFILER_VERSION_STRING,
+                                         itr->internal_client_id.handle - get_client_offset(),
+                                         &itr->mutable_client_id)
+            : nullptr;
+    lock.lock();
 
-    if(_result)
+    if(_result_copy)
     {
-        itr->configure_result = new rocprofiler_tool_configure_result_t{*_result};
+        itr->configure_result = _result_copy.release();
 
-        // rocprofiler-register sets ROCPROFILER_REGISTER_TOOL_ATTACHED before it propagates the
-        // API tables during an attach, so a client configured while it is set was loaded by that
-        // attach. A client which declined configuration was not attached.
-        itr->configured_by_attach =
-            common::get_env_optional("ROCPROFILER_REGISTER_TOOL_ATTACHED").has_value();
+        itr->configured_by_attach = configured_by_attach;
 
-        if(itr->configure_attach_func)
-        {
-            auto* _attach_result =
-                itr->configure_attach_func(ROCPROFILER_VERSION,
-                                           ROCPROFILER_VERSION_STRING,
-                                           itr->internal_client_id.handle - get_client_offset(),
-                                           &itr->mutable_client_id);
-
-            if(_attach_result)
-            {
-                itr->configure_attach_result =
-                    new rocprofiler_tool_configure_attach_result_t{*_attach_result};
-            }
-        }
+        if(_attach_result)
+            itr->configure_attach_result =
+                new rocprofiler_tool_configure_attach_result_t{*_attach_result};
 
         ROCP_INFO << fmt::format("initialized tool configure for {} :: {} :: {} :: {} :: {}",
                                  itr->get_name(),
@@ -803,12 +827,12 @@ invoke_client_configure(std::optional<client_library>& itr)
     }
     else
     {
+        lock.unlock();
         context::deactivate_client_contexts(itr->internal_client_id);
         code_object::forget_client(itr->internal_client_id);
         context::deregister_client_contexts(itr->internal_client_id);
+        lock.lock();
     }
-
-    get_invoked_configures().emplace(itr->configure_func);
 
     return true;
 }
@@ -826,20 +850,27 @@ invoke_client_configures()
 
     for(auto& itr : *get_clients())
     {
-        if(itr) invoke_client_configure(itr);
+        if(itr && itr->phase == client_phase::pending)
+        {
+            itr->phase = client_phase::startup_initializing;
+            invoke_client_configure(itr, _lk);
+        }
     }
 
     return true;
 }
 
 bool
-invoke_client_initializer(std::optional<client_library>& itr)
+invoke_client_initializer(std::optional<client_library>& itr, scoped_lock_t& lock)
 {
     if(itr && itr->configure_result && itr->configure_result->initialize)
     {
         rocprofiler_client_finalize_t client_fini_func = [](rocprofiler_client_id_t _id) -> void {
             // if there is only one client, just fully finalize
-            if(get_clients()->size() == 1)
+            auto       lk            = scoped_lock_t{get_registration_mutex()};
+            const auto single_client = get_clients()->size() == 1;
+            lk.unlock();
+            if(single_client)
                 finalize();
             else
                 invoke_client_finalizer(_id);
@@ -851,14 +882,27 @@ invoke_client_initializer(std::optional<client_library>& itr)
                                  sdk::utility::as_hex(itr->configure_result),
                                  sdk::utility::as_hex(itr->configure_result->initialize),
                                  sdk::utility::as_hex(itr->configure_result->finalize));
+        lock.unlock();
         context::push_client(itr->internal_client_id.handle);
         itr->configure_result->initialize(client_fini_func, itr->configure_result->tool_data);
         context::pop_client(itr->internal_client_id.handle);
+        lock.lock();
         // set to nullptr so initialize only gets called once
         itr->configure_result->initialize = nullptr;
     }
 
     return true;
+}
+
+void
+finish_client_initialization(std::optional<client_library>& client, scoped_lock_t& lock)
+{
+    client->phase = client_phase::ready;
+    if(!client->finalize_requested) return;
+    const auto id = client->internal_client_id;
+    lock.unlock();
+    invoke_client_finalizer(id);
+    lock.lock();
 }
 
 bool
@@ -874,7 +918,9 @@ invoke_client_initializers()
 
     for(auto& itr : *get_clients())
     {
-        invoke_client_initializer(itr);
+        if(!itr || itr->phase != client_phase::startup_initializing) continue;
+        invoke_client_initializer(itr, _lk);
+        finish_client_initialization(itr, _lk);
     }
 
     return true;
@@ -888,13 +934,17 @@ invoke_client_finalizers()
 
     if(get_init_status() < 1 || get_fini_status() > 0) return false;
 
-    if(get_clients())
+    auto ids = std::vector<rocprofiler_client_id_t>{};
     {
-        for(auto& itr : *get_clients())
+        auto lock = scoped_lock_t{get_registration_mutex()};
+        if(get_clients())
         {
-            if(itr) invoke_client_finalizer(itr->internal_client_id);
+            for(auto& itr : *get_clients())
+                if(itr) ids.emplace_back(itr->internal_client_id);
         }
     }
+    for(auto id : ids)
+        invoke_client_finalizer(id);
 
     return true;
 }
@@ -986,10 +1036,9 @@ invoke_client_detaches()
             kfd::signal_less_fence_completions();
             pc_sampling::service_sync(itr->internal_client_id);
 
-            auto _fini_status = get_fini_status();
-            if(_fini_status == 0) set_fini_status(-1);
+            ++client_cleanup_count;
             itr->configure_attach_result->tool_detach(itr->configure_attach_result->tool_data);
-            if(_fini_status == 0) set_fini_status(_fini_status);
+            --client_cleanup_count;
             context::deactivate_client_contexts(itr->internal_client_id);
 
             ret = ROCPROFILER_STATUS_SUCCESS;
@@ -1021,8 +1070,18 @@ invoke_client_finalizer(rocprofiler_client_id_t client_id)
     for(auto& itr : *get_clients())
     {
         if(itr && itr->internal_client_id.handle == client_id.handle &&
-           itr->mutable_client_id.handle == client_id.handle)
+           itr->phase != client_phase::finalizing)
         {
+            if(itr->is_initializing())
+            {
+                itr->finalize_requested = true;
+                return;
+            }
+            if(itr->mutable_client_id.handle != client_id.handle) return;
+
+            // Claim the stable slot before dropping the lock for callback retirement.
+            itr->phase = client_phase::finalizing;
+            _lk.unlock();
             context::stop_client_contexts(itr->internal_client_id);
             code_object::forget_client(itr->internal_client_id);
             if(itr->configure_result && itr->configure_result->finalize)
@@ -1047,13 +1106,14 @@ invoke_client_finalizer(rocprofiler_client_id_t client_id)
                 kfd::signal_less_fence_completions();
                 pc_sampling::service_sync(itr->internal_client_id);
 
-                auto _fini_status = get_fini_status();
-                if(_fini_status == 0) set_fini_status(-1);
+                ++client_cleanup_count;
                 _finalize_func(itr->configure_result->tool_data);
-                if(_fini_status == 0) set_fini_status(_fini_status);
+                --client_cleanup_count;
             }
             context::deactivate_client_contexts(itr->internal_client_id);
+            _lk.lock();
             itr.reset();
+            return;
         }
     }
 }
@@ -1105,7 +1165,8 @@ get_init_status()
 int
 get_fini_status()
 {
-    return (get_status()) ? get_status()->second.load(std::memory_order_acquire) : 1;
+    const auto status = (get_status()) ? get_status()->second.load(std::memory_order_acquire) : 1;
+    return (status == 0 && client_cleanup_count.load() != 0u) ? -1 : status;
 }
 
 void
@@ -1121,14 +1182,23 @@ set_fini_status(int v)
 }
 
 void
-client_initialize(std::optional<client_library>& client)
+client_initialize(std::optional<client_library>& client, scoped_lock_t& lock)
 {
-    set_init_status(-1);
-    invoke_client_configure(client);
-    invoke_client_initializer(client);
+    if(client->phase != client_phase::pending ||
+       get_invoked_configures().count(client->configure_func) != 0u)
+        return;
+
+    static unsigned int initializing_clients = 0;
+    client->phase                            = client_phase::late_initializing;
+    if(++initializing_clients == 1) set_init_status(-1);
+    invoke_client_configure(client, lock);
+    invoke_client_initializer(client, lock);
+
+    lock.unlock();
     if(get_num_clients() > 0) internal_threading::initialize();
-    // initialization is no longer available
-    set_init_status(1);
+    lock.lock();
+    if(--initializing_clients == 0) set_init_status(1);
+    finish_client_initialization(client, lock);
 }
 
 void
@@ -1359,7 +1429,7 @@ rocprofiler_force_configure(rocprofiler_configure_func_t configure_func)
                                            configure_func,
                                            nullptr);
 
-            rocprofiler::registration::client_initialize(_client);
+            rocprofiler::registration::client_initialize(_client, _lk);
         }
 
         auto status = rocprofiler::registration::late::invoke_register_propagation();

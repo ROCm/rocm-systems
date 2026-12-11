@@ -9,10 +9,12 @@
 #include <rocprofiler-sdk/rocprofiler.h>
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <string_view>
+#include <thread>
 
 namespace
 {
@@ -43,6 +45,11 @@ rocprofiler_client_finalize_t          retire     = nullptr;
 uint64_t                               first_base = 0;
 std::vector<char>                      expected_image;
 bool                                   nest = false;
+std::string_view                       finalizer_case;
+std::optional<rocprofiler_client_id_t> early_client;
+rocprofiler_client_finalize_t          finalize_early = nullptr;
+std::atomic<bool>                      replay_entered{false};
+int                                    early_finalizations = 0;
 
 void
 callback(rocprofiler_callback_tracing_record_t r, rocprofiler_user_data_t* cookie, void* arg)
@@ -107,6 +114,22 @@ callback(rocprofiler_callback_tracing_record_t r, rocprofiler_user_data_t* cooki
             nest = false;
             REQUIRE(rocprofiler_start_context(retiring.id) == ROCPROFILER_STATUS_SUCCESS);
         }
+        else if(&sub == &late && r.operation == object_op && !finalizer_case.empty())
+        {
+            if(finalizer_case == "finalize-concurrent")
+            {
+                replay_entered.store(true);
+                // The worker has entered the finalizer once it stops the early context.
+                int active = 1;
+                while(active != 0)
+                {
+                    REQUIRE(rocprofiler_context_is_active(early.id, &active) ==
+                            ROCPROFILER_STATUS_SUCCESS);
+                    if(active != 0) std::this_thread::yield();
+                }
+            }
+            finalize_early(early_client.value());
+        }
     }
     else
     {
@@ -125,11 +148,13 @@ rocprofiler_tool_configure_result_t*
 configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* client)
 {
     if(&Sub == &retiring) retiring_client.emplace(*client);
+    if(&Sub == &early) early_client.emplace(*client);
     static rocprofiler_tool_configure_result_t cfg{
         sizeof(cfg),
         [](rocprofiler_client_finalize_t fini, void*) {
             const rocprofiler_tracing_operation_t ops[] = {device_op, object_op, host_op};
             if(&Sub == &retiring) retire = fini;
+            if(&Sub == &early) finalize_early = fini;
             REQUIRE(rocprofiler_create_context(&Sub.id) == ROCPROFILER_STATUS_SUCCESS);
             REQUIRE(rocprofiler_configure_callback_tracing_service(
                         Sub.id,
@@ -138,9 +163,13 @@ configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* client)
                         &Sub == &retiring ? 1 : 3,
                         callback,
                         &Sub) == ROCPROFILER_STATUS_SUCCESS);
+            if(&Sub == &late && finalizer_case == "finalize-in-initializer")
+                REQUIRE(rocprofiler_start_context(Sub.id) == ROCPROFILER_STATUS_SUCCESS);
             return 0;
         },
-        nullptr,
+        [](void*) {
+            if(&Sub == &early) ++early_finalizations;
+        },
         nullptr};
     return &cfg;
 }
@@ -211,7 +240,8 @@ first_subscriber(const Device& gpu, bool memory)
 int
 main(int argc, char** argv)
 {
-    const bool first     = argc == 2;
+    if(argc == 2 && std::string_view{argv[1]}.substr(0, 9) == "finalize-") finalizer_case = argv[1];
+    const bool first     = argc == 2 && finalizer_case.empty();
     const bool host      = argc >= 3;
     auto       bootstrap = +[](uint32_t, const char*, uint32_t, rocprofiler_client_id_t*) {
         static rocprofiler_tool_configure_result_t cfg{sizeof(cfg), nullptr, nullptr, nullptr};
@@ -246,6 +276,24 @@ main(int argc, char** argv)
     auto a = load("_copy.hsaco");
     REQUIRE(early.events.size() == 4);
     REQUIRE(rocprofiler_force_configure(configure<late>) == ROCPROFILER_STATUS_SUCCESS);
+    if(!finalizer_case.empty())
+    {
+        if(finalizer_case == "finalize-concurrent")
+        {
+            auto worker = std::thread{[]() {
+                while(!replay_entered.load())
+                    std::this_thread::yield();
+                finalize_early(early_client.value());
+            }};
+            start(late);
+            worker.join();
+        }
+        REQUIRE(early_finalizations == 1 && late.events == early.events);
+        unload(a);
+        for(const auto& [key, unloaded] : late.events)
+            REQUIRE(unloaded && !early.events.at(key));
+        return 0;
+    }
     if(!host)
     {
         REQUIRE(rocprofiler_force_configure(configure<retiring>) == ROCPROFILER_STATUS_SUCCESS);

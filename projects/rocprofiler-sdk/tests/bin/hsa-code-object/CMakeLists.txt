@@ -119,3 +119,13 @@ foreach(storage memory file)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
         ENVIRONMENT "ROCPROFILER_LIBRARY_CTOR=0")
 endforeach()
+
+foreach(finalizer_case in-initializer concurrent)
+    rocprofiler_add_integration_execute_test(
+        code-object-context-replay-finalize-${finalizer_case}
+        TARGET code-object-context-replay
+        ARGS finalize-${finalizer_case}
+        TIMEOUT 30
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+        ENVIRONMENT "ROCPROFILER_LIBRARY_CTOR=0")
+endforeach()
