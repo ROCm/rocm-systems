@@ -287,7 +287,8 @@ void WriteGpuId(FakeSysfsTree& tree, uint32_t node_idx, uint64_t gpu_id) {
 
 // The DRM entries pair the node with its card: renderD<minor> holds the card and render node it
 // belongs to.
-void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id) {
+void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id,
+                  uint64_t unique_id) {
   const std::string render_minor = std::to_string(kFirstRenderMinor + card_idx);
   const std::string drm_dir = "renderD" + render_minor + "/device/drm/";
   WriteGpuId(tree, node_idx, gpu_id);
@@ -295,7 +296,8 @@ void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uin
                  "hive_id 0\nsimd_arrays_per_engine 1\narray_count 1\ncu_per_simd_array 1\n"
                  "location_id " +
                      std::to_string((node_idx + 1) << kBusShift) + "\ndomain 0\ndrm_render_minor " +
-                     render_minor + "\n");
+                     render_minor + "\n" +
+                     (unique_id != 0 ? "unique_id " + std::to_string(unique_id) + "\n" : ""));
   tree.WriteFile(std::to_string(node_idx) + "/io_links/.keep", "");
   tree.WriteFile(drm_dir + "card" + std::to_string(card_idx) + "/.keep", "");
   tree.WriteFile(drm_dir + "renderD" + render_minor + "/.keep", "");

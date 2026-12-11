@@ -3845,14 +3845,19 @@ amdsmi_status_t amdsmi_get_gpu_device_bdf(amdsmi_processor_handle processor_hand
  *
  *  @param[in] processor_handle Device which to query
  *
- *  @param[in,out] uuid_length Length of the uuid string. As input, must be
+ *  @param[in,out] uuid_length Size of the @p uuid buffer. As input, must be
  *                 equal or greater than AMDSMI_GPU_UUID_SIZE and be allocated by
- *                 user. As output it is the length of the uuid string.
+ *                 user. On success it is set to the length of the uuid string
+ *                 (without the terminating null). If the buffer is too small, it
+ *                 is set to the size the buffer must have (AMDSMI_GPU_UUID_SIZE)
+ *                 and ::AMDSMI_STATUS_INSUFFICIENT_SIZE is returned.
  *
  *  @param[out] uuid Pointer to string to store the UUID. Must be
  *              allocated by user.
  *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
+ *          ::AMDSMI_STATUS_INSUFFICIENT_SIZE if @p uuid_length is too small,
+ *          ::AMDSMI_STATUS_INVAL if @p uuid_length or @p uuid is null, non-zero on other fail
  */
 amdsmi_status_t amdsmi_get_gpu_device_uuid(amdsmi_processor_handle processor_handle,
                                            unsigned int* uuid_length, char* uuid);

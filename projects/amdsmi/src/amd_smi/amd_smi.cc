@@ -1317,8 +1317,13 @@ amdsmi_status_t amdsmi_get_gpu_device_uuid(amdsmi_processor_handle processor_han
                                            unsigned int* uuid_length, char* uuid) {
   AMDSMI_CHECK_INIT();
 
-  if (uuid_length == nullptr || uuid == nullptr || *uuid_length < AMDSMI_GPU_UUID_SIZE) {
+  if (uuid_length == nullptr || uuid == nullptr) {
     return AMDSMI_STATUS_INVAL;
+  }
+  // Tell the caller the size the buffer must have, as amdsmi_get_gpu_cuid_info() does.
+  if (*uuid_length < AMDSMI_GPU_UUID_SIZE) {
+    *uuid_length = AMDSMI_GPU_UUID_SIZE;
+    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
   }
 
 #ifdef ENABLE_WSL_BACKEND
@@ -1368,6 +1373,9 @@ amdsmi_status_t amdsmi_get_gpu_device_uuid(amdsmi_processor_handle processor_han
      << "; partition_idx: " << static_cast<int>(partition_idx) << "\n"
      << "; amdsmi_uuid_gen() status: " << smi_amdgpu_get_status_string(status, false) << "\n";
   LOG_INFO(ss);
+  if (status == AMDSMI_STATUS_SUCCESS) {
+    *uuid_length = static_cast<unsigned int>(std::strlen(uuid));
+  }
   return status;
 }
 

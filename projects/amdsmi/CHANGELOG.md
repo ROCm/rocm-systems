@@ -178,6 +178,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_gpu_device_uuid()` not setting `uuid_length` to the length of the UUID**.  
+  - `uuid_length` now holds the length of the UUID string on success, instead of the size the caller passed in. If the buffer is smaller than `AMDSMI_GPU_UUID_SIZE`, the function returns `AMDSMI_STATUS_INSUFFICIENT_SIZE` (it returned `AMDSMI_STATUS_INVAL`) and sets `uuid_length` to the size the buffer must have.
+
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 
