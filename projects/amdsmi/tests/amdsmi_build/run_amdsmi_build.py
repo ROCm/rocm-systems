@@ -1256,6 +1256,45 @@ def _fenced(text: str) -> str:
     return "```\n" + text + "\n```"
 
 
+# Every log the CI test step writes. Once the step has run them all it writes
+# TEST_STEP_FINISHED to test_step_result.txt; a log missing after that means a
+# suite never started, which the per-suite checks below cannot see.
+REQUIRED_SUITE_LOGS = (
+    "amdsmi_tests.log",
+    "test_nic_telemetry_suite.log",
+    "test_nic_discovery_suite.log",
+    "test_nic_stats_suite.log",
+    "test_nic_log_suite.log",
+    "test_nic_vpd_suite.log",
+    "test_nic_check_suite.log",
+    "integration_test_output.txt",
+    "unit_test_output.txt",
+    "cli_test_output.txt",
+    "abi_compat_output.txt",
+    "amd_smi_drm_ex.log",
+    "amd_smi_nodrm_ex.log",
+)
+TEST_STEP_FINISHED = "TEST STEP FINISHED"
+
+
+def _no_tests_reason(text: str, total_re, skipped_re=None) -> Optional[str]:
+    """Why a suite that exited 0 tested nothing, or None if it ran tests.
+
+    A suite that prints no total, runs 0 tests or skips every test still exits 0,
+    so its exit code alone passes it.
+    """
+    totals = total_re.findall(text)
+    if not totals:
+        return "no test count"
+    total = int(totals[-1])
+    if total == 0:
+        return "0 tests ran"
+    skipped = skipped_re.findall(text) if skipped_re else []
+    if skipped and int(skipped[-1]) >= total:
+        return f"all {total} tests skipped"
+    return None
+
+
 def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[Path]) -> int:
     """Render a CI summary for *results_dir*.
 
@@ -1277,6 +1316,17 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             failures.append(stage)
             details.append(f"#### {stage}\n\n" + _fenced(content))
             print(f"FAILED: {stage}")
+
+    step_result = results_dir / "test_step_result.txt"
+    if step_result.exists() and TEST_STEP_FINISHED in step_result.read_text(
+        encoding="utf-8", errors="replace"
+    ):
+        missing = [n for n in REQUIRED_SUITE_LOGS if not (results_dir / n).exists()]
+        if missing:
+            failures.append(f"Missing test results ({len(missing)})")
+            details.append(
+                "#### Missing test results\n\nNo log from: " + ", ".join(f"`{n}`" for n in missing)
+            )
 
     # 2. amd-smi command test logs. The workflow appends "Error code: <rc>"
     # (space + digit, same line) only on a real non-zero exit. The CLI's debug
@@ -1316,6 +1366,17 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             title = f"{gtest_fails} failure(s)" if gtest_fails else f"exit {rc}"
             failures.append(f"AMDSMI Tests ({count})")
             details.append(f"#### AMDSMI Tests \u2014 {title}\n\n" + _fenced(text))
+        else:
+            reason = _no_tests_reason(
+                text,
+                _re.compile(
+                    r"^\[==========\] (\d+) tests? from \d+ test suites? ran", _re.MULTILINE
+                ),
+                _re.compile(r"^\[  SKIPPED \] (\d+) tests?, listed below", _re.MULTILINE),
+            )
+            if reason:
+                failures.append(f"AMDSMI Tests ({reason})")
+                details.append(f"#### AMDSMI Tests \u2014 {reason}\n\n" + _fenced(text))
 
     # 4. Python test outputs
     fail_re = _re.compile(r"^(FAIL|ERROR):", _re.MULTILINE)
@@ -1337,15 +1398,33 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             title = f"{py_fails} failure(s)" if py_fails else f"exit {rc}"
             failures.append(f"{name} ({count})")
             details.append(f"#### {name} \u2014 {title}\n\n" + _fenced(text))
+        else:
+            reason = _no_tests_reason(
+                text,
+                _re.compile(r"^Ran (\d+) tests? in ", _re.MULTILINE),
+                _re.compile(r"^(?:OK|FAILED) \(.*?skipped=(\d+)", _re.MULTILINE),
+            )
+            if reason:
+                name = test_file.replace("_output.txt", "").replace("_", " ")
+                failures.append(f"{name} ({reason})")
+                details.append(f"#### {name} \u2014 {reason}\n\n" + _fenced(text))
 
     # 4b. standalone NIC suites run next to amdsmitst; they print no FAIL: line the gtest or
-    # unittest checks above would match, so the exit code is the only signal.
+    # unittest checks above would match, so the exit code and the "N tests run" line are
+    # the signals.
     for suite_log in sorted(results_dir.glob("test_nic_*_suite.log")):
         text = suite_log.read_text(encoding="utf-8", errors="replace")
         rc = _exit_code(text)
         if rc:
             failures.append(f"{suite_log.stem} (exit {rc})")
             details.append(f"#### {suite_log.stem}: exit {rc}\n\n" + _fenced(text))
+            continue
+        reason = _no_tests_reason(text, _re.compile(r"^(\d+) tests run, \d+ failed", _re.MULTILINE))
+        if reason == "no test count" and _re.search(r"^  PASS: ", text, _re.MULTILINE):
+            reason = None  # a PASS line per check, no total (test_nic_check_suite)
+        if reason:
+            failures.append(f"{suite_log.stem} ({reason})")
+            details.append(f"#### {suite_log.stem}: {reason}\n\n" + _fenced(text))
 
     # 5. example test results (segfault detection)
     crash_re = _re.compile(r"segfault|SIGSEGV|abort", _re.IGNORECASE)
