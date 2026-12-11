@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <limits>
 #include <memory>
 
 #include "amd_smi/amdsmi.h"
@@ -26,7 +25,6 @@ namespace {
 using amd::smi::AMDSmiAINICDevice;
 using amd::smi::testing::ScopedProcessorRegistration;
 
-constexpr auto kUnknownMtu = std::numeric_limits<uint16_t>::max();
 constexpr auto kFilledMaxMtu = uint16_t{4096};
 constexpr auto kFilledActiveMtu = uint16_t{1024};
 constexpr auto kRdmaPorts = uint8_t{2};

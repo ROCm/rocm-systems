@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -282,6 +283,7 @@ TEST_F(NicUnit, AinicInfoReadsPortAndRdmaWhenCalled) {
 
   g_status[kRdma] = SMI_NIC_STATUS_ERROR;
   EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_API_FAILED);
+  // The port is read first, so with both reads failing its status is returned.
   g_status[kPort] = SMI_NIC_STATUS_NOT_FOUND;
   EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_NOT_FOUND);
 }
@@ -307,13 +309,37 @@ TEST_F(NicUnit, StaticInfoComesFromDiscovery) {
   EXPECT_TRUE(IsFilledWith(numa, FillByte(kNuma)));
 }
 
+// Not derived from std::exception, so only a catch (...) stops it.
+struct NotAStdException {};
+
 template <typename Info>
 smi_nic_status_t Throw(smi_nic_ctx_t, uint64_t, Info*) {
   throw std::runtime_error("NIC read failed");
 }
 
+template <typename Info>
+smi_nic_status_t ThrowNonStd(smi_nic_ctx_t, uint64_t, Info*) {
+  throw NotAStdException{};
+}
+
 // A read made on every call must return a status instead of letting an exception from the NIC
-// library reach a C caller.
+// library reach a C caller: the port and RDMA getters, the whole-struct getter, and the RDMA
+// statistics, which read the RDMA list to resolve their index.
+void ExpectThrowingReadsReturnAStatus(const amd::smi::nic_info_getters_t& throwing_getters) {
+  RegisteredNic nic;
+  nic_set_info_getters_for_testing(&throwing_getters);
+  auto port = std::make_unique<amdsmi_nic_port_info_t>();
+  EXPECT_EQ(amdsmi_get_nic_port_info(nic.handle(), port.get()), AMDSMI_STATUS_INTERNAL_EXCEPTION);
+  auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+  EXPECT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()),
+            AMDSMI_STATUS_INTERNAL_EXCEPTION);
+  auto info = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
+  EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_INTERNAL_EXCEPTION);
+  uint32_t num_stats = 0;
+  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
+            AMDSMI_STATUS_INTERNAL_EXCEPTION);
+}
+
 TEST_F(NicUnit, ThrowingNicReadIsAStatus) {
   static const amd::smi::nic_info_getters_t kThrowingGetters = [] {
     amd::smi::nic_info_getters_t getters = kStubGetters;
@@ -321,20 +347,22 @@ TEST_F(NicUnit, ThrowingNicReadIsAStatus) {
     getters.rdma = Throw<smi_nic_rdma_devices_info_t>;
     return getters;
   }();
-  RegisteredNic nic;
-  nic_set_info_getters_for_testing(&kThrowingGetters);
-  auto port = std::make_unique<amdsmi_nic_port_info_t>();
-  EXPECT_EQ(amdsmi_get_nic_port_info(nic.handle(), port.get()), AMDSMI_STATUS_INTERNAL_EXCEPTION);
-  auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
-  EXPECT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()),
-            AMDSMI_STATUS_INTERNAL_EXCEPTION);
+  ExpectThrowingReadsReturnAStatus(kThrowingGetters);
+}
+
+TEST_F(NicUnit, NonStdThrowingNicReadIsAStatus) {
+  static const amd::smi::nic_info_getters_t kThrowingGetters = [] {
+    amd::smi::nic_info_getters_t getters = kStubGetters;
+    getters.port = ThrowNonStd<smi_nic_port_info_t>;
+    getters.rdma = ThrowNonStd<smi_nic_rdma_devices_info_t>;
+    return getters;
+  }();
+  ExpectThrowingReadsReturnAStatus(kThrowingGetters);
 }
 
 // The two AI NICs below whose port getter throws, by the BDF discovery passes to the getters.
 constexpr uint64_t kStdThrowingNic = 0xb100;     // 0000:b1:00.0
 constexpr uint64_t kNonStdThrowingNic = 0xc100;  // 0000:c1:00.0
-
-struct NotAStdException {};
 
 smi_nic_status_t PortThrowsForTwoNics(smi_nic_ctx_t ctx, uint64_t bdf, smi_nic_port_info_t* info) {
   if (bdf == kStdThrowingNic) {
@@ -370,7 +398,7 @@ TEST_F(NicUnit, ThrowingDiscoveryReadSkipsOnlyThatNic) {
   std::vector<amdsmi_socket_handle> sockets(count);
   EXPECT_EQ(amdsmi_get_socket_handles(&count, sockets.data()), AMDSMI_STATUS_SUCCESS);
   std::vector<std::string> socket_ids;
-  for (uint32_t i = 0; i < count && i < sockets.size(); i++) {
+  for (uint32_t i = 0; (i < count) && (i < sockets.size()); i++) {
     char id[AMDSMI_MAX_STRING_LENGTH] = {};
     EXPECT_EQ(amdsmi_get_socket_info(sockets[i], sizeof(id), id), AMDSMI_STATUS_SUCCESS);
     socket_ids.emplace_back(id);
@@ -378,60 +406,6 @@ TEST_F(NicUnit, ThrowingDiscoveryReadSkipsOnlyThatNic) {
   std::sort(socket_ids.begin(), socket_ids.end());
   EXPECT_EQ(socket_ids, (std::vector<std::string>{"0000:A1:00", "0000:D1:00"}));
   EXPECT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
-}
-
-constexpr uint16_t kUnknownMtu = UINT16_MAX;
-
-void SetRdmaPort(amdsmi_nic_rdma_dev_info_t& device, const char* name, uint8_t port_num,
-                 const char* state, uint16_t mtu) {
-  std::snprintf(device.rdma_dev, sizeof(device.rdma_dev), "%s", name);
-  device.num_rdma_ports = 1;
-  amdsmi_nic_rdma_port_info_t& port = device.rdma_port_info[0];
-  port.rdma_port = port_num;
-  std::snprintf(port.state, sizeof(port.state), "%s", state);
-  port.max_mtu = mtu;
-  port.active_mtu = mtu;
-}
-
-// The state read now: rdma0 went down, and rdma1 appeared after discovery.
-smi_nic_status_t LiveRdma(smi_nic_ctx_t, uint64_t, smi_nic_rdma_devices_info_t* info) {
-  auto* rdma = reinterpret_cast<amdsmi_nic_rdma_devices_info_t*>(info);
-  std::memset(rdma, 0, sizeof(*rdma));
-  rdma->num_rdma_dev = 2;
-  SetRdmaPort(rdma->rdma_dev_info[0], "rdma0", 1, "DOWN", kUnknownMtu);
-  SetRdmaPort(rdma->rdma_dev_info[1], "rdma1", 1, "ACTIVE", kUnknownMtu);
-  return SMI_NIC_STATUS_SUCCESS;
-}
-
-// The MTU probe forks per port, so it runs once; the state is read on every call.
-TEST_F(NicUnit, RdmaDevInfoKeepsTheProbedMtu) {
-  static const amd::smi::nic_info_getters_t kLiveRdmaGetters = [] {
-    amd::smi::nic_info_getters_t getters = kStubGetters;
-    getters.rdma = LiveRdma;
-    return getters;
-  }();
-  constexpr uint16_t kProbedMtu = 4096;
-  auto discovered = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
-  discovered->rdma_dev.num_rdma_dev = 1;
-  SetRdmaPort(discovered->rdma_dev.rdma_dev_info[0], "rdma0", 1, "ACTIVE", kProbedMtu);
-  RegisteredNic nic(*discovered);
-  nic_set_info_getters_for_testing(&kLiveRdmaGetters);
-
-  auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
-  ASSERT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_SUCCESS);
-  ASSERT_EQ(rdma->num_rdma_dev, 2);
-  const amdsmi_nic_rdma_port_info_t& known = rdma->rdma_dev_info[0].rdma_port_info[0];
-  EXPECT_STREQ(known.state, "DOWN");
-  EXPECT_EQ(known.max_mtu, kProbedMtu);
-  EXPECT_EQ(known.active_mtu, kProbedMtu);
-  const amdsmi_nic_rdma_port_info_t& added = rdma->rdma_dev_info[1].rdma_port_info[0];
-  EXPECT_STREQ(added.state, "ACTIVE");
-  EXPECT_EQ(added.max_mtu, kUnknownMtu);
-
-  auto info = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
-  ASSERT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_SUCCESS);
-  EXPECT_STREQ(info->rdma_dev.rdma_dev_info[0].rdma_port_info[0].state, "DOWN");
-  EXPECT_EQ(info->rdma_dev.rdma_dev_info[0].rdma_port_info[0].max_mtu, kProbedMtu);
 }
 
 // Appends an RDMA device named `name`, with no ports yet, as the RDMA getter lists it.
@@ -509,6 +483,124 @@ TEST_F(NicUnit, RdmaPortStatisticsCountTheRdmaListReadNow) {
   g_status[kRdma] = SMI_NIC_STATUS_ERROR;
   EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
             AMDSMI_STATUS_API_FAILED);
+}
+
+// rdma0's port lost its RDMA driver after discovery, so the list read now holds rdma1 alone, with
+// the state read now and its own probed MTUs, not those of the device first at discovery.
+TEST_F(NicUnit, RdmaDevInfoMatchesTheProbedMtuByDeviceName) {
+  auto discovered = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
+  AddRdmaPort(AddRdmaDevice(discovered->rdma_dev, "rdma0"), "eth0", 1, "ACTIVE", 4096, 2048);
+  AddRdmaPort(AddRdmaDevice(discovered->rdma_dev, "rdma1"), "eth1", 1, "ACTIVE", 1024, 512);
+  RegisteredNic nic(*discovered);
+  AddRdmaPort(AddRdmaDevice(InstallLiveRdma(), "rdma1"), "eth1", 1, "DOWN", kUnknownMtu,
+              kUnknownMtu);
+
+  auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+  ASSERT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(rdma->num_rdma_dev, 1);
+  const amdsmi_nic_rdma_port_info_t& port = rdma->rdma_dev_info[0].rdma_port_info[0];
+  EXPECT_STREQ(port.state, "DOWN");
+  EXPECT_EQ(port.max_mtu, 1024);
+  EXPECT_EQ(port.active_mtu, 512);
+
+  auto info = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
+  ASSERT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(info->rdma_dev.num_rdma_dev, 1);
+  EXPECT_STREQ(info->rdma_dev.rdma_dev_info[0].rdma_port_info[0].state, "DOWN");
+  EXPECT_EQ(info->rdma_dev.rdma_dev_info[0].rdma_port_info[0].max_mtu, 1024);
+  EXPECT_EQ(info->rdma_dev.rdma_dev_info[0].rdma_port_info[0].active_mtu, 512);
+}
+
+// Within a device, a port takes the probed MTU of the same port number, as in the MTU probe, so
+// the order the ports are listed in does not matter.
+TEST_F(NicUnit, RdmaDevInfoMatchesTheProbedMtuByPortNumber) {
+  auto discovered = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
+  amdsmi_nic_rdma_dev_info_t& probed = AddRdmaDevice(discovered->rdma_dev, "rdma0");
+  AddRdmaPort(probed, "eth0", 1, "ACTIVE", 4096, 2048);
+  AddRdmaPort(probed, "eth0", 2, "ACTIVE", 1024, 512);
+  RegisteredNic nic(*discovered);
+  amdsmi_nic_rdma_dev_info_t& live = AddRdmaDevice(InstallLiveRdma(), "rdma0");
+  AddRdmaPort(live, "eth0", 2, "ACTIVE", kUnknownMtu, kUnknownMtu);
+  AddRdmaPort(live, "eth0", 1, "ACTIVE", kUnknownMtu, kUnknownMtu);
+
+  auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+  ASSERT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_SUCCESS);
+  const amdsmi_nic_rdma_port_info_t& port2 = rdma->rdma_dev_info[0].rdma_port_info[0];
+  EXPECT_EQ(port2.max_mtu, 1024);
+  EXPECT_EQ(port2.active_mtu, 512);
+  const amdsmi_nic_rdma_port_info_t& port1 = rdma->rdma_dev_info[0].rdma_port_info[1];
+  EXPECT_EQ(port1.max_mtu, 4096);
+  EXPECT_EQ(port1.active_mtu, 2048);
+}
+
+int g_mtu_probes = 0;
+
+smi_nic_status_t CountMtuProbe(smi_nic_ctx_t, uint64_t, smi_nic_rdma_devices_info_t*) {
+  g_mtu_probes++;
+  return SMI_NIC_STATUS_SUCCESS;
+}
+
+// A failed RDMA read returns its status without the MTU, so it does not start the probe, which
+// forks per port.
+TEST_F(NicUnit, FailedRdmaReadDoesNotProbeTheMtu) {
+  static const amd::smi::nic_info_getters_t kCountingGetters = [] {
+    amd::smi::nic_info_getters_t getters = kStubGetters;
+    getters.rdma_mtu = CountMtuProbe;
+    return getters;
+  }();
+  auto discovered = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
+  AddRdmaPort(AddRdmaDevice(discovered->rdma_dev, "rdma0"), "eth0", 1, "ACTIVE", kUnknownMtu,
+              kUnknownMtu);
+  RegisteredNic nic(*discovered);
+  nic_set_info_getters_for_testing(&kCountingGetters);
+  g_mtu_probes = 0;
+  g_status[kRdma] = SMI_NIC_STATUS_ERROR;
+
+  auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+  EXPECT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_API_FAILED);
+  EXPECT_EQ(g_mtu_probes, 0);
+  g_status[kRdma] = SMI_NIC_STATUS_SUCCESS;
+  EXPECT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(g_mtu_probes, 1);
+}
+
+// The NIC library lists at most AMDSMI_MAX_NIC_RDMA_DEV RDMA devices and AMDSMI_MAX_NIC_PORTS ports
+// per device, and the MTU copy stops there too: larger counts must not make it read past either
+// struct, which an ASAN build reports. Live device 0 has a name, and live port 0 of the last device
+// a number, that nothing probed has, so their searches go through every probed device and port.
+TEST_F(NicUnit, RdmaDevInfoStopsAtTheArrayEnds) {
+  constexpr uint8_t kOversizedCount = UINT8_MAX;
+  constexpr uint8_t kUnprobedPort = 200;
+  static_assert(kUnprobedPort > AMDSMI_MAX_NIC_PORTS, "the probed ports are numbered 1 to 32");
+  auto discovered = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
+  amdsmi_nic_rdma_devices_info_t& live_info = InstallLiveRdma();
+  // rdma_last takes the last device slot on both sides; the counts go past the arrays below.
+  discovered->rdma_dev.num_rdma_dev = AMDSMI_MAX_NIC_RDMA_DEV - 1;
+  live_info.num_rdma_dev = AMDSMI_MAX_NIC_RDMA_DEV - 1;
+  std::snprintf(live_info.rdma_dev_info[0].rdma_dev, sizeof(live_info.rdma_dev_info[0].rdma_dev),
+                "%s", "rdma_unprobed");
+  amdsmi_nic_rdma_dev_info_t& probed = AddRdmaDevice(discovered->rdma_dev, "rdma_last");
+  amdsmi_nic_rdma_dev_info_t& live = AddRdmaDevice(live_info, "rdma_last");
+  for (uint8_t k = 0; k < AMDSMI_MAX_NIC_PORTS; k++) {
+    const auto port_num = static_cast<uint8_t>(k + 1);
+    AddRdmaPort(probed, "eth0", port_num, "ACTIVE", 4096, 2048);
+    AddRdmaPort(live, "eth0", (k == 0) ? kUnprobedPort : port_num, "ACTIVE", kUnknownMtu,
+                kUnknownMtu);
+  }
+  probed.num_rdma_ports = kOversizedCount;
+  live.num_rdma_ports = kOversizedCount;
+  discovered->rdma_dev.num_rdma_dev = kOversizedCount;
+  live_info.num_rdma_dev = kOversizedCount;
+  RegisteredNic nic(*discovered);
+
+  auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+  ASSERT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_SUCCESS);
+  const amdsmi_nic_rdma_dev_info_t& last = rdma->rdma_dev_info[AMDSMI_MAX_NIC_RDMA_DEV - 1];
+  EXPECT_EQ(last.rdma_port_info[0].max_mtu, kUnknownMtu);
+  for (size_t k = 1; k < AMDSMI_MAX_NIC_PORTS; k++) {
+    EXPECT_EQ(last.rdma_port_info[k].max_mtu, 4096) << "port slot " << k;
+    EXPECT_EQ(last.rdma_port_info[k].active_mtu, 2048) << "port slot " << k;
+  }
 }
 
 }  // namespace
