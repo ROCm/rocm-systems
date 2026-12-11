@@ -92,9 +92,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
-          key: ccache-rccl-host-tests-${{ github.sha }}
-          restore-keys: |
-            ccache-rccl-host-tests-
+          key: ccache-scratch-nocache-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Install build deps
         # The ROCm dev image ships hipcc/hipify but not cmake or a host toolchain.
