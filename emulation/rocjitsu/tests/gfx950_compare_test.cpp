@@ -3,7 +3,7 @@
 
 // Calibrated gfx950 (MI350X) floating comparisons: DX10_CLAMP-gated TRAPSTS
 // (INVALID + INPUT_DENORM, nonfinite denormal suppression, constant F/TRU,
-// VOPC/VOP3 CLAMP/SDWA, CMPX VCC+EXEC commits, and BitExactEmpirical mode 3),
+// VOPC/VOP3 CLAMP/SDWA, CMPX VCC+EXEC commits, and BitExactStrictWithFpStatus mode 3),
 // plus packed FP32 bridge TRAPSTS cause publication.
 
 #include "rj_arith/detail/rj_arith_common.h"
@@ -16,11 +16,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <array>
 #include <bit>
@@ -28,8 +28,7 @@
 #include <stdint.h>
 
 namespace rocjitsu {
-
-TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactEmpirical) {
+TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
   struct Format {
     int bits;
     uint16_t equal, less, never, always, cmpx_eq, vopc_lt;
@@ -47,11 +46,10 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactEmpirical) {
        0x7ff8000000000001ULL, 0x7ff0000000000001ULL, 0x0000000000000001ULL, 0x7ff0000000000000ULL},
   };
 
-  for (auto semantics : {amdgpu::ArithmeticSemantics::Loose,
-                         amdgpu::ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-                         amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
-                         amdgpu::ArithmeticSemantics::BitExactEmpirical,
-                         amdgpu::ArithmeticSemantics::Compatibility}) {
+  for (auto semantics :
+       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactBestEffort,
+        amdgpu::ArithmeticSemantics::BitExactStrict,
+        amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     amdgpu::GpuMemory memory("gfx950_compare");
     amdgpu::L2Cache l2("gfx950_compare");
     amdgpu::ComputeUnitCore::Config config{};
@@ -87,8 +85,8 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactEmpirical) {
         cu->write_vgpr(base + 3, lane, uint32_t(bv >> 32));
       }
 
-      const bool reports_mode = semantics == amdgpu::ArithmeticSemantics::BitExactEmpirical ||
-                                semantics == amdgpu::ArithmeticSemantics::Compatibility;
+      const bool reports_mode =
+          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
 
       // Modes covering IEEE (0x200), DX10_CLAMP (0x100), and denormal preserve/flush:
       // 0x2f0 (IEEE=1, DX10=0, preserve), 0x200 (IEEE=1, DX10=0, flush),
@@ -150,7 +148,6 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactEmpirical) {
         }
       }
 
-      // Also verify VOPC SDWA comparison (FP16/FP32) under BitExactEmpirical / Compatibility.
       if (f.bits != 64) {
         cdna4::VopcVopSdwaSdstEncMachineInst raw{};
         raw.src0 = amdgpu::SRC_SDWA;
@@ -201,7 +198,7 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
   amdgpu::L2Cache l2("packed_f32_trapsts");
   amdgpu::ComputeUnitCore::Config config{};
   config.arch = rocjitsu::IsaFamily::Cdna4;
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactEmpirical;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 104;
   config.vgprs_per_wf = 8;
@@ -246,7 +243,7 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
   EXPECT_EQ(wave->trapsts(), 0x40U | expected_causes);
   EXPECT_EQ(wave->pending_alu_causes(), expected_causes);
 
-  // Decoded V_PK_ADD_F32 in BitExactEmpirical rejects cleanly without altering TRAPSTS.
+  // Decoded V_PK_ADD_F32 in BitExactStrictWithFpStatus rejects cleanly without altering TRAPSTS.
   wave->set_trapsts(0x40U);
   wave->clear_pending_alu_causes();
   EXPECT_TRUE(cu->execute_instruction(&inst, *wave).failed());
@@ -254,5 +251,4 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
   EXPECT_EQ(wave->pending_alu_causes(), 0U);
   wave->halt();
 }
-
 } // namespace rocjitsu

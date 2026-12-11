@@ -51,10 +51,7 @@ namespace {
 /// @brief Consume any pending handled signal, then put the old mask back.
 ///
 /// @details Restoring the mask with one of these still queued kills the
-/// process: terminating is the default disposition for the request signal as
-/// well as the shutdown ones. Every path that unmasks has to drain first, which
-/// is why this is a function rather than a sequence written out at each of
-/// them.
+/// process because termination is their default disposition.
 /// @param[in] handled The signals this server blocked.
 /// @param[in] previous The mask to restore.
 void drain_and_restore(const sigset_t &handled, const sigset_t &previous) {
@@ -74,7 +71,6 @@ public:
     sigemptyset(&handled_);
     sigaddset(&handled_, SIGINT);
     sigaddset(&handled_, SIGTERM);
-    sigaddset(&handled_, SIGUSR1);
     active_ = pthread_sigmask(SIG_BLOCK, &handled_, &previous_) == 0;
   }
 
@@ -104,20 +100,6 @@ private:
 constexpr long kSignalPollNanoseconds = 100'000'000;
 /// @brief Time for the VMM to close every function after the first leaves.
 constexpr auto kGroupDisconnectGrace = std::chrono::seconds(5);
-
-/// @brief What a requested interrupt reports itself as.
-///
-/// @details This device runs no work, so it has nothing of its own to report
-/// and no block it could honestly attribute an interrupt to. What is wanted is
-/// an identifier the driver accepts as well formed and then finds no handler
-/// for, so the entry exercises its dispatch rather than its malformed-entry
-/// path while naming no hardware that did anything. Anything at or above the
-/// client count is rejected as invalid, and of the values below it this is one
-/// that no block registers a source for -- not because the architecture
-/// reserves it on this generation, but because nothing here claims it. It will
-/// stop being inert the day something does.
-constexpr uint8_t kRequestedInterruptClient = 0x1a;
-constexpr uint8_t kRequestedInterruptSource = 0x00;
 
 /// @brief Own the launcher's readiness descriptor until startup succeeds.
 class ReadinessPipe {
@@ -150,20 +132,6 @@ public:
 private:
   int fd_;
 };
-
-} // namespace
-
-ServerSignalAction action_for_signal(int signal) {
-  if (signal == SIGINT || signal == SIGTERM) {
-    return ServerSignalAction::Stop;
-  }
-  if (signal == SIGUSR1) {
-    return ServerSignalAction::DeliverInterrupt;
-  }
-  return ServerSignalAction::KeepServing;
-}
-
-namespace {
 
 /// @brief Reject path aliases and paths libvfio-user cannot bind as AF_UNIX sockets.
 bool validate_socket_paths(const std::vector<std::string> &socket_paths, std::size_t gpu_count) {
@@ -213,8 +181,8 @@ public:
   ServingThread(const ServingThread &) = delete;
   ServingThread &operator=(const ServingThread &) = delete;
 
-  int start(decltype(&pthread_create) create_thread = &pthread_create) {
-    const int error = create_thread(&thread_, nullptr, &serve, this);
+  int start() {
+    const int error = pthread_create(&thread_, nullptr, &serve, this);
     started_ = error == 0;
     return error;
   }
@@ -249,11 +217,41 @@ private:
   bool started_ = false;
 };
 
+/// @brief Write the dispatch width of each served GPU to @p fd, in ordinal
+///        order, then how many dispatch workers this server has started.
+/// @details One native-endian uint32_t each. The widths are read back from
+/// the assembled machine rather than taken from the config, so what is reported
+/// is what the serving SoCs hold and not what they were meant to be given. The
+/// worker count includes workers of pools built and discarded on the way.
+/// @param[in] workers_before The process's worker count when the server began.
+/// @param[in] fd Descriptor to write to; it stays the caller's to close.
+/// @param[in] machine The assembled local node.
+/// @param[in] gpu_count How many local GPUs the node serves.
+/// @returns Whether every word was written whole.
+bool report_dispatch_widths(int fd, const VirtualMachine &machine, std::size_t gpu_count,
+                            uint64_t workers_before) {
+  const auto report = [fd](uint32_t word) {
+    ssize_t written = 0;
+    do {
+      written = write(fd, &word, sizeof(word));
+    } while (written < 0 && errno == EINTR);
+    return written == static_cast<ssize_t>(sizeof(word));
+  };
+  for (std::size_t gpu_index = 0; gpu_index < gpu_count; ++gpu_index) {
+    const SoC *served_soc = machine.soc(static_cast<uint32_t>(gpu_index));
+    if (served_soc == nullptr || !report(served_soc->dispatch_threads())) {
+      return false;
+    }
+  }
+  return report(static_cast<uint32_t>(amdgpu::CpuDispatchPool::workers_started() - workers_before));
+}
+
 int run_vfio_server_impl(const std::string &config_path,
                          const std::vector<std::string> &socket_paths, int ready_fd,
-                         bool trace_effects, std::optional<int> engine_exit_code_for_test,
-                         std::optional<std::size_t> serving_thread_failure_after = std::nullopt) {
+                         bool trace_effects, int dispatch_report_fd_for_test) {
   ReadinessPipe readiness(ready_fd);
+  // A test forks this server from a process that may have run pools already.
+  const uint64_t workers_before = amdgpu::CpuDispatchPool::workers_started();
   if (trace_effects && socket_paths.size() < 2) {
     util::Logger::warn("vfu: the fabric effect trace requires multiple VFIO functions");
     return 1;
@@ -295,6 +293,31 @@ int run_vfio_server_impl(const std::string &config_path,
   // it, so traces must be declared before the engine.
   std::vector<std::unique_ptr<BarAccessTrace>> traces;
 
+  // The dispatch width the loader resolved reaches a SoC only through
+  // apply_cpu_dispatch_threads(), which launch mode also calls; a SoC it never
+  // reaches dispatches serially. It has to precede topology assembly, which
+  // takes the SoCs out of the loaded config.
+  //
+  // Only a lone function is given it: a group copies guest memory through the
+  // serialized transport, and dispatch workers queueing for memory access
+  // measured several times slower than serial dispatch.
+  //
+  // The one engine partition below runs the command processors in turn, and a
+  // submission blocks until its batch completes, so no two batches overlap. A
+  // pool wider than the widest command processor would hold workers no batch
+  // could reach. The limit is set before the width is applied, so that the
+  // wider pool is never built.
+  if (socket_paths.size() == 1) {
+    if (SoC *lone_soc = loaded.soc(); lone_soc != nullptr) {
+      lone_soc->limit_dispatch_threads(lone_soc->max_cp_dispatch_width());
+    }
+    loaded.apply_cpu_dispatch_threads();
+  } else if (loaded.cpu_dispatch_threads > 1) {
+    util::Logger::warn(std::format(
+        "vfu: serving {} functions with serial dispatch; {} asked for {} dispatch threads",
+        socket_paths.size(), config_path, loaded.cpu_dispatch_threads));
+  }
+
   // The whole local node is built before create(): the engine sizes its one
   // partition and gives every function an engine pointer during creation. The
   // guest's driver owns these GPU models; the host KFD driver stays unopened.
@@ -303,8 +326,9 @@ int run_vfio_server_impl(const std::string &config_path,
   engine_config.await_primaries = true;
   if (engine_config.num_threads != 1) {
     // All local GPUs and their PCI functions must live in the same partition.
-    util::Logger::warn(std::format("vfu: serving single-threaded; {} asked for {} threads",
-                                   config_path, engine_config.num_threads));
+    util::Logger::warn(
+        std::format("vfu: using one simulation engine partition; {} asked for {} threads",
+                    config_path, engine_config.num_threads));
     engine_config.num_threads = 1;
   }
   simdojo::SimulationEngine engine(engine_config);
@@ -379,6 +403,8 @@ int run_vfio_server_impl(const std::string &config_path,
     util::Logger::warn("vfu: cannot create the local GPU node: ", diagnostic.message());
     return 1;
   }
+
+  machine_ptr->log_arithmetic_policy();
 
   // Without a primary the engine treats an idle machine as a finished one and
   // returns from run() immediately. This machine is idle by construction between
@@ -456,9 +482,11 @@ int run_vfio_server_impl(const std::string &config_path,
           std::make_unique<VfioDeviceHost>(socket_paths[gpu_index], *pci_devices[gpu_index]));
       const config::KfdDeviceConfig &identity =
           loaded.devices.empty() ? loaded.device : loaded.devices[gpu_index];
+      PeerMemoryFabric *fabric = machine_ptr->peer_memory_fabric();
       if (socket_paths.size() > 1 &&
-          !hosts.back()->enable_target_grants(target_grants, static_cast<uint32_t>(gpu_index),
-                                              identity.gpu_id, machine_ptr->peer_memory_fabric())) {
+          (fabric == nullptr ||
+           !hosts.back()->enable_target_grants(target_grants, static_cast<uint32_t>(gpu_index),
+                                               identity.gpu_id, *fabric))) {
         util::Logger::warn("vfu: cannot bind the target-grant server group");
         status = 1;
         break;
@@ -476,12 +504,7 @@ int run_vfio_server_impl(const std::string &config_path,
       const std::size_t gpu_index = serving_threads.size();
       serving_threads.push_back(std::make_unique<ServingThread>(*host));
       // Each host has its own protocol loop; all inherit the blocked mask.
-      const decltype(&pthread_create) create_thread =
-          serving_thread_failure_after == gpu_index
-              ? +[](pthread_t *, const pthread_attr_t *, void *(*)(void *),
-                    void *) noexcept { return EAGAIN; }
-              : &pthread_create;
-      const int error = serving_threads.back()->start(create_thread);
+      const int error = serving_threads.back()->start();
       if (error != 0) {
         util::Logger::warn(std::format("vfu: cannot start serving thread for PCI function {}: {}",
                                        gpu_index, std::strerror(error)));
@@ -508,15 +531,17 @@ int run_vfio_server_impl(const std::string &config_path,
       }
     }
   }
+  if (status == 0 && dispatch_report_fd_for_test >= 0 &&
+      !report_dispatch_widths(dispatch_report_fd_for_test, *machine_ptr, socket_paths.size(),
+                              workers_before)) {
+    util::Logger::warn("vfu: cannot report the dispatch widths");
+    status = 1;
+  }
   if (status == 0 && !readiness.signal()) {
     util::Logger::warn("vfu: cannot report server readiness to the launcher");
     status = 1;
   }
   if (status == 0) {
-    if (engine_exit_code_for_test.has_value()) {
-      engine.request_exit("test-requested simulation failure", *engine_exit_code_for_test);
-    }
-
     for (std::size_t gpu_index = 0; gpu_index < hosts.size(); ++gpu_index) {
       const config::KfdDeviceConfig &identity =
           loaded.devices.empty() ? loaded.device : loaded.devices[gpu_index];
@@ -533,10 +558,6 @@ int run_vfio_server_impl(const std::string &config_path,
     // every function to leave before judging the group incomplete. A closed
     // function may still be draining a transport session and resetting.
     std::optional<std::chrono::steady_clock::time_point> first_closure;
-    sigset_t shutdown_signals{};
-    sigemptyset(&shutdown_signals);
-    sigaddset(&shutdown_signals, SIGINT);
-    sigaddset(&shutdown_signals, SIGTERM);
     while (true) {
       if (engine_finished.load(std::memory_order_acquire)) {
         status = engine_status.code == 0 ? 1 : engine_status.code;
@@ -583,8 +604,8 @@ int run_vfio_server_impl(const std::string &config_path,
         // The launcher can already be shutting down the node. Give a pending
         // SIGTERM priority over the incomplete-group deadline before failing.
         const timespec no_wait{.tv_sec = 0, .tv_nsec = 0};
-        const int pending = sigtimedwait(&shutdown_signals, nullptr, &no_wait);
-        if (action_for_signal(pending) == ServerSignalAction::Stop) {
+        const int pending = sigtimedwait(&signal_mask.handled(), nullptr, &no_wait);
+        if (pending == SIGINT || pending == SIGTERM) {
           break;
         }
         // A final function can close after its first snapshot but before the
@@ -608,26 +629,8 @@ int run_vfio_server_impl(const std::string &config_path,
 
       const timespec timeout{.tv_sec = 0, .tv_nsec = kSignalPollNanoseconds};
       const int signal = sigtimedwait(&signal_mask.handled(), nullptr, &timeout);
-      const ServerSignalAction action = action_for_signal(signal);
-      if (action == ServerSignalAction::Stop) {
+      if (signal == SIGINT || signal == SIGTERM) {
         break;
-      }
-      if (action == ServerSignalAction::DeliverInterrupt) {
-        // Queue onto the simulation owner with CP and SDMA completions. Ring
-        // publication spans guest memory, register state, and message delivery,
-        // so no second thread may execute it concurrently. A signal addresses
-        // the node, not one particular function, and requests one per GPU.
-        for (std::size_t gpu_index = 0; gpu_index < pci_devices.size(); ++gpu_index) {
-          if (!pci_devices[gpu_index]->request_interrupt(
-                  {.client_id = kRequestedInterruptClient,
-                   .source_id = kRequestedInterruptSource})) {
-            util::Logger::warn(
-                socket_paths.size() == 1
-                    ? "vfu: cannot queue an interrupt request"
-                    : std::format("vfu: cannot queue an interrupt request for GPU {}", gpu_index));
-          }
-        }
-        continue;
       }
       if (signal < 0 && errno != EAGAIN && errno != EINTR) {
         util::Logger::warn("vfu: failed while waiting for a shutdown signal");
@@ -738,36 +741,15 @@ int run_vfio_server_impl(const std::string &config_path,
 
 } // namespace
 
-int run_vfio_server(const std::string &config_path, const std::string &socket_path, int ready_fd,
-                    bool trace_fabric_effects) {
-  return run_vfio_server(config_path, std::vector<std::string>{socket_path}, ready_fd,
-                         trace_fabric_effects);
-}
-
 int run_vfio_server(const std::string &config_path, const std::vector<std::string> &socket_paths,
                     int ready_fd, bool trace_fabric_effects) {
-  return run_vfio_server_impl(config_path, socket_paths, ready_fd, trace_fabric_effects,
-                              std::nullopt);
+  return run_vfio_server_impl(config_path, socket_paths, ready_fd, trace_fabric_effects, -1);
 }
 
-int run_vfio_server_with_engine_exit_for_test(const std::string &config_path,
-                                              const std::string &socket_path, int ready_fd,
-                                              int exit_code) {
-  return run_vfio_server_with_engine_exit_for_test(
-      config_path, std::vector<std::string>{socket_path}, ready_fd, exit_code);
-}
-
-int run_vfio_server_with_engine_exit_for_test(const std::string &config_path,
-                                              const std::vector<std::string> &socket_paths,
-                                              int ready_fd, int exit_code) {
-  return run_vfio_server_impl(config_path, socket_paths, ready_fd, false, exit_code);
-}
-
-int run_vfio_server_with_serving_thread_failure_for_test(
-    const std::string &config_path, const std::vector<std::string> &socket_paths, int ready_fd,
-    std::size_t successful_threads) {
-  return run_vfio_server_impl(config_path, socket_paths, ready_fd, false, std::nullopt,
-                              successful_threads);
+int run_vfio_server_reporting_dispatch_for_test(const std::string &config_path,
+                                                const std::vector<std::string> &socket_paths,
+                                                int ready_fd, int dispatch_fd) {
+  return run_vfio_server_impl(config_path, socket_paths, ready_fd, false, dispatch_fd);
 }
 
 } // namespace rocjitsu

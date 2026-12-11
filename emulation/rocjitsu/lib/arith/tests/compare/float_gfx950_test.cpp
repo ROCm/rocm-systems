@@ -92,17 +92,16 @@ template <int Bits, int Lanes, typename Call> void check_gfx950_compare(Call cal
         const uint64_t numeric_flags =
             cpu |
             (semantics == RJ_ARITH_SEMANTICS_LOOSE ? RJ_ARITH_SEMANTICS_LOOSE
-             : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE
-                 ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE
-                 : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) |
+             : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+                 ? RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+                 : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) |
             (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE : 0);
         Mask expected = ~Mask(0);
         ASSERT_EQ(numeric(numeric_flags, exec_mask, mode, &expected, input.v, input.v + 2, nullptr),
                   RJ_ARITH_SUCCESS);
         uint32_t expected_status = 0x100;
-        const bool reports = (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL ||
-                              semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) &&
-                             dx10_clamp_off;
+        const bool reports =
+            (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) && dx10_clamp_off;
         if (reports) {
           uint32_t causes = 0;
           (void)comparison_mask<Lanes>(mode, exec_mask, [&](int source, int lane) {
@@ -1090,5 +1089,4 @@ TEST(CompareCmpxTF64W32Gfx950, Arithmetic) {
 TEST(CompareCmpxTF64W64Gfx950, Arithmetic) {
   check_gfx950_compare<64, 64>(rj_arith_v_cmpx_t_f64_w64_gfx950, rj_arith_v_cmpx_t_f64_w64);
 }
-
 } // namespace

@@ -11,24 +11,29 @@
 #include "stats.h"
 #include "msys.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <memory>
-#include <new>
-#include <ostream>
-#include <sstream>
-#include <streambuf>
 #include <string>
+#include <string_view>
 #include <syslog.h>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/un.h>
 
 using namespace hipFile;
 
@@ -225,10 +230,30 @@ TEST_F(HipFileStats, StatsContainerNoF_SEAL_FUTURE_WRITE)
     ASSERT_EQ(nullptr, sc.getStats());
 }
 
+TEST_F(HipFileStats, SocketAddrIsAbstractAndNamedForThePid)
+{
+    for (const auto &[pid, name] : {
+             std::pair<pid_t, std::string_view>{42, "AISSTATS0000002a"},
+             {std::numeric_limits<pid_t>::max(), "AISSTATS7fffffff"},
+         }) {
+        sockaddr_un addr{};
+        addr.sun_family = AF_INET;
+        std::ranges::fill(addr.sun_path, 'x');
+
+        populateSocketAddr(addr, pid);
+
+        // The name follows a NUL, and NULs fill the rest of sun_path
+        std::array<char, sizeof(addr.sun_path)> expected{};
+        std::ranges::copy(name, std::next(expected.begin()));
+        EXPECT_EQ(addr.sun_family, AF_UNIX);
+        EXPECT_TRUE(std::ranges::equal(addr.sun_path, expected)) << "pid " << pid;
+    }
+}
+
 TEST_F(HipFileStats, GenerateReportV1)
 {
-    Stats              stats{};
-    std::ostringstream os{};
+    Stats       stats{};
+    std::string report;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)
         ->ioSizeBytes[static_cast<size_t>(IoType::Read)]
         .buckets[0] = 2;
@@ -261,27 +286,26 @@ TEST_F(HipFileStats, GenerateReportV1)
     stats.getPerGpuStats(0, StatsBackend::Fallback)->unalignedCount[static_cast<size_t>(IoType::Read)]  = 40;
     stats.getPerGpuStats(0, StatsBackend::Fallback)->unalignedCount[static_cast<size_t>(IoType::Write)] = 50;
 
-    StatsClient::generateReportV1(os, &stats);
-    std::string str{os.str()};
-    ASSERT_GT(std::string::npos, str.find("Total Fastpath Read Size (B): 2"));
-    ASSERT_GT(std::string::npos, str.find("Total Fastpath Write Size (B): 4"));
-    ASSERT_GT(std::string::npos, str.find("Total Fallback Read Size (B): 6"));
-    ASSERT_GT(std::string::npos, str.find("Total Fallback Write Size (B): 8"));
-    ASSERT_GT(std::string::npos, str.find("Total Fastpath Read Errors: 1"));
-    ASSERT_GT(std::string::npos, str.find("Total Fastpath Write Errors: 2"));
-    ASSERT_GT(std::string::npos, str.find("Total Fallback Read Errors: 3"));
-    ASSERT_GT(std::string::npos, str.find("Total Fallback Write Errors: 4"));
-    ASSERT_GT(std::string::npos, str.find("Buffer Registrations: 10"));
-    ASSERT_GT(std::string::npos, str.find("File Handle Registrations: 20"));
-    ASSERT_GT(std::string::npos, str.find("Fastpath Rejections: 30"));
-    ASSERT_GT(std::string::npos, str.find("Total Fallback Read Unaligned: 40"));
-    ASSERT_GT(std::string::npos, str.find("Total Fallback Write Unaligned: 50"));
+    StatsClient::generateReportV1(report, &stats);
+    ASSERT_GT(std::string::npos, report.find("Total Fastpath Read Size (B): 2"));
+    ASSERT_GT(std::string::npos, report.find("Total Fastpath Write Size (B): 4"));
+    ASSERT_GT(std::string::npos, report.find("Total Fallback Read Size (B): 6"));
+    ASSERT_GT(std::string::npos, report.find("Total Fallback Write Size (B): 8"));
+    ASSERT_GT(std::string::npos, report.find("Total Fastpath Read Errors: 1"));
+    ASSERT_GT(std::string::npos, report.find("Total Fastpath Write Errors: 2"));
+    ASSERT_GT(std::string::npos, report.find("Total Fallback Read Errors: 3"));
+    ASSERT_GT(std::string::npos, report.find("Total Fallback Write Errors: 4"));
+    ASSERT_GT(std::string::npos, report.find("Buffer Registrations: 10"));
+    ASSERT_GT(std::string::npos, report.find("File Handle Registrations: 20"));
+    ASSERT_GT(std::string::npos, report.find("Fastpath Rejections: 30"));
+    ASSERT_GT(std::string::npos, report.find("Total Fallback Read Unaligned: 40"));
+    ASSERT_GT(std::string::npos, report.find("Total Fallback Write Unaligned: 50"));
 }
 
 TEST_F(HipFileStats, GenerateReportV1TwoGpus)
 {
-    Stats              stats{};
-    std::ostringstream os{};
+    Stats       stats{};
+    std::string report;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)
         ->ioSizeBytes[static_cast<size_t>(IoType::Read)]
         .buckets[0] = 2;
@@ -294,92 +318,116 @@ TEST_F(HipFileStats, GenerateReportV1TwoGpus)
     stats.getPerGpuStats(1, StatsBackend::Fastpath)
         ->errorCount[static_cast<size_t>(IoType::Read)]
         .buckets[0] = 2;
-    StatsClient::generateReportV1(os, &stats);
-    std::string str{os.str()};
-    ASSERT_GT(std::string::npos, str.find("Total Fastpath Read Size (B): 6"));
-    ASSERT_GT(std::string::npos, str.find("Total Fastpath Read Errors: 3"));
+    StatsClient::generateReportV1(report, &stats);
+    ASSERT_GT(std::string::npos, report.find("Total Fastpath Read Size (B): 6"));
+    ASSERT_GT(std::string::npos, report.find("Total Fastpath Read Errors: 3"));
 }
 
 TEST_F(HipFileStats, GenerateReportV1Histograms)
 {
-    Stats              stats{};
-    std::ostringstream os{};
+    Stats       stats{};
+    std::string report;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->inUse = 1;
-    StatsClient::generateReportV1(os, &stats);
-    std::string str{os.str()};
-    ASSERT_GT(std::string::npos, str.find("GPU 0:\nIO Size Histogram\nIO Size (KiB)   "));
-    ASSERT_GT(std::string::npos, str.find("  Fastpath Read Size (B)"));
-    ASSERT_GT(std::string::npos, str.find("  Fallback Write Bandwidth (GiB/s)"));
-    ASSERT_GT(std::string::npos, str.find("\n0-4             "));
-    ASSERT_GT(std::string::npos, str.find("\n4-8             "));
-    ASSERT_GT(std::string::npos, str.find("\n65536-...       "));
+    StatsClient::generateReportV1(report, &stats);
+    ASSERT_GT(std::string::npos, report.find("GPU 0:\nIO Size Histogram\nIO Size (KiB)   "));
+    ASSERT_GT(std::string::npos, report.find("  Fastpath Read Size (B)"));
+    ASSERT_GT(std::string::npos, report.find("  Fallback Write Bandwidth (GiB/s)"));
+    ASSERT_GT(std::string::npos, report.find("\n0-4             "));
+    ASSERT_GT(std::string::npos, report.find("\n4-8             "));
+    ASSERT_GT(std::string::npos, report.find("\n65536-...       "));
 }
 
-namespace {
-// A stream buffer that throws on every write, to make report formatting fail
-struct ThrowingStreambuf : std::streambuf {
-    int_type overflow(int_type /*ch*/) override
-    {
-        throw std::bad_alloc{};
-    }
-};
+TEST_F(HipFileStats, GenerateReportV1FormatsValues)
+{
+    Stats       stats{};
+    std::string report;
+
+    // 1 GiB read in 3 s by 3 IOs
+    PerGpuStatsV1 *fastpath{stats.getPerGpuStats(0, StatsBackend::Fastpath)};
+    fastpath->inUse                                                       = 1;
+    fastpath->ioSizeBytes[static_cast<size_t>(IoType::Read)].buckets[0]   = uint64_t{1} << 30;
+    fastpath->ioTimeUs[static_cast<size_t>(IoType::Read)].buckets[0]      = 3000000;
+    fastpath->ioCount[static_cast<size_t>(IoType::Read)].buckets[0]       = 3;
+    stats.busyByBackendType(StatsBackend::Fastpath, IoType::Read)->busyUs = 3000000;
+
+    // 5 bytes written in 10 s by 3 IOs
+    PerGpuStatsV1 *fallback{stats.getPerGpuStats(0, StatsBackend::Fallback)};
+    fallback->ioSizeBytes[static_cast<size_t>(IoType::Write)].buckets[1] = 5;
+    fallback->ioTimeUs[static_cast<size_t>(IoType::Write)].buckets[1]    = 10000000;
+    fallback->ioCount[static_cast<size_t>(IoType::Write)].buckets[1]     = 3;
+
+    StatsClient::generateReportV1(report, &stats);
+
+    // Bandwidths and latencies have six significant digits
+    EXPECT_NE(std::string::npos, report.find("Average Fastpath Read Bandwidth (GiB/s): 0.333333\n"));
+    EXPECT_NE(std::string::npos, report.find("Average Fastpath Read Latency (us): 1e+06\n"));
+    EXPECT_NE(std::string::npos, report.find("Average Fallback Write Latency (us): 3.33333e+06\n"));
+
+    // The first column is left-aligned in 16 characters, and the others are
+    // right-aligned in 34
+    EXPECT_NE(std::string::npos, report.find("IO Bandwidth Histogram\n"
+                                             "IO Size (KiB)   "
+                                             "   Fastpath Read Bandwidth (GiB/s)"
+                                             "  Fastpath Write Bandwidth (GiB/s)"
+                                             "   Fallback Read Bandwidth (GiB/s)"
+                                             "  Fallback Write Bandwidth (GiB/s)\n"
+                                             "0-4             "
+                                             "                          0.333333"
+                                             "                                 0"
+                                             "                                 0"
+                                             "                                 0\n"
+                                             "4-8             "
+                                             "                                 0"
+                                             "                                 0"
+                                             "                                 0"
+                                             "                       4.65661e-10\n"));
+    EXPECT_NE(std::string::npos, report.find("IO Latency Histogram\n"
+                                             "IO Size (KiB)   "
+                                             "        Fastpath Read Latency (us)"
+                                             "       Fastpath Write Latency (us)"
+                                             "        Fallback Read Latency (us)"
+                                             "       Fallback Write Latency (us)\n"
+                                             "0-4             "
+                                             "                             1e+06"
+                                             "                                 0"
+                                             "                                 0"
+                                             "                                 0\n"
+                                             "4-8             "
+                                             "                                 0"
+                                             "                                 0"
+                                             "                                 0"
+                                             "                       3.33333e+06\n"));
 }
 
 TEST_F(HipFileStats, GenerateReportFromFd)
 {
-    StrictMock<MSys>   msys{};
-    Stats              stats{};
-    std::ostringstream os{};
+    StrictMock<MSys> msys{};
+    Stats            stats{};
+    std::string      report;
     EXPECT_CALL(msys, mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, 7, 0))
         .WillOnce(testing::Return(&stats));
     EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
-    ASSERT_TRUE(StatsClient::generateReportFromFd(os, 7));
-    ASSERT_GT(std::string::npos, os.str().find("AIS-STATS Version: 1"));
+    ASSERT_TRUE(StatsClient::generateReportFromFd(report, 7));
+    ASSERT_GT(std::string::npos, report.find("AIS-STATS Version: 1"));
 }
 
 TEST_F(HipFileStats, GenerateReportFromFdMmapFailure)
 {
-    StrictMock<MSys>   msys{};
-    std::ostringstream os{};
+    StrictMock<MSys> msys{};
+    std::string      report;
     EXPECT_CALL(msys, mmap).WillOnce(testing::Throw(std::system_error{EACCES, std::generic_category()}));
-    ASSERT_THROW(StatsClient::generateReportFromFd(os, 7), std::system_error);
-}
-
-TEST_F(HipFileStats, GenerateReportFromFdUnmapsOnException)
-{
-    StrictMock<MSys>  msys{};
-    Stats             stats{};
-    ThrowingStreambuf buf{};
-    std::ostream      os{&buf};
-    os.exceptions(std::ios::badbit);
-    EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
-    EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
-    ASSERT_THROW(StatsClient::generateReportFromFd(os, 7), std::bad_alloc);
-}
-
-TEST_F(HipFileStats, GenerateReportFromFdStreamFailure)
-{
-    // With the default exception mask, the stream catches the buffer's
-    // exception and sets badbit, so the report must be reported as failed.
-    StrictMock<MSys>  msys{};
-    Stats             stats{};
-    ThrowingStreambuf buf{};
-    std::ostream      os{&buf};
-    EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
-    EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
-    ASSERT_FALSE(StatsClient::generateReportFromFd(os, 7));
-    ASSERT_TRUE(os.bad());
+    ASSERT_THROW(StatsClient::generateReportFromFd(report, 7), std::system_error);
 }
 
 TEST_F(HipFileStats, GenerateReportFromFdLogsMunmapFailure)
 {
-    StrictMock<MSys>   msys{};
-    Stats              stats{};
-    std::ostringstream os{};
+    StrictMock<MSys> msys{};
+    Stats            stats{};
+    std::string      report;
     EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Throw(std::system_error{EINVAL, std::generic_category()}));
     EXPECT_CALL(msys, syslog(LOG_ERR, testing::_));
-    ASSERT_TRUE(StatsClient::generateReportFromFd(os, 7));
+    ASSERT_TRUE(StatsClient::generateReportFromFd(report, 7));
 }
 
 namespace {
@@ -617,8 +665,8 @@ TEST_F(HipFileStats, BusyTimeConcurrentBalanced)
 // time, not the summed per-IO latency.
 TEST_F(HipFileStats, GenerateReportBandwidthUsesBusyTime)
 {
-    Stats              stats{};
-    std::ostringstream os{};
+    Stats       stats{};
+    std::string report;
     // 1 GiB over 1 s of busy time -> 1 GiB/s. A large summed latency would give a
     // very different number if it were (wrongly) used as the denominator.
     stats.getPerGpuStats(0, StatsBackend::Fastpath)
@@ -628,8 +676,8 @@ TEST_F(HipFileStats, GenerateReportBandwidthUsesBusyTime)
         500000;
     stats.busyByBackendType(StatsBackend::Fastpath, IoType::Read)->busyUs = 1000000;
 
-    StatsClient::generateReportV1(os, &stats);
-    EXPECT_NE(std::string::npos, os.str().find("Average Fastpath Read Bandwidth (GiB/s): 1\n"));
+    StatsClient::generateReportV1(report, &stats);
+    EXPECT_NE(std::string::npos, report.find("Average Fastpath Read Bandwidth (GiB/s): 1\n"));
 }
 
 struct HipFileStatsHistogram : public HipFileUnopened {};

@@ -4,6 +4,21 @@ rocjitsu behavior is configured declaratively in JSON. Simulator configs
 specify the component hierarchy, link connectivity, and simulation parameters;
 DBT guest configs select the guest and host targets and execution backend.
 
+## Config version
+
+Every simulator and DBT guest JSON config must include a top-level integer
+`config_version`. This also applies to a separate simulator file referenced by
+`dbt_guest.simulator_config`.
+
+The value must match the config version reported by the rocjitsu build you run.
+Check it with `rocjitsu --version` or read `config_version` from
+`rocjitsu backends --json`. The current config version is `1`.
+
+The version identifies the JSON format and its defaults independently of the
+rocjitsu build number. Increment it when removing a setting or changing its
+meaning or default. To update an unversioned file, review its settings and
+defaults against the current presets before adding the version.
+
 ## Simulator configs
 
 Pre-built simulator configs are in `configs/`:
@@ -30,7 +45,9 @@ Pre-built simulator configs are in `configs/`:
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 
-Existing HIP test builds can retain the old paths in `CMakeCache.txt`. When reconfiguring, pass `-U RJ_HIP_TEST_CONFIG` if that entry points to the retired single-GPU config, and `-U RJ_HIP_TEST_2GPU_CONFIG` if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.
+Existing HIP test builds can retain the retired single-GPU path in `CMakeCache.txt`.
+Reconfigure with `-U RJ_HIP_TEST_CONFIG` to restore the MI350X default if that
+entry points to a retired file.
 
 `system.coherence_domains` describes GPU membership for inventory and
 validation. Changing that grouping does not grant peer-memory access or change
@@ -83,6 +100,7 @@ The remaining sections describe simulator topology configs.
 
 ```json
 {
+  "config_version": 1,
   "max_ticks": 100000,
   "cpu_dispatch_threads": 1,
   "exec_mode": "functional",
@@ -160,6 +178,20 @@ minimum of one; the target table sets the preferred allocation ceiling. A
 positive `cpu_thread_budget` overrides the budget. A config without a table
 uses serial defaults for unspecified knobs. Clocked mode uses only engines,
 capped automatically at 32, by affinity/budget and by XCD count.
+
+The VFIO-user server (`--vfio-socket`) keeps every local GPU in one engine
+partition, so it runs one engine thread whatever `num_threads` resolves to. A
+server presenting one function applies the resolved `cpu_dispatch_threads` to
+its GPU, lowered to the compute-unit count of its widest command processor: the
+one engine partition runs one command processor's batch at a time, so a wider
+pool would hold workers no batch could reach. The width can therefore be below
+what launch mode or the thread budget table shows for the same config. A server presenting several functions leaves
+every GPU at serial dispatch whatever the config resolves to, and logs a
+warning when the config sets a width above one. Functions served as a group
+copy guest memory through the serialized transport rather than through mapped
+windows. Dispatch workers have been measured only behind a single function,
+where they made memory-bound kernels several times slower for as long as memory
+access was serialized.
 
 Explicit engine, dispatch and helper values take precedence and may exceed the
 automatic ceiling. Engines are clamped to aggregate XCD count. Each SoC's pool
@@ -280,6 +312,8 @@ Increasing the budget alone retains these serial defaults.
 
 Set `cpu_dispatch_threads: 0` to opt into the parallel granules below, or set a
 positive dispatch width explicitly. The engine stays at one unless overridden.
+A VFIO-user server presenting these GPUs as several functions does not apply
+either choice and dispatches serially.
 
 | Budget | MI355X, 2 GPUs E/D | Retained threads | MI455X, 4 GPUs E/D | Retained threads |
 |---:|---:|---:|---:|---:|
@@ -388,43 +422,87 @@ and VOP3 floating-point comparisons.
 
 ```json
 "arithmetic": {
-  "semantics": "compatibility"
+  "semantics": "loose"
 }
 ```
 
 | `semantics` | rj-arith mode | Loose fallback | FP status reporting |
 |---|---:|---|---|
-| `loose` | 0 | Loose arithmetic | No |
-| `bit_exact_empirical_allow_loose` | 1 | Allowed | No |
-| `bit_exact_empirical_no_fp_status` | 2 | Forbidden | No |
-| `bit_exact_empirical` | 3 | Forbidden | Required |
-| `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
+| `loose` (default) | 0 | Loose arithmetic | No |
+| `bit_exact_best_effort` | 1 | Allowed | No |
+| `bit_exact_strict` | 2 | Forbidden | No |
+| `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
-Modes 4–6 are reserved and unavailable. Strict requests fail through the
+Modes 4–7 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.
 
+For one invocation, both launchers provide the shorthand `--bit-exact`:
+
+```sh
+rocjitsu --config gpu.json --bit-exact -- ./program
+mirage run --profile mi350x --bit-exact -- python3 program.py
+```
+
+This boolean flag selects `bit_exact_best_effort`, overriding the JSON/profile
+policy on every CU and GPU without changing the source file. It prefers exact
+arithmetic where supported by rj-arith, with approximate fallback otherwise; it
+neither guarantees exactness nor requests FP status. Omission (or
+`--bit-exact=false`) leaves the configured policy unchanged. Use the JSON setting
+for the complete expert choice, including strict modes.
+
+The flag composes with `--cpu-thread-budget` and `--wait-checking`. Mirage also
+accepts the persistent profile option `arithmetic_semantics`; `--bit-exact` takes
+precedence over that option and `-o arithmetic_semantics=MODE` when enabled.
+The native launcher rejects it with `--attach`: select the policy when starting
+the daemon. Both launchers reject an explicit CPU policy override with hardware
+DBT execution, which does not execute CPU arithmetic, or an enabled DBT guest
+using an external `dbt_guest.simulator_config`, which requires configuring
+`arithmetic.semantics` in the host simulator's file instead. When DBT uses the CPU simulator, strict
+mode checks the translated instructions that execute on the simulated host.
+For example, one gfx950 BF16 16×16×32 MFMA can lower to two gfx942 16×16×16
+MFMAs. Strict support for those two instructions does not establish exactness
+for the original gfx950 operation.
+
+Loose permits numerical differences, including NaN handling and intermediate
+rounding, and skips FP status reporting. For instructions handled by rj-arith,
+strict modes reject unsupported requests rather than silently weakening their
+contract; FP status is required only for instructions to which it applies.
+For example, on RDNA4 with INVALID enabled in `TRAP_CTRL`, multiplying
+infinity by zero with `s_mul_f32` in mode 3 writes NaN, sets the INVALID flag
+and enters the ALU exception handler once. Modes 0–2 write the same NaN without
+raising the exception. Delivery also requires `STATUS.TRAP_EN`: on a queue with
+no guest trap handler or runtime trap route, mode 3 still writes NaN and sets
+INVALID, but the debugger does not stop.
+
+The shared rocjitsu library logs the effective arithmetic policies once per VM
+initialization at info level. This includes per-CU policies, checkpoint restores
+and all GPUs. The log defaults to warn, so no arithmetic message is printed in
+normal launches; use `RJ_LOG=info` to see it. Neither launcher prints its own
+arithmetic-semantics message.
+
 A supplied top-level object overrides every CU's policy; an omitted `semantics`
-field uses mode 7. Without that object, CU topology `config` entries may set
+field uses mode 0. Without that object, CU topology `config` entries may set
 `arithmetic_semantics` individually. Unknown semantics names and per-CU keys starting with `arithmetic_` other than
 `arithmetic_semantics` are rejected, including invalid per-CU policies hidden by a top-level
 override. Unknown fields within `arithmetic` are rejected; `semantics` is its
 only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7; existing configurations need no migration.
+an arithmetic policy use mode 0.
+
+**Upgrading older checkpoints.** When `compatibility` was the default, saving
+a VM with no explicit arithmetic setting recorded `compatibility` in the CU
+template and state. Restoring that checkpoint now returns
+`ROCJITSU_STATUS_INVALID_FILE`, even for an idle VM. Resume it with a build
+that supports its saved policy. Checkpoints saved with explicit `loose`
+remain supported.
+
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 
 Modes 0–3 are totally ordered: larger values impose stricter requirements.
-Temporary compatibility mode 7 is excluded from that ordering. Handlers forward
-it unchanged to rj-arith, whose entry points choose the mode closest to old rocjitsu
-behavior. Exact arithmetic with/without reporting becomes mode 3/2; loose becomes
-mode 0. Old loose arithmetic with reporting also becomes mode 0, so it remains
-executable but may lose FP status. This mode exists only for the rj-arith transition.
-See [rj-arith's design](arith-design.md#compatibility-mode)
-for the instruction-dependent policy and remaining gaps.
 For migrated instructions with architectural FP status, mode 3 requires faithful reporting.
 Modes 0–2 leave FP status untouched; ordinary results such as comparison masks,
 SCC, EXEC and explicit register writes remain required in every mode. Matrix
@@ -444,16 +522,29 @@ FTZ/DAZ disabled, and exceptions masked. rj-arith never explicitly changes host 
 controls. In local mode, the executable must satisfy this precondition too: linking with
 `-ffast-math` can enable FTZ/DAZ before emulation starts. Arithmetic may set host sticky
 exception flags. Nondefault host controls are outside the contract in every semantics
-mode. `RJ_FORCE_SCALAR`
-selects rj-arith's baseline CPU path; the test override also applies to existing CUs.
-It does not change semantics.
+mode.
 
 Scalar F16/F32 add, subtract, multiply, FMAC and the rounding conversions follow the
 MODE rounding field of their destination format (MODE[1:0] for FP32, MODE[3:2] for FP16).
 For example, under guest rounding toward +infinity `S_CVT_F32_I32 0x01000001` produces
-`0x4b800001`, as on gfx1201, both in decoded RDNA4 Compatibility, which also records FP
-causes, and through the rj-arith entry points in the configured semantics.
+`0x4b800001`, as on gfx1201, with strict numerical semantics.
 
+
+### Host CPU level
+
+Omit `host_cpu_level` to detect the host CPU and operating system capabilities.
+An explicit top-level setting selects the named CPU level for both rj-array and
+rj-arith in this simulation. Supported names are `scalar`, `x86-64-v3`,
+`x86-64-v4`, and `x86-64-zen4`. A name bypasses detection: select a level
+the host supports. Guest arithmetic semantics are independent.
+
+When `dbt_guest.simulator_config` references a separate JSON file, the guest
+configuration sets the host CPU level for translation and the referenced file
+sets it for VM execution. Set `host_cpu_level` in both files to pin both stages.
+
+Checkpoint restore detects the CPU level on the restoring host. A checkpoint
+from a `scalar` simulation can therefore use SIMD when replayed on the same
+machine. `rj_vm_restore_checkpoint()` offers no CPU-level override.
 
 ### Memory wait diagnostics
 
@@ -541,12 +632,9 @@ describe a physical tray, switch, bandwidth, timing, or peer-memory
 coherence. KFD peer discovery stays off until the routed data and coherence
 paths qualify separately.
 
-When the selected ROCm compiler parses `gfx1250`, its HIP runtime advertises
-that target, and its RCCL library exists, the build also produces
-`tests/hip_rccl_gfx1250_test`. This is a compilation gate for the numerically
-checked CDNA5 rank workload; its runtime payload and data checks need separate
-qualification. The registered daemon RCCL CTests still use the `gfx950`
-binary and configuration.
+The corpus builds `hip_rccl_gfx1250_test` for the CDNA5 workload and
+`hip_rccl_gfx950_test` for its two-GPU daemon cases. See the
+[system CTS build and run instructions](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
 
 ## GWS wait budget
 

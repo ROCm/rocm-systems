@@ -1329,13 +1329,14 @@ NCCL_IB_QPS_PER_CONNECTION
 (since 2.10)
 
 Number of IB queue pairs to use for each connection between two ranks. This can be useful on multi-level fabrics which need multiple queue pairs to have good routing entropy.
+The network bandwidth diagnostics check runs ``ib_write_bw`` with as many queue pairs as the selected transport uses.
 See ``NCCL_IB_SPLIT_DATA_ON_QPS`` for different ways to split data on multiple QPs, as it can affect performance.
 NetworkDirect reuses this variable as the QP count per physical adapter in a connection.
 
 Values accepted
 ^^^^^^^^^^^^^^^
-Number between 1 and 128, default is 1. With the ``IB`` network transport, GIN connections (the proxy bootstrap ring and the per-context proxy links) use one queue pair per device and do not follow this variable. Collective and point-to-point IB connections do.
-Since 2.32u1, invalid values fall back to the default value of 1.
+Number between 1 and 128, default is 1, or 2 with the ``IB-CAST`` network transport. With the ``IB`` network transport, GIN connections (the proxy bootstrap ring and the per-context proxy links) use one queue pair per device and do not follow this variable. Collective and point-to-point IB connections do.
+Since 2.32u1, with the ``IB`` network transport, invalid values fall back to the default value of 1.
 
 NCCL_IB_SPLIT_DATA_ON_QPS
 -------------------------
@@ -1834,6 +1835,12 @@ Register one DMA-BUF memory region per physical segment. When this is off, a buf
 Per-segment NET and RMA/GIN registration also needs ``NCCL_DMABUF_ENABLE`` and a plugin that registers per segment. Without them, NET stages a multi-segment buffer through the internal buffers and RMA/GIN registration skips it.
 
 NET registration counts segments over the whole registered buffer. With this variable set to 0, a collective on any part of a buffer whose registration spans several segments skips NET registration and stages through the internal buffers.
+
+On HIP builds, setting it to 1 also replaces the internal IB network plugin and its RMA backend with ``IB-MSEG``, a separate copy of the IB transport. A request for ``IB`` (``NCCL_NET=IB`` or the communicator ``netName``) is then served by ``IB-MSEG``. ``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` and AINIC autodetection keep the IB-CAST network plugin, unless ``NCCL_NET_PLUGIN`` names an external plugin, in which case IB-CAST is not registered and ``IB-MSEG`` takes the internal slot. An external plugin that loads, whether named by ``NCCL_NET_PLUGIN`` or the default ``librccl-net.so``, is still tried before the internal slot, so ``IB-MSEG`` is then only the fallback. When IB-CAST is the internal plugin, RCCL logs a warning that ``IB-MSEG`` is not used; this variable then only affects registration in the other transports. Set ``NCCL_NET=IB`` to use ``IB-MSEG`` on AINIC. ``IB-MSEG`` reads the same ``NCCL_IB_*`` and ``RCCL_IB_*`` variables as IB. ``IB-MSEG`` uses GPU Direct RDMA through a loaded peer memory client only when a registration probe on the first NIC succeeds; ``RCCL_FORCE_ENABLE_GDRDMA=1`` skips the probe. The RMA backend follows the network plugin: whenever the internal network plugin is IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC autodetection), IB-CAST's own RMA backend leads; otherwise this variable puts the ``IB-MSEG`` RMA backend in the IB slot. ``NCCL_NET=IB-MSEG`` also selects ``IB-MSEG`` without turning on multi-segment registration; it is a temporary developer selector and will be removed without an alias once the code moves back into the IB plugin, so jobs should use ``NCCL_MULTI_SEGMENT_REGISTER``. ``RCCL_IB_GDR_FLUSH_FLAG`` works on ``IB-MSEG`` as it does on IB. While ``IB-MSEG`` is selected, RAS diagnostics report link speed from the device properties, not the live speed, and the active network bandwidth diagnostic does not run; it reports that the selected network plugin does not support IB.
+
+On ``IB-MSEG`` with this variable set to 1 and ``NCCL_DMABUF_ENABLE`` on, a NET send or receive buffer may span up to ``RCCL_IB_REG_SEG_DEFAULT`` physical segments (a build-time limit), each with its own memory region, as long as one memory region per segment still fits under the device's ``max_mr``. A larger buffer stages through the internal buffers. Both ends of a connection decide independently whether it carries multi-segment layouts, from this variable, ``NCCL_DMABUF_ENABLE`` and ``NCCL_IB_RESILIENCY_PORT_FAILOVER``, so these must match on every rank; on a mismatch the accepting rank fails with ``ncclInvalidUsage`` and its peer sees the connection close. The NET connections that GIN opens and port-failover connections keep the single-segment path, so a multi-segment receive buffer on them stages. Each ``IB-MSEG`` connection then replaces the 128 KiB CTS FIFO on each side with a 512 KiB slot array (about 384 KiB more per side), and its send side adds about 11 KiB of segmented-send state.
+
+GIN and RMA windows register per segment the same way when the GIN proxy runs over the ``IB-MSEG`` RMA backend, under the same limits: up to 1,024 segments, each with its own memory region within the device's ``max_mr``. Every rank needs the same segment count, and ranks times segments must stay within 1,048,576; otherwise a device-memory window is left unregistered with GIN, and a GIN-only window or one with a host segment fails with ``ncclInvalidUsage`` on every rank. Windows with a host segment also need ``NCCL_SYM_REUSE_SYSMEM_HANDLES=1``. With multi-segment RMA on, the GIN proxy caps ``NCCL_GIN_PROXY_QUEUE_SIZE`` and the RMA proxy caps its requests in flight per peer at 32, each with an INFO line. RMA send queues keep the base depth of 512 work requests: a transfer posts in rounds of up to 15 data work requests plus the signal, so every in-flight request can have a full round posted.
 
 Value accepted
 ^^^^^^^^^^^^^^

@@ -13,162 +13,194 @@
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathTruncF32W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_trunc_f32_w32, 0);
+  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_trunc_f32_w32, 0, false, 0, true,
+                                                       /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathCeilF32W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_ceil_f32_w32, 1);
+  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_ceil_f32_w32, 1, false, 0, true,
+                                                       /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathRndneF32W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_rndne_f32_w32, 2);
+  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_rndne_f32_w32, 2, false, 0, true,
+                                                       /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFloorF32W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_floor_f32_w32, 3);
+  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_floor_f32_w32, 3, false, 0, true,
+                                                       /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathTruncF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_trunc_f32_w32_gfx12, 0);
+  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_trunc_f32_w32_gfx12, 0, false, 0,
+                                                      true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathCeilF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_ceil_f32_w32_gfx12, 1);
+  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_ceil_f32_w32_gfx12, 1, false, 0,
+                                                      true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathRndneF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_rndne_f32_w32_gfx12, 2);
+  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_rndne_f32_w32_gfx12, 2, false, 0,
+                                                      true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFloorF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_floor_f32_w32_gfx12, 3);
+  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_floor_f32_w32_gfx12, 3, false, 0,
+                                                      true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathTruncF32W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_trunc_f32_w64, 0);
+  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_trunc_f32_w64, 0, false, 0, true,
+                                                       /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathCeilF32W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_ceil_f32_w64, 1);
+  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_ceil_f32_w64, 1, false, 0, true,
+                                                       /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathRndneF32W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_rndne_f32_w64, 2);
+  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_rndne_f32_w64, 2, false, 0, true,
+                                                       /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFloorF32W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_floor_f32_w64, 3);
+  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_floor_f32_w64, 3, false, 0, true,
+                                                       /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathTruncF32W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_trunc_f32_w64_gfx12, 0);
+  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_trunc_f32_w64_gfx12, 0, false, 0,
+                                                      true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathCeilF32W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_ceil_f32_w64_gfx12, 1);
+  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_ceil_f32_w64_gfx12, 1, false, 0,
+                                                      true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathRndneF32W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_rndne_f32_w64_gfx12, 2);
+  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_rndne_f32_w64_gfx12, 2, false, 0,
+                                                      true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFloorF32W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_floor_f32_w64_gfx12, 3);
+  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_floor_f32_w64_gfx12, 3, false, 0,
+                                                      true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathTruncF16W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_trunc_f16_w32, 0);
+  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_trunc_f16_w32, 0, false, 0, true,
+                                                      /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathCeilF16W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_ceil_f16_w32, 1);
+  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_ceil_f16_w32, 1, false, 0, true,
+                                                      /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathRndneF16W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_rndne_f16_w32, 2);
+  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_rndne_f16_w32, 2, false, 0, true,
+                                                      /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFloorF16W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_floor_f16_w32, 3);
+  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_floor_f16_w32, 3, false, 0, true,
+                                                      /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathTruncF16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_trunc_f16_w32_gfx12, 0);
+  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_trunc_f16_w32_gfx12, 0, false, 0,
+                                                     true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathCeilF16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_ceil_f16_w32_gfx12, 1);
+  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_ceil_f16_w32_gfx12, 1, false, 0,
+                                                     true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathRndneF16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_rndne_f16_w32_gfx12, 2);
+  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_rndne_f16_w32_gfx12, 2, false, 0,
+                                                     true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFloorF16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_floor_f16_w32_gfx12, 3);
+  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_floor_f16_w32_gfx12, 3, false, 0,
+                                                     true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathTruncF16W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_trunc_f16_w64, 0);
+  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_trunc_f16_w64, 0, false, 0, true,
+                                                      /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathCeilF16W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_ceil_f16_w64, 1);
+  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_ceil_f16_w64, 1, false, 0, true,
+                                                      /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathRndneF16W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_rndne_f16_w64, 2);
+  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_rndne_f16_w64, 2, false, 0, true,
+                                                      /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFloorF16W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_floor_f16_w64, 3);
+  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_floor_f16_w64, 3, false, 0, true,
+                                                      /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathTruncF16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_trunc_f16_w64_gfx12, 0);
+  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_trunc_f16_w64_gfx12, 0, false, 0,
+                                                     true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathCeilF16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_ceil_f16_w64_gfx12, 1);
+  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_ceil_f16_w64_gfx12, 1, false, 0,
+                                                     true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathRndneF16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_rndne_f16_w64_gfx12, 2);
+  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_rndne_f16_w64_gfx12, 2, false, 0,
+                                                     true, /*integral_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFloorF16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_floor_f16_w64_gfx12, 3);
+  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_floor_f16_w64_gfx12, 3, false, 0,
+                                                     true, /*integral_status=*/true);
 }
 
 // Captured TRANS overflow ignores ROUND; integral OMOD still honors it.
@@ -179,9 +211,8 @@ TEST(MathOutputControls, OverflowAndSignalingNan) {
     const uint32_t *source[] = {a};
     uint32_t *destination[] = {d};
     uint32_t status = 0;
-    const auto exact = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
-    for (auto semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    const auto exact = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    for (auto semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (auto call : {rj_arith_v_rcp_f16_w32_gfx12, rj_arith_v_exp_f16_w32_gfx12}) {
         a[0] = call == rj_arith_v_rcp_f16_w32_gfx12 ? 0x0400 : 0x4b80; // EXP(15).
         ASSERT_EQ(call(cpu | semantics | RJ_ARITH_FP_ROUND_ZERO, 1, RJ_ARITH_ALU_OMOD_4,
@@ -195,11 +226,12 @@ TEST(MathOutputControls, OverflowAndSignalingNan) {
                                            destination, source, &status),
               0);
     EXPECT_EQ(d[0], 0x7f800000U);
-    for (auto semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       a[0] = 0x7f7fffff;
-      ASSERT_EQ(rj_arith_v_trunc_f32_w32_gfx12(cpu | semantics | RJ_ARITH_FP_ROUND_ZERO, 1,
-                                               RJ_ARITH_ALU_OMOD_2, destination, source, &status),
-                0);
+      ASSERT_EQ(
+          rj_arith_v_trunc_f32_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_ROUND_ZERO, 1,
+                                         RJ_ARITH_ALU_OMOD_2, destination, source, &status),
+          0);
       EXPECT_EQ(d[0], 0x7f7fffffU);
     }
     for (auto call :
@@ -264,24 +296,28 @@ TEST(MathOutputControls, DoubleReciprocalOverflow) {
 // Captured sine gates/scaling differ from cosine when denormals are preserved.
 TEST(MathOutputControls, TrigDenormalScaling) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (auto semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       uint32_t input[32]{}, result[32]{};
       const uint32_t *a[] = {input};
       uint32_t *d[] = {result};
       input[0] = 0x3e800000; // 0.25 turns.
-      ASSERT_EQ(rj_arith_v_sin_f32_w32(cpu | semantics, 1, RJ_ARITH_ALU_OMOD_2, d, a, nullptr), 0);
+      ASSERT_EQ(rj_arith_v_sin_f32_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1, RJ_ARITH_ALU_OMOD_2, d, a,
+                                       nullptr),
+                0);
       EXPECT_EQ(result[0], 0x3f800000U);
-      ASSERT_EQ(rj_arith_v_sin_f32_w32(cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1,
-                                       RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
+      ASSERT_EQ(rj_arith_v_sin_f32_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE |
+                                           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                       1, RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
                 0);
       EXPECT_EQ(result[0], 0x40000000U);
       for (uint32_t bits : {0x00100000U, 0x80100000U}) {
         input[0] = bits;
-        ASSERT_EQ(
-            rj_arith_v_sin_f32_w32_gfx12(cpu | semantics, 1, RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
-            0);
+        ASSERT_EQ(rj_arith_v_sin_f32_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1,
+                                               RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
+                  0);
         EXPECT_EQ(result[0], 0U);
-        ASSERT_EQ(rj_arith_v_cos_f32_w32(cpu | semantics, 1, RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
+        ASSERT_EQ(rj_arith_v_cos_f32_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1, RJ_ARITH_ALU_OMOD_2, d,
+                                         a, nullptr),
                   0);
         EXPECT_EQ(result[0], 0x40000000U);
       }
@@ -404,8 +440,8 @@ TEST(MathIntegralF32Legacy, Arithmetic) {
           const int error =
               lanes == 32 ? wave32[op](cpu | semantics, uint32_t(exec_mask), 0, &d, &a, &status)
                           : wave64[op](cpu | semantics, exec_mask, 0, &d, &a, &status);
-          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
           ASSERT_EQ(error, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x100U);
           for (int lane = 0; lane < lanes; ++lane) {
@@ -426,8 +462,7 @@ TEST(MathIntegralF32Legacy, Arithmetic) {
 
 TEST(MathRoundF32, DirectedOmodOverflow) {
   using namespace rocjitsu::arith::test;
-  for (uint64_t semantics :
-       {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
     for (auto call : {rj_arith_v_trunc_f32_w32_gfx12, rj_arith_v_ceil_f32_w32_gfx12,
                       rj_arith_v_rndne_f32_w32_gfx12, rj_arith_v_floor_f32_w32_gfx12}) {
       for (uint64_t cpu : supported_cpu_levels()) {

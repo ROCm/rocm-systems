@@ -1,80 +1,12 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// gfx1150 dual wrappers retain ordinary arithmetic and their inherited DX9 output stage.
-#include "dual/helpers.h"
+// Check output flushing, masked writes and overlap for gfx1150 dual DX9 multiplication.
+#include "common/cpu.h"
+#include "common/registers.h"
 #include "rj_arith/detail/rj_arith_dual.h"
-#include "rj_arith/detail/rj_arith_fp.h"
 
-// Ordinary gfx1150 arithmetic already validates the numerical/status model.
-TEST(DualGfx1150, Add) {
-  rocjitsu::arith::test::check_dual(rj_arith_v_dual_add_f32_w32_gfx1150,
-                                    rj_arith_v_add_f32_w32_gfx1150, 0x40000000U, 0x40400000U,
-                                    0x40800000U, 0x40a00000U);
-}
-
-// Ordinary gfx1150 arithmetic already validates the numerical/status model.
-TEST(DualGfx1150, Sub) {
-  rocjitsu::arith::test::check_dual(rj_arith_v_dual_sub_f32_w32_gfx1150,
-                                    rj_arith_v_sub_f32_w32_gfx1150, 0x40000000U, 0x40400000U,
-                                    0x40800000U, 0xbf800000U);
-}
-
-// Ordinary gfx1150 arithmetic already validates the numerical/status model.
-TEST(DualGfx1150, Subrev) {
-  rocjitsu::arith::test::check_dual(rj_arith_v_dual_subrev_f32_w32_gfx1150,
-                                    rj_arith_v_subrev_f32_w32_gfx1150, 0x40000000U, 0x40400000U,
-                                    0x40800000U, 0x3f800000U);
-}
-
-// Ordinary gfx1150 arithmetic already validates the numerical/status model.
-TEST(DualGfx1150, Mul) {
-  rocjitsu::arith::test::check_dual(rj_arith_v_dual_mul_f32_w32_gfx1150,
-                                    rj_arith_v_mul_f32_w32_gfx1150, 0x40000000U, 0x40400000U,
-                                    0x40800000U, 0x40c00000U);
-}
-
-// Exercise accumulator/literal positions without duplicating the FMA reference.
-TEST(DualGfx1150, Fmac) {
-  rocjitsu::arith::test::check_dual(
-      [](auto f, auto e, auto m, auto d, auto a, auto b, auto s) {
-        return rj_arith_v_dual_fmac_f32_w32_gfx1150(f, e, m, d, a, b, s);
-      },
-      [](auto f, auto e, auto m, auto d, auto a, auto b, auto s) {
-        return rj_arith_v_fma_f32_w32_gfx1150(f, e, m, d, a, b, d, s);
-      },
-      0x40000000U, 0x40400000U, 0x40800000U, 0x41200000U);
-}
-
-// Exercise accumulator/literal positions without duplicating the FMA reference.
-TEST(DualGfx1150, Fmaak) {
-  rocjitsu::arith::test::check_dual(
-      [](auto f, auto e, auto m, auto d, auto a, auto b, auto s) {
-        return rj_arith_v_dual_fmaak_f32_w32_gfx1150(f, e, m, d, a, b, 0x40800000U, s);
-      },
-      [](auto f, auto e, auto m, auto d, auto a, auto b, auto s) {
-        uint32_t values[32];
-        std::fill_n(values, 32, 0x40800000U);
-        const uint32_t *literal = values;
-        return rj_arith_v_fma_f32_w32_gfx1150(f, e, m, d, a, b, &literal, s);
-      },
-      0x40000000U, 0x40400000U, 0x40800000U, 0x41200000U);
-}
-
-// Exercise accumulator/literal positions without duplicating the FMA reference.
-TEST(DualGfx1150, Fmamk) {
-  rocjitsu::arith::test::check_dual(
-      [](auto f, auto e, auto m, auto d, auto a, auto b, auto s) {
-        return rj_arith_v_dual_fmamk_f32_w32_gfx1150(f, e, m, d, a, 0x40800000U, b, s);
-      },
-      [](auto f, auto e, auto m, auto d, auto a, auto b, auto s) {
-        uint32_t values[32];
-        std::fill_n(values, 32, 0x40800000U);
-        const uint32_t *literal = values;
-        return rj_arith_v_fma_f32_w32_gfx1150(f, e, m, d, a, &literal, b, s);
-      },
-      0x40000000U, 0x40400000U, 0x40800000U, 0x41300000U);
-}
+#include <gtest/gtest.h>
 
 // Legacy native multiplication flushes after rounding, so a rounded minimum normal survives.
 TEST(DualGfx1150, Dx9PostRoundFlushing) {
@@ -87,8 +19,8 @@ TEST(DualGfx1150, Dx9PostRoundFlushing) {
       {0x80000000, 0x7f800123, {0, 0, 0, 0}},
       {0x7f800123, 0x3f800000, {0x7fc00123, 0x7fc00123, 0x7fc00123, 0x7fc00123}},
   };
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     uint32_t status = 0x100;
     EXPECT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(semantics, 0, 0, nullptr, nullptr,
                                                            nullptr, &status),
@@ -108,7 +40,7 @@ TEST(DualGfx1150, Dx9PostRoundFlushing) {
             auto before = input;
             uint32_t status = 0x100;
             ASSERT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
-                          cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+                          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                               RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                           exec_mask, 0, input.v + aliasing_offset, input.v, input.v + 1, &status),
                       RJ_ARITH_SUCCESS);

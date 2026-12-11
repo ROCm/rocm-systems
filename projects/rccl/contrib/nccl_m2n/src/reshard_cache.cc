@@ -396,6 +396,15 @@ void stagingBufferPoolSetCompletionEventForTest(cudaEvent_t event) {
   gStagingPool[0].allocated = true;
   gStagingPoolCount = 1;
 }
+
+void stagingBufferPoolAddPlaceholderForTest(int cudaDev) {
+  StagingBufferPoolEntry& e = gStagingPool[gStagingPoolCount];
+  e = {};
+  e.comm = reinterpret_cast<ncclComm_t>(static_cast<uintptr_t>(gStagingPoolCount + 1));
+  e.cudaDev = cudaDev;
+  e.allocated = true;
+  gStagingPoolCount++;
+}
 #endif
 
 static StagingBufferPoolEntry* findStagingPoolEntry(ncclComm_t comm, uint64_t poolKey) {
@@ -412,6 +421,9 @@ ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStre
                                      StagingBufferState** outState) {
   NCCL_M2N_CHECK_ARG(outState != nullptr, -1, "ensureStagingBufferPool called with null outState");
   *outState = nullptr;
+  NCCL_M2N_CHECK_ARG(activeChannels <= capacityChannels, -1,
+                     "Staging buffer pool capacity %d is smaller than active channel count %d", capacityChannels,
+                     activeChannels);
 
   StagingBufferPoolEntry* entry = findStagingPoolEntry(comm, poolKey);
   if (entry != nullptr) {
@@ -436,9 +448,18 @@ ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStre
     *outState = entry->state;
     return ncclSuccess;
   }
+  int cudaDev = -1;
+  NCCL_M2N_CHECK(ncclCommCuDevice(comm, &cudaDev));
+  int devEntries = 0;
+  for (int i = 0; i < gStagingPoolCount; i++) devEntries += gStagingPool[i].cudaDev == cudaDev;
+  if (devEntries >= MAX_STAGING_BUFFER_ENTRIES_PER_GPU) {
+    NCCL_M2N_FAIL(ncclSystemError, -1,
+                  "Staging buffer pool full for GPU %d (%d entries); increase MAX_STAGING_BUFFER_ENTRIES_PER_GPU",
+                  cudaDev, MAX_STAGING_BUFFER_ENTRIES_PER_GPU);
+  }
   if (gStagingPoolCount >= MAX_STAGING_BUFFER_ENTRIES) {
     NCCL_M2N_FAIL(ncclSystemError, -1,
-                  "Staging buffer pool full (%d entries); increase MAX_STAGING_BUFFER_ENTRIES",
+                  "Staging buffer pool full (%d entries across GPUs); increase MAX_STAGING_BUFFER_GPUS",
                   MAX_STAGING_BUFFER_ENTRIES);
   }
 
@@ -468,6 +489,7 @@ ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStre
   e.comm = comm;
   e.poolKey = poolKey;
   e.capacityChannels = capacityChannels;
+  e.cudaDev = cudaDev;
   e.event = event;
   e.state = state.release();
   e.reserved = true;

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/consan/contract.h"
 #include "rocjitsu/code/consan/image/facts.h"
 #include "rocjitsu/code/consan/target.h"
@@ -14,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu::consan {
@@ -27,14 +29,19 @@ enum class InputErrorCode {
   UnsupportedSynchronization,
   UnsupportedInstruction,
   UnsupportedFlow,
+  UnsupportedControlTransferRange,
   DecodeFailure,
   ResourceLimit,
 };
+
+/// @brief Provenance for the narrow recovery of an already-qualified lowering failure.
+enum class InputErrorRecovery { None, NativeCallableCapability };
 
 struct InputError {
   InputErrorCode code = InputErrorCode::None;
   std::optional<uint64_t> text_offset;
   std::string message;
+  InputErrorRecovery recovery = InputErrorRecovery::None;
 };
 
 struct InputLimits {
@@ -79,6 +86,7 @@ struct InputProgram {
   };
   std::vector<TerminalExit> terminal_exits;
   std::vector<NativeLdsAccess> accesses;
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
   CellSelection cell_selection{};
@@ -90,9 +98,45 @@ struct InputProgram {
   bool has_local_helper = false;
 };
 
+/// @brief Own the source and image-wide checks shared by entry analysis.
+class InputImage {
+public:
+  [[nodiscard]] static FailureOr<InputImage> parse(std::span<const uint8_t> image,
+                                                   const TargetProfile &target, InputError &error,
+                                                   const InputLimits &limits);
+
+  [[nodiscard]] FailureOr<std::optional<NoProbesNeededProof>>
+  inspect_no_lds_memory(EntryKey entry, InputError &error) const;
+
+  /// @brief Check whether the entry can be instrumented without copying source bytes.
+  [[nodiscard]] Result qualify_entry(std::string_view entry, InputError &error,
+                                     FlatPolicy flat_policy, ScopeKind scope) const;
+
+  [[nodiscard]] FailureOr<InputProgram>
+  build_entry_program(std::string_view entry, InputError &error, FlatPolicy flat_policy,
+                      bool allow_siblings, ScopeKind scope) const;
+
+private:
+  InputImage(AmdGpuCodeObject &&object, const TargetProfile &target, const InputLimits &limits,
+             std::vector<KernelDescriptorInfo> kernels, bool unsupported_relocation)
+      : object_(std::move(object)), target_(target), limits_(limits), kernels_(std::move(kernels)),
+        unsupported_relocation_(unsupported_relocation) {}
+
+  [[nodiscard]] std::span<const uint8_t> bytes() const;
+  [[nodiscard]] FailureOr<InputProgram> analyze_entry(std::string_view entry, InputError &error,
+                                                      FlatPolicy flat_policy, bool allow_siblings,
+                                                      ScopeKind scope) const;
+
+  AmdGpuCodeObject object_;
+  const TargetProfile &target_;
+  InputLimits limits_;
+  std::vector<KernelDescriptorInfo> kernels_;
+  bool unsupported_relocation_;
+};
+
 /// @brief Build an owning, qualified input program for the bounded native LDS profile.
 /// @details A closed acyclic CFG, or a qualified single-block barrier loop, admits an explicit
-/// integer/argument/output instruction subset. Unsupported memory or sync is a
+/// bounded native-LDS application instruction subset. Unsupported memory or sync is a
 /// preparation failure, never an omitted operation interpreted as no ordering.
 /// The profile must match a supported table entry; copies/temporaries are valid.
 /// A successful result retains the static entry, independent of caller lifetime.

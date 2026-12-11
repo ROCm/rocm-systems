@@ -2,7 +2,23 @@
 
 Full documentation for rocDecode is available at [https://rocm.docs.amd.com/projects/rocDecode/en/latest/](https://rocm.docs.amd.com/projects/rocDecode/en/latest/)
 
-## (Unreleased) rocDecode 1.13.0
+## (Unreleased) rocDecode 1.14.0
+
+### Added
+
+### Resolved issues
+
+* Fixed a failed `rocDecReconfigureDecoder` leaving the decoder with an invalid VA context and surfaces that later decode calls passed to the VA driver, which could abort the process. The decode, status and frame calls now return `ROCDEC_RUNTIME_ERROR` until a later reconfigure succeeds.
+* Fixed a failed decoder initialization for a GPU on Linux persisting for the rest of the process. Later `rocDecGetDecoderCaps` calls reported the codec as unsupported instead of returning the error, and `rocDecCreateDecoder` kept failing with `ROCDEC_NOT_SUPPORTED`, even after the cause was fixed. Each call now retries the initialization, and a failed attempt no longer leaves the GPU's render node open. 
+* Fixed an unpaired H.264 field shifting field pairing for the rest of the stream, merging later fields into unrelated pictures. Whether a field completes a pair is now derived from the buffer holding the previous first field rather than from a count of the fields seen, and a first field that is never completed is released instead of holding its decoded picture buffer slot.
+* Fixed `rocDecDestroyDecoder` crashing when it ran after rocDecode's internal VA context had been destroyed at process exit, for example from the destructor of a static object holding the decoder. Each decoder now keeps the runtime-loaded VA library alive until it is destroyed.
+* Fixed AV1 streams whose operating points declare a nonzero `operating_point_idc` decoding no frames at all. The parser required an extension header on the sequence header OBU, a conformance requirement that applies to the frame-level OBUs and excludes the sequence header, and the rejected sequence header left every later frame header failing for having no sequence header. The temporal and spatial ids that a frame header uses to select its operating point are now also set for every OBU instead of being left over from the last OBU that carried an extension header.
+* Fixed an AV1 tile group wrapping the remaining tile group size past zero when its coded tile size left no room for the tile size field, so the remaining tile sizes and offsets were read from past the end of the OBU and passed to the decoder. The tile size field and the tile data it describes are now both required to fit in the remaining tile group bytes.
+* Fixed `rocDecGetVideoFrame`, `rocDecReconfigureDecoder` and `rocDecDestroyDecoder` importing and freeing a frame's HIP memory on the calling thread's current device rather than the decoder's device, which broke apps that use a decoder from another thread or switch between GPUs. A new `rocDecode_Device_Context_Test` CTest checks, on systems with two or more GPUs, that these calls import and free the frames and leave the caller's device current.
+* Fixed `rocDecCreateDecoder` and `rocDecReconfigureDecoder` accepting a `target_width`/`target_height` that requests scaling and then returning unscaled frames without an error. Scaling isn't implemented, so a target size other than 0, the `display_rect` size or that size rounded up to even now returns `ROCDEC_NOT_SUPPORTED`. An empty `display_rect` stands for the coded size. The header now also states that `rocDecGetVideoFrame` returns the whole decoded surface without cropping to `display_rect`.
+* Fixed the AV1 display area extending past the decoded picture when a frame header carried a render size larger than the coded frame size, which the specification permits because the render size is only a display hint. The display area is now limited to the coded size, so the surface dimensions and stride derived from it stay within the decoded picture.
+
+## rocDecode 1.13.0 for ROCm 10.3.0
 
 ### Added
 
@@ -12,6 +28,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * A `--mem_type` option for the `run_rocDecode_Conformance.py` and `run_rocDecodeSamples.py` test scripts, which passes the output surface memory type to the samples as `-m` so conformance and performance runs can cover the copied modes as well as the default.
 * A `--mem-type` option for `validate.sh` and matching `m0`, `m1` and `m2` arguments for the `/validate` skill, which run the conformance phase once per listed output surface memory type, so a copied-mode failure that passes the default run is reported.
 * Support for gfx1251
+* The `test/tools/streamProbe` tool, which runs only the rocDecode parser over video streams, without decoding or using the GPU, and reports per stream the sequence callbacks and the decoder reconfigures they cause, the pictures decoded and displayed, and (for AV1) pictures decoded into a separate film-grain surface, for example to pick conformance streams for targeted tests.
 
 ### Resolved issues
 

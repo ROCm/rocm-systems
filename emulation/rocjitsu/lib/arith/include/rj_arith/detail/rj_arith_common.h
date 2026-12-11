@@ -6,44 +6,27 @@
 #ifndef RJ_ARITH_COMMON_H_
 #define RJ_ARITH_COMMON_H_
 
+#include "rj_cpu/rj_cpu.h"
+
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Bits 0..3 select a CPU level: an enumeration, not OR-able feature bits.
-// Levels are architecture-specific; other host architectures may reuse the
-// numeric values. Prefix their constants with the host architecture name.
-// Baseline is always zero and shared by all architectures.
-// Callers must select the level returned by rj_arith_init_cpu_flags() or a lower
-// supported level. Instruction calls do not detect host features; accepting a
-// defined level does not establish that the host supports it.
-constexpr uint64_t RJ_ARITH_CPU_MASK = 0xfULL;
-constexpr uint64_t RJ_ARITH_CPU_BASELINE = 0ULL;
-constexpr uint64_t RJ_ARITH_CPU_X86_64_V3 = 1ULL;
-constexpr uint64_t RJ_ARITH_CPU_X86_64_V4 = 2ULL;
-constexpr uint64_t RJ_ARITH_CPU_X86_64_ZEN4 = 3ULL;
-
-// Bits 4..15 are reserved for independent CPU features on top of the level.
-// This is a bit-field, with architecture-specific feature names and meanings.
-// No features are defined yet: callers and detection must leave these bits zero.
-constexpr uint64_t RJ_ARITH_CPU_FEATURES_MASK = 0xfff0ULL;
+// Bits 0..15 of flags belong to rj_cpu/rj_cpu.h (CPU level and reserved feature bits).
+// Arithmetic controls start at bit 16.
 
 // Semantics form an ordered enumeration, not independently OR-able bits.
 // Mode 0 is loose. Mode 1 prefers exact results but permits loose fallback.
-// Mode 2 requires exact results. Mode 3 additionally requires FP status reporting.
-// Modes 0 through 2 never access FP status outputs. Values 4 through 6 are reserved.
-// Temporary migration mode 7 is outside this ordering: each instruction resolves
-// it to the behavior closest to old rocjitsu. Compatibility FP status follows
-// each instruction family's declaration, independently of its numeric mode;
-// supply valid storage whenever that family reports status.
+// bit_exact_strict requires exact results. bit_exact_strict_with_fp_status additionally requires FP
+// status reporting. Modes 0 through 2 never access FP status outputs. Values 4 through 7 are
+// reserved.
 constexpr uint64_t RJ_ARITH_SEMANTICS_MASK = 7ULL << 16;
 constexpr uint64_t RJ_ARITH_SEMANTICS_LOOSE = 0ULL;
-constexpr uint64_t RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE = 1ULL << 16;
-constexpr uint64_t RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS = 2ULL << 16;
-constexpr uint64_t RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL = 3ULL << 16;
-constexpr uint64_t RJ_ARITH_SEMANTICS_COMPATIBILITY = 7ULL << 16;
+constexpr uint64_t RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT = 1ULL << 16;
+constexpr uint64_t RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT = 2ULL << 16;
+constexpr uint64_t RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS = 3ULL << 16;
 
 // Guest MODE.FP16_OVFL. Availability and effects, including saturation of
 // conversion destinations, are specified by each instruction contract.
@@ -116,20 +99,17 @@ constexpr int RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS = 3;
 // nearest-even rounding, denormals enabled, and exceptions masked. Implementations
 // never explicitly modify host FP state; ordinary arithmetic may raise sticky flags.
 
-// FP status outputs are appended to the operand list. Modes 0 through 2 do not
-// access these pointers: null is allowed and supplied storage remains unchanged.
-// Mode 3 requires valid storage. Compatibility follows the instruction-family
-// status contract, which may require storage even when its numeric mode is 2.
-// Entry points assume required storage is valid; they do not check nullness.
-// trapsts (RDNA3) or excp_flag_user (RDNA4) accumulates participating-lane FP
-// exception causes with bitwise OR, preserving all existing bits. Status storage
-// must not overlap operands unless an instruction explicitly permits it.
-// Errors leave status and all other outputs unchanged, including for empty EXEC.
-// Required numeric semantics that are unavailable return UNSUPPORTED_SEMANTICS;
-// required FP status reporting that is unavailable returns UNSUPPORTED_FP_STATUS.
-// Reserved semantics values are invalid and rejected before operand access.
-// Ordinary results, including comparison masks and SCC, are required in every
-// mode. Explicit register writes and non-FP side effects have separate contracts.
+// FP status outputs are appended to the operand list. Modes 0 through 2 do not access these
+// pointers: null is allowed and supplied storage remains unchanged. bit_exact_strict_with_fp_status
+// requires valid storage. Entry points assume required storage is valid; they do not check
+// nullness. trapsts (RDNA3) or excp_flag_user (RDNA4) accumulates participating-lane FP exception
+// causes with bitwise OR, preserving all existing bits. Status storage must not overlap operands
+// unless an instruction explicitly permits it. Errors leave status and all other outputs unchanged,
+// including for empty EXEC. Required numeric semantics that are unavailable return
+// UNSUPPORTED_SEMANTICS; required FP status reporting that is unavailable returns
+// UNSUPPORTED_FP_STATUS. Reserved semantics values are invalid and rejected before operand access.
+// Ordinary results, including comparison masks and SCC, are required in every mode. Explicit
+// register writes and non-FP side effects have separate contracts.
 
 // DPP8 permutes source A within each group of eight lanes before arithmetic
 // modifiers. Pack eight 3-bit lane indices into bits 40..63, index 0 first, and
@@ -222,7 +202,8 @@ constexpr uint32_t RJ_ARITH_ALU_HIGH_D = 1U << 12;
 // gfx942/gfx950 FP16 destinations accept inherited SDWA prescaling before rounding.
 // Unsuffixed F16-to-F32 accepts it for NaN quieting under active OMOD.
 // Source selection and destination byte placement remain separate.
-// BF16 widening accepts inherited output scaling and clamp.
+// Unsuffixed BF16 widening accepts inherited output scaling and clamp; _gfx950 BF16
+// widening ignores SDWA OMOD while honoring CLAMP in all semantics modes.
 // Packed RTZ finalizes already-rounded halves without a second multiplier.
 constexpr uint32_t RJ_ARITH_CVT_SDWA = 1U << 16;
 // Select inherited SDWA output processing where the entry point documents support.
@@ -242,16 +223,8 @@ constexpr uint32_t RJ_ARITH_MIX_BF16_A = 1U << 13;
 constexpr uint32_t RJ_ARITH_MIX_BF16_B = 1U << 14;
 constexpr uint32_t RJ_ARITH_MIX_BF16_C = 1U << 15;
 
-// Returns CPU capability flags for features usable on this machine, accounting
-// for CPU and operating-system support. All non-CPU flag bits are zero.
-uint64_t rj_arith_init_cpu_flags(void);
-
 // Limit detected CPU flags to the highest compiled level at or below max_level.
 uint64_t rj_arith_limit_cpu_flags(uint64_t detected_flags, uint64_t max_level);
-
-// Returns a static CPU-level name, ignoring bits outside RJ_ARITH_CPU_MASK.
-// Unknown levels return "unknown". The returned string must not be modified.
-const char *rj_arith_cpu_name(uint64_t flags);
 
 #ifdef __cplusplus
 } // extern "C"

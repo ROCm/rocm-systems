@@ -16,6 +16,7 @@
 #include "api_trace.h"
 #include "nvtx_payload_schemas.h"
 #include "device/hierarchical_shuffle.h"
+#include "hier_host.h"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #include "algorithms/dda/all_gather/dda_all_gather.h"
@@ -158,6 +159,12 @@ const char* ncclProtoToString(int proto) {
   }
 }
 
+// Transport of a DDA LL launch: the fabric handler (gfx1250) or the single-node IPC handler (gfx942, gfx950).
+// Same rule as nccl_dda_detail::ddaLLOnIpc().
+static const char* rcclDdaLLTransport(const ncclComm* comm) {
+  return comm->ddaFabricMemHandler == nullptr ? "IPC" : "fabric";
+}
+
 // Steps must match the slice layout that device/{all_gather,all_reduce,reduce_scatter}.h pick from rcclUseOneSlice.
 static void rcclRingSimpleSteps(const ncclComm* comm, ncclFunc_t func, int* chunkSteps, int* sliceSteps) {
   int singleNodeSliceSteps;
@@ -213,9 +220,10 @@ NCCL_API(ncclResult_t, ncclAllGather, const void* sendbuff, void* recvbuff, size
 //
 // We deliberately keep this minimal:
 //   - No (rank + r) % nRanks rotation: all ranks visit peers in order 0..N-1.
-//   - No in-place self-peer skip: send/recv to self is always posted; the
-//     device kernel handles isCopy = (sendRank == self) as a local memcpy
-//     (see device/sendrecv.h).
+//   - Send/recv to self is posted, and the device kernel handles
+//     isCopy = (sendRank == self) as a local memcpy (see device/sendrecv.h).
+//     The one exception is an in-place pair with P2P batching off, which the
+//     scheduler would drop anyway; taskAppend skips that pair up front.
 //   - Posting is delegated to taskAppend() via a single ncclEnqueueCheck
 //     call. taskAppend() then loops once and calls p2pTaskAppend directly,
 //     the same way ncclAlltoAll does, avoiding the per-peer ncclSend/ncclRecv
@@ -303,21 +311,9 @@ bool rcclCollectiveMustUseEnqueuePath(ncclComm* comm) {
   return false;
 }
 
-// Direct AllGather sets useDirect, and AlltoAll pivot/GDA enqueue a different
-// ncclInfo, before calling ncclEnqueueCheck. Diverting those here drops the
-// algorithm. Every other selected path either already enqueues that same info
-// or skips enqueue entirely (DDA, hier, GIN, CE 2-shot).
-static bool rcclEnqueueSetupNeedsSwitch(int algo) {
-  switch (algo) {
-  case RCCL_DIRECT_ALLGATHER:
-  case RCCL_A2A_PIVOT:
-#ifdef ENABLE_ROCSHMEM
-  case RCCL_A2A_GDA:
-#endif
-    return true;
-  default:
-    return false;
-  }
+bool rcclCollectiveEnqueueWillPlan(ncclComm* comm) {
+  return comm != nullptr && rcclCollectiveMustUseEnqueuePath(comm) &&
+         !ncclCommIsSuspended(comm) && !__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE);
 }
 
 bool rcclAlltoAllShouldTakeDdaPath(const ncclComm* comm, size_t totalBytes, bool ceAlltoAllAllowed) {
@@ -488,8 +484,8 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
   switch (decision.algo) {
   case RCCL_DDA_FABRIC_LL:
     INFO(NCCL_COLL,
-         "AllGather: taking DDA fabric LL path: nRanks=%d nNodes=%d sendcount=%zu datatype=%d totalBytes=%zu",
-         comm->nRanks, comm->nNodes, sendcount, (int)datatype, msgSize);
+         "AllGather: taking DDA LL path: transport=%s nRanks=%d nNodes=%d sendcount=%zu datatype=%d totalBytes=%zu",
+         rcclDdaLLTransport(comm), comm->nRanks, comm->nNodes, sendcount, (int)datatype, msgSize);
     return rcclAddonLaunch(info, [&] {
       return ncclAllGatherDdaFabricLL(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
@@ -530,7 +526,7 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
          sendcount, msgSize, comm, stream, rank, sendbuff, recvbuff);
     if (sendcount == 0) return ncclSuccess;
     // Mark the info so taskAppend posts this as A2A-style per-peer Send/Recv
-    // P2P tasks (no peer rotation, no in-place self skip).
+    // P2P tasks (no peer rotation).
     info.useDirect = true;
     return ncclEnqueueCheck(&info);
   case RCCL_CE_REGISTERED:
@@ -898,8 +894,8 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
     return ceRet;
   }
   case RCCL_DDA_FABRIC_LL:
-    INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
-         comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
+    INFO(NCCL_COLL, "AllReduce: taking DDA LL path: transport=%s nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
+         rcclDdaLLTransport(comm), comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
     return rcclAddonLaunch(info, [&] {
       return ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, op, comm, stream, info.decision.ddaCap);
     });
@@ -919,6 +915,10 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
   case RCCL_DDA_IPC:
     return rcclAddonLaunch(info, [&] {
       return ncclAllReduceDdaIpc(sendbuff, recvbuff, count, datatype, op, comm, stream);
+    });
+  case RCCL_HOST_HIER_ALLREDUCE:
+    return rcclAddonLaunch<false>(info, [&] {
+      return rcclHostHierAllReduce(sendbuff, recvbuff, count, datatype, op, comm, stream);
     });
   default:
     // RCCL_SYMMETRIC / RCCL_CE_REGISTERED / native kernel algorithms all go
@@ -1018,8 +1018,8 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
 
   switch (decision.algo) {
   case RCCL_DDA_FABRIC_LL:
-    INFO(NCCL_COLL, "Broadcast: taking DDA LL path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu", comm->nRanks,
-         root, count, (int)datatype, count * ncclTypeSize(datatype));
+    INFO(NCCL_COLL, "Broadcast: taking DDA LL path: transport=%s nRanks=%d root=%d count=%zu datatype=%d bytes=%zu",
+         rcclDdaLLTransport(comm), comm->nRanks, root, count, (int)datatype, count * ncclTypeSize(datatype));
     return rcclAddonLaunch(info, [&] {
       return ncclBroadcastDdaFabricLL(sendbuff, recvbuff, count, datatype, root, comm, stream);
     });
@@ -1372,8 +1372,10 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
     return ceRet;
   }
   case RCCL_DDA_FABRIC_LL:
-    INFO(NCCL_COLL, "ReduceScatter: taking DDA fabric LL path: nRanks=%d nNodes=%d recvcount=%zu datatype=%d bytes=%zu",
-         comm->nRanks, comm->nNodes, recvcount, (int)datatype, recvcount * ncclTypeSize(datatype));
+    INFO(NCCL_COLL,
+         "ReduceScatter: taking DDA LL path: transport=%s nRanks=%d nNodes=%d recvcount=%zu datatype=%d bytes=%zu",
+         rcclDdaLLTransport(comm), comm->nRanks, comm->nNodes, recvcount, (int)datatype,
+         recvcount * ncclTypeSize(datatype));
     return rcclAddonLaunch(info, [&] {
       return ncclReduceScatterDdaFabricLL(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
