@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocsys/schema.hpp"
+#include "rocsys/options.hpp"
+#include "rocsys/verb/parse.hpp"
+
 #include "parser/backend.hpp"
 #include "parser/schema.hpp"
 
@@ -180,6 +183,15 @@ std::unique_ptr<parser::backend_interface>
 make_trace_backend(std::vector<std::string> supported_domains)
 {
     return std::make_unique<trace_backend>(std::move(supported_domains));
+}
+
+verb::catalog
+make_catalog(const rocm_domains& domains)
+{
+    return { .schema       = make_schema(domains.defaults),
+             .make_backend = [supported = domains.supported] {
+                 return make_trace_backend(supported);
+             } };
 }
 
 parser::value_map_t

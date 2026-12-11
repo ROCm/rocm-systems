@@ -16,6 +16,9 @@ add_library(
     cli_dispatcher.cpp
     options.cpp
     schema.cpp
+    verb/help.cpp
+    verb/parse.cpp
+    profile/schema.cpp
 )
 
 target_include_directories(
@@ -28,6 +31,7 @@ target_link_libraries(
     PUBLIC
         rocprofiler-systems::rocprofiler-systems-common-library
         rocprofiler-systems::rocprofiler-systems-parser
+        rocprofiler-systems::rocprofiler-systems-bin-common
 )
 
 add_library(
