@@ -14,6 +14,7 @@ services:
     volumes:
       - ${BENCHMARK_RESULTS:-../benchmark-results}:/results
       - ${MODELS:-../models}:/models
+      - ${VLLM_CACHE:-../vllm-cache}:/root/.cache
       - ${ROCPROFILER_COMPUTE_INSTALL:-../rocprofiler-compute-install}:/opt/rocprofiler-compute
       - ${ROCPROFILER_COMPUTE_SRC:-../rocprofiler-compute-src}:/src/rocm-systems
     tty: true
