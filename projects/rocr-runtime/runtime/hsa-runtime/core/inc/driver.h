@@ -306,6 +306,24 @@ public:
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
+  /// @brief Queries the placement of an allocation from its fabric handle alone.
+  ///
+  /// The fabric handle names no device, so the driver imports it once through
+  /// @p agent to reach the backing dmabuf and releases that import before
+  /// returning. The per-GPU imports used for mapping stay deferred until
+  /// set-access time.
+  ///
+  /// @param[in] agent GPU agent to perform the temporary import through
+  /// @param[in] fabric_handle fabric handle to query
+  /// @param[out] info placement of the underlying allocation
+  /// @retval HSA_STATUS_ERROR_INVALID_ARGUMENT driver cannot describe this handle;
+  ///         callers leave the placement unresolved and keep legacy behaviour.
+  virtual hsa_status_t QueryFabricHandleInfo(const core::Agent& agent,
+                                             const hsa_fabric_handle_t& fabric_handle,
+                                             DmaBufInfo* info) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
   /// @brief Maps the memory associated with the handle.
   ///
   /// @param[in] handle handle to the memory object
