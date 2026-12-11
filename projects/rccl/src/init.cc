@@ -35,6 +35,7 @@
 #include "progress_monitor.h"
 #include "profiler.h"
 #include "mnnvl.h"
+#include "cga_cluster.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <hip/hip_runtime.h>
@@ -3503,6 +3504,7 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
   unsigned long long commIdHash;
   char* archName = NULL;
   int cuCount;
+  bool cgaSupported = false;
   hipDeviceProp_t devProp;
 
 #ifdef USE_INDIRECT_FUNCTION_CALL
@@ -3518,6 +3520,9 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
 
   CUDACHECKGOTO(hipGetDeviceProperties(&devProp, cudaDev), res, fail);
   cuCount = devProp.multiProcessorCount;
+#ifdef HIP_CLUSTER_LAUNCH
+  cgaSupported = rcclCgaDeviceSupported(devProp.gcnArchName, devProp.clusterLaunch);
+#endif
   archName = strdup(devProp.gcnArchName);
   if (!archName) {
     res = ncclSystemError;
@@ -3612,6 +3617,7 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
   comm->cudaArch = cudaArch;
   comm->archName = archName;
   comm->cuCount = cuCount;
+  comm->cgaSupported = cgaSupported;
   // [RCCL] Host mirrors of device side NCCL_LL128_LINEELEMS / NCCL_LL128_DATAELEMS / NCCL_LL128_SHMEM_ELEMS_PER_THREAD
   comm->ll128LineElems = rcclLL128LineElemsFromArch(comm->archName);
   comm->ll128DataElems = rcclLL128DataElemsFromArch(comm->archName);
@@ -4382,7 +4388,8 @@ ncclResult_t ncclParseCommConfig(ncclComm_t comm, ncclConfig_t* config) {
 
   /* default config value can be tuned on different platform. */
   NCCL_CONFIG_DEFAULT(internalConfigPtr, blocking, NCCL_CONFIG_UNDEF_INT, 1, "Blocking", "%d");
-  NCCL_CONFIG_DEFAULT(internalConfigPtr, cgaClusterSize, NCCL_CONFIG_UNDEF_INT, 4, "CGA cluster size", "%d");
+  NCCL_CONFIG_DEFAULT(internalConfigPtr, cgaClusterSize, NCCL_CONFIG_UNDEF_INT, NCCL_CGA_CLUSTER_SIZE_DEFAULT,
+                      "CGA cluster size", "%d");
   NCCL_CONFIG_DEFAULT(internalConfigPtr, minCTAs, NCCL_CONFIG_UNDEF_INT, 1, "Min CTAs", "%d");
   NCCL_CONFIG_DEFAULT(internalConfigPtr, maxCTAs, NCCL_CONFIG_UNDEF_INT, MAXCHANNELS, "Max CTAs", "%d");
   NCCL_CONFIG_DEFAULT(internalConfigPtr, netName, NCCL_CONFIG_UNDEF_PTR, NULL, "Net name", "%s");

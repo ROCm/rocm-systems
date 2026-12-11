@@ -1145,6 +1145,19 @@ struct ncclComm {
   char* archName;
   // multiProcessorCount from hipDeviceProp_t [RCCL]
   int cuCount;
+  // [RCCL] gfx1250 + hipDeviceProp_t.clusterLaunch; gates the workgroup-cluster (CGA) launch
+  bool cgaSupported;
+  // [RCCL] Per launch shape cluster limits, queried lazily once a cluster size > 1 is requested
+  struct rcclCgaCacheEntry {
+    const void* fn;
+    unsigned block;
+    int smem;
+    int requested;
+    int maxClusterSize; // hipOccupancyMaxPotentialClusterSize, 0 on query failure
+    int clusterSize; // requested clamped to maxClusterSize
+    int maxActiveClusters; // hipOccupancyMaxActiveClusters at clusterSize, 0 on query failure
+  } cgaCache[8];
+  int cgaCacheCount;
   // [RCCL] Host mirrors of device side NCCL_LL128_LINEELEMS / NCCL_LL128_DATAELEMS
   int ll128LineElems;
   int ll128DataElems;

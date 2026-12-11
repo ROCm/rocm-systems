@@ -252,6 +252,16 @@ extern std::function<hipError_t(const void* /*function*/, dim3 /*grid*/, dim3 /*
 extern std::function<hipError_t(const void* /*fn*/, dim3 /*grid*/, dim3 /*block*/, void** /*args*/,
                                 size_t /*shmem*/, hipStream_t /*stream*/)>
     g_hipLaunchKernel;
+#ifdef HIP_CLUSTER_LAUNCH
+// Workgroup-cluster (CGA) occupancy queries and attribute launch. Defaults abort: unhooked is a broken test.
+extern std::function<hipError_t(int* /*clusterSize*/, const void* /*f*/, const hipLaunchConfig_t* /*config*/)>
+    g_hipOccupancyMaxPotentialClusterSize;
+extern std::function<hipError_t(int* /*numClusters*/, const void* /*f*/, const hipLaunchConfig_t* /*config*/)>
+    g_hipOccupancyMaxActiveClusters;
+extern std::function<hipError_t(const HIP_LAUNCH_CONFIG* /*config*/, hipFunction_t /*f*/, void** /*params*/,
+                                void** /*extra*/)>
+    g_hipDrvLaunchKernelEx;
+#endif
 
 // Event-record seam. The default delegates to g_hipAsyncOpsResult so the CE
 // proxy-progress tests keep the existing behaviour, but exposing it as a hook

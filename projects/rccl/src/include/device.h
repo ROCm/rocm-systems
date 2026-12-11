@@ -171,7 +171,15 @@ static_assert(alignof(union ncclLLFifoLine) == 16, "ncclLLFifoLine must stay 16-
 // global channelId for bit `x` in word `i` is `i*CHANNELS_PER_MASK_WORD + x`.
 #define CHANNELS_PER_MASK_WORD 64
 #define CHANNEL_LIMIT 16 // this is used to limit channels for pre MI3xx GPUs
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// gfx1250 workgroup-cluster max; launch clamps further to the queried kernel limit.
+#define NCCL_MAX_CGA_CLUSTER_SIZE 16
+// Off on AMD until a measured win justifies a per-arch default.
+#define NCCL_CGA_CLUSTER_SIZE_DEFAULT 0
+#else
 #define NCCL_MAX_CGA_CLUSTER_SIZE 8
+#define NCCL_CGA_CLUSTER_SIZE_DEFAULT 4
+#endif
 #define NCCL_MAX_LOCAL_RANKS 144
 #define NCCL_MIN_NTHREADS (4 * WARP_SIZE)
 #define NCCL_SIMPLE_MAX_NTHREADS NCCL_MAX_NTHREADS

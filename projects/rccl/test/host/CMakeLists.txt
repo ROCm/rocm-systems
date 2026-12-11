@@ -423,6 +423,7 @@ function(rccl_define_micro_source_lists)
   # rccl-UnitTestsMicroInit(+-uncached,-faultinj) -- src/init.cc.
   set(TEST_MICRO_INIT_SOURCE_FILES
     init-test.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/cga_cluster.cc  # rcclCgaDeviceSupported
     fakes/init_fakes.cc
     fakes/transport_net_ib_common_fakes.cc  # src/transport/net_ib/common.cc ncclNetIb
     fakes/transport_net_ib_fakes.cc      # src/transport/net_ib/connect.cc GDR flush flag seams
@@ -1258,6 +1259,27 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary" "")
 target_compile_options(rccl-UnitTestsMicroCollectives PRIVATE
   "SHELL:-Xclang -fcuda-include-gpubinary -Xclang ${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary")
 
+# In-build, HIP_CLUSTER_LAUNCH arrives with rccl's own compile definitions; standalone, probe for it.
+set(_MICRO_CGA_CLUSTER_DEF "")
+if(NOT BUILD_TESTS)
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+  set(CMAKE_REQUIRED_DEFINITIONS -D__HIP_PLATFORM_AMD__)
+  check_cxx_source_compiles("
+    #include <hip/hip_runtime_api.h>
+    int f(hipDeviceProp_t* p) {
+      hipLaunchAttribute a = {};
+      a.id = hipLaunchAttributeClusterDimension;
+      a.val.clusterDim.x = p->clusterLaunch;
+      return (int)a.val.clusterDim.x;
+    }
+  " _MICRO_HIP_CLUSTER_LAUNCH)
+  unset(CMAKE_REQUIRED_DEFINITIONS)
+  set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+  if(_MICRO_HIP_CLUSTER_LAUNCH)
+    set(_MICRO_CGA_CLUSTER_DEF HIP_CLUSTER_LAUNCH)
+  endif()
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/device/host_tests.cmake")
 
 # ---------------------------------------------------------------------------

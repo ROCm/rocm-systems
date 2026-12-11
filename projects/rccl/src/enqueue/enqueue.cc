@@ -30,6 +30,7 @@
 #include "api_trace.h"
 #include "rccl_common.h"
 #include "archinfo.h"
+#include "cga_cluster.h"
 #include "warp_speed_plan.h"
 #include "rccl_float8.h"
 #include "net.h"
@@ -1293,8 +1294,9 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
       }
 #endif
       char cgaCSBuf[30];
-      // Append the cgaClusterSize info only if the value is non-default (not 4).
-      if (plan->cgaClusterSize != 4 && ncclDebugShouldLog(NCCL_LOG_INFO, NCCL_TUNING, ncclDebugMask)) {
+      // Append the cgaClusterSize info only if the value is non-default.
+      if (plan->cgaClusterSize != NCCL_CGA_CLUSTER_SIZE_DEFAULT &&
+          ncclDebugShouldLog(NCCL_LOG_INFO, NCCL_TUNING, ncclDebugMask)) {
         snprintf(cgaCSBuf, sizeof(cgaCSBuf), " cgaClusterSize %d", plan->cgaClusterSize);
       } else {
         cgaCSBuf[0] = '\0';
@@ -2998,6 +3000,82 @@ ncclResult_t ncclLaunchKernelBefore_NoUncapturedCuda(struct ncclComm* comm, stru
 NCCL_PARAM(MemSyncDomain, "MEM_SYNC_DOMAIN", cudaLaunchMemSyncDomainRemote);
 #endif
 
+#if (defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)) && defined(HIP_CLUSTER_LAUNCH)
+// HIP stream capture drops or rewrites the cluster dimension on current ROCm (ROCM-32533, ROCM-36008).
+RCCL_PARAM(CgaGraphEnable, "CGA_GRAPH_ENABLE", 0);
+
+// Effective workgroup-cluster size for this launch; 0 = plain launch (all non-gfx1250 archs, and the default).
+static int rcclCgaLaunchClusterSize(struct ncclComm* comm, struct ncclKernelPlan* plan, const void* sym, dim3 grid,
+                                    dim3 block, int smem) {
+  int requested = plan->cgaClusterSize;
+  if (requested <= 1 || !comm->cgaSupported) return 0;
+  enum rcclCgaFallback why = rcclCgaFallbackNone;
+  if (plan->persistent && !rcclParamCgaGraphEnable()) {
+    why = rcclCgaFallbackGraphCapture;
+    INFO(NCCL_TUNING, "CGA cluster size requested %d effective 0 (%s)", requested, rcclCgaFallbackString(why));
+    return 0;
+  }
+  struct ncclComm::rcclCgaCacheEntry* e = nullptr;
+  for (int i = 0; i < comm->cgaCacheCount && i < 8; i++) {
+    struct ncclComm::rcclCgaCacheEntry* c = &comm->cgaCache[i];
+    if (c->fn == sym && c->block == block.x && c->smem == smem && c->requested == requested) e = c;
+  }
+  if (e == nullptr) {
+    e = &comm->cgaCache[comm->cgaCacheCount++ % 8];
+    *e = {sym, block.x, smem, requested, 0, 0, 0};
+    hipLaunchConfig_t lc = {};
+    lc.gridDim = grid;
+    lc.blockDim = block;
+    lc.dynamicSmemBytes = smem;
+    hipError_t potErr = hipOccupancyMaxPotentialClusterSize(&e->maxClusterSize, sym, &lc);
+    if (potErr != hipSuccess) {
+      (void)hipGetLastError();
+      e->maxClusterSize = 0;
+    }
+    e->clusterSize = std::min(requested, e->maxClusterSize);
+    hipLaunchAttribute attrs[1];
+    lc.attrs = attrs;
+    lc.numAttrs = rcclCgaLaunchAttrs(attrs, 1, e->clusterSize);
+    // HIP rejects a grid that is not a multiple of the cluster size; the limit is per kernel, not per grid.
+    lc.gridDim = dim3(std::max(e->clusterSize, 1));
+    hipError_t actErr = hipSuccess;
+    if (lc.numAttrs && (actErr = hipOccupancyMaxActiveClusters(&e->maxActiveClusters, sym, &lc)) != hipSuccess) {
+      (void)hipGetLastError();
+      e->maxActiveClusters = 0;
+    }
+    hipFuncAttributes fa = {};
+    if (hipFuncGetAttributes(&fa, sym) != hipSuccess) (void)hipGetLastError();
+    INFO(NCCL_INIT | NCCL_TUNING,
+         "CGA cluster limits: kernel %p block %u smem %d (static LDS %zu, VGPRs %d) requested %d kernelMax %d (%s) "
+         "maxActiveClusters %d (%s)",
+         sym, block.x, smem, fa.sharedSizeBytes, fa.numRegs, requested, e->maxClusterSize, hipGetErrorString(potErr),
+         e->maxActiveClusters, hipGetErrorString(actErr));
+  }
+  int size = rcclCgaEffectiveClusterSize(requested, true, e->maxClusterSize, grid.x, e->maxActiveClusters, &why);
+  INFO(NCCL_TUNING, "CGA cluster size requested %d effective %d grid %u (%s)", requested, size, grid.x,
+       rcclCgaFallbackString(why));
+  return size;
+}
+
+// Cluster launch through the attribute API; no SPREAD policy on AMD (hipErrorInvalidValue).
+static hipError_t rcclCgaLaunch(hipFunction_t fn, dim3 grid, dim3 block, int smem, hipStream_t stream, void** extra,
+                                int clusterSize) {
+  hipLaunchAttribute attrs[1];
+  HIP_LAUNCH_CONFIG cfg = {};
+  cfg.gridDimX = grid.x;
+  cfg.gridDimY = grid.y;
+  cfg.gridDimZ = grid.z;
+  cfg.blockDimX = block.x;
+  cfg.blockDimY = block.y;
+  cfg.blockDimZ = block.z;
+  cfg.sharedMemBytes = smem;
+  cfg.hStream = stream;
+  cfg.attrs = attrs;
+  cfg.numAttrs = rcclCgaLaunchAttrs(attrs, 1, clusterSize);
+  return hipDrvLaunchKernelEx(&cfg, fn, nullptr, extra);
+}
+#endif
+
 static int ncclPlanLaunchChannels(struct ncclComm* comm, struct ncclKernelPlan* plan, int nChannels) {
 #ifdef ENABLE_WARP_SPEED
   if (plan->warpSpeedPlan) {
@@ -3044,6 +3122,19 @@ ncclResult_t ncclLaunchKernel(struct ncclComm* comm, struct ncclKernelPlan* plan
 
   CUfunction fn;
   CUDACHECKGOTO(cudaGetFuncBySymbol(&fn, sym), ret, do_return);
+
+#if (defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)) && defined(HIP_CLUSTER_LAUNCH)
+  if (int clusterSize = rcclCgaLaunchClusterSize(comm, plan, sym, grid, block, smem)) {
+    if (userKernelEvent) CUDACHECKGOTO(cudaEventRecord(plan->launchCompletionEvent, launchStream), ret, do_return);
+    latency_profiler::collTraceRecordStartEvent(comm, launchStream, event.get());
+    CUDACHECKGOTO(rcclCgaLaunch(fn, grid, block, smem, launchStream, extra, clusterSize), ret, do_return);
+    latency_profiler::collTraceRecordEndEvent(comm, plan, launchStream, std::move(event));
+    // No fused stopEvent on the attribute launch; an explicit record also works under capture.
+    CUDACHECKGOTO(hipEventRecord(comm->doneEvent, launchStream), ret, do_return);
+    comm->lastStreamTag = ncclStreamTag(launchStream);
+    goto do_return;
+  }
+#endif
 
   if (planner->numStreams == 1 && !plan->persistent) {
     // No launch-completion attribute on this path; record the user event before launch as upstream's fallback does.

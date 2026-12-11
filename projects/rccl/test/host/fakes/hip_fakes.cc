@@ -529,6 +529,23 @@ static hipError_t DefaultHipLaunchKernel(const void*, dim3, dim3, void**, size_t
 }
 std::function<hipError_t(const void*, dim3, dim3, void**, size_t, hipStream_t)> g_hipLaunchKernel =
     DefaultHipLaunchKernel;
+#ifdef HIP_CLUSTER_LAUNCH
+static hipError_t DefaultHipOccupancyMaxPotentialClusterSize(int*, const void*, const hipLaunchConfig_t*) {
+    FailLoudUnfaked("hip_fakes", "hipOccupancyMaxPotentialClusterSize");
+}
+std::function<hipError_t(int*, const void*, const hipLaunchConfig_t*)> g_hipOccupancyMaxPotentialClusterSize =
+    DefaultHipOccupancyMaxPotentialClusterSize;
+static hipError_t DefaultHipOccupancyMaxActiveClusters(int*, const void*, const hipLaunchConfig_t*) {
+    FailLoudUnfaked("hip_fakes", "hipOccupancyMaxActiveClusters");
+}
+std::function<hipError_t(int*, const void*, const hipLaunchConfig_t*)> g_hipOccupancyMaxActiveClusters =
+    DefaultHipOccupancyMaxActiveClusters;
+static hipError_t DefaultHipDrvLaunchKernelEx(const HIP_LAUNCH_CONFIG*, hipFunction_t, void**, void**) {
+    FailLoudUnfaked("hip_fakes", "hipDrvLaunchKernelEx");
+}
+std::function<hipError_t(const HIP_LAUNCH_CONFIG*, hipFunction_t, void**, void**)> g_hipDrvLaunchKernelEx =
+    DefaultHipDrvLaunchKernelEx;
+#endif
 
 // --- the working host-memory VMM stand-in (opt-in) -----------------------
 // A reserved VA range mirrors cuMemAddressReserve with an uncommitted anonymous
@@ -1224,6 +1241,22 @@ hipError_t hipLaunchKernel(const void* function, dim3 grid, dim3 block, void** a
                            hipStream_t stream) {
   return g_hipLaunchKernel(function, grid, block, args, sharedMemBytes, stream);
 }
+#ifdef HIP_CLUSTER_LAUNCH
+hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, const void* f, const hipLaunchConfig_t* config) {
+  return g_hipOccupancyMaxPotentialClusterSize(clusterSize, f, config);
+}
+hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f, const hipLaunchConfig_t* config) {
+  return g_hipOccupancyMaxActiveClusters(numClusters, f, config);
+}
+hipError_t hipDrvLaunchKernelEx(const HIP_LAUNCH_CONFIG* config, hipFunction_t f, void** params, void** extra) {
+  return g_hipDrvLaunchKernelEx(config, f, params, extra);
+}
+// Diagnostic-only in the cluster path (LDS/VGPR in the CGA limits log): zeroed attributes, success.
+hipError_t hipFuncGetAttributes(hipFuncAttributes* attr, const void*) {
+  if (attr) *attr = {};
+  return hipSuccess;
+}
+#endif
 #ifndef RCCL_HIP_FAKES_OMIT_hipLaunchHostFunc
 hipError_t hipLaunchHostFunc(hipStream_t, hipHostFn_t, void*) { FailLoudUnfaked("hip_fakes", "hipLaunchHostFunc"); }
 #endif
