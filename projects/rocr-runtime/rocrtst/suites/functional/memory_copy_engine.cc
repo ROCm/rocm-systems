@@ -265,11 +265,17 @@ void MemoryCopyEngineTest::CopyOnEngineNegativeTest() {
   const hsa_agent_t invalid_agent = {0};
   const std::vector<hsa_agent_t> agents = {gpu, cpu};
 
-  SharedBuffer host, dev;
+  SharedBuffer host, dev, host_check;
   ASSERT_SUCCESS(host.Allocate(cpu_pool(), kCopyBytes, agents));
   ASSERT_SUCCESS(dev.Allocate(device_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(host_check.Allocate(cpu_pool(), kCopyBytes, agents));
   memset(host.get(), 0x5A, kCopyBytes);
-  memset(dev.get(), 0, kCopyBytes);
+
+  // dev comes from the device pool, which is not mapped into the host address space on every
+  // platform (a discrete GPU under WSL is one such case), so zero it with a copy rather than a
+  // host memset.
+  memset(host_check.get(), 0, kCopyBytes);
+  ASSERT_TRUE(CopyAndWait(dev.get(), gpu, host_check.get(), cpu, kCopyBytes, "zero destination"));
 
   Signal done;
   ASSERT_TRUE(done.ok());
@@ -328,7 +334,11 @@ void MemoryCopyEngineTest::CopyOnEngineNegativeTest() {
 
   // The destination was untouched by every rejected call, and the signal is still armed.
   EXPECT_EQ(hsa_signal_load_scacquire(done.get()), 1);
-  const uint8_t* bytes = static_cast<const uint8_t*>(dev.get());
+  // Read the destination back through a copy for the same reason it was zeroed through one.
+  memset(host_check.get(), 0xFF, kCopyBytes);
+  ASSERT_TRUE(
+      CopyAndWait(host_check.get(), cpu, dev.get(), gpu, kCopyBytes, "read back destination"));
+  const uint8_t* bytes = static_cast<const uint8_t*>(host_check.get());
   for (size_t i = 0; i < kCopyBytes; i += 4096) {
     ASSERT_EQ(bytes[i], 0) << "rejected copy wrote to the destination at offset " << i;
   }
