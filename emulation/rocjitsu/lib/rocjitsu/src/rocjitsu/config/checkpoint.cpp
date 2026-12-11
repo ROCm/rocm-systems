@@ -853,8 +853,21 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
     auto *cp = soc.xcds()[0]->command_processor();
     auto name = builder.CreateString(cp->name());
     std::vector<uint32_t> cursors;
+    std::vector<flatbuffers::Offset<fb::ShaderEnginePlacementState>> placements;
     for (uint32_t i = 0; i < soc.num_xcds(); ++i) {
       const auto *xcd_cp = soc.xcd(i)->command_processor();
+      const amdgpu::CommandProcessor::ShaderEnginePlacement placement =
+          xcd_cp->shader_engine_placement();
+      if (placement.next_spi > UINT32_MAX ||
+          std::ranges::any_of(placement.cluster_cursors,
+                              [](size_t cursor) { return cursor > UINT32_MAX; })) {
+        return emit_error.emit() << "Cannot checkpoint the shader-engine placement of XCD " << i;
+      }
+      const std::vector<uint32_t> cluster_cursors(placement.cluster_cursors.begin(),
+                                                  placement.cluster_cursors.end());
+      placements.push_back(
+          fb::CreateShaderEnginePlacementState(builder, static_cast<uint32_t>(placement.next_spi),
+                                               builder.CreateVector(cluster_cursors)));
       if (xcd_cp->has_pending_aql_dispatch_work()) {
         return emit_error.emit() << "Cannot checkpoint AQL workgroups awaiting launch "
                                     "or a pending completion signal";
@@ -867,8 +880,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
       cursors.push_back(next);
     }
     const auto cursor_vec = builder.CreateVector(cursors);
+    const auto placement_vec = builder.CreateVector(placements);
     cp_offset = fb::CreateCommandProcessorState(builder, name, cp->dispatched_count(),
-                                                cp->next_cu_index(), cursor_vec);
+                                                cp->next_cu_index(), cursor_vec, placement_vec);
   }
 
   // Serialize GPU memory pages.
@@ -1038,6 +1052,24 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
       if (!soc_ptr->xcd(i)->command_processor()->restore_dispatch_id_sequence(i, cursors->size(),
                                                                               cursors->Get(i))) {
         return emit_error.emit() << "Invalid checkpoint dispatch ID cursor for XCD " << i;
+      }
+    }
+  }
+  if (const auto *cp_state = checkpoint->command_processor();
+      cp_state && cp_state->shader_engine_placement()) {
+    const auto *placements = cp_state->shader_engine_placement();
+    if (placements->size() != soc_ptr->num_xcds()) {
+      return emit_error.emit() << "Invalid checkpoint shader-engine placement count";
+    }
+    for (uint32_t i = 0; i < placements->size(); ++i) {
+      const fb::ShaderEnginePlacementState *saved = placements->Get(i);
+      amdgpu::CommandProcessor::ShaderEnginePlacement placement;
+      placement.next_spi = saved->next_shader_engine();
+      if (const auto *cluster_cursors = saved->cluster_cursors()) {
+        placement.cluster_cursors.assign(cluster_cursors->begin(), cluster_cursors->end());
+      }
+      if (!soc_ptr->xcd(i)->command_processor()->restore_shader_engine_placement(placement)) {
+        return emit_error.emit() << "Invalid checkpoint shader-engine placement for XCD " << i;
       }
     }
   }

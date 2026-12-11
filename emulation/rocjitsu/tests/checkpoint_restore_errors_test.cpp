@@ -9,6 +9,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
 #include "rocjitsu/vm/soc.h"
@@ -22,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -89,6 +91,9 @@ struct InvalidCheckpoint {
   uint32_t accum_vgpr_base = 0;
   std::optional<uint32_t> num_sgprs = std::nullopt;
   std::optional<uint32_t> shader_engine_scratch_id = std::nullopt;
+  /// Per XCD, the shader engine that places its next workgroup and each
+  /// shader engine's cluster cursor; empty omits the field.
+  std::vector<std::pair<uint32_t, std::vector<uint32_t>>> placements = {};
 };
 
 [[nodiscard]] testing::AssertionResult write_checkpoint(test::ScopedTempFile &file,
@@ -185,10 +190,16 @@ struct InvalidCheckpoint {
     memory = fb::CreateGpuMemoryState(builder, builder.CreateVector(&page, 1));
   }
   flatbuffers::Offset<fb::CommandProcessorState> cp;
-  if (input.has_cp_cursor || input.dispatch_cursor) {
+  if (input.has_cp_cursor || input.dispatch_cursor || !input.placements.empty()) {
+    std::vector<flatbuffers::Offset<fb::ShaderEnginePlacementState>> placements;
+    for (const auto &[next_shader_engine, cluster_cursors] : input.placements) {
+      placements.push_back(fb::CreateShaderEnginePlacementState(
+          builder, next_shader_engine, builder.CreateVector(cluster_cursors)));
+    }
     cp = fb::CreateCommandProcessorState(
         builder, 0, 0, 0,
-        builder.CreateVector(std::vector<uint32_t>{input.dispatch_cursor.value_or(1)}));
+        builder.CreateVector(std::vector<uint32_t>{input.dispatch_cursor.value_or(1)}),
+        placements.empty() ? 0 : builder.CreateVector(placements));
   }
   auto checkpoint = fb::CreateSimulationCheckpoint(
       builder, 0, input.missing_config ? 0 : simulation, cus, cp, memory);
@@ -198,6 +209,44 @@ struct InvalidCheckpoint {
   }
   return file.write(std::string_view(reinterpret_cast<const char *>(builder.GetBufferPointer()),
                                      builder.GetSize()));
+}
+
+TEST(CheckpointRestoreErrorsTest, RejectsAShaderEnginePlacementOutsideTheTopology) {
+  auto next_shader_engine = [](config::LoadedConfig &loaded) {
+    return loaded.soc()->xcd(0)->command_processor()->shader_engine_placement().next_spi;
+  };
+  // Without a saved placement the XCD starts at its first shader engine.
+  {
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_checkpoint(file, {.num_shader_engines = 2, .has_cp_cursor = true}));
+    util::StringDiagnostic diagnostic;
+    auto restored = config::restore_checkpoint(file.path(), diagnostic.emitter());
+    ASSERT_TRUE(restored.succeeded()) << diagnostic.message();
+    EXPECT_EQ(next_shader_engine(restored.value()), 0u);
+  }
+  {
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_checkpoint(file, {.num_shader_engines = 2, .placements = {{1, {1, 0}}}}));
+    util::StringDiagnostic diagnostic;
+    auto restored = config::restore_checkpoint(file.path(), diagnostic.emitter());
+    ASSERT_TRUE(restored.succeeded()) << diagnostic.message();
+    EXPECT_EQ(restored.value().soc()->xcd(0)->command_processor()->shader_engine_placement(),
+              (amdgpu::CommandProcessor::ShaderEnginePlacement{.next_spi = 1,
+                                                               .cluster_cursors = {1, 0}}));
+  }
+  // The XCD has shader engines 0 and 1, each with its own cluster cursor.
+  for (const auto &placement : std::vector<std::pair<uint32_t, std::vector<uint32_t>>>{
+           {2, {0, 0}}, {0, {0}}, {0, {0, 0, 0}}}) {
+    SCOPED_TRACE(testing::Message() << "next shader engine " << placement.first << ", "
+                                    << placement.second.size() << " cluster cursors");
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_checkpoint(file, {.num_shader_engines = 2, .placements = {placement}}));
+    expect_restore_failure(file.path(), "Invalid checkpoint shader-engine placement for XCD 0");
+  }
+  test::ScopedTempFile file;
+  ASSERT_TRUE(
+      write_checkpoint(file, {.num_shader_engines = 2, .placements = {{0, {0, 0}}, {0, {0, 0}}}}));
+  expect_restore_failure(file.path(), "Invalid checkpoint shader-engine placement count");
 }
 
 TEST(CheckpointRestoreErrorsTest, LegacyVgprCountsDefaultToTheConfiguredAllocation) {

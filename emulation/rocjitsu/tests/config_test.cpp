@@ -1702,6 +1702,9 @@ struct TwoCuSoc {
   }
 };
 
+util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfig loaded,
+                               TwoCuSoc &out, util::DiagnosticEmitter emit_error);
+
 /// Load the topology @p params.layout names. Each CU has ten wave slots and the
 /// register blocks @p params gives it.
 util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
@@ -1763,7 +1766,14 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
   if (loaded_result.failed()) {
     return util::Result::failure();
   }
-  out.loaded = std::move(loaded_result).value();
+  return attach_two_cu_soc(params, std::move(loaded_result).value(), out, emit_error);
+}
+
+/// Run @p loaded, the topology @p params.layout names, on a new engine in
+/// @p out, and record its halted waves.
+util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfig loaded,
+                               TwoCuSoc &out, util::DiagnosticEmitter emit_error) {
+  out.loaded = std::move(loaded);
   out.soc = out.loaded.soc();
   out.engine = std::make_unique<simdojo::SimulationEngine>(out.loaded.engine_config);
   out.engine->topology().set_root(out.loaded.take_root());
@@ -5225,9 +5235,8 @@ TEST(ConfigLoaderTest, DispatchAfterBarrierDoesNotFollowHostThreadCount) {
   const std::vector<std::vector<uint32_t>> barrier_cases = {{0}, {0, 0}, {5, 1}};
   for (const std::vector<uint32_t> &barriers : barrier_cases) {
     for (uint32_t workgroups = 18; workgroups <= 27; ++workgroups) {
-      SCOPED_TRACE(testing::Message() << barriers.size() << " barriers, first with "
-                                      << barriers[0] << " dependencies, " << workgroups
-                                      << " workgroups per grid");
+      SCOPED_TRACE(testing::Message() << barriers.size() << " barriers, first with " << barriers[0]
+                                      << " dependencies, " << workgroups << " workgroups per grid");
       util::StringDiagnostic diagnostic;
       auto serial = run_dispatch_around_barriers(workgroups, barriers, 1, diagnostic.emitter());
       ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
@@ -5236,6 +5245,64 @@ TEST(ConfigLoaderTest, DispatchAfterBarrierDoesNotFollowHostThreadCount) {
       EXPECT_EQ(serial.value().size(), 2 * workgroups);
       EXPECT_EQ(threaded.value(), serial.value());
     }
+  }
+}
+
+/// From a new queue, run one single-wave workgroup of the kernel tagged 1 that
+/// write_tagged_shader_engine_kernels() wrote at @p kd_addr on @p two, whose
+/// engine has not run yet. Returns the shader engine the workgroup read from
+/// HW_ID, or UINT32_MAX if it never ran.
+uint32_t shader_engine_of_next_workgroup(TwoCuSoc &two, uint64_t kd_addr) {
+  constexpr uint64_t kRing = 0xF0200000;
+  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor(), kRing,
+                       test::AqlQueue::DEFAULT_RING_SIZE, kRing + 0x10000, kRing + 0x10008,
+                       kRing + 0x10010, /*xcd_fanout=*/false, /*queue_id=*/2);
+  queue.dispatch(kd_addr + 0x100, 64, 64);
+  two.engine->run();
+  const TaggedShaderEngines engines = tagged_shader_engines(two);
+  const auto workgroup = engines.find({1, 0});
+  return workgroup == engines.end() ? UINT32_MAX : workgroup->second;
+}
+
+TEST(CheckpointTest, RestoredVmPlacesWorkgroupsOnTheOriginalShaderEngines) {
+  // Workgroups are dealt to the two shader engines in turn, so after an odd
+  // number of them the next one goes to shader engine 1. A VM restored from a
+  // checkpoint saved then must deal its next workgroup to the same engine. The
+  // source's engine has shut down once it ran, so its next engine is read from
+  // its command processor.
+  for (uint32_t retired = 1; retired <= 4; ++retired) {
+    SCOPED_TRACE(testing::Message() << retired << " workgroups before the checkpoint");
+    const TwoSpiDispatch params;
+    util::StringDiagnostic diagnostic;
+    TwoCuSoc source;
+    ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+    constexpr uint64_t KD_ADDR = 0x1000;
+    write_tagged_shader_engine_kernels(params, source.soc->memory(), KD_ADDR, 2);
+    test::AqlQueue queue(source.soc->memory(), source.soc->xcd(0)->command_processor());
+    queue.dispatch(KD_ADDR, retired * 64, 64);
+    source.engine->run();
+    ASSERT_EQ(tagged_shader_engines(source).size(), retired);
+
+    test::ScopedTempFile file;
+    ASSERT_TRUE(file.initialize("rocjitsu-shader-engine-placement-"));
+    ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc, 0, source.loaded.engine_config, 1,
+                                        diagnostic.emitter())
+                    .succeeded())
+        << diagnostic.message();
+    config::LoadedConfig restored_config;
+    ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+    TwoCuSoc restored;
+    ASSERT_TRUE(
+        attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+            .succeeded())
+        << diagnostic.message();
+
+    const auto *source_cp = source.soc->xcd(0)->command_processor();
+    EXPECT_EQ(source_cp->shader_engine_placement().next_spi, retired % 2);
+    EXPECT_EQ(restored.soc->xcd(0)->command_processor()->shader_engine_placement(),
+              source_cp->shader_engine_placement());
+    EXPECT_EQ(shader_engine_of_next_workgroup(restored, KD_ADDR), retired % 2);
   }
 }
 

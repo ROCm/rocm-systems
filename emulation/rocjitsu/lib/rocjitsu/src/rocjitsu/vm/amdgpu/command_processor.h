@@ -436,6 +436,35 @@ public:
 
   [[nodiscard]] size_t next_cu_index() const { return next_cu_; }
 
+  /// @brief Where this XCD places its next workgroups among its shader engines.
+  struct ShaderEnginePlacement {
+    size_t next_spi = 0; ///< SPI that receives the next workgroup or cluster.
+    /// Per SPI, where its next cluster starts: an index into spi_visible_cus()
+    /// of that SPI, taken modulo its size.
+    std::vector<size_t> cluster_cursors;
+
+    bool operator==(const ShaderEnginePlacement &) const = default;
+  };
+
+  /// @brief This XCD's shader-engine placement, for checkpointing.
+  [[nodiscard]] ShaderEnginePlacement shader_engine_placement() const {
+    return {.next_spi = next_spi_, .cluster_cursors = spi_cluster_cursors_};
+  }
+
+  /// @brief Restore a placement that shader_engine_placement() returned on
+  /// the same topology, before any workgroup is placed.
+  /// @returns false, changing nothing, if @p placement does not name one
+  ///          cursor per SPI and an existing SPI as the next one.
+  bool restore_shader_engine_placement(const ShaderEnginePlacement &placement) {
+    if (placement.cluster_cursors.size() != spis_.size() ||
+        (spis_.empty() ? placement.next_spi != 0 : placement.next_spi >= spis_.size())) {
+      return false;
+    }
+    next_spi_ = placement.next_spi;
+    spi_cluster_cursors_ = placement.cluster_cursors;
+    return true;
+  }
+
   /// Return the next id after wiring this XCD into its SoC.
   [[nodiscard]] uint32_t next_dispatch_id_for_topology(uint32_t rank, uint32_t count) const {
     return dispatch_id_base_ == rank + 1 && dispatch_id_stride_ == count ? next_dispatch_id_

@@ -223,6 +223,15 @@ table ComputeUnitState {
   shader_perf_levels: [uint32];
 }
 
+/// Where one XCD's command processor places its next workgroups among its
+/// shader engines.
+table ShaderEnginePlacementState {
+  next_shader_engine: uint32; // Shader engine that receives the next workgroup.
+  // Per shader engine, the CU, in its CP-visible order, where its next
+  // cluster starts.
+  cluster_cursors: [uint32];
+}
+
 /// Serialized state of a command processor.
 table CommandProcessorState {
   name: string;
@@ -230,6 +239,9 @@ table CommandProcessorState {
   next_cu: uint64;    // Round-robin CU index.
   // Per-XCD dispatch ID sequences, shared by AQL and PM4 launches.
   next_dispatch_ids: [uint32];
+  // Per-XCD shader-engine placement. Older checkpoints omit it, and each XCD
+  // then places its next workgroup on its first shader engine.
+  shader_engine_placement: [ShaderEnginePlacementState];
 }
 
 /// A single 4KB memory page.
