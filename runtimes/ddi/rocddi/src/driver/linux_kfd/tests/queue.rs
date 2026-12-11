@@ -119,6 +119,7 @@ fn legacy_gfx942_node() -> sysfs::KfdNode {
 
 #[test]
 fn gfx942_missing_sizes_use_per_xcc_trap_save_layout() {
+    let page_size = os_memory::page_size().unwrap();
     // ROCr's gfx942 formula gives the same per-XCC layout for SPX, DPX,
     // QPX and CPX nodes with 38 enabled CUs per XCC, and six-XCC APUs.
     for (xcc_count, total_size) in [
@@ -131,8 +132,19 @@ fn gfx942_missing_sizes_use_per_xcc_trap_save_layout() {
         let mut native = legacy_gfx942_node();
         native.queues.xcc_count = xcc_count;
         native.queues.compute_units = 38 * xcc_count;
-        assert!(supports_aql(&native));
         assert!(!supports_pm4(&native));
+        if page_size != 4096 {
+            assert!(!supports_aql(&native));
+            assert_eq!(
+                Request::validate(&native, descriptor(aql(QueueProducerMode::Single)))
+                    .err()
+                    .unwrap()
+                    .kind(),
+                ErrorKind::Unsupported
+            );
+            continue;
+        }
+        assert!(supports_aql(&native));
         let request =
             Request::validate(&native, descriptor(aql(QueueProducerMode::Single))).unwrap();
         let compute = request.compute.as_ref().unwrap();
@@ -173,7 +185,12 @@ fn gfx942_legacy_stack_and_debugger_share_rocr_wave_cap() {
     native.queues.xcc_count = 1;
     native.queues.shader_engine_count_per_xcc = 2;
     native.queues.simd_arrays_per_engine = 2;
-    let compute = compute_storage(native.queues).unwrap();
+    let compute = compute_storage(native.queues);
+    if os_memory::page_size().unwrap() != 4096 {
+        assert_eq!(compute.err().unwrap().kind(), ErrorKind::Unsupported);
+        return;
+    }
+    let compute = compute.unwrap();
     assert_eq!(compute.control_stack_size, 8192);
     assert_eq!(compute.context_size, 0x0174_a000);
     assert_eq!(compute.debug_size, 16384);
@@ -182,6 +199,7 @@ fn gfx942_legacy_stack_and_debugger_share_rocr_wave_cap() {
 
 #[test]
 fn reported_context_sizes_remain_authoritative() {
+    let fixture = Fixture::new(true);
     let mut native = legacy_gfx942_node();
     native.queues.context_size = 65536;
     native.queues.control_stack_size = 4096;
@@ -191,7 +209,11 @@ fn reported_context_sizes_remain_authoritative() {
     assert_eq!(compute.context_size, 65536);
     assert_eq!(compute.control_stack_size, 4096);
     assert_eq!(compute.debug_size, 48640);
-    assert_eq!(compute.total_size, 913_408);
+    let page_size = os_memory::page_size().unwrap() as u64;
+    assert_eq!(
+        compute.total_size,
+        913_408_u64.div_ceil(page_size) * page_size
+    );
     for (context_size, control_stack_size) in [
         (0, 4096),
         (65536, 0),
@@ -203,11 +225,23 @@ fn reported_context_sizes_remain_authoritative() {
         native.queues.control_stack_size = control_stack_size;
         assert!(!supports_aql(&native));
         assert!(Request::validate(&native, descriptor(aql(QueueProducerMode::Single))).is_err());
+        assert!(
+            create(
+                fixture.vm.clone(),
+                &native,
+                descriptor(aql(QueueProducerMode::Single)),
+                DriverContextLifetime::Process,
+            )
+            .is_err()
+        );
     }
+    assert_eq!(fixture.state.lock().unwrap().next_handle, 0);
+    fixture.assert_released();
 }
 
 #[test]
 fn legacy_context_rejects_unqualified_geometry_and_overflow_before_acquisition() {
+    let fixture = Fixture::new(true);
     let base = legacy_gfx942_node().queues;
     for queues in [
         sysfs::KfdQueueProperties {
@@ -279,7 +313,19 @@ fn legacy_context_rejects_unqualified_geometry_and_overflow_before_acquisition()
             Request::validate(&native, descriptor(aql(QueueProducerMode::Single))).is_err(),
             "{queues:?}"
         );
+        assert!(
+            create(
+                fixture.vm.clone(),
+                &native,
+                descriptor(aql(QueueProducerMode::Single)),
+                DriverContextLifetime::Process,
+            )
+            .is_err(),
+            "{queues:?}"
+        );
     }
+    assert_eq!(fixture.state.lock().unwrap().next_handle, 0);
+    fixture.assert_released();
     assert!(!supports_aql(&sysfs::KfdNode {
         queues: sysfs::KfdQueueProperties {
             context_size: 0,
@@ -443,8 +489,8 @@ impl Fixture {
                 match call {
                     connection::Call::Wait(args, event) if event.event_id == 19 => {
                         if state.lost {
-                            event.payload[0] = 42;
-                            event.payload[1] = 1;
+                            event.payload[0] = 0;
+                            event.payload[1] = 1 | (42_u64 << 32);
                             args.result = uapi::WAIT_COMPLETE;
                         } else {
                             args.result = uapi::WAIT_TIMEOUT;

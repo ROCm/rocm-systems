@@ -1057,3 +1057,31 @@ fn topology_link_types_use_the_hsa_amd_encoding() {
     assert_eq!(hsa_link_type(MemoryLinkType::Xgmi), 4);
     assert_eq!(hsa_link_type(MemoryLinkType::Unknown), 0);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+fn virtual_reservation_with_zero_alignment_maps_and_frees() {
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    let pool = HsaState::gpu_pool(0, GpuPoolKind::Coarse);
+    let size = 64 * 1024;
+    let mut handle = HsaAmdVmemAllocHandle { handle: 0 };
+    let mut address = std::ptr::null_mut();
+    // SAFETY: Both output pointers are writable. The range and allocation are
+    // released only after the mapping has been removed.
+    unsafe {
+        assert_eq!(
+            hsa_amd_vmem_handle_create(pool, size, MEMORY_TYPE_NONE, 0, &raw mut handle),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_amd_vmem_address_reserve_align(&raw mut address, size, 0, 0, 0),
+            SUCCESS
+        );
+    }
+    assert_eq!(hsa_amd_vmem_map(address, size, 0, handle, 0), SUCCESS);
+    assert_eq!(hsa_amd_vmem_unmap(address, size), SUCCESS);
+    assert_eq!(hsa_amd_vmem_address_free(address, size), SUCCESS);
+    assert_eq!(hsa_amd_vmem_handle_release(handle), SUCCESS);
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
+}

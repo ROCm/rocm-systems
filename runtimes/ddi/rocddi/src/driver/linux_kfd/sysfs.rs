@@ -1763,6 +1763,7 @@ mod tests {
 
     #[test]
     fn gfx942_context_size_pairs_follow_production_queue_qualification() -> Result<(), Error> {
+        let legacy_supported = super::super::os_memory::page_size().unwrap() == 4096;
         let fixture = Fixture::new();
         let (root, drm) = fixture.roots();
         let path = fixture.0.join("topology/nodes/1/properties");
@@ -1782,13 +1783,13 @@ mod tests {
         for (metadata, aql) in [
             (
                 properties.replace("cwsr_size 65536\nctl_stack_size 4096\n", ""),
-                true,
+                legacy_supported,
             ),
             (
                 properties
                     .replace("cwsr_size 65536", "cwsr_size 0")
                     .replace("ctl_stack_size 4096", "ctl_stack_size 0"),
-                true,
+                legacy_supported,
             ),
             (properties.replace("cwsr_size 65536", "cwsr_size 0"), false),
             (
