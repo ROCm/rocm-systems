@@ -57,9 +57,9 @@ constexpr std::chrono::milliseconds k_rescan_period{ 100 };
 void
 validate_config(const sampler::config& cfg)
 {
-    if(cfg.signal.sample_freq_hz == 0)
+    if(cfg.sample_freq_hz == 0)
     {
-        throw std::invalid_argument("signal.sample_freq_hz must be > 0");
+        throw std::invalid_argument("sample_freq_hz must be > 0");
     }
 }
 
@@ -67,7 +67,7 @@ validate_config(const sampler::config& cfg)
 make_signal_config(const sampler::config& cfg) noexcept
 {
     return triggers::signal::backend::config{
-        .freq_hz              = cfg.signal.sample_freq_hz,
+        .freq_hz              = cfg.sample_freq_hz,
         .signal_no            = SIGRTMIN + static_cast<int>(k_signal_rt_offset),
         .stack_snapshot_bytes = k_stack_snapshot_bytes,
         .callchain_depth      = k_callchain_depth,
@@ -84,13 +84,13 @@ sampler::sampler(config cfg)
 {
     validate_config(m_cfg);
     m_threads.emplace(internal::proc_thread_source(), m_cfg.logger, k_clock,
-                      k_include_main_thread, m_cfg.threads.is_excluded);
+                      k_include_main_thread, m_cfg.is_excluded_thread);
 
     m_backend = std::make_unique<triggers::signal::backend>(make_signal_config(m_cfg));
 
     LOG_INFO("{}: configuration: backend=signal clock=boottime unwind=dwarf (auto_best) "
              "freq={}Hz",
-             k_cpu_snap_display_name, m_cfg.signal.sample_freq_hz);
+             k_cpu_snap_display_name, m_cfg.sample_freq_hz);
 }
 
 sampler::~sampler()
@@ -135,7 +135,7 @@ sampler::start()
     {
         m_paused.store(false, std::memory_order_release);
         {
-            const auto                        guard = hold_rescan_guard();
+            const auto                        guard = m_cfg.rescan_guard();
             const std::lock_guard<std::mutex> lk(m_state_mutex);
             m_streaming.emplace(build_streaming_config());
             m_final_stream_stats = {};
@@ -157,7 +157,7 @@ sampler::start()
     }
 
     LOG_INFO("{}: sampler started: backend=signal freq={} unwind=dwarf",
-             k_cpu_snap_display_name, m_cfg.signal.sample_freq_hz);
+             k_cpu_snap_display_name, m_cfg.sample_freq_hz);
 }
 
 void
@@ -246,7 +246,7 @@ internal::streaming_pipeline::config
 sampler::build_streaming_config()
 {
     return internal::streaming_pipeline::config{
-        .sink               = m_cfg.streaming.sink,
+        .sink               = m_cfg.sink,
         .chunk_bytes        = ::cpu_snap::core::k_default_chunk_bytes,
         .maps_poll_interval = internal::k_default_pipeline_interval,
         .trie_max_nodes     = internal::k_default_trie_max_nodes,
@@ -263,16 +263,10 @@ sampler::excluded_tid() const noexcept
     return m_worker_tid.load(std::memory_order_acquire);
 }
 
-std::shared_ptr<void>
-sampler::hold_rescan_guard() const
-{
-    return m_cfg.threads.rescan_guard ? m_cfg.threads.rescan_guard() : nullptr;
-}
-
 void
 sampler::rescan_threads()
 {
-    const auto guard   = hold_rescan_guard();
+    const auto guard   = m_cfg.rescan_guard();
     const auto current = m_threads->poll();
     if(!current)
     {
@@ -281,8 +275,8 @@ sampler::rescan_threads()
     }
 
     const std::lock_guard<std::mutex> lk(m_state_mutex);
-    const auto                        result = m_threads->rescan(
-        *m_backend, m_streaming ? &*m_streaming : nullptr, excluded_tid(), *current);
+    const auto                        result =
+        m_threads->rescan(*m_backend, &*m_streaming, excluded_tid(), *current);
     m_rescan_failures.fetch_add(result.failed_attaches, std::memory_order_relaxed);
 }
 

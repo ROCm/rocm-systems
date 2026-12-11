@@ -68,10 +68,10 @@ public:
      * @param include_main_thread When false attach_initial() skips the thread whose
      *                          tid equals the process id.
      * @param is_excluded       Tids it accepts are never attached and are detached
-     *                          when already tracked. May be empty.
+     *                          when already tracked. Required.
      */
     thread_tracker(thread_source source, log_sink logger, clock_kind clock,
-                   bool include_main_thread, std::function<bool(pid_t)> is_excluded = {});
+                   bool include_main_thread, std::function<bool(pid_t)> is_excluded);
 
     /**
      * Attach every listed thread except @p exclude_tid.

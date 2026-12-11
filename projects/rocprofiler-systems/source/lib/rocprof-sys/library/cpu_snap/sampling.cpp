@@ -55,16 +55,16 @@ setup()
                                          std::string{ env_vars::SAMPLING_CPUTIME })
                                          .value_or(false),
                           .freq_hz = config::get_sampling_freq() };
-    auto cfg           = make_sampler_config(settings);
-    cfg.streaming.sink = &store_chunk;
-    cfg.logger         = &forward_log_record;
+    auto cfg   = make_sampler_config(settings);
+    cfg.sink   = &store_chunk;
+    cfg.logger = &forward_log_record;
 
     // Never sample rocprofsys's own threads. The scope blocks creators of excluded
     // threads, so a child is never listed before it is in the internal thread list.
-    cfg.threads.is_excluded = [](pid_t tid) {
+    cfg.is_excluded_thread = [](pid_t tid) {
         return thread_list::get_internal_thread_list().is_excluded(tid);
     };
-    cfg.threads.rescan_guard = [] {
+    cfg.rescan_guard = [] {
         return std::make_shared<thread_list::internal_thread_list::rescan_scope>(
             thread_list::get_internal_thread_list().begin_rescan());
     };

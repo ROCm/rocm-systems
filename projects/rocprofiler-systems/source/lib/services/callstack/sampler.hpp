@@ -11,7 +11,7 @@
  *     the registers and the top of the stack into a per-thread ring.
  *   * One internal worker thread drains all rings, unwinds each snapshot
  *     with libdwfl and streams the frame chains, encoded on the wire
- *     format, to a host-supplied sink (see config::streaming).
+ *     format, to a host-supplied sink (see config::sink).
  *   * Periodic rescan of /proc/self/task picks up new threads.
  *
  * This class is the HOT PATH. It does NO symbol resolution, NO
@@ -65,72 +65,46 @@ inline constexpr std::string_view k_cpu_snap_display_name =
  * @note The instance is the HOT PATH. It performs no symbol resolution,
  *       no user-facing filtering, and invokes no callbacks during
  *       sampling.
- * @note A streaming sink is mandatory (see config::streaming::sink).
  */
 class sampler
 {
 public:
     /**
-     * @brief Signal/timer-backend attribute options.
+     * @brief Recorder configuration.
      *
-     * The backend arms one per-thread wall-time timer (SIGEV_THREAD_ID) delivering
-     * a realtime signal; the handler snapshots regs + a bounded stack copy into a
-     * preallocated per-thread ring, and the worker runs an off-handler DWARF unwind
-     * to emit the full frame chain. Sampling is wall-time per thread (see
-     * signal/backend.hpp for why the clock is not per-thread CPU-time).
+     * Passed by value to sampler at construction. Every member except logger is
+     * required.
      */
-    struct signal_attr_options
+    struct config
     {
-        /** Target per-thread sample rate in Hertz. Timer period = 1 / freq. */
+        /**
+         * Target per-thread sample rate in Hertz; timer period = 1 / freq. Each
+         * thread's timer measures wall time (see signal/backend.hpp for why not
+         * per-thread CPU time).
+         */
         std::uint32_t sample_freq_hz = 0;
-    };
 
-    /**
-     * @brief Thread-attach behavior.
-     *
-     * Controls which tids the recorder attaches to.
-     */
-    struct thread_attach_options
-    {
+        /**
+         * Streaming sink. The recorder routes every sample through
+         * cpu_snap::sampling::internal::streaming_pipeline -> sink (host owns
+         * persistence and any memory bound).
+         */
+        ::cpu_snap::core::sink_fn sink;
+
         /**
          * Tids for which this returns true are never attached, and are detached
          * if already tracked. Called from the sampler's worker thread (and from
-         * start()); may be empty.
+         * start()).
          */
-        std::function<bool(pid_t)> is_excluded;
+        std::function<bool(pid_t)> is_excluded_thread;
 
         /**
          * Called before every thread listing + attach pass (start() and each
          * rescan); the returned object is held until the pass ends. Lets the
          * embedder block thread registration while the sampler decides which
-         * tids to attach. May be empty.
+         * tids to attach.
          */
         std::function<std::shared_ptr<void>()> rescan_guard;
-    };
-
-    /**
-     * @brief Streaming-pipeline options.
-     */
-    struct streaming_options
-    {
-        /**
-         * Mandatory streaming sink. The recorder routes every sample
-         * through cpu_snap::sampling::internal::streaming_pipeline -> sink
-         * (host owns persistence and any memory bound).
-         */
-        ::cpu_snap::core::sink_fn sink;
-    };
-
-    /**
-     * @brief Recorder configuration.
-     *
-     * Passed by value to sampler at construction. Designated init recommended.
-     */
-    struct config
-    {
-        thread_attach_options threads{};
-        streaming_options     streaming{};
-        signal_attr_options   signal{};
 
         /**
          * Log sink for the thread tracker's warnings (empty = not logged); see
@@ -146,7 +120,7 @@ public:
      * Validates @p cfg. Does not arm any timer yet.
      *
      * @param cfg Configuration (see sampler::config).
-     * @throws std::invalid_argument When signal.sample_freq_hz is zero.
+     * @throws std::invalid_argument When sample_freq_hz is zero.
      */
     explicit sampler(config cfg);
 
@@ -350,10 +324,9 @@ private:
 
     ::cpu_snap::sampling::internal::streaming_pipeline::config build_streaming_config();
 
-    void                                rescan_threads();
-    [[nodiscard]] pid_t                 excluded_tid() const noexcept;
-    [[nodiscard]] std::shared_ptr<void> hold_rescan_guard() const;
-    void                                rollback_start() noexcept;
+    void                rescan_threads();
+    [[nodiscard]] pid_t excluded_tid() const noexcept;
+    void                rollback_start() noexcept;
 
     // ----- worker thread (hot path; no allocations per sample) -------------
     void worker_loop() noexcept;

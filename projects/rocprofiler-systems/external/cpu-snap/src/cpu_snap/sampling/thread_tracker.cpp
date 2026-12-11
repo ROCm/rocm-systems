@@ -159,7 +159,7 @@ thread_tracker::try_attach(triggers::i_trigger& trigger, const thread_entry& ent
 bool
 thread_tracker::is_excluded(pid_t tid) const
 {
-    return m_is_excluded && m_is_excluded(tid);
+    return m_is_excluded(tid);
 }
 
 void

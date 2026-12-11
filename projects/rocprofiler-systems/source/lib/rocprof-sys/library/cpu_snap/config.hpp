@@ -41,8 +41,8 @@ make_sampler_config(const sampler_settings& settings)
                                "configure_settings() should have rejected this");
     }
 
-    auto cfg                  = callstack::sampler::config{};
-    cfg.signal.sample_freq_hz = static_cast<std::uint32_t>(std::lround(settings.freq_hz));
+    auto cfg           = callstack::sampler::config{};
+    cfg.sample_freq_hz = static_cast<std::uint32_t>(std::lround(settings.freq_hz));
     return cfg;
 }
 
