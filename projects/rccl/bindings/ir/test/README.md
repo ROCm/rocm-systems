@@ -24,6 +24,7 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `B1_CoopInitThread` | `ncclCoopAnyInitThread` + `ncclCoopSize/ThreadRank/NumThreads` |
 | `B2_CoopInitWarp` | `ncclCoopAnyInitWarp` + accessors |
 | `B3a_…/B3b_…/B3c_…/B3d_CoopInitLanes_*` | `ncclCoopAnyInitLanes` — full/sparse/single-bit/lane-63 masks |
+| `B3g_CoopCoalesced_PartialWaveKeepsUpperLanes` | `__activemask()` and `ncclCoopCoalesced()` after `nccl_device_wrapper.h` keep lanes 32-63 of a partial wave64 |
 | `B4a_…/B4b_CoopInitWarpSpan_*` | `ncclCoopAnyInitWarpSpan` — 1-warp and 2-warp spans |
 | `B5_CoopInitCta` | `ncclCoopAnyInitCta` — block sizes 64 and 128 |
 | `B6_CoopSync` | `ncclCoopSync` — all five coop types |

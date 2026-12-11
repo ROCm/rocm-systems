@@ -15,6 +15,7 @@
  *   [B2] ncclCoopAnyInitWarp     + ncclCoopSize/ThreadRank/NumThreads
  *   [B3] ncclCoopAnyInitLanes    + ncclCoopSize/ThreadRank/NumThreads
  *          tested with full mask (0xFFFF…), sparse mask, single-bit mask
+ *   [B3g] __activemask() / ncclCoopCoalesced() keep upper lanes of a partial wave64
  *   [B4] ncclCoopAnyInitWarpSpan + ncclCoopSize/ThreadRank/NumThreads
  *          tested with 1-warp and 2-warp spans
  *   [B5] ncclCoopAnyInitCta      + ncclCoopSize/ThreadRank/NumThreads
@@ -501,6 +502,45 @@ TEST_F(IRDeviceTest, B3f_CoopTileLaneMask_AlignedGroupOfFour) {
   for (int lane = 0; lane < n; ++lane) {
     const uint64_t expect = (window >> (n - 4)) << (lane & -4);
     EXPECT_EQ(got[lane], expect) << "lane " << lane;
+  }
+}
+
+/* nccl_device_wrapper.h replaces __activemask() with a 32-bit PTX shim on CUDA only.
+ * On AMD the native 64-bit mask must survive the include, and ncclCoopCoalesced() is built from it. */
+__global__ void k_coop_coalesced_mask(uint64_t* active, uint64_t* coalesced, uint64_t lanes) {
+  int tid = blockIdx.x * blockDim.x + threadIdx.x;
+  active[tid] = 0;
+  coalesced[tid] = 0;
+  if ((lanes >> tid) & 1ull) {
+    active[tid] = static_cast<uint64_t>(__activemask());
+    coalesced[tid] = static_cast<uint64_t>(ncclCoopGetLaneMask(ncclCoopCoalesced()));
+  }
+}
+
+TEST_F(IRDeviceTest, B3g_CoopCoalesced_PartialWaveKeepsUpperLanes) {
+  if (warpSize_ < 64) {
+    GTEST_SKIP() << "requires a 64-lane warp";
+  }
+  const int n = warpSize_;
+  const uint64_t lanes = 0xfull | (0xffull << 40); /* lanes 0-3 and 40-47 */
+  uint64_t* dActive = nullptr;
+  uint64_t* dCoalesced = nullptr;
+  HIP_ASSERT(hipMalloc(&dActive, sizeof(uint64_t) * n));
+  HIP_ASSERT(hipMalloc(&dCoalesced, sizeof(uint64_t) * n));
+  k_coop_coalesced_mask<<<1, n>>>(dActive, dCoalesced, lanes);
+  HIP_ASSERT(hipGetLastError());
+  HIP_ASSERT(hipDeviceSynchronize());
+  std::vector<uint64_t> active(n);
+  std::vector<uint64_t> coalesced(n);
+  HIP_ASSERT(hipMemcpy(active.data(), dActive, sizeof(uint64_t) * n, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipMemcpy(coalesced.data(), dCoalesced, sizeof(uint64_t) * n, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(dActive));
+  HIP_ASSERT(hipFree(dCoalesced));
+
+  for (int lane = 0; lane < n; ++lane) {
+    const uint64_t expect = ((lanes >> lane) & 1ull) ? lanes : 0;
+    EXPECT_EQ(active[lane], expect) << "__activemask(), lane " << lane;
+    EXPECT_EQ(coalesced[lane], expect) << "ncclCoopCoalesced(), lane " << lane;
   }
 }
 
