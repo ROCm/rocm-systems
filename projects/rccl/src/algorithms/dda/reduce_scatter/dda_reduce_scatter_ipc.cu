@@ -27,6 +27,13 @@ namespace {
 using nccl_dda_detail::DdaIpcBarrierState;
 using nccl_dda_detail::kDdaNranks;
 
+// Grid and block: sized from the per-rank shard each rank reduces, or the arch table's rule for the total.
+static inline std::pair<dim3, dim3> ddaReduceScatterIpcGeom(const ncclComm* comm, size_t recvcount, int typeSize) {
+  return nccl_dda_detail::ddaIpcTunedGeom(rcclDdaIpcGeomTable(comm), ncclFuncReduceScatter,
+                                          recvcount * typeSize * kDdaNranks,
+                                          nccl_dda_detail::ddaIpcSimpleGeom(recvcount, typeSize));
+}
+
 template <typename T>
 static ncclResult_t ncclReduceScatterDdaIpcTyped(const void* sendbuff, void* recvbuff, size_t recvcount, ncclComm* comm,
                                                  cudaStream_t stream) {
@@ -42,8 +49,7 @@ static ncclResult_t ncclReduceScatterDdaIpcTyped(const void* sendbuff, void* rec
     return ncclInvalidArgument;
   }
 
-  // For reduce-scatter, we use recvcount for grid calculation since each rank processes its portion
-  auto gridBlock = nccl_dda_detail::ddaIpcSimpleGeom(recvcount, sizeof(T));
+  auto gridBlock = ddaReduceScatterIpcGeom(comm, recvcount, sizeof(T));
   const auto& grid = gridBlock.first;
   const auto& block = gridBlock.second;
 

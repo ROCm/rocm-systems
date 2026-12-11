@@ -38,9 +38,10 @@ using nccl_dda_detail::kDdaNranks;
 constexpr size_t kDdaFlatTreeThresholdBytes = 1ULL << 18;
 
 // Single source of the launch geometry: grid/block for `count` elements of
-// `typeSize` bytes, capped by the scratch-derived block count.
-static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(size_t count, int typeSize) {
-  return nccl_dda_detail::ddaIpcSimpleGeom(count, typeSize);
+// `typeSize` bytes, capped by the scratch-derived block count, or the arch table's rule.
+static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(const ncclComm* comm, size_t count, int typeSize) {
+  return nccl_dda_detail::ddaIpcTunedGeom(rcclDdaIpcGeomTable(comm), ncclFuncAllReduce, count * typeSize,
+                                          nccl_dda_detail::ddaIpcSimpleGeom(count, typeSize));
 }
 
 // Largest tree message the kernel copies in: the env var unless unset (other negatives are 0), else the arch table.
@@ -75,7 +76,7 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
          kDdaNranks);
   }
 
-  auto gridBlock = ddaAllReduceIpcGeom(count, sizeof(T));
+  auto gridBlock = ddaAllReduceIpcGeom(comm, count, sizeof(T));
   const auto& grid = gridBlock.first;
   const auto& block = gridBlock.second;
 
@@ -181,8 +182,7 @@ bool ncclAllReduceDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
 }
 
 uint32_t ncclAllReduceDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype) {
-  (void)comm;
-  const auto grid = ddaAllReduceIpcGeom(count, ncclTypeSize(datatype)).first;
+  const auto grid = ddaAllReduceIpcGeom(comm, count, ncclTypeSize(datatype)).first;
   return grid.x * grid.y;
 }
 

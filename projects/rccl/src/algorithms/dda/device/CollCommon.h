@@ -148,6 +148,37 @@ static inline __device__ void copyFromSrcToDest(const T* __restrict__ srcbuff, T
   }
 }
 
+// Rounds an fp32 sum to bf16, to nearest even; NaN stays a quiet NaN.
+static inline __device__ uint32_t ddaFloatToBf16Rne(float v) {
+  const uint32_t x = __float_as_uint(v);
+  if ((x & 0x7fffffffu) > 0x7f800000u) {
+    return (x >> 16) | 0x40u;
+  }
+  return (x + 0x7fffu + ((x >> 16) & 1u)) >> 16;
+}
+
+// Sum of NRANKS lines of bf16 pairs in rank order, accumulated in fp32 and rounded once, so every rank gets the
+// same bits.
+template <int NRANKS>
+static inline __device__ uint4 ddaSumBf16LinesFp32(const uint4 (&vals)[NRANKS]) {
+  float f[8] = {};
+#pragma unroll
+  for (int r = 0; r < NRANKS; ++r) {
+    const uint32_t w[4] = {vals[r].x, vals[r].y, vals[r].z, vals[r].w};
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+      f[2 * k] += __uint_as_float(w[k] << 16);
+      f[2 * k + 1] += __uint_as_float(w[k] & 0xffff0000u);
+    }
+  }
+  uint32_t o[4];
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    o[k] = ddaFloatToBf16Rne(f[2 * k]) | (ddaFloatToBf16Rne(f[2 * k + 1]) << 16);
+  }
+  return uint4{o[0], o[1], o[2], o[3]};
+}
+
 // Unified reduce-scatter helper for both the IPC and fabric paths.
 //   - NRANKS_CT > 0  : compile-time clique size; nRanks folds to a constant and
 //                      the peer loop is fully unrolled (the IPC / fabric 4,8
@@ -155,12 +186,15 @@ static inline __device__ void copyFromSrcToDest(const T* __restrict__ srcbuff, T
 //   - NRANKS_CT == 0 : runtime fallback; nRanks comes from nRanksRuntime and the
 //                      peer loop is partially unrolled 8-wide, covering any clique up to
 //                      kDdaMaxNranks.
-template <typename T, int NRANKS_CT, bool hasAcc>
+// kBatchPeers (NRANKS_CT > 0): every peer load issues before the first add, so the remote reads overlap; bf16 without
+// acc then sums in fp32 and rounds once.
+template <typename T, int NRANKS_CT, bool hasAcc, bool kBatchPeers = false>
 static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* __restrict__ destbuff,
                                             const T* __restrict__ acc, int selfRank, int nRanksRuntime,
                                             const size_t idxStart, const size_t idxEnd, const size_t idxStride,
                                             int pattern) {
   static_assert(is_supported_type_v<T>, "dda: unsupported element type");
+  static_assert(!kBatchPeers || NRANKS_CT > 0, "dda: batched peer loads need a compile-time rank count");
   const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
   constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
@@ -172,6 +206,24 @@ static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* 
     uint4 sum{0, 0, 0, 0};
     if constexpr (hasAcc) {
       sum = reinterpret_cast<const uint4*>(&acc[srcIdx])[0];
+    }
+
+    if constexpr (kBatchPeers) {
+      uint4 vals[kUnroll];
+#pragma unroll
+      for (int r = 0; r < kUnroll; ++r) {
+        vals[r] = reinterpret_cast<const uint4*>(&ipcbuffs[r][srcIdx])[0];
+      }
+      if constexpr (std::is_same<T, bf16>::value && !hasAcc) {
+        sum = ddaSumBf16LinesFp32<kUnroll>(vals);
+      } else {
+#pragma unroll
+        for (int r = 0; r < kUnroll; ++r) {
+          sum = vecElementAdd<T>(sum, vals[r]);
+        }
+      }
+      *reinterpret_cast<uint4*>(&destbuff[destIdx]) = sum;
+      continue;
     }
 
     uint4 srcVals[2];
@@ -188,15 +240,32 @@ static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* 
 }
 
 // Unified all-gather helper for both the IPC and fabric paths. See reduceScatter
-// above for the NRANKS_CT / nRanksRuntime / unroll semantics.
-template <typename T, int NRANKS_CT>
+// above for the NRANKS_CT / nRanksRuntime / unroll and kBatchPeers semantics; batched,
+// every peer load issues before the first store (gfx9 vmcnt also counts stores).
+template <typename T, int NRANKS_CT, bool kBatchPeers = false>
 static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __restrict__ destbuff, int selfRank,
                                         int nRanksRuntime, const size_t idxStart, const size_t idxEnd,
                                         const size_t idxStride, bool enable_offset) {
   static_assert(is_supported_type_v<T>, "dda: unsupported element type");
+  static_assert(!kBatchPeers || NRANKS_CT > 0, "dda: batched peer loads need a compile-time rank count");
   const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
   constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+    if constexpr (kBatchPeers) {
+      uint4 vals[kUnroll];
+#pragma unroll
+      for (int r = 0; r < kUnroll; ++r) {
+        const int srcRank = (selfRank + r) % kUnroll;
+        const size_t srcIdx = enable_offset ? idx + static_cast<size_t>(srcRank) * idxEnd : idx;
+        vals[r] = reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0];
+      }
+#pragma unroll
+      for (int r = 0; r < kUnroll; ++r) {
+        const int srcRank = (selfRank + r) % kUnroll;
+        *reinterpret_cast<uint4*>(&destbuff[idx + static_cast<size_t>(srcRank) * idxEnd]) = vals[r];
+      }
+      continue;
+    }
 #pragma unroll kUnroll
     for (int r = 0; r < nRanks; ++r) {
       int srcRank = (selfRank + r) % nRanks;
@@ -329,18 +398,10 @@ constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 // it, floored to 128B so LL128 lines in bank 1 stay 128B-aligned. Every LL/LL128
 // tier that derives its slot stride from the bank rather than a fixed constant
 // puts bank 1 at the same byte offset, which is what stops one tier landing on
-// flag words another is still polling. On IPC the LL tiers keep their banks in the
-// kDdaIpcLLRegionBytes region at the top of the scratch (nccl_dda_detail::ddaLLRegion).
+// flag words another is still polling.
 constexpr size_t ddaBankSize(size_t bytes) {
   return (bytes / 2) / 128 * 128;
 }
-
-// Top of the single-node IPC scratch kept for LL (two banks). When every rank has an IPC LL tier ready (Broadcast,
-// AllReduce or ReduceScatter; see rcclDdaIpcLLWanted()), ncclDdaIpcCommInit sets ddaScratchBytes below it, so no Simple
-// path or CE copy stages user data there that an LL poll could take for its flags. When no IPC LL tier is on at init
-// (e.g. RCCL_DDA_LL=0, NCCL_ALGO set, or RCCL_DDA_BC=0 with RCCL_DDA_IPC_LL_THRESHOLD=0) or its epoch cells fail on a
-// rank, the whole scratch stays available to Simple.
-constexpr size_t kDdaIpcLLRegionBytes = (size_t)(8) * 1024 * 1024;
 
 // Per-rank slot carved out of a bank, counted in whatever unit the protocol
 // addresses the wire with -- 16B packets for LL, 8B words for LL128. `div` folds

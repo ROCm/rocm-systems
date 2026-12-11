@@ -31,9 +31,10 @@ using nccl_dda_detail::kDdaNranks;
 
 // Single source of the launch geometry: grid/block for a byte payload (the
 // kernel is instantiated for int8_t). The grid is sized from the per-rank-pair
-// chunk, not the whole message.
-static inline std::pair<dim3, dim3> ddaAllToAllIpcGeom(size_t bytes) {
-  return dda::common::getGridAndBlockDims(bytes, 1, ddaMaxNBlocksForScratch());
+// chunk, not the whole message, unless the arch table has a rule for the total.
+static inline std::pair<dim3, dim3> ddaAllToAllIpcGeom(const ncclComm* comm, size_t bytes) {
+  return nccl_dda_detail::ddaIpcTunedGeom(rcclDdaIpcGeomTable(comm), ncclFuncAlltoAll, bytes * kDdaNranks,
+                                          dda::common::getGridAndBlockDims(bytes, 1, ddaMaxNBlocksForScratch()));
 }
 
 template <typename T>
@@ -51,7 +52,7 @@ static ncclResult_t ncclAllToAllDdaIpcTyped(const void* sendbuff, void* recvbuff
     return ncclInvalidArgument;
   }
 
-  auto gridBlock = ddaAllToAllIpcGeom(count);
+  auto gridBlock = ddaAllToAllIpcGeom(comm, count);
   const auto& grid = gridBlock.first;
   const auto& block = gridBlock.second;
 
@@ -124,8 +125,7 @@ bool ncclAllToAllDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* recv
 }
 
 uint32_t ncclAllToAllDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype) {
-  (void)comm;
-  const auto grid = ddaAllToAllIpcGeom(count * ncclTypeSize(datatype)).first;
+  const auto grid = ddaAllToAllIpcGeom(comm, count * ncclTypeSize(datatype)).first;
   return grid.x * grid.y;
 }
 

@@ -310,6 +310,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .bcSingleNodeRingLLHopPowHalves = 0,
   .bcSingleNodeRingLLCapBytes = 0,
   .ddaIpcBankedScratch = false,
+  .ddaIpcGeom = {},
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
@@ -586,20 +587,21 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .bcSingleNodeRingLLHopPowHalves = 0,
   .bcSingleNodeRingLLCapBytes = 0,
   .ddaIpcBankedScratch = false,
+  .ddaIpcGeom = {},
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
 
-// gfx950: DDA-IPC cap is 64 MiB for AG, 128 MiB for AR/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
+// gfx950: DDA-IPC cap is 64 MiB for AG, 128 MiB for AR/RS, 4 MiB for AlltoAll and 256 KiB for Broadcast. No fabric
+// LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx950 = {
-  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx950. The AR and RS caps are the crossovers
-  // with IPC Simple measured on gfx950 at 8 ranks.
+  // ddaLLMax: no fabric LL on gfx950.
   .ddaLLMax = {
-    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
+    0,                    // [0] Broadcast      -- not used
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
-    4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
+    0,                    // [3] ReduceScatter   -- no fabric LL
+    0,                    // [4] AllReduce       -- no fabric LL
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
@@ -619,7 +621,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   },
   // ddaVmmMax: DDA IPC cap per collective (gfx950 uses IPC, not fabric VMM).
   .ddaVmmMax = {
-    0,                    // [0] Broadcast      -- not used
+    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     64ULL*1024*1024,      // [2] AllGather
     128ULL*1024*1024,     // [3] ReduceScatter
@@ -751,20 +753,33 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .bcSingleNodeRingLLHopPowHalves = 4,
   .bcSingleNodeRingLLCapBytes = 16ULL*1024*1024,
   .ddaIpcBankedScratch = true,
+  // ddaIpcGeom: Broadcast, AllGather and ReduceScatter grids measured at 8 ranks; the other sizes and
+  // collectives keep the default grid.
+  .ddaIpcGeom = {
+    {{1ULL*1024, 1, 128}, {64ULL*1024, 0, 0}, {256ULL*1024, 8, 512}},  // [0] Broadcast
+    {},  // [1] Reduce
+    {{32ULL*1024, 0, 0}, {64ULL*1024, 4, 128}, {128ULL*1024, 8, 128}},  // [2] AllGather
+    {{32ULL*1024, 0, 0}, {64ULL*1024, 2, 256}, {128ULL*1024, 4, 256}, {256ULL*1024, 8, 256},
+     {512ULL*1024, 16, 256}},  // [3] ReduceScatter
+    {},  // [4] AllReduce
+    {},  // [5] SendRecv
+    {},  // [6] Send
+    {},  // [7] Recv
+    {},  // [8] AlltoAll
+  },
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
 
-// gfx942: DDA-IPC cap is 8 MiB for AR/AG/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
+// gfx942: DDA-IPC cap is 8 MiB for AR/AG/RS, 4 MiB for AlltoAll and 256 KiB for Broadcast. No fabric LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx942 = {
-  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx942. The AR and RS caps are the crossovers
-  // with IPC Simple measured on gfx942 at 8 ranks.
+  // ddaLLMax: no fabric LL on gfx942.
   .ddaLLMax = {
-    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
+    0,                    // [0] Broadcast      -- not used
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
-    4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
+    0,                    // [3] ReduceScatter   -- no fabric LL
+    0,                    // [4] AllReduce       -- no fabric LL
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
@@ -784,7 +799,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   },
   // ddaVmmMax: DDA IPC cap per collective (gfx942 uses IPC, not fabric VMM).
   .ddaVmmMax = {
-    0,                    // [0] Broadcast      -- not used
+    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     8ULL*1024*1024,       // [2] AllGather
     8ULL*1024*1024,       // [3] ReduceScatter
@@ -915,6 +930,20 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .bcSingleNodeRingLLHopPowHalves = 3,
   .bcSingleNodeRingLLCapBytes = 5ULL*1024*1024,
   .ddaIpcBankedScratch = true,
+  // ddaIpcGeom: Broadcast, AllGather and ReduceScatter grids measured at 8 ranks; the other sizes and
+  // collectives keep the default grid.
+  .ddaIpcGeom = {
+    {{64ULL*1024, 0, 0}, {256ULL*1024, 8, 512}},  // [0] Broadcast
+    {},  // [1] Reduce
+    {{32ULL*1024, 0, 0}, {64ULL*1024, 8, 64}, {128ULL*1024, 8, 128}},  // [2] AllGather
+    {{32ULL*1024, 0, 0}, {64ULL*1024, 2, 256}, {128ULL*1024, 4, 256}, {256ULL*1024, 8, 256},
+     {512ULL*1024, 16, 128}},  // [3] ReduceScatter
+    {},  // [4] AllReduce
+    {},  // [5] SendRecv
+    {},  // [6] Send
+    {},  // [7] Recv
+    {},  // [8] AlltoAll
+  },
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };

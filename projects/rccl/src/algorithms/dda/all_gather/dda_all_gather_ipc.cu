@@ -28,10 +28,11 @@ using nccl_dda_detail::DdaIpcBarrierState;
 using nccl_dda_detail::ddaMaxNBlocksForScratch;
 using nccl_dda_detail::kDdaNranks;
 
-// Single source of the launch geometry: grid/block for a byte payload. The
-// kernel is instantiated for int8_t, so `bytes` is the per-block element count.
-static inline std::pair<dim3, dim3> ddaAllGatherIpcGeom(size_t bytes) {
-  return dda::common::getGridAndBlockDims(bytes, 1, ddaMaxNBlocksForScratch());
+// Single source of the launch geometry: grid/block for a byte payload, or the arch table's rule for the gathered
+// total. The kernel is instantiated for int8_t, so `bytes` is the per-rank element count.
+static inline std::pair<dim3, dim3> ddaAllGatherIpcGeom(const ncclComm* comm, size_t bytes) {
+  return nccl_dda_detail::ddaIpcTunedGeom(rcclDdaIpcGeomTable(comm), ncclFuncAllGather, bytes * kDdaNranks,
+                                          dda::common::getGridAndBlockDims(bytes, 1, ddaMaxNBlocksForScratch()));
 }
 
 template <typename T>
@@ -50,7 +51,7 @@ static ncclResult_t ncclAllGatherDdaIpcTyped(const void* sendbuff, void* recvbuf
   }
 
   // sendcount is already the byte count (kernel instantiated for int8_t).
-  auto gridBlock = ddaAllGatherIpcGeom(sendcount);
+  auto gridBlock = ddaAllGatherIpcGeom(comm, sendcount);
   const auto& grid = gridBlock.first;
   const auto& block = gridBlock.second;
 
@@ -118,8 +119,7 @@ bool ncclAllGatherDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
 }
 
 uint32_t ncclAllGatherDdaIpcBlocks(ncclComm* comm, size_t sendcount, ncclDataType_t datatype) {
-  (void)comm;
-  const auto grid = ddaAllGatherIpcGeom(sendcount * ncclTypeSize(datatype)).first;
+  const auto grid = ddaAllGatherIpcGeom(comm, sendcount * ncclTypeSize(datatype)).first;
   return grid.x * grid.y;
 }
 

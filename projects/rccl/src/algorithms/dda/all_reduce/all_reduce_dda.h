@@ -40,7 +40,8 @@ __launch_bounds__(512)
     barrierAborted);
 
   // pattern=2: full reduce into recvbuff (one-shot, not scatter)
-  reduceScatter<T, NRANKS, hasAcc>(bufs, recvbuff, acc, selfRank, NRANKS, idxStart, idxEnd, idxStride, 2);
+  reduceScatter<T, NRANKS, hasAcc, /*kBatchPeers=*/true>(bufs, recvbuff, acc, selfRank, NRANKS, idxStart, idxEnd,
+                                                         idxStride, 2);
 
   // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
   barrier.syncAfterPeerReads<kBanked>(barrierAborted);

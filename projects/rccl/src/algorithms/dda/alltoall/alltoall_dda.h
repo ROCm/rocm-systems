@@ -40,9 +40,20 @@ __launch_bounds__(512)
 
   if constexpr (kStagingCopyInKernel) {
     // Small messages: fuse sendbuff -> scratch copy into the kernel to avoid
-    // cudaMemcpyAsync launch overhead on ROCm.
-    const size_t copyCount = count * NRANKS;
-    copyFromSrcToDest<T>(sendbuff, bufs[selfRank], idxStart, copyCount, idxStride);
+    // cudaMemcpyAsync launch overhead on ROCm. Block b stages the slot indices block b of every peer reads, with
+    // every load issued before the stores.
+    T* const stage = bufs[selfRank];
+    for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+      uint4 v[NRANKS];
+#pragma unroll
+      for (int s = 0; s < NRANKS; ++s) {
+        v[s] = reinterpret_cast<const uint4*>(&sendbuff[idx + static_cast<size_t>(s) * count])[0];
+      }
+#pragma unroll
+      for (int s = 0; s < NRANKS; ++s) {
+        *reinterpret_cast<uint4*>(&stage[idx + static_cast<size_t>(s) * count]) = v[s];
+      }
+    }
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
@@ -51,6 +62,18 @@ __launch_bounds__(512)
   }
 
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+    if constexpr (kStagingCopyInKernel) {
+      uint4 v[NRANKS];
+#pragma unroll
+      for (int r = 0; r < NRANKS; ++r) {
+        v[r] = reinterpret_cast<const uint4*>(&bufs[r][idx + static_cast<size_t>(selfRank) * idxEnd])[0];
+      }
+#pragma unroll
+      for (int r = 0; r < NRANKS; ++r) {
+        *reinterpret_cast<uint4*>(&recvbuff[idx + static_cast<size_t>(r) * idxEnd]) = v[r];
+      }
+      continue;
+    }
 #pragma unroll NRANKS
     for (int r = 0; r < NRANKS; ++r) {
       int srcRank = r;

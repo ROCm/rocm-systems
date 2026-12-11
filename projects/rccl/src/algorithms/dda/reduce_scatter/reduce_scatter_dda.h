@@ -36,10 +36,18 @@ __launch_bounds__(512)
   // The per-shard loop is the same for a one-block message and a multi-block one,
   // so there is no fused whole-buffer copy and no second size cutoff in here.
   if constexpr (kCopyInKernel) {
-#pragma unroll NRANKS
-    for (int s = 0; s < NRANKS; ++s) {
-      const size_t off = static_cast<size_t>(s) * count;
-      copyFromSrcToDest<T>(sendbuff + off, bufs[selfRank] + off, idxStart, idxEnd, idxStride);
+    // Every shard load issues before the stores: one round trip, not NRANKS (gfx9 vmcnt also counts stores).
+    T* const stage = bufs[selfRank];
+    for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+      uint4 v[NRANKS];
+#pragma unroll
+      for (int s = 0; s < NRANKS; ++s) {
+        v[s] = reinterpret_cast<const uint4*>(&sendbuff[idx + static_cast<size_t>(s) * count])[0];
+      }
+#pragma unroll
+      for (int s = 0; s < NRANKS; ++s) {
+        *reinterpret_cast<uint4*>(&stage[idx + static_cast<size_t>(s) * count]) = v[s];
+      }
     }
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
@@ -48,7 +56,8 @@ __launch_bounds__(512)
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
-  reduceScatter<T, NRANKS, hasAcc>(bufs, recvbuff, nullptr, selfRank, NRANKS, idxStart, idxEnd, idxStride, 0);
+  reduceScatter<T, NRANKS, hasAcc, /*kBatchPeers=*/kCopyInKernel>(bufs, recvbuff, nullptr, selfRank, NRANKS, idxStart,
+                                                                  idxEnd, idxStride, 0);
 
   // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
   barrier.syncAfterPeerReads<kBanked>(barrierAborted);
