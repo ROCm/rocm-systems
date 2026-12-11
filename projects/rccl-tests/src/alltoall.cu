@@ -562,10 +562,10 @@ __device__ void ginAlltoAllBody(ncclWindow_t sendwin, size_t sendoffset, ncclWin
         size, TEST_GIN_WEAK_SIGNAL_INC(signalIndex));
   }
 
+  // No exit barrier: waitSignal completes the inbound chunks (each SignalInc lands
+  // after its put's data) and flush completes this rank's outbound puts.
   gin.waitSignal(ncclCoopCta(), signalIndex, signalValue + devComm.nRanks);
   gin.flush(ncclCoopCta());
-
-  bar.sync(ncclCoopCta(), cuda::memory_order_release, ncclGinFenceLevel::Relaxed);
 }
 
 // Production entry: one collective call. Thin wrapper over the body so the
