@@ -13195,22 +13195,31 @@ TEST(SdwaOutputScalingTest, FloatingConversionsUseDestinationFormat) {
     uint32_t source_selection;
     uint32_t expected;
     uint32_t omod = 1;
+    uint32_t mode = 0;
   };
   for (const Architecture &architecture : architectures) {
+    const bool rdna = architecture.arch == rocjitsu::IsaFamily::Rdna1 ||
+                      architecture.arch == rocjitsu::IsaFamily::Rdna2;
     const std::array cases{
         Case{cdna4::kVCvtF32I32Vop1, 2u, amdgpu::sdwa::DWORD, 0x40800000u},
         Case{architecture.cvt_f16_i16, 2u, amdgpu::sdwa::WORD_0, 0x4400u},
-        // Retained emulator order, not hardware: SDWA divides before rounding,
-        // so 65535 / 2 rounds to 32768. gfx1030 SDWA, like VOP3, rounds 65535
-        // to infinity first and returns 0x7c00.
-        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, 0x7800u, 3},
+        // Probe 1A, 2026-12-03, gfx1010/gfx1030: SDWA narrows before scaling.
+        // CDNA expectations preserve its inherited emulator ordering.
+        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, rdna ? 0x7c00u : 0x7800u, 3},
+        // Probe 1A, 2026-12-03, gfx1010/gfx1030: u16(65535) with div:2 narrows before
+        // scaling, so guest MODE.FP16_OVFL selects infinity or the saturated maximum.
+        // SDWA and VOP3 agree on both. CDNA keeps its inherited prescaling result.
+        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, rdna ? 0x7c00u : 0x7800u, 3,
+             0x000000u},
+        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, rdna ? 0x77ffu : 0x7800u, 3,
+             0x800000u},
         Case{cdna4::kVCvtF16F32Vop1, 0x40000000u, amdgpu::sdwa::DWORD, 0x4400u},
         Case{cdna4::kVCvtF32F16Vop1, 0x4000u, amdgpu::sdwa::WORD_0, 0x40800000u},
         Case{cdna4::kVCvtF32Ubyte0Vop1, 2u, amdgpu::sdwa::DWORD, 0x40800000u},
         // Integer destinations keep their conversion controls, without floating modifiers.
         Case{cdna4::kVCvtI32F32Vop1, 0x40000000u, amdgpu::sdwa::DWORD, 2u},
-        // Divide before F16 narrowing: 131008 / 2 is the largest finite half.
-        Case{cdna4::kVCvtF16F32Vop1, 0x47ffe000u, amdgpu::sdwa::DWORD, 0x7bffu, 3},
+        // RDNA overflows to Inf before div2; retained CDNA prescaling stays finite.
+        Case{cdna4::kVCvtF16F32Vop1, 0x47ffe000u, amdgpu::sdwa::DWORD, rdna ? 0x7c00u : 0x7bffu, 3},
     };
     amdgpu::GpuMemory memory("sdwa_conversion_memory");
     amdgpu::L2Cache cache("sdwa_conversion_cache");
@@ -13230,7 +13239,9 @@ TEST(SdwaOutputScalingTest, FloatingConversionsUseDestinationFormat) {
     wave->set_exec(0b101);
     const uint32_t base = wave->vgpr_alloc().base;
     for (const Case &test : cases) {
-      SCOPED_TRACE(::testing::Message() << "arch=" << architecture.arch << " op=" << test.opcode);
+      SCOPED_TRACE(::testing::Message() << "arch=" << architecture.arch << " op=" << test.opcode
+                                        << " mode=" << test.mode);
+      wave->set_mode_raw(test.mode);
       for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
         compute_unit->write_vgpr(base, lane, test.source);
         compute_unit->write_vgpr(base + 6, lane, 0xbeefbeefu);

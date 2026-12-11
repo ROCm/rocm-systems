@@ -415,6 +415,17 @@ static bool IsUncapturedSdmaMemcpy(const std::vector<bool>& capture_status,
   return (memcpy_node == nullptr) || !memcpy_node->WillBypassSdmaEngine();
 }
 
+// True for a format-3 ext kernel dispatch, the only packet with a dep_signal of its own.
+static bool IsExtDispatchFormat3(const uint8_t* pkt) {
+  uint16_t hdr;
+  memcpy(&hdr, pkt, sizeof(hdr));
+  constexpr uint16_t kPktTypeMask = 0xFF;
+  constexpr uint16_t kVendorSpecificType = 0;
+  constexpr uint8_t kExtKernelDispatchFormat = 3;
+  return ((hdr & kPktTypeMask) == kVendorSpecificType) && (hdr != 0) &&
+         (pkt[2] == kExtKernelDispatchFormat);
+}
+
 // ================================================================================================
 void GraphExecSegmented::BuildSyncPlan() {
   // Clean up any prior barrier packets
@@ -499,18 +510,7 @@ void GraphExecSegmented::BuildSyncPlan() {
   // An ext kernel dispatch can carry one dependency in its own dep_signal, so a segment whose
   // first packet is one needs no separate wait packet for a single dependency.
   auto starts_with_ext_dispatch = [](const PacketBatch& batch) {
-    if (batch.dispatchPackets.empty()) {
-      return false;
-    }
-    const uint8_t* pkt = batch.dispatchPackets[0];
-    uint16_t first_hdr;
-    memcpy(&first_hdr, pkt, sizeof(first_hdr));
-    constexpr uint16_t kPktTypeMask = 0xFF;
-    constexpr uint16_t kVendorSpecificType = 0;
-    constexpr uint8_t kExtKernelDispatchFormat = 3;
-    uint8_t amd_format = pkt[2];
-    return ((first_hdr & kPktTypeMask) == kVendorSpecificType) && (first_hdr != 0) &&
-           (amd_format == kExtKernelDispatchFormat);
+    return !batch.dispatchPackets.empty() && IsExtDispatchFormat3(batch.dispatchPackets[0]);
   };
 
   // follows_level_peer[seg.id]: the segment is queued behind a segment of the same level on its
@@ -2292,6 +2292,19 @@ void GraphExecSegmented::PacketBatch::setEnabled(GraphNode* node, bool enabled) 
 // but are not tracked in nodeRanges.  A linear scan with a per-index enabled
 // bitmap preserves them while filtering out disabled node packets.
 // ================================================================================================
+// True when |fullHeader| is a format-4 ext dispatch, which carries a launch descriptor.
+static bool HasLaunchDescriptor(uint32_t fullHeader) {
+  constexpr uint32_t kPktTypeMask = 0xFF;
+  constexpr uint32_t kVendorSpecificType = 0;
+  constexpr uint32_t kExtDispatchWithLaunchDescriptor = 4;
+  return ((fullHeader & kPktTypeMask) == kVendorSpecificType) &&
+         (((fullHeader >> 16) & 0xFF) == kExtDispatchWithLaunchDescriptor);
+}
+
+static bool HasLaunchDescriptors(const std::vector<uint32_t>& fullHeaders) {
+  return std::any_of(fullHeaders.begin(), fullHeaders.end(), HasLaunchDescriptor);
+}
+
 void GraphExecSegmented::PacketBatch::rebuildFilteredLists(
     std::vector<amd::Device::HwEventPatch>& patch_list) {
   if (filteredCacheValid) {
@@ -2398,6 +2411,7 @@ void GraphExecSegmented::PacketBatch::rebuildFilteredLists(
     }
   }
 
+  filteredHasLaunchDescriptors = HasLaunchDescriptors(filteredValidPacketFullHeaders);
   filteredCacheValid = true;
 }
 
@@ -2768,6 +2782,19 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   const std::vector<uint8_t*>& newPackets = node->GetAqlPackets();
   const std::vector<uint8_t*>& newMetadataPackets = node->GetMetadataPackets();
   const std::string* newKernelName = node->GetKernelName();
+
+  // BuildSyncPlan embeds a single dependency only in the first packet of a batch, and only
+  // when it is a format-3 ext dispatch. Format 4 keeps its launch descriptor in those dwords,
+  // so when an update changes that packet's format, rebuild the plan to wait with a barrier.
+  if (range.startIndex == 0 && (newPackets.empty() || !IsExtDispatchFormat3(newPackets[0]))) {
+    for (const auto& owned : packetBatch.ownedPatches) {
+      const auto& patch = sync_plan_.patch_list[owned.patch];
+      if (patch.dep_slot == amd::Device::HwEventPatch::kExtDispatchDepSignal &&
+          patch.packet == packetBatch.dispatchPackets[0]) {
+        return rebuildPackets();
+      }
+    }
+  }
   // Number of packets per node can change
   const size_t oldPacketCount = range.packetCount;
   const size_t newPacketCount = newPackets.size();
@@ -2964,6 +2991,7 @@ void GraphExecSegmented::PacketBatch::rewriteFlatSlot(size_t idx) {
   writePacketToFlatSlot(dispatchPackets[idx], metadata_raw,
                         flatPacketData.data() + idx * kAqlPktSize, &validPacketFullHeaders[idx],
                         flatMetadataData.data() + idx * kMetadataPktSize);
+  flatHasLaunchDescriptors |= HasLaunchDescriptor(validPacketFullHeaders[idx]);
   if (idx == 0) {
     clearFirstBarrierBit(validPacketFullHeaders);
   }
@@ -2982,6 +3010,7 @@ void GraphExecSegmented::PacketBatch::rewriteFilteredSlot(size_t idx) {
                         filteredFlatPacketData.data() + filteredIdx * kAqlPktSize,
                         &filteredValidPacketFullHeaders[filteredIdx],
                         filteredFlatMetadataData.data() + filteredIdx * kMetadataPktSize);
+  filteredHasLaunchDescriptors |= HasLaunchDescriptor(filteredValidPacketFullHeaders[filteredIdx]);
   enabledPackets[filteredIdx] = dispatchPackets[idx];
   enabledKernelNames[filteredIdx] = dispatchKernelNames[idx];
   // An enabled first packet stays at filtered slot 0: the dependency barrier is only spliced
@@ -3020,6 +3049,7 @@ void GraphExecSegmented::PacketBatch::rebuildFlatBuffer() {
     appendPacketToFlatBuffer(dispatchPackets[i], metadata_raw, flatPacketData,
                              validPacketFullHeaders, flatMetadataData);
   }
+  flatHasLaunchDescriptors = HasLaunchDescriptors(validPacketFullHeaders);
   clearFirstBarrierBit(validPacketFullHeaders);
 }
 
@@ -3290,13 +3320,15 @@ hipError_t GraphExecSegmented::EnqueueSegment(const Segment& segment, hip::Strea
       return hipSuccess;
     }
 
-    const amd::AlignedVector64<uint8_t>* flatData;
+    amd::AlignedVector64<uint8_t>* flatData;
     const std::vector<uint32_t>* flatHdrs;
     const std::vector<uint8_t>* metaData = nullptr;
+    bool hasLaunchDescriptors = false;
 
     if (packetBatch.disabledNodeCount == 0) {
       flatData = &packetBatch.flatPacketData;
       flatHdrs = &packetBatch.validPacketFullHeaders;
+      hasLaunchDescriptors = packetBatch.flatHasLaunchDescriptors;
       if (!packetBatch.flatMetadataData.empty()) {
         metaData = &packetBatch.flatMetadataData;
       }
@@ -3306,6 +3338,7 @@ hipError_t GraphExecSegmented::EnqueueSegment(const Segment& segment, hip::Strea
       packetBatch.rebuildFilteredLists(sync_plan_.patch_list);
       flatData = &packetBatch.filteredFlatPacketData;
       flatHdrs = &packetBatch.filteredValidPacketFullHeaders;
+      hasLaunchDescriptors = packetBatch.filteredHasLaunchDescriptors;
       if (!packetBatch.filteredFlatMetadataData.empty()) {
         metaData = &packetBatch.filteredFlatMetadataData;
       }
@@ -3313,7 +3346,8 @@ hipError_t GraphExecSegmented::EnqueueSegment(const Segment& segment, hip::Strea
 
     if (!flatData->empty()) {
       bool batchStatus = stream->vdev()->dispatchAqlPacketBatchFlat(
-          *flatData, *flatHdrs, accumulate, attach_signal, true, false, metaData);
+          *flatData, *flatHdrs, accumulate, attach_signal, true, false, metaData,
+          hasLaunchDescriptors);
       if (!batchStatus) {
         return hipErrorUnknown;
       }

@@ -183,13 +183,28 @@ TEST(ConversionPackB32F16W64Gfx950, Arithmetic) {
   check_pack<64, false, true>(rj_arith_v_pack_b32_f16_w64_gfx950);
 }
 
-// gfx10/gfx115x/gfx908/gfx90a share the RDNA3 packing model via loose-only _gfx10 wrappers.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 packing model across all 84 MODEs.
 TEST(ConversionPackB32F16W32Gfx10, Arithmetic) {
-  check_pack<32, false, false>(rj_arith_v_pack_b32_f16_w32_gfx10);
+  check_pack<32, false, true>(rj_arith_v_pack_b32_f16_w32_gfx10);
 }
 
 TEST(ConversionPackB32F16W64Gfx10, Arithmetic) {
-  check_pack<64, false, false>(rj_arith_v_pack_b32_f16_w64_gfx10);
+  check_pack<64, false, true>(rj_arith_v_pack_b32_f16_w64_gfx10);
+}
+
+// RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030):
+// IEEE=0 preserves sNaN half, IEEE=1 quiets it, input flush zeroes denormals, NEG_B toggles NaN
+// sign.
+TEST(ConversionPackB32F16Gfx10, ExactMatchesHardware) {
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
+      rj_arith_v_pack_b32_f16_w32_gfx10, 0x1f0, 0, 0x31d27c01, 0x31a90000, 0, 0, 0x7c01U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
+      rj_arith_v_pack_b32_f16_w32_gfx10, 0x3f0, 0, 0x31d27c01, 0x31a90000, 0, 0, 0x7e01U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
+      rj_arith_v_pack_b32_f16_w32_gfx10, 0x100, 0, 0x84ac0001, 0x50870400, 0, 0, 0x4000000U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
+      rj_arith_v_pack_b32_f16_w32_gfx10, 0x1f0, RJ_ARITH_ALU_NEG_B, 0x5a140000, 0x7d077e00, 0, 0,
+      0xfe000000U);
 }
 
 // gfx1250 inherits the gfx12 packing model, including its NaN quieting, but stays loose-only

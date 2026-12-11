@@ -482,65 +482,81 @@ TEST(ConversionCvtU32F64W64Gfx950, Arithmetic) {
                                        Conversion64::DoubleToUnsigned);
 }
 
-// gfx10/gfx115x/gfx908/gfx90a share the RDNA3 numeric model via loose-only _gfx10 wrappers.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 numeric model across all 84 MODEs.
 TEST(ConversionCvtF32F64W32Gfx10, Arithmetic) {
-  check_float64<32, 2, 1, false, false>(rj_arith_v_cvt_f32_f64_w32_gfx10,
-                                        Conversion64::DoubleToFloat);
+  check_float64<32, 2, 1, false, true>(rj_arith_v_cvt_f32_f64_w32_gfx10,
+                                       Conversion64::DoubleToFloat);
 }
 
 TEST(ConversionCvtF32F64W64Gfx10, Arithmetic) {
-  check_float64<64, 2, 1, false, false>(rj_arith_v_cvt_f32_f64_w64_gfx10,
-                                        Conversion64::DoubleToFloat);
+  check_float64<64, 2, 1, false, true>(rj_arith_v_cvt_f32_f64_w64_gfx10,
+                                       Conversion64::DoubleToFloat);
 }
 
 TEST(ConversionCvtF64F32W32Gfx10, Arithmetic) {
-  check_float64<32, 1, 2, false, false>(rj_arith_v_cvt_f64_f32_w32_gfx10,
-                                        Conversion64::FloatToDouble);
+  check_float64<32, 1, 2, false, true>(rj_arith_v_cvt_f64_f32_w32_gfx10,
+                                       Conversion64::FloatToDouble);
 }
 
 TEST(ConversionCvtF64F32W64Gfx10, Arithmetic) {
-  check_float64<64, 1, 2, false, false>(rj_arith_v_cvt_f64_f32_w64_gfx10,
-                                        Conversion64::FloatToDouble);
+  check_float64<64, 1, 2, false, true>(rj_arith_v_cvt_f64_f32_w64_gfx10,
+                                       Conversion64::FloatToDouble);
 }
 
 TEST(ConversionCvtF64I32W32Gfx10, Arithmetic) {
-  check_float64<32, 1, 2, false, false>(rj_arith_v_cvt_f64_i32_w32_gfx10,
-                                        Conversion64::SignedToDouble);
+  check_float64<32, 1, 2, false, true>(rj_arith_v_cvt_f64_i32_w32_gfx10,
+                                       Conversion64::SignedToDouble,
+                                       /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64I32W64Gfx10, Arithmetic) {
-  check_float64<64, 1, 2, false, false>(rj_arith_v_cvt_f64_i32_w64_gfx10,
-                                        Conversion64::SignedToDouble);
+  check_float64<64, 1, 2, false, true>(rj_arith_v_cvt_f64_i32_w64_gfx10,
+                                       Conversion64::SignedToDouble,
+                                       /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64U32W32Gfx10, Arithmetic) {
-  check_float64<32, 1, 2, false, false>(rj_arith_v_cvt_f64_u32_w32_gfx10,
-                                        Conversion64::UnsignedToDouble);
+  check_float64<32, 1, 2, false, true>(rj_arith_v_cvt_f64_u32_w32_gfx10,
+                                       Conversion64::UnsignedToDouble,
+                                       /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64U32W64Gfx10, Arithmetic) {
-  check_float64<64, 1, 2, false, false>(rj_arith_v_cvt_f64_u32_w64_gfx10,
-                                        Conversion64::UnsignedToDouble);
+  check_float64<64, 1, 2, false, true>(rj_arith_v_cvt_f64_u32_w64_gfx10,
+                                       Conversion64::UnsignedToDouble,
+                                       /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtI32F64W32Gfx10, Arithmetic) {
-  check_float64<32, 2, 1, false, false>(rj_arith_v_cvt_i32_f64_w32_gfx10,
-                                        Conversion64::DoubleToSigned);
+  check_float64<32, 2, 1, false, true>(rj_arith_v_cvt_i32_f64_w32_gfx10,
+                                       Conversion64::DoubleToSigned);
 }
 
 TEST(ConversionCvtI32F64W64Gfx10, Arithmetic) {
-  check_float64<64, 2, 1, false, false>(rj_arith_v_cvt_i32_f64_w64_gfx10,
-                                        Conversion64::DoubleToSigned);
+  check_float64<64, 2, 1, false, true>(rj_arith_v_cvt_i32_f64_w64_gfx10,
+                                       Conversion64::DoubleToSigned);
 }
 
 TEST(ConversionCvtU32F64W32Gfx10, Arithmetic) {
-  check_float64<32, 2, 1, false, false>(rj_arith_v_cvt_u32_f64_w32_gfx10,
-                                        Conversion64::DoubleToUnsigned);
+  check_float64<32, 2, 1, false, true>(rj_arith_v_cvt_u32_f64_w32_gfx10,
+                                       Conversion64::DoubleToUnsigned);
 }
 
 TEST(ConversionCvtU32F64W64Gfx10, Arithmetic) {
-  check_float64<64, 2, 1, false, false>(rj_arith_v_cvt_u32_f64_w64_gfx10,
-                                        Conversion64::DoubleToUnsigned);
+  check_float64<64, 2, 1, false, true>(rj_arith_v_cvt_u32_f64_w64_gfx10,
+                                       Conversion64::DoubleToUnsigned);
+}
+
+// RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030).
+TEST(ConversionFloat64Gfx10, ExactMatchesHardware) {
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 2, 32>(
+      rj_arith_v_cvt_f64_f32_w32_gfx10, 0x1f0, 0, 0x7f800001, 0, 0, 0, 0x7ff0000020000000ULL);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 2, 32>(
+      rj_arith_v_cvt_f64_f32_w32_gfx10, 0x3f0, 0, 0x7f800001, 0, 0, 0, 0x7ff8000020000000ULL);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_f32_f64_w32_gfx10, 0x1f5, 0, 0xffefffffffffffffULL, 0, 0, 0, 0xff7fffffU);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_f32_f64_w32_gfx10, 0x1fa, 0, 0x7fefffffffffffffULL, 0, 0, 0, 0x7f7fffffU);
 }
 
 // gfx1100 (W7900, mkm2) lanes: hw1100-noieee (2026-09-25, MODE.IEEE clear) for 0x1f0/0x100,
