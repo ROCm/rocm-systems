@@ -39,15 +39,17 @@ passes:
    AP3, BR5–BR7, ST1–ST4, CL1–CL3 and CX1–CX8 (PY1–PY4 in Python) against it
    (the gates decide what untouched lines yield); run the analyses A2–A4 on
    it; look up every new helper in the Helper Index.
-4. **Test walk** — for every new or changed test, check TS1–TS8, EV4 and CX1,
-   and CL4 for a test of a lock or of threads.
+4. **Test walk** — for every new or changed test, check TS1–TS8, EV4, CX1 and
+   CX2 (a new test file keeps the braces and named constants of the test files
+   beside it), and CL4 for a test of a lock or of threads.
 5. **Prose walk** — for every comment, docstring, test name, header doc block,
    CHANGELOG entry, PR-body bullet and commit message the PR adds or changes,
    check DC1–DC3 and PR1 line by line: the names it uses (each status in full,
    the public API and every binding it reaches, the platform or backend), its
    length, one claim per bullet, and the code line behind each claim.
-6. **Falsify** — before a line goes under `Checked clean`, and for each claim
-   in the PR text, commit messages and replies, run A5.
+6. **Falsify** — before a line goes under `Checked clean`, and for each claim in
+   the PR text, commit messages, replies and comments (an OS, kernel or library
+   behavior given as the reason for the code included), run A5.
 
 Show the walk before the findings: a `Walk notes` block with one line per
 changed function and test, listing only what applies:
@@ -63,6 +65,13 @@ changed function and test, listing only what applies:
 - callee statuses left unchecked
 - casts or copies between types, and whether a `static_assert` guards them
 - what each parse step reads (`sscanf`, `stoi`, `from_chars`; empty lines)
+- each `readdir()` or `getline()` loop, whose end value (`NULL`, `-1`) is also
+  its error value: `errno` cleared before each call and checked at the end, or
+  `!feof()` tested after `getline()`, which in older glibc can fail without
+  setting the error indicator (ST1)
+- each fallback that stats or opens the target of another process's fd or link
+  (`/proc/<pid>/fd`): a network file system that does not answer blocks it, so
+  check the link text first (`readlinkat()`) where only some targets matter (A3)
 - unnamed literals, one-line `if`/loop bodies, and declarations that spell out
   a type `auto` could take (CX1, CX2)
 - sibling code with the same pattern, and any hardcoded ASIC name, ID, count
@@ -134,11 +143,14 @@ review.
   - what invalidates it: init and shutdown, `fork()`, a driver reload, a test
     hook;
   - whether it can keep a failure or a "not yet" that later calls trust.
+  - for a reuse within an age (a read kept for N ms): both a thing created and a
+    thing removed during it show late, and the docs name both.
 
   (#12620: a memo of a process's GPUs was reused for a forked child that had
   dropped root; a function-local static kept "no kfd major" for good when it
   was read before amdgpu loaded; one log-once flag for all GPUs hid every
-  GPU's error but the first.)
+  GPU's error but the first; the notes on a 500 ms reuse named a queue created
+  during it, not `/dev/kfd` closed.)
 - **A3 Each new outside read, in every environment** — for every new syscall,
   and every new read of `/proc`, `/sys` or the environment, list the
   environments in which it fails or answers differently: seccomp profiles
@@ -153,7 +165,9 @@ review.
   error taken for the environment's? (#12620: a container whose seccomp
   profile refuses `statx()` showed no GPU process; a missing `/proc` read as
   "KFD not loaded"; one fd that both stat calls refused failed every GPU's
-  list.)
+  list; the `fstatat()` that stood in for a refused `statx()` stat'ed every fd's
+  target, so an NFS server that does not answer could hold up a listing that
+  needed only targets under `/dev/`.)
 - **A4 Multiplicity** — for each new read or syscall, count how often one
   public call runs it on its worst path: per process, per GPU, per fd, with
   every cache missing (the first call, a 1 ms cache period, the driver not
@@ -397,7 +411,10 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   listed, the retry path ran): without that positive control it passes when
   nothing was exercised. Likewise a test that builds a condition (two threads at
   once, a seccomp filter, a file the caller may not read) checks that the
-  condition held, not only the outcome it expects from it.
+  condition held, not only the outcome it expects from it. An oracle that parses
+  driver text accepts every unit the format allows, or calls the test helper
+  that does. (#12620: a memory test read every `drm-memory-*` value as KiB,
+  while the PR's own helper also took MiB.)
 - **TS3 Edges and negatives** — For a text parser, cover each line type the
   producer emits (header, levels, the sleep `S:` line, the current marker):
   absent, alone, empty or whitespace-only, malformed, past the type's range
@@ -600,14 +617,23 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   entries do, and every binding the change reaches (C, Python, Rust, Go).
   Changes users can't observe (tests, CI, sanitizer-only fixes) get no entry.
   Entries go under the newest unreleased version; after each develop merge,
-  check that a release cut has not left them in a released section.
+  check that a release cut has not left them in a released section. A "before"
+  clause ("used to", "no longer") is a claim about the merge base (A5): check it
+  there, and check that no two entries describe the same case differently.
+  (#12620: an entry said a program without `/proc` used to find no process,
+  while the base listed KFD's host processes and another entry said so.)
 - **DC2 Header precision** — `amdsmi.h` states units, sign convention, required
   permissions, every returned status, ASIC/platform scope and cardinality
   ("exactly one" vs "at most one"), consistently across the header, in its
   existing `//!<` member-comment form. The bindings' docs match it: the call's
   "Possible Library Exceptions" in `docs/reference/amdsmi-py-api.md` list each
   status the Python wrapper can raise, and the Rust doc comments do not
-  contradict `amdsmi.h`.
+  contradict `amdsmi.h`. For a call the PR changes, they also carry the header's
+  notes on what a caller sees (in a container, fields not available, reuse
+  windows). In a `@return` list of `| ::STATUS` items, no sentence follows the
+  last item's own text: Doxygen 1.9.8 makes no bullets of `|`, so it would read
+  as part of that status; rules go in `@details` or a `@note`. (#12620: two
+  success rules sat after "non-zero on other failures".)
 - **DC3 No contradictions, no stale examples** — A comment must not contradict
   itself or the code. After a change, re-grep every example the comments cite.
   Logic duplicated across layers (C++ and Python) says "keep in sync with ..."
@@ -615,7 +641,8 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   (`.claude/rules/output-conventions.md`). Prose names each status in full
   (`AMDSMI_STATUS_INVAL`, not `INVAL`, which is no enum name) and the platform
   or backend a rule depends on ("the WSL backend", not "depending on the
-  platform").
+  platform"). After an edit, check each changed doc block for words left on a
+  line of their own and for a sentence that now reads as part of another note.
 - **DC4 Runnable examples, matching messages** — Doc examples run as written
   (every name defined, no state leaking between snippets), call only public
   APIs, follow the existing example pattern (initialize, get handles, clean up
@@ -642,7 +669,9 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   Result bullet makes one claim (the house rule: one bullet per item) and
   names statuses in full (DC3). Commit messages that a later commit
   contradicts matter only when the PR is not squash-merged: check them, and
-  say which.
+  say which. Test counts and results belong to the head they ran on: a develop
+  merge that brings tests makes them stale. The body keeps the template's
+  section headings.
 - **PR2 Out of scope, on record** — Problems found along the way become a
   follow-up PR or ticket linked in the thread: not silent scope creep, not
   silently dropped.
