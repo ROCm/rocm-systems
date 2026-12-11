@@ -360,7 +360,7 @@ class ExtractDeviceFunctionNoDeadStripTest(unittest.TestCase):
 
 
 class DepfileTest(unittest.TestCase):
-    """CMake passes -MD -MT <obj> -MF <obj>.d. The clang driver drops -MF under
+    """CMake passes -MMD -MT <obj> -MF <obj>.d. The clang driver drops -MF under
     --offload-device-only, so the driver must take these itself; if they reach
     clang, header edits stop recompiling device objects without any error."""
 

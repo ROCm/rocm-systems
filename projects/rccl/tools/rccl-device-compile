@@ -10,8 +10,9 @@ Compile mode (--compile):
     2. Extracts device function + resource JSON (inline)
     3. Assembles extracted .s to .o via amdclang++
     Side effect: writes out.resources.json alongside out.o
-    -MD/-MMD with -MF <depfile> [-MT <target>] write a make-style depfile of
-    the user headers the source includes.
+    -MMD with -MF <depfile> [-MT <target>] writes a make-style depfile of
+    the user headers the source includes. -MD is accepted and behaves the
+    same: system headers are never listed.
 
 Link mode (--link):
     rccl-device-compile --link --arch=gfx942 --dispatcher=common.cu.cpp -o device.elf obj1.o obj2.o

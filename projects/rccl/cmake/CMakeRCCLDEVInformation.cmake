@@ -11,12 +11,12 @@ set(CMAKE_RCCLDEV_COMPILE_OBJECT
   "<CMAKE_RCCLDEV_COMPILER> --compile <DEFINES> <INCLUDES> <FLAGS> -o <OBJECT> <SOURCE>")
 
 # Header dependencies: CMake does not scan custom languages, so the driver
-# writes a depfile (see -MD in tools/rccl-device-compile).
+# writes a depfile (see -MMD in tools/rccl-device-compile).
 # <DEP_TARGET>/<DEP_FILE> are only expanded from CMake 3.20; on older versions
 # they would reach the build system literally (e.g. build.ninja) and break every
 # device compile, so header dependency tracking is skipped there.
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.20")
-  set(CMAKE_DEPFILE_FLAGS_RCCLDEV "-MD -MT <DEP_TARGET> -MF <DEP_FILE>")
+  set(CMAKE_DEPFILE_FLAGS_RCCLDEV "-MMD -MT <DEP_TARGET> -MF <DEP_FILE>")
   set(CMAKE_RCCLDEV_DEPFILE_FORMAT gcc)
   set(CMAKE_RCCLDEV_DEPENDS_USE_COMPILER TRUE)
 else()
