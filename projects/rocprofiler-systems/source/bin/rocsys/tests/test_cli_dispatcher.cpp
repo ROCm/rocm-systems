@@ -377,7 +377,7 @@ TEST(cli_dispatcher_test, an_application_without_the_separator_is_an_error)
     expect_refused({ "rocsys", "--traces", "hip", "./app" },
                    "error: put '--' before the application: rocsys [options] -- <app> "
                    "[app-args]\n");
-    expect_refused({ "rocsys", "profile", "--preset", "balanced", "--export-config" },
+    expect_refused({ "rocsys", "profile", "--preset", "balanced", "--cpu" },
                    "error: put '--' before the application: rocsys profile [options] -- "
                    "<app> [app-args]\n");
 }
@@ -411,9 +411,7 @@ TEST(cli_dispatcher_test, the_separator_rule_leaves_other_forms_alone)
     expect_kind({ "rocsys", "python", "--", "./script.py", "--log-level", "info" },
                 k_run);
     expect_kind({ "rocsys", "rewrite", "-o", "out", "--", "./app" }, k_run);
-    // --export-config prints the configuration and exits; "--" still ends the options.
-    expect_kind({ "rocsys", "profile", "--preset", "balanced", "--export-config", "--" },
-                k_run);
+    expect_kind({ "rocsys", "profile", "--preset", "balanced", "--cpu", "--" }, k_run);
     expect_kind({ "rocsys", "python", "--help" }, dispatch_kind::show_subcommand_help);
     expect_kind({ "rocsys", "python", "--help=all" }, k_run);
     // rocprof-sys-avail reads a plain first token as its REGEX_FILTER.
