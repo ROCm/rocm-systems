@@ -198,8 +198,8 @@ TEST_F(HipFileStream, async_buffer_is_allocated_once_on_first_use)
     auto stream = stream_map.getStream(nonnull_stream);
     {
         auto lock = stream->getLock();
-        stream->ensureAsyncBuffer();
-        stream->ensureAsyncBuffer();
+        stream->ensureAsyncBuffer(1 << 20);
+        stream->ensureAsyncBuffer(1 << 20);
     }
     ASSERT_EQ(stream->asyncBufferHostPtr(), reinterpret_cast<void *>(0x1234));
     ASSERT_EQ(stream->asyncBufferDevPtr(), reinterpret_cast<void *>(0x5678));
@@ -221,12 +221,51 @@ TEST_F(HipFileStream, async_buffer_mapping_failure_is_retried)
     EXPECT_CALL(mhip, hipHostFree(second));
     auto stream = stream_map.getStream(nonnull_stream);
     auto lock   = stream->getLock();
-    ASSERT_THROW(stream->ensureAsyncBuffer(), Hip::RuntimeError);
+    ASSERT_THROW(stream->ensureAsyncBuffer(1 << 20), Hip::RuntimeError);
     ASSERT_EQ(stream->asyncBufferHostPtr(), nullptr);
     ASSERT_EQ(stream->asyncBufferSize(), 0U);
 
-    stream->ensureAsyncBuffer();
+    stream->ensureAsyncBuffer(1 << 20);
     ASSERT_EQ(stream->asyncBufferHostPtr(), second);
+    ASSERT_EQ(stream->asyncBufferSize(), 1U << 20);
+}
+
+// A stream object for an unregistered stream serves one transfer, and its buffer stays pinned until that
+// transfer is freed. Sizing it to the transfer keeps many small transfers in flight from each pinning a
+// full-size buffer.
+TEST_F(HipFileStream, unregistered_stream_buffer_is_sized_to_the_transfer)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipHostMalloc(64 << 10, ::testing::_))
+        .WillOnce(::testing::Return(reinterpret_cast<void *>(0x1234)));
+    auto stream = stream_map.getStream(nonnull_stream);
+    auto lock   = stream->getLock();
+    stream->ensureAsyncBuffer(64 << 10);
+    ASSERT_EQ(stream->asyncBufferSize(), 64U << 10);
+}
+
+TEST_F(HipFileStream, unregistered_stream_buffer_is_capped_at_the_configured_size)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipHostMalloc(1 << 20, ::testing::_))
+        .WillOnce(::testing::Return(reinterpret_cast<void *>(0x1234)));
+    auto stream = stream_map.getStream(nonnull_stream);
+    auto lock   = stream->getLock();
+    stream->ensureAsyncBuffer(64 << 20);
+    ASSERT_EQ(stream->asyncBufferSize(), 1U << 20);
+}
+
+// A registered stream's buffer is shared by every transfer on the stream, so it has the configured size
+// whatever the first transfer's size is.
+TEST_F(HipFileStream, registered_stream_buffer_has_the_configured_size)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipHostMalloc(1 << 20, ::testing::_))
+        .WillOnce(::testing::Return(reinterpret_cast<void *>(0x1234)));
+    registerStream(nonnull_stream, 0);
+    auto stream = stream_map.getStream(nonnull_stream);
+    auto lock   = stream->getLock();
+    stream->ensureAsyncBuffer(4096);
     ASSERT_EQ(stream->asyncBufferSize(), 1U << 20);
 }
 
@@ -236,7 +275,7 @@ TEST_F(HipFileStream, async_buffer_alloc_failure_throws)
     EXPECT_CALL(mhip, hipHostMalloc).WillOnce(::testing::Return(nullptr));
     auto stream = stream_map.getStream(nonnull_stream);
     auto lock   = stream->getLock();
-    ASSERT_THROW(stream->ensureAsyncBuffer(), std::runtime_error);
+    ASSERT_THROW(stream->ensureAsyncBuffer(1 << 20), std::runtime_error);
 }
 
 // Every stream object for one HIP stream shares the submission lock, so the stages of two transfers on
@@ -452,7 +491,7 @@ TEST(HipFileStreamDestructor, buffer_free_failure_logs)
         {
             auto stream = stream_map.getStream(reinterpret_cast<hipStream_t>(0x1000));
             auto lock   = stream->getLock();
-            stream->ensureAsyncBuffer();
+            stream->ensureAsyncBuffer(1 << 20);
         }
         stream_map.deregisterStream(reinterpret_cast<hipStream_t>(0x1000));
     }
@@ -503,7 +542,7 @@ TEST_F(HipFileStreamExternal, deregister_frees_buffers_without_the_state_lock)
     {
         auto stream = Context<DriverState>::get()->getStream(nonnull_stream);
         auto lock   = stream->getLock();
-        stream->ensureAsyncBuffer();
+        stream->ensureAsyncBuffer(1 << 20);
     }
 
     bool freed_without_lock{false};

@@ -34,7 +34,8 @@ The following environment variables affect the hipFile runtime.
        | ``false``: Fastpath is only used with supported file systems. (default)
    * - ``HIPFILE_ASYNC_BUFFER_SIZE``
      - | Controls the size, in bytes, of the pinned host bounce buffer allocated for asynchronous fallback I/O.
-       | One is allocated for each registered stream, and for each transfer on an unregistered stream.
+       | One of this size is allocated for each registered stream.
+       | A transfer on an unregistered stream allocates its own, no larger than the transfer.
        | Default size is 16 MiB. Setting to 0 will use the default size.
    * - ``HIPFILE_HOST``
      - | Controls whether file I/O with registered host-memory buffers is enabled.

@@ -72,13 +72,18 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool _registered,
 }
 
 void
-Stream::ensureAsyncBuffer()
+Stream::ensureAsyncBuffer(size_t transfer_size)
 {
     if (async_buffer) {
         return;
     }
     size_t buffer_size = Context<Configuration>::get()->asyncBufferSize();
-    void  *host_ptr    = Context<Hip>::get()->hipHostMalloc(buffer_size, 0);
+    if (!registered) {
+        // This buffer serves a single transfer and is pinned until that transfer is freed, so many small
+        // transfers in flight must not each pin a full-size buffer.
+        buffer_size = std::clamp<size_t>(transfer_size, 1, buffer_size);
+    }
+    void *host_ptr = Context<Hip>::get()->hipHostMalloc(buffer_size, 0);
     if (!host_ptr) {
         throw std::runtime_error("Failed to allocate pinned host memory for async buffer");
     }

@@ -42,7 +42,11 @@ public:
     virtual uint64_t nextSignalTarget() = 0;
 
     /// @brief Allocate the bounce buffer, if it isn't yet. The caller must hold getLock().
-    virtual void ensureAsyncBuffer() = 0;
+    /// @param transfer_size Size of the transfer that needs the buffer. A stream object built for one
+    ///                      transfer on an unregistered stream allocates no more than this. A
+    ///                      registered stream's buffer is shared by its transfers and has the
+    ///                      configured size.
+    virtual void ensureAsyncBuffer(size_t transfer_size) = 0;
     /// @brief Allocate the signal slot, if the stream can have one and it isn't allocated yet. The
     ///        caller must hold getLock().
     virtual void ensureSignalSlot() = 0;
@@ -72,7 +76,7 @@ public:
     virtual size_t                       asyncBufferSize() const override;
     virtual uint64_t                    *signalSlot() const override;
     virtual uint64_t                     nextSignalTarget() override;
-    virtual void                         ensureAsyncBuffer() override;
+    virtual void                         ensureAsyncBuffer(size_t transfer_size) override;
     virtual void                         ensureSignalSlot() override;
 
     /// @param registered  Only a registered stream gets a signal slot; a stream object built for a single

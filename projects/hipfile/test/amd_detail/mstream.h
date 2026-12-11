@@ -35,7 +35,7 @@ public:
     MOCK_METHOD(size_t, asyncBufferSize, (), (const, override));
     MOCK_METHOD(uint64_t *, signalSlot, (), (const, override));
     MOCK_METHOD(uint64_t, nextSignalTarget, (), (override));
-    MOCK_METHOD(void, ensureAsyncBuffer, (), (override));
+    MOCK_METHOD(void, ensureAsyncBuffer, (size_t transfer_size), (override));
     MOCK_METHOD(void, ensureSignalSlot, (), (override));
 };
 

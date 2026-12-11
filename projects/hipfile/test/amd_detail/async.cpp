@@ -794,6 +794,9 @@ TEST_P(FallbackAsyncIO, multipleChunksAreQueued)
     EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
     EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
+    // The bounce buffer is asked for with the transfer's size, so that an unregistered stream pins no more
+    // than the transfer needs.
+    EXPECT_CALL(*mstream, ensureAsyncBuffer(size));
     // Each chunk enqueues a cpu copy, a memcpy kernel, and an advance; cleanup runs once at the end.
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cpu_copy), _)).Times(chunk_count);
     // The mock stream has no signal slot, so a blocking host function holds the stream for each chunk.

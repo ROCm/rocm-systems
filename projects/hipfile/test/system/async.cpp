@@ -89,7 +89,7 @@ public:
             // The stream's bounce buffer is allocated on first use, which the library does when it queues a
             // transfer. This test builds the op itself, so it has to ask for the buffer.
             auto stream_lock = stream->getLock();
-            stream->ensureAsyncBuffer();
+            stream->ensureAsyncBuffer(io_size);
         }
         op                = std::shared_ptr<AsyncOpFallback>(new AsyncOpFallback(
             io_type, file, buffer, stream, &io_size, &file_offset, &buffer_offset, &bytes_transferred));
