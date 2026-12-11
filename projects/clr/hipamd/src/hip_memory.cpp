@@ -5,6 +5,7 @@
  */
 
 #include <cstring>
+#include <optional>
 #include <type_traits>
 
 #include <hip/hip_runtime.h>
@@ -3091,6 +3092,24 @@ static bool validateBatchWaitSignal(const hipExtMemcpyWait* wait,
 }
 
 // ================================================================================================
+// Returns the ID of the device that runs a peer-to-peer copy of a batch: the stream device, else
+// the owner of either buffer. The device must reach both buffers.
+// Returns std::nullopt if no device reaches both buffers.
+static std::optional<int> SelectPeerCopyDevice(hip::Stream& stream, amd::Memory& src,
+                                               amd::Memory& dst) {
+  const amd::Device& src_owner = *src.GetDeviceById();
+  const amd::Device& dst_owner = *dst.GetDeviceById();
+  for (int device_id :
+       {stream.DeviceId(), src.getUserData().deviceId, dst.getUserData().deviceId}) {
+    const amd::Device& device = *g_devices[device_id]->devices()[0];
+    if (device.CanAccessMemoryOf(src_owner) && device.CanAccessMemoryOf(dst_owner)) {
+      return device_id;
+    }
+  }
+  return std::nullopt;
+}
+
+// ================================================================================================
 hipError_t ihipValidateMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
                                    hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
                                    size_t count, hipExtMemcpyAttributes* attrs,
@@ -3443,7 +3462,15 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
         case hipCopyBufferP2P: {
           int device_id;
           if (type == hipCopyBufferP2P) {
-            device_id = stream.DeviceId();
+            if (!srcMemories[i]->AllowPeerAccess() || !dstMemories[i]->AllowPeerAccess()) {
+              return fail(i, hipErrorInvalidValue);
+            }
+            const std::optional<int> peer_device_id =
+                SelectPeerCopyDevice(stream, *srcMemories[i], *dstMemories[i]);
+            if (!peer_device_id.has_value()) {
+              return fail(i, hipErrorNotSupported);
+            }
+            device_id = *peer_device_id;
           } else {
             const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
             const hipMemoryType dst_memory_type = getMemoryType(dstMemories[i]);
@@ -3897,9 +3924,18 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
         break;
       }
       case hipCopyBufferP2P: {
-        const int device_id = hip_stream->DeviceId();
-        copy_ops_by_device[device_id].emplace_back(src_memory, dst_memory, src_rect, dst_rect,
-                                                   copy_region);
+        if (!src_memory->AllowPeerAccess() || !dst_memory->AllowPeerAccess()) {
+          *failIdx = i;
+          return hipErrorInvalidValue;
+        }
+        const std::optional<int> device_id =
+            SelectPeerCopyDevice(*hip_stream, *src_memory, *dst_memory);
+        if (!device_id.has_value()) {
+          *failIdx = i;
+          return hipErrorNotSupported;
+        }
+        copy_ops_by_device[*device_id].emplace_back(src_memory, dst_memory, src_rect, dst_rect,
+                                                    copy_region);
         break;
       }
       case hipHostToHost:

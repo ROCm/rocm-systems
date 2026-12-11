@@ -840,6 +840,9 @@ memory:
   Unit_hipMemcpy3DBatchAsync_PeerDeviceCopy_MatchesSourceAfterSync:
     <<: *level_default
     tags: [transfer, multigpu]
+  Unit_hipMemcpy3DBatchAsync_P2P_NoPeerAccess_Copy:
+    <<: *level_default
+    tags: [transfer, multigpu]
   Unit_hipMemcpy3DBatchAsync_Stream_OrdersBatchBetweenPriorAndLaterWork:
     <<: *level_default
     tags: [transfer]
@@ -926,6 +929,9 @@ memory:
   Unit_hipMemcpyBatchAsync_P2P_Allgather_BackToBack_AllDevices:
     <<: *level_3
     tags: [transfer, multigpu, stream]
+  Unit_hipMemcpyBatchAsync_P2P_NoPeerAccess_Copy:
+    <<: *level_default
+    tags: [transfer, multigpu]
   Unit_hipMemcpyBatchAsync_Negative:
     <<: *level_default
     tags: [transfer]

@@ -557,6 +557,25 @@ bool Memory::ValidateMemAccess(const Device& dev, bool read_write) {
   return true;
 }
 
+// =================================================================================================
+bool Memory::AllowPeerAccess() {
+  // Only the ROCr backend needs an explicit mapping for peer access.
+  const std::vector<Device*>& devices = getContext().devices();
+  if (!devices[0]->settings().rocr_backend_ || isArena() || devices.size() != 1) {
+    return true;
+  }
+  device::Memory* device_memory = getDeviceMemory(*devices[0]);
+  if (device_memory->getAllowedPeerAccess()) {
+    return true;
+  }
+  void* address = reinterpret_cast<void*>(device_memory->originalDeviceAddress());
+  if (!devices[0]->deviceAllowAccess(address)) {
+    return false;
+  }
+  device_memory->setAllowedPeerAccess(true);
+  return true;
+}
+
 void Buffer::initDeviceMemory() {
   deviceMemories_ = reinterpret_cast<DeviceMemory*>(reinterpret_cast<char*>(this) + sizeof(Buffer));
   memset(deviceMemories_, 0, NumDevicesWithP2P() * sizeof(DeviceMemory));
