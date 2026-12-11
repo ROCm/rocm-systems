@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <vector>
 
 #include <hip/hip_ext.h>
@@ -22,6 +23,7 @@
 #include "comm.h"
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"  // g_loadParam, used by param_redirect.h
+#include "rccl_arch_thresholds.h"
 
 struct DdaLaunch {
   const void* kernel;
@@ -115,8 +117,20 @@ extern std::function<int(const ncclComm*)> g_rcclDdaFabricRsLL128Threads;
 extern std::function<size_t(const ncclComm*)> g_rcclDdaFabricRsLL128PeerMaxBytes;
 extern std::function<const struct rcclArchThresholds*(const ncclComm*)> g_rcclDdaFabricRsLL128ShapeTable;
 extern std::function<size_t(const ncclComm*)> g_rcclDdaIpcArTreeKernelCopyMaxBytes;
+// The DDA IPC Simple launch rules; the default, null, keeps every IPC kernel on its default grid.
+extern std::function<const struct rcclArchThresholds*(const ncclComm*)> g_rcclDdaIpcGeomTable;
 extern std::function<bool(const ncclComm*, ncclDataType_t)> g_rcclDdaDatatypeSupported;
 
 void ResetDdaCollSeams();
+
+// A table holding only func's ddaIpcGeom rules, for g_rcclDdaIpcGeomTable; every other entry is zero.
+inline rcclArchThresholds IpcGeomTable(ncclFunc_t func, std::initializer_list<rcclDdaIpcGeomRule> rules) {
+  rcclArchThresholds table{};
+  size_t i = 0;
+  for (const rcclDdaIpcGeomRule& rule : rules) {
+    table.ddaIpcGeom[func][i++] = rule;
+  }
+  return table;
+}
 
 #endif  // RCCL_TEST_HOST_ALGORITHMS_DDA_DDACOLLSEAMS_H_

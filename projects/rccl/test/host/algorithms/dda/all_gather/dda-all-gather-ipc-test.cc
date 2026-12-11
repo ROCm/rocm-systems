@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "../common/DdaIpcTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -201,6 +202,87 @@ TEST_F(DdaAllGatherIpcMicrotest, Launch_BankedScratchBanksAShardThatFitsABank) {
   EXPECT_TRUE(SameBarrier(g_ddaLaunches[0].Arg<IpcGpuBarrier>(5), comm().ddaIpcBarrierState->barrierHost));
   EXPECT_EQ(g_ddaLaunches[1].kernel, Kernel());
   EXPECT_EQ(g_ddaLaunches[1].Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
+}
+
+// Runs sendcount floats and returns the launch, checking the reported blocks match its grid.
+const DdaLaunch& RunGeom(ncclComm* comm, size_t sendcount) {
+  g_ddaLaunches.clear();
+  EXPECT_EQ(ncclAllGatherDdaIpc(kSendbuff, kRecvbuff, sendcount, ncclFloat32, comm, kStream), ncclSuccess);
+  EXPECT_EQ(g_ddaLaunches.size(), 1u);
+  EXPECT_EQ(ncclAllGatherDdaIpcBlocks(comm, sendcount, ncclFloat32), g_ddaLaunches.at(0).grid.x);
+  return g_ddaLaunches.at(0);
+}
+
+std::pair<unsigned, unsigned> GridBlock(const DdaLaunch& launch) {
+  return {launch.grid.x, launch.block.x};
+}
+
+std::pair<unsigned, unsigned> DefaultGeom(size_t shardBytes) {
+  const auto geom = dda::common::getGridAndBlockDims(shardBytes, 1, 24);
+  return {geom.first.x, geom.second.x};
+}
+
+// The rules key on the gathered total (8 shards); a blocks-0 rule and sizes past the last rule keep the default grid.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_GeomRuleKeysOnTheGatheredTotal) {
+  const rcclArchThresholds table =
+    IpcGeomTable(ncclFuncAllGather, {{32u << 10, 0, 0}, {64u << 10, 8, 64}, {128u << 10, 8, 128}});
+  g_rcclDdaIpcGeomTable = [&](const ncclComm* c) {
+    EXPECT_EQ(c, mock_.get());
+    return &table;
+  };
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 1024)), DefaultGeom(4096));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), std::make_pair(8u, 64u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4096)), std::make_pair(8u, 128u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4100)), DefaultGeom(16400));
+  EXPECT_EQ(RunGeom(mock_.get(), 2048).kernel, Kernel());
+}
+
+TEST_F(DdaAllGatherIpcMicrotest, Launch_NoGeomTableKeepsTheDefaultGrid) {
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), std::make_pair(1u, 512u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4096)), DefaultGeom(16384));
+}
+
+// Blocks stop at the 24-block barrier; threads round down to 64s within [64, 512].
+TEST_F(DdaAllGatherIpcMicrotest, Launch_GeomRuleIsClamped) {
+  rcclArchThresholds table{};
+  g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return &table; };
+  const std::pair<rcclDdaIpcGeomRule, std::pair<unsigned, unsigned>> cases[] = {
+      {{64u << 10, 40, 1000}, {24, 512}}, {{64u << 10, 24, 600}, {24, 512}}, {{64u << 10, 8, 200}, {8, 192}},
+      {{64u << 10, 8, 30}, {8, 64}},      {{64u << 10, 1, 64}, {1, 64}}};
+  for (const auto& [rule, want] : cases) {
+    table = IpcGeomTable(ncclFuncAllGather, {rule});
+    EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), want) << rule.blocks << " x " << rule.threads;
+  }
+}
+
+// Shipped tables: gfx942 runs 8 x 64 at 64K and 8 x 128 at 128K, gfx950 4 x 128 and 8 x 128; 256K keeps the default.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_ShippedTablesTuneTheWindow) {
+  const rcclArchThresholds* gfx942 = rcclGetArchThresholds("gfx942");
+  const rcclArchThresholds* gfx950 = rcclGetArchThresholds("gfx950");
+  ASSERT_NE(gfx942, nullptr);
+  ASSERT_NE(gfx950, nullptr);
+  const rcclArchThresholds* table = gfx942;
+  g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return table; };
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 1024)), DefaultGeom(4096));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), std::make_pair(8u, 64u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4096)), std::make_pair(8u, 128u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 8192)), DefaultGeom(32768));
+  table = gfx950;
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 1024)), DefaultGeom(4096));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), std::make_pair(4u, 128u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4096)), std::make_pair(8u, 128u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 8192)), DefaultGeom(32768));
+}
+
+// A rule changes the grid only: a shard that fits a bank still takes the banked instance and the bank table.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_GeomRuleKeepsTheBankedInstance) {
+  const rcclArchThresholds table = IpcGeomTable(ncclFuncAllGather, {{64u << 10, 8, 64}});
+  g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return &table; };
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(1u << 20, kStagingBankPeerPtrsDev);
+  const DdaLaunch& launch = RunGeom(mock_.get(), 2048);
+  EXPECT_EQ(launch.kernel, KernelPtr(&dda::common::ddaAllGatherIpc<int8_t, 8, false, true>));
+  EXPECT_EQ(launch.Arg<int8_t**>(0), kStagingBankPeerPtrsDev);
+  EXPECT_EQ(GridBlock(launch), std::make_pair(8u, 64u));
 }
 
 TEST_F(DdaAllGatherIpcMicrotest, Launch_LaunchErrorIsReported) {

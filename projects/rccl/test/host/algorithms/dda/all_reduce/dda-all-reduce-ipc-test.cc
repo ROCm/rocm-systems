@@ -12,6 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #include "../common/DdaIpcTestHelpers.hpp"
@@ -21,6 +24,9 @@
 #include "rccl_arch_thresholds.h"
 
 #include DDA_ALL_REDUCE_IPC_CC_PATH
+
+// dda-coll-seams.cc; DdaCollSeams.h is not included because this file records launches through hip_fakes.
+extern std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaIpcGeomTable;
 
 namespace {
 
@@ -241,6 +247,27 @@ class DdaAllReduceIpcDispatchTest : public ::testing::Test {
   void TearDown() override {
     ResetHipFakes();
     ResetNcclFakes();
+    g_rcclDdaIpcGeomTable = [](const ncclComm*) -> const rcclArchThresholds* { return nullptr; };
+  }
+
+  // Routes the launcher to geomTable_, whose AllReduce rules are `rules`.
+  void SetGeomRules(std::initializer_list<rcclDdaIpcGeomRule> rules) {
+    geomTable_ = rcclArchThresholds{};
+    size_t i = 0;
+    for (const rcclDdaIpcGeomRule& rule : rules) {
+      geomTable_.ddaIpcGeom[ncclFuncAllReduce][i++] = rule;
+    }
+    g_rcclDdaIpcGeomTable = [this](const ncclComm* comm) {
+      EXPECT_EQ(comm, mock_.get());
+      return &geomTable_;
+    };
+  }
+
+  // The last launch's grid.x and block.x, checked against what ncclAllReduceDdaIpcBlocks reports.
+  std::pair<unsigned, unsigned> LastGeom(size_t count, ncclDataType_t datatype) {
+    EXPECT_FALSE(launches_.empty());
+    EXPECT_EQ(launches_.back().gridX, ncclAllReduceDdaIpcBlocks(mock_.get(), count, datatype));
+    return {launches_.back().gridX, launches_.back().blockX};
   }
 
   ncclResult_t Run(size_t count, ncclDataType_t datatype) {
@@ -288,6 +315,7 @@ class DdaAllReduceIpcDispatchTest : public ::testing::Test {
   }
 
   rcclArchThresholds table_{};
+  rcclArchThresholds geomTable_{};
   const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
   const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
   DdaIpcMockComm mock_;
@@ -600,6 +628,47 @@ TEST_F(DdaAllReduceIpcDispatchTest, BankedScratchBanksTheFlatKernelOfTheDispatch
   ASSERT_EQ(1u, launches_.size());
   EXPECT_EQ(BankedFlat<bf16>(), launches_[0].kernel);
   EXPECT_EQ(kStagingBankPeerPtrsDev, launches_[0].ipcbuffs);
+}
+
+// The rules key on the message bytes, not the element count; blocks 0 and sizes past the last rule keep the default.
+TEST_F(DdaAllReduceIpcDispatchTest, GeomRuleKeysOnMessageBytes) {
+  SetGeomRules({{4u << 10, 0, 0}, {8u << 10, 4, 128}});
+  ASSERT_EQ(ncclSuccess, Run(1024, ncclFloat32));
+  EXPECT_EQ(std::make_pair(1u, 256u), LastGeom(1024, ncclFloat32));
+  ASSERT_EQ(ncclSuccess, Run(2048, ncclFloat32));
+  EXPECT_EQ(std::make_pair(4u, 128u), LastGeom(2048, ncclFloat32));
+  ASSERT_EQ(ncclSuccess, Run(4096, ncclBfloat16));
+  EXPECT_EQ(std::make_pair(4u, 128u), LastGeom(4096, ncclBfloat16));
+  ASSERT_EQ(ncclSuccess, Run(4096, ncclFloat32));
+  EXPECT_EQ(std::make_pair(2u, 512u), LastGeom(4096, ncclFloat32));
+}
+
+TEST_F(DdaAllReduceIpcDispatchTest, GeomRuleIsClampedTo24BlocksAnd64To512Threads) {
+  const std::pair<rcclDdaIpcGeomRule, std::pair<unsigned, unsigned>> cases[] = {
+      {{8u << 10, 30, 2048}, {24, 512}}, {{8u << 10, 3, 130}, {3, 128}}, {{8u << 10, 3, 63}, {3, 64}}};
+  for (const auto& [rule, want] : cases) {
+    SetGeomRules({rule});
+    ASSERT_EQ(ncclSuccess, Run(2048, ncclFloat32));
+    EXPECT_EQ(want, LastGeom(2048, ncclFloat32)) << rule.blocks << " x " << rule.threads;
+  }
+}
+
+// A rule moves the grid only: the flat, in-place and banked kernel choices stay as they were.
+TEST_F(DdaAllReduceIpcDispatchTest, GeomRuleKeepsTheFlatKernelChoice) {
+  SetGeomRules({{8u << 10, 4, 128}});
+  ASSERT_EQ(ncclSuccess, Run(2048, ncclFloat32));
+  ASSERT_EQ(ncclSuccess, RunInPlace(2048, ncclFloat32));
+  mock_.comm.ddaIpcBarrierState = BankedBarrierState();
+  ASSERT_EQ(ncclSuccess, Run(2048, ncclFloat32));
+  ASSERT_EQ(3u, launches_.size());
+  EXPECT_EQ(Flat<float>(), launches_[0].kernel);
+  EXPECT_EQ(InPlaceFlat<float>(), launches_[1].kernel);
+  EXPECT_EQ(BankedFlat<float>(), launches_[2].kernel);
+  EXPECT_EQ(kStagingBankPeerPtrsDev, launches_[2].ipcbuffs);
+  for (const Launch& launch : launches_) {
+    EXPECT_EQ(4u, launch.gridX);
+    EXPECT_EQ(128u, launch.blockX);
+  }
 }
 
 // ---------------------------------------------------------------------------

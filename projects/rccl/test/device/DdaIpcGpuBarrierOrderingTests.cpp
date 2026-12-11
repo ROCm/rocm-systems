@@ -4,8 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// 8-GPU litmus for ipc_gpu_barrier.h fences; rounds repeat inside one kernel so kernel boundaries cannot hide them.
-// AbortedBarrierStaysSilent needs one GPU and checks that a barrier gives up for good once it sees the abort flag.
+// 8-GPU litmus for ipc_gpu_barrier.h, the posted-epoch barrier; rounds repeat inside one kernel so kernel boundaries
+// cannot hide a missing fence. AbortedBarrierStaysSilent needs one GPU and checks a barrier gives up for good on abort.
 
 #include <hip/hip_runtime.h>
 
@@ -32,7 +32,8 @@ using dda::common::DeviceMailbox;
 using dda::common::IpcGpuBarrier;
 
 constexpr int kRanks = 8;
-constexpr int kBlocks = 64;
+// The most blocks the control buffer holds epoch words for.
+constexpr int kBlocks = dda::common::kIpcEpochMaxBlocks;
 constexpr int kMpWords = 16;
 constexpr int kMpIters = 100000;
 constexpr int kFlatIters = 20000;
@@ -43,6 +44,13 @@ constexpr int kBankedCalls = 20000;
 // Banked shapes: the production 24-block mailbox, and per-call grids that differ from it, the same on every rank.
 constexpr int kBankedBlocks = 24;
 constexpr int kBankedGrids[] = {1, 8, 24, 3};
+// Mixed grids: launches of these grids back to back, kMixedIters barriered rounds each, on the 24-block mailbox.
+constexpr int kMixedGrids[] = {1, 16, 4, 24};
+constexpr int kMixedLaunches = 2000;
+constexpr int kMixedIters = 8;
+// Epoch wrap: epoch words and slots start here, so 64 barriers cross 2^32.
+constexpr uint32_t kWrapStart = 0xFFFFFFF0u;
+constexpr int kWrapIters = 32;  // two barriers per round
 
 // No host constructor works without a bootstrap, so build the objects bitwise; the asserts catch size changes only.
 struct MailboxImage {
@@ -85,6 +93,7 @@ __device__ __forceinline__ uint32_t payloadValue(int rank, int iter, int block, 
 }
 
 // Block b sends to rank self+1 and receives from self-1; the ack mailbox keeps the sender from overwriting unread data.
+// Round it posts data epoch it + 1 and ack epoch it + 1.
 template <bool kPush>
 __global__ void mailboxMessagePassing(DeviceMailbox* dataMb, DeviceMailbox* ackMb, uint32_t* const* bufs, int self,
                                       int iters, unsigned long long* bad) {
@@ -98,21 +107,22 @@ __global__ void mailboxMessagePassing(DeviceMailbox* dataMb, DeviceMailbox* ackM
   const uint32_t* inSlot = (kPush ? bufs[self] : bufs[src]) + static_cast<size_t>(b) * kMpWords;
   unsigned long long mismatches = 0;
   for (int it = 0; it < iters; ++it) {
+    const uint32_t epoch = static_cast<uint32_t>(it) + 1u;
     if (it > 0) {
-      ackMb[self].waitFlagWithMemFence(dst, b, DdaKernelParams{});
+      ackMb[self].waitEpoch<true>(dst, b, epoch - 1u, DdaKernelParams{});
     }
     for (int i = 0; i < kMpWords; ++i) {
       outSlot[i] = payloadValue(self, it, b, i);
     }
-    dataMb[dst].setFlagWithMemFence(self, b, DdaKernelParams{});
-    dataMb[self].waitFlagWithMemFence(src, b, DdaKernelParams{});
+    dataMb[dst].postEpoch<true>(self, b, epoch);
+    dataMb[self].waitEpoch<true>(src, b, epoch, DdaKernelParams{});
     for (int i = 0; i < kMpWords; ++i) {
       if (inSlot[i] != payloadValue(src, it, b, i)) {
         mismatches++;
       }
     }
     if (it + 1 < iters) {
-      ackMb[src].setFlagWithMemFence(self, b, DdaKernelParams{});
+      ackMb[src].postEpoch<true>(self, b, epoch);
     }
   }
   if (mismatches != 0) {
@@ -122,13 +132,15 @@ __global__ void mailboxMessagePassing(DeviceMailbox* dataMb, DeviceMailbox* ackM
 
 // The DDA flat IPC shape: write own slice, barrier, read every peer slice, release-only barrier.
 // kAcquireOnly opens with the <false, true> entry barrier that follows a prior kernel or memcpy in production.
+// itBase numbers the rounds across launches, so a launch never sees the same payload as the one before.
 template <bool kAcquireOnly>
 __global__ void flatSync(IpcGpuBarrier bar, uint32_t* const* bufs, int self, int iters, int slice,
-                         unsigned long long* bad) {
+                         unsigned long long* bad, int itBase = 0) {
   bool barAborted = false;
   const int b = blockIdx.x;
   unsigned long long mismatches = 0;
-  for (int it = 0; it < iters; ++it) {
+  for (int round = 0; round < iters; ++round) {
+    const int it = itBase + round;
     uint32_t* mine = bufs[self] + static_cast<size_t>(b) * slice;
     // Half the ranks delay later waves so an early flag shows unwritten data; uniform test as s_sleep ignores EXEC.
     if ((self + it) % 2 == 1 && __builtin_amdgcn_readfirstlane(threadIdx.x) >= warpSize) {
@@ -209,14 +221,11 @@ __global__ void bankedCall(IpcGpuBarrier bar, uint32_t* const* bankTable, int se
   }
 }
 
-// One rank with its abort flag raised and no live peers: barrier 1 gives up, then late peers drain its flags.
-// Barrier 2 must signal nothing, or a late peer would pair with it and read a shard this rank never produced.
-__global__ void abortedBarrierStaysSilent(IpcGpuBarrier bar, uint32_t* const* flags, int self) {
+// One rank with its abort flag raised and no live peers: barrier 1 posts epoch 1 and gives up.
+// Barrier 2 must post nothing, or a late peer would pair with it and read a shard this rank never produced.
+__global__ void abortedBarrierStaysSilent(IpcGpuBarrier bar) {
   bool barAborted = false;
   bar.syncOnSameBlockIdx<true, true>(barAborted);
-  if (threadIdx.x < kRanks) {
-    __atomic_store_n(flags[threadIdx.x] + blockIdx.x * kRanks + self, 0u, __ATOMIC_RELAXED);
-  }
   __syncthreads();
   bar.syncOnSameBlockIdx<true, false>(barAborted);
 }
@@ -237,11 +246,18 @@ enum class Shape {
   kFlat,
   kFlatAcquireOnly,
   kBanked,
-  kBankedMixed
+  kBankedMixed,
+  kMixedGrids,
+  kEpochWrap
 };
 
 bool isBankedShape(Shape shape) {
   return shape == Shape::kBanked || shape == Shape::kBankedMixed;
+}
+
+// Shapes on the production 24-block mailbox.
+bool usesBankedBlocks(Shape shape) {
+  return isBankedShape(shape) || shape == Shape::kMixedGrids;
 }
 
 bool haveEightPeerGpus() {
@@ -288,7 +304,7 @@ void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
   }
   const bool flat = shape != Shape::kPull && shape != Shape::kPush;
   const int words = flat ? slice : kMpWords;
-  const int blocks = isBankedShape(shape) ? kBankedBlocks : kBlocks;
+  const int blocks = usesBankedBlocks(shape) ? kBankedBlocks : kBlocks;
   // Banked shapes hold bank 0, bank 1, then the unbanked region the mixed shape uses.
   const size_t regions = isBankedShape(shape) ? 3 : 1;
   const size_t payloadBytes = regions * blocks * words * sizeof(uint32_t);
@@ -298,7 +314,7 @@ void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
   std::vector<uint32_t*> bufs(kRanks);
   std::vector<DeviceMailbox> dataMb(kRanks);
   std::vector<DeviceMailbox> ackMb(kRanks);
-  std::vector<uint32_t*> ctl(kRanks);  // staging bank control words
+  std::vector<uint32_t*> ctl(kRanks);  // barrier control words: staging bank words, then per-block epochs
   for (int r = 0; r < kRanks; ++r) {
     HIP_CHECK(hipSetDevice(r));
     bufs[r] = static_cast<uint32_t*>(allocZeroed(payloadBytes, alloc));
@@ -309,6 +325,13 @@ void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
     allocations.insert(allocations.end(), {bufs[r], d, a, ctl[r]});
     dataMb[r] = makeMailbox(static_cast<uint32_t*>(d), blocks);
     ackMb[r] = makeMailbox(static_cast<uint32_t*>(a), blocks);
+    if (shape == Shape::kEpochWrap) {
+      // Every slot and epoch word just below 2^32, as after 4 billion barriers of each block.
+      const std::vector<uint32_t> near(static_cast<size_t>(kRanks) * blocks, kWrapStart);
+      HIP_CHECK(hipMemcpy(d, near.data(), flagBytes, hipMemcpyHostToDevice));
+      HIP_CHECK(hipMemcpy(ctl[r] + dda::common::kIpcEpochWordBase, near.data(), blocks * sizeof(uint32_t),
+                          hipMemcpyHostToDevice));
+    }
   }
 
   // Banked shapes: kRanks pointers into bank 0, bank 1 (the production table), then the unbanked region.
@@ -354,14 +377,26 @@ void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
       HIP_CHECK(hipGetLastError());
     }
   }
-  for (int r = 0; !isBankedShape(shape) && r < kRanks; ++r) {
+  // Each launch takes its grid from the list; every rank runs the same sequence, as production does.
+  for (int launch = 0; shape == Shape::kMixedGrids && launch < iters; ++launch) {
+    const dim3 grid(kMixedGrids[launch % std::size(kMixedGrids)]);
+    for (int r = 0; r < kRanks; ++r) {
+      HIP_CHECK(hipSetDevice(r));
+      hipLaunchKernelGGL(flatSync<false>, grid, dim3(kFlatThreads), 0, streams[r], makeBarrier(r, dataMb, {}, blocks,
+                         ctl[r]), dBufs[r], r, kMixedIters, slice, dBad[r], launch * kMixedIters);
+      HIP_CHECK(hipGetLastError());
+    }
+  }
+  const bool oneLaunch = !isBankedShape(shape) && shape != Shape::kMixedGrids;
+  for (int r = 0; oneLaunch && r < kRanks; ++r) {
     HIP_CHECK(hipSetDevice(r));
-    if (shape == Shape::kFlat) {
-      hipLaunchKernelGGL(flatSync<false>, dim3(kBlocks), dim3(kFlatThreads), 0, streams[r], makeBarrier(r, dataMb),
-                         dBufs[r], r, iters, slice, dBad[r]);
+    const IpcGpuBarrier bar = makeBarrier(r, dataMb, {}, blocks, ctl[r]);
+    if (shape == Shape::kFlat || shape == Shape::kEpochWrap) {
+      hipLaunchKernelGGL(flatSync<false>, dim3(kBlocks), dim3(kFlatThreads), 0, streams[r], bar, dBufs[r], r, iters,
+                         slice, dBad[r], 0);
     } else if (shape == Shape::kFlatAcquireOnly) {
-      hipLaunchKernelGGL(flatSync<true>, dim3(kBlocks), dim3(kFlatThreads), 0, streams[r], makeBarrier(r, dataMb),
-                         dBufs[r], r, iters, slice, dBad[r]);
+      hipLaunchKernelGGL(flatSync<true>, dim3(kBlocks), dim3(kFlatThreads), 0, streams[r], bar, dBufs[r], r, iters,
+                         slice, dBad[r], 0);
     } else if (shape == Shape::kPull) {
       hipLaunchKernelGGL(mailboxMessagePassing<false>, dim3(kBlocks), dim3(64), 0, streams[r], dData[r], dAck[r],
                          dBufs[r], r, iters, dBad[r]);
@@ -380,7 +415,17 @@ void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
     HIP_CHECK(hipMemcpy(&bad, dBad[r], sizeof(bad), hipMemcpyDeviceToHost));
     totalBad += bad;
   }
-  EXPECT_EQ(totalBad, 0ull) << "receivers observed payload words older than the flag they acquired";
+  EXPECT_EQ(totalBad, 0ull) << "receivers observed payload words older than the epoch they acquired";
+  // After the wrap every block of every rank counted its 2 * kWrapIters barriers past 2^32.
+  for (int r = 0; shape == Shape::kEpochWrap && r < kRanks; ++r) {
+    std::vector<uint32_t> epochs(blocks);
+    HIP_CHECK(hipSetDevice(r));
+    HIP_CHECK(hipMemcpy(epochs.data(), ctl[r] + dda::common::kIpcEpochWordBase, blocks * sizeof(uint32_t),
+                        hipMemcpyDeviceToHost));
+    for (int b = 0; b < blocks; ++b) {
+      EXPECT_EQ(kWrapStart + 2u * kWrapIters, epochs[b]) << "rank " << r << " block " << b;
+    }
+  }
   // Each banked call bumps the call word once and leaves no arrivals behind.
   for (int r = 0; isBankedShape(shape) && r < kRanks; ++r) {
     uint32_t words[2] = {};
@@ -418,39 +463,41 @@ void runStickyAbortTest() {
   const uint32_t raised = 1;
   HIP_CHECK(hipMalloc(&abortFlag, sizeof(uint32_t)));
   HIP_CHECK(hipMemcpy(abortFlag, &raised, sizeof(raised), hipMemcpyHostToDevice));
-  uint32_t** dFlags = nullptr;
-  HIP_CHECK(hipMalloc(&dFlags, kRanks * sizeof(uint32_t*)));
-  HIP_CHECK(hipMemcpy(dFlags, flags.data(), kRanks * sizeof(uint32_t*), hipMemcpyHostToDevice));
+  uint32_t* ctl = static_cast<uint32_t*>(allocZeroed(dda::common::kIpcStagingBankCtlBytes, Alloc::kUncached));
 
   hipLaunchKernelGGL(abortedBarrierStaysSilent, dim3(kBlocks), dim3(64), 0, nullptr,
-                     makeBarrier(kSelf, mailboxes, DdaKernelParams{abortFlag}), dFlags, kSelf);
+                     makeBarrier(kSelf, mailboxes, DdaKernelParams{abortFlag}, kBlocks, ctl));
   HIP_CHECK(hipGetLastError());
   HIP_CHECK(hipDeviceSynchronize());
 
-  int signaled = 0;
+  // Barrier 1 posts epoch 1 to every peer before it gives up; barrier 2 posts nothing, so no slot reaches 2.
+  int wrong = 0;
   std::vector<uint32_t> host(static_cast<size_t>(kRanks) * kBlocks);
   for (int p = 0; p < kRanks; ++p) {
     HIP_CHECK(hipMemcpy(host.data(), flags[p], flagBytes, hipMemcpyDeviceToHost));
-    for (int b = 0; p != kSelf && b < kBlocks; ++b) {
-      signaled += host[static_cast<size_t>(b) * kRanks + kSelf] != 0;
+    for (int b = 0; b < kBlocks; ++b) {
+      wrong += host[static_cast<size_t>(b) * kRanks + kSelf] != 1u;
     }
   }
-  EXPECT_EQ(signaled, 0) << "an aborted block signaled a barrier after giving up on an earlier one";
+  EXPECT_EQ(wrong, 0) << "an aborted block posted a barrier after giving up on an earlier one";
+  HIP_EXPECT(hipFree(ctl));
 
-  uint32_t* bankControl = nullptr;
-  const std::array<uint32_t, 2> initialControl{17u, 0u};
-  std::array<uint32_t, 2> observedControl{};
-  HIP_CHECK(hipMalloc(&bankControl, sizeof(initialControl)));
-  HIP_CHECK(hipMemcpy(bankControl, initialControl.data(), sizeof(initialControl), hipMemcpyHostToDevice));
+  // A block that starts aborted touches no control word: neither the bank counters nor its epoch.
+  std::vector<uint32_t> initialControl(dda::common::kIpcStagingBankCtlBytes / sizeof(uint32_t), 0u);
+  initialControl[dda::common::kIpcStagingBankCallWord] = 17u;
+  initialControl[dda::common::kIpcEpochWordBase] = 5u;
+  std::vector<uint32_t> observedControl(initialControl.size());
+  uint32_t* bankControl = static_cast<uint32_t*>(allocZeroed(dda::common::kIpcStagingBankCtlBytes, Alloc::kUncached));
+  HIP_CHECK(hipMemcpy(bankControl, initialControl.data(), dda::common::kIpcStagingBankCtlBytes, hipMemcpyHostToDevice));
   hipLaunchKernelGGL(preAbortedBankedBarrierKeepsCounters, dim3(1), dim3(64), 0, nullptr,
                      makeBarrier(kSelf, mailboxes, DdaKernelParams{abortFlag}, kBlocks, bankControl));
   HIP_CHECK(hipGetLastError());
   HIP_CHECK(hipDeviceSynchronize());
-  HIP_CHECK(hipMemcpy(observedControl.data(), bankControl, sizeof(observedControl), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(observedControl.data(), bankControl, dda::common::kIpcStagingBankCtlBytes,
+                      hipMemcpyDeviceToHost));
   EXPECT_EQ(initialControl, observedControl);
   HIP_EXPECT(hipFree(bankControl));
 
-  HIP_EXPECT(hipFree(dFlags));
   HIP_EXPECT(hipFree(abortFlag));
   for (uint32_t* f : flags) {
     HIP_EXPECT(hipFree(f));
@@ -521,7 +568,7 @@ TEST(DdaIpcGpuBarrierOrdering, FlatAcquireOnly_Coarse) {
                                 Alloc::kCoarse, kFlatIters, kFlatSlice));
 }
 
-// Banked calls on the handshake barrier: one barrier per call, no trailing barrier, two banks, grids 1 to 24.
+// Banked calls on the epoch barrier: one barrier per call, no trailing barrier, two banks, grids 1 to 24.
 TEST(DdaIpcGpuBarrierOrdering, BankedCallsHandshake_Uncached) {
   if (shouldSkip()) {
     GTEST_SKIP() << kSkipReason;
@@ -530,13 +577,32 @@ TEST(DdaIpcGpuBarrierOrdering, BankedCallsHandshake_Uncached) {
                                 Alloc::kUncached, kBankedCalls, kFlatSlice));
 }
 
-// The same with unbanked two-barrier calls in between: one or two barriers per call on the same handshake slots.
+// The same with unbanked two-barrier calls in between: one or two barriers per call on the same epoch slots.
 TEST(DdaIpcGpuBarrierOrdering, BankedCallsHandshakeMixed_Uncached) {
   if (shouldSkip()) {
     GTEST_SKIP() << kSkipReason;
   }
   RUN_ISOLATED_TESTS(makeConfig("DdaIpcGpuBarrierOrdering.BankedCallsHandshakeMixed_Uncached", Shape::kBankedMixed,
                                 Alloc::kUncached, kBankedCalls, kFlatSlice));
+}
+
+// Grids of 1, 16, 4 and 24 blocks back to back: each block keeps its own epoch, so a block that sat out a launch
+// still pairs with the same block of every peer in the next one.
+TEST(DdaIpcGpuBarrierOrdering, MixedGrids_Uncached) {
+  if (shouldSkip()) {
+    GTEST_SKIP() << kSkipReason;
+  }
+  RUN_ISOLATED_TESTS(makeConfig("DdaIpcGpuBarrierOrdering.MixedGrids_Uncached", Shape::kMixedGrids, Alloc::kUncached,
+                                kMixedLaunches, kFlatSlice));
+}
+
+// Epoch words and slots start 16 below 2^32: 64 barriers wrap them and the wrap-safe compare still orders every round.
+TEST(DdaIpcGpuBarrierOrdering, EpochWrap_Uncached) {
+  if (shouldSkip()) {
+    GTEST_SKIP() << kSkipReason;
+  }
+  RUN_ISOLATED_TESTS(makeConfig("DdaIpcGpuBarrierOrdering.EpochWrap_Uncached", Shape::kEpochWrap, Alloc::kUncached,
+                                kWrapIters, kFlatSlice));
 }
 
 TEST(DdaIpcGpuBarrierOrdering, AbortedBarrierStaysSilent) {

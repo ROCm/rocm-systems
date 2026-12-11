@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "../common/DdaIpcTestHelpers.hpp"
@@ -281,6 +282,91 @@ TEST_F(DdaReduceScatterIpcMicrotest, Launch_BankedScratchInKernelCopyAboveABankR
   EXPECT_EQ(g_ddaLaunches[1].kernel, (Kernel<float, true>()));
   EXPECT_EQ(g_ddaLaunches[1].Arg<float**>(0), comm().ddaPeerPtrsDev);
   EXPECT_TRUE(copies_.empty());
+}
+
+std::pair<unsigned, unsigned> GeomOf(const DdaLaunch& launch) {
+  return {launch.grid.x, launch.block.x};
+}
+
+std::pair<unsigned, unsigned> DefaultGeom(size_t recvcount) {
+  const auto geom = nccl_dda_detail::ddaIpcSimpleGeom(recvcount, sizeof(float));
+  return {geom.first.x, geom.second.x};
+}
+
+// The rules key on the whole input (8 shards, in bytes); blocks 0 and sizes past the last rule keep the shard grid.
+TEST_F(DdaReduceScatterIpcMicrotest, Launch_GeomRuleKeysOnTheTotalBytes) {
+  const rcclArchThresholds table = IpcGeomTable(
+    ncclFuncReduceScatter, {{32u << 10, 0, 0}, {64u << 10, 2, 256}, {512u << 10, 16, 128}});
+  g_rcclDdaIpcGeomTable = [&](const ncclComm* c) {
+    EXPECT_EQ(c, mock_.get());
+    return &table;
+  };
+  const std::pair<size_t, std::pair<unsigned, unsigned>> cases[] = {
+      {1024, DefaultGeom(1024)}, {2048, {2, 256}}, {16384, {16, 128}}, {16388, DefaultGeom(16388)}};
+  for (const auto& [count, want] : cases) {
+    g_ddaLaunches.clear();
+    ASSERT_EQ(Run(count), ncclSuccess);
+    ASSERT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(GeomOf(g_ddaLaunches[0]), want) << "count " << count;
+    EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<float>()) << "count " << count;
+  }
+  // bf16: the same bytes take the same rule.
+  g_ddaLaunches.clear();
+  ASSERT_EQ(Run(4096, ncclBfloat16), ncclSuccess);
+  EXPECT_EQ(GeomOf(g_ddaLaunches.at(0)), std::make_pair(2u, 256u));
+}
+
+TEST_F(DdaReduceScatterIpcMicrotest, Launch_NoGeomTableKeepsTheShardGrid) {
+  ASSERT_EQ(Run(2048), ncclSuccess);
+  EXPECT_EQ(GeomOf(g_ddaLaunches.at(0)), std::make_pair(1u, 512u));
+}
+
+TEST_F(DdaReduceScatterIpcMicrotest, Launch_GeomRuleIsClamped) {
+  rcclArchThresholds table{};
+  g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return &table; };
+  const std::pair<rcclDdaIpcGeomRule, std::pair<unsigned, unsigned>> cases[] = {
+      {{64u << 10, 25, 512}, {24, 512}}, {{64u << 10, 2, 1024}, {2, 512}}, {{64u << 10, 2, 255}, {2, 192}},
+      {{64u << 10, 2, 0}, {2, 64}}};
+  for (const auto& [rule, want] : cases) {
+    table = IpcGeomTable(ncclFuncReduceScatter, {rule});
+    g_ddaLaunches.clear();
+    ASSERT_EQ(Run(2048), ncclSuccess);
+    EXPECT_EQ(GeomOf(g_ddaLaunches.at(0)), want) << rule.blocks << " x " << rule.threads;
+  }
+}
+
+// The shipped tables: 2 x 256 at 64K up to 16 blocks at 512K (128 threads on gfx942, 256 on gfx950).
+TEST_F(DdaReduceScatterIpcMicrotest, Launch_ShippedTablesTuneTheWindow) {
+  struct Case {
+    const char* arch;
+    size_t count;
+    std::pair<unsigned, unsigned> want;
+  };
+  const Case cases[] = {{"gfx942", 1024, DefaultGeom(1024)}, {"gfx942", 2048, {2, 256}},
+                        {"gfx942", 4096, {4, 256}},          {"gfx942", 8192, {8, 256}},
+                        {"gfx942", 16384, {16, 128}},        {"gfx942", 32768, DefaultGeom(32768)},
+                        {"gfx950", 1024, DefaultGeom(1024)}, {"gfx950", 2048, {2, 256}},
+                        {"gfx950", 16384, {16, 256}},        {"gfx950", 32768, DefaultGeom(32768)}};
+  for (const Case& c : cases) {
+    const rcclArchThresholds* table = rcclGetArchThresholds(c.arch);
+    ASSERT_NE(table, nullptr) << c.arch;
+    g_rcclDdaIpcGeomTable = [table](const ncclComm*) { return table; };
+    g_ddaLaunches.clear();
+    ASSERT_EQ(Run(c.count), ncclSuccess);
+    EXPECT_EQ(GeomOf(g_ddaLaunches.at(0)), c.want) << c.arch << " count " << c.count;
+  }
+}
+
+// A rule moves the grid only: an input that fits a bank keeps the banked in-kernel instance and the bank table.
+TEST_F(DdaReduceScatterIpcMicrotest, Launch_GeomRuleKeepsTheBankedInstance) {
+  const rcclArchThresholds table = IpcGeomTable(ncclFuncReduceScatter, {{64u << 10, 2, 256}});
+  g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return &table; };
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, kStagingBankPeerPtrsDev);
+  ASSERT_EQ(Run(2048), ncclSuccess);
+  ASSERT_EQ(g_ddaLaunches.size(), 1u);
+  EXPECT_EQ(g_ddaLaunches[0].kernel, KernelPtr(&dda::common::ddaReduceScatterIpc<float, 8, false, true, true>));
+  EXPECT_EQ(g_ddaLaunches[0].Arg<float**>(0), kStagingBankPeerPtrsDev);
+  EXPECT_EQ(GeomOf(g_ddaLaunches[0]), std::make_pair(2u, 256u));
 }
 
 TEST_F(DdaReduceScatterIpcMicrotest, Launch_LaunchErrorIsReported) {

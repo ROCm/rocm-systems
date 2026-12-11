@@ -8,6 +8,7 @@
 // The fp8 adds (ddaLLAddPayload, ddaLL128AddWord, vecElementAdd) are instead checked against core
 // RCCL's hadd2 / hadd2_b, so DDA and the core reduce kernels round the same way.
 // ddaSetLLEpoch is checked across grid changes, so every launch reads one consistent epoch.
+// ddaFloatToBf16Rne and ddaSumBf16LinesFp32 (the IPC one-shot bf16 sum) are checked against a host reference.
 
 #include <algorithm>
 #include <cmath>
@@ -169,6 +170,15 @@ uint16_t Bf16AddRef(uint16_t a, uint16_t b) {
   return static_cast<uint16_t>((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
 }
 
+// fp32 to bf16 with round-to-nearest-even; NaN stays a quiet NaN.
+uint16_t Bf16RneRef(float f) {
+  const uint32_t u = FloatBits(f);
+  if (std::isnan(f)) {
+    return static_cast<uint16_t>((u >> 16) | 0x0040u);
+  }
+  return static_cast<uint16_t>((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
+}
+
 // Deterministic bit patterns, so a failure reproduces exactly.
 template <typename E>
 std::vector<E> PseudoRandomBits(size_t n, uint32_t seed) {
@@ -188,6 +198,26 @@ __global__ void LLEpochKernel(uint32_t* epochDev, int epochLen, uint32_t* out) {
   const uint32_t flag = dda::common::ddaGetLLEpochInc(epochDev, flatBlockId, 1);
   if (threadIdx.x == 0) out[flatBlockId] = flag;
   dda::common::ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag);
+}
+
+__global__ void FloatToBf16RneKernel(const uint32_t* in, uint32_t* out, int n) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) {
+    out[i] = dda::common::ddaFloatToBf16Rne(__uint_as_float(in[i]));
+  }
+}
+
+// lines holds kSumRanks lines per sum, rank-major within a sum.
+constexpr int kSumRanks = 8;
+__global__ void SumBf16LinesKernel(const uint4* lines, uint4* out, int n) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) {
+    uint4 vals[kSumRanks];
+    for (int r = 0; r < kSumRanks; ++r) {
+      vals[r] = lines[i * kSumRanks + r];
+    }
+    out[i] = dda::common::ddaSumBf16LinesFp32<kSumRanks>(vals);
+  }
 }
 
 constexpr int kLLEpochMaxGrid = 8;
@@ -390,6 +420,87 @@ TEST_F(DdaVecElementAdd, LLEpochAllCellsSetAcrossGridChanges) {
       prevFlag = flag;
     }
   }
+}
+
+// Every bf16-rounding class: each upper half with low halves below, at, just above and far above the tie.
+TEST_F(DdaVecElementAdd, FloatToBf16RneMatchesHostForEveryUpperHalf) {
+  const uint32_t lows[] = {0x0000u, 0x7FFFu, 0x8000u, 0x8001u, 0xFFFFu};
+  std::vector<uint32_t> in;
+  for (uint32_t hi = 0; hi < 0x10000u; ++hi) {
+    for (uint32_t lo : lows) {
+      in.push_back(hi << 16 | lo);
+    }
+  }
+  DeviceBuffer<uint32_t> dIn(in.size());
+  DeviceBuffer<uint32_t> dOut(in.size());
+  dIn.copyFrom(in);
+  const int n = static_cast<int>(in.size());
+  FloatToBf16RneKernel<<<gridFor(in.size()), kDefaultBlockSize>>>(dIn.ptr, dOut.ptr, n);
+  syncAndCheck();
+  const std::vector<uint32_t> out = dOut.copyTo();
+  for (size_t i = 0; i < in.size(); ++i) {
+    ASSERT_EQ(out[i], Bf16RneRef(BitsToFloat(in[i]))) << std::hex << "input 0x" << in[i];
+  }
+}
+
+// Eight lines summed in rank order in fp32 and rounded once, lane by lane; crafted lanes where a bf16 round after
+// every add gives other bits, then pseudo-random lanes.
+TEST_F(DdaVecElementAdd, Bf16SumOfEightLinesRoundsOnce) {
+  constexpr int kLanes = 8;  // bf16 per uint4
+  const uint16_t kOne = 0x3F80, kTiny = 0x3B80, kNan = 0x7FC1, kMax = 0x7F7F;
+  const std::vector<std::vector<uint16_t>> crafted = {
+    {kOne, kTiny, kTiny, kTiny, kTiny, kTiny, kTiny, kTiny},  // 1 + 7 * 2^-8: per-add rounding stays at 1
+    {kOne, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000},
+    {kMax, kMax, 0xFF7F, 0xFF7F, 0, 0, 0, 0},  // overflows past max finite and back in fp32
+    {kNan, kOne, kOne, kOne, kOne, kOne, kOne, kOne},
+    {0x7F80, 0xFF80, 0, 0, 0, 0, 0, 0},  // inf - inf
+    {0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001},  // subnormals
+  };
+  const size_t nSums = 1024;
+  std::vector<uint16_t> elems(nSums * kSumRanks * kLanes);
+  const auto random = PseudoRandomBits<uint16_t>(elems.size(), 7);
+  for (size_t s = 0; s < nSums; ++s) {
+    for (int r = 0; r < kSumRanks; ++r) {
+      for (int k = 0; k < kLanes; ++k) {
+        const size_t e = (s * kSumRanks + r) * kLanes + k;
+        const size_t c = s * kLanes + k;
+        // Random lanes with a narrow exponent spread, so the sums are not all dominated by one term.
+        elems[e] = c < crafted.size() ? crafted[c][r] : static_cast<uint16_t>((random[e] & 0x807Fu) | 0x3C00u);
+      }
+    }
+  }
+  std::vector<uint4> lines(nSums * kSumRanks);
+  std::memcpy(lines.data(), elems.data(), elems.size() * sizeof(uint16_t));
+  DeviceBuffer<uint4> dLines(lines.size());
+  DeviceBuffer<uint4> dOut(nSums);
+  dLines.copyFrom(lines);
+  SumBf16LinesKernel<<<gridFor(nSums), kDefaultBlockSize>>>(dLines.ptr, dOut.ptr, static_cast<int>(nSums));
+  syncAndCheck();
+  const std::vector<uint4> hOut = dOut.copyTo();
+  std::vector<uint16_t> out(nSums * kLanes);
+  std::memcpy(out.data(), hOut.data(), out.size() * sizeof(uint16_t));
+  size_t perAddDiffers = 0;
+  for (size_t s = 0; s < nSums; ++s) {
+    for (int k = 0; k < kLanes; ++k) {
+      float sum = 0.0f;
+      uint16_t perAdd = 0;
+      for (int r = 0; r < kSumRanks; ++r) {
+        const uint16_t x = elems[(s * kSumRanks + r) * kLanes + k];
+        sum += BitsToFloat(static_cast<uint32_t>(x) << 16);
+        perAdd = Bf16AddRef(perAdd, x);
+      }
+      const uint16_t want = Bf16RneRef(sum);
+      const uint16_t got = out[s * kLanes + k];
+      perAddDiffers += perAdd != want;
+      if (IsBf16Nan(want)) {
+        ASSERT_TRUE(IsBf16Nan(got)) << "sum " << s << " lane " << k;
+      } else {
+        ASSERT_EQ(got, want) << std::hex << "sum " << std::dec << s << " lane " << k << " got 0x" << std::hex << got;
+      }
+    }
+  }
+  // The inputs must tell one rounding from a rounding after every add.
+  EXPECT_GT(perAddDiffers, out.size() / 8);
 }
 
 } // namespace RcclUnitTesting

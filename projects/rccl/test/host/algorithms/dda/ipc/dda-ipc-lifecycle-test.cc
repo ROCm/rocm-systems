@@ -238,10 +238,7 @@ protected:
     kMailboxOpen,
     kMailboxZero,
     kBankControlAlloc,
-    kBankControlZero,
-    kStreamCreate,
-    kScratchZero,
-    kStreamSync
+    kBankControlZero
   };
   static constexpr int kFailRank = 3;
   bool failsHere(Fail failure) const { return fail_ == failure && t_rank == kFailRank; }
@@ -270,8 +267,9 @@ protected:
     EXPECT_EQ(fail == Fail::kMailboxAlloc ? 1 : 0, nullMemsets_.load());
   }
 
+  // The control-word fill fails after both exports, so every rank cleans up with its scratch and mailbox exported.
   void expectUnconfirmedCleanupRetainsExports(int expectedOpenMappings) {
-    fail_ = Fail::kStreamCreate;
+    fail_ = Fail::kBankControlZero;
     initializeDdaIpcForAllRanks();
     EXPECT_EQ(0, bootstrap_.timeouts);
     EXPECT_EQ(0, bootstrap_.desyncs);
@@ -387,21 +385,16 @@ protected:
     zeroFills_[ptr] = bytes;
     return hipSuccess;
   }};
-  // The scratch is a 64 B stand-in, so its zero fill is not written.
+  // Init fills nothing on a stream: no LL lines or epoch cells live in the IPC scratch.
   ScopedHook<hipError_t(void*, int, size_t, hipStream_t)> memsetAsyncHook_{
-    g_hipMemsetAsync, [this](void*, int, size_t size, hipStream_t) {
-    return size == DDA_IPC_BUFFER_SIZE && failsHere(Fail::kScratchZero) ? hipErrorInvalidValue : hipSuccess;
+    g_hipMemsetAsync, [](void*, int, size_t, hipStream_t) {
+    ADD_FAILURE() << "unexpected hipMemsetAsync";
+    return hipErrorInvalidValue;
   }};
   ScopedHook<hipError_t(hipStream_t*, unsigned)> streamCreateHook_{
-    g_hipStreamCreateWithFlags, [this](hipStream_t* stream, unsigned) {
-    if (failsHere(Fail::kStreamCreate)) {
-      return hipErrorOutOfMemory;
-    }
-    *stream = reinterpret_cast<hipStream_t>(0x5);
-    return hipSuccess;
-  }};
-  ScopedHook<hipError_t(hipStream_t)> streamSyncHook_{g_hipStreamSynchronize, [this](hipStream_t) {
-    return failsHere(Fail::kStreamSync) ? hipErrorInvalidValue : hipSuccess;
+    g_hipStreamCreateWithFlags, [](hipStream_t*, unsigned) {
+    ADD_FAILURE() << "unexpected hipStreamCreateWithFlags";
+    return hipErrorInvalidValue;
   }};
   ScopedHook<hipError_t(void*, const void*, size_t, hipMemcpyKind)> memcpyHook_{
     g_hipMemcpy, [](void* dst, const void* src, size_t bytes, hipMemcpyKind) {
@@ -469,7 +462,7 @@ TEST_F(DdaIpcLifecycleMicrotest, NormalDestroyClosesPeerMappingsBeforeSerialComm
     ASSERT_NE(nullptr, comms_[rank]->ddaIpcBarrierState) << "rank " << rank;
   }
   EXPECT_EQ(2 * kRanks * (kRanks - 1), openMappingCount());
-  // Every rank's barrier zero-fills its staging bank control words and keeps them live past init.
+  // Every rank's barrier zero-fills its control words (bank counters, barrier epochs) and keeps them live past init.
   for (int rank = 0; rank < kRanks; ++rank) {
     const auto& ctlBuf = comms_[rank]->ddaIpcBarrierState->resources->stagingBankCtlBuf;
     ASSERT_NE(nullptr, ctlBuf) << "rank " << rank;
@@ -571,18 +564,6 @@ TEST_F(DdaIpcLifecycleMicrotest, BankControlAllocFailureOnOneRankClosesImportsBe
 
 TEST_F(DdaIpcLifecycleMicrotest, BankControlZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
   expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kBankControlZero);
-}
-
-TEST_F(DdaIpcLifecycleMicrotest, StreamCreateFailureOnOneRankClosesImportsBeforeFreeingExports) {
-  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kStreamCreate);
-}
-
-TEST_F(DdaIpcLifecycleMicrotest, ScratchZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
-  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kScratchZero);
-}
-
-TEST_F(DdaIpcLifecycleMicrotest, StreamSyncFailureOnOneRankClosesImportsBeforeFreeingExports) {
-  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kStreamSync);
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, FailedImportCloseRetainsExportsAndReportsSystemErrorOnEveryRank) {
@@ -832,10 +813,6 @@ TEST(DdaIpcMemHandlerMicrotest, PartialOpenFailureClosesMappingsOpenedBeforeTheF
 
 int64_t rcclParamDdaEnable() {
   return g_ddaEnable;
-}
-
-bool rcclDdaIpcLLWanted(const ncclComm*) {
-  return g_ddaEnable != 0;
 }
 
 int64_t rcclParamAddonDoneEventOrdering() {
