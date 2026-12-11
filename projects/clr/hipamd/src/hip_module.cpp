@@ -443,6 +443,24 @@ hipError_t ihipLaunchKernel_validate(hipFunction_t f, const amd::LaunchParams& l
         max_blocks_per_grid = std::min(max_blocks_per_grid, actual_max);
       }
     }
+    // Every cluster of a cooperative grid must be in flight at once.
+    size_t cluster_size = launch_params.cluster_.product();
+    if (cluster_size == 1 && !launch_params.clusterDimsSpecified_) {
+      // Kernel-required cluster dimensions are applied only after this validation.
+      const auto* work_group_info = device_kernel->workGroupInfo();
+      for (size_t i = 0; i < 3; ++i) {
+        const size_t dim = work_group_info->hasClusterAttr_ && work_group_info->clusterSize_[i] != 0
+                               ? work_group_info->clusterSize_[i]
+                               : work_group_info->runtimeClusterSize_[i];
+        cluster_size *= std::max<size_t>(dim, 1);
+      }
+    }
+    if (cluster_size > 1) {
+      const int clusters =
+          hip_impl::ihipMaxActiveClusters(*device, num_blocks, static_cast<int>(cluster_size));
+      max_blocks_per_grid =
+          std::min(max_blocks_per_grid, clusters * static_cast<int>(cluster_size));
+    }
     if (((launch_params.global_.product()) / block_size) > unsigned(max_blocks_per_grid)) {
       return hipErrorCooperativeLaunchTooLarge;
     }
@@ -1164,16 +1182,17 @@ hipError_t hipExtLaunchKernel(const void* hostFunction, dim3 gridDim, dim3 block
                               startEvent, stopEvent, flags));
 }
 
-hipError_t hipLaunchCooperativeKernel_common(const void* f, dim3 gridDim, dim3 blockDim,
-                                             void** kernelParams, uint32_t sharedMemBytes,
-                                             hipStream_t hStream) {
+hipError_t hipLaunchCooperativeKernel_common(
+    const void* f, dim3 gridDim, dim3 blockDim, void** kernelParams, uint32_t sharedMemBytes,
+    hipStream_t hStream, dim3 clusterDim = {1, 1, 1}, bool clusterDimsSpecified = false,
+    const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr) {
   if (!hip::isValid(hStream)) {
     return hipErrorInvalidValue;
   }
   CHECK_STREAM_DETACHED(hStream);
 
   STREAM_CAPTURE(hipLaunchCooperativeKernel, hStream, f, gridDim, blockDim, kernelParams,
-                 sharedMemBytes);
+                 sharedMemBytes, clusterDim, clusterDimsSpecified);
 
   if (f == nullptr) {
     return hipErrorInvalidDeviceFunction;
@@ -1188,7 +1207,8 @@ hipError_t hipLaunchCooperativeKernel_common(const void* f, dim3 gridDim, dim3 b
   const amd::Device* device = g_devices[deviceId]->devices()[0];
 
   amd::HIPLaunchParams launch_params(gridDim.x, gridDim.y, gridDim.z, blockDim.x, blockDim.y,
-                                     blockDim.z, sharedMemBytes, *device, 0, 0, 0, 1, 1, 1);
+                                     blockDim.z, sharedMemBytes, *device, 0, 0, 0, clusterDim.x,
+                                     clusterDim.y, clusterDim.z, clusterDimsSpecified);
 
   if (!launch_params.IsValidConfig() ||
       launch_params.local_.product() > device->info().maxWorkGroupSize_) {
@@ -1199,8 +1219,9 @@ hipError_t hipLaunchCooperativeKernel_common(const void* f, dim3 gridDim, dim3 b
     return hipErrorCooperativeLaunchTooLarge;
   }
 
-  return ihipModuleLaunchKernel(func, launch_params, hStream, kernelParams, nullptr,
-                                nullptr, nullptr, 0, amd::NDRangeKernelCommand::CooperativeGroups);
+  return ihipModuleLaunchKernel(func, launch_params, hStream, kernelParams, nullptr, nullptr,
+                                nullptr, 0, amd::NDRangeKernelCommand::CooperativeGroups, 0, 0, 0,
+                                0, 0, dynDataPrefetchConfig);
 }
 
 hipError_t hipLaunchCooperativeKernel(const void* f, dim3 gridDim, dim3 blockDim,
@@ -1580,15 +1601,14 @@ hipError_t hipLaunchKernelExC(const hipLaunchConfig_t* config, const void* fPtr,
   dim3 clusterDims = {1, 1, 1};
   // Distinguish the implicit {1,1,1} default from an explicitly supplied tuple.
   bool clusterDimsSpecified = false;
+  bool cooperative = false;
   amd::DynDataPrefetchConfig dynDataPrefetchConfig;
   for (size_t attr_idx = 0; attr_idx < config->numAttrs; ++attr_idx) {
     hipLaunchAttribute& attr = config->attrs[attr_idx];
     switch (attr.id) {
       case hipLaunchAttributeCooperative:
         if (attr.val.cooperative != 0) {
-          HIP_RETURN_DURATION(
-              hipLaunchCooperativeKernel_common(fPtr, config->gridDim, config->blockDim, args,
-                                                config->dynamicSmemBytes, config->stream));
+          cooperative = true;
         }
         break;
       case hipLaunchAttributeClusterDimension:
@@ -1623,6 +1643,13 @@ hipError_t hipLaunchKernelExC(const hipLaunchConfig_t* config, const void* fPtr,
     if (err != hipSuccess) {
       HIP_RETURN(err);
     }
+  }
+
+  if (cooperative) {
+    HIP_RETURN_DURATION(hipLaunchCooperativeKernel_common(
+        fPtr, config->gridDim, config->blockDim, args, config->dynamicSmemBytes, config->stream,
+        clusterDims, clusterDimsSpecified,
+        dynDataPrefetchConfig.isEnabled() ? &dynDataPrefetchConfig : nullptr));
   }
 
   HIP_RETURN_DURATION(hipLaunchKernel_common(
@@ -1669,15 +1696,14 @@ hipError_t hipDrvLaunchKernelEx(const HIP_LAUNCH_CONFIG* config, hipFunction_t f
   dim3 clusterDim = {1, 1, 1};
   // Preserve whether the driver launch explicitly supplied cluster dimensions.
   bool clusterDimsSpecified = false;
+  bool cooperative = false;
   amd::DynDataPrefetchConfig dynDataPrefetchConfig;
   for (size_t attr_idx = 0; attr_idx < config->numAttrs; ++attr_idx) {
     hipLaunchAttribute& attr = config->attrs[attr_idx];
     switch (attr.id) {
       case hipLaunchAttributeCooperative: {
         if (attr.value.cooperative != 0) {
-          HIP_RETURN(ihipModuleLaunchKernel(f, launch_params, hStream, kernelParams,
-                                            extra, nullptr, nullptr, 0,
-                                            amd::NDRangeKernelCommand::CooperativeGroups));
+          cooperative = true;
         }
         break;
       }
@@ -1722,8 +1748,9 @@ hipError_t hipDrvLaunchKernelEx(const HIP_LAUNCH_CONFIG* config, hipFunction_t f
       config->blockDimZ, config->sharedMemBytes, *drvDevice, 0, 0, 0, clusterDim.x, clusterDim.y,
       clusterDim.z, clusterDimsSpecified);
 
-  HIP_RETURN(ihipModuleLaunchKernel(f, launch_params_cluster, hStream, kernelParams, extra, nullptr,
-                                    nullptr, 0, 0, 0, 0, 0, 0, 0,
-                                    dynDataPrefetchConfig.isEnabled() ? &dynDataPrefetchConfig : nullptr));
+  const uint32_t params = cooperative ? amd::NDRangeKernelCommand::CooperativeGroups : 0;
+  HIP_RETURN(ihipModuleLaunchKernel(
+      f, launch_params_cluster, hStream, kernelParams, extra, nullptr, nullptr, 0, params, 0, 0, 0,
+      0, 0, dynDataPrefetchConfig.isEnabled() ? &dynDataPrefetchConfig : nullptr));
 }
 }  // namespace hip
