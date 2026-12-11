@@ -48,8 +48,7 @@ class TempWork(unittest.TestCase):
         path = tm.generate_manifest(
             WORKLOAD, CONFIG, RUBY, f"image-{phase}", CONFIG["required_nodes"],
             self.work, run_dir=run_dir,
-            dockerfile_name=(tm.SGLANG_BASELINE_DOCKERFILE if phase == tm.BASELINE
-                             else tm.OVERLAY_DOCKERFILE),
+            dockerfile_name=tm.OVERLAY_DOCKERFILES[phase],
         )
         return json.loads(path.read_text())
 
@@ -85,8 +84,18 @@ class GenerateManifestTest(TempWork):
         opts = self.manifest(tm.CANDIDATE)["built_models"]["overlay"][
             "additional_docker_run_options"]
         self.assertTrue(opts.startswith("--init "), opts)
-        self.assertIn(f"-v {RUBY['models_dir']}:/models:ro", opts)
+        self.assertIn("-v /apps/data/models:/models:ro", opts)
         self.assertNotIn("libibverbs", opts, "the image's own rdma-core must win")
+
+    def test_every_cluster_mounts_the_model_path(self):
+        """Otherwise run.sh downloads the weights into the container."""
+        model_path = CONFIG["env_vars"]["MODEL_PATH"]
+        self.assertIn(f"--model-path {model_path} ", CONFIG["model_args"])
+        for name, cluster in tm.CLUSTER_CONFIGS.items():
+            targets = list(cluster["model_mounts"].values())
+            with self.subTest(cluster=name):
+                self.assertTrue(any(model_path == t or model_path.startswith(t + "/")
+                                    for t in targets), targets)
 
     def test_each_phase_gets_its_own_shared_run_logs(self):
         mounts = {}
@@ -103,7 +112,7 @@ class GenerateManifestTest(TempWork):
         config = tm.WORKLOAD_CONFIGS["llama-3.1-70b-training"]
         (self.work / "scripts" / "primus_megatron-lm").mkdir()
         path = tm.generate_manifest("llama-3.1-70b-training", config, RUBY, "img", 2,
-                                    self.work, pull_only=True)
+                                    self.work)
         opts = json.loads(path.read_text())["built_models"]["overlay"][
             "additional_docker_run_options"]
         self.assertIn("libibverbs", opts)

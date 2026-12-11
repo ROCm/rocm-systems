@@ -109,6 +109,14 @@ ncclResult_t ncclProfilerStopP2pApiEvent();
 // Profiler Start/Stop wrappers for Collective API calls
 ncclResult_t ncclProfilerStartCollApiEvent(struct ncclInfo* info, bool isGraphCaptured);
 ncclResult_t ncclProfilerStopCollApiEvent();
+#define NCCL_PROFILER_P2P_COLL_API_MASK (ncclProfileCollApi | ncclProfileP2pApi)
+static inline bool ncclProfilerMaskTakesP2pCollApi(int mask) {
+  return (mask & NCCL_PROFILER_P2P_COLL_API_MASK) == NCCL_PROFILER_P2P_COLL_API_MASK;
+}
+// CollApi event for a collective run as per-peer Send/Recv tasks, whose P2pApi events start and stop
+// inside it. Delivered only to plugins whose mask has every bit of NCCL_PROFILER_P2P_COLL_API_MASK;
+// *started says whether to stop it with ncclProfilerStopCollApiEvent.
+ncclResult_t ncclProfilerStartP2pCollApiEvent(struct ncclInfo* info, bool isGraphCaptured, bool* started);
 
 // Kernel Launch Start/Stop Event Wrappers
 ncclResult_t ncclProfilerStartKernelLaunchEvent(struct ncclKernelPlan* plan, cudaStream_t stream);
@@ -179,6 +187,13 @@ void ncclProfilerReserveSymCounters(struct ncclComm* comm, struct ncclKernelPlan
 
 // Profiler callback for network plugin
 ncclResult_t ncclProfilerCallback(void** eHandle, int type, void* pHandle, int64_t pluginId, void* extData);
+
+// Profiler Start/Stop wrappers for Addon Collectives
+ncclResult_t ncclProfilerStartAddonEvent(struct ncclInfo* info, bool isGraphCaptured,
+                                         struct ncclProfilerEventRef* groupEventHandle,
+                                         struct ncclProfilerEventRef* collEventHandle);
+ncclResult_t ncclProfilerStopAddonEvent(struct ncclProfilerEventRef* groupEventHandle,
+                                        struct ncclProfilerEventRef* collEventHandle);
 
 // ============================================================================
 // CE Profiler Declarations

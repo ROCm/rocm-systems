@@ -123,12 +123,6 @@ template <int Width, int Lanes, typename Call> void check_ldexp(Call call) {
 
             int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
                               r.v + 2, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              r.expect_preserved(input, 0, 0);
-              EXPECT_EQ(fp_status, 0x80000000U);
-              continue;
-            }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
             EXPECT_EQ(fp_status, 0x80000000U);
             compute_ldexp_expected<Width>(input, exec_mask, instruction_flags, aliasing_offset,

@@ -101,8 +101,17 @@
  * as the wrong API.
  * v15: four graph ID queries were appended to HipDispatchTable, shifting the
  * compiler API IDs up by four. A v14 reader would decode those events as the
- * wrong API. */
-#define HRR_VERSION ((uint16_t)15u)
+ * wrong API.
+ * v16: hipDeviceGetExecAffinitySupport was appended to HipDispatchTable,
+ * shifting the compiler API IDs up by one. A v15 reader would decode
+ * those events as the wrong API.
+ * v17: hipArrayGetPlane was appended to HipDispatchTable, shifting the
+ * compiler API IDs up by one. A v16 reader would decode those events as
+ * the wrong API.
+ * v18: hipArrayGetMemoryRequirements and hipGraphNodeGetParams were appended
+ * to HipDispatchTable, shifting the compiler API IDs up by two. A v17 reader
+ * would decode those events as the wrong API. */
+#define HRR_VERSION ((uint16_t)18u)
 
 /* Written once at byte 0 of events.bin. */
 #pragma pack(push, 1)
@@ -6011,6 +6020,41 @@ typedef struct {
     uint64_t graphId;
 } hrr_args_hipGraphExecGetId;
 
+/* hipError_t hipDeviceGetExecAffinitySupport(int* pi, hipExecAffinityType type, hipDevice_t dev) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t pi;
+    int32_t type;
+    uint64_t dev;
+} hrr_args_hipDeviceGetExecAffinitySupport;
+
+/* hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray, unsigned int planeIdx) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t pPlaneArray;
+    uint64_t hArray;
+    uint32_t planeIdx;
+} hrr_args_hipArrayGetPlane;
+
+/* hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements, hipArray_t array, hipDevice_t device) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t memoryRequirements;
+    uint64_t array;
+    uint64_t device;
+} hrr_args_hipArrayGetMemoryRequirements;
+
+/* hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t node;
+    uint64_t nodeParams;
+} hrr_args_hipGraphNodeGetParams;
+
 /* ---- API id enumeration ---- */
 typedef enum hrr_api_id {
     HRR_API_HIPAPINAME = 0,
@@ -6570,16 +6614,20 @@ typedef enum hrr_api_id {
     HRR_API_HIPGRAPHNODEGETTOOLSID = 554,
     HRR_API_HIPGRAPHGETID = 555,
     HRR_API_HIPGRAPHEXECGETID = 556,
-    HRR_API_HIPPOPCALLCONFIGURATION = 557,
-    HRR_API_HIPPUSHCALLCONFIGURATION = 558,
-    HRR_API_HIPREGISTERFATBINARY = 559,
-    HRR_API_HIPREGISTERFUNCTION = 560,
-    HRR_API_HIPREGISTERMANAGEDVAR = 561,
-    HRR_API_HIPREGISTERSURFACE = 562,
-    HRR_API_HIPREGISTERTEXTURE = 563,
-    HRR_API_HIPREGISTERVAR = 564,
-    HRR_API_HIPUNREGISTERFATBINARY = 565,
-    HRR_API_COUNT = 566
+    HRR_API_HIPDEVICEGETEXECAFFINITYSUPPORT = 557,
+    HRR_API_HIPARRAYGETPLANE = 558,
+    HRR_API_HIPARRAYGETMEMORYREQUIREMENTS = 559,
+    HRR_API_HIPGRAPHNODEGETPARAMS = 560,
+    HRR_API_HIPPOPCALLCONFIGURATION = 561,
+    HRR_API_HIPPUSHCALLCONFIGURATION = 562,
+    HRR_API_HIPREGISTERFATBINARY = 563,
+    HRR_API_HIPREGISTERFUNCTION = 564,
+    HRR_API_HIPREGISTERMANAGEDVAR = 565,
+    HRR_API_HIPREGISTERSURFACE = 566,
+    HRR_API_HIPREGISTERTEXTURE = 567,
+    HRR_API_HIPREGISTERVAR = 568,
+    HRR_API_HIPUNREGISTERFATBINARY = 569,
+    HRR_API_COUNT = 570
 } hrr_api_id_t;
 
 /* Array of API names indexed by hrr_api_id_t */
@@ -7142,6 +7190,10 @@ const char* const hrr_api_names[HRR_API_COUNT] = {
     "hipGraphNodeGetToolsId",
     "hipGraphGetId",
     "hipGraphExecGetId",
+    "hipDeviceGetExecAffinitySupport",
+    "hipArrayGetPlane",
+    "hipArrayGetMemoryRequirements",
+    "hipGraphNodeGetParams",
     "__hipPopCallConfiguration",
     "__hipPushCallConfiguration",
     "__hipRegisterFatBinary",

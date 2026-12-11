@@ -66,6 +66,9 @@ memory:
   Unit_hipMemcpy3D_Negative_Parameters:
     <<: *level_default
     tags: [transfer, P1]
+  Unit_hipMemcpy3D_Positive_UnalignedDeviceToDevice:
+    <<: *level_default
+    tags: [transfer, P1]
   Unit_hipMemcpy3D_Capture:
     <<: *level_default
     tags: [transfer]
@@ -138,6 +141,9 @@ memory:
   Unit_hipMemcpyParam2DAsync_multiDevice_StreamOnDiffDevice:
     <<: *level_default
     tags: [multigpu, transfer, P1]
+  Unit_hipMemcpy2D_Positive_NarrowTallHostRect:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpy2D_Positive_Basic:
     <<: *level_default
     tags: [transfer, P0]
@@ -151,6 +157,9 @@ memory:
     <<: *level_default
     tags: [transfer, P1]
   Unit_hipMemcpy2D_Negative_Parameters:
+    <<: *level_default
+    tags: [transfer, P1]
+  Unit_hipMemcpy2D_Positive_UnalignedDeviceToDevice:
     <<: *level_default
     tags: [transfer, P1]
   Unit_hipMemcpy2D_Capture:
@@ -358,6 +367,9 @@ memory:
       targets: [amd_linux]
       reason: "AIRUNTIME-2744 - Rock Linux failures on gfx94X; needs to be re-triaged on amd_linux."
     tags: [P1]
+  Unit_hipHostRegister_SharedLockDeviceSubset:
+    <<: *level_default
+    tags: [multigpu, P1]
   Unit_hipHostRegister_SameChunkRepeat:
     <<: *level_default
     tags: [alloc, P1]
@@ -871,7 +883,16 @@ memory:
     <<: *level_default
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_D2D_Functional: *level_default
+  Unit_hipMemcpyBatchAsync_NestedBufferViews:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_D2D_LargeBatch: *level_default
+  Unit_hipMemcpyBatchAsync_D2D_BroadcastsWithShaderCopy:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_D2D_ManyBroadcasts:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_Swap:
     <<: *level_default
     tags: [transfer]
@@ -914,6 +935,7 @@ memory:
   Unit_hipMemcpyBatchAsync_Attrs_Negative:
     <<: *level_default
     tags: [transfer]
+  Unit_hipMemcpyBatchAsync_SingleOp_OrdersLaterWork: *level_default
   Unit_hipMemcpyBatchAsync_H2D_Functional:
     <<: *level_default
     tags: [transfer, P1]
@@ -926,6 +948,12 @@ memory:
   Unit_hipMemcpyBatchAsync_D2H_Functional:
     <<: *level_default
     tags: [transfer, P1]
+  Unit_hipMemcpyBatchAsync_Pageable_MixedChunks:
+    <<: *level_default
+    tags: [transfer, stream]
+  Unit_hipMemcpyBatchAsync_Vmm_DeviceMemory:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_H2H_Functional:
     <<: *level_default
     tags: [transfer, P1]
@@ -986,10 +1014,43 @@ memory:
   Unit_hipMemcpyBatchAsync_LegacyFlags_Ignored:
     <<: *level_2
     tags: [P1]
-  Unit_hipExtMemcpyBatchAsync_WaitsSignals_Reserved_Negative:
+  Unit_hipExtMemcpyBatchAsync_WaitsSignals_Negative:
     <<: *level_2
     tags: [P1]
-  Unit_hipExtMemcpyBatchAsync_StreamCapture_Negative:
+  Unit_hipExtMemcpyBatchAsync_Signal:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Signal_AfterCopy:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_FullWidth:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_WaitSignal_Kernel:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_WaitSignal_Swap:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_WaitSignal_MixedDirection:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer:
+    <<: *level_2
+    tags: [multigpu, P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_PageableProducer:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_ShaderProducer:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_OtherDeviceProducer:
+    <<: *level_2
+    tags: [P1, multigpu]
+  Unit_hipExtMemcpyBatchAsync_StreamCapture_Positive:
     <<: *level_2
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_SizesDst_Constraint_Negative:
@@ -1046,6 +1107,9 @@ memory:
   Unit_hipMemsetD2D16_NegTsts:
     <<: *level_default
     tags: [memset]
+  Unit_hipMemsetD2D16_ShortRowPadding:
+    <<: *level_default
+    tags: [memset]
   Unit_hipMemsetD2D16Async_BasicFunctional:
     <<: *level_default
     tags: [memset]
@@ -1062,6 +1126,9 @@ memory:
     <<: *level_default
     tags: [memset]
   Unit_hipMemsetD2D32_NegTsts:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D32_ShortRowPadding:
     <<: *level_default
     tags: [memset]
   Unit_hipMemsetD2D32Async_BasicFunctional:
@@ -1235,6 +1302,7 @@ memory:
   Unit_hipMemcpyDeviceToDeviceNoCU_WithCU_NoCU_Comb_SingleStrm:
     <<: *level_default
     tags: [transfer, P1]
+  Unit_hipMemcpyDeviceToDeviceNoCU_OversubscribedStreams: *level_default
   Unit_hipMemcpyDeviceToDeviceNoCU_NoCU_MulStrm:
     <<: *level_default
     tags: [transfer, P1]
@@ -1295,7 +1363,11 @@ memory:
   Unit_hipGetSymbolSizeAddress_Positive_Basic:
     <<: *level_default
     tags: [query, P0]
+  Unit_hipGetSymbolSizeAddress_Positive_Managed:
+    <<: *level_default
+    tags: [query, managed_memory, P0]
   Unit_hipGetSymbolAddress_Negative_Parameters: *level_default
+  Unit_hipGetSymbolAddress_Negative_MissingFromCodeObject: *level_default
   Unit_hipGetSymbolSize_Negative_Parameters: *level_default
   Unit_hipMemPrefetchAsync_v2_Device_Host:
     <<: *level_default
@@ -1735,6 +1807,9 @@ memory:
   Unit_hipMemcpy_KernelLaunch:
     <<: *level_default
     tags: [P0]
+  Unit_hipMemcpy_LargeDeviceToDevice:
+    <<: *level_default
+    tags: [transfer, P1]
   Unit_hipMemcpy_H2H_H2D_D2H_H2PinMem:
     <<: *level_default
     tags: [P1]
@@ -2222,6 +2297,9 @@ memory:
   Unit_hipPointerGetAttribute_ipc_capable_Array:
     <<: *level_default
     tags: [query, image]
+  Unit_hipPointerGetAttribute_DevicePointer_PeerAccess:
+    <<: *level_default
+    tags: [multigpu, query, P1]
   Unit_hipDrvPtrGetAttributes_Negative:
     <<: *level_default
     tags: [query, P1]
@@ -2317,7 +2395,8 @@ memory:
   Unit_hipMemDiscardAndPrefetchBatchAsync_NegativeTests:
     <<: *level_default
     tags: [query]
-  Unit_hipMemDiscardAndPrefetchBatchAsync_SingleBuffer: *level_default
+  Unit_hipMemDiscardAndPrefetchBatchAsync_SingleBuffer:
+    <<: *level_default
   Unit_hipMemDiscardAndPrefetchBatchAsync_MultipleSameDevice: *level_default
   Unit_hipMemDiscardAndPrefetchBatchAsync_ParitySeparateCalls: *level_default
   Unit_hipMemDiscardAndPrefetchBatchAsync_Atomicity: *level_default
@@ -2446,6 +2525,9 @@ memory:
   Unit_hipMemset3DASyncMulti:
     <<: *level_default
     tags: [memset, P1]
+  Unit_hipMemsetAsync_PeerBufferFromOtherDeviceStream:
+    <<: *level_default
+    tags: [multigpu, memset, P1]
   Unit_hipMemAdvise_TstAccessedByPeer:
     <<: *level_default
     tags: [multigpu, query, P1, managed_memory]
@@ -2701,6 +2783,9 @@ memory:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
     tags: [alloc, P1]
+  Unit_hipMipmappedArrayLevel_CopyRoundTrip:
+    <<: *level_default
+    tags: [image, P1]
   Unit_hipFreeMipmappedArrayImplicitSyncArray:
     <<: *level_default
     tags: [P1]
@@ -2863,6 +2948,24 @@ memory:
   Unit_hipArrayGetInfo_Negative_Parameters:
     <<: *level_default
     tags: [query, image, P1]
+  Unit_hipArrayGetPlane_Negative_NotSupported:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetPlane_Negative_Parameters:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetMemoryRequirements_Positive_Basic:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetMemoryRequirements_Positive_SizeScalesWithExtent:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetMemoryRequirements_Negative_Parameters:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetMemoryRequirements_Positive_GetProcAddress:
+    <<: *level_default
+    tags: [query, image, P1]
   Unit_hipArrayCreate_DiffSizes:
     <<: *level_default
     tags: [image, P1]
@@ -2931,7 +3034,8 @@ memory:
     <<: *level_default
     tags: []
   Unit_hipMemGetMemPool_Negative: *level_default
-  Unit_hipMemGetMemPool_Basic: *level_default
+  Unit_hipMemGetMemPool_Basic:
+    <<: *level_default
   Unit_hipMemSetMemPool_Negative: *level_default
   Unit_hipMemSetMemPool_Basic: *level_default
   Unit_hipFreeHost_Capture_negative:
