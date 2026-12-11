@@ -320,6 +320,7 @@ struct StagingBufferPoolEntry {
   cudaStream_t stream;
   cudaEvent_t event;
   int capacityChannels;
+  int cudaDev;
   bool reserved;
   bool poisoned;
   bool allocated;

@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <amdf/amdf.h>
 #include <amdf/gpu.h>
+#include "host-publication.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -179,7 +180,8 @@ static int create_buffer(struct workload *w, struct buffer *buffer,
   CALL(w->api->memory_map(buffer->memory, &map, &buffer->mapping));
   INIT(buffer->host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
   CALL(w->api->host_mapping_query_info(buffer->mapping, &buffer->host));
-  REQUIRE(buffer->host.cacheability == AMDF_HOST_CACHEABILITY_WRITE_BACK);
+  REQUIRE(buffer->host.properties == (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                                      AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
   CALL(w->api->memory_query_address(
       buffer->memory, 0, AMDF_MEMORY_ADDRESS_GPU, &buffer->address));
   return 0;
@@ -201,6 +203,7 @@ static int create_queue(struct workload *w) {
   CALL(w->api->user_queue_map(w->queue, NULL, &w->mapping));
   INIT(w->transport, AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO);
   CALL(w->api->user_queue_mapping_query_info(w->mapping, &w->transport));
+  REQUIRE(w->transport.host_publish_executor == AMDF_CACHE_TRANSITION_EXECUTOR_NONE);
   REQUIRE(w->transport.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
   REQUIRE(w->transport.format_version == AMDF_GPU_SDMA_QUEUE_FORMAT_VERSION_1);
   REQUIRE(w->transport.format_features == w->format_features);
@@ -260,8 +263,7 @@ static int run_fault(struct workload *w) {
   encode_fault(commands, w->source.address, w->target.address);
   memcpy((void *)(uintptr_t)w->transport.ring_address,
          commands, sizeof(commands));
-  __atomic_store_n(write_index, sizeof(commands), __ATOMIC_RELEASE);
-  __atomic_store_n(doorbell, sizeof(commands), __ATOMIC_RELEASE);
+  publish_host_index(write_index, doorbell, sizeof(commands));
 
   const amdf_status_t lost =
       amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);

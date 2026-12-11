@@ -15,15 +15,15 @@
 #include "rocjitsu/vm/virtual_machine.h"
 
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/soc.h"
 
@@ -729,15 +729,21 @@ arithmetic_from_config(const CfgMap &cfg, util::DiagnosticEmitter emit_error) {
       return emit_error.emit() << "Unknown per-CU arithmetic key: " << key;
     }
   }
-  return parse_arithmetic_config(value("arithmetic_semantics", "compatibility"), emit_error,
+  return parse_arithmetic_config(value("arithmetic_semantics", "loose"), emit_error,
                                  "arithmetic_semantics");
 }
+
+// Host dispatch and GPU image configuration shared by a GPU's component factories.
+struct ComponentExecutionConfig {
+  uint64_t host_cpu_flags;
+  uint32_t image_config;
+};
 
 enum class BuildMode { Full, Validate };
 
 util::FailureOr<amdgpu::ComputeUnitCore::Config>
 parse_compute_unit_config(const CfgMap &cfg, rocjitsu::IsaFamily arch, rj_code_target_id_t target,
-                          const AsyncResources &resources, uint32_t image_config,
+                          const AsyncResources &resources, ComponentExecutionConfig execution,
                           util::DiagnosticEmitter emit_error) {
   amdgpu::ComputeUnitCore::Config cc{};
   cc.arch = arch;
@@ -748,7 +754,8 @@ parse_compute_unit_config(const CfgMap &cfg, rocjitsu::IsaFamily arch, rj_code_t
     return util::Result::failure();
   }
   cc.arithmetic = arithmetic.value();
-  cc.image_gb_addr_config = image_config;
+  cc.image_gb_addr_config = execution.image_config;
+  cc.host_cpu_flags = execution.host_cpu_flags;
   util::FailureOr<uint32_t> num_wf_slots = config_u32(cfg, "num_wf_slots", 10, emit_error);
   if (num_wf_slots.failed()) {
     return util::Result::failure();
@@ -808,7 +815,7 @@ using ComponentResult = util::FailureOr<std::unique_ptr<simdojo::Component>>;
 using FactoryFn = std::function<ComponentResult(
     const std::string &name, const CfgMap &cfg, simdojo::ExecMode mode, rocjitsu::IsaFamily arch,
     rj_code_target_id_t target, amdgpu::GpuMemory *mem, const AsyncResources &resources,
-    uint32_t image_config, util::DiagnosticEmitter emit_error)>;
+    ComponentExecutionConfig execution, util::DiagnosticEmitter emit_error)>;
 
 using FactoryMap = std::unordered_map<std::string, FactoryFn>;
 
@@ -828,7 +835,7 @@ const FactoryMap &factories(BuildMode build_mode) {
     std::unordered_map<std::string, FactoryFn> f;
     f["composite"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode,
                         rocjitsu::IsaFamily, rj_code_target_id_t, amdgpu::GpuMemory *,
-                        const AsyncResources &, uint32_t,
+                        const AsyncResources &, ComponentExecutionConfig,
                         util::DiagnosticEmitter) -> ComponentResult {
       auto c = std::make_unique<simdojo::CompositeComponent>(n);
       c->set_weight(0);
@@ -836,33 +843,34 @@ const FactoryMap &factories(BuildMode build_mode) {
     };
     f["soc"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode mode,
                   rocjitsu::IsaFamily arch, rj_code_target_id_t, amdgpu::GpuMemory *mem,
-                  const AsyncResources &, uint32_t, util::DiagnosticEmitter) -> ComponentResult {
+                  const AsyncResources &, ComponentExecutionConfig,
+                  util::DiagnosticEmitter) -> ComponentResult {
       auto soc = std::make_unique<SoC>(n, mem, arch);
       soc->set_exec_mode(mode);
       return std::unique_ptr<simdojo::Component>(std::move(soc));
     };
     f["xcd"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode mode, rocjitsu::IsaFamily,
-                  rj_code_target_id_t, amdgpu::GpuMemory *, const AsyncResources &, uint32_t,
-                  util::DiagnosticEmitter) -> ComponentResult {
+                  rj_code_target_id_t, amdgpu::GpuMemory *, const AsyncResources &,
+                  ComponentExecutionConfig, util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::Xcd>(n, mode));
     };
     f["shader_engine"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode,
                             rocjitsu::IsaFamily, rj_code_target_id_t, amdgpu::GpuMemory *,
-                            const AsyncResources &, uint32_t,
+                            const AsyncResources &, ComponentExecutionConfig,
                             util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::ShaderEngine>(n));
     };
 
     f["gpu_memory"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode,
                          rocjitsu::IsaFamily, rj_code_target_id_t, amdgpu::GpuMemory *,
-                         const AsyncResources &, uint32_t,
+                         const AsyncResources &, ComponentExecutionConfig,
                          util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::GpuMemory>(n));
     };
 
     f["iod"] = [](const std::string &n, const CfgMap &cfg, simdojo::ExecMode, rocjitsu::IsaFamily,
-                  rj_code_target_id_t, amdgpu::GpuMemory *mem, const AsyncResources &, uint32_t,
-                  util::DiagnosticEmitter emit_error) -> ComponentResult {
+                  rj_code_target_id_t, amdgpu::GpuMemory *mem, const AsyncResources &,
+                  ComponentExecutionConfig, util::DiagnosticEmitter emit_error) -> ComponentResult {
       if (!mem) {
         return emit_error.emit() << "IOD requires gpu_memory";
       }
@@ -877,7 +885,7 @@ const FactoryMap &factories(BuildMode build_mode) {
 
     f["l2_cache"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode, rocjitsu::IsaFamily,
                        rj_code_target_id_t, amdgpu::GpuMemory *mem, const AsyncResources &,
-                       uint32_t, util::DiagnosticEmitter) -> ComponentResult {
+                       ComponentExecutionConfig, util::DiagnosticEmitter) -> ComponentResult {
       auto l2 = std::make_unique<amdgpu::L2Cache>(n);
       l2->set_backing_memory(mem);
       l2->set_legacy_maintenance_memory(mem);
@@ -886,7 +894,7 @@ const FactoryMap &factories(BuildMode build_mode) {
 
     f["memory_side_cache"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode,
                                 rocjitsu::IsaFamily, rj_code_target_id_t, amdgpu::GpuMemory *mem,
-                                const AsyncResources &, uint32_t,
+                                const AsyncResources &, ComponentExecutionConfig,
                                 util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::MemorySideCache>(
           n, std::make_shared<amdgpu::DeviceCacheCoherence>(), mem));
@@ -894,7 +902,7 @@ const FactoryMap &factories(BuildMode build_mode) {
 
     f["command_processor"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode mode,
                                 rocjitsu::IsaFamily arch, rj_code_target_id_t, amdgpu::GpuMemory *,
-                                const AsyncResources &, uint32_t,
+                                const AsyncResources &, ComponentExecutionConfig,
                                 util::DiagnosticEmitter) -> ComponentResult {
       auto cp = std::make_unique<amdgpu::CommandProcessor>(n, mode);
       cp->configure_for_arch(arch);
@@ -904,10 +912,10 @@ const FactoryMap &factories(BuildMode build_mode) {
     f["compute_unit"] = [](const std::string &n, const CfgMap &cfg, simdojo::ExecMode mode,
                            rocjitsu::IsaFamily arch, rj_code_target_id_t target,
                            amdgpu::GpuMemory *mem, const AsyncResources &resources,
-                           uint32_t image_config,
+                           ComponentExecutionConfig execution,
                            util::DiagnosticEmitter emit_error) -> ComponentResult {
       util::FailureOr<amdgpu::ComputeUnitCore::Config> maybe_cu_config =
-          parse_compute_unit_config(cfg, arch, target, resources, image_config, emit_error);
+          parse_compute_unit_config(cfg, arch, target, resources, execution, emit_error);
       if (maybe_cu_config.failed()) {
         return util::Result::failure();
       }
@@ -925,12 +933,13 @@ const FactoryMap &factories(BuildMode build_mode) {
   }
   static const FactoryMap validation_factories = [] {
     FactoryMap result = full_factories;
-    result["compute_unit"] =
-        [](const std::string &name, const CfgMap &cfg, simdojo::ExecMode, rocjitsu::IsaFamily arch,
-           rj_code_target_id_t target, amdgpu::GpuMemory *, const AsyncResources &resources,
-           uint32_t image_config, util::DiagnosticEmitter emit_error) -> ComponentResult {
+    result["compute_unit"] = [](const std::string &name, const CfgMap &cfg, simdojo::ExecMode,
+                                rocjitsu::IsaFamily arch, rj_code_target_id_t target,
+                                amdgpu::GpuMemory *, const AsyncResources &resources,
+                                ComponentExecutionConfig execution,
+                                util::DiagnosticEmitter emit_error) -> ComponentResult {
       auto maybe_cu_config =
-          parse_compute_unit_config(cfg, arch, target, resources, image_config, emit_error);
+          parse_compute_unit_config(cfg, arch, target, resources, execution, emit_error);
       if (maybe_cu_config.failed()) {
         return util::Result::failure();
       }
@@ -996,8 +1005,8 @@ util::Result
 build_children(simdojo::CompositeComponent *parent,
                const flatbuffers::Vector<flatbuffers::Offset<fb::ComponentDef>> *children,
                simdojo::ExecMode mode, rocjitsu::IsaFamily arch, rj_code_target_id_t target,
-               amdgpu::GpuMemory *&mem, const AsyncResources &resources, uint32_t image_config,
-               const CfgMap &cu_overrides, BuildMode build_mode,
+               amdgpu::GpuMemory *&mem, const AsyncResources &resources,
+               ComponentExecutionConfig execution, const CfgMap &cu_overrides, BuildMode build_mode,
                util::DiagnosticEmitter emit_error) {
   if (!children) {
     return util::Result::success();
@@ -1031,7 +1040,7 @@ build_children(simdojo::CompositeComponent *parent,
         return emit_error.emit() << "Unknown type: " << tp;
       }
       auto maybe_comp =
-          it->second(n, cfg, mode, arch, target, mem, resources, image_config, emit_error);
+          it->second(n, cfg, mode, arch, target, mem, resources, execution, emit_error);
       if (maybe_comp.failed()) {
         return util::Result::failure();
       }
@@ -1043,7 +1052,7 @@ build_children(simdojo::CompositeComponent *parent,
       parent->add_child(std::move(comp));
       if (cd->children() && cd->children()->size() > 0 && raw->is_composite()) {
         if (build_children(static_cast<simdojo::CompositeComponent *>(raw), cd->children(), mode,
-                           arch, target, mem, resources, image_config, cu_overrides, build_mode,
+                           arch, target, mem, resources, execution, cu_overrides, build_mode,
                            emit_error)
                 .failed()) {
           return util::Result::failure();
@@ -1214,7 +1223,7 @@ void set_cu_l2(simdojo::CompositeComponent *root) {
 
 util::FailureOr<TopologyBuildResult> build_topology(
     const fb::TopologyDef *topology_def, simdojo::ExecMode mode, rocjitsu::IsaFamily arch,
-    rj_code_target_id_t target, const AsyncResources &resources, uint32_t image_config,
+    rj_code_target_id_t target, const AsyncResources &resources, ComponentExecutionConfig execution,
     uint32_t cus_per_shader_array, uint32_t shader_arrays_per_engine, const CfgMap &cu_overrides,
     BuildMode build_mode, util::DiagnosticEmitter emit_error) {
   if (!topology_def || !topology_def->root()) {
@@ -1247,7 +1256,7 @@ util::FailureOr<TopologyBuildResult> build_topology(
     return emit_error.emit() << "Unknown component type for root: " << rt;
   }
   auto maybe_root_comp =
-      it->second(rn, root_cfg, mode, arch, target, nullptr, resources, image_config, emit_error);
+      it->second(rn, root_cfg, mode, arch, target, nullptr, resources, execution, emit_error);
   if (maybe_root_comp.failed()) {
     return util::Result::failure();
   }
@@ -1260,7 +1269,7 @@ util::FailureOr<TopologyBuildResult> build_topology(
       static_cast<simdojo::CompositeComponent *>(root_comp.release()));
 
   amdgpu::GpuMemory *mem = nullptr;
-  if (build_children(root, rd->children(), mode, arch, target, mem, resources, image_config,
+  if (build_children(root, rd->children(), mode, arch, target, mem, resources, execution,
                      cu_overrides, build_mode, emit_error)
           .failed()) {
     return util::Result::failure();
@@ -1529,7 +1538,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       return util::Result::failure();
     }
     cu_overrides["arithmetic_semantics"] =
-        policy->semantics() ? policy->semantics()->str() : "compatibility";
+        policy->semantics() ? policy->semantics()->str() : "loose";
   }
   if (const auto *setting = fb_config->wait_checking()) {
     const auto mode = parse_wait_checking(setting->string_view());
@@ -1540,6 +1549,15 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     cu_overrides["xcnt_diagnostics"] = *mode == WaitChecking::All ? "warn" : "off";
   }
   LoadedConfig result;
+  auto selected_cpu = host_cpu_override_from_fb(*fb_config, emit_error);
+  if (selected_cpu.failed()) {
+    return util::Result::failure();
+  }
+  if (selected_cpu.value()) {
+    result.host_cpu_flags = *selected_cpu.value();
+  } else if (build_mode == BuildMode::Full) {
+    result.host_cpu_flags = resolve_host_cpu_flags();
+  }
   auto statistics = statistics_from_fb(fb_config->statistics(), emit_error);
   if (statistics.failed())
     return util::Result::failure();
@@ -1671,7 +1689,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
   };
   auto primary_build = build_topology(
       topo_def, result.exec_mode, arch, result.target, result.async_resources,
-      image_config_for_device(result.device), result.device.num_cu_per_sh,
+      {result.host_cpu_flags, image_config_for_device(result.device)}, result.device.num_cu_per_sh,
       result.device.num_shader_arrays_per_engine, cu_overrides, build_mode, emit_error);
   if (primary_build.failed()) {
     return util::Result::failure();
@@ -1760,6 +1778,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     return util::Result::failure();
   }
   result.dbt_guest = std::move(dbt_guest.value());
+  result.dbt_guest.host_cpu_flags = selected_cpu.value();
 
   if (result.num_gpus > 1 && result.device.present) {
     if (!manifest) {
@@ -1773,10 +1792,11 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       }
     }
     for (uint32_t i = 1; i < result.num_gpus; ++i) {
-      auto extra_build = build_topology(
-          topo_def, result.exec_mode, arch, result.target, result.async_resources,
-          image_config_for_device(result.devices[i]), result.device.num_cu_per_sh,
-          result.device.num_shader_arrays_per_engine, cu_overrides, build_mode, emit_error);
+      auto extra_build =
+          build_topology(topo_def, result.exec_mode, arch, result.target, result.async_resources,
+                         {result.host_cpu_flags, image_config_for_device(result.devices[i])},
+                         result.device.num_cu_per_sh, result.device.num_shader_arrays_per_engine,
+                         cu_overrides, build_mode, emit_error);
       if (extra_build.failed()) {
         return util::Result::failure();
       }

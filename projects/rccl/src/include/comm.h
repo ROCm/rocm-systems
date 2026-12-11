@@ -620,6 +620,7 @@ struct ncclPeerInfo {
   int nvmlDev;
   int gdrSupport;
   bool hasFineGrain;
+  uint32_t rasDiagGeneration; // Rank 0 identifies each requested init-time report in the peer allgather.
   uint64_t hostHash;
   uint64_t pidHash;
   dev_t shmDev;
@@ -692,6 +693,8 @@ typedef enum ncclCheckMode {
   ncclCheckModeDebugGlobal = 2,
 } ncclCheckMode_t;
 
+struct rcclHostHier;
+
 struct ncclComm {
   uint64_t startMagic;
   struct ncclMemoryStack memPermanent, memScoped;
@@ -709,6 +712,12 @@ struct ncclComm {
   struct ncclProxyConnector* gproxyConn;
   struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next> legacyRegCleanupQueue;
   bool peerInfoValid;
+  bool rasRegistered; // Local RAS registration succeeded for this communicator.
+  // Init diagnostics state and steady_clock deadlines are protected by rasDiagInitMutex.
+  bool rasInitDiagReceived;
+  bool rasInitDiagFinished; // The response was sent, or rank 0 finished writing its report.
+  int64_t rasInitDiagDeliveryDeadline;
+  int64_t rasInitDiagDeadline; // steady_clock ticks, or zero when no wait is armed.
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU
   float minNetBw; // Minimum bw of any network device local to a rank
@@ -734,6 +743,7 @@ struct ncclComm {
   ncclFabricMemHandler* ddaFabricMemHandler; /* fabric path only */
   void* ddaScratch;
   size_t ddaScratchBytes;
+  // Device peer table; IPC layout in nccl_dda_detail::ddaLLRegion.
   void* ddaPeerPtrsDev;
   nccl_dda_detail::DdaIpcBarrierState* ddaIpcBarrierState; /* IPC path only */
   nccl_dda_detail::DdaFabricBarrierState* ddaFabricBarrierState; /* fabric path only */
@@ -819,6 +829,14 @@ struct ncclComm {
   // Both hierarchical AG and RS use the same temp buffer,
   // so running them concurrently on same communicator across two streams is unsafe
   void* hierarchicalTempBuffer;
+
+  // Host-hierarchical collectives (hier_host.h). hostHier is allocated when the
+  // host layout is first probed and holds the child comms once they are built.
+  struct rcclHostHier* hostHier;
+  int hostHierState; // rcclHostHierState
+  // Held by setCommAbortFlags while it uses the child comms, possibly on another thread, and while the children are
+  // unlinked before their release, so a child is never freed under it (rcclHostHierLock).
+  int hostHierLock;
 
   // Force PAT algorithm for this communicator
   bool forcePatEnable;
@@ -1223,6 +1241,14 @@ inline void ncclPersistentPlanRefsLock(struct ncclComm* comm) {
 
 inline void ncclPersistentPlanRefsUnlock(struct ncclComm* comm) {
   COMPILER_ATOMIC_STORE(&comm->persistentPlanRefsLock, 0, std::memory_order_release);
+}
+
+inline void rcclHostHierLock(struct ncclComm* comm) {
+  while (COMPILER_ATOMIC_EXCHANGE(&comm->hostHierLock, 1, std::memory_order_acquire) != 0) {}
+}
+
+inline void rcclHostHierUnlock(struct ncclComm* comm) {
+  COMPILER_ATOMIC_STORE(&comm->hostHierLock, 0, std::memory_order_release);
 }
 
 inline ncclResult_t ncclCommOrphanPersistentPlans(struct ncclComm* comm) {

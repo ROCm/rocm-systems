@@ -36,7 +36,13 @@ def expected_pairs(case):
     }.get(case, 0)
 
 
-def check_cell_records(case, execution, wave_size):
+def expected_address_group_exhaustion(case, wave_size, quota):
+    # The two transpose sites each select one distinct base per even lane.
+    return 2 if case == 'cell_transpose_loss' and quota < wave_size // 2 else 0
+
+
+def check_cell_records(case, execution, wave_size, quota):
+    assert execution['address_groups_per_site'] == quota
     # Site, stored base byte, physical source mask. Replay expands dual bases.
     high = 1 << (wave_size - 1)
     selected_transpose = sum(1 << lane for lane in range(2, wave_size, 4))
@@ -57,7 +63,7 @@ def check_cell_records(case, execution, wave_size):
             [
                 (site, 2048 + 16 * lane, 1 << lane)
                 for site in (0, 1)
-                for lane in (0, 2, 4, 6)
+                for lane in range(0, min(wave_size, 2 * quota), 2)
             ]
         ],
         'cell_flat_signed': [[(0, 1020, high)], [(1, 1020, high)]],
@@ -67,7 +73,7 @@ def check_cell_records(case, execution, wave_size):
     for row, want in zip(execution['rows'], expected):
         records = row['records']
         assert [(r['site'], r['offset'], r['mask']) for r in records] == want
-        assert row['loss'] == (2 if case == 'cell_transpose_loss' else 0)
+        assert row['loss'] == expected_address_group_exhaustion(case, wave_size, quota)
         assert row['status'] == (7 if row['loss'] else 3)
         assert row['sync_loss'] == 0
         assert row['final_sequence'] == len({site for site, _, _ in want})
@@ -105,6 +111,10 @@ def check_cell_records(case, execution, wave_size):
 
 def check_cell_analysis(case, result, raw):
     _, stride, offset = CELL_CASES[case]
+    execution = raw['executions'][0]
+    quota = execution['address_groups_per_site']
+    assert result['entries'][0]['address_groups_per_site'] == quota
+    exhaustion = expected_address_group_exhaustion(case, result['wave_size'], quota)
     assert result['entries'][0]['cell_selection'] == {
         'stride': stride,
         'offset': offset,
@@ -129,7 +139,7 @@ def check_cell_analysis(case, result, raw):
     assert analyzed['selected_addressable_cells_per_workgroup'] == len(
         cells[offset::stride]
     )
-    records = [r for row in raw['executions'][0]['rows'] for r in row['records']]
+    records = [r for row in execution['rows'] for r in row['records']]
     if case == 'cell_dual_both':
         assert len(records) == 3 and analyzed['valid_observations'] == 5
     else:
@@ -137,7 +147,7 @@ def check_cell_analysis(case, result, raw):
     assert (
         analyzed['lost_occurrences']
         == analyzed['address_group_exhaustion']
-        == (2 if case == 'cell_transpose_loss' else 0)
+        == exhaustion
     )
     assert analyzed['synchronization_loss'] == analyzed['rejected_records'] == 0
     assert analyzed['integrity_events'] == analyzed['ordering_unresolved_pairs'] == 0
@@ -148,7 +158,7 @@ def check_cell_analysis(case, result, raw):
         == analyzed['completed_barrier_waves']
         == (2 if case in ('cell_ordered', 'cell_loop') else 0)
     )
-    assert analyzed['ordering_uncertain'] == (case == 'cell_transpose_loss')
+    assert analyzed['ordering_uncertain'] == bool(exhaustion)
     if case == 'cell_ordered':
         assert analyzed['workgroup_selection']['selected_x'] == [1]
     for finding in analyzed['cross_wave_examples']:
