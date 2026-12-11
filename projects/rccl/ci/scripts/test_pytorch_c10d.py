@@ -196,9 +196,9 @@ SUITES: dict[str, Suite] = {
             name="c10d_nccl2",
             targets=("test_c10d_nccl2.py",),
             # Floors here and below are about 90% of the tests that ran in
-            # 2/2 full runs on torch 2.17 nightly 20261209, 8x MI300X. 243 of
-            # 330 ran; 36 more are skipped after its known failures.
-            min_ran={"test_c10d_nccl2.py": 218},
+            # a full run on torch 2.17 nightly 20261211, 8x MI300X: 279 of 330
+            # ran, 51 skipped on ROCm, this GPU count or a missing package.
+            min_ran={"test_c10d_nccl2.py": 251},
             known_failures_file="known_failures_c10d_nccl2.json",
             artifact_stem="pytorch_c10d_nccl2",
             report_subject="RCCL PyTorch c10d_nccl2 Test",
@@ -210,9 +210,9 @@ SUITES: dict[str, Suite] = {
         Suite(
             name="symmetric_memory",
             targets=("test_symmetric_memory.py",),
-            # 56 and 66 of 224 ran; 48-58 more are skipped after its known
-            # failures, and 110 skip on ROCm or this GPU count.
-            min_ran={"test_symmetric_memory.py": 50},
+            # 102 of 223 ran, with the AsyncTP timeout below stopping 10
+            # more; 111 skip on ROCm, this GPU count or a missing package.
+            min_ran={"test_symmetric_memory.py": 91},
             known_failures_file="known_failures_symmetric_memory.json",
             artifact_stem="pytorch_symmetric_memory",
             report_subject="RCCL PyTorch symmetric_memory Test",
@@ -244,8 +244,8 @@ SUITES: dict[str, Suite] = {
                 "tensor/test_view_ops.py",
                 "test_composability.py",
             ),
-            # 590 of 638 ran, not counting 28 CPU variants that
-            # PYTORCH_TESTING_DEVICE_ONLY_FOR now leaves out.
+            # 590 of 606 ran; the rest skip on ROCm or this GPU count.
+            # PYTORCH_TESTING_DEVICE_ONLY_FOR leaves out 32 CPU variants.
             min_ran={
                 "_composable/fsdp/test_fully_shard_comm.py": 84,
                 "_composable/fsdp/test_fully_shard_frozen.py": 3,

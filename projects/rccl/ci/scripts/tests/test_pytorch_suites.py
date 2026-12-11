@@ -449,12 +449,15 @@ class KnownFailuresThatPassed(unittest.TestCase):
     """They go in the full report, not only the log."""
 
     def test_run_tests_puts_them_in_the_summary(self):
+        # An entry of the suite's own list, so a re-baseline cannot stale this.
         suite = tp.SUITES["c10d_nccl2"]
-        xml = ('<testsuites><testsuite tests="1"><testcase '
-               'classname="test.distributed.test_c10d_nccl2.ProcessGroupNCCL2Test" '
-               'name="test_coalescing_window_future_result" '
-               'file="test/distributed/test_c10d_nccl2.py" time="1.0"/>'
-               '</testsuite></testsuites>')
+        with open(SCRIPTS / suite.known_failures_file) as f:
+            entry = next(iter(json.load(f)["tests"]))
+        cls, name = entry.split(".", 1)
+        xml = (f'<testsuites><testsuite tests="1"><testcase '
+               f'classname="test.distributed.test_c10d_nccl2.{cls}" name="{name}" '
+               f'file="test/distributed/test_c10d_nccl2.py" time="1.0"/>'
+               f'</testsuite></testsuites>')
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ), \
                 mock.patch.object(tp, "setup_report", tp.SetupFailureReport(tp.REPORT_SUBJECT)), \
                 mock.patch.object(tp.tempfile, "mkdtemp", return_value=d), \
@@ -463,8 +466,7 @@ class KnownFailuresThatPassed(unittest.TestCase):
             popen.return_value.stdout = iter([])
             popen.return_value.returncode = 0
             _, summary = tp.run_tests(Path(d), Path(d, "results.log"), suite, "all")
-        self.assertEqual(summary["now_passing"],
-                         ["ProcessGroupNCCL2Test.test_coalescing_window_future_result"])
+        self.assertEqual(summary["now_passing"], [entry])
 
     def test_the_full_report_lists_them(self):
         fake_torch = types.SimpleNamespace(

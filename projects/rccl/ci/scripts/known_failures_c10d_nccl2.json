@@ -1,20 +1,9 @@
 {
-  "_comment": "Known failures for the PyTorch c10d_nccl2 suite (SUITES in test_pytorch_c10d.py), keyed Class.test; same rules as known_failures.json. Baselined on torch 2.17 nightly 20261209, 8x MI300X.",
+  "_comment": "Known failures for the PyTorch c10d_nccl2 suite (SUITES in test_pytorch_c10d.py), keyed Class.test; same rules as known_failures.json. Baselined on torch 2.17 nightly 20261211, 8x MI300X, with PyTorch's default TORCH_NCCL_* settings.",
   "tests": {
-    "ProcessGroupNCCL2Test.test_coalescing_window_future_result": "coalescing_window_timeout",
-    "ProcessGroupNCCL2TimingTest.test_result_callback_issues_collective": "future_not_completed",
-    "ProcessGroupNCCL2WatchdogNoTearDownTest.test_timeout_publishes_results": "future_not_completed",
-    "ProcessGroupNCCL2DumpOnTimeoutTest.test_flight_recorder_dumped_on_timeout": "flight_recorder_dump_on_timeout",
-    "ProcessGroupNCCL2DumpTimeoutBoundTest.test_flight_recorder_dump_is_bounded": "flight_recorder_dump_on_timeout",
-    "ProcessGroupNCCLLazyTest.test_coalescing_window_future_result": "coalescing_window_timeout",
-    "ProcessGroupNCCLLazyTest.test_coalescing_window_p2p_future_result": "coalescing_window_timeout",
-    "ProcessGroupNCCLLazyTimingTest.test_result_callback_issues_collective": "future_not_completed",
     "ProcessGroupNCCL2UninitializedCudaTest.test_watchdog_uses_group_device": "watchdog_context_on_gpu0"
   },
   "categories": {
-    "coalescing_window_timeout": "Hits the 600 s pytest-timeout in every run with TORCH_NCCL_BLOCKING_WAIT=1 (16/16 on torch 20261113/15, MI300X and MI350X; 4/4 on 20261209, MI300X) and passed in the one run without it. ProcessGroupNCCLLazyTest inherits the test. PyTorch then skips the rest of the class ('Previous test failed'); the harness reports those as NOT RUN, including the last, test_watchdog_does_not_release_python_backed_tensor, which also gets the class teardown's error ('ranks [...] did not exit within 300s'). In ProcessGroupNCCLLazyTest, test_coalescing_window_p2p_future_result runs next; it hit the same timeout in both runs that deselected the first test (2/2 on 20261209) and passed in the run without the setting. AICOMRCCL-3665.",
-    "future_not_completed": "Worker raises 'TimeoutError: future not completed' in every run with TORCH_NCCL_BLOCKING_WAIT=1 (16/16 on 20261113/15, both GPUs, RCCL 2.32.3 and 2.32.6; 4/4 on 20261209) and passed in the one run without it. ProcessGroupNCCLLazyTimingTest inherits test_result_callback_issues_collective. In ProcessGroupNCCL2WatchdogNoTearDownTest it also keeps test_timeout_without_process_abort from running (reported as NOT RUN, with the class teardown's error); that test is the ROCM-32381 reproducer (ncclCommAbort hang on the DDA-IPC path, fix #11245 on develop), so these runs cannot validate that fix. AICOMRCCL-3665.",
-    "flight_recorder_dump_on_timeout": "Flight-recorder dump on watchdog timeout: test_flight_recorder_dumped_on_timeout fails with 'DistBackendError: Watchdog caught collective operation timeout'; test_flight_recorder_dump_is_bounded with 'no trace written', then a teardown hang (16/16, both GPUs; 4/4 on 20261209). Both passed in the run without TORCH_NCCL_BLOCKING_WAIT. Tracked in AICOMRCCL-3665.",
-    "watchdog_context_on_gpu0": "The test builds a process group on cuda:1 in a child process and asserts that GPU 0 has no primary context; on ROCm it has one ('watchdog created a CUDA context on GPU 0'). Fails in every run on torch 20261209 (5/5, MI300X, with and without TORCH_NCCL_BLOCKING_WAIT); the test is newer than the November baseline. Cause not yet determined (AICOMRCCL-4290)."
+    "watchdog_context_on_gpu0": "The test builds a process group on cuda:1 in a child process and asserts that GPU 0 has no primary context; on ROCm it has one ('watchdog created a CUDA context on GPU 0'). Fails in every run on torch 20261209/11 (6/6, MI300X, with and without TORCH_NCCL_BLOCKING_WAIT=1); the test is newer than the November baseline. Cause not yet determined (AICOMRCCL-4290)."
   }
 }
