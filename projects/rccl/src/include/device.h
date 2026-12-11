@@ -180,6 +180,8 @@ static_assert(alignof(union ncclLLFifoLine) == 16, "ncclLLFifoLine must stay 16-
 #define NCCL_MAX_CGA_CLUSTER_SIZE 8
 #define NCCL_CGA_CLUSTER_SIZE_DEFAULT 4
 #endif
+// Per-comm cache of cluster limits, one entry per (kernel, block, smem, requested size).
+#define RCCL_CGA_CACHE_SIZE 64
 #define NCCL_MAX_LOCAL_RANKS 144
 #define NCCL_MIN_NTHREADS (4 * WARP_SIZE)
 #define NCCL_SIMPLE_MAX_NTHREADS NCCL_MAX_NTHREADS

@@ -122,6 +122,33 @@ TEST_F(EnqueueMicrotest, CgaClusterSize_RepeatedLaunchShape_QueriesOnce) {
   EXPECT_EQ(1, occ.activeCalls);
 }
 
+TEST_F(EnqueueMicrotest, CgaClusterSize_ShapesUpToCacheSize_EachQueriedOnce) {
+  CgaComm cc(true);
+  CgaOccupancy occ(16, 64);
+  ncclKernelPlan plan = CgaPlan(4);
+  for (int pass = 0; pass < 2; pass++) {
+    for (int s = 0; s < RCCL_CGA_CACHE_SIZE; s++) {
+      EXPECT_EQ(4, rcclCgaLaunchClusterSize(cc.c(), &plan, kCgaKernel, dim3(64), dim3(256), s));
+    }
+  }
+  EXPECT_EQ(RCCL_CGA_CACHE_SIZE, occ.potentialCalls);
+}
+
+TEST_F(EnqueueMicrotest, CgaClusterSize_CacheSlotIndexWraps_EvictsInsteadOfOverrunning) {
+  CgaComm cc(true);
+  CgaOccupancy occ(16, 64);
+  ncclKernelPlan plan = CgaPlan(4);
+  cc.c()->cgaCacheCount = RCCL_CGA_CACHE_SIZE;
+  cc.c()->cgaCacheNext = ~0u;  // the next miss lands in the last slot, then wraps to slot 0
+  EXPECT_EQ(4, rcclCgaLaunchClusterSize(cc.c(), &plan, kCgaKernel, dim3(64), dim3(256), 1));
+  EXPECT_EQ(4, rcclCgaLaunchClusterSize(cc.c(), &plan, kCgaKernel, dim3(64), dim3(256), 2));
+  EXPECT_EQ(kCgaKernel, cc.c()->cgaCache[RCCL_CGA_CACHE_SIZE - 1].fn);
+  EXPECT_EQ(kCgaKernel, cc.c()->cgaCache[0].fn);
+  EXPECT_EQ(RCCL_CGA_CACHE_SIZE, cc.c()->cgaCacheCount);
+  EXPECT_EQ(4, rcclCgaLaunchClusterSize(cc.c(), &plan, kCgaKernel, dim3(64), dim3(256), 1));
+  EXPECT_EQ(2, occ.potentialCalls);  // the third call hits the entry written by the first
+}
+
 TEST_F(EnqueueMicrotest, CgaClusterSize_FirstLaunchGridNotDivisible_LaterDivisibleGridStillClusters) {
   // HIP rejects an occupancy query whose grid is not a multiple of the cluster size; the cached
   // per-kernel limit must not depend on the first launch's grid.

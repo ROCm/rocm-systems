@@ -11,15 +11,15 @@
 
 // NCCL CGA cluster size mapped to HIP workgroup clusters (gfx1250 only). 0 means a plain launch.
 
-// Why a requested cluster size was reduced; logged once per launch shape.
+// Why a requested cluster size was reduced; logged on every launch.
 enum rcclCgaFallback {
   rcclCgaFallbackNone = 0,
-  rcclCgaFallbackNotRequested,   // requested size <= 1
-  rcclCgaFallbackUnsupported,    // arch or device cannot launch clusters
-  rcclCgaFallbackClamped,        // reduced to the device / kernel maximum (still clustered)
+  rcclCgaFallbackNotRequested, // requested size <= 1
+  rcclCgaFallbackUnsupported, // arch or device cannot launch clusters
+  rcclCgaFallbackClamped, // reduced to the device / kernel maximum (still clustered)
   rcclCgaFallbackGridNotDivisible,
-  rcclCgaFallbackNotCoResident,  // not every cluster fits on the device at once
-  rcclCgaFallbackGraphCapture,   // clusters disabled under stream capture
+  rcclCgaFallbackNotCoResident, // not every cluster fits on the device at once
+  rcclCgaFallbackGraphCapture, // clusters disabled under stream capture
 };
 
 const char* rcclCgaFallbackString(enum rcclCgaFallback reason);

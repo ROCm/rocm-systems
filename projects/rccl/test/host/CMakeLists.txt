@@ -1268,10 +1268,15 @@ if(NOT BUILD_TESTS)
   check_cxx_source_compiles("
     #include <hip/hip_runtime_api.h>
     int f(hipDeviceProp_t* p) {
+      HIP_LAUNCH_CONFIG c = {};
       hipLaunchAttribute a = {};
       a.id = hipLaunchAttributeClusterDimension;
       a.val.clusterDim.x = p->clusterLaunch;
-      return (int)a.val.clusterDim.x;
+      c.attrs = &a;
+      (void)hipDrvLaunchKernelEx;
+      (void)hipOccupancyMaxActiveClusters;
+      (void)hipOccupancyMaxPotentialClusterSize;
+      return (int)c.numAttrs;
     }
   " _MICRO_HIP_CLUSTER_LAUNCH)
   unset(CMAKE_REQUIRED_DEFINITIONS)
@@ -1353,7 +1358,8 @@ foreach(_variant "" "-uncached" "-faultinj")
   rccl_add_micro_binary(${_init_tgt}
     SOURCES ${TEST_MICRO_INIT_SOURCE_FILES}
     REMOVE_DEFS ENABLE_FAULT_INJECTION HIP_HOST_UNCACHED_MEMORY HIP_UNCACHED_MEMORY
-    EXTRA_DEFS ${_MICRO_MODE_DEFS} ${_MICRO_AMDSMI_DEF} INIT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/init.cc")
+    EXTRA_DEFS ${_MICRO_MODE_DEFS} ${_MICRO_AMDSMI_DEF} ${_MICRO_CGA_CLUSTER_DEF}
+      INIT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/init.cc")
   if(_variant STREQUAL "-uncached")
     target_compile_definitions(${_init_tgt} PRIVATE HIP_HOST_UNCACHED_MEMORY HIP_UNCACHED_MEMORY)
   elseif(_variant STREQUAL "-faultinj")

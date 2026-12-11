@@ -3001,7 +3001,7 @@ NCCL_PARAM(MemSyncDomain, "MEM_SYNC_DOMAIN", cudaLaunchMemSyncDomainRemote);
 #endif
 
 #if (defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)) && defined(HIP_CLUSTER_LAUNCH)
-// HIP stream capture drops or rewrites the cluster dimension on current ROCm (ROCM-32533, ROCM-36008).
+// Older ROCm stream capture drops or rewrites the cluster dimension (ROCM-32533, ROCM-36008).
 RCCL_PARAM(CgaGraphEnable, "CGA_GRAPH_ENABLE", 0);
 
 // Effective workgroup-cluster size for this launch; 0 = plain launch (all non-gfx1250 archs, and the default).
@@ -3016,12 +3016,13 @@ static int rcclCgaLaunchClusterSize(struct ncclComm* comm, struct ncclKernelPlan
     return 0;
   }
   struct ncclComm::rcclCgaCacheEntry* e = nullptr;
-  for (int i = 0; i < comm->cgaCacheCount && i < 8; i++) {
+  for (int i = 0; i < comm->cgaCacheCount; i++) {
     struct ncclComm::rcclCgaCacheEntry* c = &comm->cgaCache[i];
     if (c->fn == sym && c->block == block.x && c->smem == smem && c->requested == requested) e = c;
   }
   if (e == nullptr) {
-    e = &comm->cgaCache[comm->cgaCacheCount++ % 8];
+    e = &comm->cgaCache[comm->cgaCacheNext++ % RCCL_CGA_CACHE_SIZE];
+    if (comm->cgaCacheCount < RCCL_CGA_CACHE_SIZE) comm->cgaCacheCount++;
     *e = {sym, block.x, smem, requested, 0, 0, 0};
     hipLaunchConfig_t lc = {};
     lc.gridDim = grid;

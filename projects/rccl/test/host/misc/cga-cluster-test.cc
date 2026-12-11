@@ -27,8 +27,9 @@ TEST(CgaClusterDeviceMicrotest, Gfx1250WithoutClusterLaunch_IsUnsupported) {
 }
 
 TEST(CgaClusterDeviceMicrotest, OtherArchEvenWithClusterLaunch_IsUnsupported) {
-  for (const char* arch : {"gfx942", "gfx950", "gfx90a", "gfx1201", "gfx1100"})
+  for (const char* arch : {"gfx942", "gfx950", "gfx90a", "gfx1201", "gfx1100"}) {
     EXPECT_FALSE(rcclCgaDeviceSupported(arch, 1)) << arch;
+  }
 }
 
 TEST(CgaClusterDeviceMicrotest, NullArch_IsUnsupported) { EXPECT_FALSE(rcclCgaDeviceSupported(nullptr, 1)); }
@@ -113,8 +114,9 @@ TEST(CgaClusterSizeMicrotest, NullReason_StillReturnsSize) {
 }
 
 TEST(CgaClusterSizeMicrotest, EveryFallback_HasDescription) {
-  for (int r = rcclCgaFallbackNone; r <= rcclCgaFallbackGraphCapture; r++)
+  for (int r = rcclCgaFallbackNone; r <= rcclCgaFallbackGraphCapture; r++) {
     EXPECT_STRNE("unknown", rcclCgaFallbackString((rcclCgaFallback)r)) << r;
+  }
 }
 
 // ---- platform default and cap ----

@@ -1156,8 +1156,9 @@ struct ncclComm {
     int maxClusterSize; // hipOccupancyMaxPotentialClusterSize, 0 on query failure
     int clusterSize; // requested clamped to maxClusterSize
     int maxActiveClusters; // hipOccupancyMaxActiveClusters at clusterSize, 0 on query failure
-  } cgaCache[8];
-  int cgaCacheCount;
+  } cgaCache[RCCL_CGA_CACHE_SIZE];
+  int cgaCacheCount; // valid entries, <= RCCL_CGA_CACHE_SIZE
+  unsigned cgaCacheNext; // next slot to fill, wraps
   // [RCCL] Host mirrors of device side NCCL_LL128_LINEELEMS / NCCL_LL128_DATAELEMS
   int ll128LineElems;
   int ll128DataElems;

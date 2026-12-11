@@ -10236,8 +10236,29 @@ TEST_F(InitMicrotest, CommInitRankFunc_TransportInitFails_StampsTheArchFieldsAnd
   EXPECT_EQ(rcclLL128LineElemsFromArch(Rank_kGcnArchName), s.comm()->ll128LineElems);
   EXPECT_EQ(rcclLL128DataElemsFromArch(Rank_kGcnArchName), s.comm()->ll128DataElems);
   EXPECT_EQ(rcclLL128ShmemElemsPerThreadFromArch(Rank_kGcnArchName), s.comm()->ll128ShmemElemsPerThread);
+  EXPECT_FALSE(s.comm()->cgaSupported) << "gfx942 never takes the cluster launch";
   EXPECT_EQ(res, s.comm()->initState);
 }
+
+#ifdef HIP_CLUSTER_LAUNCH
+TEST_F(InitMicrotest, CommInitRankFunc_Gfx1250WithClusterLaunch_StampsCgaSupported) {
+  Rank_JobScene s(/*nranks=*/8, /*myrank=*/3);
+  ncclUniqueId id{};
+  s.job()->commId = &id;
+  ScopedHook props(g_hipGetDeviceProperties, [](hipDeviceProp_t* prop, int dev) {
+    hipError_t e = Rank_DeviceProperties(prop, dev);
+    std::snprintf(prop->gcnArchName, sizeof(prop->gcnArchName), "%s", "gfx1250");
+    prop->clusterLaunch = 1;
+    return e;
+  });
+  ScopedHook bootInit(g_bootstrapInit, [](int, void*, ncclComm*, ncclComm*) { return ncclSuccess; });
+  ScopedHook setDevice(g_hipSetDevice, Rank_SetDeviceOk);
+  ScopedHook kernels(g_ncclInitKernelsForDevice, Rank_KernelInitOk);
+
+  (void)s.Run();
+  EXPECT_TRUE(s.comm()->cgaSupported);
+}
+#endif
 
 namespace {
 
