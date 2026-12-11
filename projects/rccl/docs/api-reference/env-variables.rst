@@ -1868,14 +1868,17 @@ threshold table introduced for gfx1250.
         | Any other non-zero value: On.
 
     * - | ``RCCL_DDA_BC``
-        | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path and the
-          single-node 8-rank IPC path on gfx950 and gfx942, where it runs the DDA
-          Simple one-shot up to 256 KiB on messages of whole 16-byte lines. The tier
-          ceilings always apply, and ``RCCL_DDA_LL_THRESHOLD`` and
-          ``RCCL_DDA_LL128_THRESHOLD`` apply to every collective: when set they
-          replace the table ceilings, so setting them for another collective also
-          changes the Broadcast ceilings. Ignored when ``NCCL_ALGO`` is set or
-          ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not apply to the DDA tiers.
+        | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path, which runs the
+          LL and LL128 one-shots, and on the single-node 8-rank IPC path on gfx950
+          and gfx942, which runs the DDA Simple one-shot up to 256 KiB on messages of
+          whole 16-byte lines. The tier ceilings always apply. On the fabric path
+          ``RCCL_DDA_LL_THRESHOLD`` and ``RCCL_DDA_LL128_THRESHOLD`` set the
+          ceilings; on the IPC path ``RCCL_DDA_THRESHOLD`` sets it, and the LL and
+          LL128 thresholds do not apply. These variables apply to every collective:
+          when set they replace the table ceilings, so setting one for another
+          collective also changes the Broadcast ceiling. Ignored when ``NCCL_ALGO``
+          is set or ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not apply to the DDA
+          tiers.
       - | ``-1``: Follow the per-arch table: on where it has a Broadcast DDA tier
           (gfx1250, gfx950 and gfx942), off elsewhere (default).
         | ``0``: Disable DDA Broadcast.
@@ -1920,10 +1923,12 @@ threshold table introduced for gfx1250.
         | ``N`` (bytes): Copy in the kernel up to ``N``, overriding the table.
 
     * - | ``RCCL_DDA_BC_MAX_BLOCKS``
-        | Lowers the per-rank block budget of the DDA Broadcast kernels. The
-          budget is otherwise the DDA fabric block cap (``RCCL_DDA_FABRIC_MAXBLOCKS``)
-          or the CU count; this variable cannot raise it. The root still launches
-          at least one block per peer.
+        | Lowers the per-rank block budget of the DDA fabric Broadcast kernels on
+          gfx1250. The budget is otherwise the DDA fabric block cap
+          (``RCCL_DDA_FABRIC_MAXBLOCKS``) or the CU count; this variable cannot raise
+          it. The root still launches at least one block per peer. The DDA Simple
+          Broadcast over IPC on gfx950 and gfx942 takes its grid from the
+          per-arch table and ignores it.
       - | ``0``: Keep the CU-derived budget (default).
         | ``N``: Use at most ``N`` blocks per rank when ``N`` is below the budget.
 
