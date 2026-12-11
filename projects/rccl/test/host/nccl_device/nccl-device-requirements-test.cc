@@ -25,6 +25,8 @@
 #include "bitops.h"
 // Outbox/inbox declarations still live at their pre-public-split location, not under nccl_device/impl/.
 #include "device/symmetric/gin_scratch.h"
+// ncclDevCommCompat, ncclGinBarrierReq and the ncclGinBarrierSizeRequirement declaration.
+#include "dev_runtime.h"
 
 #include CFT_BARRIER_CC_PATH
 #include GIN_BARRIER_CC_PATH
@@ -311,6 +313,50 @@ TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_NullCommAndSig
     EXPECT_EQ(req.outBufferHandle, nullptr);
     ExpectNoGinCounterFields(req);
   }
+}
+
+// ncclGinBarrierSizeRequirement (src/nccl_device/gin_barrier.cc)
+
+// Slots per barrier come from the compat's ginSignalsPerBarrier callback; the real callbacks are covered by
+// dev-runtime-test.cc, so a local one returning a distinctive count shows the builder passes nRanks through and
+// multiplies by nBarriers, rather than computing a floor itself.
+namespace {
+int g_slotsRankSeen = -1;
+ncclResult_t fakeSlotsPerBarrier(ncclComm_t, struct ncclGinBackendState const*, int nRanks, int* outSlots) {
+  g_slotsRankSeen = nRanks;
+  *outSlots = 7;
+  return ncclSuccess;
+}
+ncclResult_t failingSlotsPerBarrier(ncclComm_t, struct ncclGinBackendState const*, int, int*) {
+  return ncclInternalError;
+}
+}  // namespace
+
+TEST(NcclDeviceRequirementsMicrotest, GinBarrierSizeRequirement_SignalCountIsBarriersTimesCallbackSlots) {
+  struct ncclDevCommCompat compat{};
+  compat.ginSignalsPerBarrier = fakeSlotsPerBarrier;
+  ncclDevResourceRequirements_t req = poisonedRequirement();
+  struct ncclGinBarrierReq barrierReq{};
+  barrierReq.req = &req;
+  barrierReq.team.nRanks = 1;
+  barrierReq.nBarriers = 3;
+  g_slotsRankSeen = -1;
+  ASSERT_EQ(ncclGinBarrierSizeRequirement(/*comm=*/nullptr, /*backend=*/nullptr, &compat, &barrierReq), ncclSuccess);
+  EXPECT_EQ(g_slotsRankSeen, 1);
+  EXPECT_EQ(req.ginSignalCount, 21);  // 3 barriers * 7 slots
+}
+
+TEST(NcclDeviceRequirementsMicrotest, GinBarrierSizeRequirement_CallbackErrorPropagatesAndLeavesReqUntouched) {
+  struct ncclDevCommCompat compat{};
+  compat.ginSignalsPerBarrier = failingSlotsPerBarrier;
+  ncclDevResourceRequirements_t req{};
+  req.ginSignalCount = 99;
+  struct ncclGinBarrierReq barrierReq{};
+  barrierReq.req = &req;
+  barrierReq.team.nRanks = 4;
+  barrierReq.nBarriers = 2;
+  EXPECT_EQ(ncclGinBarrierSizeRequirement(/*comm=*/nullptr, /*backend=*/nullptr, &compat, &barrierReq), ncclInternalError);
+  EXPECT_EQ(req.ginSignalCount, 99);
 }
 
 // ncclCftBarrierCreateRequirement (src/nccl_device/cft_barrier.cc)
