@@ -30,6 +30,7 @@
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
+#include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/plugin_library_name.h"
 #include "util/diagnostic.h"
 
@@ -37,6 +38,7 @@
 #include "json_output.h"
 #include "launch_flags.h"
 #include "launch_preload.h"
+#include "process_grid.h"
 #include "rocm_visibility.h"
 
 #include <algorithm>
@@ -84,6 +86,7 @@ using namespace rocjitsu;
 namespace {
 
 constexpr int kDaemonReadyTimeoutMs = 30'000;
+constexpr uint32_t kMaxProcessGridWorldSize = 4096;
 
 int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, const char *config_path,
                       const std::string &socket_path, int ready_fd, bool trace_fabric_effects) {
@@ -787,6 +790,59 @@ bool append_env_override(std::string_view assignment,
   return true;
 }
 
+bool reject_process_grid_environment_overrides(
+    const std::vector<std::pair<std::string, std::string>> &overrides) {
+  for (const auto &[name, value] : overrides) {
+    (void)value;
+    if (!rocjitsu::launcher::process_grid_owns_environment_variable(name))
+      continue;
+    std::cerr << std::format(
+        "rocjitsu: process grid owns environment variable {}; remove --env {}=... "
+        "or run without process-grid options\n",
+        name, name);
+    return true;
+  }
+  return false;
+}
+
+bool config_requests_file_sink(std::string_view json) {
+  flexbuffers::Builder builder;
+  if (!rocjitsu::plugin_detail::flexbuffer_from_json(std::string(json), builder))
+    return false;
+
+  const flexbuffers::Reference root = flexbuffers::GetRoot(builder.GetBuffer());
+  if (!root.IsMap())
+    return false;
+  const flexbuffers::Reference sinks = root.AsMap()["sinks"];
+  if (!sinks.IsMap())
+    return false;
+  const flexbuffers::Reference types = sinks.AsMap()["types"];
+  const flexbuffers::Reference dir = sinks.AsMap()["dir"];
+  if (!types.IsVector() || !dir.IsString() || std::string_view(dir.AsString().c_str()).empty())
+    return false;
+
+  const flexbuffers::Vector items = types.AsVector();
+  for (size_t i = 0; i < items.size(); ++i) {
+    const flexbuffers::Reference item = items[i];
+    if (item.IsString() && std::string_view(item.AsString().c_str()) == "file")
+      return true;
+  }
+  return false;
+}
+
+bool reject_process_grid_file_sinks(std::string_view config_path) {
+  util::StringDiagnostic diagnostic;
+  rocjitsu::FailureOr<std::string> json =
+      rocjitsu::config::read_config_file(std::string(config_path), diagnostic.emitter());
+  if (json.failed())
+    return false;
+  if (!config_requests_file_sink(json.value()))
+    return false;
+  std::cerr << "rocjitsu: process grid does not support config file sinks because ranks would "
+               "share the same plugin log paths; remove sinks type 'file' or run one rank\n";
+  return true;
+}
+
 bool apply_unsigned_config_option(std::string_view key, std::string_view value,
                                   std::optional<uint32_t> &target) {
   target = config::parse_uint32(value);
@@ -807,6 +863,24 @@ std::string launch_option_key_list() {
   return options;
 }
 
+std::optional<uint32_t> parse_positive_uint32(std::string_view value) {
+  std::optional<uint32_t> parsed = config::parse_uint32(value);
+  if (!parsed || *parsed == 0)
+    return std::nullopt;
+  return parsed;
+}
+
+bool apply_gpus_per_node_config_option(std::string_view value_name, std::string_view value,
+                                       std::optional<uint32_t> &target) {
+  std::optional<uint32_t> parsed = parse_positive_uint32(value);
+  if (!parsed) {
+    std::cerr << std::format("rocjitsu: {} requires a positive integer\n", value_name);
+    return false;
+  }
+  target = *parsed;
+  return true;
+}
+
 bool apply_config_option(std::string_view assignment, config::LaunchOverrides &overrides) {
   const std::optional<KeyValueAssignment> split = split_key_value_option("--option", assignment);
   if (!split)
@@ -823,13 +897,8 @@ bool apply_config_option(std::string_view assignment, config::LaunchOverrides &o
     return true;
   }
   if (key == "gpus_per_node") {
-    std::optional<uint32_t> count = config::parse_uint32(value);
-    if (!count || *count == 0) {
-      std::cerr << "rocjitsu: --option gpus_per_node requires a positive integer\n";
-      return false;
-    }
-    overrides.gpus_per_node = *count;
-    return true;
+    return apply_gpus_per_node_config_option("--option gpus_per_node", value,
+                                             overrides.gpus_per_node);
   }
   if (key == "num_threads")
     return apply_unsigned_config_option(key, value, overrides.num_threads);
@@ -859,7 +928,6 @@ bool apply_config_option(std::string_view assignment, config::LaunchOverrides &o
                            launch_option_key_list());
   return false;
 }
-
 bool validate_workdir(const std::filesystem::path &workdir) {
   std::error_code status_error;
   const std::filesystem::file_status status = std::filesystem::status(workdir, status_error);
@@ -1152,8 +1220,8 @@ rocjitsu::FailureOr<bool> config_requires_execution_plugins(const std::string &c
   return rocjitsu::config::json_requires_execution_plugins(json.value(), emit_error);
 }
 
-rocjitsu::FailureOr<uint32_t> selected_gpu_count_from_config(const std::string &config_path,
-                                                             util::DiagnosticEmitter emit_error) {
+rocjitsu::FailureOr<std::vector<rocjitsu::launcher::VisibleGpu>>
+selected_gpus_from_config(const std::string &config_path, util::DiagnosticEmitter emit_error) {
   rocjitsu::FailureOr<std::string> json =
       rocjitsu::config::read_config_file(config_path, emit_error);
   if (json.failed())
@@ -1177,6 +1245,23 @@ rocjitsu::FailureOr<uint32_t> selected_gpu_count_from_config(const std::string &
       graph.value().local_gpus(emit_error, local_node.value());
   if (gpus.failed())
     return util::Result::failure();
+
+  std::vector<rocjitsu::launcher::VisibleGpu> visible_gpus;
+  visible_gpus.reserve(gpus.value().size());
+  for (uint32_t ordinal = 0; ordinal < gpus.value().size(); ++ordinal) {
+    const auto &gpu = gpus.value()[ordinal];
+    visible_gpus.push_back(
+        {ordinal, gpu.device.gpu_id, gpu.device.gfx_target_version, gpu.device.unique_id});
+  }
+  return visible_gpus;
+}
+
+rocjitsu::FailureOr<uint32_t> selected_gpu_count_from_config(const std::string &config_path,
+                                                             util::DiagnosticEmitter emit_error) {
+  rocjitsu::FailureOr<std::vector<rocjitsu::launcher::VisibleGpu>> gpus =
+      selected_gpus_from_config(config_path, emit_error);
+  if (gpus.failed())
+    return util::Result::failure();
   return static_cast<uint32_t>(gpus.value().size());
 }
 
@@ -1197,6 +1282,8 @@ void print_usage() {
          "  rocjitsu --exec-mode clocked --thread-budget-table\n"
          "                                               Inspect clocked launch planning\n"
          "  rocjitsu --gpus-per-node 2 -- ./app         Set a legacy config GPU count\n"
+         "  rocjitsu --gpus-per-node 4 --num-nodes 2 --nproc-per-node 4 -- ./app\n"
+         "                                               Run a local process grid\n"
          "  rocjitsu --daemon --config foo.json -- ./app Daemon mode (fork daemon + launch app)\n"
          "  rocjitsu --daemon --config foo.json          Daemon-only (run server)\n"
          "  rocjitsu --attach default -- ./app           Attach to a running daemon\n"
@@ -1223,6 +1310,19 @@ void print_usage() {
          "  --gpus-per-node <n>\n"
          "                    Set vm.gpu.num_gpus for legacy configs. With a system\n"
          "                    manifest, the selected node must already have this count.\n"
+         "  --num-nodes <n>  Number of local rank groups to launch; this does not model\n"
+         "                    separate machines. Supplying either grid option starts a\n"
+         "                    supervisor; omitted dimensions default to 1.\n"
+         "                    Omitting both grid options runs the app directly.\n"
+         "  --nproc-per-node <n>, --nproc_per_node <n>\n"
+         "                    Number of workload processes per node. Even n=1 uses the\n"
+         "                    supervisor, sets rank env, and cannot combine with --gdb.\n"
+         "                    Each process gets RANK, LOCAL_RANK, WORLD_SIZE,\n"
+         "                    MASTER_ADDR/PORT, ROCJITSU_* rank vars, and NCCL_HOSTID.\n"
+         "                    LOCAL_RANK is the rank slot within its local group; rocjitsu\n"
+         "                    requires at least that many visible GPUs so the slot is also\n"
+         "                    a valid HIP device ordinal. ROCJITSU_LOCAL_RANK mirrors it\n"
+         "                    for rocjitsu-specific consumers.\n"
          "  --daemon         Run a daemon, optionally launching an application.\n"
          "  --attach <id_or_path>\n"
          "                    Attach to an existing daemon target: default, an ID under\n"
@@ -1411,6 +1511,24 @@ int main(int argc, char *argv[]) {
     workdir = flags.workdir->value();
   const bool thread_budget_table = flags.thread_budget_table->value();
 
+  rocjitsu::launcher::ProcessGridOptions process_grid;
+  if (flags.num_nodes->value()) {
+    if (*flags.num_nodes->value() == 0) {
+      std::cerr << "rocjitsu: --num-nodes requires a positive integer\n";
+      return 1;
+    }
+    process_grid.num_nodes = *flags.num_nodes->value();
+    process_grid.requested = true;
+  }
+  if (flags.nproc_per_node->value()) {
+    if (*flags.nproc_per_node->value() == 0) {
+      std::cerr << "rocjitsu: --nproc-per-node requires a positive integer\n";
+      return 1;
+    }
+    process_grid.nproc_per_node = *flags.nproc_per_node->value();
+    process_grid.requested = true;
+  }
+
   config::LaunchOverrides overrides;
   config::LaunchOverrides flag_overrides;
   if (!flags.exec_mode->value().empty()) {
@@ -1459,6 +1577,7 @@ int main(int argc, char *argv[]) {
   const bool gdb = flags.gdb->value();
   std::vector<std::string> app_args = parsed.value().positional;
   const bool has_app = parsed.value().saw_separator && !app_args.empty();
+  const bool gdb_requested = gdb || !gdb_commands.empty();
 
   if (config_path && !profile_name.empty()) {
     std::cerr << "rocjitsu: --config and --profile cannot be combined\n";
@@ -1477,11 +1596,32 @@ int main(int argc, char *argv[]) {
     std::cerr << "rocjitsu: --fabric-effect-trace requires daemon or VFIO server mode\n";
     return 1;
   }
+  if (process_grid.world_size() > kMaxProcessGridWorldSize) {
+    std::cerr << std::format(
+        "rocjitsu: --num-nodes {} --nproc-per-node {} would launch {} processes; maximum is {}\n",
+        process_grid.num_nodes, process_grid.nproc_per_node, process_grid.world_size(),
+        kMaxProcessGridWorldSize);
+    return 1;
+  }
+  if (process_grid.requested && (daemon_mode || attach_mode)) {
+    std::cerr << "rocjitsu: process grid options require local in-process mode\n";
+    return 1;
+  }
+  if (process_grid.requested && (!vfio_sockets.empty() || vfio_ready_fd >= 0)) {
+    std::cerr << "rocjitsu: process grid options cannot be combined with --vfio-socket\n";
+    return 1;
+  }
+  if (process_grid.requested && gdb_requested) {
+    std::cerr << "rocjitsu: process grid options cannot be combined with --gdb or --gdb-ex\n";
+    return 1;
+  }
+  if (process_grid.requested && reject_process_grid_environment_overrides(env_overrides))
+    return 1;
 
   const bool launch_environment_options =
       clear_env_vars || !env_overrides.empty() || workdir.has_value();
-  const bool gdb_requested = gdb || !gdb_commands.empty();
-  if (thread_budget_table && (launch_environment_options || gdb_requested)) {
+  if (thread_budget_table &&
+      (launch_environment_options || gdb_requested || process_grid.requested)) {
     std::cerr << "rocjitsu: --thread-budget-table cannot be combined with launch-only options\n";
     return 1;
   }
@@ -1493,8 +1633,16 @@ int main(int argc, char *argv[]) {
     std::cerr << "rocjitsu: rocgdb options require an application after --\n";
     return 1;
   }
+  if (!has_app && process_grid.requested) {
+    std::cerr << "rocjitsu: process grid options require an application after --\n";
+    return 1;
+  }
   if (gdb_requested && !attach_mode)
     daemon_mode = true;
+  if (process_grid.requested && daemon_mode) {
+    std::cerr << "rocjitsu: process grid options require local in-process mode\n";
+    return 1;
+  }
   if (workdir && !validate_workdir(*workdir))
     return 1;
 
@@ -1517,7 +1665,6 @@ int main(int argc, char *argv[]) {
     std::cerr << std::format("rocjitsu: config file not found: {}\n", abs_config);
     return 1;
   }
-
   // Attaching joins a daemon that already built its machine from its own config,
   // so these overrides cannot change it.
   if (overrides.exec_mode && attach_mode) {
@@ -1677,6 +1824,8 @@ int main(int argc, char *argv[]) {
     preserve_clear_environment_defaults(launch_environment);
   for (const auto &[name, value] : env_overrides)
     launch_environment.set(name, value);
+  if (process_grid.requested)
+    rocjitsu::launcher::apply_process_grid_environment_defaults(launch_environment);
 
   std::filesystem::path launcher_runtime_dir = runtime_dir_from_process_environment();
   if (workdir && launcher_runtime_dir.is_relative())
@@ -1757,6 +1906,11 @@ int main(int argc, char *argv[]) {
   }
   if (reject_dbt_guest_launch_overrides(overrides, dbt_guest_config))
     return 1;
+  if (process_grid.requested && dbt_guest_mode && process_grid.nproc_per_node > 1) {
+    std::cerr << "rocjitsu: dbt_guest process grids support only one rank per local group; "
+                 "use --num-nodes for multiple DBT ranks\n";
+    return 1;
+  }
   if (!write_config_for_this_launch())
     return 1;
 
@@ -1790,6 +1944,17 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  if (process_grid.requested && process_grid.world_size() > 1 && !abs_config.empty()) {
+    std::string sink_config_path = abs_config;
+    if (dbt_guest_mode &&
+        dbt_guest_config.host.backend == rocjitsu::config::DbtExecutionBackend::Simulator) {
+      sink_config_path = rocjitsu::config::resolve_dbt_host_config_path(
+          abs_config, dbt_guest_config.host.simulator_config_path);
+    }
+    if (reject_process_grid_file_sinks(sink_config_path))
+      return 1;
+  }
+
   if (!dbt_guest_mode && !abs_config.empty()) {
     if (attach_mode) {
       auto graph = rocjitsu::config::load_system_graph(abs_config, rocjitsu::kEmbeddedSchema,
@@ -1812,6 +1977,31 @@ int main(int argc, char *argv[]) {
     if (validated.failed()) {
       std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
                                launch_config_diagnostic.message());
+      cleanup_runtime_files(invocation_runtime_dir);
+      return 1;
+    }
+  }
+
+  if (process_grid.requested && !dbt_guest_mode && !abs_config.empty()) {
+    rocjitsu::FailureOr<std::vector<rocjitsu::launcher::VisibleGpu>> selected_gpus =
+        selected_gpus_from_config(abs_config, launch_config_diagnostic.emitter());
+    if (selected_gpus.failed()) {
+      std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
+                               launch_config_diagnostic.message());
+      cleanup_runtime_files(invocation_runtime_dir);
+      return 1;
+    }
+    const std::vector<rocjitsu::launcher::VisibleGpu> visible_gpus =
+        rocjitsu::launcher::effective_visible_gpus(
+            selected_gpus.value(),
+            launch_environment_value(launch_environment, "ROCR_VISIBLE_DEVICES"),
+            launch_environment_value(launch_environment, "HIP_VISIBLE_DEVICES"),
+            launch_environment_value(launch_environment, "CUDA_VISIBLE_DEVICES"));
+    if (visible_gpus.size() < process_grid.nproc_per_node) {
+      std::cerr << std::format(
+          "rocjitsu: process grid requires at least {} visible GPUs for --nproc-per-node {}; "
+          "selected config exposes {} after ROCm visibility filtering\n",
+          process_grid.nproc_per_node, process_grid.nproc_per_node, visible_gpus.size());
       cleanup_runtime_files(invocation_runtime_dir);
       return 1;
     }
@@ -2005,6 +2195,15 @@ int main(int argc, char *argv[]) {
     // only when this launcher just forked that daemon for this child.
     launch_environment.unset(rocjitsu::kRpcDaemonPidEnv);
   }
+  std::optional<uint16_t> process_grid_head_port;
+  if (process_grid.requested) {
+    process_grid_head_port = rocjitsu::launcher::pick_process_grid_head_port();
+    if (!process_grid_head_port) {
+      std::cerr << "rocjitsu: failed to choose a process-grid rendezvous port\n";
+      cleanup_runtime_files(invocation_runtime_dir);
+      return 1;
+    }
+  }
   if (workdir && chdir(workdir->c_str()) != 0) {
     std::cerr << std::format("rocjitsu: failed to enter --workdir {}: {}\n", workdir->string(),
                              strerror(errno));
@@ -2012,6 +2211,12 @@ int main(int argc, char *argv[]) {
     return 1;
   }
   parse_scope.reset();
+  if (process_grid.requested) {
+    const int exit_code = rocjitsu::launcher::launch_process_grid(
+        app_argv, launch_environment, process_grid, *process_grid_head_port);
+    cleanup_runtime_files(invocation_runtime_dir);
+    return exit_code;
+  }
   rocjitsu::launcher::execvp_with_environment(app_argv[0], app_argv, launch_environment);
 
   std::cerr << std::format("rocjitsu: execvp failed: {}\n", strerror(errno));
