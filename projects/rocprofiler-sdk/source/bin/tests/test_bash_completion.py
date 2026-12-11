@@ -111,7 +111,7 @@ def _complete(
         cwd=cwd,
         env=process_env,
         check=True,
-        text=True,
+        universal_newlines=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -122,7 +122,7 @@ def _help_text(rocprofv3):
     result = subprocess.run(
         [sys.executable, rocprofv3.__file__, "--help"],
         check=True,
-        text=True,
+        universal_newlines=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
