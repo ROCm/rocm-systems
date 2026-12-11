@@ -34,9 +34,12 @@ const char* rcclDiagIbModeLabel(bool cross, rcclDiagIbMemory pass);
 // register GPU memory.
 const char* rcclDiagIbMemoryFailure(rcclDiagIbMemory pass, bool gpuSupported);
 
-// Runs the 64-byte RDMA write latency check on the same pairs as ib_write_bw. Like ib_write_bw it is purely
-// observational: findings are reported via DIAG_PRINT, and it never fails communicator initialization.
-// Collective; every rank must call it.
-void rcclDiagRunIbWriteLat(ncclComm* comm);
+// Memory of the current ncclDiagRunIbWriteBw pass, set by rcclDiagRunNet.
+extern thread_local rcclDiagIbMemory rcclDiagIbBwMemory;
+
+// Runs ncclDiagRunIbWriteBw once per memory pass, then the 64-byte RDMA write latency check with ib_write_lat on the
+// same pairs. Like ib_write_bw it is purely observational: findings are reported via DIAG_PRINT, and it never fails
+// communicator initialization. Collective; every rank must call it.
+void rcclDiagRunNet(ncclComm* comm);
 
 #endif

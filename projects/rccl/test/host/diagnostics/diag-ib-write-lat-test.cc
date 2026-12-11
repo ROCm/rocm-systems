@@ -1,9 +1,9 @@
 /*************************************************************************
  * Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
  *
- * Host-only microtests for the ib_write_lat check in src/diagnostics/rccl_ib_diag.cc, #include-d via
- * DIAG_RCCL_IB_DIAG_CC_PATH to reach its file-static helpers. Peers are simulated through the bootstrap seams; no
- * test spawns ib_write_lat.
+ * Host-only microtests for src/diagnostics/rccl_ib_diag.cc (the memory passes and the ib_write_lat check),
+ * #include-d via DIAG_RCCL_IB_DIAG_CC_PATH to reach its file-static helpers. Peers are simulated through the bootstrap
+ * seams; no test spawns ib_write_lat, and ncclDiagRunIbWriteBw is a fake.
  *
  * See LICENSE.txt for license information
  ************************************************************************/
@@ -59,6 +59,11 @@ static std::function<uint64_t()> g_latClockNano = DefaultLatClockNano;
 #undef clockNano
 #include "fakes/libc_seam_undef.h"
 
+NCCL_PARAM(DiagIbBwTimeout, "DIAGNOSTICS_IB_BW_TIMEOUT", 5);
+
+static std::function<void(ncclComm*)> g_latBwRun;
+void ncclDiagRunIbWriteBw(ncclComm* comm) { g_latBwRun(comm); }
+
 namespace {
 
 using namespace ibLat;
@@ -82,7 +87,7 @@ constexpr char kClientOutput[] =
 constexpr char kServerOutput[] = "****\n* Waiting for client to connect... *\n****\n";
 constexpr char kGpuFlags[] = " --use_rocm=3 --use_rocm_dmabuf";
 constexpr char kMemoryEnv[] = "RCCL_DIAGNOSTICS_IB_MEMORY";
-constexpr char kTimeoutEnv[] = "RCCL_DIAGNOSTICS_IB_LAT_TIMEOUT";
+constexpr char kTimeoutEnv[] = "DIAGNOSTICS_IB_BW_TIMEOUT";  // NCCL_PARAM names carry no prefix
 
 std::string DiagLine(const std::string& body) {
   diagLogInit();
@@ -234,12 +239,18 @@ class DiagIbWriteLatMicrotest : public ::testing::Test {
       auto it = params_.find(env);
       return it == params_.end() ? deftVal : it->second;
     };
+    g_latBwRun = [this](ncclComm* comm) {
+      EXPECT_EQ(comm, comm_.get());
+      bwRuns_.push_back(rcclDiagIbBwMemory);
+      EXPECT_TRUE(serverCommands_.empty() && clientCommands_.empty()) << "bandwidth runs before latency";
+    };
   }
 
   void TearDown() override {
     g_latClockNano = DefaultLatClockNano;
     g_latNetDevices = nullptr;
     g_latNetGetProperties = nullptr;
+    g_latBwRun = nullptr;
     ResetDevRuntimeMicroFakes();
     ResetHipFakes();
     ResetNcclFakes();
@@ -362,6 +373,7 @@ class DiagIbWriteLatMicrotest : public ::testing::Test {
     params_.clear();
     sendFailTag_ = 0;
     peerVetoRank_ = -1;
+    bwRuns_.clear();
   }
 
   double RunPair(int serverRank, int clientRank, bool cross, std::string* out,
@@ -414,7 +426,7 @@ class DiagIbWriteLatMicrotest : public ::testing::Test {
   }
 
   std::string Run() {
-    return CaptureStdout([&] { rcclDiagRunIbWriteLat(comm_.get()); });
+    return CaptureStdout([&] { rcclDiagRunNet(comm_.get()); });
   }
 
   std::unique_ptr<ncclComm> comm_;
@@ -445,7 +457,7 @@ class DiagIbWriteLatMicrotest : public ::testing::Test {
   std::vector<LatMsg> log_;
   std::map<int, std::deque<std::string>> inbox_;
   int sendFailTag_ = 0;
-  // Allgathers per Run(), in order: 1 rankInfo, 2 the memory selection, 3-4 the per-phase votes, 5 the closing
+  // Allgathers per Run(), in order: 1 the memory selection, 2 rankInfo, 3-4 the per-phase votes, 5 the closing
   // vote, 6 the summary; each extra memory pass repeats 3-6.
   int gathers_ = 0;
   int gatherFailAt_ = 0;
@@ -456,6 +468,7 @@ class DiagIbWriteLatMicrotest : public ::testing::Test {
   std::map<std::string, int64_t> params_;
   RankLatency result_{7, 7};
   bool allPairsRan_ = false;
+  std::vector<rcclDiagIbMemory> bwRuns_;
 };
 
 TEST_F(DiagIbWriteLatMicrotest, FindPair_UsesTheBandwidthPairing) {
@@ -793,7 +806,6 @@ TEST_F(DiagIbWriteLatMicrotest, RunSchedule_AveragesBothPhasesAndUsesItsOwnTimeo
     SCOPED_TRACE(timeout);
     ResetPairScene(0);
     params_[kTimeoutEnv] = timeout;
-    params_["NCCL_DIAGNOSTICS_IB_BW_TIMEOUT"] = 100;
     const uint64_t limitNs = (timeout < 1 ? 5 : timeout) * 1000000000ULL;
     uint64_t now = 1000;
     g_latClockNano = [&] {
@@ -872,12 +884,26 @@ TEST_F(DiagIbWriteLatMicrotest, Run_BothMemoriesRunHostThenGpu) {
   EXPECT_EQ(gathers_, 10);
 }
 
+TEST_F(DiagIbWriteLatMicrotest, Run_BandwidthRunsOncePerMemoryPassBeforeLatency) {
+  for (int memory = rcclDiagIbMemoryAuto; memory <= rcclDiagIbMemoryBoth; memory++) {
+    SCOPED_TRACE(memory);
+    ResetPairScene(0);
+    params_[kMemoryEnv] = memory;
+    scene_.probeExit = 127;
+    Run();
+    std::vector<rcclDiagIbMemory> expected = {static_cast<rcclDiagIbMemory>(memory)};
+    if (memory == rcclDiagIbMemoryBoth) expected = {rcclDiagIbMemoryHost, rcclDiagIbMemoryGpu};
+    EXPECT_EQ(bwRuns_, expected);
+    EXPECT_EQ(rcclDiagIbBwMemory, rcclDiagIbMemoryAuto);
+  }
+}
+
 TEST_F(DiagIbWriteLatMicrotest, Run_SetupFailureSkipsWithTheFirstReasonOnRankZero) {
   BuildTwoNodePair(0);
   info_[1].setupIssue = kToolMissing;
   info_[3].setupIssue = kNotIbPlugin;
   EXPECT_EQ(Run(), LatInfoLine("skipped: ib_write_lat not found on rank 1 (2 of 4 ranks)"));
-  EXPECT_EQ(gathers_, 1);
+  EXPECT_EQ(gathers_, 2);
   EXPECT_TRUE(serverCommands_.empty());
   EXPECT_TRUE(clientCommands_.empty());
   ResetPairScene(0);
@@ -887,7 +913,7 @@ TEST_F(DiagIbWriteLatMicrotest, Run_SetupFailureSkipsWithTheFirstReasonOnRankZer
   ResetPairScene(2);
   info_[0].setupIssue = kProbeTimeout;
   EXPECT_EQ(Run(), "");
-  EXPECT_EQ(gathers_, 1);
+  EXPECT_EQ(gathers_, 2);
   for (int issue = kNoHostname; issue <= kUnknownDevice; issue++) {
     EXPECT_STRNE(setupIssueText(issue), "setup failed") << issue;
   }
@@ -902,7 +928,7 @@ TEST_F(DiagIbWriteLatMicrotest, Run_UnsafePeerNameSkipsBeforeAnyCommand) {
       EXPECT_EQ(Run(), LatInfoLine("skipped: invalid hostname or device on rank 2 (1 of 4 ranks)"));
       EXPECT_TRUE(clientCommands_.empty());
       EXPECT_TRUE(serverCommands_.empty());
-      EXPECT_EQ(gathers_, 1);
+      EXPECT_EQ(gathers_, 2);
     }
   }
 }
@@ -919,22 +945,26 @@ TEST_F(DiagIbWriteLatMicrotest, Run_BootstrapFailuresAbortWithoutSummary) {
   }
   ResetPairScene(0);
   gatherFailAt_ = 1;
-  EXPECT_EQ(Run(), LatInfoLine("bootstrap failure, aborting check"));
+  EXPECT_EQ(Run(), DiagLine("NCCL DIAG [INFO] net: bootstrap failure, aborting checks in comm 0x1234abcd"));
+  EXPECT_TRUE(bwRuns_.empty());
   EXPECT_TRUE(serverCommands_.empty());
 }
 
 TEST_F(DiagIbWriteLatMicrotest, Run_IncompleteCommIsANoOp) {
   BuildTwoNodePair(0);
-  rcclDiagRunIbWriteLat(nullptr);
+  rcclDiagRunNet(nullptr);
   comm_->nRanks = 0;
   EXPECT_EQ(Run(), "");
+  EXPECT_EQ(gathers_, 0);
+  EXPECT_TRUE(bwRuns_.empty());
   comm_->nRanks = 4;
   comm_->nodeRanks = nullptr;
   EXPECT_EQ(Run(), "");
   comm_->nodeRanks = nodeRanks_.data();
   comm_->peerInfo = nullptr;
   EXPECT_EQ(Run(), "");
-  EXPECT_EQ(gathers_, 0);
+  EXPECT_EQ(gathers_, 2);  // only the memory selections
+  EXPECT_TRUE(serverCommands_.empty());
 }
 
 }  // namespace

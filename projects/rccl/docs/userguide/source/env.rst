@@ -2379,34 +2379,6 @@ Values accepted
 ^^^^^^^^^^^^^^^
 Default is 5. Values below 1 are replaced with 5.
 
-RCCL_DIAGNOSTICS_IB_LAT_TIMEOUT
--------------------------------
-
-Time limit, in seconds, for the 64-byte RDMA write latency check that ``NCCL_RUN_DIAGNOSTICS=1`` runs after the
-network bandwidth check. The latency check has its own limit, separate from ``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT``. All
-ranks check the limit before each test phase; a phase that has started runs to the end, with up to five seconds for
-each perftest process. With ``RCCL_DIAGNOSTICS_IB_MEMORY=3`` each memory pass gets the full limit.
-
-Values accepted
-^^^^^^^^^^^^^^^
-Default is 5. Values below 1 are replaced with 5.
-
-RCCL_DIAGNOSTICS_IB_MEMORY
---------------------------
-
-Memory that the network bandwidth and latency checks of ``NCCL_RUN_DIAGNOSTICS=1`` register with perftest. All ranks
-use the value of rank 0.
-
-Values accepted
-^^^^^^^^^^^^^^^
-Default is 0. Other values are treated as 0.
-
-* 0: bandwidth uses GPU memory when perftest on both ends supports it, otherwise host memory. Latency uses host
-  memory.
-* 1: host memory for both checks.
-* 2: GPU memory for both checks. A pair whose perftest cannot use GPU memory is reported and not measured.
-* 3: each check runs twice, first with host memory, then with GPU memory.
-
 .. _env_NCCL_RUN_RAS_DIAGNOSTICS:
 
 NCCL_RUN_RAS_DIAGNOSTICS
@@ -2432,7 +2404,7 @@ NCCL_RUN_DIAGNOSTICS
 
 Run the active diagnostics synchronously during communicator initialization, before the application can issue operations
 on the communicator. Active diagnostics exercise the actual communication paths between GPUs (e.g., the P2P check and,
-across hosts, the network bandwidth and latency checks) and report the results in ``NCCL DIAG`` lines on the standard output of the
+across hosts, the network bandwidth check) and report the results in ``NCCL DIAG`` lines on the standard output of the
 process hosting rank 0 of the communicator (see :doc:`troubleshooting/diagnostics`). Diagnostics are informational only
 and never abort initialization. They add to initialization time. This variable is independent of
 :ref:`env_NCCL_RUN_RAS_DIAGNOSTICS`; set both to 1 to run both levels.

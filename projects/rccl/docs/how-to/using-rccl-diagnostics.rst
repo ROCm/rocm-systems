@@ -212,9 +212,10 @@ on any rank, rank 0 prints one line:
 
    NCCL DIAG [INFO] net lat: skipped: ib_write_lat not found on rank 0 (4 of 4 ranks) in comm 0x1234
 
-Each check has its own time limit: ``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT`` for
-bandwidth and ``RCCL_DIAGNOSTICS_IB_LAT_TIMEOUT`` for latency (default 5 seconds
-each). On a single host or without a network transport, both are skipped:
+``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT`` (default 5 seconds) sets the time limit of
+each check and of each memory pass. The latency check gets its own limit of the
+same length, so it does not take time from bandwidth. On a single host or
+without a network transport, both are skipped:
 
 .. code:: none
 

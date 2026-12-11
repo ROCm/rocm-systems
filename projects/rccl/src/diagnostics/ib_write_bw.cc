@@ -411,10 +411,9 @@ static bool bandwidthOutlier(double value, double median) {
 }
 
 static void reportBandwidthStats(const ncclComm* comm, const LocalInfo* rankInfo, const RankBandwidth* bandwidth,
-                                 double* sorted, bool cross, bool complete,
-                                 rcclDiagIbMemory pass = rcclDiagIbMemoryAuto) { // [RCCL]
+                                 double* sorted, bool cross, bool complete) {
   if (comm->rank != 0) return;
-  const char* mode = rcclDiagIbModeLabel(cross, pass); // [RCCL]
+  const char* mode = rcclDiagIbModeLabel(cross, rcclDiagIbBwMemory); // [RCCL]
   double minimum = 0, median = 0, maximum = 0;
   int measuredRanks = computeBandwidthStats(bandwidth, comm->nRanks, cross, sorted, minimum, median, maximum);
   if (measuredRanks == 0) return;
@@ -455,8 +454,7 @@ static void serverListenLine(const char* line, void* opaque) {
 
 // Returns the client-measured bandwidth in Gbit/s (identical on both endpoints, see syncPair),
 // or -1 when the pair produced no measurement.
-static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank, int clientRank, bool cross,
-                      rcclDiagIbMemory pass = rcclDiagIbMemoryAuto) { // [RCCL]
+static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank, int clientRank, bool cross) {
   bool isServer = comm->rank == serverRank;
   int peer = isServer ? clientRank : serverRank;
   const LocalInfo& serverInfo = rankInfo[serverRank];
@@ -464,8 +462,8 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
 
   bool cudaEnabled = serverInfo.cuda && clientInfo.cuda;
   // [RCCL] RCCL_DIAGNOSTICS_IB_MEMORY: host memory, or GPU memory that both endpoints must support.
-  const char* memoryFailure = rcclDiagIbMemoryFailure(pass, cudaEnabled);
-  cudaEnabled = cudaEnabled && pass != rcclDiagIbMemoryHost;
+  const char* memoryFailure = rcclDiagIbMemoryFailure(rcclDiagIbBwMemory, cudaEnabled);
+  cudaEnabled = cudaEnabled && rcclDiagIbBwMemory != rcclDiagIbMemoryHost;
   bool dmabufEnabled = cudaEnabled && serverInfo.dmabuf && clientInfo.dmabuf;
 
   const LocalInfo& local = rankInfo[comm->rank];
@@ -540,7 +538,7 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
 // Each phase opens with a vote that keeps phases in lockstep and stops all ranks together when the
 // allocated time runs out. Pair failures report locally; the return value is transport health only.
 static bool runSchedule(ncclComm* comm, const LocalInfo* rankInfo, bool* votes, bool useCrossNic, RankBandwidth& result,
-                        bool& allPairsRan, rcclDiagIbMemory pass = rcclDiagIbMemoryAuto) { // [RCCL]
+                        bool& allPairsRan) {
   double directSum = 0, crossSum = 0;
   int directCount = 0, crossCount = 0;
   bool complete = true;
@@ -564,7 +562,7 @@ static bool runSchedule(ncclComm* comm, const LocalInfo* rankInfo, bool* votes, 
     bool cross = useCrossNic && phase == 0; // the cross rotation runs in phase 0, device-aligned in 1
     int serverRank, clientRank;
     if (!findPair(comm, rankInfo, phase, cross, serverRank, clientRank)) continue;
-    double sample = runPair(comm, rankInfo, serverRank, clientRank, cross, pass); // [RCCL]
+    double sample = runPair(comm, rankInfo, serverRank, clientRank, cross);
     if (sample >= 0) {
       (cross ? crossSum : directSum) += sample;
       (cross ? crossCount : directCount)++;
@@ -597,9 +595,6 @@ void ncclDiagRunIbWriteBw(ncclComm* comm) {
   double* sortedBandwidth = nullptr;
   bool useCrossNic = false;
   bool allPairsRan = true;
-  bool memoryOk = true; // [RCCL]
-  rcclDiagIbMemory passes[2] = {};
-  int nPasses = 0;
 
   // Pre-collective allocations: a rank that cannot allocate its gather buffers cannot join any
   // exchange either way (same exposure as the p2p check's setupResults buffer).
@@ -659,23 +654,14 @@ void ncclDiagRunIbWriteBw(ncclComm* comm) {
                  (unsigned long)comm->commHash);
   }
 
-  // [RCCL] One schedule per memory pass of RCCL_DIAGNOSTICS_IB_MEMORY, agreed on by all ranks.
-  nPasses = rcclDiagIbMemoryPasses(rcclDiagIbAgreeMemory(comm, memoryOk), passes);
-  if (!memoryOk) goto bootstrapError;
-
   // Pairings are a pure function of the gathered rankInfo, so all ranks stay in lockstep.
   useCrossNic = commUsesCrossNic(comm);
-  for (int pass = 0; pass < nPasses; pass++) { // [RCCL]
-    if (!runSchedule(comm, rankInfo, votes, useCrossNic, allBandwidth[comm->rank], allPairsRan, passes[pass])) {
-      goto bootstrapError;
-    }
+  if (!runSchedule(comm, rankInfo, votes, useCrossNic, allBandwidth[comm->rank], allPairsRan)) goto bootstrapError;
 
-    // The summary allgather is also the closing synchronization point.
-    if (bootstrapAllGather(comm->bootstrap, allBandwidth, sizeof(RankBandwidth)) != ncclSuccess) goto bootstrapError;
-    reportBandwidthStats(comm, rankInfo, allBandwidth, sortedBandwidth, /*cross=*/false, allPairsRan, passes[pass]);
-    if (useCrossNic)
-      reportBandwidthStats(comm, rankInfo, allBandwidth, sortedBandwidth, /*cross=*/true, allPairsRan, passes[pass]);
-  }
+  // The summary allgather is also the closing synchronization point.
+  if (bootstrapAllGather(comm->bootstrap, allBandwidth, sizeof(RankBandwidth)) != ncclSuccess) goto bootstrapError;
+  reportBandwidthStats(comm, rankInfo, allBandwidth, sortedBandwidth, /*cross=*/false, allPairsRan);
+  if (useCrossNic) reportBandwidthStats(comm, rankInfo, allBandwidth, sortedBandwidth, /*cross=*/true, allPairsRan);
 
 cleanup:
   free(sortedBandwidth);

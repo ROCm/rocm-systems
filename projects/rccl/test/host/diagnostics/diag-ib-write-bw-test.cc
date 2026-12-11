@@ -294,6 +294,7 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
     g_ibClockNano = DefaultIbClockNano;
     g_ibNetDevices = nullptr;
     g_ibNetGetProperties = nullptr;
+    rcclDiagIbBwMemory = rcclDiagIbMemoryAuto;
     ResetDevRuntimeMicroFakes();
     ResetHipFakes();
     ResetNcclFakes();
@@ -421,24 +422,22 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
     g_ibCallocFailAt = 0;
   }
 
-  bool RunSchedule(bool useCrossNic, bool allPairsRanPoison, rcclDiagIbMemory pass = rcclDiagIbMemoryAuto) {
+  bool RunSchedule(bool useCrossNic, bool allPairsRanPoison) {
     std::unique_ptr<bool[]> votes = std::make_unique<bool[]>(comm_->nRanks);
     result_ = {7, 7};
     allPairsRan_ = allPairsRanPoison;
-    return runSchedule(comm_.get(), info_.data(), votes.get(), useCrossNic, result_, allPairsRan_, pass);
+    return runSchedule(comm_.get(), info_.data(), votes.get(), useCrossNic, result_, allPairsRan_);
   }
 
-  std::string Report(const RankBandwidth* bandwidth, bool cross, bool complete,
-                     rcclDiagIbMemory pass = rcclDiagIbMemoryAuto) {
+  std::string Report(const RankBandwidth* bandwidth, bool cross, bool complete) {
     std::vector<double> sorted(comm_->nRanks);
     return CaptureStdout(
-        [&] { reportBandwidthStats(comm_.get(), info_.data(), bandwidth, sorted.data(), cross, complete, pass); });
+        [&] { reportBandwidthStats(comm_.get(), info_.data(), bandwidth, sorted.data(), cross, complete); });
   }
 
-  double RunPair(int serverRank, int clientRank, bool cross, std::string* out,
-                 rcclDiagIbMemory pass = rcclDiagIbMemoryAuto) {
+  double RunPair(int serverRank, int clientRank, bool cross, std::string* out) {
     double sample = -9;
-    *out = CaptureStdout([&] { sample = runPair(comm_.get(), info_.data(), serverRank, clientRank, cross, pass); });
+    *out = CaptureStdout([&] { sample = runPair(comm_.get(), info_.data(), serverRank, clientRank, cross); });
     return sample;
   }
 
@@ -509,8 +508,7 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
   std::vector<IbMsg> log_;
   std::map<int, std::deque<std::string>> inbox_;
   int sendFailTag_ = 0;
-  // Allgathers per Run(), in order: 1 rankInfo, 2 the memory selection, 3-4 the per-phase votes, 5 the closing
-  // vote, 6 the summary; each extra memory pass repeats 3-6.
+  // Allgathers per Run(), in order: 1 rankInfo, 2-3 the per-phase votes, 4 the closing vote, 5 the summary.
   int gathers_ = 0;
   int gatherFailAt_ = 0;
   int peerVetoRank_ = -1;
@@ -1381,7 +1379,7 @@ TEST_F(DiagIbWriteBwMicrotest, Run_ReportsCoverageGapsThenSummaryWithOutlier) {
   EXPECT_DOUBLE_EQ(selfBw_.cross, -1);
   EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), kGpuFlags, nullptr)}));
   EXPECT_EQ(clientCommands_, (std::vector<std::string>{Command("mlx5_0", Port(2), kGpuFlags, "nodeB0")}));
-  EXPECT_EQ(gathers_, 6);
+  EXPECT_EQ(gathers_, 5);
   EXPECT_EQ(myVotes_, (std::vector<bool>{true, true, true}));
 }
 
@@ -1395,7 +1393,7 @@ TEST_F(DiagIbWriteBwMicrotest, Run_NonZeroRankMeasuresWithoutReporting) {
   EXPECT_DOUBLE_EQ(selfBw_.direct, (97.44 + 90.0) / 2);
   EXPECT_EQ(clientCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), kGpuFlags, kSelfHost)}));
   EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(2), kGpuFlags, nullptr)}));
-  EXPECT_EQ(gathers_, 6);
+  EXPECT_EQ(gathers_, 5);
 }
 
 // Peer hostnames and devices arrive over the bootstrap and are pasted into a shell command line; a name that is
@@ -1463,7 +1461,7 @@ TEST_F(DiagIbWriteBwMicrotest, Run_SetupFailureOnAnyRankEndsBeforeSchedule) {
 }
 
 TEST_F(DiagIbWriteBwMicrotest, Run_BootstrapFailuresAbortWithoutSummary) {
-  for (int failAt : {1, 2, 3, 6}) {
+  for (int failAt : {1, 2, 5}) {
     SCOPED_TRACE(failAt);
     ResetPairScene(0);
     gatherFailAt_ = failAt;
@@ -1552,24 +1550,27 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_HostMemoryDropsTheGpuFlags) {
   BuildTwoNodePair(0);
   inbox_[kSync] = {Bytes(88.5)};
   std::string out;
-  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out, rcclDiagIbMemoryHost), 88.5);
+  rcclDiagIbBwMemory = rcclDiagIbMemoryHost;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 88.5);
   EXPECT_EQ(out, "");
   EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), "", nullptr)}));
   ResetPairScene(2);
   inbox_[kReady] = {Bytes(true)};
   inbox_[kSync] = {Bytes(55.5)};
-  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out, rcclDiagIbMemoryGpu), 55.5);
+  rcclDiagIbBwMemory = rcclDiagIbMemoryGpu;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 55.5);
   EXPECT_EQ(clientCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), kGpuFlags, kSelfHost)}));
 }
 
 TEST_F(DiagIbWriteBwMicrotest, RunPair_GpuMemoryWithoutSupportRunsNoTool) {
+  rcclDiagIbBwMemory = rcclDiagIbMemoryGpu;
   for (int unsupported : {0, 2}) {
     SCOPED_TRACE(unsupported);
     ResetPairScene(0);
     info_[unsupported].cuda = false;
     inbox_[kSync] = {Bytes(-1.0)};
     std::string out;
-    EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out, rcclDiagIbMemoryGpu), -1);
+    EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), -1);
     EXPECT_EQ(out, PairLine("same", 0, 2, "GPU memory not supported by perftest"));
     EXPECT_TRUE(serverCommands_.empty());
     EXPECT_EQ(log_, (std::vector<IbMsg>{{'S', 2, kReady, Bytes(false)}, {'R', 2, kSync, Bytes(-1.0)},
@@ -1578,7 +1579,7 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_GpuMemoryWithoutSupportRunsNoTool) {
     info_[unsupported].cuda = false;
     inbox_[kReady] = {Bytes(false)};
     inbox_[kSync] = {Bytes(-1.0)};
-    EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out, rcclDiagIbMemoryGpu), -1);
+    EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), -1);
     EXPECT_EQ(out, PairLine("same", 0, 2, "memory=host GPU memory not supported by perftest"));
     EXPECT_TRUE(clientCommands_.empty());
   }
@@ -1587,31 +1588,26 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_GpuMemoryWithoutSupportRunsNoTool) {
 TEST_F(DiagIbWriteBwMicrotest, Report_ExplicitMemoryNamesItInTheMode) {
   BuildTwoNodePair(0);
   const RankBandwidth bandwidth[4] = {{100.0, -1}, {100.0, -1}, {100.0, -1}, {50.0, -1}};
-  EXPECT_EQ(Report(bandwidth, false, true, rcclDiagIbMemoryGpu),
+  rcclDiagIbBwMemory = rcclDiagIbMemoryGpu;
+  EXPECT_EQ(Report(bandwidth, false, true),
             NetInfo("50.0/100.0/100.0 Gbit/s min/median/max same-nic gpu bw (across 4 ranks)") +
                 NetInfo("same-nic gpu rank 3 (nodeB1): 50.0 Gbit/s, >30% off median 100.0 Gbit/s"));
 }
 
-TEST_F(DiagIbWriteBwMicrotest, Run_BothMemoriesRunTwoSchedulesHostFirst) {
+TEST_F(DiagIbWriteBwMicrotest, Run_HostPassDropsTheGpuFlagsAndNamesTheMemory) {
   BuildTwoNodePair(0);
-  params_["RCCL_DIAGNOSTICS_IB_MEMORY"] = 3;
+  rcclDiagIbBwMemory = rcclDiagIbMemoryHost;
   for (int r = 1; r < 4; r++) {
     bw_[r].direct = 100.0;
   }
-  inbox_[kReady] = {Bytes(true), Bytes(true)};
-  inbox_[kSync] = {Bytes(100.0), Bytes(100.0), Bytes(100.0), Bytes(100.0)};
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(100.0), Bytes(100.0)};
   const std::string out = CaptureStdout([&] { Run(); });
-  EXPECT_EQ(out,
-            DiagLine("NCCL DIAG [OK] net bw: 100.0/100.0/100.0 Gbit/s min/median/max same-nic host bw (across 4 "
-                     "ranks) in comm 0x1234abcd") +
-                DiagLine("NCCL DIAG [OK] net bw: 100.0/100.0/100.0 Gbit/s min/median/max same-nic gpu bw (across 4 "
-                         "ranks) in comm 0x1234abcd"));
-  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), "", nullptr),
-                                                       Command("mlx5_0", Port(0), kGpuFlags, nullptr)}));
-  EXPECT_EQ(clientCommands_, (std::vector<std::string>{Command("mlx5_0", Port(2), "", "nodeB0"),
-                                                       Command("mlx5_0", Port(2), kGpuFlags, "nodeB0")}));
-  EXPECT_EQ(selfMemory_, 3);
-  EXPECT_EQ(gathers_, 10);
+  EXPECT_EQ(out, DiagLine("NCCL DIAG [OK] net bw: 100.0/100.0/100.0 Gbit/s min/median/max same-nic host bw (across 4 "
+                          "ranks) in comm 0x1234abcd"));
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), "", nullptr)}));
+  EXPECT_EQ(clientCommands_, (std::vector<std::string>{Command("mlx5_0", Port(2), "", "nodeB0")}));
+  EXPECT_EQ(gathers_, 5);
 }
 
 TEST_F(DiagIbWriteBwMicrotest, Run_DefaultMemoryKeepsTheNcclChoice) {
@@ -1620,7 +1616,6 @@ TEST_F(DiagIbWriteBwMicrotest, Run_DefaultMemoryKeepsTheNcclChoice) {
   inbox_[kSync] = {Bytes(100.0), Bytes(100.0)};
   const std::string out = CaptureStdout([&] { Run(); });
   EXPECT_NE(out.find("same-nic bw (across"), std::string::npos) << out;
-  EXPECT_EQ(selfMemory_, 0);
   EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), kGpuFlags, nullptr)}));
 }
 

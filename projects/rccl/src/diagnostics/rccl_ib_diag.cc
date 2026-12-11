@@ -17,6 +17,7 @@
 #include "diagnostics.h"
 #include "diagnostics_log.h"
 #include "graph.h"
+#include "ib_write_bw.h"
 #include "param.h"
 #include "transport.h"
 #include "utils.h"
@@ -32,7 +33,10 @@
 #include <unistd.h>
 
 RCCL_PARAM(DiagIbMemory, "DIAGNOSTICS_IB_MEMORY", 0);
-RCCL_PARAM(DiagIbLatTimeout, "DIAGNOSTICS_IB_LAT_TIMEOUT", 5);
+// ib_write_bw.cc; the latency check gets its own budget of the same length.
+int64_t ncclParamDiagIbBwTimeout();
+
+thread_local rcclDiagIbMemory rcclDiagIbBwMemory = rcclDiagIbMemoryAuto;
 
 #define IB_LAT_NAME_SIZE 64
 #define IB_LAT_HOSTNAME_SIZE 1024
@@ -505,7 +509,7 @@ bool runSchedule(ncclComm* comm, const LatInfo* rankInfo, bool* votes, bool useC
   double directSum = 0, crossSum = 0;
   int directCount = 0, crossCount = 0;
   bool complete = true;
-  int64_t timeout = rcclParamDiagIbLatTimeout();
+  int64_t timeout = ncclParamDiagIbBwTimeout();
   if (timeout < 1) timeout = IB_LAT_TIMEOUT_SEC;
   uint64_t deadlineNs = clockNano() + (uint64_t)timeout * 1000000000ULL;
   result = {-1, -1};
@@ -566,23 +570,18 @@ bool setupAllRanks(ncclComm* comm, LatInfo* rankInfo, bool& transportOk) {
   return false;
 }
 
-void run(ncclComm* comm) {
+void run(ncclComm* comm, const rcclDiagIbMemory* passes, int nPasses) {
   if (comm == nullptr || comm->peerInfo == nullptr || comm->nodeRanks == nullptr || comm->nRanks <= 0) return;
   std::vector<LatInfo> rankInfo(comm->nRanks);
   std::vector<RankLatency> latency(comm->nRanks);
   std::unique_ptr<bool[]> votes(new bool[comm->nRanks]());
   bool transportOk = true;
-  bool memoryOk = true;
-  rcclDiagIbMemory passes[2];
-  int nPasses = 0;
   bool useCrossNic = false;
 
   if (!setupAllRanks(comm, rankInfo.data(), transportOk)) {
     if (!transportOk) goto bootstrapError;
     return;
   }
-  nPasses = rcclDiagIbMemoryPasses(rcclDiagIbAgreeMemory(comm, memoryOk), passes);
-  if (!memoryOk) goto bootstrapError;
   useCrossNic = commUsesCrossNic(comm);
   for (int pass = 0; pass < nPasses; pass++) {
     bool allPairsRan = true;
@@ -605,8 +604,21 @@ bootstrapError:
 } // namespace ibLat
 } // namespace
 
-void rcclDiagRunIbWriteLat(ncclComm* comm) {
-  ibLat::run(comm);
+void rcclDiagRunNet(ncclComm* comm) {
+  if (comm == nullptr || comm->nRanks <= 0) return;
+  bool ok = true;
+  rcclDiagIbMemory passes[2];
+  int nPasses = rcclDiagIbMemoryPasses(rcclDiagIbAgreeMemory(comm, ok), passes);
+  if (!ok) {
+    DIAG_PRINT("NCCL DIAG [INFO] net: bootstrap failure, aborting checks in comm 0x%lx", (unsigned long)comm->commHash);
+    return;
+  }
+  for (int pass = 0; pass < nPasses; pass++) {
+    rcclDiagIbBwMemory = passes[pass];
+    ncclDiagRunIbWriteBw(comm);
+  }
+  rcclDiagIbBwMemory = rcclDiagIbMemoryAuto;
+  ibLat::run(comm, passes, nPasses);
 }
 
 #endif // NCCL_OS_LINUX
