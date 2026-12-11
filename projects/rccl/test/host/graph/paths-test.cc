@@ -902,6 +902,132 @@ TEST_F(PathsCommMicrotest, PxnDisable_CachedPerCommFromTheRcclOverrideOrTheParam
   EXPECT_TRUE(Logged("PXN Disabled as plugin is v4"));
 }
 
+// --- Receive-side PXN: GPU-direct receive into a GPU the NIC cannot address (rcclTopoRecvGdrUsable)
+//
+// A receive that is not relayed stages on the receiving GPU, so the NIC writes into that GPU. When the GPU
+// reaches the NIC through PXN, ncclTopoCheckGdr answers for the relay GPU; that answer only holds for a
+// buffer on the relay. The guard says whether the receiving GPU itself can take the write.
+
+class PathsRecvGdrGuardMicrotest : public PathsCommMicrotest {
+ protected:
+  // The scene with the paths a communicator computes: PXN relays when pxnDisable is 0.
+  void Scene(const std::string& text, int pxnDisable) {
+    comm_->pxnDisable = pxnDisable;
+    peers_.clear();
+    Use(BuildWithPaths(text));
+    ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+  }
+  int NetIndexOfDev(int dev) {
+    for (int n = 0; n < system_->nodes[NET].count; n++) {
+      if (system_->nodes[NET].nodes[n].net.dev == dev) return n;
+    }
+    ADD_FAILURE() << "no NIC with dev " << dev;
+    return 0;
+  }
+  int64_t NetIdOfDev(int dev) { return system_->nodes[NET].nodes[NetIndexOfDev(dev)].id; }
+  int PathToNic(int rank, int dev) {
+    return Path(system_.get(), GPU, GpuIndexOfRank(system_.get(), rank), NET, NetIndexOfDev(dev)).type;
+  }
+  int Usable(int rank, int64_t netId, ncclResult_t expect = ncclSuccess) {
+    int usable = -7;
+    EXPECT_EQ(expect, rcclTopoRecvGdrUsable(system_.get(), rank, netId, &usable));
+    return usable;
+  }
+  int Gdr(int rank, int dev) {
+    enum ncclTopoGdrMode mode = ncclTopoGdrModeNum;
+    EXPECT_EQ(ncclSuccess, ncclTopoCheckGdr(system_.get(), rank, NetIdOfDev(dev), 0, &mode));
+    return mode;
+  }
+};
+
+// One GPU and one NIC per PCI domain, send-side PXN on: GPU g reaches NIC n != g through GPU n, in another
+// PCI domain.
+TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_PxnPathToANicOfAnotherPciDomainIsNotUsable) {
+  Scene(DomainPerGpuSystem(4, 1), /*pxnDisable=*/0);
+
+  for (int rank = 0; rank < 4; rank++) {
+    for (int dev = 0; dev < 4; dev++) {
+      SCOPED_TRACE(testing::Message() << "rank " << rank << " NIC " << dev);
+      EXPECT_EQ(rank == dev ? PATH_PXB : PATH_PXN, PathToNic(rank, dev));
+      EXPECT_EQ(rank == dev ? 1 : 0, Usable(rank, NetIdOfDev(dev)));
+      // ncclTopoCheckGdr keeps answering for the relay GPU, which is right for a buffer on the relay.
+      EXPECT_EQ(ncclTopoGdrModeDefault, Gdr(rank, dev));
+    }
+  }
+}
+
+// Two partitions per GPU: both are in the PCI domain of the NIC of their GPU; a NIC of another GPU is not.
+TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_PartitionsFollowThePciDomainOfTheirGpu) {
+  Scene(DomainPerGpuSystem(2, 2), /*pxnDisable=*/0);
+
+  for (int rank = 0; rank < 4; rank++) {
+    for (int dev = 0; dev < 2; dev++) {
+      SCOPED_TRACE(testing::Message() << "rank " << rank << " NIC " << dev);
+      bool ownGpu = rank / 2 == dev;
+      EXPECT_EQ(ownGpu ? PATH_PXB : PATH_PXN, PathToNic(rank, dev));
+      EXPECT_EQ(ownGpu ? 1 : 0, Usable(rank, NetIdOfDev(dev)));
+    }
+  }
+}
+
+TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_PxnPathWithinOnePciDomainIsUsable) {
+  Scene(HalfNicSystem(4), /*pxnDisable=*/0);
+
+  ASSERT_EQ(PATH_PXN, PathToNic(1, 0));
+  EXPECT_EQ(1, Usable(1, NetIdOfDev(0)));
+  EXPECT_EQ(1, Usable(3, NetIdOfDev(1)));
+
+  // A partition whose own entry is marked PXN: the bus id comes from the GPU the partition belongs to.
+  Scene(DomainPerGpuSystem(2, 2), /*pxnDisable=*/0);
+  Path(system_.get(), GPU, GpuIndexOfRank(system_.get(), 1), NET, NetIndexOfDev(0)).type = PATH_PXN;
+  EXPECT_EQ(1, Usable(1, NetIdOfDev(0)));
+}
+
+// Without send-side PXN no path is marked PXN: ncclTopoCheckGdr judges the receiving GPU itself.
+TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_OnlyPxnPathsAreJudged) {
+  Scene(DomainPerGpuSystem(4, 1), /*pxnDisable=*/1);
+
+  for (int rank = 0; rank < 4; rank++) {
+    for (int dev = 0; dev < 4; dev++) {
+      SCOPED_TRACE(testing::Message() << "rank " << rank << " NIC " << dev);
+      EXPECT_NE(PATH_PXN, PathToNic(rank, dev));
+      EXPECT_EQ(1, Usable(rank, NetIdOfDev(dev)));
+    }
+  }
+  EXPECT_EQ(ncclTopoGdrModeDisable, Gdr(0, 1));  // across the PCI domains, through the CPU
+}
+
+TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_UnknownBusIdIsNotJudged) {
+  Scene(DomainPerGpuSystem(4, 1), /*pxnDisable=*/0);
+  ASSERT_EQ(0, Usable(0, NetIdOfDev(1)));
+
+  int64_t nicBus = system_->nodes[NET].nodes[NetIndexOfDev(1)].net.busId;
+  ASSERT_NE(0, nicBus);
+  system_->nodes[NET].nodes[NetIndexOfDev(1)].net.busId = 0;
+  EXPECT_EQ(1, Usable(0, NetIdOfDev(1)));
+  system_->nodes[NET].nodes[NetIndexOfDev(1)].net.busId = nicBus;
+  EXPECT_EQ(0, Usable(0, NetIdOfDev(1)));
+
+  // A partition of a GPU without a bus id: the partition index overlaid on the id is not a bus id.
+  Scene(DomainPerGpuSystem(2, 2), /*pxnDisable=*/0);
+  ASSERT_EQ(0, Usable(1, NetIdOfDev(1)));
+  ncclTopoNode* device = system_->nodes[GPU].nodes[GpuIndexOfRank(system_.get(), 1)].gpu.parent;
+  ASSERT_NE(nullptr, device);
+  ASSERT_NE(0, device->id & NCCL_TOPO_MLOPART_MASK);
+  const int64_t deviceId = device->id;
+  device->id &= ~((int64_t{1} << NCCL_TOPO_MLOPART_SHIFT) - 1);  // drop domain:bus:device.function
+  EXPECT_EQ(1, Usable(1, NetIdOfDev(1)));
+  device->id = deviceId;
+  EXPECT_EQ(0, Usable(1, NetIdOfDev(1)));
+}
+
+TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_UnknownNicOrRankFails) {
+  Scene(DomainPerGpuSystem(4, 1), /*pxnDisable=*/0);
+
+  EXPECT_EQ(1, Usable(0, 0x99, ncclInternalError));  // the answer starts out as usable
+  EXPECT_EQ(1, Usable(9, NetIdOfDev(0), ncclInternalError));
+}
+
 // --- Path summaries
 
 TEST_F(PathsMicrotest, GpuMinMaxPath_SkipSelfAndMissingPaths) {
