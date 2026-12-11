@@ -33,8 +33,7 @@
 #include <unistd.h>
 
 RCCL_PARAM(DiagIbMemory, "DIAGNOSTICS_IB_MEMORY", 0);
-// ib_write_bw.cc; the latency check gets its own budget of the same length.
-int64_t ncclParamDiagIbBwTimeout();
+RCCL_PARAM(DiagIbLatTimeout, "DIAGNOSTICS_IB_LAT_TIMEOUT", 5);
 
 thread_local rcclDiagIbMemory rcclDiagIbBwMemory = rcclDiagIbMemoryAuto;
 
@@ -509,7 +508,7 @@ bool runSchedule(ncclComm* comm, const LatInfo* rankInfo, bool* votes, bool useC
   double directSum = 0, crossSum = 0;
   int directCount = 0, crossCount = 0;
   bool complete = true;
-  int64_t timeout = ncclParamDiagIbBwTimeout();
+  int64_t timeout = rcclParamDiagIbLatTimeout();
   if (timeout < 1) timeout = IB_LAT_TIMEOUT_SEC;
   uint64_t deadlineNs = clockNano() + (uint64_t)timeout * 1000000000ULL;
   result = {-1, -1};

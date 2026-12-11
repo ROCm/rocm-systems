@@ -59,8 +59,6 @@ static std::function<uint64_t()> g_latClockNano = DefaultLatClockNano;
 #undef clockNano
 #include "fakes/libc_seam_undef.h"
 
-NCCL_PARAM(DiagIbBwTimeout, "DIAGNOSTICS_IB_BW_TIMEOUT", 5);
-
 static std::function<void(ncclComm*)> g_latBwRun;
 void ncclDiagRunIbWriteBw(ncclComm* comm) { g_latBwRun(comm); }
 
@@ -87,7 +85,7 @@ constexpr char kClientOutput[] =
 constexpr char kServerOutput[] = "****\n* Waiting for client to connect... *\n****\n";
 constexpr char kGpuFlags[] = " --use_rocm=3 --use_rocm_dmabuf";
 constexpr char kMemoryEnv[] = "RCCL_DIAGNOSTICS_IB_MEMORY";
-constexpr char kTimeoutEnv[] = "DIAGNOSTICS_IB_BW_TIMEOUT";  // NCCL_PARAM names carry no prefix
+constexpr char kTimeoutEnv[] = "RCCL_DIAGNOSTICS_IB_LAT_TIMEOUT";
 
 std::string DiagLine(const std::string& body) {
   diagLogInit();
@@ -806,6 +804,7 @@ TEST_F(DiagIbWriteLatMicrotest, RunSchedule_AveragesBothPhasesAndUsesItsOwnTimeo
     SCOPED_TRACE(timeout);
     ResetPairScene(0);
     params_[kTimeoutEnv] = timeout;
+    params_["DIAGNOSTICS_IB_BW_TIMEOUT"] = 100;  // the bandwidth limit does not apply
     const uint64_t limitNs = (timeout < 1 ? 5 : timeout) * 1000000000ULL;
     uint64_t now = 1000;
     g_latClockNano = [&] {

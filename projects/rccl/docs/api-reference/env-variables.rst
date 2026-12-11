@@ -220,6 +220,15 @@ in the following table.
           memory.
         | Other values are treated as ``0``.
 
+    * - | ``RCCL_DIAGNOSTICS_IB_LAT_TIMEOUT``
+        | Time limit, in seconds, for the 64-byte latency check of
+          ``NCCL_RUN_DIAGNOSTICS``, like ``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT``
+          for the bandwidth check. All ranks check the limit before each test
+          phase. With ``RCCL_DIAGNOSTICS_IB_MEMORY=3`` each memory pass gets
+          the full limit.
+      - | Default ``5``.
+        | Values below ``1`` are replaced with ``5``.
+
     * - | ``NCCL_CHECK_MODE``
         | Selects how thoroughly RCCL validates the arguments of every
           collective call. Checking costs latency, so it is disabled by default
