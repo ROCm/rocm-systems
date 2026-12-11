@@ -363,4 +363,24 @@ TEST_F(InspectorOutputFileTest,
   EXPECT_EQ(ReadFile(path), "");
 }
 
+TEST_F(InspectorOutputFileTest,
+       GetOrCreateFileHandle_PeriodicFlush_ReusesHandleAndTruncates) {
+  // A flush must not reopen the file: reopening re-checks ownership, which
+  // fails for a file this process created on a squashed export. Chown-ing the
+  // file away after the first open (root only) makes a reopen fail.
+  ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/10);
+  const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
+
+  ASSERT_EQ(test_inspectorGetOrCreateFileHandle(dumper.get(), "uuid0",
+                                                path.c_str(), /*currentTime=*/1),
+            1);
+  if (geteuid() == 0) {
+    ASSERT_EQ(chown(path.c_str(), 65534, static_cast<gid_t>(-1)), 0);
+  }
+  ASSERT_EQ(test_inspectorGetOrCreateFileHandle(dumper.get(), "uuid0",
+                                                path.c_str(), /*currentTime=*/100),
+            1);
+  EXPECT_EQ(ReadFile(path), "");
+}
+
 }  // namespace
