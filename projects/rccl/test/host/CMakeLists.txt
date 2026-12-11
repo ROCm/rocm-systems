@@ -1053,7 +1053,7 @@ endif()
 # Mark every hipified misc/ oracle TU any target below compiles as GENERATED.
 # The property is directory-scoped and idempotent, so one call up front covers
 # all targets -- no need to repeat it per binary.
-rccl_mark_oracle_tus_generated(${RCCL_HOST_HIPIFY_DIR} argcheck archinfo utils kernel_config)
+rccl_mark_oracle_tus_generated(${RCCL_HOST_HIPIFY_DIR} argcheck archinfo cga_cluster utils kernel_config)
 
 # Root binaries with OBJECT_PREFIX rccl-root-obj share its objects, so pass no COMMON_DEFS/COMMON_INCLUDES with that
 # prefix. A binary with EXTRA_DEFS compiles its own sources and takes its *_CC_PATH there; the rest set it with
