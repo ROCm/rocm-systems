@@ -438,14 +438,15 @@ try
 
         ~argv_guard()
         {
-            for(int i = 0; i < argc_ref; ++i)
-                free(argv_ref[i]);
+            std::for_each(argv_ref, argv_ref + argc_ref, std::free);
             delete[] argv_ref;
-            for(int i = 0; i < cmdc_ref; ++i)
-                free(cmdv_ref[i]);
+            std::for_each(cmdv_ref, cmdv_ref + cmdc_ref, std::free);
             delete[] cmdv_ref;
         }
-    } _argv_guard{ argc, _cmdc, _argv, _cmdv };
+    };
+    const argv_guard argv_cleanup{
+        .argc_ref = argc, .cmdc_ref = _cmdc, .argv_ref = _argv, .cmdv_ref = _cmdv
+    };
 
     auto copy_str = [](char*& _dst, const char* _src) { _dst = strdup(_src); };
 
