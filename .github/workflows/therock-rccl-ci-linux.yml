@@ -255,10 +255,38 @@ jobs:
       notify_email: ${{ inputs.notify_email }}
       notify_webhook: ${{ inputs.notify_webhook }}
 
+  # The short nccl.m2n correctness checks (AICOMNET-478). A job of its own, not
+  # an entry in a MADEngine matrix: it has its own `needs`, its own runner pool,
+  # and a red perf workload neither gates it nor delays it.
+  #
+  # TODO(AICOMNET-478): the 2x8 entries of the coco nccl-m2n-py lane are not
+  # here. They need a two-node allocation, which on this CI means the exclusive
+  # SLURM runner the perf jobs use; they stay on coco until there is capacity.
+  therock-test-nccl-m2n:
+    name: "Test nccl.m2n Python checks (scheduled)"
+    if: ${{ !cancelled() && contains(fromJSON(needs.test-plan.outputs.suites || '[]'), 'nccl-m2n') }}
+    needs: [test-plan]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/therock-rccl-test-nccl-m2n.yml
+    with:
+      amdgpu_families: ${{ inputs.amdgpu_families }}
+      artifact_group: ${{ inputs.artifact_group }}
+      # One 8-GPU gfx950 host from the shared OSS CI pool, not a cluster submit
+      # node: no SLURM allocation, so this never waits on the perf queue.
+      test_runs_on: linux-gfx950-8gpu-ccs-ossci-rocm
+      artifact_run_id: ${{ inputs.artifact_run_id || github.run_id }}
+
   therock-test-madengine:
     name: "Test MADEngine workloads (scheduled)"
     if: ${{ !cancelled() && contains(fromJSON(needs.test-plan.outputs.suites || '[]'), 'madengine') }}
-    needs: [test-plan]
+    # `needs` the nccl.m2n job for ORDER ONLY, the same pattern the weekly
+    # matrix uses below: `!cancelled()` means a failed or skipped m2n check
+    # still lets the perf run start. This is what puts the minutes-long
+    # correctness signal ahead of the multi-hour perf jobs instead of behind
+    # them, and the two run on different runner pools, so the ordering costs
+    # the perf job queue time rather than contending for its nodes.
+    needs: [test-plan, therock-test-nccl-m2n]
     permissions:
       contents: read
       id-token: write
@@ -280,7 +308,8 @@ jobs:
   therock-test-madengine-crusoe:
     name: "Test MADEngine workloads on Crusoe (scheduled)"
     if: ${{ !cancelled() && contains(fromJSON(needs.test-plan.outputs.suites || '[]'), 'madengine') }}
-    needs: [test-plan]
+    # Order only, as above: the m2n check reports before either cluster starts.
+    needs: [test-plan, therock-test-nccl-m2n]
     permissions:
       contents: read
       id-token: write

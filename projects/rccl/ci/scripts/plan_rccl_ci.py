@@ -18,6 +18,7 @@ SUITES = {
     "jax": ("gfx94X-dcgpu", True),
     "madengine": ("gfx950-dcgpu", True),
     "accl-profiler": ("gfx950-dcgpu", True),
+    "nccl-m2n": ("gfx950-dcgpu", True),
 }
 FAMILIES = ("gfx94X-dcgpu", "gfx950-dcgpu")
 

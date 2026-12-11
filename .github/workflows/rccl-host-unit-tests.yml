@@ -49,6 +49,7 @@ jobs:
           "$RUNNER_TEMP/rccl-ci-tests-venv/bin/python" -m pytest -q \
             projects/rccl/test/test_accl_profiler_ci.py \
             projects/rccl/test/test_plan_rccl_ci.py \
+            projects/rccl/test/test_nccl_m2n_py_ci.py \
             projects/rccl/ci/scripts/tests
 
   rccl-host-unit-tests:
