@@ -429,7 +429,7 @@ int hsakmt_kfdcontext_init_fmm_context(HsaKFDContext *ctx)
 	ctx->fmm_context->svm.dgpu_aperture = NULL;
 	ctx->fmm_context->svm.dgpu_alt_aperture = NULL;
 	ctx->fmm_context->svm.userptr_for_paged_mem = false;
-	ctx->fmm_context->svm.svm_for_paged_mem = true;
+	ctx->fmm_context->svm.svm_for_paged_mem = false;
 	ctx->fmm_context->svm.check_userptr = false;
 	ctx->fmm_context->svm.reserve_svm = false;
 	ctx->fmm_context->svm.disable_cache = false;
@@ -3974,11 +3974,18 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 	pagedUserptr = getenv("HSA_USERPTR_FOR_PAGED_MEM");
 	fmm_ctx->svm.userptr_for_paged_mem = (!pagedUserptr || strcmp(pagedUserptr, "0"));
 
-	/* Back paged memory with SVM when userptr is off. GTT is capped well
-	 * below system memory, so keep it for NonPaged allocations only.
+	/* Back paged memory with SVM when userptr is off, only when asked for.
+	 * GTT is capped well below system memory, so SVM is the better default
+	 * on paper - but reusing a released SVM VA currently leaves the GPU on
+	 * the page mappings of the previous allocation, so host-to-device
+	 * copies out of a re-taken buffer deliver bytes the CPU never wrote
+	 * there, with no error and nothing logged (issue #16457). Keep this off
+	 * until KFD rebuilds an svm_range's GPU mappings when the VA it covers
+	 * is unmapped and mapped again; with it off, paged memory falls through
+	 * to GTT as it did before 10.2.
 	 */
 	pagedSvm = getenv("HSA_SVM_FOR_PAGED_MEM");
-	fmm_ctx->svm.svm_for_paged_mem = (!pagedSvm || strcmp(pagedSvm, "0"));
+	fmm_ctx->svm.svm_for_paged_mem = (pagedSvm && strcmp(pagedSvm, "0"));
 
 	if (hsakmt_use_model || !ctx->hsakmt_is_primary_ctx)
 		fmm_ctx->svm.userptr_for_paged_mem = false;
