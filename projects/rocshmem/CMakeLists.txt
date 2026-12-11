@@ -109,9 +109,11 @@ endif()
 # Sets ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE; call after project().
 function(_rocshmem_resolve_device_link_partitions)
   set(_partitions 1)
-  if(ROCSHMEM_DEVICE_LINK_PARTITIONS STREQUAL "AUTO")
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
-       CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19)
+  # Before Clang 19, LLVM cannot split AMDGPU modules for parallel codegen, so
+  # partitioning is forced off for an explicit N as well as for AUTO.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+     CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19)
+    if(ROCSHMEM_DEVICE_LINK_PARTITIONS STREQUAL "AUTO")
       cmake_host_system_information(RESULT _cores QUERY NUMBER_OF_LOGICAL_CORES)
       math(EXPR _partitions "${_cores} / 4")
       if(_partitions LESS 1)
@@ -119,9 +121,13 @@ function(_rocshmem_resolve_device_link_partitions)
       elseif(_partitions GREATER 16)
         set(_partitions 16)
       endif()
+    else()
+      set(_partitions ${ROCSHMEM_DEVICE_LINK_PARTITIONS})
     endif()
-  else()
-    set(_partitions ${ROCSHMEM_DEVICE_LINK_PARTITIONS})
+  elseif(NOT ROCSHMEM_DEVICE_LINK_PARTITIONS MATCHES "^(AUTO|1)$")
+    message(WARNING "ROCSHMEM_DEVICE_LINK_PARTITIONS=${ROCSHMEM_DEVICE_LINK_PARTITIONS} "
+                    "requires Clang 19 or newer (found ${CMAKE_CXX_COMPILER_ID} "
+                    "${CMAKE_CXX_COMPILER_VERSION}); using 1.")
   endif()
   set(ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE ${_partitions} PARENT_SCOPE)
 endfunction()

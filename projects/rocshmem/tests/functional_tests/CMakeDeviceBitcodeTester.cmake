@@ -123,4 +123,9 @@ add_custom_target(device_bitcode_tester_hsacos ALL
   DEPENDS ${ALL_TESTER_HSACOS}
 )
 
+# Lets the test fail, instead of skip, when an HSACO built here is missing.
+string(REPLACE ";" "," _TESTER_ARCHS "${BITCODE_GPU_ARCHS}")
+set_property(SOURCE device_bitcode_tester.cpp APPEND PROPERTY
+  COMPILE_DEFINITIONS DEVICE_BITCODE_TESTER_ARCHS="${_TESTER_ARCHS}")
+
 message(STATUS "Device bitcode test (in rocshmem_functional_tests) enabled for: ${BITCODE_GPU_ARCHS}")
