@@ -56,7 +56,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git pkg-config python3 \
+            build-essential ca-certificates cmake git pkg-config python3 \
             libdrm-dev libudev-dev libnl-3-dev libnl-genl-3-dev libmnl-dev
 
       - name: Checkout repository
@@ -71,25 +71,26 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           echo "PROJECT_DIR=$GITHUB_WORKSPACE/projects/amdsmi" >> "$GITHUB_ENV"
 
-      - name: Download and extract CodeQL bundle
+      - name: Verify CodeQL bundle
         run: |
-          curl --fail --show-error --location -o codeql-bundle-linux64.tar.gz \
-            "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.1/codeql-bundle-linux64.tar.gz"
-          tar -xzf codeql-bundle-linux64.tar.gz
-          chmod +x ./codeql/codeql
-          ./codeql/codeql --version
+          if ! command -v codeql > /dev/null; then
+            echo "::error::codeql not found: Ubuntu22_DOCKER_IMAGE must be the image with the AMD CodeQL bundle"
+            exit 1
+          fi
+          codeql --version
 
       - name: Create CodeQL database
         run: |
-          ./codeql/codeql database create codeqldb --language=cpp --source-root="$PROJECT_DIR" \
+          codeql database create codeqldb --language=cpp --source-root="$PROJECT_DIR" \
             --command="cmake -S \"$PROJECT_DIR\" -B \"$PROJECT_DIR/build\" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_WRAPPER=OFF" \
             --command="cmake --build \"$PROJECT_DIR/build\" --parallel 2"
 
       - name: Perform CodeQL Analysis
         run: |
           mkdir -p sarif-results
-          ./codeql/codeql database analyze codeqldb \
+          codeql database analyze codeqldb \
             codeql/cpp-queries:codeql-suites/cpp-security-extended.qls \
+            amd-sit-sast-scv/cpp-queries:codeql-suites/amd-cpp-security.qls \
             --format=sarifv2.1.0 \
             --sarif-category '/workflow:amdsmi-codeql/language:cpp' \
             --output=sarif-results/cpp.sarif
