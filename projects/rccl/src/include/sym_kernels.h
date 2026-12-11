@@ -472,8 +472,9 @@ struct ncclSymkDevComm {
   struct ncclGinSyncHandle ginSyncHandle;
   ncclDevResourceHandle rsGinAccumBuf;
   uint32_t rsGinAccumBytesPerBlock;
-  // Ranks sharing one physical device, so a hierarchical kernel can tell the on-package half of the
-  // LSA team from the cross-package half. 0 when the comm does not decompose that way.
+  // Ranks sharing one package: a physical device, or a host in SPX across hosts. A hierarchical kernel uses
+  // it to tell the on-package half of the LSA team from the cross-package half. 0 when the comm does not
+  // decompose that way.
   int hierScaleInSize;
   // Per block of the hierarchical AllGather, a row of flags, one per package group, that the pushing
   // block on another rank raises after each chunk.
@@ -634,8 +635,11 @@ bool ncclSymkAvailable(struct ncclComm* comm, ncclFunc_t coll, int /*ncclDevRedO
 bool ncclSymkAlltoAllLLForced(struct ncclComm* comm);
 ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*ncclDevRedOp_t*/ red, ncclDataType_t ty,
                                 size_t nElts, bool symAligned16B = true, bool ginWindowsUnregistered = false);
-// Whether the hierarchical LSA kernels can run on this arch and partition mode.
+// Whether the hierarchical LSA kernels can run on this arch and partition mode, or across hosts in SPX.
 bool ncclSymkHierAvailable(struct ncclComm* comm);
+// Whether their packages are hosts rather than physical devices: gfx1250 SPX across hosts, where only the
+// hierarchical AllReduce runs.
+bool ncclSymkHierByHost(struct ncclComm* comm);
 // Packages the hierarchical LSA kernels span on this comm, or 0 where they can't run.
 int ncclSymkHierGroups(struct ncclComm* comm);
 // NCCL_SYM_HIER_CTAS clamped to MAXCHANNELS, or 0 where unset.
@@ -667,7 +671,7 @@ inline int ncclSymkHierRows() {
 }
 // Launch settings of a hierarchical kernel that moves nBytes in total over nBlocks blocks (0 if not yet known).
 // Fields a kernel does not tune keep the communicator's defaults, except threads, which is 0 for those. False when
-// the kernel does not apply: not hierarchical, or outside gfx1250 partition mode where it needs that.
+// the kernel does not apply: not hierarchical, or unavailable on this comm where it checks that.
 struct ncclSymkHierTuning {
   int blocks; // Before the caller clamps it to its bounds. AllGather returns the blocks its groups can use.
   int threads; // 0 = keep the default width.

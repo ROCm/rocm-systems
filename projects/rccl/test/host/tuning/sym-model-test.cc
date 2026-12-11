@@ -608,6 +608,29 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReduceYieldsOnlyWhereHierRuns) {
   EXPECT_TRUE(Evaluate(in, vec).valid) << "one package";
 }
 
+// In SPX across hosts AllReduce runs the hierarchical kernel from the by-host floor. Partition mode, as CPX on the
+// same table, keeps the per-device fields.
+TEST_F(SymModelTdmTest, Gfx1250SpxAcrossHosts_AllReducePicksHierFromTheByHostFloor) {
+  comm_->symkState.kcomm.hierScaleInSize = 2;  // the fixture's four ranks on two hosts
+  auto topo = std::make_unique<ncclTopoSystem>();
+  topo->nHosts = 2;
+  comm_->topo = topo.get();
+  rcclArchThresholds table{};
+  table.arHierSymMinR2 = size_t(8) << 20;
+  table.arHierHostSymMinR2 = size_t(2) << 20;
+  comm_->archThresholds = &table;
+  constexpr ncclSymkKernelId vec = ncclSymkKernelId_AllReduce_RSxLD_AGxST;
+  const ncclTuningInput_t atFloor = Input(ncclFuncAllReduce, table.arHierHostSymMinR2);
+
+  EXPECT_EQ(Select(atFloor).kernelId, ncclSymkKernelId_AllReduce_HierLsaLDST);
+  EXPECT_FALSE(Evaluate(atFloor, vec).valid);
+  EXPECT_TRUE(Evaluate(Input(ncclFuncAllReduce, table.arHierHostSymMinR2 - 1), vec).valid) << "below the floor";
+
+  comm_->hasMloPart = true;
+  EXPECT_TRUE(Evaluate(atFloor, vec).valid) << "partition mode";
+  comm_->topo = nullptr;
+}
+
 // Where the preferred ReduceScatter kernel can't run, the next one takes its range: LD for a grouped launch below the
 // crossover, LL for an unregistered send above it, and TmaLD for a selection that allows it but not LD. A forced
 // choice skips the ordering.

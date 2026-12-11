@@ -194,6 +194,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .symTdmMaxR2 = {0, 0, 128ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   .symTdmMaxR2Graph = {0, 0, 4096ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   .symTdmCrossTrayMaxR2 = {0, 0, 1024ULL*1024*1024, 0, 0, 0, 0, 0, 0},
+  .arHierHostSymMinR2 = 2ULL*1024*1024,
+  .arHierHostSymMaxR2 = kThreshUnlimited,
   // symk beats Ring from symMinR2 to 256K elements per rank from 16 ranks: fp32 to 16M on 16 and 32M on 32,
   // bf16 to 8M on 16 and 16M on 32. On 8 ranks Ring beats it 1.1x at 8M (SPX). Capped at 32M, the largest size
   // measured, on 64+ ranks.

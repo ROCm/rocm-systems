@@ -19,6 +19,7 @@ ASSERT_HOOK_MATCHES_PROD(g_symkKernelIdIsTma, rcclSymkKernelIdIsTma);
 ASSERT_HOOK_MATCHES_PROD(g_symkFinalize, ncclSymkFinalize);
 ASSERT_HOOK_MATCHES_PROD(g_symkHierAvailable, ncclSymkHierAvailable);
 ASSERT_HOOK_MATCHES_PROD(g_symkHierGroups, ncclSymkHierGroups);
+ASSERT_HOOK_MATCHES_PROD(g_symkHierByHost, ncclSymkHierByHost);
 ASSERT_HOOK_MATCHES_PROD(g_symkHierLaunchTuning, ncclSymkHierLaunchTuning);
 ASSERT_HOOK_MATCHES_PROD(g_symkAlltoAllLLForced, ncclSymkAlltoAllLLForced);
 #undef ASSERT_HOOK_MATCHES_PROD
@@ -69,6 +70,10 @@ static int DefaultSymkHierGroups(struct ncclComm*) { return 0; }
 std::function<int(struct ncclComm*)> g_symkHierGroups = DefaultSymkHierGroups;
 int ncclSymkHierGroups(struct ncclComm* comm) { return g_symkHierGroups(comm); }
 
+static bool DefaultSymkHierByHost(struct ncclComm*) { return false; }
+std::function<bool(struct ncclComm*)> g_symkHierByHost = DefaultSymkHierByHost;
+bool ncclSymkHierByHost(struct ncclComm* comm) { return g_symkHierByHost(comm); }
+
 // No tuning: callers keep the communicator's defaults.
 static bool DefaultSymkHierLaunchTuning(struct ncclComm*, enum ncclSymkKernelId, size_t, int,
                                         struct ncclSymkHierTuning*) {
@@ -111,6 +116,7 @@ void ResetSymKernelsFakes() {
   g_symkFinalize = DefaultSymkFinalize;
   g_symkHierAvailable = DefaultSymkHierAvailable;
   g_symkHierGroups = DefaultSymkHierGroups;
+  g_symkHierByHost = DefaultSymkHierByHost;
   g_symkHierLaunchTuning = DefaultSymkHierLaunchTuning;
   g_symkAlltoAllLLForced = DefaultSymkAlltoAllLLForced;
   g_symkHierCtas = 0;

@@ -15,6 +15,7 @@
 #include "nccl_device/core_tmp.h"
 #include "transport.h"
 #include "tuning.h"
+#include "graph/topo.h"
 #if defined(__HIP_PLATFORM_AMD__)
 #include "tdm/tdmCopy.h" // TDM_TOOLCHAIN_AVAILABLE, for ncclSymkTmaAvailable()
 #endif
@@ -469,10 +470,20 @@ bool ncclSymkIsGfx1250(struct ncclComm* comm) {
 }
 #endif
 
-// The hierarchical kernels are validated only on gfx1250 in partition mode.
+// The hierarchical kernels are validated only on gfx1250, in partition mode or across hosts in SPX.
 bool ncclSymkHierAvailable(struct ncclComm* comm) {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  return ncclSymkIsGfx1250(comm) && comm->hasMloPart;
+  return comm->hasMloPart ? ncclSymkIsGfx1250(comm) : ncclSymkHierByHost(comm);
+#else
+  (void)comm;
+  return false;
+#endif
+}
+
+// topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1.
+bool ncclSymkHierByHost(struct ncclComm* comm) {
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  return ncclSymkIsGfx1250(comm) && !comm->hasMloPart && comm->topo != nullptr && comm->topo->nHosts > 1;
 #else
   (void)comm;
   return false;
@@ -483,24 +494,31 @@ static bool sameCard(struct ncclPeerInfo const& a, struct ncclPeerInfo const& b)
   return a.hostHash == b.hostHash && (a.busId & ~0xfLL) == (b.busId & ~0xfLL);
 }
 
-// How many consecutive ranks share a physical device.
+static bool sameHost(struct ncclPeerInfo const& a, struct ncclPeerInfo const& b) {
+  return a.hostHash == b.hostHash;
+}
+
+// How many consecutive ranks share a package.
 static int computeHierScaleInSize(struct ncclComm* comm) {
   struct ncclPeerInfo* peerInfo = comm->peerInfo;
   if (peerInfo == nullptr || comm->nRanks < 2) return 0;
+  bool byHost = ncclSymkHierByHost(comm);
+  auto samePackage = byHost ? sameHost : sameCard;
 
   int size = 1;
-  while (size < comm->nRanks && sameCard(peerInfo[size], peerInfo[0])) size++;
+  while (size < comm->nRanks && samePackage(peerInfo[size], peerInfo[0])) size++;
   if (size < 2 || size == comm->nRanks || comm->nRanks % size != 0) return 0;
 
   for (int r = 1; r < comm->nRanks; r++) {
-    if (sameCard(peerInfo[r], peerInfo[r - 1]) != (r % size != 0)) return 0;
+    if (samePackage(peerInfo[r], peerInfo[r - 1]) != (r % size != 0)) return 0;
   }
-  INFO(NCCL_INIT, "Symmetric hierarchical scale-in size = %d (nRanks %d)", size, comm->nRanks);
+  INFO(NCCL_INIT, "Symmetric hierarchical scale-in size = %d ranks per %s (nRanks %d)", size,
+       byHost ? "host" : "physical device", comm->nRanks);
   return size;
 }
 
 // Packages the hierarchical kernels (AllGather, ReduceScatter and AllReduce) span, or 0 where they can't run: they
-// need gfx1250 in partition mode and an LSA team of at least two equal packages, so there is a cross-package hop to
+// need ncclSymkHierAvailable() and an LSA team of at least two equal packages, so there is a cross-package hop to
 // save.
 int ncclSymkHierGroups(struct ncclComm* comm) {
   int scaleIn = comm->symkState.kcomm.hierScaleInSize;
@@ -585,8 +603,8 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     if (ncclSymkHierAvailable(comm) && symk->kcomm.hierScaleInSize == 0) {
       INFO(NCCL_INIT,
            "Symmetric hierarchical kernel off: ranks do not form two or more consecutive, equal-size groups "
-           "per physical device (nRanks %d)",
-           comm->nRanks);
+           "per %s (nRanks %d)",
+           ncclSymkHierByHost(comm) ? "host" : "physical device", comm->nRanks);
     }
     struct ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
     int lsaRanks = ncclTeamLsa(comm).nRanks;
@@ -938,6 +956,7 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   }
 
   if (ncclSymkHierGroups(comm) == 0) kmask &= ~kernelMask_Hier;
+  if (ncclSymkHierByHost(comm)) kmask &= ~kernelMask_Hier | 1ull << ncclSymkKernelId_AllReduce_HierLsaLDST;
   if (red != ncclDevSum || (ty != ncclFloat32 && ty != ncclBfloat16)) {
     kmask &= ~(1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST | 1ull << ncclSymkKernelId_AllReduce_HierLsaLDST);
   }
