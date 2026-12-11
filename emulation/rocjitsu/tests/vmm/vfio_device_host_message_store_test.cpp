@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -47,6 +48,10 @@ constexpr uint64_t kPeerBarLength = 0x4000;
 /// @brief A doorbell in that BAR.
 constexpr uint64_t kDoorbell = kPeerBar + 0x1008;
 
+/// @brief A second window, announced with a descriptor and FILE_IO access.
+constexpr uint64_t kFileIoWindow = 0x290000000;
+constexpr uint64_t kFileIoWindowLength = 0x1000;
+
 /// @brief How long either side is given to answer.
 /// @details Only a side that never answers runs into it.
 constexpr std::chrono::seconds kDeadline{30};
@@ -60,6 +65,7 @@ constexpr uint32_t kFlagReply = 0x1;
 constexpr uint32_t kFlagError = 0x20;
 constexpr uint32_t kDmaRegionRead = 1U << 0;
 constexpr uint32_t kDmaRegionWrite = 1U << 1;
+constexpr uint32_t kDmaRegionFileIo = 1U << 3;
 
 struct [[gnu::packed]] Header {
   uint16_t msg_id;
@@ -136,17 +142,46 @@ public:
     return command(kCmdDmaMap, std::as_bytes(std::span(&map, 1)));
   }
 
+  /// @brief Announce [@p addr, @p addr + @p size) as FILE_IO, backed by @p fd.
+  /// @details Unlike announce(), a real descriptor stands behind this window;
+  /// a well-behaved server services it with pread()/pwrite() rather than a
+  /// protocol message. @p fd is duplicated into the message and is still the
+  /// caller's to close either way.
+  [[nodiscard]] testing::AssertionResult announce_file_io(uint64_t addr, uint64_t size, int fd) {
+    const DmaMap map{.argsz = sizeof(DmaMap),
+                     .flags = kDmaRegionRead | kDmaRegionWrite | kDmaRegionFileIo,
+                     .offset = 0,
+                     .addr = addr,
+                     .size = size};
+    return command_with_fd(kCmdDmaMap, std::as_bytes(std::span(&map, 1)), fd);
+  }
+
   /// @brief Answer the server's stores on another thread from here on.
   void answer_stores() {
     answerer_ = std::thread([this] { answer(answering_.get_token()); });
   }
 
-  /// @brief Refuse every store from here on, as a client does for an address
-  /// it cannot write.
-  void refuse_stores() { refusing_.store(true, std::memory_order_release); }
+  /// @brief Refuse every store from here on with @p error_no, as a client
+  /// does for an address it cannot write. The value is the client's content,
+  /// not a signal about the connection: it is answered in a well-formed
+  /// reply and can be any value the client chooses, including one a POSIX
+  /// errno header also defines for something else entirely.
+  void refuse_stores(int error_no = ENODEV) {
+    refuse_error_no_.store(error_no, std::memory_order_release);
+    refusing_.store(true, std::memory_order_release);
+  }
 
   /// @brief Close the connection on the next store instead of answering it.
   void hang_up_on_stores() { hanging_up_.store(true, std::memory_order_release); }
+
+  /// @brief Receive the next store and never answer it or close the
+  /// connection, as a client that paused (not disconnected) would.
+  void stall_on_stores() { stalling_.store(true, std::memory_order_release); }
+
+  /// @brief Instead of answering the next store, send the server a command
+  /// of its own: what crosses a store's reply on a socket without
+  /// twin_socket, without needing a second request in flight.
+  void cross_replies_with_a_command() { crossing_.store(true, std::memory_order_release); }
 
   /// @brief The stores performed so far, oldest first.
   [[nodiscard]] std::vector<Store> performed() const {
@@ -191,6 +226,31 @@ private:
            static_cast<ssize_t>(message.size());
   }
 
+  /// @brief Like send(), with @p fd attached as an SCM_RIGHTS ancillary message.
+  [[nodiscard]] bool send_with_fd(const Header &header, std::span<const std::byte> body,
+                                  int fd) const {
+    std::vector<std::byte> message(sizeof(header) + body.size());
+    std::memcpy(message.data(), &header, sizeof(header));
+    if (!body.empty()) {
+      std::memcpy(message.data() + sizeof(header), body.data(), body.size());
+    }
+    iovec iov{.iov_base = message.data(), .iov_len = message.size()};
+    alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(fd))> control{};
+    msghdr msg{.msg_name = nullptr,
+               .msg_namelen = 0,
+               .msg_iov = &iov,
+               .msg_iovlen = 1,
+               .msg_control = control.data(),
+               .msg_controllen = control.size(),
+               .msg_flags = 0};
+    cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(fd));
+    std::memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
+    return ::sendmsg(fd_, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(message.size());
+  }
+
   [[nodiscard]] testing::AssertionResult command(uint16_t cmd, std::span<const std::byte> body) {
     const Header header{.msg_id = next_id_++,
                         .cmd = cmd,
@@ -200,6 +260,23 @@ private:
     if (!send(header, body)) {
       return testing::AssertionFailure() << "cannot send command " << cmd;
     }
+    return reply_to(cmd, header.msg_id);
+  }
+
+  [[nodiscard]] testing::AssertionResult command_with_fd(uint16_t cmd, std::span<const std::byte> body,
+                                                         int fd) {
+    const Header header{.msg_id = next_id_++,
+                        .cmd = cmd,
+                        .msg_size = static_cast<uint32_t>(sizeof(Header) + body.size()),
+                        .flags = 0,
+                        .error_no = 0};
+    if (!send_with_fd(header, body, fd)) {
+      return testing::AssertionFailure() << "cannot send command " << cmd << " with an fd";
+    }
+    return reply_to(cmd, header.msg_id);
+  }
+
+  [[nodiscard]] testing::AssertionResult reply_to(uint16_t cmd, uint16_t msg_id) {
     Header reply{};
     if (!receive(std::as_writable_bytes(std::span(&reply, 1))) || reply.msg_size < sizeof(Header)) {
       return testing::AssertionFailure() << "no reply to command " << cmd;
@@ -208,7 +285,7 @@ private:
     if (!receive(rest)) {
       return testing::AssertionFailure() << "short reply to command " << cmd;
     }
-    if ((reply.flags & kFlagReply) == 0 || reply.msg_id != header.msg_id) {
+    if ((reply.flags & kFlagReply) == 0 || reply.msg_id != msg_id) {
       return testing::AssertionFailure() << "command " << cmd << " was answered by something else";
     }
     if ((reply.flags & kFlagError) != 0) {
@@ -242,17 +319,37 @@ private:
       if (is_store) {
         std::memcpy(&access, body.data(), sizeof(access));
       }
-      const bool performs = is_store && body.size() == sizeof(access) + access.count &&
-                            !refusing_.load(std::memory_order_acquire);
+      const bool refuses = is_store && refusing_.load(std::memory_order_acquire);
+      const bool performs = is_store && body.size() == sizeof(access) + access.count && !refuses;
       const bool hangs_up = is_store && hanging_up_.load(std::memory_order_acquire);
+      const bool stalls = is_store && stalling_.load(std::memory_order_acquire);
+      const bool crosses = is_store && crossing_.load(std::memory_order_acquire);
       {
         const std::lock_guard lock(mutex_);
         asked_ += is_store ? 1 : 0;
-        if (performs && !hangs_up) {
+        if (performs && !hangs_up && !stalls) {
           performed_.push_back(
               {.addr = access.addr,
                .bytes = {body.begin() + static_cast<std::ptrdiff_t>(sizeof(access)), body.end()}});
         }
+      }
+      if (stalls) {
+        // Neither a reply nor a close: the socket stays open and silent,
+        // same as a client that paused rather than one that left.
+        return;
+      }
+      if (crosses) {
+        // A command, not a reply: wrong type for what the writer's blocked
+        // receive expects, the same desync a real command crossing it would
+        // leave. No reply follows; there is nothing left to answer sensibly
+        // with once this has gone out.
+        const Header rogue{.msg_id = next_id_++,
+                           .cmd = kCmdVersion,
+                           .msg_size = sizeof(Header),
+                           .flags = 0,
+                           .error_no = 0};
+        (void)send(rogue, {});
+        return;
       }
       if (hangs_up) {
         // The descriptor stays open for the destructor to close.
@@ -261,7 +358,7 @@ private:
       }
       if (!performs) {
         reply.flags |= kFlagError;
-        reply.error_no = ENODEV;
+        reply.error_no = refuses ? refuse_error_no_.load(std::memory_order_acquire) : ENODEV;
         (void)send(reply, {});
         continue;
       }
@@ -273,7 +370,10 @@ private:
   int fd_ = -1;
   uint16_t next_id_ = 1;
   std::atomic<bool> refusing_{false};
+  std::atomic<int> refuse_error_no_{ENODEV};
   std::atomic<bool> hanging_up_{false};
+  std::atomic<bool> stalling_{false};
+  std::atomic<bool> crossing_{false};
   mutable std::mutex mutex_;
   std::vector<Store> performed_;
   std::size_t asked_ = 0;
@@ -287,6 +387,13 @@ protected:
   /// @brief Whether the host is asked to send stores as messages.
   [[nodiscard]] virtual bool message_stores() const { return true; }
 
+  /// @brief Announce every window @ref client_ needs for this test.
+  /// @details Everything a test's client announces must happen here, before
+  /// SetUp() starts answer_stores(): once that background thread is reading
+  /// the socket, it races a synchronous command issued from the test body for
+  /// whatever arrives next, server store or command reply alike.
+  virtual void announce_windows() { ASSERT_TRUE(client_.announce(kPeerBar, kPeerBarLength)); }
+
   void SetUp() override {
     ASSERT_TRUE(rocjitsu::test::initialize_runtime_directory(directory_, "rj-vfu-message-store"));
     socket_path_ = directory_.path() + "/host.sock";
@@ -297,7 +404,7 @@ protected:
     ASSERT_TRUE(host_->build());
     server_ = std::jthread([this](const std::stop_token &stop) { served_ = host_->run(stop); });
     ASSERT_TRUE(attach(client_));
-    ASSERT_TRUE(client_.announce(kPeerBar, kPeerBarLength));
+    announce_windows();
     client_.answer_stores();
   }
 
@@ -334,6 +441,11 @@ protected:
 
   [[nodiscard]] bool store(uint64_t guest_phys, std::span<const std::byte> bytes) {
     return host_->write(guest_phys, bytes);
+  }
+
+  [[nodiscard]] simdojo::DmaAccessOutcome store_outcome(uint64_t guest_phys,
+                                                        std::span<const std::byte> bytes) {
+    return host_->write_outcome(guest_phys, bytes);
   }
 
   rocjitsu::test::ScopedTempDirectory directory_;
@@ -422,6 +534,130 @@ TEST_F(VfioDeviceHostMessageStore, AClientLostBeforeItsReplyFaultsTheStoreAndIsR
   next.answer_stores();
   EXPECT_TRUE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
   EXPECT_EQ(next.performed().size(), 1u);
+}
+
+// A reply's error_no is the client's content, not a transport signal; one
+// that happens to equal ENOTCONN on a connection nothing else indicates was
+// lost is a live refusal, not a disconnect, and must stay a terminal fault
+// rather than something a retrying caller treats as transient.
+TEST_F(VfioDeviceHostMessageStore,
+       ALiveRefusalNumberedEnotconnIsFaultedNotUnavailable) {  // # pre-commit: ignore
+  client_.refuse_stores(ENOTCONN);
+  const uint32_t value = 1;
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
+           simdojo::DmaAccessOutcome::Faulted);
+  EXPECT_EQ(client_.asked(), 1u);
+  EXPECT_TRUE(host_->client_snapshot().attached);
+  EXPECT_EQ(host_->client_snapshot().completed_disconnects, 0u);
+}
+
+// A client command that crosses the reply leaves the byte stream desynced:
+// libvfio-user does not reset the connection for this on its own (only a
+// clean loss, ENOMSG or ECONNRESET, does that). The host must retire the
+// session itself, not leave it open for a later read to misparse.
+TEST_F(VfioDeviceHostMessageStore,
+       ACrossedClientCommandRetiresTheSessionInsteadOfDesyncingIt) {  // # pre-commit: ignore
+  client_.cross_replies_with_a_command();
+  const uint32_t value = 1;
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
+           simdojo::DmaAccessOutcome::Faulted);
+
+  ASSERT_TRUE(wait_for([this] { return host_->client_snapshot().completed_disconnects == 1; }));
+  EXPECT_FALSE(host_->client_snapshot().attached);
+
+  Client next;
+  ASSERT_TRUE(attach(next));
+  ASSERT_TRUE(next.announce(kPeerBar, kPeerBarLength));
+  next.answer_stores();
+  EXPECT_TRUE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(next.performed().size(), 1u);
+}
+
+// A client that received the store and then paused -- socket open, no reply
+// coming -- must not be able to hang the host down: shutdown has to recover
+// the lease the blocked writer holds, not wait on a client that may never
+// answer.
+TEST_F(VfioDeviceHostMessageStore,
+       ShutdownInterruptsAStoreAClientNeverAnswers) {  // # pre-commit: ignore
+  client_.stall_on_stores();
+  std::atomic<bool> store_returned{false};
+  std::jthread writer([this, &store_returned] {
+    const uint32_t value = 1;
+    (void)store(kDoorbell, std::as_bytes(std::span(&value, 1)));
+    store_returned.store(true, std::memory_order_release);
+  });
+  ASSERT_TRUE(wait_for([this] { return client_.asked() == 1; }));
+  EXPECT_FALSE(store_returned.load(std::memory_order_acquire));
+
+  server_.request_stop();
+  // Mirrors run_vfio_server_impl()'s shutdown order: unblock a message store
+  // before joining the serving thread, which takes the same library lock on
+  // every iteration and would otherwise wait behind it too.
+  std::atomic<bool> join_returned{false};
+  std::jthread joiner([this, &join_returned] {
+    if (server_.joinable()) {
+      server_.join();
+    }
+    join_returned.store(true, std::memory_order_release);
+  });
+  host_->force_disconnect();
+  EXPECT_TRUE(wait_for([&join_returned] { return join_returned.load(std::memory_order_acquire); }))
+      << "joining the serving thread did not return while a message store was outstanding";
+  EXPECT_EQ(served_, VfioDeviceHost::ServeResult::Stopped);
+
+  std::atomic<bool> detach_returned{false};
+  std::jthread detacher([this, &detach_returned] {
+    host_->detach();
+    detach_returned.store(true, std::memory_order_release);
+  });
+  EXPECT_TRUE(wait_for([&detach_returned] { return detach_returned.load(std::memory_order_acquire); }))
+      << "detach() did not return while a message store was outstanding";
+  EXPECT_TRUE(wait_for([&store_returned] { return store_returned.load(std::memory_order_acquire); }));
+}
+
+// Announced before answer_stores() starts (see announce_windows()), since a
+// descriptor rides along with this one and the reply to it must not race the
+// background thread that answers ordinary stores.
+class VfioDeviceHostMessageStoreWithFileIoWindow  // # pre-commit: ignore
+    : public VfioDeviceHostMessageStore {
+protected:
+  void announce_windows() override {
+    VfioDeviceHostMessageStore::announce_windows();
+    file_io_fd_ = ::memfd_create("rj-vfu-file-io-test", 0);
+    ASSERT_GE(file_io_fd_, 0) << std::strerror(errno);
+    ASSERT_EQ(::ftruncate(file_io_fd_, static_cast<off_t>(kFileIoWindowLength)), 0)
+        << std::strerror(errno);
+    // The descriptor is duplicated into the message; the original is still
+    // this fixture's to close, in TearDown() rather than right here, since
+    // libvfio-user may not finish admitting the region until later.
+    ASSERT_TRUE(client_.announce_file_io(kFileIoWindow, kFileIoWindowLength, file_io_fd_));
+  }
+
+  void TearDown() override {
+    VfioDeviceHostMessageStore::TearDown();
+    if (file_io_fd_ >= 0) {
+      (void)::close(file_io_fd_);
+    }
+  }
+
+  int file_io_fd_ = -1;
+};
+
+// Upstream libvfio-user gives this host no way to tell a window the client
+// marked FILE_IO -- a real file serviced by pread()/pwrite() -- from one it
+// announced with no descriptor at all. A register-width store to either
+// therefore takes the same path, documented in qemu-vfio.md; this proves it
+// rather than leaving the broadened scope asserted only in prose.
+TEST_F(VfioDeviceHostMessageStoreWithFileIoWindow,  // # pre-commit: ignore
+       ARegisterStoreToAFileIoWindowIsAlsoSentAsAMessage) {  // # pre-commit: ignore
+  const uint32_t value = 0xfeedfaceU;
+  ASSERT_TRUE(store(kFileIoWindow + 0x8, std::as_bytes(std::span(&value, 1))));
+
+  const std::vector<Store> performed = client_.performed();
+  ASSERT_EQ(performed.size(), 1u);
+  EXPECT_EQ(performed[0].addr, kFileIoWindow + 0x8);
+  ASSERT_EQ(performed[0].bytes.size(), sizeof(value));
+  EXPECT_EQ(std::memcmp(performed[0].bytes.data(), &value, sizeof(value)), 0);
 }
 
 // The choice is made before the host is built and is a standalone host's.
