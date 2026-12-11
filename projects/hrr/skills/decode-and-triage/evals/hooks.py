@@ -4,7 +4,7 @@
 
 """Fixture staging and deterministic checks for the `decode-and-triage` evals.
 
-Prompts and judged expectations live in ``evals.json``. skillscope, the runner
+Prompts and judged expectations live in ``evals.json``. skillgauge, the runner
 the AMD skills catalogue grades with, imports this file and calls ``setup``
 before each behavioral case and ``check`` after it:
 

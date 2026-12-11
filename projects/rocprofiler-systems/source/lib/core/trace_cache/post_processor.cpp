@@ -3,26 +3,33 @@
 
 #include "core/trace_cache/post_processor.hpp"
 
+#include "common/md5sum.hpp"
 #include "core/agent_manager.hpp"
+#include "core/config.hpp"
+#include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
 #include "core/perfetto/engine.hpp"
 #include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/perfetto_processor.hpp"
+#include "core/trace_cache/profiler_hub_policy.hpp"
 #include "core/trace_cache/rocpd_processor.hpp"
 #include "core/trace_cache/sample_processor.hpp"
 #include "core/trace_cache/storage_parser_alias.hpp"
 #include "core/trace_cache/unified_memory_processor.hpp"
 #include "core/trace_cache/wall_clock_processor.hpp"
-#include "core/track_registry.hpp"
 #include "library/runtime.hpp"
 #include "logger/debug.hpp"
 
 #include <fmt/format.h>
+#include <profiler-hub/cpp/storage.hpp>
+#include <profiler-hub/cpp/writer.hpp>
 
+#include <sched.h>
 #include <sys/stat.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -76,27 +83,58 @@ publish_process_metadata(const std::shared_ptr<data::processor_config_t>& config
                                   .command = std::move(process_info.command) });
 }
 
+[[nodiscard]] std::string
+generate_rocpd_output_path(pid_t pid)
+{
+    return get_database_absolute_path("rocpd", std::to_string(pid));
+}
+
+[[nodiscard]] std::unique_ptr<::profiler_hub::writer_t>
+make_rocpd_writer(const std::string& db_output_path, pid_t pid, pid_t ppid)
+{
+    auto const uuid =
+        common::md5sum{ node_info::get_instance().id, pid, ppid }.hexdigest();
+
+    // Remove any existing database file so the writer starts from a clean
+    // in-memory state. This handles multiple rocprofsys_init/finalize cycles
+    // in the same process (e.g. with ROCPROFSYS_USE_PID=OFF) where successive
+    // sessions would otherwise find the file left by the previous session and
+    // fail with "Database already initialized!".
+    if(std::filesystem::exists(db_output_path))
+    {
+        LOG_WARNING("rocpd output file already exists and will be overwritten: {}. "
+                    "Previous profiling data in that file will be lost. "
+                    "Set ROCPROFSYS_USE_PID=ON to give each session a unique path.",
+                    db_output_path);
+        std::filesystem::remove(db_output_path);
+    }
+
+    return std::make_unique<::profiler_hub::writer_t>(
+        std::make_unique<::profiler_hub::storage_t>(db_output_path, uuid));
+}
+
 [[nodiscard]] data::processor_storage_t
-configure_processors(
-    const std::shared_ptr<sample_processor_t>&                          _coordinator,
-    const std::shared_ptr<data::processor_config_t>&                    _config,
-    const data::enabled_formats_t&                                      _formats,
-    std::optional<std::reference_wrapper<core::cached_perfetto_engine>> _engine,
-    std::optional<std::reference_wrapper<track_registry>>               _tracks)
+configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinator,
+                     const std::shared_ptr<data::processor_config_t>& _config,
+                     const data::enabled_formats_t&                   _formats,
+                     bool _cached_perfetto_active)
 {
     data::processor_storage_t storage;
     if(_formats.is_rocpd_enabled())
     {
-        storage.rocpd_processor = std::make_shared<rocpd_processor_t>(
-            _config->_metadata_registry, _config->_agent_manager, _config->_pid,
-            _config->_ppid);
+        auto db_output_path = generate_rocpd_output_path(_config->_pid);
+        auto writer = make_rocpd_writer(db_output_path, _config->_pid, _config->_ppid);
+        storage.rocpd_processor =
+            std::make_shared<rocpd_processor_t<profiler_hub_policy>>(
+                _config->_metadata_registry, _config->_agent_manager,
+                rocpd_output{ .path = std::move(db_output_path), .pid = _config->_pid },
+                std::move(writer));
         _coordinator->add_handler(storage.rocpd_processor);
     }
-    if(_formats.is_perfetto_enabled() && _engine.has_value() && _tracks.has_value())
+    if(_formats.is_perfetto_enabled() && _cached_perfetto_active)
     {
         storage.perfetto_processor = std::make_shared<perfetto_processor_t>(
-            _config->_metadata_registry, _config->_agent_manager, _config->_pid,
-            _config->_ppid, _tracks->get());
+            _config->_metadata_registry, _config->_agent_manager, _config->_pid);
         _coordinator->add_handler(storage.perfetto_processor);
     }
 
@@ -123,12 +161,11 @@ configure_processors(
 }
 
 void
-process_buffered_storage(
-    const std::shared_ptr<data::processor_config_t>& _config,
-    const std::string& _storage_filename, const data::enabled_formats_t& _formats,
-    progress::progress_callback                                         _progress_cb,
-    std::optional<std::reference_wrapper<core::cached_perfetto_engine>> _engine,
-    std::optional<std::reference_wrapper<track_registry>>               _tracks)
+process_buffered_storage(const std::shared_ptr<data::processor_config_t>& _config,
+                         const std::string&             _storage_filename,
+                         const data::enabled_formats_t& _formats,
+                         progress::progress_callback    _progress_cb,
+                         bool                           _cached_perfetto_active)
 {
     LOG_DEBUG("Processing buffered storage: {} for pid={}", _storage_filename,
               _config->_pid);
@@ -139,21 +176,17 @@ process_buffered_storage(
     // storage keeps the concrete processors reachable (the coordinator shares
     // ownership of them as sample_processor_interface).
     [[maybe_unused]] auto const storage =
-        configure_processors(_coordinator, _config, _formats, _engine, _tracks);
+        configure_processors(_coordinator, _config, _formats, _cached_perfetto_active);
     storage_parser_t _parser(_storage_filename);
 
-    // perfetto_processor_t::prepare_for_processing primes two thread_local
-    // values on this parser thread (active track_registry + emitting pid).
-    // Today std::thread instances are not reused across configs, so the TLS
-    // dies with the thread. If a future thread-pool migration reuses worker
-    // threads, this guard ensures the TLS does not carry into the next task.
+    // perfetto_processor_t::prepare_for_processing primes the thread_local
+    // emitting pid on this parser thread. Today std::thread instances are not
+    // reused across configs, so the TLS dies with the thread. If a future
+    // thread-pool migration reuses worker threads, this guard ensures the TLS
+    // does not carry into the next task.
     struct tls_reset_guard
     {
-        ~tls_reset_guard()
-        {
-            set_active_track_registry(nullptr);
-            core::set_emitting_pid(-1);
-        }
+        ~tls_reset_guard() { core::set_emitting_pid(-1); }
     } _tls_guard;
 
     _coordinator->prepare_for_processing();
@@ -177,11 +210,9 @@ post_processor::post_processor(progress::tracker& tracker) noexcept
 {}
 
 void
-post_processor::set_cached_perfetto_context(core::cached_perfetto_engine& engine,
-                                            track_registry&               tracks) noexcept
+post_processor::enable_cached_perfetto() noexcept
 {
-    m_engine = engine;
-    m_tracks = tracks;
+    m_cached_perfetto_active = true;
 }
 
 void
@@ -213,8 +244,8 @@ post_processor::run_sequential(
         auto const _progress_cb = m_tracker.begin(
             fmt::format("Generating trace-cache output for process [{}]", cfg->_pid),
             file_size_or_zero(_filename));
-        process_buffered_storage(cfg, _filename, formats, _progress_cb, m_engine,
-                                 m_tracks);
+        process_buffered_storage(cfg, _filename, formats, _progress_cb,
+                                 m_cached_perfetto_active);
     }
     LOG_DEBUG("Sequential processing completed");
 }
@@ -243,8 +274,8 @@ post_processor::run_multithreaded(
             return std::thread{ [this, cfg, &formats, _progress_cb] {
                 const auto _filename =
                     utility::get_buffered_storage_filename(cfg->_ppid, cfg->_pid);
-                process_buffered_storage(cfg, _filename, formats, _progress_cb, m_engine,
-                                         m_tracks);
+                process_buffered_storage(cfg, _filename, formats, _progress_cb,
+                                         m_cached_perfetto_active);
             } };
         };
 

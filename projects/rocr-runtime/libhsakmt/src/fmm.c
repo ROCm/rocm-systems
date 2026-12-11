@@ -268,7 +268,8 @@ typedef struct {
 	uint32_t alignment_order;
 
 	/* Whether to perform the SVM host unregister. Decided once, while the
-	 * apertures are initialised: hsaKmtGetXNACKModeCtx() first, then
+	 * apertures are initialised: hsaKmtGetXNACKModeCtx() and the GPU
+	 * versions first (off by default if any GPU is gfx12.0), then
 	 * HSA_SVM_HOST_UNREGISTER_DEBUG if the user set it. Forced off when the
 	 * kernel's KFD ioctl version is older than 1.24, the first ABI that
 	 * unmaps an SVM range on NO_ACCESS. When it is on, the NO_ACCESS revoke
@@ -323,9 +324,11 @@ typedef struct svm_api_range svm_api_range_t;
  * The synchronous path gets that from holding svm_api_mutex across both, which
  * a worker cannot do without serializing everything again, so instead the
  * queue is part of the ordering: before a register or a map touches a range,
- * svm_revoke_sync_locked() cancels any queued revoke the new registration
- * fully covers, and waits out anything else that overlaps. A revoke can
- * therefore never land on pages a live registration has since been granted.
+ * svm_revoke_sync_locked() cancels a queued revoke only when the new grant
+ * covers both its range and every GPU it names, and waits out anything else
+ * that overlaps. A revoke can therefore never land on pages a live
+ * registration has since been granted, and can never be dropped for a GPU the
+ * grant leaves without access.
  */
 struct svm_revoke_work {
 	struct svm_revoke_work *next;
@@ -1713,15 +1716,62 @@ static bool svm_range_covers(void *outer_start, uint64_t outer_size,
 }
 
 /*
+ * Return true when a grant of @gpu_ids re-grants every GPU that a queued
+ * revoke of (@revoke_mask, @revoke_all) would take away.
+ *
+ * The mask is rebuilt here rather than shared with
+ * svm_api_range_add_gpus_locked(), which sets gpu_all for any GPU past the
+ * width of the mask so that the revoke over-approximates. Coverage has to err
+ * the other way: a GPU the mask cannot name counts as not granted, and a
+ * revoke that names every GPU is only covered by a grant that does the same.
+ */
+static bool svm_grant_covers_revoke(const struct hsa_kfd_fmm_context *fmm_ctx,
+				    const uint32_t *gpu_ids, uint32_t num_gpu_ids,
+				    uint64_t revoke_mask, bool revoke_all)
+{
+	uint32_t num_gpus = fmm_ctx->all_gpu_id_array_size / sizeof(uint32_t);
+	uint64_t grant_mask = 0;
+	uint32_t i, j;
+
+	if (!gpu_ids || !num_gpu_ids)
+		return false;
+
+	for (i = 0; i < num_gpu_ids; i++) {
+		for (j = 0; j < num_gpus && j < SVM_API_GPU_MASK_BITS; j++) {
+			if (fmm_ctx->all_gpu_id_array[j] != gpu_ids[i])
+				continue;
+			grant_mask |= 1ULL << j;
+			break;
+		}
+	}
+
+	if (revoke_all) {
+		uint64_t all_mask;
+
+		if (num_gpus > SVM_API_GPU_MASK_BITS)
+			return false;
+		all_mask = num_gpus == SVM_API_GPU_MASK_BITS ?
+			   ~0ULL : (1ULL << num_gpus) - 1;
+		return grant_mask == all_mask;
+	}
+
+	return (revoke_mask & ~grant_mask) == 0;
+}
+
+/*
  * Make the deferred queue safe for a registration or a grant of
- * [address, address + size): cancel the queued revokes it fully covers, since
- * the range is live again and the pages would only have been re-granted, and
+ * [address, address + size) to @gpu_ids: cancel a queued revoke only when this
+ * grant both covers its range and re-grants every GPU it would remove, since
+ * then the pages end up exactly where the revoke would have left them, and
  * wait out anything else that overlaps rather than letting it land afterwards.
+ *
+ * A caller that grants nothing passes a NULL @gpu_ids and so cancels nothing.
  *
  * Called with svm_api_mutex held; the wait drops it.
  */
 static void svm_revoke_sync_locked(struct hsa_kfd_fmm_context *fmm_ctx,
-				   void *address, uint64_t size)
+				   void *address, uint64_t size,
+				   const uint32_t *gpu_ids, uint32_t num_gpu_ids)
 {
 	struct svm_revoke_work *prev, *w, *next;
 	bool wait;
@@ -1742,10 +1792,13 @@ static void svm_revoke_sync_locked(struct hsa_kfd_fmm_context *fmm_ctx,
 				w = next;
 				continue;
 			}
-			if (!svm_range_covers(address, size, w->addr, w->size)) {
-				/* Partial overlap: trimming it would be exact
-				 * but this is rare, so let the worker finish
-				 * it first instead.
+			if (!svm_range_covers(address, size, w->addr, w->size) ||
+			    !svm_grant_covers_revoke(fmm_ctx, gpu_ids, num_gpu_ids,
+						     w->gpu_mask, w->gpu_all)) {
+				/* Partial overlap, or a revoke this grant does
+				 * not fully undo. Trimming the range would be
+				 * exact but both are rare, so let the worker
+				 * finish the item first instead.
 				 */
 				wait = true;
 				break;
@@ -1894,11 +1947,14 @@ void hsakmt_kfdcontext_fini_fmm_context(HsaKFDContext *ctx)
 }
 
 /* After fork the worker does not exist in the child, so drop the queue it
- * would have drained instead of trying to join a thread that is gone.
+ * would have drained instead of trying to join a thread that is gone, and
+ * drop the range tracking, which describes the parent's registrations.
  */
 static void svm_revoke_worker_reset(struct hsa_kfd_fmm_context *fmm_ctx)
 {
 	struct svm_revoke_work *w, *next;
+	svm_api_range_t *r;
+	rbtree_node_t *n;
 
 	for (w = fmm_ctx->svm_revoke_head; w; w = next) {
 		next = w->next;
@@ -1911,6 +1967,28 @@ static void svm_revoke_worker_reset(struct hsa_kfd_fmm_context *fmm_ctx)
 	fmm_ctx->svm_revoke_inflight = NULL;
 	fmm_ctx->svm_revoke_running = false;
 	fmm_ctx->svm_revoke_stop = false;
+
+	while (fmm_ctx->svm_api_range_tree.root != &fmm_ctx->svm_api_range_tree.sentinel) {
+		n = rbtree_min(fmm_ctx->svm_api_range_tree.root,
+			       &fmm_ctx->svm_api_range_tree.sentinel);
+		r = rb_entry(n, svm_api_range_t, node);
+		hsakmt_rbtree_delete(&fmm_ctx->svm_api_range_tree, n);
+		free(r);
+	}
+	fmm_ctx->svm_api_max_extent = 0;
+
+	/* fork() copies the mutex in whatever state it had, so the child can
+	 * inherit it locked by a thread that does not exist there, and copies
+	 * the condition variables with the worker still recorded as a waiter.
+	 * The first would deadlock the next caller that takes it; the second
+	 * would hang pthread_cond_destroy() in
+	 * hsakmt_kfdcontext_fini_fmm_context(). Neither object can be repaired,
+	 * so the child starts from fresh ones, as fmm_clear_aperture() already
+	 * does for fmm_mutex.
+	 */
+	pthread_mutex_init(&fmm_ctx->svm_api_mutex, NULL);
+	pthread_cond_init(&fmm_ctx->svm_revoke_queued, NULL);
+	pthread_cond_init(&fmm_ctx->svm_revoke_retired, NULL);
 }
 
 static HSAKMT_STATUS fmm_register_mem_svm_api(HsaKFDContext *ctx,
@@ -1960,7 +2038,11 @@ static HSAKMT_STATUS fmm_register_mem_svm_api(HsaKFDContext *ctx,
 	 */
 	if (fmm_ctx->svm.svm_host_unregister) {
 		pthread_mutex_lock(&fmm_ctx->svm_api_mutex);
-		svm_revoke_sync_locked(fmm_ctx, (void *)aligned_addr, aligned_size);
+		/* Register grants no GPU access of its own, so it can only
+		 * wait a queued revoke out, never cancel it.
+		 */
+		svm_revoke_sync_locked(fmm_ctx, (void *)aligned_addr, aligned_size,
+				       NULL, 0);
 		tracked = svm_api_range_get_locked(fmm_ctx, address, (void *)aligned_addr,
 						   aligned_size, size);
 		pthread_mutex_unlock(&fmm_ctx->svm_api_mutex);
@@ -2753,7 +2835,9 @@ void *hsakmt_fmm_allocate_device(HsaKFDContext *ctx,
 		ioc_flags |= KFD_IOC_ALLOC_MEM_FLAGS_CONTIGUOUS_BEST_EFFORT;
 
 	mem = NULL;
-	if (hsakmt_udmabuf_dev_fd > 0 && aperture == fmm_ctx->svm.dgpu_aperture
+	/* udmabuf mappings are always host RW; skip them when host access is denied */
+	if (hsakmt_udmabuf_dev_fd > 0 && mflags.ui32.HostAccess
+		 && aperture == fmm_ctx->svm.dgpu_aperture
 		 && hsakmt_device_is_apu_by_node_id(ctx, node_id)
 		 && aperture->ops == &mmap_aperture_ops) {
 
@@ -3877,6 +3961,7 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 	uint64_t svm_base = 0, svm_limit = 0;
 	uint32_t svm_alignment = 0, mfma_high_precision_mode = 0;
 	HSAint32 xnack = 1;
+	bool has_gfx120x = false;
 	struct hsa_kfd_fmm_context *fmm_ctx = ctx->fmm_context;
 
 	/* If HSA_DISABLE_CACHE is set to a non-0 value, disable caching */
@@ -3922,10 +4007,27 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 	 * after the query, overrides that. Kernels older than KFD ioctl 1.24
 	 * cannot unmap on NO_ACCESS, so the path stays off there; that is
 	 * silent unless the user set HSA_SVM_HOST_UNREGISTER_DEBUG.
+	 *
+	 * The path also defaults off when any GPU is gfx12.0 (gfx1200,
+	 * gfx1201). There, GPU writes to reused host memory are lost: after
+	 * the NO_ACCESS revoke the GPU still translates to DMA addresses the
+	 * IOMMU has unmapped (DMAR faults, no GPU VM fault), which breaks the
+	 * OpenCL CTS pipes test and many of the image tests. Keep it off there
+	 * until that is fixed in KFD.
 	 */
 	xnack = 1;
 	if (hsaKmtGetXNACKModeCtx(ctx, &xnack) != HSAKMT_STATUS_SUCCESS)
 		xnack = 1;
+
+	for (i = 0; i < NumNodes; i++) {
+		uint32_t gfxv = hsakmt_get_gfxv_by_node_id(ctx, i);
+
+		if (HSA_GET_GFX_VERSION_HEX_MAJOR(gfxv) == 12 &&
+		    HSA_GET_GFX_VERSION_HEX_MINOR(gfxv) == 0) {
+			has_gfx120x = true;
+			break;
+		}
+	}
 
 	svmHostUnregisterStr = getenv("HSA_SVM_HOST_UNREGISTER_DEBUG");
 	if (!kfd_supports_svm_no_access()) {
@@ -3939,11 +4041,11 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 	} else if (svmHostUnregisterStr) {
 		fmm_ctx->svm.svm_host_unregister = !!strcmp(svmHostUnregisterStr, "0");
 	} else {
-		fmm_ctx->svm.svm_host_unregister = !xnack;
+		fmm_ctx->svm.svm_host_unregister = !xnack && !has_gfx120x;
 	}
-	pr_debug("SVM host unregister %s (XNACK %s)\n",
+	pr_debug("SVM host unregister %s (XNACK %s%s)\n",
 		 fmm_ctx->svm.svm_host_unregister ? "on" : "off",
-		 xnack ? "on" : "off");
+		 xnack ? "on" : "off", has_gfx120x ? ", gfx12.0 present" : "");
 
 	mfmaHighPrecisionModeStr = getenv("HSA_HIGH_PRECISION_MODE");
 	mfma_high_precision_mode = (mfmaHighPrecisionModeStr &&
@@ -4687,7 +4789,9 @@ static HSAKMT_STATUS _fmm_map_to_gpu_userptr(HsaKFDContext *ctx,
 			 */
 			pthread_mutex_lock(&fmm_ctx->svm_api_mutex);
 			svm_revoke_sync_locked(fmm_ctx, svm_addr,
-					       PAGE_ALIGN_UP(page_offset + size));
+					       PAGE_ALIGN_UP(page_offset + size),
+					       nodes_to_map,
+					       nodes_array_size / sizeof(uint32_t));
 			ret = fmm_map_mem_svm_api(ctx, svm_addr,
 						  PAGE_ALIGN_UP(page_offset + size),
 						  nodes_to_map,
@@ -5493,8 +5597,10 @@ HSAKMT_STATUS hsakmt_fmm_register_shared_memory(HsaKFDContext *ctx,
 	}
 
 	if (importArgs.mmap_offset) {
+		struct kfd_ioctl_export_dmabuf_args exportArgs = {0};
 		int32_t gpu_mem_id = gpu_mem_find_by_gpu_id(fmm_ctx, importArgs.gpu_id);
 		void *ret;
+		int dmabuf_fd;
 
 		if (gpu_mem_id < 0) {
 			vm_remove_object(aperture, obj);
@@ -5506,9 +5612,40 @@ HSAKMT_STATUS hsakmt_fmm_register_shared_memory(HsaKFDContext *ctx,
 		obj->node_id = fmm_ctx->gpu_mem[gpu_mem_id].node_id;
 		pthread_mutex_unlock(&aperture->fmm_mutex);
 
-		ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
-				true, fmm_ctx->gpu_mem[gpu_mem_id].drm_render_fd,
-				importArgs.mmap_offset);
+		if (hsakmt_kfd_version_info.KernelInterfaceMajorVersion > 1 ||
+		    (hsakmt_kfd_version_info.KernelInterfaceMajorVersion == 1 &&
+		     hsakmt_kfd_version_info.KernelInterfaceMinorVersion >= 12)) {
+			/*
+			 * Map through the dma-buf fd, not the render-node fake offset.
+			 * IPC import of a foreign dma-buf (memfd/udmabuf) creates an
+			 * EXTERNAL SG BO; CPU fault via the render node SIGBUSes.
+			 * EXPORT_DMABUF re-exports the original dma-buf (udmabuf or
+			 * amdgpu). mmap on that fd uses the exporter's vm_ops
+			 * (mmap_udmabuf / drm_gem_dmabuf_mmap).
+			 */
+			exportArgs.handle = importArgs.handle;
+			exportArgs.flags = O_CLOEXEC;
+			r = hsakmt_ioctl(ctx->fd, AMDKFD_IOC_EXPORT_DMABUF,
+					 (void *)&exportArgs);
+			if (r) {
+				pthread_mutex_lock(&aperture->fmm_mutex);
+				vm_remove_object(aperture, obj);
+				aperture_release_area(aperture, reservedMem,
+						(SizeInPages << PAGE_SHIFT));
+				err = HSAKMT_STATUS_ERROR;
+				goto err_free_mem_handle;
+			}
+			dmabuf_fd = exportArgs.dmabuf_fd;
+
+			ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
+					    true, dmabuf_fd, 0);
+			close(dmabuf_fd);
+		} else {
+			ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
+					    true,
+					    fmm_ctx->gpu_mem[gpu_mem_id].drm_render_fd,
+					    importArgs.mmap_offset);
+		}
 
 		if (ret == MAP_FAILED) {
 			pthread_mutex_lock(&aperture->fmm_mutex);
