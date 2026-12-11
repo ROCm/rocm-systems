@@ -48,7 +48,7 @@ from pc_sampling.source_snapshot_analysis import (
 from utils.logger import console_debug, console_error, console_warning
 
 PREFIX = "compute_"
-SCHEMA_VERSION = "2.5.1"
+SCHEMA_VERSION = "2.5.2"
 
 
 Base = declarative_base()
@@ -92,7 +92,9 @@ class MetricDefinition(Base):
         Integer, ForeignKey(f"{PREFIX}workload.workload_id"), nullable=False
     )
     name = Column(String)  # e.g. Wavefronts Num
-    metric_id = Column(String)  # e.g. 4.1.3
+    # Deprecated metric view id such as 4.1.3 that should not be used
+    metric_id = Column(String)
+    metric_library_id = Column(String)  # e.g. l2.hit_rate
     description = Column(Text)  # e.g. Number of wavefronts
     table_name = Column(String)  # e.g. Wavefront
     sub_table_name = Column(String)  # e.g. Wavefront stats
@@ -1150,6 +1152,7 @@ class Database:
                 MetricDefinition.metric_uuid.label("metric_uuid"),
                 MetricDefinition.name.label("metric_name"),
                 MetricDefinition.metric_id,
+                MetricDefinition.metric_library_id,
                 MetricDefinition.description,
                 MetricDefinition.table_name,
                 MetricDefinition.sub_table_name,
@@ -1171,6 +1174,7 @@ class Database:
                 MetricDefinition.metric_uuid.label("metric_uuid"),
                 MetricDefinition.name.label("metric_name"),
                 MetricDefinition.metric_id,
+                MetricDefinition.metric_library_id,
                 MetricDefinition.description,
                 MetricDefinition.table_name,
                 MetricDefinition.sub_table_name,

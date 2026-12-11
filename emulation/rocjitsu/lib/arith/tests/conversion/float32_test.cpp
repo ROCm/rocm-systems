@@ -11,7 +11,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 enum class Conversion32 {
@@ -50,7 +49,7 @@ void check_float32(Call call, Conversion32 operation) {
     input.v[0][Lanes - 1] = 0x01000001;
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t rounding : {uint64_t{0}, RJ_ARITH_FP_ROUND_UP}) {
-        ASSERT_EQ(invoke_conversion(call, cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | rounding,
+        ASSERT_EQ(invoke_conversion(call, cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | rounding,
                                     exec_mask, 0, d, nullptr, a),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(input.v[6][Lanes - 1], rounding ? 0x4b800001U : 0x4b800000U);
@@ -83,7 +82,6 @@ void check_float32(Call call, Conversion32 operation) {
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       /*separately_tested_modifiers=*/0, /*status_free=*/false);
 }
-
 } // namespace
 
 // Check FP32/integer conversion results, modifiers, and aliasing.

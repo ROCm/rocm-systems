@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/plugins/plugin_loader.h"
 #include "rocjitsu/vm/plugins/plugin_sink.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -400,6 +400,7 @@ TEST_F(PluginLoaderTest, RegisterHazardObserverRequiresOrdinaryCheckingOnEachCu)
   vm->soc->for_each_cu([&](rocjitsu::amdgpu::ComputeUnitCore *cu) { units.push_back(cu); });
   ASSERT_EQ(units.size(), 2u);
   const char *observer = R"({"plugins":{"hazards":{}}})";
+  const char *race = R"({"require_all_plugins":true,"plugins":{"race":{}}})";
   using rocjitsu::amdgpu::MemoryWaitDiagnostics;
   ASSERT_EQ(rj_vm_load_plugins(raw, observer, PLUGIN_LOADER_FIXTURE_DIR), ROCJITSU_STATUS_SUCCESS);
   const auto *installed = &vm->soc->plugin_group();
@@ -410,8 +411,18 @@ TEST_F(PluginLoaderTest, RegisterHazardObserverRequiresOrdinaryCheckingOnEachCu)
         replay ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off);
     EXPECT_EQ(rj_vm_load_plugins(raw, observer, PLUGIN_LOADER_FIXTURE_DIR),
               ROCJITSU_STATUS_INVALID_ARGUMENT);
+    testing::internal::CaptureStderr();
+    const auto rejected = rj_vm_load_plugins(raw, race, PLUGIN_LOADER_RACE_DIR);
+    const auto diagnostic = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(rejected, ROCJITSU_STATUS_INVALID_ARGUMENT);
+    EXPECT_NE(diagnostic.find("register-hazard observers require ordinary wait checking"),
+              std::string::npos);
+    EXPECT_EQ(diagnostic.find("No races detected."), std::string::npos);
     EXPECT_EQ(&vm->soc->plugin_group(), installed);
   }
+  units.back()->restore_wait_diagnostics(MemoryWaitDiagnostics::Warn, MemoryWaitDiagnostics::Off);
+  EXPECT_EQ(rj_vm_load_plugins(raw, race, PLUGIN_LOADER_RACE_DIR), ROCJITSU_STATUS_SUCCESS);
+  EXPECT_TRUE(vm->soc->plugin_group().observes_register_hazards());
   EXPECT_EQ(rj_vm_load_plugins(raw, R"({"plugins":{"good":{}}})", PLUGIN_LOADER_FIXTURE_DIR),
             ROCJITSU_STATUS_SUCCESS);
 }

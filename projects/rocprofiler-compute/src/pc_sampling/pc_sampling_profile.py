@@ -10,11 +10,7 @@ from typing import Dict, List, Optional, Tuple, Union, cast
 
 from utils import rocprofv3_avail_interface
 from utils.logger import console_debug, console_error, console_log
-from utils.utils_common import (
-    PC_SAMPLING_BLOCK_IDS,
-    capture_subprocess_output,
-    get_rocprof_cmd,
-)
+from utils.utils_common import capture_subprocess_output, get_rocprof_cmd
 from utils.utils_profile import (
     ProfilerOptions,
     is_live_attach,
@@ -110,8 +106,8 @@ class PCSamplingProfile:
         self._profiler = profiler
 
     def is_requested(self) -> bool:
-        """Return True if a PC sampling block (21 / pc_sampling) was requested."""
-        return any(block in PC_SAMPLING_BLOCK_IDS for block in self._args.filter_blocks)
+        """Return True if --pc-sampling was given."""
+        return bool(getattr(self._args, "pc_sampling", False))
 
     def run(
         self,

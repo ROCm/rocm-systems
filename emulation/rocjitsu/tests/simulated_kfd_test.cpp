@@ -2798,6 +2798,14 @@ TEST_F(SimulatedKfdTest, FixedDoorbellMmapCannotReplaceMonitorAlias) {
   ASSERT_NE(monitor, nullptr);
   EXPECT_TRUE(driver->is_doorbell_range(monitor, doorbell_page_size));
 
+  const std::array replaced{std::pair{reinterpret_cast<uint64_t>(monitor), uint64_t{1}}};
+  errno = 0;
+  driver->run_host_vma_replacement(replaced, [] {
+    ADD_FAILURE() << "bare replacement reached the private monitor";
+    return false;
+  });
+  EXPECT_EQ(errno, EPERM);
+
   errno = 0;
   EXPECT_EQ(driver->mmap(monitor, doorbell_page_size, PROT_READ | PROT_WRITE,
                          MAP_SHARED | MAP_FIXED, doorbell_mmap_offset),

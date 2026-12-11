@@ -15,7 +15,7 @@ struct ncclGinAnvilIpcBufEntry;
 #define NCCL_GIN_ANVIL_SDMA_NET_VERSION 115
 
 /** Must match host plugin and device kernel build; checked on device. */
-#define NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC 0xA6E17112u
+#define NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC 0xA6E17358u
 
 /** Default SDMA threshold (bytes). Transfers of at most this size use inlined IPC flat stores;
  *  larger transfers use direct Anvil SDMA. */
@@ -24,13 +24,19 @@ struct ncclGinAnvilIpcBufEntry;
 /** Default off until SDMA signal VA bind is stable on MI355; opt-in via NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL=1. */
 #define NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL_DEFAULT 0u
 
-/** sdmaDirty is a uint64_t bitmask; one bit per (peer, channel) slot. */
-#define NCCL_GIN_ANVIL_SDMA_DIRTY_BITS 64
+/** Smallest put split across shared SDMA queues; NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES, 0 = never split. */
+#define NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT (4u << 20)
+
+/** sdmaDirty and splitPeers are bitmasks of this many uint64_t words: one bit per (peer, channel)
+ *  slot in sdmaDirty, per peer in splitPeers. Device code touches a word only if the communicator's
+ *  slots reach it. */
+#define NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS 2
+#define NCCL_GIN_ANVIL_SDMA_DIRTY_BITS (64 * NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS)
 
 struct ncclGinAnvilSdmaGPUContext {
   uint32_t layoutMagic;  // NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC
   void** queueHandles;   // [local_pe * numChannels + ch] SdmaQueueDeviceHandle*
-  uint64_t* sdmaDirty;   // GIN-owned dirty bitmask
+  uint64_t* sdmaDirty;   // GIN-owned dirty bitmask, NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS words
   uint64_t* signals;
   uint64_t* counters;
   uint32_t nSignals;
@@ -46,6 +52,12 @@ struct ncclGinAnvilSdmaGPUContext {
   int ipcTableCount;
   uintptr_t* signal_remote_addrs;  // [nRanks] peer signal region bases (GDA signal_raddrs pattern)
   uint32_t ipcSignalPeer;          // 1=shader IPC atomic signalPeer, 0=SDMA ATOMIC packet (default)
+  const int* splitSlots;           // [splitQueueCount] queueHandles index of each distinct queue
+  int splitQueueCount;
+  int splitSegments;               // queues one split put spans; <2 = never split
+  uint32_t splitMinBytes;          // smallest put that is split; 0 = never split
+  uint64_t* splitPeers;            // bit per peer a split put has gone to, NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS words;
+                                   // never cleared, nullptr = never split
 };
 
 struct ncclGinAnvilSdmaMemHandle {

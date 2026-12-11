@@ -8,18 +8,18 @@ compute.dual_issue_valu_util:
     scheduler co-issuing VALU instructions over the total CU cycles.
 compute.f6f4_ops:
   name: F6F4 OPs
-  formula: 512 * SUM(SQ_INSTS_VALU_MFMA_MOPS_F6F4) / SUM($denom)
-  unit: (FLOPs + $normUnit)
+  formula: 512 * AVG(SQ_INSTS_VALU_MFMA_MOPS_F6F4)
+  unit: FLOPs
   description: >-
     The total number of 4-bit and 6-bit floating-point operations executed on MFMA
     units. F6/F4 formats are supported in AMD Instinct MI350 series (gfx950) and later
     only.
-compute.flops_per_norm:
-  formula: SUM($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops + $mfma_f8_flops + $mfma_f6f4_flops) / SUM($denom)
+compute.flops:
+  formula: AVG($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops + $mfma_f8_flops + $mfma_f6f4_flops)
 compute.inst_mix_mfma_f6f4:
   name: MFMA-F6F4 Instructions
-  formula: SUM(SQ_INSTS_VALU_MFMA_F6F4) / SUM($denom)
-  unit: (Instructions + $normUnit)
+  formula: AVG(SQ_INSTS_VALU_MFMA_F6F4)
+  unit: Instructions
   description: >-
     The total number of 4-bit and 6-bit floating point MFMA instructions issued. This is
     supported in AMD Instinct MI350 series (gfx950) and later only.

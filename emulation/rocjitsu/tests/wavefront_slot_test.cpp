@@ -9,12 +9,14 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront_slot.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/amdgpu/wavefront_slot.h"
 
 #include <gtest/gtest.h>
 
@@ -59,6 +61,20 @@ InstructionTiming classify_rdna4(Decoder &decoder, std::array<uint32_t, 4> encod
     return {};
   }
   auto timing = InstructionTiming::classify(std::move(decoded.value()), 0x100, wave_size);
+  EXPECT_TRUE(timing.has_value());
+  return timing ? std::move(*timing) : InstructionTiming{};
+}
+
+/// Decode @p encoding as gfx1250 and classify it for a Wave32 wave whose VGPR
+/// banks before the instruction are @p banks.
+InstructionTiming classify_gfx1250(Decoder &decoder, std::array<uint32_t, 4> encoding,
+                                   const VgprMsbBanks *banks) {
+  auto decoded = decoder.decode(encoding.data());
+  EXPECT_TRUE(decoded.succeeded());
+  if (!decoded.succeeded()) {
+    return {};
+  }
+  auto timing = InstructionTiming::classify(std::move(decoded.value()), 0x100, 32, banks);
   EXPECT_TRUE(timing.has_value());
   return timing ? std::move(*timing) : InstructionTiming{};
 }
@@ -121,6 +137,21 @@ TEST_F(InstructionTimingTest, ClassifiesBlocksAndSerialization) {
   EXPECT_TRUE(wait.serializing());
 }
 
+TEST_F(InstructionTimingTest, CopyRelocatedToOtherCodeSharesTheInstruction) {
+  ASSERT_NE(decoder, nullptr);
+  const InstructionTiming timing = classify({kAddV2V1V0, 0, 0, 0});
+  ASSERT_NE(timing.inst, nullptr);
+  // The same code words at another address: copy the record, rewrite its pc.
+  InstructionTiming copy = timing;
+  copy.pc = 0x200;
+  EXPECT_EQ(copy.inst, timing.inst);
+  EXPECT_EQ(copy.pc, 0x200u);
+  EXPECT_EQ(timing.pc, 0x100u);
+  EXPECT_EQ(copy.block(), ExecutionBlock::VALU);
+  EXPECT_EQ(copy.hazards, timing.hazards);
+  EXPECT_EQ(copy.writes, timing.writes);
+}
+
 TEST_F(InstructionTimingTest, WaveMaskOperandsFollowTheWaveSize) {
   ASSERT_NE(decoder, nullptr);
   // The mask is s4 in Wave32 and s[4:5] in Wave64: a fixed width would add a
@@ -132,6 +163,40 @@ TEST_F(InstructionTimingTest, WaveMaskOperandsFollowTheWaveSize) {
   const auto wave64 = classify({kCndmaskMaskS4[0], kCndmaskMaskS4[1], 0, 0}, 64);
   EXPECT_TRUE(wave64.hazards.contains({RegClass::SGPR, 4, 1}));
   EXPECT_TRUE(wave64.hazards.contains({RegClass::SGPR, 5, 1}));
+}
+
+TEST(InstructionTimingVgprMsbTest, BanksSeparateTheSameEncodedIndex) {
+  std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  // v_wmma_f32_16x16x32_f16 v[0:7], v[8:15], v[16:23], v[0:7] (llvm-mc -mcpu=gfx1250).
+  const std::array<uint32_t, 4> wmma = {0xCC600000u, 0x1C022108u, 0, 0};
+  const auto classify = [&](const VgprMsbBanks *banks) {
+    return classify_gfx1250(*decoder, wmma, banks);
+  };
+  // S_SET_VGPR_MSB order: src0, src1, src2, dst, two bits each.
+  const VgprMsbBanks low = unpack_vgpr_msb_banks(0x00);
+  const VgprMsbBanks high = unpack_vgpr_msb_banks(0x50); // src2 and dst in bank 1
+  VgprMsbBanks unknown_dst = low;
+  unknown_dst[3].reset();
+
+  const auto encoded = classify(nullptr);
+  const auto bank0 = classify(&low);
+  const auto bank1 = classify(&high);
+  const auto unknown = classify(&unknown_dst);
+  EXPECT_TRUE(encoded.writes.contains({RegClass::VGPR, 0, 8}));
+  EXPECT_TRUE(bank0.writes.contains({RegClass::VGPR, 0, 8}));
+  EXPECT_FALSE(bank0.writes.intersects(RegisterRef{RegClass::VGPR, 256, 8}));
+  // Bank 1's accumulator is v[256:263]; srcA and srcB stay in bank 0.
+  EXPECT_TRUE(bank1.writes.contains({RegClass::VGPR, 256, 8}));
+  EXPECT_TRUE(bank1.hazards.contains({RegClass::VGPR, 256, 8}));
+  EXPECT_TRUE(bank1.hazards.contains({RegClass::VGPR, 8, 16}));
+  EXPECT_FALSE(bank1.hazards.intersects(RegisterRef{RegClass::VGPR, 0, 8}));
+  EXPECT_FALSE(bank1.writes.intersects(bank0.writes));
+  // A definition of unknown bank may be any of the four.
+  for (uint16_t bank = 0; bank < 4; ++bank) {
+    EXPECT_TRUE(unknown.writes.contains({RegClass::VGPR, static_cast<uint16_t>(bank * 256), 8}))
+        << bank;
+  }
 }
 
 TEST_F(InstructionTimingTest, CountsMemoryCounterIncrements) {
@@ -215,16 +280,128 @@ TEST(InstructionTimingMetadata, CounterClassificationIgnoresDisplayNames) {
   EXPECT_EQ(message->counters.types[1], WaitCounterType::KMCNT);
 }
 
+ComputeUnitCore::Config cu_config(IsaFamily arch, rj_code_target_id_t target) {
+  ComputeUnitCore::Config config{};
+  config.arch = arch;
+  config.target = target;
+  config.num_wf_slots = 2;
+  config.sgprs_per_wf = 104;
+  config.vgprs_per_wf = 256;
+  config.lds_size_kb = 64;
+  return config;
+}
+
+class StandaloneEngineTest : public ::testing::Test {
+protected:
+  void configure(IsaFamily arch, rj_code_target_id_t target, ArithmeticPolicy arithmetic = {}) {
+    l2.set_backing_memory(&memory);
+    ShaderEngine::Config config{2, cu_config(arch, target), 2};
+    config.compute_unit.arithmetic = arithmetic;
+    engine = ShaderEngine::create("se", config, arch, &memory, &l2);
+    ASSERT_NE(engine, nullptr);
+    entry.kernel_entry_pc = kProgram;
+    entry.grid_wgs_x = entry.grid_size_x = 2;
+    entry.workgroup_size_x = 1;
+    for (uint32_t i = 0; i < 2; ++i) {
+      ASSERT_FALSE(engine->spi().enqueue_wg(0, i, &entry).failed());
+    }
+  }
+
+  bool dispatch() {
+    return engine->spi().try_dispatch(
+        [&](ComputeUnitCore *, Wavefront *wf, const DispatchEntry &entry, uint32_t wg, uint32_t) {
+          wf->set_mode_raw(entry.initial_mode_raw);
+          waves[wg] = wf;
+        });
+  }
+
+  GpuMemory memory{"memory"};
+  L2Cache l2{"l2"};
+  DispatchEntry entry{};
+  std::unique_ptr<ShaderEngine> engine;
+  std::array<Wavefront *, 2> waves{};
+};
+
+TEST_F(StandaloneEngineTest, DispatchModeRoundsFp32AddUp) {
+  entry.initial_mode_raw = 0xf1;
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201,
+                                    {.semantics = ArithmeticSemantics::BitExactBestEffort}));
+  memory.write32(kProgram, 0x060c0300u); // v_add_f32_e32 v6, v0, v1
+  memory.write32(kProgram + 4, kEndpgm);
+  ASSERT_TRUE(dispatch());
+  auto &wave = *waves[0];
+  EXPECT_EQ(wave.mode_raw(), entry.initial_mode_raw);
+  // 1 + 2^-24 is halfway between adjacent FP32 values.
+  wave.debug_write_vgpr(0, 0, 0x3f800000u);
+  wave.debug_write_vgpr(1, 0, 0x33800000u);
+  engine->compute_unit(0)->step();
+  EXPECT_EQ(wave.debug_read_vgpr(6, 0), 0x3f800001u);
+  engine->compute_unit(0)->step();
+  EXPECT_TRUE(wave.is_halted());
+}
+
+TEST_F(StandaloneEngineTest, CuIdsAndScratchSlotsAreDistinct) {
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Cdna3, ROCJITSU_CODE_TARGET_GFX942));
+  ASSERT_TRUE(dispatch());
+  ASSERT_TRUE(dispatch());
+  for (uint32_t i = 0; i < 2; ++i) {
+    constexpr uint16_t cu_id_field = 4 | (8 << 6) | (3 << 11); // HW_ID[11:8]
+    uint32_t id = 0;
+    EXPECT_EQ(read_hwreg_field(*waves[i], cu_id_field, id), HwregAccessResult::Success);
+    EXPECT_EQ(id, i);
+    EXPECT_EQ(waves[i]->scratch_scoreboard_id(), i * 2);
+    waves[i]->halt();
+  }
+}
+
+TEST_F(StandaloneEngineTest, SecondGroupWaitsForEngineScratchSlot) {
+  entry.scratch_wave_limit_per_se = 1;
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Cdna3, ROCJITSU_CODE_TARGET_GFX942));
+  ASSERT_TRUE(dispatch());
+  ASSERT_FALSE(dispatch());
+  waves[0]->halt();
+  ASSERT_TRUE(dispatch());
+  EXPECT_EQ(waves[1]->scratch_scoreboard_id(), 0u);
+  waves[1]->halt();
+}
+
+TEST_F(StandaloneEngineTest, OrderedAppendSharesCounterAcrossCus) {
+  entry.num_user_sgprs = 1;
+  entry.enable_wg_info = true;
+  entry.ordered_append = DispatchEntry::OrderedAppend::PerWorkgroup;
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Rdna2, ROCJITSU_CODE_TARGET_GFX1030));
+  const uint32_t shader[] = {
+      0x93fcff02, 0x000c0006, // s_bfe_u32 m0, s2, {offset=6, width=12}
+      0x7e020281,             // v_mov_b32 v1, 1
+      0xd8fe0300, 0x02000001, // ds_ordered_count v2, v1 release, done, gds
+      0xbf8cc07f,             // s_waitcnt lgkmcnt(0)
+      0xbf810000,             // s_endpgm
+  };
+  memory.load_image(reinterpret_cast<const uint8_t *>(shader), sizeof(shader), kProgram);
+  ASSERT_TRUE(dispatch());
+  ASSERT_TRUE(dispatch());
+  ASSERT_NE(&waves[0]->cu(), &waves[1]->cu());
+  for (uint32_t i = 0; i < 2; ++i) {
+    auto &wave = *waves[i];
+    EXPECT_EQ((wave.debug_read_sgpr(2) >> 6) & 0xfff, i);
+    const auto end = kProgram + sizeof(shader) - 4;
+    for (unsigned step = 0; step < 100 && wave.pc != end && !wave.is_halted(); ++step) {
+      engine->compute_unit(i)->step();
+    }
+    ASSERT_EQ(wave.pc, end);
+    EXPECT_EQ(wave.debug_read_vgpr(2, 0), i);
+    engine->compute_unit(i)->step();
+    EXPECT_TRUE(wave.is_halted());
+  }
+  engine->compute_unit(0)->gws_device().access_gds(
+      IsaFamily::Rdna2, entry.process_id, [](const Lds &gds) { EXPECT_EQ(gds.read32(0), 2u); });
+}
+
 class WavefrontSlotsTest : public ::testing::Test {
 protected:
   void SetUp() override {
     l2.set_backing_memory(&memory);
-    ComputeUnitCore::Config config{};
-    config.arch = rocjitsu::IsaFamily::Rdna4;
-    config.num_wf_slots = 2;
-    config.sgprs_per_wf = 104;
-    config.vgprs_per_wf = 256;
-    config.lds_size_kb = 64;
+    auto config = cu_config(IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201);
     cu = ComputeUnitCore::create("wavefront_slot_cu", config, &memory, &l2);
     ASSERT_NE(cu, nullptr);
     for (size_t i = 0; i < 4; ++i) {
@@ -264,6 +441,16 @@ protected:
   std::unique_ptr<WavefrontSlots> slots;
   std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
 };
+
+TEST_F(WavefrontSlotsTest, ExecutesScalarMoveAndTerminates) {
+  memory.write32(kProgram, kMovS5Seven);
+  auto *wave = dispatch();
+  ASSERT_NE(wave, nullptr);
+  cu->step();
+  EXPECT_EQ(wave->debug_read_sgpr(5), 7u);
+  cu->step();
+  EXPECT_TRUE(wave->is_halted());
+}
 
 TEST_F(WavefrontSlotsTest, LaunchFillsTheReservedSlotInArrivalOrder) {
   ASSERT_EQ(slots->size(), 2u);

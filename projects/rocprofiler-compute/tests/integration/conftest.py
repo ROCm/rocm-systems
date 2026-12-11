@@ -22,16 +22,11 @@ from common import ROOT
 from conftest import ProfileModeImportGuard
 
 from argparser import build_parser
-from config import analysis_configs_dir, rocprof_compute_home
-from rocprof_compute_soc.soc_base import iter_analysis_config_metrics
+from config import rocprof_compute_home
+from rocprof_compute_soc.metric_views.loader import load_views, view_metric_ids
 from tests.integration.common import gpu_soc, inject_mpirun
 from utils.mi_gpu_spec import mi_gpu_specs
-from utils.utils_common import (
-    MEMBW_ANALYSIS_PANEL_ID,
-    PC_SAMPLING_BLOCK_IDS,
-    ROOFLINE_BLOCK_IDS,
-    canonical_config_arch,
-)
+from utils.utils_common import MEMBW_ANALYSIS_PANEL_ID, ROOFLINE_PANEL_ID
 
 # Exit code rocprof-compute uses when the SDK reports the GPU firmware is too old.
 OUTDATED_FIRMWARE_EXIT_CODE = 3
@@ -47,7 +42,7 @@ if not rocprof_compute_script_path.exists():
 rocprof_compute_script_path = str(rocprof_compute_script_path)
 
 # Profile option dests that choose what is profiled; list_* options don't profile.
-# --pc-sampling alone profiles only block 21.
+# --pc-sampling alone profiles PC sampling only.
 BLOCK_SELECTION_DESTS = {"filter_blocks", "set_selected", "bench_only", "pc_sampling"}
 
 
@@ -85,19 +80,12 @@ def block_selection_options() -> FrozenSet[str]:
 @functools.lru_cache(maxsize=None)
 def blocks_without_roofline(gpu_arch: str) -> List[str]:
     """Return the -b values of the blocks a default profile run collects, without
-    roofline. PC sampling is left out too, since selecting it turns it on."""
-    config_dir = analysis_configs_dir / (canonical_config_arch(gpu_arch) or gpu_arch)
-    file_ids = {
-        metric.stem_id
-        for metric in iter_analysis_config_metrics(
-            config_dir, {str(MEMBW_ANALYSIS_PANEL_ID)}
-        )
-    }
-    block_ids = sorted({int(file_id) // 100 for file_id in file_ids})
+    roofline."""
     return [
-        str(block_id)
-        for block_id in block_ids
-        if str(block_id) not in ROOFLINE_BLOCK_IDS + PC_SAMPLING_BLOCK_IDS
+        str(panel_id // 100)
+        for panel_id, view in load_views(gpu_arch).items()
+        if panel_id not in (ROOFLINE_PANEL_ID, MEMBW_ANALYSIS_PANEL_ID)
+        and view_metric_ids({panel_id: view})
     ]
 
 

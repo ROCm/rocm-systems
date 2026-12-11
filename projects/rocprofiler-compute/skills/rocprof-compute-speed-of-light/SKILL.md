@@ -6,7 +6,7 @@ description: Reads the rocprof-compute System Speed-of-Light panel to show how c
 # Read System Speed-of-Light
 
 Speed-of-Light is the first panel to read after profiling. It puts every
-headline metric next to the hardware peak for the current GPU, so one table
+headline metric next to the hardware peak for the current GPU, so one panel
 says whether a kernel is near any limit at all.
 
 Run `rocprof-compute analyze --help` before choosing flags.
@@ -54,6 +54,10 @@ version matches these skills. Activate that environment with
 script, note the full path of its Python before you activate, and run the
 script with that path.
 
+Profile and analyze with the same rocprof-compute version. If the user has a
+workload from another version, profile the application again with this
+version.
+
 ## 1. Get the panel
 
 ```bash
@@ -83,7 +87,8 @@ also runs the roofline benchmarks.
   block's metrics with `rocprof-compute --list-metrics <alias>`. On ROCm 10.2
   and earlier, use `--list-blocks <gfx_arch>` and `--list-metrics <gfx_arch>`.
   Pass `-b` only the block aliases, block ids, or metric ids (for example
-  `2.1.0`) the question needs. Aliases differ by architecture.
+  `lds.util`) the question needs. Aliases differ by architecture. On ROCm 10.3
+  and earlier, metric ids are numeric, such as `2.1.0`.
 - `--set <set_name>` collects a predefined topic in one pass.
   `rocprof-compute profile --list-sets` lists the sets.
 - Add `-k <kernel_name>` when the user names the kernels that matter.
@@ -98,7 +103,8 @@ also runs the roofline benchmarks.
 
 ## 2. Read it
 
-The table has `Metric`, `Avg`, `Unit`, `Peak`, and `Percent of Peak` columns.
+The panel has three tables, each with `Metric`, `Avg`, `Unit`, `Peak`, and `Percent of Peak` columns.
+On ROCm 10.3 and earlier, Speed-of-Light is a single table.
 The peak is already computed for the detected architecture. Compare `Avg`
 against the `Peak` in the same row and never calculate a peak yourself.
 
@@ -140,9 +146,3 @@ rocprof-compute analyze --path ./workloads/<name>/<gpu_model> -k <kernel_id> -b 
 
 Read it when the system-level table shows compute near peak and you need to
 know which pipeline is responsible.
-
-## 5. Normalization
-
-`-n` changes the unit for the entire report, not one metric. Leave it at
-`per_kernel` for Speed-of-Light. The peaks are expressed to match the default,
-and switching units makes the peak comparison harder to read, not easier.

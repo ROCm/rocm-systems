@@ -329,56 +329,26 @@ ruff format .
 
 ### YAML Metric Equation Formatting
 
-Metric equations in YAML config files follow a canonical format. The canonical
-implementation is [`tools/format_yaml.py`](tools/format_yaml.py).
+Metric equations in the metric library files under
+`src/rocprof_compute_soc/metric_library/` must pass
+`tools/format_yaml.py --check`. The
+[metric library README](src/rocprof_compute_soc/metric_library/README.md#formulas)
+describes the form they are written in.
 
-**Scope.** The formatter checks these YAML files under `src/rocprof_compute_soc/`:
-
-- `analysis_configs/gfx*/*.yaml` (panel configs)
-- `metric_library/<arch>/*.yaml`, including `collectables.yaml`
-- `analysis_configs/collectables/<arch>_collectables.yaml` (panel collectables)
-
-It skips template files (`*_template.yaml`) and build artifacts. In the panel configs
-and metric library files, the equations are the values of these keys: `value`, `avg`,
-`min`, `max`, `std dev`, `expr`, `peak`, `formula` and `peak_empirical`. Table headers
-use the same keys for column titles, so the formatter skips them. In the panel
-collectables files, every top-level value is an equation.
-
-**Rules.**
-
-- Operator spacing: each binary operator (`+`, `-`, `*`, `/`) has one space on each
-  side, as in `SUM(x) / SUM(y)`.
-- Constant factoring: a number that multiplies the single argument of an aggregation
-  (`SUM`, `AVG`, `MIN`, `MAX`) moves out of the call, so `SUM(x * 128)` becomes
-  `128 * SUM(x)`. A sum or a quotient inside an aggregation stays as written.
-- Minimal parentheses: the formatter removes parentheses that operator precedence
-  makes redundant, so `(a + b) + c` becomes `a + b + c`. A right operand of the same
-  precedence keeps its parentheses, and so does an operand whose parentheses change
-  the order of evaluation. `a - (b - c)`, `a + (b + c)` and `(a + b) * c` stay as
-  written.
-- Unary minus: a minus sign before an operation keeps its parentheses, so `-(a + b)`
-  does not become `-a + b`.
-- Left as written: the formatter does not parse per-channel templates such as
-  `TCC_HIT[::_1]`. A cell without a value is written `None`.
-
-The formatter reports each equation that it cannot parse, such as one with an
-unknown character, an unmatched parenthesis or a missing operand. The report gives
-the key of the equation and the parser message. The formatter leaves the equation
-unchanged, so fix it by hand.
-
-**Enforcement.** The `yaml-format-fix` pre-commit hook runs
-`tools/format_yaml.py --fix` on staged config files and auto-corrects equations
-in place. Re-stage the modified files and commit again.
+The `yaml-format-fix` pre-commit hook runs `tools/format_yaml.py --fix` on staged
+metric library files and rewrites each equation in place. Re-stage the files and
+commit again. An equation that does not parse is reported with its key, and you fix
+it by hand.
 
 ```bash
 # Report equations that need formatting
-python tools/format_yaml.py --check src/rocprof_compute_soc/analysis_configs/gfx950/*.yaml
+python tools/format_yaml.py --check src/rocprof_compute_soc/metric_library/gfx950/*.yaml
 
 # Show proposed changes
 python tools/format_yaml.py --diff src/rocprof_compute_soc/metric_library/gfx950/*.yaml
 
-# Auto-fix in place
-python tools/format_yaml.py --fix src/rocprof_compute_soc/analysis_configs/collectables/*.yaml
+# Rewrite in place
+python tools/format_yaml.py --fix src/rocprof_compute_soc/metric_library/gfx950/*.yaml
 ```
 
 `tools/test_format_yaml.py` tests the formatter.
@@ -452,11 +422,11 @@ Customers read `docs/how-to/`, `CHANGELOG.md`, and the CLI help.
 
 ## Metrics Management
 
-If your PR modifies **metric configurations** — panel YAMLs under `src/rocprof_compute_soc/analysis_configs/gfx<arch>/*.yaml` or metric descriptions in `tools/per_arch_metric_definitions/gfx<arch>_metrics_description.yaml` — follow the metric management workflow:
+If your PR changes a metric (`src/rocprof_compute_soc/metric_library/<arch>/*.yaml`), what a table shows (`src/rocprof_compute_soc/metric_views/<arch>/*.yaml`), or the text the docs show for a metric (`tools/config_management/metric_descriptions/<arch>.yaml`), follow these steps:
 
-1. Edit the relevant panel YAMLs.
-2. Validate them with `python tools/config_management/master_config_workflow_script.py --validate-only`.
-3. Refresh the hash DB with `python tools/config_management/hash_manager.py --compute-all src/rocprof_compute_soc/analysis_configs` and confirm CI tests pass.
+1. Make the edit.
+2. Run `python3 tools/config_management/sync_metric_config.py`.
+3. Stage the files that the sync changed. The `hash-check` pre-commit hook fails until they are current.
 
 For full details, see the [metric config management README](./tools/config_management/README.md).
 
@@ -464,9 +434,7 @@ A metric whose counters do not fit one profiling pass is split into collectables
 
 ### Metric Library
 
-The metric library in `src/rocprof_compute_soc/metric_library/` defines each metric once per architecture. Until production reads the library, a metric change goes into both the panel YAMLs and the metric library. See the [metric library README](./src/rocprof_compute_soc/metric_library/README.md) for its layout, inheritance and checks, and its [description rules](./src/rocprof_compute_soc/metric_library/README.md#descriptions) before writing a metric description.
-
-`tools/test_metric_library_sync.py` checks that the metric library matches the panel YAMLs.
+The metric library in `src/rocprof_compute_soc/metric_library/` defines each metric once per architecture. See the [metric library README](./src/rocprof_compute_soc/metric_library/README.md) for its layout, inheritance and checks, and its [description rules](./src/rocprof_compute_soc/metric_library/README.md#descriptions) before writing a metric description.
 
 ## Memory Chart Layouts
 
@@ -524,6 +492,23 @@ For detailed vendoring workflow (adding/updating packages), see [`src/vendored/R
 This project uses AI coding assistants (Claude Code, Cursor, GitHub Copilot). All AI-specific guidelines live in [`AGENTS.md`](AGENTS.md), which serves as the single source of truth. Tool-specific adapter files (e.g., `CLAUDE.md`, `.github/copilot-instructions.md`) reference `AGENTS.md` without duplicating content.
 
 To add or update AI guidelines, edit the appropriate file under `.ai/` and add a reference in `AGENTS.md`.
+
+## Workload Compatibility
+
+Analyze supports only workloads that the same ROCm Compute Profiler version
+profiled.
+
+- Don't add fallbacks for workload files from other versions, and don't version
+  the workload format.
+- Don't add CHANGELOG entries, known issues or docs about what fails when
+  analyze reads a workload from another version.
+- The analysis database is the exception, because ROCm Optiq reads it.
+  Rename its tables or columns only with the Optiq owners' agreement.
+
+When you bump `VERSION`, set `version` in each stored test workload
+(`tests/workloads/**/sysinfo.csv`) to the new version. The
+`workload-version-check` pre-commit hook (`tools/validate_workload_versions.py`)
+fails until they match.
 
 ## Profile Mode Dependency Policy
 

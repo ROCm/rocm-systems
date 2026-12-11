@@ -1,15 +1,15 @@
 ---
 name: rocprof-compute-torch-trace
-description: Attributes AMD GPU kernel performance counters back to the PyTorch or Triton operators that launched them, using rocprof-compute ML API tracing. Use when the user asks which PyTorch layer or operator is slow, wants to map GPU kernels to model code, profiles a training or inference script, asks about torch.compile and Inductor kernels, or wants to select user-defined ROCTx regions from a traced Python profile. Not for CUDA tools, Windows, compiled non-Python binaries, or starting and stopping a profile at ROCTx ranges.
+description: Attributes AMD GPU kernel performance counters back to the PyTorch, Triton or JAX operators that launched them, using rocprof-compute ML API tracing. Use when the user asks which PyTorch layer or operator is slow, wants to map GPU kernels to model code, profiles a training or inference script, asks about torch.compile and Inductor kernels, or wants to select user-defined ROCTx regions from a traced Python profile. Not for CUDA tools, Windows, compiled non-Python binaries, or starting and stopping a profile at ROCTx ranges.
 ---
 
-# Map GPU kernels to PyTorch operators
+# Map GPU kernels to ML framework operators
 
 Profiling a PyTorch model with counters alone gives kernel names, which say
 little about the model. Torch tracing annotates the run so each kernel can be
 traced back to the operator that launched it.
 
-Torch and Triton tracing are experimental. Every command needs
+ML API tracing is experimental. Every command needs
 `--experimental`, and option names can change between releases, so run
 `rocprof-compute profile --experimental --help` first.
 
@@ -56,6 +56,10 @@ version matches these skills. Activate that environment with
 script, note the full path of its Python before you activate, and run the
 script with that path.
 
+Profile and analyze with the same rocprof-compute version. If the user has a
+workload from another version, profile the application again with this
+version.
+
 ## 1. Check the requirements
 
 Torch tracing needs PyTorch installed against a matching ROCm. PyTorch 2.13
@@ -94,7 +98,15 @@ rocprof-compute profile --experimental --trace-ml-api triton --name <name> -- py
 `torch.compile` / Inductor fused kernels use PyTorch's static launcher, so they
 do not get `|triton` ranges. Attribute them with `--trace-ml-api torch`.
 
-The two combine as `--trace-ml-api torch triton`. User-defined ROCTx regions
+`--trace-ml-api` also traces other frameworks. See ML API trace in
+[profile mode](../../docs/how-to/profile/mode.rst) for the list. ROCm 10.4 added
+JAX.
+
+Run a JAX or `torch.compile` program once before you profile it, so that its
+compilation cache is warm. See ML API trace in
+[profile mode](../../docs/how-to/profile/mode.rst).
+
+Several frameworks combine, as in `--trace-ml-api torch triton`. User-defined ROCTx regions
 are included with every `--trace-ml-api` run. A bare `--trace-ml-api` traces
 all supported ML frameworks as well.
 
@@ -125,7 +137,8 @@ also runs the roofline benchmarks.
   block's metrics with `rocprof-compute --list-metrics <alias>`. On ROCm 10.2
   and earlier, use `--list-blocks <gfx_arch>` and `--list-metrics <gfx_arch>`.
   Pass `-b` only the block aliases, block ids, or metric ids (for example
-  `2.1.0`) the question needs. Aliases differ by architecture.
+  `lds.util`) the question needs. Aliases differ by architecture. On ROCm 10.3
+  and earlier, metric ids are numeric, such as `2.1.0`.
 - `--set <set_name>` collects a predefined topic in one pass.
   `rocprof-compute profile --list-sets` lists the sets.
 - Add `-k <kernel_name>` when the user names the kernels that matter.
@@ -154,9 +167,11 @@ rocprof-compute analyze \
 This prints the operators as a call tree sorted by GPU duration, with
 `file:line` on each node that recorded a source location, plus kernel
 launch statistics, so it also shows which operators are worth opening.
+Torch and Triton nodes also show the arguments of their calls as `args=(...)`,
+or as an `args variants` block when the calls differ. On ROCm 10.2 and earlier, no
+node shows arguments. On ROCm 10.3, only torch nodes do.
 
 The Triton equivalent is `--list-operators triton`.
-Each Triton node also shows kernel operands (`args=...`).
 
 `--list-operators user` lists each user ROCTx region with everything that
 ran inside it.

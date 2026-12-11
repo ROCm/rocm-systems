@@ -94,13 +94,13 @@ fabric.pcie_wr_bw:
     non-xGMI connected GPU traffic).
 fabric.rd_128b_ea0:
   name: L2-Fabric Read Requests (128B, EA0 Counter)
-  formula: SUM(TCC_EA0_RDREQ_128B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA0_RDREQ_128B_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to read 128B of data from any
     memory location.
 fabric.rd_64b:
-  formula: SUM(TCC_EA0_RDREQ_64B_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_RDREQ_64B_sum)
 fabric.rd_bw:
   formula: SUM(TCC_EA0_RDREQ_32B_sum * 32 + TCC_EA0_RDREQ_64B_sum * 64 + TCC_EA0_RDREQ_128B_sum * 128) / SUM(End_Timestamp - Start_Timestamp)
 fabric.rd_hbm_stall:

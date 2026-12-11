@@ -41,6 +41,7 @@ std::map<ncclComm*, ProxyInitCall> g_proxyInits;
 ncclResult_t g_proxyInitResult = ncclSuccess;
 int g_rasCommInits = 0;
 ncclResult_t g_rasCommInitResult = ncclSuccess;
+int g_rasCommInitFailRank = -1;  // A negative rank applies g_rasCommInitResult to every rank.
 std::vector<rasRankInit> g_rasAdded;
 ncclResult_t g_rasAddRanksResult = ncclSuccess;
 int g_ifCount = 1;
@@ -62,10 +63,10 @@ ncclResult_t ncclProxyInit(struct ncclComm* comm, struct ncclSocket* sock, union
   free(sock);
   return ncclSuccess;
 }
-ncclResult_t ncclRasCommInit(struct ncclComm*, struct rasRankInit*) {
+ncclResult_t ncclRasCommInit(struct ncclComm* comm, struct rasRankInit*) {
   std::lock_guard<std::mutex> lock(g_seamMu);
   g_rasCommInits++;
-  return g_rasCommInitResult;
+  return g_rasCommInitFailRank < 0 || comm->rank == g_rasCommInitFailRank ? g_rasCommInitResult : ncclSuccess;
 }
 // On success the RAS thread owns (and frees) the array.
 ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
@@ -497,6 +498,7 @@ void ResetSeams() {
   g_proxyInitResult = ncclSuccess;
   g_rasCommInits = 0;
   g_rasCommInitResult = ncclSuccess;
+  g_rasCommInitFailRank = -1;
   g_rasAdded.clear();
   g_rasAddRanksResult = ncclSuccess;
   {

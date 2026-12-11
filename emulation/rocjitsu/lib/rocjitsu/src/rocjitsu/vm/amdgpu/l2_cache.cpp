@@ -61,7 +61,7 @@ void L2Cache::SetAdmission::lock_contended() {
   // waiter. After waking, take ownership in kWaiting even if a spinner
   // took and released the lock first. Other parked threads still need
   // notification when this owner leaves.
-  while (state_.exchange(kWaiting, std::memory_order_acquire) != kFree) {
+  while (state_.exchange(kWaiting, std::memory_order_seq_cst) != kFree) {
     state_.wait(kWaiting, std::memory_order_relaxed);
   }
 }
@@ -116,7 +116,7 @@ L2Cache::L2Cache(std::string name, std::shared_ptr<DeviceCacheCoherence> coheren
     : simdojo::Component(std::move(name)), set_readers_(std::make_unique<SetReaders>()),
       coherence_(std::move(coherence)) {
   for (size_t set = 0; set < NUM_SETS; ++set) {
-    set_mutexes_[set].counters = set_readers_->counters(set);
+    cache_.set_mutex(set).counters = set_readers_->counters(set);
   }
   assert(coherence_ && "L2 cache requires a coherence domain");
   req_port_ = add_port(std::make_unique<simdojo::Port>("req", 0, this, simdojo::PortDirection::OUT,
@@ -216,6 +216,7 @@ void L2Cache::discard_all_lines_locked() {
 
 void L2Cache::mark_dirty_bytes(uint64_t line_addr, uint32_t offset, uint32_t size, uint32_t vmid) {
   assert(offset < LINE_SIZE && size != 0 && size <= LINE_SIZE - offset);
+  clean_owner_identity_.store(0, std::memory_order_relaxed);
   std::lock_guard lock(dirty_bytes_mutex_);
   DirtyMask &mask = dirty_bytes_[{vmid, line_addr}];
   for (uint32_t byte = offset; byte < offset + size; ++byte) {
@@ -655,7 +656,7 @@ L2Cache::read_translated_local(const GpuVmAccess &access, uint64_t addr, std::sp
   const CacheStore::Allocation allocated =
       cache_.allocate_clean_victim_with_data(line_address, 0, nullptr, nullptr, identity);
   if (allocated.tag != nullptr) {
-    allocated.tag->cache_identity = identity;
+    set_tag_identity(*allocated.tag, identity);
     allocated.tag->admission_generation = admission.generation;
     allocated.tag->backing_address = selected->backing_address;
     allocated.tag->mapping_attributes = selected->mapping_attributes;
@@ -768,7 +769,7 @@ bool L2Cache::try_fill_peer_cached(uint64_t addr, std::span<const uint8_t> src, 
       return false;
     }
     allocated.tag->admission_generation = admission_generation;
-    allocated.tag->cache_identity = cache_identity;
+    set_tag_identity(*allocated.tag, cache_identity);
     allocated.tag->coherence = simdojo::CoherenceState::EXCLUSIVE;
     CacheStore::clear_valid_bytes(*allocated.tag);
   }
@@ -785,7 +786,7 @@ void L2Cache::discard_rebound_line_locked(uint64_t addr, uint32_t vmid,
                                           CacheStore::Allocation &line) {
   if (line.tag && line.tag->cache_identity != current_cache_identity(vmid)) {
     (void)clear_dirty_bytes(CacheStore::line_address(addr), 0, LINE_SIZE, vmid);
-    CacheStore::invalidate_tag(*line.tag);
+    cache_.invalidate_tag(*line.tag);
     line = {};
   }
 }
@@ -815,6 +816,14 @@ VmAccessOutcome L2Cache::lookup_line_locked(uint64_t addr, uint32_t vmid,
     line = {};
   }
   return VmAccessOutcome::Complete;
+}
+
+void L2Cache::set_tag_identity(simdojo::CacheTag &tag, uint64_t identity) {
+  tag.cache_identity = identity;
+  const auto owner = clean_owner_identity_.load(std::memory_order_relaxed);
+  if (owner != 0 && !cache_tag_matches_completion_access(tag, clean_owner_vmid_, owner)) {
+    clean_owner_identity_.store(0, std::memory_order_relaxed);
+  }
 }
 
 uint64_t L2Cache::current_cache_identity(uint32_t vmid) const {
@@ -1057,8 +1066,9 @@ VmAccessOutcome L2Cache::allocate_line_locked(uint64_t addr, uint32_t vmid,
   uint8_t evicted_data[LINE_SIZE];
   const auto allocated = cache_.allocate_with_data(addr, vmid, &evicted, evicted_data);
   allocated.tag->admission_generation = admission_generation;
-  allocated.tag->cache_identity = borrowed && borrowed->is_current() ? borrowed->cache_identity()
-                                                                     : current_cache_identity(vmid);
+  set_tag_identity(*allocated.tag, borrowed && borrowed->is_current()
+                                       ? borrowed->cache_identity()
+                                       : current_cache_identity(vmid));
 
   if (evicted.valid && evicted.dirty) {
     static constexpr uint32_t SET_INDEX_BITS = std::bit_width(NUM_SETS - 1);
@@ -1081,7 +1091,7 @@ VmAccessOutcome L2Cache::allocate_line_locked(uint64_t addr, uint32_t vmid,
         admitted ? publish_dirty_bytes(evicted_addr, evicted_data, evicted.vmid)
                  : VmAccessOutcome::Complete;
     if (outcome != VmAccessOutcome::Complete) {
-      CacheStore::invalidate_tag(*allocated.tag);
+      cache_.invalidate_tag(*allocated.tag);
       CacheStore::Allocation restored = cache_.allocate_with_data(evicted_addr, evicted.vmid);
       *restored.tag = evicted;
       std::memcpy(restored.data, evicted_data, LINE_SIZE);
@@ -1128,7 +1138,7 @@ VmAccessOutcome L2Cache::fill_line_locked(uint64_t addr, uint32_t vmid,
   if (outcome == VmAccessOutcome::Complete) {
     CacheStore::mark_valid_bytes(*line.tag, 0, LINE_SIZE);
   } else {
-    CacheStore::invalidate_tag(*line.tag);
+    cache_.invalidate_tag(*line.tag);
   }
   return outcome;
 }
@@ -1203,7 +1213,9 @@ L2Cache::read_local_uc_words(uint64_t addr, std::span<uint32_t> dst, uint32_t vm
   while (attempted < dst.size()) {
     const uint32_t i = attempted;
     const uint64_t ea = addr + i * sizeof(uint32_t);
-    if ((i != 0 && mtypes.at(ea) != Mtype::UC) || !grant->covers(ea, sizeof(uint32_t))) {
+    // IPC promotion takes the page-table request writer before L2 maintenance.
+    // Leave any policy refresh to scalar L1 after releasing both L2 locks.
+    if ((i != 0 && mtypes.cached_at(ea) != Mtype::UC) || !grant->covers(ea, sizeof(uint32_t))) {
       break;
     }
     // The grant admits every subspan. Keep the original guarded VM read,
@@ -1710,7 +1722,7 @@ VmAccessOutcome L2Cache::flush_line_locked(uint64_t addr, uint32_t vmid,
       }
     }
   }
-  CacheStore::invalidate_tag(*line.tag);
+  cache_.invalidate_tag(*line.tag);
   return VmAccessOutcome::Complete;
 }
 
@@ -1786,10 +1798,21 @@ VmAccessOutcome L2Cache::flush_for_completion(const GpuVmAccess &access) {
   if (!access.is_current()) {
     return VmAccessOutcome::Revoked;
   }
+  if (gpu_vm_ && clean_owner_vmid_ == vmid &&
+      clean_owner_identity_.load(std::memory_order_relaxed) == cache_identity) {
+    // No dirty bytes or foreign tags can be present. Exclude revocation
+    // across the generation change, without waiting for the VM registry.
+    if (auto current = gpu_vm_->try_acquire_current_namespace(access)) {
+      cache_.invalidate_all();
+      return VmAccessOutcome::Complete;
+    }
+  }
+  bool all_selected = true;
   VmAccessOutcome outcome = VmAccessOutcome::Complete;
   cache_.for_each_valid_line([&](simdojo::CacheTag &tag, uint64_t line_addr, uint8_t *data) {
     if (outcome != VmAccessOutcome::Complete ||
         !cache_tag_matches_completion_access(tag, vmid, cache_identity)) {
+      all_selected = false;
       return;
     }
     if (!access.is_current()) {
@@ -1806,8 +1829,12 @@ VmAccessOutcome L2Cache::flush_for_completion(const GpuVmAccess &access) {
         return;
       }
     }
-    cache_.invalidate(line_addr, tag.vmid, tag.address_space_identity);
+    cache_.invalidate_tag(tag);
   });
+  if (outcome == VmAccessOutcome::Complete && all_selected) {
+    clean_owner_vmid_ = vmid;
+    clean_owner_identity_.store(cache_identity, std::memory_order_relaxed);
+  }
   return outcome == VmAccessOutcome::Complete && !access.is_current() ? VmAccessOutcome::Revoked
                                                                       : outcome;
 }

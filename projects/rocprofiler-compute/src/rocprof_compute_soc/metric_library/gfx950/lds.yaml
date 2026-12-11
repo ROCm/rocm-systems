@@ -2,8 +2,8 @@ lds.ai:
   formula: SUM($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops + $mfma_f8_flops + $mfma_f6f4_flops) / SUM($lds_bytes)
 lds.atomic:
   name: LDS ATOMIC
-  formula: SUM(SQ_INSTS_LDS_ATOMIC) / SUM($denom)
-  unit: (Instructions + $normUnit)
+  formula: AVG(SQ_INSTS_LDS_ATOMIC)
+  unit: Instructions
   description: The total number of LDS atomic instructions.
 lds.atomic_bw:
   name: LDS ATOMIC Bandwidth
@@ -14,24 +14,24 @@ lds.atomic_bw:
     work-items that executed (execution mask) are counted.
 lds.command_fifo_full_rate:
   name: LDS Command FIFO Full Rate
-  formula: SUM(SQ_LDS_CMD_FIFO_FULL) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: AVG(SQ_LDS_CMD_FIFO_FULL)
+  unit: Cycles
   description: >-
     The number of cycles where the LDS command FIFO was full. High values indicate
     backpressure in LDS instruction dispatch, which may stall wavefronts waiting to
     issue LDS operations.
 lds.data_fifo_full_rate:
   name: LDS Data FIFO Full Rate
-  formula: SUM(SQ_LDS_DATA_FIFO_FULL) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: AVG(SQ_LDS_DATA_FIFO_FULL)
+  unit: Cycles
   description: >-
     The number of cycles where the LDS data FIFO was full. High values indicate
     backpressure in LDS data return path, which may stall wavefronts waiting for LDS
     read/atomic results.
 lds.load:
   name: LDS LOAD
-  formula: SUM(SQ_INSTS_LDS_LOAD) / SUM($denom)
-  unit: (Instructions + $normUnit)
+  formula: AVG(SQ_INSTS_LDS_LOAD)
+  unit: Instructions
   description: The total number of LDS load instructions.
 lds.load_bw:
   name: LDS LOAD Bandwidth
@@ -42,8 +42,8 @@ lds.load_bw:
     work-items that executed (execution mask) are counted.
 lds.store:
   name: LDS STORE
-  formula: SUM(SQ_INSTS_LDS_STORE) / SUM($denom)
-  unit: (Instructions + $normUnit)
+  formula: AVG(SQ_INSTS_LDS_STORE)
+  unit: Instructions
   description: The total number of LDS store instructions.
 lds.store_bw:
   name: LDS STORE Bandwidth
