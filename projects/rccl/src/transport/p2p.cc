@@ -1536,8 +1536,10 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
               (void)cudaGetLastError();
               // if cuMem* export fails, retry legacy export
               if (comm->directMode || !ncclParamLegacyCudaRegister()) goto fail;
-              if (cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr) != cudaSuccess) {
+              if (cudaError_t err = cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr); err != cudaSuccess) {
                 (void)cudaGetLastError();
+                INFO(NCCL_REG, "IPC: cudaIpcGetMemHandle of buffer %p failed: %s; leaving it unregistered", userbuff,
+                     cudaGetErrorString(err));
                 goto fail;
               }
               ipcInfo->legacyIpcCap = true;
@@ -1586,8 +1588,10 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
           // legacy export
           if (comm->directMode || !ncclParamLegacyCudaRegister()) goto fail;
           // The export fails in some IPC modes (see rcclCanExportP2pBuffer); leave the buffer unregistered.
-          if (cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr) != cudaSuccess) {
+          if (cudaError_t err = cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr); err != cudaSuccess) {
             (void)cudaGetLastError();
+            INFO(NCCL_REG, "IPC: cudaIpcGetMemHandle of buffer %p failed: %s; leaving it unregistered", userbuff,
+                 cudaGetErrorString(err));
             goto fail;
           }
           ipcInfo->legacyIpcCap = true;

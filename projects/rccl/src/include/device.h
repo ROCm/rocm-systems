@@ -237,7 +237,8 @@ static_assert(NCCL_LL_CLEAN_MASK % NCCL_STEPS == 0, "Invalid NCCL_LL_CLEAN_MASK 
 static_assert((NCCL_GPU_PRODUCER & (NCCL_P2P_WRITE | NCCL_P2P_READ | NCCL_DIRECT_NIC | NCCL_NVLS_MIN_POLL)) == 0,
               "NCCL_GPU_PRODUCER must not share a bit with another conn flag");
 
-// RCCL: gfx950 Simple polls a head/tail step with a sys-scope acquire unless a peer GPU kernel publishes it.
+// RCCL: a step polled by device code needs system scope unless a peer GPU kernel publishes it: gfx950 Simple's head/tail
+// acquire, and LL's send head poll on every arch.
 __host__ __device__ constexpr bool ncclConnStepNeedsSysAcquire(int connFlags) {
   return (connFlags & NCCL_GPU_PRODUCER) == 0;
 }
