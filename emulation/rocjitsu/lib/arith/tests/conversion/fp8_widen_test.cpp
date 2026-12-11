@@ -32,6 +32,7 @@ void check_fp8_widen(Call call) {
   for (int lane = 0; lane < 4; ++lane) {
     input.v[0][lane] = edge[lane];
   }
+  constexpr bool unqualified_clamp = Half && Arch == 1250 && !Packed && !Bf8;
   check_conversion<Lanes, 1, 1, Packed && !Half ? 2 : 1, !Packed>(
       call, input,
       [](uint64_t a, uint32_t, uint32_t, uint32_t old, uint64_t flags, uint32_t mode) {
@@ -46,9 +47,8 @@ void check_fp8_widen(Call call) {
                 (result & 0x7fff) == 0x7c00) {
               --result;
             }
-            // Only BF8 reaches FP16 subnormals; unsigned E5M3 keeps them.
-            if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && !(result & 0x7c00) &&
-                !(Arch == 1250 && (mode & RJ_ARITH_ALU_CLAMP))) {
+            // Of the OCP formats only BF8 reaches FP16 subnormals.
+            if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && !(result & 0x7c00)) {
               result &= 0x8000;
             }
             return result;
@@ -66,13 +66,12 @@ void check_fp8_widen(Call call) {
       },
       conversion_bits,
       (Packed ? RJ_ARITH_ALU_HIGH_A : RJ_ARITH_CVT_BYTE_3) |
-          (Arch == 1250 && !Half ? RJ_ARITH_ALU_CLAMP : 0) |
+          (Arch == 1250 && !unqualified_clamp ? RJ_ARITH_ALU_CLAMP : 0) |
           (Half ? RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_MASK |
-                      RJ_ARITH_ALU_HIGH_D | (Arch == 1250 ? 0 : RJ_ARITH_ALU_CLAMP)
+                      RJ_ARITH_ALU_HIGH_D | (unqualified_clamp ? 0 : RJ_ARITH_ALU_CLAMP)
                 : 0),
       Arch != 1251, Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0,
-      // E5M3 FP16 widening refuses output flushing in strict modes; tested separately below.
-      Arch == 1250 && Half ? RJ_ARITH_ALU_CLAMP : 0);
+      unqualified_clamp ? RJ_ARITH_ALU_CLAMP : 0);
 }
 } // namespace
 
@@ -372,9 +371,9 @@ TEST(ConversionGfx1250Fp8Widen, Mi455xWitnesses) {
   }
 }
 
-// Unsigned E5M3 (CLAMP) widening to FP16 has no capture under FP16 output flushing: strict modes
+// Unsigned E5M3 (CLAMP) widening to FP16 has no hardware capture: strict modes
 // refuse it before touching outputs, while best-effort keeps E5M3 subnormals.
-TEST(ConversionCvtF16Fp8Gfx1250, E5M3OutputFlushRefusedInStrictModes) {
+TEST(ConversionCvtF16Fp8Gfx1250, E5M3RefusedInStrictModes) {
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : {uint64_t(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT),
                                uint64_t(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
@@ -392,14 +391,13 @@ TEST(ConversionCvtF16Fp8Gfx1250, E5M3OutputFlushRefusedInStrictModes) {
         const int status =
             rj_arith_v_cvt_f16_fp8_w64(cpu | semantics | flush, ~0ULL, RJ_ARITH_ALU_CLAMP, &d, &a);
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << flush);
-        if (strict && flush) {
+        if (strict) {
           EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           EXPECT_EQ(result[0], 0xdeadbeefU);
           EXPECT_EQ(
               rj_arith_v_cvt_f16_fp8_w64(cpu | semantics | flush, 0, RJ_ARITH_ALU_CLAMP, &d, &a),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-        } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-          continue;
+
         } else {
           ASSERT_EQ(status, RJ_ARITH_SUCCESS);
           EXPECT_EQ(result[0] & 0xffffU, 0x0080U);

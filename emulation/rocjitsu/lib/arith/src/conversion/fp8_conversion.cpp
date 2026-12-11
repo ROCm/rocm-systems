@@ -40,9 +40,8 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
                                             Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0)) {
     return error;
   }
-  // No capture shows how unsigned E5M3 meets FP16 output flushing; strict modes refuse it.
+  // The CDNA5 format override is documented for FP32 widening only.
   if (Half && policy == Fp8WidenPolicy::Gfx1250 && (mode & RJ_ARITH_ALU_CLAMP) &&
-      (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
       (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
