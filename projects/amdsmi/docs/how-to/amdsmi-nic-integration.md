@@ -793,11 +793,11 @@ amdsmi_status_t amdsmi_get_nic_rdma_port_statistics(
 
 The statistics are the driver's RDMA hardware counters, the same set as
 ``rdma statistic show link DEV/PORT``, and are read on every call.
-``rdma_port_index`` counts RDMA ports from 0 across the NIC's RDMA devices, in the
-order of ``amdsmi_nic_rdma_devices_info_t`` (each device's ports in turn). On an
-AI-NIC with one RDMA device and one port, the only valid index is 0. An index past
-the last RDMA port, or a NIC without an RDMA device, returns
-``AMDSMI_STATUS_NOT_SUPPORTED``.
+``rdma_port_index`` counts RDMA ports from 0 across the RDMA devices that
+``amdsmi_get_nic_rdma_dev_info()`` returns at the time of the call, in its order
+(each device's ports in turn). On an AI-NIC with one RDMA device and one port, the
+only valid index is 0. An index past the last RDMA port, or a NIC without an RDMA
+device, returns ``AMDSMI_STATUS_NOT_SUPPORTED``.
 
 Not supported: ``rdma statistic show mr``, ``rdma statistic mode supported``, and
 setting optional counters with ``rdma statistic set link DEV/PORT optional-counters``.

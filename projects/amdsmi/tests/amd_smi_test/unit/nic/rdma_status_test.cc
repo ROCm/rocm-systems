@@ -409,4 +409,81 @@ TEST_F(NicUnit, RdmaDevInfoKeepsTheProbedMtu) {
   EXPECT_EQ(info->rdma_dev.rdma_dev_info[0].rdma_port_info[0].max_mtu, kProbedMtu);
 }
 
+// Appends an RDMA device named `name`, with no ports yet, as the RDMA getter lists it.
+amdsmi_nic_rdma_dev_info_t& AddRdmaDevice(amdsmi_nic_rdma_devices_info_t& rdma, const char* name) {
+  amdsmi_nic_rdma_dev_info_t& device = rdma.rdma_dev_info[rdma.num_rdma_dev++];
+  std::snprintf(device.rdma_dev, sizeof(device.rdma_dev), "%s", name);
+  return device;
+}
+
+void AddRdmaPort(amdsmi_nic_rdma_dev_info_t& device, const char* netdev, uint8_t port_num,
+                 const char* state, uint16_t max_mtu, uint16_t active_mtu) {
+  amdsmi_nic_rdma_port_info_t& port = device.rdma_port_info[device.num_rdma_ports++];
+  std::snprintf(port.netdev, sizeof(port.netdev), "%s", netdev);
+  std::snprintf(port.state, sizeof(port.state), "%s", state);
+  port.rdma_port = port_num;
+  port.max_mtu = max_mtu;
+  port.active_mtu = active_mtu;
+}
+
+// What ReadLiveRdma() returns as the RDMA info read now. Heap: the struct is over 550 KB.
+amdsmi_nic_rdma_devices_info_t& LiveRdmaInfo() {
+  static const auto info = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+  return *info;
+}
+
+smi_nic_status_t ReadLiveRdma(smi_nic_ctx_t, uint64_t, smi_nic_rdma_devices_info_t* info) {
+  std::memcpy(info, &LiveRdmaInfo(), sizeof(*info));
+  return SMI_NIC_STATUS_SUCCESS;
+}
+
+// Installs ReadLiveRdma() as the RDMA getter and returns its emptied list for the test to fill.
+amdsmi_nic_rdma_devices_info_t& InstallLiveRdma() {
+  static const amd::smi::nic_info_getters_t kLiveRdmaGetters = [] {
+    amd::smi::nic_info_getters_t getters = kStubGetters;
+    getters.rdma = ReadLiveRdma;
+    return getters;
+  }();
+  std::memset(&LiveRdmaInfo(), 0, sizeof(LiveRdmaInfo()));
+  nic_set_info_getters_for_testing(&kLiveRdmaGetters);
+  return LiveRdmaInfo();
+}
+
+// rdma0's port lost its RDMA driver after discovery, so the RDMA list read now holds rdma1 alone.
+// The statistics index counts the ports of that list, as amdsmi_get_nic_rdma_dev_info() returns
+// it: index 0 is rdma1's port, and index 1 is past the end.
+TEST_F(NicUnit, RdmaPortStatisticsCountTheRdmaListReadNow) {
+  auto discovered = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
+  discovered->port.num_ports = 2;
+  std::snprintf(discovered->port.ports[0].netdev, sizeof(discovered->port.ports[0].netdev), "%s",
+                "eth0");
+  std::snprintf(discovered->port.ports[1].netdev, sizeof(discovered->port.ports[1].netdev), "%s",
+                "eth1");
+  AddRdmaPort(AddRdmaDevice(discovered->rdma_dev, "rdma0"), "eth0", 1, "ACTIVE", kUnknownMtu,
+              kUnknownMtu);
+  AddRdmaPort(AddRdmaDevice(discovered->rdma_dev, "rdma1"), "eth1", 1, "ACTIVE", kUnknownMtu,
+              kUnknownMtu);
+  RegisteredNic nic(*discovered);
+  amdsmi_nic_rdma_devices_info_t& live = InstallLiveRdma();
+  AddRdmaPort(AddRdmaDevice(live, "rdma1"), "eth1", 1, "ACTIVE", kUnknownMtu, kUnknownMtu);
+
+  uint32_t num_stats = 0;
+  // Resolved, so the counters are asked of the NIC library, which has no context in this test.
+  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
+            AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 1, &num_stats, nullptr),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+
+  // An RDMA driver unbound from every port leaves no RDMA device, so no index resolves.
+  nic_set_info_getters_for_testing(&kStubGetters);
+  g_status[kRdma] = SMI_NIC_STATUS_DRIVER_NOT_LOADED;
+  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+
+  // A failing RDMA read is the call's status.
+  g_status[kRdma] = SMI_NIC_STATUS_ERROR;
+  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
+            AMDSMI_STATUS_API_FAILED);
+}
+
 }  // namespace

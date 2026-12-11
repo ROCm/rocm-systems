@@ -10540,9 +10540,9 @@ amdsmi_status_t amdsmi_get_nic_rdma_dev_info(amdsmi_processor_handle processor_h
  *  is not supported.
  *
  *  @param[in] processor_handle NIC for which to query
- *  @param[in] rdma_port_index index of the RDMA port to query, counted from 0 across the
- *    NIC's RDMA devices in the order of ::amdsmi_nic_rdma_devices_info_t (each device's
- *    ports in turn)
+ *  @param[in] rdma_port_index index of the RDMA port to query, counted from 0 across the RDMA
+ *    devices ::amdsmi_get_nic_rdma_dev_info() returns at the time of the call, in its order
+ *    (each device's ports in turn)
  *  @param[in,out] num_stats pointer to the number of statistics
  *    - Input: maximum number of statistics that stats array can hold; ignored if stats is NULL
  *    - Output: number of statistics available

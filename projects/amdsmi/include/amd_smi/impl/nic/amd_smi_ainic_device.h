@@ -49,10 +49,6 @@ class AMDSmiAINICDevice : public AMDSmiProcessor {
   // MTU goes through copy_rdma_mtu() or amd_query_nic_info(), which copy under the fill's lock.
   // copy_rdma_mtu() sets the MTU of RDMA info read at call time, matching device name and port.
   void copy_rdma_mtu(amdsmi_nic_rdma_devices_info_t& rdma_dev) const;
-  // For readers that only need which RDMA devices and ports exist, not their MTU.
-  const amdsmi_nic_rdma_devices_info_t& rdma_dev_without_mtu() const {
-    return ai_nic_info_.rdma_dev;
-  }
   uint8_t nic_type() const { return ai_nic_info_.type; }
   uint32_t capability() const { return ai_nic_info_.capability; }
   uint64_t bdf() const { return ai_nic_info_.bus.bdf.as_uint; }
