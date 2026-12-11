@@ -140,10 +140,10 @@ jobs:
           # Windows hip-tests (PAL=1, ROCR=0) set this via matrix; other
           # components leave it empty. See: https://github.com/ROCm/TheRock/issues/3587
           GPU_ENABLE_PAL: ${{ fromJSON(inputs.component).gpu_enable_pal }}
-          INPUTS_AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+          AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
           TEST_SCRIPT: ${{ fromJSON(inputs.component).test_script }}
         run: |
-          if [[ "${INPUTS_AMDGPU_FAMILIES}" == "gfx125X-dcgpu" ]]; then
+          if [[ "${AMDGPU_FAMILIES}" == "gfx125X-dcgpu" ]]; then
             python ./build_tools/memory_monitor.py --phase "Test ${TEST_COMPONENT}" -- \
               bash -c "${TEST_SCRIPT}"
           else
