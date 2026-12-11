@@ -260,15 +260,35 @@ class HarnessSetupFailureTest(ReportCapture):
         artifact_dir.mkdir(exist_ok=True)
         return str(artifact_dir)
 
-    def test_jax_collective(self) -> None:
-        self.run_harness(test_jax_collective, test_jax_collective.REPORT_SUBJECT, [
+    def jax_argv(self) -> list[str]:
+        return [
             "--artifact-dir", self.empty_artifact_dir(),
             "--jax-src", str(self.tmp / "jax-src"),
+            "--jax-version", "0.12.0",
             "--notify-email", "dev@example.com",
             "--notify-webhook", "https://webhook.example",
-        ])
+        ]
+
+    def test_jax_collective(self) -> None:
+        self.run_harness(test_jax_collective, test_jax_collective.REPORT_SUBJECT,
+                         self.jax_argv())
         self.assert_reported("RCCL JAX Collective Test", "Discover RCCL library")
         self.assertIn("librccl.so not found in", self.summary())
+
+    def test_jax_collective_wrong_stack(self) -> None:
+        # PyPI's generic plugin and PJRT in place of the nightly ROCm builds.
+        generic = {"jax": "0.12.0", "jaxlib": "0.12.0",
+                   "jax-rocm10-plugin": "0.12.0", "jax-rocm10-pjrt": "0.12.0"}
+        with mock.patch.object(test_jax_collective, "find_rccl_library",
+                               return_value=self.tmp / "librccl.so"), \
+                mock.patch.object(test_jax_collective, "find_lib_dirs", return_value=[]), \
+                mock.patch.object(test_jax_collective, "set_github_output"), \
+                mock.patch.object(test_jax_collective, "installed_versions",
+                                  return_value=generic):
+            self.run_harness(test_jax_collective, test_jax_collective.REPORT_SUBJECT,
+                             self.jax_argv())
+        self.assert_reported("RCCL JAX Collective Test", "Verify the installed JAX stack")
+        self.assertIn("jax-rocm10-plugin 0.12.0 is not a nightly ROCm build", self.summary())
 
     def test_pytorch_c10d(self) -> None:
         self.run_harness(test_pytorch_c10d, test_pytorch_c10d.REPORT_SUBJECT, [
@@ -329,7 +349,8 @@ class HarnessSetupFailureTest(ReportCapture):
         _, madengine_argv = self.madengine_argv()
         cases = {
             test_jax_collective: (["--artifact-dir", artifact_dir,
-                                   "--jax-src", str(self.tmp / "jax-src")],
+                                   "--jax-src", str(self.tmp / "jax-src"),
+                                   "--jax-version", "0.12.0"],
                                   "Discover RCCL library"),
             test_pytorch_c10d: (["--artifact-dir", artifact_dir,
                                  "--pytorch-src", str(self.tmp / "pytorch-src")],
@@ -384,6 +405,7 @@ class HarnessTestLaunchTest(ReportCapture):
         self.patch_all(
             test_jax_collective,
             ("find_rccl_library", "find_lib_dirs", "set_github_output",
+             "verify_jax_stack",
              "populate_rocm_lib_dir", "setup_ld_library_path", "verify_rccl_override",
              "setup_kpack_device_code", "setup_xla_environment",
              "clone_jax_test_sources", "print_environment_info",
@@ -394,7 +416,7 @@ class HarnessTestLaunchTest(ReportCapture):
 
     def jax_argv(self, results_log: Path) -> list[str]:
         return ["--artifact-dir", str(self.tmp), "--jax-src", str(self.tmp),
-                "--results-log", str(results_log)]
+                "--jax-version", "0.12.0", "--results-log", str(results_log)]
 
     def test_jax_failing_tests_are_left_to_the_harness_report(self) -> None:
         self.patch_jax_setup()

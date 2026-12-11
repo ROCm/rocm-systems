@@ -2420,6 +2420,12 @@ VCmpClassF16Vopc::VCmpClassF16Vopc(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vcc.apply_fieldless_caps(false, false, false);
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(src0.encoding_value(), 7));
+  }
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && vsrc1.is_vgpr()) {
+    vsrc1.set_register_byte_mask(amdgpu::true16_source_byte_mask(vsrc1.encoding_value(), 7));
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CMP_CLASS_F16);
 }
 
@@ -4944,8 +4950,52 @@ DecodeResult decodeVCmpxTU64Vopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 VCmpxClassF16Vopc::VCmpxClassF16Vopc(const MachineInst *inst)
-    : VopcExecSrc0Vsrc1SdstExecOperands(std::in_place_index<0>, "v_cmpx_class_f16_e32", inst,
-                                        InstructionExecutionId::VCmpxClassF16Vopc) {
+    : Vopc("v_cmpx_class_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           selected_exec_fn(InstructionExecutionId::VCmpxClassF16Vopc)),
+      exec(64, OperandType::OPR_EXEC, 126),
+      src0(16, OperandType::OPR_SRC,
+           static_cast<unsigned short>(reinterpret_cast<const OpEncoding *>(inst)->src0), true),
+      vsrc1(16, OperandType::OPR_VGPR,
+            static_cast<unsigned short>(reinterpret_cast<const OpEncoding *>(inst)->vsrc1), true),
+      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126) {
+  dst_operands_[0] = &exec;
+  src_operands_[0] = &src0;
+  src_operands_[1] = &vsrc1;
+  dst_operands_[1] = &sdst_exec;
+  num_src_ = 2;
+  num_dst_ = 2;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const VopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const VopcVopDpp8MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, static_cast<unsigned short>(dp8->vsrc0), true);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const VopcVopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, static_cast<unsigned short>(dp->vsrc0), true);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
+  exec.apply_fieldless_caps(false, false, false);
+  sdst_exec.apply_fieldless_caps(false, false, false);
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(src0.encoding_value(), 7));
+  }
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && vsrc1.is_vgpr()) {
+    vsrc1.set_register_byte_mask(amdgpu::true16_source_byte_mask(vsrc1.encoding_value(), 7));
+  }
+  flags_ |= WRITES_EXEC;
   set_amdgpu_operation(amdgpu::Operation::V_CMPX_CLASS_F16);
 }
 

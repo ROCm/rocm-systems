@@ -218,6 +218,7 @@ int rj_arith_v_cvt_nearest_i32_f32_w32(uint64_t flags, uint32_t exec_mask,
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
+  flags = rocjitsu::arith::without_fp_status(flags);
   return convert<rocjitsu::arith::Conversion32::Nearest, true>(flags, exec_mask, instruction_flags,
                                                                d, a);
 }
@@ -229,6 +230,7 @@ int rj_arith_v_cvt_floor_i32_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
+  flags = rocjitsu::arith::without_fp_status(flags);
   return convert<rocjitsu::arith::Conversion32::Floor, true>(flags, exec_mask, instruction_flags, d,
                                                              a);
 }
@@ -298,6 +300,7 @@ int rj_arith_v_cvt_nearest_i32_f32_w64(uint64_t flags, uint64_t exec_mask,
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
+  flags = rocjitsu::arith::without_fp_status(flags);
   return convert_wave64<rocjitsu::arith::Conversion32::Nearest, true>(flags, exec_mask,
                                                                       instruction_flags, d, a);
 }
@@ -309,6 +312,7 @@ int rj_arith_v_cvt_floor_i32_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
+  flags = rocjitsu::arith::without_fp_status(flags);
   return convert_wave64<rocjitsu::arith::Conversion32::Floor, true>(flags, exec_mask,
                                                                     instruction_flags, d, a);
 }
@@ -605,25 +609,29 @@ int rj_arith_v_cvt_u32_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_cvt_floor_i32_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a) {
-  return rj_arith_v_cvt_floor_i32_f32_w32(flags, exec_mask, instruction_flags, d, a);
+  return convert<rocjitsu::arith::Conversion32::Floor, true>(flags, exec_mask, instruction_flags, d,
+                                                             a);
 }
 
 int rj_arith_v_cvt_floor_i32_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a) {
-  return rj_arith_v_cvt_floor_i32_f32_w64(flags, exec_mask, instruction_flags, d, a);
+  return convert_wave64<rocjitsu::arith::Conversion32::Floor, true>(flags, exec_mask,
+                                                                    instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_nearest_i32_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a) {
-  return rj_arith_v_cvt_nearest_i32_f32_w32(flags, exec_mask, instruction_flags, d, a);
+  return convert<rocjitsu::arith::Conversion32::Nearest, true>(flags, exec_mask, instruction_flags,
+                                                               d, a);
 }
 
 int rj_arith_v_cvt_nearest_i32_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a) {
-  return rj_arith_v_cvt_nearest_i32_f32_w64(flags, exec_mask, instruction_flags, d, a);
+  return convert_wave64<rocjitsu::arith::Conversion32::Nearest, true>(flags, exec_mask,
+                                                                      instruction_flags, d, a);
 }
 
 // gfx950 shares the gfx942 numeric model; empirically exact on MI350X.
@@ -699,107 +707,71 @@ int rj_arith_v_cvt_nearest_i32_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
   return rj_arith_v_cvt_nearest_i32_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a);
 }
 
-// Older CDNA and RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact stays unsupported.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 numeric model.
 int rj_arith_v_cvt_f32_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
   return rj_arith_v_cvt_f32_i32_w32(flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_f32_i32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
   return rj_arith_v_cvt_f32_i32_w64(flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_f32_u32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
   return rj_arith_v_cvt_f32_u32_w32(flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_f32_u32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
   return rj_arith_v_cvt_f32_u32_w64(flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_i32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
   return rj_arith_v_cvt_i32_f32_w32(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_cvt_i32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
   return rj_arith_v_cvt_i32_f32_w64(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_cvt_u32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
   return rj_arith_v_cvt_u32_f32_w32(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_cvt_u32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
   return rj_arith_v_cvt_u32_f32_w64(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_cvt_floor_i32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
   return rj_arith_v_cvt_floor_i32_f32_w32(flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_floor_i32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
   return rj_arith_v_cvt_floor_i32_f32_w64(flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_nearest_i32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
   return rj_arith_v_cvt_nearest_i32_f32_w32(flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_nearest_i32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
   return rj_arith_v_cvt_nearest_i32_f32_w64(flags, exec_mask, instruction_flags, d, a);
 }

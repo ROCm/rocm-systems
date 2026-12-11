@@ -262,6 +262,26 @@ def test_dpp_suppressed_compare_policy(profile, expected):
 
 
 @pytest.mark.parametrize(
+    ('profile', 'expected'),
+    [
+        # MI210, MI300A and MI350X clear row/bank-masked DPP carry-out bits.
+        (CdnaProfile(), True),
+        (Cdna1Profile(), False),
+        (Cdna2Profile(), True),
+        (Cdna4Profile(), True),
+        (Rdna1Profile(), False),
+        (Rdna2Profile(), False),
+        (Rdna3Profile(), True),
+        (Rdna3_5Profile(), True),
+        (Rdna4Profile(), True),
+        (Cdna5Profile(), True),
+    ],
+)
+def test_dpp_carry_mask_policy(profile, expected):
+    assert profile.dpp_masks_carry is expected
+
+
+@pytest.mark.parametrize(
     ('profile', 'src0_size_bits', 'expected'),
     [
         (CdnaProfile(), 32, DppOpcodeRule.ALLOW),
@@ -1700,3 +1720,23 @@ def test_unsplit_operand_retains_write_errors_and_checks_delegates(
 )
 def test_packed_u16_multiply_clamp(profile, clamp):
     assert profile.packed_mul_lo_u16_clamp is clamp
+
+
+@pytest.mark.parametrize(
+    ('profile', 'clamp'),
+    [
+        (Cdna1Profile(), False),
+        (Cdna2Profile(), True),
+        (CdnaProfile(), True),
+        (Cdna4Profile(), True),
+        (Cdna5Profile(), False),
+        (Rdna1Profile(), False),
+        (Rdna2Profile(), False),
+        (Rdna3Profile(), False),
+        (Rdna3_5Profile(), False),
+        (Rdna4Profile(), False),
+    ],
+)
+def test_legacy_integer_mad_clamp(profile, clamp):
+    # MI210, MI300A and MI350X saturate clamped V_MAD_LEGACY_{I16,U16}.
+    assert profile.legacy_integer_mad_clamp is clamp
