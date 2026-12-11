@@ -2519,7 +2519,21 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
     const bool lds = completion == MemoryCompletionClass::LDS;
     const bool unordered = completion == MemoryCompletionClass::UNORDERED;
     const bool vmem = completion == MemoryCompletionClass::VMEM;
-    const bool load = (inst.flags() & SIMPLE_MEMORY_RESULT) && (lds || unordered || vmem);
+    // SRAM ECC makes a packed D16 buffer load write full DWORDs. For a
+    // built-in, single-FIFO load with one ordinary VGPR result, the usual
+    // conditional lane and allocation checks suffice.
+    constexpr auto packed = D16_MEMORY_DATA | DIRECT_REGISTER_ACCESSES | CONDITIONAL_MEMORY_LANES;
+    constexpr auto excluded = SIMPLE_MEMORY_RESULT | MEMORY_TO_LDS | CONDITIONAL_LAST_VGPR_DEF;
+    const bool ecc_buffer_load = (inst.flags() & (packed | excluded)) == packed && sram_ecc() &&
+                                 vmem && inst.has_builtin_operands(config_.arch) &&
+                                 info->exec_masked && !info->counts_with_empty_exec &&
+                                 obligation.wait_counter_type() == WaitCounterType::LOADCNT &&
+                                 inst.amdgpu_memory_kind() == MemoryKind::Load &&
+                                 inst.amdgpu_memory_addressing() == MemoryAddressing::Buffer &&
+                                 inst.num_dst_operands() == 1 &&
+                                 inst.dst_operand(0)->decoded_whole_vgpr();
+    const bool load =
+        ((inst.flags() & SIMPLE_MEMORY_RESULT) && (lds || unordered || vmem)) || ecc_buffer_load;
     // A fixed-domain store with only a memory destination advances one FIFO.
     // GDS source locks, FLAT and additional DMA counters need full classification.
     const bool store = inst.amdgpu_memory_kind() == MemoryKind::Store &&
@@ -2562,7 +2576,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
           return;
         }
       }
-      if (store && wf.instruction_execution_failed()) [[unlikely]] {
+      if ((store || ecc_buffer_load) && wf.instruction_execution_failed()) [[unlikely]] {
         return;
       }
       // Legacy VM stores share the load FIFO. Split VM stores have a dedicated

@@ -19,7 +19,8 @@ std::unique_ptr<rocjitsu::Decoder> create_target_decoder(const IsaTargetBinding 
   }
   const IsaExecutionBackend *backend =
       gpu_target.capabilities.execution_implemented ? &execution_backend() : nullptr;
-  return make_isa_decoder<Isa>(backend, gpu_target.capabilities.instruction_features);
+  return make_isa_decoder<Isa, IsaFamily::Cdna5>(backend,
+                                                 gpu_target.capabilities.instruction_features);
 }
 
 } // namespace rocjitsu::cdna5
