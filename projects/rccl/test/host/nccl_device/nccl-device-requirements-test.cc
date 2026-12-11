@@ -281,9 +281,7 @@ TEST(NcclDeviceRequirementsMicrotest, LsaBarrierCreateRequirement_BufferSizeForm
 // ncclGinBarrierCreateRequirement (src/nccl_device/gin_barrier.cc)
 
 // comm is unused, so nullptr works. Sets ginSignalCount but no buffer, unlike the LSA/CFT barriers.
-// Since NCCL 2.32.4 device code strides each GIN barrier by ncclGinBarrierSlots(), which never
-// drops below 2, so a 1-rank team must reserve 2 signals per barrier, not 1, or barrier i>0
-// overruns the next requirement's signals. Multi-rank teams keep one slot per rank.
+// A 1-rank team still reserves 2 signals per barrier: device code strides by ncclGinBarrierSlots(), which is >= 2.
 TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_NullCommAndSignalCountFormula) {
   struct Case {
     const char* name;
