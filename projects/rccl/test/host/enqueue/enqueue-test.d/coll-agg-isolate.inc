@@ -4,24 +4,7 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// The aggIsolate and CTAPolicy that a collective task carries once taskAppend has resolved its CTAPolicy and
-// collTaskAppend has queued it.
-//
-// scheduleCollTasksToPlan does not merge a task whose aggIsolate is set, so that flag decides whether
-// grouped collectives share a kernel. These tests read it off the queued task. They do not run a group,
-// the scheduler, or a profiler.
-//
-// A plain call, and a Config call whose CTAPolicy is unset (a NULL config, an untouched
-// NCCL_COLLCONFIG_INITIALIZER, or only userProfilerTag), aggregate under whatever CTAPolicy the
-// communicator has. Only a per-call value that resolves to something other than the comm policy isolates,
-// as do minCTAs, maxCTAs, nvlsCTAs, and an algorithm selection.
-//
-// As in NCCL, taskAppend resolves info->collConfig.CTAPolicy in place (env, then per-call, then comm)
-// before collTaskAppend runs, and collTaskAppend compares the resolved value with the comm policy. A plain
-// call reaches taskAppend with the same "no config" ncclInfo that a NULL config produces, which is what
-// ncclInfo's default collConfig provides. These tests run that sequence: resolve, then collTaskAppend.
-//
-// Tests marked "control" pass without that resolution. They show that a real isolation request still isolates.
+// collTaskAppend: the aggIsolate and CTAPolicy it queues for a plain call and for each Config-API call.
 
 namespace {
 
