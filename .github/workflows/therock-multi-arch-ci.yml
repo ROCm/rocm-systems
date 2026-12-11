@@ -19,10 +19,16 @@
 # TEMPORARY: MI455 (gfx125X) bringup configuration
 # TODO(geomin12): Remove this block once MI455 is fully enabled in therock-ci-config
 #
-# The gfx125x_family_overrides JSON configures MI455-specific test settings:
-# - test-runs-on: Custom runner label for MI455 hardware
-# - test_labels_for_family: Limit tests to hip-tests, rocrtst (sanity always runs)
-# - Container options with ulimit for RCCL compatibility
+# gfx125X builds on every PR. Whether it also *tests* is decided per run by the
+# "Decide whether gfx125X tests run" step in the configure job, which emits the
+# family_overrides JSON that setup passes to TheRock:
+# - test-runs-on: the MI455 runner label
+# - tests_on_trigger: ["presubmit"], overriding the amdgpu_family_matrix default
+#   of ["nightly"] that would otherwise blank test-runs-on on a pull_request
+# - test_labels_for_family: limit tests to hip-tests, rocrtst (sanity always runs)
+# - fetch-gfx-targets: ["gfx1250"]
+# MI455 supply is very limited, so that step withholds the override (emitting
+# "{}") unless the diff touches a project those tests cover.
 # =============================================================================
 
 name: TheRock Multi-Arch CI
@@ -117,6 +123,9 @@ jobs:
       build_stages: ${{ steps.build_stages.outputs.build_stages }}
       # "none" when every changed project is Linux-only, else empty (use default).
       windows_amdgpu_families: ${{ steps.build_stages.outputs.windows_amdgpu_families }}
+      # TEMPORARY (MI455 bringup): the family_overrides JSON for setup, carrying
+      # the MI455 runner only when this PR can actually exercise it. "{}" otherwise.
+      family_overrides: ${{ steps.gfx125x.outputs.family_overrides }}
     steps:
       # Checked out to external-repo-config/ because that is where TheRock's
       # load_skip_ci_patterns_for_external_repo() and repos-config reader expect
@@ -165,6 +174,63 @@ jobs:
             --pr-number "${{ github.event.pull_request.number }}" \
             --therock-path "_therock"
 
+      # TEMPORARY: MI455 (gfx125X) bringup.
+      # MI455 supply is very limited, so the override that points gfx125X tests
+      # at it is emitted only for PRs those tests can actually speak to -- the
+      # projects behind test:hip-tests and test:rocrtst.
+      #
+      # Emitting "{}" does not disable the family, it just leaves gfx125X on its
+      # amdgpu_family_matrix defaults, where tests_on_trigger is ["nightly"].
+      # gfx125X still builds on every PR; it only stops testing. That is exactly
+      # the behaviour before this gate, so the gate can only add test coverage.
+      #
+      # An empty changed_projects means the diff could not be narrowed and the
+      # run covers every project, these included, so the override applies. This
+      # matches how build_stages treats the same empty value.
+      # TODO(geomin12): Remove alongside the rest of the MI455 bringup block.
+      - name: Decide whether gfx125X tests run
+        id: gfx125x
+        env:
+          CHANGED_PROJECTS: ${{ steps.build_stages.outputs.changed_projects }}
+          # Space-separated subtree prefixes, as repos-config.json spells them.
+          # Keep in sync with test_labels_for_family below: these are the
+          # projects test:hip-tests and test:rocrtst actually exercise. The HIP
+          # runtime is clr (hipamd) plus hipother, not just projects/hip, and
+          # hip-tests is the test code itself.
+          MI455_PROJECTS: >-
+            projects/clr
+            projects/hip
+            projects/hip-tests
+            projects/hipother
+            projects/rocr-runtime
+        run: |
+          set -euo pipefail
+          enabled=false
+          if [[ -z "$CHANGED_PROJECTS" ]]; then
+            enabled=true
+            echo "Project scope not narrowed (every project runs) -> gfx125X tests enabled"
+          else
+            IFS=',' read -ra changed <<< "$CHANGED_PROJECTS"
+            for project in "${changed[@]}"; do
+              for candidate in $MI455_PROJECTS; do
+                if [[ "$project" == "$candidate" ]]; then
+                  enabled=true
+                  echo "$project is covered by the MI455 tests -> gfx125X tests enabled"
+                fi
+              done
+            done
+          fi
+
+          if [[ "$enabled" == "false" ]]; then
+            echo "None of [$MI455_PROJECTS] in [$CHANGED_PROJECTS] -> gfx125X builds only"
+            echo 'family_overrides={}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # tests_on_trigger overrides the matrix default of ["nightly"], which
+          # is what otherwise blanks test-runs-on on a pull_request (presubmit).
+          echo 'family_overrides={"gfx125x":{"linux":{"test-runs-on":"linux-mi455-gpu-rocm","tests_on_trigger":["presubmit"],"test_labels_for_family":["test:hip-tests","test:rocrtst"],"fetch-gfx-targets":["gfx1250"]}}}' >> "$GITHUB_OUTPUT"
+
   setup:
     needs: configure
     uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@c7e0fada2a4b95f06b5a17f6b0f418e9168af53d # 2026-12-08
@@ -201,10 +267,12 @@ jobs:
       # setup derive it from the external_repo diff below, landing on the same
       # answer.
       changed_projects: ${{ needs.configure.outputs.changed_projects }}
-      # TEMPORARY: MI455 bringup - pass family_overrides to configure test runner and limited tests
+      # TEMPORARY: MI455 bringup - the configure job above decides whether this
+      # run gets the gfx125X override (MI455 runner + the tests it can run) or
+      # an empty "{}", based on whether the diff touches a project those tests
+      # cover. The nightly (therock-multi-arch-ci-nightly.yml) keeps its own
+      # override pinned to "" on purpose and is unaffected by this gate.
       # TODO(geomin12): Remove family_overrides once MI455 is in therock-ci-config
-      # NOTE: test-runs-on points at the MI455 runner again. The nightly
-      # (therock-multi-arch-ci-nightly.yml) is still pinned to "" on purpose.
       external_repo: >-
         {
           "repository": "${{ github.repository }}",
@@ -214,15 +282,7 @@ jobs:
           "pr_number": ${{ github.event.pull_request.number || 'null' }},
           "event_name": "${{ github.event_name }}",
           "skip_ci_config": ".github/skip-ci-config.toml",
-          "family_overrides": {
-            "gfx125x": {
-              "linux": {
-                "test-runs-on": "linux-mi455-gpu-rocm",
-                "test_labels_for_family": ["test:hip-tests", "test:rocrtst"],
-                "fetch-gfx-targets": ["gfx1250"]
-              }
-            }
-          }
+          "family_overrides": ${{ needs.configure.outputs.family_overrides || '{}' }}
         }
 
   linux_build_and_test:
