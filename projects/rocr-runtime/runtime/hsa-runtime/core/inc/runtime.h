@@ -1206,7 +1206,7 @@ class Runtime {
   bool ipc_dmabuf_supported_;
   int IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, unsigned int numNodes,
                       HSAuint32* nodes, void** importAddress, HSAuint64* importSize,
-                      bool isdmabufSysmem, uint32_t shared_handle);
+                      bool isdmabufSysmem, uint32_t shared_handle, uint32_t token_word);
 
   /// @brief Release the buffer objects of an IPC import: the exporting device's handle and one
   /// per peer device.

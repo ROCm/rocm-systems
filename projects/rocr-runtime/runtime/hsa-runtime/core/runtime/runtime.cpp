@@ -1518,13 +1518,17 @@ hsa_status_t Runtime::SetPtrInfoData(const void* ptr, void* userptr) {
 }
 
 #define IPC_SOCK_SERVER_DMABUF_FD_HANDLE_LENGTH 64
-// Magic stamped into hsa_amd_ipc_memory_t handle[5] (unused by the DMA-BUF
-// export layout and always zeroed by older runtimes via the memset in
-// IPCCreate) to identify handles whose handle[2] carries the IPC socket
-// server connection token rather than the legacy exporter pid. Checked in
-// IPCAttach so a handle from a mismatched runtime is rejected immediately
-// instead of timing out while connecting to a socket name that cannot exist.
-#define IPC_DMABUF_HANDLE_TOKEN_MAGIC 0x78687361u  // "xhsa"
+#define IPC_SOCK_SERVER_NAME_LENGTH 32
+// hsa_amd_ipc_memory_t handle[5] is unused by the DMA-BUF export layout and
+// always zeroed by older runtimes via the memset in IPCCreate. New exporters
+// publish the IPC socket server connection token there, tagged with this
+// marker bit (tokens are 20 bits on Linux - kernel autobind names - and
+// below 2^31 for Windows pids, so the tag cannot collide with a token).
+// handle[2] keeps its legacy meaning (exporter pid). Importers connect by
+// token when the marker is present and fall back to the legacy pid-derived
+// "xhsa<pid>" socket name otherwise, preserving old-exporter -> new-importer
+// interoperability.
+#define IPC_HANDLE_TOKEN_MARKER 0x80000000u
 #define IPC_SOCK_SERVER_CONN_CLOSE_HANDLE UINT64_MAX
 void Runtime::AsyncIPCSockServerConnLoop(void*) {
   auto& ipc_sock_server_fd_ = runtime_singleton_->ipc_sock_server_fd_;
@@ -1623,17 +1627,15 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
   uint32_t dmaBufFdHandleHi = (reinterpret_cast<uint64_t>(ptr) >> 32);
   handle->handle[0] = dmaBufFdHandleLo;
   handle->handle[1] = dmaBufFdHandleHi;
-  // handle[2] (the IPC socket server connection token) is stamped under
-  // ipc_sock_server_lock_ after the server is known to exist; see below.
+  handle->handle[2] = os::GetProcessId();  // legacy socket server name handle
 
   Agent* agent = Agent::Convert(info.agentOwner);
   handle->handle[3] = agent->device_type() == Agent::kAmdCpuDevice;
   // System sub allocations are not supported for now.
   if (handle->handle[3] && useFrag) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   handle->handle[4] = agent->node_id();
-  // Mark this handle as carrying a connection token in handle[2]; older
-  // runtimes leave this word zero. See IPC_DMABUF_HANDLE_TOKEN_MAGIC.
-  handle->handle[5] = IPC_DMABUF_HANDLE_TOKEN_MAGIC;
+  // handle[5] (the marker-tagged connection token) is stamped under
+  // ipc_sock_server_lock_ after the server is known to exist; see below.
   if (useFrag) handle->handle[6] |= 0x80000000 | fragOffset;
 
   // Work around to defer export on import call to minimize FD creation.
@@ -1706,8 +1708,9 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
     if (old_thread) {
       lock.unlock();
       // Wake up the server thread blocked in accept() by sending close signal
-      IPCClientImport(ipc_sock_server_token_, IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr,
-                      nullptr, nullptr, false, 0);
+      IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr,
+                      nullptr, nullptr, false, 0,
+                      IPC_HANDLE_TOKEN_MARKER | ipc_sock_server_token_);
       os::WaitForThread(old_thread);
       os::CloseThread(old_thread);
       lock.lock();
@@ -1740,10 +1743,14 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
       }
     }
   }
-  // Publish the live server's connection token so importers can connect.
-  // Read under ipc_sock_server_lock_: the token changes whenever the server
-  // is torn down and recreated.
-  handle->handle[2] = ipc_sock_server_token_;
+  // Publish the live server's connection token (tagged with the marker bit)
+  // so new importers can connect by token; handle[2] already carries the
+  // legacy pid-derived name for older importers. Read under
+  // ipc_sock_server_lock_: the token changes whenever the server is torn
+  // down and recreated. Tokens are 20 bits on Linux; a theoretical Windows
+  // pid >= 2^31 falls back to the legacy name, which is identical there.
+  if (ipc_sock_server_token_ < IPC_HANDLE_TOKEN_MARKER)
+    handle->handle[5] = IPC_HANDLE_TOKEN_MARKER | ipc_sock_server_token_;
   ipc_sock_server_conns_[reinterpret_cast<uint64_t>(ptr)] = len;
 
   // TODO: fragment block discard for better memory performance causes memory violations
@@ -1766,12 +1773,22 @@ void Runtime::ReleaseImportHandles(HsaMemoryObjectHandle owner,
 
 int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, unsigned int numNodes,
                              HSAuint32* nodes, void** importAddress, HSAuint64* importSize,
-                             bool isDmabufSysmem, uint32_t shared_handle) {
+                             bool isDmabufSysmem, uint32_t shared_handle, uint32_t token_word) {
   std::chrono::milliseconds timeout(10000);
   std::chrono::milliseconds retryInterval(1);
-  // conn_handle carries the exporter's server connection token (from
-  // hsa_amd_ipc_memory_t handle[2]); the OS layer maps it to the name.
-  os::IPCSocket socket_fd = os::ConnectToIPCServerByToken(conn_handle, timeout, retryInterval);
+  os::IPCSocket socket_fd;
+  if (token_word & IPC_HANDLE_TOKEN_MARKER) {
+    // New exporter: handle[5] carries the marker-tagged server connection
+    // token; the OS layer maps it to the name.
+    socket_fd = os::ConnectToIPCServerByToken(token_word & ~IPC_HANDLE_TOKEN_MARKER, timeout,
+                                              retryInterval);
+  } else {
+    // Legacy exporter (handle[5] zeroed): connect to the pid-derived
+    // abstract socket name, exactly as pre-token runtimes do.
+    char socketName[IPC_SOCK_SERVER_NAME_LENGTH];
+    snprintf(socketName, IPC_SOCK_SERVER_NAME_LENGTH, "xhsa%i", conn_handle);
+    socket_fd = os::ConnectToIPCServer(socketName, timeout, retryInterval);
+  }
   assert(socket_fd != os::INVALID_SOCKET_VALUE && "Connection to export DMA buffer not made!");
   if (socket_fd == os::INVALID_SOCKET_VALUE) return -1;
 
@@ -1936,7 +1953,7 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
   auto importMemory = [&](unsigned int numNodes, HSAuint32* nodes, bool isSysMem) {
     int ret = ipc_dmabuf_supported_
         ? IPCClientImport(importHandle.handle[2], dmaBufFDHandle, numNodes, nodes, &importAddress,
-                          &importSize, isSysMem, importHandle.handle[7])
+                          &importSize, isSysMem, importHandle.handle[7], importHandle.handle[5])
         : HSAKMT_CALL(hsaKmtRegisterSharedHandle(
               reinterpret_cast<const HsaSharedMemoryHandle*>(&importHandle), &importAddress,
               &importSize));
@@ -1982,11 +1999,6 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
   }
 
   if (ipc_dmabuf_supported_) {
-    // Reject handles from a runtime using a different handle[2] scheme
-    // (e.g. the legacy pid-named socket) before attempting to connect;
-    // such a connect could never succeed and would only time out.
-    if (importHandle.handle[5] != IPC_DMABUF_HANDLE_TOKEN_MAGIC)
-      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     uint64_t dmaBufFDHandleLo = importHandle.handle[0];
     uint64_t dmaBufFDHandleHi = importHandle.handle[1];
     dmaBufFDHandle = (dmaBufFDHandleHi << 32) | dmaBufFDHandleLo;
@@ -2979,8 +2991,8 @@ void Runtime::Unload() {
   }
 
   if (thread_to_close) {
-    IPCClientImport(token_to_signal, IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr, nullptr,
-                    nullptr, false, 0);
+    IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr, nullptr,
+                    nullptr, false, 0, IPC_HANDLE_TOKEN_MARKER | token_to_signal);
     os::WaitForThread(thread_to_close);
     os::CloseThread(thread_to_close);
   }
