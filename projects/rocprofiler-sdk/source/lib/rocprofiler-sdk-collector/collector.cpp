@@ -28,6 +28,7 @@
 #include <rocprofiler-sdk-collector/collector.h>
 
 #include "lib/common/logging.hpp"
+#include "lib/rocprofiler-sdk-collector/buffers.hpp"
 #include "lib/rocprofiler-sdk-collector/daemon.hpp"
 #include "lib/rocprofiler-sdk-collector/launch.hpp"
 #include "lib/rocprofiler-sdk-collector/session.hpp"
@@ -58,11 +59,6 @@ namespace fs = std::filesystem;
 constexpr auto min_config_size = offsetof(rocprofiler_collector_config_t, reserved_padding);
 
 const auto default_providers = std::vector<std::string>{"rocm_hip", "rocm_hsa"};
-
-// LTTng's per-process defaults (4 sub-buffers of a page per CPU) discard events of busy
-// threads; these are its per-user defaults, which recorded the rocBLAS tests without loss.
-constexpr uint64_t default_subbuffer_size = 512 * 1024;
-constexpr uint64_t default_num_subbuffers = 4;
 
 // Lossless: how long a thread waits for buffer space before an event is discarded. Long
 // enough for the consumer daemon to empty a sub-buffer under load; short enough that a
@@ -187,6 +183,28 @@ rocprofiler_collector_create(const rocprofiler_collector_config_t* config,
        config->buffer_policy != ROCPROFILER_COLLECTOR_BUFFER_POLICY_DISCARD)
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_ARGUMENT;
 
+    // Buffer sizes: from the budget and the free shared memory, unless given; a process whose
+    // buffers do not fit in /dev/shm would not be traced at all, so that is an error here.
+    auto buffers = collector::buffer_plan{};
+    {
+        auto request           = collector::buffer_request{};
+        request.subbuffer_size = config->subbuffer_size;
+        request.num_subbuffers = config->num_subbuffers;
+        request.possible_cpus  = collector::get_possible_cpus();
+        request.shm_available  = collector::get_shm_available("/dev/shm");
+        auto reason            = std::string{};
+        if(!collector::plan_buffers(request, &buffers, &reason))
+        {
+            ROCP_ERROR << "[rocprofiler-sdk-collector] " << reason;
+            return ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY;
+        }
+        ROCP_INFO << "[rocprofiler-sdk-collector] trace buffers: " << buffers.num_subbuffers
+                  << " x " << (buffers.subbuffer_size / 1024) << " KiB per CPU, "
+                  << request.possible_cpus
+                  << " possible CPUs: " << (buffers.bytes_per_process / (1024 * 1024))
+                  << " MiB of /dev/shm per traced process";
+    }
+
     auto lock = std::unique_lock{collector::get_mutex()};
     if(collector::get_active()) return ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_STATE;
 
@@ -210,11 +228,9 @@ rocprofiler_collector_create(const rocprofiler_collector_config_t* config,
     auto session_config = collector::trace_session_config{};
     session_config.name = "rocprofiler-collector-" + std::to_string(::getpid()) + "-" +
                           std::to_string(++collector::get_next_id());
-    session_config.trace_path = state->trace_path;
-    session_config.subbuffer_size =
-        (config->subbuffer_size > 0) ? config->subbuffer_size : collector::default_subbuffer_size;
-    session_config.num_subbuffers =
-        (config->num_subbuffers > 0) ? config->num_subbuffers : collector::default_num_subbuffers;
+    session_config.trace_path     = state->trace_path;
+    session_config.subbuffer_size = buffers.subbuffer_size;
+    session_config.num_subbuffers = buffers.num_subbuffers;
     if(config->buffer_policy == ROCPROFILER_COLLECTOR_BUFFER_POLICY_LOSSLESS)
     {
         auto timeout = (config->blocking_timeout_us > 0) ? config->blocking_timeout_us
@@ -360,6 +376,7 @@ rocprofiler_collector_get_status_name(rocprofiler_collector_status_t status)
         ROCPROFILER_COLLECTOR_STATUS_NAME_CASE(ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION)
         ROCPROFILER_COLLECTOR_STATUS_NAME_CASE(ROCPROFILER_COLLECTOR_STATUS_ERROR_OUTPUT_DIRECTORY)
         ROCPROFILER_COLLECTOR_STATUS_NAME_CASE(ROCPROFILER_COLLECTOR_STATUS_ERROR_LAUNCH)
+        ROCPROFILER_COLLECTOR_STATUS_NAME_CASE(ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY)
         case ROCPROFILER_COLLECTOR_STATUS_LAST: break;
     }
 #undef ROCPROFILER_COLLECTOR_STATUS_NAME_CASE
@@ -385,6 +402,8 @@ rocprofiler_collector_get_status_string(rocprofiler_collector_status_t status)
         case ROCPROFILER_COLLECTOR_STATUS_ERROR_OUTPUT_DIRECTORY:
             return "Output directory cannot be created, or is not empty";
         case ROCPROFILER_COLLECTOR_STATUS_ERROR_LAUNCH: return "Target could not be started";
+        case ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY:
+            return "Not enough shared memory (/dev/shm) for the trace buffers";
         case ROCPROFILER_COLLECTOR_STATUS_LAST: break;
     }
     return nullptr;

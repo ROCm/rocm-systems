@@ -250,6 +250,20 @@ TEST(collector, create_reports_missing_lttng_tools)
               ROCPROFILER_COLLECTOR_STATUS_ERROR_LTTNG_NOT_FOUND);
 }
 
+TEST(collector, create_reports_buffers_too_large_for_dev_shm)
+{
+    // 1 TiB sub-buffers cannot fit in /dev/shm: a process with these buffers would not be
+    // traced, so create fails before starting anything.
+    auto dir              = scratch_dir{};
+    auto output           = (dir.path / "out").string();
+    auto config           = make_config(output.c_str(), test_providers);
+    config.subbuffer_size = 1ULL << 40;
+    auto collector        = rocprofiler_collector_t{};
+    EXPECT_EQ(rocprofiler_collector_create(&config, &collector),
+              ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY);
+    EXPECT_FALSE(std::filesystem::exists(output));
+}
+
 TEST(collector, unknown_handle_is_rejected)
 {
     auto unknown = rocprofiler_collector_t{12345};

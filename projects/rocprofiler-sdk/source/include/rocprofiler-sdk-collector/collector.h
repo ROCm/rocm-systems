@@ -90,8 +90,9 @@ rocprofiler_collector_get_version(uint32_t* major,
 
 /**
  * @brief Create a collector: prepare the output directory, start a private session daemon
- * and create a capture session with one user-space channel (per-process buffers, discard
- * mode) recording the configured providers' events with the vpid and vtid contexts.
+ * and create a capture session with one user-space channel (per-process buffers, sized to
+ * fit /dev/shm unless given; lossless unless config->buffer_policy says otherwise) recording
+ * the configured providers' events with the vpid and vtid contexts.
  * Tracing is not started.
  *
  * @param [in] config The configuration; see ::rocprofiler_collector_config_t
@@ -103,6 +104,9 @@ rocprofiler_collector_get_version(uint32_t* major,
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_STATE: another collector exists
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_OUTPUT_DIRECTORY: not creatable, or not empty
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_LTTNG_NOT_FOUND: no lttng-sessiond found
+ *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY: the trace buffers of one traced
+ *     process do not fit in the free space of /dev/shm, where the consumer daemon allocates
+ *     them (a process whose buffers do not fit would not be traced)
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION_DAEMON: the daemon did not start
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION: creating the session failed
  */
