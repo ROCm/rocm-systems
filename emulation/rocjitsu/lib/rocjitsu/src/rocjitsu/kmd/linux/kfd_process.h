@@ -408,6 +408,7 @@ public:
   /// Bounds of an isolated grant with uniform routing and permissions.
   GpuGrantDecision gpu_access_grant_bounds(uint32_t gpu_id, uint64_t address, size_t size,
                                            std::pair<uint64_t, uint64_t> &bounds) const {
+    bounds = {};
     return gpu_access_grant_impl(gpu_id, address, size, nullptr, false, &bounds);
   }
 
@@ -447,11 +448,13 @@ private:
     // SVM NO_ACCESS also applies to ordinary host pages, which have no KFD
     // allocation or retired-range entry in the grant index.
     const uint64_t last_byte = address + size - 1;
-    const auto first_denial =
-        std::lower_bound(grants->svm_denials.begin(), grants->svm_denials.end(),
-                         std::pair{gpu_id, address}, [](const auto &range, const auto &key) {
-                           return std::pair{range.gpu_id, range.gpu_va} < key;
-                         });
+    const auto at_or_after = [&](const auto &ranges) {
+      return std::lower_bound(ranges.begin(), ranges.end(), std::pair{gpu_id, address},
+                              [](const auto &range, const auto &key) {
+                                return std::pair{range.gpu_id, range.gpu_va} < key;
+                              });
+    };
+    const auto first_denial = at_or_after(grants->svm_denials);
     const auto overlaps = [&](const auto &range) {
       return range.gpu_id == gpu_id && range.gpu_va <= last_byte &&
              range.gpu_va + range.size > address;
@@ -562,11 +565,44 @@ private:
       return decision;
     }
     if (bounds && !matched && grants->svm_denials.empty()) {
-      // Queue rings and code can be outside allocated BOs. The gap between
-      // neighboring ranges has one local policy until the next publication.
+      // Queue rings and code can be outside allocated BOs.
       const size_t index = static_cast<size_t>(first - grants->max_end_prefix.begin());
       *bounds = {index ? grants->max_end_prefix[index - 1] : 0,
                  index == grants->ranges.size() ? UINT64_MAX : grants->ranges[index].gpu_va};
+    }
+    if (cacheable && decision.domain == GpuGrantDomain::Unknown &&
+        !grants->svm_cache_ranges.empty()) {
+      // Host registrations can lack a BO or reclaim a retired USERPTR.
+      const auto &ranges = grants->svm_cache_ranges;
+      const auto next = at_or_after(ranges);
+      const auto prev = next == ranges.begin() ? ranges.end() : std::prev(next);
+      const auto first_hit = prev != ranges.end() && overlaps(*prev) ? prev : next;
+      const bool touches = first_hit != ranges.end() && overlaps(*first_hit);
+      if (touches) {
+        // Only a single restored ACCESS span can supply a cache tag. A
+        // reclaimed USERPTR already has its own per-GPU grant generation.
+        cacheable = first_hit->mode == SvmAccessMode::Access && first_hit->gpu_va <= address &&
+                    last_byte < first_hit->gpu_va + first_hit->size;
+        if (!matched) {
+          generation = first_hit->generation;
+        }
+      }
+      if (bounds && bounds->first < bounds->second) {
+        // A cached grant must not cross a bypass or generation boundary.
+        if (!cacheable) {
+          *bounds = {};
+        } else if (touches) {
+          bounds->first = std::max(bounds->first, first_hit->gpu_va);
+          bounds->second = std::min(bounds->second, first_hit->gpu_va + first_hit->size);
+        } else {
+          if (next != ranges.end() && next->gpu_id == gpu_id) {
+            bounds->second = std::min(bounds->second, next->gpu_va);
+          }
+          if (prev != ranges.end() && prev->gpu_id == gpu_id) {
+            bounds->first = std::max(bounds->first, prev->gpu_va + prev->size);
+          }
+        }
+      }
     }
     // Queue rings and driver-owned mappings can live outside allocations_.
     // A span crossing grants is valid architecturally, but cannot use one
@@ -582,7 +618,7 @@ private:
   }
 
 public:
-  /// @brief Allocate an identity for the next GPU MAP or driver-created range.
+  /// @brief Allocate an identity for the next GPU memory admission.
   /// @pre The caller holds alloc_mutex_.
   uint64_t next_gpu_admission_generation_locked() {
     if (++gpu_admission_generation_ == 0) {
@@ -721,6 +757,7 @@ public:
     const uint64_t end = gpu_va + size;
     std::vector<GpuSvmAccessRange> access;
     access.reserve(svm_access_ranges_.size() + 3);
+    uint64_t cursor = gpu_va;
     for (const auto &range : svm_access_ranges_) {
       const uint64_t old_end = range.gpu_va + range.size;
       if (range.gpu_id != gpu_id || old_end <= gpu_va || end <= range.gpu_va) {
@@ -728,13 +765,29 @@ public:
         continue;
       }
       if (range.gpu_va < gpu_va) {
-        access.push_back({gpu_id, range.gpu_va, gpu_va - range.gpu_va, range.mode});
+        access.push_back(
+            {gpu_id, range.gpu_va, gpu_va - range.gpu_va, range.mode, range.generation});
+      }
+      if (mode == SvmAccessMode::Access) {
+        // A host update during bypass can leave the old line resident if the
+        // GPU never touched it. Renew only the bytes returning to cached access.
+        const uint64_t begin = std::max(gpu_va, range.gpu_va);
+        const uint64_t limit = std::min(end, old_end);
+        if (cursor < begin) {
+          access.push_back({gpu_id, cursor, begin - cursor, mode});
+        }
+        const uint64_t generation =
+            range.mode == mode ? range.generation : next_gpu_admission_generation_locked();
+        access.push_back({gpu_id, begin, limit - begin, mode, generation});
+        cursor = limit;
       }
       if (end < old_end) {
-        access.push_back({gpu_id, end, old_end - end, range.mode});
+        access.push_back({gpu_id, end, old_end - end, range.mode, range.generation});
       }
     }
-    access.push_back({gpu_id, gpu_va, size, mode});
+    if (cursor < end) {
+      access.push_back({gpu_id, cursor, end - cursor, mode});
+    }
     std::sort(access.begin(), access.end(), [](const auto &left, const auto &right) {
       return std::pair{left.gpu_id, left.gpu_va} < std::pair{right.gpu_id, right.gpu_va};
     });
@@ -743,6 +796,7 @@ public:
     for (const auto &range : access) {
       if (!merged_access.empty() && merged_access.back().gpu_id == range.gpu_id &&
           merged_access.back().mode == range.mode &&
+          merged_access.back().generation == range.generation &&
           merged_access.back().gpu_va + merged_access.back().size == range.gpu_va) {
         merged_access.back().size += range.size;
       } else {
@@ -872,10 +926,11 @@ public:
       }
       changed = true;
       if (range.gpu_va < gpu_va) {
-        remaining.push_back({range.gpu_id, range.gpu_va, gpu_va - range.gpu_va, range.mode});
+        remaining.push_back(
+            {range.gpu_id, range.gpu_va, gpu_va - range.gpu_va, range.mode, range.generation});
       }
       if (end < old_end) {
-        remaining.push_back({range.gpu_id, end, old_end - end, range.mode});
+        remaining.push_back({range.gpu_id, end, old_end - end, range.mode, range.generation});
       }
     }
     if (changed) {
@@ -1060,6 +1115,11 @@ private:
   build_gpu_grant_index_locked(std::span<const GpuGrantRange> retired_ranges) const {
     auto next = std::make_shared<GpuGrantIndex>();
     next->svm_denials = svm_denied_ranges_;
+    for (const auto &range : svm_access_ranges_) {
+      if (range.mode == SvmAccessMode::AccessInPlace || range.generation != 0) {
+        next->svm_cache_ranges.push_back(range);
+      }
+    }
     next->ranges.reserve(allocations_.size() + retired_ranges.size());
     for (const auto &[handle, allocation] : allocations_) {
       (void)handle;
@@ -1793,11 +1853,13 @@ public:
     uint64_t gpu_va = 0;
     uint64_t size = 0;
     SvmAccessMode mode = SvmAccessMode::Access;
+    uint64_t generation = 0;
   };
   struct GpuGrantIndex {
     std::vector<GpuGrantRange> ranges;
     // Disjoint within each GPU, sorted by (gpu_id, gpu_va).
     std::vector<GpuSvmDeniedRange> svm_denials;
+    std::vector<GpuSvmAccessRange> svm_cache_ranges;
     GpuAliasSnapshot aliases;
     GpuAliasSnapshot local_aliases;
     // Monotonic end of all ranges through each sorted position. It locates an
@@ -1818,8 +1880,7 @@ public:
   uint64_t host_view_generation_ = 0;
   std::vector<GpuGrantRange> retired_gpu_ranges_;
   std::vector<GpuSvmDeniedRange> svm_denied_ranges_;
-  // Explicit SVM access modes, disjoint within each GPU. Unlike the grant
-  // index, this also retains ACCESS versus ACCESS_IN_PLACE for GET_ATTR.
+  // All explicit modes for GET_ATTR, including ordinary ACCESS registrations.
   std::vector<GpuSvmAccessRange> svm_access_ranges_;
   struct RetiredIdentityView {
     uint64_t gpu_va;
