@@ -10,10 +10,14 @@
 
 namespace {
 
-// The task taskAppend queued, reduced to what these tests read.
+// What taskAppend queued, reduced to what these tests read. aggIsolate and CTAPolicy come from the one task on
+// the collective sorter. A Broadcast that took the batched-broadcast path queues no such task: it counts in
+// nTasksBcast instead.
 struct AggResult {
   bool aggIsolate;
   int CTAPolicy;
+  int nTasksColl;
+  int nTasksBcast;
 };
 
 // What ncclParseCollConfig hands taskAppend. This binary fakes that function, so this helper reproduces
@@ -29,31 +33,43 @@ ncclCollConfig_t ParsedCollConfig(const ncclCollConfig_t* user) {
   return parsed;
 }
 
-// Append one AllReduce through taskAppend on a communicator whose CTAPolicy is commPolicy, and return what it
+// Append one collective through taskAppend on a communicator whose CTAPolicy is commPolicy, and return what it
 // queued. A plain call keeps the default info.collConfig. A Config call overwrites it with the result of
 // ParsedCollConfig. A null config argument here is the plain call, which is not the same as a NULL config
 // handed to the Config API, although both must end up with the same config.
-AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* nullptr: plain call */) {
+AggResult AppendColl(ncclFunc_t func, int commPolicy, const ncclCollConfig_t* config /* nullptr: plain call */) {
   CollTaskComm cc;
   cc.get()->config.CTAPolicy = commPolicy;
+  // The batched-broadcast path queues on the root's peer entry.
+  std::vector<ncclKernelPlanner::Peer> peers(static_cast<size_t>(cc.get()->nRanks));
+  cc.get()->planner.peers = peers.data();
   // Built here rather than by reusing MakeCollInfo: each test file keeps its own helpers.
   ncclInfo info{};
   info.comm = cc.get();
-  info.coll = ncclFuncAllReduce;
+  info.coll = func;
   info.op = ncclSum;
   info.datatype = ncclFloat32;
   info.count = static_cast<size_t>(cc.get()->nRanks);
+  info.root = 0;
   info.chunkSteps = 1;
   info.sliceSteps = 1;
   if (config != nullptr) info.collConfig = *config;
   EXPECT_EQ(ncclSuccess, taskAppend(cc.get(), &info));
-  EXPECT_EQ(1, cc.get()->planner.nTasksColl);
-  const ncclTaskColl* t = ncclTaskCollSorterDequeueAll(&cc.get()->planner.collSorter);
-  if (t == nullptr) {
-    ADD_FAILURE() << "taskAppend queued no task";
-    return {true, 0};
+  AggResult r{false, NCCL_CONFIG_UNDEF_INT, cc.get()->planner.nTasksColl, cc.get()->planner.nTasksBcast};
+  if (r.nTasksColl == 1) {
+    const ncclTaskColl* t = ncclTaskCollSorterDequeueAll(&cc.get()->planner.collSorter);
+    r.aggIsolate = t->aggIsolate;
+    r.CTAPolicy = t->CTAPolicy;
   }
-  return {t->aggIsolate, t->CTAPolicy};
+  return r;
+}
+
+// AppendColl for an AllReduce, which always queues exactly one task on the sorter.
+AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* nullptr: plain call */) {
+  AggResult r = AppendColl(ncclFuncAllReduce, commPolicy, config);
+  EXPECT_EQ(1, r.nTasksColl);
+  EXPECT_EQ(0, r.nTasksBcast);
+  return r;
 }
 
 constexpr int kCommPolicies[] = {NCCL_CTA_POLICY_DEFAULT, NCCL_CTA_POLICY_EFFICIENCY, NCCL_CTA_POLICY_ZERO};
@@ -197,4 +213,93 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_EnvCtaPolicyOverride_IgnoresThePerCallPo
   AggResult r = AppendAllReduce(NCCL_CTA_POLICY_EFFICIENCY, &cfg);
   EXPECT_FALSE(r.aggIsolate);
   EXPECT_EQ(NCCL_CTA_POLICY_EFFICIENCY, r.CTAPolicy);
+}
+
+// ---- Batched Broadcast ------------------------------------------------------
+
+// With NCCL_ALLGATHERV_ENABLE=1 a Broadcast that sets only userProfilerTag stays on the batched-broadcast path.
+// A Broadcast with any other per-call CTAPolicy takes the regular path, as does one with a resource cap.
+
+TEST_F(EnqueueMicrotest, CollAggIsolate_BroadcastPlainCallWithBatchingOn_TakesTheBatchedPath) {
+  // Control: a call with no config never needed the resolution.
+  SetParam("ALLGATHERV_ENABLE", 1);
+  for (int commPolicy : kCommPolicies) {
+    SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
+    AggResult r = AppendColl(ncclFuncBroadcast, commPolicy, nullptr);
+    EXPECT_EQ(1, r.nTasksBcast);
+    EXPECT_EQ(0, r.nTasksColl);
+  }
+}
+
+TEST_F(EnqueueMicrotest, CollAggIsolate_BroadcastConfigWithCTAPolicyUnset_TakesTheBatchedPath) {
+  // A NULL config, an untouched initializer, and a profiler tag alone all leave CTAPolicy unset, which resolves
+  // to the comm policy. They must not fall off the batched path.
+  SetParam("ALLGATHERV_ENABLE", 1);
+  ncclCollConfig_t untouched = NCCL_COLLCONFIG_INITIALIZER;
+  ncclCollConfig_t tagged = NCCL_COLLCONFIG_INITIALIZER;
+  tagged.userProfilerTag = 0x1234;
+  for (int commPolicy : kCommPolicies) {
+    SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
+    for (const ncclCollConfig_t* user : {static_cast<const ncclCollConfig_t*>(nullptr), &untouched, &tagged}) {
+      ncclCollConfig_t cfg = ParsedCollConfig(user);
+      AggResult r = AppendColl(ncclFuncBroadcast, commPolicy, &cfg);
+      EXPECT_EQ(1, r.nTasksBcast);
+      EXPECT_EQ(0, r.nTasksColl);
+    }
+  }
+}
+
+TEST_F(EnqueueMicrotest, CollAggIsolate_BroadcastConfigWithCTAPolicyDifferingFromComm_TakesTheRegularPath) {
+  // Control: a per-call policy that differs from the comm's is a real request, so the Broadcast leaves the batch.
+  SetParam("ALLGATHERV_ENABLE", 1);
+  ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
+  init.CTAPolicy = NCCL_CTA_POLICY_EFFICIENCY;
+  ncclCollConfig_t cfg = ParsedCollConfig(&init);
+  AggResult r = AppendColl(ncclFuncBroadcast, NCCL_CTA_POLICY_DEFAULT, &cfg);
+  EXPECT_EQ(0, r.nTasksBcast);
+  ASSERT_EQ(1, r.nTasksColl);
+  EXPECT_TRUE(r.aggIsolate);
+  EXPECT_EQ(NCCL_CTA_POLICY_EFFICIENCY, r.CTAPolicy);
+}
+
+TEST_F(EnqueueMicrotest, CollAggIsolate_BroadcastConfigWithCTAPolicyMatchingComm_TakesTheBatchedPath) {
+  // Control: an explicit CTAPolicy equal to the comm policy is not an override.
+  SetParam("ALLGATHERV_ENABLE", 1);
+  ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
+  init.CTAPolicy = NCCL_CTA_POLICY_EFFICIENCY;
+  ncclCollConfig_t cfg = ParsedCollConfig(&init);
+  AggResult r = AppendColl(ncclFuncBroadcast, NCCL_CTA_POLICY_EFFICIENCY, &cfg);
+  EXPECT_EQ(1, r.nTasksBcast);
+  EXPECT_EQ(0, r.nTasksColl);
+}
+
+TEST_F(EnqueueMicrotest, CollAggIsolate_BroadcastConfigWithResourceCap_TakesTheRegularPath) {
+  // Control: minCTAs isolates, so the Broadcast leaves the batch whatever the comm policy is.
+  SetParam("ALLGATHERV_ENABLE", 1);
+  for (int commPolicy : kCommPolicies) {
+    SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
+    ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
+    init.minCTAs = 2;
+    ncclCollConfig_t cfg = ParsedCollConfig(&init);
+    AggResult r = AppendColl(ncclFuncBroadcast, commPolicy, &cfg);
+    EXPECT_EQ(0, r.nTasksBcast);
+    ASSERT_EQ(1, r.nTasksColl);
+    EXPECT_TRUE(r.aggIsolate);
+  }
+}
+
+TEST_F(EnqueueMicrotest, CollAggIsolate_BroadcastConfigWithCTAPolicyUnsetAndBatchingOff_TakesTheRegularPath) {
+  // Control: without NCCL_ALLGATHERV_ENABLE every Broadcast takes the regular path, and an unset CTAPolicy still
+  // aggregates.
+  for (int commPolicy : kCommPolicies) {
+    SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
+    ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
+    init.userProfilerTag = 0x1234;
+    ncclCollConfig_t cfg = ParsedCollConfig(&init);
+    AggResult r = AppendColl(ncclFuncBroadcast, commPolicy, &cfg);
+    EXPECT_EQ(0, r.nTasksBcast);
+    ASSERT_EQ(1, r.nTasksColl);
+    EXPECT_FALSE(r.aggIsolate);
+    EXPECT_EQ(commPolicy, r.CTAPolicy);
+  }
 }
