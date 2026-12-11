@@ -1083,7 +1083,7 @@ private:
   int wait_events_ioctl(KfdProcess &proc, void *arg);
   int import_dmabuf_ioctl(KfdProcess &proc, void *arg);
   int export_dmabuf_ioctl(KfdProcess &proc, void *arg);
-  int get_dmabuf_info_ioctl(KfdProcess &proc, void *arg);
+  int get_dmabuf_info_ioctl(void *arg);
   int ipc_export_handle_ioctl(KfdProcess &proc, void *arg, std::unique_lock<std::mutex> &op_lock);
   int promote_local_alias_for_ipc(KfdProcess &proc, uint64_t handle,
                                   const KfdProcess::GpuAliasRecord &alias,
