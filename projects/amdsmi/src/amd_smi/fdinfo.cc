@@ -52,6 +52,24 @@ auto smi_amdgpu_parse_drm_memory(std::string_view line, std::string_view key, ui
   return false;
 }
 
+// Reads the number that the fdinfo line `line` gives for `key` (with its colon)
+// into `value`: the first word after the key, as in "drm-engine-gfx:\t5 ns".
+// Returns whether the line has that key and the word is a number that fits, as
+// smi_amdgpu_parse_drm_memory() reads one: "-1", which sscanf() with SCNu64
+// would wrap to all-ones, is not.
+static bool ParseFdinfoU64(std::string_view line, std::string_view key, uint64_t* value) {
+  if (line.substr(0, key.size()) != key) {
+    return false;
+  }
+  const std::string_view text = trim(line.substr(key.size()));
+  const auto number = parse_number_from_string<uint64_t>(text.substr(0, text.find_first_of(" \t")));
+  if (!number) {
+    return false;
+  }
+  *value = *number;
+  return true;
+}
+
 // The key of the fdinfo line that names the PCI device of a DRM client.
 constexpr std::string_view kPdevKey = "drm-pdev:";
 
@@ -140,11 +158,11 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
         fd_bdf = trim(line.substr(kPdevKey.size()));
         continue;
       }
-      if (sscanf(l, "drm-client-id: %" SCNu64, &client) == 1) {
+      if (ParseFdinfoU64(line, "drm-client-id:", &client)) {
         has_client = true;
         continue;
       }
-      if (sscanf(l, "pasid: %" SCNu64, &pasid) == 1) {
+      if (ParseFdinfoU64(line, "pasid:", &pasid)) {
         continue;
       }
       if (smi_amdgpu_parse_drm_memory(l, "drm-memory-vram:", &vram)) {
@@ -156,10 +174,10 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
       if (smi_amdgpu_parse_drm_memory(l, "drm-memory-cpu:", &cpu)) {
         continue;
       }
-      if (sscanf(l, "drm-engine-gfx: %" SCNu64, &gfx) == 1) {
+      if (ParseFdinfoU64(line, "drm-engine-gfx:", &gfx)) {
         continue;
       }
-      if (sscanf(l, "drm-engine-enc: %" SCNu64, &enc) == 1) {
+      if (ParseFdinfoU64(line, "drm-engine-enc:", &enc)) {
         continue;
       }
     }

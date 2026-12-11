@@ -345,3 +345,24 @@ TEST(GpuUnit, DrmFdinfoReadsIgnoreAnEarlierErrno) {
   errno = EIO;
   EXPECT_EQ(smi_amdgpu_fdinfo_shows_gpu(4242, kBdf), AMDSMI_STATUS_NOT_FOUND);
 }
+
+// drm-client-id, pasid and drm-engine-<ip> values are read as the drm-memory
+// sizes are: "-1", or a value too large for 64 bits, is not a number (sscanf()
+// with SCNu64 would read both as all-ones). The value is the first word after
+// the key, whatever blanks come before or after it.
+TEST(GpuUnit, DrmFdinfoSumReadsOnlyNumbersThatFit) {
+  FdinfoDir dir;
+  ASSERT_FALSE(dir.path().empty());
+  const std::string head = std::string("drm-driver:\tamdgpu\ndrm-pdev:\t") + kBdf + "\n";
+  // Without a drm-client-id that is a number, each fd's client is named by its
+  // pasid; read as all-ones, the two would be one client.
+  dir.Add("3", head + "drm-client-id:\t-1\npasid:\t32769\ndrm-memory-vram:\t1 KiB\n");
+  dir.Add("4", head + "drm-client-id:\t-1\npasid:\t32770\ndrm-memory-vram:\t2 KiB\n");
+  dir.Add("5", head + "drm-client-id:\t9\ndrm-engine-gfx:\t-1 ns\n" +
+                   "drm-engine-enc:\t99999999999999999999 ns\n");
+  dir.Add("6", head + "drm-client-id: 10 \ndrm-engine-gfx: 7 ns \ndrm-engine-enc:  3   ns\n");
+  const amdsmi_proc_info_t info = Sum(dir);
+  EXPECT_EQ(info.memory_usage.vram_mem, uint64_t{3} * 1024);
+  EXPECT_EQ(info.engine_usage.gfx, 7U);
+  EXPECT_EQ(info.engine_usage.enc, 3U);
+}
