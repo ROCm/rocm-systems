@@ -85,6 +85,8 @@ Ctx MakeCtx(rocrtst::BaseRocR* test) {
 struct Resources {
   std::vector<void*> bufs;
   std::vector<hsa_signal_t> sigs;
+  // Completion signals of batches that finished; re-read after the next readback.
+  std::vector<hsa_signal_t> settle;
   bool outstanding = false;
 
   Resources() = default;
@@ -160,6 +162,7 @@ bool WaitSignal(hsa_signal_t sig, const char* what) {
 bool WaitDone(Resources& r, hsa_signal_t sig, const char* what) {
   if (!WaitSignal(sig, what)) return false;
   r.outstanding = false;
+  r.settle.push_back(sig);
   return true;
 }
 
@@ -198,6 +201,13 @@ bool Stage(Resources& r, void* dst, hsa_agent_t dst_agent, const void* src, hsa_
   r.outstanding = true;
   if (!WaitSignal(s, "staging copy")) return false;
   r.outstanding = was;
+  // An extra decrement that lands after the batch waiter woke shows up here, once the
+  // readback has had time to run. Each batch is checked once.
+  for (hsa_signal_t d : r.settle) {
+    const hsa_signal_value_t v = hsa_signal_load_scacquire(d);
+    if (v != 0) ADD_FAILURE() << "completion signal is " << v << " after readback (expected 0)";
+  }
+  r.settle.clear();
   return true;
 }
 
