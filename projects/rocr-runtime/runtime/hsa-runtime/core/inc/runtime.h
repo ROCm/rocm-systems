@@ -1193,24 +1193,6 @@ class Runtime {
   };
   std::map<const void*, MappedHandle> mapped_handle_map_;  // Indexed by VA
 
-  /* A private, full-size, read-write mapping of a backing store on one GPU agent. Used to stage
-     contents across a swap; never registered in mapped_handle_map_. */
-  struct ScratchMapping {
-    ScratchMapping(DriverMemoryHandle handle, Agent* agent, size_t size, size_t alignment);
-    ~ScratchMapping();
-    ScratchMapping(const ScratchMapping&) = delete;
-    ScratchMapping& operator=(const ScratchMapping&) = delete;
-
-    __forceinline bool valid() const { return mapped; }
-
-    Agent* agent;
-    size_t size;
-    void* va = nullptr;
-    DriverMemoryHandle driver_handle = {};
-    bool imported = false;
-    bool mapped = false;
-  };
-
   AddressHandle* VMemoryFindReservedAddressHandle(const void* va);
   void MarkReservedAddressSvm(const void* ptr, size_t size);
   hsa_status_t VMemoryPtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, void* (*alloc)(size_t),
@@ -1222,9 +1204,22 @@ class Runtime {
                                          const hsa_amd_memory_access_desc_t* desc,
                                          const size_t desc_cnt);
 
-  // Call before taking memory_lock_ on any path that can grant a CPU agent access.
-  // host_agent is the agent being granted, or nullptr when none is.
-  void PrepareHostAccessCopy(const Agent* host_agent);
+  /* WSL/DXG host access, all defined in runtime_host_migration.cpp and reached only under
+     IsDXG()/IsWslDxg(). Other backends keep the mmap path inline in runtime.cpp. */
+
+  // Places a CPU view on va via the DXG thunk, which chooses the address and relocates it.
+  hsa_status_t HostViewPlace(MemoryHandle* memHandle, void* va, size_t size,
+                             hsa_access_permission_t perms, bool* host_mapped,
+                             hsa_access_permission_t* permissions);
+  // Revokes a view placed by HostViewPlace. A relocated view is torn down, not re-protected.
+  hsa_status_t HostViewRevoke(MemoryHandle* memHandle, void* va, size_t size, bool* host_mapped,
+                              hsa_access_permission_t* permissions);
+  // Drops a view from a destructor; never throws. No-op when no view was ever placed.
+  void HostViewDrop(MemoryHandle* memHandle, void* va, size_t size, bool* host_mapped);
+
+  // Pre-builds every GPU blit before memory_lock_ is taken, so a copy under the lock cannot
+  // allocate and retake it.
+  void PrepareHostAccessCopy();
 
   // Rebuilds a device-local handle CPU-mappable, keeping its contents and grants. Needs the lock.
   hsa_status_t MigrateHandleToHostAccess(MemoryHandle* memHandle);

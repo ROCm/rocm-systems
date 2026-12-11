@@ -281,6 +281,7 @@ set ( SRCS core/driver/driver.cpp
            core/runtime/ipc_signal.cpp
            core/runtime/isa.cpp
            core/runtime/runtime.cpp
+           core/runtime/runtime_host_migration.cpp
            core/runtime/signal.cpp
            core/runtime/queue.cpp
            core/runtime/cache.cpp

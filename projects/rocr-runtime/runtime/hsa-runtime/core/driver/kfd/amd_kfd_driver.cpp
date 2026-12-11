@@ -326,6 +326,7 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
       (alloc_flags & core::MemoryRegion::AllocateQueueObject ? 1
                                                              : kmt_alloc_flags.ui32.QueueObject);
 
+  /* Only set on the WSL/DXG host-access path; elsewhere the bit is left as-is. */
   kmt_alloc_flags.ui32.HostAccess =
       (alloc_flags & core::MemoryRegion::AllocateHostAccess ? 1
                                                             : kmt_alloc_flags.ui32.HostAccess);
@@ -744,83 +745,6 @@ hsa_status_t KfdDriver::Unmap(const core::DriverMemoryHandle& handle, void *mem,
     return HSA_STATUS_ERROR;
   }
   return HSA_STATUS_SUCCESS;
-}
-
-/* The thunk alone knows whether a CPU view can be delivered and where the driver placed it.
-   NOT_IMPLEMENTED means nothing to relocate: map the device file via the base class. */
-hsa_status_t KfdDriver::MapHostMemory(const core::DriverMemoryHandle& handle, uint32_t node_id,
-                                      void* va, size_t offset, size_t size,
-                                      hsa_access_permission_t perms) {
-  if (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa) == nullptr)
-    return core::Driver::MapHostMemory(handle, node_id, va, offset, size, perms);
-
-  HsaMemoryObjectHandle memhandle = reinterpret_cast<HsaMemoryObjectHandle>(handle.handle);
-  switch (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa(memhandle, va, static_cast<HSAuint64>(offset),
-                                             static_cast<HSAuint64>(size)))) {
-    case HSAKMT_STATUS_SUCCESS: {
-      hsa_status_t status = ProtectHostMemory(handle, va, size, perms);
-      /* The caller treats a failure here as "never mapped", so drop the view and its pin now;
-         nothing downstream tracks it. */
-      if (status != HSA_STATUS_SUCCESS) UnmapHostMemory(handle, va, size);
-      return status;
-    }
-    case HSAKMT_STATUS_NOT_IMPLEMENTED:
-      return core::Driver::MapHostMemory(handle, node_id, va, offset, size, perms);
-    /* Granting access the driver cannot back would SIGSEGV on first touch. */
-    case HSAKMT_STATUS_NOT_SUPPORTED:
-      return HSA_STATUS_ERROR_INVALID_ALLOCATION;
-    case HSAKMT_STATUS_INVALID_HANDLE:
-    case HSAKMT_STATUS_INVALID_PARAMETER:
-      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    default:
-      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-  }
-}
-
-hsa_status_t KfdDriver::ProtectHostMemory(const core::DriverMemoryHandle& handle, void* va,
-                                          size_t size, hsa_access_permission_t perms,
-                                          bool* view_retained) {
-  /* A relocated view has to be replaced, not re-protected, so revoking tears it down. */
-  if (perms == HSA_ACCESS_PERMISSION_NONE && HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) != nullptr) {
-    HsaMemoryObjectHandle memhandle = reinterpret_cast<HsaMemoryObjectHandle>(handle.handle);
-    HSAKMT_STATUS kmt =
-        HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(memhandle, va, 0, static_cast<HSAuint64>(size)));
-    if (kmt == HSAKMT_STATUS_SUCCESS) {
-      if (view_retained) *view_retained = false;
-      return HSA_STATUS_SUCCESS;
-    }
-    if (kmt != HSAKMT_STATUS_NOT_IMPLEMENTED) return HSA_STATUS_ERROR;
-  }
-  return core::Driver::ProtectHostMemory(handle, va, size, perms, view_retained);
-}
-
-hsa_status_t KfdDriver::UnmapHostMemory(const core::DriverMemoryHandle& handle, void* va,
-                                        size_t size) {
-  if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) == nullptr)
-    return core::Driver::UnmapHostMemory(handle, va, size);
-
-  HsaMemoryObjectHandle memhandle = reinterpret_cast<HsaMemoryObjectHandle>(handle.handle);
-  switch (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(memhandle, va, 0, static_cast<HSAuint64>(size)))) {
-    case HSAKMT_STATUS_SUCCESS:
-      return HSA_STATUS_SUCCESS;
-    /* Nothing was relocated, so the mapping is ours to drop. */
-    case HSAKMT_STATUS_NOT_IMPLEMENTED:
-      return core::Driver::UnmapHostMemory(handle, va, size);
-    default:
-      return HSA_STATUS_ERROR;
-  }
-}
-
-/* WDDM decides CPU mappability when the allocation is created, so a device-local handle has to
-   be rebuilt before the host can be granted access to it. Native Windows delivers no CPU view at
-   all, so rebuilding there would only precede a guaranteed failure: WSL only. */
-bool KfdDriver::HostGrantRequiresHostAccessibleAlloc() const {
-  return core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg();
-}
-
-/* WDDM has no DRM render node: nothing to mmap, and no kfd_peerdirect to park a mapping for. */
-bool KfdDriver::MapsHostMemoryViaDeviceFile() const {
-  return !core::Runtime::runtime_singleton_->thunkLoader()->IsDXG();
 }
 
 hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
