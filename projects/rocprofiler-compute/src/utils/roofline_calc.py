@@ -5,7 +5,7 @@ import csv
 from dataclasses import dataclass
 from enum import Flag
 from pathlib import Path
-from typing import Any, List, Optional, SupportsFloat, Union
+from typing import Any, Callable, List, Optional, SupportsFloat, Union
 
 import numpy as np
 import pandas as pd
@@ -604,6 +604,172 @@ def construct_roof(
         mspec,
         device_row_index,
     )
+
+
+def _peak_value(ceiling_data: dict[str, Any], key: str) -> Optional[float]:
+    """Scalar peak from a ceiling entry (index 2), or None when missing/empty."""
+    data = ceiling_data.get(key)
+    if (
+        isinstance(data, (list, tuple))
+        and len(data) >= 3
+        and isinstance(data[2], (int, float))
+    ):
+        return float(data[2])
+    return None
+
+
+def _round_or_blank(value: Optional[float], decimals: int = 2) -> Union[float, str]:
+    """Round value for CSV output, or return '' when None."""
+    if value is None:
+        return ""
+    return round(value, decimals)
+
+
+def detailed_csv_rows(
+    ai_data: dict[str, Any],
+    ceiling_data: dict[str, Any],
+    cache_hierarchy: list[str],
+    determine_limiter: Callable[
+        [dict[str, float], dict[str, Any], float, list[tuple[str, float]]],
+        tuple[str, str, Optional[float]],
+    ],
+    compute_peaks: list[tuple[str, float]],
+) -> list[dict[str, Any]]:
+    """Build per-kernel roofline detail rows for CSV export.
+
+    Parameters
+    ----------
+    ai_data : dict
+        PlotPoints.__dict__ from calc_ai_analyze.
+    ceiling_data : dict
+        GraphPoints.__dict__ from construct_roof for a specific dtype.
+    cache_hierarchy : list[str]
+        Memory levels from roofline_mem_levels(), e.g. ["L1", "L2", "HBM"].
+    determine_limiter : callable
+        (level_ai, ceiling_data, performance, compute_peaks)
+        -> (label, category, roof_value).
+    compute_peaks : list[tuple[str, float]]
+        Compute ceiling labels and values for the current dtype.
+
+    Returns an empty list when there are no kernels or no valid ceilings.
+    """
+    kernel_names = ai_data.get("kernelNames", [])
+    if not kernel_names:
+        return []
+
+    # Check that at least one memory level has a valid ceiling.
+    has_ceiling = any(
+        _peak_value(ceiling_data, level.lower()) is not None
+        for level in cache_hierarchy
+    )
+    if not has_ceiling and not compute_peaks:
+        return []
+
+    counts = ai_data.get("counts", [])
+    kernel_time = ai_data.get("kernelTime", [])
+    kernel_pct = ai_data.get("kernelPctRuntime", [])
+    total_dispatches = ai_data.get("totalAppDispatches")
+    total_time = ai_data.get("totalAppTime")
+
+    rows: list[dict[str, Any]] = []
+    for i, kernel_name in enumerate(kernel_names):
+        # Performance is the same y-value across all cache levels; pick the
+        # first available level.
+        performance = 0.0
+        for cache_level in CACHE_LEVELS:
+            level_points = ai_data.get(cache_level)
+            if level_points and i < len(level_points[1]) and level_points[1][i] > 0:
+                performance = level_points[1][i]
+                break
+
+        # Build level_ai map for the limiter.
+        level_ai: dict[str, float] = {}
+        for level in cache_hierarchy:
+            field = f"ai_{level.lower()}"
+            level_points = ai_data.get(field)
+            if level_points and i < len(level_points[0]) and level_points[0][i] > 0:
+                level_ai[level] = level_points[0][i]
+
+        limiter_label, limiter_category, roof_value = determine_limiter(
+            level_ai, ceiling_data, performance, compute_peaks
+        )
+
+        perf_pct = (
+            (performance / roof_value * 100) if (performance and roof_value) else None
+        )
+
+        # Total FLOPs: performance (GFLOP/s) × duration (ns) = GFLOPs.
+        # kernelTime is aggregate duration in ns.
+        duration_ns = kernel_time[i] if i < len(kernel_time) else None
+        total_flops = (
+            performance * duration_ns if (performance and duration_ns) else None
+        )
+
+        count_val = counts[i] if i < len(counts) else None
+        pct_val = kernel_pct[i] if i < len(kernel_pct) else None
+
+        row: dict[str, Any] = {
+            "Kernel": kernel_name,
+            "Total FLOPs": _round_or_blank(total_flops, 0),
+            "Limiter Category": limiter_category,
+            "Limiter Detail": limiter_label,
+            "Performance (GFLOPs/s)": _round_or_blank(performance, 0),
+            "Performance (%)": _round_or_blank(perf_pct, 2),
+            "Roofline Peak (GFLOPs/s)": _round_or_blank(roof_value, 0),
+        }
+
+        for level in cache_hierarchy:
+            field = f"ai_{level.lower()}"
+            level_points = ai_data.get(field)
+            ai_val = (
+                level_points[0][i]
+                if (level_points and i < len(level_points[0]))
+                else None
+            )
+            peak_bw = _peak_value(ceiling_data, level.lower())
+            achieved_bw = (
+                performance / ai_val
+                if (ai_val and ai_val > 0 and performance)
+                else None
+            )
+            bw_pct = (
+                (achieved_bw / peak_bw * 100) if (achieved_bw and peak_bw) else None
+            )
+            row[f"{level} AI"] = _round_or_blank(ai_val, 5)
+            row[f"{level} Bandwidth Used (%)"] = _round_or_blank(bw_pct, 2)
+            row[f"{level} Bandwidth Used (GB/s)"] = _round_or_blank(achieved_bw, 3)
+            row[f"{level} Bandwidth Peak (GB/s)"] = _round_or_blank(peak_bw, 3)
+
+        dispatch_pct = (
+            (count_val / total_dispatches * 100)
+            if (count_val is not None and total_dispatches)
+            else None
+        )
+        row.update({
+            "Dispatch Count (%)": _round_or_blank(dispatch_pct, 2),
+            "Dispatch Count": int(count_val) if count_val is not None else "",
+            "Dispatch Count Total": (
+                int(total_dispatches) if total_dispatches is not None else ""
+            ),
+            "Duration (%)": _round_or_blank(pct_val, 2),
+            "Duration (ns)": _round_or_blank(duration_ns, 0),
+            "Duration Total (ns)": _round_or_blank(total_time, 0),
+        })
+        rows.append(row)
+
+    return rows
+
+
+def write_detailed_csv(
+    output_path: Union[str, Path], rows: list[dict[str, Any]]
+) -> None:
+    """Write rows (from detailed_csv_rows) to a CSV file."""
+    if not rows:
+        return
+    with open(output_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def _parse_roofline_csv(benchmark_results: Path) -> RooflineCsvData:
