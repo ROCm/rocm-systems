@@ -165,26 +165,36 @@ TEST(HostSignalWaitTest, SatisfiedConditionReturnsWithoutSleeping) {
 }
 
 // The production case: a simulator thread stores the signal, then notifies.
-// The poll interval is far longer than the test, so only notify() can end it.
+// The completer follows the waiter's first unsatisfied sample and gives it
+// time to fall asleep before the store. The poll interval is far longer than
+// the bound on the wake, so a waiter that slept through the notification
+// fails the bound.
 TEST(HostSignalWaitTest, NotifyWakesSleepingWaiter) {
   HostSignalWaitNotifier notifier;
   FakeSignal signal;
+  bool sampled = false;
+  uint64_t loads_before_store = 0;
+  std::chrono::steady_clock::time_point stored;
   std::thread completer([&] {
+    sampled = signal.wait_for_loads(1);
     std::this_thread::sleep_for(50ms);
+    loads_before_store = signal.loads.load(std::memory_order_acquire);
+    stored = std::chrono::steady_clock::now();
     signal.value.store(0, std::memory_order_release);
     notifier.notify();
   });
-  const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   const rocjitsu::HostSignalWaitResult result = rocjitsu::sleep_until_signal(
-      notifier, FakeSignal::load, &signal, HostSignalCondition::Lt, 1, std::nullopt, 1h);
-  const std::chrono::steady_clock::duration elapsed = std::chrono::steady_clock::now() - start;
+      notifier, FakeSignal::load, &signal, HostSignalCondition::Lt, 1, std::nullopt, 20s);
+  const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
   completer.join();
+  EXPECT_TRUE(sampled) << "the waiter never sampled the signal";
   EXPECT_TRUE(result.satisfied);
   EXPECT_EQ(result.value, 0);
-  EXPECT_LT(elapsed, 30s);
-  // Slept rather than spun: one sample before the sleep, one after the wake,
-  // plus slack for spurious wake-ups.
-  EXPECT_LE(signal.loads.load(), 8u);
+  // Slept rather than spun: one sample before the sleep, one after the wake.
+  EXPECT_EQ(loads_before_store, 1u);
+  EXPECT_EQ(signal.loads.load(), 2u);
+  EXPECT_LT(returned - stored, 5s)
+      << "the waiter slept until its poll instead of waking on the notification";
 }
 
 // A notification for an unrelated completion wakes the waiter, which
