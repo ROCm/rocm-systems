@@ -9,7 +9,7 @@ Install rocDecode
 *****************
 
 Before you begin, verify that your system is supported. For more information,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For advanced workflows, source builds, or custom configurations, see
 :doc:`./rocDecode-build-and-install`.
@@ -54,8 +54,8 @@ This includes the ROCm runtime and system dependencies.
    Package manager installation (apt/dnf/zypper) is not available on Windows.
    For building from source on Windows, see :doc:`./rocDecode-build-and-install`.
 
-1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to
-   install dependencies and configure GPU access permissions.
+1. Complete the :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`
+   to install dependencies and configure GPU access permissions.
 
 2. Install the ROCm video decode package that matches your desired ROCm version.
    Package names use the following format:

@@ -18,7 +18,7 @@ Alternatively, you can build ROCprofiler-SDK standalone using the instructions g
 Supported systems
 =================
 
-ROCprofiler-SDK is supported on Linux. For more information, see :doc:`ROCm Core SDK components <rocm:release-components>`.
+ROCprofiler-SDK is supported on Linux. For more information, see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 Identifying the operating system
 --------------------------------
