@@ -3098,53 +3098,28 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
         [&](const SourceTextFacts::ControlFlowEdge &edge) { return !is_removed(edge.source); });
     if (retained_pc != source_facts_->pc_reads.end() || has_retained_edge ||
         !source_facts_->foreign_kernel_entries.empty()) {
-      const Section &text = *obj_.text_sections().front();
-      const uint64_t text_end = text.vaddr() + text.size();
-      const uint64_t file_end = text.sectionOffset() + text.size();
-      const CodeObjectPatcher source_patcher(obj_);
-      const std::vector<Elf64_Shdr> sections = source_patcher.section_headers();
-      const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj_.image_data()),
-                                           obj_.image_size());
-      Elf64_Ehdr header = {};
-      std::memcpy(&header, image.data(), sizeof(header));
-      const std::optional<std::vector<Elf64_Phdr>> segments =
-          read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
-      if (!segments) {
-        out.errors.emplace_back("invalid program headers for replacement text growth");
+      // Planned before the replacement layout exists. Which storage moves does not depend on how
+      // much .text grows, so the smallest growth answers whether an address moves.
+      TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+      const FailureOr<TextGrowthPlan> planned =
+          CodeObjectPatcher(obj_).plan_text_growth(sizeof(uint32_t), refusal);
+      if (planned.failed()) {
+        out.errors.emplace_back("invalid layout for replacement text growth");
+        out.edit_error = TextEditError{
+            .code = TextEditErrorCode::InvalidImage, .offset = 0, .message = out.errors.back()};
         return out;
       }
-      const auto storage_moves = [&](std::optional<uint64_t> destination) {
-        const auto contains = [&](uint64_t base, uint64_t size, uint64_t begin = 0) {
-          return size > begin &&
-                 (!destination || (*destination >= base && *destination - base >= begin &&
-                                   *destination - base < size));
-        };
-        for (const Elf64_Shdr &section : sections) {
-          if ((section.sh_flags & SHF_ALLOC) != 0 && section.sh_addr >= text_end &&
-              contains(section.sh_addr, section.sh_size)) {
-            return true;
-          }
+      const TextGrowthPlan &plan = planned.value();
+      // Empty when the plan cannot carry the address across growth.
+      const auto moves = [&](uint64_t vaddr) -> std::optional<bool> {
+        TextGrowthRefusal unplaced = TextGrowthRefusal::InvalidLayout;
+        const FailureOr<uint64_t> relocated = plan.relocated(vaddr, unplaced);
+        if (relocated.failed()) {
+          return std::nullopt;
         }
-        for (const Elf64_Phdr &segment : *segments) {
-          if (segment.p_type != PT_LOAD || segment.p_memsz == 0) {
-            continue;
-          }
-          if (segment.p_offset >= file_end) {
-            if (segment.p_vaddr >= text_end && contains(segment.p_vaddr, segment.p_memsz)) {
-              return true;
-            }
-          } else {
-            // Include unsectioned file-backed data and zero-fill after .text.
-            const uint64_t insertion_offset = file_end - segment.p_offset;
-            if (insertion_offset <= segment.p_filesz &&
-                contains(segment.p_vaddr, segment.p_memsz, insertion_offset)) {
-              return true;
-            }
-          }
-        }
-        return false;
+        return relocated.value() != vaddr;
       };
-      if (retained_pc != source_facts_->pc_reads.end() && storage_moves(std::nullopt)) {
+      if (retained_pc != source_facts_->pc_reads.end() && plan.moves_storage()) {
         out.errors.emplace_back(
             "replacement growth cannot preserve retained PC-relative addresses to moved storage");
         if (!retained_pc->text_offset) {
@@ -3156,7 +3131,8 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
         return out;
       }
       for (uint64_t entry : source_facts_->foreign_kernel_entries) {
-        if (!storage_moves(entry)) {
+        const std::optional<bool> entry_moves = moves(entry);
+        if (entry_moves && !*entry_moves) {
           continue;
         }
         out.errors.emplace_back(
@@ -3169,8 +3145,11 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
         return out;
       }
       for (const SourceTextFacts::ControlFlowEdge &edge : source_facts_->flow_edges) {
-        if (is_removed(edge.source) ||
-            storage_moves(edge.source.address) == storage_moves(edge.destination)) {
+        if (is_removed(edge.source)) {
+          continue;
+        }
+        const std::optional<bool> source_moves = moves(edge.source.address);
+        if (source_moves && source_moves == moves(edge.destination)) {
           continue;
         }
         out.errors.emplace_back(

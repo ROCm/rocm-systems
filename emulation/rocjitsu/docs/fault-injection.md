@@ -349,6 +349,10 @@ implemented; see [replacement validation](dbi-design.md#instruction-replacement)
 
 Retained direct branches also reject when growth moves their source and
 destination differently, including later allocated sections and loaded tails.
+They also reject when either end lies where growth cannot place it: the old end
+of `.text`, the range above it before the first moved section or LOAD, past the
+last LOAD, or inside a LOAD that growth leaves in place. A fallthrough off the
+end of `.text` is such an edge.
 Full-text source facts include unreachable references, so discovery may succeed
 while apply rejects the complete Drop batch.
 

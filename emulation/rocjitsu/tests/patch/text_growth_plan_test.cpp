@@ -5,7 +5,10 @@
 #include "../elf_test_support.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
+#include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include <gtest/gtest.h>
 
@@ -13,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -30,6 +34,7 @@ struct SectionSpec {
   uint64_t offset = 0;
   uint64_t size = 0;
   uint64_t align = 1;
+  std::span<const uint8_t> contents = {}; // Zero-filled when empty.
 };
 
 struct SegmentSpec {
@@ -45,6 +50,9 @@ struct SegmentSpec {
 struct SymbolSpec {
   uint16_t section = 0; // Section header index, or SHN_ABS.
   uint64_t value = 0;
+  std::string_view name = {};
+  uint8_t type = kElfSymbolTypeNone;
+  uint64_t size = 0;
 };
 
 constexpr uint32_t kRead = 0x4;
@@ -94,6 +102,11 @@ std::vector<uint8_t> make_layout_elf(std::span<const SectionSpec> sections,
   const uint32_t symtab_name = test::add_elf_name(shstrtab, ".symtab");
   const uint32_t strtab_name = test::add_elf_name(shstrtab, ".strtab");
   const uint32_t shstrtab_name = test::add_elf_name(shstrtab, ".shstrtab");
+  std::vector<uint8_t> strtab{'\0'};
+  std::vector<uint32_t> symbol_names;
+  for (const SymbolSpec &symbol : symbols) {
+    symbol_names.push_back(symbol.name.empty() ? 0 : test::add_elf_name(strtab, symbol.name));
+  }
 
   const uint64_t program_headers_end = sizeof(Elf64_Ehdr) + segments.size() * sizeof(Elf64_Phdr);
   uint64_t payload_end = program_headers_end;
@@ -104,7 +117,7 @@ std::vector<uint8_t> make_layout_elf(std::span<const SectionSpec> sections,
     }
   }
   const uint64_t strtab_offset = payload_end;
-  const uint64_t symtab_offset = test::align_up_for_test(strtab_offset + 1, 8);
+  const uint64_t symtab_offset = test::align_up_for_test(strtab_offset + strtab.size(), 8);
   const uint64_t symtab_size = (symbols.size() + 1) * sizeof(Elf64_Sym);
   const uint64_t shstrtab_offset = symtab_offset + symtab_size;
   const uint64_t shoff = test::align_up_for_test(shstrtab_offset + shstrtab.size(), 8);
@@ -147,16 +160,23 @@ std::vector<uint8_t> make_layout_elf(std::span<const SectionSpec> sections,
   }
 
   for (size_t index = 0; index < symbols.size(); ++index) {
-    const Elf64_Sym symbol = {.st_name = 0,
-                              .st_info = elf_symbol_info(kElfSymbolBindGlobal, kElfSymbolTypeNone),
+    const Elf64_Sym symbol = {.st_name = symbol_names[index],
+                              .st_info = elf_symbol_info(kElfSymbolBindGlobal, symbols[index].type),
                               .st_other = 0,
                               .st_shndx = symbols[index].section,
                               .st_value = symbols[index].value,
-                              .st_size = 0};
+                              .st_size = symbols[index].size};
     test_support::write_elf_struct_for_test(image, symtab_offset + (index + 1) * sizeof(Elf64_Sym),
                                             symbol);
   }
+  std::memcpy(image.data() + strtab_offset, strtab.data(), strtab.size());
   std::memcpy(image.data() + shstrtab_offset, shstrtab.data(), shstrtab.size());
+  for (const SectionSpec &section : sections) {
+    if (!section.contents.empty()) {
+      EXPECT_EQ(section.contents.size(), section.size) << section.name;
+      std::memcpy(image.data() + section.offset, section.contents.data(), section.contents.size());
+    }
+  }
 
   std::vector<Elf64_Shdr> headers(section_count);
   for (size_t index = 0; index < sections.size(); ++index) {
@@ -188,7 +208,7 @@ std::vector<uint8_t> make_layout_elf(std::span<const SectionSpec> sections,
                                .sh_flags = 0,
                                .sh_addr = 0,
                                .sh_offset = strtab_offset,
-                               .sh_size = 1,
+                               .sh_size = strtab.size(),
                                .sh_link = 0,
                                .sh_info = 0,
                                .sh_addralign = 1,
@@ -315,6 +335,12 @@ void expect_place_refused(const TextGrowthPlan &plan, uint64_t vaddr, TextGrowth
 std::optional<std::vector<Elf64_Phdr>> program_headers(const std::vector<uint8_t> &image) {
   const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
   return read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
+}
+
+std::vector<uint8_t> instruction_bytes(std::initializer_list<uint32_t> words) {
+  std::vector<uint8_t> bytes(words.size() * sizeof(uint32_t));
+  std::memcpy(bytes.data(), std::data(words), bytes.size());
+  return bytes;
 }
 
 uint64_t symbol_value(const std::vector<uint8_t> &image, size_t index) {
@@ -666,6 +692,130 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAPlanMadeBeforeAnotherEdit) {
   const FailureOr<TextGrowthPlan> fresh = patcher.plan_text_growth(kGrowth, refusal);
   ASSERT_TRUE(fresh.succeeded());
   EXPECT_TRUE(patcher.replace_text(text, fresh.value()));
+}
+
+// Replacement batches ask the plan whether each retained edge's ends move together. A fallthrough
+// off the end of .text targets the old end, which appended code takes over.
+TEST(TextGrowthPlan, ReplacementRefusesAFallthroughOffTheEndOfText) {
+  constexpr IsaFamily kArch = IsaFamily::Rdna4;
+  const util::FailureOr<uint32_t> nop0 = build_s_nop(0, kArch);
+  const util::FailureOr<uint32_t> nop1 = build_s_nop(1, kArch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
+  ASSERT_TRUE(nop0.succeeded() && nop1.succeeded() && end.succeeded());
+  // Nothing is loaded at the old end of .text: the next LOAD starts a page later.
+  const std::vector<uint8_t> image =
+      test::make_gfx1200_kernel_elf({nop0.value(), end.value(), nop0.value()}, 0);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  Instrumentor instrumentor(source, kArch);
+  instrumentor.add_point({.anchor_offset = 0,
+                          .kind = InstrumentationKind::ReplaceWithInst,
+                          .probe_symbol = {},
+                          .probe_args = {},
+                          .replacement = InstructionReplacement{
+                              .expected_bytes = instruction_bytes({nop0.value()}),
+                              .replacement_bytes = instruction_bytes({nop1.value()})}});
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.edit_error.has_value())
+      << (result.errors.empty() ? std::string("patched") : result.errors.front());
+  EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
+  EXPECT_NE(result.edit_error->message.find("fallthrough"), std::string::npos)
+      << result.edit_error->message;
+  EXPECT_EQ(result.edit_error->offset, 8u);
+  EXPECT_TRUE(result.elf_bytes.empty());
+}
+
+// A second kernel's entry is the first byte of an executable section that starts at the old
+// `.text` end. The plan refuses that address, so the replacement batch cannot keep the entry.
+TEST(TextGrowthPlan, ReplacementRefusesAForeignKernelEntryAtTheTextEnd) {
+  constexpr IsaFamily kArch = IsaFamily::Rdna4;
+  const util::FailureOr<uint32_t> nop0 = build_s_nop(0, kArch);
+  const util::FailureOr<uint32_t> nop1 = build_s_nop(1, kArch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
+  ASSERT_TRUE(nop0.succeeded() && nop1.succeeded() && end.succeeded());
+  constexpr uint64_t kSmallTextSize = 8;
+  constexpr uint64_t kForeignVaddr = kTextVaddr + kSmallTextSize;
+  constexpr uint64_t kRodataVaddr = kDynamicVaddr;
+  constexpr uint64_t kRodataOffset = kRodataVaddr - 0x2000;
+  constexpr uint16_t kRodataIndex = 3;
+  using Descriptor = amdhsa::kernel_descriptor_t;
+  std::vector<uint8_t> descriptors(2 * sizeof(Descriptor), 0);
+  for (size_t index = 0; index < 2; ++index) {
+    Descriptor descriptor{};
+    descriptor.kernel_code_entry_byte_offset =
+        static_cast<int64_t>(index == 0 ? kTextVaddr : kForeignVaddr) -
+        static_cast<int64_t>(kRodataVaddr + index * sizeof(Descriptor));
+    test_support::write_elf_struct_for_test(descriptors, index * sizeof(Descriptor), descriptor);
+  }
+  const std::vector<uint8_t> text = instruction_bytes({nop0.value(), end.value()});
+  const std::vector<uint8_t> foreign = instruction_bytes({end.value()});
+  const std::vector<SectionSpec> sections = {
+      {.name = ".text",
+       .flags = SHF_ALLOC | SHF_EXECINSTR,
+       .vaddr = kTextVaddr,
+       .offset = kTextOffset,
+       .size = kSmallTextSize,
+       .align = 4,
+       .contents = text},
+      {.name = ".late",
+       .flags = SHF_ALLOC | SHF_EXECINSTR,
+       .vaddr = kForeignVaddr,
+       .offset = kTextOffset + kSmallTextSize,
+       .size = sizeof(uint32_t),
+       .align = 4,
+       .contents = foreign},
+      {.name = ".rodata",
+       .flags = SHF_ALLOC,
+       .vaddr = kRodataVaddr,
+       .offset = kRodataOffset,
+       .size = descriptors.size(),
+       .align = 64,
+       .contents = descriptors},
+  };
+  const std::vector<SegmentSpec> segments = {
+      {.flags = kRead | PF_X,
+       .offset = kTextOffset,
+       .vaddr = kTextVaddr,
+       .filesz = kSmallTextSize + sizeof(uint32_t),
+       .memsz = kSmallTextSize + sizeof(uint32_t)},
+      {.flags = kRead,
+       .offset = kRodataOffset,
+       .vaddr = kRodataVaddr,
+       .filesz = descriptors.size(),
+       .memsz = descriptors.size()},
+  };
+  const std::vector<SymbolSpec> symbols = {
+      {.section = kRodataIndex,
+       .value = kRodataVaddr,
+       .name = "first.kd",
+       .type = kElfSymbolTypeObject,
+       .size = sizeof(Descriptor)},
+      {.section = kRodataIndex,
+       .value = kRodataVaddr + sizeof(Descriptor),
+       .name = "second.kd",
+       .type = kElfSymbolTypeObject,
+       .size = sizeof(Descriptor)},
+  };
+  const std::vector<uint8_t> image = make_layout_elf(sections, segments, symbols);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  ASSERT_EQ(source.allocated_executable_sections().size(), 2u);
+
+  Instrumentor instrumentor(source, kArch);
+  instrumentor.add_point({.anchor_offset = 0,
+                          .kind = InstrumentationKind::ReplaceWithInst,
+                          .probe_symbol = {},
+                          .probe_args = {},
+                          .replacement = InstructionReplacement{
+                              .expected_bytes = instruction_bytes({nop0.value()}),
+                              .replacement_bytes = instruction_bytes({nop1.value()})}});
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.edit_error.has_value())
+      << (result.errors.empty() ? std::string("patched") : result.errors.front());
+  EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
+  EXPECT_NE(result.edit_error->message.find("kernel entry"), std::string::npos)
+      << result.edit_error->message;
+  EXPECT_TRUE(result.elf_bytes.empty());
 }
 
 } // namespace
