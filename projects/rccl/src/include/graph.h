@@ -69,6 +69,8 @@ ncclResult_t ncclTopoComputeCommCPU(struct ncclComm* comm);
 // Query topology
 ncclResult_t ncclTopoGetNetDev(struct ncclComm* comm, int rank, struct ncclTopoGraph* graph, int channelId,
                                int peerRank, int64_t* id, int* dev, int* proxyRank);
+ncclResult_t rcclTopoGetRecvPxnRank(struct ncclComm* comm, int rank, int64_t netId, int* proxyRank);
+ncclResult_t rcclTopoGetRecvPxnRanks(struct ncclComm* comm, int** relayRanks, int* nranks);
 ncclResult_t ncclTopoCheckP2p(struct ncclComm* comm, struct ncclTopoSystem* system, int rank1, int rank2, int* p2p,
                               int* read, int* intermediateRank, int* cudaP2p, int* isCrossClique = nullptr);
 ncclResult_t ncclTopoCheckMNNVL(struct ncclComm* comm, struct ncclPeerInfo* info1, struct ncclPeerInfo* info2,

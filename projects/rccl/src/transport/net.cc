@@ -88,6 +88,7 @@ struct connectMap {
   int sameProcess;
   int shared;
   int cudaDev;
+  int sharedPoolRank; // Recv only: local rank (in the top parent) whose pool the shared P2P buffers come from
   // First 3 bits of offsets determine the mem bank. 001 is host mem, 011 is dev mem, 101 is shared host mem and 111
   // is shared dev mem.
   struct connectMapMem mems[NCCL_NET_MAP_MEMS];
@@ -161,6 +162,9 @@ struct recvNetResources {
   int channelId;
   int connIndex;
   int sameDevice; // proxy and kernel are on the same CUDA device
+  int pxnDev; // Receive-side PXN: device holding the staging buffers (the GPU next to the NIC), -1 when unused
+  int pxnRemote; // Receive-side PXN: this proxy serves the receive connection of another local rank
+  int sharedPoolRank; // Local rank (in the top parent) that keys the shared P2P receive pool
   char* buffers[NCCL_NUM_PROTOCOLS];
   ssize_t buffSizes[NCCL_NUM_PROTOCOLS];
   void* mhandles[NCCL_NUM_PROTOCOLS];
@@ -216,6 +220,9 @@ struct setupReq {
   int isP2p;
   int sameDevice; // proxy and kernel are on the same CUDA device
   int gdrFlushFlag; // Recv only: comm->ibGdrFlushFlag, which a net context shared with a parent may not hold
+  int pxnDev; // Recv only: device of this process that holds the staging buffers, -1 without receive-side PXN
+  int pxnTpLocalRank; // Recv only: local rank (in the top parent) of the GPU behind pxnDev
+  int pxnRemote; // Recv only: the request goes to the proxy of the rank that owns the GPU next to the NIC
 };
 
 NCCL_PARAM(NetOptionalRecvCompletion, "NET_OPTIONAL_RECV_COMPLETION", 1);
@@ -589,6 +596,90 @@ static const char* ncclTopoFlushTypeStr(enum ncclTopoFlushType flush) {
   }
 }
 
+// Receive-side PXN. A GPU without a NIC of its own receives through the NIC of a neighbour GPU. The
+// receive staging buffers are then allocated on that neighbour (the GPU next to the NIC), so the NIC
+// writes into its local GPU and the receiving kernel reads the data across the GPU-to-GPU link.
+//   RCCL_PXN_RECV=1  the receiving rank keeps its own proxy and allocates the staging buffers on the
+//                    neighbour GPU, which must be visible in the receiving process;
+//   RCCL_PXN_RECV=2  the proxy of the rank that owns the neighbour GPU receives on behalf of this rank
+//                    and shares its staging buffers (the mirror image of send-side PXN).
+// Every rank of a node must use the same value.
+// The relay is the proxy rank the topology returns when send-side PXN is on (NCCL_PXN_DISABLE=0). When
+// it returns none (NCCL_PXN_DISABLE=1, or a P2P PXN level that only relays sends), P2P receives look for
+// the GPU next to their NIC themselves (rcclTopoGetRecvPxnRank), so the send path stays as it is and
+// only receives are relayed. User buffers are not registered for P2P network transfers while this is set
+// (pxnUsed in the enqueue code), because both ends of a transfer must agree on registration.
+RCCL_PARAM(PxnRecv, "PXN_RECV", 0);
+
+// Makes `dev` the calling thread's current device until leave() or the end of the scope. No-op for dev < 0.
+struct rcclScopedDevice {
+  int prev = -1;
+  ncclResult_t enter(int dev) {
+    if (dev < 0) return ncclSuccess;
+    int cur;
+    CUDACHECK(cudaGetDevice(&cur));
+    if (cur == dev) return ncclSuccess;
+    CUDACHECK(cudaSetDevice(dev));
+    prev = cur;
+    return ncclSuccess;
+  }
+  void leave() {
+    if (prev >= 0) (void)cudaSetDevice(prev);
+    prev = -1;
+  }
+  ~rcclScopedDevice() {
+    leave();
+  }
+};
+
+// Finds the device of this process that is the GPU of `rank` (a rank of this node) and that rank's local
+// rank in the top parent. *cudaDev stays -1 when the GPU is not visible here.
+static ncclResult_t rcclRecvPxnDevice(struct ncclComm* comm, int rank, int* cudaDev, int* tpLocalRank) {
+  *cudaDev = -1;
+  *tpLocalRank = -1;
+  const struct ncclPeerInfo* info = comm->peerInfo + rank;
+  if (info->hostHash != comm->peerInfo[comm->rank].hostHash) return ncclSuccess;
+  for (int i = 0; i < comm->localRanks; i++) {
+    if (comm->localRankToRank[i] == rank) *tpLocalRank = comm->topParentLocalRanks[i];
+  }
+  if (*tpLocalRank < 0) return ncclSuccess;
+  int nDevs = 0;
+  CUDACHECK(cudaGetDeviceCount(&nDevs));
+  for (int d = 0; d < nDevs; d++) {
+    int64_t busId;
+    NCCLCHECK(getBusId(d, &busId));
+    if (busId != info->busId) continue;
+    // Partitions of one GPU share the bus id when the device name carries the partition index (MLOPart).
+    // HIP exposes a partition as a PCI function of its own (see fillInfo), so there the bus id alone
+    // identifies it and the name has no index to compare.
+    cudaDeviceProp prop;
+    CUDACHECK(cudaGetDeviceProperties(&prop, d));
+    const char* mlopartStr = strstr(prop.name, "MLOPart");
+    if (mlopartStr && atoi(mlopartStr + strlen("MLOPart")) != info->mloPart) continue;
+    *cudaDev = d;
+    return ncclSuccess;
+  }
+  return ncclSuccess;
+}
+
+// Shared receive comms of a P2P connection: one per NIC, remote (proxy) rank and channel. The senders
+// open one connection per receiving rank, so receive connections served for another local rank
+// (receive-side PXN through this proxy) get a table of their own, keyed by that local rank.
+static ncclResult_t recvSharedComms(struct ncclProxyState* proxyState, struct recvNetResources* resources,
+                                    struct ncclSharedNetComms** comms) {
+  struct ncclProxyProgressState* progressState = &proxyState->progressState;
+  struct ncclSharedNetComms** table = progressState->netComms + resources->netDev;
+  if (resources->pxnRemote) {
+    if (progressState->pxnRecvComms[resources->netDev] == NULL) {
+      NCCLCHECK(ncclCalloc(progressState->pxnRecvComms + resources->netDev, proxyState->tpLocalnRanks));
+    }
+    table = progressState->pxnRecvComms[resources->netDev] + resources->tpLocalRank;
+  }
+  if (*table == NULL) NCCLCHECK(ncclCalloc(table, proxyState->tpnRanks));
+  *comms = *table + resources->tpRemoteProxyRank;
+  return ncclSuccess;
+}
+
 /* Setup recv connector */
 static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph, struct ncclPeerInfo* myInfo,
                               struct ncclPeerInfo* peerInfo, struct ncclConnect* connectInfo,
@@ -611,6 +702,50 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
     NCCLCHECK(ncclTopoGetNetDev(comm, myInfo->rank, graph, channelId, /*peerRank=*/myInfo->rank, &netId, &req.netDev,
                                 &proxyRank));
   NCCLCHECK(ncclTopoCheckGdr(comm->topo, myInfo->rank, netId, 0, &req.useGdr));
+
+  // Receive-side PXN: stage on the GPU next to the NIC, either from this process or through the proxy
+  // of the rank that owns that GPU.
+  req.pxnDev = -1;
+  req.pxnTpLocalRank = -1;
+  req.pxnRemote = 0;
+  // Relay rank and the GDR mode of the GPU the NIC would then write into.
+  int relayRank = proxyRank;
+  enum ncclTopoGdrMode relayGdr = req.useGdr;
+  if (rcclParamPxnRecv() != 0 && graph == NULL && relayRank == myInfo->rank) {
+    // The topology names no relay: send-side PXN is off (NCCL_PXN_DISABLE=1) or only relays sends. The
+    // receive side then picks the GPU next to its NIC by itself, which leaves the send path as it is.
+    NCCLCHECK(rcclTopoGetRecvPxnRank(comm, myInfo->rank, netId, &relayRank));
+    if (relayRank != myInfo->rank) NCCLCHECK(ncclTopoCheckGdr(comm->topo, relayRank, netId, 0, &relayGdr));
+  }
+  if (rcclParamPxnRecv() == 1 && relayRank != myInfo->rank && relayGdr) {
+    NCCLCHECK(rcclRecvPxnDevice(comm, relayRank, &req.pxnDev, &req.pxnTpLocalRank));
+    if (req.pxnDev < 0) {
+      INFO(NCCL_INIT | NCCL_NET,
+           "Channel %02d/%d : receive-side PXN through rank %d not used, its GPU is not visible in this process",
+           channelId, connIndex, relayRank);
+    } else if (req.pxnDev == comm->cudaDev) {
+      // The relay rank runs on the GPU of this rank: nothing to relay.
+      req.pxnDev = -1;
+    }
+    if (req.pxnDev < 0) req.pxnTpLocalRank = -1;
+  } else if (rcclParamPxnRecv() == 2 && relayRank != myInfo->rank && relayGdr &&
+             comm->peerInfo[relayRank].hostHash == myInfo->hostHash && comm->ncclNetVer != 4) {
+    // Net v4 plugins have no non-blocking connect/accept, which a remote proxy needs (see ncclPxnDisable).
+    // The op pool of a proxy can only be attached during init (initTransportsRank does it for the relays
+    // it expects); a relay that was missed then is not used.
+    struct ncclProxyOps* relayOps = comm->proxyState->proxyOps;
+    if (relayOps != NULL && relayOps[comm->topParentRanks[relayRank]].pool != NULL) {
+      req.pxnRemote = 1;
+    } else {
+      INFO(NCCL_INIT | NCCL_NET,
+           "Channel %02d/%d : receive-side PXN through rank %d not used, its proxy was not attached during init",
+           channelId, connIndex, relayRank);
+    }
+  }
+  if (req.pxnDev >= 0 || req.pxnRemote) {
+    proxyRank = relayRank;
+    req.useGdr = relayGdr;
+  }
   recv->conn.flags |= req.useGdr ? NCCL_DIRECT_NIC : 0;
   if (!req.useGdr && connIndex == 0) comm->useGdr = 0;
 
@@ -620,19 +755,24 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
     // Flush is not needed when the hardware supports direct managed memory access from host
     CUDACHECK(hipDeviceGetAttribute(&managed, hipDeviceAttributeDirectManagedMemAccessFromHost, 0));
     NCCLCHECK(ncclTopoNeedFlush(comm, netId, req.netDev, myInfo->rank, (bool)managed, &req.needFlush));
-    CUDACHECK(hipDeviceGetAttribute((int*)&req.curr_hdp_reg, hipDeviceAttributeHdpMemFlushCntl, myInfo->cudaDev));
+    // The flush concerns the GPU the NIC writes into. The register address only means something in
+    // this process.
+    if (!req.pxnRemote) {
+      CUDACHECK(hipDeviceGetAttribute((int*)&req.curr_hdp_reg, hipDeviceAttributeHdpMemFlushCntl,
+                                      req.pxnDev >= 0 ? req.pxnDev : myInfo->cudaDev));
+    }
     recv->conn.curr_hdp_reg = req.curr_hdp_reg;
   }
 
-  // We don't support PXN on receive yet
-  NCCLCHECK(ncclProxyConnect(comm, TRANSPORT_NET, 0, myInfo->rank, &recv->proxyConn));
+  NCCLCHECK(ncclProxyConnect(comm, TRANSPORT_NET, 0, req.pxnRemote ? proxyRank : myInfo->rank, &recv->proxyConn));
 
   req.tpLocalRank = comm->topParentLocalRanks[comm->localRank];
   req.tpRank = comm->topParentRanks[myInfo->rank];
   req.tpRemoteRank = comm->topParentRanks[peerInfo->rank];
   req.sameDevice = (comm->peerInfo[proxyRank].cudaDev == comm->cudaDev);
   req.isP2p = graph == NULL ? 1 : 0;
-  req.gdrFlushFlag = comm->ibGdrFlushFlag;
+  // The GPU-side flush flag wait needs the flag sequence in the receiving process.
+  req.gdrFlushFlag = comm->ibGdrFlushFlag && recv->proxyConn.sameProcess;
   NCCLCHECK(ncclProxyCallBlocking(comm, &recv->proxyConn, ncclProxyMsgSetup, &req, sizeof(req), connectInfo,
                                   sizeof(ncclNetHandle_t)));
   memcpy((uint8_t*)connectInfo + sizeof(ncclNetHandle_t), &req.useGdr, sizeof(int));
@@ -642,11 +782,15 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
       ncclGdcPinFlag(req.needFlush) == GDR_PIN_FLAG_FORCE_PCIE) {
     logFlush = ncclTopoFlushNone;
   }
+  char pxnStr[32] = "";
+  if (req.pxnDev >= 0) snprintf(pxnStr, sizeof(pxnStr), "(%d)/PXNRECV", proxyRank);
+  if (req.pxnRemote) snprintf(pxnStr, sizeof(pxnStr), "(%d)/PXNRECV/proxy", proxyRank);
   INFO(NCCL_INIT | NCCL_NET,
-       "Channel %02d/%d : %d[%d] -> %d[%d] [receive] via NET/%s/%d%s%s%s%s%s comm %p nRanks %02d", channelId, connIndex,
-       peerInfo->rank, peerInfo->nvmlDev, myInfo->rank, myInfo->nvmlDev, comm->ncclNet->name, req.netDev,
-       req.useGdr ? "/GDRDMA" : "", req.useGdr == ncclTopoGdrModePci ? "(PCI)" : "", req.shared ? "/Shared" : "",
-       req.useGdr ? "/flush=" : "", req.useGdr ? ncclTopoFlushTypeStr(logFlush) : "", comm, comm->nRanks);
+       "Channel %02d/%d : %d[%d] -> %d[%d] [receive] via NET/%s/%d%s%s%s%s%s%s comm %p nRanks %02d", channelId,
+       connIndex, peerInfo->rank, peerInfo->nvmlDev, myInfo->rank, myInfo->nvmlDev, comm->ncclNet->name, req.netDev,
+       pxnStr, req.useGdr ? "/GDRDMA" : "", req.useGdr == ncclTopoGdrModePci ? "(PCI)" : "",
+       req.shared ? "/Shared" : "", req.useGdr ? "/flush=" : "", req.useGdr ? ncclTopoFlushTypeStr(logFlush) : "", comm,
+       comm->nRanks);
   return ncclSuccess;
 }
 
@@ -851,6 +995,45 @@ static ncclResult_t recvConnect(struct ncclComm* comm, struct ncclConnect* conne
   INFO(NCCL_PROXY, "recvConnect ncclPollProxyResponse opId=%p", opId);
   // NCCLCHECK(netDumpMap(map));
 
+  if (map->sameProcess && !ncclCuMemEnable()) {
+    if (map->cudaDev != comm->cudaDev) {
+      // Receive-side PXN: the staging buffers live on the GPU next to the NIC, the kernel reads them directly.
+      cudaError_t err = cudaDeviceEnablePeerAccess(map->cudaDev, 0);
+      if (err == cudaErrorPeerAccessAlreadyEnabled) {
+        (void)cudaGetLastError();
+      } else if (err != cudaSuccess) {
+        WARN("failed to peer with device %d: %d %s", map->cudaDev, err, cudaGetErrorString(err));
+        return ncclInternalError;
+      }
+    }
+  } else if (!(map->sameProcess && map->cudaDev == comm->cudaDev)) {
+    // Receive-side PXN through the proxy of another process: map its control block and staging buffers.
+    if (!map->sameProcess) NCCLCHECK(netMapShm(comm, &recv->proxyConn, map->mems + NCCL_NET_MAP_HOSTMEM));
+    if (map->mems[NCCL_NET_MAP_DEVMEM].size) {
+      map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr = NULL;
+      NCCLCHECK(ncclP2pImportShareableBuffer(comm, recv->proxyConn.rank, map->mems[NCCL_NET_MAP_DEVMEM].size,
+                                             &map->mems[NCCL_NET_MAP_DEVMEM].ipcDesc,
+                                             (void**)&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, nullptr, ncclMemPersist));
+      map->mems[NCCL_NET_MAP_DEVMEM].cpuPtr = NULL;
+    }
+    if (map->mems[NCCL_NET_MAP_SHARED_DEVMEM].size) {
+      // One shared receive pool per staging GPU, imported once and kept until the proxy state goes away.
+      // Through a remote proxy that is the pool of that proxy. In this process (RCCL_PXN_RECV=1 with cuMem)
+      // the own proxy holds one pool per staging GPU, and a rank that receives through several NICs has
+      // several of them: key by the pool, not by the proxy.
+      int poolRank = map->sameProcess ? map->sharedPoolRank : recv->proxyConn.tpLocalRank;
+      void** sharedDevMemPtr = comm->proxyState->sharedRecvDevMems + poolRank;
+      if (*sharedDevMemPtr == NULL) {
+        map->mems[NCCL_NET_MAP_SHARED_DEVMEM].gpuPtr = NULL;
+        NCCLCHECK(ncclP2pImportShareableBuffer(comm, recv->proxyConn.rank, map->mems[NCCL_NET_MAP_SHARED_DEVMEM].size,
+                                               &map->mems[NCCL_NET_MAP_SHARED_DEVMEM].ipcDesc, sharedDevMemPtr, nullptr,
+                                               ncclMemPersist));
+      }
+      map->mems[NCCL_NET_MAP_SHARED_DEVMEM].gpuPtr = (char*)(*sharedDevMemPtr);
+      map->mems[NCCL_NET_MAP_SHARED_DEVMEM].cpuPtr = NULL;
+    }
+  }
+
   struct ncclSendMem* sendMem = (struct ncclSendMem*)NCCL_NET_MAP_GET_POINTER(map, gpu, sendMem);
   recv->conn.head = &sendMem->head;
 
@@ -862,8 +1045,9 @@ static ncclResult_t recvConnect(struct ncclComm* comm, struct ncclConnect* conne
   recv->conn.gdrFlushFlag = map->gdrFlushFlag;
   recv->conn.gdrFlushSeq = map->gdrFlushSeq;
   // Only fuse P2P buffers, continue to allocate dedicated buffers for ring/tree
+  struct ncclRecvMem* recvMemCpu = (struct ncclRecvMem*)NCCL_NET_MAP_GET_POINTER(map, cpu, recvMem);
   for (int i = 0; i < NCCL_STEPS; i++) {
-    recvMem->connFifo[i].mode = map->shared ? NCCL_MODE_OFFSET : NCCL_MODE_NORMAL;
+    recvMemCpu->connFifo[i].mode = map->shared ? NCCL_MODE_OFFSET : NCCL_MODE_NORMAL;
   }
 
   for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) recv->conn.buffs[p] = NCCL_NET_MAP_GET_POINTER(map, gpu, buffs[p]);
@@ -914,7 +1098,29 @@ static ncclResult_t sendFree(struct ncclComm* comm, struct ncclConnector* send) 
 }
 
 static ncclResult_t recvFree(struct ncclComm* comm, struct ncclConnector* recv) {
-  if (recv->transportResources) free(recv->transportResources);
+  struct connectMap* map = (struct connectMap*)(recv->transportResources);
+  struct ncclMemManager* mgr = comm ? comm->memManager : nullptr;
+  if (map) {
+    // Receive-side PXN: drop what recvConnect imported, which is the staging bank of a proxy in another
+    // process, or with cuMem the bank the own proxy placed on another GPU. The shared pool is released
+    // with the proxy state.
+    bool imported = !map->sameProcess;
+    if (!imported && rcclParamPxnRecv() != 0 && ncclCuMemEnable()) {
+      int cudaDev;
+      CUDACHECK(cudaGetDevice(&cudaDev));
+      imported = map->cudaDev != cudaDev;
+    }
+    if (imported && map->mems[NCCL_NET_MAP_DEVMEM].size && map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr) {
+      if (ncclCuMemEnable()) {
+        NCCLCHECK(ncclP2pFreeShareableBuffer(&map->mems[NCCL_NET_MAP_DEVMEM].ipcDesc));
+        NCCLCHECK(ncclCuMemFree(map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, mgr));
+      } else {
+        CUDACHECK(cudaIpcCloseMemHandle(map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr));
+      }
+    }
+    if (!map->sameProcess) NCCLCHECK(ncclShmIpcClose(&map->mems[NCCL_NET_MAP_HOSTMEM].attachDesc));
+    free(map);
+  }
   return ncclSuccess;
 }
 
@@ -1229,6 +1435,24 @@ static ncclResult_t recvProxySetup(struct ncclProxyConnection* connection, struc
   resources->curr_hdp_reg = req->curr_hdp_reg;
   resources->sameDevice = req->sameDevice;
   resources->isP2p = req->isP2p;
+  resources->pxnDev = req->pxnDev;
+  resources->pxnRemote = req->pxnRemote;
+  resources->sharedPoolRank = resources->tpLocalRank;
+  if (req->pxnDev >= 0) {
+    if ((unsigned)req->pxnTpLocalRank >= (unsigned)proxyState->tpLocalnRanks) {
+      WARN("recvProxySetup: receive-side PXN local rank %d out of range [0,%d)", req->pxnTpLocalRank,
+           proxyState->tpLocalnRanks);
+      return ncclInvalidArgument;
+    }
+    // One shared receive pool per staging GPU: key it by the local rank that owns that GPU. In this
+    // process only the entry of the own local rank is used otherwise.
+    resources->sharedPoolRank = req->pxnTpLocalRank;
+  }
+  if (req->pxnRemote && req->useGdr) {
+    // The NIC writes into the GPU of this proxy, whose flush register the client could not resolve.
+    CUDACHECK(hipDeviceGetAttribute((int*)&resources->curr_hdp_reg, hipDeviceAttributeHdpMemFlushCntl,
+                                    proxyState->cudaDev));
+  }
   ncclNetProperties_t props;
   NCCLCHECK(proxyState->ncclNet->getProperties(req->netDev, &props));
   /* GDR mode selection: RCCL_FORCE_ENABLE_DMABUF=1 forces DMAbuf, otherwise prefer peermem.
@@ -1577,6 +1801,11 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
   ncclNet_ctxt_t ncclNetCtxt = {};
   bool rcclAinicRoce = rcclUseAinic();
 
+  // Receive-side PXN: everything the NIC writes into (staging buffers, GDR flush scratchpad and flag,
+  // allocated by accept()) goes on the GPU next to the NIC.
+  rcclScopedDevice pxnScope;
+  NCCLCHECK(pxnScope.enter(resources->pxnDev));
+
   setNetAttrs(proxyState, &req->netAttr);
 
   NCCLCHECK(ncclNetGetDeviceHandle(resources->netDeviceType, resources->netDeviceVersion, true /*isRecv*/,
@@ -1589,17 +1818,18 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
       NCCLCHECK(ncclCalloc(&progressState->localPeers, proxyState->tpLocalnRanks));
     }
     struct ncclProxyPeer** localPeers = progressState->localPeers;
-    if (localPeers[resources->tpLocalRank] == NULL) {
-      NCCLCHECK(ncclCalloc(localPeers + resources->tpLocalRank, 1));
+    // Operations queue on the entry that holds the shared pool of this connection (the staging GPU with
+    // receive-side PXN): the slots of a pool are handed out to one operation per channel at a time, and
+    // the connection holds a reference on that entry only.
+    if (localPeers[resources->sharedPoolRank] == NULL) {
+      NCCLCHECK(ncclCalloc(localPeers + resources->sharedPoolRank, 1));
     }
-    connection->proxyAppendPtr = localPeers[resources->tpLocalRank]->recv.proxyAppend + resources->channelId;
+    connection->proxyAppendPtr = localPeers[resources->sharedPoolRank]->recv.proxyAppend + resources->channelId;
 
     if (resources->maxRecvs > 1 && ncclParamNetSharedComms()) {
       // Connect or reuse connection for a netdev/remote rank.
-      if (progressState->netComms[resources->netDev] == NULL) {
-        NCCLCHECK(ncclCalloc(progressState->netComms + resources->netDev, proxyState->tpnRanks));
-      }
-      struct ncclSharedNetComms* comms = progressState->netComms[resources->netDev] + resources->tpRemoteProxyRank;
+      struct ncclSharedNetComms* comms;
+      NCCLCHECK(recvSharedComms(proxyState, resources, &comms));
       // reuse handle to for netdev/remote rank to avoid duplicate connections
       if (comms->activeAccept[resources->channelId] == 0) {
         comms->activeAccept[resources->channelId] = (resources->tpLocalRank + 1);
@@ -1660,8 +1890,14 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
   // Create structures
   struct connectMap* map = &resources->map;
   map->sameProcess = connection->sameProcess;
-  if (map->sameProcess == 0) return ncclInternalError; // We don't support remote proxy for recv
+  if (map->sameProcess == 0 && !resources->useGdr) {
+    WARN("Receive-side PXN through a remote proxy needs GPU Direct RDMA");
+    return ncclInternalError;
+  }
   map->shared = resources->shared;
+  // Device of the buffers below: the staging GPU with receive-side PXN.
+  map->cudaDev = resources->pxnDev >= 0 ? resources->pxnDev : proxyState->cudaDev;
+  map->sharedPoolRank = resources->sharedPoolRank;
 
   if (resources->shared == 0) { // Only allocate dedicated buffers for ring/tree, not for p2p
     for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
@@ -1673,8 +1909,9 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
     // Get shared buffers
     int bank = resources->useGdr ? NCCL_NET_MAP_SHARED_DEVMEM : NCCL_NET_MAP_SHARED_HOSTMEM;
     struct connectMapMem* mapMem = map->mems + bank;
-    NCCLCHECK(sharedNetBuffersInit(proxyState, resources->useGdr, resources->tpLocalRank, 1, 1,
-                                   proxyState->p2pnChannels, &mapMem->gpuPtr, &mapMem->cpuPtr, &mapMem->size, NULL));
+    NCCLCHECK(sharedNetBuffersInit(proxyState, resources->useGdr, resources->sharedPoolRank, 1, map->sameProcess,
+                                   proxyState->p2pnChannels, &mapMem->gpuPtr, &mapMem->cpuPtr, &mapMem->size,
+                                   &mapMem->ipcDesc));
     resources->buffSizes[NCCL_PROTO_SIMPLE] = mapMem->size;
     NCCL_NET_MAP_ADD_POINTER(map, 1, resources->useGdr ? 1 : 0, mapMem->size, buffs[NCCL_PROTO_SIMPLE]);
   }
@@ -1702,14 +1939,15 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
     // See sendProxyConnect: shared p2p connections need the dedicated device bank backed when
     // NCCL_ALLOC_P2P_NET_LL_BUFFERS is on so the LL128 staging buffer is valid.
     if (resources->shared == 0 || proxyState->allocP2pNetLLBuffers) {
-      if (ncclCuMemEnable()) {
+      if (!map->sameProcess || ncclCuMemEnable()) {
+        if (!map->sameProcess) ALIGN_SIZE(map->mems[NCCL_NET_MAP_DEVMEM].size, CUDA_IPC_MIN);
         NCCLCHECK(ncclP2pAllocateShareableBuffer(
           map->mems[NCCL_NET_MAP_DEVMEM].size, 0, &map->mems[NCCL_NET_MAP_DEVMEM].ipcDesc,
           (void**)&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, /*peerRank=*/-1, proxyState->memManager));
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
         // Get DMA-BUF fd for cuMem VMM allocations. Required even when DMA-BUF is
         // globally disabled to avoid ibv_reg_mr on VMM memory.
-        {
+        if (ncclCuMemEnable()) {
           CUCHECK(cuMemGetHandleForAddressRange(
             (void*)&map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
             map->mems[NCCL_NET_MAP_DEVMEM].size, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
@@ -1738,8 +1976,16 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
       map->mems[NCCL_NET_MAP_DEVMEM].cpuPtr = map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr;
     }
   }
-  NCCLCHECK(ncclCudaHostCalloc(&map->mems[NCCL_NET_MAP_HOSTMEM].cpuPtr, map->mems[NCCL_NET_MAP_HOSTMEM].size));
-  map->mems[NCCL_NET_MAP_HOSTMEM].gpuPtr = map->mems[NCCL_NET_MAP_HOSTMEM].cpuPtr;
+  // Control structures (head/tail, FIFO, flush sequence) stay with the receiving GPU.
+  pxnScope.leave();
+  if (map->sameProcess) {
+    NCCLCHECK(ncclCudaHostCalloc(&map->mems[NCCL_NET_MAP_HOSTMEM].cpuPtr, map->mems[NCCL_NET_MAP_HOSTMEM].size));
+    map->mems[NCCL_NET_MAP_HOSTMEM].gpuPtr = map->mems[NCCL_NET_MAP_HOSTMEM].cpuPtr;
+  } else {
+    NCCLCHECK(netCreateShm(proxyState, map->mems + NCCL_NET_MAP_HOSTMEM));
+    memset((void*)NCCL_NET_MAP_GET_POINTER(map, cpu, sendMem), 0, sizeof(struct ncclSendMem));
+    memset((void*)NCCL_NET_MAP_GET_POINTER(map, cpu, recvMem), 0, sizeof(struct ncclRecvMem));
+  }
   if (ncclGdrCopy && /*1==*/map->sameProcess && resources->sameDevice) {
     uint64_t *cpuPtr, *gpuPtr;
     uint32_t gdcFlag = ncclGdcPinFlag(resources->needFlush);
@@ -1929,7 +2175,11 @@ static ncclResult_t recvProxyFree(struct ncclProxyConnection* connection, struct
       }
     }
     struct connectMapMem* mems = resources->map.mems;
-    NCCLCHECK(ncclCudaHostFree(mems[NCCL_NET_MAP_HOSTMEM].cpuPtr));
+    if (resources->map.sameProcess) {
+      NCCLCHECK(ncclCudaHostFree(mems[NCCL_NET_MAP_HOSTMEM].cpuPtr));
+    } else {
+      NCCLCHECK(ncclShmIpcClose(&mems[NCCL_NET_MAP_HOSTMEM].createDesc));
+    }
     // Close cached DMA-BUF fd if it was opened
     if (mems[NCCL_NET_MAP_DEVMEM].dmaBufFd >= 0) {
       (void)close(mems[NCCL_NET_MAP_DEVMEM].dmaBufFd);
@@ -1947,10 +2197,10 @@ static ncclResult_t recvProxyFree(struct ncclProxyConnection* connection, struct
     if (resources->gdrFlushSeq) CUDACHECK(hipFree(resources->gdrFlushSeq));
 #endif
     if (resources->shared) {
-      NCCLCHECK(sharedNetBuffersDestroy(proxyState, resources->tpLocalRank, 1, connection));
+      NCCLCHECK(sharedNetBuffersDestroy(proxyState, resources->sharedPoolRank, 1, connection));
       if (resources->maxRecvs > 1 && ncclParamNetSharedComms()) {
-        struct ncclSharedNetComms* comms =
-          proxyState->progressState.netComms[resources->netDev] + resources->tpRemoteProxyRank;
+        struct ncclSharedNetComms* comms;
+        NCCLCHECK(recvSharedComms(proxyState, resources, &comms));
         comms->recvRefCount[resources->channelId]--;
         if (comms->recvRefCount[resources->channelId] == 0) {
           NCCLCHECK(proxyState->ncclNet->closeRecv(comms->recvComm[resources->channelId]));
@@ -2785,6 +3035,12 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
   if (respSize != sizeof(void*)) {
     WARN("Invalid NET register response size %d, expected %zu", respSize, sizeof(void*));
     return ncclInternalError;
+  }
+  if (resources->pxnDev >= 0 || resources->pxnRemote) {
+    // Receive-side PXN: the NIC must write into the staging GPU, not into the user buffer.
+    memcpy(respBuff, (void*)&handle, sizeof(void*));
+    *done = 1;
+    return ncclSuccess;
   }
   int numSegments = info->numSegments;
   if (numSegments > 1) {

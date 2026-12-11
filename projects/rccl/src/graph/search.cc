@@ -1911,6 +1911,56 @@ ncclResult_t ncclTopoGetNetDev(struct ncclComm* comm, int rank, struct ncclTopoG
   return ncclSuccess;
 }
 
+// Receive-side PXN without send-side PXN (RCCL_PXN_RECV): rank of the GPU next to NIC `netId` when it
+// can take the receives of `rank`, `rank` itself otherwise. Same rule as P2P PXN level 2 above, applied
+// whatever NCCL_PXN_DISABLE and NCCL_P2P_PXN_LEVEL say.
+ncclResult_t rcclTopoGetRecvPxnRank(struct ncclComm* comm, int rank, int64_t netId, int* proxyRank) {
+  *proxyRank = rank;
+  int n, g1, g2;
+  NCCLCHECK(ncclTopoIdToIndex(comm->topo, NET, netId, &n));
+  NCCLCHECK(ncclTopoRankToIndex(comm->topo, rank, &g1, /*showWarn=*/true));
+  NCCLCHECK(ncclTopoGetLocalGpu(comm->topo, netId, &g2));
+  if (g2 == -1 || g2 == g1) return ncclSuccess;
+  struct ncclTopoNode* peerGpu = comm->topo->nodes[GPU].nodes + g2;
+  if (peerGpu->paths[GPU] == NULL || peerGpu->paths[NET] == NULL) return ncclSuccess;
+  int pxnType = ncclParamPxnC2c() ? PATH_P2C : PATH_PXB;
+  enum ncclTopoGdrMode gdrMode;
+  NCCLCHECK(ncclTopoCheckGdr(comm->topo, peerGpu->gpu.rank, netId, 0, &gdrMode));
+  if (peerGpu->paths[GPU][g1].type <= PATH_NVL && peerGpu->paths[NET][n].type <= pxnType &&
+      gdrMode != ncclTopoGdrModeDisable) {
+    *proxyRank = peerGpu->gpu.rank;
+  }
+  return ncclSuccess;
+}
+
+// Ranks of this host that recvSetup may pick as receive relay for this rank's P2P channels.
+ncclResult_t rcclTopoGetRecvPxnRanks(struct ncclComm* comm, int** relayRanks, int* nranks) {
+  *relayRanks = NULL;
+  *nranks = 0;
+  if (comm->topo->inter == 0 || comm->topo->nodes[NET].count == 0) return ncclSuccess;
+  int nr = 0;
+  int* ranks = NULL;
+  for (int c = 0; c < comm->p2pnChannels; c++) {
+    int64_t netId;
+    int proxyRank;
+    NCCLCHECK(ncclTopoGetNetDev(comm, comm->rank, NULL, c, comm->rank, &netId, NULL, &proxyRank));
+    if (proxyRank == comm->rank) NCCLCHECK(rcclTopoGetRecvPxnRank(comm, comm->rank, netId, &proxyRank));
+    if (proxyRank == comm->rank) continue;
+    if (comm->peerInfo[proxyRank].hostHash != comm->peerInfo[comm->rank].hostHash) continue;
+    int found = 0;
+    for (int r = 0; r < nr; r++) {
+      if (ranks[r] == proxyRank) found = 1;
+    }
+    if (!found) {
+      NCCLCHECK(ncclRealloc(&ranks, nr, nr + 1));
+      ranks[nr++] = proxyRank;
+    }
+  }
+  *relayRanks = ranks;
+  *nranks = nr;
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoGetIntraNetDev(struct ncclTopoSystem* system, int rank, struct ncclTopoGraph* graph, int channelId,
                                     int type, int64_t* id, int* dev) {
   if (dev) *dev = -1;
