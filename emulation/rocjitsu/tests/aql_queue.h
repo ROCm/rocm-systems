@@ -23,6 +23,7 @@ RJ_DIAGNOSTIC_POP
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <thread>
 
 namespace rocjitsu::test {
@@ -173,6 +174,20 @@ public:
     // Dependency signal handles start at byte 8 of the barrier packet.
     std::memcpy(reinterpret_cast<uint8_t *>(&pkt) + 8, &dep_signal_va, sizeof(dep_signal_va));
     submit(pkt);
+  }
+
+  /// Submit a BarrierAND packet that waits on every signal in @p dep_signal_vas.
+  ///
+  /// @param dep_signal_vas Addresses of at most five dependency signal objects.
+  void barrier_and(std::span<const uint64_t> dep_signal_vas) {
+    hsa_barrier_and_packet_t pkt{};
+    pkt.header = HSA_PACKET_TYPE_BARRIER_AND;
+    for (size_t i = 0; i < dep_signal_vas.size() && i < std::size(pkt.dep_signal); ++i) {
+      pkt.dep_signal[i].handle = dep_signal_vas[i];
+    }
+    hsa_kernel_dispatch_packet_t raw{};
+    std::memcpy(&raw, &pkt, sizeof(pkt));
+    submit(raw);
   }
 
   /// Submit an AMD vendor PM4 indirect-buffer packet.

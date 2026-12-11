@@ -158,6 +158,11 @@ returns `ROCJITSU_STATUS_INVALID_FILE` for an active wave missing these records.
 The LDS requirement applies only to active waves. An idle or active checkpoint
 can also be rejected because of its [saved arithmetic policy](../../configuration.md#cpu-arithmetic-policy).
 
+A checkpoint records the shader engine that receives each XCD's next
+workgroup, so a restored VM places new workgroups where the original VM would.
+Checkpoints written before this state was recorded restore with every XCD
+starting at its first shader engine.
+
 ## Save periodic checkpoints during a long simulation
 
 In a directory dedicated to this VM, write each candidate to a separate file.

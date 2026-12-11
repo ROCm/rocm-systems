@@ -808,6 +808,10 @@ struct ComputeQueueRecord : ComputeQueueConfig {
   /// CP-private monotonic index of the next packet to fetch. The public read
   /// cursor instead marks the oldest packet still owned by a live dispatch.
   uint64_t fetch_cursor = 0;
+  /// Packets may wait behind a live packet that blocks fetching: the fetch that
+  /// stopped at it saw more packets in the ring, or a later fetch was skipped
+  /// because of it. Completing the blocking packet then fetches again at once.
+  bool fetch_waits_on_blocking_packet = false;
   /// Retirement invalidates its ring slot before publishing the consumer cursor.
   struct AqlSlotRelease {
     GpuVmAccess access;

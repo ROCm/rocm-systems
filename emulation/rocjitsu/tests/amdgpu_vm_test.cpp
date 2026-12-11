@@ -9825,27 +9825,32 @@ TEST(CommandProcessorAqlTest, CuIdleDoesNotExecutePm4AfterPeerGridFault) {
       owner.cp()->drain_fanout_inbox_for_test();
       peer.cp()->drain_fanout_inbox_for_test();
 
+      // An idle CU refills through a dispatch continuation at the current tick;
+      // step each engine until that continuation has run.
+      const auto run_idle_refill = [](VmFixture &f, const auto &done) {
+        (void)f.cu()->execute_quantum();
+        for (unsigned step = 0; step < 8 && !done() && f.engine->step(); ++step) {
+        }
+      };
       if (blocked_before_fault) {
-        (void)owner.cu()->execute_quantum();
+        run_idle_refill(owner, [] { return false; });
         EXPECT_EQ(owner.mem()->read32(kOutput), 0u);
         EXPECT_EQ(owner.mem()->read32(kCounter), 0u);
         EXPECT_EQ(owner.cp()->prepare_unregister_queue_registration(owner_registration),
                   amdgpu::QueuePrepareCloseStatus::Busy);
       }
 
-      // Drive the idle callbacks directly so the owner's queued fault notification
-      // cannot run before its CU-idle path observes the shared grid-fault latch.
-      (void)peer.cu()->execute_quantum();
+      run_idle_refill(peer, [&] { return grid->faulted(); });
       ASSERT_TRUE(grid->faulted());
       ASSERT_TRUE(peer.cp()->queue_faulted_for_test(1, 0));
       ASSERT_FALSE(owner.cp()->queue_faulted_for_test(1, 0));
+      EXPECT_TRUE(owner.cp()->has_dispatch_for_test(1, 0, 99));
+      // Opening the gate must not let the owner's refill run the command buffer
+      // of a grid the peer has faulted.
       owner.mem()->write32(kGate, 1);
-      (void)owner.cu()->execute_quantum();
+      run_idle_refill(owner, [&] { return owner.cp()->queue_faulted_for_test(1, 0); });
       EXPECT_EQ(owner.mem()->read32(kOutput), 0u);
       EXPECT_EQ(owner.mem()->read32(kCounter), 0u);
-      EXPECT_EQ(completion_signal_value(owner.mem(), kSignal), 1);
-      EXPECT_TRUE(owner.cp()->has_dispatch_for_test(1, 0, 99));
-      owner.cp()->drain_fanout_inbox_for_test();
       EXPECT_TRUE(owner.cp()->queue_faulted_for_test(1, 0));
       EXPECT_FALSE(owner.cp()->has_dispatch_for_test(1, 0, 99));
       EXPECT_EQ(owner.cp()->prepare_unregister_queue_registration(owner_registration),
@@ -14542,6 +14547,97 @@ TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) 
     EXPECT_TRUE(f.cu(0)->is_idle());
     EXPECT_TRUE(f.cu(1)->is_idle());
     EXPECT_TRUE(f.cp()->cluster_lds_targets(1, 0, 3).empty());
+  }
+}
+
+TEST(ClusterDispatchTest, RetriedSetupKeepsTheShaderEngineRotation) {
+  using namespace rocjitsu::amdhsa;
+  class EngineRecorder final : public ExecutionPlugin {
+  public:
+    explicit EngineRecorder(std::function<void()> before_second_dispatch)
+        : ExecutionPlugin("record_shader_engines"),
+          before_second_dispatch_(std::move(before_second_dispatch)) {}
+
+    void onAmdgpuDispatchExecutionBegin(uint32_t) override {
+      if (++dispatch_begins == 2) {
+        before_second_dispatch_();
+      }
+    }
+    void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) override {
+      shader_engines.push_back(wf.shader_engine_id());
+    }
+
+    uint32_t dispatch_begins = 0;
+    std::vector<uint32_t> shader_engines;
+
+  private:
+    std::function<void()> before_second_dispatch_;
+  };
+
+  // The second dispatch loses its address-space snapshot before its kernarg
+  // preload, so its first setup attempt on shader engine 1 fails and is
+  // retried. The retry must still go to engine 1, the next engine in turn.
+  for (bool clustered : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "clustered=" << clustered);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("cdna5", 2, 10, 64, 128, 256, 2));
+    constexpr uint32_t process_id = 77;
+    auto physical = std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*f.mem());
+    auto address_space = f.soc_ptr->gpu_vm().register_translated(
+        process_id, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(), physical);
+    ASSERT_TRUE(address_space);
+    auto recorder = std::make_unique<EngineRecorder>(
+        [&] { ASSERT_TRUE(f.soc_ptr->gpu_vm().invalidate(address_space)); });
+    auto *recorded = recorder.get();
+    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    ASSERT_TRUE(group->add(std::move(recorder)));
+    f.soc_ptr->set_plugin_group(group);
+
+    const uint32_t end = 0xBFB00000u; // CDNA5 s_endpgm.
+    const uint64_t kernel = f.write_kernel(0x1000, &end, sizeof(end), 128, 256, 1);
+    uint16_t preload = 0;
+    RJ_AMDHSA_BITS_SET(preload, KERNARG_PRELOAD_SPEC_LENGTH, 1);
+    f.mem()->load_image(reinterpret_cast<const uint8_t *>(&preload), sizeof(preload),
+                        kernel + offsetof(kernel_descriptor_t, kernarg_preload));
+    f.mem()->write32(0x2000, 0x12345678u);
+    test::AqlQueue queue(
+        f.mem(), f.cp(), test::AqlQueue::DEFAULT_RING_ADDR, test::AqlQueue::DEFAULT_RING_SIZE,
+        test::AqlQueue::DEFAULT_READ_PTR_ADDR, test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+        test::AqlQueue::DEFAULT_DOORBELL_ADDR, false, 1, address_space, process_id);
+
+    for (const uint64_t signal : {uint64_t{0x3000}, uint64_t{0x3100}}) {
+      init_completion_signal(f.mem(), signal);
+      if (clustered) {
+        amdgpu::AmdExtKernelDispatchPacket packet{};
+        packet.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC;
+        packet.amd_format = amdgpu::kHsaAmdPacketTypeExtKernelDispatch;
+        packet.setup = 1;
+        packet.workgroup_size_x = 32;
+        packet.workgroup_size_y = packet.workgroup_size_z = 1;
+        packet.cluster_count_x = packet.cluster_count_y = packet.cluster_count_z = 1;
+        packet.cluster_size_x = 2;
+        packet.cluster_size_y = packet.cluster_size_z = 1;
+        packet.kernel_object = kernel;
+        packet.kernarg_address = reinterpret_cast<void *>(0x2000);
+        packet.completion_signal.handle = signal;
+        queue.submit(packet);
+      } else {
+        auto packet = make_dispatch_packet(kernel, signal, 32, 32);
+        packet.kernarg_address = reinterpret_cast<void *>(0x2000);
+        queue.submit(packet);
+      }
+      for (uint32_t step = 0;
+           step < 1000 && completion_signal_value(f.mem(), signal) != 0 && f.engine->step();
+           ++step) {
+      }
+      EXPECT_EQ(completion_signal_value(f.mem(), signal), 0);
+    }
+
+    EXPECT_FALSE(f.cp()->queue_faulted_for_test(1, process_id));
+    EXPECT_GE(recorded->dispatch_begins, 2u);
+    const std::vector<uint32_t> expected =
+        clustered ? std::vector<uint32_t>{0, 0, 1, 1} : std::vector<uint32_t>{0, 1};
+    EXPECT_EQ(recorded->shader_engines, expected);
   }
 }
 

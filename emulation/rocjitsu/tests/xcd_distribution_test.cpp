@@ -985,6 +985,47 @@ TEST(XcdDistributionTest, FanoutQueueGridSpreadsOverAllXcds) {
   }
 }
 
+// A workgroup with no threads, or one whose thread count overflows 32 bits, is
+// malformed. Fan-out must fault the queue instead of planning shares for it.
+TEST(XcdDistributionTest, FanoutRejectsEmptyAndOverflowingWorkgroups) {
+  XcdDistributionFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize());
+  auto *cp = fx.soc->assign_queue_owner_cp(/*queue_ordinal=*/0);
+  ASSERT_NE(cp, nullptr);
+
+  // 8065 * 8321 * 64 wraps to 64 in 32 bits.
+  const std::array<std::array<uint16_t, 3>, 2> bad_shapes{{{64, 0, 1}, {8065, 8321, 64}}};
+  std::vector<std::unique_ptr<test::AqlQueue>> queues;
+  for (uint32_t qi = 0; qi < bad_shapes.size(); ++qi) {
+    const uint64_t ring = 0xF0000000ULL + qi * 0x100000ULL;
+    queues.push_back(test::make_fanout_queue(fx.memory, cp, /*queue_id=*/qi + 1, ring));
+    hsa_kernel_dispatch_packet_t pkt{};
+    pkt.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+    pkt.setup = 3;
+    pkt.workgroup_size_x = bad_shapes[qi][0];
+    pkt.workgroup_size_y = bad_shapes[qi][1];
+    pkt.workgroup_size_z = bad_shapes[qi][2];
+    pkt.grid_size_x = std::max<uint32_t>(bad_shapes[qi][0], 1);
+    pkt.grid_size_y = std::max<uint32_t>(bad_shapes[qi][1], 1);
+    pkt.grid_size_z = std::max<uint32_t>(bad_shapes[qi][2], 1);
+    pkt.kernel_object = kKdAddr;
+    queues.back()->submit(pkt);
+  }
+  // A well-formed queue alongside them still runs.
+  auto good = test::make_fanout_queue(fx.memory, cp, /*queue_id=*/3, 0xF0200000ULL);
+  good->dispatch(kKdAddr, kTotalXcds * kWavefrontSize, kWavefrontSize);
+
+  fx.engine->run();
+
+  for (uint32_t qi = 0; qi < bad_shapes.size(); ++qi) {
+    EXPECT_TRUE(cp->queue_faulted_for_test(/*queue_id=*/qi + 1, /*process_id=*/0))
+        << "queue " << qi;
+  }
+  EXPECT_FALSE(cp->queue_faulted_for_test(/*queue_id=*/3, /*process_id=*/0));
+  const auto counts = fx.soc->dispatched_workgroups_per_xcd();
+  EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), uint64_t{0}), kTotalXcds);
+}
+
 TEST(XcdDistributionTest, CuMaskRoutesGridAwayFromOwningXcd) {
   for (Threading threading : {Threading::Single, Threading::ThreadPerXcd}) {
     XcdDistributionFixture fx;
@@ -1179,6 +1220,217 @@ TEST(XcdDistributionTest, GridSmallerThanXcdCountSpreadsOnePerXcd) {
   EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), uint64_t{0}), kWgs);
   for (uint32_t xi = 0; xi < kTotalXcds; ++xi) {
     EXPECT_EQ(counts[xi], xi < kWgs ? 1u : 0u) << "xcd" << xi;
+  }
+}
+
+/// Records the shader engine and compute unit that received each workgroup, in
+/// placement order.
+class WorkgroupPlacementPlugin : public ExecutionPlugin {
+public:
+  struct Cu {
+    uint32_t shader_engine = 0;
+    uint32_t shader_array = 0;
+    uint32_t cu_in_array = 0;
+    simdojo::ComponentID cu_id = 0;
+    auto operator<=>(const Cu &) const = default;
+  };
+
+  WorkgroupPlacementPlugin() : ExecutionPlugin("xcd-wg-placement") {}
+
+  void onAmdgpuWorkgroupDispatched(uint32_t, uint32_t, uint32_t, uint32_t,
+                                   std::span<amdgpu::Wavefront *> waves) override {
+    ASSERT_FALSE(waves.empty());
+    const auto &cu = waves.front()->cu();
+    placements_.push_back(
+        {cu.shader_engine_id(), cu.shader_array_id(), cu.shader_array_cu_id(), cu.id()});
+  }
+
+  const std::vector<Cu> &placements() const { return placements_; }
+
+private:
+  std::vector<Cu> placements_;
+};
+
+// The command processor deals workgroups to its shader engines round-robin
+// rather than filling the first shader engine before the next receives any
+// work. A grid of one workgroup per CU must therefore occupy every CU of the
+// XCD exactly once.
+TEST(XcdDistributionTest, WorkgroupsRotateAcrossShaderEngines) {
+  XcdDistributionFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize());
+  auto *xcd = fx.soc->xcd(0);
+  auto *cp = xcd->command_processor();
+  ASSERT_NE(cp, nullptr);
+  const uint32_t shader_engines = xcd->num_shader_engines();
+  ASSERT_GT(shader_engines, 1u);
+
+  auto plugin = std::make_unique<WorkgroupPlacementPlugin>();
+  auto *placement = plugin.get();
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  fx.soc->set_plugin_group(group);
+
+  test::AqlQueue queue(fx.memory, cp);
+  queue.dispatch(kKdAddr, kCusPerXcd * kWavefrontSize, kWavefrontSize);
+  fx.engine->run();
+
+  const auto &placed = placement->placements();
+  ASSERT_EQ(placed.size(), kCusPerXcd);
+  std::set<uint32_t> first_round;
+  for (uint32_t wg = 0; wg < shader_engines; ++wg) {
+    first_round.insert(placed[wg].shader_engine);
+  }
+  EXPECT_EQ(first_round.size(), shader_engines)
+      << "the first workgroups did not visit every shader engine";
+  for (uint32_t wg = shader_engines; wg < placed.size(); ++wg) {
+    EXPECT_EQ(placed[wg].shader_engine, placed[wg % shader_engines].shader_engine) << "wg" << wg;
+  }
+
+  std::map<uint32_t, uint32_t> per_shader_engine;
+  for (const auto &cu : placed) {
+    ++per_shader_engine[cu.shader_engine];
+  }
+  for (const auto &[shader_engine, count] : per_shader_engine) {
+    EXPECT_EQ(count, kCusPerXcd / shader_engines) << "se" << shader_engine;
+  }
+  const std::set<WorkgroupPlacementPlugin::Cu> distinct(placed.begin(), placed.end());
+  EXPECT_EQ(distinct.size(), kCusPerXcd) << "workgroups doubled up on a CU while others idled";
+}
+
+/// Dispatch two-workgroup clusters to the first CDNA5 XCD, two per shader
+/// engine, and check that clusters take the same shader-engine turn as single
+/// workgroups: each cluster lands on the next shader engine with all of its
+/// peers on that engine, and successive clusters on one engine use different CUs.
+TEST(XcdDistributionTest, ClustersRotateAcrossShaderEngines) {
+  Cdna5ScratchTopologyFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize());
+  auto *xcd = fx.soc->xcd(0);
+  auto *cp = xcd->command_processor();
+  ASSERT_NE(cp, nullptr);
+  const uint32_t shader_engines = xcd->num_shader_engines();
+  ASSERT_GT(shader_engines, 1u);
+
+  auto plugin = std::make_unique<WorkgroupPlacementPlugin>();
+  auto *placement = plugin.get();
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  fx.soc->set_plugin_group(group);
+
+  constexpr uint8_t kClusterSize = 2;
+  constexpr uint32_t kClustersPerShaderEngine = 2;
+  const uint32_t clusters = kClustersPerShaderEngine * shader_engines;
+  test::AqlQueue queue(fx.memory, cp);
+  queue.dispatch_clustered(kCdna5PlainKdAddr, clusters, kClusterSize, kCdna5WavefrontSize);
+  fx.engine->run();
+
+  const auto &placed = placement->placements();
+  ASSERT_EQ(placed.size(), clusters * kClusterSize);
+  std::set<uint32_t> first_round;
+  std::map<uint32_t, std::set<WorkgroupPlacementPlugin::Cu>> cus_used;
+  for (uint32_t cluster = 0; cluster < clusters; ++cluster) {
+    const uint32_t shader_engine = placed[cluster * kClusterSize].shader_engine;
+    for (uint32_t rank = 0; rank < kClusterSize; ++rank) {
+      const auto &cu = placed[cluster * kClusterSize + rank];
+      EXPECT_EQ(cu.shader_engine, shader_engine) << "cluster" << cluster << " rank" << rank;
+      cus_used[cu.shader_engine].insert(cu);
+    }
+    if (cluster < shader_engines) {
+      first_round.insert(shader_engine);
+    } else {
+      EXPECT_EQ(shader_engine, placed[(cluster % shader_engines) * kClusterSize].shader_engine)
+          << "cluster" << cluster;
+    }
+  }
+  EXPECT_EQ(first_round.size(), shader_engines)
+      << "the first clusters did not visit every shader engine";
+  for (uint32_t se = 0; se < shader_engines; ++se) {
+    EXPECT_EQ(cus_used[se].size(), kClustersPerShaderEngine * kClusterSize)
+        << "clusters doubled up on a CU of se" << se << " while others idled";
+  }
+}
+
+// Three-workgroup clusters do not divide an engine's 16 CUs, so the sixth
+// cluster on each engine wraps from its last CU back to its first, and the
+// seventh continues from there rather than restarting at CU 0.
+TEST(XcdDistributionTest, ClustersWrapWithinTheirShaderEngine) {
+  Cdna5ScratchTopologyFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize());
+  auto *xcd = fx.soc->xcd(0);
+  auto *cp = xcd->command_processor();
+  ASSERT_NE(cp, nullptr);
+  const uint32_t shader_engines = xcd->num_shader_engines();
+  ASSERT_GT(shader_engines, 1u);
+  constexpr uint32_t kCusPerShaderEngine = 16;
+  for (uint32_t se = 0; se < shader_engines; ++se) {
+    ASSERT_EQ(xcd->shader_engine(se)->num_compute_units(), kCusPerShaderEngine);
+  }
+
+  auto plugin = std::make_unique<WorkgroupPlacementPlugin>();
+  auto *placement = plugin.get();
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  fx.soc->set_plugin_group(group);
+
+  constexpr uint8_t kClusterSize = 3;
+  constexpr uint32_t kClustersPerShaderEngine = 7;
+  test::AqlQueue queue(fx.memory, cp);
+  queue.dispatch_clustered(kCdna5PlainKdAddr, kClustersPerShaderEngine * shader_engines,
+                           kClusterSize, kCdna5WavefrontSize);
+  fx.engine->run();
+
+  // Each engine's CU indices, in placement order.
+  std::vector<std::vector<uint32_t>> cus_by_engine(shader_engines);
+  for (const auto &cu : placement->placements()) {
+    ASSERT_LT(cu.shader_engine, shader_engines);
+    auto *shader_engine = xcd->shader_engine(cu.shader_engine);
+    uint32_t index = 0;
+    while (index < kCusPerShaderEngine && shader_engine->compute_unit(index)->id() != cu.cu_id) {
+      ++index;
+    }
+    ASSERT_LT(index, kCusPerShaderEngine) << "workgroup on a CU outside its shader engine";
+    cus_by_engine[cu.shader_engine].push_back(index);
+  }
+  const std::vector<uint32_t> expected{0,  1,  2,  3,  4,  5, 6, 7, 8, 9, 10,
+                                       11, 12, 13, 14, 15, 0, 1, 2, 3, 4};
+  for (uint32_t se = 0; se < shader_engines; ++se) {
+    EXPECT_EQ(cus_by_engine[se], expected) << "se" << se;
+  }
+}
+
+// A queue's CU mask can enable CUs on an XCD that cannot hold a whole cluster.
+// Fan-out must leave that XCD an empty share rather than give it a cluster it
+// can never place: here only XCD 1 has a shader engine with room for eight
+// workgroups of 64 KiB LDS each.
+TEST(XcdDistributionTest, ClustersSkipXcdsWhereNoShaderEngineFitsThem) {
+  for (bool mask_xcd0 : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "mask_xcd0=" << mask_xcd0);
+    Cdna5ScratchTopologyFixture fx;
+    ASSERT_NO_FATAL_FAILURE(fx.initialize());
+    auto *owner = fx.soc->xcd(0)->command_processor();
+    auto queue = test::make_fanout_queue(fx.memory, owner);
+    amdgpu::QueueCuSelection selected(std::in_place);
+    if (mask_xcd0) {
+      // One CU on each of XCD 0's shader engines: five workgroups per engine.
+      selected->push_back(fx.soc->xcd(0)->shader_engine(0)->compute_unit(0));
+      selected->push_back(fx.soc->xcd(0)->shader_engine(1)->compute_unit(0));
+    }
+    // Two CUs on one of XCD 1's shader engines: ten workgroups.
+    selected->push_back(fx.soc->xcd(1)->shader_engine(0)->compute_unit(0));
+    selected->push_back(fx.soc->xcd(1)->shader_engine(0)->compute_unit(8));
+    owner->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, selected);
+
+    constexpr uint8_t kClusterSize = 8;
+    queue->dispatch_clustered(kCdna5PlainKdAddr, 1, kClusterSize, kCdna5WavefrontSize, 0,
+                              64 * 1024);
+    fx.engine->run();
+
+    const auto counts = fx.soc->dispatched_workgroups_per_xcd();
+    for (uint32_t xi = 0; xi < fx.soc->num_xcds(); ++xi) {
+      EXPECT_EQ(counts[xi], xi == 1 ? kClusterSize : 0u) << "xcd" << xi;
+      EXPECT_FALSE(fx.soc->xcd(xi)->command_processor()->queue_faulted_for_test(
+          /*queue_id=*/1, /*process_id=*/0))
+          << "xcd" << xi;
+    }
   }
 }
 

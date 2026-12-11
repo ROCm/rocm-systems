@@ -506,6 +506,29 @@ public:
                             uint32_t vgprs_per_wf = 0,
                             uint32_t pending_shader_engine_scratch_waves = 0) const;
 
+  /// @brief Count the workgroups this CU could hold at once if it were idle.
+  ///
+  /// @details Uses the same slot, scratch-slot, LDS, and per-SIMD VGPR limits
+  /// as can_accept_workgroup(), but ignores current occupancy. Every wave slot
+  /// has its own register blocks, so those never bind before slots do.
+  /// @param num_wfs Number of wavefronts in each workgroup; must be nonzero.
+  /// @param lds_bytes LDS bytes required by each workgroup.
+  /// @param scratch_wave_limit_per_se Exclusive upper bound on physical scratch
+  ///                                  scoreboard IDs eligible for this dispatch.
+  ///                                  With shader-engine scratch IDs
+  ///                                  (takes_shader_engine_scratch_ids()) it
+  ///                                  bounds the engine's IDs, which all of the
+  ///                                  engine's CUs share, rather than each
+  ///                                  slot's fixed ID.
+  /// @param vgprs_per_wf VGPRs each wavefront allocates. With a per-SIMD VGPR
+  ///                     file (simd_vgpr_capacity()) each SIMD holds only as
+  ///                     many wavefronts as its file fits; 0 skips that limit.
+  /// @returns The number of such workgroups that fit side by side, counting
+  ///          every one of the engine's shared scratch IDs as this CU's.
+  uint32_t idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds_bytes = 0,
+                                   uint32_t scratch_wave_limit_per_se = UINT32_MAX,
+                                   uint32_t vgprs_per_wf = 0) const;
+
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
 
@@ -600,6 +623,11 @@ public:
   /// @brief Retire the serial CU driver and return its next due tick.
   /// @returns TICK_MAX when no serial driver was scheduled.
   virtual simdojo::Tick suspend_scheduled_work() = 0;
+
+  /// @brief Return the tick of the serial CU driver's next quantum.
+  /// @returns TICK_MAX when no serial quantum is scheduled, including while the
+  /// current quantum runs.
+  virtual simdojo::Tick scheduled_work_tick() const = 0;
 
   /// @brief Thread-safe scheduling for debugger resume from an ioctl thread.
   virtual void schedule_work_async() = 0;
@@ -1906,6 +1934,14 @@ public:
   /// @brief Number of physical VGPR registers in one allocation block.
   uint32_t vgpr_allocation_block_size() const { return vgpr_allocation_block_size_; }
 
+  /// @brief Test whether this CU's register blocks are wide enough for a wave.
+  /// @param sgprs SGPRs each wave of the dispatch may address.
+  /// @param vgprs VGPRs each wave of the dispatch may address.
+  /// @returns true if both counts fit in one SGPR and one VGPR allocation block.
+  bool fits_wave_registers(uint32_t sgprs, uint32_t vgprs) const {
+    return sgprs <= sgpr_allocation_block_size() && vgprs <= vgpr_allocation_block_size();
+  }
+
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
   ConstVgprStorage readable_vgpr_storage(uint32_t reg) const {
@@ -2907,6 +2943,8 @@ public:
     executing_ = true;
     schedule_next_tick(tick);
   }
+
+  simdojo::Tick scheduled_work_tick() const override { return scheduled_tick_; }
 
   simdojo::Tick suspend_scheduled_work() override {
     const simdojo::Tick tick = scheduled_tick_;
