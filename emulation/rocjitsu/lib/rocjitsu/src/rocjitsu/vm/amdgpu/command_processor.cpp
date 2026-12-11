@@ -1430,11 +1430,12 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
   }
 
   // Work is shared only among XCDs that could hold one of the dispatch's
-  // workgroups or clusters once idle: a CU mask, narrow register blocks, or
-  // SIMD register files too small for the waves can leave an XCD, including
-  // the owner, without such room. The owner still tracks whole-grid
-  // completion. If no XCD has room, every XCD the mask enables takes a share,
-  // and each reports that it cannot place it.
+  // workgroups or clusters once idle: a CU mask, narrow register blocks, SIMD
+  // register files too small for the waves, or in WGP mode the lack of a WGP
+  // that holds a whole workgroup can leave an XCD, including the owner, without
+  // such room. The owner still tracks whole-grid completion. If no XCD has
+  // room, every XCD the mask enables takes a share, and each reports that it
+  // cannot place it.
   std::vector<uint32_t> participants;
   for (uint32_t rank = 0; rank < num_xcds; ++rank) {
     if (xcd_peers_[rank]->fits_when_idle(dp)) {
@@ -1489,8 +1490,10 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
 bool CommandProcessor::fits_when_idle(const DispatchEntry &entry) const {
   const auto usable = [&](const ComputeUnitCore *cu) { return dispatch_may_use_cu(entry, *cu); };
   if (entry.wgp_mode) {
-    // A WGP-mode workgroup spans a CU pair, which the SPI checks when placing it.
-    return std::ranges::any_of(cus_, usable);
+    // A WGP-mode workgroup needs one WGP whose halves and LDS can hold it.
+    return std::ranges::any_of(spis_, [&](const ShaderProcessorInput *spi) {
+      return spi->can_place_wgp_workgroups(entry);
+    });
   }
   const uint32_t needed = entry.has_workgroup_clusters() ? entry.cluster_size() : 1;
   const auto capacity = [&](const std::vector<ComputeUnitCore *> &cus) {

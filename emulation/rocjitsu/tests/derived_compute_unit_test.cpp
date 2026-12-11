@@ -369,6 +369,79 @@ TEST_F(DerivedComputeUnitTest, FanOutSkipsAnXcdWhoseSimdFilesCannotHoldAWorkgrou
   }
 }
 
+/// One XCD's CUs for a WGP fan-out test: their VGPR blocks and wave slots, in
+/// SPI order. The SPI pairs them two by two, so an odd last CU stays unpaired.
+struct WgpXcdCus {
+  std::vector<uint32_t> vgprs;
+  uint32_t slots = 2;
+};
+
+TEST_F(DerivedComputeUnitTest, WgpFanOutNeedsOnePairThatHoldsAWorkgroup) {
+  struct Case {
+    const char *name;
+    std::array<WgpXcdCus, 2> xcds;
+    uint32_t waves;
+  };
+  // XCD 0 cannot hold the workgroup on either half of a single WGP; XCD 1 can.
+  const std::array cases = {
+      // The unpaired CU has wide enough VGPR blocks, but only the pair runs
+      // WGP-mode work.
+      Case{"narrow pair and wide unpaired CU",
+           {WgpXcdCus{{128, 128, 256}, 2}, WgpXcdCus{{256, 256}, 2}},
+           1},
+      // Each half has one slot, and a workgroup's waves run on one half.
+      Case{"one slot a half", {WgpXcdCus{{256, 256}, 1}, WgpXcdCus{{256, 256}, 2}}, 2},
+  };
+  for (const Case &c : cases) {
+    for (const uint32_t owner_rank : {0u, 1u}) {
+      SCOPED_TRACE(testing::Message() << c.name << ", owner XCD " << owner_rank);
+      std::array<std::vector<std::unique_ptr<ClockedComputeUnit>>, 2> cus;
+      std::array<std::optional<ShaderProcessorInput>, 2> spis;
+      std::array<std::unique_ptr<CommandProcessor>, 2> cps;
+      for (uint32_t rank = 0; rank < 2; ++rank) {
+        cps[rank] = std::make_unique<CommandProcessor>("wgp_cp" + std::to_string(rank));
+        std::vector<ComputeUnitCore *> spi_cus;
+        for (const uint32_t vgprs : c.xcds[rank].vgprs) {
+          ComputeUnitCore::Config config =
+              config_for(rocjitsu::IsaFamily::Rdna2, c.xcds[rank].slots);
+          config.vgprs_per_wf = vgprs;
+          cus[rank].push_back(create_compute_unit<ClockedComputeUnit>(
+              "wgp_cu" + std::to_string(spi_cus.size()), config, &memory, &l2, {}, 0u));
+          ASSERT_NE(cus[rank].back(), nullptr);
+          spi_cus.push_back(cus[rank].back().get());
+          cps[rank]->add_compute_unit(spi_cus.back());
+        }
+        spis[rank].emplace(std::move(spi_cus));
+        cps[rank]->add_spi(&*spis[rank]);
+      }
+      const std::vector<CommandProcessor *> peers = {cps[0].get(), cps[1].get()};
+      for (uint32_t rank = 0; rank < 2; ++rank) {
+        cps[rank]->set_xcd_topology(rank, peers);
+      }
+
+      // Two WGP-mode workgroups of 256 VGPRs per Wave64 wave.
+      DispatchEntry entry;
+      entry.kind = DispatchPacketKind::Kernel;
+      entry.dispatch_id = 1;
+      entry.kernel_entry_pc = kProgram;
+      entry.total_wgs = entry.grid_wgs_x = 2;
+      entry.grid_yz_valid = true;
+      entry.wgp_mode = true;
+      entry.sgprs_per_wf = 104;
+      entry.vgprs_per_wf = 256;
+      entry.kernel_wave_size = 64;
+      entry.wfs_per_workgroup = c.waves;
+      entry.workgroup_size_x = 64 * c.waves;
+      entry.grid_size_x = 2 * entry.workgroup_size_x;
+      EXPECT_FALSE(CommandProcessorPlacementTestAccess::fits_when_idle(*cps[0], entry));
+      EXPECT_TRUE(CommandProcessorPlacementTestAccess::fits_when_idle(*cps[1], entry));
+      // XCD 1 takes the whole grid, whichever XCD owns the queue.
+      CommandProcessorPlacementTestAccess::fan_out(*cps[owner_rank], entry);
+      EXPECT_EQ(entry.total_wgs, owner_rank == 1 ? 2u : 0u);
+    }
+  }
+}
+
 /// A clocked CU model whose waves take scratch IDs from their shader engine.
 class SharedScratchCu : public ExecComputeUnit<simdojo::ExecMode::CLOCKED> {
 public:
