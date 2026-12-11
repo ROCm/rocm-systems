@@ -65,16 +65,99 @@ IBVWrapper::~IBVWrapper() {
   }
 }
 
-void IBVWrapper::init_dmabuf_support_flag() {
-  const char kernel_opt1[] = "CONFIG_DMABUF_MOVE_NOTIFY=y";
-  const char kernel_opt2[] = "CONFIG_PCI_P2PDMA=y";
-  int found_opt1           = 0;
-  int found_opt2           = 0;
-  FILE *fp;
-  struct utsname utsname;
+// Same probe order as UCX uct_rocm_base_is_dmabuf_supported(): kernel config
+// files first, then /proc/kallsyms. The kallsyms names cover kernels that
+// dropped CONFIG_DMABUF_MOVE_NOTIFY and renamed dma_buf_move_notify.
+static FILE *open_kernel_config_file() {
+  const char *fmts[] = {
+      "/boot/config-%s",
+      "/usr/src/linux-%s/.config",
+      "/usr/lib/modules/%s/config",
+      "/usr/lib/kernel/config-%s",
+      "/usr/src/linux-headers-%s/.config",
+      "/lib/modules/%s/build/.config",
+      "/usr/lib/ostree-boot/config-%s",
+  };
   char kernel_conf_file[128];
+  struct utsname utsname;
+
+  if (uname(&utsname) == -1) {
+    LOG_TRACE("could not get kernel name");
+    return NULL;
+  }
+
+  for (size_t i = 0; i < sizeof(fmts) / sizeof(fmts[0]); ++i) {
+    snprintf(kernel_conf_file, sizeof(kernel_conf_file), fmts[i],
+             utsname.release);
+    FILE *fp = fopen(kernel_conf_file, "r");
+    if (fp != NULL) {
+      LOG_TRACE("reading kernel config from %s", kernel_conf_file);
+      return fp;
+    }
+    LOG_TRACE("could not open kernel conf file %s error: %m",
+              kernel_conf_file);
+  }
+  return NULL;
+}
+
+static int file_contains_dmabuf_support(FILE *fp, const char *const opts1[],
+                                        const char *const opts2[]) {
+  int found_opt1 = 0;
+  int found_opt2 = 0;
   char buf[256];
 
+  while (fgets(buf, sizeof(buf), fp) != NULL) {
+    if (!found_opt1) {
+      for (int i = 0; opts1[i] != NULL; i++) {
+        if (strstr(buf, opts1[i]) != NULL) {
+          found_opt1 = 1;
+          break;
+        }
+      }
+    }
+    if (!found_opt2) {
+      for (int i = 0; opts2[i] != NULL; i++) {
+        if (strstr(buf, opts2[i]) != NULL) {
+          found_opt2 = 1;
+          break;
+        }
+      }
+    }
+    if (found_opt1 && found_opt2) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int kernel_config_supports_dmabuf() {
+  const char *opts1[] = {"CONFIG_DMABUF_MOVE_NOTIFY=y", NULL};
+  const char *opts2[] = {"CONFIG_PCI_P2PDMA=y", NULL};
+  FILE *fp = open_kernel_config_file();
+  if (fp == NULL) {
+    LOG_TRACE("no kernel conf file found");
+    return 0;
+  }
+  int supported = file_contains_dmabuf_support(fp, opts1, opts2);
+  fclose(fp);
+  return supported;
+}
+
+static int kernel_symbols_support_dmabuf() {
+  const char *syms1[] = {"dma_buf_move_notify", "dma_buf_invalidate_mappings",
+                         NULL};
+  const char *syms2[] = {"pci_p2pdma", NULL};
+  FILE *fp = fopen("/proc/kallsyms", "r");
+  if (fp == NULL) {
+    LOG_TRACE("no /proc/kallsyms file found");
+    return 0;
+  }
+  int supported = file_contains_dmabuf_support(fp, syms1, syms2);
+  fclose(fp);
+  return supported;
+}
+
+void IBVWrapper::init_dmabuf_support_flag() {
   if (false == envvar::gda::enable_dmabuf) {
     dmabuf_is_supported = 0;
     return;
@@ -86,46 +169,13 @@ void IBVWrapper::init_dmabuf_support_flag() {
     return;
   }
 
-  if (uname(&utsname) == -1) {
-    LOG_TRACE("could not get kernel name");
-    dmabuf_is_supported = 0;
-    return;
+  if (kernel_config_supports_dmabuf()) {
+    dmabuf_is_supported = 1;
+  } else {
+    LOG_TRACE("no kernel conf file found or no support for dmabuf "
+              "found, trying /proc/kallsyms fallback");
+    dmabuf_is_supported = kernel_symbols_support_dmabuf();
   }
-
-  snprintf(kernel_conf_file, sizeof(kernel_conf_file),
-           "/boot/config-%s", utsname.release);
-  fp = fopen(kernel_conf_file, "r");
-  if (fp == NULL) {
-    LOG_TRACE("could not open kernel conf file %s error: %m",
-              kernel_conf_file);
-    snprintf(kernel_conf_file, sizeof(kernel_conf_file),
-             "/lib/modules/%s/build/.config", utsname.release);
-    fp = fopen(kernel_conf_file, "r");
-    if (fp == NULL) {
-      LOG_TRACE("could not open kernel conf file %s error: %m",
-                kernel_conf_file);
-      dmabuf_is_supported = 0;
-      return;
-    }
-  }
-
-  while (fgets(buf, sizeof(buf), fp) != NULL) {
-    if (strstr(buf, kernel_opt1) != NULL) {
-      found_opt1 = 1;
-    }
-    if (strstr(buf, kernel_opt2) != NULL) {
-      found_opt2 = 1;
-    }
-    if (found_opt1 && found_opt2) {
-      dmabuf_is_supported = 1;
-      fclose(fp);
-      return;
-    }
-  }
-  fclose(fp);
-
-  dmabuf_is_supported = 0;
-  return;
 }
 
 int IBVWrapper::is_dmabuf_supported() {
