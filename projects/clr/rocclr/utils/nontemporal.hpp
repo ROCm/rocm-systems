@@ -389,17 +389,9 @@ static inline void nontemporalStoreFence() {
 }
 
 // Write the hardware doorbell directly, bypassing hsa_signal_store_screlease.
-// Ordering: the sfence makes the packet header globally visible before the UC
-// doorbell write reaches the GPU (steps #11 / #12).  The UC write may also
-// drain the WC buffer, but that is a property of UC accesses, not a guarantee
-// the store sequence can rely on.
-//
-// MOVDIR64B does not remove the need for this fence.  The SDM only makes a
-// direct store "eligible for immediate eviction" from the write-combining
-// buffer, and states direct stores are weakly ordered relative to other stores,
-// recommending SFENCE or MFENCE when ordering is required.
+// The caller fences: ringQueueDoorbell does it for both of its branches, matching
+// what ROCr's AqlQueue::StoreRelaxed does before writing the hardware doorbell.
 static inline void ringDoorbell(volatile uint64_t* doorbell, uint64_t index) {
-  nontemporalStoreFence();
   *doorbell = index;
 }
 

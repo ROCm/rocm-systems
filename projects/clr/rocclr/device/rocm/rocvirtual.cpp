@@ -2375,6 +2375,11 @@ void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
 
 // ================================================================================================
 void VirtualGPU::ringQueueDoorbell(uint64_t index) {
+  // The SDM does not promise MOVDIR64B leaves the WC buffer, and the direct path
+  // bypasses the fence ROCr performs in AqlQueue::StoreRelaxed. Fence once, here.
+  // Redundant on the signal branch, where ROCr fences again; kept for the experiment.
+  amd::nontemporalStoreFence();
+
   if (doorbell_ptr_) {
     amd::ringDoorbell(doorbell_ptr_, index);
   } else {
@@ -3255,11 +3260,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
       }
     }
 
-    if (doorbell_ptr_) {
-      amd::ringDoorbell(doorbell_ptr_, chunkLastIndex);
-    } else {
-      Hsa::signal_store_screlease(gpu_queue_->doorbell_signal, chunkLastIndex);
-    }
+    ringQueueDoorbell(chunkLastIndex);
 
     chunkStart = chunkEnd;
     chunk_size = nextChunkSize;
