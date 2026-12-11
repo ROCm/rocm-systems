@@ -188,8 +188,7 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   // inherited model returns 0x7f810000); the _gfx950/_gfx1250 entries carry the measured models.
   // No MI455X capture sets ABS/NEG on A or B of the gfx1250 packed SR entry, which ignores them.
   const bool uncaptured_sdwa_widen = (mode & RJ_ARITH_CVT_SDWA) && !Gfx950;
-  const bool uncalibrated_bf16 =
-      !Gfx950 && !Gfx1250 && Format == Float16Format::Bf16 && Op != Float16Conversion::Stochastic;
+  const bool uncalibrated_bf16 = !Gfx950 && !Gfx1250 && Format == Float16Format::Bf16;
   const bool uncaptured_source_signs =
       Gfx1250 &&
       (mode & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B));
@@ -259,22 +258,6 @@ int rj_arith_v_cvt_pk_bf16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b) {
   return execute<Float16Format::Bf16, Float16Conversion::Pack, 64>(flags, exec_mask, mode, d, a, b);
-}
-
-// Narrow FP32 to one BF16 half using a seed; preserve the other half; preserve inactive lanes.
-int rj_arith_v_cvt_sr_bf16_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b) {
-  return execute<Float16Format::Bf16, Float16Conversion::Stochastic, 32>(flags, exec_mask, mode, d,
-                                                                         a, b);
-}
-
-// Narrow FP32 to one BF16 half using a seed; preserve the other half; preserve inactive lanes.
-int rj_arith_v_cvt_sr_bf16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b) {
-  return execute<Float16Format::Bf16, Float16Conversion::Stochastic, 64>(flags, exec_mask, mode, d,
-                                                                         a, b);
 }
 
 // Pack two FP32 operands into BF16 using successive stochastic seeds; preserve inactive lanes.
@@ -370,17 +353,17 @@ int rj_arith_v_cvt_pk_bf16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, ui
 }
 
 // Narrow FP32 to one BF16 half using a seed with MI350X (gfx950) NaN, overflow, and denormal rules.
-int rj_arith_v_cvt_sr_bf16_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
-                                          const uint32_t *const *b) {
+int rj_arith_v_cvt_sr_bf16_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b) {
   return execute<Float16Format::Bf16, Float16Conversion::Stochastic, 32, true>(flags, exec_mask,
                                                                                mode, d, a, b);
 }
 
 // Narrow FP32 to one BF16 half using a seed with MI350X (gfx950) NaN, overflow, and denormal rules.
-int rj_arith_v_cvt_sr_bf16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
-                                          const uint32_t *const *b) {
+int rj_arith_v_cvt_sr_bf16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b) {
   return execute<Float16Format::Bf16, Float16Conversion::Stochastic, 64, true>(flags, exec_mask,
                                                                                mode, d, a, b);
 }

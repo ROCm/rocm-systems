@@ -1959,8 +1959,11 @@ def test_float16_conversion_architectures_and_layouts(arch):
                 assert body is None
                 continue
             # gfx1250 BF16 widening and packed RNE share the MI350X entries;
-            # gfx1250 packed SR BF16 has its own calibrated entry.
-            if arch == 'cdna4' or name in ('V_CVT_F32_BF16', 'V_CVT_PK_BF16_F32'):
+            # gfx1250 packed SR BF16 has its own calibrated entry; CDNA4 single
+            # SR BF16 has one MI350X model under the unsuffixed name.
+            if name == 'V_CVT_SR_BF16_F32':
+                suffix = ''
+            elif arch == 'cdna4' or name in ('V_CVT_F32_BF16', 'V_CVT_PK_BF16_F32'):
                 suffix = '_gfx950'
             elif name == 'V_CVT_SR_PK_BF16_F32':
                 suffix = '_gfx1250'
