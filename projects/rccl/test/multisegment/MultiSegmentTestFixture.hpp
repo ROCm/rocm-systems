@@ -212,7 +212,7 @@ protected:
         ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
             sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
             getActiveCommunicator(), getActiveStream()));
-        ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
         if (!c.legacyRecvOffsetFault) {
             ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
             return;
@@ -739,7 +739,7 @@ protected:
             ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
                 sendSeg.vaBase, recvSeg.vaBase, sendCount, dtype, ncclSum, comm, stream));
         }
-        ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
 
         if (allGather)
             ASSERT_MPI_TRUE(verifyAllGatherResult<T>(recvSeg.vaBase, sendCount, nRanks));
@@ -960,7 +960,7 @@ protected:
             ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
                 sendPtr, recvHybrid.ptr, count, dtype, ncclSum, comm, stream));
         }
-        ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
         if (allGather)
             ASSERT_MPI_TRUE(verifyAllGatherResult<T>(recvHybrid.ptr, count, nRanks));
         else if (reduceScatter) {
@@ -1192,9 +1192,10 @@ protected:
         ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_free(&localComm));
 
         const size_t words = buf.segmentSize / sizeof(uint32_t);
-        std::vector<uint32_t> fill(words);
+        RCCLTestHelpers::PinnedHostStaging<uint32_t> fill(words);
+        ASSERT_MPI_TRUE(fill.data() != nullptr);
         for (int s = 0; s < numSegments; ++s) {
-            std::fill(fill.begin(), fill.end(), handleTypePattern(localRank, s));
+            std::fill(fill.data(), fill.data() + words, handleTypePattern(localRank, s));
             ASSERT_MPI_EQ(hipSuccess, hipMemcpy(reinterpret_cast<char*>(buf.vaBase) + s * buf.segmentSize,
                                                 fill.data(), buf.segmentSize, hipMemcpyHostToDevice));
         }
@@ -1340,6 +1341,13 @@ protected:
         ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
         if (hierarchical) {
             if (!ceHierCommReady(getActiveCommunicator())) {
+                // Nodes with equal rank counts of 2 or more fit hierarchical CE, so RCCL_TEST_NET_MSEG_REQUIRE=1 fails
+                // this skip there.
+                const auto* comm = getActiveCommunicator();
+                const bool equalNodes = comm->nRanks == comm->nNodes * comm->maxLocalRanks;
+                if (comm->nNodes > 1 && comm->maxLocalRanks >= 2 && equalNodes) {
+                    netPrereq_.FailIfRequired("hierarchical CE is not available on a scale-out job");
+                }
                 GTEST_SKIP() << "Hierarchical CE requires multiple nodes, an LSA team covering each node, symmetric "
                                 "memory, and the internal RMA context";
                 return;

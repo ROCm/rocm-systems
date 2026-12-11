@@ -128,8 +128,38 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         return EXIT_FAILURE;
     }
 
-    // Create a valid decoder_handle - This step ensures a valid decoder_handle_ is available for subsequent negative testing of other rocDecode APIs.
+    // Scenario 8: Request scaling (target size differs from display_rect size), which is not supported.
+    // A display_rect with no area stands for the whole 1920x1080 frame, so 960x1080 is scaling too.
     decoder_create_info_.bit_depth_minus_8 = 2;
+    struct {
+        decltype(decoder_create_info_.display_rect) display_rect;
+        uint32_t target_width;
+        uint32_t target_height;
+    } const scaling_requests[] = {
+        {{0, 0, 1920, 1080}, 960, 540},
+        {{0, 0, 1920, 1080}, 1920, 1088},
+        {{0, 0, 960, 0}, 960, 1080},
+    };
+    for (const auto &request : scaling_requests) {
+        decoder_create_info_.display_rect = request.display_rect;
+        decoder_create_info_.target_width = request.target_width;
+        decoder_create_info_.target_height = request.target_height;
+        rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &decoder_create_info_);
+        if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
+            std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Create a valid decoder_handle - This step ensures a valid decoder_handle_ is available for subsequent negative testing of other rocDecode APIs.
+    decoder_create_info_.display_rect = {0, 0, 1920, 1080};
+    decoder_create_info_.target_width = 1920;
+    decoder_create_info_.target_height = 1080;
     rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &decoder_create_info_);
     if (rocdecode_status != ROCDEC_SUCCESS) {
         std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
@@ -258,6 +288,18 @@ int RocDecodeApiNegativeTests::TestInvalidReconfigureDecoder() {
     reconfig_params.bit_depth_minus_8 = 4; // Unsupported bit depth
     rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
     if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+        std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // Scenario 6: Request scaling (target size differs from display_rect size), which is not supported
+    reconfig_params.bit_depth_minus_8 = decoder_create_info_.bit_depth_minus_8;
+    reconfig_params.num_decode_surfaces = decoder_create_info_.num_decode_surfaces;
+    reconfig_params.display_rect = {0, 0, 1920, 1080};
+    reconfig_params.target_width = 960;
+    reconfig_params.target_height = 540;
+    rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
+    if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }

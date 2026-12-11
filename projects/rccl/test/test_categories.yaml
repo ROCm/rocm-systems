@@ -145,6 +145,7 @@ test_categories:
       - "ProfilerNetPluginEvents.*"
       - "ProfilerMultiPlugin.*"
       - "InspectorUserTag.*"
+      - "ProfilerV8Timestamp.*"
       - "ProfilerBatchedBroadcast.*"
       - "InspectorCollAlgo.*"
       - "Diagnostics.*"

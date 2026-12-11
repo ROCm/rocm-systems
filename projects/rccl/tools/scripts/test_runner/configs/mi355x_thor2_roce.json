@@ -1566,6 +1566,31 @@
           "test_filter": "SendRecv.UserBufferRegister"
         },
         {
+          "name": "SendRecv.LegacyLLExtendsPastPerChannelThreshold",
+          "description": "Legacy LL extends past the per-channel P2P_LL_THRESHOLD when the payload fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsPastPerChannelThreshold"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep",
+          "description": "Legacy LL stays SIMPLE when the payload no longer fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap",
+          "description": "Legacy LL stays SIMPLE above the channel-bound cap even though one LL step still fits (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap"
+        },
+        {
+          "name": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits",
+          "description": "Legacy LL extends when the LL channel plan carries exactly the payload (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload",
+          "description": "Legacy LL stays SIMPLE when the LL plan carries half the payload (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload"
+        },
+        {
           "name": "P2pMaxCtas",
           "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
           "test_filter": "P2pMaxCtas.*"
@@ -1762,6 +1787,21 @@
           "name": "CollTraceUtils.getSizeMb",
           "description": "CollTrace utils get size MB",
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_MONOTONIC gets host API events stamped by RCCL on that clock",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_REALTIME gets host API events stamped on that clock, not on CLOCK_MONOTONIC",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock",
+          "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter",
+          "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"
         },
         {
           "name": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents",
@@ -2572,6 +2612,225 @@
           "env_variables": {
             "HSA_DISABLE_CACHE": "1"
           }
+        }
+      ]
+    },
+    "profiler_kernelch_sym_tests": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "description": "KernelPhase events from the symmetric kernels, checked with the recorder profiler plugin, which runs the profiler build of each kernel. Each row runs in its own process: the profiler plugin settles on the first communicator, and a hang or abort in one row would drop the device coverage counters of every row in that process. NCCL_CUMEM_ENABLE is cached per process and gives the communicator symmetric support; DDA is off because DDA collectives raise no profiler events.",
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "INIT,TUNING",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "ProfilerKernelChSym_AllReduce_bf16_AGxLL_R",
+          "description": "AllReduce bf16 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_bf16_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f16_AGxLL_R",
+          "description": "AllReduce f16 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f16_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f32_AGxLL_R",
+          "description": "AllReduce f32 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f32_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e4m3_AGxLL_R",
+          "description": "AllReduce f8e4m3 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e4m3_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e5m2_AGxLL_R",
+          "description": "AllReduce f8e5m2 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e5m2_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_bf16_RSxLD_AGxST",
+          "description": "AllReduce bf16 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_bf16_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f16_RSxLD_AGxST",
+          "description": "AllReduce f16 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f16_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f32_RSxLD_AGxST",
+          "description": "AllReduce f32 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f32_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e4m3_RSxLD_AGxST",
+          "description": "AllReduce f8e4m3 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e4m3_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e5m2_RSxLD_AGxST",
+          "description": "AllReduce f8e5m2 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e5m2_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_bf16_LL",
+          "description": "AllGather bf16, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_bf16_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f16_LL",
+          "description": "AllGather f16, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f16_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f32_LL",
+          "description": "AllGather f32, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f32_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f8e4m3_LL",
+          "description": "AllGather f8e4m3, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e4m3_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f8e5m2_LL",
+          "description": "AllGather f8e5m2, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e5m2_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_bf16_ST",
+          "description": "AllGather bf16, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_bf16_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f16_ST",
+          "description": "AllGather f16, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f16_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f32_ST",
+          "description": "AllGather f32, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f32_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f8e4m3_ST",
+          "description": "AllGather f8e4m3, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e4m3_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f8e5m2_ST",
+          "description": "AllGather f8e5m2, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e5m2_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_sum_LL",
+          "description": "ReduceScatter f32 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_sum_LL",
+          "description": "ReduceScatter f16 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_sum_LL",
+          "description": "ReduceScatter bf16 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_sum_LL",
+          "description": "ReduceScatter f8e4m3 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_sum_LL",
+          "description": "ReduceScatter f8e5m2 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_avg_LL",
+          "description": "ReduceScatter f32 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_avg_LL",
+          "description": "ReduceScatter f16 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_avg_LL",
+          "description": "ReduceScatter bf16 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_avg_LL",
+          "description": "ReduceScatter f8e4m3 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_avg_LL",
+          "description": "ReduceScatter f8e5m2 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_sum_LD",
+          "description": "ReduceScatter f32 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_sum_LD",
+          "description": "ReduceScatter f16 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_sum_LD",
+          "description": "ReduceScatter bf16 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_sum_LD",
+          "description": "ReduceScatter f8e4m3 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_sum_LD",
+          "description": "ReduceScatter f8e5m2 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_avg_LD",
+          "description": "ReduceScatter f32 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_avg_LD",
+          "description": "ReduceScatter f16 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_avg_LD",
+          "description": "ReduceScatter bf16 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_avg_LD",
+          "description": "ReduceScatter f8e4m3 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_avg_LD",
+          "description": "ReduceScatter f8e5m2 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_avg_LD"
         }
       ]
     },
@@ -7478,6 +7737,12 @@
       "name": "Comm MPI Tests - 8-Rank (persistent communicator)",
       "description": "All 15 persistent-communicator rows from CommMPITests.cpp on 8 GPUs/ranks, single node: Broadcast + fused 24-way AllReduce burst + ReduceScatter/AllGather + ring P2P + Reduce to rank 0, 64 steps on one communicator",
       "config": "comm_mpi_tests_8rank",
+      "enabled": true
+    },
+    {
+      "name": "Profiler KernelCh Symmetric Kernel Phases - 8-Rank",
+      "description": "Symmetric AllReduce, AllGather (LL and ST) and ReduceScatter (LL and LD, sum and avg) under the recorder profiler plugin, one process per row",
+      "config": "profiler_kernelch_sym_tests",
       "enabled": true
     },
     {

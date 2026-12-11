@@ -32,6 +32,9 @@ on:
         # Last updated on 2026/12/08.
         default: "d6e07803bde1a9e78532a517905dce650d082cc8"
         required: true
+      vfio_corpus_ref:
+        description: "VFIO system CTS branch, tag, or SHA in ROCm/rocjitsu-test-corpus"
+        default: "develop"
       vulkan_corpus_ref:
         description: "Branch, tag, or SHA used by the Vulkan CTS tests"
         # Last updated on 2026/12/01.
@@ -52,7 +55,6 @@ env:
   ROCJITSU_SOURCE_DIR: ${{ github.workspace }}/rocm-systems/emulation/rocjitsu
   ROCJITSU_BUILD_DIR: ${{ github.workspace }}/build
   ROCJITSU_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-test-corpus
-  ROCJITSU_VFIO_CORPUS_REF: 9d9a49eaddbbe7361438183d3c7d6a4bd035f9f4
   ROCJITSU_VULKAN_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-vulkan-corpus
   ROCJITSU_VULKAN_CORPUS_REF: 7dac11d02cd0c97c5d676d6464509f2ae82697b6
   # The CTS sources and build recipe are unchanged by this case-list update.
@@ -205,6 +207,7 @@ jobs:
             libclang-rt-dev \
             libdrm-dev \
             libfdt1 \
+            libgtest-dev \
             ninja-build \
             tini \
             clang
@@ -236,7 +239,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: ROCm/rocjitsu-test-corpus
-          ref: ${{ env.ROCJITSU_VFIO_CORPUS_REF }}
+          ref: ${{ github.event.inputs.vfio_corpus_ref || 'develop' }}
           path: rocjitsu-vfio-corpus
           persist-credentials: false
 
@@ -329,9 +332,7 @@ jobs:
         working-directory: ${{ env.ROCJITSU_SOURCE_DIR }}
         shell: bash
         run: |
-          ROCMINFO=RocminfoTest
-          RCCL_DAEMON=RcclDaemonTest
-          EXCLUDED_TESTS="${ROCMINFO}|${RCCL_DAEMON}"
+          EXCLUDED_TESTS=RocminfoTest
           # These upstream tests from #13705 access Gfx1250Sim before calling
           # initialize(). Keep the exclusion exact until their fixture setup is
           # repaired independently of the instruction fixes in this branch.
@@ -473,8 +474,6 @@ jobs:
           if [[ "${{ matrix.name }}" == release ]]; then
             CMAKE_CONFIG_FLAGS+=(
               -DROCJITSU_ENABLE_VFIO=ON
-              "-DROCJITSU_SYSTEM_CTS_DIR=${GITHUB_WORKSPACE}/rocjitsu-vfio-corpus/corpus/system-cts"
-              "-DROCJITSU_CTS_GUEST_INPUTS=${RUNNER_TEMP}/vfio-cts/images/inputs.json"
               -DRJ_INSTALL_TESTS=ON
             )
           elif [[ "${{ matrix.name }}" == tsan ]]; then
@@ -518,7 +517,6 @@ jobs:
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             "${CTEST_SELECTION[@]}" \
             -E "${EXCLUDED_TESTS}" \
-            -LE '^system-cts$' \
             --output-on-failure \
             -j
 
@@ -541,21 +539,35 @@ jobs:
           echo "${ROCJITSU_BUILD_DIR}/tools/rocjitsu" >> "${GITHUB_PATH}"
           echo "CXXFLAGS=" >> "${GITHUB_ENV}"
 
+      - name: Install rocjitsu for external system tests
+        if: matrix.name == 'release'
+        run: cmake --install "${ROCJITSU_BUILD_DIR}" --prefix "${GITHUB_WORKSPACE}/vfio-install"
+
+      - name: Check installed VFIO server exit after a failed dispatch
+        if: matrix.name == 'release'
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          prefix="$GITHUB_WORKSPACE/vfio-install"
+          python3 -B "$ROCJITSU_SOURCE_DIR/tests/scripts/test_vfio_engine_failure.py" \
+            --rocjitsu "$prefix/bin/rocjitsu" \
+            --config "$prefix/share/rocjitsu/configs/gfx1250_mi455x.json" \
+            --clang "$(rocm-sdk path --root)/lib/llvm/bin/clang"
+
       - name: Run corpus VFIO transport and launcher checks
         if: matrix.name == 'release'
         uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-transport
         with:
-          build-dir: ${{ env.ROCJITSU_BUILD_DIR }}
+          install-prefix: ${{ github.workspace }}/vfio-install
+          build-dir: ${{ github.workspace }}/vfio-system-cts-build
 
       - name: Test installed VFIO host and fault-injection CLI
         if: matrix.name == 'release'
         shell: bash
         run: |
-          FI_INSTALL_PREFIX="$(mktemp -d "${RUNNER_TEMP}/rocjitsu-fi-installed.XXXXXX")"
-          cmake --install "${ROCJITSU_BUILD_DIR}" --prefix "${FI_INSTALL_PREFIX}"
-          ctest --test-dir "${FI_INSTALL_PREFIX}/share/rocjitsu/tests" \
+          ctest --test-dir "${GITHUB_WORKSPACE}/vfio-install/share/rocjitsu/tests" \
             -R 'FaultMutationCli|LdsCli' --no-tests=error --output-on-failure
-          ctest --test-dir "${FI_INSTALL_PREFIX}/share/rocjitsu/tests" \
+          ctest --test-dir "${GITHUB_WORKSPACE}/vfio-install/share/rocjitsu/tests" \
             -R '^Vfio(DeviceHost|DeviceHostLifecycle|QuiesceWake|TargetGrants)\.' \
             --no-tests=error --output-on-failure
 
@@ -713,8 +725,8 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.install_corpus_dependencies.outcome == 'success' }}
         uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-workloads
         with:
-          rocjitsu: ${{ env.ROCJITSU_SOURCE_DIR }}
-          build-dir: ${{ env.ROCJITSU_BUILD_DIR }}
+          qemu-patch-script: ${{ env.ROCJITSU_SOURCE_DIR }}/scripts/apply-qemu-pcie-fixes.sh
+          build-dir: ${{ github.workspace }}/vfio-system-cts-build
 
       - name: Set up isolated ConSan prefill environment
         id: setup_consan_prefill

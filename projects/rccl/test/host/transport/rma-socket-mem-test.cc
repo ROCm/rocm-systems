@@ -121,6 +121,7 @@ TEST_F(RmaSocketMemMicrotest, Copy_CudaDirectionWithoutMatchingHandleReturnsErro
             ncclInternalError);
 }
 
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketMemMicrotest, Copy_CudaDirectionsPropagateCopyErrorAfterResolvingMapping) {
   alignas(uint64_t) std::array<unsigned char, 8> data{};
   alignas(uint64_t) std::array<unsigned char, 8> bar{};
@@ -142,6 +143,21 @@ TEST_F(RmaSocketMemMicrotest, Copy_CudaDirectionsPropagateCopyErrorAfterResolvin
   EXPECT_EQ(copyFrom.calls, 1);
   EXPECT_EQ(copyTo.calls, 1);
 }
+#else
+TEST_F(RmaSocketMemMicrotest, Copy_CudaDirectionsPropagateHipCopyError) {
+  std::array<unsigned char, 8> data{};
+  std::array<unsigned char, 8> host{};
+  auto handle = Scene::MakeDeviceMr(data.data(), data.size());
+  rma_socket_test::ScopedHipDeviceCopy hip;
+  hip.copyResult = hipErrorInvalidValue;
+
+  EXPECT_EQ(ncclRmaSocketProxyCopy(host.data(), NCCL_PTR_HOST, nullptr, data.data(), NCCL_PTR_CUDA, &handle, 1),
+            ncclUnhandledCudaError);
+  EXPECT_EQ(ncclRmaSocketProxyCopy(data.data(), NCCL_PTR_CUDA, &handle, host.data(), NCCL_PTR_HOST, nullptr, 1),
+            ncclUnhandledCudaError);
+  EXPECT_EQ(hip.copies(), 2);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 
 TEST_F(RmaSocketMemMicrotest, Copy_UnsupportedDirectionIsRejected) {
   std::array<unsigned char, 8> bytes{};
@@ -191,6 +207,7 @@ TEST_F(RmaSocketMemMicrotest, Copy_OutOfRangeMappingNeverCallsGdrCopy) {
   EXPECT_EQ(0, copyTo.calls);
 }
 
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketMemMicrotest, Copy_MappingOffsetsAndLengthsReachCorrectGdrOperation) {
   std::array<unsigned char, 24> device{};
   std::array<unsigned char, 24> bar{};
@@ -230,6 +247,56 @@ TEST_F(RmaSocketMemMicrotest, Copy_MappingOffsetsAndLengthsReachCorrectGdrOperat
   EXPECT_EQ(9, host[2]);
   EXPECT_EQ(10, host[3]);
 }
+#else
+TEST_F(RmaSocketMemMicrotest, Copy_DeviceOffsetsAndLengthsReachCorrectHipCopy) {
+  std::array<unsigned char, 24> device{};
+  std::array<unsigned char, 12> host{};
+  auto handle = Scene::MakeDeviceMr(device.data(), device.size());
+  rma_socket_test::ScopedHipDeviceCopy hip;
+  host[3] = 5;
+  host[4] = 6;
+
+  ASSERT_EQ(ncclSuccess, ncclRmaSocketProxyCopy(device.data() + 11, NCCL_PTR_CUDA, &handle, host.data() + 3,
+                                                NCCL_PTR_HOST, nullptr, 5));
+  ASSERT_EQ(1u, g_hipMemcpyAsyncArgs.size());
+  EXPECT_EQ(device.data() + 11, g_hipMemcpyAsyncArgs[0].dst);
+  EXPECT_EQ(host.data() + 3, g_hipMemcpyAsyncArgs[0].src);
+  EXPECT_EQ(5u, g_hipMemcpyAsyncArgs[0].bytes);
+  EXPECT_EQ(5, device[11]);
+  EXPECT_EQ(6, device[12]);
+
+  device[7] = 9;
+  device[8] = 10;
+  ASSERT_EQ(ncclSuccess, ncclRmaSocketProxyCopy(host.data() + 2, NCCL_PTR_HOST, nullptr, device.data() + 7,
+                                                NCCL_PTR_CUDA, &handle, 3));
+  ASSERT_EQ(2u, g_hipMemcpyAsyncArgs.size());
+  EXPECT_EQ(host.data() + 2, g_hipMemcpyAsyncArgs[1].dst);
+  EXPECT_EQ(device.data() + 7, g_hipMemcpyAsyncArgs[1].src);
+  EXPECT_EQ(3u, g_hipMemcpyAsyncArgs[1].bytes);
+  EXPECT_EQ(9, host[2]);
+  EXPECT_EQ(10, host[3]);
+  EXPECT_EQ(hip.copies(), 2);
+}
+
+TEST_F(RmaSocketMemMicrotest, Copy_DeviceRangeOutsideMrOrBeforeItIsRejectedWithoutCopying) {
+  std::array<unsigned char, 32> device{};
+  std::array<unsigned char, 8> host{};
+  auto handle = Scene::MakeDeviceMr(device.data() + 8, 16);
+  rma_socket_test::ScopedHipDeviceCopy hip;
+
+  // Runs past the end of the MR, starts before it, and wraps the offset arithmetic.
+  EXPECT_EQ(ncclInvalidArgument, ncclRmaSocketProxyCopy(host.data(), NCCL_PTR_HOST, nullptr, device.data() + 20,
+                                                        NCCL_PTR_CUDA, &handle, 8));
+  EXPECT_EQ(ncclInvalidArgument, ncclRmaSocketProxyCopy(device.data() + 4, NCCL_PTR_CUDA, &handle, host.data(),
+                                                        NCCL_PTR_HOST, nullptr, 4));
+  EXPECT_EQ(ncclInvalidArgument, ncclRmaSocketProxyCopy(host.data(), NCCL_PTR_HOST, nullptr, device.data() + 8,
+                                                        NCCL_PTR_CUDA, &handle, SIZE_MAX));
+  // A copy ending exactly at the MR end is accepted.
+  EXPECT_EQ(ncclSuccess, ncclRmaSocketProxyCopy(host.data(), NCCL_PTR_HOST, nullptr, device.data() + 16,
+                                                NCCL_PTR_CUDA, &handle, 8));
+  EXPECT_EQ(hip.copies(), 1);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 
 TEST_F(RmaSocketMemMicrotest, DeregMrSym_UnmapFailureUnlinksOnlyRequestedHandle) {
   Scene scene;
@@ -385,6 +452,7 @@ TEST_F(RmaSocketMemMicrotest, RegMrSym_EmptyCudaRegistrationDoesNotAttemptUnsupp
   EXPECT_EQ(ncclRmaSocketProxyDeregMrSym(&scene.comm, handle), ncclSuccess);
 }
 
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketMemMicrotest, RegMrSym_NonEmptyCudaRegistrationPropagatesMappingFailure) {
   Scene scene;
   int data = 0;
@@ -404,7 +472,30 @@ TEST_F(RmaSocketMemMicrotest, RegMrSym_NonEmptyCudaRegistrationPropagatesMapping
   EXPECT_EQ(scene.comm.nextMrId, 0u);
   EXPECT_EQ(map.calls, 1);
 }
+#else
+TEST_F(RmaSocketMemMicrotest, RegMrSym_NonEmptyCudaRegistrationNeverMapsThroughGdrCopy) {
+  Scene scene;
+  int data = 0;
+  void* opaque = nullptr;
+  ScopedHook map(g_ncclGdrCudaMapPointer,
+                 [](void*, size_t, gdr_mh_t*, void**, size_t*, gdr_info_t*, uint32_t) { return ncclInvalidUsage; });
 
+  ASSERT_EQ(ncclRmaSocketProxyRegMrSym(&scene.comm, &data, sizeof(data), NCCL_PTR_CUDA, 0, &opaque), ncclSuccess);
+  auto* handle = static_cast<ncclRmaSocketProxyMrHandle*>(opaque);
+  ASSERT_NE(handle, nullptr);
+  EXPECT_EQ(handle->type, NCCL_PTR_CUDA);
+  EXPECT_EQ(handle->data, &data);
+  EXPECT_EQ(handle->size, sizeof(data));
+  EXPECT_EQ(handle->gdr.mapped, 0);
+  EXPECT_EQ(map.calls, 0);
+  EXPECT_EQ(scene.comm.mrHead, handle);
+
+  EXPECT_EQ(ncclRmaSocketProxyDeregMrSym(&scene.comm, handle), ncclSuccess);
+  EXPECT_EQ(scene.comm.mrHead, nullptr);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketMemMicrotest, RegMrSym_CudaMappingSuccessPublishesMappedHandle) {
   Scene scene;
   alignas(uint64_t) std::array<unsigned char, 16> data{};
@@ -445,6 +536,8 @@ TEST_F(RmaSocketMemMicrotest, RegMrSym_CudaMappingSuccessPublishesMappedHandle) 
   EXPECT_EQ(ncclRmaSocketProxyDeregMrSym(&scene.comm, handle), ncclSuccess);
   EXPECT_EQ(unmap.calls, 1);
 }
+#else
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 
 TEST_F(RmaSocketMemMicrotest, DeregMrSym_InvalidOrUnknownHandleIsRejected) {
   Scene scene;

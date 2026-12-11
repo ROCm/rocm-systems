@@ -84,7 +84,10 @@ def test_integer_compare_signatures_and_result_commit(name):
     [
         ('rdna3', 'integer', 144),
         ('rdna4', 'integer', 120),
+        ('rdna1', 'float', {'vopc': 160, 'vop3': 96}),
+        ('rdna2', 'float', {'vopc': 160, 'vop3': 96}),
         ('rdna3', 'float', 160),
+        ('rdna3_5', 'float', 160),
         ('cdna1', 'float', {'vopc': 160, 'vop3': 96}),
         ('cdna2', 'float', {'vopc': 160, 'vop3': 96}),
         ('rdna4', 'float', 140),
@@ -109,7 +112,9 @@ def test_generated_comparisons_cannot_bypass_rj_arith(arch, kind, count):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            if re.search(r'arith::execute_float_compare(?:_wave64)?<', body):
+            if re.search(
+                r'arith::execute_(?:(?:dpp|sdwa)_)?float_compare(?:_wave64)?<', body
+            ):
                 family = 'float'
             elif (
                 'arith::execute_compare<' in body or 'arith::execute_dpp_class<' in body
@@ -133,10 +138,13 @@ def test_generated_comparisons_cannot_bypass_rj_arith(arch, kind, count):
                     assert 'if (wf.instruction_execution_failed())' in body
                     assert 'wf.set_vcc_raw(dpp_old_vcc_)' in body
                 elif kind == 'float':
-                    assert (
-                        'exec_mask &= dpp_row_bank_mask_ & dpp_source_write_mask_;'
-                        in body
-                    )
+                    route = 'sdwa' if arch in ('rdna1', 'rdna2') else 'dpp'
+                    assert f'execute_{route}_float_compare<' in body
+                    assert 'StagedOperand' not in body
+                    assert 'ScopedOperandDelegate' not in body
+                    rhs = 'vsrc1' if encoding == 'vopc' else 'src1'
+                    assert re.search(rf'src0,\s*{rhs},', body)
+                    assert ('wf.set_exec(result)' in body) == ('Cmpx' in match[1])
             checked += 1
         assert checked == (count[encoding] if isinstance(count, dict) else count)
 
@@ -160,7 +168,7 @@ def test_float_comparisons_preserve_policy_modifiers_and_state_signature(name):
             assert body is None
             continue
         api = 'rj_arith_' + name.lower().replace('_tru_', '_t_')
-        arch_suffix = '_gfx12' if arch == 'rdna4' else ''
+        arch_suffix = '_gfx12' if arch == 'rdna4' else '_gfx1150'
         for suffix, width in (('_w32', 32), ('_w64', 64)):
             declaration = re.search(
                 r'\bint ' + api + suffix + arch_suffix + r'\(([^;]+)\);', header
@@ -179,7 +187,10 @@ def test_float_comparisons_preserve_policy_modifiers_and_state_signature(name):
         for modifier in ('ABS_A', 'ABS_B', 'NEG_A', 'NEG_B', 'CLAMP'):
             assert 'RJ_ARITH_ALU_' + modifier in body
         assert ('RJ_ARITH_ALU_HIGH_A' in body) == (bits == 16)
-        assert f'a, b, {str(constant).lower()}' in body
+        if constant:
+            assert 'a, b, !amdgpu::rdna_constant_compare_reads_inputs' in body
+        else:
+            assert 'a, b, false' in body
         implicit = gen_float_compare(context(arch, name, [], ['a', 'b'], is_vop3=False))
         assert 'inst_.abs' not in implicit
         assert ('wf.set_exec(result)' in implicit) == name.startswith('V_CMPX_')
@@ -338,6 +349,7 @@ def test_gfx1150_comparison_bindings_own_signaling_policy(name):
         assert f'execute_float_compare<{bits}>' in body
         assert 'RJ_ARITH_FP_DX10_CLAMP_OFF' in body
         assert '/*observe_full_exec=*/false' in body
+        assert ('rdna_constant_compare_reads_inputs' in body) == constant
         assert ('RJ_ARITH_ALU_HIGH_A' in body) == (bits == 16 and vop3)
         assert 'execute_compare_with_exceptions' not in body
         if name.startswith('V_CMPX_'):
@@ -498,7 +510,12 @@ def test_gfx10_native_float_ownership_per_method(arch, encoding, count):
             end += 1
         body = source[match.end() : end - 1]
         assert '_gfx10,' in body, match[1]
-        assert 'arith::execute_float_compare<' in body, match[1]
+        routed = '::execute_modifier_impl' in match[0]
+        helper = 'execute_sdwa_float_compare' if routed else 'execute_float_compare'
+        assert f'arith::{helper}<' in body, match[1]
+        if routed:
+            assert 'rj_arith_v_cmp_sdwa_f32_' in body
+            assert 'StagedOperand' not in body
         assert not any(
             token in body
             for token in (
@@ -536,9 +553,8 @@ def test_gfx10_float_comparisons_use_library_status(arch, name):
         assert f'{api}_w32_gfx10, {api}_w64_gfx10,' in body
         assert f'execute_float_compare<{bits}>' in body
         assert 'execute_compare_with_exceptions' not in body
-        assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body) == (
-            constant and vop3
-        )
+        assert 'RJ_ARITH_FP_DX10_CLAMP_OFF' in body
+        assert ('rdna_constant_compare_reads_inputs' in body) == constant
         assert 'RJ_ARITH_ALU_HIGH' not in body
         if name.startswith('V_CMPX_'):
             assert ('commit_result' if vop3 else 'wf.set_exec(result)') in body
@@ -565,7 +581,12 @@ def test_gfx10_half_float_ownership_per_method(arch, encoding, count):
             end += 1
         body = source[match.end() : end - 1]
         assert '_gfx10,' in body, match[1]
-        assert 'execute_float_compare<16>' in body, match[1]
+        routed = '::execute_modifier_impl' in match[0]
+        helper = 'execute_sdwa_float_compare' if routed else 'execute_float_compare'
+        assert f'{helper}<16>' in body, match[1]
+        if routed:
+            assert 'rj_arith_v_cmp_sdwa_f16_' in body
+            assert 'StagedOperand' not in body
         assert 'execute_compare_with_exceptions' not in body, match[1]
         assert 'CapturedArithmeticSource' not in body, match[1]
         assert 'RJ_ARITH_ALU_HIGH' not in body, match[1]

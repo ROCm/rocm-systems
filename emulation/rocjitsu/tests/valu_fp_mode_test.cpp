@@ -776,7 +776,9 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
           {{6, exponent ? 0u : 0x80000000u}}, 0u);
       add(name + "SignalingNaN", instruction, {{0, 0xff80002au}},
           {{6, exponent ? 0u
-               : encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+               : encoding.arch == rocjitsu::IsaFamily::Rdna1 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna2 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
                        encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
                        encoding.arch == rocjitsu::IsaFamily::Cdna4
                    ? 0xff80002au
@@ -3428,16 +3430,16 @@ std::vector<ArithmeticCase> fp8_cases() {
   cdna4_pk("Gfx950SrFp8NegInfinityFp16Ovfl", cdna4::kVCvtSrFp8F32Vop3, 0xff800000u, 0xffu);
   cdna4_pk("Gfx950SrBf8InfinityFp16Ovfl", cdna4::kVCvtSrBf8F32Vop3, 0x7f800000u, 0x7cu);
   cdna4_pk("Gfx950SrBf8NegInfinityFp16Ovfl", cdna4::kVCvtSrBf8F32Vop3, 0xff800000u, 0xfcu);
-  // CDNA5 Table 7 (p. 22) preserves true infinity outside WMMA. Section 7.6.2
-  // (p. 81) instead specifies max finite with FP16_OVFL set for these converts.
-  // These encodings use physical gfx1201 results as a proxy pending gfx1250 data.
+  // MI455X (gfx1250) instead saturates infinities to max finite with FP16_OVFL
+  // set, as CDNA5 ISA section 7.6.2 (p. 81) says (gpu0_valu and corpus_8192
+  // d33_ovfl1/d00_ovfl1 captures).
   const auto cdna5_pk = [&](const char *name, uint16_t op, uint32_t low, uint32_t result) {
     manual_pk(name, rocjitsu::IsaFamily::Cdna5,
               cdna5::build_vop3(op, {.vdst = 6, .src0 = 256, .src1 = 257}), low, result);
   };
-  cdna5_pk("Gfx1250PkFp8InfinityFp16Ovfl", cdna5::kVCvtPkFp8F32Vop3, 0x7f800000u, 0x7fu);
-  cdna5_pk("Gfx1250PkFp8NegInfinityFp16Ovfl", cdna5::kVCvtPkFp8F32Vop3, 0xff800000u, 0xffu);
-  cdna5_pk("Gfx1250PkBf8InfinityFp16Ovfl", cdna5::kVCvtPkBf8F32Vop3, 0x7f800000u, 0x7cu);
+  cdna5_pk("Gfx1250PkFp8InfinityFp16Ovfl", cdna5::kVCvtPkFp8F32Vop3, 0x7f800000u, 0x7eu);
+  cdna5_pk("Gfx1250PkFp8NegInfinityFp16Ovfl", cdna5::kVCvtPkFp8F32Vop3, 0xff800000u, 0xfeu);
+  cdna5_pk("Gfx1250PkBf8InfinityFp16Ovfl", cdna5::kVCvtPkBf8F32Vop3, 0x7f800000u, 0x7bu);
   return cases;
 }
 

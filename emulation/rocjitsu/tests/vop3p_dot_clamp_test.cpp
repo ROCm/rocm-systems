@@ -79,7 +79,6 @@ uint32_t run_integer_dot(rocjitsu::IsaFamily arch, uint32_t opcode, uint32_t src
 
 TEST(Vop3pDotIntDecoded, Dot4ClampPolicyMatchesArchitecture) {
   constexpr uint32_t kUnsignedWrapped = 0x0003F704u;
-  constexpr uint32_t kMixedSignedWrapped = 0x8000FBF9u;
 
   // v_dot4_u32_u8: 0xffffff00 + 4 * 255 * 255.
   EXPECT_EQ(
@@ -104,9 +103,10 @@ TEST(Vop3pDotIntDecoded, Dot4ClampPolicyMatchesArchitecture) {
       run_integer_dot(rocjitsu::IsaFamily::Rdna4, 22, 0x7F7F7F7Fu, 0x7F7F7F7Fu, 0x7FFFFFF5u, 3),
       static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  // MI455X saturates IU8 with CLAMP too; no gfx1250 capture overflows U32_U8 above.
   EXPECT_EQ(
       run_integer_dot(rocjitsu::IsaFamily::Cdna5, 22, 0x7F7F7F7Fu, 0x7F7F7F7Fu, 0x7FFFFFF5u, 3),
-      kMixedSignedWrapped);
+      static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
 }
 
