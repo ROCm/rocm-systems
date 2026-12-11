@@ -40,7 +40,8 @@ StatisticsReset StatisticsSession::observe_reset(uint32_t gpu_id, StatisticsRese
   if (finished_)
     return {};
   const auto state = gpu_resets_.find(gpu_id);
-  if (state == gpu_resets_.end() || static_cast<size_t>(kind) >= 3) {
+  if (state == gpu_resets_.end() ||
+      static_cast<size_t>(kind) >= state->second->value.kinds.size()) {
     incomplete_.store(true, std::memory_order_relaxed);
     return {};
   }
@@ -50,7 +51,8 @@ StatisticsReset StatisticsSession::observe_reset(uint32_t gpu_id, StatisticsRese
 void StatisticsSession::write_gpu_metadata(std::ostream &output) const {
   output << ",\"accumulation_scope\":\"session\",\"devices\":[";
   bool first = true;
-  constexpr std::array names{"function_level", "bus", "lost_connection"};
+  constexpr std::array names{"function_level", "bus", "lost_connection", "mode2"};
+  static_assert(names.size() == static_cast<size_t>(StatisticsReset::Kind::Count));
   for (const auto &[gpu_id, state] : gpu_resets_) {
     std::lock_guard lock(state->value.mutex);
     if (!first)

@@ -66,8 +66,11 @@ fn gfx1201_code_cache_publication_contract() -> Result<(), Box<dyn Error>> {
         (address, 0, Some(ErrorKind::InvalidArgument)),
         (u64::MAX, 1, Some(ErrorKind::InvalidArgument)),
         (address, size, Some(ErrorKind::Busy)),
-        (address, size, None),
-    ] {
+    ]
+    .into_iter()
+    // Reuse the same completion and cross two 64-packet ring wraps.
+    .chain(std::iter::repeat_n((address, size, None), 129))
+    {
         if expected.is_none() {
             cancel.store(false, Ordering::Release);
         }
@@ -1044,6 +1047,49 @@ fn gfx1201_sdma_copy_contract() -> Result<(), Box<dyn Error>> {
     destination.free()?;
     drop(source);
     drop(destination);
+
+    // Cross the 16-packet indirect buffer boundary with timing enabled. A
+    // short final packet must leave the byte immediately after the copy intact.
+    let size: usize = (64 << 20) + 1;
+    let input: Vec<u8> = (0..size).map(|i| (i ^ (i >> 20)) as u8).collect();
+    let mut output = device.allocate(
+        MemoryKind::System,
+        (size as u64 + 1).next_multiple_of(4096),
+        4096,
+        access,
+    )?;
+    let info = output.info();
+    let host = info
+        .host_address
+        .ok_or_else(|| io::Error::other("output has no host mapping"))?;
+    // SAFETY: The live, writable allocation covers the output and guard.
+    unsafe { std::ptr::write_bytes(host as *mut u8, 0xa5, size + 1) };
+    let mut timed = GpuCopySequence::begin(gpu, &cancel).map_err(|failure| failure.error)?;
+    timed.enable_timing().map_err(|failure| failure.error)?;
+    // SAFETY: The writable destination and owned staging remain mapped
+    // through retirement. Retain the destination too if retirement is unknown.
+    if let Err(failure) = unsafe { timed.copy_from_host(info.device_address, &input) } {
+        drop(timed);
+        if failure.operands_may_be_live {
+            std::mem::forget(output);
+            std::mem::forget(device);
+            std::mem::forget(session);
+        }
+        return Err(Box::new(failure.error));
+    }
+    let ticks = timed.finish_timing().map_err(|failure| failure.error)?;
+    assert!(ticks.start < ticks.end);
+    drop(timed);
+    // SAFETY: The transfer retired and the allocation covers the guard byte.
+    let copied = unsafe { std::slice::from_raw_parts(host as *const u8, size + 1) };
+    let mismatch = copied[..size]
+        .iter()
+        .zip(&input)
+        .position(|(actual, expected)| actual != expected);
+    assert_eq!(mismatch, None, "first mismatched byte in the batched copy");
+    assert_eq!(copied[size], 0xa5);
+    output.free()?;
+    drop(output);
     drop(device);
     session.destroy()?;
     Ok(())

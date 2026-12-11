@@ -366,11 +366,20 @@ AqlQueue::~AqlQueue() {
 
   // Remove error handler synchronously.
   // Sequences error handler callbacks with queue destroy.
+  // Notifies the async events thread and retries every 10 ms until the handler is removed.
+  // Waits without a timeout once the runtime is closed. Honors HSA_SIGNAL_WAIT_ABORT_TIMEOUT.
+  const uint64_t retry_ticks =
+      std::max<uint64_t>(core::Runtime::runtime_singleton_->sys_clock_freq() / 100, 1);  // 10 ms
+  const uint64_t wait_ticks = core::Runtime::IsOpen() ? retry_ticks : UINT64_MAX;
+  const timer::fast_clock::time_point start_time = timer::fast_clock::now();
   dynamicScratchState |= ERROR_HANDLER_TERMINATE;
   while ((dynamicScratchState & ERROR_HANDLER_DONE) != ERROR_HANDLER_DONE) {
-    HSA::hsa_signal_store_screlease(amd_queue_.queue_inactive_signal, 0x8000000000000000ull);
+    timer::CheckAbortTimeout(start_time,
+                             core::Runtime::runtime_singleton_->flag().signal_abort_timeout());
+    core::Signal::Convert(amd_queue_.queue_inactive_signal)
+        ->StoreReleaseAndNotify(0x8000000000000000ull);
     HSA::hsa_signal_wait_relaxed(amd_queue_.queue_inactive_signal, HSA_SIGNAL_CONDITION_NE,
-                                 0x8000000000000000ull, -1ull, HSA_WAIT_STATE_BLOCKED);
+                                 0x8000000000000000ull, wait_ticks, HSA_WAIT_STATE_BLOCKED);
   }
 
   // Remove kfd exception handler
@@ -1165,12 +1174,14 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
         ((symmetricGroups + engines - 1) / engines) + (asymmetryPerRound ? rounds : 0);
 
     // On gfx13+, SPI accounts scratch slot pressure at CU granularity.
-    // Using the older per-engine model can overestimate slot pressure for small
-    // dispatches because it spreads groups across shader banks instead of the
-    // actual per-CU slot accounting.
+    // Use physical CU count (matching calc_device_slots) and enforce a minimum
+    // of phys_cu_count groups so there is at least one scratch slot per
+    // physical CU per SE.
     if (agent_->supported_isas()[0]->GetMajorVersion() >= 13) {
-      uint64_t maxGroupsPerCU = (groups + cu_count - 1) / cu_count;
-      return maxGroupsPerCU * cu_count;
+      const uint64_t base_count = use_physical_cus ? phys_cu_count : cu_count;
+      uint64_t maxGroupsPerCU = (groups + base_count - 1) / base_count;
+      uint64_t result = maxGroupsPerCU * base_count;
+      return std::max(result, (uint64_t)phys_cu_count);
     }
 
     // For gfx10+ devices we must attempt to assign the smaller of 256 lanes or 16 groups to each
@@ -1448,11 +1459,12 @@ bool AqlQueue::DynamicQueueEventsHandler(hsa_signal_value_t error_code, void* ar
     }
   }
   // Copy here is to protect against queue being released between setting the scratch state and
-  // updating the signal value.  The signal itself is safe to use because it is ref counted rather
-  // than being released with the queue.
-  hsa_signal_t signal = queue->amd_queue_.queue_inactive_signal;
+  // updating the signal value.  Use the signal object, not its handle: the async handler
+  // registration keeps the object alive, but the destructor may release the handle once it sees
+  // ERROR_HANDLER_DONE.
+  core::Signal* signal = core::Signal::Convert(queue->amd_queue_.queue_inactive_signal);
   queue->dynamicScratchState = ERROR_HANDLER_DONE;
-  HSA::hsa_signal_store_screlease(signal, -1ull);
+  signal->StoreRelease(-1ull);
   return false;
 }
 

@@ -404,10 +404,11 @@ constexpr bool is_blocking(MemcpyKind k) {
 // Whenever LoadPolicy/StorePolicy isn't Standard, the tail loop's
 // AsmAccess::load/store (assembly.hpp) require dst/src to be genuine global
 // addresses (symmetric heap, or an IPC/RDMA-mapped remote of it).
-template <int ChunkSize, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll>
-__device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks, 
+template <typename ChunkT, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll>
+__device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks,
                                           int tid, int stride) {
-  using Acc = AsmAccess<ChunkSize, LoadPolicy, StorePolicy>;
+  constexpr int ChunkSize = sizeof(ChunkT);
+  using Acc = AsmAccess<ChunkT, LoadPolicy, StorePolicy>;
   using T = typename Acc::type;
 
   const uint32_t buf_bytes = static_cast<uint32_t>(n_chunks * ChunkSize);
@@ -445,38 +446,38 @@ template <CachePolicy LP, CachePolicy SP>
 __device__ __forceinline__ void copy_prefix(uint8_t* dst, uint8_t* src, size_t prefix) {
   // Bottom-up evaluation mathematically guarantees alignment buildup without checking
   if (prefix & 1) {
-    AsmAccess<1, LP, SP>::store(dst, AsmAccess<1, LP, SP>::load(src));
+    AsmAccess<uint8_t, LP, SP>::store(dst, AsmAccess<uint8_t, LP, SP>::load(src));
     dst += 1; src += 1;
   }
   if (prefix & 2) {
-    AsmAccess<2, LP, SP>::store(dst, AsmAccess<2, LP, SP>::load(src));
+    AsmAccess<uint16_t, LP, SP>::store(dst, AsmAccess<uint16_t, LP, SP>::load(src));
     dst += 2; src += 2;
   }
   if (prefix & 4) {
-    AsmAccess<4, LP, SP>::store(dst, AsmAccess<4, LP, SP>::load(src));
+    AsmAccess<uint32_t, LP, SP>::store(dst, AsmAccess<uint32_t, LP, SP>::load(src));
     dst += 4; src += 4;
   }
   if (prefix & 8) {
-    AsmAccess<8, LP, SP>::store(dst, AsmAccess<8, LP, SP>::load(src));
+    AsmAccess<uint64_t, LP, SP>::store(dst, AsmAccess<uint64_t, LP, SP>::load(src));
   }
 }
 
 template <CachePolicy LP, CachePolicy SP>
 __device__ __forceinline__ void copy_suffix(uint8_t* dst, uint8_t* src, size_t remainder) {
   if (remainder & 8) {
-    AsmAccess<8, LP, SP>::store(dst, AsmAccess<8, LP, SP>::load(src));
+    AsmAccess<uint64_t, LP, SP>::store(dst, AsmAccess<uint64_t, LP, SP>::load(src));
     dst += 8; src += 8;
   }
   if (remainder & 4) {
-    AsmAccess<4, LP, SP>::store(dst, AsmAccess<4, LP, SP>::load(src));
+    AsmAccess<uint32_t, LP, SP>::store(dst, AsmAccess<uint32_t, LP, SP>::load(src));
     dst += 4; src += 4;
   }
   if (remainder & 2) {
-    AsmAccess<2, LP, SP>::store(dst, AsmAccess<2, LP, SP>::load(src));
+    AsmAccess<uint16_t, LP, SP>::store(dst, AsmAccess<uint16_t, LP, SP>::load(src));
     dst += 2; src += 2;
   }
   if (remainder & 1) {
-    AsmAccess<1, LP, SP>::store(dst, AsmAccess<1, LP, SP>::load(src));
+    AsmAccess<uint8_t, LP, SP>::store(dst, AsmAccess<uint8_t, LP, SP>::load(src));
   }
 }
 
@@ -487,40 +488,41 @@ __device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int s
     uintptr_t align = reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src);
 
     if (__builtin_expect(size >= 8 && __builtin_is_aligned(align, 8), 1)) {
-      auto val = AsmAccess<8, LP, SP>::load(src);
-      AsmAccess<8, LP, SP>::store(dst, val);
+      auto val = AsmAccess<uint64_t, LP, SP>::load(src);
+      AsmAccess<uint64_t, LP, SP>::store(dst, val);
       dst += 8; src += 8; size -= 8;
     }
     else if (size >= 4 && __builtin_is_aligned(align, 4)) {
-      auto val = AsmAccess<4, LP, SP>::load(src);
-      AsmAccess<4, LP, SP>::store(dst, val);
+      auto val = AsmAccess<uint32_t, LP, SP>::load(src);
+      AsmAccess<uint32_t, LP, SP>::store(dst, val);
       dst += 4; src += 4; size -= 4;
     }
     else if (size >= 2 && __builtin_is_aligned(align, 2)) {
-      auto val = AsmAccess<2, LP, SP>::load(src);
-      AsmAccess<2, LP, SP>::store(dst, val);
+      auto val = AsmAccess<uint16_t, LP, SP>::load(src);
+      AsmAccess<uint16_t, LP, SP>::store(dst, val);
       dst += 2; src += 2; size -= 2;
     }
     else {
-      auto val = AsmAccess<1, LP, SP>::load(src);
-      AsmAccess<1, LP, SP>::store(dst, val);
+      auto val = AsmAccess<uint8_t, LP, SP>::load(src);
+      AsmAccess<uint8_t, LP, SP>::store(dst, val);
       dst += 1; src += 1; size -= 1;
     }
   }
 }
 
-template <int ChunkSize, CachePolicy LP, CachePolicy SP, int Unroll>
+template <typename ChunkT, CachePolicy LP, CachePolicy SP, int Unroll>
 __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
                                                   size_t size, int tid,
                                                   int stride) {
+  constexpr int ChunkSize = sizeof(ChunkT);
   uintptr_t dst_addr = reinterpret_cast<uintptr_t>(dst);
   uintptr_t src_addr = reinterpret_cast<uintptr_t>(src);
 
   if (((dst_addr ^ src_addr) & (ChunkSize - 1)) != 0) {
     for (size_t i = static_cast<size_t>(tid); i < size;
         i += static_cast<size_t>(stride)) {
-      auto val = AsmAccess<1, LP, SP>::load(src + i);
-      AsmAccess<1, LP, SP>::store(dst + i, val);
+      auto val = AsmAccess<uint8_t, LP, SP>::load(src + i);
+      AsmAccess<uint8_t, LP, SP>::store(dst + i, val);
     }
     return;
   }
@@ -536,7 +538,7 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
   int n_chunks = static_cast<int>(size / ChunkSize);
   int remainder = static_cast<int>(size % ChunkSize);
 
-  copy_bulk<ChunkSize, LP, SP, Unroll>(dst, src, n_chunks, tid, stride);
+  copy_bulk<ChunkT, LP, SP, Unroll>(dst, src, n_chunks, tid, stride);
 
   if (tid == 0 && remainder > 0) {
     copy_suffix<LP, SP>(
@@ -563,7 +565,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
                           atomic::memory_order::acquire>();
     }
 
-    copy_aligned_body<16, CachePolicy::Standard, CachePolicy::Standard, Unroll>(
+    copy_aligned_body<__uint128_t, CachePolicy::Standard, CachePolicy::Standard, Unroll>(
         static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, 0, 1);
 
     if constexpr (is_put(Kind)) {
@@ -574,7 +576,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   // Normal cache-bypass path for small transfers or single-lane execution
   else {
     if (size >= 16) {
-      copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
+      copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
                                             static_cast<uint8_t*>(src),
                                             size, 0, 1);
     } else {
@@ -598,7 +600,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   int wave_size{wave_SZ()};
 
   if (size >= 16) {
-    copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
+    copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
                                           static_cast<uint8_t*>(src),
                                           size, wave_tid, wave_size);
   } else {
@@ -623,7 +625,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   int stride = get_flat_block_size();
 
   if (size >= 16) {
-    copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
+    copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
                                           static_cast<uint8_t*>(src),
                                           size, tid, stride);
   } else {

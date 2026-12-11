@@ -208,6 +208,25 @@ All tests support the same set of arguments :
   * `-G,--cudagraph <num graph launches>` Capture iterations as a HIP graph and then replay specified number of times. Default : 0.
   * `-C,--report_cputime <0/1>` Report CPU time instead of latency. Default : 0.
   * `-R,--local_register <0/1/2>` enable local (1) or symmetric (2) buffer registration on send/recv buffers. Default : 0.
+  * `--buffer_layout <default|multiseg|elastic>` send/recv layout. `default` keeps the existing single allocation. `multiseg` is a contiguous device VMM range of `--nsegments` physical segments (default 2). `elastic` is the same range with the last `--host_segments` segments backed by host memory (default 1 host segment). Expected and bias buffers stay on the existing allocator. Requires the default coarse memory type and cannot be combined with `-E`. Each size in the sweep gets its own send and recv range (and, with `-R 1` or `-R 2`, its own registration), so memory grows with the sum of the sweep sizes; a sweep that does not fit is rejected before any allocation, and a larger `-f` or a smaller `-e` brings it down. The host segments of `elastic` are pinned host memory, counted for every GPU the job drives on the node and checked the same way against the node's physical memory. `RCCL_TESTS_LAYOUT_HOST_MEM_BYTES` replaces that memory figure, for tests. Each range is split evenly into segments of at least the minimum allocation granularity, so a message shorter than the leading segments together does not reach the last segment, and with `elastic` small messages stay in device memory. A layout run sends every iteration of a size from the same address, while the `default` layout slides through its `-e`-sized buffer between iterations, so a busBw difference between the two can come from cache residency as well as from the layout.
+  * `--nsegments <count>` segment count for `multiseg` and `elastic`. Default : 2. Requires `--buffer_layout multiseg` or `elastic`; rejected otherwise.
+  * `--host_segments <count>` trailing host segments for `elastic`. Default : 1. Requires `--buffer_layout elastic` (`multiseg` accepts only 0); rejected otherwise. `elastic` with `-R 1` is rejected; use `-R 0` or `-R 2`.
+
+    Device multi-segment window, registered symmetrically:
+
+    `./build/all_reduce_perf -b 8 -e 128M -f 2 -g 8 -R 2 --buffer_layout multiseg --nsegments 4`
+
+    Elastic window, one GPU segment and one host segment:
+
+    `./build/all_reduce_perf -b 8 -e 128M -f 2 -g 8 -R 2 --buffer_layout elastic --nsegments 2 --host_segments 1`
+
+    Runs without `--buffer_layout` keep the existing single-allocation path, including `-R 0/1/2`.
+
+    RCCL registers these layouts one memory region per segment only with `NCCL_MULTI_SEGMENT_REGISTER=1`, which selects the `IB-MSEG` network plugin in place of IB. Without it, a `multiseg` buffer under `-R 1` stages over the network, and a `-R 2` window gets no RMA or GIN registration. `-R 2` with either layout needs cuMem, which RCCL turns on by itself only on gfx1250; set `NCCL_CUMEM_ENABLE=1` elsewhere, or the window falls back to legacy IPC and fails to register. `elastic` with `-R 2` needs `NCCL_ELASTIC_BUFFER_REGISTER=1` (the default). An `elastic` window gets its RMA and GIN registration only with `NCCL_SYM_REUSE_SYSMEM_HANDLES=1`, because each host segment registers with the fd of the rank that owns it. Host segments are always shared as POSIX fds. Device segments use FABRIC handles only when `NCCL_MNNVL_ENABLE=1` is set on a non-gfx9 GPU that supports them, and POSIX fds otherwise. RCCL can also choose FABRIC through MNNVL auto-detection, so its own allocations may use a different type; registration reads the type of each buffer, so either works.
+
+    Multi-node device window over `IB-MSEG`:
+
+    `NCCL_MULTI_SEGMENT_REGISTER=1 mpirun -np 16 ./build/all_reduce_perf -b 8 -e 128M -f 2 -g 1 -R 2 --buffer_layout multiseg --nsegments 4`
   * `-S,--report_timestamps <0/1>` Add timestamp (`"%Y-%m-%d %H:%M:%S"`) to each performance report line. Default : 0.
   * `-J,--output_file <file>` Write JSON output to filepath. Infer type from suffix (only `json` supported presently).
   * `-T,--timeout <time in seconds>` timeout each test after specified number of seconds. Default : disabled.
@@ -255,6 +274,20 @@ Note that the reported bandwidth is per group, hence to get the total bandwidth 
 
 ```shell
 mpirun -np 8 -x RCCL_TESTS_A2A_HIER_GROUP_SIZE=4 ./build/alltoall_perf -b 1M -e 1G -f 2 -g 1 -R 2 -D 5 -V 16 -c 1
+```
+
+### LSA lane for device-API alltoall
+
+`alltoall_perf -D 3` sends every peer with `gin.put`. When one LSA team covers every rank (a single node, or an MNNVL clique), it can instead send sizes up to a threshold with a load/store kernel that writes straight into each peer's receive window and signals with LL flags (`ncclLLA2ASession`). Sizes above the threshold stay on `gin.put`. It needs a CMake build with `-DENABLE_DEVICE_API=ON` against RCCL 2.29 or newer.
+
+- `RCCL_TESTS_A2A_LSA_LANE=1` opts in. Default: off.
+- `RCCL_TESTS_A2A_LSA_THRESHOLD=<bytes>` overrides the total-size threshold (ranks × bytes per peer). Default: nRanks² MiB, at most 64 MiB. `0` keeps every size on `gin.put`.
+- `RCCL_TESTS_A2A_LANE_LOG=1` prints `#[a2a-lane] lsa` or `#[a2a-lane] gin-put` once for each lane a run takes.
+
+Every rank must opt in, be in a full LSA team, and set the same threshold; otherwise every rank stays on `gin.put`, because the two lanes do not wait on each other. So that every rank asks `ncclDevCommCreate` for the same resources, a `-D 3` communicator with a full LSA team reserves the lane's flags even without the opt-in: 33 KiB of device-communicator memory at 16 ranks, 129 KiB at most.
+
+```shell
+mpirun -np 4 -x NCCL_GIN_TYPE=7 -x RCCL_TESTS_A2A_LSA_LANE=1 ./build/alltoall_perf -b 64K -e 64M -f 2 -g 1 -R 2 -D 3 -c 1
 ```
 
 ### Timing diagnostics

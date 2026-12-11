@@ -4,8 +4,8 @@
 // gfx1251 packed U64 carriers, bounded shift admission and transactional rj-arith calls.
 #pragma once
 #include "rj_arith/detail/rj_arith_integer.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include <array>
 #include <cassert>
 #include <optional>
