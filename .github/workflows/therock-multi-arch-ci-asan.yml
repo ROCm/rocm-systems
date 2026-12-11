@@ -37,10 +37,12 @@ on:
     inputs:
       build_variant:
         type: choice
-        description: "ASAN variant: host-asan (host-only instrumentation) or asan (full device-side instrumentation). Pull requests always use host-asan. Pair asan with linux_amdgpu_families, since gfx90a has no asan build."
+        description: "ASAN variant: host-asan (host-only instrumentation) or asan (full device-side instrumentation), each with a -debug form (RelWithDebInfo plus -g1). Pull requests always use host-asan. gfx90a builds only host-asan and asan-debug; set linux_amdgpu_families (e.g. gfx94X, gfx950) for asan or host-asan-debug."
         options:
           - host-asan
+          - host-asan-debug
           - asan
+          - asan-debug
         default: host-asan
       linux_amdgpu_families:
         type: string
