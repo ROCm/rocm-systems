@@ -260,7 +260,7 @@ mpirun -np 8 -x RCCL_TESTS_A2A_HIER_GROUP_SIZE=4 ./build/alltoall_perf -b 1M -e 
 ### Timing diagnostics
 
 - `RCCL_TESTS_TIMING_DIAG=<dir>` writes per-rank pre-timing barrier and timer timestamps to `<dir>/rankNNNN.csv`, and per-rank clock offsets to `<dir>/clock.csv`, at exit. Set it on every rank (`mpirun -x`); otherwise it is disabled.
-- `RCCL_TESTS_INJECT_RANK=<rank>` and `RCCL_TESTS_INJECT_DELAY_US=<us>` busy-wait that rank for the given time right after the pre-timing barrier. Only active with `RCCL_TESTS_TIMING_DIAG` set, so the delay is always recorded.
+- `RCCL_TESTS_INJECT_RANK=<rank>` and `RCCL_TESTS_INJECT_DELAY_US=<us>` busy-wait that communicator rank for the given time right after the pre-timing barrier. With `-t`/`-g`, the rank is that of a thread's first GPU, so one thread of a process can be delayed. Only active with `RCCL_TESTS_TIMING_DIAG` set, so the delay is always recorded.
 
 ## Unit tests
 

@@ -57,7 +57,7 @@ TEST_F(TimingDiagHost, InjectRequiresDiagnostics) {
   setenv("RCCL_TESTS_INJECT_DELAY_US", "50", 1);
   timing_diag::init(0, 1, 0);
   EXPECT_FALSE(timing_diag::enabled());
-  EXPECT_EQ(timing_diag::inject(), 0);
+  EXPECT_EQ(timing_diag::inject(0), 0);
 }
 
 TEST_F(TimingDiagHost, InjectDelaysOnlyTheSelectedRank) {
@@ -66,9 +66,8 @@ TEST_F(TimingDiagHost, InjectDelaysOnlyTheSelectedRank) {
   setenv("RCCL_TESTS_INJECT_DELAY_US", "50", 1);
   timing_diag::init(0, 2, 0);
   ASSERT_TRUE(timing_diag::enabled());
-  EXPECT_GE(timing_diag::inject(), 50000);
-  timing_diag::st().rank = 1;
-  EXPECT_EQ(timing_diag::inject(), 0);
+  EXPECT_GE(timing_diag::inject(0), 50000);
+  EXPECT_EQ(timing_diag::inject(1), 0);
 }
 
 TEST_F(TimingDiagHost, InjectRejectsOutOfRangeDelay) {
@@ -79,7 +78,7 @@ TEST_F(TimingDiagHost, InjectRejectsOutOfRangeDelay) {
     setenv("RCCL_TESTS_INJECT_DELAY_US", bad, 1);
     timing_diag::init(0, 1, 0);
     ASSERT_EQ(timing_diag::st().injectNs, 0) << bad;  // stop before a runaway busy-wait
-    EXPECT_EQ(timing_diag::inject(), 0) << bad;
+    EXPECT_EQ(timing_diag::inject(0), 0) << bad;
   }
 }
 

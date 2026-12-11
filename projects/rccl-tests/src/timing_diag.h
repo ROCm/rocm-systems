@@ -98,7 +98,9 @@ inline std::string cpuList(const cpu_set_t& set) {
 
 // Collective under MPI: all ranks must call it, and diagnostics are on only if every rank set the env.
 // allowed=false (graph mode: the replay has its own barrier and timer reset) turns them off.
-inline void init(int rank, int nranks, int localRank, bool allowed = true) {
+// commRanks bounds RCCL_TESTS_INJECT_RANK, which names a communicator rank (one per thread's first GPU).
+inline void init(int rank, int nranks, int localRank, bool allowed = true, int commRanks = 0) {
+  if (commRanks <= 0) commRanks = nranks;
   State& s = st();
   s.dir = getenv("RCCL_TESTS_TIMING_DIAG");
   if (s.dir && !*s.dir) s.dir = nullptr;
@@ -125,19 +127,19 @@ inline void init(int rank, int nranks, int localRank, bool allowed = true) {
   char* end = nullptr;
   long ir = strtol(r, &end, 10);
   double us = atof(d);
-  if (end == r || *end || ir < 0 || ir >= nranks || !std::isfinite(us) || us < 0 || us > 1e7) {
+  if (end == r || *end || ir < 0 || ir >= commRanks || !std::isfinite(us) || us < 0 || us > 1e7) {
     fprintf(stderr, "timing_diag: rank %d: need RCCL_TESTS_INJECT_RANK in [0, %d) and RCCL_TESTS_INJECT_DELAY_US in "
-                    "[0, 1e7], injection disabled\n", rank, nranks);
+                    "[0, 1e7], injection disabled\n", rank, commRanks);
     return;
   }
   s.injectRank = (int)ir;
   s.injectNs = (int64_t)(us * 1000.0);
 }
 
-// Busy-wait on the selected rank; returns the actual delay.
-inline int64_t inject() {
+// Busy-wait if commRank (the calling thread's communicator rank) is the selected one; returns the actual delay.
+inline int64_t inject(int commRank) {
   State& s = st();
-  if (s.rank != s.injectRank || s.injectNs <= 0) return 0;
+  if (commRank != s.injectRank || s.injectNs <= 0) return 0;
   int64_t t0 = nowNs(), t;
   do {
     t = nowNs();

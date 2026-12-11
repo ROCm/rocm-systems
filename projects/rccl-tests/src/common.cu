@@ -1086,7 +1086,7 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
   timing_diag::stamp(drec.barEnter);
   Barrier(args);
   timing_diag::stamp(drec.barExit);
-  drec.injectNs = timing_diag::inject();
+  drec.injectNs = timing_diag::inject((args->proc*args->nThreads + args->thread)*args->nGpus);
   timing_diag::stamp(drec.injectEnd);
 
   // Peers that left the barrier late are waited for here, before the measured interval starts.
@@ -2710,7 +2710,8 @@ testResult_t run() {
       return testNcclError;
   }
 #endif
-  timing_diag::init(proc, totalProcs, localRank, /*allowed=*/cudaGraphLaunches == 0);
+  timing_diag::init(proc, totalProcs, localRank, /*allowed=*/cudaGraphLaunches == 0,
+                    /*commRanks=*/ncclProcs*nThreads*nGpus);
   timing_diag::begin();
   is_main_thread = is_main_proc = (proc == 0) ? 1 : 0;
 
