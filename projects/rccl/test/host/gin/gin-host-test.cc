@@ -1441,6 +1441,30 @@ TEST_F(GinHostBackendSelectMicrotest, DevCommSetup_FirstBackendsSetupFails_Succe
   EXPECT_EQ(2, fake_.createContextCalls);
 }
 
+// The backend that takes over re-sizes NCCL's barriers for itself, not with the first backend's preference.
+TEST_F(GinHostBackendSelectMicrotest, DevCommSetup_FirstBackendsSetupFails_NextBackendSizesTheBarriers) {
+  auto* gs = gin();
+  gs->numActiveBackends = 2;
+  gs->backends[1] = gs->backends[0];
+  gs->backends[1].ginComms[0] = fake_.collCommHandle(1);
+  fake_.failCreateContext = {ncclSystemError, 1};  // only the first backend's attempt
+  g_ginSignalsPerBarrier = 2;
+
+  auto reqs = proxyReqs();
+  ncclGinSignal_t start = -1;
+  ncclDevResourceRequirements barrier{};
+  barrier.outGinSignalStart = &start;
+  ncclGinBarrierReq barrierReqs[1] = {{&barrier, ncclTeam_t{1, 0, 1}, /*nBarriers=*/3}};
+  ncclDevCommCompat devCompat{};
+  ASSERT_EQ(ncclSuccess, ncclGinDevCommSetup(comm(), &reqs, &barrier, barrierReqs, 1, &devComm_, NCCL_VERSION_CODE,
+                                             &devCompat));
+
+  ASSERT_EQ(2u, g_ginBarrierSizeCalls.size());
+  EXPECT_EQ(&gs->backends[0], g_ginBarrierSizeCalls[0].backend);
+  EXPECT_EQ(&gs->backends[1], g_ginBarrierSizeCalls[1].backend);
+  EXPECT_EQ(1, devComm_.backendIndex);
+}
+
 // ncclGinDevCommSetup honors reqs.ginType: an SDMA request binds backendIndex 1 when
 // PROXY is the default; NCCL_GIN_TYPE_NONE still takes backends[0].
 TEST_F(GinHostBackendSelectMicrotest, DevCommSetup_RequestedTypeIsNotTheDefault_BindsThatBackend) {
@@ -1798,6 +1822,7 @@ TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_TwoBarrierRequirements_SizesBo
   first.next = &second;
   first.ginSignalCount = 1000;
   first.outGinSignalStart = &firstStart;
+  // The seam charges g_ginSignalsPerBarrier whatever the team, so the teams only tell the two requirements apart.
   ncclGinBarrierReq barrierReqs[2] = {{&first, ncclTeam_t{1, 0, 1}, /*nBarriers=*/4},
                                       {&second, ncclTeam_t{8, 3, 1}, /*nBarriers=*/2}};
   ncclDevCommCompat devCompat{};
