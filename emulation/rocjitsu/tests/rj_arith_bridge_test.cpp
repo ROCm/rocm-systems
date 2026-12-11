@@ -17777,8 +17777,10 @@ TEST(ArithBridgeTest, CdnaFp64ArithmeticScaledMinimumNormal) {
         ASSERT_TRUE(instruction.succeeded());
         ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0U);
+        // MI300X and MI210 flush the FMA/FMAC result 0x001fffff_ffffffff div:2 to +0 under every
+        // rounding mode (tininess before rounding); CDNA5 keeps rounding to the smallest normal.
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0),
-                  operation < 2 && rounding <= 1 ? 0x00100000U : 0U);
+                  arch == 4 && operation < 2 && rounding <= 1 ? 0x00100000U : 0U);
       }
     }
   }
@@ -22273,17 +22275,11 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
                     0x3ff0000000000000ULL, 0, quiet ? 0x7ff8000000000123ULL : 0x7ff0000000000123ULL,
                     0, true);
           }
+          // RX 5700 XT flushes 0x001fffff_ffffffff div:2 to +0 under every rounding mode, FMA
+          // included: tininess is judged before rounding.
           for (unsigned rounding = 0; rounding < 4; ++rounding) {
-            // Silicon flushes this div:2 result to +0 in every rounding mode.
-            // The legacy RDNA1 Loose FMA can round it up to the minimum normal.
-            const bool fused_rounding = semantics == ArithmeticSemantics::Loose && operation == 2 &&
-                                        profile.arch == rocjitsu::IsaFamily::Rdna1;
-            constexpr uint64_t min_normal = 0x0010000000000000ULL;
-            const std::optional<uint64_t> loose_nearest =
-                fused_rounding && rounding > 1 ? std::optional{min_normal} : std::nullopt;
             execute(operation, 6, 0x40 | (rounding << 2), 0x001fffffffffffffULL,
-                    operation == 0 ? 0 : 0x3ff0000000000000ULL, 0,
-                    fused_rounding && rounding <= 1 ? min_normal : 0, 3, false, 0, loose_nearest);
+                    operation == 0 ? 0 : 0x3ff0000000000000ULL, 0, 0, 3);
           }
         }
       }
