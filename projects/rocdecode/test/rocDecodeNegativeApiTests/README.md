@@ -3,6 +3,8 @@
 This test suite is designed to perform negative testing on all rocDecode APIs. The purpose of these tests is to validate the robustness and error-handling mechanisms of the rocDecode APIs 
 by providing invalid inputs, unexpected scenarios, or edge cases to ensure the APIs respond with appropriate error messages or behaviors.
 
+It also writes crafted malformed IVF files to the working directory, such as frame sizes of `0x80000000` and above, files shorter than the IVF headers, and truncated AV1 sequence headers, and checks that `rocDecCreateBitstreamReader` probes each one without crashing and reports the expected codec. These cases don't use the GPU.
+
 ## Prerequisites:
 
 * Install [rocDecode](https://rocm.docs.amd.com/projects/rocDecode/en/latest/install/rocDecode-build-and-install.html)

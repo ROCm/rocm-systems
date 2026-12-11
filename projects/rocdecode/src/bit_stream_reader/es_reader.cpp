@@ -21,6 +21,7 @@ THE SOFTWARE.
 */
 
 #include <string.h>
+#include <algorithm>
 #include "es_reader.h"
 #include "hevc_defines.h"
 #include "avc_defines.h"
@@ -881,18 +882,28 @@ int RocVideoESParser::EbspToRbsp(uint8_t *streamBuffer, int begin_bytepos, int e
     return end_bytepos - begin_bytepos + reduce_count;
 }
 
-uint32_t RocVideoESParser::ReadUVLC(const uint8_t *p_stream, size_t &bit_offset) {
-    int leading_zeros = 0;
-    while (!Parser::GetBit(p_stream, bit_offset)) {
+bool RocVideoESParser::ReadUVLC(const uint8_t *p_stream, size_t &bit_offset, size_t end_bit, uint32_t &value) {
+    size_t leading_zeros = 0;
+    while (true) {
+        if (bit_offset >= end_bit) {
+            return false;  // no terminating 1 bit before the end of the data
+        }
+        if (Parser::GetBit(p_stream, bit_offset)) {
+            break;
+        }
         ++leading_zeros;
     }
     // Maximum 32 bits.
     if (leading_zeros >= 32) {
-        return 0xFFFFFFFF;
+        value = 0xFFFFFFFF;
+        return true;
+    }
+    if (bit_offset + leading_zeros > end_bit) {
+        return false;
     }
     uint32_t base = (1u << leading_zeros) - 1;
-    uint32_t value = Parser::ReadBits(p_stream, bit_offset, leading_zeros);
-    return base + value;
+    value = base + Parser::ReadBits(p_stream, bit_offset, leading_zeros);
+    return true;
 }
 
 int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
@@ -900,6 +911,7 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
     int score = 0;
     uint8_t *obu_stream = p_stream;
     uint32_t curr_offset = 0;
+    uint32_t buf_size = stream_size > 0 ? stream_size : 0;
     int temporal_delimiter_obu_present = 0;
     int seq_header_obu_present = 0;
     int frame_header_obu_present = 0;
@@ -908,7 +920,7 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
     bool syntax_error = false;
     size_t offset = 0;
 
-    while (curr_offset < stream_size) {
+    while (curr_offset < buf_size) {
         // OBU header
         Av1ObuHeader obu_header;
         offset = 0;
@@ -930,6 +942,9 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
             break;
         }
         if (obu_header.obu_extension_flag) {
+            if (curr_offset + 1 >= buf_size) {
+                break;
+            }
             obu_header.size += 1;
             obu_header.temporal_id = Parser::ReadBits(obu_stream, offset, 3);
             obu_header.spatial_id = Parser::ReadBits(obu_stream, offset, 2);
@@ -941,14 +956,22 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
         curr_offset += obu_header.size;
         obu_stream += obu_header.size;
         // OBU size
-        int len;
-        uint32_t obu_size = 0;
+        uint32_t len;
+        uint64_t obu_size = 0;
+        bool size_truncated = false;
         for (len = 0; len < 8; ++len) {
-            obu_size |= (obu_stream[len] & 0x7F) << (len * 7);
+            if (curr_offset + len >= buf_size) {
+                size_truncated = true;
+                break;
+            }
+            obu_size |= static_cast<uint64_t>(obu_stream[len] & 0x7F) << (len * 7);
             if ((obu_stream[len] & 0x80) == 0) {
                 ++len;
                 break;
             }
+        }
+        if (size_truncated) {
+            break;
         }
         curr_offset += len;
         obu_stream += len;
@@ -959,6 +982,18 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
                 break;
 
             case kObuSequenceHeader: {
+                if (obu_size > buf_size - curr_offset) {
+                    break;  // truncated by the probe window
+                }
+                // Parse from a zero-padded copy so that an OBU whose syntax runs past its declared size cannot
+                // read past the probe buffer. The syntax read below takes fewer than 400 bytes besides uvlc(),
+                // which stops at the end of the copied bytes, so zero padding as large as the copy keeps every
+                // read inside the buffer.
+                static const size_t kMaxSeqHeaderBytes = 512;
+                uint8_t seq_header_buf[2 * kMaxSeqHeaderBytes] = {0};
+                size_t seq_header_bytes = std::min<uint64_t>(obu_size, kMaxSeqHeaderBytes);
+                memcpy(seq_header_buf, obu_stream, seq_header_bytes);
+                obu_stream = seq_header_buf;
                 Av1SequenceHeader seq_header = {0};
                 offset = 0;
                 seq_header.seq_profile = Parser::ReadBits(obu_stream, offset, 3);
@@ -983,7 +1018,9 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
                         seq_header.timing_info.time_scale = Parser::ReadBits(obu_stream, offset, 32);
                         seq_header.timing_info.equal_picture_interval = Parser::GetBit(obu_stream, offset);
                         if (seq_header.timing_info.equal_picture_interval) {
-                            seq_header.timing_info.num_ticks_per_picture_minus_1 = ReadUVLC(obu_stream, offset);
+                            if (!ReadUVLC(obu_stream, offset, seq_header_bytes * 8, seq_header.timing_info.num_ticks_per_picture_minus_1)) {
+                                break;  // truncated sequence header, not counted as present
+                            }
                         }
                         seq_header.decoder_model_info_present_flag = Parser::GetBit(obu_stream, offset);
                         if (seq_header.decoder_model_info_present_flag) {
@@ -1121,7 +1158,7 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
         }
 
         // Check before update
-        if (obu_size > (stream_size - curr_offset)) {
+        if (obu_size > buf_size - curr_offset) {
             break;
         }
         curr_offset += obu_size;
@@ -1156,12 +1193,12 @@ int RocVideoESParser::CheckIvfAv1Stream(uint8_t *p_stream, int stream_size) {
             // bytes 8-11: codec FourCC (e.g., 'AV01')
             if (memcmp(AV1_FourCC, ptr, 4)) {
                 score = 0;
-            } else {
+            } else if (stream_size > IvfFileHeaderSize + IvfFrameHeaderSize) {
                 ptr = p_stream + IvfFileHeaderSize;
-                int frame_size = ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24);
+                uint32_t frame_size = ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (static_cast<uint32_t>(ptr[3]) << 24);
                 ptr += IvfFrameHeaderSize;
-                int size = stream_size - IvfFileHeaderSize - IvfFrameHeaderSize;
-                size = frame_size < size ? frame_size : size;
+                uint32_t size = stream_size - IvfFileHeaderSize - IvfFrameHeaderSize;
+                size = std::min(frame_size, size);
                 score = CheckAv1EStream(ptr, size);
             }
         }
@@ -1240,12 +1277,12 @@ int RocVideoESParser::CheckIvfVp9Stream(uint8_t *p_stream, int stream_size) {
             // bytes 8-11: codec FourCC (e.g., 'VP90')
             if (memcmp(VP9_FourCC, ptr, 4)) {
                 score = 0;
-            } else {
+            } else if (stream_size > IvfFileHeaderSize + IvfFrameHeaderSize) {
                 ptr = p_stream + IvfFileHeaderSize;
-                int frame_size = ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24);
+                uint32_t frame_size = ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (static_cast<uint32_t>(ptr[3]) << 24);
                 ptr += IvfFrameHeaderSize;
-                int size = stream_size - IvfFileHeaderSize - IvfFrameHeaderSize;
-                size = frame_size < size ? frame_size : size;
+                uint32_t size = stream_size - IvfFileHeaderSize - IvfFrameHeaderSize;
+                size = std::min(frame_size, size);
                 score = CheckVp9EStream(ptr, size);
             }
         }
