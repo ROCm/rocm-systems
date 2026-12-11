@@ -32,5 +32,7 @@ cluster:
     <<: *level_default
   Unit_hipClusterLaunch_Cooperative_ClusterDims:
     <<: *level_default
+  Unit_hipClusterLaunch_Cooperative_StreamCapture:
+    <<: *level_default
   Unit_hipClusterLaunch_Cooperative_Negative_TooManyClusters:
     <<: *level_default

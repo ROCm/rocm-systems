@@ -587,10 +587,11 @@ hipError_t capturehipLaunchCooperativeKernel(hipStream_t& stream, const void*& f
 
   const dim3 nodeClusterDim = clusterDimsSpecified ? clusterDim : dim3(0, 0, 0);
   hip::GraphNode* pGraphNode;
-  hipError_t status = ihipGraphAddKernelNode(
-      &pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
-      s->GetLastCapturedNodes().size(), &nodeParams, nullptr, true,
-      amd::NDRangeKernelCommand::CooperativeGroups, s->DeviceId(), 0, 0, 0, nodeClusterDim);
+  hipError_t status =
+      ihipGraphAddKernelNode(&pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
+                             s->GetLastCapturedNodes().size(), &nodeParams, nullptr, true,
+                             amd::NDRangeKernelCommand::CooperativeGroups, s->DeviceId(),
+                             0, 0, 0, nodeClusterDim);
   if (status != hipSuccess) {
     return status;
   }

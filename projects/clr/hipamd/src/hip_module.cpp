@@ -446,12 +446,16 @@ hipError_t ihipLaunchKernel_validate(hipFunction_t f, const amd::LaunchParams& l
     // Every cluster of a cooperative grid must be in flight at once.
     size_t cluster_size = launch_params.cluster_.product();
     if (cluster_size == 1 && !launch_params.clusterDimsSpecified_) {
-      // Kernel-required cluster dimensions are applied only after this validation.
+      // Kernel-required cluster dimensions are applied and validated only after this check.
+      const size_t max_cluster_size = std::max<size_t>(info.clusterMaxSize_, 1);
       const auto* work_group_info = device_kernel->workGroupInfo();
       for (size_t i = 0; i < 3; ++i) {
         const size_t dim = work_group_info->hasClusterAttr_ && work_group_info->clusterSize_[i] != 0
                                ? work_group_info->clusterSize_[i]
                                : work_group_info->runtimeClusterSize_[i];
+        if (dim > max_cluster_size / cluster_size) {
+          return hipErrorInvalidClusterSize;
+        }
         cluster_size *= std::max<size_t>(dim, 1);
       }
     }
@@ -1182,10 +1186,11 @@ hipError_t hipExtLaunchKernel(const void* hostFunction, dim3 gridDim, dim3 block
                               startEvent, stopEvent, flags));
 }
 
-hipError_t hipLaunchCooperativeKernel_common(
-    const void* f, dim3 gridDim, dim3 blockDim, void** kernelParams, uint32_t sharedMemBytes,
-    hipStream_t hStream, dim3 clusterDim = {1, 1, 1}, bool clusterDimsSpecified = false,
-    const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr) {
+hipError_t hipLaunchCooperativeKernel_common(const void* f, dim3 gridDim, dim3 blockDim,
+                                             void** kernelParams, uint32_t sharedMemBytes,
+                                             hipStream_t hStream, dim3 clusterDim = {1, 1, 1},
+                                             bool clusterDimsSpecified = false,
+                                             const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr) {
   if (!hip::isValid(hStream)) {
     return hipErrorInvalidValue;
   }
@@ -1749,8 +1754,8 @@ hipError_t hipDrvLaunchKernelEx(const HIP_LAUNCH_CONFIG* config, hipFunction_t f
       clusterDim.z, clusterDimsSpecified);
 
   const uint32_t params = cooperative ? amd::NDRangeKernelCommand::CooperativeGroups : 0;
-  HIP_RETURN(ihipModuleLaunchKernel(
-      f, launch_params_cluster, hStream, kernelParams, extra, nullptr, nullptr, 0, params, 0, 0, 0,
-      0, 0, dynDataPrefetchConfig.isEnabled() ? &dynDataPrefetchConfig : nullptr));
+  HIP_RETURN(ihipModuleLaunchKernel(f, launch_params_cluster, hStream, kernelParams, extra, nullptr,
+                                    nullptr, 0, params, 0, 0, 0, 0, 0,
+                                    dynDataPrefetchConfig.isEnabled() ? &dynDataPrefetchConfig : nullptr));
 }
 }  // namespace hip
