@@ -337,6 +337,7 @@ if(BUILD_TESTS)
     GinPluginInitFailTests.cpp
     GinRmaPluginVersionTests.cpp
     plugin/net_reload_plugin.cpp
+    ProfilerV8TimestampTests.cpp
     ProfilerPluginCloseTests.cpp
     InspectorRingDropTests.cpp
     ProfilerApiEventRankTests.cpp
@@ -407,6 +408,16 @@ if(BUILD_TESTS)
   # keeps it linkable here but out of .dynsym, as rccl-UnitTestsFixturesDebug does below.
   target_compile_options(rccl-UnitTests PRIVATE
     -fvisibility=hidden -fvisibility-inlines-hidden)
+
+  # ProfilerV8TimestampTests: a working plugin that exports ncclProfiler_v8 only, so it has to be
+  # loaded by path like the stub rather than through STATIC_PLUGIN, where the v7 test plugins live.
+  add_library(rccl-test-profiler-v8 SHARED plugin/profiler_v8_stamp_plugin.cpp)
+  add_dependencies(rccl-UnitTests rccl-test-profiler-v8)
+  target_compile_definitions(rccl-UnitTests PRIVATE
+    RCCL_TEST_PROFILER_V8_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-v8>")
+  install(TARGETS rccl-test-profiler-v8
+    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT tests)
 
   # External test profiler, built from standalone plugin headers and installed beside the test.
   add_library(rccl-test-profiler-multi SHARED plugin/profiler_multi_plugin.cpp)
