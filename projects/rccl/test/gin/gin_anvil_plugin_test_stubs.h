@@ -26,6 +26,8 @@ void SetBootstrapNranks(int nranks);
 void SetBootstrapIntResult(const int* values, int count);
 void SetFactoryCreateFail(bool fail);
 void SetFactoryNullHandles(bool nullHandles);
+// What gin_anvil_sdma_get_split_plan and gin_anvil_sdma_get_split_peers report; the default is no split.
+void SetFactorySplitPlan(int segments, int queueCount, const int* slots, uint64_t* splitPeers = nullptr);
 // my_host_id the plugin passed to the last gin_anvil_sdma_create.
 uint64_t GetFactoryHostId();
 // remote_hosts_ok the plugin passed to the last gin_anvil_sdma_create.
@@ -40,6 +42,7 @@ void SetUseFabricMem(bool use);
 void SetFabricMemCapable(bool capable);
 void SetFabricAddSelfFail(bool fail);
 void SetFabricExchangeFail(bool fail);
+int GetFabricExchangeCalls();
 void SetFabricPeerBase(void* ptr);
 void SetFabricPeerStride(size_t stride);
 void SetFabricVmmQueryOk(bool ok);
@@ -76,6 +79,8 @@ int GetLastIntraNodeBarrierTag();
 // Reset() clears it, so allocations from earlier tests are not tracked.
 bool IsLiveHipAllocation(const void* ptr);
 int GetLiveHipAllocationCount();
+// Successful hipMalloc and hipExtMallocWithFlags calls since Reset(), freed or not.
+int GetHipAllocationCalls();
 // Fail the next hipExtMallocWithFlags call once with hipErrorOutOfMemory.
 void SetFailNextExtMalloc(bool fail);
 

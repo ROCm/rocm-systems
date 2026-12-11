@@ -964,16 +964,15 @@ TEST_F(AllocMicrotest, GetAddressRange_ProbesForSysmemUntilFound) {
   }
 }
 
-// A failed properties read never releases the handle retained to probe for sysmem.
-// Pins AICOMRCCL-3043; a fix flips this pin.
-TEST_F(AllocMicrotest, GetAddressRange_KnownBug_PropertiesFailureLeaksTheRetainedHandle) {
+// A failed properties read still releases the handle retained to probe for sysmem (AICOMRCCL-3043).
+TEST_F(AllocMicrotest, GetAddressRange_PropertiesFailureReleasesTheRetainedHandle) {
   hipDeviceptr_t base = nullptr;
   size_t total = 0;
   bool sysmem = false;
   failing_ = {"props"};
   EXPECT_EQ(ncclCuMemGetAddressRange(Va(), kGran, &base, &total, nullptr, &sysmem), ncclUnhandledCudaError);
   EXPECT_EQ(Count("retain"), 1);
-  EXPECT_EQ(Count("release"), 0);
+  EXPECT_EQ(Count("release"), 1);
 }
 
 // ncclCudaMalloc / ncclCudaCalloc / ncclCudaCallocAsync
@@ -1082,6 +1081,95 @@ TEST_F(AllocMicrotest, CudaCalloc_ZeroingFailuresWithoutCuMem) {
   failing_ = {"streamCreate"};
   EXPECT_EQ(ncclCudaCalloc(&p, 8, nullptr), ncclUnhandledCudaError);
   Unheap(p);
+}
+
+// The post-zero hook (p2p.cc priming) is a plain function pointer, so it records into file-scope state.
+namespace {
+struct PostZeroCall {
+  const void* ptr;
+  size_t size;
+  hipStream_t stream;
+};
+std::vector<PostZeroCall> g_postZeroCalls;
+std::vector<std::string>* g_postZeroLog = nullptr;
+ncclResult_t g_postZeroResult = ncclSuccess;
+ncclResult_t RecordPostZero(const void* ptr, size_t size, hipStream_t stream) {
+  g_postZeroCalls.push_back({ptr, size, stream});
+  if (g_postZeroLog) g_postZeroLog->push_back("postZero");
+  return g_postZeroResult;
+}
+void ResetPostZero(std::vector<std::string>* log) {
+  g_postZeroCalls.clear();
+  g_postZeroLog = log;
+  g_postZeroResult = ncclSuccess;
+}
+size_t IndexOf(const std::vector<std::string>& calls, const std::string& name) {
+  return std::find(calls.begin(), calls.end(), name) - calls.begin();
+}
+}  // namespace
+
+TEST_F(AllocMicrotest, CudaCalloc_PostZeroHookRunsAfterTheMemsetBeforeTheSync) {
+  ResetPostZero(&calls_);
+  uint32_t* p = nullptr;
+  ASSERT_EQ(ncclCudaCalloc(&p, 4, nullptr, ncclMemPersist, hipDeviceMallocUncached, false, RecordPostZero),
+            ncclSuccess);
+  ASSERT_EQ(g_postZeroCalls.size(), 1u);
+  EXPECT_EQ(g_postZeroCalls[0].ptr, p);
+  EXPECT_EQ(g_postZeroCalls[0].size, 16u);
+  EXPECT_EQ(g_postZeroCalls[0].stream, kPrivateStream);
+  EXPECT_LT(IndexOf(calls_, "memset"), IndexOf(calls_, "postZero"));
+  EXPECT_LT(IndexOf(calls_, "postZero"), IndexOf(calls_, "sync"));
+  EXPECT_EQ(Count("sync"), 1);
+  EXPECT_EQ(destroyed_, std::vector<hipStream_t>{kPrivateStream});
+  EXPECT_TRUE(CaptureModeRestored());
+  {
+    ncclSideStreamScope scope(kDev);
+    uint32_t* q = nullptr;
+    ASSERT_EQ(ncclCudaCalloc(&q, 4, nullptr, ncclMemPersist, hipDeviceMallocUncached, false, RecordPostZero),
+              ncclSuccess);
+    ASSERT_EQ(g_postZeroCalls.size(), 2u);
+    EXPECT_EQ(g_postZeroCalls[1].stream, kSideStream);
+    ranges_[q] = {q, 16};
+    ASSERT_EQ(ncclCudaFree(q, nullptr), ncclSuccess);
+  }
+  ResetPostZero(nullptr);
+  ranges_[p] = {p, 16};
+  ASSERT_EQ(ncclCudaFree(p, nullptr), ncclSuccess);
+}
+
+TEST_F(AllocMicrotest, CudaCalloc_PostZeroHookFailureFreesTheBufferAndReturnsTheError) {
+  ResetPostZero(&calls_);
+  g_postZeroResult = ncclInternalError;
+  char* p = nullptr;
+  EXPECT_EQ(ncclCudaCalloc(&p, 8, nullptr, ncclMemPersist, hipDeviceMallocUncached, false, RecordPostZero),
+            ncclInternalError);
+  EXPECT_EQ(p, nullptr);
+  EXPECT_EQ(Count("free"), 1);
+  EXPECT_LT(IndexOf(calls_, "postZero"), IndexOf(calls_, "free"));
+  EXPECT_EQ(synced_, std::vector<hipStream_t>{kPrivateStream});
+  EXPECT_EQ(destroyed_, std::vector<hipStream_t>{kPrivateStream});
+  EXPECT_TRUE(CaptureModeRestored());
+  EXPECT_EQ(allocTracker[kDev].totalAlloc, 0u);
+  {
+    ncclSideStreamScope scope(kDev);
+    destroyed_.clear();
+    EXPECT_EQ(ncclCudaCalloc(&p, 8, nullptr, ncclMemPersist, hipDeviceMallocUncached, false, RecordPostZero),
+              ncclInternalError);
+    EXPECT_EQ(p, nullptr);
+    EXPECT_TRUE(destroyed_.empty());  // the pooled side stream is not destroyed
+  }
+  ResetPostZero(nullptr);
+}
+
+TEST_F(AllocMicrotest, CudaCalloc_PostZeroHookSkippedOnTheCuMemPath) {
+  ResetPostZero(nullptr);
+  cuMem_ = 1;
+  char* p = nullptr;
+  ASSERT_EQ(ncclCudaCalloc(&p, 100, nullptr, ncclMemPersist, hipDeviceMallocUncached, false, RecordPostZero),
+            ncclSuccess);
+  EXPECT_TRUE(g_postZeroCalls.empty());
+  ranges_[p] = {p, kGran};
+  ASSERT_EQ(ncclCudaFree(p, nullptr), ncclSuccess);
 }
 
 // Zero elements allocate nothing and must not move the tracker: a free of the null

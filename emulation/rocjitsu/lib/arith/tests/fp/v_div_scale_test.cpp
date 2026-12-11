@@ -58,8 +58,8 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
   constexpr uint64_t one = Width == 32 ? 0x3f800000ULL : 0x3ff0000000000000ULL;
   constexpr uint64_t snan = Width == 32 ? 0x7f800001ULL : 0x7ff0000000000001ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
         for (int operand : {1, 2}) {
           Registers<8, Lanes> r;
@@ -85,35 +85,18 @@ TEST(FpDivScaleGfx11, SignalingNan) {
   check_rdna3_nan<64, 64>(rj_arith_v_div_scale_f64_w64);
 }
 
-TEST(FpDivScaleGfx950, ExactScaleAndOmodGuard) {
+TEST(FpDivScaleGfx950, ExactScaleAndOutputModifiers) {
+  rocjitsu::arith::test::check_div_scale<32, 32>(rj_arith_v_div_scale_f32_w32_gfx950);
+  rocjitsu::arith::test::check_div_scale<32, 64>(rj_arith_v_div_scale_f32_w64_gfx950);
+  rocjitsu::arith::test::check_div_scale<64, 32>(rj_arith_v_div_scale_f64_w32_gfx950);
+  rocjitsu::arith::test::check_div_scale<64, 64>(rj_arith_v_div_scale_f64_w64_gfx950);
   check_rdna3_nan<32, 32>(rj_arith_v_div_scale_f32_w32_gfx950);
   check_rdna3_nan<32, 64>(rj_arith_v_div_scale_f32_w64_gfx950);
   check_rdna3_nan<64, 32>(rj_arith_v_div_scale_f64_w32_gfx950);
   check_rdna3_nan<64, 64>(rj_arith_v_div_scale_f64_w64_gfx950);
-  using namespace rocjitsu::arith::test;
-  for (uint64_t cpu : supported_cpu_levels()) {
-    Registers<8, 32> r;
-    write_fp(r.v, 0, 32, 0x1f800000U);
-    write_fp(r.v + 2, 0, 32, 0x7f7fffffU);
-    write_fp(r.v + 4, 0, 32, 0x7f7fffffU);
-    uint32_t cond = 0xaaaaU;
-    ASSERT_EQ(rj_arith_v_div_scale_f32_w32_gfx950(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 1U, 0, r.v + 6, &cond,
-                  r.v, r.v + 2, r.v + 4),
-              RJ_ARITH_SUCCESS);
-    EXPECT_EQ(read_fp(r.v + 6, 0, 32), 0x7f800000U);
-    EXPECT_EQ(cond, 0U);
-    cond = 0xaaaaU;
-    EXPECT_EQ(rj_arith_v_div_scale_f32_w32_gfx950(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 1U,
-                  RJ_ARITH_ALU_OMOD_2, r.v + 6, &cond, r.v, r.v + 2, r.v + 4),
-              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-    EXPECT_EQ(cond, 0xaaaaU);
-  }
 }
 
 namespace {
-
 // One gfx1201 capture (gfx1100 is bit-identical): MODE, A, B, C, result and condition.
 struct DivScaleCapture {
   uint32_t mode;
@@ -339,12 +322,11 @@ void check_scale_down(Call call, const DivScaleCapture (&captures)[N]) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       for (const auto &test : captures) {
         const uint32_t round = Width == 32 ? test.mode & 3 : (test.mode >> 2) & 3;
         const uint32_t denorm = Width == 32 ? (test.mode >> 4) & 3 : (test.mode >> 6) & 3;
-        const uint64_t flags = cpu | semantics | (uint64_t(round) << 24) |
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (uint64_t(round) << 24) |
                                (denorm & 1 ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                                (denorm & 2 ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
         Registers<8, Lanes> r;
@@ -360,8 +342,9 @@ void check_scale_down(Call call, const DivScaleCapture (&captures)[N]) {
         EXPECT_EQ(condition, test.condition ? ~Mask(0) : Mask(0));
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(read_fp(r.v + 6, lane, Width), test.d)
-              << std::hex << cpu << '/' << semantics << " mode 0x" << test.mode << " a 0x" << test.a
-              << " flags 0x" << test.instruction_flags << " lane " << std::dec << lane;
+              << std::hex << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT << " mode 0x"
+              << test.mode << " a 0x" << test.a << " flags 0x" << test.instruction_flags << " lane "
+              << std::dec << lane;
         }
       }
     }
@@ -380,8 +363,7 @@ template <int Width, int Lanes, typename Call> void check_repaired_lane(Call cal
   constexpr uint64_t tiny = Width == 32 ? 0x20000003ULL : 0x0750000000000001ULL;
   constexpr uint64_t tiny_d = Width == 32 ? 0x00400001ULL : 0x0000010000000000ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       Registers<8, Lanes> r;
       for (int lane = 0; lane < Lanes; ++lane) {
         write_fp(r.v, lane, Width, lane % 32 == 19 ? tiny : normal);
@@ -389,16 +371,17 @@ template <int Width, int Lanes, typename Call> void check_repaired_lane(Call cal
         write_fp(r.v + 4, lane, Width, b);
       }
       Mask condition = 0;
-      ASSERT_EQ(call(cpu | semantics, ~Mask(0), 0, r.v + 6, &condition, r.v, r.v + 2, r.v + 4),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0), 0, r.v + 6, &condition,
+                     r.v, r.v + 2, r.v + 4),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(read_fp(r.v + 6, lane, Width), lane % 32 == 19 ? tiny_d : normal_d)
-            << std::hex << cpu << '/' << semantics << " lane " << std::dec << lane;
+            << std::hex << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT << " lane " << std::dec
+            << lane;
       }
     }
   }
 }
-
 } // namespace
 
 TEST(FpDivScale, ScaleDownLeavesNormalRange) {
@@ -452,13 +435,12 @@ static void check_cdna_scale(Call call, Call inherited) {
       const int destination = sample & 1 ? 0 : 6;
       auto expected = input;
       Mask expected_condition = 0;
-      ASSERT_EQ(inherited(fp | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, exec_mask,
-                          signs, expected.v + destination, &expected_condition, expected.v,
-                          expected.v + 2, expected.v + 4),
+      ASSERT_EQ(inherited(fp | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, exec_mask, signs,
+                          expected.v + destination, &expected_condition, expected.v, expected.v + 2,
+                          expected.v + 4),
                 0);
       for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
         auto actual = input;
         Mask condition = ~Mask(0);
         ASSERT_EQ(call(cpu | fp | semantics, exec_mask, signs | ignored, actual.v + destination,
@@ -481,14 +463,14 @@ static void check_cdna_scale(Call call, Call inherited) {
       write_fp(tiny.v + 2, lane, Width, Width == 32 ? 0x7f000000ULL : 0x7fe0000000000000ULL);
       write_fp(tiny.v + 4, lane, Width, Width == 32 ? 0x64000000ULL : 0x6000000000000000ULL);
     }
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       auto actual = tiny;
       for (int lane = 0; lane < Lanes; ++lane) {
         write_fp(actual.v + 6, lane, Width, 0xdeadbeefULL);
       }
       Mask condition = ~Mask(0);
-      ASSERT_EQ(call(cpu | semantics, ~Mask(0), 0, actual.v + 6, &condition, actual.v, actual.v + 2,
-                     actual.v + 4),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, ~Mask(0), 0, actual.v + 6, &condition,
+                     actual.v, actual.v + 2, actual.v + 4),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(condition, Mask(0));
       for (int lane = 0; lane < Lanes; ++lane) {
@@ -497,8 +479,8 @@ static void check_cdna_scale(Call call, Call inherited) {
     }
   }
   Mask condition = 7;
-  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, Mask(0), 0, nullptr, &condition, nullptr,
-                 nullptr, nullptr),
+  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0, nullptr,
+                 &condition, nullptr, nullptr, nullptr),
             RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   EXPECT_EQ(condition, Mask(7));
   EXPECT_EQ(call(0, Mask(0), 0, nullptr, &condition, nullptr, nullptr, nullptr), 0);
@@ -513,7 +495,6 @@ TEST(CdnaDivScale, Arithmetic) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::DivOmodGfx11;
 
 // W7900 (gfx1100, ROCm 7.2) wave32 lanes with output modifiers, the hardware MODE word written per
@@ -620,7 +601,6 @@ const DivOmodGfx11 omod_lanes_f64[] = {
     {"mul2 ignored keeps the truncated denormal", 0x1f0, 0x0750000000000001, 0x7fefffffffffffff,
      0x7fefffffffffffff, 0x0000010000000000, RJ_ARITH_ALU_OMOD_2},
 };
-
 } // namespace
 
 // Active RDNA3 OMOD is accepted in strict exact and reproduces the W7900 lanes at every CPU level.
@@ -630,4 +610,52 @@ TEST(FpDivScaleGfx11, CapturedOutputModifiers) {
   check_div_scale_omod_gfx11<64, 32>(rj_arith_v_div_scale_f32_w64, omod_lanes_f32);
   check_div_scale_omod_gfx11<32, 64>(rj_arith_v_div_scale_f64_w32, omod_lanes_f64);
   check_div_scale_omod_gfx11<64, 64>(rj_arith_v_div_scale_f64_w64, omod_lanes_f64);
+}
+
+// MI350X (gfx950) Wave 4A captures (w4a_scalef32_cvt_trapsts.bin, 49,152 F32 and 24,576 F64 lanes
+// across all 8 MODE presets, TRAPSTS == 0x00 everywhere) match the RDNA3 OMOD/CLAMP contract.
+TEST(FpDivScaleGfx950, CapturedOutputModifiersAndFpStatus) {
+  using rocjitsu::arith::test::check_div_scale_omod_gfx11;
+  using rocjitsu::arith::test::DivOmodGfx11;
+  static const DivOmodGfx11 mi350x_f32[] = {
+      {"w4a idx=0 sNaN clamp DX10=0 preserves sNaN", 0x2f0, 0xff803700, 0xf28d440d, 0xd13e96c4,
+       0xff803700, RJ_ARITH_ALU_CLAMP},
+      {"w4a idx=0 sNaN clamp DX10=1 clamps to +0", 0x3f0, 0xff803700, 0xf28d440d, 0xd13e96c4,
+       0x00000000, RJ_ARITH_ALU_CLAMP},
+      {"w4a idx=1 mul2 active at 0x000", 0x000, 0xfe813801, 0xeb944b14, 0xebc4e8a2, 0xff013801,
+       RJ_ARITH_ALU_OMOD_2},
+      {"w4a idx=1 div2 active at 0x000", 0x000, 0xfe813801, 0xeb944b14, 0xebc4e8a2, 0xfe013801,
+       RJ_ARITH_ALU_OMOD_HALF},
+      {"w4a idx=1 mul2 ignored at 0x0f0 (output denorms kept)", 0x0f0, 0xfe813801, 0xeb944b14,
+       0xebc4e8a2, 0xfe813801, RJ_ARITH_ALU_OMOD_2},
+      {"w4a idx=1 mul2 ignored at 0x200 (IEEE=1)", 0x200, 0xfe813801, 0xeb944b14, 0xebc4e8a2,
+       0xfe813801, RJ_ARITH_ALU_OMOD_2},
+      {"w4a idx=272 max-finite mul2 overflows to +Inf at 0x000", 0x000, 0x7f7fffff, 0x03ff0400,
+       0x166bd15a, 0x7f800000, RJ_ARITH_ALU_OMOD_2},
+      {"w4a idx=272 max-finite clamp to 1.0f", 0x2f0, 0x7f7fffff, 0x03ff0400, 0x166bd15a,
+       0x3f800000, RJ_ARITH_ALU_CLAMP},
+  };
+  static const DivOmodGfx11 mi350x_f64[] = {
+      {"w4a s2 idx=0 mul2 active at 0x000", 0x000, 0x3f800000ff803700ULL, 0xeb770fd51e526987ULL,
+       0x68ae174f32fbbbf8ULL, 0x3f900000ff803700ULL, RJ_ARITH_ALU_OMOD_2},
+      {"w4a s2 idx=0 div2 active at 0x000", 0x000, 0x3f800000ff803700ULL, 0xeb770fd51e526987ULL,
+       0x68ae174f32fbbbf8ULL, 0x3f700000ff803700ULL, RJ_ARITH_ALU_OMOD_HALF},
+      {"w4a s2 idx=0 mul2 ignored at 0x2f0", 0x2f0, 0x3f800000ff803700ULL, 0xeb770fd51e526987ULL,
+       0x68ae174f32fbbbf8ULL, 0x3f800000ff803700ULL, RJ_ARITH_ALU_OMOD_2},
+      {"w4a s2 idx=2 scale-up + mul2 at 0x000", 0x000, 0x3f800001fd823902ULL, 0x6a6914a051426899ULL,
+       0x18ff5011514f3459ULL, 0x47900001fd823902ULL, RJ_ARITH_ALU_OMOD_2, true},
+      {"w4a s2 idx=2 scale-up + clamp to 1.0", 0x2f0, 0x3f800001fd823902ULL, 0x6a6914a051426899ULL,
+       0x18ff5011514f3459ULL, 0x3ff0000000000000ULL, RJ_ARITH_ALU_CLAMP, true},
+  };
+  // Reused W7900 rows exercise the shared Rdna3=true model (including directed-rounding OMOD
+  // overflow and asymmetric denormal settings not separately captured in MI350X Wave 4A);
+  // mi350x_f32 and mi350x_f64 check direct MI350X Wave 4A silicon witnesses.
+  check_div_scale_omod_gfx11<32, 32>(rj_arith_v_div_scale_f32_w32_gfx950, omod_lanes_f32);
+  check_div_scale_omod_gfx11<64, 32>(rj_arith_v_div_scale_f32_w64_gfx950, omod_lanes_f32);
+  check_div_scale_omod_gfx11<32, 64>(rj_arith_v_div_scale_f64_w32_gfx950, omod_lanes_f64);
+  check_div_scale_omod_gfx11<64, 64>(rj_arith_v_div_scale_f64_w64_gfx950, omod_lanes_f64);
+  check_div_scale_omod_gfx11<32, 32>(rj_arith_v_div_scale_f32_w32_gfx950, mi350x_f32);
+  check_div_scale_omod_gfx11<64, 32>(rj_arith_v_div_scale_f32_w64_gfx950, mi350x_f32);
+  check_div_scale_omod_gfx11<32, 64>(rj_arith_v_div_scale_f64_w32_gfx950, mi350x_f64);
+  check_div_scale_omod_gfx11<64, 64>(rj_arith_v_div_scale_f64_w64_gfx950, mi350x_f64);
 }

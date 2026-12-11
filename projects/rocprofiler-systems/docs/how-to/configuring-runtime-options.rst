@@ -282,6 +282,18 @@ This setting requires ROCprofiler-SDK 0.6.0 or later.
 
    ROCPROFSYS_GPU_PERF_COUNTERS = SQ_WAVES,SQ_BUSY_CYCLES
 
+Each sample reports the counter values for that sample interval. Derived counters that
+are ratios, such as ``MfmaUtil`` and ``GPU_UTIL``, are computed from their input
+counters over the interval. Some derived counters cannot be computed this way. They are
+not collected, and an error in the log names each one:
+
+* counters whose expression uses ``accumulate()``, for example ``LdsLatency``
+* counters whose ratio reads a hardware counter outside ``reduce()``, for example
+  ``RDC_OPS_16_PER_SIMDCYCLE``, ``RDC_OPS_32_PER_SIMDCYCLE`` and
+  ``RDC_OPS_64_PER_SIMDCYCLE``
+
+Use ``ROCPROFSYS_ROCM_EVENTS`` to collect these counters for each kernel dispatch.
+
 .. note::
 
    Starting with ROCm 10.3, collecting GPU performance counters with
