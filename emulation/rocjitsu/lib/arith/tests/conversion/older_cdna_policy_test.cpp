@@ -24,9 +24,8 @@ void check_policy(Call call, Reference reference, bool status_operand) {
       input[word][lane] = values[(lane + word) % std::size(values)];
     }
   }
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     for (uint64_t mask : {uint64_t(0), uint64_t(0xa5a5a5a55a5a5a5a)}) {
       for (uint64_t controls : {uint64_t(0),
                                 uint64_t(RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -40,13 +39,13 @@ void check_policy(Call call, Reference reference, bool status_operand) {
         uint32_t reference_status = status;
         uint64_t flags = semantics | controls;
         int result = call(flags, mask, d, a, &status);
-        if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-            semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+        if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
           int expected_result =
               reference(RJ_ARITH_SEMANTICS_LOOSE | controls, mask, e, a, &reference_status);
           EXPECT_EQ(result, expected_result);
         } else {
-          EXPECT_EQ(result, semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL && status_operand
+          EXPECT_EQ(result, semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                                    status_operand
                                 ? (controls >> 63 ? reference(flags, 0, nullptr, nullptr, nullptr)
                                                   : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS)
                                 : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -717,9 +716,9 @@ void check_invalid_modifier_before_status(Call call, uint64_t active_mask) {
   for (uint64_t mask : {uint64_t(0), active_mask}) {
     std::fill_n(output, 64, 0x12345678U);
     uint32_t status = 0x2468;
-    EXPECT_EQ(
-        call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, mask, RJ_ARITH_CVT_SDWA, d, a, a, &status),
-        RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, mask, RJ_ARITH_CVT_SDWA, d,
+                   a, a, &status),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(status, 0x2468U);
     for (uint32_t value : output) {
       EXPECT_EQ(value, 0x12345678U);
@@ -735,5 +734,4 @@ TEST(OlderCdnaConversionPolicy, InvalidPackedRtzModifierBeforeStatusW64) {
   check_invalid_modifier_before_status(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx9,
                                        0x8000000180000001ULL);
 }
-
 } // namespace

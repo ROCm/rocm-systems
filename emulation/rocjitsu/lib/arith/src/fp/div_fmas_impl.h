@@ -20,30 +20,10 @@
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
 // Return the index of the highest set bit. Value must be nonzero.
+// One hardware bit-scan per half: a nonzero Uint128 always has a nonzero half to scan.
 inline int division_top_bit(Uint128 value) {
-  uint64_t high = uint64_t(value >> 64), word = high ? high : uint64_t(value);
-  int top = high ? 64 : 0;
-  if (word >> 32) {
-    word >>= 32;
-    top += 32;
-  }
-  if (word >> 16) {
-    word >>= 16;
-    top += 16;
-  }
-  if (word >> 8) {
-    word >>= 8;
-    top += 8;
-  }
-  if (word >> 4) {
-    word >>= 4;
-    top += 4;
-  }
-  if (word >> 2) {
-    word >>= 2;
-    top += 2;
-  }
-  return top + int(word >> 1);
+  const uint64_t high = uint64_t(value >> 64), low = uint64_t(value);
+  return high ? 127 - countl_zero(high) : 63 - countl_zero(low);
 }
 
 // Shift right, retaining a sticky bit for every discarded nonzero bit.
@@ -89,40 +69,29 @@ division_round(Uint128 significand, int exponent, bool negative, bool omod,
     guard = shift <= 128 && ((significand >> (shift - 1)) & 1) != 0;
     sticky = shift > 128 ? significand != 0 : shift > 1 && (significand << (129 - shift)) != 0;
   }
-  if (exceptions && !omod && (guard || sticky)) {
-    *exceptions |= RJ_ARITH_EXCEPTION_INEXACT;
-
-    // Test tininess after rounding at normal precision, before restricting
-    // the exponent. A value at the midpoint below the smallest normal rounds up.
-    bool tiny = highest + exponent < 1 - F::bias;
-    if (highest + exponent == -F::bias && normal_shift > 0) {
-      Uint128 leading = Uint128(1) << highest;
-      Uint128 midpoint = leading + (leading - (Uint128(1) << (normal_shift - 1)));
-      if (!(midpoint > significand)) {
-        tiny = false;
-      }
+  // Below the normal range, only a value one binade under the smallest normal can round up to
+  // it at normal precision: its kept bits are all ones and guest rounding increments them.
+  auto reaches_normal = [&]() {
+    if (highest + exponent != -F::bias || normal_shift <= 0) {
+      return false;
     }
-    if (tiny) {
-      *exceptions |= RJ_ARITH_EXCEPTION_UNDERFLOW;
-    }
+    const Uint128 ones = (Uint128(1) << (F::fraction + 1)) - 1;
+    const bool normal_guard = ((significand >> (normal_shift - 1)) & 1) != 0;
+    const bool normal_sticky =
+        normal_shift > 1 && (significand & ((Uint128(1) << (normal_shift - 1)) - 1)) != 0;
+    return (significand >> normal_shift) == ones &&
+           (rounding == 0 ? normal_guard
+                          : (normal_guard || normal_sticky) && rounding == (negative ? 2U : 1U));
+  };
+  // Test tininess after guest rounding at normal precision, before restricting the exponent
+  // (verified on MI350X across RNE and RTZ). An exact tiny result that output flushing replaces
+  // with zero is also inexact and underflows (RDNA; gfx950 rejects status with output flushing).
+  const bool tiny = highest + exponent < 1 - F::bias && !reaches_normal();
+  if (exceptions && !omod && (guard || sticky || (tiny && flush_output))) {
+    *exceptions |= RJ_ARITH_EXCEPTION_INEXACT | (tiny ? RJ_ARITH_EXCEPTION_UNDERFLOW : 0);
   }
-  if (flush_output && shift > normal_shift) {
-    // Below the normal range, only a value one binade under the smallest normal can round up to
-    // it at normal precision: its kept bits are all ones and the rounding increments them.
-    bool reaches_normal = false;
-    if (highest + exponent == -F::bias && normal_shift > 0) {
-      const Uint128 ones = (Uint128(1) << (F::fraction + 1)) - 1;
-      const bool normal_guard = ((significand >> (normal_shift - 1)) & 1) != 0;
-      const bool normal_sticky =
-          normal_shift > 1 && (significand & ((Uint128(1) << (normal_shift - 1)) - 1)) != 0;
-      reaches_normal =
-          (significand >> normal_shift) == ones &&
-          (rounding == 0 ? normal_guard
-                         : (normal_guard || normal_sticky) && rounding == (negative ? 2U : 1U));
-    }
-    if (!reaches_normal) {
-      return sign;
-    }
+  if (flush_output && shift > normal_shift && !reaches_normal()) {
+    return sign;
   }
   if ((rounding == 0 && guard && (sticky || (kept & 1) != 0)) ||
       ((guard || sticky) && rounding == (negative ? 2U : 1U))) {

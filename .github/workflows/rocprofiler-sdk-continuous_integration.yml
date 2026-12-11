@@ -143,7 +143,7 @@ jobs:
       # CSP needs explicit devices: --privileged exposes unassigned KFD topology.
       # Keep attachment (SYS_PTRACE) and device-counter locking (PERFMON) available.
       options:
-        ${{ needs.ci_config.outputs.gfx94x_runner == 'linux-gfx942-1gpu-ccs-csp-ossci-rocm' && '--device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined' || '--privileged' }}
+        --device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
@@ -371,7 +371,7 @@ jobs:
       # Use isolated devices on CSP; preserve other runners (including Navi 4/SLES).
       # Keep attachment (SYS_PTRACE) and device-counter locking (PERFMON) available.
       options:
-        ${{ matrix.system.runner == 'linux-gfx942-1gpu-ccs-csp-ossci-rocm' && '--device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined' || '--privileged' }}
+        --device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
@@ -557,10 +557,16 @@ jobs:
       env:
         DEBIAN_FRONTEND: noninteractive
       # --env-file /etc/podinfo/gha-gpu-isolation-settings - Required for GPU isolation on OSSCI MIXXX runners
-      # This separate sandbox runner needs privileged access for vm.mmap_rnd_bits below.
+      # Same narrow shape as the core jobs above: explicit devices rather than
+      # --privileged, which exposes unassigned KFD topology and a writable /sys.
+      # seccomp=unconfined is what the sanitizers actually need - it allows
+      # personality(ADDR_NO_RANDOMIZE), which the default profile blocks and no
+      # capability grants. vm.mmap_rnd_bits is host-global and is set on the
+      # runner image; see the Configure, Build, and Test step below.
       options:
-        --privileged
+        --device /dev/kfd --device /dev/dri
         --cap-add SYS_PTRACE
+        --cap-add PERFMON
         --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
 
@@ -658,7 +664,14 @@ jobs:
       shell: bash
       working-directory: projects/rocprofiler-sdk
       run: |
-        sudo sysctl -w vm.mmap_rnd_bits=28
+        # vm.mmap_rnd_bits is not namespaced, so this always wrote to the host's
+        # value, and without --privileged /proc/sys is read-only and the write is
+        # refused (sysctl reports "ignoring: Read-only file system" and still
+        # exits 0, so this never gated the job). The runner image owns the
+        # setting now; ThreadSanitizer otherwise falls back to disabling ASLR
+        # itself, which seccomp=unconfined permits. Left as a no-op probe so the
+        # effective value shows up in the log.
+        sysctl vm.mmap_rnd_bits || true
         source ${GITHUB_WORKSPACE}/${{ env.PYTHON_VENV_PATH }}/bin/activate
         if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then unset GPU_DEVICE_ORDINAL; fi
         python3 ./source/scripts/run-ci.py -B build \

@@ -51,10 +51,10 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -1137,6 +1137,21 @@ TEST(BinaryTranslatorE2E, LegacyCacheAtomicAddRequiresSemanticExpansion) {
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
                                    "no expansion rule is implemented"))
       << diagnostics;
+}
+
+TEST(BinaryTranslatorE2E, Gfx950L2WritebackToGfx1100RequiresSemanticExpansion) {
+  // BUFFER_GL1_INV cannot publish dirty L2 bytes for BUFFER_WBL2.
+  const auto wb = cdna4::build_mubuf(cdna4::kBufferWbl2Mubuf);
+  const auto image =
+      make_minimal_amdgpu_elf_with_descriptor_after_text({wb[0], wb[1], 0xbf810000u});
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna3);
+  const auto result = translator.translate(source);
+  EXPECT_FALSE(result.ok());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
+                                   "no expansion rule is implemented"));
 }
 
 TEST(BinaryTranslatorE2E, Gfx950CacheAtomicAddToGfx1100RequiresSemanticExpansion) {

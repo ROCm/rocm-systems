@@ -11,6 +11,7 @@
 #include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/helpers.h"
 #include <algorithm>
 #include <limits>
@@ -204,9 +205,9 @@ TEST(SwmmacF32FP8FP8K32W64, NonAscendingMetadataPairs) {
     input.v[7][lane] = word;
   }
   Registers expected = input;
-  ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(
-                RJ_ARITH_CPU_BASELINE | RJ_ARITH_SEMANTICS_LOOSE, 0, expected.v + 3, expected.v,
-                expected.v + 1, expected.v + 7),
+  ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_LOOSE,
+                                                       0, expected.v + 3, expected.v,
+                                                       expected.v + 1, expected.v + 7),
             RJ_ARITH_SUCCESS);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     SCOPED_TRACE(cpu);

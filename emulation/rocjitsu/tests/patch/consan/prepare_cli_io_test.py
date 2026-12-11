@@ -53,6 +53,7 @@ def check_sampling_presets(prepare, fixture, directory):
         (['--sampling-preset=high', '--runtime-offset=7'], 16, 7, 16, 7),
         (['--runtime-stride=8', '--sampling-preset=high'], 8, 0, 8, 0),
         (['--runtime-offset=2', '--runtime-stride=4', '--site-stride=2'], 4, 2, 4, 2),
+        (['--sampling-preset=higher', '--address-groups-per-site=8'], 1, 0, 4, 0),
     ]
     for i, (options, wg, wg_offset, cell, cell_offset) in enumerate(cases):
         named = directory / f'named-{i}'
@@ -69,7 +70,11 @@ def check_sampling_presets(prepare, fixture, directory):
             f'--workgroup-offset={wg_offset}',
             f'--cell-stride={cell}',
             f'--cell-offset={cell_offset}',
-            *(flag for flag in options if flag.startswith('--site-')),
+            *(
+                flag
+                for flag in options
+                if flag.startswith(('--site-', '--address-groups-per-site='))
+            ),
         ]
         explicit_result = subprocess.run(
             [*base, entry, explicit, *selectors],
@@ -84,22 +89,118 @@ def check_sampling_presets(prepare, fixture, directory):
             ).read_bytes(), options
 
 
+def check_quota_preparation_report(prepare, fixture, directory):
+    entry = 'lds_producer_consumer'
+    base = [prepare, fixture, 'gfx1100']
+    quota4 = directory / 'report-quota4'
+    quota8 = directory / 'report-quota8'
+    selection_profiles = []
+    for destination, command in (
+        (quota4, [*base, entry, quota4, '--address-groups-per-site=4']),
+        (quota8, [*base, quota8, '--address-groups-per-site=8']),
+    ):
+        result = subprocess.run(
+            [*command, '--sampling-preset=max', '--require-all'],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        report = json.loads((destination / 'preparation.json').read_text())
+        assert report['outcome'] == 'instrumented', report
+        assert (
+            report['inventory_entries'],
+            report['requested'],
+            report['instrumented'],
+        ) == (
+            1,
+            1,
+            1,
+        ), report
+        assert report['entries'][0]['entry'] == entry, report
+        profile = report['selection_profile']
+        assert (
+            len(profile) == 64
+            and f'selection_profile={profile}' in result.stdout.splitlines()
+        )
+        selection_profiles.append(profile)
+    assert selection_profiles[0] != selection_profiles[1], selection_profiles
+
+
 def main():
     prepare, fixture, root = (Path(value).resolve() for value in sys.argv[1:])
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='prepare-io-', dir=root))
     print(f'evidence: {directory}', flush=True)
     check_sampling_presets(prepare, fixture, directory)
+    check_quota_preparation_report(prepare, fixture, directory)
+    for quota in (1, 2):
+        destination = directory / f'quota-{quota}'
+        command = [
+            prepare,
+            fixture,
+            'gfx1100',
+            'lds_producer_consumer',
+            destination,
+            f'--address-groups-per-site={quota}',
+        ]
+        subprocess.run(command, check=True, capture_output=True, timeout=60)
+        assert (destination / 'ready').exists(), command
     for name in ('distant-entry', 'dense-sites'):
         original = fixture.parent / 'targets/gfx1100/wave32' / f'native-{name}.hsaco'
+        native = directory / (name + '-native')
+        native_command = [
+            str(prepare),
+            str(original),
+            'gfx1100',
+            str(native),
+            '--sampling-preset=max',
+            '--entry',
+            'lds_producer_consumer',
+        ]
+        native_result = subprocess.run(
+            native_command, capture_output=True, text=True, timeout=60, check=False
+        )
+        native_record = {
+            'command': native_command,
+            'exit_status': native_result.returncode,
+            'stdout': native_result.stdout,
+            'stderr': native_result.stderr,
+        }
+        (directory / (name + '-native.json')).write_text(
+            json.dumps(native_record, indent=2) + '\n'
+        )
+        assert native_result.returncode == 0, native_record
+        report = json.loads((native / 'preparation.json').read_text())
+        assert (
+            report['outcome'] == 'native_only'
+            and report['requested_coverage'] == 'not_performed'
+        ), report
+        assert (report['requested'], report['instrumented'], report['skipped']) == (
+            1,
+            0,
+            1,
+        ), report
+        assert (
+            report['entries'][0]['reason_code'] == 'unsupported_control_transfer_range'
+        ), report
+        assert (native / 'original.hsaco').read_bytes() == original.read_bytes()
+        assert not any(
+            (native / artifact).exists()
+            for artifact in ('ready', 'facts.bin', 'prepared.hsaco')
+        )
         destination = directory / name
+        # This rejection control explicitly requires every requested entry;
+        # best-effort capacity fallback is checked independently above.
         command = [
             str(prepare),
             str(original),
             'gfx1100',
-            'lds_producer_consumer',
             str(destination),
             '--sampling-preset=max',
+            '--entry',
+            'lds_producer_consumer',
+            '--require-all',
         ]
         result = subprocess.run(
             command, capture_output=True, text=True, timeout=60, check=False
@@ -202,6 +303,11 @@ def main():
             ['--profile', 'execution-trace', '--site-stride=1'],
             ['--profile', 'execution-trace', '--workgroup-stride=2'],
             ['--profile', 'execution-trace', '--workgroup-offset=0'],
+            *[
+                [f'--address-groups-per-site={value}']
+                for value in ('0', '5', '64', '128', '-8', '8x', '', '4294967296')
+            ],
+            ['--address-groups-per-site=4', '--address-groups-per-site=8'],
         )
     ):
         destination = directory / f'invalid-selection-{i}'
@@ -233,12 +339,15 @@ def main():
     preset_diagnostic = (
         'Sampling presets and runtime selection apply only to the LDS profile'
     )
+    quota_diagnostic = 'Address groups per site apply only to the LDS profile'
     for option, diagnostic in (
         ('--cell-stride=1', cell_diagnostic),
         ('--cell-offset=0', cell_diagnostic),
         ('--sampling-preset=max', preset_diagnostic),
         ('--runtime-stride=1', preset_diagnostic),
         ('--runtime-offset=0', preset_diagnostic),
+        ('--address-groups-per-site=4', quota_diagnostic),
+        ('--address-groups-per-site=8', quota_diagnostic),
     ):
         destination = directory / f'trace-{option[2:]}'
         command = [*trace_prepare, destination, *trace_profile, option]

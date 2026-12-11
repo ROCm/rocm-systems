@@ -396,7 +396,7 @@ class MonitorCommands:
                 temp_unit_json = "C"
                 # Add GPU board sensor headers
                 if gpu_board_temp_dict:
-                    for temp_sensor in sorted(gpu_board_temp_dict.keys()):
+                    for temp_sensor in gpu_board_temp_dict:
                         self.logger.table_header += f"{temp_sensor}".rjust(
                             max(len(temp_sensor) + 2, 7)
                         )
@@ -416,7 +416,7 @@ class MonitorCommands:
                 temp_unit_json = "C"
                 # Add base board sensor headers
                 if base_board_temp_dict:
-                    for temp_sensor in sorted(base_board_temp_dict.keys()):
+                    for temp_sensor in base_board_temp_dict:
                         self.logger.table_header += f"{temp_sensor}".rjust(
                             max(len(temp_sensor) + 2, 7)
                         )

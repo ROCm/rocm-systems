@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Gfx950 (MI350X) floating-point comparisons and DX10_CLAMP-gated TRAPSTS.
-// Numeric predicates delegate to scalar/AVX2/AVX-512 backends; when DX10_CLAMP
-// is disabled (RJ_ARITH_FP_DX10_CLAMP_OFF), mode 3 and Compatibility accumulate
-// float_compare_exceptions across all 16 predicates, including constant F and T.
+// Gfx950 (MI350X) floating-point comparisons and DX10_CLAMP-gated TRAPSTS. Numeric predicates
+// delegate to scalar/AVX2/AVX-512 backends; when DX10_CLAMP is disabled
+// (RJ_ARITH_FP_DX10_CLAMP_OFF), mode 3 accumulate float_compare_exceptions across all 16
+// predicates, including constant F and T.
 
 #include "common/validation.h"
 #include "compare/float_compare_impl.h"
@@ -14,16 +14,13 @@
 #include <stdint.h>
 
 namespace {
-
 template <typename Mask>
 using CompareFn = int (*)(uint64_t, Mask, uint64_t, Mask *, const uint32_t *const *,
                           const uint32_t *const *, uint32_t *);
 
-// Resolve gfx950 Compatibility to mode 3 and apply the MODE.DX10_CLAMP status gate.
 [[gnu::always_inline]] inline uint64_t resolve_gfx950_flags(uint64_t flags) {
   const bool dx10_clamp_off = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) != 0;
-  flags = rocjitsu::arith::resolve_compatibility(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF,
-                                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+  flags = flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF;
   return dx10_clamp_off ? flags : rocjitsu::arith::without_fp_status(flags);
 }
 
@@ -119,7 +116,6 @@ compare_constant_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d,
   }
   return numeric(flags, exec_mask, mode, d, a, b, trapsts);
 }
-
 } // namespace
 
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.

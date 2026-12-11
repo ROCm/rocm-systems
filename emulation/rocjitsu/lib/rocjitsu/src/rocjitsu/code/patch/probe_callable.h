@@ -27,6 +27,12 @@ struct ResolvedProbeSymbol;
 /// @details Includes scaled matrix families without MATRIX_REGISTER_ACCESSES.
 [[nodiscard]] bool may_require_cdna5_valu_spacing(const Instruction &inst);
 
+/// @brief Whether a CDNA5 producer exceeds the bounded callable spacing policy.
+[[nodiscard]] bool is_unsupported_cdna5_valu_producer(const Instruction &inst);
+
+/// @brief Whether a CDNA5 packed permute requires an immediately issuing VALU.
+[[nodiscard]] bool requires_cdna5_valu_follower(const Instruction &inst);
+
 /// @brief The return-link rule a verified probe body conforms to.
 ///
 /// @details Names only how the body returns. The registers a convention
@@ -52,11 +58,9 @@ inline constexpr uint16_t kUnsetLinkPairBase = 1;
 /// convention fills v0 upward through v30 -- v31 is reserved for the packed
 /// workitem id -- so 31 dwords is the most that arrive in registers.
 ///
-/// 16 is an arbitrary cap well inside that: the free-register search would
-/// refuse an argument block near 31 long before the convention did, and only
-/// single-dword integer arguments have been measured. Raising it toward 31
-/// needs no ABI change.
-inline constexpr uint8_t kMaxProbeArgVgprs = 16;
+/// A full tensor descriptor sampling recipe uses 24 single-dword arguments.
+/// The destination kernel must own the entire argument register window.
+inline constexpr uint8_t kMaxProbeArgVgprs = 24;
 
 /// @brief Where the trampoline gets an argument dword it hands the probe.
 ///

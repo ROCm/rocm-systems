@@ -1,4 +1,4 @@
-name: hipfile-ci
+name: "hipFile CI (single platform)"
 run-name: Main hipFile CI workflow to coordinate jobs for a single platform
 
 on:
