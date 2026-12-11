@@ -600,10 +600,12 @@ get_backend_ctx(rocshmem_ctx_t ctx) {
   return ret_val;
 #endif
 
-#define ROCSHMEM_DIRECT_CTX_MEM_HELPER(NAME, STAT, BACKEND_FUNC)        \
+#define ROCSHMEM_DIRECT_CTX_MEM_HELPER(NAME, STAT, BACKEND_FUNC, SCOPED) \
   __device__ __forceinline__ void direct_ctx_##NAME(                    \
       rocshmem_ctx_t ctx, void *dest, const void *source,               \
       size_t nelems, int pe) {                                          \
+    /* _wg/_wave: uniform by API contract (see wave_uniform). */        \
+    nelems = wave_uniform_if<SCOPED>(nelems);                           \
     if (nelems == 0) {                                                  \
       return;                                                           \
     }                                                                   \
@@ -613,18 +615,18 @@ get_backend_ctx(rocshmem_ctx_t ctx) {
         ctx, BACKEND_FUNC(dest, source, nelems, pe));                   \
   }
 
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem, NUM_PUT, putmem)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem, NUM_GET, getmem)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_nbi, NUM_PUT_NBI, putmem_nbi)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_nbi, NUM_GET_NBI, getmem_nbi)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_wg, NUM_PUT_WG, putmem_wg)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_wg, NUM_GET_WG, getmem_wg)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_nbi_wg, NUM_PUT_NBI_WG, putmem_nbi_wg)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_nbi_wg, NUM_GET_NBI_WG, getmem_nbi_wg)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_wave, NUM_PUT_WAVE, putmem_wave)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_wave, NUM_GET_WAVE, getmem_wave)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_nbi_wave, NUM_PUT_NBI_WAVE, putmem_nbi_wave)
-ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_nbi_wave, NUM_GET_NBI_WAVE, getmem_nbi_wave)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem, NUM_PUT, putmem, false)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem, NUM_GET, getmem, false)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_nbi, NUM_PUT_NBI, putmem_nbi, false)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_nbi, NUM_GET_NBI, getmem_nbi, false)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_wg, NUM_PUT_WG, putmem_wg, true)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_wg, NUM_GET_WG, getmem_wg, true)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_nbi_wg, NUM_PUT_NBI_WG, putmem_nbi_wg, true)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_nbi_wg, NUM_GET_NBI_WG, getmem_nbi_wg, true)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_wave, NUM_PUT_WAVE, putmem_wave, true)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_wave, NUM_GET_WAVE, getmem_wave, true)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem_nbi_wave, NUM_PUT_NBI_WAVE, putmem_nbi_wave, true)
+ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_nbi_wave, NUM_GET_NBI_WAVE, getmem_nbi_wave, true)
 
 #undef ROCSHMEM_DIRECT_CTX_MEM_HELPER
 
@@ -756,6 +758,8 @@ __device__ __noinline__ void direct_ctx_alltoallmem_wg(
 __device__ __noinline__ int direct_ctx_alltoallmem_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, void *dest, const void *source,
     int nelems) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -769,6 +773,8 @@ __device__ __noinline__ int direct_ctx_alltoallmem_wave(
 __device__ __noinline__ void direct_ctx_fcollectmem_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, void *dest, const void *source,
     int nelems) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -782,6 +788,8 @@ __device__ __noinline__ void direct_ctx_fcollectmem_wg(
 __device__ __noinline__ int direct_ctx_fcollectmem_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, void *dest, const void *source,
     int nelems) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -792,10 +800,12 @@ __device__ __noinline__ int direct_ctx_fcollectmem_wave(
       ctx, fcollectmem_wave(team, dest, source, nelems));
 }
 
-#define ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(SUFFIX, STATS_SUFFIX)           \
+#define ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(SUFFIX, STATS_SUFFIX, SCOPED)   \
   __device__ __forceinline__ void direct_ctx_putmem_signal##SUFFIX(           \
       rocshmem_ctx_t ctx, void *dest, const void *source, size_t nelems,      \
       uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {              \
+    /* _wg/_wave: uniform by API contract (see wave_uniform). */              \
+    nelems = wave_uniform_if<SCOPED>(nelems);                                 \
     if (nelems == 0) {                                                        \
       return;                                                                 \
     }                                                                         \
@@ -806,12 +816,12 @@ __device__ __noinline__ int direct_ctx_fcollectmem_wave(
                                    sig_op, pe));                              \
   }
 
-ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(, )
-ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_wg, _WG)
-ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_wave, _WAVE)
-ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_nbi, _NBI)
-ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_nbi_wg, _NBI_WG)
-ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_nbi_wave, _NBI_WAVE)
+ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(, , false)
+ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_wg, _WG, true)
+ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_wave, _WAVE, true)
+ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_nbi, _NBI, false)
+ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_nbi_wg, _NBI_WG, true)
+ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_nbi_wave, _NBI_WAVE, true)
 
 #undef ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF
 
@@ -846,11 +856,13 @@ __device__ __forceinline__ T direct_ctx_g(rocshmem_ctx_t ctx, const T *source,
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, g(source, pe));
 }
 
-#define ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(NAME, STAT, BACKEND_FUNC)     \
+#define ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(NAME, STAT, BACKEND_FUNC, SCOPED) \
   template <typename T>                                                \
   __device__ __forceinline__ void direct_ctx_##NAME(                   \
       rocshmem_ctx_t ctx, T *dest, const T *source, size_t nelems,     \
       int pe) {                                                        \
+    /* _wg/_wave: uniform by API contract (see wave_uniform). */       \
+    nelems = wave_uniform_if<SCOPED>(nelems);                          \
     if (nelems == 0) {                                                 \
       return;                                                          \
     }                                                                  \
@@ -859,18 +871,18 @@ __device__ __forceinline__ T direct_ctx_g(rocshmem_ctx_t ctx, const T *source,
         ctx, BACKEND_FUNC(dest, source, nelems, pe));                  \
   }
 
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put, NUM_PUT, put)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_nbi, NUM_PUT_NBI, put_nbi)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get, NUM_GET, get)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_nbi, NUM_GET_NBI, get_nbi)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_wg, NUM_PUT_WG, put_wg)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_nbi_wg, NUM_PUT_NBI_WG, put_nbi_wg)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_wg, NUM_GET_WG, get_wg)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_nbi_wg, NUM_GET_NBI_WG, get_nbi_wg)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_wave, NUM_PUT_WAVE, put_wave)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_nbi_wave, NUM_PUT_NBI_WAVE, put_nbi_wave)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_wave, NUM_GET_WAVE, get_wave)
-ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_nbi_wave, NUM_GET_NBI_WAVE, get_nbi_wave)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put, NUM_PUT, put, false)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_nbi, NUM_PUT_NBI, put_nbi, false)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get, NUM_GET, get, false)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_nbi, NUM_GET_NBI, get_nbi, false)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_wg, NUM_PUT_WG, put_wg, true)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_nbi_wg, NUM_PUT_NBI_WG, put_nbi_wg, true)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_wg, NUM_GET_WG, get_wg, true)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_nbi_wg, NUM_GET_NBI_WG, get_nbi_wg, true)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_wave, NUM_PUT_WAVE, put_wave, true)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put_nbi_wave, NUM_PUT_NBI_WAVE, put_nbi_wave, true)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_wave, NUM_GET_WAVE, get_wave, true)
+ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_nbi_wave, NUM_GET_NBI_WAVE, get_nbi_wave, true)
 
 #undef ROCSHMEM_DIRECT_CTX_T_MEM_HELPER
 
@@ -879,6 +891,8 @@ __device__ __forceinline__ int direct_ctx_reduce_wg(rocshmem_ctx_t ctx,
                                                     rocshmem_team_t team,
                                                     T *dest, const T *source,
                                                     int nreduce) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nreduce = wave_uniform(nreduce);
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -893,6 +907,8 @@ template <typename T, ROCSHMEM_OP Op>
 __device__ __forceinline__ int direct_ctx_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,
     int nreduce) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nreduce = wave_uniform(nreduce);
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -909,6 +925,8 @@ __device__ __forceinline__ int direct_ctx_reduce_wave(rocshmem_ctx_t ctx,
                                                       T *dest,
                                                       const T *source,
                                                       int nreduce) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nreduce = wave_uniform(nreduce);
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -923,6 +941,8 @@ template <typename T, ROCSHMEM_OP Op>
 __device__ __forceinline__ int direct_ctx_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,
     int nreduce) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nreduce = wave_uniform(nreduce);
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -937,6 +957,8 @@ template <typename T>
 __device__ __forceinline__ void direct_ctx_broadcast_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,
     int nelems, int pe_root) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -961,6 +983,8 @@ __device__ __forceinline__ void direct_ctx_alltoall_wg(rocshmem_ctx_t ctx,
                                                        T *dest,
                                                        const T *source,
                                                        int nelems) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -977,6 +1001,8 @@ __device__ __forceinline__ int direct_ctx_alltoall_wave(rocshmem_ctx_t ctx,
                                                         T *dest,
                                                         const T *source,
                                                         int nelems) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -1007,6 +1033,8 @@ __device__ __forceinline__ void direct_ctx_fcollect_wg(rocshmem_ctx_t ctx,
                                                        T *dest,
                                                        const T *source,
                                                        int nelems) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -1023,6 +1051,8 @@ __device__ __forceinline__ int direct_ctx_fcollect_wave(rocshmem_ctx_t ctx,
                                                         T *dest,
                                                         const T *source,
                                                         int nelems) {
+  // Uniform by API contract: early return ahead of a collective with barriers.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -1121,11 +1151,13 @@ __device__ __noinline__ void direct_ctx_amo_xor(rocshmem_ctx_t ctx,
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_xor(dst, value, pe));
 }
 
-#define ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(SUFFIX, STATS_SUFFIX)              \
+#define ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(SUFFIX, STATS_SUFFIX, SCOPED)      \
   template <typename T>                                                       \
   __device__ __forceinline__ void direct_ctx_put_signal##SUFFIX(              \
       rocshmem_ctx_t ctx, T *dest, const T *source, size_t nelems,            \
       uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {              \
+    /* _wg/_wave: uniform by API contract (see wave_uniform). */              \
+    nelems = wave_uniform_if<SCOPED>(nelems);                                 \
     if (nelems == 0) {                                                        \
       return;                                                                 \
     }                                                                         \
@@ -1136,12 +1168,12 @@ __device__ __noinline__ void direct_ctx_amo_xor(rocshmem_ctx_t ctx,
                                 sig_op, pe));                                 \
   }
 
-ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(, )
-ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_wg, _WG)
-ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_wave, _WAVE)
-ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_nbi, _NBI)
-ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_nbi_wg, _NBI_WG)
-ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_nbi_wave, _NBI_WAVE)
+ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(, , false)
+ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_wg, _WG, true)
+ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_wave, _WAVE, true)
+ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_nbi, _NBI, false)
+ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_nbi_wg, _NBI_WG, true)
+ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_nbi_wave, _NBI_WAVE, true)
 
 #undef ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF
 
@@ -1347,7 +1379,8 @@ __device__ int rocshmem_wg_team_create_ctx(rocshmem_team_t team, long options,
                                            rocshmem_ctx_t *ctx) {
   LOGD_API("device::wg_team_create_ctx (team=%zd, options=%ld)",
     (intptr_t)team, options);
-  if (team == ROCSHMEM_TEAM_INVALID) {
+  // Uniform by API contract: an early return ahead of __syncthreads().
+  if (wave_uniform(team == ROCSHMEM_TEAM_INVALID)) {
     return -1;
   }
 

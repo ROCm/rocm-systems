@@ -389,7 +389,7 @@ class IPCContext : public Context {
                                     const size_t* start_coord, const size_t* boundary,
                                     int ndim, size_t element_size, int root, uint64_t flags);
 
-  template <typename T, ROCSHMEM_OP Op>
+  template <typename T, ROCSHMEM_OP Op, bool Uniform = false>
   __device__ int tile_reduce_typed_impl(rocshmem_team_t team,
                                         const void* src_data,
                                         const size_t* src_strides,

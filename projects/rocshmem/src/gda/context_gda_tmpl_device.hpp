@@ -1423,6 +1423,9 @@ __device__ inline void GDAContext::tile_get_chunk_nbi(char *dst, const char *src
 
 __device__ inline int GDAContext::tile_qp_index_for_worker(int pe, int worker_id,
                                                           int worker_count) {
+  // 1, WF_SIZE or the block size at every call site, so uniform for all
+  // callers (unlike worker_id); see wave_uniform.
+  worker_count = wave_uniform(worker_count);
   if (worker_count <= WF_SIZE) {
     int qp_index = pe;
     if (worker_id == 0) {
@@ -1443,6 +1446,9 @@ __device__ inline int GDAContext::tile_qp_index_for_worker(int pe, int worker_id
 __device__ inline void GDAContext::tile_quiet_gda_workers(int pe, int worker_id,
                                                          int worker_count,
                                                          int wave_qp_index) {
+  // Uniform for every caller (see tile_qp_index_for_worker); selects the
+  // __syncthreads() path.
+  worker_count = wave_uniform(worker_count);
   if (worker_count <= WF_SIZE) {
     if (worker_count > 1) {
       __builtin_amdgcn_wave_barrier();
@@ -1617,14 +1623,20 @@ __device__ inline void GDAContext::tile_get_strided_nd_nbi(
   }
 }
 
+// Uniform: _wave/_wg callers (see tile_make_view); pe and the shape are
+// per-lane for tile_put.
+template <bool Uniform>
 __device__ inline void GDAContext::tile_put_gda_workers(
     void *dst_data, const void *src_data, const size_t *dst_strides,
     const size_t *src_strides, const size_t *start_coord,
     const size_t *boundary, int ndim, size_t element_size, int pe,
     int worker_id, int worker_count) {
+  ndim = wave_uniform_if<Uniform>(ndim);
+  element_size = wave_uniform_if<Uniform>(element_size);
+  pe = wave_uniform_if<Uniform>(pe);
   const int qp_index = tile_qp_index_for_worker(pe, worker_id, worker_count);
 
-  const TileView view = tile_make_view(
+  const TileView view = tile_make_view<Uniform>(
       dst_data, src_data, dst_strides, src_strides, start_coord, boundary,
       ndim, element_size);
   char *src_base = view.src_base;
@@ -1714,14 +1726,20 @@ __device__ inline void GDAContext::tile_put_gda_workers(
   tile_quiet_gda_workers(pe, worker_id, worker_count, qp_index);
 }
 
+// Uniform: _wave/_wg callers (see tile_make_view); pe and the shape are
+// per-lane for tile_get.
+template <bool Uniform>
 __device__ inline void GDAContext::tile_get_gda_workers(
     void *dst_data, const void *src_data, const size_t *dst_strides,
     const size_t *src_strides, const size_t *start_coord,
     const size_t *boundary, int ndim, size_t element_size, int pe,
     int worker_id, int worker_count) {
+  ndim = wave_uniform_if<Uniform>(ndim);
+  element_size = wave_uniform_if<Uniform>(element_size);
+  pe = wave_uniform_if<Uniform>(pe);
   const int qp_index = tile_qp_index_for_worker(pe, worker_id, worker_count);
 
-  const TileView view = tile_make_view(
+  const TileView view = tile_make_view<Uniform>(
       dst_data, src_data, dst_strides, src_strides, start_coord, boundary,
       ndim, element_size);
   char *src_base = view.src_base;
@@ -1906,14 +1924,16 @@ __device__ inline int GDAContext::tile_put_wave(void* dst_data, const void* src_
                                                 const size_t* start_coord, const size_t* boundary,
                                                 int ndim, size_t element_size, int pe,
                                                 [[maybe_unused]] uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): keeps the ndim check scalar.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM) return ROCSHMEM_ERROR;
   int local_pe{-1};
-  const bool ipc_avail = ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe);
+  const bool ipc_avail = ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe);
 
   // IPC fast path: direct peer access via shmem_ptr
   if (ipc_avail) {
     void* remote_base = shmem_ptr(dst_data, pe);
-    if (!remote_base) {
+    if (wave_uniform(remote_base == nullptr)) {
       return ROCSHMEM_ERROR;
     }
 
@@ -1925,8 +1945,9 @@ __device__ inline int GDAContext::tile_put_wave(void* dst_data, const void* src_
     }
   } else {
     const int wave_tid = get_flat_block_id() % WF_SIZE;
-    tile_put_gda_workers(dst_data, src_data, dst_strides, src_strides, start_coord,
-                         boundary, ndim, element_size, pe, wave_tid, WF_SIZE);
+    tile_put_gda_workers</*Uniform=*/true>(dst_data, src_data, dst_strides, src_strides,
+                                           start_coord, boundary, ndim, element_size, pe,
+                                           wave_tid, WF_SIZE);
   }
 
   return ROCSHMEM_SUCCESS;
@@ -1937,14 +1958,16 @@ __device__ inline int GDAContext::tile_put_wg(void* dst_data, const void* src_da
                                               const size_t* start_coord, const size_t* boundary,
                                               int ndim, size_t element_size, int pe,
                                               [[maybe_unused]] uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): the early returns below are ahead of a barrier.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM) return ROCSHMEM_ERROR;
   int local_pe{-1};
-  const bool ipc_avail = ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe);
+  const bool ipc_avail = ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe);
 
   // IPC fast path: direct peer access via shmem_ptr
   if (ipc_avail) {
     void* remote_base = shmem_ptr(dst_data, pe);
-    if (!remote_base) {
+    if (wave_uniform(remote_base == nullptr)) {
       return ROCSHMEM_ERROR;
     }
 
@@ -1956,9 +1979,9 @@ __device__ inline int GDAContext::tile_put_wg(void* dst_data, const void* src_da
     }
     __builtin_amdgcn_s_barrier();
   } else {
-    tile_put_gda_workers(dst_data, src_data, dst_strides, src_strides, start_coord,
-                         boundary, ndim, element_size, pe, get_flat_block_id(),
-                         get_flat_block_size());
+    tile_put_gda_workers</*Uniform=*/true>(dst_data, src_data, dst_strides, src_strides,
+                                           start_coord, boundary, ndim, element_size, pe,
+                                           get_flat_block_id(), get_flat_block_size());
     __builtin_amdgcn_s_barrier();
   }
 
@@ -2060,14 +2083,16 @@ __device__ inline int GDAContext::tile_get_wave(void* dst_data, const void* src_
                                                 const size_t* start_coord, const size_t* boundary,
                                                 int ndim, size_t element_size, int pe,
                                                 [[maybe_unused]] uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): keeps the ndim check scalar.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM) return ROCSHMEM_ERROR;
   int local_pe{-1};
-  const bool ipc_avail = ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe);
+  const bool ipc_avail = ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe);
 
   // IPC fast path: direct peer access via shmem_ptr
   if (ipc_avail) {
     void* remote_base = shmem_ptr(const_cast<void*>(src_data), pe);
-    if (!remote_base) {
+    if (wave_uniform(remote_base == nullptr)) {
       return ROCSHMEM_ERROR;
     }
 
@@ -2079,8 +2104,9 @@ __device__ inline int GDAContext::tile_get_wave(void* dst_data, const void* src_
     }
   } else {
     const int wave_tid = get_flat_block_id() % WF_SIZE;
-    tile_get_gda_workers(dst_data, src_data, dst_strides, src_strides, start_coord,
-                         boundary, ndim, element_size, pe, wave_tid, WF_SIZE);
+    tile_get_gda_workers</*Uniform=*/true>(dst_data, src_data, dst_strides, src_strides,
+                                           start_coord, boundary, ndim, element_size, pe,
+                                           wave_tid, WF_SIZE);
   }
 
   return ROCSHMEM_SUCCESS;
@@ -2091,14 +2117,16 @@ __device__ inline int GDAContext::tile_get_wg(void* dst_data, const void* src_da
                                               const size_t* start_coord, const size_t* boundary,
                                               int ndim, size_t element_size, int pe,
                                               [[maybe_unused]] uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): the early returns below are ahead of a barrier.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM) return ROCSHMEM_ERROR;
   int local_pe{-1};
-  const bool ipc_avail = ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe);
+  const bool ipc_avail = ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe);
 
   // IPC fast path: direct peer access via shmem_ptr
   if (ipc_avail) {
     void* remote_base = shmem_ptr(const_cast<void*>(src_data), pe);
-    if (!remote_base) {
+    if (wave_uniform(remote_base == nullptr)) {
       return ROCSHMEM_ERROR;
     }
 
@@ -2110,9 +2138,9 @@ __device__ inline int GDAContext::tile_get_wg(void* dst_data, const void* src_da
     }
     __builtin_amdgcn_s_barrier();
   } else {
-    tile_get_gda_workers(dst_data, src_data, dst_strides, src_strides, start_coord,
-                         boundary, ndim, element_size, pe, get_flat_block_id(),
-                         get_flat_block_size());
+    tile_get_gda_workers</*Uniform=*/true>(dst_data, src_data, dst_strides, src_strides,
+                                           start_coord, boundary, ndim, element_size, pe,
+                                           get_flat_block_id(), get_flat_block_size());
     __builtin_amdgcn_s_barrier();
   }
 
@@ -2171,9 +2199,12 @@ __device__ inline int GDAContext::tile_allgather_wave(rocshmem_team_t team,
                                                       int ndim,
                                                       size_t element_size,
                                                       uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): the ndim check and the loop of
+  // tile_get_wave calls.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM) return ROCSHMEM_ERROR;
   GDATeam *team_obj = reinterpret_cast<GDATeam *>(team);
-  int team_size = team_obj->num_pes;
+  int team_size = wave_uniform(team_obj->num_pes);
 
   // Calculate tile extent along dimension 0
   size_t tile_extent_dim0 = boundary[0] - start_coord[0];
@@ -2211,9 +2242,12 @@ __device__ inline int GDAContext::tile_allgather_wg(rocshmem_team_t team,
                                                     int ndim,
                                                     size_t element_size,
                                                     uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): the ndim check and the loop of
+  // tile_get_wg calls.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM) return ROCSHMEM_ERROR;
   GDATeam *team_obj = reinterpret_cast<GDATeam *>(team);
-  int team_size = team_obj->num_pes;
+  int team_size = wave_uniform(team_obj->num_pes);
 
   // Calculate tile extent along dimension 0
   size_t tile_extent_dim0 = boundary[0] - start_coord[0];
@@ -2291,9 +2325,12 @@ __device__ inline int GDAContext::tile_broadcast_wave(rocshmem_team_t team,
                                                       size_t element_size,
                                                       int pe_root,
                                                       uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): root selection.
+  ndim = wave_uniform(ndim);
+  pe_root = wave_uniform(pe_root);
   if (ndim < 1 || ndim > TileView::MAX_NDIM) return ROCSHMEM_ERROR;
   GDATeam *team_obj = reinterpret_cast<GDATeam *>(team);
-  int my_pe_in_team = team_obj->my_pe;
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
   int root_pe_world = team_obj->get_pe_in_world(pe_root);
 
   if (my_pe_in_team != pe_root) {
@@ -2303,7 +2340,7 @@ __device__ inline int GDAContext::tile_broadcast_wave(rocshmem_team_t team,
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
-  } else if (dst_data != src_data) {
+  } else if (wave_uniform(dst_data != src_data)) {
     // Root PE: copy src tile into dst locally when they are different buffers.
     tile_memcpy_rma<MemcpyKind::Put, TileScope::Wave>(
         dst_data, src_data, dst_strides, src_strides,
@@ -2327,9 +2364,12 @@ __device__ inline int GDAContext::tile_broadcast_wg(rocshmem_team_t team,
                                                     size_t element_size,
                                                     int pe_root,
                                                     uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): root selection.
+  ndim = wave_uniform(ndim);
+  pe_root = wave_uniform(pe_root);
   if (ndim < 1 || ndim > TileView::MAX_NDIM) return ROCSHMEM_ERROR;
   GDATeam *team_obj = reinterpret_cast<GDATeam *>(team);
-  int my_pe_in_team = team_obj->my_pe;
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
   int root_pe_world = team_obj->get_pe_in_world(pe_root);
 
   if (my_pe_in_team != pe_root) {
@@ -2339,7 +2379,7 @@ __device__ inline int GDAContext::tile_broadcast_wg(rocshmem_team_t team,
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
-  } else if (dst_data != src_data) {
+  } else if (wave_uniform(dst_data != src_data)) {
     // Root PE: copy src tile into dst locally when they are different buffers.
     tile_memcpy_rma<MemcpyKind::Put, TileScope::Wg>(
         dst_data, src_data, dst_strides, src_strides,
@@ -2415,16 +2455,23 @@ __device__ inline bool gda_tile_is_contiguous(const size_t* strides,
   return true;
 }
 
-template <typename T, ROCSHMEM_OP Op>
+// Uniform: _wave/_wg callers, where everything except worker_id is uniform
+// by API contract (see wave_uniform). tile_reduce_typed passes false.
+template <typename T, ROCSHMEM_OP Op, bool Uniform>
 __device__ inline int GDAContext::tile_reduce_typed_impl(
     rocshmem_team_t team, const void* src_data, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, int root,
     size_t segment_start, size_t segment_elems, size_t segment_capacity,
     int worker_id, int worker_count) {
+  ndim = wave_uniform_if<Uniform>(ndim);
+  root = wave_uniform_if<Uniform>(root);
+  // 1, WF_SIZE or the block size at every call site.
+  worker_count = wave_uniform(worker_count);
   GDATeam *team_obj = reinterpret_cast<GDATeam *>(team);
-  const int team_size = team_obj->num_pes;
-  const int my_pe_in_team = team_obj->my_pe;
-  const int root_pe_world = team_obj->get_pe_in_world(root);
+  const int team_size = wave_uniform_if<Uniform>(team_obj->num_pes);
+  const int my_pe_in_team = wave_uniform_if<Uniform>(team_obj->my_pe);
+  const int root_pe_world =
+      wave_uniform_if<Uniform>(team_obj->get_pe_in_world(root));
 
   if (root < 0 || root >= team_size || ndim < 1 || ndim > TileView::MAX_NDIM) {
     LOGD_WARN("Invalid tile reduce arguments for GDA backend");
@@ -2434,8 +2481,8 @@ __device__ inline int GDAContext::tile_reduce_typed_impl(
   T *pWrk = reinterpret_cast<T *>(team_obj->pWrk);
   T *my_pWrk = &pWrk[my_pe_in_team * segment_capacity];
 
-  const bool src_contiguous =
-      gda_tile_is_contiguous(src_strides, start_coord, boundary, ndim);
+  const bool src_contiguous = wave_uniform_if<Uniform>(
+      gda_tile_is_contiguous(src_strides, start_coord, boundary, ndim));
   const size_t first_src_offset = gda_tile_src_offset(
       segment_start, src_strides, start_coord, boundary, ndim);
   const char *src_base = static_cast<const char *>(src_data) +
@@ -2603,15 +2650,19 @@ __device__ inline int GDAContext::tile_reduce_typed_wave(
     rocshmem_team_t team, void* dst_data, const void* src_data,
     const size_t* dst_strides, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, int root) {
+  // Uniform by API contract (see wave_uniform): the early returns and the
+  // segment loop below contain barriers.
+  ndim = wave_uniform(ndim);
   const int wave_id = get_flat_block_id() % WF_SIZE;
   GDATeam *team_obj = reinterpret_cast<GDATeam *>(team);
   long *pSync = team_obj->reduce_pSync;
   const int root_pe_world = team_obj->get_pe_in_world(root);
   const size_t tile_elements =
-      gda_tile_num_elements(start_coord, boundary, ndim);
+      wave_uniform(gda_tile_num_elements(start_coord, boundary, ndim));
+  const int team_size = wave_uniform(team_obj->num_pes);
   const size_t pwrk_capacity =
       (ROCSHMEM_REDUCE_MIN_WRKDATA_SIZE * sizeof(double)) / sizeof(T);
-  const size_t segment_capacity = pwrk_capacity / team_obj->num_pes;
+  const size_t segment_capacity = pwrk_capacity / team_size;
 
   if (tile_elements == 0) {
     LOGD_WARN("Tile reduce: invalid coordinate range (underflow or overflow)");
@@ -2623,7 +2674,7 @@ __device__ inline int GDAContext::tile_reduce_typed_wave(
     return ROCSHMEM_ERROR;
   }
 
-  if (team_obj->num_pes > static_cast<int>(ROCSHMEM_REDUCE_SYNC_SIZE)) {
+  if (team_size > static_cast<int>(ROCSHMEM_REDUCE_SYNC_SIZE)) {
     LOGD_WARN("Tile reduce team size exceeds GDA reduce_pSync capacity");
     return ROCSHMEM_ERROR;
   }
@@ -2636,10 +2687,10 @@ __device__ inline int GDAContext::tile_reduce_typed_wave(
        segment_start += segment_capacity, flag_val++) {
     const size_t segment_elems =
         min(segment_capacity, tile_elements - segment_start);
-    int result = tile_reduce_typed_impl<T, Op>(
+    int result = tile_reduce_typed_impl<T, Op, /*Uniform=*/true>(
         team, src_data, src_strides, start_coord, boundary, ndim, root,
         segment_start, segment_elems, segment_capacity, wave_id, WF_SIZE);
-    if (result != ROCSHMEM_SUCCESS) {
+    if (wave_uniform(result != ROCSHMEM_SUCCESS)) {
       return result;
     }
 
@@ -2675,16 +2726,20 @@ __device__ inline int GDAContext::tile_reduce_typed_wg(
     rocshmem_team_t team, void* dst_data, const void* src_data,
     const size_t* dst_strides, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, int root) {
+  // Uniform by API contract (see wave_uniform): the early returns and the
+  // segment loop below contain barriers.
+  ndim = wave_uniform(ndim);
   const int thread_id = get_flat_block_id();
   const int block_size = get_flat_block_size();
   GDATeam *team_obj = reinterpret_cast<GDATeam *>(team);
   long *pSync = team_obj->reduce_pSync;
   const int root_pe_world = team_obj->get_pe_in_world(root);
   const size_t tile_elements =
-      gda_tile_num_elements(start_coord, boundary, ndim);
+      wave_uniform(gda_tile_num_elements(start_coord, boundary, ndim));
+  const int team_size = wave_uniform(team_obj->num_pes);
   const size_t pwrk_capacity =
       (ROCSHMEM_REDUCE_MIN_WRKDATA_SIZE * sizeof(double)) / sizeof(T);
-  const size_t segment_capacity = pwrk_capacity / team_obj->num_pes;
+  const size_t segment_capacity = pwrk_capacity / team_size;
 
   if (tile_elements == 0) {
     LOGD_WARN("Tile reduce: invalid coordinate range (underflow or overflow)");
@@ -2696,7 +2751,7 @@ __device__ inline int GDAContext::tile_reduce_typed_wg(
     return ROCSHMEM_ERROR;
   }
 
-  if (team_obj->num_pes > static_cast<int>(ROCSHMEM_REDUCE_SYNC_SIZE)) {
+  if (team_size > static_cast<int>(ROCSHMEM_REDUCE_SYNC_SIZE)) {
     LOGD_WARN("Tile reduce team size exceeds GDA reduce_pSync capacity");
     return ROCSHMEM_ERROR;
   }
@@ -2709,10 +2764,10 @@ __device__ inline int GDAContext::tile_reduce_typed_wg(
        segment_start += segment_capacity, flag_val++) {
     const size_t segment_elems =
         min(segment_capacity, tile_elements - segment_start);
-    int result = tile_reduce_typed_impl<T, Op>(
+    int result = tile_reduce_typed_impl<T, Op, /*Uniform=*/true>(
         team, src_data, src_strides, start_coord, boundary, ndim, root,
         segment_start, segment_elems, segment_capacity, thread_id, block_size);
-    if (result != ROCSHMEM_SUCCESS) {
+    if (wave_uniform(result != ROCSHMEM_SUCCESS)) {
       return result;
     }
 
@@ -2845,7 +2900,7 @@ __device__ inline int gda_tile_reduce_typed_wg(GDAContext* ctx,
     return TYPED_FN<double, Op>(ctx, team, dst_data, src_data, dst_strides,    \
                                 src_strides, start_coord, boundary, ndim, root)
 
-#define GDA_TILE_REDUCE_DISPATCH_DEF(DISPATCH_FN, TYPED_FN)                   \
+#define GDA_TILE_REDUCE_DISPATCH_DEF(DISPATCH_FN, TYPED_FN, UNIFORM)          \
   template <ROCSHMEM_OP Op>                                                   \
   __device__ inline int DISPATCH_FN(                                          \
       GDAContext* ctx, rocshmem_team_t team, void* dst_data,                  \
@@ -2853,6 +2908,8 @@ __device__ inline int gda_tile_reduce_typed_wg(GDAContext* ctx,
       const size_t* src_strides, const size_t* start_coord,                   \
       const size_t* boundary, int ndim,                                       \
       [[maybe_unused]] size_t element_size, int root, uint64_t flags) {       \
+    /* _wave/_wg: uniform by API contract; every case contains barriers. */ \
+    flags = wave_uniform_if<UNIFORM>(flags);                                  \
     const auto element_type = static_cast<ROCSHMEM_TILE_ELEMENT_TYPE>(        \
         (flags & ROCSHMEM_TILE_ELEMENT_TYPE_MASK) >>                          \
         ROCSHMEM_TILE_ELEMENT_TYPE_SHIFT);                                    \
@@ -2865,11 +2922,11 @@ __device__ inline int gda_tile_reduce_typed_wg(GDAContext* ctx,
     }                                                                         \
   }
 
-GDA_TILE_REDUCE_DISPATCH_DEF(gda_tile_reduce_dispatch, gda_tile_reduce_typed)
+GDA_TILE_REDUCE_DISPATCH_DEF(gda_tile_reduce_dispatch, gda_tile_reduce_typed, false)
 GDA_TILE_REDUCE_DISPATCH_DEF(gda_tile_reduce_wave_dispatch,
-                             gda_tile_reduce_typed_wave)
+                             gda_tile_reduce_typed_wave, true)
 GDA_TILE_REDUCE_DISPATCH_DEF(gda_tile_reduce_wg_dispatch,
-                             gda_tile_reduce_typed_wg)
+                             gda_tile_reduce_typed_wg, true)
 
 #undef GDA_TILE_REDUCE_DISPATCH_DEF
 #undef GDA_TILE_REDUCE_DISPATCH_CASES

@@ -28,6 +28,8 @@
 #include <cstddef>
 #include <hip/hip_runtime.h>
 
+#include "util.hpp"
+
 namespace rocshmem {
 
 enum class TileLayout {
@@ -102,10 +104,20 @@ __device__ __forceinline__ TileLayout tile_classify(const TileView& view) {
   return TileLayout::Strided;
 }
 
+// Uniform: _wave/_wg callers. The shape is the same in every lane by API
+// contract, but it reaches the library through pointers, so without the hint
+// every layout/path decision made from the view is an exec-mask region (see
+// wave_uniform). Only the integers are made uniform; the base pointers keep
+// their provenance and move by a uniform offset.
+template <bool Uniform = false>
 __device__ __forceinline__ TileView tile_make_view(
     void* dst_data, const void* src_data, const size_t* dst_strides,
     const size_t* src_strides, const size_t* start_coord,
     const size_t* boundary, int ndim, size_t element_size) {
+  if constexpr (Uniform) {
+    ndim = wave_uniform(ndim);
+    element_size = wave_uniform(element_size);
+  }
   TileView view{};
   view.src_base = static_cast<char*>(const_cast<void*>(src_data));
   view.dst_base = static_cast<char*>(dst_data);
@@ -118,11 +130,21 @@ __device__ __forceinline__ TileView tile_make_view(
 #pragma unroll
   for (int d = 0; d < TileView::MAX_NDIM; d++) {
     if (d < ndim) {
-      view.src_s[d] = src_strides[d];
-      view.dst_s[d] = dst_strides[d];
-      view.ext[d]   = boundary[d] - start_coord[d];
-      src_offset   += start_coord[d] * src_strides[d];
-      dst_offset   += start_coord[d] * dst_strides[d];
+      size_t src_s = src_strides[d];
+      size_t dst_s = dst_strides[d];
+      size_t start = start_coord[d];
+      size_t bound = boundary[d];
+      if constexpr (Uniform) {
+        src_s = wave_uniform(src_s);
+        dst_s = wave_uniform(dst_s);
+        start = wave_uniform(start);
+        bound = wave_uniform(bound);
+      }
+      view.src_s[d] = src_s;
+      view.dst_s[d] = dst_s;
+      view.ext[d]   = bound - start;
+      src_offset   += start * src_s;
+      dst_offset   += start * dst_s;
     }
   }
   view.src_base += src_offset * element_size;

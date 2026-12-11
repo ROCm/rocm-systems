@@ -31,6 +31,7 @@
 
 #include <cstdio>
 #include <cassert>
+#include <type_traits>
 #include <vector>
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
@@ -185,18 +186,38 @@ extern std::vector<device_prop_t> device_properties;
  * pass different values there.
  *
  * __builtin_amdgcn_readfirstlane only takes int, so 64-bit values (pointers,
- * size_t) are read as two 32-bit halves.
+ * size_t) are read as two 32-bit halves. A bool is read as an int; use it to
+ * make a path selection uniform when the values it is computed from must keep
+ * their provenance (pointers used for memory access).
  */
 template <typename T>
 [[maybe_unused]] __device__ __forceinline__ T wave_uniform(T v) {
-  static_assert(sizeof(T) == 4 || sizeof(T) == 8, "wave_uniform: 32- or 64-bit values only");
-  if constexpr (sizeof(T) == 4) {
+  static_assert(sizeof(T) == 1 || sizeof(T) == 4 || sizeof(T) == 8,
+                "wave_uniform: bool, 32- or 64-bit values only");
+  if constexpr (sizeof(T) == 1) {
+    static_assert(std::is_same_v<T, bool>, "wave_uniform: bool is the only 1-byte type");
+    return __builtin_amdgcn_readfirstlane(static_cast<int>(v)) != 0;
+  } else if constexpr (sizeof(T) == 4) {
     return __builtin_bit_cast(T, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(int, v)));
   } else {
     uint64_t u = __builtin_bit_cast(uint64_t, v);
     uint32_t lo = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int>(u)));
     uint32_t hi = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int>(u >> 32)));
     return __builtin_bit_cast(T, (static_cast<uint64_t>(hi) << 32) | lo);
+  }
+}
+
+/*
+ * wave_uniform() for code shared by per-thread and _wave/_wg callers: only the
+ * group callers may assume the value is uniform, so this is the identity
+ * unless Uniform is set.
+ */
+template <bool Uniform, typename T>
+[[maybe_unused]] __device__ __forceinline__ T wave_uniform_if(T v) {
+  if constexpr (Uniform) {
+    return wave_uniform(v);
+  } else {
+    return v;
   }
 }
 
