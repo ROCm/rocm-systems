@@ -529,18 +529,20 @@ std::filesystem::path normalized_runtime_dir(std::filesystem::path runtime_dir) 
 
 void append_daemon_entry(std::vector<DaemonListEntry> &entries, std::string target,
                          std::filesystem::path runtime_dir) {
-  runtime_dir = normalized_runtime_dir(std::move(runtime_dir));
-  std::filesystem::path socket_path = runtime_dir / "daemon.sock";
-  DaemonSocketProbe socket = probe_daemon_socket(socket_path);
+  std::filesystem::path probe_socket_path = runtime_dir / "daemon.sock";
+  DaemonSocketProbe socket = probe_daemon_socket(probe_socket_path);
   if (!socket.listening)
     return;
+
+  runtime_dir = normalized_runtime_dir(std::move(runtime_dir));
+  std::filesystem::path socket_path = runtime_dir / "daemon.sock";
   entries.push_back(
       {std::move(target), std::move(runtime_dir), std::move(socket_path), std::move(socket)});
 }
 
 std::vector<DaemonListEntry> discover_daemons(const std::filesystem::path &runtime_root) {
   std::vector<DaemonListEntry> entries;
-  const std::filesystem::path root = normalized_runtime_dir(runtime_root);
+  const std::filesystem::path root = runtime_root;
 
   append_daemon_entry(entries, "default", root);
 
@@ -561,8 +563,12 @@ std::vector<DaemonListEntry> discover_daemons(const std::filesystem::path &runti
   std::ranges::sort(candidate_dirs, {},
                     [](const std::filesystem::path &path) { return path.filename().string(); });
 
-  for (const auto &dir : candidate_dirs)
-    append_daemon_entry(entries, dir.filename().string(), dir);
+  for (const auto &dir : candidate_dirs) {
+    std::string target = dir.filename().string();
+    if (target == "default")
+      target = dir.string();
+    append_daemon_entry(entries, std::move(target), dir);
+  }
 
   std::vector<std::filesystem::path> invocation_dirs;
   error.clear();
@@ -578,10 +584,8 @@ std::vector<DaemonListEntry> discover_daemons(const std::filesystem::path &runti
   std::ranges::sort(invocation_dirs, {},
                     [](const std::filesystem::path &path) { return path.filename().string(); });
 
-  for (const auto &dir : invocation_dirs) {
-    const std::filesystem::path normalized = normalized_runtime_dir(dir);
-    append_daemon_entry(entries, normalized.string(), normalized);
-  }
+  for (const auto &dir : invocation_dirs)
+    append_daemon_entry(entries, dir.string(), dir);
   return entries;
 }
 

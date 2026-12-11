@@ -123,7 +123,7 @@ Usage: rocjitsu [options] -- <app> [args...]
 | `--check-vfio-user` | Exit successfully only when this binary was built with VFIO-user support. |
 | `--help`, `-h` | Print usage and exit. |
 | `--version`, `-v` | Print version, Git revision, commit date, and commit title, then exit. |
-| `ps [--json]` | List live daemon sockets in the current runtime directory. The text output shows the attach target, state, peer PID/UID/GID when available, runtime directory, and socket path. Default and named daemons use stable attach IDs; invocation-scoped daemons use their runtime path as the target. `--json` must follow `ps`, as in `rocjitsu ps --json`. |
+| `ps [--json]` | List live daemon sockets in the current runtime directory. The text output shows the attach target, state, peer PID/UID/GID when available, runtime directory, and socket path. Default and named daemons use stable attach IDs when the attach syntax can name them unambiguously; invocation-scoped daemons and reserved names use their runtime path as the target. `--json` must follow `ps`, as in `rocjitsu ps --json`. |
 | `paths [--json]` | Print config/runtime search paths, the daemon socket, and `config_handoff_path`, the process-independent fallback config handoff opened by the interposer when no invocation directory is set. A launch writes its own handoff under `$ROCJITSU_INVOCATION_DIR/config_path` inside the exec'd app. `--json` must follow `paths`, as in `rocjitsu paths --json`. |
 | `--` | Separator between rocjitsu options and the target application command line. |
 
@@ -236,7 +236,9 @@ selects its parent directory. Use `rocjitsu ps` to list live attach targets in
 the current runtime directory, and use `rocjitsu paths` or `rocjitsu paths
 --json` to inspect the default paths. Daemons created for a single launcher
 invocation are listed with their runtime directory path as the attach target
-because they do not have a stable bare ID.
+because they do not have a stable bare ID. A daemon in a child directory named
+`default` is also listed by path because `--attach default` is reserved for
+the default daemon socket in the runtime directory itself.
 
 `--attach --clear-env-vars` still uses the daemon socket selected by the
 launcher. If the child environment has no runtime-directory override, attach

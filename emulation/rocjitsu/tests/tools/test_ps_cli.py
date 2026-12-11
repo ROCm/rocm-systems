@@ -42,17 +42,25 @@ class PsCliTest(unittest.TestCase):
         for bound in self.sockets:
             bound.close()
 
-    def bind_daemon_socket(self, runtime_dir):
-        runtime_dir.mkdir(parents=True, exist_ok=True)
-        bound = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        bound.bind(str(runtime_dir / "daemon.sock"))
-        bound.listen(8)
-        self.sockets.append(bound)
+    def bind_daemon_socket(self, runtime_dir, cwd=None):
+        previous_cwd = Path.cwd()
+        if cwd is not None:
+            os.chdir(cwd)
+        try:
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            bound = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            bound.bind(str(runtime_dir / "daemon.sock"))
+            bound.listen(8)
+            self.sockets.append(bound)
+        finally:
+            if cwd is not None:
+                os.chdir(previous_cwd)
 
-    def run_ps(self, *args):
+    def run_ps(self, *args, cwd=None, env=None):
         return subprocess.run(
             [self.cli, "ps", *args],
-            env=self.env,
+            cwd=cwd,
+            env=self.env if env is None else env,
             text=True,
             capture_output=True,
             timeout=30,
@@ -130,6 +138,40 @@ class PsCliTest(unittest.TestCase):
             self.assertIn("pid", entry)
             self.assertIn("uid", entry)
             self.assertIn("gid", entry)
+
+    def test_named_default_daemon_uses_runtime_path_target(self):
+        self.bind_daemon_socket(self.runtime)
+        named_default = self.runtime / "default"
+        self.bind_daemon_socket(named_default)
+
+        result = self.run_ps("--json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            [entry["target"] for entry in payload],
+            ["default", str(named_default)],
+        )
+        self.assertEqual(payload[1]["runtime_dir"], str(named_default))
+        self.assertEqual(payload[1]["socket"], str(named_default / "daemon.sock"))
+
+    def test_relative_runtime_dir_is_used_for_socket_probe(self):
+        deep = self.root / ("a" * 48) / ("b" * 48)
+        deep.mkdir(parents=True)
+        relative_runtime = Path("r")
+        absolute_socket = deep / relative_runtime / "daemon.sock"
+        self.assertGreaterEqual(len(str(absolute_socket)), 108)
+        self.assertLess(len(str(relative_runtime / "daemon.sock")), 108)
+
+        self.bind_daemon_socket(relative_runtime, cwd=deep)
+        env = dict(self.env)
+        env["ROCJITSU_RUNTIME_DIR"] = str(relative_runtime)
+
+        result = self.run_ps("--json", cwd=deep, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual([entry["target"] for entry in payload], ["default"])
+        self.assertEqual(payload[0]["runtime_dir"], str(deep / relative_runtime))
+        self.assertEqual(payload[0]["socket"], str(absolute_socket))
 
     def test_rejects_unknown_flag(self):
         result = self.run_ps("--bogus")
