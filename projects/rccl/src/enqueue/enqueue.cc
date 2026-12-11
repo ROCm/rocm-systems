@@ -5602,6 +5602,19 @@ ncclResult_t ncclRedOpCreatePreMulSum_impl(ncclRedOp_t* op, void* scalar, ncclDa
   /* join init thread before creating PreMulSum op. */
   NCCLCHECK(ncclCommEnsureReady(comm));
 
+  // Validate the arguments before a slot is taken from the free list, so a rejected call neither
+  // leaks the slot nor dereferences a NULL pointer.
+  NCCLCHECK(PtrCheck(op, "ncclRedOpCreatePreMulSum", "op"));
+  NCCLCHECK(PtrCheck(scalar, "ncclRedOpCreatePreMulSum", "scalar"));
+  if (datatype < 0 || datatype >= ncclNumTypes) {
+    WARN("ncclRedOpCreatePreMulSum : invalid type %d", datatype);
+    return ncclInvalidArgument;
+  }
+  if (residence != ncclScalarDevice && residence != ncclScalarHostImmediate) {
+    WARN("ncclRedOpCreatePreMulSum : invalid scalar residence %d", residence);
+    return ncclInvalidArgument;
+  }
+
   if (comm->userRedOpFreeHead == comm->userRedOpCapacity) {
     // double capacity and resize
     int cap = 2 * comm->userRedOpCapacity;

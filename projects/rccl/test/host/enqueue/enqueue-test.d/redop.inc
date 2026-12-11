@@ -550,6 +550,139 @@ TEST_F(EnqueueMicrotest, RedOpCreate_NullComm_RejectedByCommCheck) {
                                           ncclScalarHostImmediate, nullptr));
 }
 
+// ---------------------------------------------------------------------------
+// Argument validation. All of it sits before the free-list pop, so a rejected
+// call must leave the comm exactly as it found it. Both residences are driven
+// for every case: HostImmediate used to fail late (or crash) and Device used to
+// accept the bad value silently, so the two arms regressed independently.
+// ---------------------------------------------------------------------------
+
+TEST_F(EnqueueMicrotest, RedOpCreate_NullOp_RejectedWithWarning) {
+  RedOpComm rc;
+  float s = 1.0f;
+  for (auto residence : {ncclScalarHostImmediate, ncclScalarDevice}) {
+    ncclResult_t r = ncclSuccess;
+    const std::string log = RcclUnitTesting::CaptureLog([&] {
+      r = ncclRedOpCreatePreMulSum_impl(nullptr, &s, ncclFloat32, residence, rc.get());
+    });
+    EXPECT_EQ(ncclInvalidArgument, r) << "residence=" << int(residence);
+    EXPECT_TRUE(RcclUnitTesting::LogHas(log, "ncclRedOpCreatePreMulSum : op argument is NULL"))
+        << "residence=" << int(residence) << " actual log:\n" << log;
+    EXPECT_EQ(0, rc.get()->userRedOpCapacity) << "must reject before growing the free list";
+  }
+}
+
+TEST_F(EnqueueMicrotest, RedOpCreate_NullScalar_RejectedWithWarning) {
+  // HostImmediate would memcpy from it; Device would store it as the pointer the
+  // kernel dereferences later. Both are now refused at creation instead of at (or
+  // after) the first collective that uses the op.
+  RedOpComm rc;
+  for (auto residence : {ncclScalarHostImmediate, ncclScalarDevice}) {
+    ncclRedOp_t op = ncclSum;
+    ncclResult_t r = ncclSuccess;
+    const std::string log = RcclUnitTesting::CaptureLog([&] {
+      r = ncclRedOpCreatePreMulSum_impl(&op, nullptr, ncclFloat32, residence, rc.get());
+    });
+    EXPECT_EQ(ncclInvalidArgument, r) << "residence=" << int(residence);
+    EXPECT_TRUE(RcclUnitTesting::LogHas(log, "ncclRedOpCreatePreMulSum : scalar argument is NULL"))
+        << "residence=" << int(residence) << " actual log:\n" << log;
+    EXPECT_EQ(0, rc.get()->userRedOpCapacity) << "must reject before growing the free list";
+  }
+}
+
+TEST_F(EnqueueMicrotest, RedOpCreate_InvalidDatatype_RejectedWithWarning) {
+  // ncclNumTypes is the first invalid value. ncclNumTypes + 3 stays inside the
+  // enum's bit-field range, so the cast is well defined.
+  RedOpComm rc;
+  float s = 1.0f;
+  for (auto residence : {ncclScalarHostImmediate, ncclScalarDevice}) {
+    for (int bad : {int(ncclNumTypes), int(ncclNumTypes) + 3}) {
+      ncclRedOp_t op = ncclSum;
+      ncclResult_t r = ncclSuccess;
+      const std::string log = RcclUnitTesting::CaptureLog([&] {
+        r = ncclRedOpCreatePreMulSum_impl(&op, &s, static_cast<ncclDataType_t>(bad), residence,
+                                          rc.get());
+      });
+      EXPECT_EQ(ncclInvalidArgument, r) << "datatype=" << bad << " residence=" << int(residence);
+      EXPECT_TRUE(RcclUnitTesting::LogHas(log, "ncclRedOpCreatePreMulSum : invalid type"))
+          << "datatype=" << bad << " residence=" << int(residence) << " actual log:\n" << log;
+      EXPECT_EQ(0, rc.get()->userRedOpCapacity) << "must reject before growing the free list";
+    }
+  }
+}
+
+TEST_F(EnqueueMicrotest, RedOpCreate_InvalidResidence_RejectedWithWarning) {
+  // Anything but ncclScalarDevice / ncclScalarHostImmediate used to fall into the
+  // else arm and be stored as a device pointer.
+  RedOpComm rc;
+  float s = 1.0f;
+  for (int bad : {2, -1}) {
+    ncclRedOp_t op = ncclSum;
+    ncclResult_t r = ncclSuccess;
+    const std::string log = RcclUnitTesting::CaptureLog([&] {
+      r = ncclRedOpCreatePreMulSum_impl(&op, &s, ncclFloat32,
+                                        static_cast<ncclScalarResidence_t>(bad), rc.get());
+    });
+    EXPECT_EQ(ncclInvalidArgument, r) << "residence=" << bad;
+    EXPECT_TRUE(RcclUnitTesting::LogHas(log, "ncclRedOpCreatePreMulSum : invalid scalar residence"))
+        << "residence=" << bad << " actual log:\n" << log;
+    EXPECT_EQ(0, rc.get()->userRedOpCapacity) << "must reject before growing the free list";
+  }
+}
+
+TEST_F(EnqueueMicrotest, RedOpCreate_RejectedCall_LeavesFreeListAndOutParamUntouched) {
+  // Why the checks sit before the pop: a rejected call must not consume a slot.
+  // Start from a comm that already has a live op, so the free list is not in its
+  // fresh state, then drive one case per check.
+  RedOpComm rc;
+  float s = 1.0f;
+  ncclRedOp_t live = ncclSum;
+  ASSERT_EQ(ncclSuccess, ncclRedOpCreatePreMulSum_impl(&live, &s, ncclFloat32,
+                                                       ncclScalarHostImmediate, rc.get()));
+  const int ixLive = int(ncclUserRedOpMangle(rc.get(), live)) - int(ncclNumOps);
+  const int head = rc.get()->userRedOpFreeHead;
+  ASSERT_EQ(4, rc.get()->userRedOpCapacity);
+  ASSERT_LT(head, rc.get()->userRedOpCapacity);
+  ASSERT_NE(ixLive, head);
+
+  struct Case {
+    const char* what;
+    bool nullOp;
+    bool nullScalar;
+    int datatype;
+    int residence;
+  };
+  const Case cases[] = {
+      {"NULL op", true, false, ncclFloat32, ncclScalarHostImmediate},
+      {"NULL scalar, host", false, true, ncclFloat32, ncclScalarHostImmediate},
+      {"NULL scalar, device", false, true, ncclFloat32, ncclScalarDevice},
+      {"bad datatype, host", false, false, ncclNumTypes, ncclScalarHostImmediate},
+      {"bad datatype, device", false, false, ncclNumTypes, ncclScalarDevice},
+      {"bad residence", false, false, ncclFloat32, 2},
+  };
+  for (const Case& c : cases) {
+    ncclRedOp_t out = ncclMax;  // sentinel: a rejected call must not write the out-param
+    ncclResult_t r = ncclSuccess;
+    const std::string log = RcclUnitTesting::CaptureLog([&] {
+      r = ncclRedOpCreatePreMulSum_impl(c.nullOp ? nullptr : &out, c.nullScalar ? nullptr : &s,
+                                        static_cast<ncclDataType_t>(c.datatype),
+                                        static_cast<ncclScalarResidence_t>(c.residence), rc.get());
+    });
+    EXPECT_EQ(ncclInvalidArgument, r) << c.what << "\n" << log;
+    EXPECT_EQ(head, rc.get()->userRedOpFreeHead) << c.what << ": free-list head moved";
+    EXPECT_EQ(4, rc.get()->userRedOpCapacity) << c.what << ": capacity changed";
+    EXPECT_NE(-1, rc.get()->userRedOps[head].freeNext) << c.what << ": the head slot was taken";
+    EXPECT_EQ(-1, rc.get()->userRedOps[ixLive].freeNext) << c.what << ": the live op was disturbed";
+    EXPECT_EQ(ncclMax, out) << c.what << ": out-param written";
+  }
+
+  // The slot the rejected calls would have taken is still the next one handed out.
+  ncclRedOp_t next = ncclSum;
+  ASSERT_EQ(ncclSuccess, ncclRedOpCreatePreMulSum_impl(&next, &s, ncclFloat32,
+                                                       ncclScalarHostImmediate, rc.get()));
+  EXPECT_EQ(head, int(ncclUserRedOpMangle(rc.get(), next)) - int(ncclNumOps));
+}
+
 // ===========================================================================
 // Seams whose comments promised a tested rejection path. Driving them here so
 // the promise holds; the remaining declared-but-undriven seams are marked in
