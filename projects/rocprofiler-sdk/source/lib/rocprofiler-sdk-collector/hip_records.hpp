@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 
 namespace rocprofiler
@@ -54,6 +55,15 @@ find_hip_operation(const std::string&                 api,
                    rocprofiler_buffer_tracing_kind_t* kind,
                    rocprofiler_tracing_operation_t*   operation);
 
+// The rank of a schema capture level: "none" 0, "scalars" 1, "full" 2; anything else 0.
+uint32_t
+capture_rank(std::string_view level);
+
+// The capture level of the processes the collector launches, which inherit its environment:
+// ROCM_TRACE_CAPTURE as the runtimes read it (none, scalars, full; anything else full).
+uint32_t
+get_target_capture_level();
+
 struct hip_record_status
 {
     bool     known_api    = false;  // rocprofiler-sdk traces the API
@@ -65,12 +75,14 @@ struct hip_record_status
 // start and end converted to CLOCK_BOOTTIME, and the args and retval unions rebuilt from
 // the probe's fields. Pointers keep the target's addresses (they are only printed); string
 // arguments point into strings. enter and exit are the probe schema's events of the API
-// (exit may be null). A call without an end gets end = start.
+// (exit may be null). A call without an end gets end = start. Fields the probes do not
+// record at capture_level (a ROCM_TRACE_CAPTURE_* level) are missing, not zero.
 hip_record_status
 make_hip_api_record(const api_call&                                  call,
                     const schema_event&                              enter,
                     const schema_event*                              exit,
                     const clock_conversion&                          clocks,
+                    uint32_t                                         capture_level,
                     string_store*                                    strings,
                     rocprofiler_buffer_tracing_hip_api_ext_record_t* record);
 }  // namespace collector

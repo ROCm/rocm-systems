@@ -81,6 +81,8 @@ read_hip_api_calls(const read_request&                      request,
         ROCP_ERROR << "[rocprofiler-sdk-collector] " << error;
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_PROBE_SCHEMA;
     }
+    // Fields below the targets' capture level hold placeholders, not values.
+    const auto capture_level = get_target_capture_level();
 
     // One trace per process: a process whose metadata cannot be decoded (one that forked
     // without exec, for example) is skipped, so that it does not lose the others.
@@ -117,6 +119,7 @@ read_hip_api_calls(const read_request&                      request,
                                           enter->second,
                                           (exit == schema.events.end()) ? nullptr : &exit->second,
                                           request.clocks,
+                                          capture_level,
                                           strings,
                                           &record);
         if(!status.known_api)
