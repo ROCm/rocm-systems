@@ -9849,3 +9849,32 @@ TEST(DevrWindowPredicates, HasSysmemSegment_HasSysmemSegment_ReturnsTrue) {
   win.memory = &memory;
   EXPECT_TRUE(ncclDevrWindowHasSysmemSegment(&win));
 }
+
+TEST(DevrGinSignalsPerBarrier, SlotsByVersionBarrierOptionsAndRanks) {
+  struct Case {
+    const char* name;
+    bool v23204;
+    ncclGinBarrierOptions_t options;
+    int nRanks;
+    int goldenSlots;
+  };
+  const Case cases[] = {
+    {"v23204_default_one_rank", true, NCCL_GIN_BARRIER_DEFAULT, 1, 2},
+    {"v23204_default_two_ranks", true, NCCL_GIN_BARRIER_DEFAULT, 2, 2},
+    {"v23204_default_eight_ranks", true, NCCL_GIN_BARRIER_DEFAULT, 8, 8},
+    {"v23204_signal_efficient_one_rank", true, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 1, 2},
+    {"v23204_signal_efficient_eight_ranks", true, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 2},
+    {"v22902_default_one_rank", false, NCCL_GIN_BARRIER_DEFAULT, 1, 1},
+    {"v22902_signal_efficient_eight_ranks", false, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 8},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    struct ncclGinBackendState backend{};
+    backend.barrierOptions = c.options;
+    int slots = -1;
+    ncclResult_t res = c.v23204 ? ncclDevCommGinSignalsPerBarrier_v23204(/*comm=*/nullptr, &backend, c.nRanks, &slots)
+                                : ncclDevCommGinSignalsPerBarrier_v22902(/*comm=*/nullptr, &backend, c.nRanks, &slots);
+    ASSERT_EQ(res, ncclSuccess);
+    EXPECT_EQ(slots, c.goldenSlots);
+  }
+}
