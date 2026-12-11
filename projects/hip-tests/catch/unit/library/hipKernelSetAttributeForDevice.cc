@@ -391,4 +391,39 @@ HIP_TEST_CASE(Unit_hipKernelSetAttributeForDevice_Negative_Parameters) {
   HIP_CHECK(hipLibraryUnload(library));
 }
 
+HIP_TEST_CASE(Unit_hipKernelSetAttributeForDevice_Negative_CooperativeOversizedCluster) {
+  HIP_CHECK(hipSetDevice(0));
+  int cooperative_launch = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&cooperative_launch, hipDeviceAttributeCooperativeLaunch, 0));
+  if (!cooperative_launch) {
+    HIP_SKIP_TEST("Cooperative launch is not supported on this device.");
+  }
+
+  hipLibrary_t library = nullptr;
+  hipKernel_t kernel = nullptr;
+  LoadLibraryKernel(&library, &kernel);
+
+  hipFunction_t function = nullptr;
+  HIP_CHECK(hipKernelGetFunction(&function, kernel));
+
+  float* output = nullptr;
+  HIP_CHECK(hipMalloc(&output, sizeof(float)));
+  void* args[] = {&output, &output, &output};
+
+  // A 65536 x 65536 x 1 cluster must be rejected instead of overflowing the cluster size.
+  HIP_CHECK(hipKernelSetAttributeForDevice(kernel, hipFuncAttributeRequiredClusterWidth, 65536, 0));
+  HIP_CHECK(
+      hipKernelSetAttributeForDevice(kernel, hipFuncAttributeRequiredClusterHeight, 65536, 0));
+  HIP_CHECK(hipKernelSetAttributeForDevice(kernel, hipFuncAttributeRequiredClusterDepth, 1, 0));
+  HIP_CHECK_ERROR(hipModuleLaunchCooperativeKernel(function, 1, 1, 1, 1, 1, 1, 0, nullptr, args),
+                  hipErrorInvalidClusterSize);
+
+  HIP_CHECK(hipKernelSetAttributeForDevice(kernel, hipFuncAttributeRequiredClusterWidth, 0, 0));
+  HIP_CHECK(hipKernelSetAttributeForDevice(kernel, hipFuncAttributeRequiredClusterHeight, 0, 0));
+  HIP_CHECK(hipKernelSetAttributeForDevice(kernel, hipFuncAttributeRequiredClusterDepth, 0, 0));
+  HIP_CHECK(hipFree(output));
+  (void)hipGetLastError();
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
 #endif

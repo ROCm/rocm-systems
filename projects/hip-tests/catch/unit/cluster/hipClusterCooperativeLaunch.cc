@@ -11,6 +11,7 @@
 #include <utils.hh>
 #include <hip/hip_cooperative_groups.h>
 
+#include <memory>
 #include <vector>
 
 #include "ClusterHelper.hpp"
@@ -23,9 +24,11 @@ constexpr unsigned int kBlocks = 4;
 constexpr unsigned int kThreads = 64;
 constexpr unsigned int kClusterX = 2;
 
-// Every block records the cluster shape it runs in.
+// Every block records the cluster shape it runs in, or {0, 0, 0} if the launch is not cooperative.
 __global__ void RecordClusterDims(dim3* out) {
-  if (threadIdx.x == 0) out[blockIdx.x] = cg::this_cluster().dim_blocks();
+  if (threadIdx.x == 0) {
+    out[blockIdx.x] = cg::this_grid().is_valid() ? cg::this_cluster().dim_blocks() : dim3(0, 0, 0);
+  }
 }
 
 std::vector<hipLaunchAttribute> CooperativeClusterAttrs(bool cooperative_first) {
@@ -45,6 +48,45 @@ bool CooperativeClusterSupported() {
   return CheckTargetSupport() && DeviceAttributesSupport(0, hipDeviceAttributeCooperativeLaunch);
 }
 
+hipError_t LaunchCooperativeCluster(bool driver_api, bool cooperative_first, hipStream_t stream,
+                                    dim3* d_out) {
+  std::vector<hipLaunchAttribute> attrs = CooperativeClusterAttrs(cooperative_first);
+  void* args[] = {&d_out};
+  if (!driver_api) {
+    hipLaunchConfig_t config{};
+    config.gridDim = dim3(kBlocks);
+    config.blockDim = dim3(kThreads);
+    config.stream = stream;
+    config.attrs = attrs.data();
+    config.numAttrs = static_cast<unsigned int>(attrs.size());
+    return hipLaunchKernelExC(&config, reinterpret_cast<const void*>(RecordClusterDims), args);
+  }
+  hipFunction_t func = nullptr;
+  HIP_CHECK(hipGetFuncBySymbol(&func, reinterpret_cast<const void*>(RecordClusterDims)));
+  HIP_LAUNCH_CONFIG config{};
+  config.gridDimX = kBlocks;
+  config.gridDimY = 1;
+  config.gridDimZ = 1;
+  config.blockDimX = kThreads;
+  config.blockDimY = 1;
+  config.blockDimZ = 1;
+  config.hStream = stream;
+  config.attrs = attrs.data();
+  config.numAttrs = static_cast<unsigned int>(attrs.size());
+  return hipDrvLaunchKernelEx(&config, func, args, nullptr);
+}
+
+void CheckClusterDims(const dim3* d_out) {
+  std::vector<dim3> out(kBlocks);
+  HIP_CHECK(hipMemcpy(out.data(), d_out, kBlocks * sizeof(dim3), hipMemcpyDeviceToHost));
+  for (unsigned int b = 0; b < kBlocks; ++b) {
+    INFO("block " << b);
+    REQUIRE(out[b].x == kClusterX);
+    REQUIRE(out[b].y == 1);
+    REQUIRE(out[b].z == 1);
+  }
+}
+
 }  // namespace
 
 /**
@@ -58,7 +100,8 @@ bool CooperativeClusterSupported() {
  * ------------------------
  *  - A kernel is launched with both hipLaunchAttributeCooperative and
  *    hipLaunchAttributeClusterDimension = {2, 1, 1}, in either attribute order, through
- *    hipLaunchKernelExC and hipDrvLaunchKernelEx. Every block must run in a 2x1x1 cluster.
+ *    hipLaunchKernelExC and hipDrvLaunchKernelEx. Every block must run cooperatively in a 2x1x1
+ *    cluster.
  *
  * Test source
  * ------------------------
@@ -76,44 +119,78 @@ HIP_TEST_CASE(Unit_hipClusterLaunch_Cooperative_ClusterDims) {
   LinearAllocGuard<dim3> out_guard(LinearAllocs::hipMalloc, kBlocks * sizeof(dim3));
   dim3* d_out = out_guard.ptr();
   HIP_CHECK(hipMemset(d_out, 0, kBlocks * sizeof(dim3)));
-  void* args[] = {&d_out};
 
   const bool cooperative_first = GENERATE(false, true);
   INFO("attribute order: " << (cooperative_first ? "cooperative first" : "cluster first"));
-  std::vector<hipLaunchAttribute> attrs = CooperativeClusterAttrs(cooperative_first);
 
   SECTION("hipLaunchKernelExC") {
-    hipLaunchConfig_t config{};
-    config.gridDim = dim3(kBlocks);
-    config.blockDim = dim3(kThreads);
-    config.attrs = attrs.data();
-    config.numAttrs = static_cast<unsigned int>(attrs.size());
-    HIP_CHECK(hipLaunchKernelExC(&config, reinterpret_cast<const void*>(RecordClusterDims), args));
+    HIP_CHECK(LaunchCooperativeCluster(false, cooperative_first, nullptr, d_out));
   }
   SECTION("hipDrvLaunchKernelEx") {
-    hipFunction_t func = nullptr;
-    HIP_CHECK(hipGetFuncBySymbol(&func, reinterpret_cast<const void*>(RecordClusterDims)));
-    HIP_LAUNCH_CONFIG config{};
-    config.gridDimX = kBlocks;
-    config.gridDimY = 1;
-    config.gridDimZ = 1;
-    config.blockDimX = kThreads;
-    config.blockDimY = 1;
-    config.blockDimZ = 1;
-    config.attrs = attrs.data();
-    config.numAttrs = static_cast<unsigned int>(attrs.size());
-    HIP_CHECK(hipDrvLaunchKernelEx(&config, func, args, nullptr));
+    HIP_CHECK(LaunchCooperativeCluster(true, cooperative_first, nullptr, d_out));
   }
   HIP_CHECK(hipDeviceSynchronize());
+  CheckClusterDims(d_out);
+}
 
-  std::vector<dim3> out(kBlocks);
-  HIP_CHECK(hipMemcpy(out.data(), d_out, kBlocks * sizeof(dim3), hipMemcpyDeviceToHost));
-  for (unsigned int b = 0; b < kBlocks; ++b) {
-    INFO("block " << b);
-    REQUIRE(out[b].x == kClusterX);
-    REQUIRE(out[b].y == 1);
-    REQUIRE(out[b].z == 1);
+/**
+ * Test Description
+ * ------------------------
+ *  - The launches of Unit_hipClusterLaunch_Cooperative_ClusterDims are captured into a graph.
+ *    The kernel node must carry the {2, 1, 1} cluster dimensions, and every block of the
+ *    replayed graph must run cooperatively in a 2x1x1 cluster.
+ *
+ * Test source
+ * ------------------------
+ *  - catch/unit/cluster/hipClusterCooperativeLaunch.cc
+ *
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.0
+ */
+HIP_TEST_CASE(Unit_hipClusterLaunch_Cooperative_StreamCapture) {
+  if (!CooperativeClusterSupported()) {
+    HIP_SKIP_TEST("Cooperative cluster launch is not supported on this device");
+    return;
   }
+  LinearAllocGuard<dim3> out_guard(LinearAllocs::hipMalloc, kBlocks * sizeof(dim3));
+  dim3* d_out = out_guard.ptr();
+  HIP_CHECK(hipMemset(d_out, 0, kBlocks * sizeof(dim3)));
+  StreamGuard stream_guard(Streams::withFlags, hipStreamNonBlocking);
+  hipStream_t stream = stream_guard.stream();
+
+  const bool cooperative_first = GENERATE(false, true);
+  INFO("attribute order: " << (cooperative_first ? "cooperative first" : "cluster first"));
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  SECTION("hipLaunchKernelExC") {
+    HIP_CHECK(LaunchCooperativeCluster(false, cooperative_first, stream, d_out));
+  }
+  SECTION("hipDrvLaunchKernelEx") {
+    HIP_CHECK(LaunchCooperativeCluster(true, cooperative_first, stream, d_out));
+  }
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  std::unique_ptr<ihipGraph, decltype(&hipGraphDestroy)> graph_guard(graph, hipGraphDestroy);
+
+  size_t num_nodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 1);
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphGetNodes(graph, &node, &num_nodes));
+  hipKernelNodeAttrValue value{};
+  HIP_CHECK(hipGraphKernelNodeGetAttribute(node, hipLaunchAttributeClusterDimension, &value));
+  REQUIRE(value.clusterDim.x == kClusterX);
+  REQUIRE(value.clusterDim.y == 1);
+  REQUIRE(value.clusterDim.z == 1);
+
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  std::unique_ptr<hipGraphExec, decltype(&hipGraphExecDestroy)> exec_guard(exec,
+                                                                           hipGraphExecDestroy);
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  CheckClusterDims(d_out);
 }
 
 /**
