@@ -59,7 +59,8 @@ std::string mock_hsaco_path() {
   hipDeviceProp_t props;
   CHECK_HIP(hipGetDeviceProperties(&props, device));
   std::string arch(props.gcnArchName);
-  arch.resize(arch.find(':'));
+  const size_t colon = arch.find(':');
+  if (colon != std::string::npos) arch.resize(colon);
   const std::string name = "constmem_mock_kernel_" + arch + ".hsaco";
 
   char exe[4096];
