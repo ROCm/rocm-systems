@@ -37,7 +37,9 @@ def run_roofline_benchmark(
 
 def bench_class(gpu_arch: str) -> type:
     """Return the benchmark class of gpu_arch, e.g. Bench_gfx942 for "gfx942"."""
-    family = mi_gpu_specs.get_roofline_family(gpu_arch)
+    # Packages usually omit the last two arch characters (gfx942 -> gfx9).
+    # gfx12 keeps the first six (gfx1201 -> gfx120, gfx1250 -> gfx125).
+    family = gpu_arch[:6] if gpu_arch.startswith("gfx12") else gpu_arch[:-2]
     module = importlib.import_module(
         f"roofline.benchmark.{family}.benchmark_{gpu_arch}"
     )

@@ -1,24 +1,16 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-# -----------------------------------------------------------------------------
-# benchmark_base_gfx12.py
-#
-# Benchmarking base class for all gfx12-based products.
-#
-# -----------------------------------------------------------------------------
+"""WMMA benchmark kernels and setup for gfx1250."""
 
-from .. import benchmark_base
+from .. import benchmark_gfx12_base
 
 
-# =============================================================================
-# Bench_gfx12 Class (ABSTRACT)
-# =============================================================================
-class Bench_gfx12(benchmark_base.Bench_base):
-    def __init__(self, device_id: int, cache_sizes: dict) -> None:
-        super().__init__(device_id, cache_sizes)
+class Bench_gfx125(benchmark_gfx12_base.Bench_gfx12):
+    """Configure the WMMA benchmarks for gfx1250."""
 
-        self.WAVEFRONT_SIZE = 32
+    def __init__(self, device_id: int, cache_sizes: dict, gpu_arch: str) -> None:
+        super().__init__(device_id, cache_sizes, gpu_arch)
 
         # gfx1250: 384KB shared LDS/GL0, with max. LDS being 320KB
         # Confirm if the default is 128KB, and if the amd-smi tools can read
@@ -37,71 +29,25 @@ class Bench_gfx12(benchmark_base.Bench_base):
             "I8": "wmma_i8",
         }
 
-        self.tests = {
-            "HBM": super().device_memory_bw_benchmark,
-            "MALL": super().mall_bw_bench,
-            "L2": super().l2_bw_bench,
-            "L1": super().l1_bw_bench,
-            "L0": super().l0_bw_bench,
-            "LDS": super().lds_bw_benchmark,
-            "F16": super().fp16_benchmark,
-            "F32": super().fp32_benchmark,
-            "F64": super().fp64_benchmark,
-            "I8": super().int8_benchmark,
-            "I32": super().int32_benchmark,
-            "I64": super().int64_benchmark,
-            "WMMA-F4": super().matrix_f4_bench,
-            "WMMA-F6": super().matrix_f6_bench,
-            "WMMA-F6F4": super().matrix_f6f4_bench,
-            "WMMA-MXF8": super().matrix_mxf8_bench,
-            "WMMA-F8": super().matrix_f8_bench,
-            "WMMA-F16": super().matrix_f16_bench,
-            "WMMA-BF16": super().matrix_bf16_bench,
-            "WMMA-F32": super().matrix_f32_bench,
-            "WMMA-F64": super().matrix_f64_bench,
-            "WMMA-I8": super().matrix_i8_bench,
+        self.apply_roofline_spec(gpu_arch)
+
+        self.matrix_ops = {
+            "F4": 65536,
+            "F6": 65536,
+            "F6F4": 65536,  # Mixed precision F6 x F4
+            "MXF8": 65536,  # microscaling FP8 format
+            "F8": 32768,
+            "F16": 16384,
+            "F32": 2048,
+            "F64": 0,  # Unsupported
+            "BF16": 16384,
+            "I8": 32768,
         }
 
-    # -----------------------------------------------------------------------------
-    # Benchmarking kernel source
-    # -----------------------------------------------------------------------------
     def set_kernel_source(self) -> None:
-        # Fill in the generic source kernels contained in the super
         super().set_kernel_source()
 
-        # HBM Bandwidth benchmark
-        # ----------------------------------------
-        self.device_memory_bw_src = """
-        extern "C" __global__ void HBM_bw(__uint128_t *src, long numSteps)
-        {
-            unsigned long offset = (unsigned long)blockIdx.x * blockDim.x
-                                   + threadIdx.x;
-            const unsigned long stride = (unsigned long)gridDim.x * blockDim.x;
-            __uint128_t v = 0;
-
-            #pragma unroll 1
-            for (long step = 0; step < numSteps; step++)
-            {
-                #pragma unroll
-                for (int i = 0; i < 16; i++)
-                {
-                    v |= __builtin_nontemporal_load(&src[offset]);
-                    offset += stride;
-                }
-            }
-            if (v == 0) src[0] = v;
-        }
-        """
-
-        # Cache bandwidth and FLOPs benchmarking
-        # ----------------------------------------
-        # Completed in the Bench_base class set_kernel_source()
-
-        # Matrix operations
-        # ----------------------------------------
         # Kernels need arch-specific definitions or are unsupported by the hardware
-
-        # self.matrix_f64_src = """"""
 
         self.matrix_f32_src = (
             self.vector_types_src
