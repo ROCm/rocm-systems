@@ -732,10 +732,25 @@ elseif (HAVE_KERNARG_PRELOAD AND DISABLE_KERNARG_PRELOAD)
   message(STATUS "Kernarg preloading to SGPR disabled by DISABLE_KERNARG_PRELOAD=ON")
 endif()
 
-# --offload-jobs= replaces the removed downstream -parallel-jobs= alias.
-check_cxx_compiler_flag("--offload-jobs=12" HAVE_PARALLEL_JOBS)
-if (HAVE_PARALLEL_JOBS)
-  message(STATUS "Parallel jobs enabled")
+# Parallel device compilation and linking. ROCm up to 7.2 consumes -parallel-jobs=; compilers
+# with the new offload driver consume --offload-jobs= and keep -parallel-jobs= only as a
+# placeholder (ROCm/llvm-project#3764, #4984); 7.2 defines --offload-jobs= too, but its default
+# driver does not use it. So use -parallel-jobs= where the driver consumes it (does not report
+# it as unused) and --offload-jobs= where it is only known. Each spelling has its own cache
+# variable, so a HAVE_PARALLEL_JOBS cached by an earlier configure is never read.
+set(CMAKE_REQUIRED_FLAGS "-parallel-jobs=12")
+check_cxx_source_compiles("int main() { return 0; }" RCCL_HAVE_PARALLEL_JOBS_FLAG
+                          FAIL_REGEX "argument unused during compilation: '-parallel-jobs")
+unset(CMAKE_REQUIRED_FLAGS)
+check_cxx_compiler_flag("--offload-jobs=12 -Wno-unused-command-line-argument"
+                        RCCL_HAVE_OFFLOAD_JOBS_FLAG)
+if (RCCL_HAVE_PARALLEL_JOBS_FLAG)
+  set(RCCL_PARALLEL_JOBS_OPT -parallel-jobs=)
+elseif (RCCL_HAVE_OFFLOAD_JOBS_FLAG)
+  set(RCCL_PARALLEL_JOBS_OPT --offload-jobs=)
+endif()
+if (RCCL_PARALLEL_JOBS_OPT)
+  message(STATUS "Parallel jobs enabled (${RCCL_PARALLEL_JOBS_OPT}N)")
 endif()
 
 ## Disable WARP_SPEED if the build environment is invalid
