@@ -196,6 +196,20 @@ class BaseRocR {
     return num_iteration_;
   }
 
+  void set_duration_seconds(uint32_t sec) {
+    duration_seconds_ = sec;
+  }
+  uint32_t duration_seconds(void) const {
+    return duration_seconds_;
+  }
+
+  void set_seed(uint64_t s) {
+    seed_ = s;
+  }
+  uint64_t seed(void) const {
+    return seed_;
+  }
+
   hsa_amd_memory_pool_t& device_pool(void) {
     return device_pool_;
   }
@@ -295,6 +309,8 @@ class BaseRocR {
 
  private:
   uint64_t num_iteration_;   ///< Number of times to execute test
+  uint32_t duration_seconds_;   ///< Soak duration in seconds (0 = use iterations)
+  uint64_t seed_;   ///< Random seed for soak tests (0 = time-based)
 
   hsa_queue_t* main_queue_;   ///< AQL queue used for packets
 

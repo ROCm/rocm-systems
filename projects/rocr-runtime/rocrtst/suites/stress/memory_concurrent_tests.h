@@ -46,9 +46,13 @@
 #define ROCRTST_SUITES_STRESS_MEMORY_CONCURRENT_TESTS_H_
 
 
+#include <chrono>
+
 #include "common/base_rocr.h"
 #include "hsa/hsa.h"
 #include "suites/test_common/test_base.h"
+
+typedef std::chrono::steady_clock::time_point soak_deadline_t;
 
 
 class MemoryConcurrentTest : public TestBase {
@@ -90,11 +94,14 @@ class MemoryConcurrentTest : public TestBase {
 
  private:
   void MemoryConcurrentAllocate(hsa_agent_t agent,
-                             hsa_amd_memory_pool_t pool);
+                             hsa_amd_memory_pool_t pool,
+                             soak_deadline_t deadline);
   void MemoryConcurrentFree(hsa_agent_t agent,
-                             hsa_amd_memory_pool_t pool);
+                             hsa_amd_memory_pool_t pool,
+                             soak_deadline_t deadline);
   void MemoryConcurrentPoolGetInfo(hsa_agent_t agent,
-                             hsa_amd_memory_pool_t pool);
+                             hsa_amd_memory_pool_t pool,
+                             soak_deadline_t deadline);
 
   // @Brief: Indicate if launch concurrent allocate test
   bool launch_Concurrent_Allocate_;
