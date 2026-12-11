@@ -2657,4 +2657,125 @@ TEST_F(GinDeviceTest, WorldBarrierPutFence_NoAutoFlushUsesDenseGinBarrier) {
   EXPECT_EQ(res.selfSignal, 0u) << "the self signal must be the dense barrier's (0)";
 }
 
+// ---------------------------------------------------------------------------
+// GinBarrierSlots_*: a barrier session strides its pool by ncclGinBarrierSlots(), so barrier k of a 1-rank rail team
+//   sits 2 signals past barrier k - 1 (the 2-slot floor the host reserves), and a wider team keeps one slot per rank.
+// ---------------------------------------------------------------------------
+
+#if !NCCL_GIN_ROCSHMEM_GDA_ENABLE && !NCCL_GIN_ANVIL_SDMA_ENABLE
+template <typename TeamTag>
+__global__ void kernelGinBarrierSlotsSync(ncclDevComm comm, uint32_t barrierIndex, uint64_t timeoutCycles,
+                                          ncclResult_t* ret) {
+  ncclGin gin{comm, /*contextIndex=*/0};
+  ncclGinBarrierSession<ncclCoopCta> bar(ncclCoopCta(), gin, TeamTag{}, barrierIndex);
+  *ret = bar.sync(ncclCoopCta(), cuda::memory_order_relaxed, ncclGinFenceLevel::Put, timeoutCycles);
+}
+#endif
+
+struct GinBarrierSlotsResult {
+  ncclResult_t ret;
+  std::vector<uint32_t> pis;        // GFDs posted to each world rank's proxy queue
+  std::vector<uint32_t> signalIds;  // signal id of the first GFD in each world rank's queue
+};
+
+// Barrier `barrierIndex` of a Put-fenced session on world rank `rank`; every signal has arrived, so the waits pass.
+template <typename TeamTag>
+static bool runGinBarrierSlots(int nRanks, int lsaSize, int rank, uint32_t barrierIndex, GinBarrierSlotsResult* res) {
+#if NCCL_GIN_ROCSHMEM_GDA_ENABLE || NCCL_GIN_ANVIL_SDMA_ENABLE
+  return false;
+#else
+  constexpr uint32_t kQueueSize = 16;
+  constexpr uint32_t kSignal0 = 1;
+  constexpr int kNSignals = 32;
+  DeviceBuffer<ncclGinProxyGfd_t> d_queues(nRanks * kQueueSize);
+  DeviceBuffer<uint32_t> d_pis(kPisPerRank * nRanks), d_cis(nRanks);
+  DeviceBuffer<uint32_t> d_issuedGets(nRanks), d_visibleGets(nRanks);
+  DeviceBuffer<uint64_t> d_signals(kNSignals), d_signalOffsets(kNSignals), d_shadows(kNSignals);
+  DeviceBuffer<ncclGinProxyGpuCtx_t> d_proxyCtx(1);
+  DeviceBuffer<ncclResult_t> d_ret(1);
+  d_queues.zero();
+  d_pis.zero();
+  d_cis.zero();
+  d_issuedGets.zero();
+  d_visibleGets.zero();
+  d_signalOffsets.zero();
+  d_shadows.zero();
+  d_signals.copyFrom(std::vector<uint64_t>(kNSignals, 1u));
+  d_ret.upload(ncclInProgress);
+
+  ncclGinProxyGpuCtx_t proxyCtx{};
+  proxyCtx.nranks = nRanks;
+  proxyCtx.queueSize = kQueueSize;
+  proxyCtx.queues = d_queues.ptr;
+  proxyCtx.pis = d_pis.ptr;
+  proxyCtx.cis = d_cis.ptr;
+  proxyCtx.signals = d_signals.ptr;
+  proxyCtx.signalOffsets = d_signalOffsets.ptr;
+  proxyCtx.lastIssuedGet = d_issuedGets.ptr;
+  proxyCtx.lastVisibleGet = d_visibleGets.ptr;
+  d_proxyCtx.upload(proxyCtx);
+
+  ncclDevComm comm{};
+  comm.nRanks = nRanks;
+  comm.rank = rank;
+  comm.lsaSize = lsaSize;
+  comm.lsaRank = rank % lsaSize;
+  comm.nRanks_rcp32 = nccl::utility::idivRcp32(nRanks);
+  comm.lsaSize_rcp32 = nccl::utility::idivRcp32(lsaSize);
+  comm.railGinBarrier.signal0 = kSignal0;
+  comm.worldGinBarrier.signal0 = kSignal0;
+  comm.ginConnectionCount = 1;
+  comm.ginNetDeviceTypes[0] = NCCL_NET_DEVICE_GIN_PROXY;
+  comm.ginHandles[0] = d_proxyCtx.ptr;
+  comm.ginSignalCount = kNSignals;
+  comm.ginSignalShadows = d_shadows.ptr;
+  comm.ginContextCount = 1;
+  comm.ginConnectionStride = comm.ginContextStride = 1;
+
+  kernelGinBarrierSlotsSync<TeamTag><<<1, 1>>>(comm, barrierIndex, kProxyShortTimeoutCycles, d_ret.ptr);
+  EXPECT_EQ(hipGetLastError(), hipSuccess);
+  EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+  res->ret = d_ret.download();
+  res->pis = pisSection(d_pis.copyTo(), nRanks, ncclGinProxyGpuPeerQueuePi);
+  const std::vector<ncclGinProxyGfd_t> queues = d_queues.copyTo();
+  res->signalIds.clear();
+  for (int r = 0; r < nRanks; r++) {
+    res->signalIds.push_back(
+      static_cast<uint32_t>(queues[r * kQueueSize].qword[ncclGinProxyGfdCompletion].completion.signalId));
+  }
+  return true;
+#endif
+}
+
+TEST_F(GinDeviceTest, GinBarrierSlots_OneRankRailTeam_StridesByTwo) {
+  constexpr int kNRanks = 4;
+  constexpr int kRank = 2;
+  for (uint32_t barrierIndex : {0u, 1u, 3u}) {
+    SCOPED_TRACE(barrierIndex);
+    GinBarrierSlotsResult res{};
+    if (!runGinBarrierSlots<ncclTeamTagRail>(kNRanks, /*lsaSize=*/kNRanks, kRank, barrierIndex, &res)) {
+      GTEST_SKIP() << kRocshmemGinSkip;
+    }
+    EXPECT_EQ(res.ret, ncclSuccess);
+    EXPECT_EQ(res.pis, (std::vector<uint32_t>{0u, 0u, 1u, 0u})) << "a 1-rank rail team signals only itself";
+    EXPECT_EQ(res.signalIds[kRank], 1u + 2u * barrierIndex);
+  }
+}
+
+TEST_F(GinDeviceTest, GinBarrierSlots_ThreeRankWorldTeam_StridesByTeamSize) {
+  constexpr int kNRanks = 3;
+  constexpr int kRank = 1;
+  for (uint32_t barrierIndex : {0u, 2u}) {
+    SCOPED_TRACE(barrierIndex);
+    GinBarrierSlotsResult res{};
+    if (!runGinBarrierSlots<ncclTeamTagWorld>(kNRanks, /*lsaSize=*/1, kRank, barrierIndex, &res)) {
+      GTEST_SKIP() << kRocshmemGinSkip;
+    }
+    EXPECT_EQ(res.ret, ncclSuccess);
+    EXPECT_EQ(res.pis, (std::vector<uint32_t>(kNRanks, 1u))) << "a Put-fenced barrier signals every team rank";
+    const uint32_t ownSlot = 1u + 3u * barrierIndex + kRank;
+    EXPECT_EQ(res.signalIds, (std::vector<uint32_t>(kNRanks, ownSlot)));
+  }
+}
+
 } // namespace RcclUnitTesting
