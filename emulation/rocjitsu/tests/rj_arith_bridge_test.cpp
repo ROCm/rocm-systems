@@ -13492,6 +13492,66 @@ TEST(ArithBridgeTest, Gfx1250F16ToBf8InputFlushFollowsMode6) {
   }
 }
 
+// No MI455X capture sets CLAMP on FP8/BF8 narrowing, so both bit-exact modes refuse it before
+// writing D. Loose and best-effort keep the inherited result (FP8 E5M3; BF8 ignores CLAMP), and
+// strict without CLAMP still returns the captured rows (corpus_8192, gpu0_valu).
+TEST(ArithBridgeTest, Gfx1250Fp8NarrowClampRefusedInBitExactModes) {
+  struct Row {
+    uint16_t op;
+    bool bf8, ovfl;
+    uint32_t a, b, old, hw;
+  };
+  const Row rows[] = {
+      {cdna5::kVCvtPkFp8F32Vop3, false, false, 0x7f800000U, 0xff800000U, 0, 0x0000ff7fU},
+      {cdna5::kVCvtPkBf8F32Vop3, true, false, 0x7f800000U, 0xff800000U, 0, 0x0000fc7cU},
+      {cdna5::kVCvtSrFp8F32Vop3, false, true, 0x7f800000U, 0, 0x3f800000U, 0x3f80007eU},
+      {cdna5::kVCvtSrBf8F32Vop3, true, true, 0x7f800000U, 0, 0x3f800000U, 0x3f80007bU},
+      {cdna5::kVCvtPkFp8F16Vop3, false, false, 0x00007c01U, 0, 0, 0x000000ffU},
+      {cdna5::kVCvtPkBf8F16Vop3, true, false, 0x0000fc05U, 0, 0, 0x000000feU},
+      {cdna5::kVCvtSrFp8F16Vop3, false, false, 0x00007e01U, 0x00007c02U, 0, 0x000000ffU},
+      {cdna5::kVCvtSrBf8F16Vop3, true, false, 0x00007c01U, 0x00003c00U, 0, 0x000000feU},
+  };
+  for (const Row &row : rows) {
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+          ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      const bool strict = semantics == ArithmeticSemantics::BitExactStrict ||
+                          semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+      uint32_t clamp_clear = 0;
+      for (uint8_t clamp : {0, 1}) {
+        SCOPED_TRACE(::testing::Message() << "op=" << row.op << " semantics=" << int(semantics)
+                                          << " clamp=" << int(clamp));
+        BridgeFixture f(rocjitsu::IsaFamily::Cdna5, 32, {semantics});
+        f.wave->set_exec(1);
+        f.wave->set_mode_raw(0xf0 | (row.ovfl ? Wavefront::FP16_OVFL_BIT : 0));
+        f.cu->write_vgpr(f.base(), 0, row.a);
+        f.cu->write_vgpr(f.base() + 1, 0, row.b);
+        f.cu->write_vgpr(f.base() + 2, 0, row.old);
+        auto words =
+            cdna5::build_vop3(row.op, {.vdst = 2, .clamp = clamp, .src0 = 256, .src1 = 257});
+        auto instruction = f.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        const bool refused = clamp && strict;
+        f.recorder->writes.clear();
+        EXPECT_EQ(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded(),
+                  !refused);
+        const uint32_t result = f.cu->read_vgpr(f.base() + 2, 0);
+        if (refused) {
+          EXPECT_TRUE(f.recorder->writes.empty());
+          EXPECT_EQ(result, row.old);
+        } else if (!clamp) {
+          clamp_clear = result;
+          if (strict) {
+            EXPECT_EQ(result, row.hw);
+          }
+        } else if (row.bf8) {
+          EXPECT_EQ(result, clamp_clear);
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, DoubleReciprocalFlushesSubnormalInput) {
   for (bool rdna3 : {false, true}) {
     BridgeFixture fixture(rdna3);
