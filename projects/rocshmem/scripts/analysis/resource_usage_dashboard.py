@@ -204,6 +204,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   </header>
   {notes}
   {comparison_section}
+  {call_tree_section}
   <section class="commit-section">
     {commit_toggle}
     <div id="commitStats"></div>
@@ -403,6 +404,7 @@ if (DIFF_ROWS.length) {{
   renderDiffTable();
 }}
 </script>
+{call_tree_script}
 </body>
 </html>
 """
@@ -444,6 +446,459 @@ def render_commit_toggle(baseline_commit, branch_commit):
     )
 
 
+# --- Call tree section (resource_call_tree.py json) --------------------------
+# Kept out of PAGE_TEMPLATE so the JS doesn't need doubled braces; only
+# __CT_DATA__ is substituted.
+
+CALL_TREE_SECTION_HTML = """
+  <section class="call-tree-section">
+    <h2>Call tree &mdash; probe kernels linked against the device bitcode</h2>
+    <p class="legend">These are the kernels in <code>probes/device_api_probe.hip</code> (one per device
+    API), LTO-linked against each commit's <code>librocshmem_device_&lt;arch&gt;.bc</code>, i.e. the
+    footprint an application calling that API inherits. They are a different build than the library
+    kernels above. <strong>Alloc</strong> = arch VGPRs rounded up to 4 + AGPRs, the register-file
+    footprint that limits occupancy, so a kernel can trade AGPRs for VGPRs and still shrink. Click a
+    row to see its call tree and why it needs a dynamic stack.</p>
+    <div id="ctStats"></div>
+    <div class="controls">
+      <input type="text" id="ctSearchBox" placeholder="Filter by kernel name...">
+      <label><input type="checkbox" id="ctChangedOnly"> changed only</label>
+      <span class="diff-summary" id="ctSummary"></span>
+    </div>
+    <div class="scroll-box">
+      <table id="ctTable"><thead><tr></tr></thead><tbody></tbody></table>
+    </div>
+    <div id="ctDetail" class="ct-detail"></div>
+    <h2 style="margin-top:20px">What keeps <code>norecurse</code> from being inferred (all kernels)</h2>
+    <p class="legend">Callees that make LLVM assume recursion, and with it a dynamic stack, counted per
+    call edge into a dynamic-stack kernel's call graph.</p>
+    <div id="ctBlame" class="ct-cols"></div>
+  </section>
+"""
+
+CALL_TREE_CSS = """
+<style>
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  #ctTable tbody tr { cursor: pointer; }
+  #ctTable tbody tr.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #ctTable td.peak { color: var(--ink-secondary); max-width: 520px; overflow: hidden;
+                     text-overflow: ellipsis; white-space: nowrap; }
+  .ct-detail:empty { display: none; }
+  .ct-detail { margin-top: 16px; }
+  .ct-detail-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .ct-detail-head h3 { font-size: 14px; word-break: break-all; }
+  .ct-detail-head button, .ct-detail-head input[type=number] {
+    font: inherit; padding: 4px 10px; border-radius: 4px; border: 1px solid var(--gridline);
+    background: var(--surface-panel); color: var(--ink-primary); cursor: pointer; }
+  .ct-detail-head input[type=number] { width: 70px; cursor: text; }
+  .ct-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: 16px; }
+  .ct-col { background: var(--surface-panel); border-radius: 6px; padding: 12px 14px; min-width: 0; }
+  .ct-col h4 { font-size: 13px; margin-bottom: 4px; }
+  .ct-col .totals { color: var(--ink-secondary); font-size: 12.5px; margin-bottom: 6px; }
+  .ct-col .path { font-size: 12px; color: var(--ink-secondary); margin-bottom: 10px; word-break: break-word; }
+  .ct-tree { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+             overflow-x: auto; max-height: 640px; overflow-y: auto; }
+  .ct-tree details > summary { list-style: none; cursor: pointer; }
+  .ct-tree details > summary::-webkit-details-marker { display: none; }
+  .ct-node { display: flex; gap: 10px; white-space: nowrap; padding: 1px 0; align-items: baseline; }
+  .ct-node:hover { background: var(--surface-1); }
+  .ct-node .tw { width: 12px; color: var(--ink-muted); flex: none; }
+  .ct-node .num { flex: none; text-align: right; color: var(--ink-secondary); }
+  .ct-node .num b { color: var(--ink-primary); font-weight: 600; }
+  .ct-node .nm { overflow: hidden; text-overflow: ellipsis; }
+  .ct-node.peak .nm { color: var(--accent); font-weight: 600; }
+  .ct-kids { margin-left: 16px; border-left: 1px dotted var(--gridline); padding-left: 4px; }
+  .badge { display: inline-block; font-size: 10.5px; font-family: system-ui, sans-serif; font-weight: 600;
+           padding: 0 5px; border-radius: 3px; margin-left: 4px; color: #fff; background: #6b6a65; }
+  .badge.REC, .badge.INDIRECT, .badge.ALLOCA { background: __COLOR_BAD__; }
+  .badge.new { background: #2a78d6; }
+  .badge.gone { background: #898781; }
+  .ct-dyn { font-size: 12.5px; margin-top: 12px; }
+  .ct-dyn ul { margin: 4px 0 4px 18px; }
+  .ct-dyn li { margin: 2px 0; word-break: break-word; }
+  .why { color: var(--ink-secondary); }
+  .ct-blame table td:first-child { text-align: right; width: 50px; }
+  .ct-blame td { word-break: break-word; }
+</style>
+"""
+
+CALL_TREE_JS = r"""
+<script>
+(function () {
+const CT = __CT_DATA__;
+const GOOD = "__COLOR_GOOD__", BAD = "__COLOR_BAD__", NEUTRAL = "#3a3f44";
+const SIDES = ["baseline", "branch"].filter(s => CT[s]);
+const TWO = SIDES.length === 2;
+const MAX_DEPTH = 16;
+const METRICS = [
+  {key: "alloc", label: "Alloc VGPR"}, {key: "vgpr", label: "VGPR"}, {key: "agpr", label: "AGPR"},
+  {key: "sgpr", label: "SGPR"}, {key: "scratch", label: "Scratch [B]"}, {key: "dyn", label: "Dyn. stack"},
+];
+
+const KMAP = new Map();   // mangled kernel -> {baseline?: row, branch?: row}
+const DYN = {};           // side -> mangled kernel -> dynstack entry
+for (const s of SIDES) {
+  for (const k of CT[s].kernels) {
+    if (!KMAP.has(k.m)) KMAP.set(k.m, {});
+    KMAP.get(k.m)[s] = k;
+  }
+  DYN[s] = new Map(CT[s].dynstack.map(e => [e.kernel, e]));
+}
+const dname = (s, m) => (CT[s].funcs[m] || {}).d || m;
+const kname = m => { const e = KMAP.get(m); return dname(e.branch ? "branch" : "baseline", m); };
+const peakOf = (s, k) => k.peak_path.length > 1 ? dname(s, k.peak_path[k.peak_path.length - 1]) : "(kernel body)";
+const shortName = (n, w) => n.length <= w ? n : n.slice(0, w - 1) + "…";
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// ---- stats -----------------------------------------------------------------
+function statCards() {
+  const per = s => {
+    const ks = CT[s].kernels;
+    return {dyn: CT[s].n_dyn, alloc: Math.max(0, ...ks.map(k => k.alloc)),
+            scratch: Math.max(0, ...ks.map(k => k.scratch)), n: ks.length};
+  };
+  const v = Object.fromEntries(SIDES.map(s => [s, per(s)]));
+  const fmt = key => TWO ? `${v.baseline[key]} → ${v.branch[key]}` : `${v.baseline[key]}`;
+  const cards = [["Probe kernels", fmt("n")], ["Kernels with dynamic stack", fmt("dyn")],
+                 ["Max Alloc VGPR", fmt("alloc")], ["Max scratch [B/lane]", fmt("scratch")]];
+  if (TWO) {
+    let up = 0, down = 0;
+    for (const e of KMAP.values()) {
+      if (!e.baseline || !e.branch) continue;
+      const d = e.branch.alloc - e.baseline.alloc;
+      if (d > 0) up++; else if (d < 0) down++;
+    }
+    cards.push(["Alloc VGPR improved / regressed", `${down} / ${up}`]);
+  }
+  const grid = el("div", "stat-grid");
+  for (const [label, value] of cards) {
+    const c = el("div", "stat-card");
+    c.append(el("div", "stat-value", value), el("div", "stat-label", label));
+    grid.append(c);
+  }
+  document.getElementById("ctStats").append(grid);
+}
+
+// ---- kernel table ----------------------------------------------------------
+const ROWS = [...KMAP.entries()].map(([m, e]) => ({
+  m, name: kname(m), b: e.baseline, n: e.branch,
+  status: !TWO ? "single" : e.baseline && e.branch ? "common" : e.branch ? "added" : "removed",
+}));
+const delta = (r, key) => (r.b && r.n) ? r.n[key] - r.b[key] : 0;
+const COLS = [{key: "name", label: "Kernel"}, ...METRICS, {key: "peak", label: "VGPR peak set by"}];
+let sort = {key: "alloc", desc: true};
+let selected = null;
+
+function sortValue(r, key) {
+  if (key === "name") return r.name;
+  if (key === "peak") return r.n ? peakOf("branch", r.n) : peakOf("baseline", r.b);
+  if (TWO) return Math.abs(delta(r, key));   // size of change, like the table above
+  return r.b[key];
+}
+
+function buildHeader() {
+  const tr = document.querySelector("#ctTable thead tr");
+  COLS.forEach(c => {
+    const th = el("th", "", c.label);
+    th.title = TWO && METRICS.includes(c) ? "Sort by size of change (sign ignored)" : "Click to sort";
+    th.addEventListener("click", () => {
+      if (sort.key === c.key) sort.desc = !sort.desc;
+      else sort = {key: c.key, desc: c.key !== "name" && c.key !== "peak"};
+      renderTable();
+    });
+    tr.append(th);
+  });
+}
+
+function renderTable() {
+  const filter = document.getElementById("ctSearchBox").value.toLowerCase();
+  const changedOnly = document.getElementById("ctChangedOnly").checked;
+  const rows = ROWS.filter(r => r.name.toLowerCase().includes(filter) &&
+    (!changedOnly || r.status !== "common" || METRICS.some(mt => delta(r, mt.key) !== 0)));
+  rows.sort((a, b) => {
+    const av = sortValue(a, sort.key), bv = sortValue(b, sort.key);
+    if (av < bv) return sort.desc ? 1 : -1;
+    if (av > bv) return sort.desc ? -1 : 1;
+    return a.name < b.name ? -1 : 1;
+  });
+  document.getElementById("ctSummary").textContent = `${rows.length} of ${ROWS.length} kernels`;
+  const tbody = document.querySelector("#ctTable tbody");
+  tbody.textContent = "";
+  for (const r of rows) {
+    const tr = el("tr");
+    if (r.m === selected) tr.classList.add("selected");
+    const nm = el("td", "", r.name + (r.status === "added" ? "  [added]" : r.status === "removed" ? "  [removed]" : ""));
+    tr.append(nm);
+    for (const mt of METRICS) {
+      const td = el("td");
+      const fmt = v => mt.key === "dyn" ? (v ? "yes" : "no") : String(v);
+      if (r.b && r.n) {
+        const d = delta(r, mt.key);
+        td.textContent = mt.key === "dyn" ? (d ? `${fmt(r.b.dyn)} → ${fmt(r.n.dyn)}` : fmt(r.n.dyn))
+                                         : `${r.n[mt.key]} (${d > 0 ? "+" : ""}${d})`;
+        td.title = `${fmt(r.b[mt.key])} → ${fmt(r.n[mt.key])}`;
+        if (TWO) {
+          td.style.backgroundColor = d === 0 ? NEUTRAL : d > 0 ? BAD : GOOD;
+          td.style.color = "#fff"; td.style.fontWeight = "600";
+        }
+      } else {
+        td.textContent = fmt((r.n || r.b)[mt.key]);
+      }
+      tr.append(td);
+    }
+    const pa = r.b && peakOf("baseline", r.b), pn = r.n && peakOf("branch", r.n);
+    const peak = TWO && pa && pn && pa !== pn ? `${pa}  →  ${pn}` : (pn || pa);
+    const ptd = el("td", "peak", peak); ptd.title = peak;
+    tr.append(ptd);
+    tr.addEventListener("click", () => { selected = r.m; renderTable(); renderDetail(); });
+    tbody.append(tr);
+  }
+  document.querySelectorAll("#ctTable thead th").forEach((th, i) => {
+    const on = COLS[i].key === sort.key;
+    th.classList.toggle("sorted", on);
+    th.classList.toggle("asc", on && !sort.desc);
+  });
+}
+
+// ---- call tree ---------------------------------------------------------------
+function reachable(s, root) {
+  const seen = new Set(), stack = [root];
+  while (stack.length) {
+    const f = stack.pop();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    for (const c of (CT[s].funcs[f] || {c: []}).c) stack.push(c);
+  }
+  return seen;
+}
+
+function nodeRow(s, fn, ctx, cyc, hasKids) {
+  const f = CT[s].funcs[fn] || {d: fn, own: [0, 0, 0, 0], tot: [0, 0, 0, 0], fl: [], tfl: [], c: []};
+  const row = el("div", "ct-node" + (ctx.peak.has(fn) ? " peak" : ""));
+  row.append(el("span", "tw", hasKids ? "▸" : ""));
+  const num = (own, tot, w, unit, tip) => {
+    const sp = el("span", "num");
+    sp.style.width = w;
+    sp.title = tip;
+    sp.append(el("b", "", String(own)), document.createTextNode(`/${tot}${unit}`));
+    return sp;
+  };
+  row.append(num(f.own[0], f.tot[0], "8.5ch", "v", "VGPR own/total"));
+  row.append(el("span", "num", f.own[1] ? `+${f.own[1]}a` : ""));
+  row.lastChild.style.width = "5ch";
+  row.append(num(f.own[2], f.tot[2], "8.5ch", "s", "SGPR own/total"));
+  row.append(num(f.own[3], f.tot[3], "10ch", "B", "scratch own/total [bytes/lane]"));
+  const nm = el("span", "nm", f.d);
+  nm.title = f.d + "\n" + fn;
+  for (const fl of f.fl) nm.append(el("span", "badge " + fl, fl));
+  if (ctx.other && !ctx.other.has(fn)) {
+    const b = el("span", "badge " + (s === "branch" ? "new" : "gone"), s === "branch" ? "new" : "gone");
+    b.title = s === "branch" ? "not called (non-inlined) from this kernel in the baseline"
+                             : "no longer called (non-inlined) from this kernel in the branch";
+    nm.append(b);
+  }
+  if (cyc) nm.append(el("span", "badge", "cycle"));
+  row.append(nm);
+  return row;
+}
+
+function kidsOf(s, fn, ctx) {
+  const fs = CT[s].funcs;
+  return (fs[fn] ? fs[fn].c : [])
+    .filter(c => { const f = fs[c]; return !f || f.tot[0] >= ctx.minV || f.tfl.some(x => x !== "EXTERNAL"); })
+    .sort((a, b) => ((fs[b] || {tot: [0]}).tot[0] - (fs[a] || {tot: [0]}).tot[0]) || (a < b ? -1 : 1));
+}
+
+function treeNode(s, fn, depth, stack, ctx) {
+  const cyc = stack.has(fn);
+  const kids = cyc || depth >= MAX_DEPTH ? [] : kidsOf(s, fn, ctx);
+  if (!kids.length) return nodeRow(s, fn, ctx, cyc, false);
+  const det = el("details");
+  const sum = el("summary");
+  sum.append(nodeRow(s, fn, ctx, cyc, true));
+  det.append(sum);
+  const tw = sum.querySelector(".tw");
+  let built = false;
+  // Children are built on first expand: the call graph is a DAG, and
+  // expanding all of it into a tree up front can be large.
+  const build = () => {
+    if (built) return;
+    built = true;
+    const box = el("div", "ct-kids");
+    const st = new Set(stack); st.add(fn);
+    for (const c of kids) box.append(treeNode(s, c, depth + 1, st, ctx));
+    det.append(box);
+  };
+  det.addEventListener("toggle", () => {
+    if (det.open) build();
+    tw.textContent = det.open ? "▾" : "▸";
+  });
+  if (depth === 0 || ctx.peak.has(fn) || ctx.expandAll) {
+    build();
+    det.open = true;
+    tw.textContent = "▾";
+  }
+  return det;
+}
+
+const view = {minV: 0, expandAll: false};
+
+function dynPanel(s, m) {
+  const box = el("div", "ct-dyn");
+  const e = DYN[s].get(m);
+  if (!e) { box.append(el("div", "why", "No dynamic stack.")); return box; }
+  const fl = e.flags;
+  box.append(el("strong", "", "Dynamic stack: "),
+             document.createTextNode(`recursion=${fl.has_recursion} indirect=${fl.has_indirect_call} alloca=${fl.has_dyn_sized_stack}`));
+  const ul = el("ul");
+  for (const src of e.sources) {
+    const li = el("li");
+    li.append(el("span", "", dname(s, src.fn)), el("span", "why", `  own ${src.own.join(", ")}`));
+    if (src.in_ir === false) li.append(el("div", "why", "(not found in IR)"));
+    if (src.indirect) li.append(el("div", "why", `${src.indirect} indirect call(s)`));
+    if (src.calls.length) {
+      const cu = el("ul");
+      for (const c of src.calls) {
+        const cl = el("li");
+        cl.append(document.createTextNode("calls " + dname(s, c.callee) + ", not norecurse:"));
+        const ru = el("ul");
+        for (const r of c.reasons) ru.append(el("li", "why", r));
+        cl.append(ru);
+        cu.append(cl);
+      }
+      li.append(cu);
+    }
+    ul.append(li);
+  }
+  box.append(ul);
+  if (!CT[s].has_ir)
+    box.append(el("div", "why", "Why each callee is not norecurse needs the post-LTO IR, which this " +
+      "cached call tree predates; rerun with --force-rebuild --call-tree to include it."));
+  return box;
+}
+
+function renderDetail() {
+  const root = document.getElementById("ctDetail");
+  root.textContent = "";
+  if (!selected) return;
+  const e = KMAP.get(selected);
+  const head = el("div", "ct-detail-head");
+  head.append(el("h3", "", kname(selected)));
+  const exp = el("button", "", "Expand all");
+  exp.addEventListener("click", () => { view.expandAll = true; renderDetail(); view.expandAll = false; });
+  const col = el("button", "", "Collapse to peak path");
+  col.addEventListener("click", () => renderDetail());
+  const lbl = el("label", "", "hide subtrees below VGPR ");
+  const minIn = el("input"); minIn.type = "number"; minIn.min = 0; minIn.value = view.minV;
+  minIn.title = "subtrees carrying REC/INDIRECT/ALLOCA stay visible";
+  minIn.addEventListener("change", () => { view.minV = parseInt(minIn.value, 10) || 0; renderDetail(); });
+  lbl.append(minIn);
+  head.append(exp, col, lbl);
+  root.append(head);
+  const cols = el("div", "ct-cols");
+  for (const s of SIDES) {
+    const k = e[s];
+    const c = el("div", "ct-col");
+    c.append(el("h4", "", `${s === "baseline" ? "Baseline" : "Branch"} (${CT.labels[s]})`));
+    if (!k) { c.append(el("div", "why", "kernel not present")); cols.append(c); continue; }
+    c.append(el("div", "totals",
+      `Alloc ${k.alloc} (VGPR ${k.vgpr} + AGPR ${k.agpr})  ·  SGPR ${k.sgpr}  ·  ` +
+      `scratch ${k.scratch} B/lane  ·  dynamic stack ${k.dyn ? "yes" : "no"}`));
+    if (k.peak_path.length > 1)
+      c.append(el("div", "path", "VGPR peak path: " + k.peak_path.map(f => shortName(dname(s, f), 60)).join("  →  ")));
+    const other = TWO ? SIDES.find(x => x !== s) : null;
+    const ctx = {peak: new Set(k.peak_path), minV: view.minV, expandAll: view.expandAll,
+                 other: other && e[other] ? reachable(other, selected) : null};
+    const tree = el("div", "ct-tree");
+    tree.append(treeNode(s, selected, 0, new Set(), ctx));
+    c.append(tree, dynPanel(s, selected));
+    cols.append(c);
+  }
+  root.append(cols);
+  const legend = el("p", "legend");
+  legend.style.marginTop = "8px";
+  legend.textContent = "Each row: own/total VGPR, own AGPR, own/total SGPR, own/total scratch, function. " +
+    "Total = max over callees (scratch: own frame + deepest callee). Highlighted = the call chain that " +
+    "sets the kernel's VGPR peak. Only functions that survive as real calls appear; inlined code is " +
+    "folded into its caller. REC = has_recursion (forces a dynamic stack), INDIRECT = indirect call, " +
+    "ALLOCA = dynamically sized stack object, EXTERNAL = no definition in the module; new/gone = " +
+    "called from this kernel on only one side.";
+  root.append(legend);
+}
+
+// ---- blame -------------------------------------------------------------------
+function renderBlame() {
+  const root = document.getElementById("ctBlame");
+  for (const s of SIDES) {
+    const c = el("div", "ct-col ct-blame");
+    c.append(el("h4", "", `${s === "baseline" ? "Baseline" : "Branch"} (${CT.labels[s]}): ` +
+                          `${CT[s].n_dyn} of ${CT[s].kernels.length} kernels use a dynamic stack`));
+    if (!CT[s].blame.length) {
+      c.append(el("div", "why", CT[s].has_ir || !CT[s].n_dyn ? "none" :
+        "needs the post-LTO IR; rerun with --force-rebuild --call-tree"));
+    } else {
+      const t = el("table");
+      const hr = el("tr");
+      ["edges", "callee", "reason"].forEach(h => hr.append(el("th", "", h)));
+      t.append(hr);
+      for (const [callee, reason, n] of CT[s].blame.slice(0, 25)) {
+        const tr = el("tr");
+        tr.append(el("td", "", String(n)), el("td", "", dname(s, callee)), el("td", "", reason));
+        t.append(tr);
+      }
+      c.append(t);
+    }
+    root.append(c);
+  }
+}
+
+statCards();
+buildHeader();
+document.getElementById("ctSearchBox").addEventListener("input", renderTable);
+document.getElementById("ctChangedOnly").addEventListener("change", renderTable);
+if (!TWO) document.getElementById("ctChangedOnly").parentElement.style.display = "none";
+renderTable();
+renderBlame();
+})();
+</script>
+"""
+
+
+def load_call_tree(path):
+    if not path:
+        return None
+    if not path.exists():
+        sys.exit(f"error: call-tree json not found: {path}")
+    with open(path) as f:
+        return json.load(f)
+
+
+def render_call_tree(args):
+    """-> (section_html, script_html); both empty when no call tree was given."""
+    base, branch = load_call_tree(args.call_tree_baseline), load_call_tree(args.call_tree_branch)
+    if base is None and branch is None:
+        return "", ""
+    data = {"labels": {"baseline": rud.short_commit(args.baseline_commit, 12) or "baseline",
+                       "branch": rud.short_commit(args.branch_commit, 12) or "branch"}}
+    # Only the side(s) present; a one-sided comparison renders as a snapshot.
+    if base is not None:
+        data["baseline"] = base
+    if branch is not None:
+        data["branch" if base is not None else "baseline"] = branch
+        if base is None:
+            data["labels"]["baseline"] = data["labels"]["branch"]
+    # "</" would end the <script> element early.
+    payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
+    js = CALL_TREE_JS.replace("__COLOR_GOOD__", rud.COLOR_GOOD).replace("__COLOR_BAD__", rud.COLOR_BAD)
+    script = CALL_TREE_CSS.replace("__COLOR_BAD__", rud.COLOR_BAD) + js.replace("__CT_DATA__", payload)
+    return CALL_TREE_SECTION_HTML, script
+
+
 def render_page(args, baseline_rows, branch_rows, diff_rows):
     metrics = [{"key": c, "label": RESOURCE_LABELS[c]} for c in REPORT_COLS] + [
         {"key": OCC_COL, "label": OCC_LABEL}
@@ -473,6 +928,7 @@ def render_page(args, baseline_rows, branch_rows, diff_rows):
     else:
         title = f"Resource usage — {baseline_short}"
 
+    call_tree_section, call_tree_script = render_call_tree(args)
     return PAGE_TEMPLATE.format(
         title=html.escape(title),
         arch=html.escape(baseline_rows[0]["arch"]) if baseline_rows else "?",
@@ -482,6 +938,8 @@ def render_page(args, baseline_rows, branch_rows, diff_rows):
         ),
         commit_toggle=render_commit_toggle(args.baseline_commit, args.branch_commit),
         notes=NOTES_HTML,
+        call_tree_section=call_tree_section,
+        call_tree_script=call_tree_script,
         kernels_by_commit_json=json.dumps(kernels_by_commit),
         stats_html_by_commit_json=json.dumps(stats_html_by_commit),
         metrics_json=json.dumps(metrics),
@@ -516,6 +974,20 @@ def main():
         help="an already-generated res_diff_<Column>.csv (see resource_usage_diff.py); "
         "any one metric's file carries the full multi-metric diff data. Only "
         "meaningful together with --branch-csv.",
+    )
+    ap.add_argument(
+        "--call-tree-baseline",
+        type=Path,
+        default=None,
+        help="baseline's call_tree.json (resource_call_tree.py json); adds the "
+        "'Call tree' section",
+    )
+    ap.add_argument(
+        "--call-tree-branch",
+        type=Path,
+        default=None,
+        help="branch's call_tree.json; with --call-tree-baseline, the section "
+        "compares the two",
     )
     ap.add_argument("--out", required=True, type=Path, help="output HTML path")
     ap.add_argument(

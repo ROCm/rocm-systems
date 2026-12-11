@@ -401,10 +401,7 @@ def cmd_tree(a):
           "ALLOCA = dynamically sized stack object, EXTERNAL = no definition in this module.\n")
     for k in kernels:
         kv = m.kernel_total_vgpr(k)
-        dyn = m.kd_int(k, "uses_dynamic_stack")
-        if dyn is None:
-            dyn = int(bool(m.total(k, "has_recursion") or m.total(k, "has_indirect_call")
-                           or m.total(k, "has_dyn_sized_stack")))
+        dyn = _kernel_dyn(m, k)
         path = m.peak_path(k)
         print(f"== {dem[k]}")
         print(f"   VGPR {m.total(k, 'num_vgpr')}  AGPR {m.total(k, 'num_agpr')}  (allocated {kv})"
@@ -491,14 +488,20 @@ def cmd_layers(a):
               f"{r['dyn']:>3}  {short(peak, 60)}")
 
 
-def _kernel_row(m, k):
+def _kernel_dyn(m, k):
     dyn = m.kd_int(k, "uses_dynamic_stack")
     if dyn is None:
-        dyn = int(bool(m.total(k, "has_recursion") or m.total(k, "has_indirect_call")))
+        dyn = int(bool(m.total(k, "has_recursion") or m.total(k, "has_indirect_call")
+                       or m.total(k, "has_dyn_sized_stack")))
+    return dyn
+
+
+def _kernel_row(m, k):
     path = m.peak_path(k)
     return {"vgpr": m.total(k, "num_vgpr"), "agpr": m.total(k, "num_agpr"),
+            "alloc": m.kernel_total_vgpr(k),
             "sgpr": m.total(k, "numbered_sgpr"), "scratch": m.total(k, "private_seg_size"),
-            "dyn": dyn, "peak": path[-1] if len(path) > 1 else "(kernel body)"}
+            "dyn": _kernel_dyn(m, k), "peak": path[-1] if len(path) > 1 else "(kernel body)"}
 
 
 def cmd_diff(a):
@@ -511,19 +514,24 @@ def cmd_diff(a):
     rows = []
     for k in names:
         ra, rb = _kernel_row(ma, k), _kernel_row(mb, k)
-        rows.append((rb["vgpr"] - ra["vgpr"], k, ra, rb))
+        # Sort by the allocated VGPR file (arch VGPRs aligned to 4 + AGPRs),
+        # which is what limits occupancy: a change that moves registers from
+        # AGPRs to arch VGPRs can raise VGPR while lowering the allocation.
+        rows.append((rb["alloc"] - ra["alloc"], k, ra, rb))
     rows.sort(key=lambda r: (r[0], r[1]))
-    print(f"{'dVGPR':>6} {'VGPR':>9} {'AGPR':>7} {'SGPR':>9} {'scratch':>11} {'dyn':>5}  kernel")
+    print("dAlloc = change in allocated VGPRs (arch VGPRs aligned to 4 + AGPRs)")
+    print(f"{'dAlloc':>6} {'Alloc':>9} {'VGPR':>9} {'AGPR':>7} {'SGPR':>9} {'scratch':>11} {'dyn':>5}  kernel")
     for d, k, ra, rb in rows:
         if a.changed_only and all(ra[x] == rb[x] for x in ("vgpr", "agpr", "sgpr", "scratch", "dyn")):
             continue
-        print(f"{d:>+6} {ra['vgpr']:>4}>{rb['vgpr']:<4} {ra['agpr']:>3}>{rb['agpr']:<3}"
+        print(f"{d:>+6} {ra['alloc']:>4}>{rb['alloc']:<4} {ra['vgpr']:>4}>{rb['vgpr']:<4}"
+              f" {ra['agpr']:>3}>{rb['agpr']:<3}"
               f" {ra['sgpr']:>4}>{rb['sgpr']:<4} {ra['scratch']:>5}>{rb['scratch']:<5}"
               f" {ra['dyn']}>{rb['dyn']}  {short(dem[k], a.width)}")
         if ra["peak"] != rb["peak"] or a.verbose:
             pa = demangle(ra["peak"]) if ra["peak"].startswith("_") else ra["peak"]
             pb = demangle(rb["peak"]) if rb["peak"].startswith("_") else rb["peak"]
-            print(f"{'':>52}peak: {short(pa, 60)} -> {short(pb, 60)}")
+            print(f"{'':>62}peak: {short(pa, 60)} -> {short(pb, 60)}")
     for label, lst in (("only in A", only_a), ("only in B", only_b)):
         for k in lst:
             print(f"  [{label}] {short(dem[k], a.width)}")
@@ -642,27 +650,21 @@ class IRModel:
         return r or ["unknown (no norecurse attribute)"]
 
 
-def cmd_dynstack(a):
-    m = AsmModel(a.asm)
-    ir = IRModel(a.ir) if a.ir else None
-    kernels = m.select_kernels(a.kernel)
+DYN_FLAGS = ("has_recursion", "has_indirect_call", "has_dyn_sized_stack")
+
+
+def analyze_dynstack(m, ir, kernels, include_all=False):
+    """-> (entries, blame, n_dyn). One entry per kernel (only dynamic-stack
+    kernels unless include_all) listing every reachable function whose *own*
+    recursion/indirect/alloca flag is set and, with IR, why each surviving
+    callee is not norecurse. blame counts (callee, reason head) per call edge."""
     blame = collections.Counter()
-    dem_all = demangle_all(list(m.funcs))
-
-    def d(x):
-        return short(dem_all.get(x) or demangle(x), a.width)
-
-    n_dyn = 0
+    entries, n_dyn = [], 0
     for k in kernels:
-        dyn = m.kd_int(k, "uses_dynamic_stack")
-        rec, ind, alloca = (m.total(k, x) for x in ("has_recursion", "has_indirect_call", "has_dyn_sized_stack"))
-        if dyn is None:
-            dyn = int(bool(rec or ind or alloca))
+        dyn = _kernel_dyn(m, k)
         n_dyn += bool(dyn)
-        if not dyn and not a.all:
+        if not dyn and not include_all:
             continue
-        print(f"== {d(k)}  dynamic_stack={bool(dyn)}  recursion={rec} indirect={ind} alloca={alloca}")
-        # Every reachable function whose *own* flag is set is a source.
         seen, order, stack = set(), [], [k]
         while stack:
             f = stack.pop()
@@ -671,35 +673,106 @@ def cmd_dynstack(a):
             seen.add(f)
             order.append(f)
             stack.extend(reversed(m.callees(f)))
+        sources = []
         for f in order:
-            own = [x for x in ("has_recursion", "has_indirect_call", "has_dyn_sized_stack") if m.own(f, x)]
+            own = [x for x in DYN_FLAGS if m.own(f, x)]
             if not own:
                 continue
-            print(f"   {d(f)}: own {', '.join(own)}")
+            src = {"fn": f, "own": own, "in_ir": None, "indirect": 0, "calls": []}
+            sources.append(src)
             if ir is None:
                 continue
             info = ir.fns.get(f)
+            src["in_ir"] = info is not None
             if info is None:
-                print("      (not found in IR)")
                 continue
-            if info["indirect"]:
-                print(f"      {info['indirect']} indirect call(s)")
+            src["indirect"] = info["indirect"]
             # Calls that survived to codegen are the ones in the asm callee list.
             for c in m.callees(f):
                 if ir.ok(c):
                     continue
-                print(f"      -> calls {d(c)} which is not norecurse:")
-                for r in ir.reasons(c):
-                    print(f"           - {r}")
+                reasons = ir.reasons(c)
+                src["calls"].append({"callee": c, "reasons": reasons})
+                for r in reasons:
                     blame[(c, r.split(":")[0])] += 1
+        entries.append({"kernel": k, "dyn": dyn,
+                        "flags": {x: m.total(k, x) for x in DYN_FLAGS}, "sources": sources})
+    return entries, blame, n_dyn
+
+
+def cmd_dynstack(a):
+    m = AsmModel(a.asm)
+    ir = IRModel(a.ir) if a.ir else None
+    kernels = m.select_kernels(a.kernel)
+    dem_all = demangle_all(list(m.funcs))
+
+    def d(x):
+        return short(dem_all.get(x) or demangle(x), a.width)
+
+    entries, blame, n_dyn = analyze_dynstack(m, ir, kernels, a.all)
+    for e in entries:
+        fl = e["flags"]
+        print(f"== {d(e['kernel'])}  dynamic_stack={bool(e['dyn'])}  recursion={fl['has_recursion']}"
+              f" indirect={fl['has_indirect_call']} alloca={fl['has_dyn_sized_stack']}")
+        for src in e["sources"]:
+            print(f"   {d(src['fn'])}: own {', '.join(src['own'])}")
+            if src["in_ir"] is False:
+                print("      (not found in IR)")
+                continue
+            if src["indirect"]:
+                print(f"      {src['indirect']} indirect call(s)")
+            for call in src["calls"]:
+                print(f"      -> calls {d(call['callee'])} which is not norecurse:")
+                for r in call["reasons"]:
+                    print(f"           - {r}")
         print()
     print(f"{n_dyn} of {len(kernels)} kernel(s) use a dynamic stack")
+    _print_blame(blame, a, d, ir is None and n_dyn)
+
+
+def _print_blame(blame, a, d, hint_ir):
     if blame:
         print("== callees that keep norecurse from being inferred (count of call edges):")
         for (c, r), n in blame.most_common(a.top):
             print(f"  {n:>4}  {d(c)}: {r}")
-    if ir is None and n_dyn:
+    if hint_ir:
         print("(pass --ir <post-LTO .ll/.bc> from `link --save-ir` to see why each callee is not norecurse)")
+
+
+###############################################################################
+# json (machine-readable tree + dynstack, for resource_usage_dashboard.py)
+###############################################################################
+
+
+def cmd_json(a):
+    import json
+    m = AsmModel(a.asm)
+    ir = IRModel(a.ir) if a.ir else None
+    kernels = m.select_kernels(a.kernel)
+    reach = m.reachable(kernels)
+    dem = demangle_all(sorted(reach))
+    keys = ("num_vgpr", "num_agpr", "numbered_sgpr", "private_seg_size")
+    funcs = {}
+    for f in sorted(reach):
+        funcs[f] = {"d": dem[f],
+                    "own": [m.own(f, x) for x in keys],
+                    "tot": [m.total(f, x) for x in keys],
+                    "fl": flags(m, f),
+                    "tfl": flags(m, f, own=False),
+                    "c": m.callees(f)}
+    krows = []
+    for k in kernels:
+        r = _kernel_row(m, k)
+        del r["peak"]
+        r["m"] = k
+        r["peak_path"] = m.peak_path(k)
+        krows.append(r)
+    entries, blame, n_dyn = analyze_dynstack(m, ir, kernels)
+    out = {"version": 1, "has_ir": ir is not None, "funcs": funcs, "kernels": krows,
+           "dynstack": entries, "n_dyn": n_dyn,
+           "blame": [[c, r, n] for (c, r), n in blame.most_common()]}
+    with open(a.output, "w") if a.output != "-" else sys.stdout as f:
+        json.dump(out, f, separators=(",", ":"))
 
 
 ###############################################################################
@@ -1084,6 +1157,14 @@ def main():
     c.add_argument("asm")
     c.add_argument("-o", "--output", default="-")
     c.set_defaults(func=cmd_csv)
+
+    j = sub.add_parser("json", help="kernels, reachable call graph and dynstack causes as JSON "
+                                    "(input for resource_usage_dashboard.py --call-tree-*)")
+    j.add_argument("asm")
+    j.add_argument("--kernel", help="regex on mangled or demangled kernel name")
+    j.add_argument("--ir", help="post-LTO IR (.ll or .bc): adds the norecurse reasons")
+    j.add_argument("-o", "--output", default="-")
+    j.set_defaults(func=cmd_json)
 
     df = sub.add_parser("diff", help="per-kernel totals and peak function, A vs B")
     df.add_argument("asm_a")

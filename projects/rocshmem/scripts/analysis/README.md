@@ -124,10 +124,12 @@ Output DIR default value is: `<parent-of-project>/lto-inline-remarks/<gpu>-<conf
 
 ### `resource_usage_compare.sh --call-tree`
 
-| Option                   | Default                       | Description                                                                                   |
-| ------------------------ | ----------------------------- | --------------------------------------------------------------------------------------------- |
-| `--call-tree`            | off                           | Also run `resource_call_tree.py` on each commit's device bitcode; writes `call_tree_diff.txt` |
-| `--call-tree-probe FILE` | `probes/device_api_probe.hip` | Probe kernels to link (implies `--call-tree`)                                                 |
+| Option                   | Default                       | Description                                                                                                                                                 |
+| ------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--call-tree`            | off                           | Also run `resource_call_tree.py` on each commit's device bitcode; adds a **Call tree** section to `resource_dashboard.html` and writes `call_tree_diff.txt` |
+| `--call-tree-probe FILE` | `probes/device_api_probe.hip` | Probe kernels to link (implies `--call-tree`)                                                                                                               |
+
+The dashboard's **Call tree** section has a per-probe-kernel before/after table (allocated VGPRs = arch VGPRs aligned to 4 + AGPRs, VGPR, AGPR, SGPR, scratch, dynamic stack, and the function that sets the VGPR peak). Clicking a kernel shows the two commits' call trees side by side, with the peak path expanded and functions called on only one side marked `new`/`gone`, plus the functions that force a dynamic stack. A table of the callees that block `norecurse` inference sits below. The call tree is cached per commit and always covers every probe kernel; `--match` does not filter it. The `norecurse` reasons need the post-LTO IR, which is only available while the commit is being built, so call trees cached before `call_tree.json` existed show the tree without them until rebuilt with `--force-rebuild --call-tree`.
 
 ## Per-function resource usage (`resource_call_tree.py`)
 
@@ -143,12 +145,13 @@ A kernel's VGPR/SGPR/AGPR count is the **maximum** over every function it can re
 
 | Subcommand                       | Question it answers                                                                                                                                                                                                                                                                                                          |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `json ASM [--ir postlto.bc]`     | Kernels, their reachable call graph (own/total per function, flags) and the dynstack causes as JSON: the input of the dashboard's Call tree section (`resource_usage_dashboard.py --call-tree-baseline/--call-tree-branch`).                                                                                                 |
 | `link`                           | Build the inputs: LTO-link probe kernels (and/or generated per-layer wrappers) against a device bitcode, keep `probe.s`, `probe.hsaco` (with line tables for the probes) and, with `--save-ir`, `postlto.bc`.                                                                                                                |
 | `tree ASM`                       | Per kernel: total VGPR/AGPR/SGPR/scratch/dynamic-stack, the call chain that sets the VGPR peak (`*`), and own/total numbers for every non-inlined function with `REC`/`INDIRECT`/`ALLOCA`/`EXTERNAL` flags.                                                                                                                  |
 | `dynstack ASM [--ir postlto.bc]` | Which call edges set `has_recursion`/`has_indirect_call` (the inputs of `uses_dynamic_stack`) and, with `--ir`, why LLVM could not prove each callee `norecurse`: inline asm, `llvm.trap`, interposable (`weak`) or exported definitions, callers that are themselves not `norecurse`.                                       |
 | `link --layers REGEX`            | One generated wrapper kernel per exported bitcode function matching REGEX (demangled or mangled), called with arguments of its exact IR types, so LTO inlines the whole subtree into it: the fully-inlined cost of each layer, without editing source. Results are named in `layers.tsv`.                                    |
 | `hotspots HSACO --function RE`   | For one function, the source lines and inline chains of the instructions that touch its highest-numbered VGPRs (`--top-regs`, default 8). The allocator hands out low registers first, so the top ones appear where pressure peaks. Needs line tables (`-DROCSHMEM_BITCODE_EXTRA_FLAGS=-gline-tables-only` for the bitcode). |
-| `csv ASM` / `diff A B`           | Every function's own/total numbers as CSV; per-kernel before/after including the function that sets the peak.                                                                                                                                                                                                                |
+| `csv ASM` / `diff A B`           | Every function's own/total numbers as CSV; per-kernel before/after including the function that sets the peak, sorted by the change in allocated VGPRs.                                                                                                                                                                       |
 
 ```bash
 T=scripts/analysis/resource_call_tree.py

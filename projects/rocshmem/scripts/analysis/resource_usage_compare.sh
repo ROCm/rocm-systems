@@ -76,9 +76,13 @@
 #                         against each commit's librocshmem_device_<arch>.bc and
 #                         record the per-function call tree (own/total VGPR,
 #                         scratch, recursion -> dynamic stack) with
-#                         resource_call_tree.py; two-commit runs also write
-#                         call_tree_diff.txt. Needs a fresh build of each side
-#                         (the worktree headers must match the bitcode).
+#                         resource_call_tree.py. Adds a "Call tree" section to
+#                         resource_dashboard.html (per-kernel before/after,
+#                         side-by-side expandable trees, dynamic-stack causes);
+#                         two-commit runs also write call_tree_diff.txt. Needs
+#                         a fresh build of each side (the worktree headers must
+#                         match the bitcode). Always covers every probe kernel
+#                         (--match does not filter it: the tree is cached).
 #   --call-tree-probe F   Probe kernels to use instead of the default.
 #   --output-dir DIR      Directory to write the comparison report (CSVs +
 #                         charts) to. Default:
@@ -337,24 +341,51 @@ measure_call_tree() {
   local probe="${CALL_TREE_PROBE:-$TOOLS_DIR/probes/device_api_probe.hip}"
   local -a incs=(--include "$build_dir/include/rocshmem" --include "$build_dir/include"
                  --include "$worktree/include/rocshmem" --include "$worktree/include")
+  # MPI include dirs the bitcode was built with (rocshmem_config.h may define
+  # HAVE_EXTERNAL_MPI); same keys as resource_call_tree.py's
+  # _cmake_cache_includes(), which can't be used here because its --build-dir
+  # mode resolves project headers from this checkout, not the worktree.
   local mpi_inc
-  mpi_inc="$(sed -n 's/^MPI_CXX_HEADER_DIR:PATH=//p' "$build_dir/CMakeCache.txt" 2>/dev/null || true)"
-  [[ -n "$mpi_inc" ]] && incs+=(--include "$mpi_inc")
+  while IFS= read -r mpi_inc; do
+    [[ -n "$mpi_inc" ]] && incs+=(--include "$mpi_inc")
+  done < <(sed -n -E 's/^MPI_CXX_(HEADER_DIR|ADDITIONAL_INCLUDE_DIRS):[A-Z]+=//p' \
+             "$build_dir/CMakeCache.txt" 2>/dev/null | tr ';' '\n')
   rm -rf "$out_dir"
   echo "  [call-tree] linking $(basename "$probe") against $bc_file..." >&2
   python3 "$TOOLS_DIR/resource_call_tree.py" link --bitcode "$bc_file" --arch "$GPU_TARGET" \
     --probe "$probe" "${incs[@]}" --save-ir --out "$out_dir" >&2 || {
       echo "  [call-tree] warning: link failed -- skipping call tree" >&2
+      rm -rf "$out_dir"
       return 0
     }
-  python3 "$TOOLS_DIR/resource_call_tree.py" tree "$out_dir/probe.s" \
-    ${MATCH:+--kernel "$MATCH"} >"$out_dir/call_tree.txt"
-  python3 "$TOOLS_DIR/resource_call_tree.py" dynstack "$out_dir/probe.s" \
-    --ir "$out_dir/postlto.bc" ${MATCH:+--kernel "$MATCH"} >"$out_dir/dynstack.txt"
-  python3 "$TOOLS_DIR/resource_call_tree.py" csv "$out_dir/probe.s" -o "$out_dir/call_tree.csv"
+  # These are cached per commit and reused by later runs, so they cover every
+  # probe kernel: --match is a per-run choice and must not leak into the cache.
+  local ct="$TOOLS_DIR/resource_call_tree.py"
+  python3 "$ct" tree "$out_dir/probe.s" >"$out_dir/call_tree.txt"
+  python3 "$ct" dynstack "$out_dir/probe.s" --ir "$out_dir/postlto.bc" >"$out_dir/dynstack.txt"
+  python3 "$ct" csv "$out_dir/probe.s" -o "$out_dir/call_tree.csv"
+  # The norecurse reasons need the post-LTO IR, which is deleted below, so
+  # the dashboard's JSON has to be written now.
+  python3 "$ct" json "$out_dir/probe.s" --ir "$out_dir/postlto.bc" -o "$out_dir/call_tree.json"
   # The code object, IR and assembly are large; keep only the assembly, which
   # is what diff needs.
   rm -f "$out_dir"/probe*.bc "$out_dir/postlto.bc" "$out_dir/probe.hsaco"
+}
+
+# call_tree_json <cache_dir> -> prints the path to that commit's call-tree JSON,
+# or nothing if the commit has no call tree. Caches written before the JSON
+# existed only have probe.s: regenerate from it (without the norecurse
+# reasons, which need the deleted post-LTO IR).
+call_tree_json() {
+  local dir="$1/call-tree"
+  [[ -f "$dir/probe.s" ]] || return 0
+  if [[ ! -f "$dir/call_tree.json" ]]; then
+    python3 "$TOOLS_DIR/resource_call_tree.py" json "$dir/probe.s" -o "$dir/call_tree.json" >&2 || {
+      echo "  [call-tree] warning: could not write $dir/call_tree.json" >&2
+      return 0
+    }
+  fi
+  echo "$dir/call_tree.json"
 }
 
 # measure_commit <commit> <sha> <extra_build_args> -> prints the path to that
@@ -396,6 +427,9 @@ measure_commit() {
   # this, a stale CSV from a prior run of this same commit would silently mix
   # with this fresh build's rows instead of being replaced.
   rm -f "$csv" "$cache_dir/res-${key}-bitcode.csv"
+  # Likewise a call tree from an earlier build would no longer match this
+  # build's codegen, and a later cached --call-tree run would pick it up.
+  rm -rf "$cache_dir/call-tree"
   (
     cd "$build_dir"
     # Caller captures this function's stdout as the CSV path -- the build
@@ -458,12 +492,18 @@ measure_commit() {
 # --sort-by choice writes the same row set/columns (only row order differs),
 # so one file carries the full multi-metric diff data for the dashboard's
 # client-side metric switcher.
+#   [<call_tree_json1> <call_tree_json2>]
 generate_dashboard() {
   local csv1="$1" csv2="$2" sha1="$3" sha2="$4" diff_csv="$5" out_html="$6"
+  local ct1="${7:-}" ct2="${8:-}"
+  local -a ct_args=()
+  [[ -n "$ct1" ]] && ct_args+=(--call-tree-baseline "$ct1")
+  [[ -n "$ct2" ]] && ct_args+=(--call-tree-branch "$ct2")
   python3 "$TOOLS_DIR/resource_usage_dashboard.py" \
     --baseline-csv "$csv1" --baseline-commit "$sha1" \
     --branch-csv "$csv2" --branch-commit "$sha2" \
-    --diff-csv "$diff_csv" --top "$TOP_N" --out "$out_html" >&2
+    --diff-csv "$diff_csv" --top "$TOP_N" \
+    "${ct_args[@]}" --out "$out_html" >&2
 }
 
 if [[ -n "$PR_NUM" ]]; then
@@ -497,10 +537,15 @@ SHA_1="$(git rev-parse --short=12 "$COMMIT_1")"
 CSV_1="$(measure_commit "$COMMIT_1" "$SHA_1" "$COMMIT1_EXTRA_ARGS")"
 KEY_1="${SHA_1}$(_cache_key_suffix "$COMMIT1_EXTRA_ARGS")"
 
+CT_JSON_1=""
+[[ "$CALL_TREE" == true ]] && CT_JSON_1="$(call_tree_json "$(dirname "$CSV_1")")"
+
 if [[ -z "$COMMIT_2" ]]; then
   DASHBOARD_1="$(dirname "$CSV_1")/resource_dashboard.html"
   python3 "$TOOLS_DIR/resource_usage_dashboard.py" \
-    --baseline-csv "$CSV_1" --baseline-commit "$KEY_1" --top "$TOP_N" --out "$DASHBOARD_1" >&2
+    --baseline-csv "$CSV_1" --baseline-commit "$KEY_1" --top "$TOP_N" \
+    ${CT_JSON_1:+--call-tree-baseline "$CT_JSON_1"} \
+    --out "$DASHBOARD_1" >&2
   echo ""
   echo "Single-commit snapshot -> $CSV_1"
   echo "  Dashboard -> $DASHBOARD_1"
@@ -514,8 +559,9 @@ if [[ -z "$COMMIT_2" ]]; then
     echo "  Device bitcode -> $BITCODE_CSV_1"
     echo "  Bitcode dashboard -> $DASHBOARD_1_BITCODE"
   fi
-  if [[ -f "$(dirname "$CSV_1")/call-tree/call_tree.txt" ]]; then
-    echo "  Call tree -> $(dirname "$CSV_1")/call-tree/{call_tree.txt,dynstack.txt,call_tree.csv}"
+  if [[ -n "$CT_JSON_1" ]]; then
+    echo "  Call tree -> $(dirname "$CSV_1")/call-tree/{call_tree.txt,dynstack.txt,call_tree.csv,call_tree.json}"
+    echo "              (also in the dashboard's \"Call tree\" section)"
   fi
   exit 0
 fi
@@ -538,8 +584,36 @@ for sort_by in "${SORT_BY_TYPE[@]}"; do
     --top "$TOP_N" --sort-by "$sort_by" \
     ${MATCH:+--match "$MATCH"}
 done
+
+# Call tree (probe kernels LTO-linked against each side's device bitcode).
+CT_JSON_2=""
+if [[ "$CALL_TREE" == true ]]; then
+  CT_JSON_2="$(call_tree_json "$(dirname "$CSV_2")")"
+  CT_1="$(dirname "$CSV_1")/call-tree"
+  CT_2="$(dirname "$CSV_2")/call-tree"
+  if [[ -n "$CT_JSON_1" && -n "$CT_JSON_2" ]]; then
+    for side in 1 2; do
+      ct_var="CT_${side}"; key_var="KEY_${side}"
+      cp "${!ct_var}/call_tree.txt" "$OUTDIR/call_tree-${!key_var}.txt"
+      cp "${!ct_var}/dynstack.txt" "$OUTDIR/dynstack-${!key_var}.txt"
+      cp "${!ct_var}/call_tree.csv" "$OUTDIR/call_tree-${!key_var}.csv"
+      cp "${!ct_var}/call_tree.json" "$OUTDIR/call_tree-${!key_var}.json"
+    done
+    python3 "$TOOLS_DIR/resource_call_tree.py" diff "$CT_1/probe.s" "$CT_2/probe.s" \
+      >"$OUTDIR/call_tree_diff.txt"
+  else
+    missing=()
+    [[ -z "$CT_JSON_1" ]] && missing+=("$KEY_1")
+    [[ -z "$CT_JSON_2" ]] && missing+=("$KEY_2")
+    echo "  warning: --call-tree: no call tree for ${missing[*]}" >&2
+    echo "  (link failed, or a cached build without one -- see notes above);" >&2
+    echo "  the dashboard shows only the side that has one." >&2
+  fi
+fi
+
 generate_dashboard "$OUTDIR/res-${KEY_1}.csv" "$OUTDIR/res-${KEY_2}.csv" \
-  "$KEY_1" "$KEY_2" "$OUTDIR/res_diff_VGPRs.csv" "$OUTDIR/resource_dashboard.html"
+  "$KEY_1" "$KEY_2" "$OUTDIR/res_diff_VGPRs.csv" "$OUTDIR/resource_dashboard.html" \
+  "$CT_JSON_1" "$CT_JSON_2"
 
 # Device-bitcode (whole-program opt -O3) numbers, when both sides have them --
 # this inliner has no cost model/per-TU boundary, so a change that's
@@ -566,19 +640,6 @@ else
   echo "  ($BITCODE_CSV_1, $BITCODE_CSV_2) -- skipping bitcode diff." >&2
 fi
 
-CT_1="$(dirname "$CSV_1")/call-tree"
-CT_2="$(dirname "$CSV_2")/call-tree"
-if [[ "$CALL_TREE" == true && -f "$CT_1/probe.s" && -f "$CT_2/probe.s" ]]; then
-  for side in 1 2; do
-    ct_var="CT_${side}"; key_var="KEY_${side}"
-    cp "${!ct_var}/call_tree.txt" "$OUTDIR/call_tree-${!key_var}.txt"
-    cp "${!ct_var}/dynstack.txt" "$OUTDIR/dynstack-${!key_var}.txt"
-    cp "${!ct_var}/call_tree.csv" "$OUTDIR/call_tree-${!key_var}.csv"
-  done
-  python3 "$TOOLS_DIR/resource_call_tree.py" diff "$CT_1/probe.s" "$CT_2/probe.s" \
-    ${MATCH:+--kernel "$MATCH"} >"$OUTDIR/call_tree_diff.txt"
-fi
-
 echo ""
 echo "Done. Self-contained report -> $OUTDIR/"
 echo "  Production library: res-${KEY_1}.csv, res-${KEY_2}.csv, res_diff_<Column>.{csv,png}"
@@ -588,6 +649,7 @@ if [[ -f "$OUTDIR/res-${KEY_1}-bitcode.csv" ]]; then
   echo "  Bitcode dashboard:   resource_dashboard_bitcode.html"
 fi
 if [[ -f "$OUTDIR/call_tree_diff.txt" ]]; then
-  echo "  Call tree (probes):  call_tree_diff.txt, call_tree-<sha>.{txt,csv}, dynstack-<sha>.txt"
+  echo "  Call tree (probes):  \"Call tree\" section of resource_dashboard.html;"
+  echo "                       call_tree_diff.txt, call_tree-<sha>.{txt,csv,json}, dynstack-<sha>.txt"
 fi
 echo "  (each report set covers: ${SORT_BY_TYPE[*]})"
