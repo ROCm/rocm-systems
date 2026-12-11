@@ -25,6 +25,7 @@ violations. A review flags what the change introduces or moves.
 | Algorithms instead of raw loops, picking a container | [`stl-algorithms.md`](.ai/rules/cpp/stl-algorithms.md) |
 | Choosing a pattern, and the two this project requires | [`design-patterns.md`](.ai/rules/cpp/design-patterns.md) |
 | Target-based CMake | [`cmake.md`](.ai/rules/cpp/cmake.md) |
+| `__has_builtin` vs `__builtin_amdgcn_is_invocable` in HIP device code | [`hip-device-builtins.md`](.ai/rules/cpp/hip-device-builtins.md) |
 
 ## The short version
 
