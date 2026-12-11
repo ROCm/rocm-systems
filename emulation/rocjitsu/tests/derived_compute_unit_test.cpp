@@ -304,6 +304,71 @@ TEST_F(DerivedComputeUnitTest, ZeroSimdVgprCapacityAdmitsBySlots) {
   }
 }
 
+TEST_F(DerivedComputeUnitTest, IdleCapacityCountsPerSimdVgprFiles) {
+  std::unique_ptr<SimdFileCu> cu = create_compute_unit<SimdFileCu>(
+      "simd_file_cu", config_for(rocjitsu::IsaFamily::Cdna3, 12), &memory, &l2, {});
+  ASSERT_NE(cu, nullptr);
+  // Twelve slots, three a SIMD. A 512-VGPR file holds one 264-VGPR wave, so
+  // four of them fit and a five-wave workgroup does not.
+  EXPECT_EQ(cu->idle_workgroup_capacity(5, 0, UINT32_MAX, 264), 0u);
+  EXPECT_EQ(cu->idle_workgroup_capacity(4, 0, UINT32_MAX, 264), 1u);
+  EXPECT_EQ(cu->idle_workgroup_capacity(4, 0, UINT32_MAX, 256), 2u);
+  // Without a VGPR count only the slots count.
+  EXPECT_EQ(cu->idle_workgroup_capacity(5), 2u);
+  // A 1024-VGPR file holds three such waves, as many as its SIMD's slots.
+  cu->capacity = 1024;
+  EXPECT_EQ(cu->idle_workgroup_capacity(5, 0, UINT32_MAX, 264), 2u);
+  EXPECT_EQ(cu->idle_workgroup_capacity(4, 0, UINT32_MAX, 512), 2u);
+  // Scratch IDs 0 to 5 leave SIMDs 0 and 1 two slots each and SIMDs 2 and 3
+  // one each; the files then hold two, two, one and one 512-VGPR waves.
+  cu->set_scratch_slots_per_cu(12);
+  EXPECT_EQ(cu->idle_workgroup_capacity(1, 0, 6, 512), 6u);
+  cu->capacity = 512;
+  EXPECT_EQ(cu->idle_workgroup_capacity(1, 0, 6, 512), 4u);
+  EXPECT_EQ(cu->idle_workgroup_capacity(1, 0, 6, 256), 6u);
+}
+
+TEST_F(DerivedComputeUnitTest, FanOutSkipsAnXcdWhoseSimdFilesCannotHoldAWorkgroup) {
+  // Two XCDs of one 12-slot CU each, whose SIMD files hold 512 and 1024 VGPRs.
+  for (const bool owner_fits : {false, true}) {
+    SCOPED_TRACE(owner_fits ? "the owner's SIMD files fit" : "the peer's SIMD files fit");
+    ComputeUnitCore::Config config = config_for(rocjitsu::IsaFamily::Cdna3, 12);
+    config.vgprs_per_wf = 512;
+    std::array<std::unique_ptr<SimdFileCu>, 2> cus;
+    for (uint32_t rank = 0; rank < cus.size(); ++rank) {
+      cus[rank] = create_compute_unit<SimdFileCu>("simd_file_cu" + std::to_string(rank), config,
+                                                  &memory, &l2, {});
+      ASSERT_NE(cus[rank], nullptr);
+    }
+    cus[owner_fits ? 0 : 1]->capacity = 1024;
+    CommandProcessor owner{"owner"}, peer{"peer"};
+    owner.add_compute_unit(cus[0].get());
+    peer.add_compute_unit(cus[1].get());
+    owner.set_xcd_topology(0, {&owner, &peer});
+    peer.set_xcd_topology(1, {&owner, &peer});
+
+    // Four five-wave workgroups of 264 VGPRs per wave: a 512-VGPR file holds
+    // one such wave, so that XCD's four SIMDs hold four of a group's five.
+    DispatchEntry entry;
+    entry.kind = DispatchPacketKind::Kernel;
+    entry.dispatch_id = 1;
+    entry.kernel_entry_pc = kProgram;
+    entry.total_wgs = entry.grid_wgs_x = 4;
+    entry.grid_yz_valid = true;
+    entry.sgprs_per_wf = 104;
+    entry.vgprs_per_wf = 264;
+    entry.kernel_wave_size = 64;
+    entry.wfs_per_workgroup = 5;
+    entry.workgroup_size_x = 320;
+    entry.grid_size_x = 4 * 320;
+    EXPECT_EQ(CommandProcessorPlacementTestAccess::fits_when_idle(owner, entry), owner_fits);
+    EXPECT_EQ(CommandProcessorPlacementTestAccess::fits_when_idle(peer, entry), !owner_fits);
+    // The XCD that fits takes the whole grid.
+    CommandProcessorPlacementTestAccess::fan_out(owner, entry);
+    EXPECT_EQ(entry.total_wgs, owner_fits ? 4u : 0u);
+  }
+}
+
 /// A clocked CU model whose waves take scratch IDs from their shader engine.
 class SharedScratchCu : public ExecComputeUnit<simdojo::ExecMode::CLOCKED> {
 public:

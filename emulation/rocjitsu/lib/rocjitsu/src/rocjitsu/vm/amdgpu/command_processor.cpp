@@ -1430,10 +1430,11 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
   }
 
   // Work is shared only among XCDs that could hold one of the dispatch's
-  // workgroups or clusters once idle: a CU mask or narrow register blocks can
-  // leave an XCD, including the owner, without such room. The owner still
-  // tracks whole-grid completion. If no XCD has room, every XCD the mask
-  // enables takes a share, and each reports that it cannot place it.
+  // workgroups or clusters once idle: a CU mask, narrow register blocks, or
+  // SIMD register files too small for the waves can leave an XCD, including
+  // the owner, without such room. The owner still tracks whole-grid
+  // completion. If no XCD has room, every XCD the mask enables takes a share,
+  // and each reports that it cannot place it.
   std::vector<uint32_t> participants;
   for (uint32_t rank = 0; rank < num_xcds; ++rank) {
     if (xcd_peers_[rank]->fits_when_idle(dp)) {
@@ -1498,7 +1499,7 @@ bool CommandProcessor::fits_when_idle(const DispatchEntry &entry) const {
       if (usable(cu)) {
         workgroups +=
             cu->idle_workgroup_capacity(entry.wfs_per_workgroup, entry.group_segment_fixed_size,
-                                        entry.scratch_wave_limit_per_se);
+                                        entry.scratch_wave_limit_per_se, entry.vgprs_per_wf);
       }
     }
     return workgroups;
