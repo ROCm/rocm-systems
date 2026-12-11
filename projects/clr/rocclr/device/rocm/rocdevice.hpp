@@ -652,9 +652,10 @@ class Device : public NullDevice {
   //! the device can observe them (HSA_AMD_AGENT_INFO_PCIE_STORES_NEED_FLUSH)
   bool PcieStoresNeedFlush() const { return pcie_stores_need_flush_; }
   //! SDMA can atomically decrement a completion signal that several copies share: the link from this
-  //! GPU to every CPU agent supports 64-bit atomics (ROCr's platform_atomic_support_ for its SDMA
-  //! blits). Without them ROCr stores value - 1 with a fence, computed at submit, which is wrong for a
-  //! signal shared by several in-flight copies.
+  //! GPU to every CPU agent exists (a CPU agent on the same node has none) and supports 64-bit atomics,
+  //! which is ROCr's platform_atomic_support_ for its SDMA blits whatever memory the signal is in. Without
+  //! it ROCr stores value - 1 with a fence, computed at submit, which is wrong for a signal shared by
+  //! several in-flight copies.
   bool SdmaSharedSignalSupported() const { return sdma_shared_signal_; }
   //! AQL completion signal handles carry hints the CP firmware decodes. Known once the device has
   //! a VirtualGPU (ResolveCpFirmwareCaps); a signal created before that carries no hints. The pooled
