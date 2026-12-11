@@ -3,6 +3,7 @@
 
 """Fixtures for the ML API tracing tests."""
 
+import common
 import pandas as pd
 import pytest
 
@@ -10,6 +11,7 @@ from utils import csv_compression
 
 TEST_GUID = "00000000-0000-0000-0000-000000000001"
 TEST_GUID_OTHER = "00000000-0000-0000-0000-000000000002"
+TEST_NATIVE_TOOL_PID = 100
 LINEAR_FORWARD_WIRE = (
     "nn.Module.Linear.forward:simple_torch_code.py:19"
     "|seqNr=n/a|tid=n/a|ftid=n/a|scope=n/a|args=()|torch"
@@ -57,6 +59,16 @@ def other_guid():
     return TEST_GUID_OTHER
 
 
+@pytest.fixture
+def write_native_tool_ml_api_pass():
+    return build_write_native_tool_ml_api_pass
+
+
+@pytest.fixture
+def native_tool_pid():
+    return TEST_NATIVE_TOOL_PID
+
+
 def build_write_ml_api_pass(workload_dir, pass_id, marker_rows, counter_rows):
     """Write one gzip marker/counter pair for process_ml_api_trace_output."""
     workload_dir.mkdir(parents=True, exist_ok=True)
@@ -69,6 +81,51 @@ def build_write_ml_api_pass(workload_dir, pass_id, marker_rows, counter_rows):
     )
     pd.DataFrame(marker_rows).to_csv(marker_path, index=False, compression="gzip")
     pd.DataFrame(counter_rows).to_csv(counter_path, index=False, compression="gzip")
+
+
+def build_write_native_tool_ml_api_pass(workload_dir, fbase, dispatches, markers=None):
+    """Write the CSVs that the native tool keeps for one process in one pass.
+
+    dispatches are (dispatch_id, correlation_id, start, end), each with two
+    counters. markers are (tid, correlation_id, start, end, message).
+    """
+    pid = TEST_NATIVE_TOOL_PID
+    common.write_gzip_csv(
+        workload_dir / f"counters_{fbase}_{pid}.csv.gz",
+        "dispatch_id,counter_id,counter_name,counter_value\n"
+        + "".join(
+            f"{dispatch[0]},1,SQ_WAVES,4\n{dispatch[0]},2,SQ_BUSY_CYCLES,9\n"
+            for dispatch in dispatches
+        ),
+    )
+    common.write_gzip_csv(
+        workload_dir / f"dispatch_{fbase}_{pid}.csv.gz",
+        "dispatch_id,gpu_id,kernel_id,grid_size,workgroup_size,lds_per_workgroup,"
+        "scratch_per_workitem,start_timestamp,end_timestamp,correlation_id\n"
+        + "".join(
+            f"{dispatch_id},0,7,256,64,0,0,{start},{end},{correlation_id}\n"
+            for dispatch_id, correlation_id, start, end in dispatches
+        ),
+    )
+    common.write_gzip_csv(
+        workload_dir / f"kernel_symbols_{fbase}_{pid}.csv.gz",
+        "kernel_id,kernel_name,kernel_short_name,arch_vgpr,accum_vgpr,sgpr\n"
+        "7,kernel_a,kernel_a,8,0,16\n",
+    )
+    common.write_gzip_csv(
+        workload_dir / f"agents_{fbase}_{pid}.csv.gz",
+        'node_id,name,product_name\n0,"gfx942","AMD Instinct MI300X"\n',
+    )
+    if markers is None:
+        return
+    common.write_gzip_csv(
+        workload_dir / f"markers_{fbase}_{pid}.csv.gz",
+        "tid,correlation_id,start_timestamp,end_timestamp,message\n"
+        + "".join(
+            f'{tid},{correlation_id},{start},{end},"{message}"\n'
+            for tid, correlation_id, start, end, message in markers
+        ),
+    )
 
 
 def build_linear_marker_row(

@@ -2222,6 +2222,18 @@ def test_find_native_artifacts_ignores_the_rocpd_csvs(tmp_path):
     assert find_native_artifacts(tmp_path) == []
 
 
+def test_find_native_artifacts_records_the_markers_file_only_where_written(tmp_path):
+    touch_native_process(tmp_path, "pmc_perf_0", 100, (*ALL_NATIVE_KINDS, "markers"))
+    touch_native_process(tmp_path, "pmc_perf_0", 200, ALL_NATIVE_KINDS)
+
+    artifacts = find_native_artifacts(tmp_path)
+
+    assert [a.markers for a in artifacts] == [
+        tmp_path / "markers_pmc_perf_0_100.csv.gz",
+        None,
+    ]
+
+
 def test_find_native_artifacts_skips_an_incomplete_set(tmp_path):
     touch_native_process(tmp_path, "pmc_perf_0", 100, ("counters",))
 

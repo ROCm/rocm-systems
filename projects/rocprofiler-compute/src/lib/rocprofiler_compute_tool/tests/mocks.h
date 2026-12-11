@@ -28,6 +28,7 @@ public:
     std::string_view get_kernel_filter_include_regex() override;
     std::string_view get_kernel_filter_range() override;
     std::string_view get_pc_sampling_method() override;
+    std::string_view get_ml_api_trace() override;
 
     void set_output_path(const std::string& output_path);
     void set_requested_counters(const std::string& counters);
@@ -35,6 +36,7 @@ public:
     void set_kernel_filter_include_regex(const std::string& regex);
     void set_kernel_filter_range(const std::string& range);
     void set_pc_sampling_method(const std::string& method);
+    void set_ml_api_trace(const std::string& value);
 
     void unset_output_path();
     void unset_requested_counters();
@@ -50,6 +52,7 @@ private:
     std::string m_kernel_filter_include_regex = m_non_empty_str;
     std::string m_kernel_filter_range         = m_non_empty_str;
     std::string m_pc_sampling_method;
+    std::string m_ml_api_trace;
 
     bool m_output_path_set                 = true;
     bool m_requested_counters_set          = true;
@@ -72,7 +75,8 @@ public:
 
     struct callback_tracing_service_info
     {
-        rocprofiler_callback_tracing_kind_t          kind = ROCPROFILER_CALLBACK_TRACING_NONE;
+        uint64_t                                     context = 0;
+        rocprofiler_callback_tracing_kind_t          kind    = ROCPROFILER_CALLBACK_TRACING_NONE;
         std::vector<rocprofiler_tracing_operation_t> operations;
         void*                                        callback_args = nullptr;
     };
@@ -121,6 +125,9 @@ public:
 
     void query_available_agents(rocprofiler_query_available_agents_cb_t callback, void* user_data) override;
 
+    /// Returns 1, 2, 3, ... so each call is one tick later than the last.
+    rocprofiler_timestamp_t get_timestamp() override;
+
     struct hsa_intercept_registration_info
     {
         rocprofiler_intercept_library_cb_t callback  = nullptr;
@@ -152,6 +159,7 @@ private:
     std::vector<hsa_intercept_registration_info> m_hsa_intercept_registration_info;
     std::vector<rocprofiler_agent_t>             m_available_agents;
     bool                                         m_query_available_agents_fails = false;
+    rocprofiler_timestamp_t                      m_last_timestamp               = 0;
 };
 
 class MockCountersWriter : public rocprofiler_compute_tool::CountersWriter

@@ -52,6 +52,7 @@ NATIVE_COUNTERS_PREFIX = "counters"
 NATIVE_DISPATCH_PREFIX = "dispatch"
 NATIVE_KERNEL_SYMBOLS_PREFIX = "kernel_symbols"
 NATIVE_AGENTS_PREFIX = "agents"
+NATIVE_MARKERS_PREFIX = "markers"
 # Panel id of block 30, Memory Bandwidth Analysis
 MEMBW_ANALYSIS_PANEL_ID: int = 3000
 # Panel id of block 3, Memory Chart, drawn as the memory chart in the CLI

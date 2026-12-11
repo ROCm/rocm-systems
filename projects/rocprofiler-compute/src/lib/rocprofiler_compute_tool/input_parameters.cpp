@@ -50,3 +50,8 @@ std::string_view EnvInputParameters::get_pc_sampling_method()
 {
     return get("ROCPROF_PC_SAMPLING_METHOD", kDefaultPcSamplingMethod);
 }
+
+std::string_view EnvInputParameters::get_ml_api_trace()
+{
+    return get("ROCPROF_ML_API_TRACE", kDefaultMlApiTrace);
+}

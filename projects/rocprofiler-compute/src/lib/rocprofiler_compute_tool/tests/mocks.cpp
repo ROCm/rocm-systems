@@ -52,6 +52,16 @@ void MockInputParameters::set_pc_sampling_method(const std::string& method)
     m_pc_sampling_method = method;
 }
 
+std::string_view MockInputParameters::get_ml_api_trace()
+{
+    return std::string_view{m_ml_api_trace};
+}
+
+void MockInputParameters::set_ml_api_trace(const std::string& value)
+{
+    m_ml_api_trace = value;
+}
+
 void MockInputParameters::set_output_path(const std::string& output_path)
 {
     m_output_path     = output_path;
@@ -111,6 +121,7 @@ void MockInputParameters::unset_kernel_filter_range()
 // MockSdkWrapper
 void MockSdkWrapper::create_context(rocprofiler_context_id_t* context_id)
 {
+    context_id->handle = m_created_contexts.size() + 1;
     m_created_contexts.push_back(context_id->handle);
 }
 
@@ -137,7 +148,10 @@ void MockSdkWrapper::configure_callback_tracing_service(rocprofiler_context_id_t
                                                         void* callback_args)
 {
     m_callback_tracing_service_info.push_back(
-        callback_tracing_service_info{kind, {operations, operations + operations_count}, callback_args});
+        callback_tracing_service_info{context_id.handle,
+                                      kind,
+                                      {operations, operations + operations_count},
+                                      callback_args});
 }
 
 void MockSdkWrapper::start_context(rocprofiler_context_id_t context_id)
@@ -267,6 +281,11 @@ void MockSdkWrapper::set_available_agents(const std::vector<rocprofiler_agent_t>
 void MockSdkWrapper::set_query_available_agents_fails(bool fails)
 {
     m_query_available_agents_fails = fails;
+}
+
+rocprofiler_timestamp_t MockSdkWrapper::get_timestamp()
+{
+    return ++m_last_timestamp;
 }
 
 /////////////////////////////////////////////////////////////////////////
