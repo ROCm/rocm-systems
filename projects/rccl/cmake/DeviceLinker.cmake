@@ -523,8 +523,10 @@ foreach(DL_GPU_TARGET ${DL_GPU_TARGETS})
       -o ${ARCH_DEVICE_ELF}
       @${_link_rsp}
     # Naming an OBJECT library here only orders the build; the object files must
-    # be listed too, or rebuilt kernels never reach device.elf.
-    DEPENDS ${_dev_target} $<TARGET_OBJECTS:${_dev_target}>
+    # be listed too, or rebuilt kernels never reach device.elf. The response file
+    # changes only when the object list does, so a reconfigure that drops kernels
+    # also relinks.
+    DEPENDS ${_dev_target} $<TARGET_OBJECTS:${_dev_target}> ${_link_rsp}
             ${HIPIFY_DIR}/src/device/common.cu.cpp ${_rocshmem_link_depends}
     COMMENT "DL [${DL_GPU_TARGET}] link: device.elf"
     VERBATIM
