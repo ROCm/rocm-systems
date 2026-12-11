@@ -15574,6 +15574,53 @@ TEST(ArithBridgeTest, Cdna5MixedHalfFollowsGuestDenormModes) {
   }
 }
 
+// FP16 mix sources follow the FP16 MODE field, not the FP32 one. No MI455X capture
+// selects an FP16 mix source, so these are not MI455X witnesses. The rule is measured
+// on gfx1201 v_fma_mix* FP16-source rows (MODE 0x30 flushes a denormal source, 0xc0
+// keeps it) and on MI455X v_fma_f16 (0x0001 * inf is NaN at 0x30, inf at 0xc0).
+TEST(ArithBridgeTest, Cdna5MixedFmaHalfSourcesFollowHalfDenormMode) {
+  struct Case {
+    uint16_t opcode;
+    uint32_t mode, expected;
+  };
+  // A = FP16 0x0001 (2^-24), B = FP32 2^24, C = 0; D starts at a canary.
+  const Case cases[] = {
+      {cdna5::kVFmaMixF32Vop3p, 0x30, 0x00000000U},
+      {cdna5::kVFmaMixF32Vop3p, 0xc0, 0x3f800000U},
+      {cdna5::kVFmaMixloF16Vop3p, 0x30, 0x5a5a0000U},
+      {cdna5::kVFmaMixloF16Vop3p, 0xc0, 0x5a5a3c00U},
+      {cdna5::kVFmaMixhiF16Vop3p, 0x30, 0x00005a5aU},
+      {cdna5::kVFmaMixhiF16Vop3p, 0xc0, 0x3c005a5aU},
+  };
+  ArithmeticPolicy policy{};
+  policy.semantics = ArithmeticSemantics::BitExactStrict;
+  BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, policy);
+  ASSERT_NE(fixture.wave, nullptr);
+  const uint64_t exec_mask = 1ULL | (1ULL << 31);
+  for (const auto &c : cases) {
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x00000001U);
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x4b800000U);
+      fixture.cu->write_vgpr(fixture.base() + 3, lane, 0);
+      fixture.cu->write_vgpr(fixture.base() + 4, lane, 0x5a5a5a5aU);
+    }
+    fixture.wave->set_mode_raw(c.mode);
+    fixture.wave->set_exec(exec_mask);
+    const auto words = cdna5::build_vop3p(
+        c.opcode, {.vdst = 4, .src0 = 257, .src1 = 258, .src2 = 259, .opsel_hi = 1});
+    auto instruction = fixture.decoder->decode_window(words);
+    ASSERT_TRUE(instruction.succeeded());
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, lane),
+                ((exec_mask >> lane) & 1) ? c.expected : 0x5a5a5a5aU)
+          << "opcode=" << c.opcode << " mode=" << std::hex << c.mode << " lane=" << std::dec
+          << lane;
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Bf16SdwaRejectsPendingInputFailure) {
   BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64);
   fixture.wave->set_exec(1);
