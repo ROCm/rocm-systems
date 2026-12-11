@@ -66,31 +66,20 @@ __device__ __forceinline__ void agHierWaitPackage(uint32_t* abortFlag, const Fab
 }
 
 // Loads 16 B lines lo, lo + stride, ... < hi of src, then hands each line to store.
-// Groups of kDdaAgHierUnroll lines are loaded before any of them is stored. SysLoad: src is scratch written by
-// another GPU, read with system-scope loads.
-template <bool SysLoad, typename Store>
+// Groups of kDdaAgHierUnroll lines are loaded before any of them is stored. Plain loads: a scratch line written by
+// another GPU is read only after the leader's system-scope acquire of its flag and the block-scope sync that follows.
+template <typename Store>
 __device__ __forceinline__ void ddaAgHierScatter(const uint4* src, size_t lo, size_t hi, size_t stride, Store store) {
   constexpr int kUnroll = kDdaAgHierUnroll;
-  auto load = [&](size_t line, uint4& v) {
-    if constexpr (SysLoad) {
-      ddaLLLoadLineB128(reinterpret_cast<const uint32_t*>(src + line), v.x, v.y, v.z, v.w);
-    } else {
-      v = src[line];
-    }
-  };
   size_t i = lo;
   for (; i + (kUnroll - 1) * stride < hi; i += kUnroll * stride) {
     uint4 v[kUnroll];
 #pragma unroll
-    for (int u = 0; u < kUnroll; ++u) load(i + u * stride, v[u]);
+    for (int u = 0; u < kUnroll; ++u) v[u] = src[i + u * stride];
 #pragma unroll
     for (int u = 0; u < kUnroll; ++u) store(i + u * stride, v[u]);
   }
-  for (; i < hi; i += stride) {
-    uint4 v;
-    load(i, v);
-    store(i, v);
-  }
+  for (; i < hi; i += stride) store(i, src[i]);
 }
 
 // count is the per-rank chunk in elements, a multiple of 16 B. It goes in rounds of windowLines 16 B lines; round r
@@ -110,7 +99,7 @@ __device__ __forceinline__ void ddaAgHierScatter(const uint4* src, size_t lo, si
 // The drain of the siblings' chunk i - 1 from this rank's scratch overlaps chunk i's transfer. Every wait is on
 // an earlier post, so the waits cannot form a cycle.
 template <typename T>
-__launch_bounds__(512)
+__launch_bounds__(256)
   // recvbuff and sendbuff are not __restrict__: an in-place call passes sendbuff == recvbuff + selfRank * count.
   __global__ void ddaAllGatherFabricHier(T* const* __restrict__ ipcbuffs, T* recvbuff, const T* sendbuff,
                                          size_t count, int selfRank, int nRanks,
@@ -252,7 +241,7 @@ __launch_bounds__(512)
         for (unsigned i = 0; i <= n; ++i) {
           if (i < n) {
             auto [lo, hi] = range(i);
-            ddaAgHierScatter<false>(sendLines, lo + t, hi, tn,
+            ddaAgHierScatter(sendLines, lo + t, hi, tn,
                                     [&](size_t line, uint4 v) {
                                       storeRecvAndSiblings(ownRecv, ownScratch, line, v, !inPlace);
                                     });
@@ -267,7 +256,7 @@ __launch_bounds__(512)
                 const int sib = sibling(d);
                 const uint4* const src = selfScratch + scratchSlot(sib);
                 uint4* const dst = recvLines + recvSlot(sib);
-                ddaAgHierScatter<true>(src, lo + t, hi, tn, [&](size_t line, uint4 v) { dst[line] = v; });
+                ddaAgHierScatter(src, lo + t, hi, tn, [&](size_t line, uint4 v) { dst[line] = v; });
               }
             }
           }
@@ -306,7 +295,7 @@ __launch_bounds__(512)
         }
         for (unsigned i = 0; i < n; ++i) {
           auto [lo, hi] = range(i);
-          ddaAgHierScatter<false>(sendLines, lo + ht, hi, htn, [&](size_t line, uint4 v) { toSlot[line] = v; });
+          ddaAgHierScatter(sendLines, lo + ht, hi, htn, [&](size_t line, uint4 v) { toSlot[line] = v; });
           // Orders every pusher warp's stores before the leader's system-scope flag post.
           half.sync();
           if (ht == 0) barrier.epochStorePiece(to, epoch, seq + i);
@@ -338,7 +327,7 @@ __launch_bounds__(512)
                 const int owner = fromCard * scaleIn + (sib - card * scaleIn);
                 const uint4* const src = selfScratch + scratchSlot(owner);
                 uint4* const dst = recvLines + recvSlot(owner);
-                ddaAgHierScatter<true>(src, lo + ht, hi, htn, [&](size_t line, uint4 v) { dst[line] = v; });
+                ddaAgHierScatter(src, lo + ht, hi, htn, [&](size_t line, uint4 v) { dst[line] = v; });
               }
             }
           }
@@ -350,7 +339,7 @@ __launch_bounds__(512)
             half.sync();
             // The chunk is in this rank's scratch. Remote-write it to the siblings' scratch, at the slot of its owner,
             // and copy it to recvbuff.
-            ddaAgHierScatter<true>(fromSrc, lo + ht, hi, htn, [&](size_t line, uint4 v) {
+            ddaAgHierScatter(fromSrc, lo + ht, hi, htn, [&](size_t line, uint4 v) {
               storeRecvAndSiblings(fromRecv, fromScratch, line, v, /*writeRecv=*/true);
             });
             // Orders every forwarder warp's stores before the leader's system-scope release fence and flag posts.
