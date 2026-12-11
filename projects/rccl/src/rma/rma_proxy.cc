@@ -537,12 +537,23 @@ void* ncclRmaProxyProgressThread(struct ncclRmaProxyState* rmaProxyState_) {
 // ncclRmaProxyEnabled holds (symMemoryRegisterRma). Re-deriving the terms here
 // let NCCL_RMA_DISABLE=1 clear one side and not the other, so the comm admitted
 // the hierarchical path and then dereferenced a NULL rmaProxyCtxs at launch.
-// The LSA terms mirror ncclHierCeAvailable's own topology gates. Each internal
-// context is a full-rail QP mesh, so provisioning them for a comm that can never
-// take the hierarchical path (e.g. unequal ranks per node, where the gcd-based LSA
-// team is smaller than the largest node) only exhausts NIC QP/CQ resources.
+// The symmetric and LSA terms mirror ncclHierCeAvailable's own topology gates.
+// Each internal context is a full-rail QP mesh, so provisioning them for a comm
+// that can never take the hierarchical path (e.g. unequal ranks per node, where
+// the gcd-based LSA team is smaller than the largest node) only exhausts NIC
+// QP/CQ resources.
+//
+// Every rank must answer alike: ncclRmaProxyCreateContext is collective, so a
+// rank that builds the contexts while another does not leaves the first waiting
+// on a peer that never joins. The symmetric term comes first because only a
+// symmetric comm keeps computeLsaTeamSize at the comm-wide gcd. A non-symmetric
+// comm has its lsaTeamSize overwritten with this rank's own node size once
+// ncclDevrInitOnce has run, so the LSA comparison below would differ between
+// the largest node and the others. ncclHierCeAvailable refuses such comms for
+// the same reason (!symmetricSupport), so nothing would use the contexts anyway.
 bool ncclRmaWantInternalCtx(struct ncclComm* comm) {
-  if (!(comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) || comm->nNodes <= 1 || !ncclRmaProxyEnabled(comm)) {
+  if (!(comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) || comm->nNodes <= 1 || !comm->symmetricSupport ||
+      !ncclRmaProxyEnabled(comm)) {
     return false;
   }
   return !ncclDevrIsOneLsaTeam(comm) && computeLsaTeamSize(comm) >= comm->maxLocalRanks;

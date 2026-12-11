@@ -825,18 +825,23 @@ TEST_F(RmaProxyAllocGraphTest, ConnectOnce_PeerWithNoUsableNicRejectsAfterAllGat
 // AICOMRCCL-4266: ncclRmaWantInternalCtx decides whether ncclRmaProxyConnectOnce builds the
 // internal RMA contexts that only the hierarchical CE collectives use. Every context is a
 // full-rail QP mesh, so building them for a comm that can never take that path can exhaust a
-// NIC's queues and fail init. The path needs the LSA team to cover the largest node
-// (ncclHierCeAvailable), which a comm with unequal ranks per node never satisfies.
+// NIC's queues and fail init. The path needs a symmetric comm whose LSA team covers the
+// largest node (ncclHierCeAvailable), which a comm with unequal ranks per node never
+// satisfies. The decision gates a collective (ncclRmaProxyCreateContext), so every rank of
+// a comm must reach the same answer; a rank that builds the contexts alone leaves its
+// peers' handshake unanswered.
 // ---------------------------------------------------------------------------
 class RmaProxyInternalCtxTest : public RmaProxyAllocGraphTest {
 protected:
-    // 2 nodes of 4 ranks each, CTA policy ZERO, proxy enabled, a LSA team of one node:
-    // the one shape that provisions the internal contexts.
+    // 2 nodes of 4 ranks each, CTA policy ZERO, proxy enabled, a symmetric comm with a LSA
+    // team of one node: the one shape that provisions the internal contexts.
     void SetUp() override {
         RmaProxyAllocGraphTest::SetUp();
+        comm_->nRanks           = 8;
         comm_->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         comm_->nNodes           = 2;
         comm_->maxLocalRanks    = 4;
+        comm_->symmetricSupport = 1;
         g_rmaProxyEnabled       = true;
         g_devrIsOneLsaTeam      = false;
         g_lsaTeamSize           = 4;
@@ -852,6 +857,21 @@ TEST_F(RmaProxyInternalCtxTest, EqualNodesWithZeroCtaPolicy_ProvisionsInternalCo
 TEST_F(RmaProxyInternalCtxTest, LsaTeamSmallerThanLargestNode_DoesNotProvisionInternalContexts) {
     g_lsaTeamSize = 2;
     EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get()));
+}
+
+// A comm without symmetric windows never takes the hierarchical CE path, and once the device
+// runtime is initialised its LSA team is each rank's own node (not the comm-wide gcd). With 4
+// ranks on one node and 2 on the other, the larger node's ranks would pass the LSA comparison and
+// the smaller node's would not, so only the larger node would build the contexts. Every rank
+// must answer alike, and the answer is that the contexts are not built.
+TEST_F(RmaProxyInternalCtxTest, NonSymmetricComm_DoesNotProvisionInternalContextsOnAnyNode) {
+    comm_->symmetricSupport = 0;
+    comm_->maxLocalRanks    = 4;
+    const int ownNodeSizes[] = {4, 2};  // the larger node's ranks, then the smaller node's
+    for (int ownNodeSize : ownNodeSizes) {
+        g_lsaTeamSize = ownNodeSize;
+        EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get())) << "rank on a node of " << ownNodeSize;
+    }
 }
 
 // One LSA team spanning the comm means the CE collectives run over load/store, not RMA.
