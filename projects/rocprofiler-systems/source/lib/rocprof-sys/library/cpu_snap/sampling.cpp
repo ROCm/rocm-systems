@@ -137,10 +137,11 @@ post_process()
     auto const summary =
         fmt::format("{}: {} samples on up to {} threads; {} lost to a full signal ring, "
                     "{} dropped by the pipeline, {} internal errors, {} failed thread "
-                    "rescans",
+                    "rescans, {} unwound partly from live stack memory",
                     callstack::k_cpu_snap_display_name, g_sampler->total_samples(),
                     g_sampler->tracked_threads(), lost, dropped,
-                    g_sampler->streaming_internal_errors(), g_sampler->rescan_failures());
+                    g_sampler->streaming_internal_errors(), g_sampler->rescan_failures(),
+                    g_sampler->unwinder_live_stack_samples());
     // This line is the only report of lost and dropped samples.
     if(lost > 0 || dropped > 0)
     {

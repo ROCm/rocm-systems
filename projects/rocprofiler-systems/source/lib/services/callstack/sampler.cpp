@@ -222,11 +222,6 @@ sampler::stop()
             m_streaming.reset();
         }
     }
-
-    LOG_INFO("{}: sampler stopped: samples={} dropped={} internal_errors={} "
-             "live_stack_samples={}",
-             k_cpu_snap_display_name, total_samples(), streaming_dropped_samples(),
-             streaming_internal_errors(), unwinder_live_stack_samples());
 }
 
 void
