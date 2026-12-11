@@ -507,6 +507,30 @@ layout DBT uses) rather than a separate section, so cave offsets are plain
 
 #### Text growth safety
 
+Before any byte moves, `CodeObjectPatcher::plan_text_growth()` decides what
+growth moves, and `replace_text()` executes that plan. Allocated sections and
+LOADs that start at or above the old `.text` end move by one padded delta.
+Addresses outside `.text` (RELATIVE64 addends, translated PC-relative targets,
+relocation write addresses) move by range, not by owning section:
+
+- below the old `.text` end, an address stays;
+- at the old end, above it and below the first moved byte, past the end of the
+  last LOAD, or inside a LOAD above `.text` that growth leaves in place, it is
+  refused;
+- otherwise it moves by the delta.
+
+A write address names one byte, so the first byte of moved storage moves even
+when it is also the old `.text` end, and the end of the last LOAD is refused.
+A pointer may be one past an end, so the end of the last LOAD is accepted and
+the old `.text` end is refused.
+
+Relocation write addresses are addresses only in target-less relocation
+sections and in sections that target loaded storage; offsets into
+non-allocated metadata are section-relative and stay. Wherever a write address
+is an address, a RELATIVE64 addend at or above the old `.text` end follows the
+same rule, whether or not a section covers the write address: the loader
+applies a target-less record anywhere inside a LOAD.
+
 The checked anchor batch validates edits against the original image. Appending
 code can create new relocation-write or mapping overlaps, so `replace_text()`
 also validates the loader-visible effects of text growth:
@@ -515,10 +539,11 @@ also validates the loader-visible effects of text growth:
   including a range ending at the insertion point, must map that point to the
   end of the original `.text`. Extending a mapping at another virtual address
   would expose the inserted bytes there as well.
-- After remapping relocation destinations in moved sections, supported ROCr
-  dynamic writes must clear the complete final `.text` range. A write left at
-  the original text end can overwrite a trampoline; a destination that moves
-  clear with its allocated section remains eligible.
+- After the plan moves relocation write addresses, supported ROCr dynamic
+  writes must clear the complete final `.text` range. A write address below
+  the original text end stays and must not reach into the appended code; a
+  write address the plan refuses, such as one between the old text end and the
+  first moved byte, rejects the patch before any byte moves.
 - After segment layout, images with `PT_LOAD` segments require matching file
   backing for the complete appended range. Every overlap with a LOAD memory
   range must also load the same file bytes as `.text`. Missing backing,

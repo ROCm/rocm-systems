@@ -1401,6 +1401,12 @@ TEST(CheckedTextEdits, PreservesRelativeReferencesAtRetainedBoundaries) {
     TextEditError error;
     const std::vector<ReplacementEdit> edits = make_mixed_width_nop_edits();
     const FailureOr<InstrumentedCodeObject> result = apply_replacements(object, edits, error);
+    if (target_offset == 36) {
+      // A pointer to the end of .text would name the first appended byte after growth.
+      EXPECT_TRUE(result.failed());
+      EXPECT_TRUE(test::source_image_matches(object, image));
+      continue;
+    }
     ASSERT_TRUE(result.succeeded()) << error.message;
     EXPECT_TRUE(matches_checked_output(object, edits, result.value().elf_bytes));
   }
