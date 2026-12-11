@@ -3397,6 +3397,7 @@ bool SimulatedKfd::GpuDevice::supports_debugging() const {
 
 bool SimulatedKfd::setup_topology(const Sysfs::GpuInfo &gpu) {
   strict_render_minor_ = false;
+  map_uncached_peers_ = false;
   if (!gpus_.empty()) {
     gpus_[0].gpu_id = gpu.gpu_id;
   }
@@ -3412,16 +3413,17 @@ bool SimulatedKfd::setup_topology(const Sysfs::GpuInfo &gpu) {
 }
 
 bool SimulatedKfd::setup_topology(const std::vector<config::KfdDeviceConfig> &devs,
-                                  uint32_t num_xcc, bool publish_peer_links,
+                                  uint32_t num_xcc, Sysfs::PeerLinks peers,
                                   bool strict_render_minor, const config::PciDeviceConfig &pci) {
   strict_render_minor_ = strict_render_minor;
+  map_uncached_peers_ = false;
   std::vector<Sysfs::GpuInfo> infos;
   infos.reserve(devs.size());
   for (auto &dev : devs) {
     if (!dev.present) {
       continue;
     }
-    auto info = gpu_info_from_config(dev, num_xcc, pci, publish_peer_links);
+    auto info = gpu_info_from_config(dev, num_xcc, pci, peers == Sysfs::PeerLinks::LegacyXgmi);
     infos.push_back(std::move(info));
   }
   if (infos.empty()) {
@@ -3432,9 +3434,10 @@ bool SimulatedKfd::setup_topology(const std::vector<config::KfdDeviceConfig> &de
     infos[i].backend_debugging = gpus_[i].supports_debugging();
   }
   gpu_infos_ = std::move(infos);
-  if (topology_.generate(gpu_infos_, publish_peer_links).empty()) {
+  if (topology_.generate(gpu_infos_, peers).empty()) {
     return false;
   }
+  map_uncached_peers_ = daemon_mode_ && peers == Sysfs::PeerLinks::Pcie;
   topology_.setup_environment();
   return true;
 }
@@ -7939,16 +7942,34 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
       }
     }
 
+    // libhsakmt maps device-side SDMA queue rings to all discovered peers.
+    // On the first grant a fresh UC BO has no cacheable aliases to retire.
+    // Stage its canonical owner so an invalid first MAP changes no policy.
+    std::shared_ptr<const KfdProcess::GpuBacking> new_peer_backing;
+    constexpr uint32_t kQueueFlags =
+        KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+    if (map_uncached_peers_ && args->n_devices > 1 && !alloc.ever_gpu_admitted &&
+        memory_type == KFD_IOC_ALLOC_MEM_FLAGS_VRAM && (alloc.flags & kQueueFlags) == kQueueFlags &&
+        !alloc.backing_promotion_attempted && !alloc.dmabuf_exported && !alloc.imported &&
+        !alloc.driver_gpu_mapping && !alloc.cacheable_peer_for_testing && alloc.backing_fd >= 0 &&
+        alloc.host_mapping_kind == KfdProcess::GpuAllocation::HostMappingKind::InternalBacking &&
+        alloc.host_ptr && alloc.host_mapping_size == alloc.size) {
+      new_peer_backing = KfdProcess::GpuBacking::create_memfd_alias(
+          alloc.backing_fd, static_cast<size_t>(alloc.size), alloc.gpu_id);
+      if (!new_peer_backing) {
+        return -EOPNOTSUPP;
+      }
+    }
     if (memory_type == KFD_IOC_ALLOC_MEM_FLAGS_VRAM && gpu_id != alloc.gpu_id) {
       const GpuDevice *owner = find_gpu(alloc.gpu_id);
+      const auto &backing = new_peer_backing ? new_peer_backing : alloc.backing_owner;
       // A peer grant must name the same full canonical VRAM object that the
       // endpoint will use. Check the executable route before publishing it;
       // each transfer rechecks the route and grant when it is prepared.
       if (!requester || !requester->soc || !owner || !owner->soc || !alloc.host_ptr ||
           !alloc.host_mapping_created_by_driver() || alloc.host_mapping_size != alloc.size ||
-          alloc.driver_gpu_mapping || !alloc.backing_owner ||
-          alloc.backing_owner->gpu_id() != alloc.gpu_id ||
-          alloc.backing_owner->size() != alloc.size) {
+          alloc.driver_gpu_mapping || !backing || backing->gpu_id() != alloc.gpu_id ||
+          backing->size() != alloc.size) {
         return -EINVAL;
       }
       std::lock_guard endpoint_lock(peer_endpoint_access_->mutex);
@@ -8039,6 +8060,11 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
         alloc.private_gtt_copy_source_unstable = previously_unstable;
       }
       return -ENOMEM;
+    }
+    if (new_peer_backing) {
+      alloc.backing_owner = std::move(new_peer_backing);
+      // Any later IPC export must keep this same backing identity.
+      alloc.backing_promotion_attempted = true;
     }
     proc.publish_gpu_grants_locked(va_transaction);
     alloc.ever_gpu_admitted = true;

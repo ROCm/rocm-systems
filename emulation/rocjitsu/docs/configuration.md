@@ -75,10 +75,22 @@ configs retain their XGMI links, hive ID, and XGMI SDMA count for
 compatibility. An explicit manifest suppresses that XGMI discovery metadata
 even when its local ScaleUp or Infinity Fabric routes execute through the
 VM-owned `PeerMemoryFabric`. Those routes model local effects behind the stock
-driver's UC PCIe peer BAR mappings; they do not establish native XGMI
-discovery or cacheable peer access. Converting a legacy config to a manifest
-therefore changes what ROCr discovers. Legacy single-GPU drivers also keep the
-old render-node routing: they claim any render minor even when their config
+driver's uncached PCIe peer BAR mappings.
+
+In functional daemon mode, when every pair of local GPUs has a direct,
+unambiguous Infinity Fabric route and each GPU has regular SDMA engines,
+KFD reports noncoherent PCIe peer links. Each link recommends engine 1 for
+peer copies, or engine 0 if it is the only engine. Clients using libhsakmt
+can select that engine for explicitly mapped memory. The link flags disable
+general peer DMA and atomics, so ROCr omits the link when reporting peer
+access to HIP. Other manifests omit these links.
+
+The first multi-GPU map of a fresh, writable, uncached, daemon-backed VRAM
+allocation can share its backing directly. This lets the default KFD map of
+a device-side queue buffer include its discovered peers. Cacheable VRAM
+still requires explicit sharing before it can be mapped by another GPU.
+
+Legacy single-GPU drivers claim any render minor even when their config
 advertises a different one. Manifest drivers select only their configured
 render minors. The daemon handshake carries this policy to remote clients, so
 an unmatched manifest render node can never be claimed as a synthetic GPU.
