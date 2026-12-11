@@ -281,36 +281,10 @@ TEST(NcclDeviceRequirementsMicrotest, LsaBarrierCreateRequirement_BufferSizeForm
 // ncclGinBarrierCreateRequirement (src/nccl_device/gin_barrier.cc)
 
 // comm is unused, so nullptr works. Sets ginSignalCount but no buffer, unlike the LSA/CFT barriers.
-TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_NullCommAndSignalCountFormula) {
-  struct Case {
-    const char* name;
-    int nBarriers;
-    int nRanks;
-  };
-  const std::vector<Case> cases = {
-    {"zero_barriers", 0, 5},
-    {"small", 3, 4},
-  };
-  for (const Case& c : cases) {
-    SCOPED_TRACE(c.name);
-    ncclTeam_t team{c.nRanks, /*rank=*/c.nRanks - 1, /*stride=*/4};
-    ncclGinBarrierHandle_t handle = poisonedHandle<ncclGinBarrierHandle_t>();
-    ncclDevResourceRequirements_t req = poisonedRequirement();
-    ASSERT_EQ(ncclGinBarrierCreateRequirement(/*comm=*/nullptr, team, c.nBarriers, &handle, &req), ncclSuccess);
-    EXPECT_EQ(req.ginSignalCount, c.nBarriers * c.nRanks);
-    EXPECT_EQ(req.outGinSignalStart, &handle.signal0);
-    EXPECT_EQ(req.bufferSize, 0u);
-    EXPECT_EQ(req.bufferAlign, 0u);
-    EXPECT_EQ(req.outBufferHandle, nullptr);
-    ExpectNoGinCounterFields(req);
-  }
-}
-
 // Since NCCL 2.32.4 device code strides each GIN barrier by ncclGinBarrierSlots(), which never
-// drops below 2 (the two-signal phase-bit barrier must always fit). The host requirement must
-// match: a 1-rank team reserves 2 signals per barrier, not 1, or barrier i>0 overruns the next
-// requirement's signals. Multi-rank teams keep one slot per rank.
-TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_SingleRankTeam_ReservesTwoSignalsPerBarrier) {
+// drops below 2, so a 1-rank team must reserve 2 signals per barrier, not 1, or barrier i>0
+// overruns the next requirement's signals. Multi-rank teams keep one slot per rank.
+TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_NullCommAndSignalCountFormula) {
   struct Case {
     const char* name;
     int nBarriers;
@@ -318,6 +292,8 @@ TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_SingleRankTeam
     int goldenGinSignalCount;
   };
   const std::vector<Case> cases = {
+    {"zero_barriers", 0, 5, 0},
+    {"small", 3, 4, 12},
     {"one_rank_one_barrier", 1, 1, 2},
     {"one_rank_three_barriers", 3, 1, 6},
     {"two_ranks_three_barriers", 3, 2, 6},
@@ -325,12 +301,17 @@ TEST(NcclDeviceRequirementsMicrotest, GinBarrierCreateRequirement_SingleRankTeam
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.name);
-    ncclTeam_t team{c.nRanks, /*rank=*/0, /*stride=*/1};
+    ncclTeam_t team{c.nRanks, /*rank=*/c.nRanks - 1, /*stride=*/4};
     ncclGinBarrierHandle_t handle = poisonedHandle<ncclGinBarrierHandle_t>();
     ncclDevResourceRequirements_t req = poisonedRequirement();
     ASSERT_EQ(ncclGinBarrierCreateRequirement(/*comm=*/nullptr, team, c.nBarriers, &handle, &req), ncclSuccess);
+    EXPECT_EQ(req.ginSignalCount, c.nBarriers * std::max(c.nRanks, 2));
     EXPECT_EQ(req.ginSignalCount, c.goldenGinSignalCount);
     EXPECT_EQ(req.outGinSignalStart, &handle.signal0);
+    EXPECT_EQ(req.bufferSize, 0u);
+    EXPECT_EQ(req.bufferAlign, 0u);
+    EXPECT_EQ(req.outBufferHandle, nullptr);
+    ExpectNoGinCounterFields(req);
   }
 }
 
