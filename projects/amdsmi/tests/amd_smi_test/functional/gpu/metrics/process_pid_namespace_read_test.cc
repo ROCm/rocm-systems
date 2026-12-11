@@ -74,7 +74,9 @@ void CloseInheritedFds(int keep) {
                          ? static_cast<int>(limit.rlim_cur)
                          : kMaxInheritedFds;
   for (int fd = 3; fd < max_fd; ++fd) {
-    if (fd != keep) close(fd);
+    if (fd != keep) {
+      close(fd);
+    }
   }
 }
 
@@ -90,7 +92,9 @@ void KillAndReap(pid_t pid) {
 // killed.
 [[noreturn]] void RunHelper(uint32_t kfd_gpu_id, const char* render_node, uint64_t vram,
                             pid_t parent, int fd) {
-  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
+  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+    _exit(1);
+  }
   CloseInheritedFds(fd);
   HelperReport report{};
   report.step = HelperReport::kReady;
@@ -120,39 +124,57 @@ void KillAndReap(pid_t pid) {
     report.step = HelperReport::kAllocVram;
   } else {
     map.handle = mem.handle;
-    if (ioctl(kfd, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map) != 0) report.step = HelperReport::kMapVram;
+    if (ioctl(kfd, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map) != 0) {
+      report.step = HelperReport::kMapVram;
+    }
   }
-  if (report.step != HelperReport::kReady) report.err = errno;
+  if (report.step != HelperReport::kReady) {
+    report.err = errno;
+  }
   if (write(fd, &report, sizeof(report)) != sizeof(report) || report.step != HelperReport::kReady) {
     _exit(1);
   }
-  for (;;) pause();
+  for (;;) {
+    pause();
+  }
 }
 
 // Runs in the forked bystander, system calls only: a process of this PID
 // namespace that does not use a GPU. Writes one byte to `fd` once it holds no
 // inherited file, then waits to be killed.
 [[noreturn]] void RunBystander(pid_t parent, int fd) {
-  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
+  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+    _exit(1);
+  }
   CloseInheritedFds(fd);
   const char ready = 1;
-  if (write(fd, &ready, 1) != 1) _exit(1);
-  for (;;) pause();
+  if (write(fd, &ready, 1) != 1) {
+    _exit(1);
+  }
+  for (;;) {
+    pause();
+  }
 }
 
 // Forks a bystander and waits until it reports. Returns its PID, or -1.
 pid_t StartBystander(pid_t parent) {
   int fds[2];
-  if (pipe(fds) != 0) return -1;
+  if (pipe(fds) != 0) {
+    return -1;
+  }
   const pid_t pid = fork();
-  if (pid == 0) RunBystander(parent, fds[1]);
+  if (pid == 0) {
+    RunBystander(parent, fds[1]);
+  }
   close(fds[1]);
   char ready = 0;
   pollfd ready_poll{fds[0], POLLIN, 0};
   const bool up =
       pid > 0 && poll(&ready_poll, 1, kForkedTimeoutMs) == 1 && read(fds[0], &ready, 1) == 1;
   close(fds[0]);
-  if (pid > 0 && !up) KillAndReap(pid);
+  if (pid > 0 && !up) {
+    KillAndReap(pid);
+  }
   return up ? pid : -1;
 }
 
@@ -161,7 +183,9 @@ pid_t StartBystander(pid_t parent) {
 // not get `pid`.
 pid_t StartBystanderAt(pid_t pid, pid_t parent) {
   const int fd = open("/proc/sys/kernel/ns_last_pid", O_WRONLY | O_CLOEXEC);
-  if (fd < 0) return -1;
+  if (fd < 0) {
+    return -1;
+  }
   const std::string last = std::to_string(pid - 1);
   const bool set = write(fd, last.data(), last.size()) == static_cast<ssize_t>(last.size());
   close(fd);
@@ -193,7 +217,9 @@ struct UnprivilegedResult {
   result.dropped_root =
       setgroups(0, nullptr) == 0 && setgid(kNobodyGid) == 0 && setuid(kNobodyUid) == 0;
   // Set after setuid(), which clears it.
-  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
+  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+    _exit(1);
+  }
   if (result.dropped_root) {
     amdsmi_process_info_t info{};
     result.by_pid =
@@ -206,7 +232,9 @@ struct UnprivilegedResult {
     uint32_t num_items = kMaxProcs;
     result.list = amdsmi_get_gpu_compute_process_info(procs, &num_items);
     for (uint32_t i = 0; result.list == AMDSMI_STATUS_SUCCESS && i < num_items; ++i) {
-      if (procs[i].process_id == static_cast<uint32_t>(helper)) result.helper_listed = true;
+      if (procs[i].process_id == static_cast<uint32_t>(helper)) {
+        result.helper_listed = true;
+      }
     }
   }
   _exit(write(fd, &result, sizeof(result)) == sizeof(result) ? 0 : 1);
@@ -224,7 +252,9 @@ void CheckCallerWithoutAccess(pid_t helper, pid_t parent, std::vector<std::strin
     close(result_fds[1]);
     FAIL() << "fork failed, errno " << errno;
   }
-  if (caller == 0) RunUnprivileged(helper, parent, result_fds[1]);
+  if (caller == 0) {
+    RunUnprivileged(helper, parent, result_fds[1]);
+  }
   close(result_fds[1]);
   UnprivilegedResult result{};
   pollfd result_poll{result_fds[0], POLLIN, 0};
@@ -289,14 +319,20 @@ void TestProcessPidNamespaceRead::Run(void) {
                     "does not share the host's";
   }
   const size_t num_gpus = num_monitor_devs();
-  if (num_gpus == 0) GTEST_SKIP() << "No GPUs found";
+  if (num_gpus == 0) {
+    GTEST_SKIP() << "No GPUs found";
+  }
 
   amdsmi_processor_handle gpu = processor_handles_[0];
   amdsmi_kfd_info_t kfd_info{};
   amdsmi_enumeration_info_t enum_info{};
   amdsmi_status_t status = amdsmi_get_gpu_kfd_info(gpu, &kfd_info);
-  if (status == AMDSMI_STATUS_SUCCESS) status = amdsmi_get_gpu_enumeration_info(gpu, &enum_info);
-  if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "GPU 0 has no KFD info";
+  if (status == AMDSMI_STATUS_SUCCESS) {
+    status = amdsmi_get_gpu_enumeration_info(gpu, &enum_info);
+  }
+  if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+    GTEST_SKIP() << "GPU 0 has no KFD info";
+  }
   ASSERT_EQ(status, AMDSMI_STATUS_SUCCESS);
   if (kfd_info.kfd_id == kNotAvailable64 || enum_info.drm_render == 0 ||
       enum_info.drm_render == kNotAvailable32) {
@@ -318,13 +354,17 @@ void TestProcessPidNamespaceRead::Run(void) {
     close(fds[1]);
     FAIL() << "fork failed, errno " << errno;
   }
-  if (helper == 0) RunHelper(kfd_gpu_id, render_node.c_str(), vram, parent, fds[1]);
+  if (helper == 0) {
+    RunHelper(kfd_gpu_id, render_node.c_str(), vram, parent, fds[1]);
+  }
   close(fds[1]);
   HelperStopper helper_stopper{helper, 0};
   HelperReport report{};  // step -1 until the helper reports
   pollfd ready_poll{fds[0], POLLIN, 0};
   if (poll(&ready_poll, 1, kForkedTimeoutMs) == 1) {
-    if (read(fds[0], &report, sizeof(report)) != sizeof(report)) report.step = -1;
+    if (read(fds[0], &report, sizeof(report)) != sizeof(report)) {
+      report.step = -1;
+    }
   }
   close(fds[0]);
   if (report.step == -1) {
@@ -345,7 +385,9 @@ void TestProcessPidNamespaceRead::Run(void) {
   // KFD knows the helper by its PID in the initial PID namespace. A second match
   // is another run of this test that drew the same size.
   const std::vector<pid_t> kfd_pids = FindHelperKfdPids(helper, kfd_gpu_id, vram);
-  if (kfd_pids.size() > 1) GTEST_SKIP() << "Another process holds the helper's exact VRAM";
+  if (kfd_pids.size() > 1) {
+    GTEST_SKIP() << "Another process holds the helper's exact VRAM";
+  }
   ASSERT_EQ(kfd_pids.size(), 1u) << "KFD does not report exactly the helper's VRAM";
   const pid_t kfd_pid = kfd_pids[0];
   helper_stopper.kfd_pid = kfd_pid;
@@ -354,8 +396,12 @@ void TestProcessPidNamespaceRead::Run(void) {
   // the PID KFD knows the helper by, under which a library that read KFD's
   // process directories would report the helper's data.
   pid_t bystander = -1;
-  if (!IsLocalPid(kfd_pid)) bystander = StartBystanderAt(kfd_pid, parent);
-  if (bystander < 0) bystander = StartBystander(parent);
+  if (!IsLocalPid(kfd_pid)) {
+    bystander = StartBystanderAt(kfd_pid, parent);
+  }
+  if (bystander < 0) {
+    bystander = StartBystander(parent);
+  }
   ASSERT_GT(bystander, 0) << "Could not start the bystander";
   HelperStopper bystander_stopper{bystander, 0};
   // The checks this run cannot make, reported as a skip at the end.
@@ -406,7 +452,9 @@ void TestProcessPidNamespaceRead::Run(void) {
            std::chrono::milliseconds(cache_ms ? std::strtoul(cache_ms, nullptr, 10) : 0);
        !listed && Clock::now() < give_up;) {
     list_status = find(gpu, helper, &listed, &found);
-    if (!listed) std::this_thread::sleep_for(kPollInterval);
+    if (!listed) {
+      std::this_thread::sleep_for(kPollInterval);
+    }
   }
   ASSERT_EQ(list_status, AMDSMI_STATUS_SUCCESS) << "GPU 0's process list failed";
   ASSERT_TRUE(listed) << "GPU 0 does not list the helper by its PID in this namespace";
@@ -451,7 +499,9 @@ void TestProcessPidNamespaceRead::Run(void) {
     if (check_kfd_pid) {
       EXPECT_NE(proc.process_id, static_cast<uint32_t>(kfd_pid)) << "KFD's PID is listed";
     }
-    if (proc.process_id != static_cast<uint32_t>(helper)) continue;
+    if (proc.process_id != static_cast<uint32_t>(helper)) {
+      continue;
+    }
     helper_listed = true;
     EXPECT_EQ(proc.vram_usage, kNotAvailable64);
     EXPECT_EQ(proc.sdma_usage, kNotAvailable64);
@@ -505,7 +555,9 @@ void TestProcessPidNamespaceRead::Run(void) {
   }
   if (!left_out.empty()) {
     std::string reasons;
-    for (const std::string& reason : left_out) reasons += (reasons.empty() ? "" : "; ") + reason;
+    for (const std::string& reason : left_out) {
+      reasons += (reasons.empty() ? "" : "; ") + reason;
+    }
     GTEST_SKIP() << "Left out " << reasons;
   }
 }

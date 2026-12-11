@@ -270,7 +270,9 @@ ScopedRocmSmiDevice::~ScopedRocmSmiDevice() {
 
 ScopedKfdNode::ScopedKfdNode(uint64_t gpu_id, uint32_t dev_index) : gpu_id_(gpu_id) {
   auto& nodes = amd::smi::RocmSMI::getInstance().kfd_node_map();
-  if (const auto it = nodes.find(gpu_id_); it != nodes.end()) previous_ = it->second;
+  if (const auto it = nodes.find(gpu_id_); it != nodes.end()) {
+    previous_ = it->second;
+  }
   auto node = std::make_shared<amd::smi::KFDNode>(0);
   node->set_amdgpu_dev_index(dev_index);
   nodes[gpu_id_] = std::move(node);

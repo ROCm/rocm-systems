@@ -76,11 +76,15 @@ struct HelperGpu {
                             int fd) {
   // Never outlive the test, even if it crashes. The signal follows the forking
   // thread, which is gtest's main thread.
-  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
+  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+    _exit(1);
+  }
   HelperReport report;
   report.step = HelperReport::kReady;
   const int kfd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
-  if (kfd < 0) report.step = HelperReport::kOpenKfd;
+  if (kfd < 0) {
+    report.step = HelperReport::kOpenKfd;
+  }
   for (size_t i = 0; report.step == HelperReport::kReady && i < gpus.size(); ++i) {
     const int drm = open(gpus[i].render_node.c_str(), O_RDWR | O_CLOEXEC);
     kfd_ioctl_acquire_vm_args vm{};
@@ -109,14 +113,20 @@ struct HelperGpu {
       report.step = HelperReport::kAllocVram;
     } else {
       map.handle = mem.handle;
-      if (ioctl(kfd, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map) != 0) report.step = HelperReport::kMapVram;
+      if (ioctl(kfd, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map) != 0) {
+        report.step = HelperReport::kMapVram;
+      }
     }
   }
-  if (report.step != HelperReport::kReady) report.err = errno;
+  if (report.step != HelperReport::kReady) {
+    report.err = errno;
+  }
   if (write(fd, &report, sizeof(report)) != sizeof(report) || report.step != HelperReport::kReady) {
     _exit(1);
   }
-  for (;;) pause();
+  for (;;) {
+    pause();
+  }
 }
 
 enum Outcome { kRight, kWrongMemory, kMissing, kEmpty, kError, kNumOutcomes };
@@ -147,8 +157,12 @@ Outcome QueryOnce(amdsmi_processor_handle gpu, pid_t pid, const HelperMemory& me
     count = static_cast<uint32_t>(procs->size());
     status = amdsmi_get_gpu_process_list(gpu, &count, procs->data());
   }
-  if (status != AMDSMI_STATUS_SUCCESS) return kError;
-  if (count == 0) return kEmpty;
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return kError;
+  }
+  if (count == 0) {
+    return kEmpty;
+  }
   for (uint32_t i = 0; i < count && i < procs->size(); ++i) {
     const amdsmi_proc_info_t& proc = (*procs)[i];
     if (proc.pid == static_cast<uint32_t>(pid)) {
@@ -212,7 +226,9 @@ void TestProcessListConcurrentRead::Run(void) {
   }
 
   const size_t num_gpus = num_monitor_devs();
-  if (num_gpus == 0) GTEST_SKIP() << "No GPUs found";
+  if (num_gpus == 0) {
+    GTEST_SKIP() << "No GPUs found";
+  }
   std::vector<HelperGpu> gpus;
   bool partitioned = false;
   for (size_t i = 0; i < num_gpus; ++i) {
@@ -222,7 +238,9 @@ void TestProcessListConcurrentRead::Run(void) {
     if (status == AMDSMI_STATUS_SUCCESS) {
       status = amdsmi_get_gpu_enumeration_info(processor_handles_[i], &enum_info);
     }
-    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "GPU " << i << " has no KFD info";
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "GPU " << i << " has no KFD info";
+    }
     ASSERT_EQ(status, AMDSMI_STATUS_SUCCESS) << "GPU " << i;
     // The library reports a KFD id of UINT64_MAX, or a render minor of 0 or
     // UINT32_MAX, when it does not know the node.
@@ -258,10 +276,14 @@ void TestProcessListConcurrentRead::Run(void) {
   HelperReport report;
   pollfd ready{fds[0], POLLIN, 0};
   if (poll(&ready, 1, 30000) == 1) {
-    if (read(fds[0], &report, sizeof(report)) != sizeof(report)) report.step = -1;
+    if (read(fds[0], &report, sizeof(report)) != sizeof(report)) {
+      report.step = -1;
+    }
   }
   close(fds[0]);
-  if (report.step == -1) FAIL() << "The helper exited or did not report within 30 s";
+  if (report.step == -1) {
+    FAIL() << "The helper exited or did not report within 30 s";
+  }
   if (report.step != HelperReport::kReady) {
     if (IsEnvironmentFailure(report)) {
       GTEST_SKIP() << "Cannot use the GPU through KFD: step " << report.step << ", errno "
@@ -272,12 +294,16 @@ void TestProcessListConcurrentRead::Run(void) {
   // The helper holds HelperVram(i, tag) on every GPU i.
   const std::vector<pid_t> kfd_pids = FindHelperKfdPids(helper, [&](const std::string& pid) {
     for (size_t i = 0; i < gpus.size(); ++i) {
-      if (KfdVram(pid, gpus[i].kfd_gpu_id) != HelperVram(i, tag)) return false;
+      if (KfdVram(pid, gpus[i].kfd_gpu_id) != HelperVram(i, tag)) {
+        return false;
+      }
     }
     return true;
   });
   // A second match is another run of this test that drew the same tag.
-  if (kfd_pids.size() > 1) GTEST_SKIP() << "Another process holds the helper's exact VRAM";
+  if (kfd_pids.size() > 1) {
+    GTEST_SKIP() << "Another process holds the helper's exact VRAM";
+  }
   ASSERT_EQ(kfd_pids.size(), 1u) << "KFD does not report exactly the helper's VRAM";
   const pid_t kfd_pid = kfd_pids[0];
   stopper.kfd_pid = kfd_pid;
@@ -348,7 +374,9 @@ void TestProcessListConcurrentRead::Run(void) {
       }
     });
   }
-  for (auto& reader : readers) reader.join();
+  for (auto& reader : readers) {
+    reader.join();
+  }
   EXPECT_EQ(concurrent.failures(), 0) << "Concurrent queries: " << concurrent.str();
   EXPECT_GE(concurrent.total(), kMinCallsPerReader * static_cast<int>(num_readers))
       << "Concurrent queries finished in the time allowed";

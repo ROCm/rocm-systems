@@ -58,7 +58,9 @@ struct MemoryHelperReport : HelperReport {
 // through KFD, adds kDupFds fds for the same DRM client, reports, then waits to be killed.
 [[noreturn]] void RunHelper(uint32_t kfd_gpu_id, const std::string& render_node, uint64_t vram,
                             pid_t parent, int fd) {
-  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
+  if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+    _exit(1);
+  }
   MemoryHelperReport report;
   report.step = HelperReport::kReady;
   const int kfd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
@@ -89,12 +91,16 @@ struct MemoryHelperReport : HelperReport {
       }
     }
   }
-  if (report.step != HelperReport::kReady) report.err = errno;
+  if (report.step != HelperReport::kReady) {
+    report.err = errno;
+  }
   report.drm_fd = drm;
   if (write(fd, &report, sizeof(report)) != sizeof(report) || report.step != HelperReport::kReady) {
     _exit(1);
   }
-  for (;;) pause();
+  for (;;) {
+    pause();
+  }
 }
 
 struct DrmMemoryKiB {
@@ -156,14 +162,20 @@ void TestProcessMemoryRead::Run(void) {
     std::cout << "** SetUp Failed for this test. Skipping.**" << std::endl;
     return;
   }
-  if (num_monitor_devs() == 0) GTEST_SKIP() << "No GPUs found";
+  if (num_monitor_devs() == 0) {
+    GTEST_SKIP() << "No GPUs found";
+  }
 
   amdsmi_processor_handle gpu = processor_handles_[0];
   amdsmi_kfd_info_t kfd_info{};
   amdsmi_enumeration_info_t enum_info{};
   amdsmi_status_t status = amdsmi_get_gpu_kfd_info(gpu, &kfd_info);
-  if (status == AMDSMI_STATUS_SUCCESS) status = amdsmi_get_gpu_enumeration_info(gpu, &enum_info);
-  if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "GPU 0 has no KFD info";
+  if (status == AMDSMI_STATUS_SUCCESS) {
+    status = amdsmi_get_gpu_enumeration_info(gpu, &enum_info);
+  }
+  if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+    GTEST_SKIP() << "GPU 0 has no KFD info";
+  }
   ASSERT_EQ(status, AMDSMI_STATUS_SUCCESS);
   if (kfd_info.kfd_id == std::numeric_limits<uint64_t>::max() || enum_info.drm_render == 0 ||
       enum_info.drm_render == std::numeric_limits<uint32_t>::max()) {
@@ -193,10 +205,14 @@ void TestProcessMemoryRead::Run(void) {
   MemoryHelperReport report;
   pollfd ready{fds[0], POLLIN, 0};
   if (poll(&ready, 1, 30000) == 1) {
-    if (read(fds[0], &report, sizeof(report)) != sizeof(report)) report.step = -1;
+    if (read(fds[0], &report, sizeof(report)) != sizeof(report)) {
+      report.step = -1;
+    }
   }
   close(fds[0]);
-  if (report.step == -1) FAIL() << "The helper exited or did not report within 30 s";
+  if (report.step == -1) {
+    FAIL() << "The helper exited or did not report within 30 s";
+  }
   if (report.step != HelperReport::kReady) {
     if (IsEnvironmentFailure(report)) {
       GTEST_SKIP() << "Cannot use the GPU through KFD: step " << report.step << ", errno "
@@ -206,7 +222,9 @@ void TestProcessMemoryRead::Run(void) {
   }
   const std::vector<pid_t> kfd_pids = FindHelperKfdPids(helper, kfd_gpu_id, vram);
   // A second match is another run of this test that drew the same size.
-  if (kfd_pids.size() > 1) GTEST_SKIP() << "Another process holds the helper's exact VRAM";
+  if (kfd_pids.size() > 1) {
+    GTEST_SKIP() << "Another process holds the helper's exact VRAM";
+  }
   ASSERT_EQ(kfd_pids.size(), 1u) << "KFD does not report exactly the helper's VRAM";
   const pid_t kfd_pid = kfd_pids[0];
   stopper.kfd_pid = kfd_pid;
@@ -244,7 +262,9 @@ void TestProcessMemoryRead::Run(void) {
            std::chrono::milliseconds(cache_ms ? std::strtoul(cache_ms, nullptr, 10) : 0);
        !listed && Clock::now() < give_up;) {
     listed = find(helper, &found);
-    if (!listed) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!listed) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
   }
   ASSERT_TRUE(listed) << "GPU 0 does not list the helper by its PID";
   DrmMemoryKiB now;

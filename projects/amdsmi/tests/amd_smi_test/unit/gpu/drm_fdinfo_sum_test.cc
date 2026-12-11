@@ -23,11 +23,15 @@ class FdinfoDir {
  public:
   FdinfoDir() {
     std::string path = (std::filesystem::temp_directory_path() / "amdsmi_fdinfo_XXXXXX").string();
-    if (mkdtemp(path.data()) != nullptr) path_ = path;
+    if (mkdtemp(path.data()) != nullptr) {
+      path_ = path;
+    }
   }
   ~FdinfoDir() {
     std::error_code ec;
-    if (!path_.empty()) std::filesystem::remove_all(path_, ec);
+    if (!path_.empty()) {
+      std::filesystem::remove_all(path_, ec);
+    }
   }
   FdinfoDir(const FdinfoDir&) = delete;
   FdinfoDir& operator=(const FdinfoDir&) = delete;
@@ -50,9 +54,13 @@ std::string AmdgpuFdinfo(const std::string& pdev, int64_t client, const std::str
   std::string text =
       "pos:\t0\nflags:\t02100002\nmnt_id:\t26\nino:\t1094\n"
       "drm-driver:\tamdgpu\n";
-  if (client >= 0) text += "drm-client-id:\t" + std::to_string(client) + "\n";
+  if (client >= 0) {
+    text += "drm-client-id:\t" + std::to_string(client) + "\n";
+  }
   text += "drm-pdev:\t" + pdev + "\n";
-  if (pasid >= 0) text += "pasid:\t" + std::to_string(pasid) + "\n";
+  if (pasid >= 0) {
+    text += "pasid:\t" + std::to_string(pasid) + "\n";
+  }
   text += "drm-memory-vram:\t" + vram + "\ndrm-memory-gtt: \t" + gtt + "\ndrm-memory-cpu: \t" +
           cpu + "\ndrm-engine-gfx:\t" + std::to_string(gfx_ns) + " ns\ndrm-engine-enc:\t" +
           std::to_string(enc_ns) + " ns\n";

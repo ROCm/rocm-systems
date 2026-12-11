@@ -745,7 +745,9 @@ class ExitDuringKfdRead {
     remover_ = std::thread([this] { RemoveOnceOpened(); });
   }
   ~ExitDuringKfdRead() {
-    if (remover_.joinable()) remover_.join();
+    if (remover_.joinable()) {
+      remover_.join();
+    }
     std::error_code err;
     std::filesystem::remove_all(removed_, err);
   }
@@ -755,7 +757,9 @@ class ExitDuringKfdRead {
 
   // Whether a read opened the FIFO, and so ran into the exit.
   bool ReadRanIntoTheExit() {
-    if (remover_.joinable()) remover_.join();
+    if (remover_.joinable()) {
+      remover_.join();
+    }
     return ran_into_exit_;
   }
 
@@ -769,7 +773,9 @@ class ExitDuringKfdRead {
            std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (fd < 0) return;
+    if (fd < 0) {
+      return;
+    }
     // Not the throwing overload: an exception on this thread ends the tests.
     std::error_code err;
     std::filesystem::rename(dir_, removed_, err);

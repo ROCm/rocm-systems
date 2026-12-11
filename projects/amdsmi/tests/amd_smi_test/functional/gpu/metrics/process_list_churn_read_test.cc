@@ -60,14 +60,22 @@ constexpr auto kMaxHolderWait = std::chrono::seconds(2);
 // System calls only, so a forked child may run it.
 HelperReport BindKfd(uint32_t kfd_gpu_id, const char* render_node, uint64_t vram) {
   const int kfd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
-  if (kfd < 0) return {HelperReport::kOpenKfd, errno};
+  if (kfd < 0) {
+    return {HelperReport::kOpenKfd, errno};
+  }
   const int drm = open(render_node, O_RDWR | O_CLOEXEC);
-  if (drm < 0) return {HelperReport::kOpenRenderNode, errno};
+  if (drm < 0) {
+    return {HelperReport::kOpenRenderNode, errno};
+  }
   kfd_ioctl_acquire_vm_args vm{};
   vm.drm_fd = static_cast<uint32_t>(drm);
   vm.gpu_id = kfd_gpu_id;
-  if (ioctl(kfd, kIocAcquireVm, &vm) != 0) return {HelperReport::kAcquireVm, errno};
-  if (vram == 0) return {HelperReport::kReady, 0};
+  if (ioctl(kfd, kIocAcquireVm, &vm) != 0) {
+    return {HelperReport::kAcquireVm, errno};
+  }
+  if (vram == 0) {
+    return {HelperReport::kReady, 0};
+  }
   kfd_ioctl_alloc_memory_of_gpu_args mem{};
   mem.va_addr = 1ULL << 40;
   mem.size = vram;
@@ -75,7 +83,9 @@ HelperReport BindKfd(uint32_t kfd_gpu_id, const char* render_node, uint64_t vram
   mem.flags =
       static_cast<uint32_t>(KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
                             KFD_IOC_ALLOC_MEM_FLAGS_NO_SUBSTITUTE);
-  if (ioctl(kfd, kIocAllocMemoryOfGpu, &mem) != 0) return {HelperReport::kAllocVram, errno};
+  if (ioctl(kfd, kIocAllocMemoryOfGpu, &mem) != 0) {
+    return {HelperReport::kAllocVram, errno};
+  }
   return {HelperReport::kReady, 0};
 }
 
@@ -108,17 +118,23 @@ pid_t StartHolder(uint32_t kfd_gpu_id, const char* render_node, HelperReport* re
   }
   const pid_t parent = getpid();
   const pid_t child = fork();
-  if (child < 0) report->err = errno;
+  if (child < 0) {
+    report->err = errno;
+  }
   if (child == 0) {
     close(fds[0]);
     // Never outlive the test, even if it died before the signal was set.
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+      _exit(1);
+    }
     const HelperReport bound = BindKfd(kfd_gpu_id, render_node, kPageSize);
     if (write(fds[1], &bound, sizeof(bound)) != sizeof(bound) ||
         bound.step != HelperReport::kReady) {
       _exit(1);
     }
-    for (;;) pause();
+    for (;;) {
+      pause();
+    }
   }
   close(fds[1]);
   pollfd ready{fds[0], POLLIN, 0};
@@ -167,14 +183,20 @@ void TestProcessListChurnRead::Run(void) {
     std::cout << "** SetUp Failed for this test. Skipping.**" << std::endl;
     return;
   }
-  if (num_monitor_devs() == 0) GTEST_SKIP() << "No GPUs found";
+  if (num_monitor_devs() == 0) {
+    GTEST_SKIP() << "No GPUs found";
+  }
 
   amdsmi_processor_handle gpu = processor_handles_[0];
   amdsmi_kfd_info_t kfd_info{};
   amdsmi_enumeration_info_t enum_info{};
   amdsmi_status_t status = amdsmi_get_gpu_kfd_info(gpu, &kfd_info);
-  if (status == AMDSMI_STATUS_SUCCESS) status = amdsmi_get_gpu_enumeration_info(gpu, &enum_info);
-  if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "GPU 0 has no KFD info";
+  if (status == AMDSMI_STATUS_SUCCESS) {
+    status = amdsmi_get_gpu_enumeration_info(gpu, &enum_info);
+  }
+  if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+    GTEST_SKIP() << "GPU 0 has no KFD info";
+  }
   ASSERT_EQ(status, AMDSMI_STATUS_SUCCESS);
   if (kfd_info.kfd_id == std::numeric_limits<uint64_t>::max() || enum_info.drm_render == 0 ||
       enum_info.drm_render == std::numeric_limits<uint32_t>::max()) {
@@ -198,23 +220,31 @@ void TestProcessListChurnRead::Run(void) {
   }
   if (helper == 0) {
     close(fds[0]);
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+      _exit(1);
+    }
     const HelperReport report = BindKfd(kfd_gpu_id, render_node.c_str(), helper_vram);
     if (write(fds[1], &report, sizeof(report)) != sizeof(report) ||
         report.step != HelperReport::kReady) {
       _exit(1);
     }
-    for (;;) pause();
+    for (;;) {
+      pause();
+    }
   }
   close(fds[1]);
   HelperStopper stopper{helper, helper};
   HelperReport report;
   pollfd ready{fds[0], POLLIN, 0};
   if (poll(&ready, 1, 30000) == 1) {
-    if (read(fds[0], &report, sizeof(report)) != sizeof(report)) report.step = -1;
+    if (read(fds[0], &report, sizeof(report)) != sizeof(report)) {
+      report.step = -1;
+    }
   }
   close(fds[0]);
-  if (report.step == -1) FAIL() << "The helper exited or did not report within 30 s";
+  if (report.step == -1) {
+    FAIL() << "The helper exited or did not report within 30 s";
+  }
   if (report.step != HelperReport::kReady) {
     if (IsEnvironmentFailure(report)) {
       GTEST_SKIP() << "Cannot use the GPU through KFD: step " << report.step << ", errno "
@@ -224,7 +254,9 @@ void TestProcessListChurnRead::Run(void) {
   }
   const std::vector<pid_t> kfd_pids = FindHelperKfdPids(helper, kfd_gpu_id, helper_vram);
   // A second match is another run of this test that drew the same tag.
-  if (kfd_pids.size() > 1) GTEST_SKIP() << "Another process holds the helper's exact VRAM";
+  if (kfd_pids.size() > 1) {
+    GTEST_SKIP() << "Another process holds the helper's exact VRAM";
+  }
   ASSERT_EQ(kfd_pids.size(), 1u) << "KFD does not report exactly the helper's VRAM";
   const pid_t kfd_pid = kfd_pids[0];
   stopper.kfd_pid = kfd_pid;
@@ -258,7 +290,9 @@ void TestProcessListChurnRead::Run(void) {
   for (const auto give_up = Clock::now() + std::chrono::seconds(10) + cache_time;
        !helper_listed && Clock::now() < give_up;) {
     helper_listed = query() == AMDSMI_STATUS_SUCCESS && listed(helper);
-    if (!helper_listed) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!helper_listed) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
   }
   ASSERT_TRUE(helper_listed) << "GPU 0 does not list the helper by its PID";
 
@@ -288,11 +322,11 @@ void TestProcessListChurnRead::Run(void) {
   churn.emplace_back([&] {
     std::chrono::milliseconds wait = kHolderWait;
     while (!stop) {
-      HelperReport report;
-      const pid_t pid = StartHolder(kfd_gpu_id, render_node.c_str(), &report);
+      HelperReport start_report;
+      const pid_t pid = StartHolder(kfd_gpu_id, render_node.c_str(), &start_report);
       if (pid < 0) {
         ++holders_failed;
-        holder_failure = report;
+        holder_failure = start_report;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         continue;
       }
@@ -321,14 +355,18 @@ void TestProcessListChurnRead::Run(void) {
       ++errors[st];
       continue;
     }
-    if (!listed(helper)) ++unlisted;
+    if (!listed(helper)) {
+      ++unlisted;
+    }
     if (holding != 0 && holding != holder_listed && listed(holding)) {
       holder_listed = holding;
       ++holders_listed;
     }
   }
   stop = true;
-  for (auto& t : churn) t.join();
+  for (auto& t : churn) {
+    t.join();
+  }
 
   std::ostringstream failed_calls;
   int failed = 0;

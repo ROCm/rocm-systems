@@ -119,7 +119,9 @@ std::optional<GpuFiles> FindGpuFiles() {
   }
   for (const char* path : {"/dev/ptmx", "/dev/tty", "/dev/console"}) {
     const auto kfd = StatCharDevice(path);
-    if (kfd && kfd->major != node->major) return GpuFiles{*kfd, *node, *other_node};
+    if (kfd && kfd->major != node->major) {
+      return GpuFiles{*kfd, *node, *other_node};
+    }
   }
   return std::nullopt;
 }
@@ -160,7 +162,9 @@ class MockPidNamespace {
     amd::smi::SetKFDProcPathRootForTesting(nullptr);
     amd::smi::SetProcPathRootForTesting(nullptr);
     // So that the tree can be removed.
-    for (const std::string& path : restricted_) chmod(path.c_str(), 0755);
+    for (const std::string& path : restricted_) {
+      chmod(path.c_str(), 0755);
+    }
   }
 
   MockPidNamespace(const MockPidNamespace&) = delete;
@@ -183,7 +187,9 @@ class MockPidNamespace {
     proc_.WriteFile(dir + "/cgroup", "0::/\n");
     // A file that is not a device, as every process holds some.
     std::filesystem::create_symlink(proc_.root() + "/devices", path + "/fd/0");
-    if (kfd) std::filesystem::create_symlink(files_.kfd.path, path + "/fd/3");
+    if (kfd) {
+      std::filesystem::create_symlink(files_.kfd.path, path + "/fd/3");
+    }
     if (node != Node::kNone) {
       const bool other = node == Node::kOtherGpu;
       std::filesystem::create_symlink(
@@ -390,7 +396,9 @@ void AddProcesses(MockPidNamespace* ns) {
 
 TEST(GpuUnit, PidNamespaceKfdProcessesAreThoseHoldingDevKfd) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -422,7 +430,9 @@ TEST(GpuUnit, PidNamespaceKfdProcessesAreThoseHoldingDevKfd) {
 
 TEST(GpuUnit, PidNamespaceProcessGpusComeFromQueuesThenRenderNodes) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -461,7 +471,9 @@ TEST(GpuUnit, PidNamespaceProcessGpusComeFromQueuesThenRenderNodes) {
 
 TEST(GpuUnit, PidNamespaceProcessGpusReportTheErrorOfAFailedMapsRead) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   constexpr uint32_t kPid = 4320;
@@ -474,7 +486,9 @@ TEST(GpuUnit, PidNamespaceProcessGpusReportTheErrorOfAFailedMapsRead) {
 
 TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   constexpr uint32_t kPid = 4313;
@@ -535,7 +549,9 @@ TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
 
 TEST(GpuUnit, PidNamespaceProcessGpusOfAProcessWithoutDevKfdAreReadAgain) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   constexpr uint32_t kPid = 4319;
@@ -556,7 +572,9 @@ TEST(GpuUnit, PidNamespaceProcessGpusOfAProcessWithoutDevKfdAreReadAgain) {
 
 TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesOnceKfdIsLoaded) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -583,7 +601,9 @@ TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesOnceKfdIsLoaded) {
 
 TEST(GpuUnit, PidNamespaceListsReadTheKfdMajorAgainForEachListing) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -609,7 +629,9 @@ TEST(GpuUnit, PidNamespaceListsReadTheKfdMajorAgainForEachListing) {
 
 TEST(GpuUnit, PidNamespaceLookupsReadTheKfdMajorAgainOnceTheReuseEnds) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -633,7 +655,9 @@ TEST(GpuUnit, PidNamespaceLookupsReadTheKfdMajorAgainOnceTheReuseEnds) {
 
 TEST(GpuUnit, PidNamespaceLookupsReuseTheKfdMajorForAWhile) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   // Reads are reused for a minute, so that no check depends on timing.
   ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
@@ -675,7 +699,9 @@ TEST(GpuUnit, PidNamespaceLookupsReuseTheKfdMajorForAWhile) {
 
 TEST(GpuUnit, PidNamespaceLookupsReadAgainUntilAReadListsKfd) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -703,7 +729,9 @@ TEST(GpuUnit, PidNamespaceLookupsReadAgainUntilAReadListsKfd) {
 
 TEST(GpuUnit, PidNamespaceLookupsDropTheKfdMajorAfterAFailedRead) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -724,7 +752,9 @@ TEST(GpuUnit, PidNamespaceLookupsDropTheKfdMajorAfterAFailedRead) {
 
 TEST(GpuUnit, PidNamespaceLookupsReuseTheKfdMajorOnlyWhileProcDevicesOpens) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -768,7 +798,9 @@ TEST(GpuUnit, PidNamespaceLookupsReuseTheKfdMajorOnlyWhileProcDevicesOpens) {
 
 TEST(GpuUnit, PidNamespaceProcessGpusAreReusedOnlyWhileProcDevicesOpens) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -804,7 +836,9 @@ TEST(GpuUnit, PidNamespaceProcessGpusAreReusedOnlyWhileProcDevicesOpens) {
 
 TEST(GpuUnit, PidNamespaceCallsOnTwoThreadsShareTheirReads) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -866,7 +900,9 @@ TEST(GpuUnit, PidNamespaceCallsOnTwoThreadsShareTheirReads) {
 
 TEST(GpuUnit, PidNamespaceLookupsFailLikeTheListingOnceProcDevicesIsGone) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -890,7 +926,9 @@ TEST(GpuUnit, PidNamespaceLookupsFailLikeTheListingOnceProcDevicesIsGone) {
 
 TEST(GpuUnit, PidNamespaceListsFailWithoutProc) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -907,7 +945,9 @@ TEST(GpuUnit, PidNamespaceListsFailWithoutProc) {
 
 TEST(GpuUnit, PidNamespaceCallsFailWhereProcDevicesCannotBeRead) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -930,7 +970,9 @@ TEST(GpuUnit, PidNamespaceCallsFailWhereProcDevicesCannotBeRead) {
 
 TEST(GpuUnit, PidNamespaceListsReportAFailedReadOfProcDevices) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -948,7 +990,9 @@ TEST(GpuUnit, PidNamespaceListsReportAFailedReadOfProcDevices) {
 
 TEST(GpuUnit, PidNamespaceCallsFailWhereTheCallerMayNotReadProcDevices) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1001,7 +1045,9 @@ TEST(GpuUnit, PidNamespaceCallsFailWhereTheCallerMayNotReadProcDevices) {
 
 TEST(GpuUnit, PidNamespaceListsFailWhereTheCallerMayNotListProc) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1038,7 +1084,9 @@ TEST(GpuUnit, PidNamespaceListsFailWhereTheCallerMayNotListProc) {
 
 TEST(GpuUnit, PidNamespaceProcessListsHoldTheGpuProcesses) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1048,23 +1096,27 @@ TEST(GpuUnit, PidNamespaceProcessListsHoldTheGpuProcesses) {
   amdsmi_proc_info_t list[8] = {};
   ASSERT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list), AMDSMI_STATUS_SUCCESS);
   std::map<uint32_t, amdsmi_proc_info_t> listed;
-  for (uint32_t i = 0; i < num_processes; ++i) listed[list[i].pid] = list[i];
+  for (uint32_t i = 0; i < num_processes; ++i) {
+    listed[list[i].pid] = list[i];
+  }
   ASSERT_EQ(listed.size(), 3U);
   ASSERT_EQ(listed.count(kQueueAndNode), 1U);
   ASSERT_EQ(listed.count(kNodeOnly), 1U);
   ASSERT_EQ(listed.count(kQueueOnly), 1U);
+  constexpr uint64_t kVram = 1024 * 1024;
+  constexpr uint64_t kNodeOnlyVram = 2 * 1024 * 1024;
   constexpr uint64_t kGtt = 2 * 1024 * 1024;
   constexpr uint64_t kCpu = 3 * 1024;
   const amdsmi_proc_info_t& with_queue = listed[kQueueAndNode];
   EXPECT_STREQ(with_queue.name, "/usr/bin/fake_namespace_app");
-  EXPECT_EQ(with_queue.memory_usage.vram_mem, 1024U * 1024U);
+  EXPECT_EQ(with_queue.memory_usage.vram_mem, kVram);
   EXPECT_EQ(with_queue.memory_usage.gtt_mem, kGtt);
   EXPECT_EQ(with_queue.memory_usage.cpu_mem, kCpu);
-  EXPECT_EQ(with_queue.mem, 1024U * 1024U + kGtt + kCpu);
+  EXPECT_EQ(with_queue.mem, kVram + kGtt + kCpu);
   EXPECT_EQ(with_queue.cu_occupancy, kNotAvailable32);
   EXPECT_EQ(with_queue.evicted_time, kNotAvailable32);
   EXPECT_EQ(with_queue.sdma_usage, kNotAvailable64);
-  EXPECT_EQ(listed[kNodeOnly].mem, 2048U * 1024U + kGtt + kCpu);
+  EXPECT_EQ(listed[kNodeOnly].mem, kNodeOnlyVram + kGtt + kCpu);
   // Without the render node it has no DRM client, so no memory to report.
   EXPECT_EQ(listed[kQueueOnly].mem, 0U);
 
@@ -1089,9 +1141,13 @@ TEST(GpuUnit, PidNamespaceProcessListsHoldTheGpuProcesses) {
 class EpermLink {
  public:
   EpermLink() : file_(tmpfile()), page_size_(static_cast<size_t>(sysconf(_SC_PAGESIZE))) {
-    if (file_ == nullptr || ftruncate(fileno(file_), static_cast<off_t>(page_size_)) != 0) return;
+    if (file_ == nullptr || ftruncate(fileno(file_), static_cast<off_t>(page_size_)) != 0) {
+      return;
+    }
     page_ = mmap(nullptr, page_size_, PROT_READ, MAP_SHARED, fileno(file_), 0);
-    if (page_ == MAP_FAILED) return;
+    if (page_ == MAP_FAILED) {
+      return;
+    }
     const auto start = reinterpret_cast<uintptr_t>(page_);
     char path[64];
     snprintf(path, sizeof(path), "/proc/self/map_files/%" PRIxPTR "-%" PRIxPTR, start,
@@ -1099,8 +1155,12 @@ class EpermLink {
     path_ = path;
   }
   ~EpermLink() {
-    if (page_ != MAP_FAILED) munmap(page_, page_size_);
-    if (file_ != nullptr) fclose(file_);
+    if (page_ != MAP_FAILED) {
+      munmap(page_, page_size_);
+    }
+    if (file_ != nullptr) {
+      fclose(file_);
+    }
   }
 
   EpermLink(const EpermLink&) = delete;
@@ -1112,7 +1172,9 @@ class EpermLink {
   // Whether open() of the link fails with EPERM for this caller.
   bool DeniesThisCaller() const {
     const int fd = open(path_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd >= 0) close(fd);
+    if (fd >= 0) {
+      close(fd);
+    }
     return fd < 0 && errno == EPERM;
   }
 
@@ -1125,7 +1187,9 @@ class EpermLink {
 
 TEST(GpuUnit, PidNamespaceListsLeaveOutAProcessThatHidepidDenies) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   EpermLink denied;
   ASSERT_FALSE(denied.path().empty()) << "Mapping a page of a temporary file failed";
   ScopedAmdsmiInit smi_init;
@@ -1148,7 +1212,9 @@ TEST(GpuUnit, PidNamespaceListsLeaveOutAProcessThatHidepidDenies) {
   // open the link, so the lists are read as an unprivileged user.
   // NOT_SUPPORTED stands for a caller the link does not deny.
   auto read_lists = [&] {
-    if (!denied.DeniesThisCaller()) return AMDSMI_STATUS_NOT_SUPPORTED;
+    if (!denied.DeniesThisCaller()) {
+      return AMDSMI_STATUS_NOT_SUPPORTED;
+    }
     // The lists leave out the first two rather than fail. The third is a KFD
     // process, and with its queues unreadable and no render node open, no GPU
     // lists it.
@@ -1181,7 +1247,9 @@ TEST(GpuUnit, PidNamespaceListsLeaveOutAProcessThatHidepidDenies) {
 
 TEST(GpuUnit, PidNamespaceCallsReportAProcessWhoseFdsTheCallerMayNotRead) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1228,7 +1296,9 @@ TEST(GpuUnit, PidNamespaceCallsReportAProcessWhoseFdsTheCallerMayNotRead) {
 
 TEST(GpuUnit, PidNamespaceProcessGpusReadForOneCallerAreNotReusedForOneWhoMayNotRead) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   constexpr uint32_t kLinksDenied = 4317;
@@ -1271,7 +1341,9 @@ constexpr uint32_t kAuditArch = 0;  // Sets no seccomp filter.
 // Sets `filter`, of `size` instructions, as a seccomp filter of this process.
 // Returns false where it cannot be set.
 bool SetSeccompFilter(sock_filter* filter, size_t size) {
-  if (kAuditArch == 0) return false;
+  if (kAuditArch == 0) {
+    return false;
+  }
   sock_fprog program{static_cast<unsigned short>(size), filter};
   return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
          prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
@@ -1392,7 +1464,9 @@ amdsmi_status_t RunWithCallsRefused(const std::function<bool()>& refuse_calls,
         std::cerr << "Exception in the child: " << e.what() << std::endl;
         status = AMDSMI_STATUS_UNKNOWN_ERROR;
       }
-      if (::testing::Test::HasFailure()) status = AMDSMI_STATUS_UNKNOWN_ERROR;
+      if (::testing::Test::HasFailure()) {
+        status = AMDSMI_STATUS_UNKNOWN_ERROR;
+      }
     }
     const ssize_t written = write(fds[1], &status, sizeof(status));
     static_cast<void>(written);
@@ -1418,7 +1492,9 @@ amdsmi_status_t RunWithStatCallsRefused(int err, Refused refused,
 
 TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesWhereStatxIsRefused) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1451,14 +1527,18 @@ TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesWhereStatxIsRefused) {
   for (const int err : {EPERM, ENOSYS}) {
     const amdsmi_status_t status =
         RunWithStatCallsRefused(err, Refused::kStatx, [&] { return read_lists(err); });
-    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "statx() refused with " << strerror(err);
   }
 }
 
 TEST(GpuUnit, PidNamespaceCallsFailWhereStatxAndFstatatAreRefused) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1495,14 +1575,18 @@ TEST(GpuUnit, PidNamespaceCallsFailWhereStatxAndFstatatAreRefused) {
   for (const int err : {EPERM, ENOSYS}) {
     const amdsmi_status_t status =
         RunWithStatCallsRefused(err, Refused::kStatxAndFstatat, [&] { return read_lists(err); });
-    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Both calls refused with " << strerror(err);
   }
 }
 
 TEST(GpuUnit, PidNamespaceListsSkipFdsWhoseFilesAloneRefuseTheStatCalls) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1542,7 +1626,9 @@ TEST(GpuUnit, PidNamespaceListsSkipFdsWhoseFilesAloneRefuseTheStatCalls) {
   for (const int err : {EPERM, ENOSYS}) {
     const amdsmi_status_t status = RunWithStatCallsRefused(err, Refused::kStatxAndFstatatOfFds,
                                                            [&] { return read_lists(err); });
-    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Both calls refused with " << strerror(err);
   }
 }
@@ -1564,7 +1650,9 @@ class MockPidNamespaceLink {
   void Relink(const std::string& target) {
     const std::string link = proc_.root() + "/self/ns/pid";
     std::filesystem::remove(link);
-    if (!target.empty()) std::filesystem::create_symlink(target, link);
+    if (!target.empty()) {
+      std::filesystem::create_symlink(target, link);
+    }
   }
 
  private:
@@ -1581,7 +1669,9 @@ constexpr char kOtherPidNamespace[] = "pid:[4026532001]";
 
 TEST(GpuUnit, PidNamespaceCallsReportAFailedReadOfADirectoryInProc) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1635,7 +1725,9 @@ TEST(GpuUnit, PidNamespaceCallsReportAFailedReadOfADirectoryInProc) {
 
 TEST(GpuUnit, PidNamespaceCallsFailWhereReadingProcDevicesGivesEnoent) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1665,7 +1757,9 @@ TEST(GpuUnit, PidNamespaceCallsFailWhereReadingProcDevicesGivesEnoent) {
   };
   const amdsmi_status_t status =
       RunWithCallsRefused([] { return RefuseReads(ENOENT); }, read_processes);
-  if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+  if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+    GTEST_SKIP() << "A seccomp filter cannot be set";
+  }
   EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
 }
 
@@ -1677,7 +1771,9 @@ size_t OpenFdCount() {
 
 TEST(GpuUnit, PidNamespaceCallsCloseTheFilesTheyOpen) {
   const auto files = FindGpuFiles();
-  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
@@ -1752,7 +1848,9 @@ TEST(GpuUnit, PidNamespaceIsReadAgainInAForkedChild) {
   EXPECT_FALSE(amd::smi::IsKfdPidNamespaced());
   const pid_t child = fork();
   ASSERT_GE(child, 0);
-  if (child == 0) _exit(amd::smi::IsKfdPidNamespaced() ? 0 : 1);
+  if (child == 0) {
+    _exit(amd::smi::IsKfdPidNamespaced() ? 0 : 1);
+  }
   int status = 0;
   ASSERT_EQ(waitpid(child, &status, 0), child);
   EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << "status " << status;

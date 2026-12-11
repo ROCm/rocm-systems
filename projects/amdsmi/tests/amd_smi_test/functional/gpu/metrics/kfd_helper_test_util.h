@@ -58,7 +58,9 @@ struct HelperReport {
 // Only these mean the machine cannot run the test: no access to the device
 // files, or not enough memory. Any other failed step fails the test.
 inline bool IsEnvironmentFailure(const HelperReport& report) {
-  if (report.err == ENOMEM) return true;
+  if (report.err == ENOMEM) {
+    return true;
+  }
   return (report.step == HelperReport::kOpenKfd || report.step == HelperReport::kOpenRenderNode) &&
          (report.err == EACCES || report.err == EPERM || report.err == ENOENT ||
           report.err == ENODEV || report.err == ENXIO);
@@ -85,7 +87,9 @@ inline void ReadDrmMemoryLine(const std::string& line, const char* key, uint64_t
   uint64_t value = 0;
   char unit[8] = {};
   const int fields = sscanf(line.c_str(), "%*s %" SCNu64 " %7s", &value, unit);
-  if (line.rfind(key, 0) != 0 || fields < 1) return;
+  if (line.rfind(key, 0) != 0 || fields < 1) {
+    return;
+  }
   if (fields == 1) {
     *bytes = value;
   } else if (std::string(unit) == "KiB") {
@@ -100,12 +104,16 @@ inline void ReadDrmMemoryLine(const std::string& line, const char* key, uint64_t
 inline DrmMemory DrmMemoryBytes(pid_t pid, const std::string& render_node) {
   const std::string dir = "/proc/" + std::to_string(pid);
   DIR* fds = opendir((dir + "/fd").c_str());
-  if (fds == nullptr) return {};
+  if (fds == nullptr) {
+    return {};
+  }
   DrmMemory bytes;
   while (const dirent* entry = readdir(fds)) {
     char target[256] = {};
     const std::string link = dir + "/fd/" + entry->d_name;
-    if (readlink(link.c_str(), target, sizeof(target) - 1) <= 0 || render_node != target) continue;
+    if (readlink(link.c_str(), target, sizeof(target) - 1) <= 0 || render_node != target) {
+      continue;
+    }
     std::ifstream fdinfo(dir + "/fdinfo/" + entry->d_name);
     for (std::string line; std::getline(fdinfo, line);) {
       ReadDrmMemoryLine(line, "drm-memory-vram:", &bytes.vram);
@@ -129,14 +137,20 @@ inline bool KfdVramIsInGtt(uint32_t kfd_gpu_id, const std::string& render_node) 
       const std::string dir = kKfdNodesRoot + std::string(node->d_name);
       std::ifstream gpu_id_file(dir + "/gpu_id");
       uint64_t gpu_id = 0;
-      if (node->d_name[0] == '.' || !(gpu_id_file >> gpu_id) || gpu_id != kfd_gpu_id) continue;
+      if (node->d_name[0] == '.' || !(gpu_id_file >> gpu_id) || gpu_id != kfd_gpu_id) {
+        continue;
+      }
       if (DIR* banks = opendir((dir + "/mem_banks").c_str())) {
         while (const dirent* bank = readdir(banks)) {
-          if (bank->d_name[0] == '.') continue;
+          if (bank->d_name[0] == '.') {
+            continue;
+          }
           std::ifstream properties(dir + "/mem_banks/" + bank->d_name + "/properties");
           for (std::string line; std::getline(properties, line);) {
             uint64_t size = 0;
-            if (sscanf(line.c_str(), "size_in_bytes %" SCNu64, &size) == 1) kfd_memory += size;
+            if (sscanf(line.c_str(), "size_in_bytes %" SCNu64, &size) == 1) {
+              kfd_memory += size;
+            }
           }
         }
         closedir(banks);
@@ -146,7 +160,9 @@ inline bool KfdVramIsInGtt(uint32_t kfd_gpu_id, const std::string& render_node) 
   }
   const std::string node_name = render_node.substr(render_node.rfind('/') + 1);
   const std::string vram_path = "/sys/class/drm/" + node_name + "/device/mem_info_vram_total";
-  if (access(vram_path.c_str(), F_OK) != 0 && errno == ENOENT) return kfd_memory > 0;
+  if (access(vram_path.c_str(), F_OK) != 0 && errno == ENOENT) {
+    return kfd_memory > 0;
+  }
   std::ifstream vram_file(vram_path);
   uint64_t vram = 0;
   return (vram_file >> vram) && kfd_memory > vram;
@@ -170,7 +186,9 @@ inline bool InInitialPidNamespace() {
 // helper's VRAM, as `holds_helper_vram(pid)` tells.
 template <typename HoldsHelperVram>
 std::vector<pid_t> FindHelperKfdPids(pid_t helper, HoldsHelperVram holds_helper_vram) {
-  if (holds_helper_vram(std::to_string(helper))) return {helper};
+  if (holds_helper_vram(std::to_string(helper))) {
+    return {helper};
+  }
   std::vector<pid_t> found;
   if (DIR* dir = opendir(kKfdProcRoot)) {
     while (const dirent* entry = readdir(dir)) {
@@ -178,7 +196,9 @@ std::vector<pid_t> FindHelperKfdPids(pid_t helper, HoldsHelperVram holds_helper_
       const bool is_pid =
           !name.empty() && std::all_of(name.begin(), name.end(),
                                        [](unsigned char c) { return std::isdigit(c) != 0; });
-      if (is_pid && holds_helper_vram(name)) found.push_back(static_cast<pid_t>(std::stol(name)));
+      if (is_pid && holds_helper_vram(name)) {
+        found.push_back(static_cast<pid_t>(std::stol(name)));
+      }
     }
     closedir(dir);
   }
@@ -200,7 +220,9 @@ struct HelperStopper {
     kill(pid, SIGKILL);
     const std::string path = kKfdProcRoot + std::to_string(kfd_pid);
     for (int i = 0; i < 500; ++i) {
-      if (waitpid(pid, nullptr, WNOHANG) != 0 && access(path.c_str(), F_OK) != 0) break;
+      if (waitpid(pid, nullptr, WNOHANG) != 0 && access(path.c_str(), F_OK) != 0) {
+        break;
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
   }
