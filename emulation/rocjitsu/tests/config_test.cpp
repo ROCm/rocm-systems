@@ -62,6 +62,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -5162,11 +5163,13 @@ util::FailureOr<TaggedShaderEngines> run_two_queue_dispatch(uint32_t first_workg
 }
 
 /// On the two-engine CDNA3 topology, one queue dispatches @p workgroups
-/// single-wave workgroups, a BarrierAND packet with no dependencies, and
-/// @p workgroups more. The two kernels are tagged 0 and 1.
+/// single-wave workgroups, one BarrierAND packet per entry of
+/// @p barrier_dependencies, and @p workgroups more. Barrier b waits on
+/// barrier_dependencies[b] signals that are already satisfied. The two kernels
+/// are tagged 0 and 1.
 util::FailureOr<TaggedShaderEngines>
-run_dispatch_around_barrier(uint32_t workgroups, uint32_t dispatch_threads,
-                            util::DiagnosticEmitter emit_error) {
+run_dispatch_around_barriers(uint32_t workgroups, std::span<const uint32_t> barrier_dependencies,
+                             uint32_t dispatch_threads, util::DiagnosticEmitter emit_error) {
   TwoSpiDispatch params;
   params.dispatch_threads = dispatch_threads;
   TwoCuSoc two;
@@ -5178,7 +5181,18 @@ run_dispatch_around_barrier(uint32_t workgroups, uint32_t dispatch_threads,
 
   test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor());
   queue.dispatch(KD_ADDR, workgroups * 64, 64);
-  queue.barrier_and();
+  constexpr uint64_t SIGNAL_ADDR = 0x60000;
+  uint64_t next_signal = SIGNAL_ADDR;
+  for (const uint32_t dependencies : barrier_dependencies) {
+    std::vector<uint64_t> signals;
+    for (uint32_t i = 0; i < dependencies; ++i) {
+      // The signal value, 0, sits at byte 8 of the signal object.
+      two.soc->memory()->write64(next_signal + 8, 0);
+      signals.push_back(next_signal);
+      next_signal += 0x40;
+    }
+    queue.barrier_and(signals);
+  }
   queue.dispatch(KD_ADDR + 0x100, workgroups * 64, 64);
 
   two.engine->run();
@@ -5202,19 +5216,26 @@ TEST(ConfigLoaderTest, TwoQueueDispatchOrderDoesNotFollowHostThreadCount) {
 }
 
 TEST(ConfigLoaderTest, DispatchAfterBarrierDoesNotFollowHostThreadCount) {
-  // The first grid fills both ten-slot engines. The barrier keeps the second
-  // grid in the ring until it completes, which it does once the rest of the
+  // The first grid fills both ten-slot engines. The barriers keep the second
+  // grid in the ring until they complete, which they do once the rest of the
   // first grid is placed as workgroups retire. Which engine each workgroup of
-  // either grid lands on must not depend on how many host threads run the CUs.
-  for (uint32_t workgroups = 18; workgroups <= 27; ++workgroups) {
-    SCOPED_TRACE(testing::Message() << workgroups << " workgroups per grid");
-    util::StringDiagnostic diagnostic;
-    auto serial = run_dispatch_around_barrier(workgroups, 1, diagnostic.emitter());
-    ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
-    auto threaded = run_dispatch_around_barrier(workgroups, 2, diagnostic.emitter());
-    ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
-    EXPECT_EQ(serial.value().size(), 2 * workgroups);
-    EXPECT_EQ(threaded.value(), serial.value());
+  // either grid lands on must not depend on how many host threads run the CUs,
+  // with one barrier, two in a row, or a wait on six signals split over two
+  // barriers of five and one.
+  const std::vector<std::vector<uint32_t>> barrier_cases = {{0}, {0, 0}, {5, 1}};
+  for (const std::vector<uint32_t> &barriers : barrier_cases) {
+    for (uint32_t workgroups = 18; workgroups <= 27; ++workgroups) {
+      SCOPED_TRACE(testing::Message() << barriers.size() << " barriers, first with "
+                                      << barriers[0] << " dependencies, " << workgroups
+                                      << " workgroups per grid");
+      util::StringDiagnostic diagnostic;
+      auto serial = run_dispatch_around_barriers(workgroups, barriers, 1, diagnostic.emitter());
+      ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+      auto threaded = run_dispatch_around_barriers(workgroups, barriers, 2, diagnostic.emitter());
+      ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+      EXPECT_EQ(serial.value().size(), 2 * workgroups);
+      EXPECT_EQ(threaded.value(), serial.value());
+    }
   }
 }
 

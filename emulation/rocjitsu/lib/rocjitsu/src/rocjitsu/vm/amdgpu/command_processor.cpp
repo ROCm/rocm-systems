@@ -3499,7 +3499,8 @@ bool CommandProcessor::step() {
   return pending_entries() > 0;
 }
 
-void CommandProcessor::process_queues() {
+bool CommandProcessor::process_queues() {
+  bool fetch_unblocked = false;
   if (engine()) {
     service_command_streams(engine()->context(partition_id()).current_tick());
   }
@@ -3521,6 +3522,7 @@ void CommandProcessor::process_queues() {
         const uint32_t queue_id = entry.queue_id;
         const uint32_t process_id = entry.process_id;
         const uint32_t dispatch_id = entry.dispatch_id;
+        const bool blocks_following = entry.blocks_following;
         entry.completed_wgs = entry.total_wgs;
         const VmAccessOutcome outcome =
             completion_ ? completion_->complete_non_kernel(entry) : VmAccessOutcome::Complete;
@@ -3535,6 +3537,7 @@ void CommandProcessor::process_queues() {
           notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, outcome);
           break;
         }
+        fetch_unblocked |= blocks_following;
         ++qs.next_dispatch_idx;
         continue;
       }
@@ -3555,6 +3558,7 @@ void CommandProcessor::process_queues() {
       }
     }
   }
+  return fetch_unblocked;
 }
 
 void CommandProcessor::prune_pooled_due_ticks() {
@@ -5647,6 +5651,10 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
                       entries_after - entries_before, entries_after);
   });
 
+  // Set when a packet that stopped fetch_from_queue() completes after the last
+  // fetch. The packets behind it are then fetched in a continuation at this
+  // tick, whether or not another event happens to run the CP again.
+  bool fetch_unblocked = false;
   auto complete_non_kernel = [&](ComputeQueueRecord &queue, DispatchEntry &entry) {
     if (!execute_aql_pm4(queue, entry, now)) {
       return false;
@@ -5654,6 +5662,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
     const uint32_t queue_id = entry.queue_id;
     const uint32_t process_id = entry.process_id;
     const uint32_t dispatch_id = entry.dispatch_id;
+    const bool blocks_following = entry.blocks_following;
     entry.completed_wgs = entry.total_wgs;
     const VmAccessOutcome outcome =
         completion_ ? completion_->complete_non_kernel(entry) : VmAccessOutcome::Complete;
@@ -5666,6 +5675,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
       notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, outcome);
       return false;
     }
+    fetch_unblocked |= blocks_following;
     ++queue.next_dispatch_idx;
     return true;
   };
@@ -5817,7 +5827,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
     // Refill resources released by the completed pool batch, but leave their
     // execution for the next continuation event.
     if (yield_to_event_loop) {
-      process_queues();
+      fetch_unblocked |= process_queues();
       if (!drain_completions()) {
         return;
       }
@@ -5866,6 +5876,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
           fetch_from_queue(queue, now);
         }
       }
+      fetch_unblocked = false;
     }
     process_refetched_entries = false;
 
@@ -5922,6 +5933,9 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
         }
       }
     }
+  }
+  if (fetch_unblocked) {
+    arm_dispatch_continuation(now);
   }
 
   const bool drm_done = std::ranges::all_of(compute_queues_, [](const auto &queue) {

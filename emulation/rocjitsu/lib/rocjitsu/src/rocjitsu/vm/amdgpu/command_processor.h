@@ -961,7 +961,9 @@ private:
   bool ace_dispatch_all();
 
   /// @brief Process all queues: dispatch undispatched entries, handle non-kernel entries.
-  void process_queues();
+  /// @return Whether it completed a packet that stops fetch_from_queue(), so the
+  ///         queue may hold packets that are not fetched yet.
+  bool process_queues();
 
   FunctionalQuantumResult run_active_cus_once(simdojo::Tick now);
   void prune_pooled_due_ticks();
