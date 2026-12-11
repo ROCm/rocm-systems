@@ -2014,14 +2014,35 @@ __global__ void SetFlagKernel(volatile int* flag) {
  *   after the batch call, so a call that waits inside the API for a signal of the blocked stream
  *   never returns. A watchdog thread frees the first kernel after a timeout and the test fails.
  *   Each source is copied to two destinations, so every source is its own broadcast operation.
+ * - The batch returns because the ROCr batch copy shares one completion signal per chunk of
+ *   operations, which needs SDMA to decrement it atomically. The test is skipped where that path is
+ *   not used: without PCIe atomics, with DEBUG_CLR_BATCH_SHARED_SIGNAL=0, and under queue profiling
+ *   (GPU_FORCE_QUEUE_PROFILING, a profiler tool library), where every operation keeps its own
+ *   signal.
  * Test source
  * ------------------------
  * - catch/unit/memory/hipMemcpyBatchAsync.cc
  * Test requirements
  * ------------------------
  *  - HIP_VERSION >= 7.1
+ *  - PCIe atomics
  */
 HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_ManyBroadcasts_BehindBlockedStream) {
+  if (!HipTest::isPcieAtomicSupported()) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kPcieAtomicUnsupported);
+  }
+  auto envSet = [](const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+  };
+  const char* sharedSignal = std::getenv("DEBUG_CLR_BATCH_SHARED_SIGNAL");
+  if (sharedSignal != nullptr && std::strcmp(sharedSignal, "0") == 0) {
+    HIP_SKIP_TEST("DEBUG_CLR_BATCH_SHARED_SIGNAL=0 disables the shared completion signal.");
+  }
+  if (envSet("GPU_FORCE_QUEUE_PROFILING") || envSet("ROCP_TOOL_LIBRARIES")) {
+    HIP_SKIP_TEST("queue profiling gives every operation its own completion signal.");
+  }
+
   // Four times the ring's 16 x ROC_SIGNAL_POOL_SIZE signals (RetiringSignalTracker::max_signals_)
   const char* poolEnv = std::getenv("ROC_SIGNAL_POOL_SIZE");
   const size_t pool =
