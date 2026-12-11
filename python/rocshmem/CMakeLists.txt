@@ -150,7 +150,7 @@ endif()
 set(ROCSHMEM_MIN_VERSION 3.5.0)
 find_package(rocshmem ${ROCSHMEM_MIN_VERSION} CONFIG REQUIRED)
 
-set(ROCSHMEM_LINK_TARGET roc::rocshmem)
+set(ROCSHMEM_LINK_TARGET roc::rocshmem_device)
 set(ROCSHMEM_INCLUDE_DIRS ${rocshmem_INCLUDE_DIRS})
 message(STATUS "ROCSHMEM found via find_package: ${rocshmem_DIR}")
 message(STATUS "  ROCSHMEM_INCLUDE_DIRS: ${ROCSHMEM_INCLUDE_DIRS}")
@@ -166,7 +166,7 @@ message(STATUS "  ROCSHMEM_INCLUDE_DIRS: ${ROCSHMEM_INCLUDE_DIRS}")
 # objects for every architecture the linked rocSHMEM was built for.
 #
 # Default: use ROCSHMEM_OFFLOAD_TARGETS from the selected package's installed
-# rocshmem_config.h. This records the architectures compiled into librocshmem.a
+# rocshmem_config.h. This records the architectures compiled into librocshmem_device.a
 # and remains authoritative regardless of whether standalone JIT bitcode is
 # installed. Override with a supported subset by passing
 # -DROCSHMEM_GPU_TARGETS=gfx942,gfx950,...
@@ -261,7 +261,7 @@ endif()
 # rocSHMEM's exported target conditionally references MPI::MPI_CXX when the
 # selected package was built with external MPI. Its package config does not yet
 # create that target, so retain discovery here. Do not link MPI directly:
-# roc::rocshmem must be the authority on whether the extension requires MPI.
+# roc::rocshmem_device must be the authority on whether the extension requires MPI.
 find_package(MPI QUIET)
 
 if(hip_FOUND)

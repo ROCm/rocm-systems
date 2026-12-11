@@ -45,7 +45,8 @@
  * To link:
    hipcc -fgpu-rdc --hip-link rocshmem_user_mem_test.o -o rocshmem_user_mem_test   \
          --offload-arch=<target>                                                   \
-         $ROCSHMEM_INSTALL_DIR/lib/librocshmem.a                                   \
+         $ROCSHMEM_INSTALL_DIR/lib/librocshmem_device.a                             \
+         -L$ROCSHMEM_INSTALL_DIR/lib -lrocshmem                                    \
          $OPENMPI_UCX_INSTALL_DIR/lib/libmpi.so                                    \
          -L/opt/rocm/lib -lamdhip64 -lhsa-runtime64
 

@@ -63,7 +63,7 @@ rocSHMEM first, then point the binding build at that install with
 ```bash
 cmake -S /path/to/rocm-systems/projects/rocshmem -B /tmp/rocshmem-build \
       -DCMAKE_INSTALL_PREFIX=/opt/rocshmem \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON      # required: the wheel links librocshmem.a
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON      # required: the wheel links librocshmem_device.a
 cmake --build /tmp/rocshmem-build -j && cmake --install /tmp/rocshmem-build
 ```
 
@@ -93,7 +93,7 @@ export LD_LIBRARY_PATH=$CMAKE_PREFIX_PATH/lib:$ROCM_PATH/lib:$LD_LIBRARY_PATH
 
 ### Building against different rocSHMEM backend configurations
 
-The binding statically links `librocshmem.a`, so its build and runtime
+The binding statically links `librocshmem_device.a`, so its build and runtime
 requirements follow whatever backends/allocators the rocSHMEM install was
 configured with:
 
@@ -396,14 +396,14 @@ suite's own README:
 | `ImportError: _rocshmem4py` | ROCm runtime not on the loader path | `export LD_LIBRARY_PATH=$CMAKE_PREFIX_PATH/lib:$ROCM_PATH/lib:$LD_LIBRARY_PATH` |
 | CMake cannot find rocSHMEM at build time | rocSHMEM install prefix not on the search path | `export CMAKE_PREFIX_PATH=/path/to/rocshmem-install` (has `lib/cmake/rocshmem/`) before `pip install -e .` |
 | Build picks up a stale rocSHMEM (e.g. `/opt/rocm`), new APIs undeclared | another rocSHMEM shadows your prefix | ensure `CMAKE_PREFIX_PATH` points at the intended install; `setup.py` forwards it as a `-D` cache var so it takes precedence |
-| Link error: `recompile with -fPIC` | `librocshmem.a` built without PIC | Rebuild rocSHMEM with `-DCMAKE_POSITION_INDEPENDENT_CODE=ON` |
+| Link error: `recompile with -fPIC` | `librocshmem_device.a` built without PIC | Rebuild rocSHMEM with `-DCMAKE_POSITION_INDEPENDENT_CODE=ON` |
 | RO backend hangs in `mca_btl_vader.so` (`Wrote -1, errno = 14`), aborts with `MPI_ERR_WIN: invalid window`, or hangs at exit in `__run_exit_handlers` &rarr; `libamdhip64` | Non-ROCm-aware Open MPI / UCX cannot handle GPU buffers in the data plane | Use ROCm-aware Open MPI 5.0.x + UCX 1.17+ &mdash; see [below](#rocm-aware-open-mpi-required-for-ro) |
 | `Unsupported configuration to initialize rocSHMEM. Please initialize the MPI library using MPI_Init first` | RO backend launched under `torchrun` &mdash; see *"RO backend requires `mpirun`"* below | Launch with `mpirun` (you can keep `init_with_torch()`), or build an IPC/GDA-only rocSHMEM if you don't need inter-node RDMA |
 | Rendezvous / port conflict under `torchrun` | Default `MASTER_PORT=29500` already taken | Set `MASTER_PORT` (or `ROCSHMEM_MASTER_PORT`) to a free port |
 
 ### Why `LD_LIBRARY_PATH` is needed
 
-The wheel *statically* links `librocshmem.a`, but still *dynamically* links the
+The wheel *statically* links `librocshmem_device.a` (and dynamically loads `librocshmem.so`), but also *dynamically* links the
 ROCm runtime (`libamdhip64`, `libhsa-runtime64`) and whatever shared libraries
 rocSHMEM itself pulls in (e.g. `libmpi`, `libnuma`). Those are not bundled into
 the wheel, so at import time the dynamic loader has to be able to find them:
