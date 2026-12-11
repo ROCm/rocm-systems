@@ -44,8 +44,10 @@ auto smi_amdgpu_parse_drm_memory(std::string_view line, std::string_view key, ui
  *  @return ::AMDSMI_STATUS_SUCCESS; ::AMDSMI_STATUS_NOT_FOUND if the process
  *  exited before its directory was opened; otherwise ::AMDSMI_STATUS_NO_PERM if
  *  the caller may not read the directory or one of its files, or the status for
- *  another error that keeps one of them from being opened or read. Files of fds
- *  closed, or of a process that exits, during the read are skipped.
+ *  another error that keeps one of them from being opened or read
+ *  (::AMDSMI_STATUS_NOT_SUPPORTED where a seccomp profile refuses the read of the
+ *  directory's entries). Files of fds closed, or of a process that exits, during
+ *  the read are skipped.
  */
 auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view bdf,
                                amdsmi_proc_info_t* info) -> amdsmi_status_t;
@@ -58,7 +60,8 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
  *  @return ::AMDSMI_STATUS_SUCCESS if one of its fdinfo files has that drm-pdev,
  *  ::AMDSMI_STATUS_NOT_FOUND if none has or the process has exited, otherwise
  *  ::AMDSMI_STATUS_NO_PERM if the caller may not read one of them, or the status
- *  for another error that keeps one from being read.
+ *  for another error that keeps one, or the directory's entries, from being read
+ *  (::AMDSMI_STATUS_NOT_SUPPORTED where a seccomp profile refuses the latter).
  */
 auto smi_amdgpu_fdinfo_shows_gpu(long pid, std::string_view bdf) -> amdsmi_status_t;
 

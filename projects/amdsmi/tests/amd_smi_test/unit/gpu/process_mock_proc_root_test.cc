@@ -34,6 +34,7 @@
 #include "rocm_smi/rocm_smi_kfd.h"
 #include "rocm_smi/rocm_smi_main.h"
 #include "test_fixture_utils.h"
+#include "test_seccomp_utils.h"
 
 namespace {
 
@@ -1189,3 +1190,36 @@ TEST(GpuUnit, ProcessListByPidReturnsTheFirstErrorWhenNoGpuListIsRead) {
 }
 
 }  // namespace
+
+// A read of KFD's process directory that fails would leave out the processes
+// after it, so the listing fails: with EIO's status, and NOT_SUPPORTED where a
+// seccomp profile refuses the read (EPERM or ENOSYS), as for /proc in a PID
+// namespace.
+TEST(GpuUnit, ProcessListingFailsWhenKfdsProcessDirectoryCannotBeRead) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  AddKfdProcessOnTestGpu(&roots, 4290);
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(num_items, 1U);
+  struct Failure {
+    int err;
+    amdsmi_status_t status;
+  };
+  for (const Failure& failure :
+       {Failure{EIO, AMDSMI_STATUS_UNEXPECTED_SIZE}, Failure{EPERM, AMDSMI_STATUS_NOT_SUPPORTED},
+        Failure{ENOSYS, AMDSMI_STATUS_NOT_SUPPORTED}}) {
+    const amdsmi_status_t status = amd::smi::testing::RunWithCallsRefused(
+        [&] { return amd::smi::testing::RefuseDirectoryReads(failure.err); },
+        [&] {
+          uint32_t count = 0;
+          EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &count), failure.status)
+              << std::strerror(failure.err);
+          return AMDSMI_STATUS_SUCCESS;
+        });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << std::strerror(failure.err);
+  }
+}

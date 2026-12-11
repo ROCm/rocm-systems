@@ -5,16 +5,25 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 
 #include "amd_smi/amdsmi.h"
 #include "amd_smi/impl/amd_smi_fdinfo.h"
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "test_fixture_utils.h"
+#include "test_seccomp_utils.h"
 
 namespace {
+
+using amd::smi::testing::RefuseDirectoryReads;
+using amd::smi::testing::RunWithCallsRefused;
+using amd::smi::testing::ScopedOverride;
 
 constexpr char kBdf[] = "0000:03:00.0";
 
@@ -71,6 +80,36 @@ amdsmi_proc_info_t Sum(const FdinfoDir& dir) {
   amdsmi_proc_info_t info{};
   EXPECT_EQ(AMDSMI_STATUS_SUCCESS, smi_amdgpu_sum_drm_fdinfo(dir.path(), kBdf, &info));
   return info;
+}
+
+// A failed read of a directory's entries, and the status a call reports for it:
+// EIO's, and NOT_SUPPORTED for EPERM and ENOSYS, as a seccomp profile that
+// refuses the read gives them, not NO_PERM or UNKNOWN_ERROR.
+struct DirReadFailure {
+  int err;
+  amdsmi_status_t status;
+};
+constexpr DirReadFailure kDirReadFailures[] = {{EIO, AMDSMI_STATUS_UNEXPECTED_SIZE},
+                                               {EPERM, AMDSMI_STATUS_NOT_SUPPORTED},
+                                               {ENOSYS, AMDSMI_STATUS_NOT_SUPPORTED}};
+
+// Expects `call` to return each failure's status in a forked child whose reads
+// of directory entries fail with its errno. False where a seccomp filter cannot
+// be set.
+bool ExpectStatusWhereDirectoryReadsFail(const std::function<amdsmi_status_t()>& call) {
+  for (const DirReadFailure& failure : kDirReadFailures) {
+    const amdsmi_status_t status =
+        RunWithCallsRefused([&] { return RefuseDirectoryReads(failure.err); },
+                            [&] {
+                              EXPECT_EQ(call(), failure.status) << std::strerror(failure.err);
+                              return AMDSMI_STATUS_SUCCESS;
+                            });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      return false;
+    }
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << std::strerror(failure.err);
+  }
+  return true;
 }
 
 }  // namespace
@@ -254,4 +293,55 @@ TEST(GpuUnit, DrmFdinfoSumReportsAFileTheCallerMayNotRead) {
   });
   std::filesystem::permissions(dir.path() + "/4", std::filesystem::perms::owner_all);
   EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
+}
+
+// A read of the directory's entries that fails would leave the files after it
+// out of the sums, so it fails them.
+TEST(GpuUnit, DrmFdinfoSumFailsWhereTheDirectoryCannotBeRead) {
+  FdinfoDir dir;
+  ASSERT_FALSE(dir.path().empty());
+  dir.Add("3", AmdgpuFdinfo(kBdf, 7, "1 MiB", "0 KiB", "0 KiB", 100, 10));
+  dir.Add("4", AmdgpuFdinfo(kBdf, 8, "2 MiB", "0 KiB", "0 KiB", 200, 20));
+  EXPECT_EQ(uint64_t{3} << 20, Sum(dir).memory_usage.vram_mem);
+  const bool is_filtered = ExpectStatusWhereDirectoryReadsFail([&] {
+    amdsmi_proc_info_t info{};
+    return smi_amdgpu_sum_drm_fdinfo(dir.path(), kBdf, &info);
+  });
+  if (!is_filtered) {
+    GTEST_SKIP() << "A seccomp filter cannot be set";
+  }
+}
+
+// Such a read may have hidden a file that shows the GPU, so the lookup fails
+// rather than find none.
+TEST(GpuUnit, DrmFdinfoShowsGpuFailsWhereTheDirectoryCannotBeRead) {
+  FdinfoDir root;
+  ASSERT_FALSE(root.path().empty());
+  std::filesystem::create_directories(root.path() + "/4242/fdinfo");
+  root.Add("4242/fdinfo/3", AmdgpuFdinfo(kBdf, 7, "1 MiB", "0 KiB", "0 KiB", 100, 10));
+  ScopedOverride<std::string> proc_root(amd::smi::test_hooks::ProcRoot,
+                                        amd::smi::test_hooks::SetProcRoot, root.path());
+  EXPECT_EQ(smi_amdgpu_fdinfo_shows_gpu(4242, kBdf), AMDSMI_STATUS_SUCCESS);
+  if (!ExpectStatusWhereDirectoryReadsFail(
+          [] { return smi_amdgpu_fdinfo_shows_gpu(4242, kBdf); })) {
+    GTEST_SKIP() << "A seccomp filter cannot be set";
+  }
+}
+
+// readdir() leaves errno as it was at the end of the directory, so an errno set
+// before the call is not taken for a failed read: a directory without an fd's
+// file sums to nothing and shows no GPU.
+TEST(GpuUnit, DrmFdinfoReadsIgnoreAnEarlierErrno) {
+  FdinfoDir root;
+  ASSERT_FALSE(root.path().empty());
+  std::filesystem::create_directories(root.path() + "/4242/fdinfo");
+  ScopedOverride<std::string> proc_root(amd::smi::test_hooks::ProcRoot,
+                                        amd::smi::test_hooks::SetProcRoot, root.path());
+  amdsmi_proc_info_t info{};
+  errno = EIO;
+  EXPECT_EQ(smi_amdgpu_sum_drm_fdinfo(root.path() + "/4242/fdinfo", kBdf, &info),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(info.memory_usage.vram_mem, 0U);
+  errno = EIO;
+  EXPECT_EQ(smi_amdgpu_fdinfo_shows_gpu(4242, kBdf), AMDSMI_STATUS_NOT_FOUND);
 }

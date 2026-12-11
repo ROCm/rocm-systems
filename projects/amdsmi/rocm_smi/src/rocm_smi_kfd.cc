@@ -1149,7 +1149,8 @@ constexpr int kKfdProcRootScans = 2;
 
 // The names in the KFD process root that any of kKfdProcRootScans scans saw, in
 // the order first seen. Returns 0, or errno when the first scan cannot open the
-// root; a later scan that cannot open it keeps the names already seen.
+// root or read its entries (as DirReadErrno() gives it); a later scan that
+// cannot keeps the names already seen.
 static int ListKfdProcRoot(std::vector<std::string>* names) {
   names->clear();
   std::unordered_set<std::string> seen;
@@ -1158,7 +1159,16 @@ static int ListKfdProcRoot(std::vector<std::string>* names) {
     if (!proc_dir) {
       return scan == 0 ? errno : 0;
     }
-    while (const dirent* dentry = readdir(proc_dir.get())) {
+    for (;;) {
+      errno = 0;
+      const dirent* dentry = readdir(proc_dir.get());
+      if (dentry == nullptr) {
+        const int err = errno;
+        if (err != 0 && scan == 0) {
+          return DirReadErrno(err);
+        }
+        break;
+      }
       if (dentry->d_name[0] != '.' && seen.insert(dentry->d_name).second) {
         names->emplace_back(dentry->d_name);
       }
