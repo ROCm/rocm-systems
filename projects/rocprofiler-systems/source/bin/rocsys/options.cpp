@@ -25,13 +25,13 @@ constexpr std::string_view k_every_option = "all";
 /// A parser over the rocsys catalog. The catalog is fixed, so a refusal to load it is
 /// a bug.
 parser::configuration_parser
-make_config()
+make_config(const rocm_domains& domains)
 {
     auto config = parser::configuration_parser{};
     // rocsys reads only its own command line. Each tool reads the shell environment.
     config.set_environment([](std::string_view) { return std::optional<std::string>{}; });
     config.set_unknown_option(parser::unknown_option::forward);
-    if(!config.initialize(make_schema()))
+    if(!config.initialize(make_schema(domains.defaults)))
     {
         throw std::logic_error("rocsys catalog is invalid: " + config.failure());
     }
@@ -52,11 +52,10 @@ add_trace_backend(parser::configuration_parser&   config,
 }  // namespace
 
 options
-parse_options(const std::vector<std::string>& args,
-              const std::vector<std::string>& supported_domains)
+parse_options(const std::vector<std::string>& args, const rocm_domains& domains)
 {
-    auto config = make_config();
-    add_trace_backend(config, supported_domains);
+    auto config = make_config(domains);
+    add_trace_backend(config, domains.supported);
     static_cast<void>(config.parse(args));
 
     auto environment = config.export_as_environment();
@@ -71,16 +70,17 @@ parse_options(const std::vector<std::string>& args,
 }
 
 std::string
-options_summary()
+options_summary(const rocm_domains& domains)
 {
-    return parser::format_summary(*make_config().config_schema());
+    return parser::format_summary(*make_config(domains).config_schema());
 }
 
 std::optional<std::string>
-options_help(std::string_view topic, const std::vector<std::string>& supported_domains)
+options_help(std::string_view topic, const rocm_domains& domains)
 {
-    auto config = make_config();
-    add_trace_backend(config, supported_domains);
+    // Without the --traces backend, help prints the row's details instead of every
+    // domain the SDK supports.
+    const auto config = make_config(domains);
     if(topic == k_every_option)
     {
         return config.render_help();

@@ -156,18 +156,19 @@ class TestRocsys(RocprofsysTest):
         )
 
     @pytest.mark.timeout(15)
-    def test_traces_rejects_an_unknown_name(self) -> None:
+    @pytest.mark.parametrize("name", ["bogus", "kernel-dispatch"])
+    def test_traces_rejects_an_unknown_name(self, name: str) -> None:
         result = self.run_test(
             "baseline",
             target=self.target,
-            run_args=["--traces", "bogus", "--", "/bin/true"],
+            run_args=["--traces", name, "--", "/bin/true"],
             fail_on_pass=True,
             fail_on_not_found=True,
         )
         self.assert_regex(
             result,
             pass_regex=[
-                r"error: invalid value 'bogus' for parameter 'traces'",
+                rf"error: invalid value '{name}' for parameter 'traces'",
                 r"hint: run 'rocsys --help' for the rocsys options\.",
             ],
             use_abort_fail_regex=False,
@@ -352,6 +353,7 @@ class TestRocsys(RocprofsysTest):
                 "--traces",
                 "hip,",
                 "mpi",
+                "kernel_dispatch",
                 "--output-path",
                 str(output),
                 "--log-level",
@@ -369,7 +371,7 @@ class TestRocsys(RocprofsysTest):
         self.assert_regex(
             result,
             pass_regex=[
-                r"(?m)^hip_api$",
+                r"(?m)^hip_api,kernel_dispatch$",
                 r"(?m)^true$",
                 rf"(?m)^{re.escape(str(output))}$",
                 r"(?m)^info$",
@@ -438,9 +440,17 @@ class TestRocsys(RocprofsysTest):
             pass_regex=[
                 r"(?m)^tracing$",
                 r"(?m)^  --traces <value>$",
-                r"choices: rccl mpi openmp ucx openshmem hip-api hip hsa-api hsa",
+                r"(?m)^      default: \S+.* mpi$",
+                (
+                    r"(?m)^      choices: hip \(hip_api\), hsa \(hsa_api\), "
+                    r"rccl \(rccl_api\), openmp \(ompt\), mpi, ucx, openshmem$"
+                ),
+                (
+                    r"Run 'rocsys avail -S -d -r ROCM_DOMAINS' to list every "
+                    r"supported SDK trace domain name"
+                ),
             ],
-            fail_regex=[r"--output-path", r"--log-level"],
+            fail_regex=[r"--output-path", r"--log-level", r"hip-api"],
         )
 
     @pytest.mark.timeout(15)

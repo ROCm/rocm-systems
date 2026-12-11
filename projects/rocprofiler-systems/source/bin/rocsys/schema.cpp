@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <memory>
 #include <ranges>
 #include <stdexcept>
@@ -24,11 +25,10 @@ namespace rocprofsys::rocsys
 {
 namespace
 {
-/// A --traces name that adds a domain to ROCPROFSYS_ROCM_DOMAINS.
-struct rocm_trace
+/// A short --traces name for a ROCPROFSYS_ROCM_DOMAINS value.
+struct domain_alias
 {
     std::string_view name;
-    std::string_view alias;
     std::string_view domain;
 };
 
@@ -37,25 +37,27 @@ struct runtime_trace
 {
     std::string_view name;
     std::string_view use_switch;
+    /// The switch's default in the tool.
+    bool on_by_default = false;
 };
 
-constexpr auto k_rocm_traces = std::to_array<rocm_trace>({
-    { .name = "hip-api", .alias = "hip", .domain = "hip_api" },
-    { .name = "hsa-api", .alias = "hsa", .domain = "hsa_api" },
-    { .name = "roctx", .alias = {}, .domain = "marker_api" },
-    { .name = "kernel-dispatch", .alias = {}, .domain = "kernel_dispatch" },
-    { .name = "memory-copy", .alias = {}, .domain = "memory_copy" },
-    { .name = "memory-allocation", .alias = {}, .domain = "memory_allocation" },
-    { .name = "rocshmem", .alias = {}, .domain = "rocshmem_api" },
+constexpr auto k_domain_aliases = std::to_array<domain_alias>({
+    { .name = "hip", .domain = "hip_api" },
+    { .name = "hsa", .domain = "hsa_api" },
+    { .name = "rccl", .domain = "rccl_api" },
+    { .name = "openmp", .domain = "ompt" },
 });
 
 constexpr auto k_runtime_traces = std::to_array<runtime_trace>({
-    { .name = "rccl", .use_switch = env_vars::USE_RCCLP },
-    { .name = "mpi", .use_switch = env_vars::USE_MPIP },
-    { .name = "openmp", .use_switch = env_vars::USE_OMPT },
+    { .name = "mpi", .use_switch = env_vars::USE_MPIP, .on_by_default = true },
     { .name = "ucx", .use_switch = env_vars::USE_UCX },
     { .name = "openshmem", .use_switch = env_vars::USE_OPENSHMEM },
 });
+
+/// Switches that add a ROCm domain on their own. --traces turns them off, so only the
+/// domains it lists are traced.
+constexpr auto k_domain_switches =
+    std::to_array<std::string_view>({ env_vars::USE_RCCLP, env_vars::USE_OMPT });
 
 constexpr std::string_view k_trace_backend = "rocprofiler-sdk";
 
@@ -71,19 +73,22 @@ public:
     [[nodiscard]] std::vector<std::string> choices(
         const parser::schema_param&) const override
     {
-        const auto supported = [this](const rocm_trace& item) {
+        const auto supported = [this](const domain_alias& item) {
             return std::ranges::find(m_supported_domains, item.domain) !=
                    m_supported_domains.end();
         };
         std::vector<std::string> names;
-        for(const auto& item : k_rocm_traces | std::views::filter(supported))
+        names.reserve(k_runtime_traces.size() + k_domain_aliases.size() +
+                      m_supported_domains.size());
+        for(const auto& item : k_runtime_traces)
         {
             names.emplace_back(item.name);
-            if(!item.alias.empty())
-            {
-                names.emplace_back(item.alias);
-            }
         }
+        for(const auto& item : k_domain_aliases | std::views::filter(supported))
+        {
+            names.emplace_back(item.name);
+        }
+        names.insert(names.end(), m_supported_domains.begin(), m_supported_domains.end());
         return names;
     }
 
@@ -92,19 +97,36 @@ private:
 };
 
 parser::schema_param
-traces()
+traces(const std::vector<std::string>& default_domains)
 {
     auto param        = parser::schema_param{};
     param.id          = "traces";
     param.category    = "tracing";
     param.description = "APIs and runtimes to trace; names left out are not traced";
-    param.type        = parser::param_type::enumeration_list;
-    param.arg         = "--traces";
-    param.backend     = std::string{ k_trace_backend };
+    auto defaults =
+        std::vector<std::string_view>(default_domains.begin(), default_domains.end());
+    std::ranges::copy(k_runtime_traces |
+                          std::views::filter(&runtime_trace::on_by_default) |
+                          std::views::transform(&runtime_trace::name),
+                      std::back_inserter(defaults));
+    auto choices = std::vector<std::string>{};
+    for(const auto& item : k_domain_aliases)
+    {
+        choices.push_back(fmt::format("{} ({})", item.name, item.domain));
+    }
     for(const auto& item : k_runtime_traces)
     {
-        param.choices.emplace_back(item.name);
+        choices.emplace_back(item.name);
     }
+    param.details = {
+        fmt::format("default: {}", fmt::join(defaults, " ")),
+        fmt::format("choices: {}", fmt::join(choices, ", ")),
+        "Run 'rocsys avail -S -d -r ROCM_DOMAINS' to list every supported SDK trace "
+        "domain name",
+    };
+    param.type    = parser::param_type::enumeration_list;
+    param.arg     = "--traces";
+    param.backend = std::string{ k_trace_backend };
     return param;
 }
 
@@ -139,10 +161,10 @@ log_level()
 }  // namespace
 
 parser::schema
-make_schema()
+make_schema(const std::vector<std::string>& default_domains)
 {
     auto catalog = parser::schema{};
-    for(auto& param : std::vector{ traces(), output_path(), log_level() })
+    for(auto& param : std::vector{ traces(default_domains), output_path(), log_level() })
     {
         const auto param_id = param.id;
         if(!catalog.add_param(std::move(param)))
@@ -166,17 +188,34 @@ traces_environment(const std::vector<std::string>& names)
     const auto listed = [&names](std::string_view name) {
         return std::ranges::find(names, name) != names.end();
     };
-    const auto selected = [&listed](const rocm_trace& item) {
-        return listed(item.name) || (!item.alias.empty() && listed(item.alias));
+    const auto is_domain = [](std::string_view name) {
+        return std::ranges::find(k_runtime_traces, name, &runtime_trace::name) ==
+               k_runtime_traces.end();
     };
-    auto domains = k_rocm_traces | std::views::filter(selected) |
-                   std::views::transform(&rocm_trace::domain);
+    const auto domain_of = [](std::string_view name) {
+        const auto* alias =
+            std::ranges::find(k_domain_aliases, name, &domain_alias::name);
+        return alias == k_domain_aliases.end() ? name : alias->domain;
+    };
+    std::vector<std::string_view> domains;
+    for(const auto domain :
+        names | std::views::filter(is_domain) | std::views::transform(domain_of))
+    {
+        if(std::ranges::find(domains, domain) == domains.end())
+        {
+            domains.push_back(domain);
+        }
+    }
     auto environment =
         parser::value_map_t{ { env_vars::ROCM_DOMAINS,
                                fmt::format("{}", fmt::join(domains, ",")) } };
     for(const auto& item : k_runtime_traces)
     {
         environment.emplace(item.use_switch, listed(item.name) ? "true" : "false");
+    }
+    for(const auto use_switch : k_domain_switches)
+    {
+        environment.emplace(use_switch, "false");
     }
     return environment;
 }
