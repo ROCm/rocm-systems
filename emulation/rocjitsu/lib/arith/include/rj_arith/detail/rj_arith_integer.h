@@ -68,7 +68,7 @@ int rj_arith_v_alignbyte_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 // C/D use low/high pairs. The scalar output contains bit 64 of the full sum:
 // unsigned carry for U64, or the sign of the mathematical 65-bit sum for I64.
 // CLAMP saturates to the unsigned/signed 64-bit range without changing that mask.
-// Supports CLAMP only, loose and empirical exact semantics, every EXEC mask and
+// Supports CLAMP only, loose and bit-exact semantics, every EXEC mask and
 // whole-register alias. All inputs are read before D0, then D1, then carry are
 // written; D1 wins if D0/D1 alias. Inactive scalar bits are cleared, even for zero
 // EXEC. carry must always be writable; zero EXEC permits null VGPR pointers.
@@ -99,7 +99,7 @@ int rj_arith_v_mad_i64_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 // CLAMP saturates overflow to UINT32_MAX for addition and underflow to zero for
 // subtraction; carry/borrow bits still describe the unsaturated result.
 // Supports CLAMP and DPP8/DPP16: ADD/SUB permute A, SUBREV permutes B. Input
-// carry bits stay in their original lanes. Supports loose and empirical exact
+// carry bits stay in their original lanes. Supports loose and bit-exact
 // semantics, all EXEC masks and whole-register aliases. Inactive and DPP-filtered
 // scalar output bits are cleared, even at zero
 // EXEC. The scalar output must always be writable and is written after VGPR D;

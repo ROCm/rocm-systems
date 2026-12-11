@@ -707,8 +707,8 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_ConnectsToEveryPeerInEachCont
   EXPECT_EQ(sends_.size(), 8u * 3);  // 8 barriers of nranks - 1 steps
 }
 
-// On AINIC the channel id picks a QP's uDMA pipeline (connect.cc reads it only in AINIC mode).
-// Every context passes its own id from the top half of the range, the same one for all of its
+// On AINIC the channel id picks the uDMA pipeline a context's QPs start from (connect.cc reads it only in
+// AINIC mode). Every context passes its own id from the top half of the range, the same one for all of its
 // peers, on connect and accept alike.
 TEST_F(NetIbCastGinContextMicrotest, CreateContext_EachContextPassesItsOwnTopRangeChannelId) {
   cComm_.allGather = HandleAllGather;

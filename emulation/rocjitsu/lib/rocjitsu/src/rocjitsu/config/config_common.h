@@ -7,10 +7,11 @@
 #ifndef ROCJITSU_CONFIG_CONFIG_COMMON_H_
 #define ROCJITSU_CONFIG_CONFIG_COMMON_H_
 
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/kfd_device_config.h"
 #include "rocjitsu/config/pci_device_config.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 
 #include "flatbuffers/idl.h"
 #include "simulation_config_generated.h"
@@ -29,6 +30,20 @@
 
 namespace rocjitsu {
 namespace config {
+// Decode a trusted host-level override. Absence stays distinct from explicit scalar
+// so config validation can check names without probing the CPU or OS.
+inline util::FailureOr<std::optional<uint64_t>>
+host_cpu_override_from_fb(const fb::SimulationConfig &config, util::DiagnosticEmitter emit_error) {
+  const auto *level = config.host_cpu_level();
+  if (!level) {
+    return std::optional<uint64_t>{};
+  }
+  const uint64_t flags = resolve_host_cpu_flags(level->c_str());
+  if (level->string_view() != rj_cpu_name(flags)) {
+    return emit_error.emit() << "Unknown host_cpu_level: " << level->str();
+  }
+  return std::optional<uint64_t>{flags};
+}
 
 /// Parse arithmetic settings through the configuration diagnostic channel.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
@@ -36,19 +51,18 @@ parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit
                         std::string_view field = "arithmetic.semantics") {
   auto policy = amdgpu::parse_arithmetic_policy(semantics);
   if (policy.failed()) {
-    return emit_error.emit()
-           << field << ": Arithmetic semantics must be loose, bit_exact_empirical_allow_loose, "
-           << "bit_exact_empirical_no_fp_status, bit_exact_empirical, or compatibility";
+    return emit_error.emit() << field
+                             << ": Arithmetic semantics must be loose, bit_exact_best_effort, "
+                             << "bit_exact_strict, or bit_exact_strict_with_fp_status";
   }
   return policy;
 }
 
-/// Decode policy, using Compatibility for omitted configuration/checkpoint fields.
+/// Decode policy, using Loose for omitted configuration/checkpoint fields.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
 arithmetic_from_fb(const fb::ArithmeticPolicyConfig *policy, util::DiagnosticEmitter emit_error) {
-  return parse_arithmetic_config(policy && policy->semantics() ? policy->semantics()->string_view()
-                                                               : "compatibility",
-                                 emit_error);
+  return parse_arithmetic_config(
+      policy && policy->semantics() ? policy->semantics()->string_view() : "loose", emit_error);
 }
 
 /// @brief Serialize the effective per-CU policy using its configuration name.
@@ -86,6 +100,32 @@ inline std::optional<uint32_t> parse_uint32(std::string_view text) {
   return value;
 }
 
+inline constexpr int32_t kMinAsyncHelperThreads = -1;
+inline constexpr int32_t kMaxAsyncHelperThreads = 128;
+
+/// @brief Parse a complete signed 32-bit decimal value.
+inline std::optional<int32_t> parse_int32(std::string_view text) {
+  int32_t value = 0;
+  const std::from_chars_result result =
+      std::from_chars(text.data(), text.data() + text.size(), value);
+  if (result.ec != std::errc{} || result.ptr != text.data() + text.size())
+    return std::nullopt;
+  return value;
+}
+
+/// @brief Return whether an async_helper_threads value is in the accepted range.
+inline bool is_valid_async_helper_threads(int32_t value) {
+  return value >= kMinAsyncHelperThreads && value <= kMaxAsyncHelperThreads;
+}
+
+/// @brief Parse async_helper_threads and reject values outside the supported range.
+inline std::optional<int32_t> parse_async_helper_threads(std::string_view text) {
+  std::optional<int32_t> value = parse_int32(text);
+  if (!value || !is_valid_async_helper_threads(*value))
+    return std::nullopt;
+  return value;
+}
+
 /// @brief Read a config file into a string.
 /// @param emit_error Destination for failure diagnostics.
 /// @returns File contents on success, or failure after emitting a diagnostic
@@ -104,6 +144,11 @@ inline util::FailureOr<std::string> read_config_file(const std::string &path,
   }
   return contents.str();
 }
+
+/// The only JSON config version this build accepts, spelled as an integer token.
+inline constexpr std::string_view kConfigVersion = "1";
+inline constexpr std::string_view kConfigVersionGuide =
+    "https://rocm.github.io/rocm-systems/rocjitsu/configuration/#config-version";
 
 /// @brief Parse simulation-config JSON and consume the FlatBuffer while parser storage is alive.
 ///
@@ -130,9 +175,25 @@ auto with_parsed_simulation_config_json(const std::string &json, const std::stri
   if (!parser.Parse(schema_text.c_str())) {
     return emit_error.emit() << "Failed to parse schema: " << parser.error_;
   }
-  if (!parser.Parse(json.c_str())) {
-    return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
+  // Check the original token before FlatBuffers can coerce a string or boolean to 1.
+  // The version applies to JSON inputs only, not to binary checkpoint restores.
+  const auto version = json_top_level_field(json, "config_version", emit_error);
+  if (version.failed())
+    return util::Result::failure();
+  if (!version.value().empty() && version.value() != kConfigVersion)
+    return emit_error.emit() << "unsupported config_version " << version.value()
+                             << " (only integer " << kConfigVersion << " is supported). See "
+                             << kConfigVersionGuide;
+  const bool parsed = parser.Parse(json.c_str());
+  if (version.value().empty()) {
+    auto diagnostic = emit_error.emit();
+    if (!parsed)
+      diagnostic << "Failed to parse JSON config: " << parser.error_ << ". ";
+    return diagnostic << "missing required config_version (only integer " << kConfigVersion
+                      << " is supported). See " << kConfigVersionGuide;
   }
+  if (!parsed)
+    return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
   const fb::SimulationConfig *config =
       flatbuffers::GetRoot<fb::SimulationConfig>(parser.builder_.GetBufferPointer());
   return std::forward<Callback>(callback)(config);
@@ -287,7 +348,6 @@ inline util::FailureOr<KfdDeviceConfig> kfd_device_from_fb(const fb::KfdDeviceIn
   }
   return config;
 }
-
 } // namespace config
 } // namespace rocjitsu
 

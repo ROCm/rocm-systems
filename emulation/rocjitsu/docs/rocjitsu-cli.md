@@ -21,6 +21,10 @@ the simulated GPU. It operates in four modes:
   external VMM through its own AF_UNIX socket. This mode is available only in
   builds configured with `ROCJITSU_ENABLE_VFIO=ON`.
 
+Use `--bit-exact` to prefer bit-exact CPU arithmetic with approximate fallback
+(`bit_exact_best_effort`). For strict policies and the default, see
+[CPU arithmetic policy](configuration.md#cpu-arithmetic-policy).
+
 Daemon mode supports vLLM's multiprocessing spawn, torchrun, torch.distributed,
 and NCCL --- workloads where multiple processes share a single simulated GPU.
 
@@ -100,6 +104,9 @@ Usage: rocjitsu [options] -- <app> [args...]
 | `--config <path>` | Path to simulation config JSON. Cannot be combined with `--profile`. |
 | `--profile <name>` | Bundled profile config to run. Defaults to `mi350x` when neither `--config` nor `--profile` is supplied outside attach mode. |
 | `--node <id>` | Select a local node from a multi-node system manifest. Legacy `vm.gpu.num_gpus` configs need no node selector. Not available with `--attach` or `dbt_guest` mode. |
+| `--exec-mode <mode>` | Override top-level `exec_mode` for this launch. Supported values are `functional` and `clocked`. Not available with `--attach` or `dbt_guest` mode. |
+| `--gpus-per-node <n>` | Set `vm.gpu.num_gpus` for legacy configs. With a system manifest, the selected node must already have this GPU count. Not available with `--attach` or `dbt_guest` mode. |
+| `--plugin <name>` | Require an execution plugin for this launch, using built-in defaults when the config has no entry for the plugin. Repeatable. Not available with `--attach`, `--vfio-socket`, or `dbt_guest` mode. |
 | `--cpu-thread-budget <n>`, `--cpu-thread-budget=<n>` | Replace `cpu_thread_budget` for this launch only; the source JSON is left unchanged. Zero selects automatic sizing. Not available with `--attach`. Dedicated flags win over `--option`, regardless of argument order. |
 | `--wait-checking <mode>`, `--wait-checking=<mode>` | Override wait checking for this launch only. `on` enables ordinary checks, `off` disables them, and `all` also enables gfx1250 XCNT checks. The source JSON is left unchanged. Not available with `--attach`. Dedicated flags win over `--option`, regardless of argument order. |
 | `--option KEY=VALUE`, `-o KEY=VALUE` | Override a supported top-level config value for this launch. Supported keys are `cpu_thread_budget` and `wait_checking`; `--cpu-thread-budget` and `--wait-checking` take precedence. |
@@ -231,11 +238,11 @@ then `/tmp/rocjitsu-<uid>`.
 
 The daemon has already built its machine from the config it was started with.
 For that reason, attach rejects launch-only settings that would otherwise mutate
-the machine being built, including `--profile`, `--node`,
-`--cpu-thread-budget`, and `--wait-checking`. `--attach <target> --config <path>`
-validates the named config, but it does not write a per-PID config handoff and
-does not change the running daemon's config. The attached client gets its active
-machine state from the daemon it connects to.
+the machine being built, including `--profile`, `--node`, `--exec-mode`,
+`--gpus-per-node`, `--plugin`, `--cpu-thread-budget`, and `--wait-checking`.
+`--attach <target> --config <path>` validates the named config, but it does not
+write a per-PID config handoff and does not change the running daemon's config.
+The attached client gets its active machine state from the daemon it connects to.
 
 The only shared state selected by attach is the runtime directory and its
 well-known daemon socket. The default runtime directory is selected from
@@ -262,12 +269,10 @@ Batch debugger launches return ROCgdb's exit status by default. Use
 `--gdb-ex 'quit $_exitcode'` after `--gdb-ex run` when a script should receive
 the debuggee's exit status instead.
 
-Environment variables that configure the simulator daemon itself must be set on
-the `rocjitsu` process, not only with `--env`, when `--gdb` or `--gdb-ex`
-implicitly starts a daemon. For example, set `RJ_FORCE_SCALAR=1 rocjitsu
---profile mi350x --gdb -- ./app` if the daemon must see that variable; `--env
-RJ_FORCE_SCALAR=1` reaches ROCgdb and the inferior, but not the daemon that was
-already forked.
+The daemon reads host execution settings from its own simulation config.
+For example, `"host_cpu_level": "scalar"` in the config passed to
+`rocjitsu --daemon --config machine.json` selects the baseline implementations
+for that daemon and its attached clients.
 
 ## Architecture
 

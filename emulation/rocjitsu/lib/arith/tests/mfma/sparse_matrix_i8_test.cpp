@@ -7,6 +7,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include <array>
 #include <bit>
 #include <gtest/gtest.h>
@@ -170,7 +171,7 @@ TEST(SparseIntegerMatrix, swmmac_i32_16x16x128_iu8_w32) {
   arithmetic<16, 128, true>(rj_arith_v_swmmac_i32_16x16x128_iu8_w32);
 }
 
-TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesPerHardwarePassOnGfx950) {
+TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesPerHardwarePass) {
   std::array<std::array<uint32_t, 64>, 2> a;
   std::array<std::array<uint32_t, 64>, 4> b;
   std::array<uint32_t, 64> idx;
@@ -195,16 +196,54 @@ TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesPerHardwarePassOnGfx950) {
         for (auto &reg : result) {
           reg.fill(0x7ffffffcu);
         }
-        const uint64_t flags =
-            cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | (saturate ? RJ_ARITH_FP16_OVFL : 0);
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               (saturate ? RJ_ARITH_FP16_OVFL : 0);
         Entry fn = gfx950 ? rj_arith_v_smfmac_i32_16x16x64_i8_w64_gfx950
                           : rj_arith_v_smfmac_i32_16x16x64_i8_w64;
         ASSERT_EQ(fn(flags, 0, dst, src_a, src_b, src_idx), RJ_ARITH_SUCCESS);
-        const uint32_t expected = saturate && gfx950 ? 0x7fffffefu : 0x7ffffffcu;
+        // MI300A (unsuffixed) and MI350X (_gfx950) both saturate after each pass.
+        const uint32_t expected = saturate ? 0x7fffffefu : 0x7ffffffcu;
         for (const auto &reg : result) {
           for (uint32_t value : reg) {
             EXPECT_EQ(value, expected);
           }
+        }
+      }
+    }
+  }
+}
+// MI300A (gfx942) probe row: A = 0x7f7f7f7f in lanes 0..31 and 0x81818181 in lanes 32..63,
+// B = 0x7f7f7f7f, index 0x44444444, C = 0x7ffffc17. Pass 0 (groups 0..3 and 8..11) adds
+// 16 * 127 * 127 and pass 1 subtracts it; FP16_OVFL=1 returns 0x7ffc0fef, not C.
+TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesEachPassMi300aWitness) {
+  std::array<std::array<uint32_t, 64>, 2> a;
+  std::array<std::array<uint32_t, 64>, 4> b;
+  std::array<uint32_t, 64> idx;
+  std::array<std::array<uint32_t, 64>, 4> result;
+  idx.fill(0x44444444u);
+  for (auto &reg : b) {
+    reg.fill(0x7f7f7f7fu);
+  }
+  for (auto &reg : a) {
+    std::fill_n(reg.begin(), 32, 0x7f7f7f7fu);
+    std::fill_n(reg.begin() + 32, 32, 0x81818181u);
+  }
+  const uint32_t *src_a[] = {a[0].data(), a[1].data()};
+  const uint32_t *src_b[] = {b[0].data(), b[1].data(), b[2].data(), b[3].data()};
+  const uint32_t *src_idx[] = {idx.data()};
+  uint32_t *dst[] = {result[0].data(), result[1].data(), result[2].data(), result[3].data()};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (bool saturate : {false, true}) {
+      for (auto &reg : result) {
+        reg.fill(0x7ffffc17u);
+      }
+      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             (saturate ? RJ_ARITH_FP16_OVFL : 0);
+      ASSERT_EQ(rj_arith_v_smfmac_i32_16x16x64_i8_w64(flags, 0, dst, src_a, src_b, src_idx),
+                RJ_ARITH_SUCCESS);
+      for (const auto &reg : result) {
+        for (uint32_t value : reg) {
+          ASSERT_EQ(value, saturate ? 0x7ffc0fefu : 0x7ffffc17u) << "CPU " << cpu;
         }
       }
     }
@@ -235,8 +274,9 @@ TEST(SparseIntegerMatrix, SmfmacGfx950PerPassSaturationWideShapes) {
       ref[r].fill(0x7ffffffcu);
       ref_d[r] = ref[r].data();
     }
-    const uint64_t base_flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL;
-    ASSERT_EQ(fn(RJ_ARITH_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, src_idx),
+    const uint64_t base_flags =
+        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
+    ASSERT_EQ(fn(RJ_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, src_idx),
               RJ_ARITH_SUCCESS);
     // Pass 0 saturates INT_MAX; pass 1 steps down below INT_MAX (distinct from final-sum clamp).
     EXPECT_NE(ref[0][0], 0x7ffffffcu);

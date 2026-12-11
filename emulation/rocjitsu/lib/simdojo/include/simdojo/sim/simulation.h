@@ -400,7 +400,9 @@ private:
   /// see the corresponding result. A fresh create() resets both flags.
   void latch_startup(bool failed) {
     startup_failed_.store(failed, std::memory_order_release);
-    startup_complete_.store(true, std::memory_order_release);
+    // seq_cst orders the store before notify_all()'s waiter-count check; see
+    // util::Spinlock for the lost wakeup a release store allows.
+    startup_complete_.store(true, std::memory_order_seq_cst);
     startup_complete_.notify_all();
   }
 

@@ -17,8 +17,8 @@ using Unary32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const u
 
 // Evaluate one lane using up to two source/destination words. The caller constructs
 // flags independently of the VM translator, so forwarding errors remain observable.
-inline uint64_t evaluate_unary32(Unary32 function, uint64_t flags, uint64_t modifiers,
-                                 uint64_t raw) {
+inline uint64_t evaluate_unary32(Unary32 function, uint64_t flags, uint64_t modifiers, uint64_t raw,
+                                 uint32_t *accumulated = nullptr) {
   uint32_t source[2][32]{}, result[2][32]{};
   source[0][0] = uint32_t(raw);
   source[1][0] = uint32_t(raw >> 32);
@@ -26,6 +26,9 @@ inline uint64_t evaluate_unary32(Unary32 function, uint64_t flags, uint64_t modi
   uint32_t *d[] = {result[0], result[1]};
   uint32_t status = 0;
   EXPECT_EQ(function(flags, 1, modifiers, d, a, &status), RJ_ARITH_SUCCESS);
+  if (accumulated) {
+    *accumulated |= status;
+  }
   return result[0][0] | (uint64_t(result[1][0]) << 32);
 }
 
