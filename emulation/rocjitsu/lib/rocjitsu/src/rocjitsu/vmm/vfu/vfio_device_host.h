@@ -153,7 +153,7 @@ public:
   /// once the host is built and is never undone, so a bound host stays bound
   /// for as long as it can hold a guest memory window.
   [[nodiscard]] bool enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
-                                          uint32_t gpu_id = 0, PeerMemoryFabric *fabric = nullptr);
+                                          uint32_t gpu_id, PeerMemoryFabric &fabric);
 
   /// Check the installed fabric route before admitting a descriptorless peer map.
   [[nodiscard]] bool can_route_peer(uint32_t owner_gpu_id) const;
@@ -199,42 +199,8 @@ public:
   /// worker already waiting to enter the transport.
   void request_reset(simdojo::ResetKind kind);
 
-  /// @brief Ask for @p work to run on the serving thread, one request at a time.
-  ///
-  /// @details The device is otherwise touched only by protocol callbacks, which
-  /// all arrive on the serving thread. A thread that wants to make the device
-  /// act on its own -- to raise an interrupt for something the guest did not
-  /// ask for -- hands the work here rather than reaching into the device, so
-  /// that invariant holds rather than being widened to a second thread.
-  ///
-  /// Deliberately not "run it under the transport's lock". That lock is held
-  /// across protocol dispatch, which can block reading from a stalled client,
-  /// so waiting for it would let one guest make the caller unresponsive -- and
-  /// the caller here is the thread that handles shutdown signals.
-  ///
-  /// This is deliberately NOT a general work queue, and should not become one
-  /// without the semantics a producer of completions or faults would need. What
-  /// it promises is only what the one-shot request it exists for needs:
-  /// - **At most one request is outstanding**, where outstanding means accepted
-  ///   but not yet finished -- not merely not yet picked up. A second while one
-  ///   is outstanding is REFUSED, so a caller is told rather than having its work
-  ///   silently dropped.
-  /// - **Latency is bounded by one transport poll**, because the serving thread
-  ///   drains before it waits. It is not immediate, and there is no wake-up: a
-  ///   caller needing promptness needs a different mechanism.
-  /// - **@p work must not throw.** It runs on the serving thread, so an escaping
-  ///   exception terminates the process.
-  /// - **It may never run.** If serving stops first the request is discarded.
-  /// - **State referenced by @p work must stay alive until the request has
-  ///   finished or the serving thread has stopped.** The request is one-shot
-  ///   but asynchronous: an accepted callback can still be executing while
-  ///   the caller moves on, so anything it touches by reference must outlive
-  ///   that window.
-  ///
-  /// @param[in] work What the serving thread should do.
-  /// @retval true The request was accepted and will run, unless serving stops.
-  /// @retval false A request is already outstanding; @p work was not taken.
-  [[nodiscard]] bool ask_serving_thread(std::function<void()> work);
+  /// Service a libvfio-user BAR callback and retain any completion until its reply.
+  int64_t access_bar(int bar, std::span<std::byte> bytes, uint64_t offset, bool write);
 
   /// @brief Record a guest memory window the client registered.
   /// @param[in] region The window, as the transport reported it.
@@ -329,9 +295,8 @@ private:
   simdojo::PciDevice &device_;
 
   /// @brief Serializes calls into libvfio-user.
-  /// @details Reentrant because work marshalled onto the serving thread may
-  /// call a device hook that reaches guest memory or raises an interrupt through
-  /// this host. Other threads must still be excluded from libvfio-user.
+  /// @details A device callback on the serving thread can reach guest memory or
+  /// raise an interrupt through this host. Other threads must remain excluded.
   std::recursive_mutex vfu_mutex_;
 
   /// @brief Guards connection, reset, and guest-region state shared with callbacks.
@@ -341,15 +306,6 @@ private:
   /// and nothing there reads it holding only the gate.
   mutable std::mutex state_mutex_;
 
-  /// @brief The single outstanding request, and the lock guarding it.
-  ///
-  /// @details Its own lock rather than the library and callback-state locks, so handing work over
-  /// never waits on protocol dispatch. One slot rather than a queue: see
-  /// ask_serving_thread() for why this is not a general work queue.
-  std::mutex asked_mutex_;
-  std::optional<std::function<void()>> asked_;
-  /// @brief Set while the serving thread is running a request it already took.
-  bool asked_running_ = false;
   vfu_ctx *ctx_ = nullptr;
   /// @brief Whether a *client* is attached to the socket.
   bool attached_ = false;
@@ -358,6 +314,7 @@ private:
   /// @brief Completed client disconnects, retained across new attachments.
   uint64_t completed_disconnects_ = 0;
   std::optional<simdojo::ResetKind> pending_reset_;
+  std::function<void()> bar_completion_; // Used only by the serving thread.
   /// @brief The sinks this host offers, published to the device as one object.
   ///
   /// @details Lives here so its lifetime is the host's: the device holds a

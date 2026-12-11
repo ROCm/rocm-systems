@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/vop3.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_cdna_unary_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_compare_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_division_exec.h"
@@ -17,9 +18,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_sdwa_selection_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_wide_conversion_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -2050,8 +2050,9 @@ void VMadLegacyF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 void VMadLegacyU16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
   const uint64_t modifiers =
-      0u | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) | ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) |
-      ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) | ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
+      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
+      ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
+      ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
   amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_mad_u16_w32, rj_arith_v_mad_u16_w64,
                                             wf.cu().arithmetic_flags(), modifiers, vdst, src0,
                                             &src1, &src2);
@@ -2060,8 +2061,9 @@ void VMadLegacyU16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 void VMadLegacyI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
   const uint64_t modifiers =
-      0u | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) | ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) |
-      ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) | ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
+      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
+      ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
+      ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
   amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_mad_i16_w32, rj_arith_v_mad_i16_w64,
                                             wf.cu().arithmetic_flags(), modifiers, vdst, src0,
                                             &src1, &src2);

@@ -982,6 +982,7 @@ WriteInterceptor(const void* packets,
                 transformed_packets.emplace_back(
                     pc_sampling::hsa::generate_marker_packet_for_kernel(
                         corr_id, _packet_data.tracing_data.external_correlation_ids, dispatch_id));
+                _packet_data.has_pc_sampling_ref = true;
             }
 #endif
 

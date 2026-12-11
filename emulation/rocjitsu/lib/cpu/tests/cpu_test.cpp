@@ -9,7 +9,7 @@
 #include <initializer_list>
 
 TEST(Cpu, DetectionReturnsOnlyKnownCpuBits) {
-  const uint64_t flags = rj_cpu_init_flags();
+  const uint64_t flags = rj_cpu_init_flags(nullptr);
 #ifdef RJ_TEST_MIN_CPU_LEVEL
   EXPECT_GE(flags & RJ_CPU_LEVEL_MASK, RJ_TEST_MIN_CPU_LEVEL);
 #endif
@@ -64,4 +64,12 @@ TEST(Cpu, Names) {
   EXPECT_STREQ(rj_cpu_name(RJ_CPU_X86_64_ZEN4 | RJ_CPU_FEATURES_MASK | (3ULL << 16)),
                "x86-64-zen4");
   EXPECT_STREQ(rj_cpu_name(RJ_CPU_LEVEL_MASK), "unknown");
+}
+
+TEST(Cpu, ExplicitLevel) {
+  for (uint64_t level : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_V4, RJ_CPU_X86_64_ZEN4}) {
+    EXPECT_EQ(rj_cpu_init_flags(rj_cpu_name(level)), level);
+  }
+  EXPECT_EQ(rj_cpu_init_flags(""), RJ_CPU_BASELINE);
+  EXPECT_EQ(rj_cpu_init_flags("X86-64-v4"), RJ_CPU_BASELINE);
 }

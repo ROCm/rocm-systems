@@ -12,6 +12,11 @@ import unittest
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import abi_gate
 
+# pre-commit runs hooks inside `git commit`, which exports GIT_INDEX_FILE and
+# friends; left set, they redirect the throwaway repos' git calls to the real one.
+for _var in [v for v in os.environ if v.startswith("GIT_")]:
+    del os.environ[_var]
+
 try:
     import clang.cindex  # noqa: F401
 

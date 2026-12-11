@@ -495,6 +495,10 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
     const Instruction *latest = latest_observation.at(block);
     const Instruction *last_non_nop = nullptr;
     std::vector<size_t> pending_transfers;
+    // Only same-block, single-dword definitions establish that the ordinary
+    // TENSORcnt is the guest's completion mode. Every other definition kills proof.
+    RegisterSet tensor_counter_completion;
+    RegisterSet tensor_local_load;
     for (const Instruction &instruction : block->instructions()) {
       if (instruction_count++ >= limits.instructions) {
         return reject(error, InputErrorCode::ResourceLimit, "instruction analysis budget exceeded");
@@ -555,23 +559,36 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
         site.immediate_bytes = base;
       }
       const bool async = program.accesses.size() != previous_accesses &&
-                         program.accesses.back().origin == AccessOrigin::AsyncToLds;
-      if (async && !pending_transfers.empty())
+                         is_async_transfer(program.accesses.back().origin);
+      const bool tensor = program.accesses.size() != previous_accesses &&
+                          is_tensor_transfer(program.accesses.back().origin);
+      if (tensor) {
+        const NativeLdsAccess &access = program.accesses.back();
+        const RegisterRef control{RegClass::SGPR, access.tensor_d1};
+        if (!tensor_counter_completion.contains(control))
+          return reject(error, InputErrorCode::UnsupportedSynchronization,
+                        "tensor descriptor may request atomic-barrier completion", offset);
+        if (access.origin == AccessOrigin::TensorToLds && !tensor_local_load.contains(control))
+          return reject(error, InputErrorCode::UnsupportedSynchronization,
+                        "tensor load descriptor may request workgroup multicast", offset);
+      }
+      if ((async || tensor) && !pending_transfers.empty())
         return reject(
             error, InputErrorCode::UnsupportedSynchronization,
-            "async-to-LDS requires an intervening asynccnt(0) between dynamic destinations",
+            "LDS transfers require an intervening zero counter wait between dynamic endpoints",
             offset);
-      if (direct || async)
+      if (direct || async || tensor)
         pending_transfers.push_back(previous_accesses);
       if (!pending_transfers.empty()) {
-        if ((!direct && !async && instruction.is_memory_op()) || instruction.is_barrier() ||
-            call.is_transfer(instruction))
+        if ((!direct && !async && !tensor && instruction.is_memory_op()) ||
+            instruction.is_barrier() || call.is_transfer(instruction))
           return reject(error, InputErrorCode::UnsupportedSynchronization,
                         "LDS transfer requires its original zero counter wait before other memory "
                         "or synchronization",
                         offset);
         if (instruction.size() == 4 &&
-            is_transfer_drain(program.target->arch, instruction.raw_encoding()[0])) {
+            is_transfer_drain(program.target->arch, instruction.raw_encoding()[0],
+                              program.accesses[pending_transfers.front()].origin)) {
           for (const size_t site : pending_transfers)
             program.accesses[site].original_completion_wait = offset;
           pending_transfers.clear();
@@ -594,6 +611,23 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
         latest = &instruction;
       }
       const InstDefUse effects(instruction, program.wave_size);
+      tensor_counter_completion -= effects.defs;
+      tensor_local_load -= effects.defs;
+      if ((operation == amdgpu::Operation::S_MOV_B32 ||
+           operation == amdgpu::Operation::S_AND_B32) &&
+          instruction.num_dst_operands() > 0) {
+        const std::optional<RegisterRef> dst = instruction.dst_operand(0)->to_register_ref();
+        if (dst && dst->cls == RegClass::SGPR && dst->width == 1)
+          for (int i = 0; i < instruction.num_src_operands(); ++i) {
+            const std::optional<uint64_t> literal = instruction.src_operand(i)->const_value();
+            // D1[0] bits 15:0 are the multicast workgroup mask; bit 18
+            // redirects completion to an LDS atomic barrier.
+            if (literal && (*literal & (1u << 18)) == 0)
+              tensor_counter_completion.expand(*dst);
+            if (literal && (*literal & 0xffffu) == 0)
+              tensor_local_load.expand(*dst);
+          }
+      }
       if (program.accesses.size() != previous_accesses)
         program.accesses.back().uniform_store_proof =
             uniform.store_proof(instruction, program.accesses.back());

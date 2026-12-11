@@ -439,17 +439,23 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         (site.access == AccessKind::Atomic && admits_atomics &&
          ranges.shape == LdsRangeShape::Single && (site.width == 4 || site.width == 8));
     const bool direct_write =
-        site.origin == AccessOrigin::DirectToLds && manifest.wave_size == 64 &&
+        site.origin == AccessOrigin::DirectToLds && site.access == AccessKind::Write &&
+        manifest.wave_size == 64 &&
         ((target->arch == IsaFamily::Cdna3 && site.width == 4) ||
          (target->arch == IsaFamily::Cdna4 && (site.width == 4 || site.width == 16)));
-    const bool async_write =
-        site.origin == AccessOrigin::AsyncToLds && target->arch == IsaFamily::Cdna5 &&
-        manifest.wave_size == 32 &&
+    const bool async_transfer =
+        ((site.origin == AccessOrigin::AsyncToLds && site.access == AccessKind::Write) ||
+         (site.origin == AccessOrigin::AsyncFromLds && site.access == AccessKind::Read)) &&
+        target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 &&
         (site.width == 1 || site.width == 4 || site.width == 8 || site.width == 16);
+    const bool tensor =
+        ((site.origin == AccessOrigin::TensorToLds && site.access == AccessKind::Write) ||
+         (site.origin == AccessOrigin::TensorFromLds && site.access == AccessKind::Read)) &&
+        target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 && site.width == 0;
     const bool valid_origin =
         (site.origin == AccessOrigin::Native && !site.original_completion_wait) ||
-        ((direct_write || async_write) && site.access == AccessKind::Write &&
-         ranges.shape == LdsRangeShape::Single && site.original_completion_wait % 4 == 0 &&
+        ((direct_write || async_transfer || tensor) && ranges.shape == LdsRangeShape::Single &&
+         site.original_completion_wait % 4 == 0 &&
          site.original_completion_wait > site.original_offset &&
          site.original_completion_wait - site.original_offset >= site.original_size &&
          util::is_range_in_bounds(site.original_completion_wait, 4, manifest.original_text_bytes) &&
@@ -472,7 +478,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     const bool wide_flat = site.origin == AccessOrigin::GroupFlat &&
                            (target->arch == IsaFamily::Rdna4 || target->arch == IsaFamily::Cdna5);
-    const uint32_t guest_size = wide_flat || async_write ? 12 : 8;
+    const uint32_t guest_size = wide_flat || async_transfer || tensor ? 12 : 8;
     if (site.id != index || site.owner_entry != entry.id ||
         site.analysis != AnalysisKind::LdsRaceDetection || site.record != RecordKind::Access ||
         !valid_ranges || !valid_access || !valid_origin ||
@@ -483,7 +489,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
             (site.assumption == FlatAssumption::HelperStoreAt && site.width == 4 &&
              site.access == AccessKind::Write)) &&
            site.origin == AccessOrigin::GroupFlat && policy == FlatPolicy::Likely)) ||
-        (site.width != 2 && site.width != 4 && site.width != 8 && site.width != 16 &&
+        (!tensor && site.width != 2 && site.width != 4 && site.width != 8 && site.width != 16 &&
          (!admits_b96 || site.width != 12) && (!admits_bytes || site.width != 1)) ||
         site.original_size != guest_size || site.prepared_guest_size != guest_size ||
         site.probe_size == 0 || (site.probe_size % 4) != 0 || (site.original_offset % 4) != 0 ||

@@ -8,7 +8,6 @@ set(trace_cache_sources
     ${CMAKE_CURRENT_LIST_DIR}/discovery.cpp
     ${CMAKE_CURRENT_LIST_DIR}/metadata_registry.cpp
     ${CMAKE_CURRENT_LIST_DIR}/post_processor.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/rocpd_processor.cpp
     ${CMAKE_CURRENT_LIST_DIR}/perfetto_processor.cpp
     ${CMAKE_CURRENT_LIST_DIR}/unified_memory_processor.cpp
     ${CMAKE_CURRENT_LIST_DIR}/wall_clock_processor.cpp
