@@ -3113,6 +3113,29 @@
         }
       ]
     },
+    "dda_fabric_alltoall_pull_mpi_8rank": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 1200,
+      "description": "gfx1250 DDA fabric AlltoAll pull kernel (RCCL_DDA_A2A_PUSH=0): back-to-back calls with a new payload per iteration, every iteration checked.",
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_DDA_THRESHOLD": "67108864",
+        "RCCL_DDA_A2A_PUSH": "0"
+      },
+      "tests": [
+        {
+          "name": "DdaFabricSimple_AllToAllPull_8rank",
+          "description": "AlltoAll through the fabric pull kernel with exact data on every iteration (8 ranks)",
+          "test_filter": "DdaFabricSimple.AllToAllPull"
+        }
+      ]
+    },
     "dda_alltoall_ll_bank_mpi_8rank": {
       "extends": "default",
       "is_gtest": true,
@@ -8755,6 +8778,12 @@
       "name": "DDA AlltoAll In-Place - 8-Rank (gfx1250 buffer offsets)",
       "description": "gfx1250 AlltoAll at any buffer offset stays on DDA LL or LL128 with exact data out of place, also with several peers per LL128 column, and takes Direct p2p in place, single node",
       "config": "dda_alltoall_inplace_mpi_8rank",
+      "enabled": true
+    },
+    {
+      "name": "DDA Fabric AlltoAll Pull - 8-Rank (gfx1250 RCCL_DDA_A2A_PUSH=0)",
+      "description": "gfx1250 DDA fabric AlltoAll pull kernel (RCCL_DDA_A2A_PUSH=0) with a new payload per iteration and every iteration checked, single node",
+      "config": "dda_fabric_alltoall_pull_mpi_8rank",
       "enabled": true
     },
     {
