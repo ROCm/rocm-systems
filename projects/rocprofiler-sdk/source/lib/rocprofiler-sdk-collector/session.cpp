@@ -218,14 +218,12 @@ destroy_trace_session(trace_session* session)
 {
     if(!session->created) return ROCPROFILER_COLLECTOR_STATUS_SUCCESS;
 
+    // Stopping waits until the consumer daemon has written the buffers, so the trace is
+    // complete. The session is not destroyed: the private session daemon, stopped next,
+    // tears it down, and lttng_destroy_session would first wait for the session's shared
+    // memory to be released, which the daemon polls for every 100 ms (about 500 ms).
     auto status = ROCPROFILER_COLLECTOR_STATUS_SUCCESS;
     if(session->started) status = stop_trace_session(session);
-    if(auto ret = ::lttng_destroy_session(session->name.c_str()); ret < 0)
-    {
-        ROCP_ERROR << "[rocprofiler-sdk-collector] destroying session " << session->name
-                   << " failed: " << error_string(ret);
-        status = ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION;
-    }
     session->created = false;
     session->started = false;
     return status;

@@ -29,6 +29,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -57,6 +58,8 @@ namespace fs = std::filesystem;
 constexpr auto daemon_ready_timeout = std::chrono::seconds{10};
 constexpr auto daemon_stop_timeout  = std::chrono::seconds{10};
 constexpr auto poll_interval        = std::chrono::milliseconds{20};
+// The session and consumer daemons' soft limit of open files (see start_session_daemon).
+constexpr rlim_t max_daemon_open_files = 65536;
 
 bool
 is_executable(const fs::path& path)
@@ -221,6 +224,17 @@ start_session_daemon(const lttng_tools& tools,
             {
                 ::prctl(PR_SET_PDEATHSIG, SIGTERM);
                 if(::getppid() != parent) ::_exit(1);
+                // lttng-sessiond and the consumer daemon it starts each close every file
+                // descriptor up to the soft limit when they start a helper: with a
+                // container's limit of about a million, about 0.5 s each. A bounded soft
+                // limit, still far above what they use, removes that.
+                auto files = rlimit{};
+                if(::getrlimit(RLIMIT_NOFILE, &files) == 0 &&
+                   files.rlim_cur > max_daemon_open_files)
+                {
+                    files.rlim_cur = max_daemon_open_files;
+                    ::setrlimit(RLIMIT_NOFILE, &files);
+                }
                 auto fd = ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
                 if(fd >= 0)
                 {

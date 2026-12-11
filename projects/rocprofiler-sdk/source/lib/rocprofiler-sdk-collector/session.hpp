@@ -63,7 +63,8 @@ start_trace_session(trace_session* session);
 rocprofiler_collector_status_t
 stop_trace_session(trace_session* session);
 
-// Stop tracing if started, then destroy the session.
+// Stop tracing if started (the trace is then complete on disk). The session itself is torn
+// down by stop_session_daemon, which must follow.
 rocprofiler_collector_status_t
 destroy_trace_session(trace_session* session);
 }  // namespace collector
