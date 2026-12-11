@@ -5,16 +5,18 @@
  ************************************************************************/
 
 // collTaskAppend: the aggIsolate and CTAPolicy it queues for a plain call and for each Config-API call.
+// Calls go through taskAppend, which resolves info->collConfig.CTAPolicy (env, then per-call, then comm)
+// before collTaskAppend compares it with the comm policy.
 
 namespace {
 
-// The task collTaskAppend queued, reduced to what these tests read.
+// The task taskAppend queued, reduced to what these tests read.
 struct AggResult {
   bool aggIsolate;
   int CTAPolicy;
 };
 
-// What ncclParseCollConfig hands collTaskAppend. This binary fakes that function, so this helper reproduces
+// What ncclParseCollConfig hands taskAppend. This binary fakes that function, so this helper reproduces
 // its result: a NULL config becomes the initializer with size 0 (no user config); a user config keeps its fields.
 ncclCollConfig_t ParsedCollConfig(const ncclCollConfig_t* user) {
   ncclCollConfig_t parsed = NCCL_COLLCONFIG_INITIALIZER;
@@ -27,18 +29,8 @@ ncclCollConfig_t ParsedCollConfig(const ncclCollConfig_t* user) {
   return parsed;
 }
 
-// Resolve the effective per-call CTAPolicy in place (info->collConfig is our private copy). An unset or
-// invalid value, or an NCCL_CTA_POLICY env override (already folded into comm->config.CTAPolicy at init),
-// inherits the comm policy; otherwise the per-call value wins, with ZERO taking precedence over EFFICIENCY.
-// collTaskAppend and collConfigIsProfilerTagOnly read the resolved value back, so they must run after this.
-void ResolveCollCTAPolicy(struct ncclComm* comm, struct ncclInfo* info) {
-  bool envOverridden = ncclGetEnvCtaPolicy() != NCCL_CONFIG_UNDEF_INT;
-  info->collConfig.CTAPolicy =
-    ncclCollConfigResolveCTAPolicy(info->collConfig.CTAPolicy, comm->config.CTAPolicy, envOverridden);
-}
-
-// Append one AllReduce on a communicator whose CTAPolicy is commPolicy, and return what collTaskAppend queued.
-// A plain call keeps the default info.collConfig. A Config call overwrites it with the result of
+// Append one AllReduce through taskAppend on a communicator whose CTAPolicy is commPolicy, and return what it
+// queued. A plain call keeps the default info.collConfig. A Config call overwrites it with the result of
 // ParsedCollConfig. A null config argument here is the plain call, which is not the same as a NULL config
 // handed to the Config API, although both must end up with the same config.
 AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* nullptr: plain call */) {
@@ -54,13 +46,11 @@ AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* null
   info.chunkSteps = 1;
   info.sliceSteps = 1;
   if (config != nullptr) info.collConfig = *config;
-  ResolveCollCTAPolicy(cc.get(), &info);
-  ncclDevRedOpFull opDev{};
-  EXPECT_EQ(ncclSuccess, collTaskAppend(cc.get(), &info, opDev));
+  EXPECT_EQ(ncclSuccess, taskAppend(cc.get(), &info));
   EXPECT_EQ(1, cc.get()->planner.nTasksColl);
   const ncclTaskColl* t = ncclTaskCollSorterDequeueAll(&cc.get()->planner.collSorter);
   if (t == nullptr) {
-    ADD_FAILURE() << "collTaskAppend queued no task";
+    ADD_FAILURE() << "taskAppend queued no task";
     return {true, 0};
   }
   return {t->aggIsolate, t->CTAPolicy};
@@ -84,30 +74,6 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_DefaultInfo_CarriesNoConfigAndNoUnsetOpt
   EXPECT_EQ(NCCL_CONFIG_UNDEF_INT, info.collConfig.maxCTAs);
   EXPECT_EQ(NCCL_CONFIG_UNDEF_INT, info.collConfig.nvlsCTAs);
   EXPECT_EQ(NCCL_CONFIG_UNDEF_INT, info.collConfig.cgaClusterSize);
-}
-
-TEST_F(EnqueueMicrotest, ResolveCollCTAPolicy_UnsetValueInheritsTheCommPolicy) {
-  for (int commPolicy : kCommPolicies) {
-    SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
-    CollTaskComm cc;
-    cc.get()->config.CTAPolicy = commPolicy;
-    ncclInfo info{};
-    ResolveCollCTAPolicy(cc.get(), &info);
-    EXPECT_EQ(commPolicy, info.collConfig.CTAPolicy);
-  }
-}
-
-TEST_F(EnqueueMicrotest, ResolveCollCTAPolicy_PerCallValueWinsAndZeroBeatsEfficiency) {
-  CollTaskComm cc;
-  cc.get()->config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
-  ncclInfo info{};
-  info.collConfig.CTAPolicy = NCCL_CTA_POLICY_EFFICIENCY;
-  ResolveCollCTAPolicy(cc.get(), &info);
-  EXPECT_EQ(NCCL_CTA_POLICY_EFFICIENCY, info.collConfig.CTAPolicy);
-
-  info.collConfig.CTAPolicy = NCCL_CTA_POLICY_ZERO | NCCL_CTA_POLICY_EFFICIENCY;
-  ResolveCollCTAPolicy(cc.get(), &info);
-  EXPECT_EQ(NCCL_CTA_POLICY_ZERO, info.collConfig.CTAPolicy);
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnDefaultCommPolicy_Aggregates) {
@@ -192,6 +158,16 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigCTAPolicyDifferingFromComm_Isolate
   AggResult r = AppendAllReduce(NCCL_CTA_POLICY_DEFAULT, &cfg);
   EXPECT_TRUE(r.aggIsolate);
   EXPECT_EQ(NCCL_CTA_POLICY_EFFICIENCY, r.CTAPolicy);
+}
+
+TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigCTAPolicyZeroAndEfficiency_ZeroWinsAndIsolates) {
+  // Control: ZERO takes precedence over EFFICIENCY when a per-call value sets both, and that is not the comm policy.
+  ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
+  init.CTAPolicy = NCCL_CTA_POLICY_ZERO | NCCL_CTA_POLICY_EFFICIENCY;
+  ncclCollConfig_t cfg = ParsedCollConfig(&init);
+  AggResult r = AppendAllReduce(NCCL_CTA_POLICY_DEFAULT, &cfg);
+  EXPECT_TRUE(r.aggIsolate);
+  EXPECT_EQ(NCCL_CTA_POLICY_ZERO, r.CTAPolicy);
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigResourceCaps_Isolate) {
