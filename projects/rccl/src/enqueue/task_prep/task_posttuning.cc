@@ -128,9 +128,9 @@ static ncclResult_t postTuneP2pRecordPreconnect(struct ncclComm* comm, int peer,
     rcclP2pChannelStrideForApi(comm, collAPI, peer, rcclParamP2pDirectMaxChannels(), ncclP2pUsesMemcpy());
   struct rcclP2pPreconnectPolicy policy =
     rcclP2pPreconnectPolicyForTask(comm->p2pnChannelsPerPeer, normalParts, directStride);
-  uint8_t tileMask = policy.nTiles == 2 ? 3 : 1;
   bool& ceSeen = isSendNotRecv ? planner->peers[peer].sendCeSeen : planner->peers[peer].recvCeSeen;
-  uint8_t* kernelSeen = isSendNotRecv ? &planner->peers[peer].sendSeen : &planner->peers[peer].recvSeen;
+  bool* tileSeen[2] = {isSendNotRecv ? &planner->peers[peer].sendSeen : &planner->peers[peer].recvSeen,
+                       isSendNotRecv ? &planner->peers[peer].sendWideSeen : &planner->peers[peer].recvWideSeen};
   if (connIndex == NCCL_CONN_IDX_P2P_CE) {
     if (ceSeen) return ncclSuccess;
     ceSeen = true;
@@ -138,10 +138,9 @@ static ncclResult_t postTuneP2pRecordPreconnect(struct ncclComm* comm, int peer,
     policy.partCounts[0] = normalParts;
     policy.mappingStrides[0] = comm->p2pnChannelsPerPeer;
     policy.completeMask = 1;
-    tileMask = 1;
   } else {
     bool partialNormalTile = !(policy.completeMask & 1);
-    if (!partialNormalTile && (*kernelSeen & tileMask) == tileMask) return ncclSuccess;
+    if (!partialNormalTile && *tileSeen[0] && (policy.nTiles < 2 || *tileSeen[1])) return ncclSuccess;
   }
 
   NCCLCHECK(postTuneP2pChannelBase(comm, peer, isSendNotRecv, &base));
@@ -149,10 +148,9 @@ static ncclResult_t postTuneP2pRecordPreconnect(struct ncclComm* comm, int peer,
   // Mark channels that need pre-connect. planner->peers[peer].send/recvSeen is
   // private to each comm, so we need to set it anyway.
   for (int t = 0; t < policy.nTiles; t++) {
-    if (!(tileMask & (1 << t))) continue;
     bool completeTile = policy.completeMask & (1 << t);
-    if (connIndex != NCCL_CONN_IDX_P2P_CE && completeTile && (*kernelSeen & (1 << t))) continue;
-    if (connIndex != NCCL_CONN_IDX_P2P_CE && completeTile) *kernelSeen |= 1 << t;
+    if (connIndex != NCCL_CONN_IDX_P2P_CE && completeTile && *tileSeen[t]) continue;
+    if (connIndex != NCCL_CONN_IDX_P2P_CE && completeTile) *tileSeen[t] = true;
     for (int c = 0; c < policy.partCounts[t]; c++) {
       int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, c, policy.mappingStrides[t], comm->nNodes,
                                             comm->p2pChannelShiftSize);

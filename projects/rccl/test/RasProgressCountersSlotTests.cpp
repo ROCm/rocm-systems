@@ -10,7 +10,7 @@
 // that a work spread over several channels counts once:
 //   - collectives: on the work's first channel (work->channelLo),
 //   - batched Broadcast (ncclDevWorkTypeBcast): every work of the batch, on channel 0,
-//   - P2P: on the channel running part 0 of the work (ncclP2pChannelRunsFirstPart).
+//   - P2P: on the channel running part 0 of the work (ncclP2pWorkChannelToPart).
 // The slot is the ncclFunc_t of the task (enqueue.cc addWorkBatchToPlan(..., progressSlot, ...)); every P2P work
 // uses the synthetic slot NCCL_PROGRESS_P2P_COUNTER_INDEX. So the expected value of every test below is the
 // number of works the rank completes, which follows from the enqueue code, not from what a run printed.

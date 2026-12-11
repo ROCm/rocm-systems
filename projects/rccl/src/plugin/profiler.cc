@@ -2239,6 +2239,25 @@ static void profilerPostPlanWorkSym(struct ncclComm* comm, struct ncclKernelPlan
   }
 }
 
+// One bump per channel of a P2P work, in emission order, even for a task that did not request
+// KernelCh: the device advances the same sequence unconditionally. The two tasks of a fused
+// send/recv work share each bump, and only the tasks that requested KernelCh enqueue events.
+static void rcclProfilerPostP2pWork(struct ncclProfilerThread* thr, struct ncclComm* comm, struct ncclTaskP2p* t0,
+                                    struct ncclTaskP2p* t1) {
+  struct channelMasks m0 = t0->channelMask;
+  struct channelMasks m1 = t1 ? t1->channelMask : channelMasks{};
+  bool profile0 = t0->eActivationMask & ncclProfileKernelCh;
+  bool profile1 = t1 && (t1->eActivationMask & ncclProfileKernelCh);
+  for (int c = 0; c < MAXCHANNELS; c++) {
+    bool in0 = (m0.masks[c / 64] >> (c % 64)) & 1;
+    bool in1 = (m1.masks[c / 64] >> (c % 64)) & 1;
+    if (!in0 && !in1) continue;
+    uint64_t wc = ++comm->profiler.workCounter[c];
+    if (in0 && profile0) profilerEnqueueOp(thr, comm, c, wc, t0->eActivationMask, t0->eventHandle, /*sym=*/false);
+    if (in1 && profile1) profilerEnqueueOp(thr, comm, c, wc, t1->eActivationMask, t1->eventHandle, /*sym=*/false);
+  }
+}
+
 // Posts must mirror the device kernel's per-channel workCounter advance
 // exactly (`ncclShmem.channel.workCounter += ncclShmem.nWorks` in
 // src/device/common.h::profiler). Per-task mapping:
@@ -2271,12 +2290,11 @@ ncclResult_t ncclProfilerPostPlanWork(struct ncclComm* comm, struct ncclKernelPl
     ct = ct->next;
   }
 
-  // Advance the host counter for every emitted work and its full channel mask,
-  // even when that task did not request KernelCh. The device advances the same
-  // sequence unconditionally. A fused send/recv pair shares one bump per
-  // channel, while event enqueueing remains activation-gated. Siblings are
-  // back-to-back (see scheduleP2pTasksToPlan) and share p2pPairId; PID 0 is the
-  // unassigned sentinel, treated as a single-task pair.
+  // The device counts every P2P work once per channel, so each work gets one
+  // workCounter bump per channel (see rcclProfilerPostP2pWork). The two halves of
+  // a fused send/recv work share it. Siblings are enqueued back-to-back (see
+  // scheduleP2pTasksToPlan) and share p2pPairId; PID 0 is the unassigned
+  // sentinel, treated as a single-task pair.
   struct ncclProfilerThread* thr = comm->profiler.profilerThread;
   struct ncclTaskP2p* p2pt = ncclIntruQueueHead(&plan->p2pTaskQueue);
   uint16_t lastPid = 0;
@@ -2287,18 +2305,7 @@ ncclResult_t ncclProfilerPostPlanWork(struct ncclComm* comm, struct ncclKernelPl
     if (isFirstOfPair) {
       struct ncclTaskP2p* t0 = p2pt;
       struct ncclTaskP2p* t1 = (pid != 0 && p2pt->next && p2pt->next->p2pPairId == pid) ? p2pt->next : nullptr;
-      struct channelMasks m0 = t0->channelMask;
-      struct channelMasks m1 = t1 ? t1->channelMask : channelMasks{};
-      bool profile0 = t0->eActivationMask & ncclProfileKernelCh;
-      bool profile1 = t1 && (t1->eActivationMask & ncclProfileKernelCh);
-      for (int c = 0; c < MAXCHANNELS; c++) {
-        bool in0 = (m0.masks[c / 64] >> (c % 64)) & 1;
-        bool in1 = (m1.masks[c / 64] >> (c % 64)) & 1;
-        if (!in0 && !in1) continue;
-        uint64_t wc = ++comm->profiler.workCounter[c];
-        if (in0 && profile0) profilerEnqueueOp(thr, comm, c, wc, t0->eActivationMask, t0->eventHandle, /*sym=*/false);
-        if (in1 && profile1) profilerEnqueueOp(thr, comm, c, wc, t1->eActivationMask, t1->eventHandle, /*sym=*/false);
-      }
+      rcclProfilerPostP2pWork(thr, comm, t0, t1);
     }
     p2pt = p2pt->next;
   }

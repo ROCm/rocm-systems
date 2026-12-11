@@ -1102,7 +1102,8 @@ TEST_F(EnqueueMicrotest, P2pTaskAppend_WidenedDirectTaskPreconnectsBothTiles) {
   sc.usePerChannelConnectors();
 
   ASSERT_EQ(ncclSuccess, sc.append(ncclFuncSend, WidenedP2pScene::kSendRank, size_t(1) << 30));
-  EXPECT_EQ(0b11, sc.plannerPeers[WidenedP2pScene::kSendRank].sendSeen);
+  EXPECT_TRUE(sc.plannerPeers[WidenedP2pScene::kSendRank].sendSeen);
+  EXPECT_TRUE(sc.plannerPeers[WidenedP2pScene::kSendRank].sendWideSeen);
   int maskIndex = WidenedP2pScene::kSendRank + CHANNEL_MASK_OFFSET(WidenedP2pScene::kRanks, 1);
   EXPECT_EQ(WidenedP2pScene::kWideChannels, countOneBits(sc.connectSend[maskIndex]));
 }

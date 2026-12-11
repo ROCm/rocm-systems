@@ -3420,7 +3420,7 @@ TEST_F(InitMicrotest, P2pChannelForPart_NNodesTwoVsThree_SelectsDifferentArms) {
 // Host code runs part p of a P2P work on ncclP2pChannelForPart(base, p) for p < the work's channel count
 // (1..ppp), with base = ncclP2pChannelBaseForRound(round), and every work has a part 0. On the device each of those
 // channels sees the work, and progressCounterScanBatch (src/device/common.h) counts it on the channel for which
-// ncclP2pChannelRunsFirstPart(base, channel) holds. This checks, on the production functions, that for every
+// ncclP2pWorkChannelToPart(work, channel) is part 0. This checks, on the production functions, that for every
 // round and every channel count exactly one of the work's parts lands on such a channel and that it is part 0, so
 // each work is counted once. It does not run the kernel: the GPU tests RasProgressCountersP2p.* are the end-to-end
 // check. channelBase itself is not the counting channel in RCCL (on at most two nodes part 0 runs on
@@ -3429,24 +3429,33 @@ TEST_F(InitMicrotest, P2pChannelForPart_NNodesTwoVsThree_SelectsDifferentArms) {
 namespace {
 // Rounds 0..nRanks-1 that, with or without P2P batching, have a channel count whose work is not counted exactly
 // once, on the channel of part 0.
+// A work spans 1..ppp channels on the per-peer tile, or widenedParts channels on a widened tile.
 std::vector<int> P2pRoundsNotCountedOnceOnPartZero(int nNodes, int nRanks, int nChannels, int ppp,
-                                                   int shiftSize = -1) {
+                                                   int shiftSize = -1, int widenedParts = 0) {
   // Multi-node bases consult the PXN settings; PXN disabled (the default) keeps the plain base stride.
   ScopedHook pxnDisable(g_pxnDisable, [](struct ncclComm*) { return 1; });
   auto comm = std::make_unique<ncclComm>();
   comm->nNodes = nNodes;
   comm->nRanks = nRanks;
   comm->maxLocalRanks = nRanks / nNodes;
+  std::vector<int> partCounts;
+  for (int nWorkParts = 1; nWorkParts <= ppp; ++nWorkParts) partCounts.push_back(nWorkParts);
+  if (widenedParts > ppp) partCounts.push_back(widenedParts);
   std::vector<int> bad;
   for (int round = 0; round < nRanks; ++round) {
     bool once = true;
     for (int batch = 0; batch <= 1; ++batch) {
       const int base = ncclP2pChannelBaseForRound(comm.get(), round, batch);
-      for (int nWorkParts = 1; nWorkParts <= ppp; ++nWorkParts) {
+      for (int nWorkParts : partCounts) {
+        ncclDevWorkP2p work{};
+        work.nP2pChannels = uint8_t(nChannels);  // a 256-channel pool encodes as 0
+        work.channelBase = uint8_t(base);
+        work.nSendChannels = uint8_t(nWorkParts);
+        const int stride = ncclP2pWorkChannelStride(ppp, nWorkParts, 0);
         int counted = 0;
         for (int part = 0; part < nWorkParts; ++part) {
-          const int channel = ncclP2pChannelForPart(nChannels, base, part, ppp, nNodes, shiftSize);
-          if (ncclP2pChannelRunsFirstPart(nChannels, base, channel, ppp, nNodes, shiftSize)) {
+          const int channel = ncclP2pChannelForPart(nChannels, base, part, stride, nNodes, shiftSize);
+          if (ncclP2pWorkChannelToPart(&work, channel, ppp, nNodes, shiftSize) == 0) {
             ++counted;
             once &= part == 0;
           }
@@ -3488,10 +3497,11 @@ TEST_F(InitMicrotest, P2pProgressCount_ThreeOrMoreNodes_CountsEachWorkOnceOnPart
 }
 
 TEST_F(InitMicrotest, P2pProgressCount_WidenedStride_CountsEachWorkOnceOnPartZero) {
-  // A widened direct work maps its parts with its own stride (ncclP2pWorkChannelStride) on host and device, and
-  // a 256-channel pool is decoded from nP2pChannels == 0, so count it with that stride over the whole pool.
+  // A widened direct work maps its parts with its own stride (ncclP2pWorkChannelStride) on host and device, next to
+  // per-peer works on a 64-channel tile, and a 256-channel pool is decoded from nP2pChannels == 0.
   EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/1, /*nRanks=*/4, /*nChannels=*/256,
-                                                                  /*ppp=*/128));
+                                                                  /*ppp=*/64, /*shiftSize=*/-1,
+                                                                  /*widenedParts=*/128));
 }
 
 // --- collNetSupport (coll_net.h:87), reached at init.cc:1614/1868 ---

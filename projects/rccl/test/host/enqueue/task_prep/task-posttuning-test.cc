@@ -1314,8 +1314,11 @@ class TaskPostTuning_P2pScene {
     return isSendNotRecv ? connectSend_[peer] : connectRecv_[peer];
   }
 
-  uint8_t& Seen(bool isSendNotRecv, int peer) {
+  bool& Seen(bool isSendNotRecv, int peer) {
     return isSendNotRecv ? planPeers_[peer].sendSeen : planPeers_[peer].recvSeen;
+  }
+  bool& WideSeen(bool isSendNotRecv, int peer) {
+    return isSendNotRecv ? planPeers_[peer].sendWideSeen : planPeers_[peer].recvWideSeen;
   }
   bool& CeSeen(bool isSendNotRecv, int peer) {
     return isSendNotRecv ? planPeers_[peer].sendCeSeen : planPeers_[peer].recvCeSeen;
@@ -1544,7 +1547,8 @@ TEST_F(TaskPostTuningMicrotest, P2pRecordPreconnect_WidenedDirectTaskConnectsBot
               postTuneP2pRecordPreconnect(p2p.comm(), kP2pPeer, isSendNotRecv, ncclFuncSendRecv, &needPreconnect));
 
     EXPECT_TRUE(needPreconnect);
-    EXPECT_EQ(3, p2p.Seen(isSendNotRecv, kP2pPeer));
+    EXPECT_TRUE(p2p.Seen(isSendNotRecv, kP2pPeer));
+    EXPECT_TRUE(p2p.WideSeen(isSendNotRecv, kP2pPeer));
     EXPECT_TRUE(TaskPostTuning_MaskHasExactly(p2p.connect(isSendNotRecv, kP2pPeer), expected));
   }
 }

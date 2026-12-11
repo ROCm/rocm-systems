@@ -305,6 +305,37 @@ TEST_F(EnqueueMicrotest, ScheduleP2p_SplitRound_QueuesTasksInWorkOrder) {
   }
 }
 
+// A split round after an earlier round in the same plan reorders only its own two tasks.
+TEST_F(EnqueueMicrotest, ScheduleP2p_SplitRoundAfterAnEarlierRound_QueuesTasksInWorkOrder) {
+  ScopedHook profiler(g_profilerPluginLoaded, [] { return true; });
+  WidenedP2pScene sc(ncclFuncAlltoAll, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+  ncclComm* c = sc.bp.c();
+  // Round 1 sends to rank 1 and stays on the per-peer tile.
+  char earlyBuf[8]{};
+  ncclTaskP2p early = sc.send;
+  early.collAPI = ncclFuncSend;
+  early.root = 1;
+  early.bytes = 1 << 20;
+  early.buff = earlyBuf;
+  ncclIntruQueueEnqueue(&sc.plannerPeers[1].sendQueue, &early);
+  ncclIntruQueueEnqueue(&sc.plannerPeers[WidenedP2pScene::kSendRank].sendQueue, &sc.send);
+  ncclIntruQueueEnqueue(&sc.plannerPeers[WidenedP2pScene::kRecvRank].recvQueue, &sc.recv);
+  c->planner.nTasksP2p = 3;
+  c->planner.nTasksP2pSend = 2;
+  c->planner.nTasksP2pRecv = 1;
+  ncclKernelPlanBudget budget = MakeBudget(512 * kBatch, /*out=*/ssize_t(1) << 30);
+  int epoch = 0, round = 0;
+  ASSERT_EQ(ncclSuccess, scheduleP2pTasksToPlan(c, &epoch, &round, sc.bp.p(), &budget));
+
+  ncclTaskP2p* first = ncclIntruQueueHead(&sc.bp.p()->p2pTaskQueue);
+  ASSERT_EQ(&early, first) << "the earlier round stays first";
+  ASSERT_EQ(&sc.recv, first->next) << "the split round emits its widened receive first";
+  ASSERT_EQ(&sc.send, first->next->next);
+  EXPECT_EQ(nullptr, sc.send.next);
+  EXPECT_EQ(&sc.send, sc.bp.p()->p2pTaskQueue.tail);
+  EXPECT_EQ(3, sc.bp.p()->p2pTaskQueue.nElems);
+}
+
 TEST_F(EnqueueMicrotest, ScheduleP2p_WidenedSendRecvToEveryPeer_WithRoomForEveryRound_SharesBatchesInOneLaunch) {
   // ncclSend/ncclRecv to every peer, self included, as PyTorch all_to_all issues it. The self round
   // keeps a 64-channel tile. Non-self rounds widen, and overlapping widened rounds share batches.

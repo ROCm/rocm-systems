@@ -536,8 +536,9 @@ struct ncclKernelPlanner {
   //////////////////////////////////////////////////////////////////////////////
 
   struct Peer {
-    uint8_t sendSeen, recvSeen; // bitmask of pre-connected kernel-P2P tiles (bit 0 per-peer, bit 1 widened)
+    bool sendSeen, recvSeen;
     bool sendCeSeen, recvCeSeen;
+    bool sendWideSeen, recvWideSeen; // widened direct-P2P tile pre-connected
     struct ncclIntruQueue<struct ncclTaskP2p, &ncclTaskP2p::next> sendQueue;
     struct ncclIntruQueue<struct ncclTaskP2p, &ncclTaskP2p::next> recvQueue;
     struct ncclIntruQueue<struct ncclTaskBcast, &ncclTaskBcast::next> bcastQueue;

@@ -804,6 +804,52 @@ static uint32_t rcclResolvedWorkFifoBytes(bool* ignored) {
   if (*ignored) bytes = NCCL_WORK_FIFO_BYTES_DEFAULT;
   return std::min(bytes, 1u << 30);
 }
+// RCCL_P2P_DIRECT_MAX_CHANNELS sets the channels of both ends of a direct transfer, sized from the
+// work-args and work-FIFO budgets, so all three must agree across ranks when widening is on.
+struct rcclP2pDirectInitInfo {
+  int64_t maxChannels;
+  int64_t workArgsBytes;
+  int64_t workFifoBytes;
+};
+
+// The budgets are the ones devCommSetup installs later.
+static void rcclP2pDirectInitInfoFill(struct ncclComm* comm, struct rcclP2pDirectInitInfo* info) {
+  bool fifoIgnored;
+  info->maxChannels = rcclParamP2pDirectMaxChannels();
+  info->workArgsBytes = (int64_t)rcclResolvedWorkArgsBytes(comm->cudaArch);
+  info->workFifoBytes = (int64_t)rcclResolvedWorkFifoBytes(&fifoIgnored);
+}
+
+static bool rcclP2pDirectInitInfoAgrees(const struct rcclP2pDirectInitInfo* mine, const char* myHost, int rank,
+                                        const struct rcclP2pDirectInitInfo* peer, const char* peerHost, int peerRank) {
+  if (peer->maxChannels != mine->maxChannels) {
+    WARN("RCCL_P2P_DIRECT_MAX_CHANNELS mismatch: rank %d (%s) has %ld, rank %d (%s) has %ld; all ranks must set "
+         "the same value",
+         rank, myHost, (long)mine->maxChannels, peerRank, peerHost, (long)peer->maxChannels);
+    return false;
+  }
+  if (mine->maxChannels > 0 &&
+      (peer->workArgsBytes != mine->workArgsBytes || peer->workFifoBytes != mine->workFifoBytes)) {
+    WARN("RCCL_P2P_DIRECT_MAX_CHANNELS sizes direct P2P from NCCL_WORK_ARGS_BYTES and NCCL_WORK_FIFO_BYTES, which "
+         "differ: rank %d (%s) has %ld/%ld, rank %d (%s) has %ld/%ld; all ranks must set the same values",
+         rank, myHost, (long)mine->workArgsBytes, (long)mine->workFifoBytes, peerRank, peerHost,
+         (long)peer->workArgsBytes, (long)peer->workFifoBytes);
+    return false;
+  }
+  return true;
+}
+
+// The widened width depends on the kernel-argument budget that devCommSetup sets.
+static void rcclP2pDirectLogWidth(struct ncclComm* comm) {
+  if (rcclParamP2pDirectMaxChannels() <= 0 || comm->localRanks <= 1) return;
+  int localPeer = comm->localRankToRank[(comm->localRank + 1) % comm->localRanks];
+  INFO(NCCL_INIT | NCCL_P2P,
+       "RCCL_P2P_DIRECT_MAX_CHANNELS=%ld: direct P2P to local peers uses %d channels (per-peer tile %d)",
+       (long)rcclParamP2pDirectMaxChannels(),
+       rcclP2pChannelStrideForApi(comm, ncclFuncSendRecv, localPeer, rcclParamP2pDirectMaxChannels(),
+                                  ncclP2pUsesMemcpy()),
+       comm->p2pnChannelsPerPeer);
+}
 enum ncclLaunchMode ncclParamLaunchMode;
 
 // Detect DMA-BUF support
@@ -2118,11 +2164,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int nc;
     int romeTopoModelIdx;
     int treeCompact;
-    // RCCL_P2P_DIRECT_MAX_CHANNELS sets the channels of both ends of a direct transfer, sized from the
-    // work-args and work-FIFO budgets, so all three must agree when widening is on.
-    int64_t p2pDirectMaxChannels;
-    int64_t workArgsBytes;
-    int64_t workFifoBytes;
+    struct rcclP2pDirectInitInfo p2pDirect;
     // CE ReduceScatter per-chunk mode and resolved staging-slot count. Ranks that
     // disagree size peer windows differently and can SDMA past them.
     int ceReducePerChunk;
@@ -2735,13 +2777,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   allGather3Data[rank].cpuVendor = comm->cpuVendor;
   allGather3Data[rank].romeTopoModelIdx = comm->topo->romeTopoModelIdx;
   allGather3Data[rank].treeCompact = ncclParamTreeCompact() ? 1 : 0;
-  allGather3Data[rank].p2pDirectMaxChannels = rcclParamP2pDirectMaxChannels();
-  {
-    // The budgets devCommSetup installs later; the widened tile is sized from them.
-    bool fifoIgnored;
-    allGather3Data[rank].workArgsBytes = (int64_t)rcclResolvedWorkArgsBytes(comm->cudaArch);
-    allGather3Data[rank].workFifoBytes = (int64_t)rcclResolvedWorkFifoBytes(&fifoIgnored);
-  }
+  rcclP2pDirectInitInfoFill(comm, &allGather3Data[rank].p2pDirect);
   {
     // The layout ncclCeInit would pick if this comm resolves to one node; the
     // comparison below runs only once comm->nNodes is known. With CE ReduceScatter
@@ -2802,23 +2838,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
       ret = ncclInvalidUsage;
       goto fail;
     }
-    // Both ends of a direct transfer derive its channels from this value; ranks that disagree hang
-    if (allGather3Data[r].p2pDirectMaxChannels != allGather3Data[rank].p2pDirectMaxChannels) {
-      WARN("RCCL_P2P_DIRECT_MAX_CHANNELS mismatch: rank %d (%s) has %ld, rank %d (%s) has %ld; all ranks must set "
-           "the same value",
-           rank, allGather3Data[rank].hostname, (long)allGather3Data[rank].p2pDirectMaxChannels, r,
-           allGather3Data[r].hostname, (long)allGather3Data[r].p2pDirectMaxChannels);
-      ret = ncclInvalidUsage;
-      goto fail;
-    }
-    if (allGather3Data[rank].p2pDirectMaxChannels > 0 &&
-        (allGather3Data[r].workArgsBytes != allGather3Data[rank].workArgsBytes ||
-         allGather3Data[r].workFifoBytes != allGather3Data[rank].workFifoBytes)) {
-      WARN("RCCL_P2P_DIRECT_MAX_CHANNELS sizes direct P2P from NCCL_WORK_ARGS_BYTES and NCCL_WORK_FIFO_BYTES, which "
-           "differ: rank %d (%s) has %ld/%ld, rank %d (%s) has %ld/%ld; all ranks must set the same values",
-           rank, allGather3Data[rank].hostname, (long)allGather3Data[rank].workArgsBytes,
-           (long)allGather3Data[rank].workFifoBytes, r, allGather3Data[r].hostname,
-           (long)allGather3Data[r].workArgsBytes, (long)allGather3Data[r].workFifoBytes);
+    if (!rcclP2pDirectInitInfoAgrees(&allGather3Data[rank].p2pDirect, allGather3Data[rank].hostname, rank,
+                                     &allGather3Data[r].p2pDirect, allGather3Data[r].hostname, r)) {
       ret = ncclInvalidUsage;
       goto fail;
     }
@@ -3347,15 +3368,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   // Call devCommSetup before the last barrier, making sure we don't have a thread running in front and starting to
   // launch NCCL kernels before all cuda mem allocation is complete. That could cause a deadlock.
   NCCLCHECKGOTO(devCommSetup(comm), ret, fail);
-  // The widened width depends on the kernel-argument budget that devCommSetup sets.
-  if (rcclParamP2pDirectMaxChannels() > 0 && comm->localRanks > 1) {
-    int localPeer = comm->localRankToRank[(comm->localRank + 1) % comm->localRanks];
-    INFO(NCCL_INIT | NCCL_P2P, "RCCL_P2P_DIRECT_MAX_CHANNELS=%ld: direct P2P to local peers uses %d channels "
-         "(per-peer tile %d)", (long)rcclParamP2pDirectMaxChannels(),
-         rcclP2pChannelStrideForApi(comm, ncclFuncSendRecv, localPeer, rcclParamP2pDirectMaxChannels(),
-                                    ncclP2pUsesMemcpy()),
-         comm->p2pnChannelsPerPeer);
-  }
+  rcclP2pDirectLogWidth(comm);
 
   // Pre-init the symmetric-kernel runtime now. It allocates device memory
   // (window table / shadow pools) on first use, which HIP forbids during graph

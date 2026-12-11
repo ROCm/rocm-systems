@@ -495,6 +495,14 @@ inline __host__ __device__ bool ncclP2pChannelRunsFirstPart(int nP2pChannels, in
   return ncclP2pChannelToPart(nP2pChannels, base, channel, nParts, nNodes, shiftSize) == 0;
 }
 
+// The part of a P2P work that `channel` runs, mapped with the work's own stride.
+inline __host__ __device__ int ncclP2pWorkChannelToPart(const struct ncclDevWorkP2p* work, int channel,
+                                                        int channelsPerPeer, int nNodes, int shiftSize) {
+  int nP2pChannels = work->nP2pChannels == 0 ? ncclDevWorkP2pMaxChannels : work->nP2pChannels;
+  int channelStride = ncclP2pWorkChannelStride(channelsPerPeer, work->nSendChannels, work->nRecvChannels);
+  return ncclP2pChannelToPart(nP2pChannels, work->channelBase, channel, channelStride, nNodes, shiftSize);
+}
+
 struct alignas(16) ncclDevWorkColl {
   // Running on channels [channelLo..channelHi], hi is inclusive.
   //   nChannels == (channelHi - channelLo) + 1
