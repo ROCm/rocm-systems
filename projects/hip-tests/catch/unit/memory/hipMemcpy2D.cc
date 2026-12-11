@@ -194,3 +194,54 @@ HIP_TEST_CASE(Unit_hipMemcpy2D_Capture) {
       memcpy_err);
   END_CAPTURE_SYNC(memcpy_err);
 }
+
+/**
+ * Test Description
+ * ------------------------
+ *  - A tall, one-byte-wide host<->device rect has pitches that aren't dword aligned. The SDMA
+ *    rect copy can't take those; the copy must still be correct. Checks the data both ways.
+ *    Performance_hipMemcpy2D_NarrowTallHostRect bounds the time.
+ * Test source
+ * ------------------------
+ *  - unit/memory/hipMemcpy2D.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipMemcpy2D_Positive_NarrowTallHostRect) {
+  constexpr size_t kHeight = 1 << 20;
+  constexpr size_t kHostPitch = 1;
+  constexpr size_t kDevPitch = 3;
+  const hipMemcpyKind kind = GENERATE(hipMemcpyHostToDevice, hipMemcpyDeviceToHost);
+
+  LinearAllocGuard<uint8_t> host_src(LinearAllocs::hipHostMalloc, kHeight * kHostPitch);
+  LinearAllocGuard<uint8_t> host_dst(LinearAllocs::hipHostMalloc, kHeight * kHostPitch);
+  LinearAllocGuard<uint8_t> dev(LinearAllocs::hipMalloc, kHeight * kDevPitch);
+  for (size_t i = 0; i < kHeight; i++) {
+    host_src.host_ptr()[i] = static_cast<uint8_t>(i * 13 + 1);
+    host_dst.host_ptr()[i] = 0;
+  }
+
+  if (kind == hipMemcpyDeviceToHost) {
+    HIP_CHECK(hipMemcpy2D(dev.ptr(), kDevPitch, host_src.host_ptr(), kHostPitch, 1, kHeight,
+                          hipMemcpyHostToDevice));
+  }
+  if (kind == hipMemcpyHostToDevice) {
+    HIP_CHECK(hipMemcpy2D(dev.ptr(), kDevPitch, host_src.host_ptr(), kHostPitch, 1, kHeight,
+                          hipMemcpyHostToDevice));
+  } else {
+    HIP_CHECK(hipMemcpy2D(host_dst.host_ptr(), kHostPitch, dev.ptr(), kDevPitch, 1, kHeight,
+                          hipMemcpyDeviceToHost));
+  }
+  if (kind == hipMemcpyHostToDevice) {
+    HIP_CHECK(hipMemcpy2D(host_dst.host_ptr(), kHostPitch, dev.ptr(), kDevPitch, 1, kHeight,
+                          hipMemcpyDeviceToHost));
+  }
+
+  for (size_t i = 0; i < kHeight; i++) {
+    if (host_dst.host_ptr()[i] != host_src.host_ptr()[i]) {
+      INFO("row " << i);
+      REQUIRE(host_dst.host_ptr()[i] == host_src.host_ptr()[i]);
+    }
+  }
+}

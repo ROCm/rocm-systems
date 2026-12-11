@@ -14,7 +14,6 @@
 #include <cstdint>
 
 namespace rocjitsu::amdgpu::arith {
-
 // Evaluate the whole wave before aliased stores. The library owns SDWA output controls;
 // old CDNA low-half results zero-extend, while high halves preserve low bits.
 template <bool Half, bool OldCdna, typename Inst>
@@ -74,11 +73,10 @@ template <bool Floating = true, typename Inst>
 inline void execute_cdna_float_unary(Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
                                      FloatUnary64Function wave64, uint64_t flags,
                                      uint64_t modifiers, const Operand &destination,
-                                     const Operand &source, bool rdna3, bool guest_rounding,
-                                     bool compatibility_all_exec = false) {
+                                     const Operand &source, bool rdna3, bool guest_rounding) {
   if (inst.inst_.src0 != SRC_SDWA) {
     execute_float_unary32(wave, wave32, wave64, flags, modifiers, destination, source, rdna3,
-                          guest_rounding, compatibility_all_exec);
+                          guest_rounding);
     return;
   }
   if constexpr (Floating) {
@@ -100,7 +98,6 @@ inline void execute_cdna_float_unary(Inst &inst, Wavefront &wave, FloatUnary32Fu
   };
   // Preserve guest output rounding; native SDWA entry points clear core rounding themselves.
   execute_float_unary32_with_writer(wave, wave32, wave64, flags, modifiers, source, rdna3,
-                                    Floating || guest_rounding, compatibility_all_exec, write);
+                                    Floating || guest_rounding, write);
 }
-
 } // namespace rocjitsu::amdgpu::arith
