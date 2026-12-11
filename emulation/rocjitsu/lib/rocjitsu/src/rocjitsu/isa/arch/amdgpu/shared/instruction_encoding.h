@@ -726,6 +726,12 @@ enum class SourceModifierFormat {
   F32,
 };
 
+// A plain half comparison reads the low word of a DWORD source. The
+// encoded sign modifiers request an observation of the selected source width.
+inline uint32_t half_compare_read_selection(uint32_t selection, bool absolute, bool negate) {
+  return selection == DWORD && !absolute && !negate ? uint32_t{WORD_0} : selection;
+}
+
 } // namespace sdwa
 
 /// Select each result half independently, then flip its source sign bit if requested.

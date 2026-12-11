@@ -18,6 +18,10 @@ add_library(
     src/search_baseline.cpp
     src/scan.cpp
     src/scan_baseline.cpp
+    src/writeback.cpp
+    src/writeback_baseline.cpp
+    src/lane_address.cpp
+    src/lane_address_baseline.cpp
 )
 target_include_directories(rj_array PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rj_array PUBLIC rj_cpu)
@@ -44,6 +48,8 @@ if(
                 src/scan_x86_64_${tier}.cpp
                 src/search_x86_64_${tier}.cpp
                 src/liveness_x86_64_${tier}.cpp
+                src/writeback_x86_64_${tier}.cpp
+                src/lane_address_x86_64_${tier}.cpp
             )
             if(tier STREQUAL v3)
                 list(APPEND sources src/count_x86_64_v3.cpp)

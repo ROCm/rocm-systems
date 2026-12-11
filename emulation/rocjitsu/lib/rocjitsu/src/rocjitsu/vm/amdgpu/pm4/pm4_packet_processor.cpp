@@ -477,7 +477,7 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         const uint32_t selection = words[1] >> 29;
         uint64_t value = address(4);
         if (selection == 3) {
-          value = gpu_timestamp(context.arch);
+          value = context.timestamp ? context.timestamp() : gpu_timestamp(context.arch);
         } else if (selection != 0 && selection != 1 && selection != 2) {
           return fail("unsupported RELEASE_MEM data source");
         }
@@ -526,7 +526,7 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         } else if (source == 5) {
           value = address(1);
         } else if (source == 9) {
-          value = gpu_timestamp(context.arch);
+          value = context.timestamp ? context.timestamp() : gpu_timestamp(context.arch);
         } else if (source != 1 && source != 2) {
           return fail("unsupported COPY_DATA source");
         }

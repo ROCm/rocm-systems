@@ -1566,6 +1566,31 @@
           "test_filter": "SendRecv.UserBufferRegister"
         },
         {
+          "name": "SendRecv.LegacyLLExtendsPastPerChannelThreshold",
+          "description": "Legacy LL extends past the per-channel P2P_LL_THRESHOLD when the payload fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsPastPerChannelThreshold"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep",
+          "description": "Legacy LL stays SIMPLE when the payload no longer fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap",
+          "description": "Legacy LL stays SIMPLE above the channel-bound cap even though one LL step still fits (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap"
+        },
+        {
+          "name": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits",
+          "description": "Legacy LL extends when the LL channel plan carries exactly the payload (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload",
+          "description": "Legacy LL stays SIMPLE when the LL plan carries half the payload (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload"
+        },
+        {
           "name": "P2pMaxCtas",
           "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
           "test_filter": "P2pMaxCtas.*"
@@ -1762,6 +1787,21 @@
           "name": "CollTraceUtils.getSizeMb",
           "description": "CollTrace utils get size MB",
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_MONOTONIC gets host API events stamped by RCCL on that clock",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_REALTIME gets host API events stamped on that clock, not on CLOCK_MONOTONIC",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock",
+          "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter",
+          "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"
         },
         {
           "name": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents",
@@ -2575,6 +2615,225 @@
         }
       ]
     },
+    "profiler_kernelch_sym_tests": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "description": "KernelPhase events from the symmetric kernels, checked with the recorder profiler plugin, which runs the profiler build of each kernel. Each row runs in its own process: the profiler plugin settles on the first communicator, and a hang or abort in one row would drop the device coverage counters of every row in that process. NCCL_CUMEM_ENABLE is cached per process and gives the communicator symmetric support; DDA is off because DDA collectives raise no profiler events.",
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "INIT,TUNING",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "ProfilerKernelChSym_AllReduce_bf16_AGxLL_R",
+          "description": "AllReduce bf16 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_bf16_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f16_AGxLL_R",
+          "description": "AllReduce f16 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f16_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f32_AGxLL_R",
+          "description": "AllReduce f32 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f32_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e4m3_AGxLL_R",
+          "description": "AllReduce f8e4m3 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e4m3_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e5m2_AGxLL_R",
+          "description": "AllReduce f8e5m2 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e5m2_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_bf16_RSxLD_AGxST",
+          "description": "AllReduce bf16 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_bf16_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f16_RSxLD_AGxST",
+          "description": "AllReduce f16 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f16_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f32_RSxLD_AGxST",
+          "description": "AllReduce f32 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f32_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e4m3_RSxLD_AGxST",
+          "description": "AllReduce f8e4m3 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e4m3_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e5m2_RSxLD_AGxST",
+          "description": "AllReduce f8e5m2 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e5m2_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_bf16_LL",
+          "description": "AllGather bf16, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_bf16_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f16_LL",
+          "description": "AllGather f16, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f16_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f32_LL",
+          "description": "AllGather f32, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f32_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f8e4m3_LL",
+          "description": "AllGather f8e4m3, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e4m3_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f8e5m2_LL",
+          "description": "AllGather f8e5m2, 4 KiB per rank, must take AllGather_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e5m2_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_bf16_ST",
+          "description": "AllGather bf16, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_bf16_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f16_ST",
+          "description": "AllGather f16, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f16_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f32_ST",
+          "description": "AllGather f32, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f32_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f8e4m3_ST",
+          "description": "AllGather f8e4m3, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e4m3_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllGather_f8e5m2_ST",
+          "description": "AllGather f8e5m2, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e5m2_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_sum_LL",
+          "description": "ReduceScatter f32 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_sum_LL",
+          "description": "ReduceScatter f16 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_sum_LL",
+          "description": "ReduceScatter bf16 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_sum_LL",
+          "description": "ReduceScatter f8e4m3 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_sum_LL",
+          "description": "ReduceScatter f8e5m2 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_avg_LL",
+          "description": "ReduceScatter f32 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_avg_LL",
+          "description": "ReduceScatter f16 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_avg_LL",
+          "description": "ReduceScatter bf16 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_avg_LL",
+          "description": "ReduceScatter f8e4m3 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_avg_LL",
+          "description": "ReduceScatter f8e5m2 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_sum_LD",
+          "description": "ReduceScatter f32 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_sum_LD",
+          "description": "ReduceScatter f16 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_sum_LD",
+          "description": "ReduceScatter bf16 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_sum_LD",
+          "description": "ReduceScatter f8e4m3 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_sum_LD",
+          "description": "ReduceScatter f8e5m2 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_avg_LD",
+          "description": "ReduceScatter f32 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_avg_LD",
+          "description": "ReduceScatter f16 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_avg_LD",
+          "description": "ReduceScatter bf16 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_avg_LD",
+          "description": "ReduceScatter f8e4m3 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_avg_LD",
+          "description": "ReduceScatter f8e5m2 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_avg_LD"
+        }
+      ]
+    },
     "pat_forced_mpi_tests": {
       "extends": "default",
       "is_gtest": true,
@@ -2734,7 +2993,7 @@
       "num_gpus": 2,
       "timeout": 180,
       "env_variables": {
-        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_DEBUG_SUBSYS": "REG,TUNING",
         "NCCL_LOCAL_REGISTER": "1",
         "NCCL_CUMEM_ENABLE": "1",
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
@@ -2746,7 +3005,7 @@
       "tests": [
         {
           "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
-          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "description": "Smoke run of the elastic device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: the owner-fd export path runs and the LSA AllReduce stays correct. Handle reuse itself is asserted by the DeepEP HandleReuse tests.",
           "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
         }
       ]
@@ -4136,6 +4395,36 @@
           "name": "CE_AllReduce_ProdOp_2Ranks",
           "description": "128 MiB Prod AllReduce: CE registered on the first call, CE 2-shot after, exact data and pipelined chunking",
           "test_filter": "CeMPI_AllReduce.ProdOp"
+        },
+        {
+          "name": "CE_MultiSegment_SingleNode",
+          "description": "GPU multi-segment AllGather, AlltoAll, AlltoAllv, Scatter, and Gather take single-node CE",
+          "test_filter": "CeMPI_MultiSegment.SingleNodeAllGather:CeMPI_MultiSegment.SingleNodeAlltoAll:CeMPI_MultiSegment.SingleNodeAlltoAllv:CeMPI_MultiSegment.SingleNodeScatter:CeMPI_MultiSegment.SingleNodeGather",
+          "env_variables": {
+            "NCCL_WIN_ENABLE": "1",
+            "NCCL_MULTI_SEGMENT_REGISTER": "1"
+          }
+        },
+        {
+          "name": "CE_MultiSegment_SingleNode_AllReduce",
+          "description": "GPU multi-segment AllReduce takes single-node CE. Separate process because RCCL_CE_ALLREDUCE is cached on first read.",
+          "test_filter": "CeMPI_MultiSegment.SingleNodeAllReduce",
+          "env_variables": {
+            "NCCL_WIN_ENABLE": "1",
+            "NCCL_MULTI_SEGMENT_REGISTER": "1",
+            "RCCL_CE_ALLREDUCE": "1"
+          }
+        },
+        {
+          "name": "CE_MultiSegment_Elastic_Gating",
+          "description": "CE selects the GPU multi-segment window and rejects the elastic window",
+          "test_filter": "UBR_MultiSegment.CE_Elastic_Gating",
+          "env_variables": {
+            "NCCL_WIN_ENABLE": "1",
+            "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+            "NCCL_MULTI_SEGMENT_REGISTER": "1",
+            "RCCL_CE_ALLREDUCE": "1"
+          }
         }
       ]
     },
@@ -4584,12 +4873,12 @@
         {
           "name": "CE_RecvOffset_Symmetric_Lsa",
           "description": "Registered CE AllReduce into a multi-segment symmetric window at a non-zero receive offset uses the window-relative offset",
-          "test_filter": "UBR_MultiSegment.Symmetric_Lsa"
+          "test_filter": "UBR_MultiSegment.CE_RecvOffset"
         },
         {
           "name": "CE_RecvOffset_BeforeLegacyRecvOffsetCorruptsResult",
           "description": "BEFORE control: fault injection restores the legacy base-relative offset and the result must be corrupted (ENABLE_FAULT_INJECTION build)",
-          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_BeforeLegacyRecvOffsetCorruptsResult"
+          "test_filter": "UBR_MultiSegment.CE_RecvOffset_BeforeLegacyCorruptsResult"
         },
         {
           "name": "CE_RecvOffset_RecvRangePastWindowFallsBack",
@@ -4600,6 +4889,21 @@
           "name": "CE_RecvOffset_RecvRangePastWindowChunkedFallback",
           "description": "Chunked registered CE AllReduce whose receive range runs past the window tail falls back to staging for every chunk",
           "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangePastWindowChunkedFallback"
+        },
+        {
+          "name": "CE_RecvOffset_RecvRangePastWindowStagingOverflow",
+          "description": "CE AllReduce larger than the staging buffer whose receive range runs past the window tail takes the pipelined staging path and completes",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangePastWindowStagingOverflow"
+        },
+        {
+          "name": "CE_RecvOffset_RecvRangeSpansSegmentsPipelined",
+          "description": "CE AllReduce larger than the staging buffer whose receive range crosses segment boundaries inside the window takes the registered pipelined path",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangeSpansSegmentsPipelined"
+        },
+        {
+          "name": "CE_RecvOffset_RecvRangeSpansSegmentsPipelinedFault",
+          "description": "Fault twin of the pipelined case: the result is corrupted only if the fast path ran",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangeSpansSegmentsPipelined_LegacyOffsetFault"
         }
       ]
     },
@@ -6362,7 +6666,8 @@
         "NCCL_LOCAL_REGISTER": "1",
         "NCCL_DEBUG_SUBSYS": "REG",
         "RCCL_MPI_LOG_ALL_RANKS": "1",
-        "RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING": "0"
+        "RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING": "0",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1"
       },
       "tests": [
         {
@@ -6716,7 +7021,7 @@
       "timeout": 180,
       "env_variables": {
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
-        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_DEBUG_SUBSYS": "REG,TUNING",
         "NCCL_LOCAL_REGISTER": "1",
         "NCCL_CUMEM_ENABLE": "1",
         "NCCL_WIN_ENABLE": "1",
@@ -6727,7 +7032,7 @@
         {
           "name": "UBR_MultiSegment_All_Core",
           "description": "Single-node UBR multi-segment tests except jobs that need a dedicated env or two nodes",
-          "test_filter": "UBR_MultiSegment.*-UBR_MultiSegment.Generic:UBR_MultiSegment.GenericGraph:UBR_MultiSegment.Generic_Reuse:UBR_MultiSegment.Symmetric_Lsa:UBR_MultiSegment.Symmetric_Lsa_BeforeLegacyRecvOffsetCorruptsResult:UBR_MultiSegment.Symmetric_Lsa_RecvRangePastWindow*:UBR_MultiSegment.Symmetric_LsaGin:UBR_MultiSegment.Symmetric_Elastic_Gating:UBR_MultiSegment.DeepEP_Hybrid*:UBR_MultiSegment.NetProxyPartialFinalSegment:UBR_MultiSegment.DeepEP_ElasticWindowRegistration"
+          "test_filter": "UBR_MultiSegment.*-UBR_MultiSegment.Generic:UBR_MultiSegment.GenericGraph:UBR_MultiSegment.Generic_Reuse:UBR_MultiSegment.Symmetric_Lsa:UBR_MultiSegment.Symmetric_Lsa_AllGather:UBR_MultiSegment.Symmetric_Lsa_ReduceScatter:UBR_MultiSegment.Symmetric_Elastic_Lsa:UBR_MultiSegment.Symmetric_Elastic_Lsa_AllGather:UBR_MultiSegment.Symmetric_Elastic_Lsa_AlltoAll:UBR_MultiSegment.Symmetric_Elastic_Lsa_ReduceScatter:UBR_MultiSegment.CE_RecvOffset:UBR_MultiSegment.CE_RecvOffset_BeforeLegacyCorruptsResult:UBR_MultiSegment.Symmetric_Lsa_RecvRange*:UBR_MultiSegment.Symmetric_LsaGin:UBR_MultiSegment.Symmetric_Elastic_Gating:UBR_MultiSegment.DeepEP_Hybrid*:UBR_MultiSegment.NetProxyPartialFinalSegment:UBR_MultiSegment.DeepEP_ElasticWindowRegistration:UBR_MultiSegment.HandleType_*IpcRegistration"
         },
         {
           "name": "UBR_MultiSegment_Generic_Reuse",
@@ -6740,11 +7045,43 @@
           }
         },
         {
+          "name": "UBR_MultiSegment_HandleType_IPC",
+          "description": "FABRIC and mixed FABRIC/POSIX segments through P2P IPC registration; Ring/Simple with CE off so the AllReduce reaches the IPC path",
+          "test_filter": "UBR_MultiSegment.HandleType_*IpcRegistration",
+          "env_variables": {
+            "RCCL_CE_ALLREDUCE": "0",
+            "NCCL_ALGO": "Ring",
+            "NCCL_PROTO": "Simple"
+          }
+        },
+        {
           "name": "UBR_MultiSegment_Elastic_Gating",
           "description": "Host-backed symmetric window rejected when NCCL_ELASTIC_BUFFER_REGISTER=0",
           "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Gating",
           "env_variables": {
             "NCCL_ELASTIC_BUFFER_REGISTER": "0"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_Generic_IPC",
+          "description": "Single-node 8-segment AllReduce. IPC cache must record numSegments 8 on every peer.",
+          "test_filter": "UBR_MultiSegment.Generic"
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_Lsa",
+          "description": "Single-node symmetric AllReduce, AllGather, and ReduceScatter on GPU multi-segment windows",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa:UBR_MultiSegment.Symmetric_Lsa_AllGather:UBR_MultiSegment.Symmetric_Lsa_ReduceScatter",
+          "env_variables": {
+            "NCCL_DEBUG_SUBSYS": "REG,TUNING",
+            "RCCL_CE_ALLREDUCE": "0"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa",
+          "description": "Single-node elastic AllReduce, AllGather, AlltoAll, and ReduceScatter on the normal algorithm",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa:UBR_MultiSegment.Symmetric_Elastic_Lsa_AllGather:UBR_MultiSegment.Symmetric_Elastic_Lsa_AlltoAll:UBR_MultiSegment.Symmetric_Elastic_Lsa_ReduceScatter",
+          "env_variables": {
+            "NCCL_DEBUG_SUBSYS": "REG,TUNING"
           }
         }
       ]
@@ -6772,7 +7109,8 @@
         "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
         "NCCL_GIN_ENABLE": "1",
         "NCCL_GIN_TYPE": "2",
-        "RCCL_MPI_LOG_ALL_RANKS": "1"
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1"
       },
       "tests": [
         {
@@ -6828,10 +7166,33 @@
         {
           "name": "UBR_MultiSegment_Symmetric_LsaGin",
           "description": "Cross-node AllGather over multi-segment symmetric windows exercising both the LSA (intra-node) and GIN (inter-node) legs; requires >=2 nodes and >=2 ranks per node",
-          "test_filter": "UBR_MultiSegment.Symmetric_LsaGin",
+          "test_filter": "UBR_MultiSegment.Symmetric_LsaGin:UBR_MultiSegment.Symmetric_LsaGin_AllGather:UBR_MultiSegment.Symmetric_LsaGin_AllReduce",
           "env_variables": {
             "NCCL_MULTI_SEGMENT_REGISTER": "1"
           }
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_LsaGin_LegacyFallback",
+          "description": "Cross-node multi-segment AllGather with the GIN symmetric kernels disabled takes the legacy path and still matches",
+          "test_filter": "UBR_MultiSegment.Symmetric_LsaGin_AllGather_LegacyFallback",
+          "env_variables": {
+            "NCCL_SYM_GIN_KERNELS_ENABLE": "0"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_Elastic_LsaGin",
+          "description": "DeepEP [GPU][CPU] AllGather, AllReduce, and ReduceScatter register per segment and take the legacy scheduler",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_LsaGin_AllGather:UBR_MultiSegment.Symmetric_Elastic_LsaGin_AllReduce:UBR_MultiSegment.Symmetric_Elastic_LsaGin_ReduceScatter"
+        },
+        {
+          "name": "UBR_MultiSegment_Hybrid_Collectives",
+          "description": "Hybrid imported-host AllGather, AllReduce, and ReduceScatter. AllGather and ReduceScatter write the CPU tail. AllReduce reads the shared host tail: each host segment is its owner's value, added once per rank that maps it. Handle reuse, then the normal algorithm.",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridAllGather:UBR_MultiSegment.DeepEP_HybridAllReduce:UBR_MultiSegment.DeepEP_HybridReduceScatter:UBR_MultiSegment.DeepEP_HybridGinOnlyWindowRegistration"
+        },
+        {
+          "name": "DeepEP_Hybrid_Rma_Positive",
+          "description": "Hybrid imported-CPU RMA IGet and out-of-range reject",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_HybridImportedCpuSegmentIGet:RmaMultiSegmentMPITest.DeepEP_HybridOutOfRangeIGetRejected"
         },
         {
           "name": "UBR_MultiSegment_Symmetric_Elastic_RmaRegistration",
@@ -6886,6 +7247,193 @@
           "test_filter": "SymmetricKernelCorruptionTest.AllReduceDeep_PeerRotationTail",
           "num_ranks": 7,
           "num_gpus": 7
+        }
+      ]
+    },
+    "ubr_multisegment_hybrid_singlenode": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "REG,TUNING",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Hybrid_SingleNode_Registration",
+          "description": "Four ranks on one node. Hybrid window registers and LSA reuses imported host handles.",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridSingleNodeRegistrationAndHandleReuse"
+        },
+        {
+          "name": "UBR_MultiSegment_Hybrid_SingleNode_Collectives",
+          "description": "Hybrid AllGather, AllReduce, and ReduceScatter on one node. Normal algorithm, imported CPU tail.",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridSingleNodeAllGather:UBR_MultiSegment.DeepEP_HybridSingleNodeAllReduce:UBR_MultiSegment.DeepEP_HybridSingleNodeReduceScatter"
+        },
+        {
+          "name": "UBR_MultiSegment_Hybrid_SingleNode_Elastic_Gating",
+          "description": "Same imported-handle layout rejected when elastic registration is off",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridSingleNodeElasticRegistrationDisabled",
+          "env_variables": {
+            "NCCL_ELASTIC_BUFFER_REGISTER": "0"
+          }
+        }
+      ]
+    },
+    "ubr_multisegment_ce_before": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "RCCL_CE_ALLREDUCE": "1",
+        "RCCL_FORCE_CE_ALLREDUCE": "1",
+        "NCCL_CTA_POLICY": "2",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Generic_Reuse_BEFORE",
+          "description": "Forced-CE BEFORE control that must not complete IPC/NET registration",
+          "test_filter": "UBR_MultiSegment.Generic_Reuse_BeforeCePlanBypassesRegistrationCache"
+        }
+      ]
+    },
+    "multisegment_hier_ce_8node": {
+      "extends": "ce_base",
+      "num_ranks": 16,
+      "num_nodes": 8,
+      "num_gpus": 2,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_NET": "IB",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_GIN_TYPE": "2",
+        "RCCL_DDA_ENABLE": "0",
+        "NCCL_DEBUG_SUBSYS": "INIT,COLL,REG"
+      },
+      "tests": [
+        {
+          "name": "CE_MultiSegment_HierarchicalAllGather",
+          "description": "GPU multi-segment AllGather on hierarchical CE",
+          "test_filter": "CeMPI_MultiSegment.HierarchicalAllGather"
+        },
+        {
+          "name": "CE_MultiSegment_HierarchicalAlltoAll",
+          "description": "GPU multi-segment AlltoAll on hierarchical CE",
+          "test_filter": "CeMPI_MultiSegment.HierarchicalAlltoAll"
+        },
+        {
+          "name": "CE_MultiSegment_Elastic_HierarchicalGating",
+          "description": "Hierarchical CE selects the GPU window and rejects the elastic window",
+          "test_filter": "UBR_MultiSegment.CE_Elastic_HierarchicalGating"
+        }
+      ]
+    },
+    "multisegment_stress_nightly": {
+      "extends": "net_ib_base",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 900,
+      "env_variables": {
+        "NCCL_NET": "IB",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_MSEG_SQ_STRESS": "1",
+        "NCCL_IB_QPS_PER_CONNECTION": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_SendQueueFatChainOversubscribe",
+          "description": "Opt-in send-queue oversubscribe",
+          "test_filter": "NetIbMultiSegmentMPITest.SendQueueFatChainOversubscribe"
+        },
+        {
+          "name": "NetIB_MultiSeg_DeepEP_MultiNodeAsymmetricCrossBoundaryStress",
+          "description": "DeepEP asymmetric cross-boundary stress",
+          "test_filter": "NetIbMultiSegmentMPITest.DeepEP_MultiNodeAsymmetricCrossBoundaryStress"
+        },
+        {
+          "name": "RMA_MultiSeg_IPutSignalSendQueueOversubscribe",
+          "description": "Opt-in RMA send-queue oversubscribe",
+          "test_filter": "RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe"
+        },
+        {
+          "name": "RMA_MultiSeg_BoundaryStressNoCorruption",
+          "description": "Boundary stress leaves neighboring bytes intact",
+          "test_filter": "RmaMultiSegmentMPITest.BoundaryStressNoCorruption"
+        },
+        {
+          "name": "RMA_MultiSeg_MultiNodeAsymmetricIGetBoundaryStress",
+          "description": "Multi-node asymmetric IGet boundary stress",
+          "test_filter": "RmaMultiSegmentMPITest.MultiNodeAsymmetricIGetBoundaryStress"
+        },
+        {
+          "name": "RMA_MultiSeg_DeepEP_MultiNodeEngramMixedWindowIGetStress",
+          "description": "DeepEP Engram mixed-window IGet stress",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_MultiNodeEngramMixedWindowIGetStress"
+        }
+      ]
+    },
+    "multisegment_hybrid_stress_nightly": {
+      "extends": "net_ib_base",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 900,
+      "env_variables": {
+        "NCCL_NET": "IB",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_LOCAL_REGISTER": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "DeepEP_HybridMultiNodeIGetStress",
+          "description": "32 iterations alternating the remote node's imported CPU-owner segment",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_HybridMultiNodeIGetStress"
         }
       ]
     }
@@ -7189,6 +7737,12 @@
       "name": "Comm MPI Tests - 8-Rank (persistent communicator)",
       "description": "All 15 persistent-communicator rows from CommMPITests.cpp on 8 GPUs/ranks, single node: Broadcast + fused 24-way AllReduce burst + ReduceScatter/AllGather + ring P2P + Reduce to rank 0, 64 steps on one communicator",
       "config": "comm_mpi_tests_8rank",
+      "enabled": true
+    },
+    {
+      "name": "Profiler KernelCh Symmetric Kernel Phases - 8-Rank",
+      "description": "Symmetric AllReduce, AllGather (LL and ST) and ReduceScatter (LL and LD, sum and avg) under the recorder profiler plugin, one process per row",
+      "config": "profiler_kernelch_sym_tests",
       "enabled": true
     },
     {
@@ -7903,6 +8457,36 @@
       "name": "Symmetric Kernels (odd ranks)",
       "description": "Symmetric AllReduce deep-loop peer rotation on 3, 5 and 7 co-located ranks (NCCL_CUMEM_ENABLE=1, NCCL_SYM_CTAS=2)",
       "config": "symmetric_kernel_mpi_odd_ranks",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Hybrid single node",
+      "description": "Four ranks on one node. Hybrid registration, handle reuse, AllGather, AllReduce, ReduceScatter, and the elastic-off rejection.",
+      "config": "ubr_multisegment_hybrid_singlenode",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - CE BEFORE registration cache",
+      "description": "CE-forced process for Generic_Reuse_BeforeCePlanBypassesRegistrationCache",
+      "config": "ubr_multisegment_ce_before",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Hierarchical CE (8 nodes)",
+      "description": "Disabled on this profile. Enable on an allocation of at least 8 nodes.",
+      "config": "multisegment_hier_ce_8node",
+      "enabled": false
+    },
+    {
+      "name": "Multi-Segment - Stress (nightly)",
+      "description": "Queue-oversubscribe and boundary stress.",
+      "config": "multisegment_stress_nightly",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Hybrid RMA stress (nightly)",
+      "description": "8-rank hybrid IGet stress.",
+      "config": "multisegment_hybrid_stress_nightly",
       "enabled": true
     }
   ]

@@ -43,6 +43,117 @@ DRIVER_DEVICES = {
 HSMP_ACPI_DEVICES = Path("/sys/bus/acpi/devices")
 
 
+def gpu_board_temp_types():
+    """GPU board temperature sensors queried by get_gpu_board_temperatures().
+
+    A function rather than a module-level constant: amdsmi_interface.AmdSmiTemperatureType is
+    only guaranteed to have every GPUBOARD_* member by the time this is actually called, not
+    necessarily at module import (several tests load this file against a minimal fake
+    amdsmi_interface that does not define it, since they never touch board temps). Tests that
+    check this list against AmdSmiTemperatureType's GPUBOARD_NODE_FIRST..GPUBOARD_LAST range
+    call it directly instead of parsing source for an inline list.
+    """
+    return [
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_RETIMER_X,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_IBC,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_IBC_2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_VDD18_VR,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_04_HBM_B_VR,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_04_HBM_D_VR,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_3,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_POL,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_HBM_B_POL,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_HBM_D_POL,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_54V_FUSE,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_0,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_3,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_4,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_5,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_6,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_7,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_8,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_9,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_GPU_THERMAL_SENSOR_0,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_GPU_THERMAL_SENSOR_1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_GPU_THERMAL_SENSOR_2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_GPU_THERMAL_SENSOR_3,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_FPGA,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD0,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD3,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOC_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOC_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOCIO_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOCIO_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDD_085_HBM,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_11_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_11_HBM_D,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDD_USR,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_E32,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_04_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_04_HBM_D,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_HBM_D,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_GTA_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_GTA_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075_GTA_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075_GTA_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_UCIE,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAA,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAM_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAM_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_X0,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_X1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_HBM_D,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_HBM_D,
+    ]
+
+
+def base_board_temp_types():
+    """Baseboard temperature sensors queried by get_base_board_temperatures().
+
+    See gpu_board_temp_types() above for why this is a function rather than a constant.
+    """
+    return [
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FRONT,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_BACK,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_OAM7,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_IBC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_UFPGA,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_OAM1,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_0_1_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_2_3_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_4_5_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_6_7_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA_0V72_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA_3V3_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_0_1_2_3_1V2_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_4_5_6_7_1V2_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_0_1_0V9_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_4_5_0V9_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_2_3_0V9_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_6_7_0V9_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_0_1_2_3_3V3_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_4_5_6_7_3V3_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_FPGA_DX,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_1,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_2,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_3,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_4,
+    ]
+
+
 class AMDSMIHelpers:
     """Helper functions that aren't apart of the AMDSMI API
     Useful for determining platform and device identifiers
@@ -3445,42 +3556,8 @@ class AMDSMIHelpers:
             dict: GPU board temperature data or empty dict if all values are N/A
         """
         gpu_board_temp_dict = {}
-        gpu_board_temp_types = [
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_RETIMER_X,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_IBC,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_IBC_2,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_VDD18_VR,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_04_HBM_B_VR,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_04_HBM_D_VR,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD0,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD1,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD2,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD3,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOC_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOC_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOCIO_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOCIO_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDD_085_HBM,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_11_HBM_B,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_11_HBM_D,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDD_USR,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_E32,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_04_HBM_B,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_04_HBM_D,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_HBM_B,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_HBM_D,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_GTA_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_GTA_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075_GTA_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075_GTA_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_UCIE,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAA,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAM_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAM_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075,
-        ]
 
-        for temp_type in gpu_board_temp_types:
+        for temp_type in gpu_board_temp_types():
             type_name = temp_type.name.replace("GPUBOARD_", "")
             try:
                 gpu_board_temp_holder = amdsmi_interface.amdsmi_get_temp_metric(
@@ -3515,31 +3592,6 @@ class AMDSMIHelpers:
             dict: Base board temperature data or empty dict if all values are N/A
         """
         base_board_temp_dict = {}
-        base_board_temp_types = [
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FRONT,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_BACK,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_OAM7,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_IBC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_UFPGA,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_OAM1,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_0_1_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_2_3_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_4_5_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_6_7_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA_0V72_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA_3V3_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_0_1_2_3_1V2_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_4_5_6_7_1V2_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_0_1_0V9_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_4_5_0V9_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_2_3_0V9_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_6_7_0V9_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_0_1_2_3_3V3_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_4_5_6_7_3V3_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC,
-        ]
 
         # Newer ASICs mark the baseboard telemetry owner via pm_dev_attr; skip
         # devices that don't own it. Older ASICs (no pm_dev_attr) probe as before.
@@ -3547,10 +3599,10 @@ class AMDSMIHelpers:
         if pm_dev_attr is not None and not pm_dev_attr & self.PM_DEV_ATTR_SYS_METRICS_MANAGER:
             return {
                 temp_type.name.replace("BASEBOARD_", ""): "N/A"
-                for temp_type in base_board_temp_types
+                for temp_type in base_board_temp_types()
             }
 
-        for temp_type in base_board_temp_types:
+        for temp_type in base_board_temp_types():
             type_name = temp_type.name.replace("BASEBOARD_", "")
             try:
                 base_board_temp_holder = amdsmi_interface.amdsmi_get_temp_metric(

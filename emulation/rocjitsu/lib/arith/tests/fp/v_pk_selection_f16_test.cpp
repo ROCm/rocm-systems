@@ -318,3 +318,81 @@ TEST(FpPackedHalf, CapturedNanSelection) {
     }
   }
 }
+
+namespace {
+
+template <typename Mask, typename Call>
+void check_rdna_packed_causes(Call call, bool legacy, bool nan_propagating) {
+  constexpr unsigned lanes = sizeof(Mask) * 8;
+  const Mask last = Mask{1} << (lanes - 1);
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    uint32_t a[lanes]{}, b[lanes]{}, output[lanes]{};
+    a[lanes - 1] = 0x7c350001;
+    b[lanes - 1] = 0x40003c00;
+    a[0] = 0x7c357c35;
+    const uint32_t *pa = a, *pb = b;
+    uint32_t *pd = output;
+    const uint64_t flags = cpu | policy | (legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+    uint32_t status = 0x40;
+    // Only the last lane participates. Its high half has a signaling NaN
+    // and its low half a finite pair containing a preserved subnormal.
+    ASSERT_EQ(call(flags, last, 0, &pd, &pa, &pb, &status), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x43u);
+    EXPECT_EQ(output[0], 0u);
+    // Route solely B's high normal and A's low subnormal to both results.
+    const uint32_t choose_low_a_high_b = RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_LO_B_HIGH;
+    status = 0x40;
+    pd = a;
+    ASSERT_EQ(call(flags, last, choose_low_a_high_b, &pd, &pa, &pb, &status), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x42u);
+    EXPECT_EQ(a[0], 0x7c357c35u);
+    EXPECT_EQ(uint16_t(a[lanes - 1]), uint16_t(a[lanes - 1] >> 16));
+    a[lanes - 1] = 0x7c350001;
+    status = 0x40;
+    ASSERT_EQ(call(flags, last, RJ_ARITH_PK_CLAMP, &pd, &pa, &pb, &status), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x40u);
+    a[lanes - 1] = 0x7c350001;
+    if (legacy) {
+      ASSERT_EQ(call(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, last, 0, &pd, &pa, &pb, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x40u);
+    }
+    ASSERT_EQ(call(flags, Mask{}, 0, nullptr, nullptr, nullptr, nullptr), RJ_ARITH_SUCCESS);
+    const bool explicit_reporting = policy == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    EXPECT_EQ(call(flags, last, RJ_ARITH_PK_CLAMP, &pd, &pa, &pb, nullptr),
+              explicit_reporting ? RJ_ARITH_ERROR_INVALID_FLAGS : RJ_ARITH_SUCCESS);
+    a[lanes - 1] = 0x7c350001;
+    EXPECT_EQ(call(flags, last, RJ_ARITH_DPP8, &pd, &pa, &pb, &status),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(a[lanes - 1], 0x7c350001u);
+    EXPECT_EQ(status, 0x40u);
+    // NaN priority differs between gfx12 numeric/propagating selections.
+    if (!legacy) {
+      ASSERT_EQ(call(flags, last, 0, &pd, &pa, &pb, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(uint16_t(a[lanes - 1] >> 16), nan_propagating ? 0x7e35u : 0x4000u);
+    }
+  }
+}
+} // namespace
+
+TEST(FpPackedSelection, RdnaSelectedHalvesShareCauseReduction) {
+  for (auto f : {rj_arith_v_pk_min_f16_w32_gfx10, rj_arith_v_pk_max_f16_w32_gfx10}) {
+    check_rdna_packed_causes<uint32_t>(f, true, false);
+  }
+  for (auto f : {rj_arith_v_pk_min_f16_w64_gfx10, rj_arith_v_pk_max_f16_w64_gfx10}) {
+    check_rdna_packed_causes<uint64_t>(f, true, false);
+  }
+  for (auto f : {rj_arith_v_pk_min_num_f16_w32_gfx12, rj_arith_v_pk_max_num_f16_w32_gfx12}) {
+    check_rdna_packed_causes<uint32_t>(f, false, false);
+  }
+  for (auto f : {rj_arith_v_pk_min_num_f16_w64_gfx12, rj_arith_v_pk_max_num_f16_w64_gfx12}) {
+    check_rdna_packed_causes<uint64_t>(f, false, false);
+  }
+  for (auto f : {rj_arith_v_pk_minimum_f16_w32_gfx12, rj_arith_v_pk_maximum_f16_w32_gfx12}) {
+    check_rdna_packed_causes<uint32_t>(f, false, true);
+  }
+  for (auto f : {rj_arith_v_pk_minimum_f16_w64_gfx12, rj_arith_v_pk_maximum_f16_w64_gfx12}) {
+    check_rdna_packed_causes<uint64_t>(f, false, true);
+  }
+}
