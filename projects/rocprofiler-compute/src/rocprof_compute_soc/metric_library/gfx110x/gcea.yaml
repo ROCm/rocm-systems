@@ -11,8 +11,9 @@ gcea.dram_rd_bw:
   formula: 32 * SUM(GCEA_RDRAM_SIZE_REQ_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
   description: >-
-    The number of bytes per second read from VRAM. RDNA3 dGPUs use GDDR6 VRAM. High read bandwidth indicates memory-intensive read
-    patterns. This is a key metric for identifying memory-bound workloads.
+    The number of bytes per second read from VRAM. High read bandwidth indicates
+    memory-intensive read patterns. This is a key metric for identifying
+    memory-bound workloads.
 gcea.dram_rd_chained_req:
   name: DRAM Read Chained Requests
   formula: SUM(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum) / SUM($denom)
@@ -26,8 +27,8 @@ gcea.dram_rd_req:
   formula: SUM(GCEA_RDRAM_REQ_PER_CLIGRP_sum) / SUM($denom)
   unit: (Count + $normUnit)
   description: >-
-    Number of read requests sent to VRAM. RDNA3 dGPUs use GDDR6 VRAM. High read request counts indicate memory-intensive workloads that may be
-    bandwidth limited.
+    Number of read requests sent to VRAM. High read request counts indicate
+    memory-intensive workloads that may be bandwidth limited.
 gcea.dram_rd_size_32b_increments:
   name: DRAM Read Size (32B Increments)
   formula: SUM(GCEA_RDRAM_SIZE_REQ_sum) / SUM($denom)

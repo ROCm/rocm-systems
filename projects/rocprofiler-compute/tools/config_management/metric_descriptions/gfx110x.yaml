@@ -203,8 +203,8 @@ Memory chart - GCEA to VRAM:
     rst: ''
     unit: Percent
   DRAM Read Bandwidth:
-    plain: The number of bytes per second read from VRAM. RDNA3 dGPUs use GDDR6 VRAM. High read bandwidth indicates memory-intensive read patterns. This is a key metric for identifying memory-bound workloads.
-    rst: The number of bytes per second read from VRAM. RDNA3 dGPUs use GDDR6 VRAM. High read bandwidth indicates memory-intensive read patterns. This is a key metric for identifying memory-bound workloads.
+    plain: The number of bytes per second read from VRAM. High read bandwidth indicates memory-intensive read patterns. This is a key metric for identifying memory-bound workloads.
+    rst: The number of bytes per second read from VRAM. High read bandwidth indicates memory-intensive read patterns. This is a key metric for identifying memory-bound workloads.
     unit: GB/s
   DRAM Write Bandwidth:
     plain: The number of bytes per second written to VRAM. High write bandwidth indicates write-intensive workloads. Combined with read bandwidth, this shows total memory traffic between the GPU and VRAM.
@@ -635,8 +635,8 @@ GL2 Cache Bandwidth:
     unit: GB/s
 DRAM Read Interface:
   DRAM Read Requests:
-    plain: Number of read requests sent to VRAM. RDNA3 dGPUs use GDDR6 VRAM. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
-    rst: Number of read requests sent to VRAM. RDNA3 dGPUs use GDDR6 VRAM. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
+    plain: Number of read requests sent to VRAM. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
+    rst: Number of read requests sent to VRAM. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
     unit: (Count + $normUnit)
   DRAM Read Chained Requests:
     plain: Number of sequential read request chains to VRAM. Chained requests combine multiple sequential accesses for better memory efficiency. High chain counts indicate good memory access patterns.

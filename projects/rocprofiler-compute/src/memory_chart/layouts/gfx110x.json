@@ -42,7 +42,7 @@
       {"metric_id": "3.9.1", "title": "SysArb Stall", "category": "stall", "bar": true}
     ]},
 
-    {"id": "vram", "title": "VRAM (GDDR6)", "column": 5, "row": 0, "order": 0, "style": "panel"}
+    {"id": "vram", "title": "VRAM", "column": 5, "row": 0, "order": 0, "style": "panel"}
   ],
   "arrows": [
     {"from": "cu", "to": "lds", "direction": "both", "metric_id": "3.4.0", "title": "LDS", "category": "neutral", "style": "inline", "group": "Request"},
