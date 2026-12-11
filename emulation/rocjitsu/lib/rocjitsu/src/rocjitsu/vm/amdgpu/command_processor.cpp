@@ -458,6 +458,13 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
       if (reserved_wfs > kU32Max || reserved_lds > kU32Max || engine_pending_wfs > kU32Max) {
         continue;
       }
+      // Check multiple windows separately. They need not form one contiguous region.
+      if (reserved_wgs > 1) {
+        if (!cu->can_reserve_lds(entry.group_segment_fixed_size, reserved_wgs)) {
+          continue;
+        }
+        reserved_lds = 0;
+      }
       if (!cu->can_accept_workgroup(static_cast<uint32_t>(reserved_wfs),
                                     static_cast<uint32_t>(reserved_lds),
                                     entry.scratch_wave_limit_per_se, entry.vgprs_per_wf,
@@ -2536,11 +2543,11 @@ void CommandProcessor::register_cluster_workgroup(const DispatchEntry &entry, ui
   if (!entry.has_workgroup_clusters()) {
     return;
   }
+  cu->pin_lds_until_cluster_retired(wg_key(entry.dispatch_id, global_wg_id));
   std::lock_guard<std::recursive_mutex> lock(cluster_placements_mutex_);
   uint32_t cluster_base_wg_id =
       entry.cluster_base_local_wg_id(local_wg_id) + entry.workgroup_id_offset;
   uint64_t cluster_key = wg_key(entry.dispatch_id, cluster_base_wg_id);
-  cu->pin_lds_until_cluster_retired(cluster_key);
   ClusterWorkgroupPlacement placement{};
   placement.cu = cu;
   placement.lds_base = lds_base;
@@ -2725,7 +2732,7 @@ void CommandProcessor::mark_cluster_workgroup_complete(uint32_t dispatch_id, uin
       for (uint32_t peer_wg_id : peer_wg_ids) {
         auto peer = cluster_wg_placements_.find(wg_key(dispatch_id, peer_wg_id));
         if (peer != cluster_wg_placements_.end() && peer->second.cu) {
-          unpin.emplace_back(peer->second.cu, cluster_key);
+          unpin.emplace_back(peer->second.cu, peer->first);
         }
         cluster_wg_placements_.erase(wg_key(dispatch_id, peer_wg_id));
       }
@@ -2743,12 +2750,11 @@ void CommandProcessor::mark_cluster_workgroup_complete(uint32_t dispatch_id, uin
 
 // The waves halted (and freed) before their pin was released, so reclaim each
 // peer CU's LDS once the whole cluster is done. Keep CU callbacks outside
-// cluster_placements_mutex_. maybe_reset_lds_alloc() now checks the atomic
-// activity count and LDS pin flag without taking the wave-state lock.
+// cluster_placements_mutex_ to avoid nesting it with the wave-state lock.
 void CommandProcessor::release_cluster_lds_pins(
     const std::vector<std::pair<ComputeUnitCore *, uint64_t>> &unpin) {
-  for (const auto &[cu, cluster_key] : unpin) {
-    cu->unpin_lds_for_cluster(cluster_key);
+  for (const auto &[cu, workgroup] : unpin) {
+    cu->unpin_lds_for_cluster(workgroup);
     cu->maybe_reset_lds_alloc();
   }
 }
@@ -2764,7 +2770,7 @@ void CommandProcessor::erase_cluster_workgroup(uint32_t dispatch_id, uint32_t wg
       return;
     }
     if (it->second.cu) {
-      unpin.emplace_back(it->second.cu, it->second.cluster_key);
+      unpin.emplace_back(it->second.cu, it->first);
     }
     cluster_barriers_.erase(it->second.cluster_key);
     cluster_wg_placements_.erase(it);
@@ -2780,7 +2786,7 @@ void CommandProcessor::erase_cluster_workgroups(uint32_t dispatch_id) {
       if ((it->first >> 32) == dispatch_id) {
         cluster_barriers_.erase(it->second.cluster_key);
         if (it->second.cu) {
-          unpin.emplace_back(it->second.cu, it->second.cluster_key);
+          unpin.emplace_back(it->second.cu, it->first);
         }
         it = cluster_wg_placements_.erase(it);
       } else {
@@ -2902,30 +2908,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     }
     // Reserve AND fully initialize all waves BEFORE committing WG-completion
     // bookkeeping. begin_workgroup() installs the WG refcount and
-    // register_cluster_workgroup() installs the LDS pin; both are released only via
-    // release_wf() when the waves halt. Committing them first and then failing
-    // mid-workgroup would orphan the refcount and pin, permanently blocking
-    // maybe_reset_lds_alloc() on this CU. Two failure modes are covered by doing all
-    // fallible work up front: a short reservation (placement gating makes this
-    // unreachable, but the assert is compiled out in release), and a terminal
-    // register-initialization result (for example malformed launch metadata).
-    // On either, release the reserved-but-uncommitted waves. Use
-    // free_wavefront_resources() rather than halt(): these waves never executed, so
-    // firing halt()'s onAmdgpuWavefrontHalted hook would feed observers a spurious
-    // "completed" wave. free_wavefront_resources() frees the SGPR/VGPR blocks and
-    // resets the slot without the hook or a CP completion notify — and since
-    // begin_workgroup() has not run, there is no active_wgs_ entry / cluster pin to
-    // unwind either. Also reclaim the placement's LDS/WGP reservation symmetrically
-    // with how it was reserved:
-    //   - CU / cluster mode: the SPI (or the direct CU path) advanced the CU's
-    //     next_lds_alloc_ via allocate_lds(); maybe_reset_lds_alloc() rolls it back
-    //     iff the CU is now idle (freeing these waves left no active waves) and
-    //     unpinned. It correctly no-ops when peers of the same dispatch are resident.
-    //   - WGP mode: allocate_workgroup() reserved SPI-side state (wgp.next_lds_alloc,
-    //     wgp.active_workgroups, resident_wgp_workgroups_) that is NOT CU-local, so
-    //     maybe_reset_lds_alloc() cannot reach it; release_wgp_workgroup() is the
-    //     matching release (the same call notify_wg_complete uses on the normal path).
-    // Without the WGP release a failed WGP dispatch would permanently pin that WGP.
+    // register_cluster_workgroup() pins the peer's window. If setup fails,
+    // cancel the uncommitted waves without firing halt hooks and release
+    // their placement even if another workgroup is still running.
     // Most workgroups need at most 32 waves. Keep their temporary reservation
     // list local, with dynamic storage for larger internal workgroups.
     std::array<Wavefront *, 32> local_wavefronts;
@@ -2950,6 +2935,8 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
             break;
           }
         }
+      } else {
+        cu->release_lds(wg_key(entry.dispatch_id, global_wg_id));
       }
       cu->maybe_reset_lds_alloc();
     };
@@ -3074,7 +3061,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         }
         ShaderProcessorInput::WorkgroupPlacement placement{
             planned_workgroup.cu, &planned_workgroup.cu->lds(),
-            planned_workgroup.cu->allocate_lds(entry.group_segment_fixed_size)};
+            planned_workgroup.cu->allocate_lds(
+                entry.group_segment_fixed_size,
+                wg_key(entry.dispatch_id, planned_workgroup.global_wg_id))};
         const VmAccessOutcome placement_outcome = dispatch_to_placement(
             planned_workgroup.local_wg_id, planned_workgroup.global_wg_id, placement);
         if (placement_outcome != VmAccessOutcome::Complete) {
@@ -3122,7 +3111,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
                 entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           auto *cu = cus_[cu_idx];
           placement = ShaderProcessorInput::WorkgroupPlacement{
-              cu, &cu->lds(), cu->allocate_lds(entry.group_segment_fixed_size)};
+              cu, &cu->lds(),
+              cu->allocate_lds(entry.group_segment_fixed_size,
+                               wg_key(entry.dispatch_id, global_wg_id))};
           next_cu_ = (cu_idx + 1) % cus_.size();
           break;
         }

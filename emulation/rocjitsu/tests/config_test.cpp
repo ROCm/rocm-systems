@@ -5491,6 +5491,56 @@ TEST(CheckpointTest, PublicRestoreKeepsNewAqlDispatchesDistinctFromResidentWaves
   EXPECT_EQ(wave_at_entry(restored, second)->dispatch_id(), next_id);
 }
 
+TEST(CheckpointTest, NewAqlGroupsCannotRetireRestoredLdsOwners) {
+  // Direct CU launches can use IDs ahead of the CP's cursor.
+  for (const auto &[arch, id] : {std::pair{"rdna2", 1u}, {"cdna3", 2u}}) {
+    SCOPED_TRACE(arch);
+    auto json = functional_quantum_checkpoint_config(1, 1);
+    ASSERT_TRUE(replace_exactly_once(json, "cdna3", arch));
+    config::LoadedConfig source;
+    ASSERT_TRUE(test::load_valid_config_from_string(json, source));
+    auto *cu = source.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+    constexpr uint32_t size = 1024;
+    ASSERT_EQ(cu->allocate_lds(size, amdgpu::wg_key(id, 0)), 0u);
+    cu->begin_workgroup(id, 0, 1);
+    source.memory()->write32(0x1000, 0xbf82ffff); // s_branch -1
+    auto *wave = cu->dispatch_wf(0, 0x1000, 32, 16, 64);
+    ASSERT_NE(wave, nullptr);
+    wave->set_workgroup_dispatch(id, 1);
+    wave->set_lds_size(size);
+    test::ScopedTempFile file;
+    ASSERT_TRUE(file.initialize("rocjitsu-restore-lds-owner-"));
+    ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc(), 0, source.engine_config, 1, {})
+                    .succeeded());
+    rj_vm_t *raw = nullptr;
+    ASSERT_EQ(rj_vm_restore_checkpoint(file.path().c_str(), &raw), ROCJITSU_STATUS_SUCCESS);
+    std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> restored(raw, &rj_vm_destroy);
+    auto *xcd = restored->soc->xcd(0);
+    auto *cp = xcd->command_processor();
+    auto *out = xcd->shader_engine(0)->compute_unit(0);
+    auto *mem = restored->soc->memory();
+    amdhsa::kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    kd.group_segment_fixed_size = size;
+    mem->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), 0x2000);
+    mem->write32(0x2000 + sizeof(kd), 0xbf810000); // s_endpgm
+    test::AqlQueue queue(mem, cp);
+    cp->set_queue_cu_selection(1, 0, std::vector{out});
+    for (unsigned i = 1; i <= 2; ++i) {
+      queue.dispatch(0x2000, 64);
+      for (unsigned step = 0; step < 64 && (cp->dispatched_workgroups() < i || out->num_wfs() > 1);
+           ++step) {
+        int active = 0;
+        ASSERT_EQ(rj_vm_step(restored.get(), &active), ROCJITSU_STATUS_SUCCESS);
+      }
+      ASSERT_EQ(cp->dispatched_workgroups(), i);
+      ASSERT_EQ(out->num_wfs(), 1u);
+      EXPECT_EQ(out->wf(0)->dispatch_id(), id);
+      EXPECT_EQ(out->reserved_lds_bytes(), size);
+    }
+  }
+}
+
 TEST(CheckpointTest, RestoresDistinctDispatchIdsForLegacyWorkgroupBarriers) {
   for (const std::string_view profile :
        {"cdna1", "cdna2", "cdna3", "cdna4", "rdna1", "rdna2", "rdna3", "rdna3_5"}) {
@@ -5740,6 +5790,63 @@ TEST(CheckpointTest, RestoresCuOwnedLdsWindowsForDecodedReads) {
         EXPECT_EQ(other->read_vgpr(wave->vgpr_alloc().base + 1, 0), values[i]);
       }
     }
+  }
+}
+
+TEST(CheckpointTest, RestoresLdsHolesAndReleasesEachOwnedWindowOnRetirement) {
+  for (const auto *arch : {"cdna1", "cdna2", "cdna3", "cdna4", "cdna5", "rdna1", "rdna2", "rdna3",
+                           "rdna3_5", "rdna4"}) {
+    SCOPED_TRACE(arch);
+    auto json = functional_quantum_checkpoint_config(1, 1);
+    ASSERT_TRUE(replace_exactly_once(json, "cdna3", arch));
+    config::LoadedConfig source;
+    ASSERT_TRUE(test::load_valid_config_from_string(json, source));
+    auto *cu = source.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+    const auto stride = amdgpu::lds_allocation_granule(cu->arch());
+    ASSERT_EQ(cu->allocate_lds(256), 0u);
+    for (unsigned g = 0; g < 3; ++g) {
+      const auto base = cu->allocate_lds(256, amdgpu::wg_key(0, g));
+      ASSERT_EQ(base, (g + 1) * stride);
+      cu->begin_workgroup(0, g, 1);
+      auto *wave = cu->dispatch_wf(g, 0x1000, 16, 16);
+      ASSERT_NE(wave, nullptr);
+      wave->set_workgroup_dispatch(0, 1);
+      wave->set_lds_base(base);
+      wave->set_lds_size(amdgpu::lds_workgroup_window_bytes(cu->arch(), 256));
+      wave->lds().write32(base, 100 + g);
+    }
+    cu->wf(1)->halt();
+    test::ScopedTempFile file;
+    ASSERT_TRUE(file.initialize("rocjitsu-checkpoint-owned-lds-"));
+    ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc(), 0, source.engine_config, 1, {})
+                    .succeeded());
+    config::LoadedConfig restored;
+    ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored));
+    auto *other = restored.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+    EXPECT_EQ(other->allocate_lds(256), 2 * stride);
+    EXPECT_EQ(other->lds().read32(2 * stride), 101u);
+    other->wf(0)->halt();
+    EXPECT_EQ(other->allocate_lds(256), stride);
+    EXPECT_EQ(other->wf(2)->lds_base(), 3 * stride);
+    EXPECT_EQ(other->lds().read32(3 * stride), 102u);
+    other->wf(2)->halt();
+    EXPECT_EQ(other->reserved_lds_bytes(), 0u);
+
+    auto bytes = read_binary_file(file.path());
+    const auto *unit = fb::GetSimulationCheckpoint(bytes.data())->compute_units()->Get(0);
+    ASSERT_NE(unit->lds_regions(), nullptr);
+    ASSERT_EQ(unit->lds_regions()->size(), 3u);
+    auto *region = reinterpret_cast<flatbuffers::Table *>(unit->lds_regions()->GetMutableObject(1));
+    for (uint64_t owner : {2u, 7u}) {
+      // Duplicate owner, then a workgroup with no live waves.
+      ASSERT_TRUE(region->SetField<uint64_t>(fb::LdsRegion::VT_WORKGROUP, owner));
+      ASSERT_TRUE(file.write({reinterpret_cast<const char *>(bytes.data()), bytes.size()}));
+      EXPECT_TRUE(config::restore_checkpoint(file.path(), {}).failed());
+    }
+    ASSERT_TRUE(region->SetField<uint64_t>(fb::LdsRegion::VT_WORKGROUP, 0));
+    ASSERT_TRUE(region->SetField<uint32_t>(fb::LdsRegion::VT_BASE, 0));
+    ASSERT_TRUE(file.write({reinterpret_cast<const char *>(bytes.data()), bytes.size()}));
+    EXPECT_TRUE(config::restore_checkpoint(file.path(), {}).failed());
   }
 }
 
@@ -8337,7 +8444,7 @@ TEST(CheckpointTest, Rdna2ZeroSizeWorkgroupPreservesLdsAndScratchBaseRegisters) 
   constexpr uint64_t owner = 0x1000, follower = 0x2000;
   for (const bool wgp : {false, true}) {
     SCOPED_TRACE(wgp);
-    auto json = functional_quantum_checkpoint_config(1, 1);
+    auto json = functional_quantum_checkpoint_config(1, 1, 64);
     ASSERT_TRUE(replace_exactly_once(json, "cdna3", "rdna2"));
     rj_vm_t *raw = nullptr;
     ASSERT_EQ(rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_DEFAULT, &raw),
@@ -8365,8 +8472,8 @@ TEST(CheckpointTest, Rdna2ZeroSizeWorkgroupPreservesLdsAndScratchBaseRegisters) 
         scratch_hi,
         0xbf8e000f,
         0xbf810000};
-    // Cover both CUs, so the follower starts with a nonzero allocation cursor in both modes.
-    submit(owner, 1024, 128, owner_code);
+    // In WGP mode the zero-byte follower starts above one CU's capacity.
+    submit(owner, 48 * 1024, 128, owner_code);
     submit(follower, 0, 64, follower_code);
     amdgpu::Wavefront *remaining = nullptr;
     unsigned cu_index = 0;
@@ -8390,11 +8497,11 @@ TEST(CheckpointTest, Rdna2ZeroSizeWorkgroupPreservesLdsAndScratchBaseRegisters) 
     }
     ASSERT_NE(remaining, nullptr);
     ASSERT_EQ(&remaining->lds() != &se->compute_unit(cu_index)->lds(), wgp);
-    ASSERT_GT(remaining->lds_base(), 0u);
+    ASSERT_EQ(remaining->lds_base(), (wgp ? 96u : 48u) * 1024);
     ASSERT_EQ(remaining->scratch_lane_size(), 0u);
     const uint32_t lds_base = remaining->lds_base();
     const auto read_bases = [&](amdgpu::Wavefront &wf) {
-      for (const auto &[id, expected] : {std::pair{6u, (lds_base / 256u) & 0xffu},
+      for (const auto &[id, expected] : {std::pair{6u, (lds_base / 256u) & 0x1ffu},
                                          std::pair{20u, scratch_lo}, std::pair{21u, scratch_hi}}) {
         uint32_t value = 0;
         ASSERT_EQ(amdgpu::read_hwreg_field(wf, static_cast<uint16_t>(full_field | id), value),

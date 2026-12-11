@@ -21,6 +21,7 @@
 #include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_allocator.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/cu/wf_scheduler.h"
@@ -469,10 +470,10 @@ public:
   /// @details Called from Wavefront::halt() at s_endpgm so a terminated wave
   /// releases its SGPR/VGPR blocks immediately, exactly as hardware reclaims
   /// resources at wave termination. LDS is per-workgroup and reclaimed separately
-  /// via maybe_reset_lds_alloc() once the whole workgroup completes.
+  /// once the whole workgroup or its multicast cluster completes.
   void free_wavefront_resources(Wavefront &wf);
 
-  /// @brief Reset the per-WG LDS bump allocator once the CU has fully drained.
+  /// @brief Release anonymous LDS reservations once the CU has fully drained.
   /// @details No-op while any wavefront is resident or a cluster pin is held (peer
   /// cluster workgroups may still multicast into LDS after the source wave halts).
   void maybe_reset_lds_alloc();
@@ -1202,49 +1203,25 @@ public:
   /// @brief Clear LDS contents (zero-fill).
   void clear_lds() { lds_.clear(); }
 
-  /// @brief Allocate a per-WG LDS region and return its base offset.
-  uint32_t allocate_lds(uint32_t size_bytes) {
-    uint32_t base = next_lds_alloc_;
-    const uint64_t aligned = lds_allocation_bytes(arch(), size_bytes);
-    assert(base + aligned <= lds_.size_bytes());
-    // Reusing a physical LDS region does not initialize its contents. Keep the
-    // bytes written by prior workgroups until another instruction overwrites them.
-    lds_.materialize_range(base, aligned);
-    next_lds_alloc_ += aligned;
-    return base;
-  }
+  /// Reserve one workgroup's physical LDS window. The anonymous form is
+  /// used by direct CU clients and lives until the CU drains.
+  uint32_t allocate_lds(uint32_t size_bytes, std::optional<uint64_t> workgroup = std::nullopt);
+  bool can_reserve_lds(uint32_t size_bytes, uint32_t count = 1) const;
+  void release_lds(uint64_t workgroup);
 
-  /// @brief Reset LDS allocation when no resident waves or pinned clusters remain.
-  void reset_lds_alloc() { next_lds_alloc_ = 0; }
-  uint32_t reserved_lds_bytes() const { return next_lds_alloc_; }
+  /// Highest reserved byte end, including gaps. Older checkpoints reserve
+  /// that whole prefix until the CU drains.
+  uint32_t reserved_lds_bytes() const;
+  bool restore_lds_cursor(uint32_t saved);
+  std::span<const LdsAllocator::Region> lds_regions() const { return lds_alloc_.regions(); }
+  bool valid_lds_regions(std::span<const LdsAllocator::Region> regions) const;
+  bool restore_lds_regions(std::span<const LdsAllocator::Region> regions);
 
-  // Historical checkpoint reservations can use 256-byte placement on any CU. When the
-  // next native boundary exceeds capacity, the valid old windows exhaust the allocator.
-  bool restore_lds_cursor(uint32_t saved) {
-    const uint64_t capacity = lds_.size_bytes();
-    const uint64_t next = std::min(capacity, lds_allocation_bytes(arch(), saved));
-    if (saved > capacity || saved % 256 != 0 || next > UINT32_MAX) {
-      return false;
-    }
-    next_lds_alloc_ = static_cast<uint32_t>(next);
-    return true;
-  }
-
-  /// @brief Hold LDS allocation state while a workgroup cluster is resident.
-  ///
-  /// @details Cluster multicast can target peer workgroups after the source WG
-  /// halts. Keep the per-CU LDS allocator pinned until the whole peer cluster
-  /// completes so a later WG cannot reuse LDS while peer multicast writes are
-  /// still possible, but larger dispatches can reclaim LDS between clusters.
-  void pin_lds_until_cluster_retired(uint64_t cluster_key) {
-    lds_pinned_clusters_.insert(cluster_key);
-  }
-
-  /// @brief Release the LDS allocation pin for a retired workgroup cluster.
-  void unpin_lds_for_cluster(uint64_t cluster_key) { lds_pinned_clusters_.erase(cluster_key); }
-
-  /// @brief Return true while any cluster can still receive multicast LDS writes.
-  bool lds_allocation_pinned() const { return !lds_pinned_clusters_.empty(); }
+  /// Multicast can reach a retired workgroup until its last cluster peer
+  /// retires. Pin that workgroup's window independently of other allocations.
+  void pin_lds_until_cluster_retired(uint64_t workgroup);
+  void unpin_lds_for_cluster(uint64_t workgroup);
+  bool lds_allocation_pinned() const;
 
   /// @brief Flush all per-CU caches and the shared L2 to backing store.
   ///
@@ -2489,8 +2466,8 @@ protected:
   Lds lds_;
   ImmediateClusterLdsMulticastEngine default_cluster_lds_multicast_engine_;
   ClusterLdsMulticastEngine *cluster_lds_multicast_engine_ = &default_cluster_lds_multicast_engine_;
-  uint32_t next_lds_alloc_ = 0; ///< Next free LDS offset for per-WG allocation.
-  std::unordered_set<uint64_t> lds_pinned_clusters_;
+  LdsAllocator lds_alloc_;
+  std::unordered_set<uint64_t> pinned_lds_workgroups_;
   ComputeStatistics statistics_;
   ScalarMemPipeline scalar_mem_pipeline_;
   GlobalMemPipeline global_mem_pipeline_;

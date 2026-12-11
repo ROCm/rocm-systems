@@ -910,6 +910,119 @@ void step_until_halted(simdojo::SimulationEngine &engine,
   }
 }
 
+TEST(LdsAllocationTest, LastWaveFreesItsOwnWindowWhileOtherGroupsRemainResident) {
+  for (const auto *arch : {"cdna1", "cdna2", "cdna3", "cdna4", "cdna5", "rdna1", "rdna2", "rdna3",
+                           "rdna3_5", "rdna4"}) {
+    SCOPED_TRACE(arch);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize(arch, 1, 8));
+    auto *cu = f.cu();
+    auto &spi = f.se()->spi();
+    amdgpu::DispatchEntry e;
+    e.dispatch_id = 7;
+    e.wfs_per_workgroup = 2;
+    e.group_segment_fixed_size = 31 * 1024;
+    const auto stride = amdgpu::lds_allocation_bytes(cu->arch(), e.group_segment_fixed_size);
+    std::array<std::array<amdgpu::Wavefront *, 2>, 2> waves{};
+    for (unsigned g = 0; g < 2; ++g) {
+      auto placement = spi.allocate_workgroup(e, g);
+      ASSERT_TRUE(placement);
+      ASSERT_EQ(placement->lds_base, g * stride);
+      ASSERT_EQ(cu->dispatch_wfs(waves[g], g, 0, 32, 16, 0, UINT32_MAX), 2u);
+      for (auto *wave : waves[g]) {
+        wave->set_workgroup_dispatch(e.dispatch_id, 2);
+        wave->set_lds_base(placement->lds_base);
+        wave->set_lds_size(
+            amdgpu::lds_workgroup_window_bytes(cu->arch(), e.group_segment_fixed_size));
+      }
+      cu->begin_workgroup(e.dispatch_id, g, 2);
+      cu->lds().write32(placement->lds_base, 100 + g);
+    }
+    cu->with_wave_state_locked([&] { waves[0][0]->halt(); });
+    EXPECT_FALSE(spi.allocate_workgroup(e, 2));
+    cu->with_wave_state_locked([&] { waves[0][1]->halt(); });
+    ASSERT_EQ(cu->num_wfs(), 2u);
+    auto next = spi.allocate_workgroup(e, 2);
+    ASSERT_TRUE(next);
+    EXPECT_EQ(next->lds_base, 0u);
+    EXPECT_EQ(cu->lds().read32(next->lds_base), 100u);
+    EXPECT_EQ(cu->lds().read32(waves[1][0]->lds_base()), 101u);
+    // The new reservation must survive the old CU's last wave retiring
+    // before the first wave of the replacement launches.
+    cu->abort_workgroup(e.dispatch_id, 1);
+    EXPECT_EQ(cu->reserved_lds_bytes(), stride);
+    cu->abort_dispatch(e.dispatch_id);
+    EXPECT_EQ(cu->reserved_lds_bytes(), 0u);
+  }
+}
+
+TEST(LdsAllocationTest, WgpCancellationJoinsAdjacentGapsAcrossDispatches) {
+  for (const auto *arch : {"rdna1", "rdna2", "rdna3", "rdna3_5", "rdna4"}) {
+    SCOPED_TRACE(arch);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize(arch, 2, 8));
+    auto &spi = f.se()->spi();
+    amdgpu::DispatchEntry e;
+    e.wfs_per_workgroup = 1;
+    e.wgp_mode = true;
+    e.group_segment_fixed_size = 32 * 1024;
+    for (unsigned d = 0; d < 4; ++d) {
+      e.dispatch_id = d;
+      auto placement = spi.allocate_workgroup(e, 0);
+      ASSERT_TRUE(placement);
+      ASSERT_EQ(placement->lds_base, d * e.group_segment_fixed_size);
+      placement->lds->write32(placement->lds_base, 100 + d);
+    }
+    e.dispatch_id = 4;
+    e.group_segment_fixed_size = 64 * 1024;
+    ASSERT_TRUE(spi.release_wgp_workgroup(1, 0));
+    EXPECT_FALSE(spi.allocate_workgroup(e, 0));
+    spi.release_wgp_dispatch(2);
+    auto next = spi.allocate_workgroup(e, 0);
+    ASSERT_TRUE(next);
+    EXPECT_EQ(next->lds_base, 32u * 1024);
+    EXPECT_EQ(next->lds->read32(next->lds_base), 101u);
+    EXPECT_EQ(next->lds->read32(96 * 1024), 103u);
+  }
+}
+
+TEST(ClusterDispatchTest, PinsEachPeerInSeparateGapsUntilClusterRetirement) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("cdna5", 1, 8));
+  auto *cu = f.cu();
+  constexpr uint32_t size = 16 * 1024;
+  for (unsigned g = 0; g < 4; ++g) {
+    ASSERT_EQ(cu->allocate_lds(size, amdgpu::wg_key(7, g)), g * size);
+  }
+  cu->abort_workgroup(7, 0);
+  cu->abort_workgroup(7, 2);
+  ASSERT_FALSE(cu->can_accept_workgroup(2, 2 * size));
+  amdgpu::DispatchEntry e;
+  e.kind = amdgpu::DispatchPacketKind::Kernel;
+  e.dispatch_id = 8;
+  e.total_wgs = e.grid_wgs_x = e.cluster_size_x = 2;
+  e.cluster_count_x = e.cluster_count_y = e.cluster_count_z = 1;
+  e.grid_yz_valid = true;
+  e.kernel_wave_size = e.workgroup_size_x = 32;
+  e.grid_size_x = 64;
+  e.wfs_per_workgroup = 1;
+  e.group_segment_fixed_size = size;
+  e.vgprs_per_wf = 16;
+  ASSERT_EQ(amdgpu::CommandProcessorPlacementTestAccess::place(*f.cp(), e),
+            (std::pair{2u, amdgpu::VmAccessOutcome::Complete}));
+  EXPECT_EQ(cu->wf(0)->lds_base(), 0u);
+  EXPECT_EQ(cu->wf(1)->lds_base(), 2 * size);
+  cu->with_wave_state_locked([&] { cu->wf(0)->halt(); });
+  EXPECT_FALSE(cu->can_accept_workgroup(1, size));
+  // An unrelated workgroup may free its own window during the pin.
+  cu->abort_workgroup(7, 1);
+  EXPECT_EQ(cu->allocate_lds(size, amdgpu::wg_key(7, 4)), size);
+  cu->with_wave_state_locked([&] { cu->wf(1)->halt(); });
+  EXPECT_FALSE(cu->lds_allocation_pinned());
+  EXPECT_TRUE(cu->can_reserve_lds(size, 2));
+  EXPECT_FALSE(cu->can_accept_workgroup(1, 2 * size));
+}
+
 TEST(LdsAllocationTest, ZeroLdsDispatchKeepsCuBackingUnmaterialized) {
   VmFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize("cdna5", 1, 8, /*lds_size_kb=*/64));
@@ -2479,6 +2592,44 @@ TEST(RdnaDispatchTest, ZeroLdsReservationKeepsWgpBackingUnmaterialized) {
   EXPECT_NE(placement->lds, &placement->cu->lds());
   EXPECT_EQ(placement->lds->materialized_size_bytes(), 0u);
   EXPECT_TRUE(f.se()->spi().release_wgp_workgroup(entry.dispatch_id, /*global_wg_id=*/0));
+}
+
+TEST(RdnaDispatchTest, AqlRetirementReusesUpperWgpWindowWhileLowerGroupRuns) {
+  for (const uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 8));
+    f.cp()->set_dispatch_threads(threads);
+    const auto end = build_s_endpgm(f.cu()->arch());
+    ASSERT_TRUE(end.succeeded());
+    const uint32_t code[] = {rdna4::build_sopp(rdna4::kSBranchSopp, {.simm16 = 0xffff})[0],
+                             end.value()};
+    constexpr uint32_t bytes = 64 * 1024;
+    const auto hold = f.write_kernel(0x1000, code, sizeof(code), 32, 16, 2, bytes, true);
+    const auto finish = f.write_kernel(0x2000, code + 1, sizeof(uint32_t), 32, 16, 2, bytes, true);
+    test::AqlQueue queue(f.mem(), f.cp());
+    queue.dispatch(hold, 32, 32);
+    queue.dispatch(finish, 32, 32);
+    queue.dispatch(hold, 32, 32);
+    for (unsigned i = 0; i < 64 && f.cp()->dispatched_workgroups() != 3; ++i) {
+      ASSERT_TRUE(f.engine->step());
+    }
+    ASSERT_EQ(f.cp()->dispatched_workgroups(), 3u);
+    std::vector<uint32_t> live_bases;
+    for (auto *cu : f.se()->compute_units()) {
+      for (uint32_t slot = 0; slot < cu->num_wf_slots(); ++slot) {
+        auto *w = cu->wf(slot);
+        if (w && !w->is_halted()) {
+          ASSERT_EQ(w->pc, hold + sizeof(rocjitsu::amdhsa::kernel_descriptor_t));
+          live_bases.push_back(w->lds_base());
+          w->pc += 4;
+        }
+      }
+    }
+    std::ranges::sort(live_bases);
+    EXPECT_EQ(live_bases, (std::vector<uint32_t>{0, bytes}));
+    EXPECT_EQ(f.engine->run().code, 0);
+  }
 }
 
 TEST(RdnaDispatchTest, WgpLdsContentsSurviveWorkgroupAllocationReuse) {
@@ -9857,16 +10008,18 @@ TEST(CommandProcessorAqlTest, CuIdleDoesNotExecutePm4AfterPeerGridFault) {
 
 TEST(CommandProcessorGwsPlacementTest, RetirementAdmitsPendingProducer) {
   using namespace rocjitsu::amdhsa;
-  for (const uint32_t threads : {1u, 2u}) {
+  for (const auto &[threads, lds] :
+       {std::pair{1u, 0u}, {2u, 0u}, {1u, 20u * 1024}, {2u, 20u * 1024}}) {
     SCOPED_TRACE(threads);
+    SCOPED_TRACE(lds);
     VmFixture f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize("cdna3", 1, 3, 64, 104, 256, 1, 100000));
+    ASSERT_NO_FATAL_FAILURE(f.initialize("cdna3", 1, lds ? 4 : 3, 64, 104, 256, 1, 100000));
     f.cp()->set_dispatch_threads(threads);
     const auto p = cdna3::build_ds(
         test::gws_opcode(rocjitsu::IsaFamily::Cdna3, test::GwsOp::kSemaP), {.gds = 1});
     const auto v = cdna3::build_ds(
         test::gws_opcode(rocjitsu::IsaFamily::Cdna3, test::GwsOp::kSemaV), {.gds = 1});
-    // WG0 retires; WG1/2 wait; WG3 must enter the freed slot and signal both.
+    // WG0 retires. WG1 and WG2 wait. WG3 needs the freed slot or LDS window to signal both.
     const uint32_t code[] = {
         cdna3::build_sopc(cdna3::kSCmpEqU32Sopc, {.ssrc0 = 2, .ssrc1 = 128})[0],
         cdna3::build_sopp(cdna3::kSCbranchScc1Sopp, {.simm16 = 9})[0],
@@ -9880,7 +10033,8 @@ TEST(CommandProcessorGwsPlacementTest, RetirementAdmitsPendingProducer) {
         v[0],
         v[1],
         cdna3::build_sopp(cdna3::kSEndpgmSopp)[0]};
-    const auto ko = f.write_kernel(0x1000, code, sizeof(code), 104, 256, 2, 0, false, 0, 0, false);
+    const auto ko =
+        f.write_kernel(0x1000, code, sizeof(code), 104, 256, 2, lds, false, 0, 0, false);
     auto rs2 = f.mem()->read32(ko + offsetof(kernel_descriptor_t, compute_pgm_rsrc2));
     RJ_AMDHSA_BITS_SET(rs2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
     f.mem()->write32(ko + offsetof(kernel_descriptor_t, compute_pgm_rsrc2), rs2);

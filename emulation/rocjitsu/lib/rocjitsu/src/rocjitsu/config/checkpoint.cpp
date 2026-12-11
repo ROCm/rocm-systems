@@ -526,6 +526,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
   std::vector<flatbuffers::Offset<fb::ComputeUnitState>> cu_offsets;
   for (auto *xcd : soc.xcds()) {
     for (auto *se : xcd->shader_engines()) {
+      if (se->spi().has_wgp_lds_reservations()) {
+        return emit_error.emit() << "Cannot checkpoint a WGP LDS reservation";
+      }
       for (uint32_t ci = 0; ci < se->num_compute_units(); ++ci) {
         auto *cu = se->compute_unit(ci);
         if (cu->gws_device().has_gds_checkpoint_state()) {
@@ -560,6 +563,22 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
             cu_owned_lds ? std::max<uint64_t>(*lds_cursor, cu->lds().materialized_size_bytes()) : 0;
         if (cu_owned_lds && cu->lds_allocation_pinned()) {
           return emit_error.emit() << "Cannot checkpoint a pinned LDS allocation";
+        }
+        // A contiguous anonymous prefix is fully described by the old cursor.
+        // Record explicit ranges only when retirement or a gap matters.
+        std::vector<flatbuffers::Offset<fb::LdsRegion>> regions;
+        uint32_t end = 0;
+        for (const auto &region : cu->lds_regions()) {
+          if (region.workgroup || region.base != end) {
+            if (!cu->valid_lds_regions(cu->lds_regions())) {
+              return emit_error.emit() << "Cannot checkpoint uncommitted or invalid LDS ownership";
+            }
+            for (const auto &r : cu->lds_regions()) {
+              regions.push_back(fb::CreateLdsRegion(builder, r.base, r.size, r.workgroup));
+            }
+            break;
+          }
+          end = region.end();
         }
         std::vector<flatbuffers::Offset<fb::WavefrontState>> wf_offsets;
         std::vector<uint32_t> register_blocks;
@@ -709,9 +728,7 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
             }
             wave_scheduling = scheduling.value();
           }
-          if (groups_supported) {
-            live_dispatch_ids.insert(w->dispatch_id());
-          }
+          live_dispatch_ids.insert(w->dispatch_id());
           const fb::LdsWindow lds_window(w->lds_base(), w->lds_size());
           if (cu_owned_lds) {
             const uint64_t end = uint64_t{w->lds_base()} + w->lds_size();
@@ -840,7 +857,8 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
             cu->config().gws_wait_limit, arithmetic_to_fb(builder, cu->config().arithmetic),
             cu_resources, register_blocks.empty() ? 0 : builder.CreateVector(register_blocks), lds,
             lds_cursor, cu_scheduling, cu->cycle_count(), group_vec,
-            gfx10 ? std::nullopt : std::optional{cu->model_realtime_timestamp()}, saved_levels);
+            gfx10 ? std::nullopt : std::optional{cu->model_realtime_timestamp()}, saved_levels,
+            regions.empty() ? 0 : builder.CreateVector(regions));
 
         cu_offsets.push_back(cus);
       }
@@ -861,7 +879,7 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
       }
       auto next = xcd_cp->next_dispatch_id_for_topology(i, soc.num_xcds());
       // Direct CU dispatch can install an ID without consuming it from the CP.
-      while (groups_supported && live_dispatch_ids.contains(next)) {
+      while (live_dispatch_ids.contains(next)) {
         next = amdgpu::CommandProcessor::step_dispatch_id(next, i + 1, soc.num_xcds());
       }
       cursors.push_back(next);
@@ -1446,6 +1464,13 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
             }
           }
 
+          // The owning CP can be on another XCD. Protect both immediately
+          // conflicting IDs and ones the sequence reaches on a later launch.
+          if (const uint32_t id = wf->dispatch_id()) {
+            const auto owner = (id - 1) % soc_ptr->num_xcds();
+            soc_ptr->xcd(owner)->command_processor()->reserve_restored_dispatch_id(id);
+          }
+
           // Dispatch identity. A record written before this field existed has
           // to fall back to something defined, and the only other place the
           // coordinate appears is the TTMP file: on the architectures that do
@@ -1471,6 +1496,19 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
               return util::Result::failure();
             }
           }
+        }
+      }
+      if (const auto *saved = cu_state->lds_regions()) {
+        const auto end = cu_resources ? cu_resources->next_lds_alloc() : cursor.value_or(0);
+        if (!end || end != cu->reserved_lds_bytes() || saved->size() > end / 256) {
+          return emit_error.emit() << "Invalid checkpoint LDS region cursor";
+        }
+        std::vector<amdgpu::LdsAllocator::Region> regions;
+        for (const auto *r : *saved) {
+          regions.push_back({r->base(), r->size(), r->workgroup()});
+        }
+        if (!cu->restore_lds_regions(regions)) {
+          return emit_error.emit() << "Invalid checkpoint LDS ownership";
         }
       }
     }

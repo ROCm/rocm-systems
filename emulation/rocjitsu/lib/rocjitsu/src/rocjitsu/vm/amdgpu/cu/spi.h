@@ -307,7 +307,9 @@ public:
       if (!cu) {
         return std::nullopt;
       }
-      return WorkgroupPlacement{cu, &cu->lds(), cu->allocate_lds(entry.group_segment_fixed_size)};
+      const uint32_t base =
+          cu->allocate_lds(entry.group_segment_fixed_size, wg_key(entry.dispatch_id, global_wg_id));
+      return WorkgroupPlacement{cu, &cu->lds(), base};
     }
 
     if (wgps_.empty()) {
@@ -325,13 +327,14 @@ public:
       // CU-local LDS state. Existing WGP-mode workgroups may share the pool.
       if (wgp.active_workgroups == 0 &&
           (wgp.cu0->has_active_wfs() || wgp.cu1->has_active_wfs() ||
-           wgp.cu0->lds_allocation_pinned() || wgp.cu1->lds_allocation_pinned())) {
+           wgp.cu0->lds_allocation_pinned() || wgp.cu1->lds_allocation_pinned() ||
+           wgp.cu0->reserved_lds_bytes() || wgp.cu1->reserved_lds_bytes())) {
         continue;
       }
       const uint64_t aligned =
           lds_allocation_bytes(wgp.cu0->arch(), entry.group_segment_fixed_size);
       if ((arch_is_rdna(wgp.cu0->arch()) && aligned > arch_lds_bytes(wgp.cu0->arch())) ||
-          static_cast<uint64_t>(wgp.next_lds_alloc) + aligned > wgp.lds.size_bytes()) {
+          !wgp.allocations.fits(aligned, wgp.lds.size_bytes())) {
         continue;
       }
 
@@ -349,12 +352,12 @@ public:
         continue;
       }
 
-      const uint32_t lds_base = wgp.next_lds_alloc;
+      const auto key = wg_key(entry.dispatch_id, global_wg_id);
+      const uint32_t lds_base = wgp.allocations.reserve(aligned, wgp.lds.size_bytes(), key);
       // Like CU-local LDS, paired-WGP LDS retains its physical contents on reuse.
       wgp.lds.materialize_range(lds_base, static_cast<uint32_t>(aligned));
-      wgp.next_lds_alloc += static_cast<uint32_t>(aligned);
       ++wgp.active_workgroups;
-      resident_wgp_workgroups_[wg_key(entry.dispatch_id, global_wg_id)] = WgpReservation{wgp_index};
+      resident_wgp_workgroups_[key] = WgpReservation{wgp_index};
       next_wgp_ = (wgp_index + 1) % wgps_.size();
       return WorkgroupPlacement{selected, &wgp.lds, lds_base};
     }
@@ -367,7 +370,7 @@ public:
     if (resident == resident_wgp_workgroups_.end()) {
       return false;
     }
-    release_wgp_reservation(resident->second.wgp_index);
+    release_wgp_reservation(resident->second.wgp_index, resident->first);
     resident_wgp_workgroups_.erase(resident);
     return true;
   }
@@ -380,9 +383,14 @@ public:
       if (wg_key_dispatch_id(resident.first) != dispatch_id) {
         return false;
       }
-      release_wgp_reservation(resident.second.wgp_index);
+      release_wgp_reservation(resident.second.wgp_index, resident.first);
       return true;
     });
+  }
+
+  bool has_wgp_lds_reservations() const {
+    return std::ranges::any_of(
+        wgps_, [](const auto &wgp) { return wgp->allocations.high_water_mark() != 0; });
   }
 
   uint32_t max_wgp_lds_bytes() const {
@@ -405,7 +413,7 @@ private:
     ComputeUnitCore *cu0 = nullptr;
     ComputeUnitCore *cu1 = nullptr;
     Lds lds;
-    uint32_t next_lds_alloc = 0;
+    LdsAllocator allocations;
     uint32_t active_workgroups = 0;
   };
 
@@ -413,13 +421,12 @@ private:
     size_t wgp_index = 0;
   };
 
-  void release_wgp_reservation(size_t wgp_index) {
+  void release_wgp_reservation(size_t wgp_index, uint64_t workgroup) {
     assert(wgp_index < wgps_.size());
     auto &wgp = *wgps_[wgp_index];
     assert(wgp.active_workgroups != 0);
-    if (--wgp.active_workgroups == 0) {
-      wgp.next_lds_alloc = 0;
-    }
+    wgp.allocations.release(workgroup);
+    --wgp.active_workgroups;
   }
 
   std::vector<ComputeUnitCore *> cus_;

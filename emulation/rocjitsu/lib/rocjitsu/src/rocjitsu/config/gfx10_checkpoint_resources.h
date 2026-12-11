@@ -13,6 +13,13 @@ namespace rocjitsu::config {
 // The frontend programs the launch apertures and S_SETREG can separately
 // change the shadow belonging to an individual running wave.
 class Gfx10CheckpointResources {
+  // A zero-byte WGP window still exposes its base through HW_REG_LDS_ALLOC.
+  // It requires no backing, even when it starts in the upper half of the pair.
+  static bool valid_lds_window(const amdgpu::ComputeUnitCore &cu, uint32_t base, uint32_t size) {
+    const uint64_t capacity = cu.lds().size_bytes();
+    return uint64_t{base} + size <= (size ? capacity : 2 * capacity);
+  }
+
 public:
   static bool supported(const amdgpu::ComputeUnitCore &cu) {
     return cu.arch() == rocjitsu::IsaFamily::Rdna1 || cu.arch() == rocjitsu::IsaFamily::Rdna2;
@@ -41,7 +48,7 @@ public:
       lds = builder.CreateUninitializedVector<uint8_t>(size, &bytes);
       cu.lds().read(uint32_t{0}, bytes, size);
     }
-    return fb::CreateGfx10CuResources(builder, &aperture, cu.next_lds_alloc_, lds);
+    return fb::CreateGfx10CuResources(builder, &aperture, cu.reserved_lds_bytes(), lds);
   }
 
   static util::FailureOr<flatbuffers::Offset<fb::Gfx10WaveResources>>
@@ -59,6 +66,9 @@ public:
         wave.pm4_failure_ || wave.scratch_lease_ || (wave.lds_size() && &wave.lds() != &cu.lds()) ||
         (internal_address_space && wave.scratch_lane_size())) {
       return emit_error.emit() << "Cannot checkpoint an externally owned GFX10 wave resource";
+    }
+    if (!valid_lds_window(cu, wave.lds_base(), wave.lds_size())) {
+      return emit_error.emit() << "Invalid GFX10 wave LDS window";
     }
     // Trap entry captures private handler state and a debugger stop retains
     // its external owner. Preserve TRAPSTS for ordinary waves after return.
@@ -102,8 +112,7 @@ public:
     const auto &a = *s.apertures();
     const auto &limits = *s.wait_limits();
     if ((a.ptr32() && cu.arch() != rocjitsu::IsaFamily::Rdna1) ||
-        uint64_t{s.lds_base()} + s.lds_size() > cu.lds().size_bytes() ||
-        (wave.status_raw() & (1u << 5)) ||
+        !valid_lds_window(cu, s.lds_base(), s.lds_size()) || (wave.status_raw() & (1u << 5)) ||
         (s.self_halted() && !(wave.status_raw() & ((1u << 13) | (1u << 23)))) || limits.vm() > 63 ||
         limits.lgkm() > 63 || limits.exp() > 7 || limits.vs() > 63) {
       return emit_error.emit() << "Invalid GFX10 wave resource state";
