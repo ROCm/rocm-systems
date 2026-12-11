@@ -182,6 +182,7 @@ test_categories:
       - "rocrtstFunc.Signal_Kernel_Wait"
       - "rocrtstFunc.Signal_Kernel_Multi_Wait"
       - "rocrtstFunc.DebugBasicTests"
+      - "rocrtstNeg.FreeQueueRingBuffer"
     labels:
       - "standard"
       - "pr"
@@ -212,6 +213,9 @@ test_categories:
       - "rocrtstFunc.Signal_Kernel_Wait"
       - "rocrtstFunc.Signal_Kernel_Multi_Wait"
       - "rocrtstFunc.DebugBasicTests"
+      # FreeQueueRingBuffer corrupts the runtime's allocation table, so it
+      # must run in its own process to avoid affecting other tests.
+      - "rocrtstNeg.FreeQueueRingBuffer"
     labels:
       - "standard"
       - "pr"
@@ -353,6 +357,7 @@ test_categories:
       - "rocrtstFunc.Aql_Barrier_Bit_Not_Set"
       - "rocrtstFunc.DebugBasicTests"
       - "rocrtstNeg.Memory_Negative_Tests"
+      - "rocrtstNeg.FreeQueueRingBuffer"
       - "rocrtstNeg.Queue_Validation_InvalidDimension"
       - "rocrtstNeg.Queue_Validation_InvalidGroupMemory"
       - "rocrtstNeg.Queue_Validation_InvalidKernelObject"
@@ -520,6 +525,7 @@ test_categories:
       - "rocrtstFunc.Aql_Barrier_Bit_Not_Set"
       - "rocrtstFunc.DebugBasicTests"
       - "rocrtstNeg.Memory_Negative_Tests"
+      - "rocrtstNeg.FreeQueueRingBuffer"
       - "rocrtstNeg.Queue_Validation_InvalidDimension"
       - "rocrtstNeg.Queue_Validation_InvalidGroupMemory"
       - "rocrtstNeg.Queue_Validation_InvalidKernelObject"
