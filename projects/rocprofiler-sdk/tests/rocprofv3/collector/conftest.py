@@ -108,10 +108,12 @@ def in_process(request):
 @pytest.fixture
 def collector(request):
     directory = request.config.getoption("--collector-dir")
+    # Written by run_collector.cmake when the run was skipped for missing prerequisites.
+    marker = os.path.join(directory, ".collector-skipped")
+    if os.path.isfile(marker):
+        with open(marker) as f:
+            pytest.skip(f"rocprofv3 --collector was skipped: {f.read().strip()}")
     processes = _processes(directory)
     if not processes:
-        pytest.skip(
-            f"no output from rocprofv3 --collector in {directory}: its run was skipped "
-            "(collector prerequisites missing)"
-        )
+        pytest.fail(f"no output from rocprofv3 --collector in {directory}")
     return processes
