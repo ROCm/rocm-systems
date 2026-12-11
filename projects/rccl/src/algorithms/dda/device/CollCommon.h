@@ -315,6 +315,20 @@ inline auto ddaPickAligned(bool aligned, Pick pick) {
   return aligned ? pick(std::true_type{}) : pick(std::false_type{});
 }
 
+// Calls pick(std::integral_constant<int, N>{}) for a kernel's NRANKS_CT: 4 and 8 unroll the peer loops, 0 is the
+// runtime fallback.
+template <typename Pick>
+inline auto ddaPickRanksCt(int nRanks, Pick pick) {
+  switch (nRanks) {
+  case 4:
+    return pick(std::integral_constant<int, 4>{});
+  case 8:
+    return pick(std::integral_constant<int, 8>{});
+  default:
+    return pick(std::integral_constant<int, 0>{});
+  }
+}
+
 // Reduce-scatter IPC copies each shard inside the kernel at or below this size.
 // Above it the host pre-copies the whole input into scratch. The cutoff is per
 // shard, so a multi-rank total cannot stage twice, and it lives only here: the

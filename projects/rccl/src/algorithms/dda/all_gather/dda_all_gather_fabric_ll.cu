@@ -91,29 +91,14 @@ static ncclResult_t ncclAllGatherDdaFabricLLTyped(
   // (all_gather_dda_fabric_ll.h).
   const bool inPlace = static_cast<const char*>(recvbuff) + (size_t)comm->rank * perRankBytes == sendbuff;
   // NRANKS_CT 4/8: unrolled; 0: runtime fallback.
-  switch (nRanks) {
-  case 4:
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
+    constexpr int kN = decltype(n)::value;
     if (inPlace) {
-      launch(dda::common::ddaAllGatherFabricLL<T, 4, true>);
+      launch(dda::common::ddaAllGatherFabricLL<T, kN, true>);
     } else {
-      launch(dda::common::ddaAllGatherFabricLL<T, 4>);
+      launch(dda::common::ddaAllGatherFabricLL<T, kN>);
     }
-    break;
-  case 8:
-    if (inPlace) {
-      launch(dda::common::ddaAllGatherFabricLL<T, 8, true>);
-    } else {
-      launch(dda::common::ddaAllGatherFabricLL<T, 8>);
-    }
-    break;
-  default:
-    if (inPlace) {
-      launch(dda::common::ddaAllGatherFabricLL<T, 0, true>);
-    } else {
-      launch(dda::common::ddaAllGatherFabricLL<T, 0>);
-    }
-    break;
-  }
+  });
 
   CUDACHECK(cudaGetLastError());
 

@@ -76,29 +76,14 @@ static ncclResult_t ncclAllToAllDdaFabricLLTyped(
   };
   // In place, the kInPlace instance reads every chunk through recvbuff (alltoall_dda_fabric_ll.h).
   const bool inPlace = sendbuff == recvbuff;
-  switch (nRanks) {
-  case 4:
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
+    constexpr int kN = decltype(n)::value;
     if (inPlace) {
-      launch(dda::common::ddaAllToAllFabricLL<T, 4, true>);
+      launch(dda::common::ddaAllToAllFabricLL<T, kN, true>);
     } else {
-      launch(dda::common::ddaAllToAllFabricLL<T, 4>);
+      launch(dda::common::ddaAllToAllFabricLL<T, kN>);
     }
-    break;
-  case 8:
-    if (inPlace) {
-      launch(dda::common::ddaAllToAllFabricLL<T, 8, true>);
-    } else {
-      launch(dda::common::ddaAllToAllFabricLL<T, 8>);
-    }
-    break;
-  default:
-    if (inPlace) {
-      launch(dda::common::ddaAllToAllFabricLL<T, 0, true>);
-    } else {
-      launch(dda::common::ddaAllToAllFabricLL<T, 0>);
-    }
-    break;
-  }
+  });
 
   CUDACHECK(cudaGetLastError());
 
