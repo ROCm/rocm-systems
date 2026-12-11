@@ -101,10 +101,11 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/sdwa_disassembly.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
@@ -112,19 +113,18 @@
 
 #include "legacy_gpu_memory_fixture.h"
 
+#include "float_format_reference.h"
 #include "simdojo/sim/simulation.h"
 #include "util/bit.h"
-#include "util/data_types.h"
 #include "util/except.h"
 #include "util/host_target.h"
-#include "util/simd.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
-#include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -135,6 +135,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -143,15 +144,6 @@ namespace {
 constexpr uint32_t kRdnaFormat32 = 20u << 12; // V# word3 FORMAT = BUF_FMT_32_UINT
 
 using namespace rocjitsu;
-
-struct ForceScalarGuard {
-  explicit ForceScalarGuard(bool force_scalar) : old_force_scalar(util::force_scalar()) {
-    util::set_force_scalar_for_testing(force_scalar);
-  }
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(old_force_scalar); }
-
-  bool old_force_scalar;
-};
 
 // ---------------------------------------------------------------------------
 // Concept and trait verification (compile-time)
@@ -173,51 +165,53 @@ static_assert(!HasAccVgpr<rdna4::Isa>);
 static_assert(HasMonolithicWaitcnt<cdna3::Isa>);
 static_assert(!HasMonolithicWaitcnt<cdna5::Isa>);
 static_assert(!HasMonolithicWaitcnt<rdna4::Isa>);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_CDNA3).supports_wgp_mode);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).supports_wgp_mode);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_CDNA5).supports_wgp_mode);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA1).mode_has_gpr_idx_en);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA2).mode_has_gpr_idx_en);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA3).mode_has_gpr_idx_en);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA4).mode_has_gpr_idx_en);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_RDNA1).mode_has_gpr_idx_en);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_RDNA2).mode_has_gpr_idx_en);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_RDNA3).mode_has_gpr_idx_en);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_RDNA3_5).mode_has_gpr_idx_en);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_RDNA4).mode_has_gpr_idx_en);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_CDNA5).mode_has_gpr_idx_en);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_CDNA3).uses_ttmp_workgroup_ids);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).uses_ttmp_workgroup_ids);
-static_assert(!isa_properties(ROCJITSU_CODE_ARCH_RDNA4).uses_cluster_ttmp_workgroup_ids);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA5).uses_ttmp_workgroup_ids);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA5).uses_cluster_ttmp_workgroup_ids);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA3).wave_state_layout ==
+static_assert(!isa_properties(rocjitsu::IsaFamily::Cdna3).supports_wgp_mode);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).supports_wgp_mode);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Cdna5).supports_wgp_mode);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna1).mode_has_gpr_idx_en);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna2).mode_has_gpr_idx_en);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna3).mode_has_gpr_idx_en);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna4).mode_has_gpr_idx_en);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Rdna1).mode_has_gpr_idx_en);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Rdna2).mode_has_gpr_idx_en);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Rdna3).mode_has_gpr_idx_en);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Rdna3_5).mode_has_gpr_idx_en);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Rdna4).mode_has_gpr_idx_en);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Cdna5).mode_has_gpr_idx_en);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Cdna3).uses_ttmp_workgroup_ids);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).uses_ttmp_workgroup_ids);
+static_assert(!isa_properties(rocjitsu::IsaFamily::Rdna4).uses_cluster_ttmp_workgroup_ids);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna5).uses_ttmp_workgroup_ids);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna5).uses_cluster_ttmp_workgroup_ids);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna3).wave_state_layout ==
               WaveStateLayout::Legacy);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).wave_state_layout == WaveStateLayout::Gfx12);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA5).wave_state_layout ==
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).wave_state_layout ==
+              WaveStateLayout::Gfx12);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna5).wave_state_layout ==
               WaveStateLayout::Gfx12_5);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA3).compute_tmpring_wavesize_granule == 1024);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA3).compute_tmpring_wavesize_granule == 256);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA3).compute_tmpring_wavesize_bits == 15);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).compute_tmpring_wavesize_granule == 256);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).compute_tmpring_wavesize_bits == 18);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA5).compute_tmpring_wavesize_granule == 256);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA5).compute_tmpring_wavesize_bits == 18);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA2).descriptor_vgpr_count_granule_wave32 == 0);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA2).descriptor_vgpr_count_granule_wave64 == 8);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA3).descriptor_vgpr_count_granule_wave32 == 0);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA3).descriptor_vgpr_count_granule_wave64 == 8);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).descriptor_vgpr_count_granule_wave32 == 8);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).descriptor_vgpr_count_granule_wave64 == 4);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA5).descriptor_vgpr_count_granule_wave32 == 16);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA5).descriptor_vgpr_count_granule_wave64 == 0);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna3).compute_tmpring_wavesize_granule == 1024);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna3).compute_tmpring_wavesize_granule == 256);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna3).compute_tmpring_wavesize_bits == 15);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).compute_tmpring_wavesize_granule == 256);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).compute_tmpring_wavesize_bits == 18);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna5).compute_tmpring_wavesize_granule == 256);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna5).compute_tmpring_wavesize_bits == 18);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna2).descriptor_vgpr_count_granule_wave32 == 0);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna2).descriptor_vgpr_count_granule_wave64 == 8);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna3).descriptor_vgpr_count_granule_wave32 == 0);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna3).descriptor_vgpr_count_granule_wave64 == 8);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).descriptor_vgpr_count_granule_wave32 == 8);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).descriptor_vgpr_count_granule_wave64 == 4);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna5).descriptor_vgpr_count_granule_wave32 ==
+              16);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna5).descriptor_vgpr_count_granule_wave64 == 0);
 
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA4).vmcnt_capacity == 63);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_CDNA4).lgkmcnt_capacity == 15);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA3_5).vmcnt_capacity == 63);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA3_5).lgkmcnt_capacity == 63);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).vmcnt_capacity == 0);
-static_assert(isa_properties(ROCJITSU_CODE_ARCH_RDNA4).lgkmcnt_capacity == 0);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna4).vmcnt_capacity == 63);
+static_assert(isa_properties(rocjitsu::IsaFamily::Cdna4).lgkmcnt_capacity == 15);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna3_5).vmcnt_capacity == 63);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna3_5).lgkmcnt_capacity == 63);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).vmcnt_capacity == 0);
+static_assert(isa_properties(rocjitsu::IsaFamily::Rdna4).lgkmcnt_capacity == 0);
 
 // RDNA3/3.5 retain monolithic S_WAITCNT (GFX11 layout).
 static_assert(HasMonolithicWaitcnt<rdna3::Isa>);
@@ -236,26 +230,26 @@ static_assert(cdna5::Isa::MAX_ACC_VGPRS_PER_WF == 0);
 
 TEST(IsaPropertiesTest, DescriptorVgprGranuleSupportsEveryAmdgpuWavefrontMode) {
   struct ExpectedGranule {
-    rj_code_arch_t arch;
+    rocjitsu::IsaFamily arch;
     uint32_t wavefront_size;
     uint32_t granule;
   };
   constexpr std::array cases = {
-      ExpectedGranule{ROCJITSU_CODE_ARCH_CDNA1, 64, 4},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_CDNA2, 64, 8},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_CDNA3, 64, 8},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_CDNA4, 64, 8},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA1, 32, 8},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA1, 64, 4},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA2, 32, 8},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA2, 64, 4},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA3, 32, 8},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA3, 64, 4},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA3_5, 32, 8},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA3_5, 64, 4},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA4, 32, 8},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_RDNA4, 64, 4},
-      ExpectedGranule{ROCJITSU_CODE_ARCH_CDNA5, 32, 16},
+      ExpectedGranule{rocjitsu::IsaFamily::Cdna1, 64, 4},
+      ExpectedGranule{rocjitsu::IsaFamily::Cdna2, 64, 8},
+      ExpectedGranule{rocjitsu::IsaFamily::Cdna3, 64, 8},
+      ExpectedGranule{rocjitsu::IsaFamily::Cdna4, 64, 8},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna1, 32, 8},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna1, 64, 4},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna2, 32, 8},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna2, 64, 4},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna3, 32, 8},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna3, 64, 4},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna3_5, 32, 8},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna3_5, 64, 4},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna4, 32, 8},
+      ExpectedGranule{rocjitsu::IsaFamily::Rdna4, 64, 4},
+      ExpectedGranule{rocjitsu::IsaFamily::Cdna5, 32, 16},
   };
 
   for (const auto &[arch, wavefront_size, granule] : cases) {
@@ -267,13 +261,13 @@ TEST(IsaPropertiesTest, DescriptorVgprGranuleSupportsEveryAmdgpuWavefrontMode) {
 
 TEST(IsaPropertiesTest, DescriptorVgprGranuleRejectsUnsupportedInputs) {
   EXPECT_FALSE(
-      descriptor_vgpr_count_granule_for_wavefront(ROCJITSU_CODE_ARCH_RV32I, 32).has_value());
+      descriptor_vgpr_count_granule_for_wavefront(rocjitsu::IsaFamily::Rv32i, 32).has_value());
   EXPECT_FALSE(
-      descriptor_vgpr_count_granule_for_wavefront(ROCJITSU_CODE_ARCH_RV64I, 64).has_value());
+      descriptor_vgpr_count_granule_for_wavefront(rocjitsu::IsaFamily::Rv64i, 64).has_value());
   EXPECT_FALSE(
-      descriptor_vgpr_count_granule_for_wavefront(ROCJITSU_CODE_ARCH_CDNA2, 32).has_value());
+      descriptor_vgpr_count_granule_for_wavefront(rocjitsu::IsaFamily::Cdna2, 32).has_value());
   EXPECT_FALSE(
-      descriptor_vgpr_count_granule_for_wavefront(ROCJITSU_CODE_ARCH_CDNA5, 64).has_value());
+      descriptor_vgpr_count_granule_for_wavefront(rocjitsu::IsaFamily::Cdna5, 64).has_value());
 }
 
 class Rdna3MemoryTestCu
@@ -284,18 +278,19 @@ public:
   Rdna3MemoryTestCu(std::string name, const amdgpu::ComputeUnitCore::Config &config,
                     amdgpu::GpuMemory *memory, amdgpu::L2Cache *l2)
       : Base(std::move(name), config, memory, l2) {
-    if (l2)
+    if (l2) {
       l2->set_backing_memory(memory);
+    }
     set_memory(memory);
     set_l2(l2);
   }
 
   void execute_and_route(Instruction *inst, amdgpu::Wavefront &wf) {
+    std::unique_ptr<Instruction> owner(inst);
     EXPECT_TRUE(execute_instruction(inst, wf).succeeded());
-    if (inst->is_memory_op())
-      route_memory_inst(std::unique_ptr<Instruction>(inst), wf);
-    else
-      delete inst;
+    if (inst->is_memory_op()) {
+      route_memory_inst(owner, wf);
+    }
   }
 };
 
@@ -304,7 +299,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
   amdgpu::L2Cache l2("rdna3_waitcnt_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Rdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 32;
@@ -316,8 +311,9 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
   auto dispatch = [&]() -> amdgpu::Wavefront * {
     // Recycle the single scratch slot: terminate a resident wave (freeing it) so
     // the next dispatch has a free slot, mirroring s_endpgm on real hardware.
-    if (cu->wf(0) && !cu->wf(0)->is_halted())
+    if (cu->wf(0) && !cu->wf(0)->is_halted()) {
       cu->wf(0)->halt();
+    }
     auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
     EXPECT_NE(wf, nullptr);
     return wf;
@@ -330,7 +326,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBC000000u, 0x00000000u};
     rdna3::SWaitcntVscntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().vscnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -342,7 +338,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBC800000u, 0x00000000u};
     rdna3::SWaitcntVmcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().vmcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -354,7 +350,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBD000000u, 0x00000000u};
     rdna3::SWaitcntExpcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().expcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -366,7 +362,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBD800000u, 0x00000000u};
     rdna3::SWaitcntLgkmcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().lgkmcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -556,9 +552,11 @@ TEST(TransposeLoadTest, WmmaTrB8Wave32MatchesMatrixLayout) {
   state.num_elems = 2;
   state.transpose = static_cast<uint8_t>(amdgpu::TransposeKind::WMMA_TR_B8);
   state.response_data.resize(32 * 8);
-  for (uint32_t source_lane = 0; source_lane < 32; ++source_lane)
-    for (uint32_t byte = 0; byte < 8; ++byte)
+  for (uint32_t source_lane = 0; source_lane < 32; ++source_lane) {
+    for (uint32_t byte = 0; byte < 8; ++byte) {
       state.response_data[source_lane * 8 + byte] = static_cast<uint8_t>(source_lane * 8 + byte);
+    }
+  }
 
   amdgpu::transpose_response(state);
 
@@ -582,9 +580,11 @@ TEST(TransposeLoadTest, WmmaTrB8Wave64UsesFirst32AddressesAndOneVgpr) {
   state.lane_mask = ~0ULL;
   state.transpose = static_cast<uint8_t>(amdgpu::TransposeKind::WMMA_TR_B8);
   state.response_data.assign(64 * 8, 0xEE);
-  for (uint32_t source_lane = 0; source_lane < 32; ++source_lane)
-    for (uint32_t byte = 0; byte < 8; ++byte)
+  for (uint32_t source_lane = 0; source_lane < 32; ++source_lane) {
+    for (uint32_t byte = 0; byte < 8; ++byte) {
       state.response_data[source_lane * 8 + byte] = static_cast<uint8_t>(source_lane * 8 + byte);
+    }
+  }
 
   EXPECT_EQ(amdgpu::transpose_request_lane_mask(state, state.wf_size), 0xFFFF'FFFFULL);
   amdgpu::transpose_response(state);
@@ -609,9 +609,11 @@ TEST(TransposeLoadTest, Cdna4B64TrB8MatchesMfmaLaneLayout) {
   state.lane_mask = ~0ULL;
   state.transpose = static_cast<uint8_t>(amdgpu::TransposeKind::B64_TR_B8);
   state.response_data.resize(64 * 8);
-  for (uint32_t source_lane = 0; source_lane < 64; ++source_lane)
-    for (uint32_t byte = 0; byte < 8; ++byte)
+  for (uint32_t source_lane = 0; source_lane < 64; ++source_lane) {
+    for (uint32_t byte = 0; byte < 8; ++byte) {
       state.response_data[source_lane * 8 + byte] = static_cast<uint8_t>(source_lane * 8 + byte);
+    }
+  }
 
   const auto input = state.response_data;
   amdgpu::transpose_response(state);
@@ -620,9 +622,10 @@ TEST(TransposeLoadTest, Cdna4B64TrB8MatchesMfmaLaneLayout) {
   for (uint32_t dest_lane = 0; dest_lane < 64; ++dest_lane) {
     const uint32_t source_byte = dest_lane & 7u;
     const uint32_t source_base = (dest_lane & ~0xfu) | ((dest_lane >> 3) & 1u);
-    for (uint32_t dest_byte = 0; dest_byte < 8; ++dest_byte)
+    for (uint32_t dest_byte = 0; dest_byte < 8; ++dest_byte) {
       EXPECT_EQ(state.response_data[dest_lane * 8 + dest_byte],
                 input[(source_base + 2 * dest_byte) * 8 + source_byte]);
+    }
   }
 }
 
@@ -695,9 +698,10 @@ TEST(TransposeLoadTest, Cdna5DsTrB8MatchesMatrixLayout) {
     const uint32_t row =
         8u * (source_lane >> 4) + (source_lane & 3u) + 4u * ((source_lane >> 3) & 1u);
     const uint32_t col_base = 8u * ((source_lane >> 2) & 1u);
-    for (uint32_t byte = 0; byte < 8; ++byte)
+    for (uint32_t byte = 0; byte < 8; ++byte) {
       state.response_data[source_lane * 8 + byte] =
           static_cast<uint8_t>(row * 16 + col_base + byte);
+    }
   }
 
   amdgpu::transpose_response(state);
@@ -706,9 +710,10 @@ TEST(TransposeLoadTest, Cdna5DsTrB8MatchesMatrixLayout) {
   for (uint32_t dest_lane = 0; dest_lane < 32; ++dest_lane) {
     const uint32_t row_base = 8u * (dest_lane >> 4);
     const uint32_t col = dest_lane & 15u;
-    for (uint32_t byte = 0; byte < 8; ++byte)
+    for (uint32_t byte = 0; byte < 8; ++byte) {
       EXPECT_EQ(state.response_data[dest_lane * 8 + byte],
                 static_cast<uint8_t>((row_base + byte) * 16 + col));
+    }
   }
 }
 
@@ -769,13 +774,13 @@ TEST(MfmaExecTest, Gfx12Wave64SwmmacK32LocUsesSparseHardwareLayout) {
   EXPECT_EQ(fp8_idx_g2s0.local_compressed_k, 0u);
 }
 
-TEST(MfmaExecTest, Cdna3CvtFp8Bf8UsesSameFnuzDecodeAsMfma) {
+TEST(MfmaExecTest, Cdna3CvtFp8Bf8UsesFnuzEncoding) {
   ScopedIsaExecutionBackend execution_backend_scope{&cdna3::execution_backend()};
   amdgpu::GpuMemory mem("cdna3_cvt_fnuz_mem");
   amdgpu::L2Cache l2("cdna3_cvt_fnuz_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Cdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 104;
   cfg.vgprs_per_wf = 32;
@@ -811,14 +816,13 @@ TEST(MfmaExecTest, Cdna3CvtFp8Bf8UsesSameFnuzDecodeAsMfma) {
   cvt_bf8.execute_impl(*wf);
 
   for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-    amdgpu::InputLoc loc{/*vgpr_offset=*/0, lane, /*sub_element=*/0};
-    float mfma_fp8 = amdgpu::extract_fp8_fnuz(*cu, vbase + kSrc, loc);
+    // FNUZ encodes +1 and -1 as 0x40 and 0xc0 in both formats.
+    const float expected = (lane & 1u) ? -1.0f : 1.0f;
     float cvt_fp8_value = std::bit_cast<float>(cu->read_vgpr(vbase + kDstFp8, lane));
-    EXPECT_EQ(cvt_fp8_value, mfma_fp8) << "fp8 lane=" << lane;
+    EXPECT_EQ(cvt_fp8_value, expected) << "fp8 lane=" << lane;
 
-    float mfma_bf8 = amdgpu::extract_bf8_fnuz(*cu, vbase + kSrc, loc);
     float cvt_bf8_value = std::bit_cast<float>(cu->read_vgpr(vbase + kDstBf8, lane));
-    EXPECT_EQ(cvt_bf8_value, mfma_bf8) << "bf8 lane=" << lane;
+    EXPECT_EQ(cvt_bf8_value, expected) << "bf8 lane=" << lane;
   }
 }
 
@@ -831,16 +835,18 @@ void write_packed_byte(amdgpu::ComputeUnitCore &cu, uint32_t reg, uint32_t lane,
 
 void fill_vgprs(amdgpu::ComputeUnitCore &cu, uint32_t base, uint32_t regs, uint32_t lanes,
                 uint32_t value) {
-  for (uint32_t reg = 0; reg < regs; ++reg)
-    for (uint32_t lane = 0; lane < lanes; ++lane)
+  for (uint32_t reg = 0; reg < regs; ++reg) {
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
       cu.write_vgpr(base + reg, lane, value);
+    }
+  }
 }
 
 TEST(MfmaExecTest, SwmmacI32K64U4VaryingSelectorsMatchSparseReference) {
   amdgpu::GpuMemory gpu_mem("rdna4_swmmac_u4_exec_mem");
   amdgpu::L2Cache l2("rdna4_swmmac_u4_exec_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
   cfg.vgprs_per_wf = 256;
@@ -865,7 +871,7 @@ TEST(MfmaExecTest, SwmmacI32K64U4VaryingSelectorsMatchSparseReference) {
     cu->write_vgpr(reg, loc.lane, old | (value << shift));
   };
 
-  for (uint32_t row = 0; row < 16; ++row)
+  for (uint32_t row = 0; row < 16; ++row) {
     for (uint32_t group = 0; group < 16; ++group) {
       const auto pair = pairs[(row + group + 73u) % pairs.size()];
       // K=64 selectors follow the same interleaved lane halves as sparse A.
@@ -873,12 +879,16 @@ TEST(MfmaExecTest, SwmmacI32K64U4VaryingSelectorsMatchSparseReference) {
       const uint32_t shift = 4u * (4u * (group / 8u) + group % 4u);
       const uint32_t old = cu->read_vgpr(index_base, lane);
       cu->write_vgpr(index_base, lane, old | ((pair[0] | (pair[1] << 2u)) << shift));
-      for (uint32_t slot = 0; slot < 2; ++slot)
+      for (uint32_t slot = 0; slot < 2; ++slot) {
         write_nibble(a_base, amdgpu::swmmac_a_input_loc<16, 64>(32, row, 2u * group + slot, 4), 1u);
+      }
     }
-  for (uint32_t k = 0; k < 64; ++k)
-    for (uint32_t col = 0; col < 16; ++col)
+  }
+  for (uint32_t k = 0; k < 64; ++k) {
+    for (uint32_t col = 0; col < 16; ++col) {
       write_nibble(b_base, amdgpu::swmmac_b_input_loc<16, 64>(32, col, k, 4), (k % 15u) + 1u);
+    }
+  }
 
   ASSERT_NO_FATAL_FAILURE(
       mma_test::execute(*cu, *wf,
@@ -887,7 +897,7 @@ TEST(MfmaExecTest, SwmmacI32K64U4VaryingSelectorsMatchSparseReference) {
                                             .src0 = uint16_t(256 + a_base - vb),
                                             .src1 = uint16_t(256 + b_base - vb),
                                             .src2 = uint16_t(256 + index_base - vb)})));
-  for (uint32_t row = 0; row < 16; ++row)
+  for (uint32_t row = 0; row < 16; ++row) {
     for (uint32_t col = 0; col < 16; ++col) {
       uint32_t expected = 0;
       for (uint32_t group = 0; group < 16; ++group) {
@@ -898,6 +908,7 @@ TEST(MfmaExecTest, SwmmacI32K64U4VaryingSelectorsMatchSparseReference) {
       const auto out = amdgpu::wmma_output_loc_32<16, 16>(row, col);
       EXPECT_EQ(cu->read_vgpr(d_base + out.reg, out.lane), expected) << row << "," << col;
     }
+  }
 }
 
 TEST(MfmaExecTest, SwmmacF32K32Fp8MatchesSparseReference) {
@@ -905,7 +916,7 @@ TEST(MfmaExecTest, SwmmacF32K32Fp8MatchesSparseReference) {
   amdgpu::L2Cache l2("rdna4_swmmac_fp8_exec_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
   cfg.vgprs_per_wf = 256;
@@ -1283,63 +1294,6 @@ TEST(MfmaExecTest, ResolveAccAccVgpr) {
       /*vb=*/100, /*dst=*/200, /*src2_ev=*/770, const_acc, [&]() -> uint32_t { return 99u; });
   EXPECT_EQ(const_acc, amdgpu::ACC_FROM_VGPR);
   EXPECT_EQ(result, 100u + amdgpu::ACC_VGPR_OFFSET + 2u);
-}
-
-TEST(MfmaExecTest, ScalarF32ReadsEachMatrixOperandOnce) {
-  constexpr uint32_t wf_size = 64;
-  constexpr uint32_t M = 16, N = 16, K = 4, B = 2;
-  constexpr uint32_t sgprs_per_wf = 106, vgprs_per_wf = 256;
-  constexpr uint32_t source_a = 0, source_b = 16, accumulator = 32, destination = 48;
-  constexpr uint32_t source_a_regs = (M * K * B + wf_size - 1) / wf_size;
-  constexpr uint32_t source_b_regs = (N * K * B + wf_size - 1) / wf_size;
-  constexpr uint32_t destination_regs = (M * N * B + wf_size - 1) / wf_size;
-
-  amdgpu::GpuMemory gpu_mem("mfma_scalar_snapshot_mem");
-  amdgpu::L2Cache l2("mfma_scalar_snapshot_l2");
-  amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA4;
-  config.num_wf_slots = 1;
-  config.sgprs_per_wf = sgprs_per_wf;
-  config.vgprs_per_wf = vgprs_per_wf;
-  config.lds_size_kb = 64;
-  auto cu = amdgpu::ComputeUnitCore::create("mfma_scalar_snapshot_cu", config, &gpu_mem, &l2);
-  ASSERT_NE(cu, nullptr);
-  auto *wf = cu->dispatch_wf(0, 0, sgprs_per_wf, vgprs_per_wf);
-  ASSERT_NE(wf, nullptr);
-  ASSERT_EQ(wf->wf_size(), wf_size);
-  const uint32_t vb = wf->vgpr_alloc().base;
-
-  for (uint32_t reg = 0; reg < source_a_regs; ++reg)
-    for (uint32_t lane = 0; lane < wf_size; ++lane)
-      cu->write_vgpr(vb + source_a + reg, lane, std::bit_cast<uint32_t>(1.0f));
-  for (uint32_t reg = 0; reg < source_b_regs; ++reg)
-    for (uint32_t lane = 0; lane < wf_size; ++lane)
-      cu->write_vgpr(vb + source_b + reg, lane, std::bit_cast<uint32_t>(2.0f));
-  for (uint32_t reg = 0; reg < destination_regs; ++reg)
-    for (uint32_t lane = 0; lane < wf_size; ++lane)
-      cu->write_vgpr(vb + accumulator + reg, lane, std::bit_cast<uint32_t>(3.0f));
-
-  size_t source_a_reads = 0;
-  size_t source_b_reads = 0;
-  auto extract_a = [&](auto &source_cu, uint32_t base, const amdgpu::InputLoc &loc) {
-    ++source_a_reads;
-    return amdgpu::extract_f32(source_cu, base, loc);
-  };
-  auto extract_b = [&](auto &source_cu, uint32_t base, const amdgpu::InputLoc &loc) {
-    ++source_b_reads;
-    return amdgpu::extract_f32(source_cu, base, loc);
-  };
-
-  ForceScalarGuard force_scalar(/*force_scalar=*/true);
-  amdgpu::exec_f32<M, N, K, B>(*cu, /*in_bits=*/32, vb + destination, vb + source_a, vb + source_b,
-                               vb + accumulator, extract_a, extract_b, amdgpu::ACC_FROM_VGPR,
-                               /*cbsz=*/1, /*abid=*/0, /*blgp=*/1);
-
-  EXPECT_EQ(source_a_reads, static_cast<size_t>(M) * K * B);
-  EXPECT_EQ(source_b_reads, static_cast<size_t>(N) * K * B);
-  for (uint32_t reg = 0; reg < destination_regs; ++reg)
-    for (uint32_t lane = 0; lane < wf_size; ++lane)
-      EXPECT_FLOAT_EQ(std::bit_cast<float>(cu->read_vgpr(vb + destination + reg, lane)), 11.0f);
 }
 
 // ---------------------------------------------------------------------------
@@ -1778,8 +1732,9 @@ TEST(L1ScalarCacheTest, WriteThroughStoresAndCleanEvictionReachBacking) {
   EXPECT_EQ(mem.read32(addrs[4]), values[4]);
 
   l1.writeback_all();
-  for (uint32_t i = 0; i < addrs.size(); ++i)
+  for (uint32_t i = 0; i < addrs.size(); ++i) {
     EXPECT_EQ(mem.read32(addrs[i]), values[i]) << "line " << i;
+  }
 }
 
 TEST(L1ScalarCacheTest, CacheableStoresWriteThroughBeforeWriteback) {
@@ -1837,13 +1792,15 @@ TEST(L1ScalarCacheTest, UnalignedStoreCrossingLineWritesThroughExactBytes) {
   std::memcpy(expected.data(), &kValue, sizeof(kValue));
   const size_t backing_offset = kAddr - kPageBase;
   EXPECT_EQ(backing[backing_offset - 1], 0xA5);
-  for (size_t i = 0; i < expected.size(); ++i)
+  for (size_t i = 0; i < expected.size(); ++i) {
     EXPECT_EQ(backing[backing_offset + i], expected[i]) << "byte " << i;
+  }
   EXPECT_EQ(backing[backing_offset + expected.size()], 0xA5);
 
   l1.writeback_all(kVmid);
-  for (size_t i = 0; i < expected.size(); ++i)
+  for (size_t i = 0; i < expected.size(); ++i) {
     EXPECT_EQ(backing[backing_offset + i], expected[i]) << "byte after writeback " << i;
+  }
   mem.unregister_process(kVmid);
 }
 
@@ -2284,16 +2241,18 @@ TEST(GpuMemoryTest, BlockAccessRechecksTranslationAfterSparseFallbackPage) {
   util::DistributedSharedMutex page_table_mutex;
   page_table[1] = {second_page.data(), amdgpu::Mtype::RW};
   mem.register_process(kVmid, &page_table, &page_table_mutex);
-  for (size_t i = 0; i < 8; ++i)
+  for (size_t i = 0; i < 8; ++i) {
     mem.write8(kAddr + i, kReadData[i], kVmid);
+  }
 
   std::array<uint8_t, kReadData.size()> result{};
   mem.read_block(kAddr, std::span<uint8_t>(result), kVmid);
   EXPECT_EQ(result, kReadData);
 
   mem.write_block(kAddr, std::span<const uint8_t>(kWriteData), kVmid);
-  for (size_t i = 0; i < 8; ++i)
+  for (size_t i = 0; i < 8; ++i) {
     EXPECT_EQ(mem.read8(kAddr + i, kVmid), kWriteData[i]);
+  }
   EXPECT_TRUE(std::ranges::equal(std::span(kWriteData).subspan(8),
                                  std::span(second_page).first(kWriteData.size() - 8)));
 }
@@ -2318,8 +2277,9 @@ TEST(GpuMemoryTest, CopyBlockTransfersPageableClientMemoryAcrossPageBoundaries) 
 
   std::vector<uint8_t> host_source(kSize + 19);
   auto source = std::span<uint8_t>(host_source).subspan(7, kSize);
-  for (size_t i = 0; i < source.size(); ++i)
+  for (size_t i = 0; i < source.size(); ++i) {
     source[i] = static_cast<uint8_t>((i * 37 + 11) & 0xff);
+  }
 
   ASSERT_EQ(
       mem.copy_block(kGpuAddr, reinterpret_cast<uint64_t>(source.data()), source.size(), kVmid),
@@ -2503,8 +2463,9 @@ TEST(L1VectorCacheTest, PartialElementMasksDropSkippedStores) {
   constexpr uint64_t kAddr = 0x78c0;
   constexpr std::array<uint32_t, 4> kInitial = {0xA0u, 0xA1u, 0xA2u, 0xA3u};
   constexpr std::array<uint32_t, 4> kStored = {0xB0u, 0xB1u, 0xB2u, 0xB3u};
-  for (uint32_t elem = 0; elem < 4; ++elem)
+  for (uint32_t elem = 0; elem < 4; ++elem) {
     mem.write32(kAddr + elem * sizeof(uint32_t), kInitial[elem]);
+  }
 
   uint64_t addrs[64] = {};
   addrs[0] = kAddr;
@@ -2756,7 +2717,7 @@ TEST(L1VectorCacheTest, NonTemporalWriteInvalidatesResidentLine) {
 // CU factory tests — verify all 9 ISAs can be instantiated
 // ---------------------------------------------------------------------------
 
-class CuFactoryTest : public ::testing::TestWithParam<rj_code_arch_t> {};
+class CuFactoryTest : public ::testing::TestWithParam<rocjitsu::IsaFamily> {};
 
 TEST_P(CuFactoryTest, CreatesSuccessfully) {
   auto arch = GetParam();
@@ -2901,6 +2862,46 @@ TEST_P(CuFactoryTest, WorkgroupAdmissionTracksResidentSlotsAcrossFailureAndReuse
   EXPECT_TRUE(cu->can_accept_workgroup(4, 60 * 1024));
 }
 
+TEST_P(CuFactoryTest, WorkgroupWaveReservationReportsTheClaimedSlotsInOrder) {
+  amdgpu::GpuMemory memory("reservation_memory");
+  amdgpu::L2Cache l2("reservation_l2");
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = GetParam();
+  config.num_wf_slots = 4;
+  config.sgprs_per_wf = 106;
+  config.vgprs_per_wf = 32;
+  config.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("reservation_cu", config, &memory, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto *resident = cu->dispatch_wf_at(1, 0, 0, 106, 32);
+  ASSERT_NE(resident, nullptr);
+  resident->set_debug_halted(true);
+  std::vector<uint32_t> observed;
+  cu->set_wave_reservation_handler([&](const auto &wf) { observed.push_back(wf.wf_id()); });
+
+  // The scratch prefix excludes slot 3. Only release the successfully
+  // reserved prefix after this incomplete placement.
+  cu->set_scratch_slots_per_cu(3);
+  std::array<amdgpu::Wavefront *, 3> waves{};
+  ASSERT_EQ(cu->dispatch_wfs(waves, 1, 0, 106, 32, 0, 3), 2u);
+  ASSERT_EQ(observed, (std::vector<uint32_t>{0, 2}));
+  EXPECT_EQ(waves[2], nullptr);
+  cu->free_wavefront_resources(*waves[0]);
+  cu->free_wavefront_resources(*waves[1]);
+  EXPECT_TRUE(cu->has_active_wfs());
+  EXPECT_FALSE(cu->has_runnable_wfs());
+
+  observed.clear();
+  ASSERT_EQ(cu->dispatch_wfs(waves, 2, 0, 106, 32, 0, UINT32_MAX), 3u);
+  ASSERT_EQ(observed, (std::vector<uint32_t>{0, 2, 3}));
+  for (size_t i = 0; i < waves.size(); ++i) {
+    EXPECT_EQ(waves[i]->wf_id(), observed[i]);
+    cu->free_wavefront_resources(*waves[i]);
+  }
+  cu->free_wavefront_resources(*resident);
+  EXPECT_FALSE(cu->has_active_wfs());
+}
+
 TEST_P(CuFactoryTest, WorkgroupAdmissionRetainsScratchPrefixAndScoreboardBounds) {
   amdgpu::GpuMemory memory("scratch_admission_memory");
   amdgpu::L2Cache l2("scratch_admission_l2");
@@ -2922,6 +2923,18 @@ TEST_P(CuFactoryTest, WorkgroupAdmissionRetainsScratchPrefixAndScoreboardBounds)
   EXPECT_TRUE(cu->can_accept_workgroup(3));
   EXPECT_FALSE(cu->can_accept_workgroup(1, 0, 1));
   first->halt();
+  // Keep a paused resident above the scratch prefix while the lower slot
+  // retires and is reused. The resident count alone cannot locate this hole.
+  auto *upper = cu->dispatch_wf_at(1, 1, 0, 106, 32, 0);
+  ASSERT_NE(upper, nullptr);
+  upper->set_debug_halted(true);
+  ASSERT_EQ(cu->dispatch_wf(2, 0, 106, 32, 0, 1), first);
+  EXPECT_EQ(cu->dispatch_wf(3, 0, 106, 32, 0, 1), nullptr);
+  first->halt();
+  ASSERT_EQ(cu->dispatch_wf(4, 0, 106, 32, 0, 1), first);
+  first->halt();
+  upper->halt();
+
   // Even UINT32_MAX is an exclusive physical scoreboard bound.
   cu->set_shader_engine_location(0, UINT32_MAX - 1);
   EXPECT_TRUE(cu->can_accept_workgroup(1));
@@ -2953,16 +2966,16 @@ TEST_P(CuFactoryTest, LdsContentsSurviveWorkgroupAllocationReuse) {
   // The physical allocation unit can be larger than the encoded LDS size unit.
   uint32_t second_base = 512;
   switch (GetParam()) {
-  case ROCJITSU_CODE_ARCH_RDNA2:
-  case ROCJITSU_CODE_ARCH_RDNA3:
-  case ROCJITSU_CODE_ARCH_RDNA3_5:
-  case ROCJITSU_CODE_ARCH_RDNA4:
+  case rocjitsu::IsaFamily::Rdna2:
+  case rocjitsu::IsaFamily::Rdna3:
+  case rocjitsu::IsaFamily::Rdna3_5:
+  case rocjitsu::IsaFamily::Rdna4:
     second_base = 1024;
     break;
-  case ROCJITSU_CODE_ARCH_CDNA4:
+  case rocjitsu::IsaFamily::Cdna4:
     second_base = 1280;
     break;
-  case ROCJITSU_CODE_ARCH_CDNA5:
+  case rocjitsu::IsaFamily::Cdna5:
     second_base = 2048;
     break;
   default:
@@ -2981,8 +2994,8 @@ TEST_P(CuFactoryTest, LdsContentsSurviveWorkgroupAllocationReuse) {
 }
 
 TEST(CuFactoryTest, CdnaAccVgprsDoNotAliasNextWaveSlot) {
-  for (rj_code_arch_t arch :
-       {ROCJITSU_CODE_ARCH_CDNA2, ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     SCOPED_TRACE(::testing::Message() << "arch=" << static_cast<int>(arch));
     amdgpu::GpuMemory mem("test_mem");
     amdgpu::L2Cache l2("test_l2");
@@ -3019,8 +3032,8 @@ TEST(CuFactoryTest, CdnaAccVgprsDoNotAliasNextWaveSlot) {
 }
 
 TEST(CuFactoryTest, CdnaAccVgprsAreClearedOnRedispatch) {
-  for (rj_code_arch_t arch :
-       {ROCJITSU_CODE_ARCH_CDNA2, ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     SCOPED_TRACE(::testing::Message() << "arch=" << static_cast<int>(arch));
     amdgpu::GpuMemory mem("test_mem");
     amdgpu::L2Cache l2("test_l2");
@@ -3056,11 +3069,12 @@ TEST(CuFactoryTest, CdnaAccVgprsAreClearedOnRedispatch) {
 }
 
 INSTANTIATE_TEST_SUITE_P(AllIsas, CuFactoryTest,
-                         ::testing::Values(ROCJITSU_CODE_ARCH_CDNA1, ROCJITSU_CODE_ARCH_CDNA2,
-                                           ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4,
-                                           ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_RDNA1,
-                                           ROCJITSU_CODE_ARCH_RDNA2, ROCJITSU_CODE_ARCH_RDNA3,
-                                           ROCJITSU_CODE_ARCH_RDNA3_5, ROCJITSU_CODE_ARCH_RDNA4));
+                         ::testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                           rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4,
+                                           rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna1,
+                                           rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+                                           rocjitsu::IsaFamily::Rdna3_5,
+                                           rocjitsu::IsaFamily::Rdna4));
 
 // ---------------------------------------------------------------------------
 // DPP permutation tests
@@ -3215,8 +3229,9 @@ TEST(DppPermuteTest, RowShareAndXmask) {
 TEST(DppPermuteTest, OutOfBoundsClassificationMatchesLaneMapping) {
   using namespace amdgpu::dpp;
   for (uint32_t control = 0; control <= ROW_XMASK_MAX; ++control) {
-    if (!dpp_ctrl_is_valid(control, true, true, true))
+    if (!dpp_ctrl_is_valid(control, true, true, true)) {
       continue;
+    }
     bool any_oob = false;
     for (int lane = 0; lane < 64; ++lane) {
       bool oob = false;
@@ -3283,24 +3298,137 @@ TEST(DppPermuteTest, True16SourceByteMaskFollowsOpSel) {
             ExecutionPlugin::kHighHalfByteMask);
 }
 
-TEST(DppPermuteTest, FullWavePlansTrackControlWidthAndBoundAcrossReuse) {
+TEST(DppPermuteTest, SharedFullWavePlansMatchComputedPlansForEveryControl) {
   using namespace amdgpu::dpp;
-  for (uint32_t width : {32u, 64u, 32u}) {
+  for (uint32_t width : {32u, 64u}) {
     const uint64_t full = util::mask<uint64_t>(width);
-    // These distinct permutations occupy the same slot in the full-wave plan cache.
-    for (uint32_t ctrl : std::array<uint32_t, 3>{ROW_SHR1, ROW_XMASK_BASE + 6, ROW_SHR1}) {
-      for (bool bound : {false, true, false}) {
-        for (uint64_t exec : {full, full & uint64_t{0x5555555555555555}, full}) {
-          for (bool fi : {false, true}) {
-            const auto expected = compute_dpp_plan(width, ctrl, 15, 15, bound, fi, exec, true);
-            const auto plan = make_dpp_plan(width, ctrl, 15, 15, bound, fi, exec, true);
-            EXPECT_EQ(plan.source_lanes, expected.source_lanes);
-            EXPECT_EQ(plan.physical_read_dest_mask, expected.physical_read_dest_mask);
-            EXPECT_EQ(plan.zero_source_mask, expected.zero_source_mask);
-            EXPECT_EQ(plan.source_write_mask, expected.source_write_mask);
-            EXPECT_EQ(plan.row_bank_mask, expected.row_bank_mask);
+    for (uint32_t ctrl = 0; ctrl < 512; ++ctrl) {
+      for (bool bound : {false, true}) {
+        // Row and bank masks filter destinations only; they must not select another plan.
+        for (auto [rows, banks] : {std::pair{15u, 15u}, std::pair{10u, 15u}, std::pair{5u, 9u}}) {
+          // Full and partial waves; some masks also have bits beyond a wave32's lanes.
+          for (uint64_t exec :
+               {full, ~uint64_t{0}, full & uint64_t{0x5555555555555555},
+                uint64_t{0x5ac2a5c33ca55aeb}, uint64_t{0x8000000100008001}, uint64_t{0}}) {
+            for (bool fi : {false, true}) {
+              // Compare instructions suppress, rather than zero, an inactive source's write.
+              for (bool inactive_uses_bound : {false, true}) {
+                SCOPED_TRACE(testing::Message()
+                             << "width=" << width << " ctrl=" << ctrl << " bound=" << bound
+                             << " rows=" << rows << " banks=" << banks << " exec=" << exec
+                             << " fi=" << fi << " inactive_uses_bound=" << inactive_uses_bound);
+                const auto expected = compute_dpp_plan(width, ctrl, rows, banks, bound, fi, exec,
+                                                       inactive_uses_bound);
+                const auto plan =
+                    make_dpp_plan(width, ctrl, rows, banks, bound, fi, exec, inactive_uses_bound);
+                EXPECT_EQ(plan.source_lanes, expected.source_lanes);
+                EXPECT_EQ(plan.physical_read_dest_mask, expected.physical_read_dest_mask);
+                EXPECT_EQ(plan.physical_source_mask, expected.physical_source_mask);
+                EXPECT_EQ(plan.zero_source_mask, expected.zero_source_mask);
+                EXPECT_EQ(plan.source_write_mask, expected.source_write_mask);
+                EXPECT_EQ(plan.row_bank_mask, expected.row_bank_mask);
+                // Only a full wave may take the row-copy shortcut.
+                const bool row_copy =
+                    (exec & full) == full && bound && ctrl >= ROW_SHR1 && ctrl <= ROW_SHR_MAX;
+                EXPECT_EQ(plan.full_row_shift_right, row_copy ? ctrl - ROW_SHR1 + 1 : 0u);
+              }
+            }
           }
         }
+      }
+    }
+  }
+}
+
+TEST(DppPermuteTest, SharedFullWavePlansFillOnFirstUseFromConcurrentThreads) {
+  using namespace amdgpu::dpp;
+  // Each thread meets some keys empty, some being filled and some ready.
+  std::atomic<uint32_t> mismatches{0};
+  std::vector<std::thread> threads;
+  for (uint32_t thread = 0; thread < 8; ++thread) {
+    threads.emplace_back([thread, &mismatches] {
+      for (uint32_t pass = 0; pass < 2; ++pass) {
+        for (uint32_t step = 0; step < 512; ++step) {
+          const uint32_t ctrl = thread % 2 ? step : 511 - step;
+          for (uint32_t width : {32u, 64u}) {
+            for (bool bound : {false, true}) {
+              const auto expected = compute_dpp_plan(width, ctrl, 15, 15, bound, 0, ~0ULL, false);
+              const auto plan = make_dpp_plan(width, ctrl, 15, 15, bound, 0, ~0ULL, false);
+              if (plan.source_lanes != expected.source_lanes ||
+                  plan.physical_read_dest_mask != expected.physical_read_dest_mask ||
+                  plan.physical_source_mask != expected.physical_source_mask ||
+                  plan.zero_source_mask != expected.zero_source_mask ||
+                  plan.source_write_mask != expected.source_write_mask ||
+                  plan.row_bank_mask != expected.row_bank_mask) {
+                ++mismatches;
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+  for (std::thread &thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(mismatches.load(), 0u);
+}
+
+TEST(DppPermuteTest, PhysicalSourceMaskMatchesSourcesOfRequestedDestinations) {
+  using namespace amdgpu::dpp;
+  const auto expect_sources = [](const DppPlan &plan, uint32_t width) {
+    // Full, partial and empty requests, including bits beyond a wave32's lanes.
+    for (uint64_t destinations :
+         {~uint64_t{0}, plan.physical_read_dest_mask, uint64_t{0x9d86b4f0ac375e61},
+          uint64_t{0xffff0000ffff0000}, uint64_t{0}}) {
+      uint64_t expected = 0;
+      for (uint32_t lane = 0; lane < width; ++lane) {
+        if (destinations & plan.physical_read_dest_mask & (uint64_t{1} << lane)) {
+          expected |= uint64_t{1} << plan.source_lanes[lane];
+        }
+      }
+      EXPECT_EQ(dpp_physical_source_mask(plan, destinations, width), expected)
+          << "destinations=" << destinations;
+    }
+  };
+  for (uint32_t width : {32u, 64u}) {
+    const uint64_t full = util::mask<uint64_t>(width);
+    for (uint32_t ctrl = 0; ctrl < 512; ++ctrl) {
+      for (bool bound : {false, true}) {
+        for (uint64_t exec : {full, full & uint64_t{0x5555555555555555}, uint64_t{0x8421}}) {
+          for (bool fi : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "width=" << width << " ctrl=" << ctrl << " bound="
+                                            << bound << " exec=" << exec << " fi=" << fi);
+            expect_sources(make_dpp_plan(width, ctrl, 15, 15, bound, fi, exec, false), width);
+          }
+        }
+      }
+    }
+    for (uint32_t lane_sel : {0u, 0x00fac688u, 0x00053977u, 0x00ffffffu}) {
+      for (uint64_t exec : {full, uint64_t{0x8421}}) {
+        for (bool fi : {false, true}) {
+          SCOPED_TRACE(testing::Message() << "dpp8 width=" << width << " lane_sel=" << lane_sel
+                                          << " exec=" << exec << " fi=" << fi);
+          expect_sources(make_dpp8_plan(width, lane_sel, fi, exec), width);
+        }
+      }
+    }
+  }
+}
+
+TEST(DppPermuteTest, RowBankMaskMatchesPerLaneMasking) {
+  using namespace amdgpu::dpp;
+  for (uint32_t width : {16u, 32u, 64u}) {
+    for (uint32_t rows = 0; rows < 16; ++rows) {
+      for (uint32_t banks = 0; banks < 16; ++banks) {
+        uint64_t expected = 0;
+        for (uint32_t lane = 0; lane < width; ++lane) {
+          if (!dpp_lane_masked(static_cast<int>(lane), rows, banks)) {
+            expected |= uint64_t{1} << lane;
+          }
+        }
+        EXPECT_EQ(dpp_row_bank_mask(width, rows, banks), expected)
+            << "width=" << width << " rows=" << rows << " banks=" << banks;
       }
     }
   }
@@ -3419,7 +3547,7 @@ TEST(DppPermuteTest, CompareResultZerosMaskedInactiveAndInvalidSourceLanes) {
 
 struct Cdna1DppTraits {
   static constexpr const char *name = "cdna1";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_CDNA1;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna1;
   static constexpr uint16_t vopc_opcode = cdna1::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return cdna1::execution_backend(); }
   using MachineInst = cdna1::MachineInst;
@@ -3432,7 +3560,7 @@ struct Cdna1DppTraits {
 
 struct Cdna2DppTraits {
   static constexpr const char *name = "cdna2";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_CDNA2;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna2;
   static constexpr uint16_t vopc_opcode = cdna2::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return cdna2::execution_backend(); }
   using MachineInst = cdna2::MachineInst;
@@ -3446,7 +3574,7 @@ struct Cdna2DppTraits {
 
 struct Cdna3DppTraits {
   static constexpr const char *name = "cdna3";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_CDNA3;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna3;
   static constexpr uint16_t vopc_opcode = cdna3::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return cdna3::execution_backend(); }
   using MachineInst = cdna3::MachineInst;
@@ -3460,7 +3588,7 @@ struct Cdna3DppTraits {
 
 struct Cdna4DppTraits {
   static constexpr const char *name = "cdna4";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_CDNA4;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
   static constexpr uint16_t vopc_opcode = cdna4::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return cdna4::execution_backend(); }
   static constexpr uint32_t wf_size = 64;
@@ -3480,10 +3608,10 @@ struct Cdna4DppTraits {
 
 struct Rdna1DppTraits {
   static constexpr const char *name = "rdna1";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_RDNA1;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna1;
   static constexpr uint16_t vopc_opcode = rdna1::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return rdna1::execution_backend(); }
-  static constexpr bool inactive_uses_bound_ctrl = false;
+  static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna1::MachineInst;
   using VopcMachineInst = rdna1::VopcMachineInst;
   using VopcVopSdwaSdstEncMachineInst = rdna1::VopcVopSdwaSdstEncMachineInst;
@@ -3499,10 +3627,10 @@ struct Rdna1DppTraits {
 
 struct Rdna2DppTraits {
   static constexpr const char *name = "rdna2";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_RDNA2;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna2;
   static constexpr uint16_t vopc_opcode = rdna2::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return rdna2::execution_backend(); }
-  static constexpr bool inactive_uses_bound_ctrl = false;
+  static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna2::MachineInst;
   using VopcMachineInst = rdna2::VopcMachineInst;
   using VopcVopSdwaSdstEncMachineInst = rdna2::VopcVopSdwaSdstEncMachineInst;
@@ -3518,7 +3646,7 @@ struct Rdna2DppTraits {
 
 struct Rdna4DppTraits {
   static constexpr const char *name = "rdna4";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_RDNA4;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
   static const IsaExecutionBackend &backend() { return rdna4::execution_backend(); }
   static constexpr uint32_t wf_size = 32;
   static constexpr bool inactive_uses_bound_ctrl = true;
@@ -3553,7 +3681,7 @@ struct Rdna4DppTraits {
 
 struct Rdna3DppTraits {
   static constexpr const char *name = "rdna3";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_RDNA3;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna3;
   static const IsaExecutionBackend &backend() { return rdna3::execution_backend(); }
   static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna3::MachineInst;
@@ -3583,7 +3711,7 @@ struct Rdna3DppTraits {
 
 struct Rdna3_5DppTraits {
   static constexpr const char *name = "rdna3_5";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_RDNA3_5;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna3_5;
   static const IsaExecutionBackend &backend() { return rdna3_5::execution_backend(); }
   static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna3_5::MachineInst;
@@ -3613,7 +3741,7 @@ struct Rdna3_5DppTraits {
 
 struct Gfx1250DppTraits {
   static constexpr const char *name = "gfx1250";
-  static constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_CDNA5;
+  static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5;
   static const IsaExecutionBackend &backend() { return cdna5::execution_backend(); }
   static constexpr uint32_t wf_size = 32;
   static constexpr bool inactive_uses_bound_ctrl = true;
@@ -3680,25 +3808,23 @@ template <typename Traits> void generated_dpp_instruction_reuse_reads_current_so
   raw.bank_mask = 0xF;
   raw.row_mask = 0xF;
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    typename Traits::VMovB32Vop1 inst(reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-    const Operand *architectural_src0 = inst.src_operand(0);
-    ASSERT_NE(architectural_src0, nullptr);
+  typename Traits::VMovB32Vop1 inst(reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+  const Operand *architectural_src0 = inst.src_operand(0);
+  ASSERT_NE(architectural_src0, nullptr);
 
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
-      cu->write_vgpr(vbase + kSrc, lane, 0x10000000u + lane);
-    inst.execute_impl(*wf);
-    EXPECT_EQ(inst.src_operand(0), architectural_src0);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0x10000001u);
-
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
-      cu->write_vgpr(vbase + kSrc, lane, 0x20000000u + lane);
-    inst.execute_impl(*wf);
-    EXPECT_EQ(inst.src_operand(0), architectural_src0);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0x20000001u);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc, lane, 0x10000000u + lane);
   }
+  inst.execute_impl(*wf);
+  EXPECT_EQ(inst.src_operand(0), architectural_src0);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0x10000001u);
+
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc, lane, 0x20000000u + lane);
+  }
+  inst.execute_impl(*wf);
+  EXPECT_EQ(inst.src_operand(0), architectural_src0);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0x20000001u);
 }
 
 template <typename Traits> void wave32_sdwa_explicit_compare_writes_only_destination_low() {
@@ -3740,24 +3866,20 @@ template <typename Traits> void wave32_sdwa_explicit_compare_writes_only_destina
   raw.src1_sel = amdgpu::sdwa::DWORD;
   typename Traits::VCmpEqU32Vopc inst(reinterpret_cast<const typename Traits::MachineInst *>(&raw));
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    wf->set_exec(0xFFFFFFFFULL);
-    wf->set_vcc_raw(kOldVcc);
-    cu->write_sgpr(sb + kSdst, 0);
-    cu->write_sgpr(sb + kSdst + 1, kAdjacentSentinel);
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vb + kSource0, lane, lane + 1);
-      cu->write_vgpr(vb + kSource1, lane, lane + 1);
-    }
-
-    inst.execute_impl(*wf);
-
-    EXPECT_EQ(cu->read_sgpr(sb + kSdst), 0xFFFFFFFFu);
-    EXPECT_EQ(cu->read_sgpr(sb + kSdst + 1), kAdjacentSentinel);
-    EXPECT_EQ(wf->vcc(), kOldVcc);
+  wf->set_exec(0xFFFFFFFFULL);
+  wf->set_vcc_raw(kOldVcc);
+  cu->write_sgpr(sb + kSdst, 0);
+  cu->write_sgpr(sb + kSdst + 1, kAdjacentSentinel);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vb + kSource0, lane, lane + 1);
+    cu->write_vgpr(vb + kSource1, lane, lane + 1);
   }
+
+  inst.execute_impl(*wf);
+
+  EXPECT_EQ(cu->read_sgpr(sb + kSdst), 0xFFFFFFFFu);
+  EXPECT_EQ(cu->read_sgpr(sb + kSdst + 1), kAdjacentSentinel);
+  EXPECT_EQ(wf->vcc(), kOldVcc);
 }
 
 template <typename Traits> void cdna_generated_vop1_uses_shared_row_broadcast() {
@@ -3785,38 +3907,35 @@ template <typename Traits> void cdna_generated_vop1_uses_shared_row_broadcast() 
   constexpr uint32_t kSrc = 4;
   constexpr uint32_t kDst = 8;
   const uint32_t vbase = wf->vgpr_alloc().base;
-  for (bool force_scalar : {false, true}) {
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    for (bool alias : {false, true}) {
-      const uint32_t dst = alias ? kSrc : kDst;
-      SCOPED_TRACE(testing::Message() << "alias=" << alias);
-      for (uint32_t dpp_ctrl : {amdgpu::dpp::ROW_BCAST15, amdgpu::dpp::ROW_BCAST31}) {
-        SCOPED_TRACE(testing::Message() << "dpp_ctrl=" << dpp_ctrl);
-        for (uint32_t bound_ctrl : {0u, 1u}) {
-          SCOPED_TRACE(testing::Message() << "bound_ctrl=" << bound_ctrl);
-          // Seed the source last so it also wins when the destination aliases it.
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            cu->write_vgpr(vbase + dst, lane, 0xDEAD0000u + lane);
-            cu->write_vgpr(vbase + kSrc, lane, 0x1000u + lane);
-          }
-          typename Traits::Vop1VopDppMachineInst raw{};
-          raw.src0 = amdgpu::SRC_DPP;
-          raw.vsrc0 = kSrc;
-          raw.vdst = dst;
-          raw.dpp_ctrl = dpp_ctrl;
-          raw.bound_ctrl = bound_ctrl;
-          raw.bank_mask = 0xF;
-          raw.row_mask = 0xF;
-          typename Traits::VMovB32Vop1 inst(
-              reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-          inst.execute_impl(*wf);
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            const uint32_t source = dpp_ctrl == amdgpu::dpp::ROW_BCAST15
-                                        ? (lane < 16 ? lane : (lane & ~15u) - 1)
-                                        : (lane < 32 ? lane : 31);
-            EXPECT_EQ(cu->read_vgpr(vbase + dst, lane), 0x1000u + source) << lane;
-          }
+
+  for (bool alias : {false, true}) {
+    const uint32_t dst = alias ? kSrc : kDst;
+    SCOPED_TRACE(testing::Message() << "alias=" << alias);
+    for (uint32_t dpp_ctrl : {amdgpu::dpp::ROW_BCAST15, amdgpu::dpp::ROW_BCAST31}) {
+      SCOPED_TRACE(testing::Message() << "dpp_ctrl=" << dpp_ctrl);
+      for (uint32_t bound_ctrl : {0u, 1u}) {
+        SCOPED_TRACE(testing::Message() << "bound_ctrl=" << bound_ctrl);
+        // Seed the source last so it also wins when the destination aliases it.
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          cu->write_vgpr(vbase + dst, lane, 0xDEAD0000u + lane);
+          cu->write_vgpr(vbase + kSrc, lane, 0x1000u + lane);
+        }
+        typename Traits::Vop1VopDppMachineInst raw{};
+        raw.src0 = amdgpu::SRC_DPP;
+        raw.vsrc0 = kSrc;
+        raw.vdst = dst;
+        raw.dpp_ctrl = dpp_ctrl;
+        raw.bound_ctrl = bound_ctrl;
+        raw.bank_mask = 0xF;
+        raw.row_mask = 0xF;
+        typename Traits::VMovB32Vop1 inst(
+            reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+        inst.execute_impl(*wf);
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          const uint32_t source = dpp_ctrl == amdgpu::dpp::ROW_BCAST15
+                                      ? (lane < 16 ? lane : (lane & ~15u) - 1)
+                                      : (lane < 32 ? lane : 31);
+          EXPECT_EQ(cu->read_vgpr(vbase + dst, lane), 0x1000u + source) << lane;
         }
       }
     }
@@ -3986,7 +4105,7 @@ void rdna4_generated_vop1_64_preserves_inactive_destination() {
   amdgpu::L2Cache l2("rdna4_vop1_f64_exec_mask_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
   cfg.vgprs_per_wf = 32;
@@ -4078,23 +4197,19 @@ template <typename Traits> void generated_vop1_dpp64_input_permutes_both_words()
   raw.row_mask = 0xF;
 
   typename Traits::VMovB64Vop1 inst(reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    wf->set_exec(Traits::wf_size == 64 ? ~0ULL : 0xFFFFFFFFULL);
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kDst, lane, 0xDEADBEEFu);
-      cu->write_vgpr(vbase + kDst + 1, lane, 0xBAD0C0DEu);
-    }
+  wf->set_exec(Traits::wf_size == 64 ? ~0ULL : 0xFFFFFFFFULL);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kDst, lane, 0xDEADBEEFu);
+    cu->write_vgpr(vbase + kDst + 1, lane, 0xBAD0C0DEu);
+  }
 
-    inst.execute_impl(*wf);
+  inst.execute_impl(*wf);
 
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      uint32_t source_lane = (lane & ~15u) + 3u;
-      uint64_t actual = static_cast<uint64_t>(cu->read_vgpr(vbase + kDst, lane)) |
-                        (static_cast<uint64_t>(cu->read_vgpr(vbase + kDst + 1, lane)) << 32);
-      EXPECT_EQ(actual, source_values[source_lane]) << "lane " << lane;
-    }
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    uint32_t source_lane = (lane & ~15u) + 3u;
+    uint64_t actual = static_cast<uint64_t>(cu->read_vgpr(vbase + kDst, lane)) |
+                      (static_cast<uint64_t>(cu->read_vgpr(vbase + kDst + 1, lane)) << 32);
+    EXPECT_EQ(actual, source_values[source_lane]) << "lane " << lane;
   }
 }
 
@@ -4204,7 +4319,7 @@ void rdna4_wave64_generated_vop1_dpp16_fetch_inactive_uses_upper_exec_bit() {
   amdgpu::L2Cache l2("rdna4_wave64_dpp16_fi_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = rdna4::Isa::MAX_SGPRS_PER_WF;
   cfg.vgprs_per_wf = 32;
@@ -4254,7 +4369,7 @@ void rdna4_wave64_generated_vop1_dpp8_fetch_inactive_uses_upper_exec_bit() {
   amdgpu::L2Cache l2("rdna4_wave64_dpp8_fi_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = rdna4::Isa::MAX_SGPRS_PER_WF;
   cfg.vgprs_per_wf = 32;
@@ -4342,7 +4457,7 @@ void rdna4_wave64_generated_dpp_compares_mask_upper_results() {
   amdgpu::L2Cache l2("rdna4_wave64_dpp_compare_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = rdna4::Isa::MAX_SGPRS_PER_WF;
   cfg.vgprs_per_wf = 32;
@@ -4431,7 +4546,7 @@ void rdna4_generated_vop2_dpp_inactive_source_preserves_destination() {
   amdgpu::GpuMemory mem("rdna4_vop2_dpp_inactive_mem");
   amdgpu::L2Cache l2("rdna4_vop2_dpp_inactive_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = rdna4::Isa::MAX_SGPRS_PER_WF;
   cfg.vgprs_per_wf = 32;
@@ -4468,7 +4583,6 @@ void rdna4_generated_vop2_dpp_inactive_source_preserves_destination() {
 
 template <typename Traits> void generated_vop2_dpp_carry_masks() {
   SCOPED_TRACE(Traits::name);
-  constexpr bool clears_masked_carry = Traits::arch != ROCJITSU_CODE_ARCH_CDNA4;
   ScopedIsaExecutionBackend execution_backend_scope{&Traits::backend()};
   amdgpu::GpuMemory mem(std::string(Traits::name) + "_vop2_dpp_carry_mem");
   amdgpu::L2Cache l2(std::string(Traits::name) + "_vop2_dpp_carry_l2");
@@ -4498,8 +4612,9 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
     raw.vsrc1 = kSrc1;
     raw.vdst = kDst;
     raw.dpp_ctrl = amdgpu::dpp::ROW_SHR1;
-    if constexpr (Traits::dpp_carry_has_fi)
+    if constexpr (Traits::dpp_carry_has_fi) {
       raw.fi = 1;
+    }
     raw.bound_ctrl = 0;
     raw.bank_mask = 0xF;
     raw.row_mask = 0xF;
@@ -4523,90 +4638,103 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
   const uint64_t full_exec = wf->wf_size() == 64 ? ~0ULL : 0xFFFFFFFFULL;
   const uint64_t vcc_hi_sentinel = wf->wf_size() == 32 ? 0xA5A5A5A500000000ULL : 0;
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
+  fill_vgprs(0, 0);
+
+  // ROW_SHR1 has no source for lane 0. BOUND_CTRL=0 preserves its VGPR and
+  // clears the corresponding carry bit.
+  wf->set_exec(full_exec);
+  wf->set_vcc_raw(vcc_hi_sentinel | 1);
+  auto bc0_raw = make_raw();
+  execute(bc0_raw);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
+  EXPECT_EQ(wf->vcc(), vcc_hi_sentinel);
+
+  // BOUND_CTRL=1 supplies zero instead, so the lane executes normally and
+  // consumes its incoming carry bit.
+  wf->set_exec(full_exec);
+  wf->set_vcc_raw(vcc_hi_sentinel | 1);
+  cu->write_vgpr(vbase + kDst, 0, kSentinel);
+  auto bc1_raw = make_raw();
+  bc1_raw.bound_ctrl = 1;
+  execute(bc1_raw);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), Traits::dpp_carry_has_carry_in ? 1u : 0u);
+  EXPECT_EQ(wf->vcc(), vcc_hi_sentinel);
+
+  // Disable the first bank within every row.
+  fill_vgprs(0xFFFFFFFFu, 1);
+  wf->set_exec(full_exec);
+  wf->set_vcc_raw(0);
+  auto row_bank_raw = make_raw();
+  row_bank_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
+  row_bank_raw.bank_mask = 0xE;
+  execute(row_bank_raw);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
+  EXPECT_EQ(wf->vcc(), full_exec & 0xFFF0FFF0FFF0FFF0ULL);
+
+  // Disable a whole row independently of the bank mask.
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kDst, lane, kSentinel);
+  }
+  wf->set_exec(full_exec);
+  wf->set_vcc_raw(0);
+  auto row_mask_raw = make_raw();
+  row_mask_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
+  row_mask_raw.row_mask = 0xD;
+  execute(row_mask_raw);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), kSentinel);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, wf->wf_size() == 64 ? 32 : 0), 0u);
+  EXPECT_EQ(wf->vcc(), full_exec & ~0xFFFF0000ULL);
+
+  // On modern DPP16, FI=0 makes lane 1's ROW_SHR1 source invalid when lane
+  // 0 is inactive. Both lanes' carry bits clear.
+  if constexpr (Traits::dpp_carry_has_fi) {
+    fill_vgprs(0, 0);
+    wf->set_exec(full_exec & ~1ULL);
+    wf->set_vcc_raw(3);
+    auto inactive_source_raw = make_raw();
+    inactive_source_raw.fi = 0;
+    execute(inactive_source_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), kSentinel);
+    EXPECT_EQ(wf->vcc(), 0u);
+  } else {
+    // CDNA4 is Wave64-only. Verify OOB and inactive-source BOUND_CTRL rules
+    // plus active-source reads in upper rows.
+    constexpr uint32_t kUpperRowFirstLane = 48;
+    fill_vgprs(0, 0);
+    wf->set_exec(1ULL << kUpperRowFirstLane);
+    wf->set_vcc(1ULL << kUpperRowFirstLane);
+    auto upper_invalid_raw = make_raw();
+    execute(upper_invalid_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
+    EXPECT_EQ(wf->vcc(), 0u);
 
     fill_vgprs(0, 0);
+    cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
+    cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
+    wf->set_exec(1ULL << (kUpperRowFirstLane + 1));
+    wf->set_vcc(1ULL << (kUpperRowFirstLane + 1));
+    auto upper_inactive_bc0_raw = make_raw();
+    execute(upper_inactive_bc0_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), kSentinel);
+    EXPECT_EQ(wf->vcc(), 0u);
 
-    // ROW_SHR1 has no source for lane 0. BOUND_CTRL=0 preserves its VGPR.
-    // On GFX11 and later the corresponding carry bit clears.
-    wf->set_exec(full_exec);
-    wf->set_vcc_raw(vcc_hi_sentinel | 1);
-    auto bc0_raw = make_raw();
-    execute(bc0_raw);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
-    EXPECT_EQ(wf->vcc(), vcc_hi_sentinel | (clears_masked_carry ? 0u : 1u));
+    auto upper_inactive_bc1_raw = make_raw();
+    upper_inactive_bc1_raw.bound_ctrl = 1;
+    execute(upper_inactive_bc1_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 1u);
+    EXPECT_EQ(wf->vcc(), 0u);
 
-    // BOUND_CTRL=1 supplies zero instead, so the lane executes normally and
-    // consumes its incoming carry bit.
-    wf->set_exec(full_exec);
-    wf->set_vcc_raw(vcc_hi_sentinel | 1);
-    cu->write_vgpr(vbase + kDst, 0, kSentinel);
-    auto bc1_raw = make_raw();
-    bc1_raw.bound_ctrl = 1;
-    execute(bc1_raw);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), Traits::dpp_carry_has_carry_in ? 1u : 0u);
-    EXPECT_EQ(wf->vcc(), vcc_hi_sentinel);
-
-    // Disable the first bank within every row.
-    fill_vgprs(0xFFFFFFFFu, 1);
-    wf->set_exec(full_exec);
-    wf->set_vcc_raw(0);
-    auto row_bank_raw = make_raw();
-    row_bank_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-    row_bank_raw.bank_mask = 0xE;
-    execute(row_bank_raw);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
-    EXPECT_EQ(wf->vcc(), clears_masked_carry ? 0xFFF0FFF0u : full_exec);
-
-    // Disable a whole row independently of the bank mask.
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
-      cu->write_vgpr(vbase + kDst, lane, kSentinel);
-    wf->set_exec(full_exec);
-    wf->set_vcc_raw(0);
-    auto row_mask_raw = make_raw();
-    row_mask_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-    row_mask_raw.row_mask = 0xD;
-    execute(row_mask_raw);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), kSentinel);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, wf->wf_size() == 64 ? 32 : 0), 0u);
-    EXPECT_EQ(wf->vcc(), clears_masked_carry ? 0x0000FFFFu : full_exec);
-
-    // On modern DPP16, FI=0 makes lane 1's ROW_SHR1 source invalid when lane
-    // 0 is inactive. Both lanes' carry bits clear.
-    if constexpr (Traits::dpp_carry_has_fi) {
-      fill_vgprs(0, 0);
-      wf->set_exec(full_exec & ~1ULL);
-      wf->set_vcc_raw(3);
-      auto inactive_source_raw = make_raw();
-      inactive_source_raw.fi = 0;
-      execute(inactive_source_raw);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), kSentinel);
-      EXPECT_EQ(wf->vcc(), 0u);
-    } else {
-      // CDNA4 is Wave64-only. Verify that source suppression and legacy
-      // inactive-source reads work in upper rows with sparse EXEC/VCC masks.
-      constexpr uint32_t kUpperRowFirstLane = 48;
-      fill_vgprs(0, 0);
-      wf->set_exec(1ULL << kUpperRowFirstLane);
-      wf->set_vcc(1ULL << kUpperRowFirstLane);
-      auto upper_invalid_raw = make_raw();
-      execute(upper_invalid_raw);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
-      EXPECT_EQ(wf->vcc(), 1ULL << kUpperRowFirstLane);
-
-      fill_vgprs(0, 0);
-      cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
-      cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
-      wf->set_exec(1ULL << (kUpperRowFirstLane + 1));
-      wf->set_vcc(0);
-      auto upper_valid_raw = make_raw();
-      execute(upper_valid_raw);
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 0u);
-      EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
-    }
+    fill_vgprs(0, 0);
+    cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
+    cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
+    wf->set_exec((1ULL << kUpperRowFirstLane) | (1ULL << (kUpperRowFirstLane + 1)));
+    wf->set_vcc(0);
+    auto upper_valid_raw = make_raw();
+    execute(upper_valid_raw);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 0u);
+    EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
   }
 }
 
@@ -4685,8 +4813,9 @@ template <typename Traits> void wave32_generated_vopc_dpp_invalid_source_bc0_zer
   for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
     uint32_t src = 0x1000u + lane;
     uint32_t cmp = lane == 0 ? 0u : 0x1000u + lane - 1;
-    if (lane == 20)
+    if (lane == 20) {
       cmp = 0xDEAD0020u;
+    }
     cu->write_vgpr(vbase + kSrc0, lane, src);
     cu->write_vgpr(vbase + kSrc1, lane, cmp);
   }
@@ -4701,17 +4830,13 @@ template <typename Traits> void wave32_generated_vopc_dpp_invalid_source_bc0_zer
   raw.bank_mask = 0xF;
   raw.row_mask = 0xF;
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
-      wf->set_exec(0xFFFFFFFFULL);
-      wf->set_vcc_raw(old_vcc);
-      typename Traits::VCmpEqU32Vopc inst(
-          reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-      inst.execute_impl(*wf);
-      EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0xFFEEFFFEULL);
-    }
+  for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
+    wf->set_exec(0xFFFFFFFFULL);
+    wf->set_vcc_raw(old_vcc);
+    typename Traits::VCmpEqU32Vopc inst(
+        reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+    inst.execute_impl(*wf);
+    EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0xFFEEFFFEULL);
   }
 }
 
@@ -4761,38 +4886,34 @@ template <typename Traits> void wave32_generated_vopc_dpp_zeros_masked_compare_b
   raw.bank_mask = 0xD;
   raw.row_mask = 0x1;
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
-      wf->set_exec(kOldExec);
-      wf->set_vcc_raw(old_vcc);
-      typename Traits::VCmpEqU32Vopc inst(
-          reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-      inst.execute_impl(*wf);
+  for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
+    wf->set_exec(kOldExec);
+    wf->set_vcc_raw(old_vcc);
+    typename Traits::VCmpEqU32Vopc inst(
+        reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+    inst.execute_impl(*wf);
 
-      // Lane 1 compares true. Lane 0 has an OOB source, while lanes 3 and 10
-      // select inactive sources with FI=0; all three invalid-source result bits
-      // are forced to zero independently of their old VCC values. Row/bank-
-      // masked lanes and inactive destination lanes are also zero.
-      EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0x2u);
-    }
-
-    raw.bound_ctrl = 1;
-    for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
-      wf->set_exec(kOldExec);
-      wf->set_vcc_raw(old_vcc);
-      typename Traits::VCmpEqU32Vopc zero_fill(
-          reinterpret_cast<const typename Traits::MachineInst *>(&raw));
-      zero_fill.execute_impl(*wf);
-
-      // BOUND_CTRL=1 substitutes zero, so the deliberately-zero comparison
-      // operands make the same invalid-source lanes true rather than forcing
-      // their result bits to zero.
-      EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0x40Bu);
-    }
-    raw.bound_ctrl = 0;
+    // Lane 1 compares true. Lane 0 has an OOB source, while lanes 3 and 10
+    // select inactive sources with FI=0; all three invalid-source result bits
+    // are forced to zero independently of their old VCC values. Row/bank-
+    // masked lanes and inactive destination lanes are also zero.
+    EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0x2u);
   }
+
+  raw.bound_ctrl = 1;
+  for (uint64_t old_vcc : {0xA5A5A5A500000000ULL, 0x5A5A5A5AFFFFFFFFULL}) {
+    wf->set_exec(kOldExec);
+    wf->set_vcc_raw(old_vcc);
+    typename Traits::VCmpEqU32Vopc zero_fill(
+        reinterpret_cast<const typename Traits::MachineInst *>(&raw));
+    zero_fill.execute_impl(*wf);
+
+    // BOUND_CTRL=1 substitutes zero, so the deliberately-zero comparison
+    // operands make the same invalid-source lanes true rather than forcing
+    // their result bits to zero.
+    EXPECT_EQ(wf->vcc(), (old_vcc & 0xFFFFFFFF00000000ULL) | 0x40Bu);
+  }
+  raw.bound_ctrl = 0;
 }
 
 template <typename Traits> void wave32_generated_vop3_dpp_masks_actual_compare_destination() {
@@ -4842,38 +4963,33 @@ template <typename Traits> void wave32_generated_vop3_dpp_masks_actual_compare_d
     return raw;
   };
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-
-    for (uint32_t old_result : {0u, 0xFFFFFFFFu}) {
-      wf->set_exec(kOldExec);
-      cu->write_sgpr(sbase + kScalarDst, old_result);
-      auto cmp_raw = make_raw();
-      typename Traits::VCmpEqU32Vop3 cmp(
-          reinterpret_cast<const typename Traits::MachineInst *>(&cmp_raw));
-      cmp.execute_impl(*wf);
-      EXPECT_EQ(cu->read_sgpr(sbase + kScalarDst), 0x2u);
-      EXPECT_EQ(wf->exec(), kOldExec);
-    }
-
+  for (uint32_t old_result : {0u, 0xFFFFFFFFu}) {
     wf->set_exec(kOldExec);
-    cu->write_sgpr(sbase + kScalarDst, 0xFFFFFFFFu);
+    cu->write_sgpr(sbase + kScalarDst, old_result);
     auto cmp_raw = make_raw();
-    cmp_raw.bound_ctrl = 1;
-    typename Traits::VCmpEqU32Vop3 zero_fill_cmp(
+    typename Traits::VCmpEqU32Vop3 cmp(
         reinterpret_cast<const typename Traits::MachineInst *>(&cmp_raw));
-    zero_fill_cmp.execute_impl(*wf);
+    cmp.execute_impl(*wf);
     EXPECT_EQ(cu->read_sgpr(sbase + kScalarDst), 0x2u);
     EXPECT_EQ(wf->exec(), kOldExec);
-
-    wf->set_exec(kOldExec);
-    auto cmpx_raw = make_raw();
-    typename Traits::VCmpxEqU32Vop3 cmpx(
-        reinterpret_cast<const typename Traits::MachineInst *>(&cmpx_raw));
-    cmpx.execute_impl(*wf);
-    EXPECT_EQ(wf->exec(), 0x2u);
   }
+
+  wf->set_exec(kOldExec);
+  cu->write_sgpr(sbase + kScalarDst, 0xFFFFFFFFu);
+  auto cmp_raw = make_raw();
+  cmp_raw.bound_ctrl = 1;
+  typename Traits::VCmpEqU32Vop3 zero_fill_cmp(
+      reinterpret_cast<const typename Traits::MachineInst *>(&cmp_raw));
+  zero_fill_cmp.execute_impl(*wf);
+  EXPECT_EQ(cu->read_sgpr(sbase + kScalarDst), 0x2u);
+  EXPECT_EQ(wf->exec(), kOldExec);
+
+  wf->set_exec(kOldExec);
+  auto cmpx_raw = make_raw();
+  typename Traits::VCmpxEqU32Vop3 cmpx(
+      reinterpret_cast<const typename Traits::MachineInst *>(&cmpx_raw));
+  cmpx.execute_impl(*wf);
+  EXPECT_EQ(wf->exec(), 0x2u);
 }
 
 template <typename Traits> void wave32_generated_legal_vop3p_dpp_masks_vgpr_destination() {
@@ -4920,48 +5036,46 @@ template <typename Traits> void wave32_generated_legal_vop3p_dpp_masks_vgpr_dest
     return raw;
   };
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
-    wf->set_exec(0xFFFFFFFFULL);
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc0, lane, kPackedF16Two);
-      cu->write_vgpr(vbase + kSrc1, lane, kPackedF16Three);
-      cu->write_vgpr(vbase + kSrc2, lane, kPackedF16Four);
-      cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
-    }
-
-    auto preserve_raw = make_raw();
-    typename Traits::VFmaMixF32Vop3p preserve(
-        reinterpret_cast<const typename Traits::MachineInst *>(&preserve_raw));
-    preserve.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(99.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), std::bit_cast<uint32_t>(10.0f));
-
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
-      cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
-    auto zero_raw = make_raw();
-    zero_raw.bound_ctrl = 1;
-    typename Traits::VFmaMixF32Vop3p zero_fill(
-        reinterpret_cast<const typename Traits::MachineInst *>(&zero_raw));
-    zero_fill.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(4.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), std::bit_cast<uint32_t>(10.0f));
-
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
-      cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
-    auto masked_raw = make_raw();
-    masked_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-    masked_raw.bank_mask = 0xE;
-    typename Traits::VFmaMixF32Vop3p masked(
-        reinterpret_cast<const typename Traits::MachineInst *>(&masked_raw));
-    masked.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(99.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 3), std::bit_cast<uint32_t>(102.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), std::bit_cast<uint32_t>(10.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), std::bit_cast<uint32_t>(115.0f));
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 20), std::bit_cast<uint32_t>(10.0f));
+  wf->set_exec(0xFFFFFFFFULL);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc0, lane, kPackedF16Two);
+    cu->write_vgpr(vbase + kSrc1, lane, kPackedF16Three);
+    cu->write_vgpr(vbase + kSrc2, lane, kPackedF16Four);
+    cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
   }
+
+  auto preserve_raw = make_raw();
+  typename Traits::VFmaMixF32Vop3p preserve(
+      reinterpret_cast<const typename Traits::MachineInst *>(&preserve_raw));
+  preserve.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(99.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), std::bit_cast<uint32_t>(10.0f));
+
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
+  }
+  auto zero_raw = make_raw();
+  zero_raw.bound_ctrl = 1;
+  typename Traits::VFmaMixF32Vop3p zero_fill(
+      reinterpret_cast<const typename Traits::MachineInst *>(&zero_raw));
+  zero_fill.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(4.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), std::bit_cast<uint32_t>(10.0f));
+
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kDst, lane, std::bit_cast<uint32_t>(99.0f + lane));
+  }
+  auto masked_raw = make_raw();
+  masked_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
+  masked_raw.bank_mask = 0xE;
+  typename Traits::VFmaMixF32Vop3p masked(
+      reinterpret_cast<const typename Traits::MachineInst *>(&masked_raw));
+  masked.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), std::bit_cast<uint32_t>(99.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 3), std::bit_cast<uint32_t>(102.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), std::bit_cast<uint32_t>(10.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), std::bit_cast<uint32_t>(115.0f));
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 20), std::bit_cast<uint32_t>(10.0f));
 }
 
 template <typename Traits>
@@ -5021,106 +5135,102 @@ void wave32_generated_vop3_sdst_dpp_masks_vector_and_scalar_destinations() {
     }
   };
 
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarGuard force_scalar_guard(force_scalar);
+  initialize();
+  auto preserve_raw = make_raw();
+  typename Traits::VAddCoCiU32Vop3SdstEnc preserve(
+      reinterpret_cast<const typename Traits::MachineInst *>(&preserve_raw));
+  preserve.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xABCD0000u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 1u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 2), 0u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFEFFFCu);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut + 1), 0xA5A5A5A5u);
 
-    initialize();
-    auto preserve_raw = make_raw();
-    typename Traits::VAddCoCiU32Vop3SdstEnc preserve(
-        reinterpret_cast<const typename Traits::MachineInst *>(&preserve_raw));
-    preserve.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xABCD0000u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 1u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 2), 0u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFEFFFCu);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut + 1), 0xA5A5A5A5u);
+  initialize();
+  auto zero_raw = make_raw();
+  zero_raw.bound_ctrl = 1;
+  typename Traits::VAddCoCiU32Vop3SdstEnc zero_fill(
+      reinterpret_cast<const typename Traits::MachineInst *>(&zero_raw));
+  zero_fill.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 1u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFEFFFCu);
 
-    initialize();
-    auto zero_raw = make_raw();
-    zero_raw.bound_ctrl = 1;
-    typename Traits::VAddCoCiU32Vop3SdstEnc zero_fill(
-        reinterpret_cast<const typename Traits::MachineInst *>(&zero_raw));
-    zero_fill.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 1u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFEFFFCu);
-
-    initialize();
-    // Broadcast lane 0 within each row, then disable the first bank.
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
-      cu->write_vgpr(vbase + kSrc0, lane, lane % 16 == 0 ? 0xFFFFFFFFu : 0u);
-    cu->write_sgpr(sbase + kCarryOut, 0u);
-    auto masked_raw = make_raw();
-    masked_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-    masked_raw.bank_mask = 0xE;
-    typename Traits::VAddCoCiU32Vop3SdstEnc masked(
-        reinterpret_cast<const typename Traits::MachineInst *>(&masked_raw));
-    masked.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xABCD0000u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFF0FFF0u);
-
-    // SUB and SUBREV route the minuend through DPP, including zero-fill at
-    // the row boundary. Only the first row is enabled for vector and borrow results.
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc0, lane, 10 + 3 * lane);
-      cu->write_vgpr(vbase + kSrc1, lane, 200 + 11 * lane);
-    }
-    auto sub_raw = make_raw();
-    sub_raw.dpp_ctrl = amdgpu::dpp::ROW_SHL1;
-    sub_raw.row_mask = 1;
-    sub_raw.bound_ctrl = 1;
-    typename Traits::VSubCoU32Vop3SdstEnc sub(
-        reinterpret_cast<const typename Traits::MachineInst *>(&sub_raw));
-    sub.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 16u - 211u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 15), 0u - 365u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFFu);
-    typename Traits::VSubrevCoU32Vop3SdstEnc subrev(
-        reinterpret_cast<const typename Traits::MachineInst *>(&sub_raw));
-    subrev.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 222u - 13u);
-    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 15), 0u - 55u);
-    EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0x8000u);
-
-    // Use the LLVM encodings to cover both plain-integer DPP forms and the
-    // GFX12 scalar-only and inline sources through the public decoder.
-    auto decoder = Decoder::create(Traits::arch);
-    auto check = [&](std::initializer_list<uint32_t> words, uint32_t expected) {
-      auto inst = decoder->decode_window(std::span(words.begin(), words.size()));
-      ASSERT_TRUE(inst.succeeded());
-      ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
-      EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), expected) << inst.value()->mnemonic();
-    };
-    check({0x4e1810fa, 0xff090104}, 209);             // v_subrev_nc_u32_dpp
-    check({0xd527000c, 0x000210fa, 0xff090104}, 209); // v_subrev_nc_u32_e64_dpp
-    if constexpr (Traits::arch == ROCJITSU_CODE_ARCH_RDNA3_5 ||
-                  Traits::arch == ROCJITSU_CODE_ARCH_RDNA4 ||
-                  Traits::arch == ROCJITSU_CODE_ARCH_CDNA5) {
-      wf->debug_write_sgpr(8, 200);
-      check({0xd702140c, 0x02001104}, 187);                  // plain v_subrev_co_u32 reads s8
-      check({0xd702140c, 0x000010fa, 0xff090104}, 0u - 13u); // DPP16 with s8
-      EXPECT_EQ(wf->debug_read_sgpr(20), 0xffffffffu);
-      check({0xd527000c, 0x000102ea, 0x1f58d104}, 0u - 13u); // DPP8 with inline 1
-    }
-    for (unsigned lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vbase + kSrc0, lane, std::bit_cast<uint32_t>(float(10 + 3 * lane)));
-      cu->write_vgpr(vbase + kSrc1, lane, std::bit_cast<uint32_t>(float(200 + 11 * lane)));
-    }
-    // Floating reverse subtract routes src0 and computes 211 - 16 at lane 1.
-    check({0x0a1810fa, 0xff090104}, std::bit_cast<uint32_t>(195.0f));
-
-    // Only lane 1 executes. FI fetches the minuend from inactive lane 2.
-    // Using lane 1's own minuend instead would borrow and produce -2.
-    wf->set_exec(1u << 1);
-    wf->debug_write_sgpr(kCarryIn, 1u << 1);
-    cu->write_vgpr(vbase + kSrc0, 1, 13);
-    cu->write_vgpr(vbase + kSrc1, 1, 12);
-    cu->write_vgpr(vbase + kSrc1, 2, 222);
-    // v_subrev_co_ci_u32_e64_dpp v12, s20, v4, v8, s16 dpp8:[1,2,3,4,5,6,7,0] fi:1
-    check({0xd522140c, 0x004210ea, 0x1f58d104}, 208);
-    EXPECT_EQ(wf->debug_read_sgpr(kCarryOut), 0u);
+  initialize();
+  // Broadcast lane 0 within each row, then disable the first bank.
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc0, lane, lane % 16 == 0 ? 0xFFFFFFFFu : 0u);
   }
+  cu->write_sgpr(sbase + kCarryOut, 0u);
+  auto masked_raw = make_raw();
+  masked_raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
+  masked_raw.bank_mask = 0xE;
+  typename Traits::VAddCoCiU32Vop3SdstEnc masked(
+      reinterpret_cast<const typename Traits::MachineInst *>(&masked_raw));
+  masked.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xABCD0000u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFF0FFF0u);
+
+  // SUB and SUBREV route the minuend through DPP, including zero-fill at
+  // the row boundary. Only the first row is enabled for vector and borrow results.
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc0, lane, 10 + 3 * lane);
+    cu->write_vgpr(vbase + kSrc1, lane, 200 + 11 * lane);
+  }
+  auto sub_raw = make_raw();
+  sub_raw.dpp_ctrl = amdgpu::dpp::ROW_SHL1;
+  sub_raw.row_mask = 1;
+  sub_raw.bound_ctrl = 1;
+  typename Traits::VSubCoU32Vop3SdstEnc sub(
+      reinterpret_cast<const typename Traits::MachineInst *>(&sub_raw));
+  sub.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 16u - 211u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 15), 0u - 365u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0xFFFFu);
+  typename Traits::VSubrevCoU32Vop3SdstEnc subrev(
+      reinterpret_cast<const typename Traits::MachineInst *>(&sub_raw));
+  subrev.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 222u - 13u);
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 15), 0u - 55u);
+  EXPECT_EQ(cu->read_sgpr(sbase + kCarryOut), 0x8000u);
+
+  // Use the LLVM encodings to cover both plain-integer DPP forms and the
+  // GFX12 scalar-only and inline sources through the public decoder.
+  auto decoder = Decoder::create(Traits::arch);
+  auto check = [&](std::initializer_list<uint32_t> words, uint32_t expected) {
+    auto inst = decoder->decode_window(std::span(words.begin(), words.size()));
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), expected) << inst.value()->mnemonic();
+  };
+  check({0x4e1810fa, 0xff090104}, 209);             // v_subrev_nc_u32_dpp
+  check({0xd527000c, 0x000210fa, 0xff090104}, 209); // v_subrev_nc_u32_e64_dpp
+  if constexpr (Traits::arch == rocjitsu::IsaFamily::Rdna3_5 ||
+                Traits::arch == rocjitsu::IsaFamily::Rdna4 ||
+                Traits::arch == rocjitsu::IsaFamily::Cdna5) {
+    wf->debug_write_sgpr(8, 200);
+    check({0xd702140c, 0x02001104}, 187);                  // plain v_subrev_co_u32 reads s8
+    check({0xd702140c, 0x000010fa, 0xff090104}, 0u - 13u); // DPP16 with s8
+    EXPECT_EQ(wf->debug_read_sgpr(20), 0xffffffffu);
+    check({0xd527000c, 0x000102ea, 0x1f58d104}, 0u - 13u); // DPP8 with inline 1
+  }
+  for (unsigned lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vbase + kSrc0, lane, std::bit_cast<uint32_t>(float(10 + 3 * lane)));
+    cu->write_vgpr(vbase + kSrc1, lane, std::bit_cast<uint32_t>(float(200 + 11 * lane)));
+  }
+  // Floating reverse subtract routes src0 and computes 211 - 16 at lane 1.
+  check({0x0a1810fa, 0xff090104}, std::bit_cast<uint32_t>(195.0f));
+
+  // Only lane 1 executes. FI fetches the minuend from inactive lane 2.
+  // Using lane 1's own minuend instead would borrow and produce -2.
+  wf->set_exec(1u << 1);
+  wf->debug_write_sgpr(kCarryIn, 1u << 1);
+  cu->write_vgpr(vbase + kSrc0, 1, 13);
+  cu->write_vgpr(vbase + kSrc1, 1, 12);
+  cu->write_vgpr(vbase + kSrc1, 2, 222);
+  // v_subrev_co_ci_u32_e64_dpp v12, s20, v4, v8, s16 dpp8:[1,2,3,4,5,6,7,0] fi:1
+  check({0xd522140c, 0x004210ea, 0x1f58d104}, 208);
+  EXPECT_EQ(wf->debug_read_sgpr(kCarryOut), 0u);
 }
 
 template <typename Traits> void wave32_generated_bc1_compare_families_clear_stale_bits() {
@@ -5336,7 +5446,7 @@ void cdna4_vop1_sdwa_availability_is_instruction_specific() {
   raw.dst_unused = amdgpu::sdwa::UNUSED_PAD;
 
   raw.encoding = cdna4::encoding::kVop1 >> 2;
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
   raw.op = cdna4::kVMovB32Vop1;
   EXPECT_FALSE(decode_fails(*decoder, reinterpret_cast<const uint32_t *>(&raw)));
@@ -5358,7 +5468,7 @@ TEST(SdwaTest, Cdna4DisassemblesDestinationAndSourceAttributes) {
   raw.src0_sel = amdgpu::sdwa::BYTE_0;
 
   const auto words = std::bit_cast<std::array<uint32_t, 2>>(raw);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
   std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
   ASSERT_NE(inst, nullptr);
@@ -5382,7 +5492,7 @@ TEST(SdwaTest, Cdna4DisassemblesCompareDestinationAndSourceModifiers) {
   raw.src1_neg = 1;
 
   const auto words = std::bit_cast<std::array<uint32_t, 2>>(raw);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
   std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
   ASSERT_NE(inst, nullptr);
@@ -5404,7 +5514,7 @@ TEST(SdwaTest, Cdna4DisassemblesImplicitCompareDestination) {
   raw.src1_sel = amdgpu::sdwa::DWORD;
 
   const auto words = std::bit_cast<std::array<uint32_t, 2>>(raw);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
   std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
   ASSERT_NE(inst, nullptr);
@@ -5428,7 +5538,7 @@ TEST(SdwaTest, Cdna4DisassemblesBothVop2Sources) {
   raw.src1_neg = 1;
 
   const auto words = std::bit_cast<std::array<uint32_t, 2>>(raw);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
   std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
   ASSERT_NE(inst, nullptr);
@@ -5443,7 +5553,7 @@ TEST(SdwaTest, InvalidAttributeValuesAreExplicit) {
 }
 
 TEST(DecodeSizeTest, Cdna4UsesOpcodeOperandCapabilitiesForLiteralSelectors) {
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
 
   cdna4::SopcMachineInst set_gpr_idx{};
@@ -5514,14 +5624,14 @@ void cdna4_unsupported_sdwa_decode_halts_wave() {
   const auto encoded = std::bit_cast<std::array<uint32_t, 2>>(raw);
   const std::array<uint32_t, 4> words{encoded[0], encoded[1], 0, 0};
 
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
   EXPECT_TRUE(decode_fails(*decoder, words.data()));
 
   amdgpu::GpuMemory mem("cdna4_unsupported_sdwa_mem");
   amdgpu::L2Cache l2("cdna4_unsupported_sdwa_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Cdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
   cfg.vgprs_per_wf = 32;
@@ -5531,10 +5641,11 @@ void cdna4_unsupported_sdwa_decode_halts_wave() {
   ASSERT_NE(cu, nullptr);
   auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
   ASSERT_NE(wf, nullptr);
-  for (uint32_t index = 0; index < words.size(); ++index)
+  for (uint32_t index = 0; index < words.size(); ++index) {
     mem.write32(index * sizeof(uint32_t), words[index]);
+  }
 
-  EXPECT_NO_THROW(static_cast<void>(cu->step()));
+  static_cast<void>(cu->step());
   EXPECT_TRUE(wf->is_halted());
 }
 
@@ -5547,7 +5658,7 @@ template <typename Raw> void rdna4_vop3_dpp_marker_is_instruction_specific(uint3
   raw.src1 = 5;
   raw.vdst = 8;
 
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
   ASSERT_NE(decoder, nullptr);
   EXPECT_FALSE(decode_fails(*decoder, reinterpret_cast<const uint32_t *>(&raw)));
   raw.op = rdna4::kVAddF64Vop3;
@@ -5562,7 +5673,7 @@ template <typename Raw> void rdna4_vop3p_dpp_marker_is_unsupported(uint32_t mark
   raw.vsrc0 = 4;
   raw.src1 = 5;
   raw.vdst = 8;
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
   ASSERT_NE(decoder, nullptr);
   EXPECT_TRUE(decode_fails(*decoder, reinterpret_cast<const uint32_t *>(&raw)));
 }
@@ -5622,13 +5733,13 @@ TEST(DppPermuteTest, Rdna4GeneratedVop1Dpp64RejectsDpp) {
   raw.op = rdna4::kVCvtF64I32Vop1;
   raw.encoding = 63;
   raw.dpp_ctrl = amdgpu::dpp::ROW_SELECT_BASE;
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
   ASSERT_NE(decoder, nullptr);
   EXPECT_TRUE(decoder->decode(reinterpret_cast<const uint32_t *>(&raw)).failed());
 }
 
 TEST(DppPermuteTest, Rdna4GeneratedDppOwnershipFollowsLogicalSource) {
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
   ASSERT_NE(decoder, nullptr);
 
   rdna4::Vop1VopDpp16MachineInst vop1{};
@@ -5671,7 +5782,7 @@ TEST(DppPermuteTest, Rdna4GeneratedAllowsIndependentDppOpsel) {
     raw.opsel = opsel;
     return raw;
   };
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
   ASSERT_NE(decoder, nullptr);
   auto vop3_low = make_vop3(0x0);
   auto vop3_high = make_vop3(0xB); // dst/src0/src1 all select high halves.
@@ -5704,7 +5815,7 @@ TEST(DppPermuteTest, Rdna4GeneratedVop1F64PreservesInactiveDestination) {
 }
 
 TEST(DppPermuteTest, Cdna2BroadcastsDoublePrecisionOperationsWithinRows) {
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA2);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna2);
   ASSERT_NE(decoder, nullptr);
   // LLVM gfx90a encodings. CVT has a 32-bit source and 64-bit destination,
   // RCP is absent from the XML DPP alternates, and FMAC is a VOP2 operation.
@@ -5720,7 +5831,7 @@ TEST(DppPermuteTest, Cdna2BroadcastsDoublePrecisionOperationsWithinRows) {
   amdgpu::GpuMemory memory("gfx90a_dpp_fp64_memory");
   amdgpu::L2Cache cache("gfx90a_dpp_fp64_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA2;
+  config.arch = rocjitsu::IsaFamily::Cdna2;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
   config.vgprs_per_wf = 32;
@@ -5730,8 +5841,9 @@ TEST(DppPermuteTest, Cdna2BroadcastsDoublePrecisionOperationsWithinRows) {
   auto *wave = cu->dispatch_wf(0, 0, config.sgprs_per_wf, config.vgprs_per_wf);
   ASSERT_NE(wave, nullptr);
   const auto base = wave->vgpr_alloc().base;
-  for (uint32_t lane = 0; lane < 64; ++lane)
+  for (uint32_t lane = 0; lane < 64; ++lane) {
     cu->write_vgpr(base + 4, lane, std::bit_cast<uint32_t>(1.5f + lane));
+  }
   wave->set_exec(~uint64_t{0});
   // v_cvt_f64_f32_dpp v[2:3], v4 row_newbcast:7
   const std::array words{0x7e0420fau, 0xff015704u};
@@ -5757,7 +5869,7 @@ TEST(DppPermuteTest, Cdna3And4GeneratedVop1Dpp64AcceptOnlyRowSelectControls) {
     raw.op = cdna3::kVMovB64Vop1;
     raw.encoding = 63;
     raw.dpp_ctrl = dpp_ctrl;
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA3);
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
     ASSERT_NE(decoder, nullptr);
     EXPECT_EQ(decoder->decode(reinterpret_cast<const uint32_t *>(&raw)).succeeded(), legal);
   };
@@ -5767,7 +5879,7 @@ TEST(DppPermuteTest, Cdna3And4GeneratedVop1Dpp64AcceptOnlyRowSelectControls) {
     raw.op = cdna4::kVMovB64Vop1;
     raw.encoding = 63;
     raw.dpp_ctrl = dpp_ctrl;
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
     ASSERT_NE(decoder, nullptr);
     EXPECT_EQ(decoder->decode(reinterpret_cast<const uint32_t *>(&raw)).succeeded(), legal);
   };
@@ -5781,7 +5893,7 @@ TEST(DppPermuteTest, Cdna3And4GeneratedVop1Dpp64AcceptOnlyRowSelectControls) {
 }
 
 template <typename RawInst>
-void expect_legacy_dpp_opcode_result(rj_code_arch_t arch, uint32_t opcode, uint32_t encoding,
+void expect_legacy_dpp_opcode_result(rocjitsu::IsaFamily arch, uint32_t opcode, uint32_t encoding,
                                      bool rejected = true) {
   std::array<uint32_t, 3> words{};
   auto *raw = reinterpret_cast<RawInst *>(words.data());
@@ -5794,21 +5906,21 @@ void expect_legacy_dpp_opcode_result(rj_code_arch_t arch, uint32_t opcode, uint3
 }
 
 TEST(DppPermuteTest, LegacyGeneratedDppOwnershipFollowsLogicalSource) {
-  expect_legacy_dpp_opcode_result<cdna1::Vop1VopDppMachineInst>(ROCJITSU_CODE_ARCH_CDNA1,
+  expect_legacy_dpp_opcode_result<cdna1::Vop1VopDppMachineInst>(rocjitsu::IsaFamily::Cdna1,
                                                                 cdna1::kVCvtI32F64Vop1, 63);
-  expect_legacy_dpp_opcode_result<cdna2::Vop1VopDppMachineInst>(ROCJITSU_CODE_ARCH_CDNA2,
+  expect_legacy_dpp_opcode_result<cdna2::Vop1VopDppMachineInst>(rocjitsu::IsaFamily::Cdna2,
                                                                 cdna2::kVReadfirstlaneB32Vop1, 63);
-  expect_legacy_dpp_opcode_result<cdna3::Vop1VopDppMachineInst>(ROCJITSU_CODE_ARCH_CDNA3,
+  expect_legacy_dpp_opcode_result<cdna3::Vop1VopDppMachineInst>(rocjitsu::IsaFamily::Cdna3,
                                                                 cdna3::kVSwapB32Vop1, 63);
-  expect_legacy_dpp_opcode_result<cdna3::Vop1VopDppMachineInst>(ROCJITSU_CODE_ARCH_CDNA3,
+  expect_legacy_dpp_opcode_result<cdna3::Vop1VopDppMachineInst>(rocjitsu::IsaFamily::Cdna3,
                                                                 cdna3::kVCvtI32F64Vop1, 63);
-  expect_legacy_dpp_opcode_result<cdna4::Vop1VopDppMachineInst>(ROCJITSU_CODE_ARCH_CDNA4,
+  expect_legacy_dpp_opcode_result<cdna4::Vop1VopDppMachineInst>(rocjitsu::IsaFamily::Cdna4,
                                                                 cdna4::kVClrexcpVop1, 63, false);
-  expect_legacy_dpp_opcode_result<cdna4::Vop1VopDppMachineInst>(ROCJITSU_CODE_ARCH_CDNA4,
+  expect_legacy_dpp_opcode_result<cdna4::Vop1VopDppMachineInst>(rocjitsu::IsaFamily::Cdna4,
                                                                 cdna4::kVCvtI32F64Vop1, 63);
-  expect_legacy_dpp_opcode_result<rdna1::Vop2VopDpp16MachineInst>(ROCJITSU_CODE_ARCH_RDNA1,
+  expect_legacy_dpp_opcode_result<rdna1::Vop2VopDpp16MachineInst>(rocjitsu::IsaFamily::Rdna1,
                                                                   rdna1::kVMadmkF32Vop2, 0);
-  expect_legacy_dpp_opcode_result<rdna2::VopcMachineInst>(ROCJITSU_CODE_ARCH_RDNA2,
+  expect_legacy_dpp_opcode_result<rdna2::VopcMachineInst>(rocjitsu::IsaFamily::Rdna2,
                                                           rdna2::kVCmpEqF64Vopc, 62);
 }
 
@@ -5944,7 +6056,7 @@ TEST(DppPermuteTest, RdnaGeneratedVop3SdstDppMasksVectorAndScalarDestinations) {
 }
 
 TEST(DppPermuteTest, Rdna4CompactDpp16RetainsSourceModifiers) {
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
   auto check = [&](std::array<uint32_t, 2> words, std::string_view operands) {
     auto inst = decoder->decode_window(words);
     ASSERT_TRUE(inst.succeeded());
@@ -5963,11 +6075,12 @@ TEST(DppPermuteTest, Gfx1250GeneratedVop3SdstDppMasksVectorAndScalarDestinations
 }
 
 TEST(DppPermuteTest, ReverseShiftsRouteTheValueBeforeGfx11AndTheAmountFromGfx11) {
-  for (auto arch : {ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_RDNA2, ROCJITSU_CODE_ARCH_RDNA3,
-                    ROCJITSU_CODE_ARCH_RDNA4, ROCJITSU_CODE_ARCH_CDNA5}) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     SCOPED_TRACE(arch);
-    const bool cdna4 = arch == ROCJITSU_CODE_ARCH_CDNA4;
-    const bool rdna2 = arch == ROCJITSU_CODE_ARCH_RDNA2;
+    const bool cdna4 = arch == rocjitsu::IsaFamily::Cdna4;
+    const bool rdna2 = arch == rocjitsu::IsaFamily::Rdna2;
     amdgpu::GpuMemory memory("shift_memory");
     amdgpu::L2Cache l2("shift_l2");
     amdgpu::ComputeUnitCore::Config config{};
@@ -5994,25 +6107,22 @@ TEST(DppPermuteTest, ReverseShiftsRouteTheValueBeforeGfx11AndTheAmountFromGfx11)
       ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
       EXPECT_EQ(cu->read_vgpr(base + 12, 1) & mask, expected) << inst.value()->mnemonic();
     };
-    for (bool scalar : {false, true}) {
-      ForceScalarGuard guard(scalar);
-      // The RDNA and CDNA encodings differ for each VOP2 base opcode.
-      if (cdna4) {
-        check(0x241810fa, 0x00020800u); // LSHLREV_B32
-        check(0x201810fa, 0x20002080u); // LSHRREV_B32
-        check(0x221810fa, 0xe0002080u); // ASHRREV_I32
-        check(0x541810fa, 0x0800u, 0xffffu);
-        check(0x561810fa, 0x2080u, 0xffffu);
-        check(0x581810fa, 0xe080u, 0xffffu);
-      } else if (rdna2) {
-        check(0x341810fa, 0x00020800u);
-        check(0x2c1810fa, 0x20002080u);
-        check(0x301810fa, 0xe0002080u);
-      } else {
-        check(0x301810fa, 0x00040800u);
-        check(0x321810fa, 0x10001020u);
-        check(0x341810fa, 0xf0001020u);
-      }
+    // The RDNA and CDNA encodings differ for each VOP2 base opcode.
+    if (cdna4) {
+      check(0x241810fa, 0x00020800u); // LSHLREV_B32
+      check(0x201810fa, 0x20002080u); // LSHRREV_B32
+      check(0x221810fa, 0xe0002080u); // ASHRREV_I32
+      check(0x541810fa, 0x0800u, 0xffffu);
+      check(0x561810fa, 0x2080u, 0xffffu);
+      check(0x581810fa, 0xe080u, 0xffffu);
+    } else if (rdna2) {
+      check(0x341810fa, 0x00020800u);
+      check(0x2c1810fa, 0x20002080u);
+      check(0x301810fa, 0xe0002080u);
+    } else {
+      check(0x301810fa, 0x00040800u);
+      check(0x321810fa, 0x10001020u);
+      check(0x341810fa, 0xf0001020u);
     }
   }
 }
@@ -6063,6 +6173,48 @@ TEST(ExecMaskTest, RdnaGeneratedVcmpxWave32PreservesExecHi) {
   wave32_generated_vcmpx_preserves_exec_hi<Rdna3_5DppTraits>();
   wave32_generated_vcmpx_preserves_exec_hi<Rdna4DppTraits>();
   wave32_generated_vcmpx_preserves_exec_hi<Gfx1250DppTraits>();
+}
+
+TEST(DppPermuteTest, Rdna1AndRdna2QuadComparesMatchHardware) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    for (uint32_t width : {32u, 64u}) {
+      SCOPED_TRACE(::testing::Message() << arch << " wave" << width);
+      amdgpu::GpuMemory memory("memory");
+      amdgpu::L2Cache l2("l2");
+      amdgpu::ComputeUnitCore::Config config{};
+      config.arch = arch;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 128;
+      config.vgprs_per_wf = 32;
+      config.lds_size_kb = 64;
+      auto cu = amdgpu::ComputeUnitCore::create("cu", config, &memory, &l2);
+      ASSERT_NE(cu, nullptr);
+      auto *wave = cu->dispatch_wf(0, 0, 32, 8, width);
+      ASSERT_NE(wave, nullptr);
+      const auto base = wave->vgpr_alloc().base;
+      for (unsigned lane = 0; lane < width; ++lane) {
+        cu->write_vgpr(base, lane, lane);
+        cu->write_vgpr(base + 1, lane, lane ^ (lane >> 5));
+        // Different high words detect a compare that accidentally consumes all 32 bits.
+        cu->write_vgpr(base + 3, lane, 0x10000u | lane);
+        cu->write_vgpr(base + 5, lane, 0x20000u | (lane & ~3u) | (lane >> 5));
+      }
+      auto decoder = Decoder::create(arch);
+      auto check = [&](std::array<uint32_t, 2> words, uint64_t expected) {
+        EXPECT_TRUE(decoder->decode_window(std::span(words).first(1)).failed());
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        wave->set_vcc_raw(0xa5a55a5a5a5aa5a5ULL);
+        ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        EXPECT_EQ(wave->vcc_mask(), expected & util::mask<uint64_t>(width));
+      };
+      check({0x7d0a02fa, 0xff0c0000}, 0xddddddddeeeeeeeeULL); // i32, quad_perm:[0,0,0,0]
+      check({0x7d1a0afa, 0xff0c1b03}, 0xbbbbbbbb77777777ULL); // i16, quad_perm:[3,2,1,0]
+      // A row shift and a DPP8 marker are outside the qualified forms.
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02fau, 0xff0d0100u}).failed());
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02e9u, 0xff0c0000u}).failed());
+    }
+  }
 }
 
 TEST(DppPermuteTest, Rdna1VopcDppRejectsUnsupported) {
@@ -6153,7 +6305,7 @@ TEST(ScratchAddrCalcTest, FlatScratchUsesWavefrontBase) {
   amdgpu::GpuMemory mem("test_mem");
   amdgpu::L2Cache l2("test_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Cdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 104;
   cfg.vgprs_per_wf = 16;
@@ -6207,7 +6359,7 @@ TEST(ScratchAddrCalcTest, FlatScratchSignExtendsScalarStackOffset) {
   amdgpu::GpuMemory mem("signed_scratch_mem");
   amdgpu::L2Cache l2("signed_scratch_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Cdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 104;
   cfg.vgprs_per_wf = 16;
@@ -6246,7 +6398,7 @@ TEST(ScratchAddrCalcTest, FlatGlobalDoesNotUseScratchBase) {
   amdgpu::GpuMemory mem("test_mem");
   amdgpu::L2Cache l2("test_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Cdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 104;
   cfg.vgprs_per_wf = 16;
@@ -6283,7 +6435,7 @@ TEST(RdnaAddrCalcTest, Rdna3Saddr7cUsesVgprPair) {
   amdgpu::GpuMemory mem("rdna3_addr_mem");
   amdgpu::L2Cache l2("rdna3_addr_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Rdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -6325,7 +6477,7 @@ TEST(RdnaAddrCalcTest, Rdna3ScratchOffUsesDwordInterleavedLaneAddresses) {
   amdgpu::GpuMemory mem("rdna3_scratch_addr_mem");
   amdgpu::L2Cache l2("rdna3_scratch_addr_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Rdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -6376,7 +6528,7 @@ TEST(RdnaScratchExecutionTest, Rdna3B128StoreFeedsB32LoadsWithVectorOffsets) {
   l2.set_backing_memory(&mem);
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Rdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 32;
@@ -6398,7 +6550,7 @@ TEST(RdnaScratchExecutionTest, Rdna3B128StoreFeedsB32LoadsWithVectorOffsets) {
     cu->write_vgpr(vbase + 2, lane, lane * 4);
   }
 
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA3);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna3);
   ASSERT_NE(decoder, nullptr);
   auto execute_mem = [&](std::array<uint32_t, 2> words) {
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
@@ -6422,7 +6574,7 @@ TEST(RdnaScratchExecutionTest, Rdna3B128StoreFeedsB32LoadsWithVectorOffsets) {
 // scalar-source selector space, never the raw SGPR slice; byte components drop their two LSBs;
 // s_scratch_* scales the register offset by 64.
 TEST(CdnaAddrCalcTest, SmemOffsetSelectorsAlignmentAndScratchScale) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     amdgpu::GpuMemory mem("cdna_smem_addr_mem");
     amdgpu::L2Cache l2("cdna_smem_addr_l2");
     amdgpu::ComputeUnitCore::Config cfg{};
@@ -6446,8 +6598,9 @@ TEST(CdnaAddrCalcTest, SmemOffsetSelectorsAlignmentAndScratchScale) {
     for (uint32_t sel :
          {cdna3::OPR_SMEM_OFFSET_FLAT_SCRATCH_LO, cdna3::OPR_SMEM_OFFSET_FLAT_SCRATCH_HI,
           cdna3::OPR_SMEM_OFFSET_VCC_LO, cdna3::OPR_SMEM_OFFSET_VCC_HI,
-          cdna3::OPR_SMEM_OFFSET_M0}) // decoys in the aliasing SGPR slots
+          cdna3::OPR_SMEM_OFFSET_M0}) { // decoys in the aliasing SGPR slots
       cu->write_sgpr(sbase + sel, 0x777);
+    }
     wf->set_m0(0x40);
     wf->set_vcc_raw(kVcc);
     wf->set_scratch_base(kScratchBase);
@@ -6455,8 +6608,8 @@ TEST(CdnaAddrCalcTest, SmemOffsetSelectorsAlignmentAndScratchScale) {
     amdgpu::SmemMachineInst inst{}; // sbase = s[0:1]
     inst.op = cdna3::kSLoadDwordSmem;
     auto smem_addr = [&] {
-      return arch == ROCJITSU_CODE_ARCH_CDNA3 ? cdna3::smem_calculate_address(inst, *wf)
-                                              : cdna4::smem_calculate_address(inst, *wf);
+      return arch == rocjitsu::IsaFamily::Cdna3 ? cdna3::smem_calculate_address(inst, *wf)
+                                                : cdna4::smem_calculate_address(inst, *wf);
     };
     inst.offset = cdna3::OPR_SMEM_OFFSET_M0; // IMM=0
     EXPECT_EQ(smem_addr(), kBase + 0x40) << arch;
@@ -6492,7 +6645,7 @@ TEST(RdnaAddrCalcTest, Rdna3SmemSoffsetHandlesNullM0AndSgprSelectors) {
   amdgpu::GpuMemory mem("rdna3_smem_addr_mem");
   amdgpu::L2Cache l2("rdna3_smem_addr_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Rdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -6530,7 +6683,7 @@ TEST(RdnaAddrCalcTest, Rdna3MubufWrapsOffsetPartBeforeBoundsCheck) {
   amdgpu::GpuMemory mem("rdna3_mubuf_wrap_mem");
   amdgpu::L2Cache l2("rdna3_mubuf_wrap_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Rdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -6569,7 +6722,7 @@ TEST(RdnaAddrCalcTest, Rdna3IndexedBoundsExcludeSoffset) {
   amdgpu::GpuMemory mem("rdna3_mubuf_soffset_mem");
   amdgpu::L2Cache l2("rdna3_mubuf_soffset_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Rdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -6608,7 +6761,7 @@ TEST(RdnaAddrCalcTest, Rdna3MubufCompleteBoundsIncludesSoffsetAndPayload) {
   amdgpu::GpuMemory mem("rdna3_mubuf_complete_bounds_mem");
   amdgpu::L2Cache l2("rdna3_mubuf_complete_bounds_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+  cfg.arch = rocjitsu::IsaFamily::Rdna3;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 64;
@@ -6630,8 +6783,9 @@ TEST(RdnaAddrCalcTest, Rdna3MubufCompleteBoundsIncludesSoffsetAndPayload) {
   cu->write_sgpr(sbase + 10, kNumRecords);
   cu->write_sgpr(sbase + 11, (3u << 28) | kRdnaFormat32); // OOB_SELECT=COMPLETE.
   cu->write_sgpr(sbase + 31, kSoffset);
-  for (uint32_t lane = 0; lane < 6; ++lane)
+  for (uint32_t lane = 0; lane < 6; ++lane) {
     cu->write_vgpr(vbase + 37, lane, 4 * (lane + 1));
+  }
 
   rdna3::MubufMachineInst inst{};
   inst.srsrc = 2;
@@ -6649,15 +6803,16 @@ TEST(RdnaAddrCalcTest, Rdna3MubufCompleteBoundsIncludesSoffsetAndPayload) {
   EXPECT_EQ(d.lane_mask, 0x3ULL);
   EXPECT_EQ(d.per_lane_addr[0], kBase + kSoffset + 4);
   EXPECT_EQ(d.per_lane_addr[1], kBase + kSoffset + 8);
-  for (uint32_t lane = 2; lane < 6; ++lane)
+  for (uint32_t lane = 2; lane < 6; ++lane) {
     EXPECT_EQ(d.per_lane_addr[lane], 0ULL) << lane;
+  }
 }
 
 TEST(RdnaAddrCalcTest, Rdna4Saddr7cCoversGlobalFlatAndScratch) {
   amdgpu::GpuMemory mem("rdna4_addr_mem");
   amdgpu::L2Cache l2("rdna4_addr_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -6743,7 +6898,7 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
   amdgpu::GpuMemory mem("gfx1250_flat_private_mem");
   amdgpu::L2Cache l2("gfx1250_flat_private_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 32;
@@ -6832,7 +6987,7 @@ TEST(Gfx12AddrCalcTest, ScratchSignedOffsetsAreWidenedBeforeScalingAndAddressing
       {"unscaled SS", 0, -32, 64, false, true, true, 16},
       {"unscaled ST", 0, 0, 32, false, false, true, 16},
   };
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_RDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna4}) {
     SCOPED_TRACE(arch);
     amdgpu::GpuMemory mem("signed_scratch_mem");
     amdgpu::L2Cache l2("signed_scratch_l2");
@@ -6856,8 +7011,9 @@ TEST(Gfx12AddrCalcTest, ScratchSignedOffsetsAreWidenedBeforeScalingAndAddressing
     const uint32_t sbase = wf->sgpr_alloc().base;
     const uint32_t vbase = wf->vgpr_alloc().base;
     for (const Case &test : kCases) {
-      if (arch == ROCJITSU_CODE_ARCH_RDNA4 && test.scale)
+      if (arch == rocjitsu::IsaFamily::Rdna4 && test.scale) {
         continue;
+      }
       SCOPED_TRACE(test.name);
       cu->write_sgpr(sbase + 4, static_cast<uint32_t>(test.scalar));
       cu->write_vgpr(vbase, 0, static_cast<uint32_t>(test.vector));
@@ -6866,7 +7022,7 @@ TEST(Gfx12AddrCalcTest, ScratchSignedOffsetsAreWidenedBeforeScalingAndAddressing
       state.elem_size = std::min(test.payload, 4u);
       state.num_elems = test.payload / state.elem_size;
       state.per_lane_addr[1] = kInactiveAddress;
-      if (arch == ROCJITSU_CODE_ARCH_CDNA5) {
+      if (arch == rocjitsu::IsaFamily::Cdna5) {
         cdna5::VscratchMachineInst inst{};
         inst.saddr = test.scalar_enabled ? 4 : cdna5::OPR_SREG_NULL;
         inst.sve = test.vector_enabled;
@@ -6902,7 +7058,7 @@ TEST(Gfx1250AddrCalcTest, ScratchUsesDwordInterleavedWave32Layout) {
   amdgpu::GpuMemory mem("gfx1250_scratch_mem");
   amdgpu::L2Cache l2("gfx1250_scratch_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 32;
@@ -6943,7 +7099,7 @@ TEST(RdnaAddrCalcTest, Rdna4SmemSoffsetHandlesNullM0AndSgprSelectors) {
   amdgpu::GpuMemory mem("rdna4_smem_addr_mem");
   amdgpu::L2Cache l2("rdna4_smem_addr_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -6981,7 +7137,7 @@ TEST(RdnaAddrCalcTest, Rdna4VbufferUsesDecodedRsrcAndOptionalSoffset) {
   amdgpu::GpuMemory mem("rdna4_vbuffer_addr_mem");
   amdgpu::L2Cache l2("rdna4_vbuffer_addr_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7041,7 +7197,7 @@ TEST(RdnaAddrCalcTest, Rdna4VbufferWrapsOffsetPartBeforeBaseAddition) {
   amdgpu::GpuMemory mem("rdna4_vbuffer_wrap_mem");
   amdgpu::L2Cache l2("rdna4_vbuffer_wrap_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7082,7 +7238,7 @@ TEST(RdnaAddrCalcTest, Rdna4VbufferCompleteBoundsSuppressNullResource) {
   amdgpu::GpuMemory mem("rdna4_vbuffer_null_resource_mem");
   amdgpu::L2Cache l2("rdna4_vbuffer_null_resource_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7139,8 +7295,9 @@ std::array<uint32_t, 4> encode_gfx1250_buffer_resource(uint64_t base, uint64_t n
 
 void write_gfx1250_buffer_resource(amdgpu::ComputeUnitCore &cu, amdgpu::Wavefront &wf,
                                    uint32_t first_sgpr, const std::array<uint32_t, 4> &resource) {
-  for (uint32_t i = 0; i < resource.size(); ++i)
+  for (uint32_t i = 0; i < resource.size(); ++i) {
     cu.write_sgpr(wf.sgpr_alloc().base + first_sgpr + i, resource[i]);
+  }
 }
 
 void expect_element_lane_masks(const amdgpu::ElementLaneMasks &masks,
@@ -7199,7 +7356,7 @@ TEST(Gfx1250AddrCalcTest, NonBufferResourceTypesSuppressAccess) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_type_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_type_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7234,7 +7391,7 @@ TEST(Gfx1250AddrCalcTest, VbufferUses45BitBufferOffsetAnd57BitBase) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_wrap_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_wrap_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7273,7 +7430,7 @@ TEST(Gfx1250AddrCalcTest, VbufferRangeCheckDoesNotWrapAt45Bits) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_range_wrap_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_range_wrap_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7323,11 +7480,57 @@ TEST(Gfx1250AddrCalcTest, VbufferRangeCheckDoesNotWrapAt45Bits) {
   EXPECT_EQ(range_state.per_lane_addr[4], 0ULL);
 }
 
+TEST(Gfx1250AddrCalcTest, LinearDwordStoresKeepTheFullBoundsAndLaneMask) {
+  amdgpu::GpuMemory mem("store_bounds_mem");
+  amdgpu::L2Cache l2("store_bounds_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 128;
+  cfg.vgprs_per_wf = 16;
+  cfg.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("store_bounds_cu", cfg, &mem, &l2);
+  auto *wf = cu->dispatch_wf(0, 0, 128, 16);
+  ASSERT_NE(wf, nullptr);
+  ASSERT_NE(wf, nullptr);
+  cdna5::VbufferMachineInst inst{};
+  inst.rsrc = 40;
+  inst.soffset = 4;
+  inst.ioffset = 1;
+  inst.offen = 1;
+  inst.vaddr = 4;
+  cu->write_sgpr(wf->sgpr_alloc().base + 4, 3);
+  wf->set_exec(UINT32_MAX);
+  const uint32_t base = wf->vgpr_alloc().base;
+  constexpr uint64_t global = 0x1'0000'0000;
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    cu->write_vgpr(base + 4, lane, lane % 2 ? 4 * lane : UINT32_MAX);
+  }
+  for (uint64_t bound : {uint64_t{4}, uint64_t{64}, global + 6, global + 7, global + 32}) {
+    SCOPED_TRACE(bound);
+    write_gfx1250_buffer_resource(*cu, *wf, 40, encode_gfx1250_buffer_resource(global, bound));
+    amdgpu::VectorMemState store(amdgpu::GLOBAL_MEM);
+    store.elem_size = 4;
+    store.num_elems = 1;
+    store.is_load = false;
+    cdna5::mubuf_calculate_addresses(inst, *wf, store);
+    uint64_t valid_lanes = 0;
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint64_t offset = lane % 2 ? 4 * lane : UINT32_MAX;
+      const bool valid = 4 + offset + 4 <= bound;
+      valid_lanes |= uint64_t{valid} << lane;
+      EXPECT_EQ(store.per_lane_addr[lane], valid ? global + 4 + offset : 0);
+    }
+    EXPECT_EQ(store.lane_mask, valid_lanes);
+    expect_element_lane_masks(store.element_lane_masks, {valid_lanes});
+  }
+}
+
 TEST(Gfx1250AddrCalcTest, VbufferRangeCheckAcceptsExactEndOnly) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_exact_end_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_exact_end_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7365,8 +7568,9 @@ TEST(Gfx1250AddrCalcTest, VbufferRangeCheckAcceptsExactEndOnly) {
   // exact-end and crossing halfwords, bounded by either STRIDE or NUM_RECORDS.
   wf->set_exec(UINT64_MAX);
   const uint64_t even_lanes = wf->exec() & 0x5555'5555'5555'5555ULL;
-  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
     cu->write_vgpr(vbase + 4, lane, 3 + (lane & 1));
+  }
   cu->write_sgpr(wf->sgpr_alloc().base + 4, 2);
   inst.soffset = 4;
   inst.ioffset = 1;
@@ -7380,14 +7584,16 @@ TEST(Gfx1250AddrCalcTest, VbufferRangeCheckAcceptsExactEndOnly) {
     cdna5::mubuf_calculate_addresses(inst, *wf, full);
     EXPECT_EQ(full.lane_mask, even_lanes);
     expect_element_lane_masks(full.element_lane_masks, {even_lanes});
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
+    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
       EXPECT_EQ(full.per_lane_addr[lane], lane & 1 ? 0 : kBase + 6);
+    }
     cu->write_sgpr(wf->sgpr_alloc().base + 4, UINT32_MAX);
     cdna5::mubuf_calculate_addresses(inst, *wf, full);
     EXPECT_EQ(full.lane_mask, 0u);
     expect_element_lane_masks(full.element_lane_masks, {0});
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
+    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
       EXPECT_EQ(full.per_lane_addr[lane], 0u);
+    }
     cu->write_sgpr(wf->sgpr_alloc().base + 4, 2);
   }
 }
@@ -7396,7 +7602,7 @@ TEST(Gfx1250AddrCalcTest, VbufferZeroNumRecordsMasksAllLanes) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_zero_records_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_zero_records_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7436,7 +7642,7 @@ TEST(Gfx1250AddrCalcTest, DescriptorCannotMixAdjacentWaveSgprs) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_cross_wave_sgpr_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_cross_wave_sgpr_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 2;
   cfg.sgprs_per_wf = 106;
   cfg.vgprs_per_wf = 16;
@@ -7476,7 +7682,7 @@ TEST(RdnaAddrCalcTest, SmemBasePairCannotCrossWaveSgprBoundary) {
   amdgpu::GpuMemory mem("rdna4_smem_cross_wave_sgpr_mem");
   amdgpu::L2Cache l2("rdna4_smem_cross_wave_sgpr_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 2;
   cfg.sgprs_per_wf = 105;
   cfg.vgprs_per_wf = 16;
@@ -7510,7 +7716,7 @@ TEST(Gfx1250AddrCalcTest, VbufferStructuredStrideChecksIndexBounds) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_structured_stride_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_structured_stride_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7552,7 +7758,7 @@ TEST(Gfx1250AddrCalcTest, VbufferRawVectorCrossingsClampDwordsBeforeTheBound) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_partial_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_partial_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7599,7 +7805,7 @@ TEST(Gfx1250AddrCalcTest, VbufferNegativeIoffsetCannotReachL1) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_negative_ioffset_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_negative_ioffset_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7634,7 +7840,7 @@ TEST(Gfx1250AddrCalcTest, VbufferSoffsetParticipatesInNumRecordsAndStrideBounds)
   amdgpu::GpuMemory mem("gfx1250_vbuffer_soffset_bounds_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_soffset_bounds_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7681,7 +7887,7 @@ TEST(Gfx1250AddrCalcTest, VbufferOobSelectAlsoChecksRecordStride) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_oob_select_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_oob_select_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7719,7 +7925,7 @@ TEST(Gfx1250AddrCalcTest, VbufferSwizzleDefersBoundsWithNoElementMasks) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_swizzle_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_swizzle_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7751,7 +7957,7 @@ TEST(Gfx1250AddrCalcTest, VbufferSwizzleRearrangesIndexAndOffsetGroups) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_swizzle_groups_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_swizzle_groups_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7793,15 +7999,16 @@ TEST(Gfx1250AddrCalcTest, VbufferSwizzleRearrangesIndexAndOffsetGroups) {
   EXPECT_EQ(state.exec_mask, 0xFULL);
   EXPECT_EQ(state.lane_mask, 0xFULL);
   EXPECT_TRUE(state.element_lane_masks.empty());
-  for (uint32_t lane = 0; lane < kExpectedOffsets.size(); ++lane)
+  for (uint32_t lane = 0; lane < kExpectedOffsets.size(); ++lane) {
     EXPECT_EQ(state.per_lane_addr[lane], kBase + kExpectedOffsets[lane]) << "lane " << lane;
+  }
 }
 
 TEST(Gfx1250AddrCalcTest, VbufferSwizzlePreserves57BitBaseAndUsesLegalOffsets) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_swizzle_offsets_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_swizzle_offsets_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7867,7 +8074,7 @@ TEST(Gfx1250AddrCalcTest, VbufferStrideScaleAppliesToSwizzledAndLinearAddresses)
   amdgpu::GpuMemory mem("gfx1250_vbuffer_stride_scale_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_stride_scale_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7929,7 +8136,7 @@ TEST(Gfx1250AddrCalcTest, VbufferAtomicChecksWholePayload) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_atomic_oob_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_atomic_oob_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 16;
@@ -7975,7 +8182,7 @@ struct CdnaBufferWave {
   static constexpr uint32_t kSrd = 40;
   static constexpr uint32_t kSoffset = 8;
 
-  explicit CdnaBufferWave(rj_code_arch_t arch) {
+  explicit CdnaBufferWave(rocjitsu::IsaFamily arch) {
     rocjitsu::test::initialize_compute_unit(cu, "cdna_mubuf_cu",
                                             {.arch = arch,
                                              .num_wf_slots = 1,
@@ -7983,27 +8190,31 @@ struct CdnaBufferWave {
                                              .vgprs_per_wf = 16,
                                              .lds_size_kb = 64},
                                             &mem, &l2);
-    if (!cu)
+    if (!cu) {
       return;
+    }
     wf = cu->dispatch_wf(0, 0, 128, 16);
   }
 
   void set_resource(const std::array<uint32_t, 4> &resource) {
-    for (uint32_t i = 0; i < resource.size(); ++i)
+    for (uint32_t i = 0; i < resource.size(); ++i) {
       cu->write_sgpr(wf->sgpr_alloc().base + kSrd + i, resource[i]);
+    }
   }
   void set_soffset(uint32_t value) { cu->write_sgpr(wf->sgpr_alloc().base + kSoffset, value); }
   // Lane i of v[vgpr] = values[i]; EXEC covers exactly those lanes.
   void set_lanes(uint32_t vgpr, std::initializer_list<uint32_t> values) {
     uint32_t lane = 0;
-    for (uint32_t value : values)
+    for (uint32_t value : values) {
       cu->write_vgpr(wf->vgpr_alloc().base + vgpr, lane++, value);
+    }
     wf->set_exec((1ULL << values.size()) - 1);
   }
   // Every lane of v[vgpr] = value; EXEC covers the whole wave.
   void set_all_lanes(uint32_t vgpr, uint32_t value) {
-    for (uint32_t lane = 0; lane < 64; ++lane)
+    for (uint32_t lane = 0; lane < 64; ++lane) {
       cu->write_vgpr(wf->vgpr_alloc().base + vgpr, lane, value);
+    }
     wf->set_exec(~0ULL);
   }
 
@@ -8048,7 +8259,7 @@ amdgpu::VectorMemState cdna_mubuf_addresses(const cdna4::MubufMachineInst &inst,
 constexpr uint64_t kCdnaBufferBase = 0x2'0000'1000ULL;
 
 TEST(CdnaAddrCalcTest, Mi100RawBoundsExcludeSoffsetAndSwizzleIsIndependentOfAddTid) {
-  CdnaBufferWave wave(ROCJITSU_CODE_ARCH_CDNA1);
+  CdnaBufferWave wave(rocjitsu::IsaFamily::Cdna1);
   ASSERT_NE(wave.wf, nullptr);
   wave.set_lanes(4, {0, 4});
   wave.set_soffset(4);
@@ -8077,7 +8288,7 @@ TEST(CdnaAddrCalcTest, Mi100RawBoundsExcludeSoffsetAndSwizzleIsIndependentOfAddT
 }
 
 TEST(CdnaAddrCalcTest, Mi100PrivateBoundsClipOnlyPrivateLanes) {
-  CdnaBufferWave wave(ROCJITSU_CODE_ARCH_CDNA1);
+  CdnaBufferWave wave(rocjitsu::IsaFamily::Cdna1);
   ASSERT_NE(wave.wf, nullptr);
   constexpr uint64_t aperture = uint64_t{0x10000} << 32;
   wave.wf->set_scratch_base(0x20000);
@@ -8105,8 +8316,8 @@ TEST(CdnaAddrCalcTest, Mi100PrivateBoundsClipOnlyPrivateLanes) {
 }
 
 TEST(CdnaAddrCalcTest, GlobalScalarBaseUsesUnsignedVoffsetAndSignedImmediate) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA1, ROCJITSU_CODE_ARCH_CDNA2,
-                              ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                   rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     constexpr uint64_t kScalarBase = 0x1'0000'0000ULL;
@@ -8171,8 +8382,8 @@ TEST(CdnaAddrCalcTest, Gfx9BufferElemsInRange) {
 }
 
 TEST(CdnaAddrCalcTest, MubufInvalidResourceDisablesRawAndAtomicAccesses) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA1, ROCJITSU_CODE_ARCH_CDNA2,
-                              ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                   rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     SCOPED_TRACE(arch);
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr);
@@ -8197,7 +8408,7 @@ TEST(CdnaAddrCalcTest, MubufInvalidResourceDisablesRawAndAtomicAccesses) {
 }
 
 TEST(CdnaAddrCalcTest, MubufRangeCheckCountsSoffsetAndInstOffset) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/120));
@@ -8227,7 +8438,7 @@ TEST(CdnaAddrCalcTest, MubufRangeCheckCountsSoffsetAndInstOffset) {
 }
 
 TEST(CdnaAddrCalcTest, MubufRangeCheckWrapsVoffsetPlusInstOffset) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/65536));
@@ -8257,7 +8468,7 @@ TEST(CdnaAddrCalcTest, MubufRangeCheckWrapsVoffsetPlusInstOffset) {
 }
 
 TEST(CdnaAddrCalcTest, MubufRangeCheckClampsDwordsIndependently) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/120));
@@ -8273,7 +8484,7 @@ TEST(CdnaAddrCalcTest, MubufRangeCheckClampsDwordsIndependently) {
 }
 
 TEST(CdnaAddrCalcTest, MubufFormatAtomicAndMtbufCheckWholePayload) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/120));
@@ -8303,7 +8514,7 @@ TEST(CdnaAddrCalcTest, MubufFormatAtomicAndMtbufCheckWholePayload) {
 }
 
 TEST(CdnaAddrCalcTest, MubufStructuredChecksIndexOnly) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(
@@ -8329,7 +8540,7 @@ TEST(CdnaAddrCalcTest, MubufStructuredChecksIndexOnly) {
 
 TEST(CdnaAddrCalcTest, MubufAddTidAddsLaneTimesStride) {
   constexpr std::array<uint32_t, 4> kLanes = {0, 1, 17, 63};
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     // STRIDE 4, NUM_RECORDS 16, ADD_TID_ENABLE, DATA_FORMAT 0: base + 4 * lane, unchecked.
@@ -8344,16 +8555,18 @@ TEST(CdnaAddrCalcTest, MubufAddTidAddsLaneTimesStride) {
       EXPECT_EQ(no_vaddr.lane_mask, ~0ULL) << arch << " op " << op;
       EXPECT_TRUE(no_vaddr.element_lane_masks.empty()) << arch << " op " << op;
       EXPECT_FALSE(no_vaddr.scratch_swizzle) << arch << " op " << op;
-      for (uint32_t lane : kLanes)
+      for (uint32_t lane : kLanes) {
         EXPECT_EQ(no_vaddr.per_lane_addr[lane], kCdnaBufferBase + 4 * lane) << arch << " op " << op;
+      }
     }
     inst.op = cdna4::kBufferLoadDwordMubuf;
     inst.offen = 1;
     wave.set_all_lanes(4, 256);
     auto with_voffset = cdna_mubuf_addresses(inst, *wave.wf, 4, 1);
     EXPECT_EQ(with_voffset.lane_mask, ~0ULL) << arch;
-    for (uint32_t lane : kLanes)
+    for (uint32_t lane : kLanes) {
       EXPECT_EQ(with_voffset.per_lane_addr[lane], kCdnaBufferBase + 256 + 4 * lane) << arch;
+    }
 
     // DATA_FORMAT extends STRIDE to 18 bits for non-format ops only; MTBUF keeps 14 bits.
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/16,
@@ -8381,15 +8594,17 @@ TEST(CdnaAddrCalcTest, MubufAddTidAddsLaneTimesStride) {
     wave.set_all_lanes(4, 1);
     auto indexed = cdna_mubuf_addresses(inst, *wave.wf, 4, 1);
     EXPECT_EQ(indexed.lane_mask, ~0ULL) << arch;
-    for (uint32_t lane : kLanes)
+    for (uint32_t lane : kLanes) {
       EXPECT_EQ(indexed.per_lane_addr[lane], kCdnaBufferBase + 4) << arch;
+    }
     // ADD_TID keeps DATA_FORMAT 0 bound even when IDXEN suppresses lane addition.
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/16,
                                                   /*stride=*/4, kGfx9AddTidEnable));
     auto indexed_zero_format = cdna_mubuf_addresses(inst, *wave.wf, 4, 1);
     EXPECT_EQ(indexed_zero_format.lane_mask, ~0ULL) << arch;
-    for (uint32_t lane : kLanes)
+    for (uint32_t lane : kLanes) {
       EXPECT_EQ(indexed_zero_format.per_lane_addr[lane], kCdnaBufferBase + 4) << arch;
+    }
   }
 }
 
@@ -8398,7 +8613,7 @@ TEST(CdnaAddrCalcTest, MubufSwizzledAddTidScratchLayout) {
   // dst_sel xyzw, uint, DATA_FORMAT 32, INDEX_STRIDE 64, ADD_TID_ENABLE: a swizzled scratch V#.
   constexpr uint32_t kScratchWord3 = 0x00EA4FACu;
   constexpr uint32_t kIndexStride16 = 1u << 21;
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/1u << 20,
@@ -8414,15 +8629,17 @@ TEST(CdnaAddrCalcTest, MubufSwizzledAddTidScratchLayout) {
       EXPECT_FALSE(swizzled.requires_scratch_backing) << arch << " voffset " << voffset;
       EXPECT_EQ(swizzled.scratch_lane_mask, ~0ULL) << arch << " voffset " << voffset;
       EXPECT_EQ(swizzled.scratch_addr_stride, 256u) << arch << " voffset " << voffset;
-      for (uint32_t lane : kLanes)
+      for (uint32_t lane : kLanes) {
         EXPECT_EQ(swizzled.per_lane_addr[lane], kCdnaBufferBase + row + 4 * lane)
             << arch << " voffset " << voffset;
+      }
     }
     inst.offen = 0;
     inst.offset = 4;
     auto inst_offset = cdna_mubuf_addresses(inst, *wave.wf, 4, 1);
-    for (uint32_t lane : kLanes)
+    for (uint32_t lane : kLanes) {
       EXPECT_EQ(inst_offset.per_lane_addr[lane], kCdnaBufferBase + 256 + 4 * lane) << arch;
+    }
     // dwordx2: the second dword of each lane is one row (scratch_addr_stride) further on.
     wave.set_all_lanes(4, 0);
     auto dwordx2 =
@@ -8430,8 +8647,9 @@ TEST(CdnaAddrCalcTest, MubufSwizzledAddTidScratchLayout) {
     EXPECT_EQ(dwordx2.lane_mask, ~0ULL) << arch;
     EXPECT_TRUE(dwordx2.scratch_swizzle) << arch;
     EXPECT_EQ(dwordx2.scratch_addr_stride, 256u) << arch;
-    for (uint32_t lane : kLanes)
+    for (uint32_t lane : kLanes) {
       EXPECT_EQ(dwordx2.per_lane_addr[lane], kCdnaBufferBase + 4 * lane) << arch;
+    }
 
     // INDEX_STRIDE 16: lane / 16 steps by STRIDE rows; DATA_FORMAT 0 keeps STRIDE at 256.
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/1u << 20,
@@ -8460,7 +8678,7 @@ TEST(CdnaAddrCalcTest, MubufSwizzledAddTidScratchLayout) {
 
 TEST(CdnaAddrCalcTest, NonAddTidSwizzleKeepsMultiDwordPayloadContiguous) {
   constexpr uint32_t kNonScratchWord3 = 0x00110000u; // Representative corpus V#; ADD_TID is clear.
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/1u << 20,
@@ -8478,7 +8696,7 @@ TEST(CdnaAddrCalcTest, NonAddTidSwizzleKeepsMultiDwordPayloadContiguous) {
 
 TEST(CdnaAddrCalcTest, BufferSwizzleTracksPostSwizzleBaseOffset) {
   constexpr uint32_t kScratchWord3 = 0x00EA4FACu;
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/1u << 20,
@@ -8511,7 +8729,7 @@ TEST(CdnaAddrCalcTest, MubufSwizzleIgnoresUserVmBits) {
   // word3[20:19] is User VM Enable/Mode on GFX9, not ELEMENT_SIZE: addressing must not see it.
   constexpr uint32_t kScratchWord3 = 0x00EA4FACu;
   constexpr uint32_t kUserVmBits = 3u << 19;
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     for (uint32_t word3 : {kScratchWord3 & ~kUserVmBits, kScratchWord3 | kUserVmBits}) {
       CdnaBufferWave wave(arch);
       ASSERT_NE(wave.wf, nullptr) << arch << " word3 " << word3;
@@ -8523,24 +8741,26 @@ TEST(CdnaAddrCalcTest, MubufSwizzleIgnoresUserVmBits) {
         wave.set_all_lanes(4, voffset);
         auto swizzled = cdna_mubuf_addresses(inst, *wave.wf, 4, 1);
         EXPECT_EQ(swizzled.scratch_addr_stride, 256u) << arch << " word3 " << word3;
-        for (uint32_t lane : kLanes)
+        for (uint32_t lane : kLanes) {
           EXPECT_EQ(swizzled.per_lane_addr[lane], kCdnaBufferBase + row + 4 * lane)
               << arch << " word3 " << word3 << " voffset " << voffset;
+        }
       }
       // dwordx2 keeps the same per-element stride, so the element is still a dword.
       wave.set_all_lanes(4, 0);
       auto dwordx2 = cdna_mubuf_addresses(cdna_mubuf_offen_inst(cdna4::kBufferLoadDwordx2Mubuf),
                                           *wave.wf, 4, 2);
       EXPECT_EQ(dwordx2.scratch_addr_stride, 256u) << arch << " word3 " << word3;
-      for (uint32_t lane : kLanes)
+      for (uint32_t lane : kLanes) {
         EXPECT_EQ(dwordx2.per_lane_addr[lane], kCdnaBufferBase + 4 * lane)
             << arch << " word3 " << word3;
+      }
     }
   }
 }
 
 TEST(CdnaAddrCalcTest, MubufSubDwordExactEnd) {
-  for (rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_CDNA3, ROCJITSU_CODE_ARCH_CDNA4}) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     CdnaBufferWave wave(arch);
     ASSERT_NE(wave.wf, nullptr) << arch;
     wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, /*num_records=*/120));
@@ -8559,7 +8779,7 @@ TEST(CdnaAddrCalcTest, MubufSubDwordExactEnd) {
   }
 }
 
-void expect_vector_lane_reads_use_own_wave_vgprs(rj_code_arch_t arch) {
+void expect_vector_lane_reads_use_own_wave_vgprs(rocjitsu::IsaFamily arch) {
   amdgpu::GpuMemory mem("rdna_lane_read_mem");
   amdgpu::L2Cache l2("rdna_lane_read_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
@@ -8571,7 +8791,7 @@ void expect_vector_lane_reads_use_own_wave_vgprs(rj_code_arch_t arch) {
 
   auto cu = amdgpu::ComputeUnitCore::create("rdna_lane_read_cu", cfg, &mem, &l2);
   ASSERT_NE(cu, nullptr);
-  EXPECT_EQ(cu->vgpr_storage_lane_count(), arch == ROCJITSU_CODE_ARCH_CDNA5 ? 32u : 64u);
+  EXPECT_EQ(cu->vgpr_storage_lane_count(), arch == rocjitsu::IsaFamily::Cdna5 ? 32u : 64u);
 
   std::array<amdgpu::Wavefront *, 4> wfs{};
   for (uint32_t i = 0; i < wfs.size(); ++i) {
@@ -8694,7 +8914,7 @@ TEST(RdnaVectorLaneReadTest, Wave64SelectorsShareOneArchitecturalRegisterContext
   amdgpu::GpuMemory mem("rdna_wave64_lane_read_mem");
   amdgpu::L2Cache l2("rdna_wave64_lane_read_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 256;
@@ -8715,7 +8935,7 @@ TEST(RdnaVectorLaneReadTest, Wave64SelectorsShareOneArchitecturalRegisterContext
       0xd761009fu, // v_writelane_b32 v159, s4, s2
       0x02000404u,
   };
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
   ASSERT_NE(decoder, nullptr);
   std::unique_ptr<Instruction> read_inst(decode_valid(*decoder, kReadlaneS4V159S2.data()));
   std::unique_ptr<Instruction> write_inst(decode_valid(*decoder, kWritelaneV159S4S2.data()));
@@ -8743,7 +8963,7 @@ TEST(CdnaVectorLaneReadTest, Wave64ScalarLaneSelectorsReachUpperHalf) {
   amdgpu::GpuMemory mem("cdna_wave64_lane_read_mem");
   amdgpu::L2Cache l2("cdna_wave64_lane_read_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = ROCJITSU_CODE_ARCH_CDNA4;
+  cfg.arch = rocjitsu::IsaFamily::Cdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 128;
   cfg.vgprs_per_wf = 256;
@@ -8788,16 +9008,16 @@ TEST(CdnaVectorLaneReadTest, Wave64ScalarLaneSelectorsReachUpperHalf) {
 TEST(RdnaVectorLaneReadTest, ReadlaneFamilyUsesDecodedSourceVgprPerWave) {
   {
     SCOPED_TRACE("rdna3");
-    expect_vector_lane_reads_use_own_wave_vgprs(ROCJITSU_CODE_ARCH_RDNA3);
+    expect_vector_lane_reads_use_own_wave_vgprs(rocjitsu::IsaFamily::Rdna3);
   }
   {
     SCOPED_TRACE("rdna4");
-    expect_vector_lane_reads_use_own_wave_vgprs(ROCJITSU_CODE_ARCH_RDNA4);
+    expect_vector_lane_reads_use_own_wave_vgprs(rocjitsu::IsaFamily::Rdna4);
   }
   {
     SCOPED_TRACE("gfx1250");
     ScopedIsaExecutionBackend execution_backend_scope{&cdna5::execution_backend()};
-    expect_vector_lane_reads_use_own_wave_vgprs(ROCJITSU_CODE_ARCH_CDNA5);
+    expect_vector_lane_reads_use_own_wave_vgprs(rocjitsu::IsaFamily::Cdna5);
   }
 }
 
@@ -8830,71 +9050,4 @@ TEST(Rdna4GlobalLoadTransposeTest, Wave64B128ReadsLowHalfAndWritesTwoVgprs) {
   EXPECT_EQ(result(32), 0x0700060005000400ULL);
   EXPECT_EQ(result(63), 0x1F071E071D071C07ULL);
 }
-
-// A VOP3 output modifier scales the result. INEXACT must be derived from the
-// scaled exact value, not by comparing the scaled result against the unscaled
-// product -- that comparison is unequal for every nonzero product as soon as
-// any modifier is present, and a spurious INEXACT with MODE.excp_en set stops
-// the wave for the debugger on arithmetic that was exact.
-TEST(AluExceptionTest, OutputModifierDoesNotFabricateInexact) {
-  constexpr uint32_t kInexact = 1u << 5;
-
-  // 2.0 * 3.0 == 6.0 exactly, and stays exact under every OMOD scale.
-  EXPECT_EQ(amdgpu::classify_mul_f32(2.0f, 3.0f) & kInexact, 0u);
-  for (float scale : {2.0f, 4.0f, 0.5f})
-    EXPECT_EQ(amdgpu::classify_mul_f32(2.0f, 3.0f, scale) & kInexact, 0u) << "omod scale " << scale;
-
-  // A genuinely inexact product stays reported, with and without a modifier.
-  EXPECT_EQ(amdgpu::classify_mul_f32(1.1f, 1.1f) & kInexact, kInexact);
-  EXPECT_EQ(amdgpu::classify_mul_f32(1.1f, 1.1f, 2.0f) & kInexact, kInexact);
-
-  // NaN compares unequal to itself, so an exactness test that does not exclude
-  // non-finite values reports INEXACT for it even with no modifier at all.
-  const float nan = std::numeric_limits<float>::quiet_NaN();
-  EXPECT_EQ(amdgpu::classify_mul_f32(nan, 3.0f) & kInexact, 0u);
-  EXPECT_EQ(amdgpu::classify_mul_f32(nan, 3.0f, 2.0f) & kInexact, 0u);
-}
-
-TEST(AluExceptionTest, MultiplyExactProductCoversF32RangeAndRounding) {
-  struct Case {
-    uint32_t lhs;
-    uint32_t rhs;
-    float scale;
-    uint32_t causes;
-  };
-  constexpr Case cases[] = {
-      {0x3f800000, 0x40000000, 4.0f, 0},
-      {0x3f800001, 0x3f800001, 1.0f, 1u << 5},
-      {0x00800000, 0x3f800000, 0.5f, 1u << 4},
-      {0x00800000, 0x00800000, 1.0f, (1u << 4) | (1u << 5)},
-      {0x00000001, 0x3f800000, 1.0f, (1u << 1) | (1u << 4)},
-      {0x00000001, 0x7f000000, 4.0f, 1u << 1},
-  };
-  for (uint32_t round = 0; round < 4; ++round) {
-    const amdgpu::fp_mode::ScopedEnvironment environment(round);
-    for (const auto &sample : cases) {
-      SCOPED_TRACE(testing::Message() << "round " << round << " lhs " << sample.lhs << " rhs "
-                                      << sample.rhs << " scale " << sample.scale);
-      volatile float lhs = std::bit_cast<float>(sample.lhs);
-      volatile float rhs = std::bit_cast<float>(sample.rhs);
-      EXPECT_EQ(amdgpu::classify_mul_f32(lhs, rhs, sample.scale), sample.causes);
-    }
-    volatile float largest = std::bit_cast<float>(0x7f7fffffu);
-    // Directed rounding toward a finite result still reports INEXACT.
-    EXPECT_EQ(amdgpu::classify_mul_f32(largest, 2.0f), (1u << 5) | (round < 2 ? 1u << 3 : 0u));
-  }
-}
-
-#if RJ_HOST_ARCH_X86
-TEST(AluExceptionTest, HostDazPreservesExactSubnormalOutputClassification) {
-  const amdgpu::fp_mode::ScopedEnvironment environment(0);
-  _mm_setcsr(_mm_getcsr() | (1u << 6));
-  volatile float lhs = std::bit_cast<float>(0x00800000u);
-  volatile float rhs = 1.0f;
-  // OMOD produces an exact subnormal. Widening that result through a host
-  // conversion would flush it and falsely report INEXACT.
-  EXPECT_EQ(amdgpu::classify_mul_f32(lhs, rhs, 0.5f), 1u << 4);
-}
-#endif
-
 } // namespace

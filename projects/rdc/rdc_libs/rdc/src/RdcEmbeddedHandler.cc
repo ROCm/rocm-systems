@@ -21,6 +21,7 @@ THE SOFTWARE.
 */
 #include "rdc_lib/impl/RdcEmbeddedHandler.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include <algorithm>
@@ -29,6 +30,7 @@ THE SOFTWARE.
 #include "amd_smi/amdsmi.h"
 #include "common/rdc_fields_supported.h"
 #include "rdc/rdc.h"
+#include "rdc_lib/RdcEntityCodec.h"
 #include "rdc_lib/RdcException.h"
 #include "rdc_lib/RdcLogger.h"
 #include "rdc_lib/RdcNotification.h"
@@ -43,57 +45,84 @@ THE SOFTWARE.
 #include "rdc_lib/impl/RdcPolicyImpl.h"
 #include "rdc_lib/impl/RdcTopologyLinkImpl.h"
 #include "rdc_lib/impl/RdcWatchTableImpl.h"
+#include "rdc_lib/impl/SmiUtils.h"
 #include "rdc_lib/rdc_common.h"
 
-namespace {
-// call the smi_init when load library
-// and smi_shutdown when unload the library.
-class smi_initializer {
-  smi_initializer() {
-    // Make sure smi will not be initialized multiple times
-    amdsmi_shut_down();
-    amdsmi_status_t ret = AMDSMI_STATUS_UNKNOWN_ERROR;
-    uint64_t init_flag = AMDSMI_INIT_AMD_GPUS;
-#ifdef ENABLE_ESMI_LIB
-    init_flag |= AMDSMI_INIT_AMD_CPUS;
-#endif
-    ret = amdsmi_init(init_flag);
-#ifdef ENABLE_ESMI_LIB
-    if (ret != AMDSMI_STATUS_SUCCESS) {
-      RDC_LOG(RDC_INFO, "Failed to initialize amdsmi with CPUs enabled.. Disabling CPUs.");
-      init_flag &= ~AMDSMI_INIT_AMD_CPUS;
-      ret = amdsmi_init(init_flag);
-    }
-#endif
-    if (ret != AMDSMI_STATUS_SUCCESS) {
-      RDC_LOG(RDC_ERROR, "SMI FAILED with" << ret);
-      throw amd::rdc::RdcException(RDC_ST_FAIL_LOAD_MODULE, "SMI initialize fail");
-    }
-  }
-  ~smi_initializer() { amdsmi_shut_down(); }
-
- public:
-  static smi_initializer& getInstance() {
-    static smi_initializer instance;
-    return instance;
-  }
-};
-
-static smi_initializer& in = smi_initializer::getInstance();
-}  // namespace
-
+// Called through dlsym by rdc_start_embedded(): no exception may leave it.
 amd::rdc::RdcHandler* make_handler(rdc_operation_mode_t op_mode) {
-  return new amd::rdc::RdcEmbeddedHandler(op_mode);
+  try {
+    return new amd::rdc::RdcEmbeddedHandler(op_mode);
+  } catch (const amd::rdc::RdcException& e) {
+    RDC_LOG(RDC_ERROR, "Cannot start embedded RDC: " << e.what());
+  } catch (const std::exception& e) {
+    RDC_LOG(RDC_ERROR, "Cannot start embedded RDC: " << e.what());
+  } catch (...) {
+    RDC_LOG(RDC_ERROR, "Cannot start embedded RDC: unknown exception");
+  }
+  return nullptr;
 }
 
 namespace amd {
 namespace rdc {
 
+namespace {
+
+// Whether entity_index names a GPU or a GPU partition by the layout in rdc.h: no unused bit
+// set, type GPU, and instance 0 for a physical GPU. rdc_get_info_from_entity_index() drops
+// the unused bits, so other values decoded as a GPU, mostly GPU 0. The fields are read as
+// numbers: a type or role outside its enum is not read through the enum.
+bool names_gpu_or_partition(uint32_t entity_index) {
+  constexpr uint32_t kUsedBits = (RDC_ENTITY_TYPE_MASK << RDC_ENTITY_TYPE_SHIFT) |
+                                 (RDC_ENTITY_ROLE_MASK << RDC_ENTITY_ROLE_SHIFT) |
+                                 (RDC_ENTITY_INSTANCE_MASK << RDC_ENTITY_INSTANCE_SHIFT) |
+                                 (RDC_ENTITY_DEVICE_MASK << RDC_ENTITY_DEVICE_SHIFT);
+  const uint32_t type = (entity_index >> RDC_ENTITY_TYPE_SHIFT) & RDC_ENTITY_TYPE_MASK;
+  const uint32_t role = (entity_index >> RDC_ENTITY_ROLE_SHIFT) & RDC_ENTITY_ROLE_MASK;
+  const uint32_t instance = (entity_index >> RDC_ENTITY_INSTANCE_SHIFT) & RDC_ENTITY_INSTANCE_MASK;
+  if ((entity_index & ~kUsedBits) != 0 || type != RDC_DEVICE_TYPE_GPU) {
+    return false;
+  }
+  return role == RDC_DEVICE_ROLE_PARTITION_INSTANCE ||
+         (role == RDC_DEVICE_ROLE_PHYSICAL && instance == 0);
+}
+
+// RDC_ST_NOT_FOUND for an index that names no GPU or GPU partition of this machine. A GPU
+// that AMD SMI cannot identify keeps its index: the call itself reports it.
+//
+// AMD SMI can list a partitioned GPU once, or fewer times than it has partitions, for example in
+// a container that may open only some of its partitions. A partition instance below the partition
+// count of its GPU still names a partition then; with unlisted_partitions, it passes the check
+// even though AMD SMI lists no processor for it. The calls that read the partition's processor
+// leave unlisted_partitions false, and return RDC_ST_NOT_FOUND for it, as for a partition that
+// AMD SMI cannot identify.
+rdc_status_t check_gpu_index(uint32_t entity_index, bool unlisted_partitions) {
+  if (!names_gpu_or_partition(entity_index)) {
+    return RDC_ST_NOT_FOUND;
+  }
+  amdsmi_processor_handle handle = nullptr;
+  if (get_processor_handle_from_id(entity_index, &handle) != AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS) {
+    return RDC_ST_OK;
+  }
+  const uint32_t role = (entity_index >> RDC_ENTITY_ROLE_SHIFT) & RDC_ENTITY_ROLE_MASK;
+  if (!unlisted_partitions || role != RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+    return RDC_ST_NOT_FOUND;
+  }
+  const uint32_t instance = (entity_index >> RDC_ENTITY_INSTANCE_SHIFT) & RDC_ENTITY_INSTANCE_MASK;
+  uint16_t count = 0;
+  if (get_num_partition(entity_index, &count) != AMDSMI_STATUS_SUCCESS || instance >= count) {
+    return RDC_ST_NOT_FOUND;
+  }
+  return RDC_ST_OK;
+}
+
+}  // namespace
+
 // TODO(bill_liu): make it configurable
-const uint32_t METIC_UPDATE_FREQUENCY = 1000;  // 1000 microseconds by default
+const uint32_t METIC_UPDATE_FREQUENCY = 1000;  // shortest sleep between updates, in microseconds
 
 RdcEmbeddedHandler::RdcEmbeddedHandler(rdc_operation_mode_t mode)
-    : partition_(new RdcPartitionImpl()),
+    : smi_session_(),
+      partition_(new RdcPartitionImpl()),
       group_settings_(new RdcGroupSettingsImpl(partition_)),
       cache_mgr_(new RdcCacheManagerImpl()),
       metric_fetcher_(new RdcMetricFetcherImpl()),
@@ -120,7 +149,10 @@ rdc_status_t RdcEmbeddedHandler::rdc_job_start_stats(rdc_gpu_group_t groupId, co
   rdc_status_t status = get_gpu_gauges(&gpu_gauges);
   if (status != RDC_ST_OK) return status;
 
-  return watch_table_->rdc_job_start_stats(groupId, job_id, update_freq, gpu_gauges);
+  status = watch_table_->rdc_job_start_stats(groupId, job_id, update_freq, gpu_gauges);
+  // The job's fields can fall due before the update loop would wake up.
+  if (status == RDC_ST_OK) metrics_updater_->wake();
+  return status;
 }
 
 rdc_status_t RdcEmbeddedHandler::get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges) {
@@ -139,6 +171,9 @@ rdc_status_t RdcEmbeddedHandler::get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges) {
   for (uint32_t i = 0; i < count; i++) {
     rdc_field_value value;
     status = metric_fetcher_->fetch_smi_field(gpu_index_list[i], RDC_FI_GPU_MEMORY_TOTAL, &value);
+    if (status == RDC_ST_NOT_FOUND) {
+      continue;  // a GPU AMD SMI cannot identify has no gauges
+    }
     if (status != RDC_ST_OK) {
       RDC_LOG(RDC_ERROR, "Fail to get total memory of GPU " << gpu_index_list[i]);
       return status;
@@ -226,12 +261,29 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_get_attributes(uint32_t gpu_index,
   if (!p_rdc_attr) {
     return RDC_ST_BAD_PARAMETER;
   }
+  rdc_status_t index_status = check_gpu_index(gpu_index, false);
+  if (index_status != RDC_ST_OK) {
+    return index_status;
+  }
   rdc_field_value device_name;
   rdc_status_t status = metric_fetcher_->fetch_smi_field(gpu_index, RDC_FI_DEV_NAME, &device_name);
   if (status != RDC_ST_OK) {
     return status;  // device_name is unset when the fetch fails
   }
   strncpy_with_null(p_rdc_attr->device_name, device_name.value.str, RDC_MAX_STR_LENGTH);
+  // The other attributes were left at 0. One that AMD SMI does not report stays 0.
+  rdc_field_value value;
+  if (metric_fetcher_->fetch_smi_field(gpu_index, RDC_FI_DEV_ID, &value) == RDC_ST_OK) {
+    p_rdc_attr->device_id = static_cast<uint64_t>(value.value.l_int);
+  }
+  if (metric_fetcher_->fetch_smi_field(gpu_index, RDC_FI_NUM_OF_COMPUTE_UNITS, &value) ==
+      RDC_ST_OK) {
+    p_rdc_attr->num_of_compute_units = static_cast<uint32_t>(value.value.l_int);
+  }
+  if (metric_fetcher_->fetch_smi_field(gpu_index, RDC_FI_TARGET_GRAPHICS_VERSION, &value) ==
+      RDC_ST_OK) {
+    p_rdc_attr->target_graphics_version = static_cast<uint64_t>(value.value.l_int);
+  }
   return status;
 }
 
@@ -253,7 +305,12 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_get_component_version(
       return RDC_ST_SMI_ERROR;
     }
 
-    strncpy_with_null(p_rdc_compv->version, ver.build, RDC_MAX_VERSION_STR_LENGTH);
+    if (ver.build != nullptr) {
+      strncpy_with_null(p_rdc_compv->version, ver.build, RDC_MAX_VERSION_STR_LENGTH);
+    } else {  // amd-smi always gives a build string; copying from NULL would crash
+      snprintf(p_rdc_compv->version, RDC_MAX_VERSION_STR_LENGTH, "%u.%u.%u", ver.major, ver.minor,
+               ver.release);
+    }
     return RDC_ST_OK;
   } else {
     return RDC_ST_BAD_PARAMETER;
@@ -273,15 +330,16 @@ rdc_status_t RdcEmbeddedHandler::rdc_group_gpu_create(rdc_group_type_t type, con
     return status;
   }
 
-  // Add All GPUs to the group
+  // Add all GPUs to the group. A group without one of them is no group of all GPUs: on the
+  // first failure, remove the group and return that failure.
   uint32_t count = 0;
   uint32_t gpu_index_list[RDC_MAX_NUM_DEVICES];
   status = rdc_device_get_all(gpu_index_list, &count);
-  if (status != RDC_ST_OK) {
-    return status;
-  }
-  for (uint32_t i = 0; i < count; i++) {
+  for (uint32_t i = 0; status == RDC_ST_OK && i < count; i++) {
     status = rdc_group_gpu_add(*p_rdc_group_id, gpu_index_list[i]);
+  }
+  if (status != RDC_ST_OK) {
+    group_settings_->rdc_group_gpu_destroy(*p_rdc_group_id);
   }
 
   return status;
@@ -295,9 +353,24 @@ rdc_status_t RdcEmbeddedHandler::rdc_group_gpu_add(rdc_gpu_group_t group_id, uin
     return status;
   }
 
-  rdc_entity_info_t info = rdc_get_info_from_entity_index(gpu_index);
+#ifdef ENABLE_ESMI_LIB
+  // A build with CPU support adds CPU entities as before. A CPU entity index has the layout of a
+  // GPU or partition index with the CPU type; its fields are read as numbers, so that a role
+  // outside rdc_device_role_t is not read through the enum.
+  constexpr uint32_t kTypeBits = RDC_ENTITY_TYPE_MASK << RDC_ENTITY_TYPE_SHIFT;
+  const bool cpu =
+      ((gpu_index >> RDC_ENTITY_TYPE_SHIFT) & RDC_ENTITY_TYPE_MASK) == RDC_DEVICE_TYPE_CPU &&
+      names_gpu_or_partition(gpu_index & ~kTypeBits);
+#else
+  const bool cpu = false;
+#endif
+  if (!cpu && check_gpu_index(gpu_index, true) != RDC_ST_OK) {
+    RDC_LOG(RDC_INFO, "Fail to add GPU index " << gpu_index << " to group " << group_id
+                                               << " as it names no GPU.");
+    return RDC_ST_NOT_FOUND;
+  }
 
-  uint32_t physical_gpu = info.device_index;
+  uint32_t physical_gpu = rdc_get_info_from_entity_index(gpu_index).device_index;
 
   bool is_gpu_exist = false;
   for (uint32_t i = 0; i < count; i++) {
@@ -401,8 +474,11 @@ rdc_status_t RdcEmbeddedHandler::rdc_field_watch(rdc_gpu_group_t group_id,
                                                  rdc_field_grp_t field_group_id,
                                                  uint64_t update_freq, double max_keep_age,
                                                  uint32_t max_keep_samples) {
-  return watch_table_->rdc_field_watch(group_id, field_group_id, update_freq, max_keep_age,
-                                       max_keep_samples);
+  rdc_status_t status = watch_table_->rdc_field_watch(group_id, field_group_id, update_freq,
+                                                      max_keep_age, max_keep_samples);
+  // The new watch can fall due before the update loop would wake up.
+  if (status == RDC_ST_OK) metrics_updater_->wake();
+  return status;
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_field_get_latest_value(uint32_t gpu_index, rdc_field_t field,
@@ -478,6 +554,12 @@ rdc_status_t RdcEmbeddedHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
 
 // Control API
 rdc_status_t RdcEmbeddedHandler::rdc_field_update_all(uint32_t wait_for_update) {
+  // One update at a time: each call first waits for the previous background update to finish
+  // (std::async starts its task before the assignment to updater_ would wait for the old one).
+  std::lock_guard<std::mutex> lock(updater_mutex_);
+  if (updater_.valid()) {
+    updater_.wait();
+  }
   if (wait_for_update == 1) {
     return watch_table_->rdc_field_update_all();
   }
@@ -527,11 +609,27 @@ rdc_status_t RdcEmbeddedHandler::rdc_policy_unregister(rdc_gpu_group_t group_id)
 
 // Health API
 rdc_status_t RdcEmbeddedHandler::rdc_health_set(rdc_gpu_group_t group_id, unsigned int components) {
+  // As rdc.h says, 0 clears the group's setting. It was refused.
   if (0 == components) {
+    rdc_group_info_t ginfo;
+    rdc_status_t status = group_settings_->rdc_group_gpu_get_info(group_id, &ginfo);
+    if (status != RDC_ST_OK) return status;
+    return watch_table_->rdc_health_clear(group_id);
+  }
+  // A bit that names no component is refused before the group's setting is replaced. With a
+  // known bit, it was kept and reported by rdc_health_get(); without one, the call cleared the
+  // setting and then failed.
+  constexpr unsigned int kComponents = RDC_HEALTH_WATCH_PCIE | RDC_HEALTH_WATCH_XGMI |
+                                       RDC_HEALTH_WATCH_MEM | RDC_HEALTH_WATCH_EEPROM |
+                                       RDC_HEALTH_WATCH_THERMAL | RDC_HEALTH_WATCH_POWER;
+  if ((components & ~kComponents) != 0) {
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return watch_table_->rdc_health_set(group_id, components);
+  rdc_status_t status = watch_table_->rdc_health_set(group_id, components);
+  // The health fields can fall due before the update loop would wake up.
+  if (status == RDC_ST_OK) metrics_updater_->wake();
+  return status;
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_health_get(rdc_gpu_group_t group_id,
@@ -558,6 +656,13 @@ rdc_status_t RdcEmbeddedHandler::rdc_health_clear(rdc_gpu_group_t group_id) {
 
 rdc_status_t RdcEmbeddedHandler::rdc_device_topology_get(uint32_t gpu_index,
                                                          rdc_device_topology_t* results) {
+  if (results == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  rdc_status_t index_status = check_gpu_index(gpu_index, false);
+  if (index_status != RDC_ST_OK) {
+    return index_status;
+  }
   return topologylink_->rdc_device_topology_get(gpu_index, results);
 }
 
@@ -583,12 +688,26 @@ rdc_status_t RdcEmbeddedHandler::rdc_config_clear(rdc_gpu_group_t group_id) {
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_get_num_partition(uint32_t index, uint16_t* num_partition) {
+  if (num_partition == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  rdc_status_t index_status = check_gpu_index(index, true);
+  if (index_status != RDC_ST_OK) {
+    return index_status;
+  }
   return partition_->rdc_get_num_partition_impl(index, num_partition);
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_instance_profile_get(
     uint32_t entity_index, rdc_instance_resource_type_t resource_type,
     rdc_resource_profile_t* profile) {
+  if (profile == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  rdc_status_t index_status = check_gpu_index(entity_index, false);
+  if (index_status != RDC_ST_OK) {
+    return index_status;
+  }
   return partition_->rdc_instance_profile_get_impl(entity_index, resource_type, profile);
 }
 }  // namespace rdc

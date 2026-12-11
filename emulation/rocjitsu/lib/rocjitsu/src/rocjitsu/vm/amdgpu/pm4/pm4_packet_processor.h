@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rocjitsu/code/rj_code.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "util/diagnostic.h"
 
 #include <array>
@@ -18,13 +19,13 @@ class GpuVm;
 enum class VmAccessOutcome : uint8_t;
 
 /// @brief CP services used by packet execution.
-/// @details Queue state remains owned by CP. All callbacks must be populated and
-/// run synchronously during process_pm4_packets(); the processor does not retain
-/// the context or callbacks.
+/// @details Queue state remains owned by CP. All callbacks but timestamp must be
+/// populated, and all run synchronously during process_pm4_packets(); the
+/// processor does not retain the context or callbacks.
 struct Pm4ExecutionContext {
   /// @brief Target architecture for architecture-specific packet behavior.
   /// @details INVALID represents a CP without a compute unit.
-  rj_code_arch_t arch = ROCJITSU_CODE_ARCH_INVALID;
+  rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Invalid;
   /// @brief XCD index used by PRED_EXEC in CDNA vendor command buffers.
   uint32_t xcc_id = 0;
   /// @brief Flush GPU caches before packet memory effects and stream completion.
@@ -52,6 +53,10 @@ struct Pm4ExecutionContext {
   std::function<void()> fault_queue;
   /// Apply AMDGPU_IB_FLAG_RESET_GDS_MAX_WAVE_ID before entering the supplied IB.
   std::function<void()> reset_gds_wave_id;
+  /// @brief Read the timestamp RELEASE_MEM and COPY_DATA write, in the domain of
+  /// gpu_timestamp().
+  /// @details When empty, packets write gpu_timestamp(arch).
+  std::function<uint64_t()> timestamp;
 };
 
 /// @brief Process a bounded turn of a native ring or DRM indirect-buffer stream.
@@ -71,7 +76,7 @@ struct Pm4ExecutionContext {
 /// packet budget. Retry and fault handling are reported through context callbacks.
 /// Packet admission and execution failures emit a diagnostic and fault the queue
 /// without retiring the rejected packet. Effects preceding a failure are retained.
-/// Host exceptions and unexpected callback exceptions propagate to the caller.
+/// Context callbacks must not throw; expected failures use their returned results.
 /// @param queue CP-owned queue whose command state and cursor are updated in place.
 /// @param gpu_vm Borrowed VM used to acquire pinned access to the queue address space.
 /// @param context Borrowed architecture and synchronous CP services for this turn.

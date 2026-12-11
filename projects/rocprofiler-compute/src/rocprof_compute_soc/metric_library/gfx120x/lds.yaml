@@ -1,0 +1,39 @@
+lds.ai:
+  name: LDS Arithmetic Intensity
+  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_WMMA_VALU_INSTS_sum) + 8192 * SQ_WMMA_VALU_INSTS_sum) / SUM((SQC_LDS_IDX_ACTIVE_sum - SQC_LDS_BANK_CONFLICT_sum) * 4 * $lds_banks_per_cu)
+  unit: FLOPs/Byte
+  description: >-
+    Floating-point operations per byte transferred between the WGP and LDS for
+    indexed accesses after bank-conflict stalls.
+lds.bank_conflict_rate:
+  name: LDS Bank Conflict Rate
+  formula: 100 * SUM(SQC_LDS_BANK_CONFLICT_sum) / SUM(SQC_LDS_IDX_ACTIVE_sum)
+  unit: Percent
+  description: >-
+    Percentage of indexed-access LDS cycles spent stalled on bank conflicts.
+lds.bank_conflicts:
+  name: LDS Bank Conflicts
+  formula: AVG(SQC_LDS_BANK_CONFLICT_sum)
+  unit: Conflicts
+  description: Cycles LDS stalled on conflicting bank addresses, averaged per dispatch.
+lds.bw:
+  name: LDS Bandwidth
+  formula: 4 * SUM(SQC_LDS_LOAD_DWORDS_sum + SQC_LDS_STORE_DWORDS_sum + SQC_LDS_ATOMIC_DWORDS_sum) / SUM(End_Timestamp - Start_Timestamp)
+  unit: GB/s
+  description: >-
+    The bandwidth between the WGP and LDS for loads, stores, and atomics.
+lds.theoretical_bw:
+  name: Theoretical LDS Bandwidth
+  formula: SUM((SQC_LDS_IDX_ACTIVE_sum - SQC_LDS_BANK_CONFLICT_sum) * 4 * $lds_banks_per_cu) / SUM(End_Timestamp - Start_Timestamp)
+  unit: GB/s
+  description: >-
+    The bandwidth between the WGP and LDS for indexed accesses after
+    bank-conflict stalls.
+  peak_empirical: $LDSBw_empirical_peak
+lds.util:
+  name: LDS Utilization
+  formula: 100 * SUM(SQC_LDS_IDX_ACTIVE_sum) / (SUM(GRBM_GUI_ACTIVE) * $cu_per_gpu)
+  unit: Percent
+  description: >-
+    Percentage of GPU-active cycles, across all CUs, spent on indexed LDS
+    accesses.

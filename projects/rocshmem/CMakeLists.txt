@@ -44,10 +44,10 @@ endif()
 ###############################################################################
 
 option(PROFILE "Enable statistics and timing support" OFF)
-option(USE_RO "Enable RO conduit" OFF)
+option(USE_RO "Enable RO backend" OFF)
 option(USE_HOST_VERBS "Enable host-side verbs networking layer (src/net)" OFF)
 option(USE_IPC "Enable IPC support (using HIP)" ON)
-option(USE_GDA "Enable GDA conduit" OFF)
+option(USE_GDA "Enable GDA backend" OFF)
 option(USE_SDMA "Enable SDMA transport (MI300X+). Implied by USE_IPC." ${USE_IPC})
 option(USE_LDS_STAGE "Enable LDS-staged async IPC copy on gfx1250, using the portable async global<->LDS backend" OFF)
 option(USE_TDM "Enable TDM (Tensor Data Mover) specifically for LDS-staged IPC transfers on gfx1250." OFF)
@@ -151,7 +151,7 @@ set_property(CACHE USE_EXTERNAL_MPI PROPERTY STRINGS AUTO ON OFF)
 include(${CMAKE_SOURCE_DIR}/cmake/setup_project.cmake)
 
 ## Setup VERSION
-set(VERSION_STRING 3.9.0)
+set(VERSION_STRING 3.10.0)
 message(STATUS "rocSHMEM Version: " "${VERSION_STRING}")
 
 project(rocshmem VERSION ${VERSION_STRING} LANGUAGES CXX)
@@ -174,6 +174,8 @@ include(ROCMCheckTargetIds)
 
 rocm_setup_version(VERSION ${VERSION_STRING})
 
+find_package(hip REQUIRED)
+
 #############################################################################
 # DETECT POD CAPABILITY
 #############################################################################
@@ -193,15 +195,9 @@ if(TARGET amd_smi)
   check_library_exists(amd_smi amdsmi_get_gpu_fabric_info "" HAVE_AMDSMI_FABRIC_FUNC)
   cmake_pop_check_state()
 
-  find_path(_hip_include_dir
-    hip/hip_runtime_api.h
-    HINTS "${ROCM_PATH}"
-    PATH_SUFFIXES include
-    NO_DEFAULT_PATH
-  )
   cmake_push_check_state(RESET)
-  if(_hip_include_dir)
-    set(CMAKE_REQUIRED_INCLUDES ${_hip_include_dir})
+  if(hip_INCLUDE_DIRS)
+    set(CMAKE_REQUIRED_INCLUDES ${hip_INCLUDE_DIRS})
   endif()
   set(CMAKE_REQUIRED_DEFINITIONS -D__HIP_PLATFORM_AMD__)
   check_cxx_source_compiles("
@@ -526,6 +522,14 @@ if (NOT BUILD_TESTS_ONLY)
   endif()
   set(ROCSHMEM_VENDOR_STRING "rocSHMEM_v${VERSION_STRING}_${ROCSHMEM_BACKEND}")
 
+  # A TheRock build is relocated after install, so the configure-time prefix
+  # (a CI staging directory) would be misleading.
+  if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(ROCSHMEM_INSTALL_PREFIX_STR "relocatable")
+  else()
+    set(ROCSHMEM_INSTALL_PREFIX_STR "${CMAKE_INSTALL_PREFIX}")
+  endif()
+
   configure_file(cmake/rocshmem_config.h.in include/rocshmem/rocshmem_config.h)
 
   # Embed rocshmem_config.h as a C++17 raw string literal so build_info.cpp
@@ -631,10 +635,8 @@ if (NOT BUILD_TESTS_ONLY)
 
   if (BUILD_TOOLS)
     add_subdirectory(tools)
-    rocm_install(
-      PROGRAMS "${CMAKE_BINARY_DIR}/tools/rocshmem_info"
-      DESTINATION ${CMAKE_INSTALL_BINDIR}
-    )
+    # Install the target (not the built file) so the build RUNPATH is rewritten.
+    rocm_install(TARGETS rocshmem_info)
   endif()
 
   rocm_package_add_dependencies(
@@ -645,9 +647,6 @@ if (NOT BUILD_TESTS_ONLY)
   )
 
   set(_rocshmem_export_deps)
-  if(USE_SDMA AND TARGET hsakmt::hsakmt)
-    list(APPEND _rocshmem_export_deps PACKAGE hsakmt)
-  endif()
   if(USE_ROCPROFILER_REGISTER AND TARGET rocprofiler-register::rocprofiler-register)
     list(APPEND _rocshmem_export_deps PACKAGE rocprofiler-register)
   endif()
@@ -681,6 +680,10 @@ if (NOT BUILD_TESTS_ONLY)
     unset(_numa_lib)
     unset(_numa_inc)
     set(_rocshmem_numa_include "${CMAKE_CURRENT_BINARY_DIR}/rocshmem-numa-targets.cmake")
+  endif()
+
+  if(USE_SDMA AND TARGET hsakmt::hsakmt)
+    list(APPEND _rocshmem_export_deps PACKAGE hsakmt)
   endif()
 
   set(_rocshmem_include_arg)

@@ -12,6 +12,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -168,6 +169,14 @@ MakeSymmetricTaskList_TuningFindsKernel(int nChannels, int nWarps) {
     return ncclSuccess;
   };
 }
+
+// The in-place test runs on kInPlaceRanks ranks with kInPlaceCount floats per rank, so recvbuff holds
+// kInPlaceRanks slices of kInPlaceSliceBytes each. A count off the 1 KiB sym cell keeps nBytes and the slice size
+// from agreeing by accident.
+constexpr int kInPlaceRanks = 4;
+constexpr size_t kInPlaceCount = 100;
+constexpr size_t kInPlaceSliceBytes = kInPlaceCount * sizeof(float);
+constexpr uintptr_t kInPlaceRecvAddr = 0x100000;
 
 // Unlike ncclMakeSymmetricTaskList (raw list + output param), this takes an already-populated queue directly.
 class SymmetricTaskScheduler_Scene {
@@ -1362,17 +1371,19 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_CrossTrayAllGatherNeedsSelector
 }
 
 namespace {
-constexpr uint64_t kTdmOnlyMask = 1ULL << (NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllGather_TmaST);
+constexpr rcclTuningMask kTdmOnlyMask = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllGather_TmaST);
 
 // Schedules a TDM-window AllGather (ALLOW_TDM_ONLY) and a plain one (ALLOW), windowFirst deciding which leads
 // the input. Returns the tuning mask each batch offered, in batch order, tagged 'w' or 'p' by its head task.
-std::vector<std::pair<char, uint64_t>> ScheduleWindowAndPlain(bool windowFirst, uint64_t windowAlgMask = 0) {
+std::vector<std::pair<char, rcclTuningMask>> ScheduleWindowAndPlain(
+  bool windowFirst, rcclTuningMask windowAlgMask = rcclTuningMask(),
+  ncclSymkKernelMask tdmKernels = ncclSymkKernelMask(1) << ncclSymkKernelId_AllGather_TmaST) {
   MakeSymmetricTaskList_Scene scene;
   scene.comm->planner.nTasksColl = 5;
   g_symRegType = ncclSymSendRegRecvReg;
   scene.comm->workArgsBytes = static_cast<uint32_t>(symkMaxDevWorkArgsSize(symkMaxLaunchChannels(scene.comm.get()), 5, false));
-  ScopedHook tmaMask(g_symkTmaKernelMask, [] { return 1 << (int)ncclSymkKernelId_AllGather_TmaST; });
-  std::vector<std::pair<char, uint64_t>> batches;
+  ScopedHook tmaMask(g_symkTmaKernelMask, [tdmKernels] { return tdmKernels; });
+  std::vector<std::pair<char, rcclTuningMask>> batches;
   ScopedHook tuningHook(g_tuningCompute, [&](struct ncclTuningInput_t* in, struct ncclTuningResult_t*) {
     batches.emplace_back(in->count == 64 ? 'w' : 'p', in->tuningMask);
     return ncclSuccess;
@@ -1401,7 +1412,7 @@ std::vector<std::pair<char, uint64_t>> ScheduleWindowAndPlain(bool windowFirst, 
 // A task the AllGather TDM window admitted offers the cost model only the TDM kernels, and batches alone,
 // whether it heads the bucket or follows another task. Classification reverses the input order.
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TdmWindowTaskOffersOnlyTdmKernelsInItsOwnBatch) {
-  using Batches = std::vector<std::pair<char, uint64_t>>;
+  using Batches = std::vector<std::pair<char, rcclTuningMask>>;
   EXPECT_EQ(ScheduleWindowAndPlain(/*windowFirst=*/false),
             (Batches{{'w', kTdmOnlyMask}, {'p', NCCL_TUNING_MASK_SYM_KERNELS}}));
   EXPECT_EQ(ScheduleWindowAndPlain(/*windowFirst=*/true),
@@ -1410,12 +1421,24 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TdmWindowTaskOffersOnlyTdmKerne
 
 // An algSelection that leaves out the TDM kernels keeps its own symmetric kernels.
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TdmWindowTaskKeepsAnAlgSelectionWithoutTdm) {
-  using Batches = std::vector<std::pair<char, uint64_t>>;
-  const uint64_t st = 1ULL << (NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllGather_ST);
+  using Batches = std::vector<std::pair<char, rcclTuningMask>>;
+  const rcclTuningMask st = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllGather_ST);
   EXPECT_EQ(ScheduleWindowAndPlain(/*windowFirst=*/false, st),
             (Batches{{'w', st}, {'p', NCCL_TUNING_MASK_SYM_KERNELS}}));
   EXPECT_EQ(ScheduleWindowAndPlain(/*windowFirst=*/false, st | kTdmOnlyMask),
             (Batches{{'w', kTdmOnlyMask}, {'p', NCCL_TUNING_MASK_SYM_KERNELS}}));
+}
+
+// [RCCL] The TDM-only narrowing keeps TDM kernels with ids above 31, such as AllGather_HierLsaTmaST.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TdmWindowTaskKeepsTdmKernelsPastKernelId31) {
+  using Batches = std::vector<std::pair<char, rcclTuningMask>>;
+  const ncclSymkKernelMask tdm = ncclSymkKernelMask(1) << ncclSymkKernelId_AllGather_TmaST |
+                                 ncclSymkKernelMask(1) << ncclSymkKernelId_AllGather_HierLsaTmaST;
+  const rcclTuningMask expected =
+    rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllGather_TmaST) |
+    rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllGather_HierLsaTmaST);
+  EXPECT_EQ(ScheduleWindowAndPlain(/*windowFirst=*/false, rcclTuningMask(), tdm),
+            (Batches{{'w', expected}, {'p', NCCL_TUNING_MASK_SYM_KERNELS}}));
 }
 
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_UnregisteredRegType_StillEntersSymmetricBucket) {
@@ -1778,17 +1801,27 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_BatchBoundary_WorkArgsAbove4K_C
   for (int n : batchSizes) EXPECT_LE(symkMaxDevWorkArgsSize(nCh, n, false), kSymkArgBytes);
 }
 
-// The per-launch channel bound: at least ncclSymkAgHierMaxBlocks (72), else min(nChannels, maxCTAs).
-TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAt72_ElseMinOfNChannelsAndMaxCtas) {
+// The per-launch channel bound: at least ncclSymkHierRows() (96) and ncclSymkMaxBlocks, else min(nChannels, maxCTAs).
+TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAtTheHierRows_ElseMinOfNChannelsAndMaxCtas) {
   std::unique_ptr<ncclComm> comm(new ncclComm{});
   struct Case {
     int nChannels, maxCTAs, expected;
   };
-  for (const Case& c : {Case{0, 0, 72}, Case{128, 128, 128}, Case{128, 64, 72}, Case{200, 100, 100}}) {
+  for (const Case& c : {Case{0, 0, 96}, Case{128, 128, 128}, Case{128, 64, 96}, Case{200, 100, 100}}) {
     comm->nChannels = c.nChannels;
     comm->config.maxCTAs = c.maxCTAs;
     EXPECT_EQ(symkMaxLaunchChannels(comm.get()), c.expected) << "nChannels=" << c.nChannels << " maxCTAs=" << c.maxCTAs;
   }
+}
+
+// A small NCCL_SYM_HIER_CTAS shrinks the hierarchical rows but not the flat kernels' launches, so the bound keeps
+// ncclSymkMaxBlocks.
+TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_SmallHierCtas_KeepsTheFlatKernelsBlocks) {
+  std::unique_ptr<ncclComm> comm(new ncclComm{});
+  comm->nChannels = 16;
+  comm->config.maxCTAs = 16;
+  g_symkHierCtas = 32;
+  EXPECT_EQ(symkMaxLaunchChannels(comm.get()), ncclSymkMaxBlocks);
 }
 
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_BasicScalarFieldsWiring) {
@@ -1868,7 +1901,7 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_TuningMaskDefault_W
   MakeSymmetricTaskList_Scene scene;
   ncclTaskColl task = MakeSymmetricTaskList_MakeTask(scene);
 
-  uint64_t capturedMask = 0;
+  rcclTuningMask capturedMask{};
   ScopedHook tuningHook(g_tuningCompute, [&](struct ncclTuningInput_t* input, struct ncclTuningResult_t*) {
     capturedMask = input->tuningMask;
     return ncclSuccess;
@@ -1876,17 +1909,17 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_TuningMaskDefault_W
   struct ncclTaskColl* remainTasksHead = nullptr;
 
   EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &task, nullptr, &remainTasksHead, &scene.needGenkDevComm), ncclSuccess);
-  EXPECT_EQ(capturedMask, static_cast<uint64_t>(NCCL_TUNING_MASK_SYM_KERNELS));
+  EXPECT_EQ(capturedMask, NCCL_TUNING_MASK_SYM_KERNELS);
 }
 
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_TuningMaskOverridden_WhenSymkMaskBitsNonZero) {
   MakeSymmetricTaskList_Scene scene;
   ncclTaskColl task = MakeSymmetricTaskList_MakeTask(scene);
   // A single sym-range bit, not the whole mask, so the overridden value differs from the pre-override default.
-  const uint64_t kOneSymBit = 1ull << NCCL_TUNING_SYM_KERNEL_ID_OFFSET;
+  const rcclTuningMask kOneSymBit = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET);
   task.algMask = kOneSymBit;
 
-  uint64_t capturedMask = 0;
+  rcclTuningMask capturedMask{};
   ScopedHook tuningHook(g_tuningCompute, [&](struct ncclTuningInput_t* input, struct ncclTuningResult_t*) {
     capturedMask = input->tuningMask;
     return ncclSuccess;
@@ -1959,6 +1992,80 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_NvlsSupport_FalseWh
 
   EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &task, nullptr, &remainTasksHead, &scene.needGenkDevComm), ncclSuccess);
   EXPECT_FALSE(capturedNvlsSupport);
+}
+
+// At rank 0 an in-place AllGather also has sendbuff == recvbuff, so only the other ranks pin the rank offset.
+// The cases that stay 0 keep a producer that marks every AllGather, or every batch, in place from passing.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_InPlace_AllGatherFromItsOwnSliceAtEveryRank) {
+  auto tunedInPlace = [](int rank, std::initializer_list<uintptr_t> sendSlices) {
+    MakeSymmetricTaskList_Scene scene;
+    scene.comm->nRanks = kInPlaceRanks;
+    scene.comm->rank = rank;
+    std::vector<ncclTaskColl> tasks(sendSlices.size());
+    int i = 0;
+    for (uintptr_t sendSlice : sendSlices) {
+      tasks[i] = MakeSymmetricTaskList_MakeTask(scene, ncclFuncAllGather, ncclFloat32);
+      tasks[i].count = kInPlaceCount;
+      tasks[i].recvbuff = reinterpret_cast<void*>(kInPlaceRecvAddr + i * 0x100000);
+      tasks[i].sendbuff = reinterpret_cast<void*>(kInPlaceRecvAddr + i * 0x100000 + sendSlice * kInPlaceSliceBytes);
+      if (i > 0) tasks[i - 1].next = &tasks[i];
+      ++i;
+    }
+    int inPlace = -1;
+    ScopedHook tuningHook(g_tuningCompute, [&](struct ncclTuningInput_t* input, struct ncclTuningResult_t*) {
+      inPlace = input->inPlace;
+      return ncclSuccess;
+    });
+    struct ncclTaskColl* remainTasksHead = nullptr;
+    EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), tasks.data(), nullptr, &remainTasksHead,
+                                        &scene.needGenkDevComm),
+              ncclSuccess);
+    EXPECT_EQ(tuningHook.calls, 1);
+    return inPlace;
+  };
+
+  for (int rank = 0; rank < kInPlaceRanks; ++rank) {
+    EXPECT_EQ(tunedInPlace(rank, {static_cast<uintptr_t>(rank)}), 1) << "rank " << rank;
+  }
+  EXPECT_EQ(tunedInPlace(2, {1}), 0) << "rank 2 sending from rank 1's slice";
+  EXPECT_EQ(tunedInPlace(2, {0}), 0) << "rank 2 sending from slice 0, the start of recvbuff";
+  EXPECT_EQ(tunedInPlace(2, {2, 2}), 0) << "a batch of two in-place AllGathers is never tuned as in place";
+}
+
+// The symmetric kernels read the multimem flag through symkState.hasLsaMultimem, so only the transport flag may reach
+// the general-kernel fallback's tuning input here.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_NvlsSupport_GatedByTheNvlsHostModeTransportFlagOnly) {
+  struct Case {
+    int nvlsHostMode;
+    int expectedWhenCommSupportsNvls;
+  };
+  const Case cases[] = {{ncclNvlsHostModeEnable, 1},
+                        {ncclNvlsHostModeDisableTransport, 0},
+                        {ncclNvlsHostModeDisableSymmetricMultimem, 1},
+                        {ncclNvlsHostModeDisableTransport | ncclNvlsHostModeDisableSymmetricMultimem, 0},
+                        {ncclNvlsHostModeDisable, 0}};
+  for (const Case& c : cases) {
+    // Without NVLS hardware (always the case on AMD) no mode may switch NVLS on.
+    for (int commNvlsSupport : {0, 1}) {
+      MakeSymmetricTaskList_Scene scene;
+      ncclTaskColl task = MakeSymmetricTaskList_MakeTask(scene, ncclFuncBroadcast, ncclInt32);
+      task.opDev.op = ncclDevSum;  // ncclNvlsSupported(ncclDevSum, ncclInt32) == true, so only the comm side can say no
+      scene.comm->nvlsSupport = commNvlsSupport;
+      scene.comm->config.nvlsHostMode = c.nvlsHostMode;
+
+      int capturedNvlsSupport = -1;
+      ScopedHook tuningHook(g_tuningCompute, [&](struct ncclTuningInput_t* input, struct ncclTuningResult_t*) {
+        capturedNvlsSupport = input->nvlsSupport;
+        return ncclSuccess;
+      });
+      struct ncclTaskColl* remainTasksHead = nullptr;
+
+      EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &task, nullptr, &remainTasksHead, &scene.needGenkDevComm),
+                ncclSuccess);
+      EXPECT_EQ(commNvlsSupport ? c.expectedWhenCommSupportsNvls : 0, capturedNvlsSupport)
+        << "nvlsHostMode = " << c.nvlsHostMode << " comm nvlsSupport = " << commNvlsSupport;
+    }
+  }
 }
 
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_CollNetSupportAndRegBuff_WiredFromTheirOwnFakes) {
@@ -2428,9 +2535,8 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FinalAssignmentLoop_StopsAtIsSy
   EXPECT_EQ(first->next->next->next, nullptr);
 }
 
-// Known bug reproduction, not correct-behavior coverage: the fallback loop at symmetric_sched.cc:259-270 never
-// sets remainTasksTail->next = nullptr, so the remainder list's tail keeps its stale classification-time ->next.
-TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_KnownBug_FallbackTailNextNotNulled_AliasesNextBatchHead) {
+// AICOMRCCL-2682: no task may be reachable from both the returned remainder list and collSymTaskQueue.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FallbackTail_IsNullTerminated_NotAliasingNextBatchHead) {
   MakeSymmetricTaskList_Scene scene;
   g_symRegType = ncclSymSendRegRecvReg;
   // Room for exactly 2 works per batch, not 3: same split as ...ArgsSizeBudgetExhausted_SplitsIntoTwoBatches.
@@ -2466,20 +2572,28 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_KnownBug_FallbackTailNextNotNul
   EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &taskThird, nullptr, &remainTasksHead, &scene.needGenkDevComm), ncclSuccess);
   EXPECT_EQ(tuningHook.calls, 2);
 
-  // The remainder list looks right at a glance: taskFirst -> taskSecond.
+  // The remainder list is batch 1 only: taskFirst -> taskSecond.
   EXPECT_EQ(remainTasksHead, &taskFirst);
   ASSERT_NE(taskFirst.next, nullptr);
   EXPECT_EQ(taskFirst.next, &taskSecond);
 
-  // The bug: taskSecond is the remainder list's tail, so taskSecond.next should be nullptr. It is instead
-  // still the stale classification-time pointer to taskThird, aliasing a node also live in collSymTaskQueue.
-  EXPECT_EQ(taskSecond.next, &taskThird);
+  // taskSecond is the remainder list's tail, so its ->next must not still name batch 2's head.
+  EXPECT_EQ(taskSecond.next, nullptr);
 
   // taskThird is genuinely enqueued by batch 2's success path, not merely dangling off taskSecond.
   ncclTaskColl* queued = ncclIntruQueueHead(&scene.comm->planner.collSymTaskQueue);
   ASSERT_NE(queued, nullptr);
   EXPECT_EQ(queued, &taskThird);
   EXPECT_EQ(taskThird.next, nullptr);  // ncclIntruQueueEnqueue correctly nulled this end
+
+  // What the stale tail costs: enqueue.cc walks the remainder to nullptr and bins every node it reaches.
+  std::vector<struct ncclTaskColl*> remainder;
+  for (struct ncclTaskColl* t = remainTasksHead; t != nullptr && remainder.size() < 3; t = t->next) {
+    remainder.push_back(t);
+  }
+  EXPECT_EQ(remainder, (std::vector<struct ncclTaskColl*>{&taskFirst, &taskSecond}));
+  EXPECT_EQ(std::find(remainder.begin(), remainder.end(), &taskThird), remainder.end())
+    << "task is scheduled on both the legacy and the symmetric path";
 }
 
 // ncclSymmetricTaskScheduler setup + work-counting loop (symmetric_sched.cc:299-352); packing's own fields unasserted.
@@ -2568,6 +2682,17 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_KernelIndex_NonZero_SelectsTha
   EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclSuccess);
   EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&slotThreeFn));
   EXPECT_EQ(scene.plan->kernelDynSmem, 555);
+}
+
+// NCCL 2.32.6: a kernel with no table entry for this op and type is an internal error, not a read before the tables.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_KernelIndex_Negative_ReturnsInternalError) {
+  SymmetricTaskScheduler_Scene scene;
+  ScopedHook kernelIndexHook(g_symkGetKernelIndex, [](ncclSymkKernelId, int, ncclDataType_t) { return -1; });
+  ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclInternalError);
+  EXPECT_EQ(kernelIndexHook.calls, 1);
+  EXPECT_EQ(scene.plan->kernelFn, nullptr);
 }
 
 TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_ProfilingRequested_FalseWhenPluginNotLoaded) {
@@ -2704,6 +2829,36 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_TmaKernel_ShippingGeometry_Thr
   auto* argsBuf = static_cast<struct ncclSymkDevWorkArgs*>(scene.plan->kernelSymArgs);
   ASSERT_NE(argsBuf, nullptr);
   EXPECT_EQ(argsBuf->maxDynamicSmem, kSymTmaGrantBytes);
+}
+
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_HierKernel_LaunchTuningReachesKernelArgs) {
+  SymmetricTaskScheduler_Scene scene;
+  scene.comm->symkState.kcomm.hierChunkSize = 128 << 10;
+  ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
+  task.func = ncclFuncAllReduce;
+  task.devFuncId = ncclSymkKernelId_AllReduce_HierLsaLDST;
+  task.datatype = ncclFloat32;
+  task.count = 1024;
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  size_t seenBytes = 0;
+  int seenBlocks = 0;
+  ScopedHook tuning(g_symkHierLaunchTuning, [&](struct ncclComm*, enum ncclSymkKernelId kernelId, size_t nBytes,
+                                                int nBlocks, struct ncclSymkHierTuning* tuned) {
+    EXPECT_EQ(kernelId, ncclSymkKernelId_AllReduce_HierLsaLDST);
+    seenBytes = nBytes;
+    seenBlocks = nBlocks;
+    *tuned = ncclSymkHierTuning{nBlocks, 512, true, 32 << 10};
+    return true;
+  });
+
+  EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclSuccess);
+  auto* argsBuf = static_cast<struct ncclSymkDevWorkArgs*>(scene.plan->kernelSymArgs);
+  ASSERT_NE(argsBuf, nullptr);
+  EXPECT_EQ(seenBytes, size_t(1024 * sizeof(float)));
+  EXPECT_GT(seenBlocks, 0);
+  EXPECT_EQ(argsBuf->kcomm.hierChunkSize, 32u << 10);
+  EXPECT_TRUE(argsBuf->kcomm.hierPipeline);
+  EXPECT_EQ(scene.comm->symkState.kcomm.hierChunkSize, 128u << 10);
 }
 
 // The tuned width's windows, one byte short: the plan has to fail rather than launch an overrun

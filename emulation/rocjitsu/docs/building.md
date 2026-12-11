@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- CMake 3.22+ (3.28+ when `ROCJITSU_ENABLE_VFIO=ON`)
+- CMake 3.22+ (3.28+ when `ROCJITSU_ENABLE_VFIO=ON`, which also needs an x86-64 host)
 - C++20 compiler (GCC 13+, Clang 16+)
 - Python 3.10+ (for ISA code generation, the VFIO guest launcher, and the Python execution API)
 - `runtimes/api-headers` from the same source checkout (HSA and Linux UAPI headers)
@@ -39,8 +39,15 @@ configuration. Keep that header tree at a matching revision.
 | `ROCJITSU_ENABLE_INTERPOSER` | `ON` | Include the Linux LD_PRELOAD interposer in librocjitsu |
 | `RJ_ENABLE_HOST_FAULT_RECOVERY` | `ON` | Recover host memory faults with SIGSEGV/SIGBUS handlers |
 | `RJ_RUNTIME_API_HEADERS_SOURCE_DIR` | `../../runtimes/api-headers` | Source directory of the shared runtime API headers |
+| `RJ_INSTALL_MINIDEBUGINFO` | `ON` on Linux | Compress private ELF symbols in the installed Release `librocjitsu.so` for GDB |
 | `LTO` | `OFF` | Enable link-time optimization for Release/RelWithDebInfo |
-| `ROCJITSU_ENABLE_VFIO` | `OFF` | Build Linux VFIO-user support; requires CMake 3.28+ and Linux 6.1+ UAPI headers |
+| `ROCJITSU_ENABLE_VFIO` | `OFF` | Build Linux VFIO-user support; requires an x86-64 host, CMake 3.28+ and Linux 6.1+ UAPI headers |
+
+Linux Release installs retain private function names in the compressed
+`.gnu_debugdata` section when the toolchain provides objcopy and readelf.
+Use `-DRJ_INSTALL_MINIDEBUGINFO=OFF` to keep the regular ELF symbol table for
+tools that read it directly. Builds with DWARF and TheRock split-debug packages
+retain their existing debug information.
 
 ### Explicit C API embedding
 
@@ -135,7 +142,7 @@ UBSan builds with `RJ_UBSAN_VPTR=OFF`, including GCC's default.
 
 ### Static analysis
 
-Configure a Clang build and generate the schema headers. From the RocJITsu
+Configure a Clang build and generate the schema headers. From the rocjitsu
 source directory, point `run-clang-tidy` at the directory containing
 `compile_commands.json` and select the source paths to check. This example checks the simulator and its project headers.
 

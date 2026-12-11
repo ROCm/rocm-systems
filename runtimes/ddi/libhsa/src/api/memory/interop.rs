@@ -28,20 +28,26 @@ pub unsafe extern "C" fn hsa_amd_ipc_memory_create(
         if pointer.is_null() || size == 0 || handle.is_null() {
             return INVALID_ARGUMENT;
         }
-        let guard = match lock() {
+        let mut guard = match lock() {
             Ok(guard) => guard,
             Err(status) => return status,
         };
-        let Some(runtime) = guard.as_ref() else {
+        let Some(runtime) = guard.as_mut() else {
             return NOT_INITIALIZED;
         };
-        let Some(memory) = runtime.memory_state.allocations.values().find(|memory| {
-            memory.description.agent_base == pointer as usize
-                && memory.description.size == size
-                && !runtime.agents.is_cpu_agent(memory.description.owner)
-        }) else {
+        let Some(memory) = runtime
+            .memory_state
+            .allocations
+            .values_mut()
+            .find(|memory| {
+                memory.description.agent_base == pointer as usize
+                    && memory.description.size == size
+                    && !runtime.agents.is_cpu_agent(memory.description.owner)
+            })
+        else {
             return INVALID_ARGUMENT;
         };
+        memory.reuse = None;
         let exported = match native_memory::export_ipc_memory(&memory.allocation) {
             Ok(handle) => handle,
             Err(error) => return map_error(error),
@@ -471,32 +477,7 @@ pub unsafe extern "C" fn hsa_amd_memory_unlock(host_ptr: *mut c_void) -> Status 
         if host_ptr.is_null() {
             return INVALID_ARGUMENT;
         }
-        let Some(index) = runtime
-            .memory_state
-            .locked_allocations
-            .iter()
-            .rposition(|memory| memory.description.host_base == Some(host_ptr as usize))
-        else {
-            return INVALID_ARGUMENT;
-        };
-        if runtime.memory_state.copy_borrowed(
-            runtime.memory_state.locked_allocations[index]
-                .description
-                .agent_base,
-        ) {
-            return OUT_OF_RESOURCES;
-        }
-        let mut memory = runtime.memory_state.locked_allocations.remove(index);
-        match memory.free() {
-            Ok(()) => SUCCESS,
-            Err(error) => {
-                runtime
-                    .memory_state
-                    .locked_allocations
-                    .insert(index, memory);
-                map_error(error)
-            }
-        }
+        runtime.memory_state.unlock_host(host_ptr as usize)
     })
 }
 

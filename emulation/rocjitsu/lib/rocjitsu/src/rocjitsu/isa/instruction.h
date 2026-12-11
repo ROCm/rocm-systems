@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cassert>
+#include <concepts>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
@@ -24,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -192,8 +194,18 @@ public:
   uint8_t tag() const { return tag_; }
   void set_tag(uint8_t t) { tag_ = t; }
 
+  /// @brief Release operation-scoped ownership after successful completion.
+  /// @details Return true only when this state supports reset_for_reuse() and
+  /// retains no external resources. Instruction hides retired storage until
+  /// the next execution explicitly acquires, resets, and publishes it.
+  virtual bool retire_for_reuse() noexcept { return false; }
+
 protected:
   uint8_t tag_ = 0;
+
+private:
+  friend class Instruction;
+  bool active_ = true;
 };
 
 /// @brief Abstract base class that defines the API for an instruction.
@@ -272,8 +284,9 @@ public:
       alloc_pool_ = nullptr;
     }
     for (auto *scope = ScopedHeapAllocation::active_scope_; scope; scope = scope->previous_scope_) {
-      if (scope->saved_alloc_pool_ != pool)
+      if (scope->saved_alloc_pool_ != pool) {
         continue;
+      }
       scope->saved_alloc_fn_ = nullptr;
       scope->saved_dealloc_fn_ = nullptr;
       scope->saved_alloc_pool_ = nullptr;
@@ -281,8 +294,9 @@ public:
   }
 
   static void *operator new(size_t size) {
-    if (alloc_fn_)
+    if (alloc_fn_) {
       return alloc_fn_(alloc_pool_, size);
+    }
     return ::operator new(size);
   }
 
@@ -309,37 +323,96 @@ public:
   /// @details Decoded operands are immutable after construction, except for
   /// temporary read delegation through ScopedOperandDelegate on the execution
   /// thread. The decoded instruction must not execute concurrently while bound.
-  /// Decoded non-memory instructions without DynamicInstState may be
-  /// reused across waves without a reset. Executors must read register values,
+  /// Decoded instructions without active DynamicInstState may be reused across
+  /// waves. Executors must read register values,
   /// EXEC and other execution state from the current context, and restore any
   /// temporary operand delegates before returning. Put persistent per-issue
-  /// state in DynamicInstState; its presence excludes decoded reuse. Any
+  /// state in DynamicInstState; retire_data() must hide completed state before
+  /// reuse, and acquire_data() must reset retained state before preparation. Any
   /// per-execution member flags must be assigned on every execution.
   const ExecuteFn execute;
 
-  /// @brief Access the attached dynamic state, or nullptr if none.
-  /// @returns Pointer to the dynamic state, or nullptr.
-  DynamicInstState *data() { return data_.get(); }
+  /// @brief Access the active dynamic state, or nullptr if none.
+  /// @returns Pointer to the active state; retired storage remains hidden.
+  DynamicInstState *data() { return data_ && data_->active_ ? data_.get() : nullptr; }
   /// @copydoc data()
-  const DynamicInstState *data() const { return data_.get(); }
+  const DynamicInstState *data() const { return data_ && data_->active_ ? data_.get() : nullptr; }
 
   /// @brief Typed convenience accessor (unchecked static_cast).
   /// @tparam T Concrete DynamicInstState subclass.
   /// @returns Pointer to the dynamic state cast to @p T.
   template <typename T> T *data_as() {
-    assert(dynamic_cast<T *>(data_.get()) != nullptr);
-    return static_cast<T *>(data_.get());
+    assert(dynamic_cast<T *>(data()) != nullptr);
+    return static_cast<T *>(data());
   }
   /// @copydoc data_as()
   template <typename T> const T *data_as() const {
-    assert(dynamic_cast<const T *>(data_.get()) != nullptr);
-    return static_cast<const T *>(data_.get());
+    assert(dynamic_cast<const T *>(data()) != nullptr);
+    return static_cast<const T *>(data());
   }
 
   /// @brief Attach dynamic state to this instruction (transfers ownership).
-  /// @details An instruction retaining this state cannot enter a decoded cache.
+  /// @details Published state excludes decoded caching until retire_data().
   /// @param[in] d Dynamic state (ownership transferred).
-  void set_data(std::unique_ptr<DynamicInstState> d) { data_ = std::move(d); }
+  void set_data(std::unique_ptr<DynamicInstState> d) {
+    if (d) {
+      d->active_ = true;
+    }
+    data_ = std::move(d);
+  }
+
+  /// @brief Acquire exclusively owned state with fresh constructor semantics.
+  /// @details Reusable state types implement reset_for_reuse(args...) to restore
+  /// all defaults while preserving bounded buffers. Exact type matching keeps
+  /// this downcast safe even if callers change the requested state type.
+  /// Preparation can fail before set_data(): the local owner then destroys the
+  /// unpublished state, just as a freshly allocated state would be destroyed.
+  template <typename State, typename... Args>
+    requires std::derived_from<State, DynamicInstState>
+  std::unique_ptr<State> acquire_data(Args &&...args) {
+    DynamicInstState *retained = data_.get();
+    if (retained && !retained->active_ && typeid(*retained) == typeid(State)) {
+      auto state = std::unique_ptr<State>(static_cast<State *>(data_.release()));
+      state->reset_for_reuse(std::forward<Args>(args)...);
+      return state;
+    }
+    return std::make_unique<State>(std::forward<Args>(args)...);
+  }
+
+  /// @brief Hide completed state, retaining only storage that opts into reuse.
+  /// @details Call after successful synchronous writeback and counter release.
+  /// Deferred and retry owners destroy their instructions normally. Retiring
+  /// an already inactive state is harmless, including after an EXEC-zero issue.
+  void retire_data() {
+    if (data_ && data_->active_) {
+      if (data_->retire_for_reuse()) {
+        data_->active_ = false;
+      } else {
+        data_.reset();
+      }
+    }
+  }
+
+  /// @brief Share one retired allocation across decoded instructions.
+  /// @details Only transfer ownership of hidden storage. acquire_data() checks
+  /// its concrete type and resets it before the next preparation.
+  class RetiredStorage {
+  public:
+    void offer(Instruction &inst) noexcept {
+      if (!inst.data_) {
+        data_.swap(inst.data_);
+      }
+    }
+
+    void collect(Instruction &inst) noexcept {
+      if (inst.data_ && !inst.data_->active_) {
+        data_ = std::move(inst.data_);
+      }
+    }
+
+  private:
+    std::unique_ptr<DynamicInstState> data_;
+  };
 
   /// @brief Human-readable instruction identity for textual interfaces and diagnostics.
   /// @details Behavior is described by decoded metadata. The spelling can include
@@ -398,16 +471,18 @@ public:
   /// @brief Previous decoded instruction in the same basic block.
   /// @returns The preceding instruction, or nullptr at the block boundary.
   [[nodiscard]] const Instruction *previous_instruction() const {
-    if (parent_ == nullptr || prev_ == nullptr || prev_->parent_ != parent_)
+    if (parent_ == nullptr || prev_ == nullptr || prev_->parent_ != parent_) {
       return nullptr;
+    }
     return static_cast<const Instruction *>(prev_);
   }
 
   /// @brief Next decoded instruction in the same basic block.
   /// @returns The following instruction, or nullptr at the block boundary.
   [[nodiscard]] const Instruction *next_instruction() const {
-    if (parent_ == nullptr || next_ == nullptr || next_->parent_ != parent_)
+    if (parent_ == nullptr || next_ == nullptr || next_->parent_ != parent_) {
       return nullptr;
+    }
     return static_cast<const Instruction *>(next_);
   }
 
@@ -450,10 +525,12 @@ public:
 
   /// Size an explicit destination according to the issuing wave's width.
   RegisterRef wave_sized_destination(const Operand &op, RegisterRef ref, uint8_t wave_size) const {
-    if (ref.cls == RegClass::VGPR && wave_size == 64 && (flags_ & COMPACT_WAVE64_MEMORY_RESULT))
+    if (ref.cls == RegClass::VGPR && wave_size == 64 && (flags_ & COMPACT_WAVE64_MEMORY_RESULT)) {
       ref.width /= 2;
-    if (ref.cls == RegClass::VGPR && (flags_ & INCLUDES_UNWRITTEN_LAST_VGPR))
+    }
+    if (ref.cls == RegClass::VGPR && (flags_ & INCLUDES_UNWRITTEN_LAST_VGPR)) {
       --ref.width;
+    }
     return wave_sized_register(op, ref, wave_size);
   }
 
@@ -491,18 +568,24 @@ public:
   /// plugins::classify_instruction() instead.
   [[nodiscard]] amdgpu::ExecutionBlock amdgpu_execution_block() const {
     using amdgpu::ExecutionBlock;
-    if (flags_ & LDS)
+    if (flags_ & LDS) {
       return ExecutionBlock::LDS;
-    if (flags_ & VMEM)
+    }
+    if (flags_ & VMEM) {
       return ExecutionBlock::VMEM;
-    if (flags_ & SMEM)
+    }
+    if (flags_ & SMEM) {
       return ExecutionBlock::SMEM;
-    if (writes_pc())
+    }
+    if (writes_pc()) {
       return ExecutionBlock::BRANCH;
-    if (flags_ & SALU)
+    }
+    if (flags_ & SALU) {
       return ExecutionBlock::SALU;
-    if (flags_ & VALU)
+    }
+    if (flags_ & VALU) {
       return ExecutionBlock::VALU;
+    }
     return ExecutionBlock::UNKNOWN;
   }
 
@@ -582,22 +665,26 @@ public:
     bool first = true;
     // TODO: Include explicit fieldless operands (and/or implicit ones too).
     for (uint8_t operand_index = 0; operand_index < num_dst_; ++operand_index) {
-      if (!should_print_dst_operand(operand_index))
+      if (!should_print_dst_operand(operand_index)) {
         continue;
+      }
       out += (first ? " " : ", ");
       append_dst_operand(out, operand_index);
       first = false;
     }
     for (uint8_t operand_index = 0; operand_index < num_src_; ++operand_index) {
-      if (!should_print_src_operand(operand_index))
+      if (!should_print_src_operand(operand_index)) {
         continue;
+      }
       if (omit_repeated_destination_sources_) {
         bool repeats_dst = false;
-        for (uint8_t dst_index = 0; dst_index < num_dst_; ++dst_index)
+        for (uint8_t dst_index = 0; dst_index < num_dst_; ++dst_index) {
           repeats_dst |= should_print_dst_operand(dst_index) &&
                          src_operands_[operand_index] == dst_operands_[dst_index];
-        if (repeats_dst)
+        }
+        if (repeats_dst) {
           continue;
+        }
       }
       out += (first ? " " : ", ");
       append_src_operand(out, operand_index);
@@ -630,8 +717,9 @@ protected:
     memory_issue_info_.exec_masked = exec_masked;
     memory_issue_info_.counts_with_empty_exec = counts_with_empty_exec;
     for (const auto obligation : counter_obligations) {
-      if (!obligation.valid())
+      if (!obligation.valid()) {
         continue;
+      }
       if (memory_issue_info_.num_counter_obligations_ ==
           amdgpu::MemoryIssueInfo::MAX_COUNTER_OBLIGATIONS) {
         assert(false && "too many memory counter obligations");

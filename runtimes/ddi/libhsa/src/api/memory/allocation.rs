@@ -3,7 +3,6 @@
 
 //! HSA allocation, release, and callback C entry points.
 
-use rocddi::topology::MemoryLinkInfo;
 use std::ffi::c_void;
 
 use crate::ffi::*;
@@ -33,7 +32,7 @@ pub unsafe extern "C" fn hsa_memory_allocate(
             size,
             0,
             pointer,
-            INVALID_REGION,
+            AllocationApi::Region,
         )
     }
 }
@@ -163,32 +162,25 @@ pub unsafe extern "C" fn hsa_amd_agent_memory_pool_get_info(
         if !runtime.agents.is_agent(agent) {
             return INVALID_AGENT;
         }
-        let Some(owner) = pool_owner(runtime, pool) else {
+        let Some((owner, storage)) = pool_identity(runtime, pool) else {
             return INVALID_MEMORY_POOL;
         };
-        let storage = runtime.agents.decode_gpu_pool(pool).map_or(
-            PoolStorage::System,
-            |(_, kind)| match kind {
-                GpuPoolKind::Group => PoolStorage::Group,
-                GpuPoolKind::Fine => PoolStorage::LocalFine,
-                _ => PoolStorage::LocalCoarse,
-            },
-        );
         let (access, link) = agent_pool_relationship(runtime, agent, owner, storage);
-        let same = owner == agent;
-        let hops = if same || access == POOL_ACCESS_NEVER {
-            0
-        } else {
-            link.map_or(0, MemoryLinkInfo::hop_count)
-        };
+        let link = link
+            .filter(|link| owner != agent && access != POOL_ACCESS_NEVER && link.hop_count() != 0);
         // SAFETY: Each arm writes the public value type for the attribute.
         unsafe {
             match attribute {
                 AGENT_POOL_INFO_ACCESS => value.cast::<u32>().write(access),
-                AGENT_POOL_INFO_NUM_LINK_HOPS => value.cast::<u32>().write(hops),
-                AGENT_POOL_INFO_LINK_INFO => value
-                    .cast::<PoolLinkInfo>()
-                    .write(pool_link_info(if hops == 0 { None } else { link })),
+                AGENT_POOL_INFO_NUM_LINK_HOPS => {
+                    value.cast::<u32>().write(u32::from(link.is_some()))
+                }
+                AGENT_POOL_INFO_LINK_INFO => {
+                    // The caller allocates exactly NUM_LINK_HOPS records.
+                    if let Some(link) = link {
+                        value.cast::<PoolLinkInfo>().write(pool_link_info(link));
+                    }
+                }
                 _ => return INVALID_ARGUMENT,
             }
         }
@@ -209,7 +201,7 @@ pub unsafe extern "C" fn hsa_amd_memory_pool_allocate(
     pointer: *mut *mut c_void,
 ) -> Status {
     // SAFETY: This forwards the public ABI arguments to the common allocator.
-    unsafe { memory_pool_allocate(pool, size, flags, pointer, INVALID_MEMORY_POOL) }
+    unsafe { memory_pool_allocate(pool, size, flags, pointer, AllocationApi::Pool) }
 }
 
 #[cfg_attr(
@@ -351,18 +343,14 @@ pub unsafe extern "C" fn hsa_amd_deregister_deallocation_callback(
 /// Releases the memory pool resource.
 pub unsafe extern "C" fn hsa_amd_memory_pool_free(pointer: *mut c_void) -> Status {
     boundary(|| {
-        enum Removed {
-            Allocation { key: usize, memory: Memory },
-            Locked { index: usize, memory: LockedMemory },
-        }
-
         if pointer.is_null() {
             return INVALID_ARGUMENT;
         }
+        let key = pointer as usize;
 
         // Transfer the native owner out of the public registry before calling
         // the driver. The token keeps its session alive if shutdown starts.
-        let (mut removed, token, health) = {
+        let (mut memory, token, health) = {
             let mut guard = match lock() {
                 Ok(guard) => guard,
                 Err(status) => return status,
@@ -371,95 +359,55 @@ pub unsafe extern "C" fn hsa_amd_memory_pool_free(pointer: *mut c_void) -> Statu
                 Ok(runtime) => runtime,
                 Err(status) => return status,
             };
-            let base = runtime
-                .memory_state
-                .allocations
-                .get(&(pointer as usize))
-                .map_or(pointer as usize, |memory| memory.description.agent_base);
-            if runtime.memory_state.copy_borrowed(base) {
-                return OUT_OF_RESOURCES;
-            }
-            let removed = if let Some(memory) =
-                runtime.memory_state.allocations.remove(&(pointer as usize))
-            {
-                Removed::Allocation {
-                    key: pointer as usize,
-                    memory,
-                }
-            } else {
-                let Some(index) = runtime
+            let Some(memory) = runtime.memory_state.allocations.get(&key) else {
+                // Keep the existing locked-alias extension, with the same
+                // host-group lifetime rules as hsa_amd_memory_unlock.
+                let host = runtime
                     .memory_state
                     .locked_allocations
                     .iter()
-                    .rposition(|memory| memory.description.agent_base == pointer as usize)
-                else {
-                    return INVALID_ALLOCATION;
-                };
-                if runtime.memory_state.copy_borrowed(
-                    runtime.memory_state.locked_allocations[index]
-                        .description
-                        .agent_base,
-                ) {
-                    return OUT_OF_RESOURCES;
-                }
-                Removed::Locked {
-                    index,
-                    memory: runtime.memory_state.locked_allocations.remove(index),
-                }
+                    .rev()
+                    .find(|memory| memory.description.agent_base == key)
+                    .and_then(|memory| memory.description.host_base);
+                return host.map_or(INVALID_ALLOCATION, |host| {
+                    runtime.memory_state.unlock_host(host)
+                });
             };
+            let base = memory.description.agent_base;
+            if runtime.memory_state.copy_borrowed(base) {
+                return OUT_OF_RESOURCES;
+            }
+            let Some(mut memory) = runtime.memory_state.remove_pool_allocation(key) else {
+                return INVALID_ALLOCATION;
+            };
+            let idle = &mut runtime.memory_state.idle_vram;
+            if memory.reuse.is_some()
+                && memory.deallocation_callbacks.is_empty()
+                && idle.len() < MAX_IDLE_ALLOCATIONS
+                && idle.try_reserve(1).is_ok()
+            {
+                idle.push(memory);
+                return SUCCESS;
+            }
+            // A failed native free can leave a partially retired mapping.
+            memory.reuse = None;
             let tracker = runtime.control.inflight.clone();
             let Some(token) = tracker.enter() else {
-                match removed {
-                    Removed::Allocation { key, memory } => {
-                        runtime.memory_state.allocations.insert(key, memory);
-                    }
-                    Removed::Locked { index, memory } => {
-                        runtime
-                            .memory_state
-                            .locked_allocations
-                            .insert(index, memory);
-                    }
-                }
+                runtime.memory_state.allocations.insert(key, memory);
                 return OUT_OF_RESOURCES;
             };
-            (removed, token, runtime.control.health.clone())
+            (memory, token, runtime.control.health.clone())
         };
-        let result = match &mut removed {
-            Removed::Allocation { memory, .. } => memory.free(),
-            Removed::Locked { memory, .. } => memory.free(),
-        };
-        if let Err(error) = result {
+        if let Err(error) = memory.free() {
             let status = map_error(error);
-            let mut slot = Some(removed);
+            let mut slot = Some(memory);
             if let Ok(mut guard) = lock() {
                 if let Some(runtime) = guard.as_mut() {
-                    let can_restore = slot.as_ref().is_some_and(|owner| match owner {
-                        Removed::Allocation { key, .. } => {
-                            !runtime.memory_state.allocations.contains_key(key)
-                        }
-                        Removed::Locked { memory, .. } => !runtime
-                            .memory_state
-                            .locked_allocations
-                            .iter()
-                            .any(|current| {
-                                current.description.agent_base == memory.description.agent_base
-                            }),
-                    });
-                    if can_restore {
-                        if let Some(owner) = slot.take() {
-                            match owner {
-                                Removed::Allocation { key, memory } => {
-                                    runtime.memory_state.allocations.insert(key, memory);
-                                }
-                                Removed::Locked { index, memory } => {
-                                    let index =
-                                        index.min(runtime.memory_state.locked_allocations.len());
-                                    runtime
-                                        .memory_state
-                                        .locked_allocations
-                                        .insert(index, memory);
-                                }
-                            }
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        runtime.memory_state.allocations.entry(key)
+                    {
+                        if let Some(memory) = slot.take() {
+                            entry.insert(memory);
                         }
                     }
                 }
@@ -473,12 +421,7 @@ pub unsafe extern "C" fn hsa_amd_memory_pool_free(pointer: *mut c_void) -> Statu
             drop(token);
             return status;
         }
-        let callbacks = match removed {
-            Removed::Allocation { mut memory, .. } => {
-                std::mem::take(&mut memory.deallocation_callbacks)
-            }
-            Removed::Locked { .. } => Vec::new(),
-        };
+        let callbacks = std::mem::take(&mut memory.deallocation_callbacks);
         drop(token);
         for registered in callbacks {
             // SAFETY: The caller registered this callback and its user data for

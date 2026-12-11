@@ -8,13 +8,16 @@
 #include "execution_plugin_test_util.h"
 #include "halt_snapshot_plugin.h"
 #include "instruction_failure_test_util.h"
+#include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/isa/arch/amdgpu/async_mma_policy.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/lds_direct.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/async_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/async_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/instruction_mix/plugin.h"
 #include "rocjitsu/vm/plugins/logging/plugin.h"
@@ -30,6 +33,7 @@
 
 #include <gtest/gtest-spi.h>
 
+#include <array>
 #include <atomic>
 #include <barrier>
 #include <chrono>
@@ -107,8 +111,9 @@ public:
       std::lock_guard<std::mutex> lock(mutex_);
       hot_hook_threads_.insert(std::this_thread::get_id());
     }
-    if (startup_arrivals_.fetch_add(1, std::memory_order_relaxed) < 2)
+    if (startup_arrivals_.fetch_add(1, std::memory_order_relaxed) < 2) {
       startup_.arrive_and_wait();
+    }
   }
 
   void onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint32_t wg_id, uint32_t, uint32_t,
@@ -182,24 +187,29 @@ public:
   void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) override {
     ++dispatch_callbacks;
     subscribed = subscribe_on_dispatch_;
-    if (reenter_on_dispatch && group)
+    if (reenter_on_dispatch && group) {
       group->onAmdgpuReadSgpr(&wf, 0);
+    }
   }
 
   void onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) override {
     ++halt_callbacks;
-    if (unsubscribe_on_halt)
+    if (unsubscribe_on_halt) {
       subscribed = false;
-    if (reenter_on_halt && group)
+    }
+    if (reenter_on_halt && group) {
       group->onAmdgpuReadSgpr(&wf, 0);
+    }
   }
 
   void onAmdgpuWavefrontCancelled(amdgpu::Wavefront &wf) override {
     ++cancellation_callbacks;
-    if (unsubscribe_on_cancellation)
+    if (unsubscribe_on_cancellation) {
       subscribed = false;
-    if (reenter_on_cancellation && group)
+    }
+    if (reenter_on_cancellation && group) {
       group->onAmdgpuReadSgpr(&wf, 0);
+    }
   }
 
   void onAmdgpuReadSgpr(const amdgpu::Wavefront *, uint32_t) override { ++hot_callbacks; }
@@ -402,6 +412,9 @@ inline const char *kindName(HookEvent::Kind k) {
       "READ_SGPR",
       "WRITE_SGPR",
       "BARRIER_RESOLVED",
+      "BARRIER_SIGNALED",
+      "BARRIER_ROUND_COMPLETED",
+      "BARRIER_WAIT_PASSED",
       "INIT",
       "SHUTDOWN",
   };
@@ -420,8 +433,9 @@ public:
     std::cerr << "\n=== Event timeline (" << events_.size() << " events) ===\n";
     for (size_t i = 0; i < events_.size(); ++i) {
       const auto &e = events_[i];
-      if (e.kind > Kind::WAVEFRONT_HALTED && e.kind != Kind::INIT && e.kind != Kind::SHUTDOWN)
+      if (e.kind > Kind::WAVEFRONT_HALTED && e.kind != Kind::INIT && e.kind != Kind::SHUTDOWN) {
         continue;
+      }
       std::cerr << std::setw(4) << i << "  " << std::setw(30) << std::left << kindName(e.kind)
                 << std::right;
       switch (e.kind) {
@@ -449,9 +463,11 @@ public:
   /// Count events of a given kind, optionally filtered by dispatch_id.
   size_t count(Kind kind, uint32_t dispatch_id = UINT32_MAX) const {
     size_t n = 0;
-    for (const auto &e : events_)
-      if (e.kind == kind && (dispatch_id == UINT32_MAX || e.dispatch_id == dispatch_id))
+    for (const auto &e : events_) {
+      if (e.kind == kind && (dispatch_id == UINT32_MAX || e.dispatch_id == dispatch_id)) {
         ++n;
+      }
+    }
     return n;
   }
 
@@ -460,8 +476,9 @@ public:
     std::vector<uint32_t> ids;
     for (const auto &e : events_) {
       if (e.kind == Kind::DISPATCH_PACKET_PROCESSED &&
-          std::ranges::find(ids, e.dispatch_id) == ids.end())
+          std::ranges::find(ids, e.dispatch_id) == ids.end()) {
         ids.push_back(e.dispatch_id);
+      }
     }
     return ids;
   }
@@ -476,8 +493,9 @@ public:
         last_a = i;
         found_a = true;
       }
-      if (events_[i].kind == b && i < first_b)
+      if (events_[i].kind == b && i < first_b) {
         first_b = i;
+      }
     }
     std::cerr << "  edge: last " << kindName(a) << " [" << last_a << "] -> first " << kindName(b)
               << " [" << first_b << "]\n";
@@ -496,8 +514,9 @@ public:
         last_a = i;
         found_a = true;
       }
-      if (events_[i].kind == b && events_[i].dispatch_id == db && i < first_b)
+      if (events_[i].kind == b && events_[i].dispatch_id == db && i < first_b) {
         first_b = i;
+      }
     }
     std::cerr << "  edge: last " << kindName(a) << "(d=" << da << ") [" << last_a << "] -> first "
               << kindName(b) << "(d=" << db << ") [" << first_b << "]\n";
@@ -545,8 +564,9 @@ private:
                          const char *key_name) const {
     std::map<uint32_t, size_t> opens;
     for (size_t i = 0; i < events_.size(); ++i) {
-      if (events_[i].dispatch_id != dispatch_id)
+      if (events_[i].dispatch_id != dispatch_id) {
         continue;
+      }
       uint32_t key = key_fn(events_[i]);
       if (events_[i].kind == begin_kind) {
         opens[key] = i;
@@ -613,7 +633,7 @@ TEST(ExecutionPluginTest, DispatchPacketCarriesExecutionShapeAndTargetMetadata) 
   packet.kernel_object = kernel_object;
   test::AqlQueue queue(fixture.mem, fixture.cp());
   queue.submit(packet);
-  ASSERT_NO_THROW(fixture.run_until_idle());
+  fixture.run_until_idle();
 
   auto dispatch = std::ranges::find_if(plugin->events, [](const auto &event) {
     return event.kind == HookEvent::DISPATCH_PACKET_PROCESSED;
@@ -677,8 +697,9 @@ std::vector<ParsedThroughputRecord> parse_throughput_jsonl(std::string_view json
   std::istringstream lines{std::string(jsonl)};
   std::string line;
   while (std::getline(lines, line)) {
-    if (line.empty())
+    if (line.empty()) {
       continue;
+    }
 
     flexbuffers::Builder builder;
     if (!plugin_detail::flexbuffer_from_json(line, builder)) {
@@ -695,8 +716,9 @@ std::vector<ParsedThroughputRecord> parse_throughput_jsonl(std::string_view json
     const auto record_type = object["record"];
     EXPECT_TRUE(schema.IsString()) << "schema must be a string";
     EXPECT_TRUE(record_type.IsString()) << "record must be a string";
-    if (!schema.IsString() || !record_type.IsString())
+    if (!schema.IsString() || !record_type.IsString()) {
       continue;
+    }
     EXPECT_EQ(schema.AsString().str(), "rocjitsu.throughput.v2");
 
     ParsedThroughputRecord record;
@@ -711,8 +733,9 @@ std::vector<ParsedThroughputRecord> parse_throughput_jsonl(std::string_view json
     EXPECT_TRUE(throughput_mips.IsNumeric()) << "mips must be numeric";
     EXPECT_TRUE(families_value.IsMap()) << "families must be an object";
     if (!wall_seconds.IsNumeric() || !wave_instructions.IsIntOrUint() ||
-        !throughput_mips.IsNumeric() || !families_value.IsMap())
+        !throughput_mips.IsNumeric() || !families_value.IsMap()) {
       continue;
+    }
     record.wall_seconds = wall_seconds.AsDouble();
     record.wave_instructions = wave_instructions.AsUInt64();
     record.mips = throughput_mips.AsDouble();
@@ -735,34 +758,43 @@ std::vector<ParsedThroughputRecord> parse_throughput_jsonl(std::string_view json
       if (grid.IsAnyVector()) {
         const auto values = grid.AsVector();
         EXPECT_EQ(values.size(), 3u);
-        for (size_t i = 0; i < values.size(); ++i)
+        for (size_t i = 0; i < values.size(); ++i) {
           EXPECT_TRUE(values[i].IsIntOrUint()) << "grid[" << i << "] must be an integer";
+        }
       }
       if (workgroup.IsAnyVector()) {
         const auto values = workgroup.AsVector();
         EXPECT_EQ(values.size(), 3u);
-        for (size_t i = 0; i < values.size(); ++i)
+        for (size_t i = 0; i < values.size(); ++i) {
           EXPECT_TRUE(values[i].IsIntOrUint()) << "workgroup[" << i << "] must be an integer";
+        }
       }
-      if (dispatch_id.IsIntOrUint())
+      if (dispatch_id.IsIntOrUint()) {
         record.dispatch_id = dispatch_id.AsUInt64();
-      if (kernel_name.IsString())
+      }
+      if (kernel_name.IsString()) {
         record.kernel_name = kernel_name.AsString().str();
-      if (kernel_symbol.IsString())
+      }
+      if (kernel_symbol.IsString()) {
         record.kernel_symbol = kernel_symbol.AsString().str();
-      if (workgroups.IsIntOrUint())
+      }
+      if (workgroups.IsIntOrUint()) {
         record.workgroups = workgroups.AsUInt64();
-      if (waves_per_workgroup.IsIntOrUint())
+      }
+      if (waves_per_workgroup.IsIntOrUint()) {
         record.waves_per_workgroup = waves_per_workgroup.AsUInt64();
+      }
     } else if (record.record == "summary") {
       const auto dispatches = object["dispatches"];
       const auto dispatch_seconds_sum = object["dispatch_seconds_sum"];
       EXPECT_TRUE(dispatches.IsIntOrUint()) << "dispatches must be an integer";
       EXPECT_TRUE(dispatch_seconds_sum.IsNumeric()) << "dispatch_seconds_sum must be numeric";
-      if (dispatches.IsIntOrUint())
+      if (dispatches.IsIntOrUint()) {
         record.dispatches = dispatches.AsUInt64();
-      if (dispatch_seconds_sum.IsNumeric())
+      }
+      if (dispatch_seconds_sum.IsNumeric()) {
         record.dispatch_seconds_sum = dispatch_seconds_sum.AsDouble();
+      }
     } else {
       ADD_FAILURE() << "unknown throughput record type: " << record.record;
     }
@@ -773,8 +805,9 @@ std::vector<ParsedThroughputRecord> parse_throughput_jsonl(std::string_view json
       const auto family_name = plugins::throughput::ThroughputPlugin::family_name(family);
       const auto family_value = families[family_name.data()];
       EXPECT_TRUE(family_value.IsMap()) << "families." << family_name << " must be an object";
-      if (!family_value.IsMap())
+      if (!family_value.IsMap()) {
         continue;
+      }
       const auto values = family_value.AsMap();
       const auto instructions = values["instructions"];
       const auto execution_seconds = values["execution_seconds"];
@@ -798,14 +831,18 @@ std::vector<ParsedThroughputRecord> parse_throughput_jsonl(std::string_view json
       }
       EXPECT_TRUE(dispatch_mips.IsNumeric())
           << "families." << family_name << ".dispatch_mips must be numeric";
-      if (instructions.IsIntOrUint())
+      if (instructions.IsIntOrUint()) {
         record.family_instructions[i] = instructions.AsUInt64();
-      if (execution_seconds.IsNumeric())
+      }
+      if (execution_seconds.IsNumeric()) {
         record.execution_seconds[i] = execution_seconds.AsDouble();
-      if (execution_mips.IsNumeric())
+      }
+      if (execution_mips.IsNumeric()) {
         record.execution_mips[i] = execution_mips.AsDouble();
-      if (dispatch_mips.IsNumeric())
+      }
+      if (dispatch_mips.IsNumeric()) {
         record.dispatch_mips[i] = dispatch_mips.AsDouble();
+      }
     }
     records.push_back(std::move(record));
   }
@@ -814,8 +851,9 @@ std::vector<ParsedThroughputRecord> parse_throughput_jsonl(std::string_view json
 
 uint64_t family_total(const ParsedThroughputRecord &record) {
   uint64_t total = 0;
-  for (const uint64_t count : record.family_instructions)
+  for (const uint64_t count : record.family_instructions) {
     total += count;
+  }
   return total;
 }
 
@@ -911,7 +949,7 @@ TEST(ThroughputPluginTest, ReportsExactWaveInstructionCountsAsJsonl) {
   const auto &summary = records[1];
   EXPECT_EQ(summary.record, "summary");
   EXPECT_EQ(summary.dispatches, 1u);
-  EXPECT_GT(summary.dispatch_seconds_sum, 0.0);
+  EXPECT_EQ(summary.dispatch_seconds_sum, dispatch.wall_seconds);
   EXPECT_GT(summary.wall_seconds, 0.0);
   EXPECT_GT(summary.mips, 0.0);
   EXPECT_EQ(summary.wave_instructions, dispatch.wave_instructions);
@@ -992,8 +1030,9 @@ std::vector<ParsedMixRecord> parse_instruction_mix_jsonl(std::string_view jsonl)
   std::istringstream lines{std::string(jsonl)};
   std::string line;
   while (std::getline(lines, line)) {
-    if (line.empty())
+    if (line.empty()) {
       continue;
+    }
 
     flexbuffers::Builder builder;
     if (!plugin_detail::flexbuffer_from_json(line, builder)) {
@@ -1010,8 +1049,9 @@ std::vector<ParsedMixRecord> parse_instruction_mix_jsonl(std::string_view jsonl)
     const auto record_type = object["record"];
     EXPECT_TRUE(schema.IsString()) << "schema must be a string";
     EXPECT_TRUE(record_type.IsString()) << "record must be a string";
-    if (!schema.IsString() || !record_type.IsString())
+    if (!schema.IsString() || !record_type.IsString()) {
       continue;
+    }
     EXPECT_EQ(schema.AsString().str(), "rocjitsu.instruction_mix.v1");
 
     ParsedMixRecord record;
@@ -1136,10 +1176,12 @@ TEST(InstructionMixPluginTest, ReportsExecutedMnemonicsAsJsonl) {
 
   uint64_t family_execution_total = 0;
   uint64_t family_mnemonic_total = 0;
-  for (const auto &[name, count] : dispatch.family_executions)
+  for (const auto &[name, count] : dispatch.family_executions) {
     family_execution_total += count;
-  for (const auto &[name, count] : dispatch.family_mnemonics)
+  }
+  for (const auto &[name, count] : dispatch.family_mnemonics) {
     family_mnemonic_total += count;
+  }
   EXPECT_EQ(family_execution_total, dispatch.wave_instructions);
   EXPECT_EQ(family_mnemonic_total, dispatch.unique_mnemonics);
 
@@ -1328,7 +1370,7 @@ TEST(InstructionMixPluginTest, AgreesWithThroughputOnInstructionFamilies) {
 }
 
 TEST(InstructionMixPluginTest, DecodedTimestampsRemainScalarWork) {
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
   for (uint32_t opcode : {cdna4::kSMemtimeSmem, cdna4::kSMemrealtimeSmem}) {
     const auto words = cdna4::build_smem(opcode, {.sdata = 4});
@@ -1574,8 +1616,9 @@ public:
   bool supports_async_instructions() const override { return true; }
   bool observes_sgpr_reads() const override { return false; }
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &inst, Wavefront &wf) override {
-    if (inst.mnemonic() == "s_set_vgpr_msb")
+    if (inst.mnemonic() == "s_set_vgpr_msb") {
       hazard_before_set_vgpr = wf.setreg_vgpr_msb_hazard();
+    }
   }
   void onAmdgpuAsyncInstructionIssued(uint64_t, const Instruction &inst, Wavefront &wf) override {
     EXPECT_EQ(std::this_thread::get_id(), issuer_thread);
@@ -1624,8 +1667,9 @@ std::vector<uint32_t> independent_wmma_kernel() {
 
 TEST(ExecutionPluginTest, AsyncMmaEndsSetregVgprMsbAdjacencyHazard) {
   if (!rocjitsu::amdgpu::async_mma_policy::candidate(
-          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4)))
+          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4))) {
     GTEST_SKIP() << "Migrated matrix handlers require issuer-owned error reporting.";
+  }
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(1, "cdna5", 32, 128, 256, 1, /*async_helpers=*/4));
   f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
@@ -1671,8 +1715,9 @@ TEST(ExecutionPluginTest, SynchronousObserverDisablesActualMmaOffload) {
   EXPECT_EQ(async_events->issued, 0u);
   unsigned before = 0, after = 0;
   for (const auto &event : sync_events->events) {
-    if (!event.mnemonic.starts_with("v_wmma_"))
+    if (!event.mnemonic.starts_with("v_wmma_")) {
       continue;
+    }
     before += event.kind == HookEvent::BEFORE_INSTRUCTION;
     after += event.kind == HookEvent::AFTER_INSTRUCTION;
   }
@@ -1682,8 +1727,9 @@ TEST(ExecutionPluginTest, SynchronousObserverDisablesActualMmaOffload) {
 
 TEST(ExecutionPluginTest, ReportedAsyncIssueFailureDrainsBeforeCancellation) {
   if (!rocjitsu::amdgpu::async_mma_policy::candidate(
-          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4)))
+          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4))) {
     GTEST_SKIP() << "Migrated matrix handlers require issuer-owned error reporting.";
+  }
   class AsyncFailurePlugin final : public ExecutionPlugin {
   public:
     explicit AsyncFailurePlugin(bool reject)
@@ -1694,11 +1740,12 @@ TEST(ExecutionPluginTest, ReportedAsyncIssueFailureDrainsBeforeCancellation) {
                                         Wavefront &wave) override {
       ++issued;
       issuing_pc = pc;
-      if (reject_)
+      if (reject_) {
         wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                                 "async issue hook failed");
-      else
+      } else {
         EXPECT_EQ(wave.instruction_execution_error(), InstructionExecutionError::PluginFailure);
+      }
     }
     void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &, Wavefront &) override {
       ++before_callbacks;
@@ -1758,8 +1805,9 @@ TEST(ExecutionPluginTest, ReportedAsyncIssueFailureDrainsBeforeCancellation) {
 
 TEST(ThroughputPluginTest, AsyncMmaCountsHaveExplicitlyUnavailableHandlerTiming) {
   if (!rocjitsu::amdgpu::async_mma_policy::candidate(
-          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4)))
+          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4))) {
     GTEST_SKIP() << "Migrated matrix handlers require issuer-owned error reporting.";
+  }
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(1, "cdna5", 32, 128, 256, 1, /*async_helpers=*/4));
   PluginSinkConfig sink_config;
@@ -1843,8 +1891,9 @@ TEST(InstructionMixPluginTest, AloneItSubscribesToOnlyTheHooksItConsumes) {
 // instead.
 TEST(InstructionMixPluginTest, CountsActuallyOffloadedInstructions) {
   if (!rocjitsu::amdgpu::async_mma_policy::candidate(
-          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4)))
+          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4))) {
     GTEST_SKIP() << "Migrated matrix handlers require issuer-owned error reporting.";
+  }
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(1, "cdna5", 32, 128, 256, 1, /*async_helpers=*/4));
   PluginSinkConfig sink_config;
@@ -1876,8 +1925,9 @@ TEST(InstructionMixPluginTest, CountsActuallyOffloadedInstructions) {
 
 TEST(ExecutionPluginTest, KernelLoggingSupportsActualAsyncMma) {
   if (!rocjitsu::amdgpu::async_mma_policy::candidate(
-          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4)))
+          mma_test::PolicyInstruction(amdgpu::Operation::V_WMMA_F32_32X16X128_F4))) {
     GTEST_SKIP() << "Migrated matrix handlers require issuer-owned error reporting.";
+  }
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(1, "cdna5", 32, 128, 256, 1, /*async_helpers=*/4));
   PluginSinkConfig sink_config;
@@ -1894,6 +1944,55 @@ TEST(ExecutionPluginTest, KernelLoggingSupportsActualAsyncMma) {
   f.shutdown();
   EXPECT_GT(events->issued, 0u);
   EXPECT_NE(sink.str().find("mfma detected"), std::string::npos);
+}
+
+TEST(ExecutionPluginTest, RemovingPluginPreservesSinksSlotsAndRemainingHookPolicy) {
+  class RemovedPlugin final : public DestructorWritingPlugin {
+  public:
+    explicit RemovedPlugin(std::vector<std::string> &events) : DestructorWritingPlugin(events) {}
+    bool requires_serial_hot_hooks() const override { return true; }
+    bool observes_memory_routing() const override { return true; }
+    bool observes_tensor_dma_memory_access() const override { return true; }
+    bool observes_tensor_dma_issue() const override { return true; }
+    bool observes_lds_direct_reads() const override { return true; }
+  };
+
+  std::vector<std::string> events;
+  PluginSinkConfig config;
+  config.emplace<DestructionTrackingSink>(events);
+  ExecutionPluginGroup group(std::move(config));
+  auto removed = std::make_unique<RemovedPlugin>(events);
+  RemovedPlugin *removed_ptr = removed.get();
+  ASSERT_TRUE(group.add(std::move(removed)));
+  auto retained = std::make_unique<ParallelSafePlugin>();
+  ParallelSafePlugin *retained_ptr = retained.get();
+  ASSERT_TRUE(group.add(std::move(retained)));
+  EXPECT_EQ(retained_ptr->slot_index(), 1u);
+  EXPECT_TRUE(group.requires_serial_hot_hooks());
+  removed_ptr->onShutdown();
+  ASSERT_TRUE(group.remove(removed_ptr));
+  EXPECT_EQ(events, (std::vector<std::string>{"write:destroyed\n", "plugin"}));
+  EXPECT_EQ(retained_ptr->slot_index(), 0u);
+  EXPECT_EQ(group.num_plugins(), 1u);
+  EXPECT_FALSE(group.requires_serial_hot_hooks());
+  EXPECT_FALSE(group.observes_memory_routing());
+  EXPECT_FALSE(group.observes_tensor_dma_memory_access());
+  EXPECT_FALSE(group.observes_tensor_dma_issue());
+  EXPECT_TRUE(group.observes_before_execute_instruction());
+  EXPECT_FALSE(group.supports_async_instructions());
+  retained_ptr->onShutdown();
+  ASSERT_TRUE(group.remove(retained_ptr));
+  EXPECT_TRUE(group.empty());
+  EXPECT_TRUE(group.supports_async_instructions());
+  EXPECT_FALSE(group.observes_before_execute_instruction());
+  EXPECT_FALSE(group.observes_after_execute_instruction());
+  EXPECT_FALSE(group.observes_async_instruction_issued());
+  EXPECT_FALSE(group.observes_memory_instruction_routing());
+  EXPECT_FALSE(group.observes_vgpr_reads());
+  EXPECT_FALSE(group.observes_vgpr_writes());
+  EXPECT_FALSE(group.observes_sgpr_reads());
+  EXPECT_FALSE(group.observes_scalar_register_writes());
+  EXPECT_FALSE(group.remove(nullptr));
 }
 
 TEST(ExecutionPluginTest, HotHookPolicyComesFromContainedPlugins) {
@@ -1982,18 +2081,20 @@ TEST(ExecutionPluginTest, ReportedInstructionHookFailureCancelsBeforeContinuing)
     void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &,
                                           Wavefront &wave) override {
       issue_pc = pc;
-      if (fail_before_)
+      if (fail_before_) {
         wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                                 "before hook failed");
+      }
     }
     void onAmdgpuAfterExecuteInstruction(uint64_t pc, const Instruction &,
                                          Wavefront &wave) override {
       EXPECT_EQ(pc, issue_pc + 4 * sizeof(uint32_t));
       EXPECT_EQ(wave.pc, pc);
       ++after_callbacks;
-      if (!fail_before_)
+      if (!fail_before_) {
         wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                                 "after hook failed");
+      }
     }
     void onAmdgpuWavefrontCancelled(Wavefront &) override { ++cancellations; }
     void onAmdgpuWavefrontHalted(Wavefront &) override { ++halts; }
@@ -2047,9 +2148,10 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
         : ExecutionPlugin("failing_route"), after_routing_(after_routing) {}
     bool observes_memory_routing() const override { return true; }
     void onAmdgpuRouteMemoryInstruction(const Instruction &, Wavefront &wave) override {
-      if (!after_routing_)
+      if (!after_routing_) {
         wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                                 "route hook failed");
+      }
     }
     void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &, const Instruction &,
                                     Wavefront &wave) override {
@@ -2062,6 +2164,14 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
   private:
     bool after_routing_;
   };
+  class CountingListener final : public amdgpu::ComputeUnitCore::RoutedMemoryListener {
+  public:
+    void memory_routed(const amdgpu::MemoryAccessObservation &, const Instruction &,
+                       const Wavefront &) override {
+      ++calls;
+    }
+    unsigned calls = 0;
+  };
 
   for (bool after_routing : {false, true}) {
     SCOPED_TRACE(after_routing);
@@ -2073,6 +2183,9 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
     auto *cu = fixture.cu();
+    // The listener hears only of accesses a pipeline takes; a failed plugin hook stops this one.
+    CountingListener listener;
+    cu->set_routed_memory_listener(&listener);
     auto *wave = cu->dispatch_wf(0, 0, 104, 256);
     ASSERT_NE(wave, nullptr);
     const uint32_t value = 0x12345678u;
@@ -2093,6 +2206,7 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
               amdgpu::VmAccessOutcome::Malformed);
     EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
     EXPECT_EQ(observed->routed_callbacks, after_routing ? 1u : 0u);
+    EXPECT_EQ(listener.calls, 0u);
     EXPECT_EQ(cu->read_vgpr_storage(destination, 0), 0xfeedu);
     EXPECT_TRUE(wave->wait_satisfied());
   }
@@ -2222,6 +2336,70 @@ TEST(ExecutionPluginTest, UnsubscribedWaveBypassesHotHookAndCallbackLock) {
   EXPECT_EQ(test::ExecutionPluginGroupTestAccess::callback_lock_acquisitions(group), before + 1);
 }
 
+// Barrier signal and wait fire for one wave at a time, as often as its barrier
+// instructions execute, so like the per-instruction hooks they take the
+// callback lock only when a plugin requires serial hot hooks. Round completion
+// fires once per round and always takes it.
+TEST(ExecutionPluginTest, BarrierSignalAndWaitLockOnlyForSerialHotHooks) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
+  auto *wave = fixture.cu()->dispatch_wf(/*wg_id=*/1, /*pc=*/0, /*sgprs=*/104, /*vgprs=*/32);
+  ASSERT_NE(wave, nullptr);
+  std::array<amdgpu::Wavefront *, 1> members{wave};
+  const BarrierRound round{.kind = BarrierKind::Workgroup,
+                           .completion_bit = amdgpu::kWorkgroupBarrierBit,
+                           .named_id = 0,
+                           .generation = 0};
+  for (bool serial : {false, true}) {
+    SCOPED_TRACE(serial);
+    ExecutionPluginGroup group(PluginSinkConfig{});
+    if (serial) {
+      ASSERT_TRUE(group.add(std::make_unique<SerialHotHookPlugin>()));
+    } else {
+      ASSERT_TRUE(group.add(std::make_unique<ParallelSafePlugin>()));
+    }
+    ASSERT_EQ(group.requires_serial_hot_hooks(), serial);
+    const uint64_t before = test::ExecutionPluginGroupTestAccess::callback_lock_acquisitions(group);
+
+    group.onAmdgpuBarrierSignaled(*wave, round);
+    group.onAmdgpuBarrierWaitPassed(*wave, round);
+    EXPECT_EQ(test::ExecutionPluginGroupTestAccess::callback_lock_acquisitions(group),
+              before + (serial ? 2 : 0));
+
+    group.onAmdgpuBarrierRoundResolved(members, members, round);
+    EXPECT_EQ(test::ExecutionPluginGroupTestAccess::callback_lock_acquisitions(group),
+              before + (serial ? 3 : 1));
+  }
+}
+
+// The simulator reports a completed round through both completion hooks, the
+// resolve first, under one acquisition of the callback lock.
+TEST(ExecutionPluginTest, BarrierRoundResolvedTakesTheCallbackLockOnce) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
+  auto *wave = fixture.cu()->dispatch_wf(/*wg_id=*/1, /*pc=*/0, /*sgprs=*/104, /*vgprs=*/32);
+  ASSERT_NE(wave, nullptr);
+  std::array<amdgpu::Wavefront *, 1> members{wave};
+  const BarrierRound round{.kind = BarrierKind::Named,
+                           .completion_bit = amdgpu::kNamedBarrierBit,
+                           .named_id = 2,
+                           .generation = 5};
+  ExecutionPluginGroup group(PluginSinkConfig{});
+  auto plugin = std::make_unique<OrderingPlugin>();
+  auto *plugin_ptr = plugin.get();
+  ASSERT_TRUE(group.add(std::move(plugin)));
+  const uint64_t before = test::ExecutionPluginGroupTestAccess::callback_lock_acquisitions(group);
+
+  group.onAmdgpuBarrierRoundResolved(members, members, round);
+
+  EXPECT_EQ(test::ExecutionPluginGroupTestAccess::callback_lock_acquisitions(group), before + 1);
+  ASSERT_EQ(plugin_ptr->events.size(), 2u);
+  EXPECT_EQ(plugin_ptr->events[0].kind, HookEvent::BARRIER_RESOLVED);
+  EXPECT_EQ(plugin_ptr->events[0].barrier_kind, BarrierKind::Named);
+  EXPECT_EQ(plugin_ptr->events[1].kind, HookEvent::BARRIER_ROUND_COMPLETED);
+  EXPECT_EQ(plugin_ptr->events[1].barrier_round, round);
+}
+
 TEST(ExecutionPluginTest, WaveDispatchCachesEachPluginsHotHookSubscription) {
   for (bool serialized : {false, true}) {
     SCOPED_TRACE(serialized);
@@ -2244,8 +2422,9 @@ TEST(ExecutionPluginTest, WaveDispatchCachesEachPluginsHotHookSubscription) {
 
     EXPECT_EQ(subscribed_ptr->predicate_queries, 1u);
     EXPECT_EQ(unsubscribed_ptr->predicate_queries, 1u);
-    for (uint32_t i = 0; i != 8; ++i)
+    for (uint32_t i = 0; i != 8; ++i) {
       group.onAmdgpuReadSgpr(wave, i);
+    }
 
     EXPECT_EQ(subscribed_ptr->hot_callbacks, 8u);
     EXPECT_EQ(unsubscribed_ptr->hot_callbacks, 0u);
@@ -2435,24 +2614,29 @@ TEST(ExecutionPluginTest, EmptyGroupDispatchBypassesCallbackLock) {
 
 int run_serial_hot_hook_halt_snapshot(PluginFixture &f) {
   f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-  if (!f.plugin_group_->add(std::make_unique<SerialHotHookPlugin>()))
+  if (!f.plugin_group_->add(std::make_unique<SerialHotHookPlugin>())) {
     return 1;
+  }
 
   auto snapshot = std::make_unique<test::HaltSnapshotPlugin>();
   auto *snapshot_ptr = snapshot.get();
-  if (!f.plugin_group_->add(std::move(snapshot)))
+  if (!f.plugin_group_->add(std::move(snapshot))) {
     return 2;
+  }
   f.soc->set_plugin_group(f.plugin_group_);
 
   const uint32_t code[] = {S_ENDPGM};
   f.run_kernel(code, 1);
 
-  if (snapshot_ptr->snapshots().size() != 1u)
+  if (snapshot_ptr->snapshots().size() != 1u) {
     return 3;
-  if (snapshot_ptr->snapshots().front().sgprs.empty())
+  }
+  if (snapshot_ptr->snapshots().front().sgprs.empty()) {
     return 4;
-  if (snapshot_ptr->snapshots().front().vgprs.empty())
+  }
+  if (snapshot_ptr->snapshots().front().vgprs.empty()) {
     return 5;
+  }
   return 0;
 }
 
@@ -2602,6 +2786,57 @@ TEST(HookOrderingTest, BarrierTwoWaves) {
   ASSERT_EQ(p->events.back().kind, HookEvent::SHUTDOWN);
 }
 
+// A single-instruction s_barrier is a split barrier whose signal and wait
+// coincide: when it resolves, every member signals, the round completes, and
+// every member passes its wait, with no instruction in between.
+TEST(HookOrderingTest, LegacyBarrierEmitsSignalCompletionWaitTogether) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize());
+  auto *p = f.attach_ordering_plugin();
+  const uint32_t code[] = {S_BARRIER, S_ENDPGM};
+  f.run_kernel(code, 2, /*grid=*/128, /*workgroup=*/128);
+  f.shutdown();
+
+  using enum HookEvent::Kind;
+  std::vector<HookEvent::Kind> barrier_kinds;
+  std::vector<uint32_t> signalling_waves;
+  std::vector<uint32_t> waiting_waves;
+  const BarrierRound round{.kind = BarrierKind::Workgroup,
+                           .completion_bit = amdgpu::kWorkgroupBarrierBit,
+                           .named_id = 0,
+                           .generation = 0};
+  auto first = std::ranges::find_if(p->events,
+                                    [](const HookEvent &e) { return e.kind == BARRIER_SIGNALED; });
+  ASSERT_NE(first, p->events.end());
+  for (auto it = first; it != p->events.end() && barrier_kinds.size() < 6; ++it) {
+    barrier_kinds.push_back(it->kind);
+    if (it->kind == BARRIER_SIGNALED) {
+      signalling_waves.push_back(it->wf_id);
+    }
+    if (it->kind == BARRIER_WAIT_PASSED) {
+      waiting_waves.push_back(it->wf_id);
+    }
+    if (it->kind != BARRIER_RESOLVED) {
+      EXPECT_EQ(it->barrier_round, round) << kindName(it->kind);
+    }
+  }
+  EXPECT_EQ(barrier_kinds, (std::vector<HookEvent::Kind>{
+                               BARRIER_SIGNALED, BARRIER_SIGNALED, BARRIER_RESOLVED,
+                               BARRIER_ROUND_COMPLETED, BARRIER_WAIT_PASSED, BARRIER_WAIT_PASSED}));
+  // Each dispatched wave signals once and passes its wait once.
+  std::vector<uint32_t> dispatched_waves;
+  for (const HookEvent &e : p->events) {
+    if (e.kind == WAVEFRONT_DISPATCHED) {
+      dispatched_waves.push_back(e.wf_id);
+    }
+  }
+  std::ranges::sort(dispatched_waves);
+  std::ranges::sort(signalling_waves);
+  std::ranges::sort(waiting_waves);
+  EXPECT_EQ(signalling_waves, dispatched_waves);
+  EXPECT_EQ(waiting_waves, dispatched_waves);
+}
+
 TEST(HookOrderingTest, WorkgroupDispatchedReportsPhysicalRegisterBlockSizes) {
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize());
@@ -2670,7 +2905,7 @@ TEST(HookOrderingTest, UniformLdsFlatPreservesPreAndPostRoutingViews) {
 
   const auto words =
       cdna4::build_flat(cdna4::kFlatLoadDwordFlat, {.seg = 0, .addr = 0, .saddr = 0x7F, .vdst = 2});
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
   std::unique_ptr<Instruction> flat(decode_valid(*decoder, words.data()));
   ASSERT_NE(flat, nullptr);
@@ -2700,15 +2935,17 @@ TEST(HookOrderingTest, TerminatorEmitsBeforeButNotAfterInstruction) {
   size_t before_nop = 0, after_nop = 0;
   for (const auto &e : p->events) {
     if (e.kind == HookEvent::BEFORE_INSTRUCTION) {
-      if (e.mnemonic == "s_endpgm")
+      if (e.mnemonic == "s_endpgm") {
         ++before_endpgm;
-      else if (e.mnemonic == "s_nop")
+      } else if (e.mnemonic == "s_nop") {
         ++before_nop;
+      }
     } else if (e.kind == HookEvent::AFTER_INSTRUCTION) {
-      if (e.mnemonic == "s_endpgm")
+      if (e.mnemonic == "s_endpgm") {
         ++after_endpgm;
-      else if (e.mnemonic == "s_nop")
+      } else if (e.mnemonic == "s_nop") {
         ++after_nop;
+      }
     }
   }
 
@@ -2724,6 +2961,77 @@ TEST(HookOrderingTest, TerminatorEmitsBeforeButNotAfterInstruction) {
   // Exactly one wave, and it halted.
   EventLog log(p->events);
   EXPECT_EQ(log.count(HookEvent::WAVEFRONT_HALTED), 1u);
+}
+
+/// A target, and whether a kernel that preloads kernargs on it enters past the
+/// kernarg-loading compatibility code at its descriptor entry.
+struct KernargPreloadEntryCase {
+  std::string_view arch;
+  rocjitsu::IsaFamily family = rocjitsu::IsaFamily::Invalid;
+  uint32_t wavefront_size = 64;
+  bool skips_prologue = false;
+};
+
+/// Dispatch a kernel on @p target with and without a preloaded kernarg, and
+/// check the first PC its wave executes.
+void expect_kernarg_preload_entry(const KernargPreloadEntryCase &target) {
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kKernelObject = 0x1000;
+  constexpr uint64_t kKernargAddr = 0x8000;
+  constexpr uint32_t kKernarg = 0x12345678u;
+  const util::FailureOr<uint32_t> endpgm = build_s_endpgm(target.family);
+  ASSERT_TRUE(endpgm.succeeded());
+  for (const uint32_t preload : {0u, 1u}) {
+    SCOPED_TRACE(preload);
+    PluginFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1, target.arch, target.wavefront_size));
+    auto *p = f.attach_ordering_plugin();
+
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    kd.kernarg_size = sizeof(kKernarg);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT, 12);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2 + preload);
+    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
+                       KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+    RJ_AMDHSA_BITS_SET(kd.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH, preload);
+    // Room for the compatibility code, then the first instruction past it.
+    std::array<uint32_t, kKernargPreloadSkipBytes / sizeof(uint32_t) + 1> code;
+    code.fill(endpgm.value());
+    f.mem->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernelObject);
+    f.mem->load_image(reinterpret_cast<const uint8_t *>(code.data()), sizeof(code),
+                      kKernelObject + sizeof(kd));
+    f.mem->load_image(reinterpret_cast<const uint8_t *>(&kKernarg), sizeof(kKernarg), kKernargAddr);
+    test::AqlQueue queue(f.mem, f.cp());
+    queue.dispatch(kKernelObject, target.wavefront_size, target.wavefront_size, kKernargAddr);
+    f.run_until_idle();
+    f.shutdown();
+
+    const auto first =
+        std::ranges::find(p->events, HookEvent::BEFORE_INSTRUCTION, &HookEvent::kind);
+    ASSERT_NE(first, p->events.end());
+    const bool skips = preload != 0 && target.skips_prologue;
+    EXPECT_EQ(first->pc, kKernelObject + sizeof(kd) + (skips ? kKernargPreloadSkipBytes : 0));
+  }
+}
+
+// CDNA3 and CDNA4 preload kernargs through a firmware compatibility window:
+// firmware that writes the preload SGPRs enters past the code's s_load
+// compatibility prologue.
+TEST(KernargPreloadEntryTest, Cdna3EntersPastCompatibilityPrologue) {
+  expect_kernarg_preload_entry(
+      {.arch = "cdna3", .family = IsaFamily::Cdna3, .wavefront_size = 64, .skips_prologue = true});
+}
+
+TEST(KernargPreloadEntryTest, Cdna4EntersPastCompatibilityPrologue) {
+  expect_kernarg_preload_entry(
+      {.arch = "cdna4", .family = IsaFamily::Cdna4, .wavefront_size = 64, .skips_prologue = true});
+}
+
+// gfx1250 preloads kernargs in hardware and has one entry, the descriptor's.
+TEST(KernargPreloadEntryTest, Gfx1250EntersAtDescriptorEntry) {
+  expect_kernarg_preload_entry(
+      {.arch = "cdna5", .family = IsaFamily::Cdna5, .wavefront_size = 32, .skips_prologue = false});
 }
 
 TEST(HookOrderingTest, FiveDispatchLifecycle) {
@@ -2757,8 +3065,9 @@ TEST(HookOrderingTest, FiveDispatchLifecycle) {
   constexpr uint32_t total_wgs = 3 + 2 + 4 + 1 + 5;
 
   test::AqlQueue queue(f.mem, f.cp());
-  for (const auto &s : specs)
+  for (const auto &s : specs) {
     queue.dispatch(s.kernel, s.grid, static_cast<uint16_t>(s.wg_size));
+  }
   f.run_until_idle();
   f.shutdown();
 
@@ -2900,8 +3209,9 @@ TEST(HookOrderingTest, ParallelWorkgroupLifecycleRunsOnCommandProcessorAfterWork
   EventLog log(events);
   std::set<uint32_t> dispatch_ids;
   for (const auto &event : events) {
-    if (event.kind == HookEvent::WORKGROUP_DISPATCHED)
+    if (event.kind == HookEvent::WORKGROUP_DISPATCHED) {
       dispatch_ids.insert(event.dispatch_id);
+    }
     EXPECT_EQ(event.callback_thread, cp_thread);
   }
 
