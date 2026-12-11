@@ -31,24 +31,28 @@ set(SYSTEM_TEST_SOURCE_FILES
     system/version.cpp
 )
 
-set(TEST_SYSINCLS
+set(TEST_INCLS
     ${HIPFILE_INCLUDE_PATH}
     ${HIPFILE_TEST_COMMON_PATH}
+)
+set(TEST_SYSINCLS
     ${HIPFILE_THIRD_PARTY_PATH}
 )
 
 if(HIPFILE_BUILD_NVIDIA_DETAIL)
     list(APPEND UNIT_TEST_SOURCE_FILES nvidia_detail/cufile-api-compat.cpp)
-    list(APPEND TEST_SYSINCLS ${HIPFILE_NVIDIA_SOURCE_PATH})
+    list(APPEND TEST_INCLS ${HIPFILE_NVIDIA_SOURCE_PATH})
 else()
     list(APPEND SYSTEM_TEST_SOURCE_FILES
         system/amd/fd-limit.cpp
+        system/amd/file-type.cpp
         system/amd/io.cpp
         system/amd/io-data-modification.cpp
         system/amd/io-data-modification-kernel.hip
+        system/amd/open-flags.cpp
     )
     list(APPEND SHARED_SOURCE_FILES common/ais-capability.cpp)
-    list(APPEND TEST_SYSINCLS ${HIPFILE_AMD_SOURCE_PATH})
+    list(APPEND TEST_INCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_AMD_TEST_PATH})
 endif()
 
 # hipfile_tests holds the platform-portable unit tests. Today those sources only
@@ -62,6 +66,7 @@ if(UNIT_TEST_SOURCE_FILES)
         NAME hipfile_tests
         DEPS hipfile
         SRCS ${UNIT_TEST_SOURCE_FILES} ${SHARED_SOURCE_FILES}
+        INCLS    ${TEST_INCLS}
         SYSINCLS ${TEST_SYSINCLS}
     )
     target_link_libraries(hipfile_tests PRIVATE GTest::gtest)
@@ -82,9 +87,11 @@ hipfile_add_test_executable(
     NAME hipfile_system_tests
     DEPS hipfile
     SRCS ${SYSTEM_TEST_SOURCE_FILES} ${SHARED_SOURCE_FILES}
+    INCLS    ${TEST_INCLS}
     SYSINCLS ${TEST_SYSINCLS}
 )
 target_link_libraries(hipfile_system_tests PRIVATE GTest::gtest)
+target_link_libraries(hipfile_system_tests PRIVATE GTest::gmock)
 # -pthread is critical for sanitizer builds via TheRock
 # NEVER REMOVE IT
 target_compile_options(hipfile_system_tests PRIVATE -pthread)

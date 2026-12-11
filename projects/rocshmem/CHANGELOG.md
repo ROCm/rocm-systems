@@ -5,10 +5,27 @@
 * Fixed `rocshmem_tile_broadcast` (and `_wave`, `_wg` variants) on the IPC and GDA backends: the root PE's destination buffer was not written when `dst != src`, leaving it uninitialised while non-root PEs received the correct data via `tile_get`. The root PE now performs a local tile copy at the appropriate scope when `dst_data != src_data`, matching the nvshmem reference behaviour.
 * Fixed `rocshmem_ctx_tile_*` collective operations (allgather, broadcast, sum/max/min reduce, collective_wait) silently discarding the caller-supplied `rocshmem_ctx_t` context. The context was accepted but not forwarded to the internal bitcode layer, which always used `ROCSHMEM_CTX_DEFAULT` instead. The context is now threaded through correctly.
 
+### Changed
+* **Breaking (device bitcode only):** the `extern "C"` wrappers in `librocshmem_device_<arch>.bc` for alltoall,
+  broadcast and sum/min/max/prod reduce no longer take a team argument. The non-ctx forms
+  (`rocshmem_<TYPE>_{alltoall,broadcast}_{wg,wave}`, `rocshmem_{alltoallmem,broadcastmem}_{wg,wave}` and
+  `rocshmem_<TYPE>_<op>_reduce_wg`) now always use `ROCSHMEM_CTX_DEFAULT` and `ROCSHMEM_TEAM_WORLD`, so JIT
+  consumers such as Triton, which cannot reference device globals or pass structs, can call them directly. 
+  The reduce wrappers previously took an `int team` that had to be `0`. The explicit
+  `rocshmem_ctx_*` wrappers and the C++ API in `rocshmem.hpp` are unchanged.
+
 ### Added
+* Added a host-initiated verbs networking layer (`src/net`, build with
+  `-DUSE_HOST_VERBS=ON`) providing host-initiated RMA over an InfiniBand/RoCE RC
+  transport: put, get, non-blocking put + quiet, 8-byte AMOs, and putmem_signal
+  (set/add) with signal query. Selected at runtime with `ROCSHMEM_HOST_TRANSPORT=verbs`.
 * Extended the tile API to support **3D and 4D tensors** (in addition to the existing 1D and 2D support) for both the IPC and GDA backends. The `TileView` internal structure now uses fixed-size arrays of `MAX_NDIM=4`, `tile_make_view` uses a generic loop over all dimensions, and `tile_memcpy_rma` includes an N-dimensional strided copy path. The `ndim > 2` guards in the IPC and GDA RMA and reduction operations have been relaxed to `ndim > TileView::MAX_NDIM`. The GDA lane-level `tile_put`/`tile_get` and the `tile_put_gda_workers`/`tile_get_gda_workers` helpers include N-dimensional element-by-element and contiguous paths for ranks 3 and 4.
 * Added standalone signal APIs:
     * `rocshmem_signal_add_on_stream` and `rocshmem_signal_set_on_stream`
+* Added Anvil SDMA queues for a peer on another host, reached through its fabric-mapped memory
+  (`AnvilLib::connectRemotePeer`, `getRemotePeerQueue`, `disconnectRemotePeer`). They are keyed
+  by a caller-supplied peer key, so they never share a queue with a peer on the same host, and
+  each goes on the usable engine carrying the fewest of this process's queues.
 * Merged the TDM (Tensor Data Mover) LDS-staged IPC copy path with a new, non-TDM async
   LDS-staged copy backend (sized `global_load_async_to_lds_b32`/
   `global_store_async_from_lds_b32`-class instructions) into a single mechanism. Both
@@ -22,20 +39,6 @@
   * Env vars renamed: `ROCSHMEM_TDM_TILE_BYTES`/`ROCSHMEM_TDM_PUT_THRESHOLD`/
     `ROCSHMEM_TDM_GET_THRESHOLD` -> `ROCSHMEM_LDS_STAGE_TILE_BYTES`/
     `ROCSHMEM_LDS_STAGE_PUT_THRESHOLD`/`ROCSHMEM_LDS_STAGE_GET_THRESHOLD`.
-* Type Support:
-    * `half`, `bfloat16`, `int8`, `int16`, `int32`, `int64`,
-      `uint8`, `uint16`, `uint32`, `uint64`, `size_t`, `ptrdiff_t`:
-        * RMA:
-             * `rocshmem_{ctx_}<TYPE>_{put,get,p,g}{_nbi}{_wave}{_wg}`
-        * RMA with signal:
-             * `rocshmem_{ctx_}<TYPE>_put_signal{_nbi}{_wave}{_wg}`
-        * Point-to-point synchronization:
-             * `rocshmem_{ctx_}<TYPE>_{wait_until,test}{_all,_any,_some}{_vector}`
-        * Collectives:
-             * `rocshmem_{ctx_}<TYPE>_{broadcast,fcollect,alltoall}{_wave}{_wg}`
-             * `rocshmem_{ctx_}<TYPE>_alltoallv_wg`
-             * `rocshmem_{ctx_}<TYPE>_{and,or,xor,min,max,sum,prod}_reduce{_scatter}{_wave}{_wg}`
-                * Note: `rocshmem_{ctx_}bfloat16_{and,or,xor,min,max,sum,prod}_reduce{_scatter}{_wave}{_wg}` are unsupported on ROCm versions 10.0, 10.1, and 10.2
 
 ### Resolved issues
 * Fixed `rocshmem_fence` on the RO backend taking a host proxy round trip from every calling thread.
@@ -61,6 +64,14 @@
 * `ROCSHMEM_SDMA_THRESHOLD` default changed from 256 to 1024 bytes.
   Wave and workgroup operations automatically scale the threshold by the wavefront size,
   avoiding SDMA for small-to-medium transfers where parallel IPC copy is faster.
+* Anvil SDMA queues for a peer on the same host now go on the least loaded usable engine
+  within HSA's preferred copy-engine mask, chosen per channel, instead of the lowest one.
+  MI450 reports every engine as preferred, so all such queues went on engine 0 and could
+  exceed its KFD queue limit. A single-engine mask selects the same engine as before.
+* Doubled the internal `ROCSHMEM_ALLTOALL_SYNC_SIZE` (and derived `ROCSHMEM_FCOLLECT_SYNC_SIZE`)
+  pSync allocation, from `BARRIER_SYNC_SIZE + 1` to `2 * BARRIER_SYNC_SIZE + 1`, to back the
+  double-buffered alltoall/fcollect thread-puts fast path. This changes the size of internal
+  pSync buffers; rocSHMEM has no stable binary ABI, so this does not require a version bump.
 
 ## rocSHMEM 3.8.0 for ROCm 10.2
 
@@ -84,19 +95,6 @@
     * `rocshmem_signal_add` and `rocshmem_ctx_signal_add`
     * `rocshmem_signal_set` and `rocshmem_ctx_signal_set`
     * `rocshmem_signal_wait_until`
-* Type Support:
-    * `half`, `bfloat16`, `int8`, `int16`, `int32`, `int64`,
-      `uint8`, `uint16`, `uint32`, `uint64`, `size_t`, `ptrdiff_t`:
-        * RMA:
-             * `rocshmem_{ctx_}<TYPE>_{put,get,p,g}{_nbi}{_wave}{_wg}`
-        * RMA with signal:
-             * `rocshmem_{ctx_}<TYPE>_put_signal{_nbi}{_wave}{_wg}`
-        * Point-to-point synchronization:
-             * `rocshmem_{ctx_}<TYPE>_{wait_until,test}{_all,_any,_some}{_vector}`
-        * Collectives:
-             * `rocshmem_{ctx_}<TYPE>_{broadcast,fcollect,alltoall}{_wave}{_wg}`
-             * `rocshmem_{ctx_}<TYPE>_alltoallv_wg`
-             * `rocshmem_{ctx_}<TYPE>_{and,or,xor,min,max,sum,prod}_reduce{_scatter}{_wave}{_wg}`
 
 ### Deprecated
 * Deprecated `rocshmem_signal_fetch_wg` and `rocshmem_signal_fetch_wave`.

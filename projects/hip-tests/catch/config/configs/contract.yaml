@@ -390,6 +390,12 @@ contract:
   Contract_MemBatchCopy_HipExtMemcpyBatchAsync_TwoOps_RoundTripBytes:
     <<: *level_0
     tags: [mem_batch_copy, P0]
+  Contract_MemBatchCopy_HipExtMemcpyBatchAsync_NoneWaitSignal_RoundTripBytes:
+    <<: *level_0
+    tags: [mem_batch_copy, P0]
+  Contract_MemBatchCopy_HipExtMemcpyBatchAsync_MalformedWaitSignal_ReturnsInvalidValue:
+    <<: *level_0
+    tags: [mem_batch_copy, P0]
   Contract_MemCopyWithAttributes_HipMemcpyWithAttributesAsync_HostDeviceHostRoundTrip_IsVisibleAfterSync:
     <<: *level_0
     tags: [mem_copy_with_attributes, P0]
@@ -903,6 +909,15 @@ contract:
   Contract_GraphGenericNode_HipGraphExecNodeSetParams_Default_UpdatesValueAfterInstantiate:
     <<: *level_0
     tags: [graph_generic_node, P0]
+  Contract_GraphGenericNode_HipGraphNodeGetParams_MemsetNode_RoundTripsParams:
+    <<: *level_0
+    tags: [graph_generic_node, P0]
+  Contract_GraphGenericNode_HipGraphAddNode_AddMemcpyBatchNode_LaunchesEveryCopy:
+    <<: *level_0
+    tags: [graph_generic_node, P0]
+  Contract_GraphGenericNode_HipGraphAddNode_AddExtMemcpyBatchNode_LaunchesEveryCopy:
+    <<: *level_0
+    tags: [graph_generic_node, P0]
   Contract_GraphMemcpy3DNode_HipGraphAddMemcpyNode_AddNode_LaunchesCopyThroughGraph:
     <<: *level_0
     tags: [graph_memcpy3d_node, P0]
@@ -1237,6 +1252,15 @@ contract:
     <<: *level_0
     tags: [driver_array, image, P0]
   Contract_DriverArray_HipArrayGetDescriptor_InvalidArgs_AreRejected:
+    <<: *level_0
+    tags: [driver_array, image, P0]
+  Contract_DriverArray_HipArrayGetPlane_InvalidArgs_AreRejected:
+    <<: *level_0
+    tags: [driver_array, image, P0]
+  Contract_DriverArray_HipArrayGetMemoryRequirements_Default_ReportsSizeAndAlignment:
+    <<: *level_0
+    tags: [driver_array, image, P0]
+  Contract_DriverArray_HipArrayGetMemoryRequirements_InvalidArgs_AreRejected:
     <<: *level_0
     tags: [driver_array, image, P0]
   Contract_DriverArray_HipArray3DCreate_Default_ReturnsUsableArray:

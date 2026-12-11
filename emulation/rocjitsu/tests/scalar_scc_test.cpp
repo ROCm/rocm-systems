@@ -11,10 +11,11 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/test_encodings.h"
@@ -57,8 +58,9 @@ template <typename Entry, size_t N>
 std::optional<EncodingWords> find_test_encoding(const Entry (&encodings)[N],
                                                 std::string_view mnemonic) {
   for (const auto &encoding : encodings) {
-    if (encoding.mnemonic == mnemonic)
+    if (encoding.mnemonic == mnemonic) {
       return encoding.words;
+    }
   }
   return std::nullopt;
 }
@@ -105,7 +107,7 @@ std::optional<EncodingWords> gfx1250_encoding(std::string_view mnemonic) {
 
 class ScalarSccProfile {
 public:
-  rj_code_arch_t arch;
+  rocjitsu::IsaFamily arch;
   std::string_view name;
   EncodingLookup find_encoding;
   WrexecDialect wrexec_dialect;
@@ -113,16 +115,16 @@ public:
 };
 
 const std::array<ScalarSccProfile, 10> kScalarSccProfiles{{
-    {ROCJITSU_CODE_ARCH_CDNA1, "cdna1", cdna1_encoding, WrexecDialect::Andn, false},
-    {ROCJITSU_CODE_ARCH_CDNA2, "cdna2", cdna2_encoding, WrexecDialect::Andn, false},
-    {ROCJITSU_CODE_ARCH_CDNA3, "cdna3", cdna3_encoding, WrexecDialect::Andn, false},
-    {ROCJITSU_CODE_ARCH_CDNA4, "cdna4", cdna4_encoding, WrexecDialect::Andn, false},
-    {ROCJITSU_CODE_ARCH_RDNA1, "rdna1", rdna1_encoding, WrexecDialect::Andn, true},
-    {ROCJITSU_CODE_ARCH_RDNA2, "rdna2", rdna2_encoding, WrexecDialect::Andn, true},
-    {ROCJITSU_CODE_ARCH_RDNA3, "rdna3", rdna3_encoding, WrexecDialect::AndNot, true},
-    {ROCJITSU_CODE_ARCH_RDNA3_5, "rdna3_5", rdna3_5_encoding, WrexecDialect::AndNot, true},
-    {ROCJITSU_CODE_ARCH_RDNA4, "rdna4", rdna4_encoding, WrexecDialect::AndNot, true},
-    {ROCJITSU_CODE_ARCH_CDNA5, "gfx1250", gfx1250_encoding, WrexecDialect::AndNot, true},
+    {rocjitsu::IsaFamily::Cdna1, "cdna1", cdna1_encoding, WrexecDialect::Andn, false},
+    {rocjitsu::IsaFamily::Cdna2, "cdna2", cdna2_encoding, WrexecDialect::Andn, false},
+    {rocjitsu::IsaFamily::Cdna3, "cdna3", cdna3_encoding, WrexecDialect::Andn, false},
+    {rocjitsu::IsaFamily::Cdna4, "cdna4", cdna4_encoding, WrexecDialect::Andn, false},
+    {rocjitsu::IsaFamily::Rdna1, "rdna1", rdna1_encoding, WrexecDialect::Andn, true},
+    {rocjitsu::IsaFamily::Rdna2, "rdna2", rdna2_encoding, WrexecDialect::Andn, true},
+    {rocjitsu::IsaFamily::Rdna3, "rdna3", rdna3_encoding, WrexecDialect::AndNot, true},
+    {rocjitsu::IsaFamily::Rdna3_5, "rdna3_5", rdna3_5_encoding, WrexecDialect::AndNot, true},
+    {rocjitsu::IsaFamily::Rdna4, "rdna4", rdna4_encoding, WrexecDialect::AndNot, true},
+    {rocjitsu::IsaFamily::Cdna5, "gfx1250", gfx1250_encoding, WrexecDialect::AndNot, true},
 }};
 
 EncodingWords require_encoding(const ScalarSccProfile &profile, std::string_view mnemonic) {
@@ -137,8 +139,9 @@ EncodingWords require_encoding(const ScalarSccProfile &profile, std::string_view
 std::optional<std::string_view> first_supported(const ScalarSccProfile &profile,
                                                 std::initializer_list<std::string_view> mnemonics) {
   for (const auto mnemonic : mnemonics) {
-    if (profile.find_encoding(mnemonic))
+    if (profile.find_encoding(mnemonic)) {
       return mnemonic;
+    }
   }
   return std::nullopt;
 }
@@ -189,29 +192,34 @@ EncodingWords encode_sopk(const ScalarSccProfile &profile, std::string_view mnem
 class ScalarSccFixture {
 public:
   ScalarSccFixture(const ScalarSccProfile &profile, std::string_view test_name,
-                   uint32_t wave_size = 0, uint32_t num_sgprs = 106)
+                   uint32_t wave_size = 0, uint32_t num_sgprs = 106,
+                   amdgpu::ArithmeticPolicy arithmetic = {})
       : profile(profile),
         gpu_mem(std::string(profile.name) + "_" + std::string(test_name) + "_mem"),
         l2(std::string(profile.name) + "_" + std::string(test_name) + "_l2") {
     config.arch = profile.arch;
+    config.arithmetic = arithmetic;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = num_sgprs;
     config.vgprs_per_wf = 256;
     config.lds_size_kb = 64;
     rocjitsu::test::initialize_compute_unit(cu, std::string(profile.name), config, &gpu_mem, &l2);
-    if (!cu)
+    if (!cu) {
       return;
+    }
     decoder = Decoder::create(profile.arch);
-    if (cu)
+    if (cu) {
       wf = cu->dispatch_wf(0, 0, config.sgprs_per_wf, config.vgprs_per_wf, wave_size);
+    }
   }
 
   ~ScalarSccFixture() {
     // A wave frees its SGPR/VGPR blocks when it halts (s_endpgm-equivalent
     // termination), so halt the resident wave to release its resources rather
     // than a CU-wide reset.
-    if (wf && !wf->is_halted())
+    if (wf && !wf->is_halted()) {
       wf->halt();
+    }
   }
 
   bool ready() const { return cu != nullptr && decoder != nullptr && wf != nullptr; }
@@ -250,8 +258,9 @@ public:
 
 TEST(ScalarSccTest, Gfx10SubvectorLoopUsesOnlyExecAndItsScratchSgpr) {
   for (const auto &profile : kScalarSccProfiles) {
-    if (profile.arch != ROCJITSU_CODE_ARCH_RDNA1 && profile.arch != ROCJITSU_CODE_ARCH_RDNA2)
+    if (profile.arch != rocjitsu::IsaFamily::Rdna1 && profile.arch != rocjitsu::IsaFamily::Rdna2) {
       continue;
+    }
     ScalarSccFixture f(profile, "subvector", 64);
     ASSERT_TRUE(f.ready());
     // GFX10: s_subvector_loop_begin s2, +4 and s_subvector_loop_end s2, -3.
@@ -266,7 +275,7 @@ TEST(ScalarSccTest, Gfx10SubvectorLoopUsesOnlyExecAndItsScratchSgpr) {
     EXPECT_NE(end->flags() & COND_BRANCH, 0u);
     const RegisterRef scratch{RegClass::SGPR, 2, 1};
     EXPECT_EQ(InstDefUse(*begin, 64).uses.contains(scratch),
-              profile.arch == ROCJITSU_CODE_ARCH_RDNA1);
+              profile.arch == rocjitsu::IsaFamily::Rdna1);
     EXPECT_TRUE(InstDefUse(*end, 64).uses.contains(scratch));
     EXPECT_EQ(begin->disassemble(), "s_subvector_loop_begin s2, 4");
     const auto execute = [&](Instruction &inst, uint64_t pc) {
@@ -306,8 +315,9 @@ TEST(ScalarSccTest, Gfx10WaitRegisterValueIsDynamicAndWraps) {
   using amdgpu::WaitCounterKind;
   using amdgpu::WaitCounterPolicy;
   for (const auto &profile : kScalarSccProfiles) {
-    if (profile.arch != ROCJITSU_CODE_ARCH_RDNA1 && profile.arch != ROCJITSU_CODE_ARCH_RDNA2)
+    if (profile.arch != rocjitsu::IsaFamily::Rdna1 && profile.arch != rocjitsu::IsaFamily::Rdna2) {
       continue;
+    }
     ScalarSccFixture f(profile, "wait_register");
     ASSERT_TRUE(f.ready());
     const auto dynamic = f.decode(encode_sopk(profile, "s_waitcnt_vmcnt", /*sdst=*/0, /*simm16=*/1),
@@ -345,7 +355,7 @@ TEST(ScalarSccTest, Gfx10WaitRegisterValueIsDynamicAndWraps) {
 
 TEST(ScalarSccTest, Rdna2HwregsUseTheExecutingWavesState) {
   const auto profile =
-      std::ranges::find(kScalarSccProfiles, ROCJITSU_CODE_ARCH_RDNA2, &ScalarSccProfile::arch);
+      std::ranges::find(kScalarSccProfiles, rocjitsu::IsaFamily::Rdna2, &ScalarSccProfile::arch);
   ASSERT_NE(profile, kScalarSccProfiles.end());
   ScalarSccFixture f(*profile, "hwreg");
   ASSERT_TRUE(f.ready());
@@ -430,8 +440,9 @@ TEST(ScalarSccTest, CdnaForkConsumesOneSharedLiteralWord) {
       {0x9480ffffu, 0, 0x100, 0x100},     // One literal shared by both sources.
   };
   for (const auto &profile : kScalarSccProfiles) {
-    if (profile.arch > ROCJITSU_CODE_ARCH_CDNA4)
+    if (profile.arch > rocjitsu::IsaFamily::Cdna4) {
       continue;
+    }
     SCOPED_TRACE(profile.name);
     ScalarSccFixture f(profile, "fork_literal");
     ASSERT_TRUE(f.ready());
@@ -512,8 +523,9 @@ TEST(ScalarSccTest, Cdna1TrapDrainsCountersBeforeEnteringConfiguredHandler) {
   EXPECT_FALSE(f.wf->in_trap_handler());
   EXPECT_EQ(f.wf->pc, trap_pc);
   f.wf->release_wait_counter(amdgpu::WaitCounterType::VMCNT);
-  for (unsigned i = 0; i < 3 && !f.wf->in_trap_handler(); ++i)
+  for (unsigned i = 0; i < 3 && !f.wf->in_trap_handler(); ++i) {
     f.cu->step();
+  }
   ASSERT_TRUE(f.wf->in_trap_handler());
   ASSERT_EQ(f.wf->pc, handler);
   f.cu->step();
@@ -551,12 +563,77 @@ TEST(ScalarSccTest, Cdna1TrapRetiresImplicitMemoryWaitOnlyOnHandlerEntry) {
     ASSERT_NE(f.wf->memory_wait_scoreboard(), nullptr);
     ASSERT_FALSE(f.wf->memory_wait_scoreboard()->empty());
     const uint64_t consumer = install_handler ? handler : program + 12;
-    for (unsigned i = 0; i < 8 && f.wf->pc != consumer; ++i)
+    for (unsigned i = 0; i < 8 && f.wf->pc != consumer; ++i) {
       f.cu->step();
+    }
     ASSERT_EQ(f.wf->pc, consumer);
     f.cu->step();
     EXPECT_EQ(f.cu->read_sgpr(f.sgpr_base() + 9), 123u);
     EXPECT_EQ(f.cu->memory_wait_diagnostic_count(), install_handler ? 0u : 1u);
+  }
+}
+
+TEST(ScalarSccTest, Gfx10AluTrapRetiresImplicitMemoryWaitOnHandlerEntry) {
+  constexpr uint64_t program = 0x1000, handler = 0x2000, data = 0x3000;
+  enum class Entry { STrap, AluImmediate, AluDeferred, AluWithoutHandler };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (auto entry :
+         {Entry::STrap, Entry::AluImmediate, Entry::AluDeferred, Entry::AluWithoutHandler}) {
+      SCOPED_TRACE(testing::Message()
+                   << static_cast<int>(arch) << " entry " << static_cast<int>(entry));
+      auto profile = std::ranges::find(kScalarSccProfiles, arch, &ScalarSccProfile::arch);
+      // Mode 3 reports the gfx10 CLAMP-signaling INVALID of a NaN compare operand.
+      ScalarSccFixture f(*profile, "alu_trap_wait_check", 0, 106,
+                         {amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+      ASSERT_TRUE(f.ready());
+      f.cu->set_functional_quantum(1);
+      f.l2.set_backing_memory(&f.gpu_mem);
+      f.gpu_mem.write32(data, 123);
+      f.gpu_mem.write32(program, 0xf4000200u); // s_load_dword s8, s[0:1], 0
+      f.gpu_mem.write32(program + 4, 0xfa000000u);
+      if (entry == Entry::STrap) {
+        f.gpu_mem.write32(program + 8, 0xbf920007u);  // s_trap 7
+        f.gpu_mem.write32(program + 12, 0xbf800000u); // s_nop 0
+      } else {
+        f.gpu_mem.write32(program + 8, 0xd4008004u); // v_cmp_f_f32_e64 s[4:5], v1, v2 clamp
+        f.gpu_mem.write32(program + 12, 0x00020501u);
+      }
+      f.gpu_mem.write32(program + 16, 0xbe890308u); // s_mov_b32 s9, s8
+      f.gpu_mem.write32(handler, 0xbe890308u);
+      if (entry != Entry::AluWithoutHandler) {
+        f.cu->set_trap_handler_resolver([](const amdgpu::Wavefront &) {
+          return amdgpu::ComputeUnitCore::TrapHandlerConfig{handler, 0, false};
+        });
+      }
+      f.wf->set_exec(1);
+      // MODE.EXCP_EN.INVALID; the NaN operand signals INVALID under CLAMP.
+      f.wf->set_mode_raw(1u << 12);
+      f.cu->write_vgpr(f.wf->vgpr_alloc().base + 1, 0, 0x7fc00000);
+      f.cu->write_vgpr(f.wf->vgpr_alloc().base + 2, 0, 0x3f800000);
+      f.cu->write_sgpr(f.sgpr_base(), data);
+      f.cu->write_sgpr(f.sgpr_base() + 1, 0);
+      f.wf->pc = program;
+      f.cu->step();
+      ASSERT_EQ(f.wf->pc, program + 8);
+      ASSERT_NE(f.wf->memory_wait_scoreboard(), nullptr);
+      ASSERT_FALSE(f.wf->memory_wait_scoreboard()->empty());
+      if (entry == Entry::AluDeferred) {
+        f.wf->wait_counters().increment(amdgpu::WaitCounterType::LGKMCNT);
+        f.cu->step();
+        ASSERT_EQ(f.wf->pc, program + 16);
+        ASSERT_TRUE(f.wf->alu_trap_pending());
+        f.cu->step();
+        ASSERT_EQ(f.wf->pc, program + 16);
+        f.wf->release_wait_counter(amdgpu::WaitCounterType::LGKMCNT);
+      }
+      const uint64_t consumer = entry == Entry::AluWithoutHandler ? program + 16 : handler;
+      f.cu->step();
+      ASSERT_EQ(f.wf->pc, consumer);
+      EXPECT_EQ(f.wf->in_trap_handler(), entry != Entry::AluWithoutHandler);
+      f.cu->step();
+      EXPECT_EQ(f.cu->read_sgpr(f.sgpr_base() + 9), 123u);
+      EXPECT_EQ(f.cu->memory_wait_diagnostic_count(), entry == Entry::AluWithoutHandler ? 1u : 0u);
+    }
   }
 }
 
@@ -729,11 +806,12 @@ void run_wrexec_scc_cases(const ScalarSccProfile &profile, const WrexecPair &pai
 
 TEST(ScalarSccTest, B32ExecInstructionsPreserveTheOtherHalfOfAWave) {
   for (const auto &profile : kScalarSccProfiles) {
-    if (!profile.has_wrexec_b32)
+    if (!profile.has_wrexec_b32) {
       continue;
+    }
     SCOPED_TRACE(profile.name);
     // The CDNA5 ISA exposes these B32 operations on wave32.
-    const uint32_t wave_size = profile.arch == ROCJITSU_CODE_ARCH_CDNA5 ? 32 : 64;
+    const uint32_t wave_size = profile.arch == rocjitsu::IsaFamily::Cdna5 ? 32 : 64;
     ScalarSccFixture fixture(profile, "b32_exec", wave_size);
     ASSERT_TRUE(fixture.ready());
     const char *wrexec = profile.wrexec_dialect == WrexecDialect::Andn ? "s_andn1_wrexec_b32"
@@ -756,8 +834,9 @@ TEST(ScalarSccTest, B32ExecInstructionsPreserveTheOtherHalfOfAWave) {
 
 TEST(ScalarSccTest, Gfx10WaitUsesTheRegisterAndForgetsEarlierCounterLimits) {
   for (const auto &profile : kScalarSccProfiles) {
-    if (profile.arch != ROCJITSU_CODE_ARCH_RDNA1 && profile.arch != ROCJITSU_CODE_ARCH_RDNA2)
+    if (profile.arch != rocjitsu::IsaFamily::Rdna1 && profile.arch != rocjitsu::IsaFamily::Rdna2) {
       continue;
+    }
     ScalarSccFixture f(profile, "gfx10_wait");
     ASSERT_TRUE(f.ready());
     auto vm = f.decode(encode_sopk(profile, "s_waitcnt_vmcnt", /*sdst=*/4, /*simm16=*/2),
@@ -782,8 +861,9 @@ TEST(ScalarSccTest, WrexecWritesDestinationExecAndScc) {
     for (const auto &candidate : kWrexecPairs) {
       const bool expected = profile_expects_wrexec_pair(profile, candidate);
       const bool available = expect_wrexec_availability(profile, candidate);
-      if (expected && available)
+      if (expected && available) {
         run_wrexec_scc_cases(profile, candidate);
+      }
     }
   }
 }
@@ -793,8 +873,9 @@ TEST(ScalarSccTest, WrexecRegisterDefUseMatchesArchitectureMatrix) {
     for (const auto &candidate : kWrexecPairs) {
       const bool expected = profile_expects_wrexec_pair(profile, candidate);
       const bool available = expect_wrexec_availability(profile, candidate);
-      if (expected && available)
+      if (expected && available) {
         expect_wrexec_def_use(profile, candidate);
+      }
     }
   }
 }
@@ -898,10 +979,11 @@ void run_saveexec_case(ScalarSccFixture &fixture, const ScalarSccProfile &profil
 
   const uint32_t sb = fixture.sgpr_base();
   fixture.cu->write_sgpr(sb, static_cast<uint32_t>(src));
-  if (is_b64)
+  if (is_b64) {
     fixture.cu->write_sgpr(sb + 1, static_cast<uint32_t>(src >> 32));
-  else
+  } else {
     fixture.cu->write_sgpr(sb + sdst + 1, kHighSentinel);
+  }
 
   const uint64_t initial_raw_exec =
       is_b64 ? old_exec : (static_cast<uint64_t>(kHighSentinel) << 32) | old_exec;
@@ -941,8 +1023,9 @@ TEST(ScalarSccTest, SaveexecSupportsAliasedSourceAndDestination) {
 
     for (const bool is_b64 : {false, true}) {
       const std::string mnemonic = std::string(variant.mnemonic_stem) + (is_b64 ? "_b64" : "_b32");
-      if (!profile.find_encoding(mnemonic))
+      if (!profile.find_encoding(mnemonic)) {
         continue;
+      }
 
       run_saveexec_case(fixture, profile, variant, is_b64, kOldExec, kSource, /*sdst=*/0);
       ++(is_b64 ? b64_coverage : b32_coverage);
@@ -968,8 +1051,9 @@ TEST(ScalarSccTest, SaveexecBooleanMatrixPreservesExecAndWritesScc) {
       for (const bool is_b64 : {false, true}) {
         const std::string mnemonic =
             std::string(variant.mnemonic_stem) + (is_b64 ? "_b64" : "_b32");
-        if (!profile.find_encoding(mnemonic))
+        if (!profile.find_encoding(mnemonic)) {
           continue;
+        }
 
         const uint64_t width_mask = is_b64 ? ~uint64_t{0} : uint64_t{0xFFFFFFFFu};
         ASSERT_NE(
@@ -1034,8 +1118,9 @@ void run_addk_scc_cases(const ScalarSccProfile &profile) {
 }
 
 TEST(ScalarSccTest, AddkUsesSignedOverflowAndFeedsSccConsumer) {
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_addk_scc_cases(profile);
+  }
 }
 
 void run_mulk_cases(const ScalarSccProfile &profile) {
@@ -1072,8 +1157,9 @@ void run_mulk_cases(const ScalarSccProfile &profile) {
 }
 
 TEST(ScalarSccTest, MulkUsesOldDestinationAndSignedImmediate) {
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_mulk_cases(profile);
+  }
 }
 
 TEST(ScalarSccTest, AddkAndMulkRegisterDestinationRead) {
@@ -1182,8 +1268,9 @@ void run_sop2_scc_cases(const ScalarSccProfile &profile) {
 }
 
 TEST(ScalarSccTest, Sop2SccModesFeedSccConsumer) {
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_sop2_scc_cases(profile);
+  }
 }
 
 void run_sop2_carry_input_cases(const ScalarSccProfile &profile) {
@@ -1235,8 +1322,9 @@ void run_sop2_carry_input_cases(const ScalarSccProfile &profile) {
 }
 
 TEST(ScalarSccTest, Sop2CarryInputReadsAndWritesScc) {
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_sop2_carry_input_cases(profile);
+  }
 }
 
 void run_sopc_sopk_compare_scc_cases(const ScalarSccProfile &profile) {
@@ -1270,8 +1358,9 @@ void run_sopc_sopk_compare_scc_cases(const ScalarSccProfile &profile) {
     fixture.expect_scc_consumer(test_case.expected_scc, test_case.mnemonic);
   }
 
-  if (!profile.find_encoding("s_cmpk_eq_i32"))
+  if (!profile.find_encoding("s_cmpk_eq_i32")) {
     return;
+  }
 
   class SopkCase {
   public:
@@ -1296,8 +1385,9 @@ void run_sopc_sopk_compare_scc_cases(const ScalarSccProfile &profile) {
 }
 
 TEST(ScalarSccTest, SopcAndSopkCompareFeedSccConsumer) {
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_sopc_sopk_compare_scc_cases(profile);
+  }
 }
 
 class ScalarUnarySccCase {
@@ -1313,10 +1403,12 @@ void run_scalar_unary_preserves_scc(const ScalarSccProfile &profile,
                                     const std::array<ScalarUnarySccCase, N> &cases,
                                     std::string_view test_name) {
   bool has_supported_case = false;
-  for (const auto &test_case : cases)
+  for (const auto &test_case : cases) {
     has_supported_case |= profile.find_encoding(test_case.mnemonic).has_value();
-  if (!has_supported_case)
+  }
+  if (!has_supported_case) {
     return;
+  }
 
   ScalarSccFixture fixture(profile, test_name);
   ASSERT_TRUE(fixture.ready()) << profile.name;
@@ -1324,8 +1416,9 @@ void run_scalar_unary_preserves_scc(const ScalarSccProfile &profile,
   constexpr uint32_t kHighDestinationSentinel = 0xA5A55A5Au;
 
   for (const auto &test_case : cases) {
-    if (!profile.find_encoding(test_case.mnemonic))
+    if (!profile.find_encoding(test_case.mnemonic)) {
       continue;
+    }
     const auto words = encode_sop1(profile, test_case.mnemonic, /*sdst=*/2, /*ssrc0=*/0);
     for (bool initial_scc : std::array<bool, 2>{false, true}) {
       auto inst = fixture.decode(words, test_case.mnemonic);
@@ -1376,8 +1469,9 @@ TEST(ScalarSccTest, ScalarCvtPreservesScc) {
       {"s_cvt_hi_f32_f16", one_f16 << 16, one_f32},
   }};
 
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_scalar_unary_preserves_scc(profile, cases, "scalar_cvt_scc");
+  }
 }
 
 TEST(ScalarSccTest, ScalarScanPreservesScc) {
@@ -1402,8 +1496,9 @@ TEST(ScalarSccTest, ScalarScanPreservesScc) {
       {"s_cls_i32_i64", 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFu},
   }};
 
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_scalar_unary_preserves_scc(profile, cases, "scalar_scan_scc");
+  }
 }
 
 TEST(ScalarSccTest, ScalarMiscUnaryPreservesScc) {
@@ -1420,8 +1515,9 @@ TEST(ScalarSccTest, ScalarMiscUnaryPreservesScc) {
       {"s_rndne_f16", 0x3E00u, 0x4000u},
   }};
 
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_scalar_unary_preserves_scc(profile, cases, "scalar_misc_unary_scc");
+  }
 }
 
 void run_scalar_scan_carry_chain(const ScalarSccProfile &profile) {
@@ -1470,8 +1566,9 @@ void run_scalar_scan_carry_chain(const ScalarSccProfile &profile) {
 }
 
 TEST(ScalarSccTest, ScalarScanDoesNotBreakAddcCarryChain) {
-  for (const auto &profile : kScalarSccProfiles)
+  for (const auto &profile : kScalarSccProfiles) {
     run_scalar_scan_carry_chain(profile);
+  }
 }
 
 } // namespace

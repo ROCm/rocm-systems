@@ -269,13 +269,14 @@ impl HsaSession {
             .try_reserve(endpoints.len())
             .map_err(|_| OUT_OF_RESOURCES)?;
         let scratch_options = crate::queue::ScratchOptions::from_env();
-        for mut endpoint in endpoints {
+        for endpoint in endpoints {
             if endpoint.gpu().is_none() {
                 continue;
             }
-            native_session
-                .populate_endpoint(&mut endpoint)
+            let device = native_session
+                .activate_populated(&endpoint)
                 .map_err(map_error)?;
+            let endpoint = device.endpoint().clone();
             let info = endpoint.gpu().copied().ok_or(ERROR)?;
             let agent = HsaAgent {
                 handle: GPU_AGENT_BASE + pending.gpus.len() as u64,
@@ -292,7 +293,6 @@ impl HsaSession {
                     u32::try_from(cache.size_bytes).unwrap_or(u32::MAX),
                 ));
             }
-            let device = native_session.activate(&endpoint).map_err(map_error)?;
             pending
                 .debugger
                 .as_mut()
@@ -320,6 +320,7 @@ impl HsaSession {
                     gpu.pc_sampling_configurations(PcSamplingConfigurationSet::Supported)
                 }));
             pending.gpus.push(Gpu {
+                copy_dispatch: None,
                 scratch: Arc::new(scratch_options.for_gpu(&info)),
                 global_cu_mask: None,
                 cp_caps: Arc::new(Mutex::new(None)),
@@ -361,6 +362,14 @@ impl HsaSession {
                 gpus,
             },
             config: HsaConfig {
+                core_dump: crate::core_dump::Config::from_environment(),
+                queue_fault_message_enabled: config::queue_fault_message_enabled(
+                    std::env::var("HSA_ENABLE_QUEUE_FAULT_MESSAGE")
+                        .ok()
+                        .as_deref(),
+                ),
+                yielding_poll_enabled: std::env::var_os("HSA_ENABLE_YIELDING_POLL")
+                    .is_some_and(|value| value == "1"),
                 sdma_enabled: config::sdma_enabled(
                     std::env::var("HSA_ENABLE_SDMA").ok().as_deref(),
                 ),
@@ -374,7 +383,9 @@ impl HsaSession {
             debugger: pending.debugger.take(),
             logging: Arc::new(LogOutput::new()),
             next_handle: 0x4853_4101_0000_0000,
-            queue_state: QueueState::new(),
+            queue_state: QueueState::new(config::counted_queue_limit(
+                std::env::var("GPU_MAX_HW_QUEUES").ok().as_deref(),
+            )),
             loader: LoaderState::new(),
             image_state: ImageState::new(),
             memory_state: MemoryState::new(health.clone()),

@@ -17,14 +17,15 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <format>
 #include <functional>
 #include <iostream>
 #include <mutex>
 #include <random>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -107,10 +108,17 @@ thread_function(int id, BatchContextMap &bcm)
                     //       on the data
                 } break;
                 default: {
-                    lock_guard<mutex> guard{io_mutex};
-                    cout << "ERROR: Tried to pick a non-existent case" << endl;
+                    {
+                        lock_guard<mutex> guard{io_mutex};
+                        cerr << "ERROR: Tried to pick a non-existent case" << endl;
+                    }
+                    // Don't call exit() from a worker thread: it destroys
+                    // static objects while the other threads are still
+                    // using them. abort() stops the process where it is,
+                    // and when the test runs under gdb, gdb prints every
+                    // thread's backtrace.
+                    abort();
                 }
-                    exit(EXIT_FAILURE);
             }
         }
     }
@@ -122,7 +130,7 @@ thread_function(int id, BatchContextMap &bcm)
 
     {
         lock_guard<mutex> guard{io_mutex};
-        cout << "Thread " << id << ": DONE (final size: " << to_string(final_size) << ")" << endl;
+        cout << format("Thread {}: DONE (final size: {})", id, final_size) << endl;
     }
 }
 
@@ -139,7 +147,7 @@ main()
         threads[i] = thread{thread_function, i, ref(bcm)};
     }
 
-    sleep(RUNTIME_S);
+    this_thread::sleep_for(chrono::seconds{RUNTIME_S});
     run_flag = false;
 
     for (size_t i{0}; i < N_THREADS; i++) {

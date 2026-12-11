@@ -369,7 +369,7 @@ fn system_event_worker_with(
                         return std::ops::ControlFlow::Break(());
                     }
                     if !handled {
-                        std::process::abort();
+                        crate::core_dump::fatal_abort();
                     }
                 }
                 Ok(Some(DeviceEvent::GpuHardwareException(exception))) => {
@@ -403,7 +403,7 @@ fn system_event_worker_with(
                         return std::ops::ControlFlow::Break(());
                     }
                     if !handled {
-                        std::process::abort();
+                        crate::core_dump::fatal_abort();
                     }
                 }
                 Ok(None) => {
@@ -435,6 +435,28 @@ fn system_event_worker_with(
             return;
         }
     }
+}
+
+/// Feed one scripted observation through the normal worker while an idle
+/// queue test controls the relative order of process and queue notifications.
+#[cfg(test)]
+pub(crate) fn replay_system_event(
+    failed: &AtomicBool,
+    event: Result<Option<DeviceEvent>, rocddi::Error>,
+) {
+    let stop = AtomicBool::new(false);
+    let mut next = Some(event);
+    system_event_worker_with(
+        |_| {
+            next.take().unwrap_or_else(|| {
+                stop.store(true, Ordering::Release);
+                Ok(None)
+            })
+        },
+        |_| {},
+        &stop,
+        failed,
+    );
 }
 
 #[cfg(test)]

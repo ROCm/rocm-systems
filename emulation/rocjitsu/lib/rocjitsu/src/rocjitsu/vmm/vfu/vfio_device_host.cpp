@@ -4,11 +4,12 @@
 #include "rocjitsu/vmm/vfu/vfio_device_host.h"
 
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
-#include "rocjitsu/vm/fabric_endpoint.h"
+#include "rocjitsu/vm/peer_memory_fabric.h"
 #include "rocjitsu/vmm/vfu/bus_plan.h"
 #include "rocjitsu/vmm/vfu/vfio_target_grants.h"
 
 #include "util/log.h"
+#include "util/shared_memory.h"
 
 // libvfio-user's headers pull in <stdint.h>, <sys/uio.h> and others before
 // opening their own linkage block, so those are included first here, outside the
@@ -47,6 +48,7 @@ extern "C" {
 #include <memory>
 #include <new>
 #include <optional>
+#include <shared_mutex>
 #include <utility>
 #include <vector>
 
@@ -55,11 +57,6 @@ namespace {
 
 /// @brief Longest a serving thread waits for socket activity before rechecking
 /// its stop token.
-///
-/// @details Two things wait on it, not one: shutdown, and any work handed over
-/// by ask_serving_thread(), which the serving thread only picks up when this
-/// poll returns. Raising it lengthens both, so a request that looks instant
-/// from the caller can sit here for the whole interval.
 constexpr int kPollTimeoutMs = 100;
 
 /// @brief Bytes one message-table entry occupies: two address words, a data
@@ -77,7 +74,7 @@ constexpr std::size_t kInitialSgEntries = 8;
 class TerminalPeerTransfer final : public amdgpu::VmDeferredTransfer {
 public:
   explicit TerminalPeerTransfer(amdgpu::VmAccessOutcome outcome) : outcome_(outcome) {}
-  void submit() override {}
+  void submit(CacheAllocation) override {}
   [[nodiscard]] amdgpu::VmAccessOutcome poll(std::span<std::byte>) override { return outcome_; }
   [[nodiscard]] amdgpu::VmAccessOutcome reconcile_revocation(std::span<std::byte>) override {
     return outcome_;
@@ -103,35 +100,6 @@ bool unsupported_cacheable_peer_pte(const amdgpu::GpuVmAccess &access,
   return access.info().vmid != 0 && translation.mtype != amdgpu::Mtype::UC;
 }
 
-class PeerBarBacking final : public FabricBacking::Owner {
-public:
-  explicit PeerBarBacking(VfioTargetGrants::PeerSnapshot snapshot)
-      : offset_(snapshot.backing_offset), backing_id_(snapshot.backing_id),
-        length_(snapshot.length), bytes_(std::move(snapshot.mapped_bytes)) {}
-
-  [[nodiscard]] uint64_t base_offset() const noexcept override { return offset_; }
-  [[nodiscard]] std::size_t extent() const noexcept override { return length_; }
-  [[nodiscard]] uint64_t backing_id() const noexcept override { return backing_id_; }
-  [[nodiscard]] bool read(uint64_t offset, std::span<std::byte> result) noexcept override {
-    if (offset != offset_ || result.size() != length_ || bytes_ == nullptr)
-      return false;
-    std::memmove(result.data(), bytes_.get(), length_);
-    return true;
-  }
-  [[nodiscard]] bool write(uint64_t offset, std::span<const std::byte> source) noexcept override {
-    if (offset != offset_ || source.size() != length_ || bytes_ == nullptr)
-      return false;
-    std::memmove(bytes_.get(), source.data(), length_);
-    return true;
-  }
-
-private:
-  uint64_t offset_;
-  uint64_t backing_id_;
-  std::size_t length_;
-  std::shared_ptr<std::byte> bytes_;
-};
-
 /// Hold every mmap-backed SG entry until a mixed target/ordinary transfer has
 /// validated its complete span. Releasing the entries marks writes dirty.
 struct PreparedMappedSpan {
@@ -141,19 +109,22 @@ struct PreparedMappedSpan {
   std::unique_ptr<iovec[]> segments;
 
   ~PreparedMappedSpan() {
-    if (segments != nullptr)
+    if (segments != nullptr) {
       vfu_sgl_put(ctx, reinterpret_cast<dma_sg_t *>(sgl_storage.get()), segments.get(),
                   segment_count);
+    }
   }
 
   void copy(void *data, bool to_guest) const {
     auto *cursor = static_cast<std::byte *>(data);
     for (std::size_t index = 0; index < segment_count; ++index) {
       const iovec &segment = segments[index];
-      if (to_guest)
-        std::memcpy(segment.iov_base, cursor, segment.iov_len);
-      else
-        std::memcpy(cursor, segment.iov_base, segment.iov_len);
+      auto *const guest = static_cast<std::byte *>(segment.iov_base);
+      if (to_guest) {
+        util::store_once(guest, cursor, segment.iov_len);
+      } else {
+        util::load_once(cursor, guest, segment.iov_len);
+      }
       cursor += segment.iov_len;
     }
   }
@@ -163,16 +134,19 @@ std::unique_ptr<PreparedMappedSpan> prepare_mapped_span(vfu_ctx_t *ctx, uint64_t
                                                         std::size_t length, bool to_guest) {
   const std::size_t sg_entry_size = dma_sg_size();
   if (sg_entry_size == 0 ||
-      sg_entry_size > std::numeric_limits<std::size_t>::max() / kInitialSgEntries)
+      sg_entry_size > std::numeric_limits<std::size_t>::max() / kInitialSgEntries) {
     return nullptr;
+  }
   auto prepared = std::unique_ptr<PreparedMappedSpan>(new (std::nothrow) PreparedMappedSpan{});
-  if (prepared == nullptr)
+  if (prepared == nullptr) {
     return nullptr;
+  }
   prepared->ctx = ctx;
   std::size_t capacity = kInitialSgEntries;
   prepared->sgl_storage.reset(new (std::nothrow) std::byte[sg_entry_size * capacity]{});
-  if (prepared->sgl_storage == nullptr)
+  if (prepared->sgl_storage == nullptr) {
     return nullptr;
+  }
 
   int nr_sgs = vfu_addr_to_sgl(ctx, reinterpret_cast<vfu_dma_addr_t>(guest_phys), length,
                                reinterpret_cast<dma_sg_t *>(prepared->sgl_storage.get()), capacity,
@@ -181,18 +155,21 @@ std::unique_ptr<PreparedMappedSpan> prepare_mapped_span(vfu_ctx_t *ctx, uint64_t
     // The library reports an insufficient SG array as -(needed) - 1.
     const std::size_t needed = static_cast<std::size_t>(-nr_sgs - 1);
     if (needed <= capacity || needed > LIBVFIO_USER_MAX_DMA_REGIONS ||
-        needed > std::numeric_limits<std::size_t>::max() / sg_entry_size)
+        needed > std::numeric_limits<std::size_t>::max() / sg_entry_size) {
       return nullptr;
+    }
     capacity = needed;
     prepared->sgl_storage.reset(new (std::nothrow) std::byte[sg_entry_size * capacity]{});
-    if (prepared->sgl_storage == nullptr)
+    if (prepared->sgl_storage == nullptr) {
       return nullptr;
+    }
     nr_sgs = vfu_addr_to_sgl(ctx, reinterpret_cast<vfu_dma_addr_t>(guest_phys), length,
                              reinterpret_cast<dma_sg_t *>(prepared->sgl_storage.get()), capacity,
                              to_guest ? PROT_WRITE : PROT_READ);
   }
-  if (nr_sgs <= 0)
+  if (nr_sgs <= 0) {
     return nullptr;
+  }
   prepared->segment_count = static_cast<std::size_t>(nr_sgs);
   for (std::size_t index = 0; index < prepared->segment_count; ++index) {
     auto *segment =
@@ -206,8 +183,9 @@ std::unique_ptr<PreparedMappedSpan> prepare_mapped_span(vfu_ctx_t *ctx, uint64_t
   }
 
   prepared->segments.reset(new (std::nothrow) iovec[prepared->segment_count]{});
-  if (prepared->segments == nullptr)
+  if (prepared->segments == nullptr) {
     return nullptr;
+  }
   auto *sgl = reinterpret_cast<dma_sg_t *>(prepared->sgl_storage.get());
   if (vfu_sgl_get(ctx, sgl, prepared->segments.get(), prepared->segment_count, 0) < 0) {
     prepared->segments.reset();
@@ -217,12 +195,14 @@ std::unique_ptr<PreparedMappedSpan> prepare_mapped_span(vfu_ctx_t *ctx, uint64_t
   for (std::size_t index = 0; index < prepared->segment_count; ++index) {
     const iovec &segment = prepared->segments[index];
     if (segment.iov_base == nullptr || segment.iov_len == 0 ||
-        segment.iov_len > length - mapped_length)
+        segment.iov_len > length - mapped_length) {
       return nullptr;
+    }
     mapped_length += segment.iov_len;
   }
-  if (mapped_length != length)
+  if (mapped_length != length) {
     return nullptr;
+  }
   return prepared;
 }
 
@@ -247,18 +227,15 @@ void forward_library_log(vfu_ctx_t * /*ctx*/, int level, const char *message) {
 // must not unwind through the library's C frames either.
 template <int Bar>
 ssize_t bar_trampoline(vfu_ctx_t *ctx, char *buf, std::size_t count, loff_t offset,
-                       const bool is_write) try {
+                       const bool is_write) {
   const std::span bytes(reinterpret_cast<std::byte *>(buf), count);
   const int64_t serviced =
-      device_of(ctx).bar_access(Bar, bytes, static_cast<uint64_t>(offset), is_write);
+      host_of(ctx).access_bar(Bar, bytes, static_cast<uint64_t>(offset), is_write);
   if (serviced < 0) {
     errno = EINVAL;
     return -1;
   }
   return static_cast<ssize_t>(serviced);
-} catch (...) {
-  errno = EIO;
-  return -1;
 }
 
 constexpr std::array<vfu_region_access_cb_t *, 6> kBarTrampolines = {
@@ -274,6 +251,43 @@ constexpr std::array<vfu_region_access_cb_t *, 6> kBarTrampolines = {
 /// fetched over the protocol otherwise remain indistinguishable here.
 bool is_mmap_backed(const vfu_dma_info_t &info) { return info.vaddr != nullptr; }
 
+/// @brief How many bytes of a shared window, from its first, the library's
+///        mapping holds.
+///
+/// @details The library maps a window's length rounded up to a whole page,
+/// starting from its file offset rounded down to one, and reports the window at
+/// the offset's remainder inside that mapping. A window whose file offset is
+/// not page aligned can therefore have a tail the mapping does not reach, so
+/// the window is measured against the mapping the library reports rather than
+/// trusted to be addressable for its whole length.
+///
+/// The library itself does not make that check: it builds the address of any
+/// byte of the window from the window's start, so a copy into the tail would
+/// land past the mapping, in whatever this process has mapped next.
+///
+/// This bounds a window by its mapping, not by the client's file. The library
+/// maps past the end of a file that is shorter than the window it was shared
+/// for, and does not report the descriptor, so such a window still counts as
+/// covered here and touching its tail raises SIGBUS.
+uint64_t covered_window_bytes(const vfu_dma_info_t &info) {
+  if (info.vaddr == nullptr) {
+    return 0;
+  }
+  const auto mapping_base = reinterpret_cast<std::uintptr_t>(info.mapping.iov_base);
+  const auto window_base = reinterpret_cast<std::uintptr_t>(info.vaddr);
+  if (window_base < mapping_base || window_base - mapping_base >= info.mapping.iov_len) {
+    return 0;
+  }
+  return std::min<uint64_t>(info.iova.iov_len, info.mapping.iov_len - (window_base - mapping_base));
+}
+
+/// @brief Where this process can address every byte of a shared window, or
+///        nullptr when the library's mapping does not cover all of it.
+std::byte *whole_window_address(const vfu_dma_info_t &info) {
+  return covered_window_bytes(info) == info.iova.iov_len ? static_cast<std::byte *>(info.vaddr)
+                                                         : nullptr;
+}
+
 simdojo::DmaRegion to_dma_region(const vfu_dma_info_t &info) {
   return {
       .guest_phys = reinterpret_cast<uint64_t>(info.iova.iov_base),
@@ -283,51 +297,39 @@ simdojo::DmaRegion to_dma_region(const vfu_dma_info_t &info) {
           ((info.prot & PROT_WRITE) != 0 ? simdojo::DmaAccess::Write : simdojo::DmaAccess::None)};
 }
 
-void dma_register_trampoline(vfu_ctx_t *ctx, vfu_dma_info_t *info) try {
+void dma_register_trampoline(vfu_ctx_t *ctx, vfu_dma_info_t *info) {
   const simdojo::DmaRegion region = to_dma_region(*info);
   // Telling the device about a window it could never read would leave it holding
   // a mapping every access fails against. The request itself still succeeds --
   // the protocol offers no way to refuse one window -- so the window is counted
   // and dropped here rather than handed on.
   if (!is_mmap_backed(*info)) {
-    if (host_of(ctx).register_standard_peer_map(region))
+    if (host_of(ctx).register_standard_peer_map(region)) {
       return;
+    }
     host_of(ctx).note_unreachable_region(region);
     return;
   }
   // A client may re-register a window it already holds; the library reports that
   // as a fresh mapping, so the device is told only about genuinely new ones.
-  if (host_of(ctx).record_guest_region(region)) {
+  if (host_of(ctx).record_guest_region(region, whole_window_address(*info),
+                                       covered_window_bytes(*info))) {
     device_of(ctx).dma_map(region);
   }
-} catch (...) {
-  util::Logger::warn("vfu: device threw while mapping a guest memory window");
 }
 
-void dma_unregister_trampoline(vfu_ctx_t *ctx, vfu_dma_info_t *info) try {
+void dma_unregister_trampoline(vfu_ctx_t *ctx, vfu_dma_info_t *info) {
   if (!is_mmap_backed(*info)) {
     host_of(ctx).unregister_standard_peer_map(to_dma_region(*info));
     return;
   }
   const simdojo::DmaRegion region = to_dma_region(*info);
-  // The library drops the window once this returns whatever the device does, so
-  // the transport's own record is cleared even if the device hook throws.
-  struct ForgetOnReturn {
-    VfioDeviceHost &host;
-    const simdojo::DmaRegion &region;
-    ~ForgetOnReturn() { host.forget_guest_region(region); }
-  } forget{host_of(ctx), region};
+  // The library drops the window once this returns, so withdraw both records.
   device_of(ctx).dma_unmap(region);
-} catch (...) {
-  util::Logger::warn("vfu: device threw while unmapping a guest memory window");
+  host_of(ctx).forget_guest_region(region);
 }
 
-int quiesce_trampoline(vfu_ctx_t *ctx) try {
-  return host_of(ctx).begin_target_quiesce();
-} catch (...) {
-  errno = EIO;
-  return -1;
-}
+int quiesce_trampoline(vfu_ctx_t *ctx) { return host_of(ctx).begin_target_quiesce(); }
 
 simdojo::ResetKind to_reset_kind(vfu_reset_type_t type) {
   switch (type) {
@@ -341,12 +343,9 @@ simdojo::ResetKind to_reset_kind(vfu_reset_type_t type) {
   return simdojo::ResetKind::Bus;
 }
 
-int reset_trampoline(vfu_ctx_t *ctx, vfu_reset_type_t type) try {
+int reset_trampoline(vfu_ctx_t *ctx, vfu_reset_type_t type) {
   host_of(ctx).request_reset(to_reset_kind(type));
   return 0;
-} catch (...) {
-  errno = EIO;
-  return -1;
 }
 
 } // namespace
@@ -362,8 +361,9 @@ VfioDeviceHost::VfioDeviceHost(std::string socket_path, simdojo::PciDevice &devi
   if (owns_device_) {
     std::shared_ptr<simdojo::PciTransportSession> idle =
         device_.revoke_transport_session(&transport_);
-    if (idle != nullptr)
+    if (idle != nullptr) {
       idle->wait_until_drained();
+    }
   }
   if (!owns_device_) {
     util::Logger::warn(std::format(
@@ -398,12 +398,14 @@ void VfioDeviceHost::detach() {
     pending_reset_.reset();
     closing = device_.revoke_transport_session(&transport_);
     client_session_.reset();
-    guest_regions_.clear();
+    clear_guest_regions_locked();
   }
-  if (closing != nullptr && target_grants_ != nullptr)
+  if (closing != nullptr && target_grants_ != nullptr) {
     target_grants_->revoke_session(target_ordinal_, closing->generation());
-  if (closing != nullptr)
+  }
+  if (closing != nullptr) {
     (void)finish_session_reset(simdojo::ResetKind::LostConnection, std::move(closing));
+  }
 
   // Checked against this host's own record, so a host that never won the device
   // cannot release the one that did. detach_transport also drains a session if
@@ -419,22 +421,24 @@ VfioDeviceHost::ClientSnapshot VfioDeviceHost::client_snapshot() const {
 }
 
 bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
-                                          uint32_t gpu_id, FabricEndpoint *fabric) {
+                                          uint32_t gpu_id, PeerMemoryFabric &fabric) {
+  // build() creates the context under this lock, so holding it makes the
+  // refusal below and build()'s reading of the binding see each other.
+  const std::lock_guard vfu_lock(vfu_mutex_);
   const std::lock_guard lock(state_mutex_);
   if (ctx_ != nullptr || target_grants_ != nullptr || quiesce_wake_->fd() < 0 ||
-      !grants.bind(ordinal, *this, gpu_id))
+      !grants.bind(ordinal, *this, gpu_id)) {
     return false;
+  }
   target_grants_ = &grants;
   target_ordinal_ = ordinal;
   target_gpu_id_ = gpu_id;
-  fabric_ = fabric;
+  fabric_ = &fabric;
   return true;
 }
 
 bool VfioDeviceHost::can_route_peer(uint32_t owner_gpu_id) const {
-  // Standalone grant fixtures can operate without a fabric endpoint. Served
-  // peer traffic always installs one and must have an executable route.
-  return fabric_ == nullptr || fabric_->can_route(target_gpu_id_, owner_gpu_id);
+  return fabric_ != nullptr && fabric_->can_route(target_gpu_id_, owner_gpu_id);
 }
 
 std::optional<amdgpu::VmTransferToken>
@@ -443,51 +447,57 @@ VfioDeviceHost::prepare_peer_read(uint64_t requester_generation, uint64_t iova, 
                                   const amdgpu::GpuVmAccess *executing_access, uint64_t gpu_va,
                                   const amdgpu::VmTranslation *selected_translation,
                                   const std::optional<amdgpu::MemoryPtEpoch> &pt_epoch) {
-  if (target_grants_ == nullptr || length == 0)
+  if (target_grants_ == nullptr || length == 0) {
     return std::nullopt;
+  }
   auto prepared =
       target_grants_->prepare_peer(target_ordinal_, requester_generation, iova, length, false);
-  if (prepared.kind == VfioTargetGrants::PeerKind::OrdinaryRam)
+  if (prepared.kind == VfioTargetGrants::PeerKind::OrdinaryRam) {
     return std::nullopt;
-  if (prepared.kind != VfioTargetGrants::PeerKind::Ready || fabric_ == nullptr)
+  }
+  if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
     return terminal_peer_token(length, amdgpu::VmAccessOutcome::Faulted);
-  if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch)
+  }
+  if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
     return terminal_peer_token(length, amdgpu::VmAccessOutcome::Revoked);
-  if (executing_access->retain_effect_gate() != gate)
+  }
+  if (executing_access->retain_effect_gate() != gate) {
     return terminal_peer_token(length, amdgpu::VmAccessOutcome::Revoked);
-  if (unsupported_cacheable_peer_pte(*executing_access, *selected_translation))
+  }
+  if (unsupported_cacheable_peer_pte(*executing_access, *selected_translation)) {
     return terminal_peer_token(length, amdgpu::VmAccessOutcome::Faulted);
+  }
   auto snapshot = std::move(prepared.snapshot);
-  const FabricEndpoint::TraceOrigin trace_origin{
+  const PeerMemoryFabric::TraceOrigin trace_origin{
       .map_id = snapshot.map_id, .gpu_va = gpu_va, .iova = iova};
   const uint32_t owner_gpu_id = snapshot.owner_gpu_id;
-  FabricBacking backing(std::make_shared<PeerBarBacking>(snapshot), owner_gpu_id,
-                        snapshot.backing_offset, snapshot.length);
+  auto backing = snapshot.retain_backing_range();
   auto captured_admission = target_grants_->capture_admission(snapshot);
   const amdgpu::GpuVmAccess captured_access = *executing_access;
   const amdgpu::VmTranslation selected = *selected_translation;
   auto admission = [captured_admission = std::move(captured_admission), captured_access, selected,
-                    gpu_va, iova,
-                    length](const FabricBacking &, bool write, amdgpu::MemoryIngressPermit &) {
-    if (write)
-      return FabricEndpoint::EffectAuthority(
+                    gpu_va, iova, length](const amdgpu::GpuBackingRange &, bool write,
+                                          amdgpu::MemoryIngressPermit &) {
+    if (write) {
+      return PeerMemoryFabric::EffectAuthority(
           {.outcome = amdgpu::VmAccessOutcome::Revoked, .permit = {}});
+    }
     const amdgpu::VmAccessOutcome outcome = captured_access.validate_deferred_system_span(
         gpu_va, iova, length, amdgpu::VmAccessKind::Read, selected);
-    if (outcome != amdgpu::VmAccessOutcome::Complete)
-      return FabricEndpoint::EffectAuthority({.outcome = outcome, .permit = {}});
-    return FabricEndpoint::EffectAuthority(captured_admission());
+    if (outcome != amdgpu::VmAccessOutcome::Complete) {
+      return PeerMemoryFabric::EffectAuthority({.outcome = outcome, .permit = {}});
+    }
+    return PeerMemoryFabric::EffectAuthority(captured_admission());
   };
-  FabricEndpoint::PreEffectAdmission admit_pt = [captured_access, expected = *pt_epoch] {
+  PeerMemoryFabric::PreEffectAdmission admit_pt = [captured_access, expected = *pt_epoch] {
     return captured_access.admit_pt_rewalk(expected);
   };
   auto transfer = fabric_->prepare_read(target_gpu_id_, owner_gpu_id, std::move(backing), gate,
                                         std::move(admission), std::move(admit_pt), trace_origin);
-  if (!transfer)
+  if (!transfer) {
     return terminal_peer_token(length, transfer.outcome);
-  return amdgpu::VmTransferToken(std::move(transfer.operation), length,
-                                 amdgpu::VmDeferredWriteMaintenance::Caller,
-                                 /*peer_origin=*/true);
+  }
+  return amdgpu::VmTransferToken(std::move(transfer.operation), length);
 }
 
 std::optional<amdgpu::VmTransferToken>
@@ -497,60 +507,71 @@ VfioDeviceHost::prepare_peer_write(uint64_t requester_generation, uint64_t iova,
                                    const amdgpu::GpuVmAccess *executing_access, uint64_t gpu_va,
                                    const amdgpu::VmTranslation *selected_translation,
                                    const std::optional<amdgpu::MemoryPtEpoch> &pt_epoch) {
-  if (target_grants_ == nullptr || bytes.empty())
+  if (target_grants_ == nullptr || bytes.empty()) {
     return std::nullopt;
+  }
   auto prepared =
       target_grants_->prepare_peer(target_ordinal_, requester_generation, iova, bytes.size(), true);
-  if (prepared.kind == VfioTargetGrants::PeerKind::OrdinaryRam)
+  if (prepared.kind == VfioTargetGrants::PeerKind::OrdinaryRam) {
     return std::nullopt;
-  if (prepared.kind != VfioTargetGrants::PeerKind::Ready || fabric_ == nullptr)
+  }
+  if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
     return terminal_peer_token(bytes.size(), amdgpu::VmAccessOutcome::Faulted);
-  if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch)
+  }
+  if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
     return terminal_peer_token(bytes.size(), amdgpu::VmAccessOutcome::Revoked);
-  if (executing_access->retain_effect_gate() != gate)
+  }
+  if (executing_access->retain_effect_gate() != gate) {
     return terminal_peer_token(bytes.size(), amdgpu::VmAccessOutcome::Revoked);
-  if (unsupported_cacheable_peer_pte(*executing_access, *selected_translation))
+  }
+  if (unsupported_cacheable_peer_pte(*executing_access, *selected_translation)) {
     return terminal_peer_token(bytes.size(), amdgpu::VmAccessOutcome::Faulted);
+  }
   auto snapshot = std::move(prepared.snapshot);
-  const FabricEndpoint::TraceOrigin trace_origin{
+  const PeerMemoryFabric::TraceOrigin trace_origin{
       .map_id = snapshot.map_id, .gpu_va = gpu_va, .iova = iova};
   const uint32_t owner_gpu_id = snapshot.owner_gpu_id;
-  FabricBacking backing(std::make_shared<PeerBarBacking>(snapshot), owner_gpu_id,
-                        snapshot.backing_offset, snapshot.length);
+  auto backing = snapshot.retain_backing_range();
   auto captured_admission = target_grants_->capture_admission(snapshot);
   const amdgpu::GpuVmAccess captured_access = *executing_access;
   const amdgpu::VmTranslation selected = *selected_translation;
   auto admission = [captured_admission = std::move(captured_admission), captured_access, selected,
-                    gpu_va, iova, length = bytes.size()](const FabricBacking &, bool write,
-                                                         amdgpu::MemoryIngressPermit &) {
-    if (!write)
-      return FabricEndpoint::EffectAuthority(
+                    gpu_va, iova, length = bytes.size()](
+                       const amdgpu::GpuBackingRange &, bool write, amdgpu::MemoryIngressPermit &) {
+    if (!write) {
+      return PeerMemoryFabric::EffectAuthority(
           {.outcome = amdgpu::VmAccessOutcome::Revoked, .permit = {}});
+    }
     const amdgpu::VmAccessOutcome outcome = captured_access.validate_deferred_system_span(
         gpu_va, iova, length, amdgpu::VmAccessKind::Write, selected);
-    if (outcome != amdgpu::VmAccessOutcome::Complete)
-      return FabricEndpoint::EffectAuthority({.outcome = outcome, .permit = {}});
-    return FabricEndpoint::EffectAuthority(captured_admission());
+    if (outcome != amdgpu::VmAccessOutcome::Complete) {
+      return PeerMemoryFabric::EffectAuthority({.outcome = outcome, .permit = {}});
+    }
+    return PeerMemoryFabric::EffectAuthority(captured_admission());
   };
-  FabricEndpoint::PreEffectAdmission admit_pt = [captured_access, expected = *pt_epoch] {
+  PeerMemoryFabric::PreEffectAdmission admit_pt = [captured_access, expected = *pt_epoch] {
     return captured_access.admit_pt_rewalk(expected);
   };
   auto transfer =
       fabric_->prepare_write(target_gpu_id_, owner_gpu_id, std::move(backing), bytes, gate,
                              std::move(admission), std::move(admit_pt), trace_origin);
-  if (!transfer)
+  if (!transfer) {
     return terminal_peer_token(bytes.size(), transfer.outcome);
+  }
   return amdgpu::VmTransferToken(std::move(transfer.operation), bytes.size());
 }
 
 int VfioDeviceHost::begin_target_quiesce() {
-  if (target_grants_ == nullptr)
+  if (target_grants_ == nullptr) {
     return 0;
+  }
   quiesce_gates_ = target_grants_->begin_quiesce(target_ordinal_);
   quiescing_ = true;
+  quiesce_wake_->set_waiting(true);
   quiesce_pending_ = !target_quiesce_drained();
-  if (!quiesce_pending_)
+  if (!quiesce_pending_) {
     return 0;
+  }
   errno = EBUSY;
   return -1;
 }
@@ -560,8 +581,10 @@ bool VfioDeviceHost::target_quiesce_drained() const noexcept {
 }
 
 void VfioDeviceHost::end_target_quiesce() noexcept {
-  if (!quiescing_)
+  if (!quiescing_) {
     return;
+  }
+  quiesce_wake_->set_waiting(false);
   target_grants_->end_quiesce(target_ordinal_);
   quiesce_gates_.clear();
   quiesce_pending_ = false;
@@ -579,24 +602,28 @@ bool VfioDeviceHost::register_standard_peer_map(const simdojo::DmaRegion &region
 }
 
 void VfioDeviceHost::unregister_standard_peer_map(const simdojo::DmaRegion &region) {
-  if (target_grants_ == nullptr)
+  if (target_grants_ == nullptr) {
     return;
+  }
   const auto session = target_session_snapshot();
-  if (session != nullptr)
+  if (session != nullptr) {
     target_grants_->unregister_standard_map(target_ordinal_, session->generation(),
                                             region.guest_phys, region.length);
+  }
 }
 
 void VfioDeviceHost::refresh_peer_bar_window() {
-  if (target_grants_ == nullptr || ctx_ == nullptr)
+  if (target_grants_ == nullptr || ctx_ == nullptr) {
     return;
+  }
   std::optional<simdojo::PciBarAddressDecoder::Window> window;
   const auto session = target_session_snapshot();
   // The reset callback closes this generation before its reply. Its grants
   // are drained after vfu_run_ctx releases the library lock, so do not retire
   // the BAR window here: publication can wait on an admitted peer effect.
-  if (session != nullptr && session->state() != simdojo::PciTransportSession::State::Open)
+  if (session != nullptr && session->state() != simdojo::PciTransportSession::State::Open) {
     return;
+  }
   if (session != nullptr && session->state() == simdojo::PciTransportSession::State::Open) {
     const auto *config = reinterpret_cast<const std::byte *>(vfu_pci_get_config_space(ctx_));
     const auto read16 = [config](std::size_t offset) {
@@ -615,15 +642,18 @@ void VfioDeviceHost::refresh_peer_bar_window() {
     const bool memory_enabled = (read16(PCI_COMMAND) & PCI_COMMAND_MEMORY) != 0;
     for (const simdojo::BarSpec &bar : device_.bars()) {
       if (bar.index != GpuPciDevice::kVramBar || !bar.mem || bar.backing_fd < 0 ||
-          bar.mmap_areas.empty() || !memory_enabled || (low & PCI_BASE_ADDRESS_SPACE_IO) != 0)
+          bar.mmap_areas.empty() || !memory_enabled || (low & PCI_BASE_ADDRESS_SPACE_IO) != 0) {
         continue;
+      }
       const bool configured_64bit =
           (low & PCI_BASE_ADDRESS_MEM_TYPE_MASK) == PCI_BASE_ADDRESS_MEM_TYPE_64;
-      if (configured_64bit != bar.is_64bit)
+      if (configured_64bit != bar.is_64bit) {
         continue;
+      }
       uint64_t base = low & PCI_BASE_ADDRESS_MEM_MASK;
-      if (configured_64bit)
+      if (configured_64bit) {
         base |= static_cast<uint64_t>(read32(kVramBarConfigOffset + sizeof(uint32_t))) << 32;
+      }
       window = simdojo::PciBarAddressDecoder::Window{.function = target_ordinal_,
                                                      .bar = GpuPciDevice::kVramBar,
                                                      .base = base,
@@ -634,69 +664,44 @@ void VfioDeviceHost::refresh_peer_bar_window() {
       break;
     }
   }
-  if (window == last_published_peer_bar_)
+  if (window == last_published_peer_bar_) {
     return;
+  }
   target_grants_->publish_bar_window(target_ordinal_, window);
   last_published_peer_bar_ = window;
 }
 
+int64_t VfioDeviceHost::access_bar(int bar, std::span<std::byte> bytes, uint64_t offset,
+                                   bool write) {
+  return device_.begin_bar_access(bar, bytes, offset, write, bar_completion_);
+}
+
 void VfioDeviceHost::request_reset(simdojo::ResetKind kind) {
   const std::lock_guard lock(state_mutex_);
-  if (!pending_reset_.has_value() || kind == simdojo::ResetKind::LostConnection)
+  if (!pending_reset_.has_value() || kind == simdojo::ResetKind::LostConnection) {
     pending_reset_ = kind;
+  }
   // A VFIO-user reset reply can be observed before the serving loop has left
   // vfu_run_ctx. Refuse fresh peer leases at the callback boundary; the loop
   // drains admitted effects and retires the generation outside its locks.
-  if (client_session_ != nullptr)
+  if (client_session_ != nullptr) {
     (void)client_session_->begin_revoke();
+  }
 }
 
 bool VfioDeviceHost::finish_session_reset(
-    simdojo::ResetKind kind,
-    std::shared_ptr<simdojo::PciTransportSession> closing_session) noexcept {
+    simdojo::ResetKind kind, std::shared_ptr<simdojo::PciTransportSession> closing_session) {
   // Never called with either host mutex held. Revocation prevents new leases;
   // drain the admitted operations before reset tears down the routes and
   // storage they can reach.
-  try {
-    if (closing_session != nullptr)
-      closing_session->wait_until_drained();
-  } catch (...) {
-    util::Logger::warn("vfu: failed while draining a revoked PCI transport session");
+  if (closing_session != nullptr) {
+    closing_session->wait_until_drained();
+  }
+  util::StringDiagnostic diagnostic;
+  if (device_.reset(kind, diagnostic.emitter()).failed()) {
+    util::Logger::warn("vfu: deferred device reset failed: ", diagnostic.message());
     return false;
   }
-  try {
-    device_.reset(kind);
-  } catch (const std::exception &error) {
-    util::Logger::warn(std::format("vfu: deferred device reset failed: {}", error.what()));
-    return false;
-  } catch (...) {
-    util::Logger::warn("vfu: deferred device reset failed");
-    return false;
-  }
-  return true;
-}
-
-bool VfioDeviceHost::ask_serving_thread(std::function<void()> work) {
-  // Refused here rather than thrown there. An empty target reaches the serving
-  // thread as a bad_function_call, which is reported as work that failed --
-  // indistinguishable from work that ran and could not be done -- and it
-  // occupies the single slot while doing nothing at all.
-  if (!work) {
-    return false;
-  }
-  const std::lock_guard lock(asked_mutex_);
-  // One slot, and a refusal rather than a drop. The serving thread can be parked
-  // reading from a stalled client while requests keep arriving, so something has
-  // to give; telling the caller lets it decide, where silently discarding the
-  // 65th of a backlog only looked like it had a policy.
-  // Outstanding means accepted but not yet FINISHED, not merely not yet picked
-  // up. Freeing the slot the moment the serving thread takes the work would let
-  // a second request be accepted while the first is still running, which is not
-  // the one-at-a-time contract this promises.
-  if (asked_.has_value() || asked_running_) {
-    return false;
-  }
-  asked_ = std::move(work);
   return true;
 }
 
@@ -873,8 +878,9 @@ bool VfioDeviceHost::build() {
     util::Logger::warn(std::format("vfu: cannot set up DMA: {}", std::strerror(errno)));
     return false;
   }
-  if (target_grants_ != nullptr)
+  if (target_grants_ != nullptr) {
     vfu_setup_device_quiesce_cb(ctx_, &quiesce_trampoline);
+  }
 
   if (vfu_setup_device_reset_cb(ctx_, &reset_trampoline) < 0) {
     util::Logger::warn(std::format("vfu: cannot set up reset: {}", std::strerror(errno)));
@@ -885,6 +891,16 @@ bool VfioDeviceHost::build() {
     util::Logger::warn(std::format("vfu: cannot realize device: {}", std::strerror(errno)));
     return false;
   }
+
+  // A copy that bypasses the library also bypasses its dirty-page log. That is
+  // sound only because this host registers no migration callbacks, and the
+  // library offers DMA logging only to a context that has them. Registering
+  // them must turn this off, or route writes through the library again.
+  //
+  // The binding is read under the lock that guards it. It cannot change from
+  // here on, because enable_target_grants() refuses a host that has a context.
+  const std::lock_guard state_lock(state_mutex_);
+  mapped_fast_path_.store(target_grants_ == nullptr, std::memory_order_release);
   return true;
 }
 
@@ -916,33 +932,6 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       return ServeResult::Failed;
     }
 
-    // Anything another thread handed over runs here, on the serving thread and
-    // between protocol messages, so it sees the device the way a callback does.
-    // Drained before the wait rather than after it, which bounds the delay at
-    // one poll timeout rather than leaving a request until the next message.
-    std::optional<std::function<void()>> asked;
-    {
-      const std::lock_guard asked_lock(asked_mutex_);
-      asked.swap(asked_);
-      asked_running_ = asked.has_value();
-    }
-    if (asked.has_value()) {
-      const std::lock_guard lock(vfu_mutex_);
-      // The request runs on this thread, so an exception escaping it would take
-      // the process down rather than the request. Report and carry on serving:
-      // a faulty request is not a reason to drop the guest's device.
-      try {
-        (*asked)();
-      } catch (const std::exception &error) {
-        util::Logger::warn(
-            std::format("vfu: a request for the serving thread failed: {}", error.what()));
-      } catch (...) {
-        util::Logger::warn("vfu: a request for the serving thread failed");
-      }
-      const std::lock_guard asked_lock(asked_mutex_);
-      asked_running_ = false;
-    }
-
     std::array<pollfd, 2> waits{{{.fd = poll_fd, .events = POLLIN, .revents = 0},
                                  {.fd = quiesce_wake_->fd(), .events = POLLIN, .revents = 0}}};
     const int ready = poll(waits.data(), waits.size(), kPollTimeoutMs);
@@ -961,8 +950,9 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
     // A pending command has no new socket traffic to read. The fabric owner
     // keeps running while this thread waits for its final grant permit; the
     // eventfd wakes us as soon as that permit leaves its effect body.
-    if (quiesce_pending_ && !target_quiesce_drained())
+    if (quiesce_pending_ && !target_quiesce_drained()) {
       continue;
+    }
 
     if (needs_attach) {
       int attach_result = 0;
@@ -1018,25 +1008,34 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
         end_target_quiesce();
       } else {
         run_result = vfu_run_ctx(ctx_);
-        if (quiescing_ && !quiesce_pending_)
+        if (quiescing_ && !quiesce_pending_) {
           end_target_quiesce();
+        }
       }
       run_error = errno;
       refresh_peer_bar_window();
     }
-    if (run_result < 0 && run_error == EBUSY && quiesce_pending_)
+    // BAR-triggered device reset can wait for an engine that needs vfu_mutex_
+    // for its last DMA or interrupt. Finish it outside the library callback.
+    if (auto completion = std::exchange(bar_completion_, {})) {
+      completion();
+    }
+    if (run_result < 0 && run_error == EBUSY && quiesce_pending_) {
       continue;
+    }
     {
       const std::lock_guard lock(state_mutex_);
       reset = std::exchange(pending_reset_, std::nullopt);
 
       disconnected = run_result < 0 && run_error == ENOTCONN;
-      if (reset == simdojo::ResetKind::LostConnection)
+      if (reset == simdojo::ResetKind::LostConnection) {
         disconnected = true;
+      }
       // ENOTCONN can arrive without a reset callback. Revoke the old session
       // before resetting the device or accepting another client in that case.
-      if (disconnected)
+      if (disconnected) {
         reset = simdojo::ResetKind::LostConnection;
+      }
 
       if (reset.has_value()) {
         // Refuse fresh leases before reset. Draining and device teardown happen
@@ -1050,18 +1049,20 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
         client_session_.reset();
       }
       if (disconnected) {
-        guest_regions_.clear();
+        clear_guest_regions_locked();
         declined_regions = declined_regions_;
         declined_bytes = declined_bytes_;
         stop_after_disconnect = single_client_;
       }
     }
 
-    if (closing_session != nullptr && target_grants_ != nullptr)
+    if (closing_session != nullptr && target_grants_ != nullptr) {
       target_grants_->revoke_session(target_ordinal_, closing_session->generation());
+    }
 
-    if (reset.has_value() && !finish_session_reset(*reset, std::move(closing_session)))
+    if (reset.has_value() && !finish_session_reset(*reset, std::move(closing_session))) {
       return ServeResult::Failed;
+    }
 
     if (disconnected) {
       // Publish completion only after reset and admitted transport work are
@@ -1123,14 +1124,62 @@ void VfioDeviceHost::note_unreachable_region(const simdojo::DmaRegion &region) {
                   region.guest_phys, region.length));
 }
 
-bool VfioDeviceHost::record_guest_region(const simdojo::DmaRegion &region) {
+bool VfioDeviceHost::record_guest_region(const simdojo::DmaRegion &region, std::byte *host_address,
+                                         uint64_t covered_length) {
   const std::lock_guard lock(state_mutex_);
-  return guest_regions_.insert(region);
+  const auto gate = exclude_mapped_copies();
+  // An address recorded with no client attached would outlive the check that a
+  // copy finding it relies on, so such a window stays on the library path. So
+  // does every window of a host bound to target grants: nothing there waits
+  // for a copy to leave a window, so nothing may find an address to copy to.
+  const bool bypassable = attached_ && target_grants_ == nullptr;
+  return guest_regions_.insert(region, bypassable ? host_address : nullptr, covered_length);
 }
 
 void VfioDeviceHost::forget_guest_region(const simdojo::DmaRegion &region) {
   const std::lock_guard lock(state_mutex_);
+  // Taking the gate exclusively waits out every copy still inside the window.
+  // This is what stands in for vfu_mutex_ on the mapped path: the library
+  // unmaps the window as soon as the unregister callback that called this
+  // returns.
+  const auto gate = exclude_mapped_copies();
   guest_regions_.erase(region);
+}
+
+void VfioDeviceHost::clear_guest_regions_locked() {
+  const auto gate = exclude_mapped_copies();
+  guest_regions_.clear();
+}
+
+std::optional<util::ObservableSharedMutex::ExclusiveGuard> VfioDeviceHost::exclude_mapped_copies() {
+  // The exclusive side locks every reader shard. A host bound to target grants
+  // has no reader to shut out: guest memory is reached there only under
+  // vfu_mutex_, which the callbacks that withdraw a window also hold.
+  if (target_grants_ != nullptr) {
+    return std::nullopt;
+  }
+  return std::optional<util::ObservableSharedMutex::ExclusiveGuard>(std::in_place, mapped_gate_);
+}
+
+bool VfioDeviceHost::copy_mapped_window(uint64_t guest_phys, void *data, std::size_t length,
+                                        bool to_guest) const {
+  const std::shared_lock gate = mapped_gate_.lock_shared();
+  // A span that leaves its window, or an access the window does not grant, is
+  // not refused here: the library path decides it.
+  std::byte *const host = guest_regions_.host_span(
+      guest_phys, length, to_guest ? simdojo::DmaAccess::Write : simdojo::DmaAccess::Read);
+  if (host == nullptr) {
+    return false;
+  }
+  if (to_guest) {
+    // Another thread, or the guest itself, may complete a compare/exchange on
+    // these bytes while they are written, and a store repeated by memcpy would
+    // undo it.
+    util::store_once(host, static_cast<const std::byte *>(data), length);
+  } else {
+    util::load_once(static_cast<std::byte *>(data), host, length);
+  }
+  return true;
 }
 
 bool VfioDeviceHost::trigger(uint32_t vector) {
@@ -1139,7 +1188,10 @@ bool VfioDeviceHost::trigger(uint32_t vector) {
   if (ctx_ == nullptr || !attached_) {
     return false;
   }
-  return vfu_irq_trigger(ctx_, vector) == 0;
+  // An attached guest may disarm the eventfd for a valid vector. The device
+  // still completed its interrupt (including the IH write); only notification
+  // is suppressed while the vector has no eventfd.
+  return vfu_irq_trigger(ctx_, vector) == 0 || errno == ENOENT;
 }
 
 bool VfioDeviceHost::read(uint64_t guest_phys, std::span<std::byte> dst) {
@@ -1161,8 +1213,9 @@ simdojo::DmaAccessOutcome VfioDeviceHost::write_outcome(uint64_t guest_phys,
   const simdojo::DmaAccessOutcome outcome =
       copy_guest_memory(guest_phys, const_cast<std::byte *>(src.data()), src.size(),
                         /*to_guest=*/true);
-  if (outcome != simdojo::DmaAccessOutcome::Complete)
+  if (outcome != simdojo::DmaAccessOutcome::Complete) {
     return outcome;
+  }
   // DmaEngine::write() promises the bytes are guest-visible on return, and that
   // writes become visible in the order they return. The copy above lands in
   // memory the guest has mapped, so completeness is already met; this is what
@@ -1174,12 +1227,14 @@ simdojo::DmaAccessOutcome VfioDeviceHost::write_outcome(uint64_t guest_phys,
 
 simdojo::DmaAccessOutcome VfioDeviceHost::atomic_destination(uint64_t guest_phys, uint32_t width,
                                                              bool to_guest) const {
-  if (target_grants_ == nullptr || client_session_ == nullptr)
+  if (target_grants_ == nullptr || client_session_ == nullptr) {
     return simdojo::DmaAccessOutcome::Complete;
+  }
   const auto peer = target_grants_->prepare_peer(target_ordinal_, client_session_->generation(),
                                                  guest_phys, width, to_guest);
-  if (peer.kind == VfioTargetGrants::PeerKind::OrdinaryRam)
+  if (peer.kind == VfioTargetGrants::PeerKind::OrdinaryRam) {
     return simdojo::DmaAccessOutcome::Complete;
+  }
   // The peer endpoint does not advertise AtomicOp completion. A peer BAR's
   // shared bytes are mappable, but that alone cannot authorize a peer atomic.
   return peer.kind == VfioTargetGrants::PeerKind::Rejected ? peer.outcome
@@ -1194,11 +1249,16 @@ simdojo::DmaAtomicLoadResult VfioDeviceHost::atomic_load(uint64_t guest_phys, ui
 
   const std::lock_guard lock(vfu_mutex_);
   const std::lock_guard state_lock(state_mutex_);
-  if (ctx_ == nullptr || !attached_ || quiescing_)
+  if (ctx_ == nullptr || !attached_ || quiescing_) {
     return {.outcome = simdojo::DmaAccessOutcome::Unavailable};
+  }
   if (const auto outcome = atomic_destination(guest_phys, width, false);
-      outcome != simdojo::DmaAccessOutcome::Complete)
+      outcome != simdojo::DmaAccessOutcome::Complete) {
     return {.outcome = outcome};
+  }
+  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
+    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+  }
 
   std::vector<std::byte> sgl_storage(dma_sg_size());
   auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.data());
@@ -1209,25 +1269,17 @@ simdojo::DmaAtomicLoadResult VfioDeviceHost::atomic_load(uint64_t guest_phys, ui
   }
 
   iovec segment{};
-  if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0)
+  if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0) {
     return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+  }
   if (segment.iov_base == nullptr || segment.iov_len < width ||
       reinterpret_cast<uintptr_t>(segment.iov_base) % width != 0) {
     vfu_sgl_put(ctx_, sgl, &segment, 1);
     return {.outcome = simdojo::DmaAccessOutcome::Faulted};
   }
 
-  uint64_t value = 0;
-  if (width == sizeof(uint64_t)) {
-    value = std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(segment.iov_base))
-                .load(std::memory_order_acquire);
-  } else if (width == sizeof(uint32_t)) {
-    value = std::atomic_ref<uint32_t>(*static_cast<uint32_t *>(segment.iov_base))
-                .load(std::memory_order_acquire);
-  } else {
-    value = std::atomic_ref<uint16_t>(*static_cast<uint16_t *>(segment.iov_base))
-                .load(std::memory_order_acquire);
-  }
+  const uint64_t value =
+      util::shared_load_word(static_cast<const std::byte *>(segment.iov_base), width);
   vfu_sgl_put(ctx_, sgl, &segment, 1);
   return {.outcome = simdojo::DmaAccessOutcome::Complete, .value = value};
 }
@@ -1241,11 +1293,16 @@ simdojo::DmaAccessOutcome VfioDeviceHost::atomic_store(uint64_t guest_phys, uint
 
   const std::lock_guard lock(vfu_mutex_);
   const std::lock_guard state_lock(state_mutex_);
-  if (ctx_ == nullptr || !attached_ || quiescing_)
+  if (ctx_ == nullptr || !attached_ || quiescing_) {
     return simdojo::DmaAccessOutcome::Unavailable;
+  }
   if (const auto outcome = atomic_destination(guest_phys, width, true);
-      outcome != simdojo::DmaAccessOutcome::Complete)
+      outcome != simdojo::DmaAccessOutcome::Complete) {
     return outcome;
+  }
+  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
+    return simdojo::DmaAccessOutcome::Faulted;
+  }
 
   std::vector<std::byte> sgl_storage(dma_sg_size());
   auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.data());
@@ -1256,21 +1313,16 @@ simdojo::DmaAccessOutcome VfioDeviceHost::atomic_store(uint64_t guest_phys, uint
   }
 
   iovec segment{};
-  if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0)
+  if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0) {
     return simdojo::DmaAccessOutcome::Faulted;
+  }
   if (segment.iov_base == nullptr || segment.iov_len < width ||
       reinterpret_cast<uintptr_t>(segment.iov_base) % width != 0) {
     vfu_sgl_put(ctx_, sgl, &segment, 1);
     return simdojo::DmaAccessOutcome::Faulted;
   }
 
-  if (width == sizeof(uint64_t)) {
-    std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(segment.iov_base))
-        .store(value, std::memory_order_release);
-  } else {
-    std::atomic_ref<uint32_t>(*static_cast<uint32_t *>(segment.iov_base))
-        .store(static_cast<uint32_t>(value), std::memory_order_release);
-  }
+  util::shared_store_word(static_cast<std::byte *>(segment.iov_base), width, value);
   vfu_sgl_put(ctx_, sgl, &segment, 1);
   return simdojo::DmaAccessOutcome::Complete;
 }
@@ -1286,11 +1338,16 @@ simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_
 
   const std::lock_guard lock(vfu_mutex_);
   const std::lock_guard state_lock(state_mutex_);
-  if (ctx_ == nullptr || !attached_ || quiescing_)
+  if (ctx_ == nullptr || !attached_ || quiescing_) {
     return {.outcome = simdojo::DmaAccessOutcome::Unavailable};
+  }
   if (const auto outcome = atomic_destination(guest_phys, width, true);
-      outcome != simdojo::DmaAccessOutcome::Complete)
+      outcome != simdojo::DmaAccessOutcome::Complete) {
     return {.outcome = outcome};
+  }
+  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
+    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+  }
 
   std::vector<std::byte> sgl_storage(dma_sg_size());
   auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.data());
@@ -1301,8 +1358,9 @@ simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_
   }
 
   iovec segment{};
-  if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0)
+  if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0) {
     return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+  }
   if (segment.iov_base == nullptr || segment.iov_len < width ||
       reinterpret_cast<uintptr_t>(segment.iov_base) % width != 0) {
     vfu_sgl_put(ctx_, sgl, &segment, 1);
@@ -1314,20 +1372,8 @@ simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_
       .observed = expected,
       .exchanged = false,
   };
-  if (width == sizeof(uint64_t)) {
-    uint64_t observed = expected;
-    result.exchanged = std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(segment.iov_base))
-                           .compare_exchange_strong(observed, desired, std::memory_order_acq_rel,
-                                                    std::memory_order_acquire);
-    result.observed = observed;
-  } else {
-    uint32_t observed = static_cast<uint32_t>(expected);
-    result.exchanged =
-        std::atomic_ref<uint32_t>(*static_cast<uint32_t *>(segment.iov_base))
-            .compare_exchange_strong(observed, static_cast<uint32_t>(desired),
-                                     std::memory_order_acq_rel, std::memory_order_acquire);
-    result.observed = observed;
-  }
+  result.exchanged = util::shared_compare_exchange_word(static_cast<std::byte *>(segment.iov_base),
+                                                        width, result.observed, desired);
   vfu_sgl_put(ctx_, sgl, &segment, 1);
   return result;
 }
@@ -1337,8 +1383,17 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
   if (length == 0) {
     return simdojo::DmaAccessOutcome::Complete;
   }
-  if (length > std::numeric_limits<uint64_t>::max() - guest_phys)
+  if (length > std::numeric_limits<uint64_t>::max() - guest_phys) {
     return simdojo::DmaAccessOutcome::Malformed;
+  }
+
+  // A host address is recorded only while a client is attached, so a hit
+  // needs no attachment check; quiesce exists only with target grants, where
+  // this is off. A miss decides nothing and falls through to the checks below.
+  if (mapped_fast_path_.load(std::memory_order_acquire) &&
+      copy_mapped_window(guest_phys, data, length, to_guest)) {
+    return simdojo::DmaAccessOutcome::Complete;
+  }
 
   const std::lock_guard lock(vfu_mutex_);
   const std::lock_guard state_lock(state_mutex_);
@@ -1346,12 +1401,19 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
     return simdojo::DmaAccessOutcome::Unavailable;
   }
 
+  // The library would build an address for every byte of a window, mapped or
+  // not, so a transfer reaching past a short mapping is refused whole here.
+  if (guest_regions_.reaches_uncovered(guest_phys, length)) {
+    return simdojo::DmaAccessOutcome::Faulted;
+  }
+
   VfioTargetGrants::PrepareResult targets;
   if (target_grants_ != nullptr && client_session_ != nullptr) {
     targets = target_grants_->prepare(target_ordinal_, client_session_->generation(), guest_phys,
                                       length, to_guest);
-    if (targets.outcome != simdojo::DmaAccessOutcome::Complete)
+    if (targets.outcome != simdojo::DmaAccessOutcome::Complete) {
       return targets.outcome;
+    }
   }
 
   // Any gaps between target intervals must be ordinary mmap-backed guest RAM.
@@ -1365,19 +1427,22 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
   const auto prepare_gap = [&](uint64_t start, uint64_t stop) {
     auto mapping =
         prepare_mapped_span(ctx_, start, static_cast<std::size_t>(stop - start), to_guest);
-    if (mapping == nullptr)
+    if (mapping == nullptr) {
       return false;
+    }
     ordinary.push_back({start, std::move(mapping)});
     return true;
   };
   uint64_t cursor = guest_phys;
   for (const auto &target : targets.segments) {
-    if (cursor < target.iova && !prepare_gap(cursor, target.iova))
+    if (cursor < target.iova && !prepare_gap(cursor, target.iova)) {
       return simdojo::DmaAccessOutcome::Faulted;
+    }
     cursor = target.iova + target.length;
   }
-  if (cursor < end && !prepare_gap(cursor, end))
+  if (cursor < end && !prepare_gap(cursor, end)) {
     return simdojo::DmaAccessOutcome::Faulted;
+  }
 
   // Every remaining copy uses a retained local mapping and cannot report a
   // short BAR read or write after an earlier segment has moved.
