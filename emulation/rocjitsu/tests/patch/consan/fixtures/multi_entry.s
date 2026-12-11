@@ -18,6 +18,9 @@
 #ifndef MK_NATIVE_GLOBAL
 #define MK_NATIVE_GLOBAL 0
 #endif
+#ifndef MK_UNSUPPORTED_C
+#define MK_UNSUPPORTED_C 0
+#endif
 #ifndef MK_UNREACHABLE_PC_READ
 #define MK_UNREACHABLE_PC_READ 0
 #endif
@@ -27,11 +30,20 @@
 #ifndef MK_NATIVE_SCALAR
 #define MK_NATIVE_SCALAR 0
 #endif
+#ifndef MK_NATIVE_EMPTY
+#define MK_NATIVE_EMPTY 0
+#endif
 #ifndef MK_NATIVE_VGPRS
 #define MK_NATIVE_VGPRS 16
 #endif
 #ifndef MK_A_KERNARG_ALIGNMENT
 #define MK_A_KERNARG_ALIGNMENT 8
+#endif
+#ifndef MK_TRACE_EXIT_STRESS
+#define MK_TRACE_EXIT_STRESS 0
+#endif
+#ifndef MK_UNKNOWN_MATRIX_C
+#define MK_UNKNOWN_MATRIX_C 0
 #endif
 .amdgcn_target "amdgcn-amd-amdhsa--gfx1250"
 
@@ -89,6 +101,17 @@ mk_a:
 #endif
   wait_all
   s_wait_storecnt 0
+#if MK_TRACE_EXIT_STRESS
+  // Exit probes must use entry wave identity and publish despite guest EXEC.
+  v_readfirstlane_b32 s9, v0
+  v_mov_b32 v0, 0
+  s_cmp_eq_u32 s9, 0
+  s_cbranch_scc0 .Ltrace_empty_exit_a
+  s_mov_b32 exec_lo, -2
+  s_endpgm
+.Ltrace_empty_exit_a:
+  s_mov_b32 exec_lo, 0
+#endif
   s_endpgm
 .Lend_a:
 .size mk_a, .Lend_a-mk_a
@@ -153,7 +176,18 @@ mk_b:
 .type mk_c,@function
 .p2align 8
 mk_c:
-#if MK_NATIVE_SCALAR
+#if MK_UNKNOWN_MATRIX_C
+  v_wmma_f32_16x16x32_bf16 v[24:31], v[8:15], v[16:23], v[24:31]
+  .rept 4
+  v_nop
+  .endr
+#endif
+#if MK_UNSUPPORTED_C
+  v_xor_b32 v12, 1, v0
+#endif
+#if MK_NATIVE_EMPTY
+  // This entry ends without reading arguments or using any registers.
+#elif MK_NATIVE_SCALAR
   s_load_b32 s4, s[0:1], 0
   wait_all
 #else
@@ -220,8 +254,19 @@ mk_c:
   descriptor mk_b, 32, 32, 24, 256
 #endif
 #if MK_ENTRY_MASK & 4
-#if MK_NATIVE_SCALAR
+#if MK_NATIVE_EMPTY
+.rodata
+.p2align 6
+.amdhsa_kernel mk_c
+  .amdhsa_next_free_vgpr 0
+  .amdhsa_next_free_sgpr 0
+  .amdhsa_wavefront_size32 1
+  .amdhsa_reserve_vcc 0
+.end_amdhsa_kernel
+#elif MK_NATIVE_SCALAR
   descriptor mk_c, 4, 16, 8, 0
+#elif MK_UNKNOWN_MATRIX_C
+  descriptor mk_c, 24, 24, 32, 64
 #elif MK_EXTENDED_ABI
   descriptor mk_c, 24, 24, 32, 64, 68
 #else
@@ -303,7 +348,14 @@ amdhsa.kernels:
 #if MK_ENTRY_MASK & 4
   - .name: mk_c
     .symbol: mk_c.kd
-#if MK_NATIVE_SCALAR
+#if MK_NATIVE_EMPTY
+    .kernarg_segment_size: 0
+    .kernarg_segment_align: 8
+    .group_segment_fixed_size: 0
+    .private_segment_fixed_size: 0
+    .sgpr_count: 0
+    .vgpr_count: 0
+#elif MK_NATIVE_SCALAR
     .kernarg_segment_size: 4
     .kernarg_segment_align: 4
     .group_segment_fixed_size: 0
@@ -324,13 +376,20 @@ amdhsa.kernels:
     .private_segment_fixed_size: 0
 #endif
     .sgpr_count: 24
+#if MK_UNKNOWN_MATRIX_C
+    .vgpr_count: 32
+#else
     .vgpr_count: MK_NATIVE_VGPRS
+#endif
 #endif
     .wavefront_size: 32
     .max_flat_workgroup_size: 64
 #if MK_EXTENDED_ABI
     .reqd_workgroup_size: [32, 2, 1]
 #endif
+#if MK_NATIVE_EMPTY
+    .args: []
+#else
     .args:
 #if MK_NATIVE_SCALAR
       - .name: seed
@@ -358,6 +417,7 @@ amdhsa.kernels:
       - .size: 4
         .offset: 20
         .value_kind: hidden_block_count_x
+#endif
 #endif
 #endif
 #endif

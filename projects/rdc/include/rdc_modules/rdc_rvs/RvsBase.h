@@ -153,7 +153,7 @@ class RdcRVSBase {
     // output += "  status -> " + std::to_string(results->status) + "\n";
     // output += "  output -> " + std::string(results->output_log);
     std::string output = std::string(results->output_log);
-    if (_callback != nullptr && _callback->callback != nullptr && _callback->cookie != nullptr) {
+    if (_callback != nullptr && _callback->callback != nullptr) {
       _callback->callback(_callback->cookie, output.data());
     }
   }

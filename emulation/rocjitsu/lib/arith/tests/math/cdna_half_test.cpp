@@ -17,7 +17,6 @@
 #include <type_traits>
 
 namespace {
-
 // Check policy forwarding, masks, aliases and statuses without duplicating the model tests.
 template <int Lanes, typename Call> void check_inherited(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
@@ -47,8 +46,8 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
             const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
             const int result =
                 call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &state);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               actual.expect_preserved(input, 0, 0);
               EXPECT_EQ(state, expected_state);
@@ -56,7 +55,7 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
               continue;
             }
             ASSERT_EQ(result, reference(flags, exec_mask, mode, expected.v + aliasing_offset,
-                                        expected.v, &expected_state));
+                                        expected.v, nullptr));
             EXPECT_EQ(state, expected_state);
             for (int reg = 0; reg < 2; ++reg) {
               for (int lane = 0; lane < Lanes; ++lane) {
@@ -71,7 +70,6 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
     }
   }
 }
-
 } // namespace
 
 TEST(CdnaHalfMath, Rcp) {
@@ -120,8 +118,8 @@ TEST(CdnaHalfMath, Cos) {
 TEST(CdnaHalfMath, SdwaOutput) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       for (bool sine : {false, true}) {
         for (bool high : {false, true}) {
           Registers<2, 64> data;
@@ -158,7 +156,6 @@ TEST(CdnaHalfMath, SdwaOutput) {
 }
 
 namespace {
-
 template <int Lanes, typename Call> void check_gfx950(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -188,20 +185,20 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
           const bool active_omod = (mode & RJ_ARITH_ALU_OMOD_MASK) &&
                                    (fp & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                                    !(fp & RJ_ARITH_FP_IEEE_MODE);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
-          if (active_omod && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+          if (active_omod && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
           const uint64_t ref_flags =
-              active_omod && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE
+              active_omod && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
                   ? (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE
                   : flags;
           ASSERT_EQ(result, reference(ref_flags, exec_mask, mode, expected.v + 1, expected.v,
@@ -215,7 +212,6 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
     }
   }
 }
-
 } // namespace
 
 TEST(CdnaHalfMath, Gfx950ExactAndActiveOmodGuard) {

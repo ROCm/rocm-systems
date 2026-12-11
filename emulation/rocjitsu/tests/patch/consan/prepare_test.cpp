@@ -13,18 +13,22 @@
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/consan/prepare.h"
+#include "rocjitsu/code/patch/consan/probes.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
+#include "rocjitsu/code/patch/probe_symbol.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/isa/target_registry.h"
 #include "util/diagnostic.h"
+#include "util/log.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -42,6 +46,253 @@ protected:
   std::vector<uint8_t> original_;
   InputError error_;
 };
+
+TEST_F(ConSanPrepareImage, ExecutionTraceOwnsBoundariesAndADistinctSelectionIdentity) {
+  const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
+  const FailureOr<PreparedImageArtifact> trace =
+      prepare_image(original_, *target_profile("gfx1250"), selected, error_, FlatPolicy::Likely,
+                    ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(trace.succeeded()) << error_.message;
+  const FailureOr<PreparedImageArtifact> lds =
+      prepare_image(original_, *target_profile("gfx1250"), selected, error_);
+  ASSERT_TRUE(lds.succeeded()) << error_.message;
+  EXPECT_NE(trace.value().facts.selection_profile, lds.value().facts.selection_profile);
+  EXPECT_EQ(trace.value().facts.entries.size(), lds.value().facts.entries.size());
+  for (const ImageEntryFacts &entry : trace.value().facts.entries) {
+    if (!entry.selected)
+      continue;
+    const Manifest &manifest = *entry.selected;
+    EXPECT_EQ(manifest.scope, ScopeKind::ExecutionTrace);
+    EXPECT_EQ(manifest.options, profile_options_digest(ScopeKind::ExecutionTrace));
+    EXPECT_EQ(manifest.entry.workgroup_id_scalar, kWorkgroupIdTtmp9Selector);
+    EXPECT_TRUE(manifest.sites.empty());
+    EXPECT_TRUE(manifest.barriers.empty());
+    ASSERT_EQ(manifest.boundaries.size(), 2u);
+    EXPECT_EQ(manifest.boundaries.front().kind, BoundaryKind::Entry);
+    EXPECT_EQ(manifest.boundaries.back().kind, BoundaryKind::Exit);
+    const FailureOr<LaunchLayout> layout =
+        plan_launch(manifest, {{512, 1, 1}, {32, 1, 1}}, manifest.entry.original_group_bytes, 0);
+    ASSERT_TRUE(layout.succeeded());
+    EXPECT_EQ(layout.value().wave_count, 16u);
+    EXPECT_EQ(layout.value().row_stride, kRowHeaderBytes);
+    const FailureOr<LaunchLayout> maximum = plan_launch(manifest, {{512 * 32, 1, 1}, {32, 1, 1}},
+                                                        manifest.entry.original_group_bytes, 0);
+    ASSERT_TRUE(maximum.succeeded());
+    EXPECT_EQ(maximum.value().workgroup_count, 512u);
+    EXPECT_EQ(maximum.value().wave_count, 512u);
+    EXPECT_TRUE(plan_launch(manifest, {{513 * 32, 1, 1}, {32, 1, 1}},
+                            manifest.entry.original_group_bytes, 0)
+                    .failed());
+    const Manifest *lds_manifest = selected_manifest(lds.value().facts, entry.key);
+    ASSERT_NE(lds_manifest, nullptr);
+    EXPECT_TRUE(plan_launch(*lds_manifest, {{17 * 32, 1, 1}, {32, 1, 1}},
+                            lds_manifest->entry.original_group_bytes, 0)
+                    .failed());
+  }
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(trace.value().facts);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), trace.value().facts);
+}
+
+TEST_F(ConSanPrepareImage, ExecutionTraceBuilderRejectsStrictFlatPolicy) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<InputProgram> program = build_image_entry_program(
+      original_, target, "mk_a", error_, {}, FlatPolicy::Strict, ScopeKind::ExecutionTrace);
+  EXPECT_TRUE(program.failed());
+  EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
+  EXPECT_EQ(error_.message, "FLAT policy applies only to LDS preparation");
+}
+
+TEST_F(ConSanPrepareImage, ExecutionTraceRejectsAccessSiteSelection) {
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  const SiteSelection sampling = {.stride = 2, .offset = 0};
+  EXPECT_TRUE(prepare_image(original_, target, selected, error_, FlatPolicy::Likely,
+                            ScopeKind::ExecutionTrace, sampling)
+                  .failed());
+  EXPECT_EQ(error_.message, "site selection applies only to the LDS profile");
+
+  const FailureOr<PreparedImageArtifact> trace = prepare_image(
+      original_, target, selected, error_, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(trace.succeeded()) << error_.message;
+  ASSERT_TRUE(trace.value().facts.entries.front().selected);
+  Manifest manifest = *trace.value().facts.entries.front().selected;
+  manifest.site_selection = sampling;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+}
+
+TEST_F(ConSanPrepareImage, ExecutionTracePreparationRejectsStrictFlatPolicy) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  const FailureOr<PreparedImageArtifact> artifact = prepare_image(
+      original_, target, selected, error_, FlatPolicy::Strict, ScopeKind::ExecutionTrace);
+  EXPECT_TRUE(artifact.failed());
+  EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
+  EXPECT_EQ(error_.message, "FLAT policy applies only to LDS preparation");
+}
+
+TEST_F(ConSanPrepareImage, NativeNoProbesCertificateBindsOriginalCodeBeforeArtifactAdmission) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-scalar.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  ASSERT_FALSE(original.empty());
+  const std::array<std::string_view, 3> requested = {"mk_a", "mk_b", "mk_c"};
+  const FailureOr<PreparationResult> result =
+      prepare_image_best_effort(original, *target_profile("gfx1250"), requested, error_);
+  ASSERT_TRUE(result.succeeded()) << error_.message;
+  ASSERT_TRUE(result.value().artifact);
+  ASSERT_EQ(result.value().entries.size(), 3u);
+  ASSERT_TRUE(result.value().entries.back().no_probes_needed);
+  const PreparedImageArtifact &artifact = *result.value().artifact;
+  const ImageEntryFacts *native =
+      find_image_entry(artifact.facts, result.value().entries.back().key);
+  ASSERT_NE(native, nullptr);
+  EXPECT_EQ(native->disposition, EntryDisposition::Native);
+  EXPECT_FALSE(native->selected);
+  EXPECT_EQ(native->no_probes_needed, result.value().entries.back().no_probes_needed);
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(verify_artifact_images(artifact.facts, original, artifact.image, diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(artifact.facts);
+  ASSERT_TRUE(encoded.succeeded());
+  FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), artifact.facts);
+  // Valid wire shape and checksums alone cannot bind an invented certificate to
+  // this original body. Runtime artifact admission rechecks its canonical hash.
+  ImageFacts forged = decoded.value();
+  forged.entries.back().no_probes_needed->code_sha256[0] ^= 1;
+  ASSERT_TRUE(validate_image_facts(forged).succeeded());
+  EXPECT_TRUE(
+      verify_artifact_images(forged, original, artifact.image, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "no-probes-needed certificate differs from original code");
+  // Moving the same proof onto a sibling entry cannot change its ownership.
+  forged = decoded.value();
+  forged.entries.front().no_probes_needed = native->no_probes_needed;
+  EXPECT_TRUE(validate_image_facts(forged).failed());
+}
+
+TEST_F(ConSanPrepareImage, ExecutionTraceAdmitsAnEntryWithoutLdsSites) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<InputProgram> source =
+      build_image_entry_program(original_, target, "mk_a", error_);
+  ASSERT_TRUE(source.succeeded()) << error_.message;
+  ASSERT_FALSE(source.value().accesses.empty());
+  constexpr util::FailureOr<uint32_t> nop = build_s_nop(0, IsaFamily::Cdna5);
+  static_assert(nop.succeeded());
+  for (const NativeLdsAccess &access : source.value().accesses) {
+    const size_t offset = source.value().text_file_offset + access.original_offset;
+    ASSERT_LE(offset + 2 * sizeof(uint32_t), original_.size());
+    std::memcpy(original_.data() + offset, &nop.value(), sizeof(uint32_t));
+    std::memcpy(original_.data() + offset + sizeof(uint32_t), &nop.value(), sizeof(uint32_t));
+  }
+  EXPECT_TRUE(build_image_entry_program(original_, target, "mk_a", error_).failed());
+  EXPECT_EQ(error_.code, InputErrorCode::UnsupportedAccess);
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  const FailureOr<PreparedImageArtifact> trace = prepare_image(
+      original_, target, selected, error_, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(trace.succeeded()) << error_.message;
+  const Manifest *manifest =
+      selected_manifest(trace.value().facts, source.value().kernel.descriptor_file_offset);
+  ASSERT_NE(manifest, nullptr);
+  EXPECT_TRUE(manifest->sites.empty());
+  EXPECT_TRUE(manifest->barriers.empty());
+  EXPECT_EQ(manifest->boundaries.size(), 2u);
+}
+
+struct TraceBodyHazard {
+  uint32_t word;
+  bool at_epilogue;
+  bool native_allowed;
+  const char *mnemonic;
+  const char *diagnostic;
+};
+
+class ConSanTraceBodyQualification : public ConSanPrepareImage,
+                                     public ::testing::WithParamInterface<TraceBodyHazard> {};
+
+TEST_P(ConSanTraceBodyQualification, RejectsSelectedHazardAndAppliesNativeSiblingQualification) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<InputProgram> baseline = build_image_entry_program(
+      original_, target, "mk_a", error_, {}, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(baseline.succeeded()) << error_.message;
+  ASSERT_EQ(baseline.value().exit_offsets.size(), 1u);
+  const uint64_t begin = baseline.value().kernel.entry_text_offset;
+  const uint64_t end = baseline.value().exit_offsets.front();
+  const TraceBodyHazard hazard = GetParam();
+  const uint64_t offset = hazard.at_epilogue ? end - 4 : begin + 0x10;
+  ASSERT_GT(offset, begin);
+  ASSERT_LT(offset, end);
+  const size_t file_offset = baseline.value().text_file_offset + offset;
+  std::memcpy(original_.data() + file_offset, &hazard.word, sizeof(hazard.word));
+  std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), target.public_id);
+  ASSERT_NE(decoder, nullptr);
+  const std::array<uint32_t, 1> words = {hazard.word};
+  const DecodeResult decoded = decoder->decode_window(words);
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value()->mnemonic(), hazard.mnemonic);
+  if (hazard.at_epilogue) {
+    EXPECT_EQ(decoded.value()->raw_encoding()[0] & 0x7f, 3u);
+    // This is the valid release/endpgm epilogue, not an arbitrary body release.
+    uint32_t actual_exit = 0;
+    std::memcpy(&actual_exit, original_.data() + baseline.value().text_file_offset + end, 4);
+    const std::array<uint32_t, 1> actual_words = {actual_exit};
+    const DecodeResult exit = decoder->decode_window(actual_words);
+    ASSERT_TRUE(exit.succeeded());
+    EXPECT_EQ(exit.value()->mnemonic(), "s_endpgm");
+  }
+  EXPECT_TRUE(build_image_entry_program(original_, target, "mk_a", error_, {}, FlatPolicy::Likely,
+                                        ScopeKind::ExecutionTrace)
+                  .failed());
+  EXPECT_EQ(error_.code, InputErrorCode::UnsupportedFlow);
+  EXPECT_EQ(error_.text_offset, offset);
+  EXPECT_EQ(error_.message, hazard.diagnostic);
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  EXPECT_TRUE(prepare_image(original_, target, selected, error_, FlatPolicy::Likely,
+                            ScopeKind::ExecutionTrace)
+                  .failed());
+  EXPECT_EQ(error_.code, InputErrorCode::UnsupportedFlow);
+  EXPECT_EQ(error_.text_offset, offset);
+
+  const std::array<std::string_view, 1> sibling = {"mk_b"};
+  const FailureOr<PreparedImageArtifact> artifact = prepare_image(
+      original_, target, sibling, error_, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+  if (!hazard.native_allowed) {
+    ASSERT_TRUE(artifact.failed());
+    EXPECT_EQ(error_.code, InputErrorCode::UnsupportedInstruction);
+    EXPECT_EQ(error_.text_offset, offset);
+    EXPECT_EQ(error_.message,
+              "native entry 'mk_a' reads PC; PC-relative data references are not preserved");
+    return;
+  }
+  ASSERT_TRUE(artifact.succeeded()) << error_.message;
+  AmdGpuCodeObject object(artifact.value().image.data(), artifact.value().image.size());
+  bool checked_text = false;
+  for (const std::unique_ptr<Section> &section : object.all_sections()) {
+    if (section->name() != ".text")
+      continue;
+    ASSERT_GE(section->size(), end + 4);
+    EXPECT_EQ(std::memcmp(section->data() + begin,
+                          original_.data() + baseline.value().text_file_offset + begin,
+                          end + 4 - begin),
+              0);
+    checked_text = true;
+  }
+  EXPECT_TRUE(checked_text);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    OriginalBody, ConSanTraceBodyQualification,
+    ::testing::Values(
+        TraceBodyHazard{0xbe8a4700u, false, false, "s_get_pc_i64",
+                        "execution tracing does not admit guest code-address introspection"},
+        TraceBodyHazard{0xbfb60003u, true, true, "s_sendmsg",
+                        "execution tracing does not admit guest VGPR deallocation"}));
 
 TEST_F(ConSanPrepareImage, WholeImageHasIndependentEntryPlansAndNativeSibling) {
   const std::array<std::string_view, 2> entries = {"mk_a", "mk_b"};
@@ -196,6 +447,189 @@ TEST_F(ConSanPrepareImage, PreservesNativeVgprsAboveSelectedLimit) {
     ASSERT_TRUE(validate_image_facts(facts).succeeded());
     EXPECT_TRUE(verify_artifact_images(facts, original, changed, diagnostic.emitter()).failed());
     EXPECT_NE(diagnostic.message().find("metadata"), std::string::npos);
+  }
+}
+
+TEST_F(ConSanPrepareImage, SelectsOriginalOffsetsIndependentlyForEachEntry) {
+  const std::array<std::string_view, 2> entries = {"mk_b", "mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<PreparedImageArtifact> dense = prepare_image(original_, target, entries, error_);
+  ASSERT_TRUE(dense.succeeded()) << error_.message;
+  const FailureOr<PreparedImageArtifact> explicit_dense =
+      prepare_image(original_, target, entries, error_, FlatPolicy::Likely,
+                    ScopeKind::NativeLdsNoSynchronization, {.stride = 1, .offset = 0});
+  ASSERT_TRUE(explicit_dense.succeeded()) << error_.message;
+  EXPECT_EQ(explicit_dense.value().facts, dense.value().facts);
+  EXPECT_EQ(explicit_dense.value().image, dense.value().image);
+  for (uint32_t residue : {0u, 1u}) {
+    const SiteSelection policy = {.stride = 3, .offset = residue};
+    const FailureOr<PreparedImageArtifact> sampled =
+        prepare_image(original_, target, entries, error_, FlatPolicy::Likely,
+                      ScopeKind::NativeLdsNoSynchronization, policy);
+    ASSERT_TRUE(sampled.succeeded()) << error_.message;
+    const ImageFacts &facts = sampled.value().facts;
+    EXPECT_NE(facts.selection_profile, dense.value().facts.selection_profile);
+    for (size_t index = 0; index < entries.size(); ++index) {
+      const Manifest &baseline = *dense.value().facts.entries[index].selected;
+      const Manifest &manifest = *facts.entries[index].selected;
+      ASSERT_EQ(manifest.sites.size(), 1u);
+      ASSERT_EQ(manifest.excluded_sites.size(), 1u);
+      EXPECT_EQ(manifest.site_selection, policy);
+      EXPECT_EQ(manifest.sites.front().original_offset, baseline.sites[residue].original_offset);
+      EXPECT_EQ(manifest.excluded_sites.front().original_offset,
+                baseline.sites[1 - residue].original_offset);
+      Manifest wrong = manifest;
+      wrong.site_selection.offset = 1 - residue;
+      EXPECT_TRUE(validate_manifest(wrong).failed());
+    }
+    ASSERT_FALSE(facts.entries.back().selected);
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(facts);
+    ASSERT_TRUE(encoded.succeeded());
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value(), facts);
+    ImageFacts wrong = facts;
+    wrong.selection_profile = dense.value().facts.selection_profile;
+    EXPECT_TRUE(validate_image_facts(wrong).failed());
+  }
+}
+
+TEST_F(ConSanPrepareImage, WorkgroupSelectionSharesOneProfileAcrossSelectedEntries) {
+  const std::array<std::string_view, 2> entries = {"mk_b", "mk_a"};
+  const SiteSelection sites = {.stride = 2, .offset = 1};
+  const WorkgroupSelection groups = {.stride = 1u << 24, .offset = (1u << 24) - 1};
+  const FailureOr<PreparedImageArtifact> sampled =
+      prepare_image(original_, *target_profile("gfx1250"), entries, error_, FlatPolicy::Likely,
+                    ScopeKind::NativeLdsNoSynchronization, sites, groups, {}, 8);
+  ASSERT_TRUE(sampled.succeeded()) << error_.message;
+  const FailureOr<std::vector<uint8_t>> bytes = encode_image_facts(sampled.value().facts);
+  ASSERT_TRUE(bytes.succeeded());
+  FailureOr<ImageFacts> decoded = decode_image_facts(bytes.value());
+  ASSERT_TRUE(decoded.succeeded());
+  for (const ImageEntryFacts &entry : decoded.value().entries) {
+    if (entry.selected) {
+      EXPECT_EQ(entry.selected->address_groups_per_site, 8u);
+      EXPECT_EQ(entry.selected->site_selection, sites);
+      EXPECT_EQ(entry.selected->workgroup_selection, groups);
+    }
+  }
+  decoded.value().entries[0].selected->workgroup_selection = {};
+  EXPECT_TRUE(validate_image_facts(decoded.value()).failed());
+}
+
+TEST_F(ConSanPrepareImage, CellAndWorkgroupSelectionComposeAcrossSelectedEntries) {
+  const std::array<std::string_view, 2> entries = {"mk_a", "mk_b"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  constexpr ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  const SiteSelection sites = {.stride = 2, .offset = 1};
+  const WorkgroupSelection groups = {.stride = 4, .offset = 2};
+  const CellSelection cells = {.stride = 1u << 24, .offset = 3};
+  constexpr uint32_t quota = 8;
+  const FailureOr<PreparedImageArtifact> sampled = prepare_image(
+      original_, target, entries, error_, FlatPolicy::Likely, scope, sites, groups, cells, quota);
+  ASSERT_TRUE(sampled.succeeded()) << error_.message;
+  const FailureOr<PreparationResult> best_effort = prepare_image_best_effort(
+      original_, target, entries, error_, FlatPolicy::Likely, scope, sites, groups, cells, quota);
+  ASSERT_TRUE(best_effort.succeeded()) << error_.message;
+  ASSERT_TRUE(best_effort.value().artifact);
+  EXPECT_EQ(best_effort.value().artifact->facts, sampled.value().facts);
+  EXPECT_EQ(best_effort.value().artifact->image, sampled.value().image);
+  const FailureOr<std::vector<uint8_t>> bytes = encode_image_facts(sampled.value().facts);
+  ASSERT_TRUE(bytes.succeeded());
+  FailureOr<ImageFacts> decoded = decode_image_facts(bytes.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), sampled.value().facts);
+  for (const ImageEntryFacts &entry : decoded.value().entries) {
+    if (entry.selected) {
+      EXPECT_EQ(entry.selected->cell_selection, cells);
+      EXPECT_EQ(entry.selected->address_groups_per_site, quota);
+    }
+  }
+  decoded.value().entries.front().selected->cell_selection = {};
+  EXPECT_TRUE(validate_image_facts(decoded.value()).failed());
+}
+
+TEST_F(ConSanPrepareImage, ExecutionTraceRejectsCellSelection) {
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  const CellSelection cells = {.stride = 2, .offset = 0};
+  EXPECT_TRUE(prepare_image(original_, target, selected, error_, FlatPolicy::Likely,
+                            ScopeKind::ExecutionTrace, {}, {}, cells)
+                  .failed());
+  EXPECT_EQ(error_.message, "cell selection applies only to the LDS profile");
+
+  const FailureOr<PreparedImageArtifact> trace = prepare_image(
+      original_, target, selected, error_, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(trace.succeeded()) << error_.message;
+  ASSERT_TRUE(trace.value().facts.entries.front().selected);
+  Manifest manifest = *trace.value().facts.entries.front().selected;
+  manifest.cell_selection = cells;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+}
+
+TEST_F(ConSanPrepareImage, ExecutionTraceRejectsAddressQuota) {
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  EXPECT_TRUE(prepare_image(original_, target, selected, error_, FlatPolicy::Likely,
+                            ScopeKind::ExecutionTrace, {}, {}, {}, 8)
+                  .failed());
+  EXPECT_EQ(error_.message, "address groups per site apply only to the LDS profile");
+}
+
+TEST_F(ConSanPrepareImage, AddressQuotaBindsEverySelectedEntryAndPreparedImage) {
+  const std::array<std::string_view, 2> entries = {"mk_b", "mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<PreparedImageArtifact> baseline =
+      prepare_image(original_, target, entries, error_);
+  ASSERT_TRUE(baseline.succeeded()) << error_.message;
+  for (uint32_t quota : {0u, 5u, 64u, UINT32_MAX}) {
+    EXPECT_TRUE(prepare_image(original_, target, entries, error_, FlatPolicy::Likely,
+                              ScopeKind::NativeLdsNoSynchronization, {}, {}, {}, quota)
+                    .failed());
+    EXPECT_EQ(error_.message, "address groups per site must be a power of two up to the wave size");
+  }
+  const std::span<const uint8_t> probes = lds_probe_image(target.id, 32);
+  const AmdGpuCodeObject catalog(probes.data(), probes.size());
+  const std::optional<ResolvedProbeSymbol> access =
+      resolve_probe_symbol(catalog, "rj_consan_access");
+  ASSERT_TRUE(access);
+  const std::span<const uint8_t> access_body =
+      probes.subspan(access->body_file_offset, access->body_size);
+  for (uint32_t quota : {1u, 2u, 4u, 8u, 16u, 32u}) {
+    const FailureOr<PreparedImageArtifact> artifact =
+        prepare_image(original_, target, entries, error_, FlatPolicy::Likely,
+                      ScopeKind::NativeLdsNoSynchronization, {}, {}, {}, quota);
+    ASSERT_TRUE(artifact.succeeded()) << error_.message;
+    // Every quota must embed the same compiled access function.
+    const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+    ASSERT_EQ(prepared.text_sections().size(), 1u);
+    const Section &text = *prepared.text_sections().front();
+    const std::span<const uint8_t> code =
+        std::span(artifact.value().image).subspan(text.sectionOffset(), text.size());
+    EXPECT_FALSE(std::ranges::search(code, access_body).empty());
+    const ImageFacts &facts = artifact.value().facts;
+    EXPECT_EQ(facts == baseline.value().facts, quota == 4);
+    EXPECT_EQ(facts.selection_profile == baseline.value().facts.selection_profile, quota == 4);
+    EXPECT_EQ(artifact.value().image == baseline.value().image, quota == 4);
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(facts);
+    ASSERT_TRUE(encoded.succeeded());
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value(), facts);
+    for (size_t index = 0; index < entries.size(); ++index) {
+      const Manifest &manifest = *facts.entries[index].selected;
+      EXPECT_EQ(manifest.address_groups_per_site, quota);
+      ASSERT_EQ(manifest.sites.size(), 2u);
+      EXPECT_EQ(manifest.sites[1].first_slot, quota);
+    }
+    EXPECT_FALSE(facts.entries.back().selected);
+    ImageFacts stale = facts;
+    stale.selection_profile = baseline.value().facts.selection_profile;
+    EXPECT_EQ(validate_image_facts(stale).succeeded(), quota == 4);
+    EXPECT_EQ(match_image_facts(facts, original_, baseline.value().image,
+                                baseline.value().facts.selection_profile)
+                  .succeeded(),
+              quota == 4);
   }
 }
 
@@ -436,6 +870,375 @@ TEST_F(ConSanPrepareImage, PreservesFourByteAlignedNativeScalarSibling) {
   const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), diagnostic.emitter());
   ASSERT_TRUE(decoded.succeeded()) << diagnostic.message();
   EXPECT_EQ(decoded.value(), artifact.value().facts);
+}
+
+TEST_F(ConSanPrepareImage, PreservesNativeSiblingWithZeroRegistersAndKernargs) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-empty.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  ASSERT_FALSE(original.empty());
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 2> requested = {"mk_a", "mk_c"};
+  for (const size_t count : {1u, 2u}) {
+    SCOPED_TRACE(count);
+    const FailureOr<PreparationResult> prepared =
+        prepare_image_best_effort(original, target, std::span(requested).first(count), error_);
+    ASSERT_TRUE(prepared.succeeded()) << error_.message;
+    ASSERT_EQ(prepared.value().entries.size(), count);
+    EXPECT_EQ(prepared.value().inventory_entries, 3u);
+    EXPECT_TRUE(prepared.value().entries.front().instrumented);
+    if (count == 2u) {
+      const EntryPreparation &empty = prepared.value().entries.back();
+      EXPECT_FALSE(empty.instrumented);
+      ASSERT_TRUE(empty.no_probes_needed);
+      EXPECT_EQ(empty.no_probes_needed->instruction_count, 1u);
+    }
+    ASSERT_TRUE(prepared.value().artifact);
+    const PreparedImageArtifact &artifact = *prepared.value().artifact;
+    const ImageEntryFacts &native = artifact.facts.entries.back();
+    EXPECT_EQ(native.binding.name, "mk_c");
+    EXPECT_EQ(native.disposition, EntryDisposition::Native);
+    EXPECT_EQ(native.binding.original_kernarg_bytes, 0u);
+    EXPECT_EQ(native.original_sgprs, 0u);
+    EXPECT_EQ(native.original_vgprs, 0u);
+    EXPECT_EQ(native.binding.prepared_sgprs, 0u);
+    EXPECT_EQ(native.binding.prepared_vgprs, 0u);
+    util::StringDiagnostic diagnostic;
+    ASSERT_TRUE(
+        verify_artifact_images(artifact.facts, original, artifact.image, diagnostic.emitter())
+            .succeeded())
+        << diagnostic.message();
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(artifact.facts);
+    ASSERT_TRUE(encoded.succeeded());
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value(), artifact.facts);
+  }
+}
+
+TEST_F(ConSanPrepareImage, ApplicabilityProofPrecedesPrivatePreloadAndShapeQualification) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-scalar.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  ASSERT_FALSE(original.empty());
+  const AmdGpuCodeObject object(original.data(), original.size());
+  ASSERT_TRUE(object.is_valid());
+  const Section &text = *object.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(original, text.sectionOffset(), text.size());
+  const std::vector<KernelDescriptorInfo>::const_iterator scalar =
+      std::ranges::find(kernels, std::string("mk_c"), &KernelDescriptorInfo::kernel_name);
+  ASSERT_NE(scalar, kernels.end());
+  const std::array<std::string_view, 1> requested = {"mk_c"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  for (const bool preload : {false, true}) {
+    std::vector<uint8_t> changed = original;
+    amdhsa::kernel_descriptor_t descriptor = scalar->descriptor;
+    descriptor.private_segment_fixed_size = preload ? 0 : 68;
+    descriptor.kernarg_preload = preload ? 1 : 0;
+    std::string message;
+    ASSERT_TRUE(amdhsa::update_resource_metadata(changed, *scalar, descriptor, std::nullopt,
+                                                 std::nullopt, &message)
+                    .succeeded())
+        << message;
+    std::memcpy(changed.data() + scalar->descriptor_file_offset, &descriptor, sizeof(descriptor));
+    EXPECT_TRUE(build_image_entry_program(changed, target, "mk_c", error_).failed());
+    EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
+    const FailureOr<PreparationResult> prepared =
+        prepare_image_best_effort(changed, target, requested, error_);
+    ASSERT_TRUE(prepared.succeeded()) << error_.message;
+    ASSERT_EQ(prepared.value().entries.size(), 1u);
+    const EntryPreparation &entry = prepared.value().entries.front();
+    EXPECT_FALSE(entry.instrumented);
+    ASSERT_TRUE(entry.no_probes_needed);
+    EXPECT_EQ(entry.stage, PreparationStage::Applicability);
+    EXPECT_GT(entry.no_probes_needed->instruction_count, 0u);
+    EXPECT_FALSE(prepared.value().artifact);
+    EXPECT_EQ(prepared.value().inventory_entries, 3u);
+    const std::string report = render_preparation_report(prepared.value());
+    EXPECT_NE(report.find("\"inventory_entries\":3"), std::string::npos);
+    EXPECT_NE(report.find("\"not_requested\":2"), std::string::npos);
+    EXPECT_NE(report.find("\"no_probes_needed\":1"), std::string::npos);
+    EXPECT_NE(report.find("\"requested_coverage\":\"complete\""), std::string::npos);
+  }
+}
+
+TEST_F(ConSanPrepareImage, ZeroAllocationCannotHideFlatMemory) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-scalar.hsaco";
+  std::vector<uint8_t> original = test::read_fixture(path);
+  ASSERT_FALSE(original.empty());
+  const AmdGpuCodeObject object(original.data(), original.size());
+  const Section &text = *object.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(original, text.sectionOffset(), text.size());
+  const std::vector<KernelDescriptorInfo>::const_iterator scalar =
+      std::ranges::find(kernels, std::string("mk_c"), &KernelDescriptorInfo::kernel_name);
+  ASSERT_NE(scalar, kernels.end());
+  // Native gfx1250 flat_atomic_sub_u32 v0, v1, s[2:3]. Its generic
+  // address space may select LDS even when no fixed LDS was allocated.
+  const std::array<uint32_t, 3> flat = {0xec0d8002, 0x008c0000, 0x00000000};
+  std::memcpy(original.data() + text.sectionOffset() + scalar->entry_text_offset, flat.data(),
+              sizeof(flat));
+  const FailureOr<std::optional<NoProbesNeededProof>> proof = inspect_no_lds_memory(
+      original, *target_profile("gfx1250"), scalar->descriptor_file_offset, error_);
+  ASSERT_TRUE(proof.succeeded()) << error_.message;
+  EXPECT_FALSE(proof.value());
+  const std::array<std::string_view, 1> requested = {"mk_c"};
+  const FailureOr<PreparationResult> prepared =
+      prepare_image_best_effort(original, *target_profile("gfx1250"), requested, error_);
+  ASSERT_TRUE(prepared.succeeded()) << error_.message;
+  EXPECT_FALSE(prepared.value().entries.front().no_probes_needed);
+  EXPECT_EQ(prepared.value().entries.front().reason.code, InputErrorCode::UnsupportedEntry);
+  EXPECT_NE(render_preparation_report(prepared.value()).find("\"blocked\":1"), std::string::npos);
+}
+
+TEST_F(ConSanPrepareImage, GlobalLdsTransfersPreventAbsenceProof) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-scalar.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  const AmdGpuCodeObject object(original.data(), original.size());
+  ASSERT_TRUE(object.is_valid());
+  ASSERT_EQ(object.text_sections().size(), 1u);
+  const Section &text = *object.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(original, text.sectionOffset(), text.size());
+  const std::vector<KernelDescriptorInfo>::const_iterator scalar =
+      std::ranges::find(kernels, std::string("mk_c"), &KernelDescriptorInfo::kernel_name);
+  ASSERT_NE(scalar, kernels.end());
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<std::optional<NoProbesNeededProof>> baseline =
+      inspect_no_lds_memory(original, target, scalar->descriptor_file_offset, error_);
+  ASSERT_TRUE(baseline.succeeded()) << error_.message;
+  ASSERT_TRUE(baseline.value());
+
+  struct Transfer {
+    std::string_view mnemonic;
+    std::array<uint32_t, 3> words;
+    bool to_lds;
+  };
+  constexpr Transfer transfers[] = {
+      {.mnemonic = "global_load_async_to_lds_b32", .words = {0xee180000, 0, 0x800}, .to_lds = true},
+      {.mnemonic = "global_store_async_from_lds_b32",
+       .words = {0xee190000, 0, 0},
+       .to_lds = false}};
+  const std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), target.public_id);
+  ASSERT_NE(decoder, nullptr);
+  for (const Transfer &transfer : transfers) {
+    SCOPED_TRACE(transfer.mnemonic);
+    const DecodeResult decoded = decoder->decode_window(transfer.words);
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value()->mnemonic(), transfer.mnemonic);
+    EXPECT_EQ(decoded.value()->amdgpu_memory_addressing(), amdgpu::MemoryAddressing::Global);
+    EXPECT_EQ(decoded.value()->transfers_to_lds(), transfer.to_lds);
+    EXPECT_EQ(decoded.value()->transfers_from_lds(), !transfer.to_lds);
+
+    // Replace the scalar load and first wait while keeping the original exit.
+    ASSERT_LE(scalar->entry_text_offset + sizeof(transfer.words), text.size());
+    std::vector<uint8_t> changed = original;
+    std::memcpy(changed.data() + text.sectionOffset() + scalar->entry_text_offset,
+                transfer.words.data(), sizeof(transfer.words));
+    const FailureOr<std::optional<NoProbesNeededProof>> proof =
+        inspect_no_lds_memory(changed, target, scalar->descriptor_file_offset, error_);
+    ASSERT_TRUE(proof.succeeded()) << error_.message;
+    EXPECT_FALSE(proof.value());
+  }
+}
+
+TEST_F(ConSanPrepareImage, TrueLdsAccessWithUnsupportedPrivateOrPreloadAbiRemainsBlocked) {
+  const AmdGpuCodeObject object(original_.data(), original_.size());
+  const Section &text = *object.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(original_, text.sectionOffset(), text.size());
+  const std::vector<KernelDescriptorInfo>::const_iterator selected =
+      std::ranges::find(kernels, std::string("mk_a"), &KernelDescriptorInfo::kernel_name);
+  ASSERT_NE(selected, kernels.end());
+  const std::array<std::string_view, 1> requested = {"mk_a"};
+  for (const bool preload : {false, true}) {
+    SCOPED_TRACE(preload);
+    std::vector<uint8_t> changed = original_;
+    amdhsa::kernel_descriptor_t descriptor = selected->descriptor;
+    descriptor.private_segment_fixed_size = preload ? 0 : 68;
+    descriptor.kernarg_preload = preload ? 1 : 0;
+    std::string message;
+    ASSERT_TRUE(amdhsa::update_resource_metadata(changed, *selected, descriptor, std::nullopt,
+                                                 std::nullopt, &message)
+                    .succeeded())
+        << message;
+    std::memcpy(changed.data() + selected->descriptor_file_offset, &descriptor, sizeof(descriptor));
+    const FailureOr<PreparationResult> prepared =
+        prepare_image_best_effort(changed, *target_profile("gfx1250"), requested, error_);
+    ASSERT_TRUE(prepared.succeeded()) << error_.message;
+    ASSERT_EQ(prepared.value().entries.size(), 1u);
+    const EntryPreparation &entry = prepared.value().entries.front();
+    EXPECT_FALSE(entry.instrumented);
+    EXPECT_FALSE(entry.no_probes_needed);
+    EXPECT_EQ(entry.stage, PreparationStage::Qualification);
+    EXPECT_EQ(entry.reason.code, InputErrorCode::UnsupportedEntry);
+    EXPECT_FALSE(prepared.value().artifact);
+    EXPECT_NE(render_preparation_report(prepared.value()).find("\"blocked\":1"), std::string::npos);
+  }
+}
+
+TEST_F(ConSanPrepareImage, NoProbesProofOwnsReachableCodeAndNeverReplacesTraceProbes) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-scalar.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  const AmdGpuCodeObject object(original.data(), original.size());
+  const Section &text = *object.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(original, text.sectionOffset(), text.size());
+  const std::vector<KernelDescriptorInfo>::const_iterator scalar =
+      std::ranges::find(kernels, std::string("mk_c"), &KernelDescriptorInfo::kernel_name);
+  ASSERT_NE(scalar, kernels.end());
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<std::optional<NoProbesNeededProof>> first =
+      inspect_no_lds_memory(original, target, scalar->descriptor_file_offset, error_);
+  ASSERT_TRUE(first.succeeded());
+  ASSERT_TRUE(first.value());
+  std::vector<uint8_t> changed = original;
+  // Change the scalar-load immediate while preserving its non-LDS semantics.
+  changed[text.sectionOffset() + scalar->entry_text_offset + 4] ^= 4;
+  const FailureOr<std::optional<NoProbesNeededProof>> second =
+      inspect_no_lds_memory(changed, target, scalar->descriptor_file_offset, error_);
+  ASSERT_TRUE(second.succeeded());
+  ASSERT_TRUE(second.value());
+  EXPECT_EQ(first.value()->instruction_count, second.value()->instruction_count);
+  EXPECT_NE(first.value()->code_sha256, second.value()->code_sha256);
+  const std::array<std::string_view, 1> requested = {"mk_c"};
+  const FailureOr<PreparationResult> trace = prepare_image_best_effort(
+      original, target, requested, error_, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(trace.succeeded()) << error_.message;
+  EXPECT_FALSE(trace.value().entries.front().no_probes_needed);
+  EXPECT_NE(trace.value().entries.front().stage, PreparationStage::Applicability);
+}
+
+TEST_F(ConSanPrepareImage, AbsenceProofRequiresClosedControlFlowButAllowsLoopsAndBarriers) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-scalar.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  const AmdGpuCodeObject object(original.data(), original.size());
+  const Section &text = *object.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(original, text.sectionOffset(), text.size());
+  const std::vector<KernelDescriptorInfo>::const_iterator scalar =
+      std::ranges::find(kernels, std::string("mk_c"), &KernelDescriptorInfo::kernel_name);
+  ASSERT_NE(scalar, kernels.end());
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<uint32_t> terminator = build_s_endpgm(target.arch);
+  ASSERT_TRUE(terminator.succeeded());
+  const std::array<FailureOr<uint32_t>, 5> transfers = {
+      build_s_setpc_b64(0, target.arch), build_s_swappc_b64(2, 0, target.arch),
+      build_s_call_b64(2, 1, target.arch),
+      build_sop1_encoding(target.arch, cdna5::kSRfeI64Sop1, 0, 0),
+      build_sopp_encoding(target.arch, cdna5::kSTrapSopp, 1)};
+  for (const FailureOr<uint32_t> &transfer : transfers) {
+    ASSERT_TRUE(transfer.succeeded());
+    std::vector<uint8_t> changed = original;
+    std::memcpy(changed.data() + text.sectionOffset() + scalar->entry_text_offset,
+                &transfer.value(), sizeof(uint32_t));
+    for (const size_t relative : {4u, 8u})
+      std::memcpy(changed.data() + text.sectionOffset() + scalar->entry_text_offset + relative,
+                  &terminator.value(), sizeof(uint32_t));
+    const FailureOr<std::optional<NoProbesNeededProof>> proof =
+        inspect_no_lds_memory(changed, target, scalar->descriptor_file_offset, error_);
+    ASSERT_TRUE(proof.succeeded()) << error_.message;
+    EXPECT_FALSE(proof.value());
+  }
+  const FailureOr<uint32_t> signal =
+      build_sop1_encoding(target.arch, cdna5::kSBarrierSignalSop1, 0, 193);
+  const FailureOr<uint32_t> wait =
+      build_sopp_encoding(target.arch, cdna5::kSBarrierWaitSopp, 0xffff);
+  ASSERT_TRUE(signal.succeeded());
+  ASSERT_TRUE(wait.succeeded());
+  const std::array<uint32_t, 3> barriers = {signal.value(), wait.value(), terminator.value()};
+  std::vector<uint8_t> changed = original;
+  std::memcpy(changed.data() + text.sectionOffset() + scalar->entry_text_offset, barriers.data(),
+              sizeof(barriers));
+  const FailureOr<std::optional<NoProbesNeededProof>> barrier_proof =
+      inspect_no_lds_memory(changed, target, scalar->descriptor_file_offset, error_);
+  ASSERT_TRUE(barrier_proof.succeeded()) << error_.message;
+  ASSERT_TRUE(barrier_proof.value());
+  EXPECT_EQ(barrier_proof.value()->instruction_count, 3u);
+  const FailureOr<uint32_t> loop = build_s_branch(-1, target.arch);
+  ASSERT_TRUE(loop.succeeded());
+  changed = original;
+  std::memcpy(changed.data() + text.sectionOffset() + scalar->entry_text_offset, &loop.value(),
+              sizeof(uint32_t));
+  const FailureOr<std::optional<NoProbesNeededProof>> proof =
+      inspect_no_lds_memory(changed, target, scalar->descriptor_file_offset, error_);
+  ASSERT_TRUE(proof.succeeded()) << error_.message;
+  ASSERT_TRUE(proof.value());
+  EXPECT_EQ(proof.value()->instruction_count, 1u);
+  EXPECT_EQ(proof.value()->code_bytes, 4u);
+}
+
+TEST(ConSanPreparationReport, RejectsContradictoryInstrumentationAndAbsenceProof) {
+  PreparationResult result;
+  result.inventory_entries = 1;
+  result.entries.push_back(
+      {.entry = "invalid",
+       .instrumented = true,
+       .no_probes_needed = NoProbesNeededProof{.instruction_count = 1, .code_bytes = 4},
+       .reason = {}});
+  EXPECT_TRUE(render_preparation_report(result).empty());
+}
+
+TEST(ConSanPreparationReport, RejectsMalformedOrMisclassifiedAbsenceProofs) {
+  PreparationResult result;
+  result.inventory_entries = 1;
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  result.entries.push_back({.entry = "no_lds",
+                            .no_probes_needed = proof,
+                            .stage = PreparationStage::Applicability,
+                            .reason = {}});
+  ASSERT_FALSE(render_preparation_report(result).empty());
+  for (const unsigned invalid : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u}) {
+    SCOPED_TRACE(invalid);
+    PreparationResult changed = result;
+    EntryPreparation &entry = changed.entries.front();
+    switch (invalid) {
+    case 0:
+      entry.no_probes_needed->version = 2;
+      break;
+    case 1:
+      entry.no_probes_needed->scope = ScopeKind::ExecutionTrace;
+      break;
+    case 2:
+      entry.no_probes_needed->instruction_count = 0;
+      break;
+    case 3:
+      entry.no_probes_needed->code_bytes = 5;
+      break;
+    case 4:
+      entry.no_probes_needed->code_sha256 = {};
+      break;
+    case 5:
+      entry.stage = PreparationStage::Qualification;
+      break;
+    case 6:
+      entry.reason.code = InputErrorCode::UnsupportedEntry;
+      break;
+    case 7:
+      entry.reason.text_offset = 0;
+      break;
+    case 8:
+      changed.requested_scope = ScopeKind::ExecutionTrace;
+      break;
+    case 9:
+      changed.inventory_entries = 0;
+      break;
+    }
+    EXPECT_TRUE(render_preparation_report(changed).empty());
+  }
 }
 
 TEST_F(ConSanPrepareImage, SelectedMultidimensionalRequirementsCannotPublishPreparedFacts) {
@@ -920,6 +1723,104 @@ TEST(ConSanPrepareImageCdna, NativeMetadataRejectsCountsAboveDescriptorCapacity)
 }
 #endif
 
+#ifdef CONSAN_MULTI_ENTRY_UNSUPPORTED_FIXTURE
+class ConSanPrepareCoverage : public ::testing::Test {
+protected:
+  void SetUp() override {
+    original_ = test::read_fixture(CONSAN_MULTI_ENTRY_UNSUPPORTED_FIXTURE);
+    ASSERT_FALSE(original_.empty());
+  }
+
+  std::vector<uint8_t> original_;
+  InputError error_;
+};
+
+TEST_F(ConSanPrepareCoverage, PartialCoverageMatchesStrictSupportedSubsetAndRetainsNativeBytes) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 2> requested = {"mk_a", "mk_c"};
+  const FailureOr<PreparationResult> result =
+      prepare_image_best_effort(original_, target, requested, error_);
+  ASSERT_TRUE(result.succeeded()) << error_.message;
+  ASSERT_TRUE(result.value().artifact);
+  ASSERT_EQ(result.value().entries.size(), 2u);
+  EXPECT_EQ(result.value().original.sha256, digest(original_));
+  EXPECT_TRUE(result.value().entries[0].instrumented);
+  EXPECT_EQ(result.value().entries[0].reason.code, InputErrorCode::None);
+  EXPECT_FALSE(result.value().entries[1].instrumented);
+  EXPECT_EQ(result.value().entries[1].reason.code, InputErrorCode::UnsupportedInstruction);
+  EXPECT_TRUE(result.value().entries[1].reason.text_offset);
+  EXPECT_NE(result.value().entries[1].reason.message.find("v_xor_b32"), std::string::npos);
+  const std::array<std::string_view, 1> supported = {"mk_a"};
+  const FailureOr<PreparedImageArtifact> strict =
+      prepare_image(original_, target, supported, error_);
+  ASSERT_TRUE(strict.succeeded()) << error_.message;
+  EXPECT_EQ(result.value().artifact->image, strict.value().image);
+  EXPECT_EQ(result.value().artifact->facts, strict.value().facts);
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(verify_artifact_images(result.value().artifact->facts, original_,
+                                     result.value().artifact->image, diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  EXPECT_EQ(util::Logger::group_name(util::Logger::GROUP_CONSAN), "CONSAN");
+}
+
+TEST_F(ConSanPrepareCoverage, EmptySelectionAttemptsEveryOriginalEntry) {
+  const FailureOr<PreparationResult> result =
+      prepare_image_best_effort(original_, *target_profile("gfx1250"), {}, error_);
+  ASSERT_TRUE(result.succeeded()) << error_.message;
+  ASSERT_TRUE(result.value().artifact);
+  ASSERT_EQ(result.value().entries.size(), 3u);
+  EXPECT_EQ(result.value().entries[0].entry, "mk_a");
+  EXPECT_EQ(result.value().entries[1].entry, "mk_b");
+  EXPECT_EQ(result.value().entries[2].entry, "mk_c");
+  EXPECT_TRUE(result.value().entries[0].instrumented);
+  EXPECT_TRUE(result.value().entries[1].instrumented);
+  EXPECT_FALSE(result.value().entries[2].instrumented);
+}
+
+TEST_F(ConSanPrepareCoverage, AllUnsupportedRetainsOriginalIdentityWithoutInventingFacts) {
+  const std::array<std::string_view, 1> requested = {"mk_c"};
+  const FailureOr<PreparationResult> result =
+      prepare_image_best_effort(original_, *target_profile("gfx1250"), requested, error_);
+  ASSERT_TRUE(result.succeeded()) << error_.message;
+  EXPECT_FALSE(result.value().artifact);
+  EXPECT_EQ(result.value().original.sha256, digest(original_));
+  EXPECT_EQ(result.value().original.bytes, original_.size());
+  ASSERT_EQ(result.value().entries.size(), 1u);
+  EXPECT_EQ(result.value().entries[0].entry, "mk_c");
+  EXPECT_FALSE(result.value().entries[0].instrumented);
+  const std::string report = render_preparation_report(result.value());
+  EXPECT_NE(report.find("\"outcome\":\"native_only\""), std::string::npos);
+  EXPECT_NE(report.find("\"requested_coverage\":\"not_performed\""), std::string::npos);
+}
+
+TEST_F(ConSanPrepareCoverage, InvalidSelectionAndImageNeverBecomeOrdinarySkips) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 2> duplicate = {"mk_a", "mk_a"};
+  const std::array<std::string_view, 2> missing = {"mk_c", "missing"};
+  EXPECT_TRUE(prepare_image_best_effort(original_, target, duplicate, error_).failed());
+  EXPECT_TRUE(prepare_image_best_effort(original_, target, missing, error_).failed());
+  const std::array<std::string_view, 1> requested = {"mk_c"};
+  EXPECT_TRUE(prepare_image_best_effort({}, target, requested, error_).failed());
+  EXPECT_EQ(error_.code, InputErrorCode::InvalidImage);
+}
+#endif
+
+#ifdef CONSAN_MULTI_ENTRY_NATIVE_GLOBAL_FIXTURE
+TEST(ConSanPrepareCoverageFailures, FailedNativePreservationCannotBecomeAnUnsupportedSkip) {
+  const std::vector<uint8_t> original =
+      test::read_fixture(CONSAN_MULTI_ENTRY_NATIVE_GLOBAL_FIXTURE);
+  ASSERT_FALSE(original.empty());
+  const std::array<std::string_view, 2> requested = {"mk_a", "mk_b"};
+  InputError error;
+  const FailureOr<PreparationResult> result =
+      prepare_image_best_effort(original, *target_profile("gfx1250"), requested, error);
+  EXPECT_TRUE(result.failed());
+  EXPECT_EQ(error.code, InputErrorCode::UnsupportedInstruction);
+  EXPECT_NE(error.message.find("native entry 'mk_c' reads PC"), std::string::npos);
+}
+#endif
+
 #ifdef CONSAN_MULTI_ENTRY_NATIVE_GLOBAL_FIXTURE
 TEST(ConSanPrepareImagePcReads, RejectsNativePcRelativeGlobalStore) {
   std::ifstream file(CONSAN_MULTI_ENTRY_NATIVE_GLOBAL_FIXTURE, std::ios::binary);
@@ -981,6 +1882,53 @@ TEST(ConSanPrepareImagePcReads, AllowsUnreachableNativePcRead) {
                                      diagnostic.emitter())
                   .succeeded())
       << diagnostic.message();
+}
+#endif
+
+#if defined(CONSAN_MULTI_ENTRY_BARRIER_FIXTURE) || defined(CONSAN_MULTI_ENTRY_LOOP_FIXTURE) ||     \
+    defined(CONSAN_MULTI_ENTRY_MIXED_FIXTURE)
+TEST(ConSanPrepareTrace, BarrierLoopAndMixedBodiesUseOnlyBoundaryFacts) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
+  for (const char *fixture : {
+#ifdef CONSAN_MULTI_ENTRY_BARRIER_FIXTURE
+           CONSAN_MULTI_ENTRY_BARRIER_FIXTURE,
+#endif
+#ifdef CONSAN_MULTI_ENTRY_LOOP_FIXTURE
+           CONSAN_MULTI_ENTRY_LOOP_FIXTURE,
+#endif
+#ifdef CONSAN_MULTI_ENTRY_MIXED_FIXTURE
+           CONSAN_MULTI_ENTRY_MIXED_FIXTURE,
+#endif
+       }) {
+    SCOPED_TRACE(fixture);
+    const std::vector<uint8_t> original = test::read_fixture(fixture);
+    ASSERT_FALSE(original.empty());
+    InputError error;
+    const FailureOr<PreparedImageArtifact> artifact = prepare_image(
+        original, target, selected, error, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+    ASSERT_TRUE(artifact.succeeded()) << error.message;
+    EXPECT_EQ(selected_scope(artifact.value().facts), ScopeKind::ExecutionTrace);
+    size_t selected_count = 0;
+    for (const ImageEntryFacts &entry : artifact.value().facts.entries) {
+      if (!entry.selected)
+        continue;
+      ++selected_count;
+      EXPECT_EQ(entry.selected->scope, ScopeKind::ExecutionTrace);
+      EXPECT_EQ(entry.selected->entry.workgroup_id_scalar, kWorkgroupIdTtmp9Selector);
+      EXPECT_TRUE(entry.selected->sites.empty());
+      EXPECT_TRUE(entry.selected->barriers.empty());
+      ASSERT_EQ(entry.selected->boundaries.size(), 2u);
+      EXPECT_EQ(entry.selected->boundaries.front().kind, BoundaryKind::Entry);
+      EXPECT_EQ(entry.selected->boundaries.back().kind, BoundaryKind::Exit);
+    }
+    EXPECT_EQ(selected_count, 2u);
+    util::StringDiagnostic contract_error;
+    EXPECT_TRUE(verify_artifact_images(artifact.value().facts, original, artifact.value().image,
+                                       contract_error.emitter())
+                    .succeeded())
+        << contract_error.message();
+  }
 }
 #endif
 
@@ -1179,7 +2127,7 @@ TEST(ConSanPrepareImageScopes, WholeImageKeepsPerEntryLoopCompletionAndWorkgroup
 #endif
 
 #ifdef CONSAN_MULTI_ENTRY_MIXED_FIXTURE
-TEST(ConSanPrepareImageScopes, MixedSelectedScopesRejectWhileHomogeneousSubsetsRemainValid) {
+TEST(ConSanPrepareImageScopes, MixedLdsScopesPreserveEachEntryWhileHomogeneousSubsetsRemainValid) {
   std::ifstream file(CONSAN_MULTI_ENTRY_MIXED_FIXTURE, std::ios::binary);
   const std::vector<uint8_t> original = {std::istreambuf_iterator<char>(file),
                                          std::istreambuf_iterator<char>()};
@@ -1187,9 +2135,21 @@ TEST(ConSanPrepareImageScopes, MixedSelectedScopesRejectWhileHomogeneousSubsetsR
   const TargetProfile &target = *target_profile("gfx1250");
   const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
   InputError error;
-  EXPECT_TRUE(prepare_image(original, target, selected, error).failed());
-  EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
-  EXPECT_EQ(error.message, "selected entries have inconsistent analysis scopes");
+  const FailureOr<PreparedImageArtifact> mixed = prepare_image(original, target, selected, error);
+  ASSERT_TRUE(mixed.succeeded()) << error.message;
+  EXPECT_FALSE(selected_scope(mixed.value().facts));
+  for (const ImageEntryFacts &entry : mixed.value().facts.entries) {
+    if (!entry.selected)
+      continue;
+    EXPECT_EQ(entry.selected->scope, entry.binding.name == "mk_a"
+                                         ? ScopeKind::NativeLdsWorkgroupBarrier
+                                         : ScopeKind::NativeLdsNoSynchronization);
+  }
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(mixed.value().facts);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), mixed.value().facts);
   for (const std::string_view name : selected) {
     const std::array<std::string_view, 1> subset = {name};
     const FailureOr<PreparedImageArtifact> artifact =
@@ -1225,6 +2185,26 @@ protected:
   std::vector<uint8_t> original_;
   InputError error_;
 };
+
+TEST_F(ConSanPrepare, StaticSelectionPreservesRequiredBarrierWithNoAccessProbes) {
+  const TargetProfile &target = *target_profile("gfx1100");
+  const std::vector<uint8_t> original = load("targets/gfx1100/wave32/native-15");
+  const FailureOr<PreparedArtifact> dense =
+      prepare(original, target, "lds_producer_consumer", error_);
+  ASSERT_TRUE(dense.succeeded()) << error_.message;
+  const FailureOr<PreparedArtifact> sampled =
+      prepare(original, target, "lds_producer_consumer", error_, FlatPolicy::Likely,
+              {.stride = 4, .offset = 3});
+  ASSERT_TRUE(sampled.succeeded()) << error_.message;
+  const Manifest &manifest = sampled.value().manifest;
+  ASSERT_EQ(manifest.scope, ScopeKind::NativeLdsWorkgroupBarrier);
+  ASSERT_TRUE(manifest.sites.empty());
+  EXPECT_EQ(manifest.excluded_sites.size(), dense.value().manifest.sites.size());
+  ASSERT_EQ(manifest.barriers.size(), 1u);
+  EXPECT_EQ(manifest.barriers.front().original_wait,
+            dense.value().manifest.barriers.front().original_wait);
+  EXPECT_NE(manifest.barriers.front().probe_size, 0u);
+}
 
 TEST_F(ConSanPrepare, AllAdmittedCompanionsHaveOwningValidatedReplayableArtifacts) {
   for (const std::string_view name :
@@ -1421,6 +2401,20 @@ TEST_F(ConSanPrepare, EntryNamesMustBeUsableByTheShippedJsonAnalyzer) {
       EXPECT_EQ(error_.message, "entry name is not valid UTF-8 for JSON output");
     }
   }
+}
+
+TEST_F(ConSanPrepare, CanonicalReloweringRejectsAnotherQuotaAfterSlotsAreAdjusted) {
+  FailureOr<PreparedArtifact> artifact =
+      prepare(original_, *target_profile("gfx1100"), "lds_producer_consumer", error_,
+              FlatPolicy::Strict, {}, {}, {}, 8);
+  ASSERT_TRUE(artifact.succeeded()) << error_.message;
+  Manifest &manifest = artifact.value().manifest;
+  manifest.address_groups_per_site = 4;
+  for (SiteFacts &site : manifest.sites)
+    site.first_slot = 4 * site.id;
+  ASSERT_TRUE(validate_manifest(manifest).succeeded());
+  EXPECT_TRUE(validate_prepared(original_, artifact.value(), error_).failed());
+  EXPECT_NE(error_.message.find("canonical preservation plan"), std::string::npos);
 }
 
 TEST_F(ConSanPrepare, ModifiedPreparedIsaAndMappingsFailAfterRecomputingTheirImageDigest) {

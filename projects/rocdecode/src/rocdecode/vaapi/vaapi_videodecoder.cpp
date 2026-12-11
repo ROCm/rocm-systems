@@ -26,7 +26,6 @@ THE SOFTWARE.
 #include <cctype>
 #include <stdlib.h>
 
-#ifdef ROCDECODE_USE_DLOPEN_VA
 // ---------------------------------------------------------------------------
 // VA-API call redirection through the dlopen vtable.
 //
@@ -79,7 +78,6 @@ static VaapiLoader *g_va_loader = nullptr;
 #define vaSyncSurface(...)            (g_va_loader->fn.vaSyncSurface(__VA_ARGS__))
 #define vaExportSurfaceHandle(...)    (g_va_loader->fn.vaExportSurfaceHandle(__VA_ARGS__))
 // clang-format on
-#endif // ROCDECODE_USE_DLOPEN_VA
 
 // Every rocDecVideoSurfaceFormat that stores 16 bits per sample. Used to keep the capability mask
 // from advertising a 16-bit output format for 8-bit content.
@@ -91,7 +89,7 @@ static const uint16_t k16BitOutputFormatMask =
 
 VaapiVideoDecoder::VaapiVideoDecoder(RocDecoderCreateInfo &decoder_create_info) : decoder_create_info_{decoder_create_info},
     output_surface_format_override_{false}, va_display_{0}, va_config_attrib_{{}}, va_config_id_{0}, va_profile_ {VAProfileNone},
-    va_context_id_{0}, va_surface_ids_{{}}, supports_modifiers_{false},
+    va_context_id_{0}, va_surface_ids_{}, supports_modifiers_{false},
     pic_params_buf_id_{0}, iq_matrix_buf_id_{0}, num_slices_{0},
     slice_data_buf_id_{0} {
 #ifdef _WIN32
@@ -107,9 +105,11 @@ VaapiVideoDecoder::~VaapiVideoDecoder() {
             CriticalLog(g_rocdec_logger, "DestroyDataBuffers failed");
         }
         VAStatus va_status = VA_STATUS_SUCCESS;
-        va_status = vaDestroySurfaces(va_display_, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()));
-        if (va_status != VA_STATUS_SUCCESS) {
-            CriticalLog(g_rocdec_logger, "vaDestroySurfaces failed");
+        if (!va_surface_ids_.empty()) {
+            va_status = vaDestroySurfaces(va_display_, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()));
+            if (va_status != VA_STATUS_SUCCESS) {
+                CriticalLog(g_rocdec_logger, "vaDestroySurfaces failed");
+            }
         }
 #ifdef _WIN32
         // Release D3D12 resources after the VA surfaces that referenced them are destroyed.
@@ -208,6 +208,7 @@ rocDecStatus VaapiVideoDecoder::InitializeDecoder() {
     }
 
     VaContext& va_ctx = VaContext::GetInstance();
+    va_loader_ = va_ctx.GetVaLoader();
     uint32_t va_ctx_id;
     if ((rocdec_status = va_ctx.GetVaContext(decoder_create_info_.device_id, &va_ctx_id)) != ROCDEC_SUCCESS) {
         CriticalLog(g_rocdec_logger, "Failed to get VA context.");
@@ -248,6 +249,11 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
     bool scaling_list_enabled = false;
     VASurfaceID curr_surface_id;
 
+    if (!IsConfigured()) {
+        ErrorLog(g_rocdec_logger, "The VAAPI decoder has no valid configuration; a previous reconfiguration failed.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
+    }
     // Get the surface id for the current picture, assuming 1:1 mapping between DPB and VAAPI decoded surfaces.
     if (pPicParams->curr_pic_idx >= va_surface_ids_.size() || pPicParams->curr_pic_idx < 0) {
         ErrorLog(g_rocdec_logger, "curr_pic_idx exceeded the VAAPI surface pool limit.");
@@ -437,6 +443,11 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
 rocDecStatus VaapiVideoDecoder::GetDecodeStatus(int pic_idx, RocdecDecodeStatus *decode_status) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(pic_idx) + ", " + RocDecFmtPtr(decode_status));
     VASurfaceStatus va_surface_status;
+    if (!IsConfigured()) {
+        ErrorLog(g_rocdec_logger, "The VAAPI decoder has no valid configuration; a previous reconfiguration failed.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
+    }
     if (pic_idx >= va_surface_ids_.size() || decode_status == nullptr) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
@@ -459,6 +470,11 @@ rocDecStatus VaapiVideoDecoder::GetDecodeStatus(int pic_idx, RocdecDecodeStatus 
 #ifndef _WIN32
 rocDecStatus VaapiVideoDecoder::ExportSurface(int pic_idx, VADRMPRIMESurfaceDescriptor &va_drm_prime_surface_desc) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(pic_idx));
+    if (!IsConfigured()) {
+        ErrorLog(g_rocdec_logger, "The VAAPI decoder has no valid configuration; a previous reconfiguration failed.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
+    }
     if (pic_idx >= va_surface_ids_.size()) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
@@ -485,6 +501,11 @@ rocDecStatus VaapiVideoDecoder::ExportStagingInterop(int pic_idx, D3D12Interop::
 
 rocDecStatus VaapiVideoDecoder::SyncSurface(int pic_idx) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(pic_idx));
+    if (!IsConfigured()) {
+        ErrorLog(g_rocdec_logger, "The VAAPI decoder has no valid configuration; a previous reconfiguration failed.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
+    }
     if (pic_idx >= va_surface_ids_.size()) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
@@ -505,19 +526,22 @@ rocDecStatus VaapiVideoDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo 
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_SUPPORTED;
     }
-    CHECK_VAAPI(vaDestroySurfaces(va_display_, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size())));
-    if (va_context_id_) {
-        CHECK_VAAPI(vaDestroyContext(va_display_, va_context_id_));
-        va_context_id_ = 0;
+    // From here on, a failure leaves the decoder without surfaces or a context, so later calls return an
+    // error instead of passing stale or invalid VA handles to the driver. A later successful reconfiguration
+    // restores the decoder.
+    rocDecStatus rocdec_status = DestroySurfacesAndContext();
+    if (rocdec_status != ROCDEC_SUCCESS) {
+        CriticalLog(g_rocdec_logger, "Failed to release the VAAPI surfaces and context during the decoder reconfiguration.");
+        FunctionExitLog(g_rocdec_logger);
+        return rocdec_status;
     }
-    // Need to re-create VA config if bit deepth changes
-    bool create_va_config = decoder_create_info_.bit_depth_minus_8 != reconfig_params->bit_depth_minus_8 ? true : false;
-    if (create_va_config) {
+    // Need to re-create VA config if bit depth changes, or if a previous reconfiguration failed to create it
+    bool create_va_config = va_config_id_ == 0 || decoder_create_info_.bit_depth_minus_8 != reconfig_params->bit_depth_minus_8;
+    if (create_va_config && va_config_id_) {
         CHECK_VAAPI(vaDestroyConfig(va_display_, va_config_id_));
         va_config_id_ = 0;
     }
 
-    va_surface_ids_.clear();
     decoder_create_info_.width = reconfig_params->width;
     decoder_create_info_.height = reconfig_params->height;
     decoder_create_info_.num_decode_surfaces = reconfig_params->num_decode_surfaces;
@@ -532,7 +556,6 @@ rocDecStatus VaapiVideoDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo 
         SetNativeOutputFormat();
     }
 
-    rocDecStatus rocdec_status;
     if (create_va_config) {
         rocdec_status = CreateDecoderConfig();
         if (rocdec_status != ROCDEC_SUCCESS) {
@@ -544,12 +567,14 @@ rocDecStatus VaapiVideoDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo 
     rocdec_status = CreateSurfaces();
     if (rocdec_status != ROCDEC_SUCCESS) {
         CriticalLog(g_rocdec_logger, "Failed to create VAAPI surfaces during the decoder reconfiguration.");
+        DestroySurfacesAndContext();
         FunctionExitLog(g_rocdec_logger);
         return rocdec_status;
     }
     rocdec_status = CreateContext();
     if (rocdec_status != ROCDEC_SUCCESS) {
         CriticalLog(g_rocdec_logger, "Failed to create a VAAPI context during the decoder reconfiguration.");
+        DestroySurfacesAndContext();
         FunctionExitLog(g_rocdec_logger);
         return rocdec_status;
     }
@@ -629,7 +654,6 @@ rocDecStatus VaapiVideoDecoder::CreateSurfaces() {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
-    va_surface_ids_.resize(decoder_create_info_.num_decode_surfaces);
     std::vector<VASurfaceAttrib> surf_attribs;
     VASurfaceAttrib surf_attrib;
     surf_attrib.type = VASurfaceAttribPixelFormat;
@@ -706,8 +730,17 @@ rocDecStatus VaapiVideoDecoder::CreateSurfaces() {
         surf_attrib.value.value.p = &modifier_list;
         surf_attribs.push_back(surf_attrib);
     }
-    CHECK_VAAPI(vaCreateSurfaces(va_display_, surface_format, decoder_create_info_.width,
-        decoder_create_info_.height, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()), surf_attribs.data(), static_cast<int>(surf_attribs.size())));
+    // Size the surface pool only now, so an earlier return leaves no surface IDs the driver never created
+    va_surface_ids_.resize(decoder_create_info_.num_decode_surfaces);
+    VAStatus va_status = vaCreateSurfaces(va_display_, surface_format, decoder_create_info_.width,
+        decoder_create_info_.height, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()), surf_attribs.data(), static_cast<int>(surf_attribs.size()));
+    if (va_status != VA_STATUS_SUCCESS) {
+        CriticalLog(g_rocdec_logger, ROCDEC_STR("VAAPI failure: vaCreateSurfaces failed with 'status: ") + ROCDEC_TOSTR(va_status) + ": " + ROCDEC_STR(vaErrorStr(va_status)) + "'");
+        // Don't keep surface IDs the driver never created
+        va_surface_ids_.clear();
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
+    }
 #else
     // Windows (vaon12): pre-create shared D3D12 decode textures, hand them to VA-API as
     // external surfaces, then build the staging infrastructure. All D3D12 work lives in the
@@ -745,8 +778,17 @@ rocDecStatus VaapiVideoDecoder::CreateSurfaces() {
     ext_buf_attrib.value.value.p = const_cast<ID3D12Resource**>(d3d12_interop_->GetSharedResources());
     surf_attribs.push_back(ext_buf_attrib);
 
-    CHECK_VAAPI(vaCreateSurfaces(va_display_, surface_format, decoder_create_info_.width,
-        decoder_create_info_.height, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()), surf_attribs.data(), static_cast<int>(surf_attribs.size())));
+    // Size the surface pool only now, so an earlier return leaves no surface IDs the driver never created
+    va_surface_ids_.resize(decoder_create_info_.num_decode_surfaces);
+    VAStatus va_status = vaCreateSurfaces(va_display_, surface_format, decoder_create_info_.width,
+        decoder_create_info_.height, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()), surf_attribs.data(), static_cast<int>(surf_attribs.size()));
+    if (va_status != VA_STATUS_SUCCESS) {
+        CriticalLog(g_rocdec_logger, ROCDEC_STR("VAAPI failure: vaCreateSurfaces failed with 'status: ") + ROCDEC_TOSTR(va_status) + ": " + ROCDEC_STR(vaErrorStr(va_status)) + "'");
+        // Don't keep surface IDs the driver never created
+        va_surface_ids_.clear();
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
+    }
 
     // Phase 2: create linear staging buffers + copy infrastructure (after vaCreateSurfaces).
     d3d12_status = d3d12_interop_->CreateStagingInfrastructure(decoder_create_info_.num_decode_surfaces);
@@ -761,10 +803,36 @@ rocDecStatus VaapiVideoDecoder::CreateSurfaces() {
 
 rocDecStatus VaapiVideoDecoder::CreateContext() {
     FunctionEntryLogWithArgs(g_rocdec_logger, "");
+    VAContextID va_context_id = 0;
     CHECK_VAAPI(vaCreateContext(va_display_, va_config_id_, decoder_create_info_.width, decoder_create_info_.height,
-        VA_PROGRESSIVE, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()), &va_context_id_));
+        VA_PROGRESSIVE, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()), &va_context_id));
+    va_context_id_ = va_context_id;
     FunctionExitLog(g_rocdec_logger);
     return ROCDEC_SUCCESS;
+}
+
+rocDecStatus VaapiVideoDecoder::DestroySurfacesAndContext() {
+    FunctionEntryLogWithArgs(g_rocdec_logger, "");
+    // Forget the handles even if the driver fails to destroy them, so they are never used again
+    rocDecStatus rocdec_status = ROCDEC_SUCCESS;
+    if (!va_surface_ids_.empty()) {
+        VAStatus va_status = vaDestroySurfaces(va_display_, va_surface_ids_.data(), static_cast<int>(va_surface_ids_.size()));
+        if (va_status != VA_STATUS_SUCCESS) {
+            CriticalLog(g_rocdec_logger, ROCDEC_STR("vaDestroySurfaces failed with 'status: ") + ROCDEC_TOSTR(va_status) + ": " + ROCDEC_STR(vaErrorStr(va_status)) + "'");
+            rocdec_status = ROCDEC_RUNTIME_ERROR;
+        }
+        va_surface_ids_.clear();
+    }
+    if (va_context_id_) {
+        VAStatus va_status = vaDestroyContext(va_display_, va_context_id_);
+        if (va_status != VA_STATUS_SUCCESS) {
+            CriticalLog(g_rocdec_logger, ROCDEC_STR("vaDestroyContext failed with 'status: ") + ROCDEC_TOSTR(va_status) + ": " + ROCDEC_STR(vaErrorStr(va_status)) + "'");
+            rocdec_status = ROCDEC_RUNTIME_ERROR;
+        }
+        va_context_id_ = 0;
+    }
+    FunctionExitLog(g_rocdec_logger);
+    return rocdec_status;
 }
 
 rocDecStatus VaapiVideoDecoder::DestroyDataBuffers() {
@@ -792,13 +860,17 @@ rocDecStatus VaapiVideoDecoder::DestroyDataBuffers() {
 }
 
 VaContext::VaContext() {
-#ifdef ROCDECODE_USE_DLOPEN_VA
     // Create the loader before any VA call so the redirect macros are valid.
     // Throws std::runtime_error on failure (propagates to the first caller of
     // VaContext::GetInstance()).
-    va_loader_ = std::make_unique<VaapiLoader>();
+    // The deleter runs when the last owner (VaContext or a decoder) releases the
+    // loader, and nulls the global pointer first so that any accidental later
+    // macro invocation fails visibly rather than calling through a dangling pointer.
+    va_loader_ = std::shared_ptr<VaapiLoader>(new VaapiLoader(), [](VaapiLoader *loader) {
+        g_va_loader = nullptr;
+        delete loader;
+    });
     g_va_loader = va_loader_.get();
-#endif
 #ifndef _WIN32
     GetGpuUuids();
 #endif
@@ -817,13 +889,9 @@ VaContext::~VaContext() {
             }
         }
     }
-#ifdef ROCDECODE_USE_DLOPEN_VA
-    // Null the global pointer before destroying the loader so that any
-    // accidental post-destruction macro invocation fails visibly rather than
-    // silently calling through a dangling pointer.
-    g_va_loader = nullptr;
+    // Release this reference only; decoders that outlive VaContext still hold
+    // the loader, and its deleter nulls g_va_loader once the last one is gone.
     va_loader_.reset();
-#endif
 };
 
 rocDecStatus VaContext::GetVaContext(int device_id, uint32_t *va_ctx_id) {
@@ -956,9 +1024,24 @@ rocDecStatus VaContext::GetVaContext(int device_id, uint32_t *va_ctx_id) {
             InfoLog(g_rocdec_logger, "Selected DRM node: " + drm_node);
         }
 
+        // A failure from here on must not leave the new entry behind: the next call for this device
+        // would find it and return it as initialized instead of retrying. Release what InitVAAPI()
+        // acquired for it and remove it; it is the last entry, and the mutex is still held.
+        auto discard_va_context = [this, va_ctx_idx]() {
+            auto& ctx = va_contexts_[va_ctx_idx];
+            if (ctx.va_display && vaTerminate(ctx.va_display) != VA_STATUS_SUCCESS) {
+                CriticalLog(g_rocdec_logger, "Failed to terminate VA");
+            }
+            if (ctx.drm_fd != -1) {
+                close(ctx.drm_fd);
+            }
+            va_contexts_.pop_back();
+        };
+
         rocdec_status = InitVAAPI(va_ctx_idx, drm_node);
         if (rocdec_status != ROCDEC_SUCCESS) {
             CriticalLog(g_rocdec_logger, "Failed to initialize the VAAPI.");
+            discard_va_context();
             FunctionExitLog(g_rocdec_logger);
             return rocdec_status;
         }
@@ -967,6 +1050,7 @@ rocDecStatus VaContext::GetVaContext(int device_id, uint32_t *va_ctx_id) {
         uint32_t major_version = 0, minor_version = 0;
         if (amdgpu_device_initialize(va_contexts_[va_ctx_idx].drm_fd, &major_version, &minor_version, &dev_handle)) {
             CriticalLog(g_rocdec_logger, "GPU device initialization failed: " + drm_node);
+            discard_va_context();
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_DEVICE_INVALID;
         }
@@ -988,7 +1072,14 @@ rocDecStatus VaContext::GetVaContext(int device_id, uint32_t *va_ctx_id) {
         va_contexts_[va_ctx_idx].num_va_profiles = vaMaxNumProfiles(va_contexts_[va_ctx_idx].va_display);
         va_contexts_[va_ctx_idx].va_profile_list.resize(va_contexts_[va_ctx_idx].num_va_profiles);
 #ifndef _WIN32
-        CHECK_VAAPI(vaQueryConfigProfiles(va_contexts_[va_ctx_idx].va_display, va_contexts_[va_ctx_idx].va_profile_list.data(), &va_contexts_[va_ctx_idx].num_va_profiles));
+        VAStatus va_status = vaQueryConfigProfiles(va_contexts_[va_ctx_idx].va_display, va_contexts_[va_ctx_idx].va_profile_list.data(), &va_contexts_[va_ctx_idx].num_va_profiles);
+        if (va_status != VA_STATUS_SUCCESS) {
+            CriticalLog(g_rocdec_logger, ROCDEC_STR("VAAPI failure: vaQueryConfigProfiles failed with 'status: ")
+                + ROCDEC_TOSTR(va_status) + ": " + ROCDEC_STR(vaErrorStr(va_status)) + "'");
+            discard_va_context();
+            FunctionExitLog(g_rocdec_logger);
+            return ROCDEC_RUNTIME_ERROR;
+        }
 #else
         // On Windows the probe display must not survive past this function. During
         // DLL_PROCESS_DETACH the D3D12 video interface is no longer responsive and
@@ -1208,9 +1299,10 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
 
     std::lock_guard<std::mutex> lock(mutex);
 
-    // A probe that produced no decode profile is not an answer about the hardware: it means the VA
-    // stack is unusable -- the driver failed to load, the render node is inaccessible, or libva and
-    // the driver disagree on a version. Reporting that as is_supported=0 makes a driver regression
+    // GetVaContext() above already returned any initialization failure (driver not loadable, render
+    // node inaccessible, libva and the driver disagreeing on a version). A probe that still produced
+    // no decode profile means the driver initialized but advertised none, which is not an answer
+    // about the hardware either. Reporting that as is_supported=0 makes a driver regression
     // indistinguishable from a GPU that never had a decoder, which is how a conformance sweep ends
     // up skipping every stream and reporting success. Fail the query instead, so the caller gets an
     // error rather than a verdict it cannot tell apart from a hardware limitation.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "hsa/hsa_api_trace.h"
+#include "rocjitsu/code/consan/application_catalog.h"
 #include "rocjitsu/code/consan/capture.h"
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/artifact.h"
@@ -62,6 +63,7 @@ protected:
     const std::filesystem::path parent = root ? root : std::filesystem::temp_directory_path();
     std::filesystem::create_directories(parent);
     std::string test_name = ::testing::UnitTest::GetInstance()->current_test_info()->name();
+    // Parameterized labels must not create subdirectories.
     std::ranges::replace(test_name, '/', '-');
     std::string pattern = (parent / ("fake-hsa-" + test_name + "-XXXXXX")).string();
     std::vector<char> temporary(pattern.begin(), pattern.end());
@@ -70,11 +72,13 @@ protected:
     ASSERT_NE(created, nullptr);
     directory_ = created;
     preserve_ = root != nullptr;
-    for (const char *name : {"RJ_CONSAN_ARTIFACT_DIR", "RJ_CONSAN_CAPTURE_PATH",
-                             "RJ_CONSAN_SELECTION_PROFILE", "RJ_CONSAN_APPLICATION_PROFILE"}) {
+    for (const char *name :
+         {"RJ_CONSAN_ARTIFACT_DIR", "RJ_CONSAN_CAPTURE_PATH", "RJ_CONSAN_SELECTION_PROFILE",
+          "RJ_CONSAN_APPLICATION_PROFILE", "RJ_CONSAN_APPLICATION_CATALOG"}) {
       const char *value = std::getenv(name);
       environment_[name] = value ? std::optional<std::string>(value) : std::nullopt;
     }
+    ASSERT_EQ(::unsetenv("RJ_CONSAN_APPLICATION_CATALOG"), 0);
     ASSERT_EQ(::setenv("RJ_CONSAN_ARTIFACT_DIR", artifact_fixture(), 1), 0);
     capture_ = directory_ / "capture.bin";
     ASSERT_EQ(::setenv("RJ_CONSAN_CAPTURE_PATH", capture_.c_str(), 1), 0);
@@ -213,11 +217,22 @@ protected:
       }
       return HSA_STATUS_SUCCESS;
     };
-    core_.hsa_executable_get_symbol_by_name_fn = [](hsa_executable_t, const char *name,
+    core_.hsa_executable_get_symbol_by_name_fn = [](hsa_executable_t executable, const char *name,
                                                     const hsa_agent_t *,
                                                     hsa_executable_symbol_t *symbol) {
-      for (size_t index = 0; index < current_->image_facts_.entries.size(); ++index) {
-        if (current_->image_facts_.entries[index].binding.name + ".kd" == name) {
+      const std::map<uint64_t, ImageFacts>::const_iterator found =
+          current_->executable_facts_.find(executable.handle);
+      const ImageFacts &facts =
+          found == current_->executable_facts_.end() ? current_->image_facts_ : found->second;
+      for (size_t index = 0; index < facts.entries.size(); ++index) {
+        if (facts.entries[index].binding.name + ".kd" == name) {
+          if (found != current_->executable_facts_.end()) {
+            symbol->handle = executable.handle * 1000 + 10 + index;
+            current_->symbols_[symbol->handle] = {
+                .entry = facts.entries[index],
+                .kernel_object = 0x123400 + executable.handle * 0x10000 + index * 0x100};
+            return HSA_STATUS_SUCCESS;
+          }
           symbol->handle = 10 + index;
           return HSA_STATUS_SUCCESS;
         }
@@ -482,6 +497,10 @@ protected:
                                 const char *, hsa_loaded_code_object_t *) {
     const std::span<const uint8_t> bytes = current_->readers_.at(reader.handle);
     ++current_->load_calls_;
+    if (current_->load_calls_ == 1 && current_->resume_load_.valid()) {
+      current_->load_entered_.set_value();
+      current_->resume_load_.wait();
+    }
     current_->loaded_image_.assign(bytes.begin(), bytes.end());
     if (current_->load_status_ != HSA_STATUS_SUCCESS) {
       current_->partial_load_bytes_ = bytes;
@@ -495,13 +514,19 @@ protected:
       current_->symbol_query_entered_.set_value();
       current_->resume_symbol_query_.wait();
     }
-    if (symbol.handle < 10 || symbol.handle - 10 >= current_->image_facts_.entries.size()) {
+    const std::map<uint64_t, FakeSymbol>::const_iterator found =
+        current_->symbols_.find(symbol.handle);
+    if (found == current_->symbols_.end() &&
+        (symbol.handle < 10 || symbol.handle - 10 >= current_->image_facts_.entries.size())) {
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     }
-    const size_t index = symbol.handle - 10;
-    const ImageEntryFacts &entry = current_->image_facts_.entries[index];
+    const ImageEntryFacts &entry = found == current_->symbols_.end()
+                                       ? current_->image_facts_.entries[symbol.handle - 10]
+                                       : found->second.entry;
     if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_OBJECT) {
-      *static_cast<uint64_t *>(value) = 0x123400 + index * 0x100;
+      *static_cast<uint64_t *>(value) = found == current_->symbols_.end()
+                                            ? 0x123400 + (symbol.handle - 10) * 0x100
+                                            : found->second.kernel_object;
     } else if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE) {
       uint32_t bytes = entry.binding.original_kernarg_bytes;
       if (entry.selected) {
@@ -564,7 +589,27 @@ protected:
     info->type = HSA_EXT_POINTER_TYPE_HSA;
     info->agentBaseAddress = info->hostBaseAddress = current_->arguments_.data();
     info->sizeInBytes = current_->argument_extent_;
-    info->global_flags = 3;
+    info->global_flags = current_->pointer_global_flags_;
+    switch (current_->pointer_case_) {
+    case 1:
+      info->type = HSA_EXT_POINTER_TYPE_UNKNOWN;
+      break;
+    case 2:
+      info->hostBaseAddress = nullptr;
+      break;
+    case 3:
+      info->agentBaseAddress = current_->arguments_.data() + 1;
+      break;
+    case 4:
+      info->size = offsetof(hsa_amd_pointer_info_t, global_flags);
+      break;
+    case 5:
+      info->sizeInBytes = current_->facts_.entry.original_kernarg_bytes - 1;
+      break;
+    case 6:
+      info->global_flags = 0;
+      break;
+    }
     return HSA_STATUS_SUCCESS;
   }
   static hsa_status_t create_signal(hsa_signal_value_t value, uint32_t, const hsa_agent_t *,
@@ -673,11 +718,19 @@ protected:
       }
       return;
     }
+    inspect_selected(state.published_, entry);
+    if (state.auto_complete_)
+      store_signal(state.published_.completion_signal, 0);
+  }
+
+  static void inspect_selected(const hsa_kernel_dispatch_packet_t &packet,
+                               const ImageEntryFacts &entry) {
+    ConSanHsaPlugin &state = *current_;
     const std::optional<KernargExtensionLayout> layout = make_kernarg_extension_layout(
         entry.binding.original_kernarg_bytes, kContextPointerPayloads);
     ASSERT_TRUE(layout.has_value());
-    const auto wrapper = std::span(static_cast<const uint8_t *>(state.published_.kernarg_address),
-                                   layout->wrapper_size);
+    const auto wrapper =
+        std::span(static_cast<const uint8_t *>(packet.kernarg_address), layout->wrapper_size);
     EXPECT_EQ(*wire::read_u64(wrapper, layout->original_kernarg_pointer_offset),
               reinterpret_cast<uint64_t>(state.arguments_.data()));
     EXPECT_TRUE(std::equal(wrapper.begin(), wrapper.begin() + entry.binding.original_kernarg_bytes,
@@ -692,9 +745,6 @@ protected:
     // bytes without diagnosing them. No ISA executes in this fake-API unit test.
     wire::write_u32(std::span(state.report_, state.report_bytes_),
                     kReportHeaderBytes + wire::kRowStatus, state.row_status_);
-    if (state.auto_complete_) {
-      store_signal(state.published_.completion_signal, 0);
-    }
   }
 
   std::vector<uint8_t> read_capture() {
@@ -755,6 +805,12 @@ protected:
   std::vector<uint8_t> original_, loaded_image_;
   Manifest facts_;
   ImageFacts image_facts_;
+  struct FakeSymbol {
+    ImageEntryFacts entry;
+    uint64_t kernel_object = 0;
+  };
+  std::map<uint64_t, ImageFacts> executable_facts_;
+  std::map<uint64_t, FakeSymbol> symbols_;
   size_t argument_extent_ = 16;
   alignas(64) std::array<uint8_t, 32> arguments_{};
   uint8_t *report_ = nullptr;
@@ -764,6 +820,9 @@ protected:
   uint32_t allocation_calls_ = 0, fail_allocation_ = 0, published_packets_ = 0,
            forwarding_calls_ = 0;
   uint32_t row_status_ = UINT32_MAX;
+  unsigned pointer_case_ = 0;
+  uint32_t pointer_global_flags_ =
+      HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT | HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED;
   hsa_status_t amd_signal_status_ = HSA_STATUS_SUCCESS;
   hsa_status_t freeze_status_ = HSA_STATUS_SUCCESS;
   uint32_t freeze_calls_ = 0;
@@ -771,6 +830,8 @@ protected:
   hsa_status_t dynamic_callstack_status_ = HSA_STATUS_SUCCESS;
   uint64_t dynamic_callstack_symbol_ = 0;
   uint32_t load_calls_ = 0;
+  std::promise<void> load_entered_;
+  std::shared_future<void> resume_load_;
   std::span<const uint8_t> partial_load_bytes_;
   bool check_partial_load_storage_ = false;
   bool checked_partial_load_storage_ = false;
@@ -846,6 +907,16 @@ protected:
     hsa_amd_ext_kernel_dispatch_packet_t packet = {};
     std::memcpy(&packet, packets, sizeof(packet));
     state.application_completions_.push_back(packet.completion_signal);
+    if (packet.kernel_object >= 0x123400) {
+      const size_t index = (packet.kernel_object - 0x123400) / 0x100;
+      if (index < state.image_facts_.entries.size() && state.image_facts_.entries[index].selected) {
+        hsa_kernel_dispatch_packet_t normalized = {};
+        normalized.kernel_object = packet.kernel_object;
+        normalized.kernarg_address = packet.kernarg_address;
+        inspect_selected(normalized, state.image_facts_.entries[index]);
+        state.application_reports_.push_back(std::span(state.report_, state.report_bytes_));
+      }
+    }
     if (state.auto_complete_ && packet.completion_signal.handle != 0)
       store_signal(packet.completion_signal, 0);
   }
@@ -935,7 +1006,808 @@ protected:
   }
   std::vector<std::array<uint8_t, 64>> application_packets_;
   std::vector<hsa_signal_t> application_completions_;
+  std::vector<std::span<uint8_t>> application_reports_;
 };
+
+class ConSanCatalogHsaPlugin : public ConSanApplicationHsaPlugin {
+protected:
+  void configure_catalog(bool include_second = true) {
+    EXPECT_NE(finish_(), 0);
+    unload_();
+    installed_ = false;
+    const std::array<const char *, 2> originals = {CONSAN_ORIGINAL_FIXTURE,
+                                                   CONSAN_APPLICATION_BARRIER_ORIGINAL};
+    const std::array<const char *, 2> artifacts = {CONSAN_ARTIFACT_FIXTURE,
+                                                   CONSAN_APPLICATION_BARRIER_ARTIFACT};
+    for (size_t index = 0; index < (include_second ? 2u : 1u); ++index) {
+      std::ifstream original_file(originals[index], std::ios::binary);
+      originals_[index] = {std::istreambuf_iterator<char>(original_file),
+                           std::istreambuf_iterator<char>()};
+      ASSERT_FALSE(originals_[index].empty());
+      const std::filesystem::path artifact = directory_ / ("image-" + std::to_string(index));
+      std::filesystem::copy(artifacts[index], artifact, std::filesystem::copy_options::recursive);
+      std::ofstream owned_original(artifact / "original.hsaco", std::ios::binary);
+      owned_original.write(reinterpret_cast<const char *>(originals_[index].data()),
+                           originals_[index].size());
+      owned_original.close();
+      ASSERT_TRUE(owned_original);
+      std::ifstream facts_file(artifact / "facts.bin", std::ios::binary);
+      const std::vector<uint8_t> encoded = {std::istreambuf_iterator<char>(facts_file),
+                                            std::istreambuf_iterator<char>()};
+      const FailureOr<ImageFacts> facts = decode_image_facts(encoded);
+      ASSERT_TRUE(facts.succeeded());
+      executable_facts_[7 + index] = facts.value();
+      capture_paths_[index] = directory_ / ("capture-" + std::to_string(index) + ".bin");
+      catalog_.images.push_back({.original = facts.value().original,
+                                 .target = facts.value().target,
+                                 .kind = ApplicationImageKind::Selected,
+                                 .path = artifact.string(),
+                                 .selection_profile = facts.value().selection_profile,
+                                 .capture_path = capture_paths_[index].string()});
+    }
+    const FailureOr<std::vector<uint8_t>> encoded = encode_application_catalog(catalog_);
+    ASSERT_TRUE(encoded.succeeded());
+    catalog_path_ = directory_ / "application.bin";
+    std::ofstream file(catalog_path_, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(encoded.value().data()), encoded.value().size());
+    file.close();
+    ASSERT_TRUE(file);
+    for (const char *name : {"RJ_CONSAN_ARTIFACT_DIR", "RJ_CONSAN_CAPTURE_PATH",
+                             "RJ_CONSAN_SELECTION_PROFILE", "RJ_CONSAN_NATIVE_IMAGES"})
+      ASSERT_EQ(::unsetenv(name), 0);
+    ASSERT_EQ(::setenv("RJ_CONSAN_APPLICATION_CATALOG", catalog_path_.c_str(), 1), 0);
+    initialize_api();
+    ASSERT_TRUE(load_(&table_, 0, 0, nullptr));
+    installed_ = true;
+  }
+
+  bool bind_image(size_t image, uint64_t executable) {
+    hsa_code_object_reader_t reader = {};
+    return core_.hsa_code_object_reader_create_from_memory_fn(
+               originals_[image].data(), originals_[image].size(), &reader) == HSA_STATUS_SUCCESS &&
+           core_.hsa_executable_load_agent_code_object_fn({executable}, {1}, reader, nullptr,
+                                                          nullptr) == HSA_STATUS_SUCCESS &&
+           core_.hsa_code_object_reader_destroy_fn(reader) == HSA_STATUS_SUCCESS &&
+           core_.hsa_executable_freeze_fn({executable}, nullptr) == HSA_STATUS_SUCCESS;
+  }
+
+  static void catalog_writer(const void *packets, uint64_t count) {
+    ASSERT_EQ(count, 1u);
+    ConSanCatalogHsaPlugin &state = *static_cast<ConSanCatalogHsaPlugin *>(current_);
+    hsa_kernel_dispatch_packet_t packet = {};
+    std::memcpy(&packet, packets, sizeof(packet));
+    const FakeSymbol *symbol = nullptr;
+    for (const auto &[handle, candidate] : state.symbols_) {
+      (void)handle;
+      if (candidate.kernel_object == packet.kernel_object)
+        symbol = &candidate;
+    }
+    ASSERT_NE(symbol, nullptr);
+    ASSERT_TRUE(symbol->entry.selected.has_value());
+    inspect_selected(packet, symbol->entry);
+    state.published_completions_.push_back(packet.completion_signal);
+    if (state.auto_complete_)
+      store_signal(packet.completion_signal, 0);
+  }
+
+  void submit_image(uint64_t executable) {
+    const ImageEntryFacts &entry = executable_facts_.at(executable).entries.front();
+    hsa_kernel_dispatch_packet_t packet = dispatch_packet({}, 128);
+    packet.kernel_object = 0x123400 + executable * 0x10000;
+    packet.group_segment_size = entry.binding.original_group_bytes;
+    packet.private_segment_size = entry.binding.original_private_bytes;
+    handler_(&packet, 1, 0, handler_context_, catalog_writer);
+  }
+
+  Capture captured_image(size_t index) {
+    std::ifstream file(capture_paths_[index], std::ios::binary);
+    const std::vector<uint8_t> bytes = {std::istreambuf_iterator<char>(file),
+                                        std::istreambuf_iterator<char>()};
+    const FailureOr<Capture> capture = decode_capture(bytes);
+    EXPECT_TRUE(capture.succeeded());
+    return capture.succeeded() ? capture.value() : Capture{};
+  }
+
+  ApplicationCatalog catalog_;
+  std::filesystem::path catalog_path_;
+  std::array<std::vector<uint8_t>, 2> originals_;
+  std::array<std::filesystem::path, 2> capture_paths_;
+  std::vector<hsa_signal_t> published_completions_;
+};
+
+TEST_F(ConSanCatalogHsaPlugin, SeparateImagesKeepCollidingEntryKeysAndLocalSerialsDistinct) {
+  configure_catalog();
+  ASSERT_EQ(catalog_.images.size(), 2u);
+  ASSERT_NE(catalog_.images[0].original, catalog_.images[1].original);
+  ASSERT_EQ(executable_facts_.at(7).entries.front().key,
+            executable_facts_.at(8).entries.front().key);
+  ASSERT_TRUE(bind_image(0, 7));
+  ASSERT_TRUE(bind_image(1, 8));
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  submit_image(7);
+  submit_image(8);
+  ASSERT_EQ(published_completions_.size(), 2u);
+  // Complete image 1 first. The collector orders globally, then writes each
+  // snapshot into its owning image's capture with that image's local serial.
+  store_signal(published_completions_[1], 0);
+  store_signal(published_completions_[0], 0);
+  ASSERT_EQ(drain_(), 0);
+  auto_complete_ = true;
+  submit_image(7);
+  ASSERT_EQ(finish_(), 0);
+  const Capture first = captured_image(0);
+  const Capture second = captured_image(1);
+  EXPECT_EQ(first.header.image.original, catalog_.images[0].original);
+  EXPECT_EQ(second.header.image.original, catalog_.images[1].original);
+  EXPECT_EQ(first.header.run_identity, second.header.run_identity);
+  ASSERT_EQ(first.executions.size(), 2u);
+  ASSERT_EQ(second.executions.size(), 1u);
+  EXPECT_EQ(first.executions[0].serial, 1u);
+  EXPECT_EQ(first.executions[1].serial, 2u);
+  EXPECT_EQ(second.executions[0].serial, 1u);
+  EXPECT_EQ(statistics_().submitted, 3u);
+  EXPECT_EQ(statistics_().written, 3u);
+}
+
+TEST_F(ConSanCatalogHsaPlugin, RepeatedLoadsShareCaptureBeyondExecutableDestruction) {
+  configure_catalog(false);
+  ASSERT_TRUE(bind_image(0, 7));
+  executable_facts_[9] = executable_facts_.at(7);
+  ASSERT_TRUE(bind_image(0, 9));
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  submit_image(7);
+  std::future<hsa_status_t> destroyed =
+      std::async(std::launch::async, [&] { return core_.hsa_executable_destroy_fn({7}); });
+  EXPECT_EQ(destroyed.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  EXPECT_EQ(published_completions_.size(), 1u);
+  store_signal(published_completions_.front(), 0);
+  EXPECT_EQ(destroyed.get(), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(drain_(), 0);
+  auto_complete_ = true;
+  submit_image(9);
+  ASSERT_EQ(core_.hsa_executable_destroy_fn({9}), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(finish_(), 0);
+  const Capture capture = captured_image(0);
+  ASSERT_EQ(capture.executions.size(), 2u);
+  EXPECT_EQ(capture.executions[0].serial, 1u);
+  EXPECT_EQ(capture.executions[1].serial, 2u);
+}
+
+TEST_F(ConSanCatalogHsaPlugin, UnloadedConfiguredImagesDoNotFabricateCaptures) {
+  configure_catalog();
+  EXPECT_EQ(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[1]));
+}
+
+TEST_F(ConSanCatalogHsaPlugin, FrozenButUnexecutedSelectedImageHasNoInventedExecutions) {
+  configure_catalog(false);
+  ASSERT_TRUE(bind_image(0, 7));
+  ASSERT_EQ(finish_(), 0);
+  const Capture capture = captured_image(0);
+  EXPECT_TRUE(capture.executions.empty());
+  EXPECT_EQ(capture.header.image.original, catalog_.images[0].original);
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[1]));
+}
+
+TEST_F(ConSanCatalogHsaPlugin, NativeOnlyCatalogAdmitsExactOriginalWithoutSelectedCapture) {
+  configure_catalog(false);
+  EXPECT_EQ(finish_(), 0);
+  unload_();
+  installed_ = false;
+  ApplicationImage &image = catalog_.images.front();
+  image.kind = ApplicationImageKind::Native;
+  image.path = (std::filesystem::path(image.path) / "original.hsaco").string();
+  image.selection_profile = {};
+  image.capture_path.clear();
+  const FailureOr<std::vector<uint8_t>> encoded = encode_application_catalog(catalog_);
+  ASSERT_TRUE(encoded.succeeded());
+  std::ofstream file(catalog_path_, std::ios::binary | std::ios::trunc);
+  file.write(reinterpret_cast<const char *>(encoded.value().data()), encoded.value().size());
+  file.close();
+  ASSERT_TRUE(file);
+  const FailureOr<NativeImageInventory> inventory = inspect_native_image(originals_[0], "gfx1100");
+  ASSERT_TRUE(inventory.succeeded());
+  executable_facts_[7].entries = inventory.value().entries;
+  initialize_api();
+  ASSERT_TRUE(load_(&table_, 0, 0, nullptr));
+  installed_ = true;
+  ASSERT_TRUE(bind_image(0, 7));
+  EXPECT_EQ(loaded_image_, originals_[0]);
+  ASSERT_TRUE(create_queue_and_signal());
+  hsa_kernel_dispatch_packet_t packet = dispatch_packet({}, 128);
+  packet.kernel_object = 0x123400 + 7 * 0x10000;
+  packet.group_segment_size = inventory.value().entries.front().binding.original_group_bytes;
+  handler_(&packet, 1, 0, handler_context_, application_writer);
+  EXPECT_EQ(application_packets_.size(), 1u);
+  EXPECT_EQ(drain_(), 0);
+  EXPECT_EQ(finish_(), 0);
+  EXPECT_EQ(statistics_().submitted, 0u);
+  EXPECT_EQ(statistics_().native_submitted, 1u);
+  EXPECT_EQ(statistics_().native_completed, 1u);
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
+}
+
+TEST_F(ConSanCatalogHsaPlugin, UnlistedOriginalRunsNativelyWithOneExplicitCoverageWarning) {
+  configure_catalog(false);
+  std::ifstream original(CONSAN_APPLICATION_BARRIER_ORIGINAL, std::ios::binary);
+  originals_[1] = {std::istreambuf_iterator<char>(original), std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(originals_[1].empty());
+  const FailureOr<NativeImageInventory> inventory = inspect_native_image(originals_[1], "gfx1100");
+  ASSERT_TRUE(inventory.succeeded());
+  executable_facts_[8] = executable_facts_.at(7);
+  executable_facts_[8].entries = inventory.value().entries;
+  executable_facts_[9] = executable_facts_.at(8);
+  ::testing::internal::CaptureStderr();
+  const bool first = bind_image(1, 8);
+  const bool second = bind_image(1, 9);
+  const std::string warning = ::testing::internal::GetCapturedStderr();
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  const std::string reason = "outside provided_application_images";
+  ASSERT_NE(warning.find(reason), std::string::npos) << warning;
+  EXPECT_EQ(warning.find(reason), warning.rfind(reason)) << warning;
+  EXPECT_EQ(loaded_image_, originals_[1]);
+  ASSERT_TRUE(create_queue_and_signal());
+  for (const uint64_t executable : {8u, 9u}) {
+    hsa_kernel_dispatch_packet_t packet = dispatch_packet({}, 128);
+    packet.kernel_object = 0x123400 + executable * 0x10000;
+    packet.group_segment_size = inventory.value().entries.front().binding.original_group_bytes;
+    handler_(&packet, 1, 0, handler_context_, application_writer);
+    ASSERT_EQ(drain_(), 0);
+  }
+  EXPECT_EQ(finish_(), 0);
+  EXPECT_EQ(statistics_().submitted, 0u);
+  EXPECT_EQ(statistics_().native_submitted, 2u);
+  EXPECT_EQ(statistics_().native_completed, 2u);
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
+}
+
+TEST_F(ConSanCatalogHsaPlugin, ConfiguredPreparedImageCannotFallBackToNativeAdmission) {
+  configure_catalog(false);
+  std::ifstream prepared(std::filesystem::path(catalog_.images.front().path) / "prepared.hsaco",
+                         std::ios::binary);
+  const std::vector<uint8_t> bytes = {std::istreambuf_iterator<char>(prepared),
+                                      std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(bytes.empty());
+  hsa_code_object_reader_t reader = {};
+  ASSERT_EQ(core_.hsa_code_object_reader_create_from_memory_fn(bytes.data(), bytes.size(), &reader),
+            HSA_STATUS_SUCCESS);
+  EXPECT_NE(core_.hsa_executable_load_agent_code_object_fn({7}, {1}, reader, nullptr, nullptr),
+            HSA_STATUS_SUCCESS);
+  EXPECT_EQ(load_calls_, 0u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
+}
+
+TEST_F(ConSanCatalogHsaPlugin, CatalogedPreparedWrapperCannotEnterNativeInventory) {
+  configure_catalog(false);
+  EXPECT_EQ(finish_(), 0);
+  unload_();
+  installed_ = false;
+  std::ifstream prepared(std::filesystem::path(catalog_.images.front().path) / "prepared.hsaco",
+                         std::ios::binary);
+  const std::vector<uint8_t> bytes = {std::istreambuf_iterator<char>(prepared),
+                                      std::istreambuf_iterator<char>()};
+  EXPECT_TRUE(inspect_native_image(bytes, "gfx1100").failed());
+  const std::filesystem::path alias = directory_ / "probed-as-native.hsaco";
+  std::ofstream file(alias, std::ios::binary);
+  file.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+  file.close();
+  ASSERT_TRUE(file);
+  catalog_.images.push_back({.original = {.sha256 = digest(bytes), .bytes = bytes.size()},
+                             .target = 1100,
+                             .kind = ApplicationImageKind::Native,
+                             .path = alias.string(),
+                             .selection_profile = {},
+                             .capture_path = {}});
+  const FailureOr<std::vector<uint8_t>> encoded = encode_application_catalog(catalog_);
+  ASSERT_TRUE(encoded.succeeded());
+  std::ofstream catalog(catalog_path_, std::ios::binary | std::ios::trunc);
+  catalog.write(reinterpret_cast<const char *>(encoded.value().data()), encoded.value().size());
+  catalog.close();
+  ASSERT_TRUE(catalog);
+  initialize_api();
+  EXPECT_EXIT((void)load_(&table_, 0, 0, nullptr), ::testing::ExitedWithCode(EXIT_FAILURE),
+              "reserved prepared kernarg wrapper section");
+}
+
+TEST_F(ConSanCatalogHsaPlugin, ConcurrentIndependentImageLoadsWaitForTheActiveTransaction) {
+  configure_catalog();
+  std::array<hsa_code_object_reader_t, 2> readers = {};
+  for (size_t image = 0; image < readers.size(); ++image)
+    ASSERT_EQ(core_.hsa_code_object_reader_create_from_memory_fn(
+                  originals_[image].data(), originals_[image].size(), &readers[image]),
+              HSA_STATUS_SUCCESS);
+  std::promise<void> resume;
+  resume_load_ = resume.get_future().share();
+  std::future<void> entered = load_entered_.get_future();
+  std::future<hsa_status_t> first = std::async(std::launch::async, [&] {
+    return core_.hsa_executable_load_agent_code_object_fn({7}, {1}, readers[0], nullptr, nullptr);
+  });
+  entered.wait();
+  std::future<hsa_status_t> second = std::async(std::launch::async, [&] {
+    return core_.hsa_executable_load_agent_code_object_fn({8}, {1}, readers[1], nullptr, nullptr);
+  });
+  EXPECT_EQ(second.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  resume.set_value();
+  EXPECT_EQ(first.get(), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(second.get(), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(load_calls_, 2u);
+  EXPECT_EQ(core_.hsa_executable_freeze_fn({7}, nullptr), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(core_.hsa_executable_freeze_fn({8}, nullptr), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(finish_(), 0);
+}
+
+TEST_F(ConSanCatalogHsaPlugin, FinishWaitsForActiveAndQueuedImageLoadCallers) {
+  configure_catalog();
+  std::array<hsa_code_object_reader_t, 2> readers = {};
+  for (size_t image = 0; image < readers.size(); ++image)
+    ASSERT_EQ(core_.hsa_code_object_reader_create_from_memory_fn(
+                  originals_[image].data(), originals_[image].size(), &readers[image]),
+              HSA_STATUS_SUCCESS);
+  std::promise<void> resume;
+  resume_load_ = resume.get_future().share();
+  std::future<void> entered = load_entered_.get_future();
+  std::future<hsa_status_t> loaded = std::async(std::launch::async, [&] {
+    return core_.hsa_executable_load_agent_code_object_fn({7}, {1}, readers[0], nullptr, nullptr);
+  });
+  entered.wait();
+  std::future<hsa_status_t> queued = std::async(std::launch::async, [&] {
+    return core_.hsa_executable_load_agent_code_object_fn({8}, {1}, readers[1], nullptr, nullptr);
+  });
+  EXPECT_EQ(queued.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  std::future<int> finished = std::async(std::launch::async, [&] { return finish_(); });
+  EXPECT_EQ(finished.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  EXPECT_EQ(queued.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  resume.set_value();
+  EXPECT_EQ(queued.get(), HSA_STATUS_ERROR_INVALID_EXECUTABLE);
+  EXPECT_EQ(loaded.get(), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(finished.get(), 0);
+  EXPECT_EQ(core_.hsa_executable_destroy_fn({7}), HSA_STATUS_SUCCESS);
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[1]));
+}
+
+TEST_F(ConSanCatalogHsaPlugin, ForeignPreparedImageCannotEnterUnlistedNativeAdmission) {
+  configure_catalog(false);
+  std::ifstream prepared(std::filesystem::path(CONSAN_APPLICATION_BARRIER_ARTIFACT) /
+                             "prepared.hsaco",
+                         std::ios::binary);
+  const std::vector<uint8_t> bytes = {std::istreambuf_iterator<char>(prepared),
+                                      std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(bytes.empty());
+  ASSERT_NE(digest(bytes), executable_facts_.at(7).prepared.sha256);
+  hsa_code_object_reader_t reader = {};
+  ASSERT_EQ(core_.hsa_code_object_reader_create_from_memory_fn(bytes.data(), bytes.size(), &reader),
+            HSA_STATUS_SUCCESS);
+  ::testing::internal::CaptureStderr();
+  const hsa_status_t status =
+      core_.hsa_executable_load_agent_code_object_fn({8}, {1}, reader, nullptr, nullptr);
+  const std::string reason = ::testing::internal::GetCapturedStderr();
+  EXPECT_NE(status, HSA_STATUS_SUCCESS);
+  EXPECT_NE(reason.find("reserved prepared kernarg wrapper section"), std::string::npos) << reason;
+  EXPECT_EQ(load_calls_, 0u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
+}
+
+TEST_F(ConSanCatalogHsaPlugin, InvalidCatalogAndConflictingLegacyConfigurationAreFatal) {
+  configure_catalog(false);
+  EXPECT_EQ(finish_(), 0);
+  unload_();
+  installed_ = false;
+  ASSERT_EQ(::setenv("RJ_CONSAN_ARTIFACT_DIR", artifact_fixture(), 1), 0);
+  initialize_api();
+  EXPECT_EXIT((void)load_(&table_, 0, 0, nullptr), ::testing::ExitedWithCode(EXIT_FAILURE),
+              "application catalog requires application mode and excludes legacy image settings");
+  ASSERT_EQ(::unsetenv("RJ_CONSAN_ARTIFACT_DIR"), 0);
+  std::ofstream file(catalog_path_, std::ios::binary | std::ios::trunc);
+  file << "invalid catalog";
+  file.close();
+  ASSERT_TRUE(file);
+  initialize_api();
+  EXPECT_EXIT((void)load_(&table_, 0, 0, nullptr), ::testing::ExitedWithCode(EXIT_FAILURE),
+              "application catalog has invalid extent");
+}
+
+#if defined(CONSAN_MULTI_TRACE_ARTIFACT_FIXTURE)
+class ConSanTraceHsaPlugin : public ConSanApplicationHsaPlugin {
+protected:
+  const char *original_fixture() const override { return CONSAN_MULTI_ORIGINAL_FIXTURE; }
+  const char *artifact_fixture() const override { return CONSAN_MULTI_TRACE_ARTIFACT_FIXTURE; }
+  hsa_amd_ext_kernel_dispatch_packet_t trace_packet(size_t index = 0) {
+    hsa_amd_ext_kernel_dispatch_packet_t packet = extended_packet();
+    packet.setup = 1;
+    packet.workgroup_size_x = 32;
+    packet.workgroup_size_y = 1;
+    packet.cluster_count_x = 16;
+    packet.kernel_object += index * 0x100;
+    packet.group_segment_size = image_facts_.entries[index].binding.original_group_bytes;
+    return packet;
+  }
+  bool wait_for_copied(uint64_t count) {
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (statistics_().copied < count) {
+      if (std::chrono::steady_clock::now() >= deadline)
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  }
+};
+
+TEST_F(ConSanTraceHsaPlugin, RejectedDispatchNotifiesFollowingBarrierWaiters) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  fail_allocation_ = 1;
+  submit_application(trace_packet());
+  for (const bool batch : {false, true}) {
+    std::array<hsa_barrier_and_packet_t, 2> barriers = {};
+    barriers[0].header = HSA_PACKET_TYPE_BARRIER_AND;
+    barriers[1].header = HSA_PACKET_TYPE_BARRIER_OR;
+    for (hsa_barrier_and_packet_t &barrier : barriers) {
+      ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &barrier.completion_signal),
+                HSA_STATUS_SUCCESS);
+      barrier.dep_signal[0] = signal_;
+    }
+    if (batch)
+      handler_(barriers.data(), barriers.size(), 0, handler_context_, application_writer);
+    else
+      for (const hsa_barrier_and_packet_t &barrier : barriers)
+        handler_(&barrier, 1, 0, handler_context_, application_writer);
+    for (const hsa_barrier_and_packet_t &barrier : barriers)
+      EXPECT_EQ(load_signal(barrier.completion_signal), -1);
+  }
+  EXPECT_EQ(load_signal(signal_), 1);
+  EXPECT_TRUE(application_packets_.empty());
+  EXPECT_EQ(statistics_().submitted, 0u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_));
+}
+
+TEST_F(ConSanTraceHsaPlugin, RejectedBarrierRetainsPendingSelectedWorkUntilCompletion) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  submit_application(trace_packet());
+  ASSERT_EQ(application_completions_.size(), 1u);
+  const hsa_signal_t proxy = application_completions_[0];
+  fail_allocation_ = allocation_calls_ + 1;
+  submit_application(trace_packet(1));
+  hsa_barrier_and_packet_t barrier = {};
+  barrier.header = HSA_PACKET_TYPE_BARRIER_AND;
+  barrier.completion_signal = signal_;
+  barrier.dep_signal[0] = proxy;
+  handler_(&barrier, 1, 0, handler_context_, application_writer);
+  EXPECT_EQ(load_signal(signal_), -1);
+  EXPECT_EQ(load_signal(proxy), 1);
+  EXPECT_EQ(application_packets_.size(), 1u);
+  EXPECT_EQ(statistics_().submitted, 1u);
+  EXPECT_EQ(statistics_().copied, 0u);
+  std::future<int> finishing = std::async(std::launch::async, [&] { return finish_(); });
+  EXPECT_EQ(finishing.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  store_signal(proxy, 0);
+  EXPECT_NE(finishing.get(), 0);
+  EXPECT_TRUE(allocations_.empty());
+  EXPECT_FALSE(std::filesystem::exists(capture_));
+}
+
+TEST_F(ConSanTraceHsaPlugin, RejectedBarriersLeaveUntrackedAndNullCompletionsAlone) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  hsa_signal_t untracked = {};
+  ASSERT_EQ(create_signal(1, 0, nullptr, &untracked), HSA_STATUS_SUCCESS);
+  fail_allocation_ = 1;
+  submit_application(trace_packet());
+  for (const hsa_signal_t completion : {untracked, hsa_signal_t{0}}) {
+    hsa_barrier_and_packet_t barrier = {};
+    barrier.header = HSA_PACKET_TYPE_BARRIER_OR;
+    barrier.completion_signal = completion;
+    handler_(&barrier, 1, 0, handler_context_, application_writer);
+  }
+  EXPECT_EQ(load_signal(untracked), 1);
+  EXPECT_TRUE(application_packets_.empty());
+  EXPECT_NE(finish_(), 0);
+}
+
+TEST_F(ConSanTraceHsaPlugin, RejectsSelectedNonunitClusterBeforeAllocatingOrSubmitting) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  hsa_amd_ext_kernel_dispatch_packet_t packet = trace_packet();
+  packet.cluster_size_x = 2;
+  submit_application(packet);
+  EXPECT_TRUE(application_packets_.empty());
+  EXPECT_EQ(allocation_calls_, 0u);
+  EXPECT_EQ(statistics_().submitted, 0u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_));
+}
+
+TEST_F(ConSanTraceHsaPlugin, NativeNonunitClusterRetainsPacketAndCompletionOwnership) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  hsa_amd_ext_kernel_dispatch_packet_t packet = trace_packet(2);
+  packet.cluster_size_x = 2;
+  packet.dep_signal = signal_;
+  submit_application(packet);
+  ASSERT_EQ(application_packets_.size(), 1u);
+  const hsa_signal_t proxy = application_completions_[0];
+  EXPECT_NE(proxy.handle, 0u);
+  packet.completion_signal = proxy;
+  EXPECT_EQ(std::memcmp(application_packets_[0].data(), &packet, sizeof(packet)), 0);
+  EXPECT_EQ(load_signal(signal_), 1);
+  store_signal(proxy, 0);
+  EXPECT_EQ(drain_(), 0);
+  EXPECT_EQ(statistics_().native_completed, 1u);
+  EXPECT_EQ(finish_(), 0);
+}
+
+TEST_F(ConSanTraceHsaPlugin, NullCompletionPreservesExtendedDependenciesAndArguments) {
+  pointer_global_flags_ = HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED;
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  hsa_amd_ext_kernel_dispatch_packet_t packet = trace_packet();
+  packet.dep_signal = signal_;
+  submit_application(packet);
+  ASSERT_EQ(application_packets_.size(), 1u);
+  ASSERT_EQ(application_reports_.size(), 1u);
+  const std::vector<uint8_t> expected_report(application_reports_[0].begin(),
+                                             application_reports_[0].end());
+  hsa_amd_ext_kernel_dispatch_packet_t published = {};
+  std::memcpy(&published, application_packets_[0].data(), sizeof(published));
+  EXPECT_NE(published.kernarg_address, packet.kernarg_address);
+  EXPECT_NE(published.completion_signal.handle, 0u);
+  EXPECT_NE(published.completion_signal.handle, signal_.handle);
+  packet.kernarg_address = published.kernarg_address;
+  packet.completion_signal = published.completion_signal;
+  constexpr uint16_t fences = (3u << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                              (3u << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+  packet.header = (packet.header & ~fences) |
+                  (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                  (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+  std::array<uint8_t, 64> expected = {};
+  std::memcpy(expected.data(), &packet, sizeof(packet));
+  EXPECT_EQ(application_packets_[0], expected);
+  store_signal(published.completion_signal, 0);
+  ASSERT_EQ(drain_(), 0);
+  EXPECT_EQ(forwarding_calls_, 0u);
+  EXPECT_EQ(statistics_().forwarded, 0u);
+  EXPECT_EQ(load_signal(signal_), 1);
+  EXPECT_EQ(finish_(), 0);
+  const FailureOr<Capture> capture = decode_capture(read_capture());
+  ASSERT_TRUE(capture.succeeded());
+  ASSERT_EQ(capture.value().executions.size(), 1u);
+  EXPECT_EQ(capture.value().header.execution_conditions, kApplicationExecutionConditions);
+  EXPECT_EQ(capture.value().executions[0].completion, kCompletionVisible);
+  EXPECT_EQ(capture.value().executions[0].dimensions.grid[0], 512u);
+  EXPECT_EQ(capture.value().executions[0].report, expected_report);
+  EXPECT_TRUE(published_barriers_.empty());
+}
+
+TEST_F(ConSanTraceHsaPlugin, ReverseCompletionCopiesBeforeSerialOrderedWritingAndSlotReuse) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  submit_application(trace_packet());
+  arguments_[0] = 23;
+  submit_application(trace_packet(1));
+  ASSERT_EQ(application_reports_.size(), 2u);
+  const std::vector<uint8_t> first(application_reports_[0].begin(), application_reports_[0].end());
+  const std::vector<uint8_t> second(application_reports_[1].begin(), application_reports_[1].end());
+  store_signal(application_completions_[1], 0);
+  ASSERT_TRUE(wait_for_copied(1));
+  EXPECT_EQ(statistics_().written, 0u);
+  std::fill(application_reports_[1].begin(), application_reports_[1].end(), 0xa5);
+  arguments_[0] = 41;
+  submit_application(trace_packet());
+  ASSERT_EQ(application_reports_.size(), 3u);
+  EXPECT_EQ(application_reports_[1].data(), application_reports_[2].data());
+  const std::vector<uint8_t> third(application_reports_[2].begin(), application_reports_[2].end());
+  store_signal(application_completions_[2], 0);
+  ASSERT_TRUE(wait_for_copied(2));
+  std::future<int> draining = std::async(std::launch::async, [&] { return drain_(); });
+  EXPECT_EQ(draining.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  store_signal(application_completions_[0], 0);
+  ASSERT_EQ(draining.get(), 0);
+  ASSERT_EQ(finish_(), 0);
+  const FailureOr<Capture> capture = decode_capture(read_capture());
+  ASSERT_TRUE(capture.succeeded());
+  ASSERT_EQ(capture.value().executions.size(), 3u);
+  const std::array<uint8_t, 3> inputs = {7, 23, 41};
+  const std::array<size_t, 3> entries = {0, 1, 0};
+  const std::array<std::vector<uint8_t>, 3> reports = {first, second, third};
+  for (size_t index = 0; index < 3; ++index) {
+    const CapturedExecution &saved = capture.value().executions[index];
+    EXPECT_EQ(saved.serial, index + 1);
+    EXPECT_EQ(saved.entry_key, image_facts_.entries[entries[index]].key);
+    EXPECT_EQ(saved.arguments[0], inputs[index]);
+    EXPECT_EQ(saved.report, reports[index]);
+  }
+  EXPECT_EQ(statistics_().copied, 3u);
+  EXPECT_EQ(statistics_().written, 3u);
+  EXPECT_EQ(statistics_().forwarded, 0u);
+  EXPECT_EQ(statistics_().reused, 1u);
+}
+TEST_F(ConSanTraceHsaPlugin, MoreThanSixteenPendingDispatchesRetainIndependentStorage) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  for (unsigned index = 0; index < 17; ++index)
+    submit_application(trace_packet());
+  ASSERT_EQ(application_completions_.size(), 17u);
+  EXPECT_EQ(statistics_().submitted, 17u);
+  EXPECT_EQ(statistics_().copied, 0u);
+  for (const hsa_signal_t proxy : application_completions_)
+    store_signal(proxy, 0);
+  EXPECT_EQ(drain_(), 0);
+  EXPECT_EQ(finish_(), 0);
+  const FailureOr<Capture> captured = decode_capture(read_capture());
+  ASSERT_TRUE(captured.succeeded());
+  EXPECT_EQ(captured.value().executions.size(), 17u);
+}
+
+TEST_F(ConSanTraceHsaPlugin, QueueDestroyWaitsForSelectedObservationAndIndependentCopy) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  submit_application(trace_packet());
+  ASSERT_EQ(application_completions_.size(), 1u);
+  std::future<hsa_status_t> destroying =
+      std::async(std::launch::async, [&] { return core_.hsa_queue_destroy_fn(&queue_); });
+  EXPECT_EQ(destroying.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  store_signal(application_completions_[0], 0);
+  EXPECT_EQ(destroying.get(), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(statistics_().copied, 1u);
+  EXPECT_EQ(finish_(), 0);
+}
+
+TEST_F(ConSanTraceHsaPlugin, ExecutableDestroyRetainsFactsThroughSelectedCopyAndWriting) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  submit_application(trace_packet());
+  ASSERT_EQ(application_completions_.size(), 1u);
+  std::future<hsa_status_t> destroying =
+      std::async(std::launch::async, [&] { return core_.hsa_executable_destroy_fn({7}); });
+  EXPECT_EQ(destroying.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  store_signal(application_completions_[0], 0);
+  EXPECT_EQ(destroying.get(), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(finish_(), 0);
+  EXPECT_TRUE(decode_capture(read_capture()).succeeded());
+}
+
+class ConSanTracePointerAdmission : public ConSanTraceHsaPlugin,
+                                    public ::testing::WithParamInterface<unsigned> {};
+
+TEST_P(ConSanTracePointerAdmission, RejectUnprovenHostReadBeforePublishing) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  pointer_global_flags_ = HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED;
+  pointer_case_ = GetParam();
+  submit_application(trace_packet());
+  EXPECT_TRUE(application_packets_.empty());
+  EXPECT_EQ(statistics_().submitted, 0u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_));
+}
+
+INSTANTIATE_TEST_SUITE_P(InvalidOriginalArguments, ConSanTracePointerAdmission,
+                         ::testing::Range(1u, 7u));
+#endif
+
+TEST_F(ConSanApplicationHsaPlugin, LdsExtendedDispatchCapturesWithoutApplicationSignalForwarding) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  hsa_amd_ext_kernel_dispatch_packet_t packet = extended_packet();
+  packet.setup = 1;
+  packet.workgroup_size_y = 1;
+  packet.cluster_count_x = 1;
+  submit_application(packet);
+  ASSERT_EQ(application_packets_.size(), 1u);
+  ASSERT_EQ(application_reports_.size(), 1u);
+  const std::vector<uint8_t> report(application_reports_[0].begin(), application_reports_[0].end());
+  EXPECT_EQ(drain_(), 0);
+  EXPECT_EQ(finish_(), 0);
+  const FailureOr<Capture> capture = decode_capture(read_capture());
+  ASSERT_TRUE(capture.succeeded());
+  EXPECT_EQ(capture.value().header.execution_conditions, kExecutionSystemFineGrain);
+  ASSERT_EQ(capture.value().executions.size(), 1u);
+  EXPECT_EQ(capture.value().executions[0].completion, kCompletionVisible);
+  EXPECT_EQ(capture.value().executions[0].report, report);
+  EXPECT_EQ(statistics_().submitted, 1u);
+  EXPECT_EQ(statistics_().copied, 1u);
+  EXPECT_EQ(statistics_().written, 1u);
+  EXPECT_EQ(statistics_().forwarded, 0u);
+  EXPECT_EQ(load_signal(signal_), 1);
+  EXPECT_TRUE(allocations_.empty());
+}
+
+TEST_F(ConSanApplicationHsaPlugin, LdsStandardDispatchCapturesWithoutApplicationSignalForwarding) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  const hsa_kernel_dispatch_packet_t packet = dispatch_packet({});
+  handler_(&packet, 1, 0, handler_context_, application_writer);
+  ASSERT_EQ(application_packets_.size(), 1u);
+  EXPECT_EQ(drain_(), 0);
+  EXPECT_EQ(finish_(), 0);
+  const FailureOr<Capture> capture = decode_capture(read_capture());
+  ASSERT_TRUE(capture.succeeded());
+  ASSERT_EQ(capture.value().executions.size(), 1u);
+  EXPECT_EQ(capture.value().executions[0].completion, kCompletionVisible);
+  EXPECT_EQ(statistics_().forwarded, 0u);
+  EXPECT_EQ(load_signal(signal_), 1);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, LdsPendingDispatchesKeepIndependentReportsAndArguments) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  hsa_kernel_dispatch_packet_t packet = dispatch_packet({});
+  packet.header &= ~(1u << HSA_PACKET_HEADER_BARRIER);
+  handler_(&packet, 1, 0, handler_context_, application_writer);
+  ASSERT_EQ(application_reports_.size(), 1u);
+  const std::vector<uint8_t> first(application_reports_[0].begin(), application_reports_[0].end());
+  arguments_[0] = 23;
+  handler_(&packet, 1, 0, handler_context_, application_writer);
+  ASSERT_EQ(application_reports_.size(), 2u);
+  ASSERT_EQ(application_completions_.size(), 2u);
+  const std::vector<uint8_t> second(application_reports_[1].begin(), application_reports_[1].end());
+  EXPECT_NE(application_reports_[0].data(), application_reports_[1].data());
+  EXPECT_EQ(statistics_().submitted, 2u);
+  store_signal(application_completions_[1], 0);
+  const std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (statistics_().copied == 0 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::yield();
+  EXPECT_EQ(statistics_().copied, 1u);
+  EXPECT_EQ(statistics_().written, 0u);
+  store_signal(application_completions_[0], 0);
+  EXPECT_EQ(drain_(), 0);
+  EXPECT_EQ(finish_(), 0);
+  const FailureOr<Capture> capture = decode_capture(read_capture());
+  ASSERT_TRUE(capture.succeeded());
+  ASSERT_EQ(capture.value().executions.size(), 2u);
+  const CapturedExecution &saved_first = capture.value().executions[0];
+  const CapturedExecution &saved_second = capture.value().executions[1];
+  EXPECT_EQ(saved_first.serial, 1u);
+  EXPECT_EQ(saved_second.serial, 2u);
+  EXPECT_EQ(saved_first.arguments[0], 7u);
+  EXPECT_EQ(saved_second.arguments[0], 23u);
+  EXPECT_EQ(saved_first.report, first);
+  EXPECT_EQ(saved_second.report, second);
+  EXPECT_EQ(statistics_().forwarded, 0u);
+  EXPECT_EQ(statistics_().written, 2u);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, LdsPartialWorkgroupRejectsBeforeAllocationOrSubmission) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  const hsa_kernel_dispatch_packet_t packet = dispatch_packet({}, 65);
+  handler_(&packet, 1, 0, handler_context_, application_writer);
+  EXPECT_TRUE(application_packets_.empty());
+  EXPECT_EQ(allocation_calls_, 0u);
+  EXPECT_EQ(statistics_().submitted, 0u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_));
+}
+
+TEST_F(ConSanApplicationHsaPlugin, LdsReportAllocationFailureDoesNotSubmitOrPublishCapture) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  fail_allocation_ = 1;
+  const hsa_kernel_dispatch_packet_t packet = dispatch_packet({});
+  handler_(&packet, 1, 0, handler_context_, application_writer);
+  EXPECT_TRUE(application_packets_.empty());
+  EXPECT_EQ(statistics_().submitted, 0u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_));
+}
 
 TEST_F(ConSanApplicationHsaPlugin, NativeQueueBeforeImageLoadInstallsThePacketInterceptor) {
   hsa_amd_queue_create_desc_t desc = native_descriptor();
@@ -1534,7 +2406,8 @@ protected:
   }
 };
 
-TEST_P(ConSanApplicationSelectedLdsHsaPlugin, SelectedLdsCannotUseTheNativeApplicationProfile) {
+TEST_P(ConSanApplicationSelectedLdsHsaPlugin,
+       SelectedLdsCapturesWithApplicationCompletionEvidence) {
   ASSERT_EQ(facts_.scope, GetParam());
   ASSERT_EQ(image_facts_.entries.size(), 1u);
   ASSERT_TRUE(image_facts_.entries.front().selected.has_value());
@@ -1551,16 +2424,31 @@ TEST_P(ConSanApplicationSelectedLdsHsaPlugin, SelectedLdsCannotUseTheNativeAppli
   ASSERT_EQ(layout.value().wave_count, 4u);
   ASSERT_NE(handler_, nullptr);
   handler_(&packet, 1, 0, handler_context_, application_writer);
-  EXPECT_TRUE(application_packets_.empty());
+  ASSERT_EQ(application_packets_.size(), 1u);
+  ASSERT_EQ(application_reports_.size(), 1u);
+  const std::vector<uint8_t> report(application_reports_[0].begin(), application_reports_[0].end());
   EXPECT_EQ(published_packets_, 0u);
+  EXPECT_EQ(drain_(), 0);
+  EXPECT_EQ(finish_(), 0);
   const rj_consan_statistics statistics = statistics_();
-  EXPECT_EQ(statistics.submitted, 0u);
+  EXPECT_EQ(statistics.submitted, 1u);
   EXPECT_EQ(statistics.native_submitted, 0u);
   EXPECT_EQ(statistics.native_completed, 0u);
-  EXPECT_EQ(statistics.copied, 0u);
-  EXPECT_EQ(statistics.written, 0u);
-  EXPECT_NE(finish_(), 0);
-  EXPECT_FALSE(std::filesystem::exists(capture_));
+  EXPECT_EQ(statistics.copied, 1u);
+  EXPECT_EQ(statistics.written, 1u);
+  EXPECT_EQ(statistics.forwarded, 0u);
+  EXPECT_EQ(load_signal(signal_), 1);
+  const FailureOr<Capture> capture = decode_capture(read_capture());
+  ASSERT_TRUE(capture.succeeded());
+  EXPECT_EQ(capture.value().header.execution_conditions, kExecutionSystemFineGrain);
+  ASSERT_EQ(capture.value().executions.size(), 1u);
+  const CapturedExecution &execution = capture.value().executions[0];
+  EXPECT_EQ(execution.completion, kCompletionVisible);
+  EXPECT_EQ(execution.dimensions.grid, dimensions.grid);
+  EXPECT_EQ(execution.dimensions.workgroup, dimensions.workgroup);
+  EXPECT_EQ(execution.report, report);
+  ASSERT_TRUE(capture.value().header.image.entries.front().selected);
+  EXPECT_EQ(capture.value().header.image.entries.front().selected->scope, GetParam());
 }
 
 INSTANTIATE_TEST_SUITE_P(SelectedLdsScopes, ConSanApplicationSelectedLdsHsaPlugin,
@@ -2083,6 +2971,17 @@ TEST_F(ConSanHsaPluginDeathTest, FinishDuringFreezePreventsWorkerStartupAndUnloa
 
 TEST_F(ConSanHsaPluginDeathTest, DestroyDuringFreezeInvalidatesTheAdmittedModule) {
   expect_interrupted_freeze(false);
+}
+
+TEST_F(ConSanHsaPlugin, LegacyProfileStillRejectsCoarseOriginalArguments) {
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  pointer_global_flags_ = HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED;
+  submit();
+  EXPECT_EQ(published_packets_, 0u);
+  EXPECT_EQ(statistics_().submitted, 0u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_));
 }
 
 TEST_F(ConSanHsaPlugin, RuntimeConfigurationRequiresPathsAndIndependentProfile) {

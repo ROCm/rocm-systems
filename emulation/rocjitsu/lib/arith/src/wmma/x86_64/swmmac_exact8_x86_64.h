@@ -4,12 +4,12 @@
 // gfx12 sparse FP8 DOT8 computed across independent output columns.
 #pragma once
 
+#include "dot/x86_64/exact_dot8_x86_64.h"
 #include "wmma/sparse_layout.h"
-#include "wmma/x86_64/wmma_dot8_x86_64.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::sparse_exact8 {
 
-using namespace wmma_dot8;
+using namespace exact_dot8;
 
 constexpr int Slices = 16 / Columns;
 

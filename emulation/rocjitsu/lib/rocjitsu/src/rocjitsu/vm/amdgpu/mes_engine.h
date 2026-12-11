@@ -194,6 +194,7 @@ private:
     uint64_t read_pointer_address = 0;
     uint64_t write_pointer_address = 0;
     uint64_t initial_read_pointer = 0;
+    uint64_t mqd_address = 0;
     uint64_t page_table_base = 0;
     uint64_t process_context_address = 0;
     uint64_t ring_dwords = 0;
@@ -201,6 +202,7 @@ private:
     uint32_t process_id = 0;
     uint32_t queue_id = 0;
     uint32_t engine_id = 0;
+    uint32_t sdma_context_switch_status = 0;
     bool active = false;
     bool aql = false;
     AddressSpaceHandle address_space;
@@ -227,6 +229,17 @@ private:
     std::optional<Queue> queue_;
   };
 
+  struct SdmaQueueSave {
+    uint64_t mqd_address;
+    uint64_t cursor;
+    std::optional<uint32_t> context_switch_status;
+  };
+
+  struct SdmaQueueResume {
+    QueueHandle handle;
+    uint64_t producer;
+  };
+
   class PendingMesFrame {
   public:
     PendingMesFrame(Queue queue, GpuVmAccess access, uint64_t frame_read_pointer,
@@ -250,6 +263,8 @@ private:
     VmAccessOutcome terminal_outcome_ = VmAccessOutcome::Malformed;
     uintptr_t source_identity_ = 0;
     uint64_t source_generation_ = 0;
+    std::optional<SdmaQueueSave> sdma_save_;
+    std::optional<SdmaQueueResume> sdma_resume_;
   };
 
   [[nodiscard]] static Queue kernel_queue(const MesKernelQueue &queue);
@@ -262,9 +277,9 @@ private:
   [[nodiscard]] VmAccessOutcome execute_mes_semantic(std::span<const std::byte> frame,
                                                      uint32_t opcode,
                                                      const MesDoorbellContext &context,
-                                                     const GpuVmAccess &gart_access);
+                                                     PendingMesFrame &pending);
   [[nodiscard]] VmAccessOutcome publish_mes_frame(PendingMesFrame &pending);
-  [[nodiscard]] VmAccessOutcome remove_queue(uint64_t doorbell_offset);
+  [[nodiscard]] VmAccessOutcome remove_queue(uint64_t doorbell_offset, PendingMesFrame &pending);
   [[nodiscard]] VmAccessOutcome commit_queue(Queue queue, bool created_address_space);
   void release_unused_address_space(uint32_t process_id);
   void reap_orphaned_address_spaces();

@@ -27,6 +27,7 @@
 #include "signature-drift.h"
 
 ASSERT_HOOK_MATCHES_PROD(g_parseCollConfig, ncclParseCollConfig);
+ASSERT_HOOK_MATCHES_PROD(g_collConfigGetAlgMask, ncclCollConfigGetAlgMask);
 #undef ASSERT_HOOK_MATCHES_PROD
 
 // Mirrors src/config/collconfig.cc: a zero-size config means no user config.
@@ -56,12 +57,17 @@ int ncclCollConfigResolveCTAPolicy(int configVal, int commVal, bool envOverridde
   return configVal;
 }
 
-ncclResult_t ncclCollConfigGetAlgMask(const ncclCollConfig_t* config, ncclFunc_t, rcclTuningMask* outMask) {
+static ncclResult_t DefaultCollConfigGetAlgMask(const ncclCollConfig_t* config, ncclFunc_t, rcclTuningMask* outMask) {
   if (ncclCollConfigHasAlgSelection(config)) {
     FailLoud("collconfig_fakes", "ncclCollConfigGetAlgMask: config->algSelection needs the real parser");
   }
   *outMask = rcclTuningMask();  // no selection -> automatic
   return ncclSuccess;
+}
+std::function<ncclResult_t(const ncclCollConfig_t*, ncclFunc_t, rcclTuningMask*)> g_collConfigGetAlgMask =
+    DefaultCollConfigGetAlgMask;
+ncclResult_t ncclCollConfigGetAlgMask(const ncclCollConfig_t* config, ncclFunc_t func, rcclTuningMask* outMask) {
+  return g_collConfigGetAlgMask(config, func, outMask);
 }
 
 static ncclResult_t DefaultParseCollConfig(const ncclCollConfig_t*, ncclCollConfig_t*) {
@@ -72,4 +78,7 @@ ncclResult_t ncclParseCollConfig(const ncclCollConfig_t* config, ncclCollConfig_
   return g_parseCollConfig(config, internal);
 }
 
-void ResetCollConfigFakes() { g_parseCollConfig = DefaultParseCollConfig; }
+void ResetCollConfigFakes() {
+  g_parseCollConfig = DefaultParseCollConfig;
+  g_collConfigGetAlgMask = DefaultCollConfigGetAlgMask;
+}
