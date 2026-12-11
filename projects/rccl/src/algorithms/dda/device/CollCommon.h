@@ -174,14 +174,29 @@ static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* 
       sum = reinterpret_cast<const uint4*>(&acc[srcIdx])[0];
     }
 
-    uint4 srcVals[2];
-    *reinterpret_cast<uint4*>(&srcVals[0]) = reinterpret_cast<const uint4*>(&ipcbuffs[0][srcIdx])[0];
+    if constexpr (NRANKS_CT > 0) {
+      // Load every peer before the first add so all NRANKS_CT loads are in flight together; with a
+      // rolling buffer, how many overlap is left to register allocation.
+      uint4 srcVals[NRANKS_CT];
+#pragma unroll
+      for (int r = 0; r < NRANKS_CT; ++r) {
+        srcVals[r] = reinterpret_cast<const uint4*>(&ipcbuffs[r][srcIdx])[0];
+      }
+#pragma unroll
+      for (int r = 0; r < NRANKS_CT; ++r) {
+        sum = vecElementAdd<T>(sum, srcVals[r]);
+      }
+    } else {
+      uint4 srcVals[2];
+      *reinterpret_cast<uint4*>(&srcVals[0]) = reinterpret_cast<const uint4*>(&ipcbuffs[0][srcIdx])[0];
 #pragma unroll kUnroll
-    for (int r = 0; r < nRanks - 1; ++r) {
-      *reinterpret_cast<uint4*>(&srcVals[(r + 1) & 1]) = reinterpret_cast<const uint4*>(&ipcbuffs[r + 1][srcIdx])[0];
-      sum = vecElementAdd<T>(sum, srcVals[r & 1]);
+      for (int r = 0; r < nRanks - 1; ++r) {
+        *reinterpret_cast<uint4*>(&srcVals[(r + 1) & 1]) =
+          reinterpret_cast<const uint4*>(&ipcbuffs[r + 1][srcIdx])[0];
+        sum = vecElementAdd<T>(sum, srcVals[r & 1]);
+      }
+      sum = vecElementAdd<T>(sum, srcVals[(nRanks - 1) & 1]);
     }
-    sum = vecElementAdd<T>(sum, srcVals[(nRanks - 1) & 1]);
 
     *reinterpret_cast<uint4*>(&destbuff[destIdx]) = *reinterpret_cast<const uint4*>(&sum);
   }
