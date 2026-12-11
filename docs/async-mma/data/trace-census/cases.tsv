@@ -1,0 +1,30 @@
+# group	case-id	targets	command
+# Shapes are reduced from the rj-insn-study defaults so that one cell is tens of
+# seconds rather than minutes: the census is shape-independent (it characterises
+# block structure, not visit counts) and the timing probe measures a per-
+# instruction ratio, so neither needs the study's full sizes.
+#
+# The four-target rows are HIP binaries built here from the study's own sources.
+# gfx1100 GEMM goes through /opt/rocm's rocBLAS because the pip ROCm SDK ships
+# no gfx1100 Tensile library; the other three use the SDK build. Triton and
+# torch rows are SDK-only: that wheel has no gfx1100 device code.
+hip	sgemm-1024	gfx1201,gfx950,gfx1250	bin/blas_case --op sgemm --n 1024
+hip	sgemm-1024	gfx1100	bin/blas_case_rocm --op sgemm --n 1024
+hip	hgemm-1024	gfx1201,gfx950,gfx1250	bin/blas_case --op hgemm --n 1024
+hip	hgemm-1024	gfx1100	bin/blas_case_rocm --op hgemm --n 1024
+hip	reduce-16m	gfx1100,gfx1201,gfx950,gfx1250	bin/prim_case --op reduce --n 16777216
+hip	radix-sort-4m	gfx1100,gfx1201,gfx950,gfx1250	bin/prim_case --op radix_sort_keys --n 4194304
+hip	scan-16m	gfx1100,gfx1201,gfx950,gfx1250	bin/prim_case --op scan --n 16777216
+hip	histogram-16m	gfx1100,gfx1201,gfx950,gfx1250	bin/prim_case --op histogram --n 16777216
+hip	rle-8m	gfx1100,gfx1201,gfx950,gfx1250	bin/prim_case --op run_length_encode --n 8388608
+triton	triton-softmax-8192	gfx1201,gfx950,gfx1250	venv/bin/python repo/workloads/corpus/run_case.py --workload triton_softmax --params {"dtype":"fp32","rows":8192,"columns":2048}
+triton	triton-layernorm-8192	gfx1201,gfx950,gfx1250	venv/bin/python repo/workloads/corpus/run_case.py --workload triton_layernorm --params {"dtype":"fp32","rows":8192,"columns":2048,"epsilon":1e-5}
+triton	simple-gemm-fp16-1024	gfx1201,gfx950,gfx1250	venv/bin/python repo/workloads/corpus/run_case.py --workload gemm --params {"dtype":"fp16","m":1024,"n":1024,"k":1024}
+triton	tutorial-matmul-1024	gfx1201,gfx950,gfx1250	venv/bin/python -m common.pyrun triton_extra.cases matmul m=1024 n=1024 k=1024
+triton	gpt-oss-attn-512	gfx1201,gfx950,gfx1250	venv/bin/python repo/workloads/corpus/run_case.py --workload gpt_oss_attention --params {"dtype":"bf16","batch":1,"query_heads":64,"key_value_heads":8,"sequence":512,"window":0,"head_dimension":64}
+triton	flash-attn-prefill-512	gfx1201,gfx950,gfx1250	venv/bin/python -m common.pyrun aiter_ops.cases flash_attn_prefill seq=512
+triton	triton-sort-2048	gfx1201,gfx950,gfx1250	venv/bin/python -m common.pyrun triton_extra.cases sort rows=2048
+triton	flaggems-sort-128	gfx1201,gfx950,gfx1250	venv/bin/python -m common.pyrun flaggems.cases sort rows=128
+triton	cumsum-8192	gfx1201,gfx950,gfx1250	venv/bin/python -m common.pyrun triton_extra.cases cumsum rows=8192
+lib	mm-hipblaslt-bf16-1024	gfx1201,gfx950,gfx1250	venv/bin/python -m common.pyrun rocm_libs.cases mm_bf16 m=1024 n=1024 k=1024
+lib	conv2d-miopen-bf16	gfx1201,gfx950,gfx1250	venv/bin/python -m common.pyrun rocm_libs.cases conv2d_bf16_nhwc batch=1

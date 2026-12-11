@@ -1,4 +1,17 @@
 > **Async-MMA plan stack.** This branch (`users/shared/async-mma-plan-stack`) carries only the async-MMA work. Design note (also published at https://gist.github.com/yashjha123/b195fdbe6174c4be01b473171bbfab34):
+>
+> **More detail** lives on branch `users/shared/async-mma-plan-stack` under `docs/async-mma/`:
+>
+> ```
+> docs/async-mma/
+> ├── helpers.md     helper pool design: states, handoff, claims, CCD placement, core budget
+> ├── census.md      the studies behind the design: dispatch tax, MMA consumers, block ends, offload ceilings
+> ├── evidence.md    numbers we trust, why some are weaker, next steps, knobs, data
+> ├── tried.md       everything built or measured, with status
+> └── data/          tables, analysis scripts, harness kernels
+> ```
+>
+> Earlier figures and measurements come from `users/yashjha123/rdna4-stacked-async-mma` and `users/yashjha123/async-mma-scratch-rename`. Those branches also carry the LDS and vector-memory fast-path work, which is not part of this stack.
 
 ## MMA offload, decided once per block
 
