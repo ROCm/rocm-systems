@@ -961,6 +961,30 @@ TEST(parser_configuration, help_topic_names_one_option_by_any_of_its_spellings)
                                                                   "\n");
 }
 
+TEST(parser_configuration, details_print_after_the_choices_in_help_only)
+{
+    schema value{};
+    auto   format      = named("output_format", param_type::enumeration);
+    format.category    = "output";
+    format.arg         = "--output-format";
+    format.choices     = { "pftrace", "proto" };
+    format.details     = { "First detail", "Second detail" };
+    format.env         = "ROCPROFSYS_OUTPUT_FORMAT";
+    format.description = "Output format";
+    add_param(value, std::move(format));
+    EXPECT_EQ(format_help(value), "output\n"
+                                  "  --output-format <value>\n"
+                                  "      Output format\n"
+                                  "      choices: pftrace proto\n"
+                                  "      First detail\n"
+                                  "      Second detail\n"
+                                  "      env: ROCPROFSYS_OUTPUT_FORMAT\n"
+                                  "\n");
+    EXPECT_EQ(format_summary(value), "output\n"
+                                     "  --output-format  Output format\n"
+                                     "\n");
+}
+
 TEST(parser_configuration, help_leaves_out_a_category_with_no_row_shown)
 {
     configuration_parser parser;

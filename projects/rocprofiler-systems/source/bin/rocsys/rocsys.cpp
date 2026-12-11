@@ -12,6 +12,7 @@
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "core/sdk/tracing-config-deps.hpp"
 #include "core/sdk/tracing-config.hpp"
+#include "parser/schema.hpp"
 
 #include <timemory/utility/argparse.hpp>
 
@@ -110,15 +111,19 @@ dispatch_exec(int argc, char** argv, const rocprofsys::cli::dispatch_result& par
 }
 
 /// The ROCPROFSYS_ROCM_DOMAINS values the installed rocprofiler-sdk takes, the list the
-/// tool checks the variable against.
-[[nodiscard]] std::vector<std::string>
-supported_rocm_domains()
+/// tool checks the variable against, and the ones it traces by default.
+[[nodiscard]] rocprofsys::rocsys::rocm_domains
+installed_rocm_domains()
 {
     using tracing_config_t = rocprofsys::rocprofiler_sdk::tracing_config<
         rocprofsys::backends::rocprofiler_sdk::backend<
             rocprofsys::rocprofiler_sdk::wrapper>,
         rocprofsys::rocprofiler_sdk::default_externals>;
-    return tracing_config_t::get_domain_choices();
+    return { .supported = tracing_config_t::get_domain_choices(),
+             .defaults =
+                 rocprofsys::parser::split_list(tracing_config_t::get_domain_defaults(),
+                                                rocprofsys::parser::k_list_separator)
+                     .value_or(std::vector<std::string>{}) };
 }
 
 /// Start the tool of @p parsed with @p argv.
@@ -143,7 +148,7 @@ run_subcommand(int argc, char** argv, const rocprofsys::cli::dispatch_result& pa
     }
     const int  first   = parsed.strip_subcommand ? 2 : 1;
     const auto options = rocprofsys::rocsys::parse_options(
-        std::vector<std::string>(argv + first, argv + argc), supported_rocm_domains());
+        std::vector<std::string>(argv + first, argv + argc), installed_rocm_domains());
     if(!options.errors.empty())
     {
         for(const auto& message : options.errors)
@@ -194,15 +199,16 @@ print_rocsys_help(std::string_view program, std::string_view topic)
 {
     if(topic.empty())
     {
-        rocprofsys::cli::print_help(std::cout, program,
-                                    rocprofsys::rocsys::options_summary());
+        rocprofsys::cli::print_help(
+            std::cout, program,
+            rocprofsys::rocsys::options_summary(installed_rocm_domains()));
         return EXIT_SUCCESS;
     }
     const auto error = "error: unknown help topic '" + std::string{ topic } +
                        "'\nhint: run '" + std::string{ program } +
                        " --help' for the categories.";
     return print_help_text(
-        rocprofsys::rocsys::options_help(topic, supported_rocm_domains()), error);
+        rocprofsys::rocsys::options_help(topic, installed_rocm_domains()), error);
 }
 
 /// One rocsys option in full, as "rocsys traces --help" asks for "--traces".
@@ -211,7 +217,7 @@ print_option_help(const rocprofsys::cli::dispatch_result& parsed)
 {
     return print_help_text(
         rocprofsys::rocsys::options_help("--" + std::string{ parsed.topic },
-                                         supported_rocm_domains()),
+                                         installed_rocm_domains()),
         parsed.error_message);
 }
 }  // namespace
@@ -227,8 +233,9 @@ main(int argc, char** argv)
         case rocprofsys::cli::dispatch_kind::show_help:
             return print_rocsys_help(program, parsed.topic);
         case rocprofsys::cli::dispatch_kind::show_subcommand_help:
-            rocprofsys::cli::print_subcommand_help(std::cout, program, *parsed.spec,
-                                                   rocprofsys::rocsys::options_summary());
+            rocprofsys::cli::print_subcommand_help(
+                std::cout, program, *parsed.spec,
+                rocprofsys::rocsys::options_summary(installed_rocm_domains()));
             return EXIT_SUCCESS;
         case rocprofsys::cli::dispatch_kind::show_option_help:
             return print_option_help(parsed);

@@ -39,6 +39,8 @@ struct schema_param
     std::string id;
     /// One line of help text.
     std::string description;
+    /// More lines of help text, which only the full help prints, after the choices.
+    std::vector<std::string> details;
     /// Help heading, and the configuration-file section that holds the parameter.
     std::string category;
     /// basic rows are shown in help by default; advanced rows only when asked for.
