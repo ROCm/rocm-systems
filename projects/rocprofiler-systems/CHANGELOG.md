@@ -29,6 +29,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   Kokkos events are attributed to CPU agent 0 so they resolve correctly.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
+- Fixed Perfetto traces from different nodes not lining up when they are loaded together.
+  Perfetto now shows each node as a separate machine and aligns the traces by wall-clock
+  time, as accurately as the clocks of the nodes are synchronized.
+- Fixed the process start time being 0 in the rocpd output.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 

@@ -39,7 +39,25 @@ struct engine_config
     backend_t                backend            = backend_t::inprocess;
     std::vector<std::string> disabled_categories;
     bool                     suppress_sdk_log_output = false;
+    /// TracePacket.machine_id written on every packet. Perfetto keeps traces with
+    /// different machine IDs on separate machines when it merges them.
+    std::uint32_t machine_id = 0;
 };
+
+/// Machine ID used when the low 32 bits of the node ID are 0: Perfetto reads machine ID 0
+/// as "no machine ID".
+inline constexpr std::uint32_t k_fallback_machine_id = 1;
+
+/// @brief Returns the Perfetto machine ID for a node: the low 32 bits of @p node_id, or
+/// k_fallback_machine_id when they are 0. Logs a warning when it uses the fallback.
+/// @param node_id the 64-bit ID of the node
+[[nodiscard]] std::uint32_t
+perfetto_machine_id(std::uint64_t node_id);
+
+/// @brief Returns the protobuf bytes of the field TracePacket.machine_id = @p machine_id.
+/// The engine appends these bytes to every packet that it collects.
+[[nodiscard]] std::vector<char>
+encode_machine_id_field(std::uint32_t machine_id);
 
 engine_config
 build_engine_config_from_settings();
@@ -74,10 +92,11 @@ public:
     [[nodiscard]] bool is_running() const noexcept;
 
     void preregister_pids(const std::vector<int>& source_pids);
-    void collect_packet_bytes(int pid, const void* data, std::size_t size) noexcept;
+    void append_packet_with_machine_id(int pid, const void* data,
+                                       std::size_t size) noexcept;
 
 private:
-    // Initial per-pid capacity hint, not a cap -- collect_packet_bytes grows the
+    // Initial per-pid capacity hint, not a cap -- append_packet_with_machine_id grows the
     // vector past this via normal amortized reallocation. Kept small because
     // preregister_pids reserves this for every cached pid up front; a large value
     // multiplies with pid count on high-rank-count MPI workloads.
@@ -89,6 +108,7 @@ private:
                                      std::size_t size) noexcept;
 
     engine_config                       m_cfg{};
+    std::vector<char>                   m_machine_id_field;
     Backend                             m_backend{};
     bool                                m_running{ false };
     std::weak_ptr<trace_sink_interface> m_active_sink;

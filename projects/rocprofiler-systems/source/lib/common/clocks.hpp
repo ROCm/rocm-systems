@@ -8,9 +8,9 @@
 #include <ctime>
 #include <time.h>
 
-namespace rocprofsys::inline common::clocks::detail
+namespace rocprofsys::inline common::clocks
 {
-/// Reads a POSIX clock; zero if the clock fails. Async-signal-safe
+/// Reads a POSIX clock; zero if the clock fails. Async-signal-safe.
 [[nodiscard]] inline std::chrono::nanoseconds
 read(clockid_t clock_id) noexcept
 {
@@ -22,7 +22,7 @@ read(clockid_t clock_id) noexcept
     return std::chrono::seconds{ specs.tv_sec } +
            std::chrono::nanoseconds{ specs.tv_nsec };
 }
-}  // namespace rocprofsys::inline common::clocks::detail
+}  // namespace rocprofsys::inline common::clocks
 
 namespace rocprofsys::inline common::clocks::timeline
 {
@@ -34,7 +34,7 @@ inline constexpr clockid_t k_timeline_clock_id = CLOCK_BOOTTIME;
 [[nodiscard]] inline std::chrono::nanoseconds
 now() noexcept
 {
-    return detail::read(k_timeline_clock_id);
+    return clocks::read(k_timeline_clock_id);
 }
 
 [[nodiscard]] inline std::uint64_t
@@ -51,6 +51,6 @@ namespace rocprofsys::inline common::clocks::thread_cpu
 [[nodiscard]] inline std::chrono::nanoseconds
 now() noexcept
 {
-    return detail::read(CLOCK_THREAD_CPUTIME_ID);
+    return clocks::read(CLOCK_THREAD_CPUTIME_ID);
 }
 }  // namespace rocprofsys::inline common::clocks::thread_cpu

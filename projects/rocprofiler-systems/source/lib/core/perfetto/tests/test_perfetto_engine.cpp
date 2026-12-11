@@ -11,6 +11,7 @@
 #include "recording_sink.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -24,6 +25,8 @@
 
 namespace
 {
+constexpr std::uint32_t k_test_machine_id = 0x1234'5678;
+
 rocprofsys::core::engine_config
 make_test_config()
 {
@@ -33,9 +36,52 @@ make_test_config()
     cfg.flush_period_ms    = 0;
     cfg.fill_policy        = rocprofsys::core::engine_config::fill_policy_t::discard;
     cfg.backend            = rocprofsys::core::engine_config::backend_t::inprocess;
+    cfg.machine_id         = k_test_machine_id;
     return cfg;
 }
 }  // namespace
+
+// ----------------------------------------------------------------------------
+// perfetto_machine_id
+// ----------------------------------------------------------------------------
+
+TEST(perfetto_machine_id, uses_the_low_32_bits_of_the_node_id)
+{
+    constexpr std::uint32_t k_low_bits  = 0x2345'6789;
+    constexpr std::uint64_t k_high_bits = 0xABCD'EF01'0000'0000;
+
+    const auto machine_id =
+        rocprofsys::core::perfetto_machine_id(k_high_bits | k_low_bits);
+
+    EXPECT_EQ(machine_id, k_low_bits);
+}
+
+TEST(perfetto_machine_id, replaces_zero_low_bits_with_a_fallback)
+{
+    constexpr std::uint64_t k_node_id = 0xABCD'EF01'0000'0000;
+
+    const auto machine_id = rocprofsys::core::perfetto_machine_id(k_node_id);
+
+    EXPECT_EQ(machine_id, rocprofsys::core::k_fallback_machine_id);
+}
+
+// ----------------------------------------------------------------------------
+// encode_machine_id_field
+// ----------------------------------------------------------------------------
+
+TEST(encode_machine_id_field, writes_tag_and_value_as_varints)
+{
+    // 0x1111: its varint takes two bytes, like the tag of field 98.
+    constexpr std::uint32_t k_machine_id = 0x1111;
+    // Tag of field 98 with wire type varint (0x90 0x06), then 0x1111 (0x91 0x22).
+    constexpr std::array<unsigned char, 4> k_expected_bytes{ 0x90, 0x06, 0x91, 0x22 };
+
+    const auto field = rocprofsys::core::encode_machine_id_field(k_machine_id);
+
+    EXPECT_EQ(
+        std::vector<unsigned char>(field.begin(), field.end()),
+        std::vector<unsigned char>(k_expected_bytes.begin(), k_expected_bytes.end()));
+}
 
 // ----------------------------------------------------------------------------
 // basic_cached_perfetto_engine policy backend seam
@@ -134,7 +180,7 @@ TEST_F(perfetto_engine_backend_policy_test,
     engine.start(sink);
     engine.preregister_pids({ 42 });
     const std::vector<char> payload{ 'm', 'o', 'c', 'k' };
-    engine.collect_packet_bytes(42, payload.data(), payload.size());
+    engine.append_packet_with_machine_id(42, payload.data(), payload.size());
 
     engine.stop();
 
@@ -251,7 +297,7 @@ TEST(perfetto_engine, emitting_pid_is_thread_local)
 // ----------------------------------------------------------------------------
 
 // Helper: simulate the cached-mode interceptor pushing bytes for a pid.
-// Stand-in for `cached_interceptor::OnTracePacket -> collect_packet_bytes`,
+// Stand-in for `cached_interceptor::OnTracePacket -> append_packet_with_machine_id`,
 // avoiding the heavy perfetto.hpp / TRACE_EVENT include chain in test
 // scope. SDK-driven emission is covered end-to-end by the pytest integration
 // suite in tests/pytest/.
@@ -261,7 +307,7 @@ void
 simulate_interceptor_emit(rocprofsys::core::cached_perfetto_engine& engine, int pid,
                           const std::vector<char>& bytes)
 {
-    engine.collect_packet_bytes(pid, bytes.data(), bytes.size());
+    engine.append_packet_with_machine_id(pid, bytes.data(), bytes.size());
 }
 }  // namespace
 
@@ -292,12 +338,18 @@ namespace
 std::vector<char>
 frame_packet(const std::vector<char>& payload)
 {
+    // The engine appends the configured machine ID to every packet.
+    auto       packet = payload;
+    const auto machine_id_field =
+        rocprofsys::core::encode_machine_id_field(k_test_machine_id);
+    packet.insert(packet.end(), machine_id_field.begin(), machine_id_field.end());
+
     std::vector<char> out;
-    out.reserve(payload.size() + rocprofsys::core::TRACE_PACKETS_TAG_BYTES +
+    out.reserve(packet.size() + rocprofsys::core::TRACE_PACKETS_TAG_BYTES +
                 rocprofsys::core::VARINT_MAX_BYTES);
     out.push_back(static_cast<char>(rocprofsys::core::TRACE_PACKETS_TAG));
-    rocprofsys::core::append_varint(out, static_cast<std::uint64_t>(payload.size()));
-    out.insert(out.end(), payload.begin(), payload.end());
+    rocprofsys::core::append_varint(out, static_cast<std::uint64_t>(packet.size()));
+    out.insert(out.end(), packet.begin(), packet.end());
     return out;
 }
 }  // namespace
@@ -567,10 +619,10 @@ TEST(perfetto_engine_cached, stop_rethrows_first_drain_exception_after_finalize)
         << target->first_thrown_pid() << "), got: " << caught_message;
 }
 
-TEST(perfetto_engine_cached, concurrent_collect_packet_bytes_no_loss_or_bleed)
+TEST(perfetto_engine_cached, concurrent_append_packet_with_machine_id_no_loss_or_bleed)
 {
     // The lock-free hot path: after preregister_pids freezes the per-pid
-    // map, parser threads call collect_packet_bytes against their own pid
+    // map, parser threads call append_packet_with_machine_id against their own pid
     // with no synchronization. The contract is single-writer-per-pid
     // across all threads. This stress run launches one parser thread per
     // pid; each pushes a sequence of distinct payloads only into its own
@@ -622,7 +674,7 @@ TEST(perfetto_engine_cached, concurrent_collect_packet_bytes_no_loss_or_bleed)
             for(int i = 0; i < packets_per_pid; ++i)
             {
                 const auto payload = make_payload(pid, i);
-                engine.collect_packet_bytes(pid, payload.data(), payload.size());
+                engine.append_packet_with_machine_id(pid, payload.data(), payload.size());
             }
         });
     }
