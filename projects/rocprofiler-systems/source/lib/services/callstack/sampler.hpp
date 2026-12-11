@@ -300,7 +300,7 @@ public:
     }
 
     /**
-     * @brief Whether the worker thread terminated on an unexpected exception.
+     * @brief Whether the worker thread stopped on an exception.
      *
      * Once true, no more samples are drained until stop().
      *

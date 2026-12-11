@@ -14,6 +14,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -273,6 +274,11 @@ sampler::worker_loop() noexcept
 {
     m_worker_tid.store(static_cast<pid_t>(::syscall(SYS_gettid)),
                        std::memory_order_release);
+    const auto on_exception = [this](const std::exception& error) noexcept {
+        m_worker_failed.store(true, std::memory_order_release);
+        LOG_ERROR("{}: worker thread terminated by an exception: {}",
+                  k_cpu_snap_display_name, error.what());
+    };
     try
     {
         // Level-triggered wait is owned by the backend. Timeout bounds
@@ -293,12 +299,15 @@ sampler::worker_loop() noexcept
             }
         }
     }
-    // Worker must not propagate to std::terminate.
-    catch(const std::exception& e)
+    // A runtime failure, such as a sink error, ends this process's stream and keeps the
+    // process running. Anything else is a bug: it leaves this noexcept function and calls
+    // std::terminate.
+    catch(const std::runtime_error& e)
     {
-        m_worker_failed.store(true, std::memory_order_release);
-        LOG_ERROR("{}: worker thread terminated by an exception: {}",
-                  k_cpu_snap_display_name, e.what());
+        on_exception(e);
+    } catch(const std::bad_alloc& e)
+    {
+        on_exception(e);
     }
 }
 
