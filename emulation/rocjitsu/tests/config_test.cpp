@@ -22,6 +22,7 @@
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/pci_device_config.h"
 #include "rocjitsu/config/system_graph.h"
+#include "rocjitsu/config/topology_compute_unit.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
@@ -38,8 +39,12 @@
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/spi.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
+#include "rocjitsu/vm/amdgpu/workgroup_processor.h"
+#include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
@@ -61,6 +66,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -2267,30 +2273,46 @@ TEST(ConfigLoaderTest, LaterShaderEngineMismatchInvalidatesAllShaderArrayWidths)
 }
 
 TEST(ConfigLoaderTest, ShaderEngineRootAssignsDistinctCuLocations) {
-  config::LoadedConfig loaded;
-  ASSERT_TRUE(test::load_valid_config_from_string(R"({
-    "config_version": 1,
-    "num_threads": 1,
-    "vm": {"arch": "cdna3", "gpu": {"device": {
-      "gfx_target_version": 90402, "num_sdma_engines": 0,
-      "num_cu_per_sh": 2, "num_shader_arrays_per_engine": 1
-    }}},
-    "topology": {"root": {"name": "se", "type": "shader_engine", "children": [
-      {"name": "vram", "type": "gpu_memory"},
-      {"name": "cp", "type": "command_processor"},
-      {"name": "cu[0:2]", "type": "compute_unit"}
-    ]}, "links": []}
-  })",
-                                                  loaded));
-  auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(loaded.build_result.root->find_child("cp"));
-  ASSERT_NE(cp, nullptr);
-  ASSERT_EQ(cp->compute_units().size(), 2u);
-  for (uint32_t i = 0; i < 2; ++i) {
-    auto *cu = cp->compute_units()[i];
-    EXPECT_EQ(cu->shader_engine_id(), 0u);
-    EXPECT_EQ(cu->shader_array_cu_id(), i);
-    EXPECT_EQ(cu->scratch_scoreboard_base(), i * cu->scratch_slots_per_cu());
+  // Two compute units of a root shader engine, directly or in a WGP, register
+  // with it, get distinct locations and support the same dispatch width.
+  std::vector<std::vector<uint32_t>> dispatch;
+  for (const char *cus : {R"({"name": "cu[0:2]", "type": "compute_unit"})",
+                          R"({"name": "wgp0", "type": "wgp", "children": [
+                                {"name": "cu[0:2]", "type": "compute_unit"}]})"}) {
+    SCOPED_TRACE(cus);
+    std::string json = R"({
+      "config_version": 1,
+      "num_threads": 1, "cpu_dispatch_threads": 8,
+      "vm": {"arch": "cdna3", "gpu": {"device": {
+        "gfx_target_version": 90402, "num_sdma_engines": 0,
+        "num_cu_per_sh": 2, "num_shader_arrays_per_engine": 1
+      }}},
+      "topology": {"root": {"name": "se", "type": "shader_engine", "children": [
+        {"name": "vram", "type": "gpu_memory"},
+        {"name": "cp", "type": "command_processor"},
+        COMPUTE_UNITS
+      ]}, "links": []}
+    })";
+    ASSERT_TRUE(replace_exactly_once(json, "COMPUTE_UNITS", cus));
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+    auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(loaded.build_result.root->find_child("cp"));
+    ASSERT_NE(cp, nullptr);
+    ASSERT_EQ(cp->compute_units().size(), 2u);
+    auto *se = dynamic_cast<amdgpu::ShaderEngine *>(loaded.build_result.root.get());
+    ASSERT_NE(se, nullptr);
+    EXPECT_EQ(se->compute_units(), cp->compute_units());
+    for (uint32_t i = 0; i < 2; ++i) {
+      auto *cu = cp->compute_units()[i];
+      EXPECT_EQ(cu->shader_engine_id(), 0u);
+      EXPECT_EQ(cu->shader_array_cu_id(), i);
+      EXPECT_EQ(cu->scratch_scoreboard_base(), i * cu->scratch_slots_per_cu());
+    }
+    dispatch.push_back(loaded.execution_threads.dispatch);
   }
+  ASSERT_EQ(dispatch.size(), 2u);
+  EXPECT_EQ(dispatch[0], std::vector<uint32_t>{2});
+  EXPECT_EQ(dispatch[1], dispatch[0]);
 }
 
 TEST(ConfigLoaderTest, DirectCuShaderArrayGeometryRequiresMatchingCount) {
@@ -9829,4 +9851,365 @@ TEST(ConfigTestUtilTest, FailurePreservesLoadedOutputAndDiagnostic) {
   EXPECT_EQ(loaded.engine_config.num_threads, engine_threads);
   EXPECT_EQ(loaded.target, target);
 }
+
+/// Compute unit settings for the WGP tests.
+constexpr std::string_view kWgpCuSettings =
+    R"("config":[{"key":"num_wf_slots","value":"4"},{"key":"sgprs_per_wf","value":"104"},
+                 {"key":"vgprs_per_wf","value":"256"},{"key":"lds_size_kb","value":"64"}])";
+
+/// An RDNA4 XCD whose second shader engine holds @p se1_children; the first
+/// holds one compute unit.
+std::string wgp_topology(std::string_view se1_children) {
+  return std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
+    "topology":{"root":{"name":"soc","type":"soc","children":[
+      {"name":"vram","type":"gpu_memory"},
+      {"name":"xcd0","type":"xcd","children":[
+        {"name":"l2","type":"l2_cache"},
+        {"name":"cp","type":"command_processor"},
+        {"name":"se0","type":"shader_engine","children":[
+          {"name":"cu0","type":"compute_unit",)") +
+         std::string(kWgpCuSettings) + R"(}]},
+        {"name":"se1","type":"shader_engine","children":[)" +
+         std::string(se1_children) + "]}]}]}}}";
+}
+
+/// A compute unit, or a range of them, named @p name with the WGP tests' settings.
+std::string wgp_test_cu(std::string_view name) {
+  return std::string(R"({"name":")") + std::string(name) + R"(","type":"compute_unit",)" +
+         std::string(kWgpCuSettings) + "}";
+}
+
+/// A WGP named @p name holding compute units @p cus.
+std::string wgp(std::string_view name, std::string_view cus) {
+  return std::string(R"({"name":")") + std::string(name) + R"(","type":"wgp","children":[)" +
+         wgp_test_cu(cus) + "]}";
+}
+
+/// Validate @p json the way the launcher does before starting an application.
+util::Result validate_json(const std::string &json, util::StringDiagnostic &diagnostic) {
+  test::ScopedTempFile file;
+  EXPECT_TRUE(write_temp_config(file, json));
+  return config::validate_config(file.path(), kEmbeddedSchema, diagnostic.emitter());
+}
+
+TEST(ConfigLoaderTest, WgpComputeUnitsBelongToTheirShaderEngine) {
+  const std::string json = wgp_topology(wgp_test_cu("cu1") + "," + wgp("wgp0", "cu[2:4]"));
+  util::StringDiagnostic validated;
+  EXPECT_TRUE(validate_json(json, validated).succeeded()) << validated.message();
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+  amdgpu::Xcd *xcd = loaded.soc()->xcd(0);
+  amdgpu::ShaderEngine *se1 = xcd->shader_engine(1);
+  // The WGP's compute units are the shader engine's own, after its direct one.
+  ASSERT_EQ(se1->num_compute_units(), 3u);
+  EXPECT_EQ(se1->compute_unit(0)->name(), "cu1");
+  EXPECT_EQ(se1->compute_unit(1)->full_path(), "soc.xcd0.se1.wgp0.cu2");
+  EXPECT_EQ(se1->compute_unit(2)->full_path(), "soc.xcd0.se1.wgp0.cu3");
+  EXPECT_NE(dynamic_cast<amdgpu::WorkgroupProcessor *>(se1->compute_unit(1)->parent()), nullptr);
+  // The command processor numbers them in the same order, after se0's.
+  const std::vector<amdgpu::ComputeUnitCore *> &cp_cus = xcd->command_processor()->compute_units();
+  ASSERT_EQ(cp_cus.size(), 4u);
+  for (uint32_t index = 0; index < 3; ++index) {
+    EXPECT_EQ(cp_cus[index + 1], se1->compute_unit(index));
+    EXPECT_EQ(se1->compute_unit(index)->l2(), xcd->l2_cache());
+    // Located in se1, not renumbered as a shader engine of their own.
+    EXPECT_EQ(se1->compute_unit(index)->shader_engine_id(), 1u) << se1->compute_unit(index)->name();
+  }
+}
+
+TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardTheAdvertisedCwsrCapacity) {
+  // An XCD advertising two CUs accepts two single-CU WGPs but not three, the
+  // same way in validation and loading.
+  for (const uint32_t num_wgps : {2u, 3u}) {
+    SCOPED_TRACE(num_wgps);
+    std::string wgps;
+    for (uint32_t index = 0; index < num_wgps; ++index) {
+      wgps += (index ? "," : "") + wgp("wgp" + std::to_string(index), "cu" + std::to_string(index));
+    }
+    const std::string json =
+        R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna5","gpu":{"device":{
+        "gfx_target_version":120500,"num_sdma_engines":0,"simd_count":8,"simd_per_cu":4,
+        "num_shader_engines":1,"num_shader_arrays_per_engine":1,"num_cu_per_sh":2}}},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd0","type":"xcd","children":[
+          {"name":"l2","type":"l2_cache"},
+          {"name":"cp","type":"command_processor"},
+          {"name":"se0","type":"shader_engine","children":[)" +
+        wgps + "]}]}]}}}";
+    util::StringDiagnostic validated;
+    const bool valid = validate_json(json, validated).succeeded();
+    util::StringDiagnostic loaded;
+    const bool loads =
+        config::load_config_from_string(json, kEmbeddedSchema, loaded.emitter()).succeeded();
+    EXPECT_EQ(valid, num_wgps == 2) << validated.message();
+    EXPECT_EQ(loads, num_wgps == 2) << loaded.message();
+    if (num_wgps == 3) {
+      EXPECT_EQ(validated.message(), "CWSR CU count exceeds advertised device CU capacity");
+      EXPECT_EQ(loaded.message(), validated.message());
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, WgpDeclarationErrorsMatchInValidationAndLoading) {
+  const std::pair<std::string, std::string> cases[] = {
+      {wgp_topology(wgp("wgp0", "cu[1:4]")), "soc.xcd0.se1.wgp0: a wgp holds one or two compute "
+                                             "units, not 3"},
+      {wgp_topology(R"({"name":"wgp0","type":"wgp","children":[{"name":"l1","type":"l2_cache"}]})"),
+       "soc.xcd0.se1.wgp0: a wgp holds only compute_unit children, not l2_cache"},
+      {wgp_topology(R"({"name":"wgp0","type":"wgp"})"),
+       "soc.xcd0.se1.wgp0: a wgp holds one or two compute units, not 0"},
+      {wgp_topology(R"({"name":"group","type":"composite","children":[)" + wgp("wgp0", "cu1") +
+                    "]}"),
+       "soc.xcd0.se1.group.wgp0: a wgp must be a child of a shader_engine"},
+      {R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},"topology":{"root":)" +
+           wgp("wgp0", "cu0") + "}}",
+       "wgp0: a wgp must be a child of a shader_engine"},
+  };
+  for (const auto &[json, expected] : cases) {
+    util::StringDiagnostic validated;
+    EXPECT_TRUE(validate_json(json, validated).failed()) << expected;
+    EXPECT_THAT(validated.message(), testing::HasSubstr(expected));
+    util::StringDiagnostic loaded;
+    EXPECT_TRUE(config::load_config_from_string(json, kEmbeddedSchema, loaded.emitter()).failed());
+    EXPECT_EQ(loaded.message(), validated.message());
+  }
+}
+
+TEST(ConfigLoaderTest, WgpModeWorkgroupsRunOnADeclaredWgpPair) {
+  // A 32-KiB CU placed directly in the shader engine, then a WGP of two 64-KiB
+  // CUs. The SPI must pair the WGP's CUs, not the first two of the flattened
+  // list, so a WGP-mode workgroup lands in the declared pair's 128-KiB LDS.
+  const std::string direct = R"({"name":"cu1","type":"compute_unit","config":[
+      {"key":"num_wf_slots","value":"4"},{"key":"sgprs_per_wf","value":"104"},
+      {"key":"vgprs_per_wf","value":"256"},{"key":"lds_size_kb","value":"32"}]})";
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(
+      wgp_topology(direct + "," + wgp("wgp0", "cu[2:4]")), loaded));
+  amdgpu::ShaderEngine *se1 = loaded.soc()->xcd(0)->shader_engine(1);
+  ASSERT_EQ(se1->num_compute_units(), 3u);
+  amdgpu::ShaderProcessorInput &spi = se1->spi();
+  EXPECT_EQ(spi.max_wgp_lds_bytes({}), 128u * 1024);
+
+  amdgpu::DispatchEntry entry{};
+  entry.dispatch_id = 1;
+  entry.wgp_mode = true;
+  entry.group_segment_fixed_size = 64 * 1024;
+  const std::optional<amdgpu::ShaderProcessorInput::WorkgroupPlacement> placement =
+      spi.allocate_workgroup(entry, /*global_wg_id=*/0);
+  ASSERT_TRUE(placement.has_value());
+  EXPECT_NE(placement->cu, se1->compute_unit(0)) << "the direct CU is not in the pair";
+  EXPECT_NE(dynamic_cast<amdgpu::WorkgroupProcessor *>(placement->cu->parent()), nullptr);
+  EXPECT_EQ(placement->lds->size_bytes(), 128u * 1024);
+  EXPECT_TRUE(spi.release_wgp_workgroup(entry.dispatch_id, /*global_wg_id=*/0));
+}
+
+TEST(ConfigLoaderTest, SpiPairsComputeUnitsOnlyWithinDeclaredWgps) {
+  struct Case {
+    const char *description;
+    std::string se1_children;
+    uint32_t pairs; ///< Compute unit pairs the SPI forms; each holds two 64-KiB workgroups.
+  };
+  const Case cases[] = {
+      {"direct compute units pair in order", wgp_test_cu("cu[1:5]"), 2},
+      {"a shader engine's first WGP", wgp("wgp0", "cu[1:3]"), 1},
+      {"two single-CU WGPs", wgp("wgp0", "cu1") + "," + wgp("wgp1", "cu2"), 0},
+      {"a single-CU WGP before a direct pair", wgp("wgp0", "cu1") + "," + wgp_test_cu("cu[2:4]"),
+       1},
+      {"a direct compute unit before a single-CU WGP",
+       wgp_test_cu("cu1") + "," + wgp("wgp0", "cu2"), 0},
+      {"a WGP between direct compute units",
+       wgp_test_cu("cu1") + "," + wgp("wgp0", "cu[2:4]") + "," + wgp_test_cu("cu4"), 1},
+  };
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.description);
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(wgp_topology(test_case.se1_children), loaded));
+    amdgpu::ShaderProcessorInput &spi = loaded.soc()->xcd(0)->shader_engine(1)->spi();
+    EXPECT_EQ(spi.max_wgp_lds_bytes({}), test_case.pairs ? 128u * 1024 : 0u);
+    amdgpu::DispatchEntry entry{};
+    entry.dispatch_id = 1;
+    entry.wgp_mode = true;
+    // The largest RDNA workgroup, so a pair's LDS holds exactly two.
+    entry.group_segment_fixed_size = 64 * 1024;
+    const uint32_t workgroups = 2 * test_case.pairs;
+    for (uint32_t workgroup = 0; workgroup < workgroups; ++workgroup) {
+      const std::optional<amdgpu::ShaderProcessorInput::WorkgroupPlacement> placement =
+          spi.allocate_workgroup(entry, workgroup);
+      ASSERT_TRUE(placement.has_value()) << workgroup;
+      const auto *wgp = dynamic_cast<const amdgpu::WorkgroupProcessor *>(placement->cu->parent());
+      if (wgp != nullptr) {
+        EXPECT_EQ(wgp->children().size(), 2u) << "paired across a declared WGP boundary";
+      }
+    }
+    EXPECT_FALSE(spi.allocate_workgroup(entry, workgroups).has_value());
+  }
+}
+
+TEST(ConfigLoaderTest, CheckpointRejectsATopologyThatDeclaresWgps) {
+  // Restore would rebuild the WGP's compute units directly in their shader
+  // engine, losing the WGP; save refuses before writing anything.
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(wgp_topology(wgp("wgp0", "cu[1:3]")), loaded));
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "rocjitsu-wgp-checkpoint-rejected.ckpt";
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(config::save_checkpoint(path.string(), *loaded.soc(), 0, loaded.engine_config,
+                                      loaded.cpu_dispatch_threads, diagnostic.emitter())
+                  .failed());
+  EXPECT_EQ(diagnostic.message(),
+            "Cannot checkpoint a topology that declares WGPs: soc.xcd0.se1.wgp0");
+  EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardDispatchCapacity) {
+  // Four CUs, directly in the shader engine or paired in two WGPs, support the
+  // same CP dispatch width.
+  const auto topology = [](std::string_view se_children) {
+    return std::string(R"({"config_version":1,"num_threads":1,"cpu_dispatch_threads":8,
+      "vm":{"arch":"rdna4"},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd0","type":"xcd","children":[
+          {"name":"l2","type":"l2_cache"},
+          {"name":"cp","type":"command_processor"},
+          {"name":"se0","type":"shader_engine","children":[)") +
+           std::string(se_children) + "]}]}]}}}";
+  };
+  std::vector<std::vector<uint32_t>> resolved;
+  std::vector<uint32_t> applied;
+  for (const std::string &json :
+       {topology(wgp_test_cu("cu[0:4]")), topology(wgp("wgp[0:2]", "cu[0:2]"))}) {
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+    resolved.push_back(loaded.execution_threads.dispatch);
+    loaded.apply_cpu_dispatch_threads();
+    applied.push_back(loaded.soc()->xcd(0)->command_processor()->dispatch_threads());
+  }
+  ASSERT_EQ(resolved.size(), 2u);
+  ASSERT_EQ(resolved[0].size(), 1u);
+  // More than one CU's worth: the requested width is not clamped to a single CU.
+  EXPECT_GT(resolved[0][0], 1u);
+  EXPECT_EQ(resolved[1], resolved[0]);
+  EXPECT_EQ(applied[1], applied[0]);
+}
+
+TEST(ConfigLoaderTest, ComputeUnitsOutsideAWgpDoNotCountTowardDispatchCapacity) {
+  // The CP dispatches only to a shader engine's direct compute units and those
+  // of its WGPs, so three compute units in an ordinary group add no capacity.
+  const std::string xcd_children = R"(
+      {"name":"l2","type":"l2_cache"},
+      {"name":"cp","type":"command_processor"},
+      {"name":"se0","type":"shader_engine","children":[)" +
+                                   wgp_test_cu("cu0") +
+                                   R"(,{"name":"group","type":"composite","children":[)" +
+                                   wgp_test_cu("cu[1:4]") + "]}]}";
+  const std::string json =
+      R"({"config_version":1,"cpu_thread_budget":2,
+      "thread_allocations":[{"num_threads":2,"cpu_dispatch_threads":4}],
+      "vm":{"arch":"rdna4"},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd[0:2]","type":"xcd","children":[)" +
+      xcd_children + "]}]}}}";
+  util::StringDiagnostic diagnostic;
+  const auto settings = config::load_execution_thread_settings_from_string(json, kEmbeddedSchema,
+                                                                           diagnostic.emitter());
+  ASSERT_TRUE(settings.succeeded()) << diagnostic.message();
+  EXPECT_EQ(settings.value().dispatch_capacities, std::vector<uint32_t>{1});
+  config::ExecutionThreadAllocation allocation;
+  ASSERT_TRUE(test::resolve_valid_execution_threads(allocation, settings.value(), 8));
+  EXPECT_EQ(allocation.engines, 2u);
+}
+
+TEST(ConfigLoaderTest, WgpsThatContradictHwId1LeaveShaderArrayWidthUnknown) {
+  // One four-CU shader array: HW_ID1 reports WGP_ID 0 for its CUs 0 and 1 and
+  // WGP_ID 1 for CUs 2 and 3. WGPs declared otherwise leave the shader-array
+  // width, and so WGP_ID, unknown; the shader engine's numbering is unchanged.
+  const auto topology = [](const std::string &se_children) {
+    return std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4","gpu":{"device":{
+        "gfx_target_version":120001,"num_sdma_engines":0,
+        "num_cu_per_sh":4,"num_shader_arrays_per_engine":1}}},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd0","type":"xcd","children":[
+          {"name":"l2","type":"l2_cache"},
+          {"name":"cp","type":"command_processor"},
+          {"name":"se0","type":"shader_engine","children":[)") +
+           se_children + "]}]}]}}}";
+  };
+  struct Case {
+    const char *description;
+    std::string se_children;
+    bool consistent;
+  };
+  const Case cases[] = {
+      {"a WGP across two hardware WGPs",
+       wgp_test_cu("cu0") + "," + wgp("wgp0", "cu[1:3]") + "," + wgp_test_cu("cu3"), false},
+      {"a single-CU WGP in a hardware WGP", wgp("wgp0", "cu0") + "," + wgp_test_cu("cu[1:4]"),
+       false},
+      {"direct compute units", wgp_test_cu("cu[0:4]"), true},
+      {"a WGP of a hardware WGP", wgp_test_cu("cu[0:2]") + "," + wgp("wgp0", "cu[2:4]"), true},
+      {"two WGPs", wgp("wgp[0:2]", "cu[0:2]"), true},
+  };
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.description);
+    testing::internal::CaptureStderr();
+    config::LoadedConfig loaded;
+    const bool load_succeeded =
+        test::load_valid_config_from_string(topology(test_case.se_children), loaded);
+    const std::string warning = testing::internal::GetCapturedStderr();
+    ASSERT_TRUE(load_succeeded);
+    EXPECT_EQ(warning.find("WGP geometry mismatch") == std::string::npos, test_case.consistent)
+        << warning;
+    amdgpu::Xcd *xcd = loaded.soc()->xcd(0);
+    amdgpu::ShaderEngine *se = xcd->shader_engine(0);
+    ASSERT_EQ(se->num_compute_units(), 4u);
+    for (uint32_t index = 0; index < 4; ++index) {
+      SCOPED_TRACE(index);
+      amdgpu::ComputeUnitCore *cu = se->compute_unit(index);
+      EXPECT_EQ(xcd->command_processor()->compute_units()[index], cu);
+      EXPECT_EQ(cu->scratch_scoreboard_base(), index * cu->scratch_slots_per_cu());
+      EXPECT_EQ(cu->cus_per_shader_array(), test_case.consistent ? 4u : 0u);
+      auto *wf = cu->dispatch_wf(0, 0, 32, 8);
+      ASSERT_NE(wf, nullptr);
+      uint32_t value = 0xFFFFFFFFu;
+      constexpr uint16_t kWgpId = 23 | (10 << 6) | (3 << 11);
+      if (test_case.consistent) {
+        EXPECT_EQ(amdgpu::read_hwreg_field(*wf, kWgpId, value), amdgpu::HwregAccessResult::Success);
+        EXPECT_EQ(value, index / 2);
+      } else {
+        EXPECT_EQ(amdgpu::read_hwreg_field(*wf, kWgpId, value),
+                  amdgpu::HwregAccessResult::Unsupported);
+      }
+      wf->halt();
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, TopologyComputeUnitSettingsAreEachComputeUnitsOwn) {
+  // A compute unit placed directly in a shader engine and those of a WGP
+  // report the settings they were built with; other components report none.
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(
+      wgp_topology(wgp_test_cu("cu1") + "," + wgp("wgp0", "cu[2:4]")), loaded));
+  amdgpu::Xcd *xcd = loaded.soc()->xcd(0);
+  amdgpu::ShaderEngine *se1 = xcd->shader_engine(1);
+  ASSERT_EQ(se1->num_compute_units(), 3u);
+  for (uint32_t index = 0; index < 3; ++index) {
+    amdgpu::ComputeUnitCore *cu = se1->compute_unit(index);
+    SCOPED_TRACE(cu->full_path());
+    const amdgpu::ComputeUnitCore::Config *settings = config::topology_compute_unit_settings(*cu);
+    ASSERT_EQ(settings, &cu->config());
+    EXPECT_EQ(settings->num_wf_slots, 4u);
+  }
+  auto *wgp = dynamic_cast<amdgpu::WorkgroupProcessor *>(se1->compute_unit(1)->parent());
+  ASSERT_NE(wgp, nullptr);
+  EXPECT_EQ(config::topology_compute_unit_settings(*wgp), nullptr);
+  EXPECT_EQ(config::topology_compute_unit_settings(*se1), nullptr);
+  EXPECT_EQ(config::topology_compute_unit_settings(*xcd->l2_cache()), nullptr);
+}
+
 } // namespace

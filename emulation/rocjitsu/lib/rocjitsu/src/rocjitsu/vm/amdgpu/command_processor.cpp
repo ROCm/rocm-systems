@@ -35,6 +35,7 @@ RJ_DIAGNOSTIC_POP
 #include <format>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <sys/mman.h>
 #include <thread>
@@ -1380,19 +1381,28 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
     return;
   }
 
-  // A masked queue may have no usable CU on its owning XCD. Only eligible
-  // XCDs receive work; the owner still tracks whole-grid completion.
+  // Only XCDs that can place the workgroups receive work: those with a CU the
+  // queue's mask allows, or in WGP mode, with an allowed pair that could hold a
+  // workgroup once idle, as admission requires of at least one XCD. The owner
+  // may have none; it still tracks whole-grid completion.
+  const bool restricted = dp.enabled_cus || dp.wgp_mode;
+  const auto can_place = [&](const CommandProcessor &xcd) {
+    if (dp.wgp_mode) {
+      return std::ranges::any_of(
+          xcd.spis_, [&](const auto *spi) { return spi->can_place_wgp_workgroups(dp); });
+    }
+    return std::ranges::any_of(xcd.cus_, [&](const auto *cu) { return dp.allows_cu(cu); });
+  };
   std::vector<uint32_t> participants;
-  if (dp.enabled_cus) {
+  if (restricted) {
     for (uint32_t rank = 0; rank < num_xcds; ++rank) {
-      if (std::ranges::any_of(xcd_peers_[rank]->cus_,
-                              [&](const auto *cu) { return dp.allows_cu(cu); })) {
+      if (can_place(*xcd_peers_[rank])) {
         participants.push_back(rank);
       }
     }
   }
   const uint32_t participant_count =
-      dp.enabled_cus ? static_cast<uint32_t>(participants.size()) : num_xcds;
+      restricted ? static_cast<uint32_t>(participants.size()) : num_xcds;
   assert(participant_count != 0);
 
   const uint32_t grid_wgs = dp.total_wgs;
@@ -1400,7 +1410,7 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
   grid->grid_wgs = grid_wgs;
 
   const auto apply_share = [&](DispatchEntry &entry, uint32_t physical_rank) {
-    if (!entry.enabled_cus) {
+    if (!restricted) {
       entry.apply_shard(XcdShard(physical_rank, num_xcds));
       return;
     }
@@ -4957,9 +4967,18 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
                            : cluster_shape.count_z;
 
   uint64_t lds_capacity = 0;
+  bool wgp_placeable = false;
   if (dp.wgp_mode) {
-    for (const auto *spi : spis_) {
-      lds_capacity = std::max<uint64_t>(lds_capacity, spi->max_wgp_lds_bytes());
+    // A fanned-out WGP-mode dispatch runs on the XCDs with a pair that can hold
+    // its workgroups, which fan_out_dispatch() selects by the same rule.
+    const bool fans_out = queue.xcd_fanout && xcd_peers_.size() > 1;
+    CommandProcessor *const self = this;
+    for (const CommandProcessor *xcd :
+         fans_out ? std::span<CommandProcessor *const>(xcd_peers_) : std::span(&self, 1)) {
+      for (const auto *spi : xcd->spis_) {
+        lds_capacity = std::max<uint64_t>(lds_capacity, spi->max_wgp_lds_bytes(dp));
+        wgp_placeable = wgp_placeable || spi->can_place_wgp_workgroups(dp);
+      }
     }
   } else {
     for (const auto *cu : cus_) {
@@ -4975,6 +4994,12 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   if (aligned_lds > lds_capacity || (arch_is_rdna(arch) && aligned_lds > arch_lds_bytes(arch))) {
     return {.status = AqlAdmissionStatus::Malformed,
             .diagnostic = AqlPacketDiagnostic::LdsCapacityExceeded};
+  }
+  // A workgroup needs an allowed pair with its LDS and, on one of the pair's
+  // compute units, room for all of its waves once idle.
+  if (dp.wgp_mode && !wgp_placeable) {
+    return {.status = AqlAdmissionStatus::Unsupported,
+            .diagnostic = AqlPacketDiagnostic::WgpTopologyUnavailable};
   }
   if (const std::optional<AqlPacketDiagnostic> diagnostic = validate_cluster_shape(dp)) {
     return {.status = AqlAdmissionStatus::Malformed, .diagnostic = *diagnostic};

@@ -91,6 +91,9 @@ CU, and per-wave apertures. Complete externally backed scratch allocations and
 shared WGP reservations before saving. Older active RDNA2 records need enough
 information to identify the owning process and its register allocations.
 
+A topology that declares a `wgp` component cannot be saved, even when idle. To
+use checkpoints, place compute units directly in their shader engine.
+
 On all AMDGPU profiles, allow each admitted AQL dispatch to launch every
 assigned workgroup and publish its requested completion signal before saving.
 If either is pending, step the VM and retry the save. If the runtime paused the

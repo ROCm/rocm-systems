@@ -43,7 +43,7 @@ util::Result ShaderEngine::configure(const Config &config, rocjitsu::IsaFamily a
     }
     cu->set_shader_engine_location(0, i, config.cus_per_shader_array, config.num_compute_units);
     (void)cu->set_gws_device(gws);
-    cus_.push_back(cu.get());
+    add_compute_unit(cu.get());
     add_child(std::move(cu));
   }
   return util::Result::success();

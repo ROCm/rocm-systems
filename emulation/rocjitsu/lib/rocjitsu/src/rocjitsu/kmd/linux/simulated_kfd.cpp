@@ -8622,6 +8622,8 @@ int SimulatedKfd::set_cu_mask_ioctl(KfdProcess &proc, void *arg) {
     return 0;
   case Status::Unsupported:
     return -EOPNOTSUPP;
+  case Status::Invalid:
+    return -EINVAL;
   case Status::Busy:
     return -EBUSY;
   case Status::Stale:

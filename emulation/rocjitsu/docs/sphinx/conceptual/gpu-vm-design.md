@@ -34,7 +34,30 @@ flowchart LR
   XCD --> SE[ShaderEngine]
   XCD --> L2[L2 Cache]
   SE --> CU[ComputeUnit]
+  SE --> WGP[WorkgroupProcessor]
+  WGP --> CU
 ```
+
+A shader engine holds its compute units directly or in WGPs, which pair
+compute units that share an instruction cache, a scalar data cache and
+LDS. A `wgp` component declares one or two `compute_unit` children, and
+the shader engine and command processor number them as the shader
+engine's own. The functional model only groups them. A model of what
+they share derives from `amdgpu::WorkgroupProcessor`, is built by the
+factory of its own component type, and builds the compute units the
+topology declares in it.
+
+On gfx1250, one `compute_unit` models both physical CUs of a WGP and
+has its own WGP_ID. A `wgp` there holds one `compute_unit`, or the
+compute units sit directly in the shader engine. A `wgp` of two
+contradicts the hardware WGP IDs, so the loader leaves the shader-array
+width unknown and WGP_ID reads are unsupported across the device.
+
+Checkpoints cannot represent a WGP, so a topology with an explicit
+`wgp` cannot be saved, even when the VM is idle. If you need
+checkpoints, leave compute units directly in the shader engine. Choose
+the layout before starting a long run.
+
 The JSON configuration defines this hierarchy declaratively. Range
 expansion syntax (for example, `xcd[0:8]`) creates multiple instances,
 and pattern-based link wiring connects component ports. The

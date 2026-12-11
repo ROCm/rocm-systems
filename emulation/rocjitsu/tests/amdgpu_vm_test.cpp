@@ -45,6 +45,7 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
+#include "rocjitsu/vm/amdgpu/workgroup_processor.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -711,6 +712,36 @@ TEST(ComputeUnitConfigTest, ShaderEngineRejectsInvalidConfiguration) {
                                    simdojo::ExecMode::FUNCTIONAL, diagnostic.emitter());
   EXPECT_EQ(shader_engine, nullptr);
   EXPECT_EQ(diagnostic.message(), "num_wf_slots exceeds the ISA maximum of 32");
+}
+
+TEST(ComputeUnitConfigTest, ShaderEnginePairsAppendedWgpAfterItsOwnComputeUnits) {
+  const amdgpu::ComputeUnitCore::Config cu_config{
+      .arch = rocjitsu::IsaFamily::Rdna4,
+      .num_wf_slots = 32,
+      .sgprs_per_wf = 128,
+      .vgprs_per_wf = 256,
+      .lds_size_kb = 64,
+  };
+  auto shader_engine =
+      amdgpu::ShaderEngine::create("se", {.num_compute_units = 1, .compute_unit = cu_config},
+                                   rocjitsu::IsaFamily::Rdna4, nullptr, nullptr);
+  ASSERT_NE(shader_engine, nullptr);
+  amdgpu::ComputeUnitCore *direct = shader_engine->compute_unit(0);
+  const amdgpu::WorkgroupProcessor wgp("wgp0");
+  std::array<std::unique_ptr<amdgpu::ComputeUnitCore>, 2> appended{
+      amdgpu::ComputeUnitCore::create("wgp0.cu0", cu_config, nullptr, nullptr),
+      amdgpu::ComputeUnitCore::create("wgp0.cu1", cu_config, nullptr, nullptr)};
+  for (auto &cu : appended) {
+    ASSERT_NE(cu, nullptr);
+    shader_engine->add_compute_unit(cu.get(), &wgp);
+  }
+
+  // The engine's own compute unit sits directly in it, so only the appended
+  // compute units of one WGP form a pair.
+  const amdgpu::ShaderProcessorInput &spi = shader_engine->spi();
+  EXPECT_EQ(spi.wgp_partner(direct), nullptr);
+  EXPECT_EQ(spi.wgp_partner(appended[0].get()), appended[1].get());
+  EXPECT_EQ(spi.wgp_partner(appended[1].get()), appended[0].get());
 }
 
 TEST(ComputeUnitConfigTest, ConfiguredTopologyRejectsInvalidChildren) {
@@ -2239,7 +2270,7 @@ TEST(RdnaDispatchTest, WgpModeCombinesSiblingCuLdsCapacity) {
 
     f.engine->run();
     EXPECT_EQ(f.cu(0)->lds().size_bytes(), kPerCuLdsBytes);
-    EXPECT_EQ(f.se()->spi().max_wgp_lds_bytes(), kWgpLdsBytes);
+    EXPECT_EQ(f.se()->spi().max_wgp_lds_bytes({}), kWgpLdsBytes);
 
     // A WGP-mode wave sees the combined sibling-CU LDS capacity (wave32 splits the
     // 64-thread workgroup into two waves; both see the same combined pool).
@@ -2438,6 +2469,241 @@ TEST(RdnaDispatchTest, NestedXcdProcessorsRegisterOnlyTheirOwnShaderEngines) {
     ASSERT_EQ(spis.size(), 1u);
     EXPECT_EQ(spis.front(), &xcd->shader_engine(0)->spi());
     EXPECT_EQ(spis.front()->compute_units(), cp->compute_units());
+  }
+}
+
+/// A shader engine outside an XCD, with GPUVM attached as a SoC would attach it.
+/// The engine holds its own command processor and two compute units, directly
+/// or in a WGP.
+struct ShaderEngineOutsideAnXcd {
+  /// Where the engine and its memory and L2 sit.
+  enum class Layout : uint8_t {
+    Root,           ///< The engine is the root and holds the memory and L2.
+    L2BesideEngine, ///< A composite holds the memory, the L2 and the engine.
+    L2InEngine,     ///< A composite holds only the engine, which holds the rest.
+  };
+  static constexpr std::array kLayouts{Layout::Root, Layout::L2BesideEngine, Layout::L2InEngine};
+
+  static const char *name(Layout layout) {
+    switch (layout) {
+    case Layout::Root:
+      return "Root";
+    case Layout::L2BesideEngine:
+      return "L2BesideEngine";
+    case Layout::L2InEngine:
+      return "L2InEngine";
+    }
+    return "?";
+  }
+
+  config::LoadedConfig loaded;
+  amdgpu::GpuVm vm;
+  std::unique_ptr<simdojo::SimulationEngine> engine;
+  std::shared_ptr<ExecutionPluginGroup> plugins;
+  test::HaltSnapshotPlugin *halts = nullptr;
+  amdgpu::ShaderEngine *se = nullptr;
+  amdgpu::CommandProcessor *cp = nullptr;
+  amdgpu::L2Cache *l2 = nullptr;
+  amdgpu::GpuMemory *memory = nullptr;
+
+  void initialize(std::string_view arch, Layout layout, bool declared_wgp) {
+    const std::string header = R"({"config_version": 1, "max_ticks": 10000, "num_threads": 1,
+        "vm": {"arch": ")" + std::string(arch) +
+                               R"("}, "topology": {"root": )";
+    const std::string cus = R"({"name": "cu[0:2]", "type": "compute_unit"})";
+    const std::string se_json =
+        R"({"name": "se", "type": "shader_engine", "children": [)" +
+        std::string(layout == Layout::L2BesideEngine ? ""
+                                                     : R"({"name": "vram", "type": "gpu_memory"},
+              {"name": "l2", "type": "l2_cache"},)") +
+        R"({"name": "cp", "type": "command_processor"},)" +
+        (declared_wgp ? R"({"name": "wgp0", "type": "wgp", "children": [)" + cus + "]}" : cus) +
+        "]}";
+    std::string json = header;
+    switch (layout) {
+    case Layout::Root:
+      json += se_json;
+      break;
+    case Layout::L2BesideEngine:
+      json += R"({"name": "gpu", "type": "composite", "children": [
+              {"name": "vram", "type": "gpu_memory"},
+              {"name": "l2", "type": "l2_cache"},)" +
+              se_json + "]}";
+      break;
+    case Layout::L2InEngine:
+      json += R"({"name": "gpu", "type": "composite", "children": [)" + se_json + "]}";
+      break;
+    }
+    json += R"(, "links": []}})";
+    ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+    auto *root = dynamic_cast<simdojo::CompositeComponent *>(loaded.build_result.root.get());
+    ASSERT_NE(root, nullptr);
+    se = dynamic_cast<amdgpu::ShaderEngine *>(layout == Layout::Root ? root
+                                                                     : root->find_child("se"));
+    ASSERT_NE(se, nullptr);
+    cp = dynamic_cast<amdgpu::CommandProcessor *>(se->find_child("cp"));
+    l2 = dynamic_cast<amdgpu::L2Cache *>(layout == Layout::L2BesideEngine ? root->find_child("l2")
+                                                                          : se->find_child("l2"));
+    ASSERT_NE(cp, nullptr);
+    ASSERT_NE(l2, nullptr);
+    // The compute units use the L2 beside their engine, or else the engine's
+    // own, also inside a WGP.
+    ASSERT_EQ(se->num_compute_units(), 2u);
+    for (const auto *cu : se->compute_units()) {
+      ASSERT_EQ(cu->l2(), l2) << cu->full_path();
+      ASSERT_EQ(dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent()) != nullptr,
+                declared_wgp);
+    }
+    memory = loaded.memory();
+    const amdgpu::AddressSpaceHandle address_space = vm.register_unrouted_address_space(
+        0, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(),
+        std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*memory), {}, true);
+    ASSERT_TRUE(address_space);
+    l2->set_legacy_maintenance_memory(memory);
+    l2->set_legacy_maintenance_vm(&vm);
+    l2->set_gpu_vm(&vm);
+    cp->set_gpu_vm(&vm, address_space);
+    plugins = test::make_halt_snapshot_group(&halts);
+    cp->set_plugin_group(plugins);
+    se->set_plugin_group(plugins);
+    engine = std::make_unique<simdojo::SimulationEngine>(loaded.engine_config);
+    engine->topology().set_root(loaded.take_root());
+    util::StringDiagnostic diagnostic;
+    ASSERT_TRUE(engine->create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  }
+
+  /// Run one PM4 submission of @p words, placed at @p ib, on a new DRM queue.
+  void run_pm4(const std::vector<uint32_t> &words, uint64_t ib) {
+    amdgpu::ComputeQueueConfig queue;
+    queue.queue_id = 71;
+    ASSERT_TRUE(cp->register_drm_queue(std::move(queue)));
+    memory->load_image(reinterpret_cast<const uint8_t *>(words.data()), words.size() * 4, ib);
+    std::vector<bool> completions;
+    amdgpu::Pm4Submission submission;
+    submission.buffers.push_back({ib, uint32_t(words.size())});
+    submission.complete = [&](bool ok) { completions.push_back(ok); };
+    ASSERT_TRUE(cp->submit_pm4(71, 0, std::move(submission)));
+    engine->run();
+    EXPECT_EQ(completions, std::vector<bool>{true});
+    EXPECT_FALSE(cp->queue_faulted_for_test(71, 0));
+  }
+};
+
+/// Append a PM4 type-3 packet.
+void append_pm4(std::vector<uint32_t> &words, amdgpu::Pm4Opcode opcode,
+                std::initializer_list<uint32_t> payload) {
+  words.push_back(0xc0000000 | ((payload.size() - 1) << 16) | (uint32_t(opcode) << 8));
+  words.insert(words.end(), payload);
+}
+
+TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdRunsCuAndWgpModeWorkgroups) {
+  using namespace rocjitsu::amdhsa;
+  for (unsigned variant = 0; variant < 4 * ShaderEngineOutsideAnXcd::kLayouts.size(); ++variant) {
+    const auto layout = ShaderEngineOutsideAnXcd::kLayouts[variant / 4];
+    const bool declared_wgp = (variant & 2u) != 0;
+    const bool wgp_mode = (variant & 1u) != 0;
+    SCOPED_TRACE(declared_wgp);
+    SCOPED_TRACE(ShaderEngineOutsideAnXcd::name(layout));
+    SCOPED_TRACE(wgp_mode);
+    ShaderEngineOutsideAnXcd f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", layout, declared_wgp));
+    EXPECT_EQ(f.se->compute_units(), f.cp->compute_units());
+    EXPECT_EQ(amdgpu::CommandProcessorPlacementTestAccess::spis(*f.cp),
+              std::vector<amdgpu::ShaderProcessorInput *>{&f.se->spi()});
+
+    constexpr uint64_t kKernel = 0x1000;
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, wgp_mode);
+    const auto end = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+    ASSERT_TRUE(end.succeeded());
+    const uint32_t code = end.value();
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernel);
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(&code), sizeof(code),
+                         kKernel + sizeof(kd));
+    test::AqlQueue queue(f.memory, f.cp);
+    queue.dispatch(kKernel, 32, 32);
+    f.engine->run();
+    EXPECT_FALSE(f.cp->queue_faulted_for_test(1, 0));
+    EXPECT_EQ(f.cp->dispatched_workgroups(), 1u);
+    EXPECT_EQ(f.memory->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 1u);
+  }
+}
+
+TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdMaintainsItsL2ForCommandWrites) {
+  constexpr uint64_t kCode = 0x8000, kIb = 0x4000, kValue = 0x7000;
+  for (unsigned variant = 0; variant < 2 * ShaderEngineOutsideAnXcd::kLayouts.size(); ++variant) {
+    const auto layout = ShaderEngineOutsideAnXcd::kLayouts[variant / 2];
+    const bool declared_wgp = (variant & 1u) != 0;
+    SCOPED_TRACE(declared_wgp);
+    SCOPED_TRACE(ShaderEngineOutsideAnXcd::name(layout));
+    ShaderEngineOutsideAnXcd f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna2", layout, declared_wgp));
+    const uint32_t shader[] = {
+        0xf4000080,
+        0xfa000000, // s_load_dword s2, s[0:1], 0
+        0xbf8cc07f, // s_waitcnt lgkmcnt(0)
+        SOPP_S_ENDPGM,
+    };
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(shader), sizeof(shader), kCode);
+    f.memory->write32(kValue, 15);
+    // Read the value through the L2, overwrite it with WRITE_DATA, and read it again.
+    std::vector<uint32_t> words;
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeNumThreadX, 64, 1, 1});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg,
+               {amdgpu::kPm4ComputePgmLo, uint32_t(kCode >> 8), 0});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 2u << 1});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg,
+               {amdgpu::kPm4ComputeUserData0, uint32_t(kValue), 0});
+    append_pm4(words, amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1});
+    append_pm4(words, amdgpu::Pm4Opcode::WriteData, {5u << 8, uint32_t(kValue), 0, 99});
+    append_pm4(words, amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1});
+    ASSERT_NO_FATAL_FAILURE(f.run_pm4(words, kIb));
+    ASSERT_EQ(f.halts->snapshots().size(), 2u);
+    EXPECT_EQ(f.halts->snapshots()[0].sgpr(2), 15u);
+    EXPECT_EQ(f.halts->snapshots()[1].sgpr(2), 99u);
+  }
+}
+
+TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdSharesOneOrderedAppendCounter) {
+  constexpr uint64_t kCode = 0x8000, kIb = 0x4000;
+  for (unsigned variant = 0; variant < 2 * ShaderEngineOutsideAnXcd::kLayouts.size(); ++variant) {
+    const auto layout = ShaderEngineOutsideAnXcd::kLayouts[variant / 2];
+    const bool declared_wgp = (variant & 1u) != 0;
+    SCOPED_TRACE(declared_wgp);
+    SCOPED_TRACE(ShaderEngineOutsideAnXcd::name(layout));
+    ShaderEngineOutsideAnXcd f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna2", layout, declared_wgp));
+    const uint32_t shader[] = {
+        0x93fcff02,    0x000c0006, // s_bfe_u32 m0, s2, {offset=6, width=12}
+        0x7e020281,                // v_mov_b32 v1, 1
+        0xd8fe0300,    0x02000001, // ds_ordered_count v2, v1 release, done, gds
+        0xbf8cc07f,                // s_waitcnt lgkmcnt(0)
+        SOPP_S_ENDPGM,
+    };
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(shader), sizeof(shader), kCode);
+    // Two one-wave workgroups take one ordered ID each. S1 = group X, S2 = group info.
+    std::vector<uint32_t> words;
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeNumThreadX, 64, 1, 1});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg,
+               {amdgpu::kPm4ComputePgmLo, uint32_t(kCode >> 8), 0});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg,
+               {amdgpu::kPm4ComputePgmRsrc2, (1u << 1) | (1u << 7) | (1u << 10)});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeUserData0, 0});
+    append_pm4(words, amdgpu::Pm4Opcode::DispatchDirect, {2, 1, 1, 1 | (1u << 3) | (1u << 4)});
+    ASSERT_NO_FATAL_FAILURE(f.run_pm4(words, kIb));
+    const auto &waves = f.halts->snapshots();
+    ASSERT_EQ(waves.size(), 2u);
+    EXPECT_NE(waves[0].cu_id, waves[1].cu_id);
+    for (const auto &wave : waves) {
+      const uint32_t group = wave.sgpr(1);
+      EXPECT_EQ((wave.sgpr(2) >> 6) & 0xfff, group);
+      EXPECT_EQ(wave.vgpr(2, 0), group);
+    }
+    f.se->compute_unit(0)->gws_device().access_gds(
+        rocjitsu::IsaFamily::Rdna2, 0,
+        [](const amdgpu::Lds &gds) { EXPECT_EQ(gds.read32(0), 2u); });
   }
 }
 
