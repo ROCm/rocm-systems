@@ -44,6 +44,16 @@ ncclCollConfig_t ParsedCollConfig(const ncclCollConfig_t* user) {
   return parsed;
 }
 
+// Resolve the effective per-call CTAPolicy in place (info->collConfig is our private copy). An unset or
+// invalid value, or an NCCL_CTA_POLICY env override (already folded into comm->config.CTAPolicy at init),
+// inherits the comm policy; otherwise the per-call value wins, with ZERO taking precedence over EFFICIENCY.
+// collTaskAppend and collConfigIsProfilerTagOnly read the resolved value back, so they must run after this.
+void ResolveCollCTAPolicy(struct ncclComm* comm, struct ncclInfo* info) {
+  bool envOverridden = ncclGetEnvCtaPolicy() != NCCL_CONFIG_UNDEF_INT;
+  info->collConfig.CTAPolicy =
+    ncclCollConfigResolveCTAPolicy(info->collConfig.CTAPolicy, comm->config.CTAPolicy, envOverridden);
+}
+
 // Append one AllReduce on a communicator whose CTAPolicy is commPolicy, and return what collTaskAppend queued.
 // A plain call keeps the default info.collConfig. A Config call overwrites it with the result of
 // ParsedCollConfig. A null config argument here is the plain call, which is not the same as a NULL config
@@ -61,7 +71,7 @@ AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* null
   info.chunkSteps = 1;
   info.sliceSteps = 1;
   if (config != nullptr) info.collConfig = *config;
-  ncclResolveCollCTAPolicy(cc.get(), &info);
+  ResolveCollCTAPolicy(cc.get(), &info);
   ncclDevRedOpFull opDev{};
   EXPECT_EQ(ncclSuccess, collTaskAppend(cc.get(), &info, opDev));
   EXPECT_EQ(1, cc.get()->planner.nTasksColl);
@@ -99,7 +109,7 @@ TEST_F(EnqueueMicrotest, ResolveCollCTAPolicy_UnsetValueInheritsTheCommPolicy) {
     CollTaskComm cc;
     cc.get()->config.CTAPolicy = commPolicy;
     ncclInfo info{};
-    ncclResolveCollCTAPolicy(cc.get(), &info);
+    ResolveCollCTAPolicy(cc.get(), &info);
     EXPECT_EQ(commPolicy, info.collConfig.CTAPolicy);
   }
 }
@@ -109,11 +119,11 @@ TEST_F(EnqueueMicrotest, ResolveCollCTAPolicy_PerCallValueWinsAndZeroBeatsEffici
   cc.get()->config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
   ncclInfo info{};
   info.collConfig.CTAPolicy = NCCL_CTA_POLICY_EFFICIENCY;
-  ncclResolveCollCTAPolicy(cc.get(), &info);
+  ResolveCollCTAPolicy(cc.get(), &info);
   EXPECT_EQ(NCCL_CTA_POLICY_EFFICIENCY, info.collConfig.CTAPolicy);
 
   info.collConfig.CTAPolicy = NCCL_CTA_POLICY_ZERO | NCCL_CTA_POLICY_EFFICIENCY;
-  ncclResolveCollCTAPolicy(cc.get(), &info);
+  ResolveCollCTAPolicy(cc.get(), &info);
   EXPECT_EQ(NCCL_CTA_POLICY_ZERO, info.collConfig.CTAPolicy);
 }
 

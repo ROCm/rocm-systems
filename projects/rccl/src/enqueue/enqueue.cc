@@ -5081,16 +5081,6 @@ static void ncclRecordCollConfigLaunchCompletionEvent(struct ncclComm* comm) {
   comm->planner.nCollConfigLaunchCompletionEvents += 1;
 }
 
-// Resolve the effective per-call CTAPolicy in place (info->collConfig is our private copy). An unset or
-// invalid value, or an NCCL_CTA_POLICY env override (already folded into comm->config.CTAPolicy at init),
-// inherits the comm policy; otherwise the per-call value wins, with ZERO taking precedence over EFFICIENCY.
-// collTaskAppend and collConfigIsProfilerTagOnly read the resolved value back, so they must run after this.
-static void ncclResolveCollCTAPolicy(struct ncclComm* comm, struct ncclInfo* info) {
-  bool envOverridden = ncclGetEnvCtaPolicy() != NCCL_CONFIG_UNDEF_INT;
-  info->collConfig.CTAPolicy =
-    ncclCollConfigResolveCTAPolicy(info->collConfig.CTAPolicy, comm->config.CTAPolicy, envOverridden);
-}
-
 // Converts `info` to a task and adds it to `comm->planner`. Single-rank collectives
 // execute immediately and do not need a task.
 static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
@@ -5136,9 +5126,6 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       if (hasLaunchCompletionEvent) ncclRecordCollConfigLaunchCompletionEvent(comm);
       return ncclSuccess;
     } else {
-      // collTaskAppend reads the resolved per-call CTAPolicy, so resolve it before any append below.
-      ncclResolveCollCTAPolicy(comm, info);
-
       struct ncclDevrWindow* sendWin;
       struct ncclDevrWindow* recvWin;
       ncclDevrFindWindow(comm, info->sendbuff, &sendWin);
@@ -5176,6 +5163,15 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       // path; keep it graph-capture-safe by gating on !ceCapturing like ceAvailable.
       bool hierCeAvailable = !ceCapturing && ncclHierCeAvailable(comm, info->coll, info->op, info->datatype, winRegType,
                                                                  sendWin, recvWin);
+
+      // CTA policy: resolve the effective per-call value in place (info->collConfig is our private
+      // copy). An unset or invalid value, or an NCCL_CTA_POLICY env override (already folded into
+      // comm->config.CTAPolicy at init), inherits the comm policy; otherwise the per-call value
+      // wins, with ZERO taking precedence over EFFICIENCY. The CE routing gate below does not, but
+      // collTaskAppend and collConfigIsProfilerTagOnly read the resolved value back.
+      int perCall = info->collConfig.CTAPolicy;
+      bool envOverridden = ncclGetEnvCtaPolicy() != NCCL_CONFIG_UNDEF_INT;
+      info->collConfig.CTAPolicy = ncclCollConfigResolveCTAPolicy(perCall, comm->config.CTAPolicy, envOverridden);
 
       // Trigger CE initialization on the first CE-capable collective.
       // This covers collectives whose user buffers ARE registered (AllGather,
