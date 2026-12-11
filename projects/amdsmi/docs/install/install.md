@@ -118,8 +118,8 @@ Alternatively, if you want to install AMD SMI without additional ROCm libraries
 and tools, install the `amdrocm-amdsmi` package. This includes AMD SMI and
 ROCm system dependencies.
 
-1. Complete the {doc}`ROCm installation prerequisites <rocm:install/rocm>` to
-   install dependencies and configure GPU access permissions.
+1. Complete the {ref}`ROCm installation prerequisites <rocm:rocm-prerequisites>`
+   to install dependencies and configure GPU access permissions.
 
 2. Install the AMD SMI package that matches your desired ROCm version. Package
    names use the following format:
