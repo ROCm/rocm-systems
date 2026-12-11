@@ -18,6 +18,11 @@ if(COLLECTOR_TEST_LTTNG_UST_FOUND)
     target_link_libraries(collector-test-app PRIVATE PkgConfig::COLLECTOR_TEST_LTTNG_UST
                                                      ${CMAKE_DL_LIBS})
     set(collector_test_app_path "$<TARGET_FILE:collector-test-app>")
+    # Installed next to collector-tests, which looks for it there first.
+    install(
+        TARGETS collector-test-app
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PACKAGE_NAME}/tests/unit-tests/bin
+        COMPONENT tests)
 endif()
 
 set(collector_test_sources buffers.cpp collector.cpp)

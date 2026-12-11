@@ -32,13 +32,30 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace
 {
 namespace fs = std::filesystem;
 
-constexpr auto test_app = ROCPROFILER_COLLECTOR_TEST_APP;
+// The test program: next to this executable (installed with the tests, and in the build
+// tree), else where it was built; "" when it was not built.
+const char*
+get_test_app()
+{
+    static const auto path = []() -> std::string {
+        auto built = std::string{ROCPROFILER_COLLECTOR_TEST_APP};
+        if(built.empty()) return built;
+        auto error = std::error_code{};
+        auto beside =
+            fs::read_symlink("/proc/self/exe", error).parent_path() / fs::path{built}.filename();
+        return (!error && fs::exists(beside, error)) ? beside.string() : built;
+    }();
+    return path.c_str();
+}
+
+const char* const test_app = get_test_app();
 
 // A fresh, empty directory for one test; removed when the test ends.
 struct scratch_dir
@@ -243,7 +260,8 @@ TEST(collector, create_rejects_non_empty_output_directory)
 TEST(collector, create_reports_missing_lttng_tools)
 {
     auto dir            = scratch_dir{};
-    auto config         = make_config((dir.path / "out").c_str(), test_providers);
+    auto output         = (dir.path / "out").string();
+    auto config         = make_config(output.c_str(), test_providers);
     config.lttng_prefix = "/nonexistent/lttng-tools";
     auto collector      = rocprofiler_collector_t{};
     EXPECT_EQ(rocprofiler_collector_create(&config, &collector),
@@ -320,6 +338,38 @@ TEST(collector, enforces_call_order_and_one_collector)
     EXPECT_EQ(rocprofiler_collector_create(&other_config, &other),
               ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
     EXPECT_EQ(rocprofiler_collector_destroy(other), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+}
+
+TEST(collector, outlives_the_thread_that_created_it)
+{
+    SKIP_WITHOUT_SESSION_DAEMON();
+    SKIP_WITHOUT_TEST_APP();
+
+    // The daemon is tied to the thread that forked it (PR_SET_PDEATHSIG); create on a thread
+    // that then exits, and the collector must still record.
+    auto dir       = scratch_dir{};
+    auto config    = make_config(dir.path.c_str(), test_providers);
+    auto collector = rocprofiler_collector_t{};
+    auto created   = ROCPROFILER_COLLECTOR_STATUS_ERROR;
+    std::thread{[&]() { created = rocprofiler_collector_create(&config, &collector); }}.join();
+    ASSERT_EQ(created, ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+
+    ASSERT_EQ(rocprofiler_collector_start(collector), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    const char* const argv[] = {test_app, "10", "0", nullptr};
+    auto              pid    = 0;
+    ASSERT_EQ(rocprofiler_collector_launch(collector, argv, &pid),
+              ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    auto exit_status = -1;
+    ASSERT_EQ(rocprofiler_collector_wait(collector, pid, &exit_status),
+              ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    EXPECT_EQ(exit_status, 0);
+    ASSERT_EQ(rocprofiler_collector_stop(collector), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+
+    const char* trace_path = nullptr;
+    ASSERT_EQ(rocprofiler_collector_get_trace_path(collector, &trace_path),
+              ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    EXPECT_EQ(count_recorded_processes(trace_path), 1u);
+    EXPECT_EQ(rocprofiler_collector_destroy(collector), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
 }
 
 TEST(collector, records_a_launched_process_tree)

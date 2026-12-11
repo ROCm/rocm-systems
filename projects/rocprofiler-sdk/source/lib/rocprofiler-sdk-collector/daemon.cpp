@@ -32,13 +32,16 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern char** environ;  // NOLINT(readability-redundant-declaration)
@@ -149,6 +152,21 @@ make_lttng_home(std::string* home)
     return ROCPROFILER_COLLECTOR_STATUS_SUCCESS;
 }
 
+namespace
+{
+// Lets the thread that forked the daemon finish, once the daemon is gone.
+void
+release_parent_thread(session_daemon* daemon)
+{
+    if(daemon->release_fd >= 0)
+    {
+        ::close(daemon->release_fd);
+        daemon->release_fd = -1;
+    }
+    if(daemon->parent_thread.joinable()) daemon->parent_thread.join();
+}
+}  // namespace
+
 rocprofiler_collector_status_t
 start_session_daemon(const lttng_tools& tools,
                      const std::string& home,
@@ -171,9 +189,11 @@ start_session_daemon(const lttng_tools& tools,
     // daemon validates session configurations at start and exits if the schema is missing).
     // Built before fork: the child of a multi-threaded process must not allocate.
     auto env_strings = std::vector<std::string>{};
+    // An inherited LTTNG_SESSION_CONFIG_XSD_PATH is kept unless the schema was found next to
+    // the daemon.
     for(char** itr = environ; itr && *itr; ++itr)
     {
-        if(std::strncmp(*itr, "LTTNG_SESSION_CONFIG_XSD_PATH=", 30) != 0)
+        if(tools.xsd_dir.empty() || std::strncmp(*itr, "LTTNG_SESSION_CONFIG_XSD_PATH=", 30) != 0)
             env_strings.emplace_back(*itr);
     }
     if(!tools.xsd_dir.empty())
@@ -183,26 +203,47 @@ start_session_daemon(const lttng_tools& tools,
         envp.emplace_back(itr.data());
     envp.emplace_back(nullptr);
 
-    auto parent = ::getpid();
-    auto pid    = ::fork();
-    if(pid < 0)
+    // Forked from a thread of its own that lives until stop_session_daemon: the daemon must
+    // not outlive the collector, and PR_SET_PDEATHSIG fires when the forking thread exits.
+    auto release = std::array<int, 2>{-1, -1};
+    if(::pipe2(release.data(), O_CLOEXEC) != 0)
     {
-        ROCP_ERROR << "[rocprofiler-sdk-collector] fork failed: " << std::strerror(errno);
+        ROCP_ERROR << "[rocprofiler-sdk-collector] pipe failed: " << std::strerror(errno);
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION_DAEMON;
     }
-    if(pid == 0)
+    auto parent     = ::getpid();
+    auto forked     = std::promise<std::pair<pid_t, int>>{};
+    auto forked_pid = forked.get_future();
+    daemon->parent_thread =
+        std::thread{[&argv, &envp, &log_path, parent, read_fd = release[0], &forked]() {
+            auto child = ::fork();
+            if(child == 0)
+            {
+                ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+                if(::getppid() != parent) ::_exit(1);
+                auto fd = ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+                if(fd >= 0)
+                {
+                    ::dup2(fd, STDOUT_FILENO);
+                    ::dup2(fd, STDERR_FILENO);
+                }
+                ::execve(argv.front(), argv.data(), envp.data());
+                ::_exit(127);
+            }
+            forked.set_value({child, (child < 0) ? errno : 0});
+            // Wait until stop_session_daemon closes the other end.
+            auto byte = char{};
+            while(child > 0 && ::read(read_fd, &byte, 1) < 0 && errno == EINTR)
+            {}
+            ::close(read_fd);
+        }};
+    daemon->release_fd     = release[1];
+    auto [pid, fork_errno] = forked_pid.get();
+    if(pid < 0)
     {
-        // The daemon must not outlive the collector's process.
-        ::prctl(PR_SET_PDEATHSIG, SIGTERM);
-        if(::getppid() != parent) ::_exit(1);
-        auto fd = ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-        if(fd >= 0)
-        {
-            ::dup2(fd, STDOUT_FILENO);
-            ::dup2(fd, STDERR_FILENO);
-        }
-        ::execve(argv.front(), argv.data(), envp.data());
-        ::_exit(127);
+        ROCP_ERROR << "[rocprofiler-sdk-collector] fork failed: " << std::strerror(fork_errno);
+        stop_session_daemon(daemon);
+        return ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION_DAEMON;
     }
     daemon->pid = pid;
 
@@ -215,6 +256,7 @@ start_session_daemon(const lttng_tools& tools,
         if(::waitpid(pid, &status, WNOHANG) == pid)
         {
             daemon->pid = -1;
+            release_parent_thread(daemon);
             ROCP_ERROR << "[rocprofiler-sdk-collector] lttng-sessiond exited during start "
                        << "(status " << status << "); see " << log_path;
             return ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION_DAEMON;
@@ -242,6 +284,8 @@ stop_session_daemon(session_daemon* daemon)
         }
         daemon->pid = -1;
     }
+
+    release_parent_thread(daemon);
 
     if(!daemon->home.empty())
     {

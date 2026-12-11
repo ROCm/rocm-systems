@@ -27,6 +27,7 @@
 #include <sys/types.h>
 
 #include <string>
+#include <thread>
 
 namespace rocprofiler
 {
@@ -55,6 +56,11 @@ struct session_daemon
     pid_t       pid      = -1;
     std::string home     = {};  // LTTNG_HOME of the daemon and of the traced processes
     std::string log_path = {};
+    // The thread that forked the daemon. The daemon gets SIGTERM when its parent thread
+    // exits (PR_SET_PDEATHSIG follows the thread, not the process), so this thread waits
+    // until stop_session_daemon closes release_fd, whatever thread called create.
+    std::thread parent_thread = {};
+    int         release_fd    = -1;
 };
 
 // Create a private LTTNG_HOME under the temporary directory (short, since the daemon's
