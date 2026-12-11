@@ -50,6 +50,10 @@ class KFDSVMRangeTest : public KFDBaseComponentTest,
     void MigratePolicyTest(int gpuNode);
     void MultiThreadMigrationTest(int gpuNode);
     void MigrateFileBackedRangeTest(int gpuNode);
+    void RegisterReadOnlyTest(int gpuNode);
+    void RegisterReadOnlyProtReadTest(int gpuNode);
+    void RegisterReadOnlyLiveUpgradeTest(int gpuNode);
+    void RegisterReadOnlyNoDegradeTest(int gpuNode);
     void HMMProfilingEvent(int gpuNode);
     void VramOvercommitTest(int gpuNode);
     void PrefaultPartialRangeTest(int gpuNode);
@@ -57,6 +61,7 @@ class KFDSVMRangeTest : public KFDBaseComponentTest,
  protected:
     virtual void SetUp();
     virtual void TearDown();
+    bool SVMReadOnlyTrackingActive();
 };
 
 #endif  // __KFD_LOCALMEMORY_TEST__H__
