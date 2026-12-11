@@ -30,6 +30,7 @@
 #include <fmt/format.h>
 
 #include <cassert>
+#include <dlfcn.h>
 #include <gnu/libc-version.h>
 #include <link.h>
 #include <linux/limits.h>
@@ -1202,7 +1203,10 @@ extern "C"
                         dlsym(handle, "rocprofiler_configure"));
                     auto* force_config = reinterpret_cast<force_configure_t>(
                         dlsym(handle, "rocprofiler_force_configure"));
-                    if(force_config && configure) force_config(configure);
+                    if(force_config && configure)
+                    {
+                        force_config(configure);
+                    }
                     dlclose(handle);
                 }
             }
