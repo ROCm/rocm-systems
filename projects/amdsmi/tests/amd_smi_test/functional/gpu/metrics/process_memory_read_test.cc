@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +24,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
@@ -34,6 +34,7 @@
 
 namespace {
 
+using amdsmi_test::DrmMemory;
 using amdsmi_test::FindHelperKfdPids;
 using amdsmi_test::HelperReport;
 using amdsmi_test::HelperStopper;
@@ -44,6 +45,7 @@ using amdsmi_test::kIocAcquireVm;
 using amdsmi_test::kIocAllocMemoryOfGpu;
 using amdsmi_test::kNotAvailable32;
 using amdsmi_test::kNotAvailable64;
+using amdsmi_test::ReadDrmMemoryLine;
 using Clock = std::chrono::steady_clock;
 
 // Extra fds the helper opens on its one DRM client, as dup(), fork() or fd passing do.
@@ -103,24 +105,21 @@ struct MemoryHelperReport : HelperReport {
   }
 }
 
-struct DrmMemoryKiB {
-  uint64_t vram = 0;
-  uint64_t gtt = 0;
-  uint64_t cpu = 0;
-  bool operator==(const DrmMemoryKiB& o) const {
-    return vram == o.vram && gtt == o.gtt && cpu == o.cpu;
-  }
-};
-
-// The DRM memory one fd's client reports, in KiB as fdinfo prints it.
-bool ReadDrmMemory(pid_t pid, int fd, DrmMemoryKiB* out) {
+// The DRM memory one fd's client reports, in bytes, read with the unit fdinfo
+// prints (none, KiB or MiB); whether it lists all three sizes.
+bool ReadDrmMemory(pid_t pid, int fd, DrmMemory* out) {
   std::ifstream fdinfo("/proc/" + std::to_string(pid) + "/fdinfo/" + std::to_string(fd));
   int keys = 0;
   for (std::string line; std::getline(fdinfo, line);) {
-    const char* l = line.c_str();
-    keys += sscanf(l, "drm-memory-vram: %" SCNu64, &out->vram) == 1;
-    keys += sscanf(l, "drm-memory-gtt: %" SCNu64, &out->gtt) == 1;
-    keys += sscanf(l, "drm-memory-cpu: %" SCNu64, &out->cpu) == 1;
+    for (const auto& [key, bytes] :
+         {std::pair<const char*, uint64_t*>{"drm-memory-vram:", &out->vram},
+          std::pair<const char*, uint64_t*>{"drm-memory-gtt:", &out->gtt},
+          std::pair<const char*, uint64_t*>{"drm-memory-cpu:", &out->cpu}}) {
+      if (line.rfind(key, 0) == 0) {
+        ReadDrmMemoryLine(line, key, bytes);
+        ++keys;
+      }
+    }
   }
   return keys == 3;
 }
@@ -228,7 +227,7 @@ void TestProcessMemoryRead::Run(void) {
   ASSERT_EQ(kfd_pids.size(), 1u) << "KFD does not report exactly the helper's VRAM";
   const pid_t kfd_pid = kfd_pids[0];
   stopper.kfd_pid = kfd_pid;
-  DrmMemoryKiB expected;
+  DrmMemory expected;
   ASSERT_TRUE(ReadDrmMemory(helper, report.drm_fd, &expected)) << "No DRM memory in fdinfo";
   // Equal sizes prove nothing when fdinfo reports none.
   ASSERT_GT(expected.vram + expected.gtt + expected.cpu, 0u) << "fdinfo reports no DRM memory";
@@ -267,13 +266,14 @@ void TestProcessMemoryRead::Run(void) {
     }
   }
   ASSERT_TRUE(listed) << "GPU 0 does not list the helper by its PID";
-  DrmMemoryKiB now;
+  DrmMemory now;
   ASSERT_TRUE(ReadDrmMemory(helper, report.drm_fd, &now));
-  ASSERT_TRUE(now == expected) << "The helper's DRM memory changed during the query";
+  ASSERT_TRUE(now.vram == expected.vram && now.gtt == expected.gtt && now.cpu == expected.cpu)
+      << "The helper's DRM memory changed during the query";
 
-  // fdinfo sizes are KiB, and the helper's 1 + kDupFds fds all name one client.
-  uint64_t expected_vram = expected.vram * 1024;
-  uint64_t expected_gtt = expected.gtt * 1024;
+  // The helper's 1 + kDupFds fds all name one client.
+  uint64_t expected_vram = expected.vram;
+  uint64_t expected_gtt = expected.gtt;
   if (InInitialPidNamespace()) {
     // KFD names the helper by its PID and counts the VRAM it allocated, which
     // its DRM client has not mapped, so that size is KFD's count: GTT's where
@@ -290,11 +290,11 @@ void TestProcessMemoryRead::Run(void) {
   }
   EXPECT_EQ(found.memory_usage.vram_mem, expected_vram);
   EXPECT_EQ(found.memory_usage.gtt_mem, expected_gtt);
-  EXPECT_EQ(found.memory_usage.cpu_mem, expected.cpu * 1024);
+  EXPECT_EQ(found.memory_usage.cpu_mem, expected.cpu);
   // mem is the sum of the three.
-  EXPECT_EQ(found.mem, expected_vram + expected_gtt + expected.cpu * 1024);
+  EXPECT_EQ(found.mem, expected_vram + expected_gtt + expected.cpu);
   IF_VERB(STANDARD) {
-    std::cout << "\t**fdinfo KiB vram " << expected.vram << ", gtt " << expected.gtt << ", cpu "
+    std::cout << "\t**fdinfo bytes vram " << expected.vram << ", gtt " << expected.gtt << ", cpu "
               << expected.cpu << "; listed bytes vram " << found.memory_usage.vram_mem << ", gtt "
               << found.memory_usage.gtt_mem << ", cpu " << found.memory_usage.cpu_mem << ", mem "
               << found.mem << std::endl;
