@@ -45,7 +45,7 @@ set(_last_stderr "${_stderr}")
 if(
     _last_stderr
         MATCHES
-        "unshare:.*(Operation not permitted|not permitted|permission denied)"
+        "unshare:.*(Operation not permitted|not permitted|[Pp]ermission denied)"
 )
     execute_process(
         COMMAND
@@ -74,7 +74,7 @@ endif()
 if(
     _last_stderr
         MATCHES
-        "unshare:.*(Operation not permitted|not permitted|permission denied|invalid option|unrecognized option)"
+        "unshare:.*(Operation not permitted|not permitted|[Pp]ermission denied|invalid option|unrecognized option)"
 )
     message("ROCJITSU_PROCESS_GRID_PID1_SKIP: namespace support unavailable")
     return()
