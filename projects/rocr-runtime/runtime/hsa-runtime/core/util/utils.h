@@ -440,7 +440,12 @@ static __forceinline void cpu_relax() {
 }
 
 static __forceinline void store_fence() {
-#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__) || defined(__powerpc64__)
+#if defined(__powerpc64__)
+  // The x86 intrinsics shim maps _mm_sfence() to lwsync, which does not order
+  // stores to cacheable memory against stores to device memory (doorbells).
+  // sync does; it is also what the Linux kernel's wmb() uses on POWER.
+  __asm__ __volatile__("sync" ::: "memory");
+#elif defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__)
   _mm_sfence();
 #elif __has_builtin(__builtin_arm_dmb)
   __builtin_arm_dmb(0x2);  // oshst

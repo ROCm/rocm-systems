@@ -2093,8 +2093,17 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
         }
       }
 
+      // The SDMA packets must be visible to the engine before the write
+      // pointer that covers them.
+      store_fence();
+
       // Update write pointer and doorbell register.
       *queue_wptr_ = new_index;
+
+      // The packets and the write pointer are stores to normal memory; the
+      // doorbell is a store to device memory. A release store does not order
+      // the two on every CPU (lwsync on POWER), so fence explicitly.
+      store_fence();
 
       // Keep compiler ordering between wptr and doorbell writes. On x86 with
       // WB/coherent queue state, hardware ordering ensures the device observes
