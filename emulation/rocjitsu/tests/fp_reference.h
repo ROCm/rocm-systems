@@ -6,10 +6,25 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 
 namespace rocjitsu::test {
+
+// Inspect raw input bits before a host operation can quiet a signaling NaN.
+// FREXP also reports infinity. Integral rounding reports only a signaling NaN
+// and an admitted input denormal.
+inline uint32_t decomposition_input_causes(uint64_t word, bool wide, bool flush,
+                                           bool infinity_raises_invalid) {
+  const uint64_t magnitude = word & (wide ? UINT64_MAX >> 1 : UINT32_MAX >> 1);
+  const unsigned fraction_bits = wide ? 52 : 23;
+  const uint64_t min_normal = uint64_t{1} << fraction_bits;
+  const uint64_t infinity = wide ? 0x7ff0000000000000ULL : 0x7f800000U;
+  const bool signaling = magnitude > infinity && !(magnitude & (min_normal >> 1));
+  const bool invalid = signaling || (infinity_raises_invalid && magnitude == infinity);
+  return uint32_t(invalid) | ((!flush && magnitude && magnitude < min_normal) ? 2u : 0u);
+}
 
 struct FloatingOutput {
   // Raw OMOD: 0 none, 1 multiply by two, 2 multiply by four, 3 halve.

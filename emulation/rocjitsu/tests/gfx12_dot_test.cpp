@@ -13,12 +13,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_test_hooks.h"
 
 #include <algorithm>
 #include <array>
@@ -32,15 +31,11 @@
 namespace {
 using namespace rocjitsu;
 
-// Restore host test state and the forced-scalar override.
+// Restore the thread’s floating-point environment after each case.
 struct HostState {
   fenv_t environment;
-  bool scalar = util::force_scalar();
   HostState() { std::fegetenv(&environment); }
-  ~HostState() {
-    std::fesetenv(&environment);
-    util::set_force_scalar_for_testing(scalar);
-  }
+  ~HostState() { std::fesetenv(&environment); }
 };
 class DotMachine {
 public:
@@ -48,6 +43,8 @@ public:
       : memory("dot_memory"), cache("dot_cache") {
     cache.set_backing_memory(&memory);
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;
@@ -90,39 +87,36 @@ TEST(Gfx12Dot, DecodedHardwareCasesAndInactiveLanes) {
   constexpr auto arch = rocjitsu::IsaFamily::Rdna4;
   DotMachine machine(arch);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  for (bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (bool bf16 : {false, true}) {
-      const auto cases = bf16 ? std::span<const Gfx12DotCase>(kGfx12DotBF16Cases)
-                              : std::span<const Gfx12DotCase>(kGfx12DotF16Cases);
-      for (uint32_t exec : {0xffffffffu, 0xa55a5aa5u}) {
-        machine.wave->set_exec(exec);
-        for (uint32_t modifiers = 0; modifiers < 32; ++modifiers) {
-          const uint8_t neg = modifiers & 7, neg_hi = (modifiers >> 3) & 3;
-          for (size_t offset = 0; offset < cases.size(); offset += 32) {
-            for (uint32_t lane = 0; lane < 32; ++lane) {
-              const auto &c = cases[(offset + lane) % cases.size()];
-              // Fold the inverse source modifiers into the data. Raw-bit
-              // negation preserves signaling NaNs, unlike host arithmetic.
-              machine.set(0, lane, c.a ^ ((neg & 1) << 15) ^ ((neg_hi & 1) << 31));
-              machine.set(1, lane, c.b ^ ((neg & 2) << 14) ^ ((neg_hi & 2) << 30));
-              machine.set(2, lane, c.c ^ ((neg & 4) << 29));
-              machine.set(16, lane, 0xfeedface);
-            }
-            machine.execute(rdna4::build_vop3p(
-                bf16 ? rdna4::kVDot2F32Bf16Vop3p : rdna4::kVDot2F32F16Vop3p, {.vdst = 16,
-                                                                              .neg_hi = neg_hi,
-                                                                              .src0 = 256,
-                                                                              .src1 = 257,
-                                                                              .src2 = 258,
-                                                                              .opsel_hi = 3,
-                                                                              .neg = neg}));
-            for (uint32_t lane = 0; lane < 32; ++lane) {
-              EXPECT_EQ(machine.get(16, lane), (exec & (1u << lane))
-                                                   ? cases[(offset + lane) % cases.size()].expected
-                                                   : 0xfeedfaceu)
-                  << "arch=" << arch << " bf16=" << bf16 << " modifiers=" << modifiers;
-            }
+  for (bool bf16 : {false, true}) {
+    const auto cases = bf16 ? std::span<const Gfx12DotCase>(kGfx12DotBF16Cases)
+                            : std::span<const Gfx12DotCase>(kGfx12DotF16Cases);
+    for (uint32_t exec : {0xffffffffu, 0xa55a5aa5u}) {
+      machine.wave->set_exec(exec);
+      for (uint32_t modifiers = 0; modifiers < 32; ++modifiers) {
+        const uint8_t neg = modifiers & 7, neg_hi = (modifiers >> 3) & 3;
+        for (size_t offset = 0; offset < cases.size(); offset += 32) {
+          for (uint32_t lane = 0; lane < 32; ++lane) {
+            const auto &c = cases[(offset + lane) % cases.size()];
+            // Fold the inverse source modifiers into the data. Raw-bit
+            // negation preserves signaling NaNs, unlike host arithmetic.
+            machine.set(0, lane, c.a ^ ((neg & 1) << 15) ^ ((neg_hi & 1) << 31));
+            machine.set(1, lane, c.b ^ ((neg & 2) << 14) ^ ((neg_hi & 2) << 30));
+            machine.set(2, lane, c.c ^ ((neg & 4) << 29));
+            machine.set(16, lane, 0xfeedface);
+          }
+          machine.execute(rdna4::build_vop3p(
+              bf16 ? rdna4::kVDot2F32Bf16Vop3p : rdna4::kVDot2F32F16Vop3p, {.vdst = 16,
+                                                                            .neg_hi = neg_hi,
+                                                                            .src0 = 256,
+                                                                            .src1 = 257,
+                                                                            .src2 = 258,
+                                                                            .opsel_hi = 3,
+                                                                            .neg = neg}));
+          for (uint32_t lane = 0; lane < 32; ++lane) {
+            EXPECT_EQ(machine.get(16, lane), (exec & (1u << lane))
+                                                 ? cases[(offset + lane) % cases.size()].expected
+                                                 : 0xfeedfaceu)
+                << "arch=" << arch << " bf16=" << bf16 << " modifiers=" << modifiers;
           }
         }
       }
@@ -282,29 +276,26 @@ TEST(Gfx12Dot, WmmaTinyNegativeAccumulatorSubtractsFloorUnit) {
   for (const Case &test : {Case{false, 0x2900, 0x2280, 0x8000082du, 0x0bffffffu},
                            Case{true, 0x3800, 0x1400, 0x80518051u, 0x0c7f0c7fu}}) {
     HostState restore;
-    for (bool scalar : {false, true}) {
-      util::set_force_scalar_for_testing(scalar);
-      DotMachine machine(rocjitsu::IsaFamily::Rdna4);
-      ASSERT_FALSE(::testing::Test::HasFatalFailure());
-      const uint32_t c_regs = test.bf16_out ? 4 : 8;
-      for (uint32_t lane = 0; lane < 32; ++lane) {
-        for (uint32_t reg = 0; reg < 4; ++reg) {
-          // A[row][k] sits in lane row (+16 for k >= 8), register k / 2, half k % 2.
-          machine.set(reg, lane, lane < 16 && reg == 0 ? test.a : 0u);
-          machine.set(8 + reg, lane, uint32_t(test.b) | (uint32_t(test.b) << 16));
-        }
-        for (uint32_t reg = 0; reg < c_regs; ++reg) {
-          machine.set(16 + reg, lane, test.c);
-        }
+    DotMachine machine(rocjitsu::IsaFamily::Rdna4);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    const uint32_t c_regs = test.bf16_out ? 4 : 8;
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        // A[row][k] sits in lane row (+16 for k >= 8), register k / 2, half k % 2.
+        machine.set(reg, lane, lane < 16 && reg == 0 ? test.a : 0u);
+        machine.set(8 + reg, lane, uint32_t(test.b) | (uint32_t(test.b) << 16));
       }
-      machine.execute(rdna4::build_vop3p(
-          test.bf16_out ? rdna4::kVWmmaBf1616x16x16Bf16Vop3p : rdna4::kVWmmaF3216x16x16Bf16Vop3p,
-          {.vdst = 24, .src0 = 256, .src1 = 264, .src2 = 272, .opsel_hi = 3}));
-      for (uint32_t lane = 0; lane < 32; ++lane) {
-        for (uint32_t reg = 0; reg < c_regs; ++reg) {
-          EXPECT_EQ(machine.get(24 + reg, lane), test.expected)
-              << "bf16_out=" << test.bf16_out << " scalar=" << scalar << " lane=" << lane;
-        }
+      for (uint32_t reg = 0; reg < c_regs; ++reg) {
+        machine.set(16 + reg, lane, test.c);
+      }
+    }
+    machine.execute(rdna4::build_vop3p(
+        test.bf16_out ? rdna4::kVWmmaBf1616x16x16Bf16Vop3p : rdna4::kVWmmaF3216x16x16Bf16Vop3p,
+        {.vdst = 24, .src0 = 256, .src1 = 264, .src2 = 272, .opsel_hi = 3}));
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      for (uint32_t reg = 0; reg < c_regs; ++reg) {
+        EXPECT_EQ(machine.get(24 + reg, lane), test.expected)
+            << "bf16_out=" << test.bf16_out << " lane=" << lane;
       }
     }
   }
@@ -353,39 +344,35 @@ TEST(Gfx12Dot, AccumulateEncodingsAndInlineSources) {
   constexpr auto arch = rocjitsu::IsaFamily::Rdna4;
   DotMachine machine(arch);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  for (bool scalar : {false, true}) {
-    util::set_force_scalar_for_testing(scalar);
-    for (bool bf16 : {false, true}) {
-      const auto cases = bf16 ? std::span<const Gfx12DotCase>(kGfx12DotBF16Cases)
-                              : std::span<const Gfx12DotCase>(kGfx12DotF16Cases);
-      for (uint32_t form = 2; form <= 3; ++form) {
-        const uint32_t dst = form == 3 ? 17 : 16;
-        auto encode = [&](uint16_t selector) -> std::array<uint32_t, 2> {
-          const uint32_t dot_op = bf16 ? 13 : 12;
-          const uint32_t opx = form == 2 ? dot_op : 8, opy = form == 3 ? dot_op : 8;
-          return {0xc8000000u | (opx << 22) | (opy << 17) | (1 << 9) |
-                      (form == 2 ? selector : 128u),
-                  (16u << 24) | (8 << 17) | (1 << 9) | (form == 3 ? selector : 128u)};
-        };
-        for (const auto &fixture : cases) {
-          machine.set(0, 0, fixture.a);
-          machine.set(1, 0, fixture.b);
-          machine.set(dst, 0, fixture.c);
-          machine.execute(encode(256));
-          EXPECT_EQ(machine.get(dst, 0), fixture.expected)
-              << "arch=" << arch << " form=" << form << " bf16=" << bf16;
-        }
-        for (uint16_t selector : {uint16_t(129), uint16_t(242), uint16_t(248)}) {
-          machine.set(1, 0, bf16 ? 0x40003f80 : 0x40003c00);
-          machine.set(dst, 0, 0);
-          machine.execute(encode(selector));
-          const uint32_t expected = selector == 129   ? (bf16 ? 0x00030000 : 0x34400000)
-                                    : selector == 242 ? 0x40400000
-                                    : bf16            ? 0x3ef30000
-                                                      : 0x3ef48000;
-          EXPECT_EQ(machine.get(dst, 0), expected)
-              << "form=" << form << " bf16=" << bf16 << " selector=" << selector;
-        }
+  for (bool bf16 : {false, true}) {
+    const auto cases = bf16 ? std::span<const Gfx12DotCase>(kGfx12DotBF16Cases)
+                            : std::span<const Gfx12DotCase>(kGfx12DotF16Cases);
+    for (uint32_t form = 2; form <= 3; ++form) {
+      const uint32_t dst = form == 3 ? 17 : 16;
+      auto encode = [&](uint16_t selector) -> std::array<uint32_t, 2> {
+        const uint32_t dot_op = bf16 ? 13 : 12;
+        const uint32_t opx = form == 2 ? dot_op : 8, opy = form == 3 ? dot_op : 8;
+        return {0xc8000000u | (opx << 22) | (opy << 17) | (1 << 9) | (form == 2 ? selector : 128u),
+                (16u << 24) | (8 << 17) | (1 << 9) | (form == 3 ? selector : 128u)};
+      };
+      for (const auto &fixture : cases) {
+        machine.set(0, 0, fixture.a);
+        machine.set(1, 0, fixture.b);
+        machine.set(dst, 0, fixture.c);
+        machine.execute(encode(256));
+        EXPECT_EQ(machine.get(dst, 0), fixture.expected)
+            << "arch=" << arch << " form=" << form << " bf16=" << bf16;
+      }
+      for (uint16_t selector : {uint16_t(129), uint16_t(242), uint16_t(248)}) {
+        machine.set(1, 0, bf16 ? 0x40003f80 : 0x40003c00);
+        machine.set(dst, 0, 0);
+        machine.execute(encode(selector));
+        const uint32_t expected = selector == 129   ? (bf16 ? 0x00030000 : 0x34400000)
+                                  : selector == 242 ? 0x40400000
+                                  : bf16            ? 0x3ef30000
+                                                    : 0x3ef48000;
+        EXPECT_EQ(machine.get(dst, 0), expected)
+            << "form=" << form << " bf16=" << bf16 << " selector=" << selector;
       }
     }
   }
@@ -410,49 +397,43 @@ TEST(Gfx12Dot, FloatingDotDppPermutesSnapshotAndPreservesInactiveDestinations) {
   for (uint32_t width : {32u, 64u}) {
     DotMachine machine(rocjitsu::IsaFamily::Rdna4, width);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    for (bool scalar : {false, true}) {
-      util::set_force_scalar_for_testing(scalar);
-      for (const auto &c : cases) {
-        for (uint32_t mode : {0u, 1u, 2u}) {
-          const bool dpp8 = mode == 2;
-          for (uint8_t dst : {uint8_t(0), uint8_t(1), uint8_t(2), uint8_t(16)}) {
-            for (uint64_t mask : {~uint64_t{0}, uint64_t{0xa55a5aa55aa5a55a}}) {
-              const uint64_t exec = width == 64 ? mask : mask & 0xffffffffu;
-              machine.wave->set_exec(exec);
-              std::array<uint32_t, 64> old_dst{};
-              for (uint32_t lane = 0; lane < width; ++lane) {
-                machine.set(0, lane, c.a ^ ((lane & 1) ? c.sign : 0));
-                machine.set(1, lane, c.b);
-                machine.set(2, lane, std::bit_cast<uint32_t>(float(lane)));
-                machine.set(16, lane, 0xfeedface);
-                old_dst[lane] = machine.get(dst, lane);
-              }
-              const auto base = rdna4::build_vop3p(c.op, {.vdst = dst,
-                                                          .opsel_hi_2 = 1,
-                                                          .src0 = uint16_t(mode == 0 ? 256
-                                                                           : dpp8    ? 0xea
-                                                                                     : 0xfa),
-                                                          .src1 = 257,
-                                                          .src2 = 258,
-                                                          .opsel_hi = 3});
-              // DPP8 reverses each group of eight; DPP16 shifts within a row.
-              const uint32_t extension = dpp8 ? 0x05397700u : 0x3d0d1100u;
-              machine.execute(std::array<uint32_t, 3>{base[0], base[1], extension});
-              for (uint32_t lane = 0; lane < width; ++lane) {
-                const bool writes =
-                    (exec & (uint64_t{1} << lane)) &&
-                    (mode == 0 || dpp8 ||
-                     (((3u >> (lane / 16)) & 1) && ((13u >> ((lane % 16) / 4)) & 1)));
-                const uint32_t source = mode == 0 ? lane : dpp8 ? (lane ^ 7) : lane - 1;
-                const float dot = mode == 1 && lane % 16 == 0 ? 0
-                                  : (source & 1)              ? -c.terms
-                                                              : c.terms;
-                const auto expected =
-                    writes ? std::bit_cast<uint32_t>(float(lane) + dot) : old_dst[lane];
-                EXPECT_EQ(machine.get(dst, lane), expected)
-                    << "op=" << c.op << " width=" << width << " dpp8=" << dpp8
-                    << " dst=" << unsigned(dst) << " lane=" << lane;
-              }
+    for (const auto &c : cases) {
+      for (uint32_t mode : {0u, 1u, 2u}) {
+        const bool dpp8 = mode == 2;
+        for (uint8_t dst : {uint8_t(0), uint8_t(1), uint8_t(2), uint8_t(16)}) {
+          for (uint64_t mask : {~uint64_t{0}, uint64_t{0xa55a5aa55aa5a55a}}) {
+            const uint64_t exec = width == 64 ? mask : mask & 0xffffffffu;
+            machine.wave->set_exec(exec);
+            std::array<uint32_t, 64> old_dst{};
+            for (uint32_t lane = 0; lane < width; ++lane) {
+              machine.set(0, lane, c.a ^ ((lane & 1) ? c.sign : 0));
+              machine.set(1, lane, c.b);
+              machine.set(2, lane, std::bit_cast<uint32_t>(float(lane)));
+              machine.set(16, lane, 0xfeedface);
+              old_dst[lane] = machine.get(dst, lane);
+            }
+            const auto base = rdna4::build_vop3p(c.op, {.vdst = dst,
+                                                        .opsel_hi_2 = 1,
+                                                        .src0 = uint16_t(mode == 0 ? 256
+                                                                         : dpp8    ? 0xea
+                                                                                   : 0xfa),
+                                                        .src1 = 257,
+                                                        .src2 = 258,
+                                                        .opsel_hi = 3});
+            // DPP8 reverses each group of eight; DPP16 shifts within a row.
+            const uint32_t extension = dpp8 ? 0x05397700u : 0x3d0d1100u;
+            machine.execute(std::array<uint32_t, 3>{base[0], base[1], extension});
+            for (uint32_t lane = 0; lane < width; ++lane) {
+              const bool writes = (exec & (uint64_t{1} << lane)) &&
+                                  (mode == 0 || dpp8 ||
+                                   (((3u >> (lane / 16)) & 1) && ((13u >> ((lane % 16) / 4)) & 1)));
+              const uint32_t source = mode == 0 ? lane : dpp8 ? (lane ^ 7) : lane - 1;
+              const float dot = mode == 1 && lane % 16 == 0 ? 0 : (source & 1) ? -c.terms : c.terms;
+              const auto expected =
+                  writes ? std::bit_cast<uint32_t>(float(lane) + dot) : old_dst[lane];
+              EXPECT_EQ(machine.get(dst, lane), expected)
+                  << "op=" << c.op << " width=" << width << " dpp8=" << dpp8
+                  << " dst=" << unsigned(dst) << " lane=" << lane;
             }
           }
         }
@@ -521,41 +502,38 @@ TEST(Gfx12Dot4, AccumulatorModifiersApplyAbsBeforeNegInPlainAndDppForms) {
   for (uint32_t width : {32u, 64u}) {
     DotMachine machine(rocjitsu::IsaFamily::Rdna4, width);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    for (bool scalar : {false, true}) {
-      util::set_force_scalar_for_testing(scalar);
-      for (const auto &family : kFamilies) {
-        for (uint32_t mode : {0u, 1u, 2u}) {
-          for (uint8_t modifiers = 0; modifiers < 4; ++modifiers) {
-            for (bool zero_products : {false, true}) {
-              for (uint32_t lane = 0; lane < width; ++lane) {
-                machine.set(0, lane, zero_products ? 0 : family.a_fp8 ? 0x38383838 : 0x3c3c3c3c);
-                machine.set(1, lane, zero_products ? 0 : family.b_fp8 ? 0x38383838 : 0x3c3c3c3c);
-                machine.set(2, lane, lane % 2 ? 0xc0000000 : 0x40000000);
+    for (const auto &family : kFamilies) {
+      for (uint32_t mode : {0u, 1u, 2u}) {
+        for (uint8_t modifiers = 0; modifiers < 4; ++modifiers) {
+          for (bool zero_products : {false, true}) {
+            for (uint32_t lane = 0; lane < width; ++lane) {
+              machine.set(0, lane, zero_products ? 0 : family.a_fp8 ? 0x38383838 : 0x3c3c3c3c);
+              machine.set(1, lane, zero_products ? 0 : family.b_fp8 ? 0x38383838 : 0x3c3c3c3c);
+              machine.set(2, lane, lane % 2 ? 0xc0000000 : 0x40000000);
+            }
+            const auto base =
+                rdna4::build_vop3p(family.opcode, {.vdst = 16,
+                                                   .neg_hi = uint8_t((modifiers & 2) ? 4 : 0),
+                                                   .opsel_hi_2 = 1,
+                                                   .src0 = uint16_t(mode == 0   ? 256
+                                                                    : mode == 1 ? 0xfa
+                                                                                : 0xea),
+                                                   .src1 = 257,
+                                                   .src2 = 258,
+                                                   .opsel_hi = 3,
+                                                   .neg = uint8_t((modifiers & 1) ? 4 : 0)});
+            const uint32_t extension = mode == 1 ? 0xff0d1100u : 0x05397700u;
+            machine.execute(std::array<uint32_t, 3>{base[0], base[1], extension});
+            for (uint32_t lane = 0; lane < width; ++lane) {
+              // gfx1201 measures ABS followed by NEG in all three forms.
+              float acc = lane % 2 && !(modifiers & 2) ? -2.0f : 2.0f;
+              if (modifiers & 1) {
+                acc = -acc;
               }
-              const auto base =
-                  rdna4::build_vop3p(family.opcode, {.vdst = 16,
-                                                     .neg_hi = uint8_t((modifiers & 2) ? 4 : 0),
-                                                     .opsel_hi_2 = 1,
-                                                     .src0 = uint16_t(mode == 0   ? 256
-                                                                      : mode == 1 ? 0xfa
-                                                                                  : 0xea),
-                                                     .src1 = 257,
-                                                     .src2 = 258,
-                                                     .opsel_hi = 3,
-                                                     .neg = uint8_t((modifiers & 1) ? 4 : 0)});
-              const uint32_t extension = mode == 1 ? 0xff0d1100u : 0x05397700u;
-              machine.execute(std::array<uint32_t, 3>{base[0], base[1], extension});
-              for (uint32_t lane = 0; lane < width; ++lane) {
-                // gfx1201 measures ABS followed by NEG in all three forms.
-                float acc = lane % 2 && !(modifiers & 2) ? -2.0f : 2.0f;
-                if (modifiers & 1) {
-                  acc = -acc;
-                }
-                const float dot = zero_products || (mode == 1 && lane % 16 == 0) ? 0.0f : 4.0f;
-                EXPECT_EQ(machine.get(16, lane), std::bit_cast<uint32_t>(acc + dot))
-                    << "opcode=" << family.opcode << " width=" << width << " mode=" << mode
-                    << " modifiers=" << unsigned(modifiers) << " lane=" << lane;
-              }
+              const float dot = zero_products || (mode == 1 && lane % 16 == 0) ? 0.0f : 4.0f;
+              EXPECT_EQ(machine.get(16, lane), std::bit_cast<uint32_t>(acc + dot))
+                  << "opcode=" << family.opcode << " width=" << width << " mode=" << mode
+                  << " modifiers=" << unsigned(modifiers) << " lane=" << lane;
             }
           }
         }
@@ -569,55 +547,52 @@ TEST(Gfx12Dot4, DecodedHardwareArithmeticIncludesDppAndOverlappingRegisters) {
   for (uint32_t width : {32u, 64u}) {
     DotMachine machine(rocjitsu::IsaFamily::Rdna4, width);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    for (bool scalar : {false, true}) {
-      util::set_force_scalar_for_testing(scalar);
-      for (const auto &family : kFamilies) {
-        for (const auto &encoding : kEncodings) {
-          for (uint8_t dst : {uint8_t(0), uint8_t(1), uint8_t(2), uint8_t(16)}) {
-            for (uint64_t mask : {~uint64_t{0}, uint64_t{0xa55a5aa55aa5a55a}}) {
-              const uint64_t exec = width == 64 ? mask : mask & 0xffffffffu;
-              machine.wave->set_exec(exec);
-              for (uint32_t offset = 0; offset < family.cases.size(); ++offset) {
-                std::array<uint32_t, 64> old_dst{};
-                for (uint32_t lane = 0; lane < width; ++lane) {
-                  // Place the captured A in the lane selected by the modifier.
-                  const uint32_t source = encoding.source == 256 ? lane
-                                          : encoding.dpp16 ? (lane + 15) % 16 + (lane / 16) * 16
-                                                           : (lane ^ 7);
-                  machine.set(0, source, family.cases[(offset + lane) % family.cases.size()].a);
-                  const auto &sample = family.cases[(offset + lane) % family.cases.size()];
-                  machine.set(1, lane, sample.b);
-                  machine.set(2, lane, sample.c);
-                  machine.set(16, lane, 0xfeedface);
-                }
-                for (uint32_t lane = 0; lane < width; ++lane) {
-                  old_dst[lane] = machine.get(dst, lane);
-                }
-                const auto base = rdna4::build_vop3p(family.opcode, {.vdst = dst,
-                                                                     .opsel_hi_2 = 1,
-                                                                     .src0 = encoding.source,
-                                                                     .src1 = 257,
-                                                                     .src2 = 258,
-                                                                     .opsel_hi = 3});
-                machine.execute(std::array<uint32_t, 4>{base[0], base[1], encoding.extension, 0});
-                for (uint32_t lane = 0; lane < width; ++lane) {
-                  const bool edge = encoding.dpp16 && lane % 16 == 0;
-                  const uint32_t source = encoding.source == 256 ? lane
-                                          : encoding.dpp16       ? lane - 1
-                                                                 : (lane ^ 7);
-                  const bool zero = edge || (!encoding.fi && !(exec & (uint64_t{1} << source)));
-                  const bool writes = (exec & (uint64_t{1} << lane)) &&
-                                      (!encoding.dpp16 || ((!zero || encoding.bound_ctrl) &&
-                                                           ((3u >> (lane / 16)) & 1) &&
-                                                           ((13u >> ((lane % 16) / 4)) & 1)));
-                  const auto &sample = family.cases[(offset + lane) % family.cases.size()];
-                  const uint32_t expected = zero ? sample.zero_a_expected : sample.expected;
-                  EXPECT_EQ(machine.get(dst, lane), writes ? expected : old_dst[lane])
-                      << "opcode=" << family.opcode << " width=" << width
-                      << " src0=" << encoding.source << " fi=" << encoding.fi
-                      << " bound_ctrl=" << encoding.bound_ctrl << " dst=" << unsigned(dst)
-                      << " offset=" << offset << " lane=" << lane;
-                }
+    for (const auto &family : kFamilies) {
+      for (const auto &encoding : kEncodings) {
+        for (uint8_t dst : {uint8_t(0), uint8_t(1), uint8_t(2), uint8_t(16)}) {
+          for (uint64_t mask : {~uint64_t{0}, uint64_t{0xa55a5aa55aa5a55a}}) {
+            const uint64_t exec = width == 64 ? mask : mask & 0xffffffffu;
+            machine.wave->set_exec(exec);
+            for (uint32_t offset = 0; offset < family.cases.size(); ++offset) {
+              std::array<uint32_t, 64> old_dst{};
+              for (uint32_t lane = 0; lane < width; ++lane) {
+                // Place the captured A in the lane selected by the modifier.
+                const uint32_t source = encoding.source == 256 ? lane
+                                        : encoding.dpp16       ? (lane + 15) % 16 + (lane / 16) * 16
+                                                               : (lane ^ 7);
+                machine.set(0, source, family.cases[(offset + lane) % family.cases.size()].a);
+                const auto &sample = family.cases[(offset + lane) % family.cases.size()];
+                machine.set(1, lane, sample.b);
+                machine.set(2, lane, sample.c);
+                machine.set(16, lane, 0xfeedface);
+              }
+              for (uint32_t lane = 0; lane < width; ++lane) {
+                old_dst[lane] = machine.get(dst, lane);
+              }
+              const auto base = rdna4::build_vop3p(family.opcode, {.vdst = dst,
+                                                                   .opsel_hi_2 = 1,
+                                                                   .src0 = encoding.source,
+                                                                   .src1 = 257,
+                                                                   .src2 = 258,
+                                                                   .opsel_hi = 3});
+              machine.execute(std::array<uint32_t, 4>{base[0], base[1], encoding.extension, 0});
+              for (uint32_t lane = 0; lane < width; ++lane) {
+                const bool edge = encoding.dpp16 && lane % 16 == 0;
+                const uint32_t source = encoding.source == 256 ? lane
+                                        : encoding.dpp16       ? lane - 1
+                                                               : (lane ^ 7);
+                const bool zero = edge || (!encoding.fi && !(exec & (uint64_t{1} << source)));
+                const bool writes = (exec & (uint64_t{1} << lane)) &&
+                                    (!encoding.dpp16 ||
+                                     ((!zero || encoding.bound_ctrl) && ((3u >> (lane / 16)) & 1) &&
+                                      ((13u >> ((lane % 16) / 4)) & 1)));
+                const auto &sample = family.cases[(offset + lane) % family.cases.size()];
+                const uint32_t expected = zero ? sample.zero_a_expected : sample.expected;
+                EXPECT_EQ(machine.get(dst, lane), writes ? expected : old_dst[lane])
+                    << "opcode=" << family.opcode << " width=" << width
+                    << " src0=" << encoding.source << " fi=" << encoding.fi
+                    << " bound_ctrl=" << encoding.bound_ctrl << " dst=" << unsigned(dst)
+                    << " offset=" << offset << " lane=" << lane;
               }
             }
           }

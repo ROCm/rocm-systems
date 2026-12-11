@@ -28,12 +28,10 @@ std::string hex(const Digest &digest_bytes) {
   return result;
 }
 
-TEST(ConSanDigest, OptionsIdentityNamesTheSoftwareAddressGroupReservation) {
-  const std::string reservation =
-      "address-groups-per-site=" + std::to_string(kAddressGroupsPerSite) + ";";
-  EXPECT_NE(kMvpOptions.find(reservation), std::string_view::npos);
+TEST(ConSanDigest, OptionsIdentityNamesTheLaneBankRule) {
+  EXPECT_NE(kMvpOptions.find("loop-lane-bank=ctz-mod-quota;"), std::string_view::npos);
   EXPECT_EQ(hex(mvp_options_digest()),
-            "3cd7b7a8b89b035af89ad9f3f64fbb69778bb1cb5ce4ed38265cd8847d8e524e");
+            "d73474949e2c1a640f8b7a5b438d4544004c7a6b99fce7e71cb3f961a76e078f");
 }
 
 TEST(ConSanDigest, LdsProfilesRetainFlatPoliciesAndTraceHasItsOwnIdentity) {
@@ -411,6 +409,24 @@ TEST(ConSanExecutionTraceContract, OwnsBoundaryFactsAndPlansEveryWorkgroupRow) {
   }
 }
 
+TEST(ConSanExecutionTraceContract, TargetCapabilitiesBoundTraceWaveModes) {
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    for (const uint32_t wave : {32u, 64u}) {
+      SCOPED_TRACE(target.name);
+      SCOPED_TRACE(wave);
+      Manifest manifest = trace_example();
+      manifest.target = target.id;
+      manifest.wave_size = wave;
+      manifest.entry.workgroup_id_scalar =
+          target.id == 1201 || target.id == 1250 ? kWorkgroupIdTtmp9Selector : 15u;
+      EXPECT_EQ(validate_manifest(manifest).succeeded(), supports_execution_trace(target, wave));
+    }
+    TargetProfile disabled = target;
+    disabled.execution_trace = false;
+    EXPECT_FALSE(supports_execution_trace(disabled, target.default_wave_size));
+  }
+}
+
 TEST(ConSanExecutionTraceContract, ProfilesAndBoundaryMappingsCannotBeInterchanged) {
   Manifest manifest = trace_example();
   manifest.options = mvp_options_digest();
@@ -434,6 +450,14 @@ TEST(ConSanExecutionTraceContract, ProfilesAndBoundaryMappingsCannotBeInterchang
   manifest = example();
   manifest.boundaries = trace_example().boundaries;
   EXPECT_TRUE(validate_manifest(manifest).failed());
+}
+
+TEST(ConSanExecutionTraceContract, RejectsAddressGroupQuotaOverride) {
+  Manifest manifest = trace_example();
+  manifest.address_groups_per_site = 8;
+  util::StringDiagnostic error;
+  EXPECT_TRUE(encode_manifest(manifest, error.emitter()).failed());
+  EXPECT_EQ(error.message(), "execution trace does not support an address group quota override");
 }
 
 TEST(ConSanExecutionTraceContract, BoundsCompleteWorkgroupsAndTheExactReportBudget) {
@@ -485,7 +509,8 @@ protected:
     rehash();
   }
 
-  size_t count_offset() const { return kEntry + 92 + example().entry.name.size(); }
+  size_t quota_offset() const { return kEntry + 92 + example().entry.name.size(); }
+  size_t count_offset() const { return quota_offset() + 4; }
   size_t site_offset() const { return count_offset() + 4; }
 
   util::StringDiagnostic error_;
@@ -510,12 +535,13 @@ TEST_F(ConSanContract, OwningFactsRoundTripIsCanonicalAndLittleEndian) {
   const FailureOr<std::vector<uint8_t>> reencoded = encode_manifest(decoded.value());
   ASSERT_TRUE(reencoded.succeeded());
   EXPECT_EQ(reencoded.value(), bytes_);
-  EXPECT_EQ(bytes_.size(), 64u + 144u + 92u + original.entry.name.size() + 4u + 2u * 68u + 4u + 4u);
+  EXPECT_EQ(bytes_.size(), 64u + 144u + 92u + original.entry.name.size() + 8u + 2u * 68u + 8u);
   // gfx1100 is encoded as the integer 1100, after the two image identities
   // and the options digest. This also pins the independently specified layout.
   EXPECT_EQ(bytes_[64 + 112], 0x4c);
   EXPECT_EQ(bytes_[64 + 113], 0x04);
   EXPECT_EQ(bytes_[64 + 114], 0);
+  EXPECT_EQ(wire::read_u32(bytes_, quota_offset()), original.address_groups_per_site);
   bytes_.assign(bytes_.size(), 0xa5);
   EXPECT_EQ(decoded.value(), original);
 }
@@ -985,7 +1011,7 @@ TEST_F(ConSanContract, BarrierMaximumWorkgroupMustPermitTwoWaves) {
         EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
         bytes_ = encoded.value();
         // Workgroup source and three required dimensions follow the maximum.
-        put32(count_offset() - 5 * sizeof(uint32_t), maximum);
+        put32(quota_offset() - 5 * sizeof(uint32_t), maximum);
         rehash();
         EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
         EXPECT_EQ(error_.message(),
@@ -1488,6 +1514,42 @@ TEST_F(ConSanContract, GeometryAndDynamicPrivateRequirementsAreExplicit) {
   EXPECT_TRUE(plan_launch(example(), kLaunch, 8, 4, error_.emitter()).failed());
   EXPECT_EQ(error_.message(),
             "capture requires complete bounded 1D workgroups and no private segment");
+}
+
+TEST_F(ConSanContract, AddressQuotaControlsAdmissionOfWireLayoutAndExactReportBudget) {
+  Manifest manifest = example();
+  manifest.address_groups_per_site = 8;
+  EXPECT_TRUE(encode_manifest(manifest).failed());
+  manifest.sites[1].first_slot = 8;
+  const FailureOr<std::vector<uint8_t>> bytes = encode_manifest(manifest);
+  ASSERT_TRUE(bytes.succeeded());
+  const FailureOr<Manifest> decoded = decode_manifest(bytes.value(), error_.emitter());
+  ASSERT_TRUE(decoded.succeeded()) << error_.message();
+  EXPECT_EQ(decoded.value(), manifest);
+  ContractLimits limits;
+  limits.report_bytes = 2240;
+  const FailureOr<LaunchLayout> layout =
+      plan_launch(manifest, kLaunch, 8, 0, error_.emitter(), limits);
+  ASSERT_TRUE(layout.succeeded()) << error_.message();
+  EXPECT_EQ(layout.value().report_bytes, 2240u);
+  --limits.report_bytes;
+  EXPECT_TRUE(plan_launch(manifest, kLaunch, 8, 0, error_.emitter(), limits).failed());
+  // Replace only the quota inside a valid four-slot manifest and reseal it.
+  put32(quota_offset(), 8);
+  rehash();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "invalid site identity, mapping or address group");
+}
+
+TEST_F(ConSanContract, InvalidWireQuotaIsRejectedBeforeReportLayout) {
+  for (uint32_t quota : {0u, 5u, 64u}) {
+    SCOPED_TRACE(quota);
+    put32(quota_offset(), quota);
+    rehash();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(),
+              "address groups per site must be a power of two up to the wave size");
+  }
 }
 
 TEST_F(ConSanContract, ReportBudgetAndWrapperOverflowFailBeforeSubmission) {

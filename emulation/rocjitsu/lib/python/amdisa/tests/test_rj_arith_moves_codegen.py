@@ -13,6 +13,7 @@ import pytest
 
 from amdisa.codegen.execute.rj_arith_scalar import MOVES, gen_scalar
 from amdisa.codegen.execute.rj_arith_vector import gen_vector32, gen_integer16
+from rj_arith_headers import assert_routes_symbol
 
 
 def context(arch, name, dst, src, *, is_vop3=False, result_writer=None):
@@ -53,13 +54,13 @@ def test_scalar_moves_preserve_conditional_observation(name):
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna5'])
 def test_vector_move_and_conditional_controls(arch):
     word = gen_vector32(context(arch, 'V_MOV_B32', ['d'], ['a'], is_vop3=True))
-    assert 'rj_arith_v_mov_b32_w64' in word
+    assert_routes_symbol(word, 'rj_arith_v_mov_b32_w64')
     assert 'inst_.clamp' not in word
     # gfx942/gfx950 MOV preserves bits; RDNA and gfx1250 apply sign modifiers.
     for modifier in ('RJ_ARITH_ALU_NEG_A', 'RJ_ARITH_ALU_ABS_A'):
         assert (modifier in word) == (arch.startswith('rdna') or arch == 'cdna5')
     half = gen_integer16(context(arch, 'V_MOV_B16', ['d'], ['a'], is_vop3=True))
-    assert 'rj_arith_v_mov_b16_w64' in half
+    assert_routes_symbol(half, 'rj_arith_v_mov_b16_w64')
     assert 'RJ_ARITH_ALU_HIGH_A' in half and 'RJ_ARITH_ALU_HIGH_D' in half
     for bits in (16, 32):
         body = gen_vector32(
@@ -67,7 +68,7 @@ def test_vector_move_and_conditional_controls(arch):
                 arch, f'V_CNDMASK_B{bits}', ['d'], ['a', 'b', 'condition'], is_vop3=True
             )
         )
-        assert f'rj_arith_v_cndmask_b{bits}_w64' in body
+        assert_routes_symbol(body, f'rj_arith_v_cndmask_b{bits}_w64')
         assert 'read_wave_mask_scalar(condition, wf)' in body
         assert 'if (!wf.exec()) return;' in body
         assert 'vgpr_write_mask' not in body
@@ -104,9 +105,13 @@ def test_all_move_and_selection_encodings_route_to_rj_arith(arch):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            assert re.search(
-                r'\b(?:rj_arith(?:_|::)|amdgpu::arith::execute_move32\()', body
-            ), match[1]
+            if match[1].startswith('VMov') and '::execute_modifier_impl' in match[0]:
+                half = 'true' if match[1].startswith('VMovB16') else 'false'
+                assert f'amdgpu::arith::execute_dpp_move<{half}>' in body
+            else:
+                assert re.search(
+                    r'\b(?:rj_arith(?:_|::)|amdgpu::arith::execute_move32\()', body
+                ), match[1]
             assert 'try_execute_' not in body
             assert 'amdgpu::execute_s_' not in body
             assert 'amdgpu::execute_v_' not in body

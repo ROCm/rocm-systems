@@ -870,34 +870,37 @@ static bool rcclPathOverride(struct ncclTopoSystem* system, uint64_t distance) {
   }
 }
 
-// Rewrite DEV/GPU <-> NET paths of type `fromType` to `toType` when the two devices share a PCI domain.
+// Rewrite DEV/GPU <-> NET (or GIN / RMA) paths of type `fromType` to `toType` when the two devices share a
+// PCI domain.
 // Keyed on the physical device (DEV node), not on the GPU partitions layered on top of it: reaching a
 // NIC is a property of the PCI function, and ncclTopoGdrDistance reads the DEV path for partitioned
 // GPUs. Rewriting only the partitions leaves that decision on the original distance, and the no-GDR
 // diversion in ncclTopoComputePaths then undoes the rewrite. Partitions mirror their parent so the
 // graph search and the GDR decision see the same distance.
-static void rcclRewriteSameDomainNetPaths(struct ncclTopoSystem* system, int fromType, int toType) {
+// GIN and RMA devices are separate node types, so each is rewritten like NET. Otherwise GIN still
+// rates every NIC under the host bridge as equally close and spreads a GPU across NICs it cannot reach.
+static void rcclRewriteSameDomainNetPaths(struct ncclTopoSystem* system, int netType, int fromType, int toType) {
   for (int d = 0; d < system->nodes[DEV].count; d++) {
     struct ncclTopoNode* dev = system->nodes[DEV].nodes + d;
     // MLOPart splitting overlays the partition index on the DEV id; strip it to recover the busId.
     int64_t devBusId = NCCL_TOPO_ID_LOCAL_ID(dev->id) & ~NCCL_TOPO_MLOPART_MASK;
     int64_t devDomain = NCCL_BUSID_DOMAIN(devBusId);
-    for (int n = 0; n < system->nodes[NET].count; n++) {
-      struct ncclTopoNode* net = system->nodes[NET].nodes + n;
+    for (int n = 0; n < system->nodes[netType].count; n++) {
+      struct ncclTopoNode* net = system->nodes[netType].nodes + n;
       // Skip uninitialized/invalid busIds (raw id 0), but allow domain 0000:
       // it is a valid PCI domain and must still match.
       if (devBusId == 0 || net->net.busId == 0) continue;
       if (devDomain != NCCL_BUSID_DOMAIN(net->net.busId)) continue;
-      if (dev->paths[NET] && dev->paths[NET][n].type == fromType) {
-        dev->paths[NET][n].type = toType;
-        INFO(NCCL_GRAPH, "Rewrote same-domain DEV %d -> NET %d path %d->%d (domain 0x%04lx)", d, n, fromType, toType,
-             (unsigned long)devDomain);
+      if (dev->paths[netType] && dev->paths[netType][n].type == fromType) {
+        dev->paths[netType][n].type = toType;
+        INFO(NCCL_GRAPH, "Rewrote same-domain DEV %d -> %s %d path %d->%d (domain 0x%04lx)", d,
+             topoNodeTypeStr[netType], n, fromType, toType, (unsigned long)devDomain);
       }
       if (net->paths[DEV] && net->paths[DEV][d].type == fromType) net->paths[DEV][d].type = toType;
       for (int g = 0; g < system->nodes[GPU].count; g++) {
         struct ncclTopoNode* gpu = system->nodes[GPU].nodes + g;
         if (gpu->gpu.parent != dev) continue;
-        if (gpu->paths[NET] && gpu->paths[NET][n].type == fromType) gpu->paths[NET][n].type = toType;
+        if (gpu->paths[netType] && gpu->paths[netType][n].type == fromType) gpu->paths[netType][n].type = toType;
         if (net->paths[GPU] && net->paths[GPU][g].type == fromType) net->paths[GPU][g].type = toType;
       }
     }
@@ -948,7 +951,9 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, struct ncclComm
   }
 
   if (system->nodes[GPU].count > 0 && IsArchMatch(system->nodes[GPU].nodes[0].gpu.gcn, "gfx1250")) {
-    rcclRewriteSameDomainNetPaths(system, PATH_PHB, PATH_PXB);
+    rcclRewriteSameDomainNetPaths(system, NET, PATH_PHB, PATH_PXB);
+    rcclRewriteSameDomainNetPaths(system, GIN, PATH_PHB, PATH_PXB);
+    rcclRewriteSameDomainNetPaths(system, RMA, PATH_PHB, PATH_PXB);
   }
 
   // Update path for GPUs when we don't want to / can't use GPU Direct P2P
@@ -1375,6 +1380,37 @@ ncclResult_t ncclTopoComputeP2pChannelsPerPeer(struct ncclComm* comm) {
   return ncclSuccess;
 }
 
+// RCCL: true when no pair of local GPUs is connected by XGMI (PCIe-only GPUs).
+static ncclResult_t rcclTopoNoXgmiGpus(struct ncclTopoSystem* system, bool* noXgmi) {
+  *noXgmi = true;
+  for (int i = 0; i < system->nodes[GPU].count && *noXgmi; i++) {
+    for (int j = 0; j < system->nodes[GPU].count && *noXgmi; j++) {
+      if (i == j) continue;
+      bool isXGMI;
+      NCCLCHECK(ncclTopoGetLinkType(system, system->nodes[GPU].nodes[i].gpu.dev,
+                                    system->nodes[GPU].nodes[j].gpu.dev, &isXGMI));
+      if (isXGMI) *noXgmi = false;
+    }
+  }
+  return ncclSuccess;
+}
+
+// Single-node, multi-socket AMD x86 (not Zen 1/2) with gfx950 GPUs and no XGMI between them.
+// Zen 1/2 keep the 16 GB/s SYS rate, and one CPU node has no SYS link, so neither matches.
+// A 2-GPU comm has a single peer and does not collapse, while the cap cuts its busbw, so it does not match either.
+// NCCL_MAX_P2P_NCHANNELS left unset: an explicit max is the opt-out from the P2P channel cap.
+static ncclResult_t isSingleNodeAMDCPUMultisocketGFX950System(struct ncclComm* comm, bool* match) {
+  *match = false;
+  int arch, vendor, model;
+  NCCLCHECK(ncclTopoCpuType(comm->topo, &arch, &vendor, &model));
+  *match = comm->nNodes == 1 && ncclParamMaxP2pNChannels() == -2 && arch == NCCL_TOPO_CPU_ARCH_X86 &&
+           vendor == NCCL_TOPO_CPU_VENDOR_AMD && model != NCCL_TOPO_CPU_MODEL_AMD_ZEN12 &&
+           comm->topo->nodes[CPU].count > 1 && IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950") &&
+           comm->nRanks > 2;
+  if (*match) NCCLCHECK(rcclTopoNoXgmiGpus(comm->topo, match));
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
   if (comm->sharedRes->owner != comm) {
     comm->p2pnChannels = std::min(comm->nChannels, ncclMaxP2pNchannels());
@@ -1456,6 +1492,19 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
         if (ncclParamP2pCuReduceScaleEnable() && comm->nNodes >= 16 &&
             IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950"))
           comm->p2pnChannels = std::min(comm->p2pnChannels, 16);
+        // Cap p2pnChannels to 4 on single-node PCIe gfx950 with AMD CPUs; a larger pool cuts alltoall/scatter busbw.
+        // The cap never goes below p2pnChannelsPerPeer or the user's NCCL_MIN_P2P_NCHANNELS (rounded up
+        // to a power of two, as for the pool above), so an explicit MIN is not silently overridden.
+        bool capSingleNodePcieGfx950 = false;
+        NCCLCHECK(isSingleNodeAMDCPUMultisocketGFX950System(comm, &capSingleNodePcieGfx950));
+        if (capSingleNodePcieGfx950) {
+          int cap = std::max({4, comm->p2pnChannelsPerPeer, pow2Up((int)ncclParamMinP2pNChannels())});
+          if (comm->p2pnChannels > cap) {
+            INFO(NCCL_GRAPH | NCCL_INIT, "Capping P2P channels from %d to %d on single-node PCIe gfx950 with AMD CPU",
+                 comm->p2pnChannels, cap);
+            comm->p2pnChannels = cap;
+          }
+        }
       }
     }
     comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, MAXCHANNELS);

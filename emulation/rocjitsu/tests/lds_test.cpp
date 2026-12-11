@@ -1,13 +1,15 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocjitsu/vm/amdgpu/lds.h"
-#include "rocjitsu/vm/amdgpu/lds_allocation.h"
+#include "rj_cpu/rj_cpu.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -44,6 +46,43 @@ TEST(LdsTest, ZeroRangeMaterializesOnlyAWorkingPrefix) {
   EXPECT_LT(lds.materialized_size_bytes(), lds.size_bytes());
 }
 
+TEST(LdsTest, GrowingReservationsPreserveOldBytesAndZeroEachNewGranule) {
+  Lds lds(21);
+  uint32_t previous = 0;
+  for (uint32_t end : {4096u, 8192u, 12288u, 16384u, 20480u, 21504u}) {
+    lds.materialize_range(previous, 1);
+    ASSERT_EQ(lds.materialized_size_bytes(), end);
+    if (previous != 0) {
+      EXPECT_EQ(lds.read32(previous - 4), previous);
+    }
+    EXPECT_EQ(lds.read32(previous), 0u);
+    EXPECT_EQ(lds.read32(end - 4), 0u);
+    lds.write32(end - 4, end);
+    previous = end;
+  }
+  lds.materialize_range(0, 8192);
+  EXPECT_EQ(lds.read32(4092), 4096u);
+  EXPECT_EQ(lds.read32(8188), 8192u);
+}
+
+TEST(LdsTest, StorageIsIndependentAfterCopyAndReusableAfterMove) {
+  Lds source(8);
+  source.write32(0, 42);
+  Lds copy(source);
+  source.clear();
+  ASSERT_EQ(copy.read32(0), 42u);
+  source = copy;
+  Lds moved(std::move(copy));
+  EXPECT_EQ(copy.materialized_size_bytes(), 0u);
+  copy.write32(0, 12);
+  EXPECT_EQ(moved.read32(0), 42u);
+  moved.clear();
+  EXPECT_EQ(source.read32(0), 42u);
+  source = std::move(copy);
+  EXPECT_EQ(source.read32(0), 12u);
+  EXPECT_EQ(copy.read32(0), 0u);
+}
+
 TEST(LdsTest, ReadsAcrossBackingBoundaryPreserveImplicitZeros) {
   Lds lds(64);
   lds.zero_range(0, 256);
@@ -58,6 +97,32 @@ TEST(LdsTest, ReadsAcrossBackingBoundaryPreserveImplicitZeros) {
                                      static_cast<uint32_t>(bytes.size()));
   EXPECT_EQ(bytes, (std::array<uint8_t, 4>{0xAB, 0, 0, 0}));
   EXPECT_EQ(lds.materialized_size_bytes(), boundary);
+}
+
+TEST(LdsTest, DenseTransfersRejectAnyLaneOutsideTheWindowOrMaterializedPrefix) {
+  Lds lds(64);
+  lds.materialize_range(0, 128);
+  const uint64_t boundary = lds.materialized_size_bytes();
+  ASSERT_LT(boundary, lds.size_bytes());
+  std::array<uint64_t, 32> addresses;
+  std::array<uint8_t, 64> bytes;
+  bytes.fill(0x5a);
+  const auto original = bytes;
+  for (size_t lane = 0; lane < addresses.size(); ++lane) {
+    addresses[lane] = 64 + lane * 2;
+  }
+  for (uint64_t invalid : {uint64_t{63}, boundary - 1, UINT64_MAX}) {
+    addresses[17] = invalid;
+    EXPECT_FALSE(lds.try_dense_transfer(RJ_CPU_BASELINE, addresses, 2, 64, lds.size_bytes(),
+                                        bytes.data(), nullptr));
+    EXPECT_EQ(bytes, original);
+    EXPECT_FALSE(lds.try_dense_transfer(RJ_CPU_BASELINE, addresses, 2, 64, lds.size_bytes(),
+                                        nullptr, bytes.data()));
+    EXPECT_EQ(lds.materialized_size_bytes(), boundary);
+    for (uint32_t address = 64; address < 128; address += 2) {
+      EXPECT_EQ(lds.read16(address), 0u);
+    }
+  }
 }
 
 TEST(LdsTest, VectorAccessesCrossBackingBoundaryLazily) {

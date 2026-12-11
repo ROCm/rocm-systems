@@ -14,6 +14,7 @@
 #include "fp/mixed_fma_reference.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -141,7 +142,7 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
                    expected.v + 1, expected.v + 2, &expected_status),
               RJ_ARITH_SUCCESS);
     for (uint64_t cpu : levels) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_CPU_BASELINE) {
         continue;
       }
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu << '/' << instruction_flags);
@@ -233,15 +234,6 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
 
             int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
                               r.v + 2, r.v + 4, &fp_status);
-            // Reporting is available only for gfx12 half-output variants,
-            // which produce no causes for these inputs.
-            if ((!gfx12 || Kind == 0) &&
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              r.expect_preserved(input, 0, 0);
-              EXPECT_EQ(fp_status, 0x80000000U);
-              continue;
-            }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
             EXPECT_EQ(fp_status, 0x80000000U);
             compute_mixed_fma_expected<Kind>(input, exec_mask, instruction_flags, aliasing_offset,

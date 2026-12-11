@@ -7,7 +7,7 @@ Compatible GPUs/APUs
 ***********************
 
 The following table lists SoCs (System on Chip) tested for compatibility with
-ROCm Compute Profiler. See :doc:`rocm:reference/gpu-arch-specs` for full AMD Instinct™ GPUs and AMD Ryzen™ APUs specifications.
+ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct™ GPUs, AMD Radeon GPUs, and AMD Ryzen™ APUs specifications.
 
 .. _def-soc:
 
@@ -26,16 +26,16 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-arch-specs` for full AMD Ins
       * - Platform
         - Status
 
-      * - AMD Instinct MI350 Series
+      * - AMD Instinct MI350 Series (gfx950)
         - Supported ✅
 
-      * - AMD Instinct MI300 Series
+      * - AMD Instinct MI300 Series (gfx942)
         - Supported ✅
 
-      * - AMD Instinct MI200 Series
+      * - AMD Instinct MI200 Series (gfx90a)
         - Supported ✅
 
-      * - AMD Instinct MI100 Series
+      * - AMD Instinct MI100 Series (gfx908)
         - Supported ✅
 
       * - AMD Instinct MI50, MI60 (Vega 20)
@@ -51,7 +51,7 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-arch-specs` for full AMD Ins
       * - Platform
         - Status
 
-      * - Strix Halo, Strix Point, Gorgon Halo, Gorgon Point and Krackan Point
+      * - Strix Halo, Strix Point, Gorgon Halo, Gorgon Point and Krackan Point (gfx1150, gfx1151, gfx1152, gfx1153)
         - Supported ✅ (see :doc:`/conceptual/rdna/rdna-performance-model`)
 
   .. tab-item:: AMD Radeon GPUs
@@ -62,5 +62,8 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-arch-specs` for full AMD Ins
       * - Platform
         - Status
 
-      * - Navi 44 and Navi 48
-        - Supported ✅ (experimental)
+      * - Navi 48 (gfx1201)
+        - Supported ✅ (experimental, see :doc:`/conceptual/rdna/rdna-performance-model`)
+
+      * - Navi 44 (gfx1200)
+        - Supported ✅ (experimental, see :doc:`/conceptual/rdna/rdna-performance-model`)

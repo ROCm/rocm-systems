@@ -18,6 +18,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <mutex>
@@ -384,17 +386,15 @@ thread_function(int id)
 
     {
         lock_guard<mutex> guard{io_mutex};
-        cout << "Thread " << id << ": DONE (final sizes: ";
-        cout << to_string(n_files) << " files, ";
-        cout << to_string(n_buffers) << " buffers, ";
-        cout << to_string(n_hip_streams) << " hip streams";
-        cout << ")" << endl;
+        cout << format("Thread {}: DONE (final sizes: {} files, {} buffers, {} hip streams)", id, n_files,
+                       n_buffers, n_hip_streams)
+             << endl;
     }
 }
 
 int
 main()
-{
+try {
     // Security analyzers will be sad if you don't set umask 0077
     // before creating temporary files
     //
@@ -406,7 +406,7 @@ main()
 
     struct rlimit nofile;
     if (-1 == getrlimit(RLIMIT_NOFILE, &nofile)) {
-        cerr << "getrlimit() failed! " << strerror(errno) << endl;
+        cerr << format("getrlimit() failed! {}", strerror(errno)) << endl;
         return EXIT_FAILURE;
     }
 
@@ -441,4 +441,8 @@ main()
 
     cout << "DONE!" << endl;
     return 0;
+}
+catch (const exception &e) {
+    cerr << e.what() << '\n';
+    return EXIT_FAILURE;
 }

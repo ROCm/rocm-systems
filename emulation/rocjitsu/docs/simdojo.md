@@ -32,7 +32,7 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `components/sparse_memory.h` | SparseMemory - page-allocated flat address space |
 | `components/retained_memory_range.h` | RetainedMemoryRange - a bounded view that keeps existing storage alive |
 | `components/register_file.h` | RegisterFile - typed register storage with read/write interface |
-| `components/vector_reg.h` | `VectorReg<N, T>` - SIMD-width vector register type |
+| `components/vector_reg.h` | `VectorReg<N, T>` - Simulated vector register with one element per guest lane |
 | *(uses `util/debug_print.h`)* | Conditional debug output (`util::debug` namespace) |
 
 ---
@@ -139,10 +139,24 @@ phase offset. Derived domains can be created with a frequency divider,
 modeling clock hierarchies (e.g., a 1 GHz core clock deriving a 500 MHz
 memory clock).
 
+A frequency that does not divide `TICKS_PER_SECOND` has no whole-tick
+period: `period()` rounds it down (3 GHz gives 333 ticks for 333.33).
+Clock edges do not accumulate that rounding. Edge `n` is at
+`phase_offset + floor(n * TICKS_PER_SECOND / frequency)`
+(`ClockDomain::edge()`), so a 3 GHz clock's edges are 333 or 334 ticks
+apart and edge 3e9 is at exactly one second. `next_edge()` maps a tick
+to the first edge at or after it.
+
 The `Clocked<Base>` CRTP mixin adds clock-driven behavior to any component
 type. Subclasses override `advance(Tick now)`, which is called on each
 rising edge. Return true to continue clocking, false to halt. The mixin
-handles self-scheduling automatically.
+handles self-scheduling automatically, on the domain's edges.
+`clock_cycle()` is the index of the edge being processed, counted from the
+domain's phase offset, so it stays absolute across a halted clock that
+`resume_clock()` restarts. Outside `advance()` it can name an edge that was
+never processed: a shutdown discards the pending edge but `clock_cycle()`
+keeps its index, so a model that reports its last processed cycle records
+it in `advance()`.
 
 ```cpp
 class Pipeline : public Clocked<Component> {
@@ -233,7 +247,7 @@ number and its backing offset so cache maintenance can recognize aliases.
 
 **RegisterFile** (`register_file.h`) provides typed register storage with
 indexed read/write access. **VectorReg** (`vector_reg.h`) models a
-SIMD-width vector register with per-element access.
+guest vector register with one element per lane.
 
 ### Register-file storage
 
@@ -253,11 +267,12 @@ following dimensions:
 | Complete vector backing   | 1,280 MiB                                  |
 
 `RegisterFile` divides the physical VGPR index space into fixed 4 KiB chunks.
-An untouched chunk is represented by a null entry and reads as zero; its
-storage is allocated and zero-initialized on the first mutable access. Retiring
-a wave makes wholly covered chunks logically absent and clears any shared
-boundary chunk. Each lazy register file retains up to 64 KiB of retired chunks,
-which are zeroed when reused; excess chunks release their allocations.
+An untouched chunk is represented by a null entry and reads as zero. Its
+first mutable access takes a cleared spare or allocates a new, zeroed chunk.
+Retiring a wave makes wholly covered chunks logically absent and clears any
+shared boundary chunk. Each lazy register file clears and retains up to
+128 KiB of retired chunks, enough to initialize work-item IDs for 32 waves
+without allocating new storage. Excess chunks release their allocations.
 `materialized_chunk_count()` excludes these retained spares.
 The implementation uses only portable C++ allocation and does not require
 virtual-memory APIs. Mutable handles and handles into materialized registers

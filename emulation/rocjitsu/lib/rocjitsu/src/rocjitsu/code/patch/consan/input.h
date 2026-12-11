@@ -34,10 +34,14 @@ enum class InputErrorCode {
   ResourceLimit,
 };
 
+/// @brief Provenance for the narrow recovery of an already-qualified lowering failure.
+enum class InputErrorRecovery { None, NativeCallableCapability };
+
 struct InputError {
   InputErrorCode code = InputErrorCode::None;
   std::optional<uint64_t> text_offset;
   std::string message;
+  InputErrorRecovery recovery = InputErrorRecovery::None;
 };
 
 struct InputLimits {
@@ -82,6 +86,7 @@ struct InputProgram {
   };
   std::vector<TerminalExit> terminal_exits;
   std::vector<NativeLdsAccess> accesses;
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
   CellSelection cell_selection{};

@@ -5,6 +5,7 @@
 /// @brief Tests memory backing and its helper in isolated processes.
 
 #include "legacy_gpu_memory_fixture.h"
+#include "rocjitsu/base/procmap_query.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
@@ -39,7 +40,9 @@
 #include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <thread>
@@ -2532,6 +2535,66 @@ TEST_F(MemoryBackingDeathTest, InodeZeroSystemVAliasesShareTransactionStripe) {
   }
 }
 
+void check_read_only_offset_alias(bool force_text) {
+  const int fd = memfd_create("shared-offset", MFD_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(ftruncate(fd, 2 * kSize), 0);
+  struct stat backing {};
+  ASSERT_EQ(fstat(fd, &backing), 0);
+  const int reader = open(("/proc/self/fd/" + std::to_string(fd)).c_str(), O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(reader, 0);
+  auto *all =
+      static_cast<char *>(mmap(nullptr, 2 * kSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+  ASSERT_NE(all, MAP_FAILED);
+  void *tail = mmap(nullptr, kSize, PROT_READ, MAP_SHARED, reader, kSize);
+  ASSERT_NE(tail, MAP_FAILED);
+  close(reader);
+  close(fd);
+
+  if (force_text) {
+    set_syscall_error(SYS_ioctl, ENOTTY);
+  } else {
+    const int maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(maps, 0);
+    struct procmap_query query {};
+    query.size = sizeof(query);
+    query.query_addr = reinterpret_cast<uintptr_t>(all);
+    if (ioctl(maps, PROCMAP_QUERY, &query) == 0) {
+      // Only a complete ioctl walk can produce the file keys below.
+      set_syscall_error(SYS_read, EIO);
+    } else {
+      ASSERT_TRUE(errno == ENOTTY || errno == ENOSYS || errno == EPERM || errno == EACCES)
+          << strerror(errno);
+    }
+    close(maps);
+  }
+
+  using Access = rocjitsu::amdgpu::LegacyAddressSpaceTestAccess;
+  rocjitsu::test::ScopedHostMappingObservation observation(true);
+  const uintptr_t base =
+      Access::shared_backing_base(major(backing.st_dev), minor(backing.st_dev), backing.st_ino);
+  EXPECT_EQ(Access::backing_key_for(all), base);
+  EXPECT_EQ(Access::backing_key_for(all + kSize), base + kSize);
+  EXPECT_EQ(Access::backing_key_for(tail), base + kSize);
+
+  const auto lock = rocjitsu::host_mapping_lock().lock_exclusive();
+  EXPECT_EQ(munmap(all, 2 * kSize), 0);
+  EXPECT_EQ(munmap(tail, kSize), 0);
+}
+
+TEST_F(MemoryBackingDeathTest, ReadOnlyOffsetAliasUsesFileKeyWithAndWithoutProcmapQuery) {
+  // Each child can disable one reader without affecting the other.
+  for (bool force_text : {false, true}) {
+    SCOPED_TRACE(force_text);
+    ASSERT_EXIT(
+        {
+          check_read_only_offset_alias(force_text);
+          _exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "");
+  }
+}
+
 void check_file_export_across_ipc_namespaces() {
   block_memfd_xattrs();
   const int backing = rocjitsu::create_memory_backing(4096);
@@ -3126,6 +3189,62 @@ TEST_F(MemoryBackingDeathTest, TokenSupportsDmaBufSeekContract) {
         _exit(::testing::Test::HasFailure() ? 1 : 0);
       },
       ::testing::ExitedWithCode(0), "");
+}
+
+// mincore() reports one residency entry per host page. Each entry must gate exactly
+// that page: walking 4 KiB chunks with per-host-page entries skips data on hosts
+// whose pages are 16 KiB or 64 KiB.
+TEST(ResidentPageCopyTest, CopiesExactlyTheResidentPagesForEachPageSize) {
+  for (size_t page_size : {size_t{4096}, size_t{16384}, size_t{65536}}) {
+    SCOPED_TRACE(page_size);
+    const size_t length = 4 * page_size + 100;
+    const std::array<uint8_t, 5> resident{1, 0, 0, 1, 1};
+    std::vector<uint8_t> source(length);
+    for (size_t i = 0; i < length; ++i) {
+      source[i] = static_cast<uint8_t>(i % 251 + 1);
+    }
+    std::vector<uint8_t> destination(length, 0);
+
+    rocjitsu::copy_resident_pages(destination.data(), source.data(), length, page_size, resident);
+
+    size_t mismatches = 0;
+    for (size_t i = 0; i < length; ++i) {
+      mismatches += destination[i] != (resident[i / page_size] ? source[i] : 0);
+    }
+    EXPECT_EQ(mismatches, 0u);
+  }
+}
+
+TEST(ResidentPageCopyTest, HostCopySkipsUntouchedPages) {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  auto *source = static_cast<uint8_t *>(
+      mmap(nullptr, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(source, MAP_FAILED);
+  // Keep transparent huge pages from faulting in pages 1 and 3 along with 0 and 2. Kernels without
+  // THP reject the advice with EINVAL, which is fine here.
+  madvise(source, 4 * page, MADV_NOHUGEPAGE);
+  std::memset(source, 0x11, page);
+  std::memset(source + 2 * page, 0x22, page);
+  std::vector<uint8_t> destination(4 * page, 0xAA);
+
+  std::array<unsigned char, 4> residency{};
+  ASSERT_EQ(mincore(source, 4 * page, residency.data()), 0);
+  if ((residency[1] & 1) != 0 || (residency[3] & 1) != 0) {
+    munmap(source, 4 * page);
+    GTEST_SKIP() << "untouched page 1 or 3 is resident (huge page?); the test needs them absent";
+  }
+
+  ASSERT_EQ(rocjitsu::copy_resident_host_pages(destination.data(), source, 4 * page), 0);
+
+  const auto page_holds = [&](size_t index, uint8_t value) {
+    return std::all_of(destination.begin() + index * page, destination.begin() + (index + 1) * page,
+                       [value](uint8_t byte) { return byte == value; });
+  };
+  EXPECT_TRUE(page_holds(0, 0x11));
+  EXPECT_TRUE(page_holds(1, 0xAA));
+  EXPECT_TRUE(page_holds(2, 0x22));
+  EXPECT_TRUE(page_holds(3, 0xAA));
+  munmap(source, 4 * page);
 }
 
 } // namespace

@@ -46,7 +46,7 @@ add_custom_target(
 )
 
 function(rj_configure_cli target)
-    add_executable(${target} main.cpp)
+    add_executable(${target} main.cpp process_grid.cpp)
     target_include_directories(
         ${target}
         PRIVATE ${GENERATED_DIR} ${RJ_VERSION_INCLUDE_DIR}
@@ -72,6 +72,7 @@ function(rj_configure_cli target)
             simdojo
             rocjitsu_vm
             rocjitsu_vm_amdgpu
+            rocjitsu_cu_execution
             # Plugin loader: rj_vm_load_plugins() dlopen()s plugin modules in
             # daemon mode.
             rocjitsu_plugin_loader

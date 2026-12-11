@@ -84,7 +84,7 @@ struct Isa : amdgpu::RdnaIsaBase {
   static std::optional<uint32_t> resolved_vgpr_offset(const amdgpu::Wavefront &wf,
                                                       OperandType opr_type, int ev,
                                                       amdgpu::VgprMsbRole role);
-  static bool simd_capable_value(OperandType opr_type, int ev);
+  static bool supports_bulk_access_value(OperandType opr_type, int ev);
 };
 
 } // namespace rocjitsu::cdna5
