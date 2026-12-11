@@ -611,6 +611,16 @@ static const char* ncclTopoFlushTypeStr(enum ncclTopoFlushType flush) {
 // (pxnUsed in the enqueue code), because both ends of a transfer must agree on registration.
 RCCL_PARAM(PxnRecv, "PXN_RECV", 0);
 
+// A receive that is not relayed writes into the receiving GPU. With send-side PXN the topology may answer
+// "GDR" for a NIC that cannot address that GPU (rcclTopoRecvGdrUsable); the guard then stages the receive
+// in host memory. Unset: on when RCCL_PXN_RECV is set, off otherwise, so that nothing changes while
+// RCCL_PXN_RECV is 0. 0: off. 1: on, also with RCCL_PXN_RECV=0.
+RCCL_PARAM(PxnRecvGdrGuard, "PXN_RECV_GDR_GUARD", -2);
+static bool rcclRecvGdrGuardOn() {
+  int64_t guard = rcclParamPxnRecvGdrGuard();
+  return guard < 0 ? rcclParamPxnRecv() != 0 : guard != 0;
+}
+
 // Makes `dev` the calling thread's current device until leave() or the end of the scope. No-op for dev < 0.
 struct rcclScopedDevice {
   int prev = -1;
@@ -745,6 +755,16 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
   if (req.pxnDev >= 0 || req.pxnRemote) {
     proxyRank = relayRank;
     req.useGdr = relayGdr;
+  } else if (req.useGdr && rcclRecvGdrGuardOn()) {
+    // Not relayed: the NIC writes into this GPU, so the GDR answer given for a relay GPU does not hold.
+    int usable;
+    NCCLCHECK(rcclTopoRecvGdrUsable(comm->topo, myInfo->rank, netId, &usable));
+    if (!usable) {
+      INFO(NCCL_INIT | NCCL_NET,
+           "Channel %02d/%d : receive without GPU Direct RDMA, the NIC is in another PCI domain than this GPU",
+           channelId, connIndex);
+      req.useGdr = ncclTopoGdrModeDisable;
+    }
   }
   recv->conn.flags |= req.useGdr ? NCCL_DIRECT_NIC : 0;
   if (!req.useGdr && connIndex == 0) comm->useGdr = 0;
