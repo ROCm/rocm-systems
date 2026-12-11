@@ -328,50 +328,6 @@ public:
   virtual hsa_status_t Unmap(const core::DriverMemoryHandle& handle, void *mem,
                              size_t offset, size_t size, uint32_t node_id) = 0;
 
-  /// @brief Places a CPU view of the handle on a range the caller has reserved.
-  ///
-  /// Defaults to mapping the driver's device file at the handle's mmap offset. Drivers that
-  /// cannot map at a caller-chosen address override this.
-  ///
-  /// @param[in] handle handle to the memory object
-  /// @param[in] node_id driver node id of the agent owning the allocation
-  /// @param[in] va reserved address to place the mapping on
-  /// @param[in] offset memory offset in bytes
-  /// @param[in] size memory size in bytes
-  /// @param[in] perms permissions to map with
-  /// @retval HSA_STATUS_ERROR_INVALID_ALLOCATION no CPU view of this handle is deliverable
-  virtual hsa_status_t MapHostMemory(const core::DriverMemoryHandle& handle, uint32_t node_id,
-                                     void* va, size_t offset, size_t size,
-                                     hsa_access_permission_t perms);
-
-  /// @brief Changes the permissions of a CPU view created by @ref MapHostMemory.
-  ///
-  /// @param[in] handle handle to the memory object
-  /// @param[in] va address the mapping was placed on
-  /// @param[in] size memory size in bytes
-  /// @param[in] perms new permissions
-  /// @param[out] view_retained optional; cleared when dropping to NONE tore the view down, so
-  ///             the caller must not ask for it to be unmapped later
-  virtual hsa_status_t ProtectHostMemory(const core::DriverMemoryHandle& handle, void* va,
-                                         size_t size, hsa_access_permission_t perms,
-                                         bool* view_retained = nullptr);
-
-  /// @brief Tears down a CPU view created by @ref MapHostMemory, leaving va a bare reservation.
-  ///
-  /// @param[in] handle handle to the memory object
-  /// @param[in] va address the mapping was placed on
-  /// @param[in] size memory size in bytes
-  virtual hsa_status_t UnmapHostMemory(const core::DriverMemoryHandle& handle, void* va,
-                                       size_t size);
-
-  /// @brief Whether a CPU grant requires the allocation to have been created CPU-mappable, so
-  /// that the runtime must rebuild a device-local one before it can grant the access.
-  virtual bool HostGrantRequiresHostAccessibleAlloc() const { return false; }
-
-  /// @brief Whether CPU views come from the runtime mapping a device file at an mmap offset,
-  /// rather than the driver placing them itself. Gates mmap offset recovery and parked mappings.
-  virtual bool MapsHostMemoryViaDeviceFile() const { return true; }
-
   /// @brief Maps the virtual address to the physical address and creates a handle to share this
   /// mapping.
   ///

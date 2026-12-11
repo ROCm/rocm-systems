@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <cerrno>
 #include <cinttypes>
 #include <cassert>
+#include <cstring>
 #include "impl/wddm/gpu_memory.h"
 #include "impl/wddm/device.h"
 #include "util/os.h"
@@ -17,6 +20,67 @@ using namespace std;
 
 namespace wsl {
 namespace thunk {
+
+namespace {
+
+/* Relocating a D3DKMTLock2 view is WDDM-only, so these stay here rather than in the runtime's
+   os abstraction. */
+
+/* Move a same-length mapping onto target, leaving source unmapped. Equal lengths dodge
+   mremap's VM_PFNMAP rejection, so /dev/dxg ranges move too. */
+bool RemapView(void* source, void* target, size_t size) {
+  if (source == nullptr || target == nullptr || size == 0) return false;
+  if (source == target) return true;
+
+  void* moved = ::mremap(source, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, target);
+  if (moved == MAP_FAILED) {
+    pr_err("[cpu-map] mremap(%p -> %p, %zu) failed: %s\n", source, target, size, strerror(errno));
+    return false;
+  }
+  return moved == target;
+}
+
+/* As RemapView, but leaves source mapped so it is never briefly free. Some kernels restrict
+   MREMAP_DONTUNMAP to private anonymous mappings and refuse VM_PFNMAP: the caller falls back. */
+bool RemapViewKeepSource(void* source, void* target, size_t size) {
+  if (source == nullptr || target == nullptr || size == 0) return false;
+  if (source == target) return true;
+
+#if defined(MREMAP_DONTUNMAP)
+  void* moved =
+      ::mremap(source, size, size, MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP, target);
+  if (moved != MAP_FAILED) return moved == target;
+
+  pr_err("[cpu-map] mremap(%p -> %p, %zu, DONTUNMAP) failed: %s\n", source, target, size,
+         strerror(errno));
+#endif
+  return false;
+}
+
+/* Map an inaccessible range at exactly addr, failing rather than replacing. Reclaims an
+   address that was briefly free. */
+bool ReserveExact(void* addr, size_t size) {
+#if defined(MAP_FIXED_NOREPLACE)
+  void* mapped = ::mmap(addr, size, PROT_NONE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+  if (mapped == MAP_FAILED) {
+    pr_err("[cpu-map] mmap(%p, %zu, FIXED_NOREPLACE) failed: %s\n", addr, size, strerror(errno));
+    return false;
+  }
+  /* Older kernels ignore MAP_FIXED_NOREPLACE and treat it as a hint, so verify the address. */
+  if (mapped != addr) {
+    ::munmap(mapped, size);
+    return false;
+  }
+  return true;
+#else
+  (void)addr;
+  (void)size;
+  return false;
+#endif
+}
+
+}  // namespace
 
 // Base-address alignment a tiled surface requires, derived from its swizzle mode.
 //
@@ -708,8 +772,8 @@ ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
 
   // KeepSource would avoid vacating the lock address, but the kernel refuses
   // MREMAP_DONTUNMAP for VM_PFNMAP, so in practice this falls through to move-then-reclaim.
-  if (!rocr::os::RemapMemoryKeepSource(cpu_ptr, target_va, size)) {
-    if (!rocr::os::RemapMemory(cpu_ptr, target_va, size)) {
+  if (!RemapViewKeepSource(cpu_ptr, target_va, size)) {
+    if (!RemapView(cpu_ptr, target_va, size)) {
       pr_err("[cpu-map] failed to relocate the lock view %p onto %p\n", cpu_ptr, target_va);
       CpuUnmap();
       return ErrorCode::Unknown;
@@ -717,7 +781,7 @@ ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
 
     // Unlock2 munmaps the lock address, so it must stay ours. mremap leaves it briefly free
     // and there is no atomic move-and-reclaim, so reclaim without replacing.
-    if (!rocr::os::ReserveFixedNoReplace(cpu_ptr, size)) {
+    if (!ReserveExact(cpu_ptr, size)) {
       // The winner of the race owns cpu_ptr now, so Unlock2 would munmap memory that is no
       // longer ours. Strand the pin instead; destroying the allocation releases it.
       pr_err("[cpu-map] lost the race to reclaim the vacated lock address %p; "
