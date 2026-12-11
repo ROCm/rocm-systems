@@ -238,7 +238,7 @@ public:
     // policy, which may differ from an imported allocation's local GTT/UC flags.
     bool has_export_mapping_flags = false;
     uint32_t export_mapping_flags = 0;
-    int dmabuf_fd = -1;
+    int dmabuf_fd = -1; ///< Retained import descriptor, owned by this allocation.
     enum class HostMappingKind {
       None,
       Caller,          ///< Preexisting caller VMA; BO teardown leaves it mapped.
@@ -1123,15 +1123,6 @@ public:
     uint64_t alternate_size = 0;
     uint32_t default_policy = 0;
     uint32_t alternate_policy = 0;
-  };
-
-  /// @brief Imported dmabuf descriptor.
-  struct ImportedDmabuf {
-    uint64_t handle = 0;
-    int fd = -1;
-    uint64_t size = 0;
-    uint64_t va = 0;
-    uint32_t gpu_id = 0;
   };
 
   /// @brief SVM range descriptor.
@@ -2085,8 +2076,6 @@ public:
   EventState event_state_;
 
   std::unordered_map<uint32_t, MemoryPolicy> memory_policies_;
-  std::unordered_map<uint64_t, ImportedDmabuf> imported_dmabufs_;
-  std::unordered_map<int, uint64_t> fd_to_import_handle_;
   std::unordered_map<uint64_t, SvmRange> svm_ranges_;
   std::mutex runtime_mutex_;
   RuntimeState runtime_state_;
