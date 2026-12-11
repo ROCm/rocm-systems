@@ -1419,3 +1419,132 @@ HIP_TEST_CASE(Unit_hipStreamBeginCaptureToGraph_ChildGraphOwnedCaptureGraph) {
   HIP_CHECK(hipGraphDestroy(parent));
   HIP_CHECK(hipStreamDestroy(stream));
 }
+
+/**
+ * Test Description
+ * ------------------------
+ *    - A graph an active capture records into cannot be destroyed, and neither can
+ * the parent graphs or child graph node that own it: destroying them would free the graph
+ * under the capture. Each attempt returns hipErrorIllegalState and leaves the graph intact.
+ * Once the capture ends, normally or invalidated, everything can be destroyed.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipStreamBeginCaptureToGraph.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCaptureToGraph_DestroyCaptureGraphOwner) {
+  const bool invalidate = GENERATE(false, true);
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  hipGraph_t grandparent, parent, graph;
+  HIP_CHECK(hipGraphCreate(&grandparent, 0));
+  HIP_CHECK(hipGraphCreate(&parent, 0));
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipGraphNode_t empty_node, child_node, parent_node;
+  HIP_CHECK(hipGraphAddEmptyNode(&empty_node, graph, nullptr, 0));
+  hipGraphNodeParams move_params{};
+  move_params.type = hipGraphNodeTypeGraph;
+  move_params.graph.ownership = hipGraphChildGraphOwnershipMove;
+
+  // capture_graph is the graph being captured into; each section tries to destroy it or
+  // what owns it, then sets cleanup to destroy what the caller still owns once the capture
+  // has ended.
+  hipGraph_t capture_graph = nullptr;
+  std::function<void()> cleanup;
+  SECTION("Destroy the capture graph itself") {
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeGlobal));
+    capture_graph = graph;
+    REQUIRE(hipGraphDestroy(graph) == hipErrorIllegalState);
+    // An invalidated capture destroys the caller's graph, as in CUDA.
+    cleanup = [&] {
+      if (!invalidate) HIP_CHECK(hipGraphDestroy(graph));
+      HIP_CHECK(hipGraphDestroy(parent));
+      HIP_CHECK(hipGraphDestroy(grandparent));
+    };
+  }
+  SECTION("Destroy the parent of a moved capture graph") {
+    move_params.graph.graph = graph;
+    HIP_CHECK(hipGraphAddNode(&child_node, parent, nullptr, 0, &move_params));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeGlobal));
+    capture_graph = graph;
+    REQUIRE(hipGraphDestroy(parent) == hipErrorIllegalState);
+    cleanup = [&] {
+      HIP_CHECK(hipGraphDestroy(parent));
+      HIP_CHECK(hipGraphDestroy(grandparent));
+    };
+  }
+  SECTION("Destroy the child graph node holding a moved capture graph") {
+    move_params.graph.graph = graph;
+    HIP_CHECK(hipGraphAddNode(&child_node, parent, nullptr, 0, &move_params));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeGlobal));
+    capture_graph = graph;
+    REQUIRE(hipGraphDestroyNode(child_node) == hipErrorIllegalState);
+    cleanup = [&] {
+      HIP_CHECK(hipGraphDestroyNode(child_node));
+      HIP_CHECK(hipGraphDestroy(parent));
+      HIP_CHECK(hipGraphDestroy(grandparent));
+    };
+  }
+  SECTION("Destroy the grandparent of a moved capture graph") {
+    move_params.graph.graph = graph;
+    HIP_CHECK(hipGraphAddNode(&child_node, parent, nullptr, 0, &move_params));
+    move_params.graph.graph = parent;
+    HIP_CHECK(hipGraphAddNode(&parent_node, grandparent, nullptr, 0, &move_params));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeGlobal));
+    capture_graph = graph;
+    REQUIRE(hipGraphDestroy(grandparent) == hipErrorIllegalState);
+    cleanup = [&] { HIP_CHECK(hipGraphDestroy(grandparent)); };
+  }
+  SECTION("Destroy the parent of a cloned embedded capture graph") {
+    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, parent, nullptr, 0, graph));
+    HIP_CHECK(hipGraphChildGraphNodeGetGraph(child_node, &capture_graph));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, capture_graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeGlobal));
+    REQUIRE(hipGraphDestroy(parent) == hipErrorIllegalState);
+    cleanup = [&] {
+      HIP_CHECK(hipGraphDestroy(graph));
+      HIP_CHECK(hipGraphDestroy(parent));
+      HIP_CHECK(hipGraphDestroy(grandparent));
+    };
+  }
+  SECTION("Destroy the parent of a capture graph moved during the capture") {
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    hipStreamCaptureStatus status;
+    HIP_CHECK(hipStreamGetCaptureInfo_v2(stream, &status, nullptr, &capture_graph));
+    move_params.graph.graph = capture_graph;
+    HIP_CHECK(hipGraphAddNode(&child_node, parent, nullptr, 0, &move_params));
+    REQUIRE(hipGraphDestroy(parent) == hipErrorIllegalState);
+    cleanup = [&] {
+      HIP_CHECK(hipGraphDestroy(graph));
+      HIP_CHECK(hipGraphDestroy(parent));
+      HIP_CHECK(hipGraphDestroy(grandparent));
+    };
+  }
+  (void)hipGetLastError();
+
+  // The rejected destroy left the capture graph intact: cloning validates the handle.
+  hipGraph_t clone = nullptr;
+  HIP_CHECK(hipGraphClone(&clone, capture_graph));
+  HIP_CHECK(hipGraphDestroy(clone));
+
+  hipGraph_t captured = nullptr;
+  if (invalidate) {
+    // Synchronizing a capturing stream is not allowed, and invalidates the capture.
+    REQUIRE(hipStreamSynchronize(stream) != hipSuccess);
+    REQUIRE(hipStreamEndCapture(stream, &captured) == hipErrorStreamCaptureInvalidated);
+  } else {
+    HIP_CHECK(hipStreamEndCapture(stream, &captured));
+    REQUIRE(captured == capture_graph);
+  }
+  (void)hipGetLastError();
+
+  // With the capture over, its graph's owners can be destroyed again.
+  cleanup();
+  HIP_CHECK(hipStreamDestroy(stream));
+}

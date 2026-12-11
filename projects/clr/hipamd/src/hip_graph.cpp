@@ -66,6 +66,21 @@ static bool ihipGraphIsSelfOrDescendant(hip::Graph* dst, hip::Graph* src) {
 }
 
 //! True when an active stream capture, including an invalidated one not yet ended, records
+//! into `graph` or into a graph nested in it through child graph nodes. Destroying `graph`
+//! would free the capture's graph under it, so hipGraphDestroy and hipGraphDestroyNode
+//! reject it until the capture ends.
+static bool ihipGraphHasActiveCapture(hip::Graph* graph) {
+  amd::ScopedLock lock(g_streamSetLock);
+  for (auto stream : g_allCapturingStreams) {
+    hip::Graph* captureGraph = stream->GetCaptureGraph();
+    if (captureGraph != nullptr && ihipGraphIsSelfOrDescendant(captureGraph, graph)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+//! True when an active stream capture, including an invalidated one not yet ended, records
 //! into `graph`. The capturing stream owns that graph until the capture ends.
 static bool ihipGraphIsActiveCaptureGraph(hip::Graph* graph) {
   amd::ScopedLock lock(g_streamSetLock);
@@ -1643,6 +1658,9 @@ hipError_t hipGraphDestroy(hipGraph_t graph) {
   if (g->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+  if (ihipGraphHasActiveCapture(g)) {
+    HIP_RETURN(hipErrorIllegalState);
+  }
   delete g;
   HIP_RETURN(hipSuccess);
 }
@@ -2736,6 +2754,10 @@ hipError_t hipGraphDestroyNode(hipGraphNode_t node) {
 
   if (n->GetType() == hipGraphNodeTypeMemAlloc || n->GetType() == hipGraphNodeTypeMemFree) {
     HIP_RETURN(hipErrorNotSupported);
+  }
+  // A child graph node destroys its graph, which an active capture may be recording into.
+  if (n->GetType() == hipGraphNodeTypeGraph && ihipGraphHasActiveCapture(n->GetChildGraph())) {
+    HIP_RETURN(hipErrorIllegalState);
   }
   // Remove the node from graph should takecare of updating edges of parent and deps of child nodes
   // as part of graph node destructor
