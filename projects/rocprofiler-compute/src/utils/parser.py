@@ -9,11 +9,11 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from pc_sampling.pc_samples import PcSamples
 from pc_sampling.pc_sampling_analysis import (
     InstructionLineRecord,
     SampleCountsRecord,
     aggregate_instruction_lines,
-    detect_pc_sampling_method,
     load_aggregated_pc_sampling,
 )
 from rocprof_compute_soc.metric_views.loader import (
@@ -385,40 +385,21 @@ def _format_pc_sampling_display_frame(
 @demarcate
 def load_pc_sampling_data(
     workload: schema.Workload,
-    tool_data_records: Optional[list[dict[str, Any]]] = None,
+    pc_samples: Optional[List[PcSamples]] = None,
+    pc_sampling_method: Optional[str] = None,
     num_rows: Optional[int] = None,
 ) -> pd.DataFrame:
     """Return the per-kernel table for a single kernel or all.
 
-    Detects the method, loads the instruction lines of each tool record, then
-    aggregates each kernel's lines across all records into one row, for all
-    kernels (no `-k`) or a single kernel (one `-k`). The output schema is
-    identical either way. Callers pass the already-parsed tool_data_records.
+    Loads the instruction lines of each process, then aggregates each kernel's
+    lines across all processes into one row, for all kernels (no `-k`) or a
+    single kernel (one `-k`). The output schema is identical either way.
     """
-    if not tool_data_records:
+    if not pc_samples:
         return pd.DataFrame()
 
-    # One invocation configures one sampling method, so every record is assumed
-    # to share it. Zero-sample processes still produce valid result records when
-    # another enabled domain, such as kernel tracing, contains data, so infer the
-    # method from every process that captured at least one PC sample.
-    detected_pc_sampling_methods = {
-        method
-        for tool_data in tool_data_records
-        if (method := detect_pc_sampling_method(tool_data)) is not None
-    }
-    if len(detected_pc_sampling_methods) > 1:
-        conflicting_methods = ", ".join(sorted(detected_pc_sampling_methods))
-        console_error(
-            f"PC sampling: conflicting sampling methods ({conflicting_methods}) "
-            "found across result files",
-            exit=False,
-        )
-        return pd.DataFrame()
-
-    pc_sampling_method = next(iter(detected_pc_sampling_methods), None)
     if pc_sampling_method is None:
-        console_warning("PC sampling: can not detect pc sampling method.")
+        console_warning("PC sampling: the profiling config has no PC sampling method.")
         return pd.DataFrame()
 
     # No kernel filter means every kernel's rows.
@@ -448,8 +429,8 @@ def load_pc_sampling_data(
     )
     instruction_lines = [
         line
-        for tool_data in tool_data_records
-        for code_object in load_aggregated_pc_sampling(tool_data, sys_info)
+        for process_samples in pc_samples
+        for code_object in load_aggregated_pc_sampling(process_samples, sys_info)
         for line in code_object.instruction_lines
     ]
     lines_by_kernel: Dict[str, List[InstructionLineRecord]] = defaultdict(list)

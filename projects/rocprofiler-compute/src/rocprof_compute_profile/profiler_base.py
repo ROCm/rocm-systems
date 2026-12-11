@@ -385,6 +385,7 @@ class RocProfCompute_Base:
         pc_sampling = PCSamplingProfile(
             args=args,
             profiler=self.__profiler,
+            native_tool_used=native_tool_path is not None,
         )
         if self.__profiler == "rocprofiler-sdk":
             options = self.get_profiler_options(native_tool_path=native_tool_path)
