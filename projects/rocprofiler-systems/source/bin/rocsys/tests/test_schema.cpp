@@ -26,13 +26,21 @@ nothing_traced()
              { env_vars::USE_RCCLP, "false" }, { env_vars::USE_UCX, "false" } };
 }
 
-/// The domain of every --traces ROCm API name, as an SDK that supports them all lists
-/// them.
+/// Domains as an SDK lists them, the tool's own aliases among them.
 std::vector<std::string>
-every_domain()
+sdk_domains()
 {
-    return { "hip_api",     "hsa_api",           "marker_api",  "kernel_dispatch",
-             "memory_copy", "memory_allocation", "rocshmem_api" };
+    return { "hip_api",      "hip_runtime_api", "hsa_api",       "kernel_dispatch",
+             "marker_api",   "memory_copy",     "ompt",          "rccl_api",
+             "rocshmem_api", "roctx",           "scratch_memory" };
+}
+
+/// The domains the tool traces by default.
+std::vector<std::string>
+default_domains()
+{
+    return { "hip_runtime_api", "marker_api", "kernel_dispatch", "memory_copy",
+             "scratch_memory" };
 }
 
 /// "id arg env" for each option, in help order.
@@ -51,8 +59,8 @@ row_summaries(const parser::schema& catalog)
 TEST(rocsys_schema, catalog_is_valid_with_no_defaults_or_short_spellings)
 {
     parser::configuration_parser config;
-    EXPECT_TRUE(config.initialize(make_schema())) << config.failure();
-    const auto catalog = make_schema();
+    EXPECT_TRUE(config.initialize(make_schema(default_domains()))) << config.failure();
+    const auto catalog = make_schema(default_domains());
     for(const auto& param : catalog.params())
     {
         EXPECT_FALSE(param.default_value.has_value()) << param.id;
@@ -62,65 +70,127 @@ TEST(rocsys_schema, catalog_is_valid_with_no_defaults_or_short_spellings)
 
 TEST(rocsys_schema, options_have_their_spelling_and_variable)
 {
-    EXPECT_EQ(row_summaries(make_schema()),
+    EXPECT_EQ(row_summaries(make_schema(default_domains())),
               (std::vector<std::string>{
                   "traces --traces -", "output_path --output-path ROCPROFSYS_OUTPUT_PATH",
                   "log_level --log-level ROCPROFSYS_LOG_LEVEL" }));
 }
 
-TEST(rocsys_schema, trace_names_are_the_documented_ones)
+TEST(rocsys_schema, every_trace_name_comes_from_the_backend)
 {
-    const auto  catalog = make_schema();
+    const auto  catalog = make_schema(default_domains());
     const auto* traces  = catalog.find_param("traces");
     ASSERT_NE(traces, nullptr);
-    EXPECT_EQ(traces->choices,
-              (std::vector<std::string>{ "rccl", "mpi", "openmp", "ucx", "openshmem" }));
+    EXPECT_TRUE(traces->choices.empty());
     EXPECT_EQ(traces->backend, "rocprofiler-sdk");
-    EXPECT_EQ(make_trace_backend(every_domain())->choices(*traces),
-              (std::vector<std::string>{ "hip-api", "hip", "hsa-api", "hsa", "roctx",
-                                         "kernel-dispatch", "memory-copy",
-                                         "memory-allocation", "rocshmem" }));
 }
 
-TEST(rocsys_schema, the_backend_lists_the_names_whose_domain_the_sdk_supports)
+TEST(rocsys_schema, trace_details_list_the_defaults_choices_and_avail)
 {
-    const auto  catalog = make_schema();
+    const auto  catalog = make_schema(default_domains());
     const auto* traces  = catalog.find_param("traces");
     ASSERT_NE(traces, nullptr);
-    const auto backend = make_trace_backend({ "marker_api", "hip_api", "ompt" });
+    EXPECT_EQ(
+        traces->details,
+        (std::vector<std::string>{
+            "default: hip_runtime_api marker_api kernel_dispatch memory_copy "
+            "scratch_memory mpi",
+            "choices: hip (hip_api), hsa (hsa_api), rccl (rccl_api), openmp (ompt), "
+            "mpi, ucx, openshmem",
+            "Run 'rocsys avail -S -d -r ROCM_DOMAINS' to list every supported SDK "
+            "trace domain name" }));
+}
+
+TEST(rocsys_schema, trace_defaults_without_default_domains_are_the_runtimes)
+{
+    const auto  catalog = make_schema({});
+    const auto* traces  = catalog.find_param("traces");
+    ASSERT_NE(traces, nullptr);
+    ASSERT_FALSE(traces->details.empty());
+    EXPECT_EQ(traces->details.front(), "default: mpi");
+}
+
+TEST(rocsys_schema, the_backend_lists_runtimes_aliases_then_every_sdk_domain)
+{
+    const auto  catalog = make_schema(default_domains());
+    const auto* traces  = catalog.find_param("traces");
+    ASSERT_NE(traces, nullptr);
+    const auto backend = make_trace_backend(sdk_domains());
     EXPECT_EQ(backend->name(), "rocprofiler-sdk");
-    EXPECT_EQ(backend->choices(*traces),
-              (std::vector<std::string>{ "hip-api", "hip", "roctx" }));
-    EXPECT_TRUE(make_trace_backend({})->choices(*traces).empty());
+    auto       expected = std::vector<std::string>{ "mpi", "ucx",  "openshmem", "hip",
+                                                    "hsa", "rccl", "openmp" };
+    const auto domains  = sdk_domains();
+    expected.insert(expected.end(), domains.begin(), domains.end());
+    EXPECT_EQ(backend->choices(*traces), expected);
+}
+
+TEST(rocsys_schema, the_backend_lists_an_alias_only_when_its_domain_is_supported)
+{
+    const auto  catalog = make_schema(default_domains());
+    const auto* traces  = catalog.find_param("traces");
+    ASSERT_NE(traces, nullptr);
+    EXPECT_EQ(make_trace_backend({ "marker_api", "hip_api" })->choices(*traces),
+              (std::vector<std::string>{ "mpi", "ucx", "openshmem", "hip", "marker_api",
+                                         "hip_api" }));
+    EXPECT_EQ(make_trace_backend({})->choices(*traces),
+              (std::vector<std::string>{ "mpi", "ucx", "openshmem" }));
+}
+
+TEST(rocsys_schema, the_backend_refuses_the_old_dash_names)
+{
+    const auto  catalog = make_schema(default_domains());
+    const auto* traces  = catalog.find_param("traces");
+    ASSERT_NE(traces, nullptr);
+    const auto backend = make_trace_backend(sdk_domains());
+    for(const auto* name :
+        { "hip-api", "hsa-api", "kernel-dispatch", "memory-copy", "rocshmem" })
+    {
+        EXPECT_FALSE(backend->accepts(*traces, name)) << name;
+    }
+    EXPECT_TRUE(backend->accepts(*traces, "kernel_dispatch,hip,mpi"));
 }
 
 TEST(rocsys_schema, every_trace_name_sets_something)
 {
-    const auto  catalog = make_schema();
+    const auto  catalog = make_schema(default_domains());
     const auto* traces  = catalog.find_param("traces");
     ASSERT_NE(traces, nullptr);
-    auto names = make_trace_backend(every_domain())->choices(*traces);
-    names.insert(names.end(), traces->choices.begin(), traces->choices.end());
-    for(const auto& name : names)
+    for(const auto& name : make_trace_backend(sdk_domains())->choices(*traces))
     {
         EXPECT_NE(traces_environment({ name }), nothing_traced()) << name;
     }
 }
 
-TEST(rocsys_schema, an_alias_selects_its_row)
+TEST(rocsys_schema, a_domain_name_passes_through_as_typed)
 {
-    EXPECT_EQ(traces_environment({ "hip" }), traces_environment({ "hip-api" }));
-    EXPECT_EQ(traces_environment({ "hsa" }), traces_environment({ "hsa-api" }));
-    EXPECT_EQ(traces_environment({ "hip", "hip-api" }).at(env_vars::ROCM_DOMAINS),
+    EXPECT_EQ(traces_environment({ "hip_runtime_api" }).at(env_vars::ROCM_DOMAINS),
+              "hip_runtime_api");
+    EXPECT_EQ(traces_environment({ "roctx" }).at(env_vars::ROCM_DOMAINS), "roctx");
+}
+
+TEST(rocsys_schema, an_alias_is_its_domain)
+{
+    EXPECT_EQ(traces_environment({ "hip" }), traces_environment({ "hip_api" }));
+    EXPECT_EQ(traces_environment({ "hsa" }), traces_environment({ "hsa_api" }));
+    EXPECT_EQ(traces_environment({ "rccl" }), traces_environment({ "rccl_api" }));
+    EXPECT_EQ(traces_environment({ "openmp" }), traces_environment({ "ompt" }));
+    EXPECT_EQ(traces_environment({ "hip", "hip_api" }).at(env_vars::ROCM_DOMAINS),
               "hip_api");
+}
+
+TEST(rocsys_schema, rccl_and_openmp_are_domains_with_their_switches_off)
+{
+    auto expected                    = nothing_traced();
+    expected[env_vars::ROCM_DOMAINS] = "rccl_api,ompt";
+    EXPECT_EQ(traces_environment({ "rccl", "openmp" }), expected);
 }
 
 TEST(rocsys_schema, traces_environment_is_the_whole_selection)
 {
     auto expected                    = nothing_traced();
-    expected[env_vars::ROCM_DOMAINS] = "hip_api,kernel_dispatch";
+    expected[env_vars::ROCM_DOMAINS] = "kernel_dispatch,hip_api";
     expected[env_vars::USE_MPIP]     = "true";
-    EXPECT_EQ(traces_environment({ "kernel-dispatch", "mpi", "hip-api" }), expected);
+    EXPECT_EQ(traces_environment({ "kernel_dispatch", "mpi", "hip" }), expected);
     EXPECT_EQ(traces_environment({}), nothing_traced());
 }
 }  // namespace
