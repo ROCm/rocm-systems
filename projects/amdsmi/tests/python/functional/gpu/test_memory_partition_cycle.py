@@ -16,8 +16,8 @@ layout the sub-partition handles return NOT_SUPPORTED for the memory partition
 APIs; those are skipped rather than counted as a mismatch.
 
 The driver is only reloaded when a reload can actually change something -- a
-mode the device rejects, or a mode that is already active, is reported and
-skipped. Every external wait (modprobe, device re-enumeration) is bounded by a
+mode the device does not list and rejects, or a mode that is already active, is
+reported and skipped. Every external wait (modprobe, device re-enumeration) is bounded by a
 timeout so a stuck reload fails the test instead of hanging the suite.
 
 NOTE: Partition changes alter device topology -- AMD SMI must re-initialize.
@@ -243,20 +243,22 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
         distinct = set(modes.values())
         return distinct.pop() if len(distinct) == 1 else None
 
-    def _read_caps(self):
-        """Modes to attempt: the advertised caps, else every known NPS mode.
-
-        Memory partition is hive-wide, so the first handle that answers speaks
-        for the system. The caps read is advisory only -- a device that reports
-        nothing still gets each mode attempted, since the set call is the real
-        authority.
-        """
-        configs = self._for_each_gpu(
+    def _read_configs(self):
+        """``{index: memory partition config}`` for every handle that reports one."""
+        return self._for_each_gpu(
             "amdsmi_get_gpu_memory_partition_config",
             amdsmi.amdsmi_get_gpu_memory_partition_config,
             accept=[amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED],
         )
-        for config in configs.values():
+
+    def _read_caps(self):
+        """Modes to attempt: the advertised caps, else every known NPS mode.
+
+        Memory partition is hive-wide, so the first handle that answers speaks
+        for the system. A device that reports no caps still gets each mode
+        attempted, and may answer INVAL.
+        """
+        for config in self._read_configs().values():
             caps = [c for c in config.get("partition_caps", []) if c in _NPS_MODES]
             if caps:
                 return caps
@@ -347,11 +349,14 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
     def _stage_mode(self, mode, active):
         """Stage *mode* on every device. False when no device accepted it.
 
-        *active* is the mode the devices run now. A hardware-dependent rejection is
-        an expected status rather than a test failure.
+        *active* is the mode the devices run now. A handle whose capabilities list
+        *mode* must accept it, the rule TestMemoryPartitionCycle applies in amdsmitst.
         """
-        # INVAL is how a device declines a mode it cannot do, and a handle without
-        # the partition APIs answers NOT_SUPPORTED; neither is a test failure.
+        listing = {
+            i for i, config in self._read_configs().items() if mode in config["partition_caps"]
+        }
+        # Every handle is asked, so two rejections are expected: INVAL from a handle that
+        # does not list the mode, and NOT_SUPPORTED from a sub-partition handle.
         accept = [
             amdsmi.AmdSmiStatus.SUCCESS,
             amdsmi.AmdSmiStatus.INVAL,
@@ -369,6 +374,10 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
         )
         if not successfully_set:
             self._staged_mode = was_staged
+        rejected = sorted(listing - set(successfully_set))
+        self.assertFalse(
+            rejected, f"{mode} rejected by handles {rejected}, whose capabilities list it"
+        )
         return bool(successfully_set)
 
     def _staged_warning(self):

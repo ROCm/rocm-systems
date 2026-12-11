@@ -223,10 +223,10 @@ Python. Set the variable only on a node you have to yourself:
   sudo AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1 ./integration_test.py -k test_memory_partition_cycle -v
   ```
 
-`TestMemoryPartitionCycle` reports itself as skipped when the GPUs support only the
-starting mode. It fails when a GPU rejects a mode its capabilities list, or when the GPUs
-start in different modes. The Python cycle passes in the first two cases, printing
-`No mode was settable`, and skips in the third.
+Both cycles fail when a GPU rejects a mode its capabilities list. When the GPUs support
+only the starting mode, `TestMemoryPartitionCycle` reports itself as skipped and the
+Python cycle passes, printing `No mode was settable`. When the GPUs start in different
+modes, `TestMemoryPartitionCycle` fails and the Python cycle skips.
 
 Known limitations:
 

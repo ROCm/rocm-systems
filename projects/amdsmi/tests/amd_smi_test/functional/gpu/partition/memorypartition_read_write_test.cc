@@ -962,7 +962,9 @@ TestMemoryPartitionReadWrite::StageResult TestMemoryPartitionReadWrite::StageOnA
     if (status == AMDSMI_STATUS_SUCCESS) {
       ++result.accepted;
     } else {
-      // Every mode staged here is in the capabilities of the GPU or was active at the start.
+      // Only partition 0 handles are asked, for a mode the GPU lists or started in, so
+      // nothing but SUCCESS is expected. test_memory_partition_cycle.py asks every handle
+      // and applies the same rule to those that list the mode.
       ADD_FAILURE() << entry.first << ": " << memoryPartitionString(mode) << " rejected with "
                     << smi_amdgpu_get_status_string(status, false);
     }

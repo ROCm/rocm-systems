@@ -55,6 +55,7 @@ class _FakeHive:
         self.caps = list(caps)
         self.reloads = 0
         self.busy = None  # (handle index, mode) that answers BUSY
+        self.rejects = set()  # listed modes that still answer INVAL
         self.reported = {}  # handle index -> mode it reports instead of the active one
         self.loaded = True
         self.load_fails = False
@@ -77,7 +78,7 @@ class _FakeHive:
             raise amdsmi.AmdSmiParameterException(handle, object)
         if self.busy == (self.handles.index(handle), mode.name):
             raise amdsmi.AmdSmiLibraryException(amdsmi.AmdSmiStatus.BUSY)
-        if mode.name not in self.caps:
+        if mode.name not in self.caps or mode.name in self.rejects:
             raise amdsmi.AmdSmiLibraryException(amdsmi.AmdSmiStatus.INVAL)
         if mode.name != self.active:
             self.staged = mode.name
@@ -298,6 +299,20 @@ class TestGpuMemoryPartitionStaging(unittest.TestCase):
         )
         self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
         self.assertNothingStaged(hive, "NPS1")
+        self.assertEqual(hive.modprobe_calls, [])
+
+    def test_cycle_fails_when_a_handle_rejects_a_mode_it_lists(self):
+        hive = _FakeHive()
+        hive.rejects = {"NPS2"}
+        result = self._run(
+            self.cycle.TestGpuMemoryPartitionCycle,
+            "test_cycle_memory_partition_modes",
+            hive,
+            destructive=True,
+        )
+        messages = self._failures(result)
+        self.assertTrue(any("NPS2 rejected by handles [0, 1]" in t for t in messages), messages)
+        self.assertStartingState(hive)
         self.assertEqual(hive.modprobe_calls, [])
 
     def test_restore_fails_when_amdgpu_is_left_unloaded_with_a_staged_mode(self):
