@@ -89,9 +89,14 @@ template <int Lanes, typename Call> void check_accumulator_alias(Call call) {
     EXPECT_EQ(words[1][1], 0x3ff00000U);
   }
 }
-// The inherited CDNA FMAC rounds before flushing: rounding can rescue the
-// smallest normal from a product just below it, unlike the gfx12 tiny-product rule.
-template <int Lanes, typename Call> void check_min_normal(Call call) {
+// A product just below the smallest normal under FP64 output flushing. gfx1250 rounds before
+// flushing, so rounding can rescue the smallest normal. MI300X and MI350X judge tininess after
+// rounding (as gfx11 and gfx12 do) and flush it under every rounding mode: the MI300X corpus
+// returns 0 for V_MUL_F64 0x3fefffff_ffffffff * 0x00100000_00000000 at MODE 0x300/0x340 (RNE,
+// FP64 output flushing, IEEE set) and 0x100/0x140 (IEEE clear), and 0x00100000_00000000 at
+// 0x380/0x3c0 (outputs kept).
+template <int Lanes, bool TinyProductFlush = false, typename Call>
+void check_min_normal(Call call) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (unsigned rounding = 0; rounding < 4; ++rounding) {
       uint32_t av[2][Lanes]{}, bv[2][Lanes]{}, dv[2][Lanes]{};
@@ -106,7 +111,7 @@ template <int Lanes, typename Call> void check_min_normal(Call call) {
                      1, 0, d, a, b, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(dv[0][0], 0U);
-      EXPECT_EQ(dv[1][0], rounding < 2 ? 0x00100000U : 0U);
+      EXPECT_EQ(dv[1][0], !TinyProductFlush && rounding < 2 ? 0x00100000U : 0U);
     }
   }
 }
@@ -115,22 +120,22 @@ template <int Lanes, typename Call> void check_min_normal(Call call) {
 TEST(FpFmacF64W32Gfx942, Arithmetic) {
   check_variant<32, true>(accumulating<32>(rj_arith_v_fmac_f64_w32_gfx942));
   check_accumulator_alias<32>(rj_arith_v_fmac_f64_w32_gfx942);
-  check_min_normal<32>(rj_arith_v_fmac_f64_w32_gfx942);
+  check_min_normal<32, true>(rj_arith_v_fmac_f64_w32_gfx942);
 }
 TEST(FpFmacF64W64Gfx942, Arithmetic) {
   check_variant<64, true>(accumulating<64>(rj_arith_v_fmac_f64_w64_gfx942));
   check_accumulator_alias<64>(rj_arith_v_fmac_f64_w64_gfx942);
-  check_min_normal<64>(rj_arith_v_fmac_f64_w64_gfx942);
+  check_min_normal<64, true>(rj_arith_v_fmac_f64_w64_gfx942);
 }
 TEST(FpFmacF64W32Gfx950, Arithmetic) {
   check_variant<32, true>(accumulating<32>(rj_arith_v_fmac_f64_w32_gfx950));
   check_accumulator_alias<32>(rj_arith_v_fmac_f64_w32_gfx950);
-  check_min_normal<32>(rj_arith_v_fmac_f64_w32_gfx950);
+  check_min_normal<32, true>(rj_arith_v_fmac_f64_w32_gfx950);
 }
 TEST(FpFmacF64W64Gfx950, Arithmetic) {
   check_variant<64, true>(accumulating<64>(rj_arith_v_fmac_f64_w64_gfx950));
   check_accumulator_alias<64>(rj_arith_v_fmac_f64_w64_gfx950);
-  check_min_normal<64>(rj_arith_v_fmac_f64_w64_gfx950);
+  check_min_normal<64, true>(rj_arith_v_fmac_f64_w64_gfx950);
 }
 TEST(FpFmacF64W32Gfx1250, Arithmetic) {
   check_variant<32>(accumulating<32>(rj_arith_v_fmac_f64_w32_gfx1250));
@@ -148,26 +153,28 @@ TEST(FpFmaakF64W32Gfx1250, Arithmetic) {
   });
 }
 
-// All CDNA product forms share round-then-flush at the normal/subnormal boundary.
+// The gfx942 product forms flush the tiny product; gfx1250 keeps round-then-flush.
 TEST(FpF64Cdna, ProductRoundThenFlush) {
-  check_min_normal<32>(rj_arith_v_mul_f64_w32_gfx942);
-  check_min_normal<32>([](auto flags, auto mask, auto mode, auto d, auto a, auto b, auto status) {
-    const uint32_t zeros[32]{};
-    const uint32_t *c[] = {zeros, zeros};
-    return rj_arith_v_fma_f64_w32_gfx942(flags, mask, mode, d, a, b, c, status);
-  });
+  check_min_normal<32, true>(rj_arith_v_mul_f64_w32_gfx942);
+  check_min_normal<32, true>(
+      [](auto flags, auto mask, auto mode, auto d, auto a, auto b, auto status) {
+        const uint32_t zeros[32]{};
+        const uint32_t *c[] = {zeros, zeros};
+        return rj_arith_v_fma_f64_w32_gfx942(flags, mask, mode, d, a, b, c, status);
+      });
   check_min_normal<32>(rj_arith_v_mul_f64_w32_gfx1250);
   check_min_normal<32>([](auto flags, auto mask, auto mode, auto d, auto a, auto b, auto status) {
     const uint32_t zeros[32]{};
     const uint32_t *c[] = {zeros, zeros};
     return rj_arith_v_fma_f64_w32_gfx1250(flags, mask, mode, d, a, b, c, status);
   });
-  check_min_normal<64>(rj_arith_v_mul_f64_w64_gfx942);
-  check_min_normal<64>([](auto flags, auto mask, auto mode, auto d, auto a, auto b, auto status) {
-    const uint32_t zeros[64]{};
-    const uint32_t *c[] = {zeros, zeros};
-    return rj_arith_v_fma_f64_w64_gfx942(flags, mask, mode, d, a, b, c, status);
-  });
+  check_min_normal<64, true>(rj_arith_v_mul_f64_w64_gfx942);
+  check_min_normal<64, true>(
+      [](auto flags, auto mask, auto mode, auto d, auto a, auto b, auto status) {
+        const uint32_t zeros[64]{};
+        const uint32_t *c[] = {zeros, zeros};
+        return rj_arith_v_fma_f64_w64_gfx942(flags, mask, mode, d, a, b, c, status);
+      });
   check_min_normal<64>(rj_arith_v_mul_f64_w64_gfx1250);
   check_min_normal<64>([](auto flags, auto mask, auto mode, auto d, auto a, auto b, auto status) {
     const uint32_t zeros[64]{};
@@ -260,7 +267,11 @@ TEST(FpF64Cdna, ExactAndLooseOnlyQualification) {
 
 // MI300X (2026-11-24) captures: invalid-operation results when no source is NaN (+Inf + -Inf,
 // 0 * +-Inf, Fract(+-Inf)) produce canonical negative qNaN 0xfff8000000000000 across all CPU paths,
-// while incoming NaNs keep their quieted payload and sign.
+// while incoming NaNs keep their payload and sign and are quieted only when IEEE mode is set. The
+// MI300X corpus (2026-12-02) returns 0x7ff00000_00000001 for both V_FMA_F64(1.0, 1.0,
+// 0x7ff00000_00000001) and V_FRACT_F64(0x7ff00000_00000001) in every captured MODE with IEEE clear
+// (e.g. 0x100, 0x1f0) and 0x7ff80000_00000001 in every MODE with IEEE set (e.g. 0x300, 0x3f0).
+// MI350X agrees; the gfx950 entries share this core.
 TEST(FpF64Cdna, InvalidOpCanonicalNegativeNan) {
   constexpr uint64_t kNegQnan = 0xfff8000000000000ULL;
   constexpr uint64_t kPosInf = 0x7ff0000000000000ULL;
@@ -332,7 +343,7 @@ TEST(FpF64Cdna, InvalidOpCanonicalNegativeNan) {
         set(bv, kOne);
         ASSERT_EQ(rj_arith_v_fma_f64_w32_gfx942(flags, 1U, 0, d, a, b, c, nullptr),
                   RJ_ARITH_SUCCESS);
-        EXPECT_EQ(get(), kPosQnan);
+        EXPECT_EQ(get(), ieee ? kPosQnan : kPosSnan);
 
         set(av, 0);
         set(bv, kPosInf);
@@ -351,7 +362,7 @@ TEST(FpF64Cdna, InvalidOpCanonicalNegativeNan) {
         }
         set(av, kPosSnan);
         ASSERT_EQ(rj_arith_v_fract_f64_w32_gfx942(flags, 1U, 0, d, a, nullptr), RJ_ARITH_SUCCESS);
-        EXPECT_EQ(get(), kPosQnan);
+        EXPECT_EQ(get(), ieee ? kPosQnan : kPosSnan);
       }
     }
   }

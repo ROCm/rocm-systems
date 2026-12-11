@@ -97,7 +97,7 @@ NORMALIZED_NAMES = {
 # Architecture suffix of conversion entry points. RDNA3/3.5 use the qualified
 # unsuffixed entries, RDNA4 _gfx12, CDNA3 _gfx942 and CDNA4 _gfx950.
 # CDNA1/2 retain isolated loose-only _gfx9 entries; RDNA1/2 use _gfx10
-# and gfx1250 uses _gfx1250 pending qualification.
+# with numeric mode 2 qualified by captures; gfx1250 remains unqualified.
 CONVERSION_ARCH_SUFFIX = {
     'rdna3': '',
     'rdna3_5': '',
@@ -1498,10 +1498,9 @@ def gen_packed_conversion(ctx: ExecuteContext) -> str | None:
         lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
         modifiers = 'modifiers'
     if arch in ('rdna1', 'rdna2') and not is_vop3:
-        sdwa_api = 'rj_arith_' + mnemonic.lower()
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
-            f'    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, {wave_api(sdwa_api, 32)}, {wave_api(sdwa_api, 64)},',
+            f'    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
             f'        flags, {dst[0]}, {src[0]}, {src[1]});',
             '    return;',
             '  }',
@@ -2278,10 +2277,11 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         '  uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
         '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u);',
     ]
-    if arch == 'cdna4':
+    if arch in ('cdna3', 'cdna4'):
         # MI350X split-MODE captures (w3c_asym_denorm_mxfp.bin, 0x200..0x2f0 and
         # 0x000/0x030/0x0c0/0x0f0) establish that FP8/BF8 narrowing follows
         # MODE.FP_DENORM_16_64[1] (MODE[7]) exclusively and ignores FP_DENORM_32.
+        # The MI300X FNUZ corpus (all 16 FP_DENORM values) shows the same split.
         lines += [
             '  if (!(wf.fp_denorm_mode_f16_f64() & 2)) { flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; }',
         ]

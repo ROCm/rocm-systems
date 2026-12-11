@@ -108,6 +108,12 @@ kernel:
   Unit_hipExtDynDataPrefetch_TemporalHints:
     <<: *level_default
     tags: [launch, P1]
+  Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor:
+    <<: *level_default
+    tags: [launch, graph, P1]
   Unit_KernelStackSize:
     <<: *level_default
     unsupported:

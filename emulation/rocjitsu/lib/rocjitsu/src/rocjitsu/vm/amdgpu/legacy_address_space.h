@@ -2100,6 +2100,12 @@ private:
     uintptr_t delta = 0;
   };
 
+  // System V shmid 0 appears as a shared mapping with inode 0.
+  static uintptr_t shared_backing_base(unsigned major, unsigned minor, uint64_t inode) {
+    return (inode * 0x9e3779b97f4a7c15ULL ^ (uint64_t{major} << 32) ^ minor)
+           << kBackingAtomicGranuleShift;
+  }
+
   // The mapping lease pins both the address and the generation of the
   // identity used to synchronize it. The range cache is per host thread.
   static BackingKeyRange find_backing_key_range(uintptr_t address, uint64_t generation);

@@ -7,9 +7,9 @@
 # Multi-Arch CI ASAN workflow, which owns setup, the Linux build and test, and
 # the results summary. rocm-systems is passed in as the external repo.
 #
-# TheRock is pinned to the merge commit of ROCm/TheRock#10638, which added the
-# inputs this call uses. Both pins (`uses:` and `ref:`) must stay on the same
-# commit.
+# TheRock is pinned like the other callers in this repo. The pin must include
+# ROCm/TheRock#10638, which added the inputs this call uses. Both pins (`uses:`
+# and `ref:`) must stay on the same commit.
 #
 # The default family is gfx90a, which has no sandbox runner, so it uses its
 # normal runner (linux-gfx90a-1gpu-ossci-rocm). ci:gfx90a forces the gfx90a
@@ -73,7 +73,7 @@ permissions:
 
 jobs:
   ci:
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@8baa8989894548e31d10c7730504a088b529091e # 2026-12-11 (TheRock#10638)
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # A string, not a boolean: the called workflow only reads the literals
@@ -95,7 +95,7 @@ jobs:
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (inputs.baseline_run_id != '' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: 8baa8989894548e31d10c7730504a088b529091e # 2026-12-11 (TheRock#10638)
+      ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
       external_repo: >-
         {
           "repository": "${{ github.repository }}",

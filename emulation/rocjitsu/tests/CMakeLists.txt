@@ -74,6 +74,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(
         libc_passthrough_test
         libc_passthrough_test.cpp
+        ../lib/rocjitsu/src/rocjitsu/kmd/linux/host_calls.cpp
         ../lib/rocjitsu/src/rocjitsu/kmd/linux/libc_passthrough.cpp
     )
     target_include_directories(
@@ -158,17 +159,24 @@ rj_add_gtest_tests(rocjitsu_cu_execution_test)
 
 # --- Unit / integration test suite ---
 
-# Host-only coverage for the TCP rendezvous used by the HIP RCCL rank test.
-add_executable(rccl_tcp_bootstrap_test rccl_tcp_bootstrap_test.cpp)
-target_link_libraries(
-    rccl_tcp_bootstrap_test
-    PRIVATE GTest::gtest_main Threads::Threads util
-)
-rj_configure_target(rccl_tcp_bootstrap_test TEST)
-rj_add_gtest_tests(rccl_tcp_bootstrap_test)
-
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(_rj_cli_failure_script
     "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_failure.cmake"
+)
+set(_rj_process_grid_script
+    "${CMAKE_CURRENT_SOURCE_DIR}/process_grid_test.cmake"
+)
+set(_rj_process_grid_failure_script
+    "${CMAKE_CURRENT_SOURCE_DIR}/process_grid_failure_test.cmake"
+)
+set(_rj_process_grid_signal_script
+    "${CMAKE_CURRENT_SOURCE_DIR}/process_grid_signal_test.cmake"
+)
+set(_rj_process_grid_pid1_script
+    "${CMAKE_CURRENT_SOURCE_DIR}/process_grid_pid1_test.cmake"
+)
+set(_rj_process_grid_rccl_script
+    "${CMAKE_CURRENT_SOURCE_DIR}/process_grid_rccl_test.cmake"
 )
 add_test(NAME RocjitsuVersion COMMAND $<TARGET_FILE:rocjitsu_bin> --version)
 set_tests_properties(
@@ -301,6 +309,193 @@ set_tests_properties(
     PROPERTIES
         PASS_REGULAR_EXPRESSION
             "--cpu-thread-budget cannot be combined with --attach"
+)
+
+set(_rj_process_grid_unset_visibility
+    "ROCR_VISIBLE_DEVICES=unset:"
+    "HIP_VISIBLE_DEVICES=unset:"
+    "CUDA_VISIBLE_DEVICES=unset:"
+)
+
+if(ROCJITSU_ENABLE_INTERPOSER)
+    add_test(
+        NAME RocjitsuProcessGrid
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGrid"
+            "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGrid"
+            "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}"
+            "-DTEST_NPROC_FLAG=--nproc-per-node" -P ${_rj_process_grid_script}
+    )
+    add_test(
+        NAME RocjitsuProcessGridUnderscoreAlias
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridUnderscoreAlias"
+            "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridUnderscoreAlias"
+            "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}"
+            "-DTEST_NPROC_FLAG=--nproc_per_node" -P ${_rj_process_grid_script}
+    )
+    add_test(
+        NAME RocjitsuProcessGridTerminatesPeersOnFailure
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridTerminatesPeersOnFailure"
+            "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridTerminatesPeersOnFailure"
+            "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}" -P
+            ${_rj_process_grid_failure_script}
+    )
+    add_test(
+        NAME RocjitsuProcessGridTerminatesRanksOnSignal
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridTerminatesRanksOnSignal"
+            "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridTerminatesRanksOnSignal"
+            "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}" -P
+            ${_rj_process_grid_signal_script}
+    )
+    add_test(
+        NAME RocjitsuProcessGridRunsAsPidOne
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridRunsAsPidOne"
+            -P ${_rj_process_grid_pid1_script}
+    )
+    set_tests_properties(
+        RocjitsuProcessGridRunsAsPidOne
+        PROPERTIES SKIP_REGULAR_EXPRESSION "ROCJITSU_PROCESS_GRID_PID1_SKIP"
+    )
+    set_tests_properties(
+        RocjitsuProcessGrid
+        RocjitsuProcessGridUnderscoreAlias
+        RocjitsuProcessGridTerminatesPeersOnFailure
+        RocjitsuProcessGridTerminatesRanksOnSignal
+        RocjitsuProcessGridRunsAsPidOne
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION "${_rj_process_grid_unset_visibility}"
+    )
+endif()
+add_test(
+    NAME RocjitsuNumNodesRejectsZero
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--num-nodes;0;--;/usr/bin/true"
+        "-DTEST_REGEX=--num-nodes requires a positive integer" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuNprocPerNodeRejectsNonNumeric
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--nproc_per_node;two;--;/usr/bin/true"
+        "-DTEST_REGEX=--nproc-per-node: expected unsigned decimal integer" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsTooLarge
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--num-nodes;4097;--nproc-per-node;1;--;/usr/bin/true"
+        "-DTEST_REGEX=would launch 4097 processes; maximum is 4096" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsInsufficientVisibleGpus
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--nproc-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=process grid requires at least 2 visible GPUs" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsHiddenVisibleGpus
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--gpus-per-node;2;--nproc-per-node;2;--env;HIP_VISIBLE_DEVICES=0;--;/usr/bin/true"
+        "-DTEST_REGEX=selected config exposes 1 after ROCm visibility filtering"
+        -P ${_rj_cli_failure_script}
+)
+set_tests_properties(
+    RocjitsuProcessGridRejectsHiddenVisibleGpus
+    PROPERTIES ENVIRONMENT_MODIFICATION "${_rj_process_grid_unset_visibility}"
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsAttach
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--num-nodes;2;--attach;default;--;/usr/bin/true"
+        "-DTEST_REGEX=process grid options require local in-process mode" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsGdb
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--nproc-per-node;1;--gdb;--;/usr/bin/true"
+        "-DTEST_REGEX=process grid options cannot be combined with --gdb or --gdb-ex"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsGdbEx
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--nproc-per-node;1;--gdb-ex;run;--;/usr/bin/true"
+        "-DTEST_REGEX=process grid options cannot be combined with --gdb or --gdb-ex"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsEnvRank
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--nproc-per-node;2;--env;RANK=caller;--;/usr/bin/true"
+        "-DTEST_REGEX=process grid owns environment variable RANK" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsFileSink
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/process_grid_file_sink_config.json;--nproc-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=process grid does not support config file sinks" -P
+        ${_rj_cli_failure_script}
+)
+if(ROCJITSU_ENABLE_INTERPOSER)
+    add_test(
+        NAME RocjitsuProcessGridSingleFileSinkSkipsGridGuard
+        COMMAND
+            $<TARGET_FILE:rocjitsu_bin> --config
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/process_grid_file_sink_config.json
+            --nproc-per-node 1 -- /usr/bin/true
+    )
+    set_tests_properties(
+        RocjitsuProcessGridSingleFileSinkSkipsGridGuard
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION "${_rj_process_grid_unset_visibility}"
+    )
+endif()
+add_test(
+    NAME RocjitsuProcessGridRejectsDbtSimulatorFileSink
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/process_grid_dbt_file_sink_guest.json;--num-nodes;2;--nproc-per-node;1;--;/usr/bin/true"
+        "-DTEST_REGEX=process grid does not support config file sinks" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsDbtMultiLocalRank
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${PROJECT_SOURCE_DIR}/configs/guest_gfx950_on_simulated_gfx942.json;--nproc-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=dbt_guest process grids support only one rank per local group"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsThreadBudgetTable
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--num-nodes;2;--thread-budget-table"
+        "-DTEST_REGEX=--thread-budget-table cannot be combined with launch-only options"
+        -P ${_rj_cli_failure_script}
 )
 
 add_test(
@@ -1825,6 +2020,7 @@ add_executable(
     partitioning_test.cpp
     simulated_kfd_test.cpp
     kfd_events_test.cpp
+    host_signal_wait_test.cpp
     decode_smoke_test.cpp
     rdna2_memory_test.cpp
     rdna4_dot_dpp_test.cpp
@@ -3375,7 +3571,6 @@ if(TARGET rj_pretranslate)
 endif()
 if(RJ_INSTALL_TESTS)
     rj_install_test_target(rj_dbt_translate_smoke_test)
-    rj_install_test_target(rj_dbt_translate)
     rj_install_test_target(rj_decode_benchmark)
 endif()
 rj_add_test(
@@ -3388,7 +3583,7 @@ rj_add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     INSTALL_COMMAND
         "bin/rj_dbt_translate_smoke_test"
-        "bin/rj_dbt_translate"
+        "\${RJ_INSTALLED_BINDIR}/rj_dbt_translate"
         "bin/rj_decode_benchmark" ${RJ_DBT_SMOKE_INSTALLED_PRETRANSLATE}
 )
 
@@ -3399,9 +3594,6 @@ rj_add_test(
 # tests isolated runtime directories, so no RESOURCE_LOCK is needed.
 
 set(RJ_CDNA4_KMD_CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx950_mi350x_kmd.json")
-set(RJ_CDNA4_KMD_2GPU_CONFIG
-    "${PROJECT_SOURCE_DIR}/configs/gfx950_mi350x_kmd_2gpu.json"
-)
 set(RJ_CDNA3_KMD_CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx942_cdna3_kmd.json")
 set(RJ_CDNA2_KMD_CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx90a_mi210_kmd.json")
 # gfx1201_r9700.json is the RDNA4 KMD config
@@ -3419,11 +3611,6 @@ set(RJ_HIP_TEST_CONFIG
     CACHE FILEPATH
     "rocjitsu config used by basic HIP smoke tests"
 )
-set(RJ_HIP_TEST_2GPU_CONFIG
-    "${RJ_CDNA4_KMD_2GPU_CONFIG}"
-    CACHE FILEPATH
-    "rocjitsu config used by basic two-GPU HIP tests"
-)
 get_filename_component(RJ_CDNA4_KMD_CONFIG_NAME "${RJ_CDNA4_KMD_CONFIG}" NAME)
 get_filename_component(RJ_CDNA3_KMD_CONFIG_NAME "${RJ_CDNA3_KMD_CONFIG}" NAME)
 get_filename_component(RJ_CDNA2_KMD_CONFIG_NAME "${RJ_CDNA2_KMD_CONFIG}" NAME)
@@ -3433,17 +3620,7 @@ get_filename_component(
     "${RJ_CDNA4_TO_CDNA3_SIM_DBT_CONFIG}"
     NAME
 )
-get_filename_component(
-    RJ_CDNA4_KMD_2GPU_CONFIG_NAME
-    "${RJ_CDNA4_KMD_2GPU_CONFIG}"
-    NAME
-)
 get_filename_component(RJ_HIP_TEST_CONFIG_NAME "${RJ_HIP_TEST_CONFIG}" NAME)
-get_filename_component(
-    RJ_HIP_TEST_2GPU_CONFIG_NAME
-    "${RJ_HIP_TEST_2GPU_CONFIG}"
-    NAME
-)
 set(RJ_CLI "$<TARGET_FILE:rocjitsu_bin>")
 
 rj_add_test(
@@ -3578,13 +3755,12 @@ add_test(
 
 # ROCr retains process-global allocations after HIP and DBT guest processes
 # exit. DBT guests additionally need the ASan shadow gap unprotected so ROCr can
-# reserve its contiguous SVM aperture. RCCL has an external allocator/deallocator
-# mismatch. TSan cannot observe the shutdown of ROCr's process-lifetime worker
+# reserve its contiguous SVM aperture. TSan cannot observe the shutdown of
+# ROCr's process-lifetime worker
 # in short-lived DBT guests. Keep each compatibility override scoped to the
 # affected clients so the rest of each sanitizer suite retains full checking.
 set(RJ_HIP_ASAN_ENV)
 set(RJ_DBT_GUEST_ASAN_ENV)
-set(RJ_RCCL_ASAN_ENV)
 set(RJ_DBT_GUEST_TSAN_ENV)
 set(RJ_HIP_TSAN_ENV)
 set(RJ_HIP_TSAN_INSTALL_ENV)
@@ -3593,7 +3769,6 @@ if(RJ_ENABLE_ASAN)
     set(RJ_DBT_GUEST_ASAN_ENV
         "ASAN_OPTIONS=protect_shadow_gap=0:detect_leaks=0"
     )
-    set(RJ_RCCL_ASAN_ENV "ASAN_OPTIONS=detect_leaks=0:alloc_dealloc_mismatch=0")
 endif()
 if(RJ_ENABLE_TSAN)
     set(RJ_DBT_GUEST_TSAN_ENV
@@ -4056,6 +4231,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             $<TARGET_FILE:register_observer_probe>
     )
 
+    if(CMAKE_NM)
+        add_test(
+            NAME RocjitsuLibraryAbi.PrivateRegisterAccessors
+            COMMAND
+                ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+                -DLIBRARY=$<TARGET_FILE:rocjitsu_shared> -P
+                ${CMAKE_CURRENT_SOURCE_DIR}/check_private_register_exports.cmake
+        )
+    endif()
+
     # Compile as C and link only the shared library's public ABI.
     add_executable(code_target_c_api_test code/target_api_c_test.c)
     target_link_libraries(code_target_c_api_test PRIVATE rocjitsu_shared)
@@ -4187,6 +4372,47 @@ rj_add_test(
     INSTALL_COMMAND "bin/early_mmap_driver"
     INSTALL_ENVIRONMENT
         "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}\${RJ_INSTALLED_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}rocjitsu${CMAKE_SHARED_LIBRARY_SUFFIX}:bin/${CMAKE_SHARED_LIBRARY_PREFIX}early_mmap_preload${CMAKE_SHARED_LIBRARY_SUFFIX}"
+)
+
+# hsa_init() under the interposer must not call into the runtime before it
+# holds a reference. The fake runtime, preloaded after rocjitsu, frees the
+# runtime on another thread's last hsa_shut_down() inside that window.
+add_library(hsa_init_race_fake_runtime SHARED hsa_init_race_fake_runtime.cpp)
+target_link_libraries(
+    hsa_init_race_fake_runtime
+    PRIVATE rocm_runtime::runtime_headers
+)
+rj_configure_target(hsa_init_race_fake_runtime TEST)
+
+add_executable(hsa_init_race_test hsa_init_race_test.cpp)
+target_link_libraries(
+    hsa_init_race_test
+    PRIVATE rocm_runtime::runtime_headers ${CMAKE_DL_LIBS} GTest::gtest_main
+)
+rj_configure_target(hsa_init_race_test TEST)
+add_dependencies(hsa_init_race_test rocjitsu_shared hsa_init_race_fake_runtime)
+
+if(RJ_INSTALL_TESTS)
+    rj_install_test_target(hsa_init_race_test)
+    install(
+        TARGETS hsa_init_race_fake_runtime
+        LIBRARY DESTINATION ${RJ_INSTALL_TEST_BIN_DIR}
+    )
+endif()
+
+rj_add_test(
+    REQUIRES_INTERPOSER
+    NAME "HsaInitRaceTest.FinalShutdownDuringInit"
+    COMMAND
+        $<TARGET_FILE:hsa_init_race_test>
+        "--gtest_filter=HsaInitRaceTest.FinalShutdownDuringInit"
+    ENVIRONMENT
+        "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}$<TARGET_FILE:rocjitsu_shared>:$<TARGET_FILE:hsa_init_race_fake_runtime>"
+    INSTALL_COMMAND
+        "bin/hsa_init_race_test"
+        "--gtest_filter=HsaInitRaceTest.FinalShutdownDuringInit"
+    INSTALL_ENVIRONMENT
+        "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}\${RJ_INSTALLED_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}rocjitsu${CMAKE_SHARED_LIBRARY_SUFFIX}:bin/${CMAKE_SHARED_LIBRARY_PREFIX}hsa_init_race_fake_runtime${CMAKE_SHARED_LIBRARY_SUFFIX}"
 )
 
 # --- interposer KFD/DRM integration tests (CLI launcher) ---
@@ -4961,6 +5187,57 @@ if(HSA_RUNTIME64)
         )
     endforeach()
     message(STATUS "HSA init test enabled (found ${HSA_RUNTIME64})")
+
+    add_executable(
+        hsa_signal_wait_watchdog_test
+        hsa_signal_wait_watchdog_test.cpp
+    )
+    target_link_libraries(
+        hsa_signal_wait_watchdog_test
+        PRIVATE
+            rocm_runtime::runtime_headers
+            ${HSA_RUNTIME64}
+            ${CMAKE_DL_LIBS}
+            GTest::gtest_main
+    )
+    target_link_options(
+        hsa_signal_wait_watchdog_test
+        PRIVATE -Wl,-rpath,${RJ_HSA_LIBRARY_DIR}
+    )
+    add_dependencies(hsa_signal_wait_watchdog_test rocjitsu_bin rocjitsu_shared)
+    if(RJ_INSTALL_TESTS)
+        rj_install_test_target(hsa_signal_wait_watchdog_test)
+    endif()
+    foreach(
+        _hsa_test
+        VariableSetOnlyAroundInitAborts
+        ReloadWithVariableAborts
+        HandleInitThenLinkedInitAborts
+        HandleReloadWithVariableAborts
+        WaitSleepsWithoutWatchdog
+        WaitSleepsAfterHandleLoad
+    )
+        rj_add_test(
+            REQUIRES_INTERPOSER
+            NAME "HsaSignalWaitWatchdogTest.${_hsa_test}"
+            COMMAND
+                ${RJ_CLI}
+                --config
+                ${RJ_CDNA4_KMD_CONFIG}
+                --
+                $<TARGET_FILE:hsa_signal_wait_watchdog_test>
+                "--gtest_filter=HsaSignalWaitWatchdogTest.${_hsa_test}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            TIMEOUT 120
+            INSTALL_COMMAND
+                "\${RJ_INSTALLED_BINDIR}/rocjitsu"
+                "--config"
+                "\${RJ_INSTALLED_CONFIG_DIR}/${RJ_CDNA4_KMD_CONFIG_NAME}"
+                "--"
+                "bin/hsa_signal_wait_watchdog_test"
+                "--gtest_filter=HsaSignalWaitWatchdogTest.${_hsa_test}"
+        )
+    endforeach()
 
     # --- HSA translate test: CDNA4→RDNA4 on-device verification ---
     # Requires both compiled device kernels AND an RDNA4 GPU on the host.
@@ -6237,8 +6514,6 @@ if(RJ_ENABLE_HIP_TESTS)
         rj_add_test(REQUIRES_INTERPOSER ${_test_args})
     endfunction()
 
-    rj_find_rocm_library(RCCL_LIB rccl)
-
     if(RJ_HIP_RUNTIME_SUPPORTS_TEST_ARCH)
         rj_add_hip_test(hip_statistics_shutdown ARCH ${RJ_HIP_TEST_ARCH})
         rj_add_test(
@@ -6303,6 +6578,25 @@ if(RJ_ENABLE_HIP_TESTS)
             "HipVectorAddTest.CorrectResult"
             CONFIG ${RJ_HIP_TEST_CONFIG}
         )
+        rj_add_hip_test(hip_local_rank_device_test ARCH ${RJ_HIP_TEST_ARCH})
+        rj_add_test(
+            REQUIRES_INTERPOSER
+            NAME RocjitsuProcessGridLocalRankDevice
+            COMMAND
+                ${CMAKE_COMMAND} -E env
+                ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridLocalRankDevice
+                $<TARGET_FILE:rocjitsu_bin> --profile mi350x --gpus-per-node 2
+                --nproc-per-node 2 --
+                ${CMAKE_CURRENT_BINARY_DIR}/hip_local_rank_device_test
+                --gtest_filter=HipLocalRankDeviceTest.LocalRankNamesVisibleDevice
+            ENVIRONMENT ${RJ_HIP_ASAN_ENV} ${RJ_HIP_TSAN_ENV}
+            TIMEOUT 120
+        )
+        set_tests_properties(
+            RocjitsuProcessGridLocalRankDevice
+            PROPERTIES
+                ENVIRONMENT_MODIFICATION "${_rj_process_grid_unset_visibility}"
+        )
         if(TARGET rocjitsu_plugin_instruction-mix_so)
             add_dependencies(
                 hip_vector_add_test_target
@@ -6351,11 +6645,6 @@ if(RJ_ENABLE_HIP_TESTS)
             "${RJ_HIP_TEST_CONFIG_NAME}"
         )
         _rj_path_from_installed_test_bin(
-            _rj_installed_daemon_config_2gpu
-            "${CMAKE_INSTALL_DATADIR}/rocjitsu/configs"
-            "${RJ_HIP_TEST_2GPU_CONFIG_NAME}"
-        )
-        _rj_path_from_installed_test_bin(
             _rj_installed_preload_lib
             "${RJ_INSTALL_TEST_BIN_DIR}"
             "${CMAKE_SHARED_LIBRARY_PREFIX}rocjitsu_test_interposer${CMAKE_SHARED_LIBRARY_SUFFIX}"
@@ -6395,22 +6684,18 @@ if(RJ_ENABLE_HIP_TESTS)
         )
         rj_add_test_path(daemon_test RJ_DAEMON_BIN "$<TARGET_FILE:rocjitsu_bin>")
         rj_add_test_path(daemon_test RJ_DAEMON_CONFIG "${RJ_HIP_TEST_CONFIG}")
-        rj_add_test_path(daemon_test RJ_DAEMON_CONFIG_2GPU "${RJ_HIP_TEST_2GPU_CONFIG}")
         rj_add_test_path(daemon_test RJ_DAEMON_SANITIZER_PRELOAD "${RJ_SANITIZER_PRELOAD_PREFIX}")
         rj_add_test_path(daemon_test RJ_PRELOAD_LIB "$<TARGET_FILE:rocjitsu_test_interposer>")
         rj_add_test_path(daemon_test RJ_HIP_VECTOR_ADD_BIN "${CMAKE_CURRENT_BINARY_DIR}/hip_vector_add_test")
         rj_add_test_path(daemon_test RJ_HIP_MEMCPY_BIN "${CMAKE_CURRENT_BINARY_DIR}/hip_memcpy_test")
-        rj_add_test_path(daemon_test RJ_HIP_RCCL_BIN "${CMAKE_CURRENT_BINARY_DIR}/hip_rccl_test")
         rj_add_test_path(daemon_test RJ_HIP_INSTRUCTION_FAILURE_BIN "${CMAKE_CURRENT_BINARY_DIR}/hip_instruction_failure_test")
         rj_add_test_path(daemon_test RJ_INTERPOSER_DUP_BIN "$<TARGET_FILE:interposer_dup_test>")
         rj_add_test_path(daemon_test RJ_DAEMON_LOGGING_CONFIG "${CMAKE_CURRENT_BINARY_DIR}/daemon_logging_config.json")
         rj_add_test_path(daemon_test RJ_INSTALLED_DAEMON_BIN "${_rj_installed_rocjitsu_bin}")
         rj_add_test_path(daemon_test RJ_INSTALLED_DAEMON_CONFIG "${_rj_installed_daemon_config}")
-        rj_add_test_path(daemon_test RJ_INSTALLED_DAEMON_CONFIG_2GPU "${_rj_installed_daemon_config_2gpu}")
         rj_add_test_path(daemon_test RJ_INSTALLED_PRELOAD_LIB "${_rj_installed_preload_lib}")
         rj_add_test_path(daemon_test RJ_INSTALLED_HIP_VECTOR_ADD_BIN "hip_vector_add_test")
         rj_add_test_path(daemon_test RJ_INSTALLED_HIP_MEMCPY_BIN "hip_memcpy_test")
-        rj_add_test_path(daemon_test RJ_INSTALLED_HIP_RCCL_BIN "hip_rccl_test")
         rj_add_test_path(daemon_test RJ_INSTALLED_HIP_INSTRUCTION_FAILURE_BIN "hip_instruction_failure_test")
         rj_add_test_path(daemon_test RJ_INSTALLED_INTERPOSER_DUP_BIN "interposer_dup_test")
         rj_add_test_path(daemon_test RJ_INSTALLED_DAEMON_LOGGING_CONFIG "${_rj_installed_daemon_logging_config}")
@@ -6593,35 +6878,35 @@ if(RJ_ENABLE_HIP_TESTS)
             AND RJ_HIP_RUNTIME_SUPPORTS_GFX950
             AND RJ_RCCL_HAS_GFX950_DEVICE_CODE
         )
-            rj_add_hip_test(
-                hip_rccl_test
-                ARCH gfx950
-                DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/rccl_tcp_bootstrap.h
-                EXTRA_LIBS ${RCCL_LIB}
-            )
-            add_dependencies(daemon_test hip_rccl_test_target)
-            set(RJ_RCCL_TESTS
-                RcclDaemonTest.AllReduce
-                RcclDaemonTest.Broadcast
-                RcclDaemonTest.AllGather
-                RcclDaemonTest.ReduceScatter
-                RcclDaemonTest.SendRecv
-                RcclDaemonTest.AllCasesInOneSession
-            )
-            foreach(TC IN LISTS RJ_RCCL_TESTS)
-                rj_add_test(
-                    REQUIRES_INTERPOSER
-                    NAME ${TC}
-                    COMMAND daemon_test --gtest_filter=${TC}
-                    TIMEOUT 180
-                    LABELS daemon rccl
-                    ENVIRONMENT ${RJ_RCCL_ASAN_ENV} ${RJ_HIP_TSAN_ENV}
-                    INSTALL_COMMAND "bin/daemon_test" "--gtest_filter=${TC}"
-                    INSTALL_ENVIRONMENT
-                        ${RJ_RCCL_ASAN_ENV}
-                        ${RJ_HIP_TSAN_INSTALL_ENV}
+            rj_add_hip_test(hip_rccl_test ARCH gfx950 EXTRA_LIBS ${RCCL_LIB})
+            if(ROCJITSU_ENABLE_INTERPOSER AND NOT RJ_ENABLE_TSAN)
+                add_test(
+                    NAME RocjitsuProcessGridRcclAllReduce
+                    COMMAND
+                        ${CMAKE_COMMAND}
+                        "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+                        "-DTEST_RCCL_EXECUTABLE=${CMAKE_CURRENT_BINARY_DIR}/hip_rccl_test"
+                        "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridRcclAllReduce"
+                        "-DTEST_SHARED_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridRcclAllReduce"
+                        -P ${_rj_process_grid_rccl_script}
                 )
-            endforeach()
+                set_tests_properties(
+                    RocjitsuProcessGridRcclAllReduce
+                    PROPERTIES
+                        TIMEOUT 180
+                        LABELS "rccl;process-grid"
+                        ENVIRONMENT_MODIFICATION
+                            "${_rj_process_grid_unset_visibility}"
+                )
+                set(_rj_process_grid_rccl_environment ${RJ_RCCL_ASAN_ENV})
+                if(_rj_process_grid_rccl_environment)
+                    set_tests_properties(
+                        RocjitsuProcessGridRcclAllReduce
+                        PROPERTIES
+                            ENVIRONMENT "${_rj_process_grid_rccl_environment}"
+                    )
+                endif()
+            endif()
             message(STATUS "RCCL collective test enabled (found ${RCCL_LIB})")
         elseif(RCCL_LIB AND NOT RJ_HIP_RUNTIME_SUPPORTS_GFX950)
             message(
@@ -6663,28 +6948,6 @@ if(RJ_ENABLE_HIP_TESTS)
             NAME "HipVectorAddTest.PackedF64.Gfx1251"
             CONFIG ${PROJECT_SOURCE_DIR}/configs/gfx1251_synthetic.json
             TIMEOUT 60
-        )
-    endif()
-
-    # Build the same numerically checked rank workload for CDNA5 without
-    # changing the existing gfx950 daemon fixture or its CTest registrations.
-    if(
-        RCCL_LIB
-        AND RJ_HIP_RUNTIME_SUPPORTS_GFX1250
-        AND RJ_AMDCXX_SUPPORTS_GFX1250
-    )
-        rj_add_hip_test(
-            hip_rccl_gfx1250_test
-            ARCH gfx1250
-            SOURCE hip_rccl_test.cpp
-            DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/rccl_tcp_bootstrap.h
-            EXTRA_LIBS ${RCCL_LIB}
-        )
-        message(STATUS "gfx1250 RCCL rank binary enabled (found ${RCCL_LIB})")
-    else()
-        message(
-            STATUS
-            "gfx1250 RCCL rank binary disabled (requires librccl and gfx1250 compiler/runtime support)"
         )
     endif()
 

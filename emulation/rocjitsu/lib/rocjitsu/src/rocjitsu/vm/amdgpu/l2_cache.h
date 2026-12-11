@@ -19,6 +19,7 @@
 #include "simdojo/sim/message.h"
 
 #include "util/diagnostic.h"
+#include "util/hash.h"
 
 #include <algorithm>
 #include <array>
@@ -27,13 +28,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -522,6 +523,8 @@ private:
                       RequestMtypeResolver &mtypes, uint64_t generation);
 
   // A borrowed snapshot must be routed by this cache's VM and own the local grant.
+  VmAccessOutcome read_impl(uint64_t addr, uint8_t *dst, uint32_t size, Mtype mtype, uint32_t vmid,
+                            const VmLocalGrantView *local, const GpuVmAccess *borrowed);
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                              const VmLocalGrantView *local, const GpuVmAccess *borrowed = nullptr);
   VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
@@ -771,7 +774,7 @@ private:
   std::shared_ptr<DeviceCacheCoherence> coherence_;
   uint64_t coherence_epoch_ = 0;
   std::mutex dirty_bytes_mutex_;
-  std::map<std::pair<uint32_t, uint64_t>, DirtyMask> dirty_bytes_;
+  std::unordered_map<std::pair<uint32_t, uint64_t>, DirtyMask, util::PairHash> dirty_bytes_;
   std::atomic<bool> has_dirty_lines_{false};
   // Scoped invalidation must preserve SHARED lines. If none can remain
   // after writeback, it can use whole-cache invalidation.
