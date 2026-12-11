@@ -3,6 +3,7 @@
 
 // CDNA FP16/BF16 vector dots, including the gfx950 fixed-point accumulation model.
 
+#include "common/bits.h"
 #include "common/float_encoding.h"
 #include "common/internal.h"
 #include "common/simd.h"
@@ -10,7 +11,6 @@
 #include "rj_arith/detail/rj_arith_dot.h"
 #include "rj_cpu/rj_cpu.h"
 
-#include <bit>
 #include <stdint.h>
 
 namespace {
@@ -99,7 +99,7 @@ uint32_t dot2_gfx950_fixed(uint16_t lo_a, uint16_t lo_b, uint16_t hi_a, uint16_t
     // exactly when its leading bit is above the FP32 maximum exponent.
     for (int i = 0; i < 2; ++i) {
       const uint32_t magnitude = uint32_t(pm[i] < 0 ? -pm[i] : pm[i]);
-      product_overflow[i] = magnitude != 0 && pe[i] + int(std::bit_width(magnitude)) - 21 >= 128;
+      product_overflow[i] = magnitude != 0 && pe[i] + bit_width(magnitude) - 21 >= 128;
     }
   }
   if (ai0 || ai1 || bi0 || bi1 || product_overflow[0] || product_overflow[1] || cef == 0xff) {
