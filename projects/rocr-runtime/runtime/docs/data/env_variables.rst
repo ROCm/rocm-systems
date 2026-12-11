@@ -55,6 +55,12 @@
       - None
       - ``1:0-8``
 
+    * - | ``HSA_ENABLE_IPC_MODE_LEGACY``
+        | Selects the legacy KFD IPC path for ``hsa_amd_ipc_memory_create`` / ``hsa_amd_ipc_memory_attach`` instead of the dma-buf IPC path. The legacy path has no IPC socket server, so ``HSA_ENABLE_IPC_CROSS_USER`` does not apply to it, and imported device memory stays CPU-accessible (see ``HSA_DEVICE_MEM_NO_HOST_ACCESS``).
+      - ``0``
+      - | 0: Use the dma-buf IPC path.
+        | 1: Use the legacy KFD IPC path.
+
     * - | ``HSA_ENABLE_IPC_CROSS_USER``
         | Linux only. Set in the **exporting** process. Controls whether it serves IPC memory (``hsa_amd_ipc_memory_create`` / ``hsa_amd_ipc_memory_attach``) to processes running as a different user.
         | This check applies to the dma-buf IPC path only. The legacy path (``HSA_ENABLE_IPC_MODE_LEGACY``, or a runtime that falls back from dma-buf) has no IPC socket server, so it is not checked here.
