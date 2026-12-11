@@ -6505,6 +6505,10 @@ void VirtualGPU::submitKernel(amd::NDRangeKernelCommand& vcmd) {
     // Sync AQL packets
     queue->setAqlHeader(dispatchPacketHeader_);
 
+    if (vcmd.dynDataPrefetchConfig().isEnabled()) {
+      queue->metadata_preloader_.SetDynDataPrefetchRegions(vcmd.dynDataPrefetchConfig());
+    }
+
     // Submit kernel to HW
     if (!queue->submitKernelInternal(vcmd.sizes(), vcmd.kernel(), vcmd.parameters(),
                                      static_cast<void*>(as_cl(&vcmd.event())),
@@ -6512,6 +6516,7 @@ void VirtualGPU::submitKernel(amd::NDRangeKernelCommand& vcmd) {
       LogError("AQL dispatch failed!");
       vcmd.setStatus(CL_INVALID_OPERATION);
     }
+    queue->metadata_preloader_.ClearDynDataPrefetchConfig();
     // Wait for the execution on the device queue. Keep the current queue in-order
     queue->releaseGpuMemoryFence(kSkipCpuWait);
 
