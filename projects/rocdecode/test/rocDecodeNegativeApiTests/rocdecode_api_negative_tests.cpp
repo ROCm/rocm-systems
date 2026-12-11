@@ -23,6 +23,9 @@ THE SOFTWARE.
 
 #include "rocdecode_api_negative_tests.h"
 
+#include <string>
+#include <vector>
+
 RocDecodeApiNegativeTests:: RocDecodeApiNegativeTests() : decoder_create_info_{} {};
 
 RocDecodeApiNegativeTests::~RocDecodeApiNegativeTests() {
@@ -159,6 +162,89 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
     if (rocdecode_status != ROCDEC_SUCCESS) {
         std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+int RocDecodeApiNegativeTests::TestCreateDecoderSizeOutsideCaps() {
+    std::cout << "info: Executing test cases for rocDecCreateDecoder with a coded size outside the range in the decoder caps" << std::endl;
+    // Each configuration is checked against the min/max coded size that rocDecGetDecoderCaps reports for it
+    const struct {
+        rocDecVideoCodec codec_type;
+        uint32_t bit_depth_minus_8;
+    } configs[] = {{rocDecVideoCodec_AVC, 0}, {rocDecVideoCodec_HEVC, 2}};
+    for (const auto &config : configs) {
+        RocdecDecodeCaps decode_caps = {};
+        decode_caps.codec_type = config.codec_type;
+        decode_caps.chroma_format = rocDecVideoChromaFormat_420;
+        decode_caps.bit_depth_minus_8 = config.bit_depth_minus_8;
+        const std::string config_name = "codec_type " + std::to_string(config.codec_type) + " with bit_depth_minus_8 " + std::to_string(config.bit_depth_minus_8);
+        rocDecStatus rocdecode_status = rocDecGetDecoderCaps(&decode_caps);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << config_name << ": expected ROCDEC_SUCCESS from rocDecGetDecoderCaps but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (!decode_caps.is_supported) {
+            std::cout << "info: " << config_name << " is not supported, skipped" << std::endl;
+            continue;
+        }
+        // Creates a decoder with the given coded size, destroys the handle it returns and returns the status of the create
+        auto create_decoder = [&config](uint32_t width, uint32_t height) {
+            RocDecoderCreateInfo create_info = {};
+            create_info.codec_type = config.codec_type;
+            create_info.chroma_format = rocDecVideoChromaFormat_420;
+            create_info.bit_depth_minus_8 = config.bit_depth_minus_8;
+            create_info.width = width;
+            create_info.height = height;
+            create_info.max_width = width;
+            create_info.max_height = height;
+            create_info.num_decode_surfaces = 1;
+            create_info.num_output_surfaces = 1;
+            create_info.output_format = rocDecVideoSurfaceFormat_Native;
+            rocDecDecoderHandle handle = nullptr;
+            rocDecStatus status = rocDecCreateDecoder(&handle, &create_info);
+            if (handle != nullptr) {
+                rocDecDestroyDecoder(handle);
+            }
+            return status;
+        };
+        struct CodedSize {
+            uint32_t width;
+            uint32_t height;
+        };
+        std::vector<CodedSize> unsupported_sizes, supported_sizes;
+        // Scenario 1: A width or height below the minimum must return ROCDEC_NOT_SUPPORTED; the minimum itself must succeed
+        if (decode_caps.min_width > 0 && decode_caps.min_height > 0) {
+            unsupported_sizes.push_back({decode_caps.min_width / 2u, decode_caps.min_height});
+            unsupported_sizes.push_back({decode_caps.min_width, decode_caps.min_height / 2u});
+            supported_sizes.push_back({decode_caps.min_width, decode_caps.min_height});
+        } else {
+            std::cout << "info: " << config_name << " reports no minimum size, minimum checks skipped" << std::endl;
+        }
+        // Scenario 2: Same above the maximum, when the caps report one
+        if (decode_caps.max_width > 0 && decode_caps.max_height > 0) {
+            unsupported_sizes.push_back({decode_caps.max_width + 16, decode_caps.max_height});
+            unsupported_sizes.push_back({decode_caps.max_width, decode_caps.max_height + 16});
+            supported_sizes.push_back({decode_caps.max_width, decode_caps.max_height});
+        } else {
+            std::cout << "info: " << config_name << " reports no maximum size, maximum checks skipped" << std::endl;
+        }
+        for (const auto &size : unsupported_sizes) {
+            rocdecode_status = create_decoder(size.width, size.height);
+            if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
+                std::cerr << config_name << ": expected ROCDEC_NOT_SUPPORTED for " << size.width << "x" << size.height << " but got "
+                          << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+        for (const auto &size : supported_sizes) {
+            rocdecode_status = create_decoder(size.width, size.height);
+            if (rocdecode_status != ROCDEC_SUCCESS) {
+                std::cerr << config_name << ": expected ROCDEC_SUCCESS for " << size.width << "x" << size.height << " but got "
+                          << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
     }
     return EXIT_SUCCESS;
 }
@@ -580,7 +666,7 @@ int RocDecodeApiNegativeTests::TestinvalidDestroyBitstreamReader() {
 }
 
 int RocDecodeApiNegativeTests::RunTests() {
-    if (TestInvalidCreateDecoder() || TestInvalidDestroyDecoder() || TestInvalidGetDecoderCaps() || TestInvalidDecodeFrame() ||
+    if (TestInvalidCreateDecoder() || TestCreateDecoderSizeOutsideCaps() || TestInvalidDestroyDecoder() || TestInvalidGetDecoderCaps() || TestInvalidDecodeFrame() ||
         TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestFailedReconfigureDecoder() ||
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestinvalidDestroyVideoParser() ||
