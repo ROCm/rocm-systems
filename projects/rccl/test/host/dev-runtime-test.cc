@@ -9264,7 +9264,7 @@ protected:
     comm->devrState.cftSize = 1;
     comm->devrState.cftMcSize = 1;
     // granularity 1 keeps the signal-region size assertion exact: alignUp
-    // would otherwise round the 96-byte window up to a page.
+    // would otherwise round the 192-byte window up to a page.
     comm->devrState.granularity = 1;
   }
 
