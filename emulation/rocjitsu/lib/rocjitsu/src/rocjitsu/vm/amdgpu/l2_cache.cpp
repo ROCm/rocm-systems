@@ -1250,10 +1250,38 @@ bool L2Cache::copy_resident_line(uint64_t addr, std::span<uint8_t> dst, uint32_t
 
 VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype mtype,
                               uint32_t vmid) {
+  return read_impl(addr, dst, size, mtype, vmid, nullptr, nullptr);
+}
+
+VmAccessOutcome L2Cache::read_impl(uint64_t addr, uint8_t *dst, uint32_t size, Mtype mtype,
+                                   uint32_t vmid, const VmLocalGrantView *local,
+                                   const GpuVmAccess *borrowed) {
   if (size == 0) {
     return VmAccessOutcome::Complete;
   }
   statistics_.request(size);
+  // Waves often read the same uncached kernel arguments. A miss does not
+  // update replacement state, so concurrent readers can share the set lock.
+  const auto try_uc_miss = [&](uint64_t ea, uint8_t *out, uint32_t bytes,
+                               const GpuVmAccess *snapshot,
+                               const VmLocalGrantView *grant) -> std::optional<VmAccessOutcome> {
+    std::shared_lock read_lock(set_mutex(ea));
+    if (cache_.peek(ea, vmid) || (grant && !grant->covers(ea, bytes))) {
+      return std::nullopt;
+    }
+    statistics_.bypass();
+    return send_backing(ea, out, bytes, simdojo::MessageOp::READ, vmid, snapshot);
+  };
+  if (local && backing_memory_) {
+    // L1 supplies a single UC transaction. Revalidate its grant under both
+    // locks. A stale grant or resident line needs ordinary admission below.
+    assert(mtype == Mtype::UC && size <= LINE_SIZE - CacheStore::line_offset(addr));
+    assert(borrowed && local->identity() == borrowed->cache_identity());
+    auto maintenance_lock = acquire_cache_access();
+    if (auto outcome = try_uc_miss(addr, dst, size, borrowed, local)) {
+      return *outcome;
+    }
+  }
   const auto *access = vmid && gpu_vm_ && GpuVmAccessBatchGuard::active()
                            ? gpu_vm_->borrow_snapshot_vmid(vmid)
                            : nullptr;
@@ -1279,21 +1307,16 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
         return chunk_admission.outcome;
       }
 
-      statistics_.bypass();
       const VmAccessOutcome read_outcome = [&] {
-        auto &mutex = set_mutex(ea);
         if (backing_memory_) {
-          // Waves frequently read the same uncached kernel arguments. A miss
-          // does not update replacement state. Exclude writers and line fills
-          // through the backing read, but let other misses proceed.
-          std::shared_lock read_lock(mutex);
-          if (!cache_.peek(ea, vmid)) {
-            return send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid, access);
+          if (auto outcome = try_uc_miss(ea, dst + copied, chunk, access, nullptr)) {
+            return *outcome;
           }
         }
         // A resident line needs exclusive access. Look it up again after
         // switching locks because the previous tag may have been replaced.
-        std::lock_guard set_lock(mutex);
+        statistics_.bypass();
+        std::lock_guard set_lock(set_mutex(ea));
         const VmAccessOutcome flushed = flush_line_locked(ea, vmid);
         if (flushed != VmAccessOutcome::Complete) {
           return flushed;

@@ -460,14 +460,13 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
       l2_(l2), l1_scalar_(l2),
       l1_vector_(l2, memory ? memory->transaction_policy() : MemoryTransactionPolicy{},
                  host_cpu_flags()),
-      lds_(config.lds_size_kb), scalar_mem_pipeline_(&l1_scalar_),
+      inst_cache_(l2), lds_(config.lds_size_kb), scalar_mem_pipeline_(&l1_scalar_),
       global_mem_pipeline_(&l1_vector_, l2), local_mem_pipeline_() {
   // Admitted built-in architectures always provide a decoder.
   assert(decoder_ && "validated ComputeUnit architecture must provide a decoder");
 
   direct_alu_hints_ = config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
                       config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5;
-  inst_cache_.set_l2(l2_);
 
   // Decoded instructions use heap storage: cache entries and asynchronous
   // work can outlive an issue quantum and move between execution workers.
