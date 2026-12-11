@@ -82,6 +82,13 @@ emulates, such as an NVMe controller or a NIC, announced by a QEMU built with
 `vfio-user-pci.x-peer-mmio=on`. The host does not map such a window, and by
 default every access to it is a fault.
 
+`x-peer-mmio` is not part of the QEMU 10.1 recipe below: it is a separate,
+experimental, not-yet-upstreamed series (`sbates130272/qemu`, branch
+`feat/vfio-user-peer-mmio-master`), and the results this guide draws on used
+its revision `9ff9d8244030`. Build that revision
+the same way as the recipe below, and add `-global vfio-user-pci.x-peer-mmio=on`
+to the QEMU command line.
+
 Started with `--vfio-experimental-message-stores`, the host sends a naturally
 aligned store of one, two, four or eight bytes that lies inside such a window
 to the client as `VFIO_USER_DMA_WRITE`, which QEMU performs as an MMIO access,
@@ -95,13 +102,27 @@ socket the client sends its own commands on. Separating the two is what the
 protocol's `twin_socket` capability is for, and QEMU's client does not
 negotiate it. If a client command, such as a PCI config read, reaches the
 server while it waits for the reply, the server reads that command in place of
-the reply. The store is then reported as a fault and the connection does not
-recover; the server logs `the client refused a 4-byte store ... Protocol
-error` and QEMU logs `unexpected reply`. QEMU performs the write before it
-replies, so a store reported as a fault may already have reached the device.
-This needs no second queue or second kernel: one GPU kernel ringing a doorbell
-while the guest touches the GPU's own registers is enough. Treat any run with
-the option on as able to end this way.
+the reply. The store is then reported as a fault, and the server ends that
+connection rather than keep reading a byte stream it can no longer frame
+correctly: it logs `the client refused a 4-byte store ... Protocol error` and
+QEMU logs `unexpected reply`. A later client can still connect. QEMU performs
+the write before it replies, so a store reported as a fault may already have
+reached the device. This needs no second queue or second kernel: one GPU
+kernel ringing a doorbell while the guest touches the GPU's own registers is
+enough. Treat any run with the option on as able to end a connection this way.
+
+Two more limits come from what this host cannot see, rather than from sharing
+one socket. Upstream libvfio-user gives the host no way to tell a window the
+client announced without a descriptor from one it marked `FILE_IO` -- a real
+file the client services with `pread`/`pwrite` rather than mmap. A `FILE_IO`
+window therefore also takes this path for a register-width store, where every
+other access to it still faults; this is not believed to happen with
+`x-peer-mmio`, which never marks a window `FILE_IO`, but a server that accepts
+other VFIO-user clients should not assume it. Separately, a client that
+negotiates a transfer limit under the width of a store -- QEMU does not --
+gets it split into that many separate messages instead of refused; a device
+that gives differently sized writes different side effects would see that
+split, and this host has no way to detect or prevent it.
 
 A former nonstandard peer transport is removed from the active source and
 launch path. Runs that depended on it are historical controls, not evidence

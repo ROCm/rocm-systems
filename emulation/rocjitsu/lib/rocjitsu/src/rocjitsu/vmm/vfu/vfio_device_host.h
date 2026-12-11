@@ -157,15 +157,23 @@ public:
 
   /// @brief Let this host send a register store to the client as a message.
   /// @details Experimental and off by default. With it, a naturally aligned
-  /// store of one, two, four or eight bytes to a window the client announced
-  /// without a descriptor is sent as VFIO_USER_DMA_WRITE, which is how a
-  /// device rings the doorbell of a controller the client emulates.
+  /// store of one, two, four or eight bytes to a window the library does not
+  /// report as mmap-backed is sent as VFIO_USER_DMA_WRITE, which is how a
+  /// device rings the doorbell of a controller the client emulates. Such a
+  /// window is usually one the client announced without a descriptor at all;
+  /// nothing available to this host can tell that apart from one it marked
+  /// FILE_IO, so the latter takes this path too rather than the fault every
+  /// other access to it still gets.
   ///
   /// It is opt-in because that command and its reply travel on the socket the
   /// client sends its own commands on. Until a client negotiates twin_socket,
-  /// a client command that crosses the store is read in place of the reply:
-  /// the store is then reported as a fault although the client may already
-  /// have performed it, and the connection does not recover.
+  /// a client command can cross the store: QEMU performs the write before
+  /// replying, so the crossed store may already have been performed although
+  /// it is reported as a fault, and this host retires the connection, since
+  /// its framing can no longer be trusted. A client that negotiates a transfer
+  /// limit under the width of a store splits it across that many messages
+  /// instead of refusing it; this host cannot see that limit and so cannot
+  /// detect or prevent the split.
   ///
   /// Call before @ref build. Only a standalone host can enable it.
   /// @retval true Enabled.
@@ -201,10 +209,18 @@ public:
   [[nodiscard]] bool register_standard_peer_map(const simdojo::DmaRegion &region);
   void unregister_standard_peer_map(const simdojo::DmaRegion &region);
 
+  /// @brief Whether @ref enable_message_stores was called.
+  [[nodiscard]] bool message_stores_enabled() const noexcept { return message_stores_; }
+
   /// @brief Detach this host from the device.
   /// @details Clears the sinks the device holds, so a device that outlives its
   /// transport cannot call into freed state. Called from the destructor, and
   /// callable earlier during an orderly shutdown.
+  ///
+  /// If a message store is blocked waiting for a reply from a client that
+  /// neither answers nor disconnects, this unblocks it first: see @ref
+  /// force_disconnect. Otherwise that wait would hold the transport lease
+  /// @ref finish_session_reset drains, and this call would never return.
   void detach();
 
   /// @brief Device this host serves, for the protocol callbacks to dispatch to.
@@ -215,6 +231,24 @@ public:
   /// releasing @ref vfu_mutex_, so draining device work cannot deadlock with a
   /// worker already waiting to enter the transport.
   void request_reset(simdojo::ResetKind kind);
+
+  /// @brief Force the connected client's socket closed, from any thread.
+  /// @details A message store blocks the thread that issued it inside a
+  /// library call, waiting for the client's reply, while holding @ref
+  /// vfu_mutex_. That call takes no lock this needs, so it is safe to call
+  /// while one is outstanding: shutting the socket down makes the pending
+  /// receive observe an end-of-file immediately, which the library treats as
+  /// a lost connection, the same as any other disconnect. A client that was
+  /// about to reply normally is unaffected beyond that: the connection ends
+  /// either way once this host is torn down.
+  ///
+  /// Also used when a store's reply cannot be trusted to still be framed
+  /// correctly -- a client command that crossed it leaves bytes on the wire
+  /// libvfio-user did not account for -- so the session is retired rather
+  /// than left to misread them as a later command.
+  ///
+  /// Harmless when no client is connected or none is blocked.
+  void force_disconnect() noexcept;
 
   /// @brief Ask for @p work to run on the serving thread, one request at a time.
   ///
@@ -406,6 +440,16 @@ private:
 
   /// @brief Whether @ref enable_message_stores was called. Fixed once built.
   bool message_stores_ = false;
+
+  /// @brief The connected client's socket, or -1 when none is attached.
+  /// @details Independent of @ref vfu_mutex_ and @ref state_mutex_ so @ref
+  /// force_disconnect can reach it from any thread, including one blocked
+  /// inside the library holding @ref vfu_mutex_. Set after a successful
+  /// attach and cleared with @ref attached_; a stale value past that point
+  /// names a socket this host no longer owns, which @ref force_disconnect
+  /// tolerates (shutdown(2) on a closed or reused descriptor either fails
+  /// harmlessly or reaches something this host no longer cares about).
+  std::atomic<int> connected_fd_{-1};
 
   /// @brief The windows the client has shared, with the host address of each
   ///        one a copy may reach directly.

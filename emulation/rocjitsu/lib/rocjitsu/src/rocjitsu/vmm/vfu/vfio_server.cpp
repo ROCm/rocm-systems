@@ -723,6 +723,16 @@ int run_vfio_server_impl(const std::string &config_path,
   for (const auto &thread : serving_threads) {
     thread->request_stop();
   }
+  // A message store blocks its calling thread inside the library, waiting on
+  // the client, with no serving-thread involvement at all -- so stopping the
+  // serving threads does not reach it. Nothing else here does either, and
+  // every host's own serving thread also takes the same library lock on each
+  // iteration: unblocking the writer before joining keeps a client that never
+  // answers from stalling that join too, not only the drain detach() does
+  // later.
+  for (const std::unique_ptr<VfioDeviceHost> &host : hosts) {
+    host->force_disconnect();
+  }
   for (const auto &thread : serving_threads) {
     thread->join();
   }
