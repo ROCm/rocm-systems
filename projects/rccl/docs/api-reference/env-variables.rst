@@ -746,6 +746,21 @@ internal slot.
           the receive. That rank must be on the same host and in the same
           communicator. Not available with network plugins of API version 4.
 
+    * - | ``RCCL_PXN_RECV_GDR_GUARD``
+        | Applies when PXN gives a GPU a path to a NIC through another GPU. A
+          network receive that is not relayed writes into the receiving GPU. If
+          that GPU reaches the NIC only through PXN and is in another PCI
+          domain than the NIC, the guard does the receive without GPUDirect
+          RDMA and stages it through host memory, because the NIC cannot
+          address that GPU (see ``RCCL_ALLOW_CROSS_DOMAIN_NIC``). The
+          connection is reported as ``receive without GPU Direct RDMA`` through
+          ``NCCL_DEBUG=INFO``.
+      - | Unset: Enabled when ``RCCL_PXN_RECV`` is non-zero, disabled otherwise
+          (default).
+        | ``0``: Disabled. The receive uses GPUDirect RDMA whenever the
+          topology reports it for the PXN path.
+        | ``1``: Enabled, also with ``RCCL_PXN_RECV=0``.
+
     * - | ``NCCL_GIN_MLOPART``
         | Allows GPU-initiated networking (GIN) on a communicator that includes
           a rank on a GPU partition. Without this variable, one partitioned
