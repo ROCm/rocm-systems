@@ -185,6 +185,7 @@ struct PeerMemoryFabric::Route {
   uint32_t source_gpu_id = 0;
   uint32_t target_gpu_id = 0;
   std::vector<Router *> nodes;
+  bool functional_atomics = false;
 };
 
 class PeerMemoryFabric::Operation final : public amdgpu::VmDeferredTransfer {
@@ -368,6 +369,12 @@ void PeerMemoryFabric::wire(simdojo::Topology &topology, simdojo::ExecMode mode)
       continue;
     }
     Route route{projected.source_gpu_id, projected.target_gpu_id, {}};
+    route.functional_atomics =
+        mode == simdojo::ExecMode::FUNCTIONAL &&
+        projected.hop_classes.size() == projected.endpoints.size() - 1 &&
+        std::ranges::all_of(projected.hop_classes, [](config::SystemLinkClass link) {
+          return link == config::SystemLinkClass::InfinityFabric;
+        });
     for (const auto &id : projected.endpoints) {
       auto found = nodes.find(id);
       if (found == nodes.end()) {
@@ -489,23 +496,38 @@ PeerMemoryFabric::PreparedTransfer PeerMemoryFabric::prepare_local_write(
                  std::move(effect_gate), std::move(admit_effect), {}, {});
 }
 
-bool PeerMemoryFabric::can_route(uint32_t requester_gpu_id, uint32_t owner_gpu_id) const {
+const PeerMemoryFabric::Route *PeerMemoryFabric::unique_route(uint32_t requester_gpu_id,
+                                                              uint32_t owner_gpu_id) const {
   if (requester_gpu_id == owner_gpu_id) {
-    return false;
+    return nullptr;
   }
-  bool found = false;
+  const Route *found = nullptr;
   for (const Route &route : wired_routes_) {
     const bool match =
         (route.source_gpu_id == requester_gpu_id && route.target_gpu_id == owner_gpu_id) ||
         (route.target_gpu_id == requester_gpu_id && route.source_gpu_id == owner_gpu_id);
     if (match) {
       if (found) {
-        return false;
+        return nullptr;
       }
-      found = true;
+      found = &route;
     }
   }
   return found;
+}
+
+bool PeerMemoryFabric::can_route(uint32_t requester_gpu_id, uint32_t owner_gpu_id) const {
+  return unique_route(requester_gpu_id, owner_gpu_id) != nullptr;
+}
+
+bool PeerMemoryFabric::allows_functional_atomic(uint32_t requester_gpu_id,
+                                                uint32_t owner_gpu_id) const {
+  const auto *route = unique_route(requester_gpu_id, owner_gpu_id);
+  if (!route || !route->functional_atomics) {
+    return false;
+  }
+  std::lock_guard lock(state_->mutex);
+  return state_->accepting;
 }
 
 PeerMemoryFabric::PreparedTransfer PeerMemoryFabric::prepare(
