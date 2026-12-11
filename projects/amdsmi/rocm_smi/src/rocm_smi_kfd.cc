@@ -173,9 +173,10 @@ static int ReadGpuCharMajors(GpuCharMajors* majors) {
 }
 
 // How long reads are reused by default where the library runs in a PID
-// namespace other than the initial one: a process's GPUs, and the majors of
-// /proc/devices for a lookup of one process. SetLocalReadsReuseMsForTesting()
-// changes it, in milliseconds (a negative value restores it).
+// namespace other than the initial one: a process's GPUs and the GPUs whose
+// render node it holds open, and the majors of /proc/devices for a lookup of
+// one process. SetLocalReadsReuseMsForTesting() changes it, in milliseconds (a
+// negative value restores it).
 constexpr std::chrono::milliseconds kLocalReadsReuse{500};
 static std::atomic<int64_t> g_local_reads_reuse_ms{kLocalReadsReuse.count()};
 
@@ -378,12 +379,14 @@ struct FdTarget {
 // which rejects AT_STATX_DONT_SYNC (EINVAL).
 static bool StatxRefused(int err) { return err == EPERM || err == ENOSYS || err == EINVAL; }
 
-// Whether fstatat() may stat the file that the fd entry `name` of the open fd
-// directory `fd_dir_fd` points to: 0 if its link names a path under /dev/;
-// ENOENT, as for a closed fd, if it names another path; EACCES if the caller
-// may not read it; 0 for another error, so that fstatat() decides, as for a
-// path whose last component is not a link (EINVAL), such as the /proc probe's.
-static int CheckDevLink(int fd_dir_fd, const char* name) {
+// 0 if fstatat() may stat the file that the fd entry `name` of the open fd
+// directory `fd_dir_fd` points to, as where its link names a path under /dev/;
+// ENOENT, as for a closed fd, if it names another path. A readlinkat() that
+// fails with ENOENT (the fd was closed) or EACCES (the caller may not read the
+// link) gives that errno; another error gives 0, so that fstatat() decides, as
+// for a path whose last component is not a link (EINVAL), such as the /proc
+// probe's.
+static int DevLinkErrno(int fd_dir_fd, const char* name) {
   char prefix[sizeof("/dev/") - 1];
   const ssize_t len = readlinkat(fd_dir_fd, name, prefix, sizeof(prefix));
   if (len < 0) {
@@ -399,7 +402,7 @@ static int CheckDevLink(int fd_dir_fd, const char* name) {
 // namespace. Returns 0 or errno. AT_STATX_DONT_SYNC asks a network or FUSE file
 // system that an fd points into not to block the read. Where statx() is
 // refused, fstatat() reads the same numbers, but can wait on that file system,
-// so it stats only a file whose link names a path under /dev/ (CheckDevLink()).
+// so it stats only a file whose link names a path under /dev/ (DevLinkErrno()).
 // The link's text depends on the caller's root and mount namespace: a /dev/kfd
 // whose link names another path is then not found.
 static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
@@ -412,7 +415,7 @@ static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
   if (!StatxRefused(errno)) {
     return errno;
   }
-  if (const int err = CheckDevLink(fd_dir_fd, name); err != 0) {
+  if (const int err = DevLinkErrno(fd_dir_fd, name); err != 0) {
     return err;
   }
   struct stat st{};
@@ -443,10 +446,11 @@ static UniqueFd OpenDirFd(const std::string& path) {
 // /proc/<pid>, so that a PID reused meanwhile fails rather than reads another
 // process, and tells /dev/kfd and the DRM nodes apart by `majors`. Returns 0,
 // or the errno of the reads: ENOENT or ESRCH once the process has exited,
-// EACCES when the caller may not read its open files, ENOTSUP when both
-// statx() and fstatat() of its fds that link under /dev/, or the read of its fd
-// directory, are refused to the caller, or that of a read of its fd directory
-// that fails otherwise.
+// EACCES when the caller may not read its open files, ENOTSUP when the read of
+// its fd directory, or both statx() and fstatat() of its fds that link under
+// /dev/, are refused to the caller (EPERM or ENOSYS, as from a seccomp
+// profile), and otherwise the errno of the read that failed (of its fd
+// directory or its maps).
 static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuCharMajors& majors,
                                      LocalGpuUse* use) {
   // A /proc mounted with hidepid=noaccess denies another user's process with
@@ -526,14 +530,15 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
   if (stat_err == 0) {
     stat_err = DirReadErrno(list_err);
   }
-  // Where no fd could be read and both calls refused one (that links under
-  // /dev/), they may be refused
-  // to this caller, as by a container's seccomp profile that predates statx()
-  // and also denies fstatat(), or by the files' own file system. A stat of /proc
-  // tells the two apart. If it is refused too, no fd of any process can be told
-  // apart, so the read fails rather than find no /dev/kfd; logged once, since
-  // every process is read the same way. Otherwise the process has no /dev/kfd
-  // open: a device node's file system does not refuse its stat.
+  // Where both calls refused an fd that links under /dev/ and no fd could be
+  // read, they may be refused to this caller, as by a container's seccomp
+  // profile that predates statx() and also denies fstatat(), or by the files'
+  // own file system. A stat of /proc tells the two apart. If it is refused too,
+  // no such fd of any process can be told apart, so the read fails rather than
+  // find no /dev/kfd; logged once, since every process is read the same way.
+  // Otherwise the process has no /dev/kfd open: a device node's file system
+  // does not refuse its stat. A process none of whose fds links under /dev/
+  // does not get here: as far as its links tell, it has no /dev/kfd open.
   if (stat_err == 0 && !was_any_fd_read && refused_err != 0) {
     FdTarget proc_target;
     if (StatxRefused(StatFdTarget(AT_FDCWD, ProcPathRoot(), &proc_target))) {
@@ -664,11 +669,11 @@ struct LocalGpusEntry {
   std::unordered_set<uint64_t> held;
 };
 
-// The GPUs of this PID namespace's processes by PID, and pruned_at, when the
-// reads too old to reuse were last dropped; pruned_at starts at the clock's
-// epoch. Keeping a read first drops those reads if a reuse period has passed
-// since pruned_at, so after the last call that keeps a read, the remaining
-// reads stay until exit.
+// The reads of this PID namespace's processes by PID (their GPUs, and the GPUs
+// whose render node they hold open), and pruned_at, when the reads too old to
+// reuse were last dropped (the clock's epoch at first). Keeping a read first
+// drops those reads if a reuse period has passed since pruned_at, so after the
+// last call that keeps a read, the remaining reads stay until exit.
 // SetProcPathRootForTesting() clears both. Never destroyed, like
 // AltContextIndex().
 struct LocalGpusMemo {
@@ -724,10 +729,11 @@ static bool MayReadLocalGpuUse(uint32_t pid) {
 
 // The GPUs (or, if `held`, the GPUs whose render node it held open) that a
 // read of process `pid` kept less than `period` ago, if that read was of the
-// process that has `start_time`, and the caller may open what it opened: the
-// process's fd directory and maps, and /proc/devices (unlike a forked child
-// that has dropped root since its parent's read). nullopt otherwise. A seccomp
-// filter set since the read is not checked.
+// process that has `start_time`, and the caller may still open what it opened:
+// the process's fd directory and maps, and /proc/devices. A caller whose
+// credentials changed since the read, such as a forked child that dropped root,
+// may not. nullopt otherwise. A seccomp filter set since the read is not
+// checked.
 static std::optional<std::unordered_set<uint64_t>> ReusedLocalGpus(uint32_t pid,
                                                                    uint64_t start_time,
                                                                    std::chrono::milliseconds period,
@@ -758,7 +764,7 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
   const std::chrono::milliseconds reuse_period = LocalReadsReusePeriod();
   const std::optional<uint64_t> start_time = ReadProcessStartTime(pid);
   if (start_time.has_value()) {
-    const auto reused = ReusedLocalGpus(pid, *start_time, reuse_period, false);
+    const auto reused = ReusedLocalGpus(pid, *start_time, reuse_period, /*held=*/false);
     if (reused.has_value()) {
       gpus->insert(reused->begin(), reused->end());
       return 0;
@@ -1138,9 +1144,9 @@ static int ReadKFDGpuName(uint32_t kfd_node_id, std::string* gpu_name) {
 constexpr int kKfdProcRootScans = 2;
 
 // The names in the KFD process root that any of kKfdProcRootScans scans saw, in
-// the order first seen. Returns 0, or errno when the first scan cannot open the
-// root or read its entries (as DirReadErrno() gives it); a later scan that
-// cannot keeps the names already seen.
+// the order first seen. Returns 0; where the first scan cannot open the root,
+// the open's errno, and where it cannot read the root's entries, DirReadErrno()
+// of the read's. A later scan that cannot keeps the names already seen.
 static int ListKfdProcRoot(std::vector<std::string>* names) {
   names->clear();
   std::unordered_set<std::string> seen;
@@ -1352,7 +1358,7 @@ int GetKfdGpuIdsForPid(long pid, std::unordered_set<uint64_t>* out) {
   if (IsKfdPidNamespaced()) {
     const auto local_pid = static_cast<uint32_t>(pid);
     if (const std::optional<uint64_t> start_time = ReadProcessStartTime(local_pid)) {
-      auto held = ReusedLocalGpus(local_pid, *start_time, LocalReadsReusePeriod(), true);
+      auto held = ReusedLocalGpus(local_pid, *start_time, LocalReadsReusePeriod(), /*held=*/true);
       if (held.has_value()) {
         *out = std::move(*held);
         return 0;

@@ -1,8 +1,8 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Listing of KFD processes, defined in amd_smi_utils.cc, and the process lists'
-// test hooks, defined in amd_smi_gpu_device.cc. Kept out of the
+// Listing of KFD processes, defined in amd_smi_utils.cc, and the listing scope
+// and the process lists' test hooks, defined in amd_smi_gpu_device.cc. Kept out of the
 // installed amd_smi_utils.h because it needs the rocm_smi headers, which are
 // not installed; this header is not installed either.
 
@@ -48,7 +48,9 @@ auto smi_amdgpu_list_kfd_processes(const SmiKfdProcessLister& list, uint32_t exp
  *  @brief While one lives on a thread, the GPU process lists that the thread
  *  builds share the first listing of KFD processes that succeeds, so that a
  *  call over several GPUs lists the processes once. A failed listing is not
- *  shared. A scope made inside another starts without a listing.
+ *  shared. A scope made inside another starts without a listing. Make one on
+ *  the stack: it must end on the thread that made it, and before any scope
+ *  made after it on that thread.
  */
 class SmiKfdListingScope {
  public:
