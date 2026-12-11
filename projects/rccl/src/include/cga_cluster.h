@@ -19,7 +19,6 @@ enum rcclCgaFallback {
   rcclCgaFallbackClamped, // reduced to the device / kernel maximum (still clustered)
   rcclCgaFallbackGridNotDivisible,
   rcclCgaFallbackNotCoResident, // not every cluster fits on the device at once
-  rcclCgaFallbackGraphCapture, // clusters disabled under stream capture
 };
 
 const char* rcclCgaFallbackString(enum rcclCgaFallback reason);

@@ -83,14 +83,7 @@ TEST_F(EnqueueMicrotest, CgaClusterSize_RequestAboveKernelMax_QueriesAndLaunches
   EXPECT_EQ(8u, occ.activeClusterDimX);
 }
 
-TEST_F(EnqueueMicrotest, CgaClusterSize_GraphCaptureByDefault_PlainLaunchWithoutQueries) {
-  CgaComm cc(true);
-  ncclKernelPlan plan = CgaPlan(4, /*persistent=*/true);
-  EXPECT_EQ(0, CgaSize(cc.c(), &plan));
-}
-
-TEST_F(EnqueueMicrotest, CgaClusterSize_GraphCaptureOptedIn_UsesRequestedSize) {
-  SetParam("RCCL_CGA_GRAPH_ENABLE", 1);
+TEST_F(EnqueueMicrotest, CgaClusterSize_GraphCapturedPlan_UsesRequestedSize) {
   CgaComm cc(true);
   CgaOccupancy occ(16, 64);
   ncclKernelPlan plan = CgaPlan(4, /*persistent=*/true);

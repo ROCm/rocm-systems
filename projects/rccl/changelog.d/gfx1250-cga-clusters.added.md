@@ -1,1 +1,1 @@
-* gfx1250: `NCCL_CGA_CLUSTER_SIZE`, `ncclConfig_t.cgaClusterSize` and the per-collective config now launch RCCL kernels as HIP workgroup clusters. On AMD the default is `0` (off) and the maximum is `16`; other architectures ignore the setting. Clusters stay off for graph-captured launches unless `RCCL_CGA_GRAPH_ENABLE=1` (default `0`).
+* gfx1250: `NCCL_CGA_CLUSTER_SIZE`, `ncclConfig_t.cgaClusterSize` and the per-collective config now launch RCCL kernels as HIP workgroup clusters. On AMD the default is `0` (off) and the maximum is `16`; other architectures ignore the setting.

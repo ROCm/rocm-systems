@@ -22,8 +22,6 @@ const char* rcclCgaFallbackString(enum rcclCgaFallback reason) {
     return "grid not divisible by cluster size";
   case rcclCgaFallbackNotCoResident:
     return "clusters cannot all be resident";
-  case rcclCgaFallbackGraphCapture:
-    return "disabled under graph capture";
   }
   return "unknown";
 }

@@ -114,7 +114,7 @@ TEST(CgaClusterSizeMicrotest, NullReason_StillReturnsSize) {
 }
 
 TEST(CgaClusterSizeMicrotest, EveryFallback_HasDescription) {
-  for (int r = rcclCgaFallbackNone; r <= rcclCgaFallbackGraphCapture; r++) {
+  for (int r = rcclCgaFallbackNone; r <= rcclCgaFallbackNotCoResident; r++) {
     EXPECT_STRNE("unknown", rcclCgaFallbackString((rcclCgaFallback)r)) << r;
   }
 }
