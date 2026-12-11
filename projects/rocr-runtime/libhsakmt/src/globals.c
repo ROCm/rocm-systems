@@ -32,6 +32,8 @@ unsigned long hsakmt_kfd_open_count;
 pthread_mutex_t hsakmt_mutex = PTHREAD_MUTEX_INITIALIZER;
 bool hsakmt_is_dgpu;
 
+bool hsakmt_apu_gtt_spill = true;
+
 int hsakmt_page_size;
 int hsakmt_page_shift;
 

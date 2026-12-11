@@ -157,6 +157,12 @@ HSAKMT_STATUS hsakmt_fmm_advance_vm_timeline(HsaKFDContext *ctx,
 
 int hsakmt_fmm_get_drm_render_fd(HsaKFDContext *ctx, HSAuint32 node_id);
 
+struct drm_amdgpu_memory_info;
+int hsakmt_fmm_query_drm_memory_info(int drm_fd, struct drm_amdgpu_memory_info *info);
+/* Free local memory: KFD's free VRAM limited by the VRAM reserve, plus free GTT */
+uint64_t hsakmt_fmm_get_local_mem_available(HsaKFDContext *ctx, uint32_t gpu_id,
+					    uint64_t kfd_available);
+
 int hsakmt_open_drm_render_device(HsaKFDContext *ctx, int minor);
 void *hsakmt_mmap_allocate_aligned(int prot, int flags, uint64_t size, uint64_t align,
 			    uint64_t guard_size, void *aper_base, void *aper_limit, int fd);

@@ -3219,3 +3219,170 @@ TEST_F(KFDMemoryTest, VA_VRAM_Only_AllocTest) {
 
     TEST_END
 }
+
+static HSAuint64 ReadDrmMemInfo(int renderMinor, const char *name) {
+    char path[128];
+    unsigned long long value = 0;
+
+    snprintf(path, sizeof(path), "/sys/class/drm/renderD%d/device/%s", renderMinor, name);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    if (fscanf(f, "%llu", &value) != 1)
+        value = 0;
+    fclose(f);
+
+    return value;
+}
+
+/* Allocate one buffer that is larger than the VRAM carve-out and larger than
+ * GTT, so it must use both. Check that the CPU and the GPU see the same data
+ * around every 32 MB boundary. Every BO of the buffer starts at one of them.
+ */
+void KFDMemoryTest::ApuLocalMemSpillTest(int gpuNode) {
+    const HSAuint64 GB = 1ULL << 30;
+    const HSAuint64 step = 32ULL << 20;
+    const HsaNodeProperties *pNodeProps = m_NodeInfo.GetNodeProperties(gpuNode);
+    ASSERT_NE((const HsaNodeProperties *)NULL, pNodeProps);
+
+    if (!pNodeProps->Integrated) {
+        LOG() << "Skipping test: Test requires an APU." << std::endl;
+        return;
+    }
+
+    HSAuint64 vramSize = ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_vram_total");
+    HSAuint64 gttSize = ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_gtt_total");
+    HSAuint64 localSize = GetVramSize(gpuNode);
+
+    LOG() << std::dec << "VRAM " << (vramSize >> 20) << "MB, GTT " << (gttSize >> 20)
+          << "MB, local memory " << (localSize >> 20) << "MB" << std::endl;
+
+    if (!vramSize || !gttSize || localSize <= MAX(vramSize, gttSize)) {
+        LOG() << "Skipping test: Local memory is only one of VRAM and GTT." << std::endl;
+        return;
+    }
+
+    /* Filling VRAM can move BOs of other processes, such as the desktop, to GTT,
+     * and they stay there after the test. Free GTT is then smaller, but the
+     * memory used in VRAM and GTT together is the same.
+     */
+    auto usedLocalMem = [&]() {
+        return ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_vram_used") +
+               ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_gtt_used");
+    };
+    const HSAuint64 usedBefore = usedLocalMem();
+
+    HSAuint64 availableBefore, available;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtAvailableMemory, m_hsakmt_current_ctx, gpuNode,
+                                   &availableBefore), gpuNode);
+
+    const HSAuint64 size = ((MAX(vramSize, gttSize) + 2 * GB) / GB) * GB;
+    if (availableBefore < size + GB) {
+        LOG() << "Skipping test: Not enough free memory." << std::endl;
+        return;
+    }
+
+    HsaMemFlags memFlags = {0};
+    memFlags.ui32.NonPaged = 1;
+    memFlags.ui32.HostAccess = 1;
+    memFlags.ui32.CoarseGrain = 1;
+
+    char *buf = NULL;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtAllocMemory, m_hsakmt_current_ctx, gpuNode, size, memFlags,
+                                   reinterpret_cast<void **>(&buf)), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, NULL), gpuNode);
+
+    const HSAuint64 vramUsed = ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_vram_used");
+    LOG() << "Allocated " << std::dec << (size >> 20) << "MB, VRAM used " << (vramUsed >> 20)
+          << "MB, GTT used " << (ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_gtt_used") >> 20)
+          << "MB" << std::endl;
+
+    /* The spill keeps a reserve of VRAM free, so other processes are not evicted */
+    EXPECT_GE_GPU(vramSize, vramUsed + GB, gpuNode);
+
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtAvailableMemory, m_hsakmt_current_ctx, gpuNode, &available), gpuNode);
+    EXPECT_GE_GPU(availableBefore - size + GB, available, gpuNode);
+
+    SDMAQueue queue;
+    ASSERT_SUCCESS_GPU(queue.Create(gpuNode), gpuNode);
+    HsaMemoryBuffer srcBuffer(2 * PAGE_SIZE, 0, true/*zero*/);
+    HsaMemoryBuffer dstBuffer(2 * PAGE_SIZE, 0, true/*zero*/);
+    const unsigned int numDwords = 2 * PAGE_SIZE / sizeof(HSAuint32);
+
+    /* Write everything before reading back, to find BOs that alias each other */
+    for (HSAuint64 offset = step; offset < size; offset += step) {
+        const HSAuint32 pattern = 0x5a000000 + offset / step;
+
+        srcBuffer.Fill(pattern);
+        queue.PlaceAndSubmitPacket(SDMACopyDataPacket(queue.GetFamilyId(), buf + offset - PAGE_SIZE,
+                                                      srcBuffer.As<void *>(), 2 * PAGE_SIZE));
+        queue.Wait4PacketConsumption();
+        EXPECT_TRUE_GPU(WaitOnValue(reinterpret_cast<HSAuint32 *>(buf + offset + PAGE_SIZE) - 1, pattern),
+                        gpuNode);
+    }
+
+    for (HSAuint64 offset = step; offset < size; offset += step) {
+        volatile HSAuint32 *cpu = reinterpret_cast<HSAuint32 *>(buf + offset - PAGE_SIZE);
+        const HSAuint32 pattern = 0x5a000000 + offset / step;
+
+        EXPECT_EQ_GPU(pattern, cpu[0], gpuNode) << "offset " << offset;
+        EXPECT_EQ_GPU(pattern, cpu[numDwords / 2 - 1], gpuNode) << "offset " << offset;
+        EXPECT_EQ_GPU(pattern, cpu[numDwords / 2], gpuNode) << "offset " << offset;
+        EXPECT_EQ_GPU(pattern, cpu[numDwords - 1], gpuNode) << "offset " << offset;
+
+        cpu[numDwords / 2 - 1] = ~pattern;
+        cpu[numDwords / 2] = ~pattern;
+        __sync_synchronize();
+
+        queue.PlaceAndSubmitPacket(SDMACopyDataPacket(queue.GetFamilyId(), dstBuffer.As<void *>(),
+                                                      buf + offset - PAGE_SIZE, 2 * PAGE_SIZE));
+        queue.Wait4PacketConsumption();
+        EXPECT_TRUE_GPU(WaitOnValue(dstBuffer.As<HSAuint32 *>() + numDwords - 1, pattern), gpuNode);
+        EXPECT_EQ_GPU(~pattern, dstBuffer.As<volatile HSAuint32 *>()[numDwords / 2 - 1], gpuNode);
+        EXPECT_EQ_GPU(~pattern, dstBuffer.As<volatile HSAuint32 *>()[numDwords / 2], gpuNode);
+    }
+
+    EXPECT_SUCCESS_GPU(queue.Destroy(), gpuNode);
+
+    if (Get_Version()->KernelInterfaceMinorVersion >= 12) {
+        HSAuint64 offset;
+        int fd;
+
+        /* One DMA buf handle cannot cover several BOs */
+        EXPECT_EQ_GPU(HSAKMT_STATUS_NOT_SUPPORTED,
+                      HSAKMT_CALL(hsaKmtExportDMABufHandle, m_hsakmt_current_ctx, buf, size, &fd, &offset),
+                      gpuNode);
+
+        HSAKMT_STATUS status = HSAKMT_CALL(hsaKmtExportDMABufHandle, m_hsakmt_current_ctx,
+                                           buf + PAGE_SIZE, PAGE_SIZE, &fd, &offset);
+        EXPECT_SUCCESS_GPU(status, gpuNode);
+        if (status == HSAKMT_STATUS_SUCCESS) {
+            EXPECT_EQ_GPU((HSAuint64)PAGE_SIZE, offset, gpuNode);
+            close(fd);
+        }
+    }
+
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtFreeMemory, m_hsakmt_current_ctx, buf, size), gpuNode);
+
+    /* The kernel releases a BO that the GPU may still use later, in a worker */
+    HSAuint64 usedAfter = usedLocalMem();
+    for (int i = 0; i < 100 && usedAfter > usedBefore + GB; i++) {
+        Delay(100);
+        usedAfter = usedLocalMem();
+    }
+    LOG() << "VRAM + GTT used before " << std::dec << (usedBefore >> 20) << "MB, after "
+          << (usedAfter >> 20) << "MB" << std::endl;
+    EXPECT_GE_GPU(usedBefore + GB, usedAfter, gpuNode);
+}
+
+TEST_F(KFDMemoryTest, ApuLocalMemSpillTest) {
+    TEST_REQUIRE_ENV_CAPABILITIES(ENVCAPS_64BITLINUX);
+    TEST_START(TESTPROFILE_RUNALL);
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->ApuLocalMemSpillTest(gpuNode);
+    }));
+
+    TEST_END
+}

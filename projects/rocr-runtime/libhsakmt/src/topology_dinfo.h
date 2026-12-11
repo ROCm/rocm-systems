@@ -34,6 +34,8 @@ typedef struct {
 	HsaMemoryProperties *mem;     /* node->NumBanks elements */
 	HsaCacheProperties *cache;
 	HsaIoLinkProperties *link;
+	bool split_local_mem;         /* large local allocations may use several BOs */
+	bool gtt_spill;               /* mem[] includes GTT that KFD does not report */
 } node_props_t;
 
 struct hsa_kfd_topology_context

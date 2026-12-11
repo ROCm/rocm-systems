@@ -167,6 +167,12 @@ These settings may impact performance and stability and should only be used when
       - | 0: Fragment allocator enabled (normal operation).
         | 1: Fragment allocator disabled. Helps debug tools identify memory faults at their origin by preventing cached memory blocks from masking out-of-bounds writes.
 
+    * - | ``HSA_APU_GTT_SPILL``
+        | Controls whether device memory on an APU can use both the VRAM carve-out and GTT. Linux only.
+      - ``1``
+      - | 0: Device memory uses only the pool that the kernel driver selects.
+        | 1: A device memory allocation that does not fit in one block of memory is split into blocks. If the VRAM carve-out is at least as large as GTT, device memory uses GTT when the carve-out is nearly full: 1 GiB or 1/32 of the carve-out, whichever is larger, stays free for the desktop and other processes. The reported total and free device memory include GTT. A split allocation cannot be shared with other processes or exported as one DMA buffer.
+
     * - | ``HSA_DEVICE_MEM_NO_HOST_ACCESS``
         | Makes CPU access to GPU device-local memory fault, for example to check portability to platforms where device allocations are not host-accessible. Not intended for production performance runs.
       - ``0``

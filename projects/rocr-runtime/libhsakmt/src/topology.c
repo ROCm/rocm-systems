@@ -1512,6 +1512,82 @@ try_alt_dir:
 	}
 }
 
+/* On these APUs system memory itself is the local memory. There is no separate
+ * carve-out to combine with GTT.
+ */
+static bool topology_is_server_apu(const HsaNodeProperties *node)
+{
+	uint32_t major = node->EngineId.ui32.Major;
+	uint32_t minor = node->EngineId.ui32.Minor;
+
+	return (major == 9 && minor >= 4) || (major == 12 && minor == 5);
+}
+
+/* topology_setup_apu_local_mem - Report the VRAM carve-out and GTT of an APU as
+ *		one local memory bank.
+ *
+ * KFD uses one pool for local memory: GTT if it is larger than the carve-out,
+ * the carve-out otherwise. In the second case the thunk can place memory in
+ * GTT itself, so add GTT to the bank. In the first case KFD redirects every
+ * VRAM allocation to GTT and the carve-out cannot be reached, so leave the
+ * bank alone. Also leave it alone if KFD already reports more than the
+ * carve-out, so that GTT is never counted twice.
+ *
+ * Large allocations are split into several BOs if the thunk spills to GTT, or
+ * if KFD reports more than either pool alone: then KFD can place each BO in
+ * either pool, but one BO must still fit in one pool.
+ */
+static void topology_setup_apu_local_mem(HsaKFDContext *ctx, node_props_t *props)
+{
+	const HsaNodeProperties *node = &props->node;
+	struct drm_amdgpu_memory_info info;
+	HsaMemoryProperties *bank = NULL;
+	uint64_t vram_size, gtt_size;
+	uint32_t i;
+	int fd;
+
+	if (!hsakmt_apu_gtt_spill || hsakmt_use_model || hsakmt_zfb_support || !node->KFDGpuID ||
+	    !node->Integrated || node->NumCPUCores || topology_is_server_apu(node))
+		return;
+
+	/* The available memory query is needed to decide if a split can fit */
+	if (hsakmt_kfd_version_info.KernelInterfaceMinorVersion < 9)
+		return;
+
+	for (i = 0; i < node->NumMemoryBanks; i++) {
+		if (props->mem[i].HeapType != HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC &&
+		    props->mem[i].HeapType != HSA_HEAPTYPE_FRAME_BUFFER_PRIVATE)
+			continue;
+		if (!props->mem[i].SizeInBytes)
+			continue;
+		if (bank)
+			return;
+		bank = &props->mem[i];
+	}
+	if (!bank)
+		return;
+
+	fd = hsakmt_open_drm_render_device(ctx, node->DrmRenderMinor);
+	if (fd <= 0 || hsakmt_fmm_query_drm_memory_info(fd, &info)) {
+		pr_warn("Failed to query VRAM and GTT size of GPU 0x%x\n", node->KFDGpuID);
+		return;
+	}
+	vram_size = info.vram.total_heap_size;
+	gtt_size = info.gtt.total_heap_size;
+
+	if (bank->SizeInBytes == vram_size && vram_size >= gtt_size && gtt_size) {
+		props->gtt_spill = true;
+		bank->SizeInBytes += gtt_size;
+	}
+	props->split_local_mem = props->gtt_spill ||
+				 bank->SizeInBytes > MAX(vram_size, gtt_size);
+
+	pr_info("GPU 0x%x: VRAM %lu MB, GTT %lu MB, local memory %lu MB, GTT spill %s, split %s\n",
+		node->KFDGpuID, vram_size >> 20, gtt_size >> 20,
+		(uint64_t)bank->SizeInBytes >> 20, props->gtt_spill ? "on" : "off",
+		props->split_local_mem ? "on" : "off");
+}
+
 HSAKMT_STATUS topology_take_snapshot(HsaKFDContext *ctx)
 {
 	uint32_t gen_start, gen_end, i, mem_id, cache_id;
@@ -1577,6 +1653,7 @@ retry:
 						goto err;
 					}
 				}
+				topology_setup_apu_local_mem(ctx, &temp_props[i]);
 			}
 
 			if (temp_props[i].node.NumCaches) {
@@ -2082,6 +2159,15 @@ HSAuint8 hsakmt_device_is_apu_by_node_id(HsaKFDContext *ctx, HSAuint32 node_id)
 		return 0;
 
 	return topology_ctx->node_props[node_id].node.Integrated;
+}
+
+void hsakmt_topology_get_apu_mem_policy(HsaKFDContext *ctx, HSAuint32 node_id,
+		bool *split_local_mem, bool *gtt_spill)
+{
+	const node_props_t *props = &ctx->topology_context->node_props[node_id];
+
+	*split_local_mem = props->split_local_mem;
+	*gtt_spill = props->gtt_spill;
 }
 
 bool hsakmt_prefer_ats(HsaKFDContext *ctx, HSAuint32 node_id)

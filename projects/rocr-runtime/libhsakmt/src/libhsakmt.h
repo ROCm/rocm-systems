@@ -46,6 +46,7 @@ extern bool hsakmt_is_dgpu;
 extern int hsakmt_zfb_support;
 extern int hsakmt_pm4_target_xcc;
 extern int hsakmt_force_mbind;
+extern bool hsakmt_apu_gtt_spill;
 
 extern HsaVersionInfo hsakmt_kfd_version_info;
 extern HsaKFDContext hsakmt_primary_kfd_ctx;
@@ -217,6 +218,8 @@ uint32_t hsakmt_get_gfxv_by_node_id(HsaKFDContext *ctx, HSAuint32 node_id);
 bool hsakmt_prefer_ats(HsaKFDContext *ctx, HSAuint32 node_id);
 uint16_t hsakmt_get_device_id_by_node_id(HsaKFDContext *ctx, HSAuint32 node_id);
 HSAuint8 hsakmt_device_is_apu_by_node_id(HsaKFDContext *ctx, HSAuint32 node_id);
+void hsakmt_topology_get_apu_mem_policy(HsaKFDContext *ctx, HSAuint32 node_id,
+		bool *split_local_mem, bool *gtt_spill);
 uint16_t hsakmt_get_device_id_by_gpu_id(HsaKFDContext *ctx, HSAuint32 gpu_id);
 uint32_t hsakmt_get_direct_link_cpu(HsaKFDContext *ctx, uint32_t gpu_node);
 int get_drm_render_fd_by_gpu_id(HSAuint32 gpu_id);

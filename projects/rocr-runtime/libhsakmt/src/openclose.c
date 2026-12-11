@@ -172,6 +172,10 @@ static HSAKMT_STATUS init_vars_from_env(void)
 	envvar = getenv("HSA_FORCE_MBIND");
 	if (envvar)
 		hsakmt_force_mbind = hsakmt_safe_env_to_int(envvar, 0);
+
+	envvar = getenv("HSA_APU_GTT_SPILL");
+	hsakmt_apu_gtt_spill = !envvar || hsakmt_safe_env_to_int(envvar, 1);
+
 	return HSAKMT_STATUS_SUCCESS;
 }
 

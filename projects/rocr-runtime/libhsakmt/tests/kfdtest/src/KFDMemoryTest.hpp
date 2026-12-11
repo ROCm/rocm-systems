@@ -64,6 +64,7 @@ class KFDMemoryTest :  public KFDBaseComponentTest {
     void SramCacheCoherenceWithGPU(int gpuNode);
     void ExportDMABufTest(int gpuNode);
     void VA_VRAM_Only_AllocTest(int gpuNode);
+    void ApuLocalMemSpillTest(int gpuNode);
       
 
  protected:
