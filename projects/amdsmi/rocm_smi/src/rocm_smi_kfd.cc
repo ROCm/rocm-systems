@@ -420,11 +420,30 @@ struct FdTarget {
 // which rejects AT_STATX_DONT_SYNC (EINVAL).
 static bool StatxRefused(int err) { return err == EPERM || err == ENOSYS || err == EINVAL; }
 
+// Whether fstatat() may stat the file that the fd entry `name` of the open fd
+// directory `fd_dir_fd` points to: 0 if its link names a path under /dev/;
+// ENOENT, as for a closed fd, if it names another path; EACCES if the caller
+// may not read it; 0 for another error, so that fstatat() decides, as for a
+// path whose last component is not a link (EINVAL), such as the /proc probe's.
+static int CheckDevLink(int fd_dir_fd, const char* name) {
+  char prefix[sizeof("/dev/") - 1];
+  const ssize_t len = readlinkat(fd_dir_fd, name, prefix, sizeof(prefix));
+  if (len < 0) {
+    return (errno == ENOENT || errno == EACCES) ? errno : 0;
+  }
+  const bool is_under_dev =
+      len == static_cast<ssize_t>(sizeof(prefix)) && memcmp(prefix, "/dev/", sizeof(prefix)) == 0;
+  return is_under_dev ? 0 : ENOENT;
+}
+
 // Reads which file the fd entry `name` of the open fd directory `fd_dir_fd`
 // points to, by device number, whatever its name in the process's mount
-// namespace. Returns 0 or errno. AT_STATX_DONT_SYNC keeps a network or FUSE
-// file system that an fd points into from blocking the read. Where statx() is
-// refused, fstatat() reads the same numbers, without that protection.
+// namespace. Returns 0 or errno. AT_STATX_DONT_SYNC asks a network or FUSE file
+// system that an fd points into not to block the read. Where statx() is
+// refused, fstatat() reads the same numbers, but can wait on that file system,
+// so it stats only a file whose link names a path under /dev/ (CheckDevLink()).
+// The link's text depends on the caller's root and mount namespace: a /dev/kfd
+// whose link names another path is then not found.
 static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
   struct statx stx{};
   if (statx(fd_dir_fd, name, AT_STATX_DONT_SYNC, STATX_TYPE | STATX_INO, &stx) == 0) {
@@ -434,6 +453,9 @@ static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
   }
   if (!StatxRefused(errno)) {
     return errno;
+  }
+  if (const int err = CheckDevLink(fd_dir_fd, name); err != 0) {
+    return err;
   }
   struct stat st{};
   if (fstatat(fd_dir_fd, name, &st, 0) != 0) {
@@ -469,8 +491,9 @@ static UniqueFd OpenDirFd(const std::string& path) {
 // process, and tells /dev/kfd and the DRM nodes apart by `majors`. Returns 0,
 // or the errno of the reads: ENOENT or ESRCH once the process has exited,
 // EACCES when the caller may not read its open files, ENOTSUP when both
-// statx() and fstatat() or the read of its fd directory are refused to the
-// caller, or that of a read of its fd directory that fails otherwise.
+// statx() and fstatat() of its fds that link under /dev/, or the read of its fd
+// directory, are refused to the caller, or that of a read of its fd directory
+// that fails otherwise.
 static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuCharMajors& majors,
                                      LocalGpuUse* use) {
   // A /proc mounted with hidepid=noaccess denies another user's process with
@@ -513,8 +536,9 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
       // Where the caller may not read which file an fd is either, it may read
       // none of the process's fds (/proc's ptrace access check), so the read
       // fails rather than find no /dev/kfd. Otherwise the fd was closed
-      // meanwhile (ENOENT), or the stat of its file failed, such as with EACCES
-      // on a FUSE file system the caller may not use: a device node's does not.
+      // meanwhile, or links outside /dev/ where statx() is refused (ENOENT), or
+      // the stat of its file failed, such as with EACCES on a FUSE file system
+      // the caller may not use: a device node's does not.
       if (err == EACCES && !MayReadFdLink(dirfd(fd_dir.get()), entry->d_name)) {
         stat_err = EACCES;
         break;
@@ -549,7 +573,8 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
   if (stat_err == 0) {
     stat_err = DirReadErrno(list_err);
   }
-  // Where no fd could be read and both calls refused one, they may be refused
+  // Where no fd could be read and both calls refused one (that links under
+  // /dev/), they may be refused
   // to this caller, as by a container's seccomp profile that predates statx()
   // and also denies fstatat(), or by the files' own file system. A stat of /proc
   // tells the two apart. If it is refused too, no fd of any process can be told

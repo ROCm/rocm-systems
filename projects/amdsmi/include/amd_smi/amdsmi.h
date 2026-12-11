@@ -7141,10 +7141,12 @@ amdsmi_status_t amdsmi_get_gpu_available_counters(amdsmi_processor_handle proces
  *  PID namespace. It leaves out the processes whose open files the caller may not
  *  read, such as another user's when the caller lacks CAP_SYS_PTRACE. Where it cannot
  *  read the namespace's processes at all, it returns an error rather than list none:
- *  ::AMDSMI_STATUS_NOT_SUPPORTED without /proc or its devices file, or where a call it needs
- *  is refused to it, as both statx() and fstatat(), or the read of directory entries, by a
- *  seccomp profile; ::AMDSMI_STATUS_NO_PERM where the caller may not open /proc/devices or
- *  list /proc; otherwise another error for the read that failed.
+ *  ::AMDSMI_STATUS_NOT_SUPPORTED without /proc or its devices file, or where a seccomp
+ *  profile refuses it a call it needs: the read of directory entries, or both statx() and
+ *  fstatat() for a process with an fd that links under /dev/; ::AMDSMI_STATUS_NO_PERM where
+ *  the caller may not open /proc/devices or list /proc; otherwise another error for the read
+ *  that failed. Where statx() is refused, a process whose /dev/kfd fd links outside /dev/ is
+ *  not found.
  *
  *  @param[in,out] procs a pointer to memory provided by the caller to which
  *  process information will be written. This may be NULL in which case only @p

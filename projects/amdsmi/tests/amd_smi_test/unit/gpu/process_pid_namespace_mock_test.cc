@@ -306,6 +306,22 @@ class MockPidNamespace {
   // /proc does for another user's process.
   void DenyFdDirectory(uint32_t pid) { Restrict(std::to_string(pid) + "/fd", 0); }
 
+  // Makes process `pid` hold the stand-in for /dev/kfd as fd 3 through a link
+  // that names a path outside /dev/, a symlink to it in this tree, as the fd
+  // link of a device node outside /dev/ reads (one made with mknod elsewhere, or
+  // a process's /dev seen from outside its chroot).
+  void AddAliasedKfd(uint32_t pid) {
+    const std::string alias = proc_.root() + "/kfd_alias";
+    if (!std::filesystem::is_symlink(alias)) {
+      std::filesystem::create_symlink(files_.kfd.path, alias);
+    }
+    std::filesystem::create_symlink(alias, proc_.root() + "/" + std::to_string(pid) + "/fd/3");
+  }
+
+  // Whether the mock /proc is under /dev/, where its links would look like
+  // device nodes' (a TMPDIR under /dev/shm).
+  bool IsUnderDev() const { return proc_.root().rfind("/dev/", 0) == 0; }
+
   // Gives process `pid` an fd whose link a caller without CAP_DAC_OVERRIDE can
   // read but whose stat fails with EACCES, as for a file of a FUSE file system
   // that the caller may not use.
@@ -1480,6 +1496,111 @@ TEST(GpuUnit, PidNamespaceListsSkipFdsWhoseFilesAloneRefuseTheStatCalls) {
     }
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Both calls refused with " << strerror(err);
   }
+}
+
+// Where statx() is refused, fstatat() can wait on the file system of the file it
+// stats, so the library stats only fds whose link names a path under /dev/: one
+// that holds /dev/kfd through another path is not found there, as where statx()
+// is allowed it is.
+TEST(GpuUnit, PidNamespaceListsStatOnlyFdsUnderDevWhereStatxIsRefused) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  if (ns.IsUnderDev()) {
+    GTEST_SKIP() << "The mock /proc is under /dev/";
+  }
+  constexpr uint32_t kUnderDev = 4322;
+  constexpr uint32_t kAliased = 4323;
+  ns.AddProcess(kUnderDev, true, Node::kNone, kKfdGpuId);
+  ns.AddProcess(kAliased, false, Node::kNone, 0);
+  ns.AddAliasedKfd(kAliased);
+  auto count = [] {
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+    return num_items;
+  };
+  // statx() reaches the device through the other path.
+  ASSERT_EQ(count(), 2U);
+  for (const int err : {EPERM, ENOSYS}) {
+    const amdsmi_status_t status = RunWithStatCallsRefused(err, Refused::kStatx, [&] {
+      EXPECT_EQ(count(), 1U);
+      return AMDSMI_STATUS_SUCCESS;
+    });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "statx() refused with " << strerror(err);
+  }
+}
+
+// With both statx() and fstatat() refused, a process none of whose fds links
+// under /dev/ holds no /dev/kfd by the links alone, as where only statx() is
+// refused, so the calls find none rather than fail.
+TEST(GpuUnit, PidNamespaceCallsFindNoKfdWithoutFdsUnderDevWhereStatxAndFstatatAreRefused) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  if (ns.IsUnderDev()) {
+    GTEST_SKIP() << "The mock /proc is under /dev/";
+  }
+  constexpr uint32_t kNoDevFds = 4324;
+  constexpr uint32_t kAliased = 4323;
+  ns.AddProcess(kNoDevFds, false, Node::kNone, 0);
+  ns.AddProcess(kAliased, false, Node::kNone, 0);
+  ns.AddAliasedKfd(kAliased);
+  for (const int err : {EPERM, ENOSYS}) {
+    const amdsmi_status_t status = RunWithStatCallsRefused(err, Refused::kStatxAndFstatat, [&] {
+      uint32_t num_items = 0;
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(num_items, 0U);
+      uint32_t gpu_count = 0;
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kNoDevFds, nullptr, &gpu_count),
+                AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(gpu_count, 0U);
+      return AMDSMI_STATUS_SUCCESS;
+    });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Both calls refused with " << strerror(err);
+  }
+}
+
+// Where statx() is refused, a caller who may not read which files a process's
+// fds are still gets NO_PERM for it, as where statx() is allowed.
+TEST(GpuUnit, PidNamespaceLookupsReportUnreadableFdsWhereStatxIsRefused) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  // No read is reused, so each lookup below reads the process.
+  ScopedLocalReadsReuseMs reuse_period(0);
+  constexpr uint32_t kFdsDenied = 4325;
+  ns.AddProcess(kFdsDenied, true, Node::kThisGpu, kKfdGpuId);
+  ASSERT_NO_FATAL_FAILURE(ns.DenyFdLinks(kFdsDenied));
+  // Root, whose CAP_DAC_OVERRIDE ignores the modes, reads as user nobody.
+  auto look_up = [&] {
+    const amdsmi_status_t status = RunWithStatCallsRefused(EPERM, Refused::kStatx, [&] {
+      uint32_t gpu_count = 0;
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kFdsDenied, nullptr, &gpu_count),
+                AMDSMI_STATUS_NO_PERM);
+      return AMDSMI_STATUS_SUCCESS;
+    });
+    return status;
+  };
+  const amdsmi_status_t status = amd::smi::testing::RunAsUnprivilegedUser(look_up);
+  if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+    GTEST_SKIP() << "A seccomp filter cannot be set";
+  }
+  EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
 }
 
 // A mock /proc whose self/ns/pid links to `target`, or is missing when it is
