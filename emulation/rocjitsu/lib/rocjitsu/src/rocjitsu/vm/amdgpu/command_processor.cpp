@@ -3565,7 +3565,9 @@ bool CommandProcessor::process_queues() {
           notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, outcome);
           break;
         }
-        fetch_unblocked |= blocks_following;
+        if (blocks_following) {
+          fetch_unblocked |= std::exchange(qs.fetch_waits_on_blocking_packet, false);
+        }
         ++qs.next_dispatch_idx;
         continue;
       }
@@ -5397,6 +5399,7 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
   if (std::ranges::any_of(queue.entries, [](const DispatchEntry &entry) {
         return entry.blocks_following && !entry.completion_notified;
       })) {
+    queue.fetch_waits_on_blocking_packet = true;
     return;
   }
 
@@ -5581,6 +5584,9 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
              "AQL processor completed without retiring exactly one packet");
       ++read_idx;
       if (result.blocks_following || queue.scratch_reclaim.active()) {
+        if (result.blocks_following) {
+          queue.fetch_waits_on_blocking_packet = read_idx < process_limit;
+        }
         process_limit = read_idx;
         break;
       }
@@ -5679,9 +5685,9 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
                       entries_after - entries_before, entries_after);
   });
 
-  // Set when a packet that stopped fetch_from_queue() completes after the last
-  // fetch. The packets behind it are then fetched in a continuation at this
-  // tick, whether or not another event happens to run the CP again.
+  // Set when a packet that stopped fetch_from_queue() with packets behind it
+  // completes after the last fetch. Those packets are then fetched in a
+  // continuation at this tick, whether or not another event runs the CP again.
   bool fetch_unblocked = false;
   auto complete_non_kernel = [&](ComputeQueueRecord &queue, DispatchEntry &entry) {
     if (!execute_aql_pm4(queue, entry, now)) {
@@ -5703,7 +5709,9 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
       notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, outcome);
       return false;
     }
-    fetch_unblocked |= blocks_following;
+    if (blocks_following) {
+      fetch_unblocked |= std::exchange(queue.fetch_waits_on_blocking_packet, false);
+    }
     ++queue.next_dispatch_idx;
     return true;
   };

@@ -993,8 +993,8 @@ private:
   bool ace_dispatch_all();
 
   /// @brief Process all queues: dispatch undispatched entries, handle non-kernel entries.
-  /// @return Whether it completed a packet that stops fetch_from_queue(), so the
-  ///         queue may hold packets that are not fetched yet.
+  /// @return Whether it completed a packet that stopped fetch_from_queue() while
+  ///         packets may wait behind it (fetch_waits_on_blocking_packet).
   bool process_queues();
 
   FunctionalQuantumResult run_active_cus_once(simdojo::Tick now);
