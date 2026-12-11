@@ -1,4 +1,4 @@
-name: hipfile-sanitizers
+name: "hipFile sanitizers"
 run-name: Run sanitizer-instrumented unit tests on hipFile
 
 env:
@@ -19,11 +19,10 @@ permissions:
 
 jobs:
   sanitizers:
-    name: ${{ matrix.sanitizer.name }}
-    # Runs on the self-hosted AIS runner where the system tests run. The job is
-    # only compile + unit tests today, but this runner is the controlled host
-    # we intend to eventually run the full ASAN/TSAN CI on.
-    runs-on: [ubuntu-24.04]
+    name: ${{ matrix.sanitizer.name }} (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
+    # Runs the tests that don't need a GPU, so a GitHub-hosted runner will do.
+    # The tsan_gpu job below runs the ones that do.
+    runs-on: [ubuntu-26.04]
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +33,15 @@ jobs:
             cmake_flag: -DHIPFILE_USE_SANITIZERS=ON
           - name: tsan
             cmake_flag: -DHIPFILE_USE_THREAD_SANITIZER=ON
+        # Each compiler has its own sanitizer checks and runtime, so test both.
+        # The name goes in the container name, which can't contain '+'.
+        compiler:
+          - name: amdclang
+            cxx: amdclang++
+          - name: gcc
+            cxx: g++
+        # Some problems only appear with optimization, and some only without.
+        build_type: [Debug, Release]
     steps:
       - name: Set AIS CI container name
         # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.
@@ -41,16 +49,17 @@ jobs:
           echo "AIS_PR_NUMBER=${GITHUB_REF//[^0-9]/}" >> "${GITHUB_ENV}"
       - name: Compute container name
         run: |
-          echo "AIS_CONTAINER_NAME=${AIS_PR_NUMBER:=${GITHUB_RUN_ID}}_${GITHUB_JOB}_${{ matrix.sanitizer.name }}" >> "${GITHUB_ENV}"
-      # NOTE: TSAN (and occasionally ASAN) can abort at startup with an
-      # "unexpected memory mapping" error on kernels configured with 32 mmap
-      # randomization bits. The fix is to lower the ASLR entropy on the runner
-      # *host* (e.g. `sysctl -w vm.mmap_rnd_bits=28`); vm.* sysctls are not
-      # namespaced, so the host value is what the container sees. We can't do
-      # that here because this self-hosted runner does not grant the workflow
-      # passwordless sudo, so the runner host must be configured out-of-band.
-      # If the sanitizer jobs start failing with mmap mapping errors, that host
-      # configuration is the first thing to check.
+          echo "AIS_CONTAINER_NAME=${AIS_PR_NUMBER:=${GITHUB_RUN_ID}}_${GITHUB_JOB}_${{ matrix.sanitizer.name }}_${{ matrix.compiler.name }}_${{ matrix.build_type }}" >> "${GITHUB_ENV}"
+      - name: Lower ASLR entropy for the sanitizers
+        # TSAN (and occasionally ASAN) aborts at startup with an "incompatible
+        # memory layout" error on kernels configured with 32 mmap randomization
+        # bits, and it can't fall back to disabling ASLR inside a container.
+        # The runner image sets vm.mmap_rnd_bits=28 in /etc/sysctl.conf
+        # (actions/runner-images#9491), but Ubuntu 26.04 no longer reads that
+        # file, so set it here. vm.* sysctls are not namespaced, so the
+        # container sees the host's value.
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28
       - name: Fetching code repository...
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,8 +94,131 @@ jobs:
               cp -R /mnt/ais /ais
               mkdir -p /ais/build/hipfile
             '
-      - name: Generate build files for hipFile with ${{ matrix.sanitizer.name }} enabled
-        # The sanitizers are clang-only, so the compiler is fixed to amdclang++.
+      - name: Generate build files for hipFile with ${{ matrix.sanitizer.name }} enabled (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
+        run: |
+          docker exec \
+            -t \
+            -w /ais/build/hipfile \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              cmake \
+                -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+                -DCMAKE_CXX_COMPILER=${{ matrix.compiler.cxx }} \
+                -DCMAKE_HIP_ARCHITECTURES="${{ env.AIS_HIP_ARCHITECTURES }}" \
+                -DCMAKE_HIP_PLATFORM=amd \
+                ${{ matrix.sanitizer.cmake_flag }} \
+                ../../rocm-systems/projects/hipfile
+            '
+      - name: Build hipFile with ${{ matrix.sanitizer.name }} (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
+        run: |
+          docker exec \
+            -t \
+            -w /ais/build/hipfile \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              cmake --build . --parallel
+            '
+      - name: Run unit tests under ${{ matrix.sanitizer.name }} (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
+        # Sanitizer findings abort the offending test, failing the suite.
+        run: |
+          docker exec \
+            -t \
+            -w /ais/build/hipfile \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              ctest -V -L "unit" --parallel
+            '
+      - name: Run the GPU-free stress tests under tsan (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
+        # batch_mt only exercises the batch context map, so it doesn't need a
+        # GPU. A data race makes TSAN fail the program at exit, and gdb passes
+        # that exit status on to ctest. gdb can't turn off ASLR under the
+        # container's default seccomp profile, so this relies on the lowered
+        # ASLR entropy set above to keep TSAN from aborting at startup.
+        if: ${{ matrix.sanitizer.name == 'tsan' }}
+        run: |
+          docker exec \
+            -t \
+            -w /ais/build/hipfile \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              ctest -V -R "^batch_mt_test$"
+            '
+      - name: Cleanup & Stop the Docker container
+        if: ${{ always() }}
+        run: |
+          if docker inspect "${AIS_CONTAINER_NAME}" >/dev/null 2>&1; then
+            docker stop "${AIS_CONTAINER_NAME}"
+          else
+            echo "Container ${AIS_CONTAINER_NAME} does not exist; skipping stop"
+          fi
+      - name: Cleanup self-hosted runner workspace
+        if: ${{ always() }}
+        shell: bash
+        # ${VAR:?} aborts if GITHUB_WORKSPACE is unset/empty, so a missing value
+        # can never let the glob expand to `/*` and wipe the persistent runner.
+        run: |
+          shopt -s dotglob
+          rm -rf "${GITHUB_WORKSPACE:?}"/*
+
+  tsan_gpu:
+    name: tsan (GPU stress tests)
+    # state_mt registers HIP buffers and streams, so it needs a GPU and runs on
+    # the self-hosted AIS runner where the system tests run. Only the programs
+    # this job runs are built, to keep its time on the runner short.
+    runs-on: [AIS]
+    steps:
+      - name: Set AIS CI container name
+        # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.
+        run: |
+          echo "AIS_PR_NUMBER=${GITHUB_REF//[^0-9]/}" >> "${GITHUB_ENV}"
+      - name: Compute container name
+        run: |
+          echo "AIS_CONTAINER_NAME=${AIS_PR_NUMBER:=${GITHUB_RUN_ID}}_${GITHUB_JOB}" >> "${GITHUB_ENV}"
+      # NOTE: TSAN can abort at startup on hosts with 32 mmap randomization
+      # bits, as the sanitizers job's "Lower ASLR entropy" step explains. That
+      # step needs passwordless sudo, which this self-hosted runner doesn't
+      # grant. Instead, gdb runs the test with address-space randomization
+      # turned off, which the container allows (seccomp=unconfined, below).
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rocm-systems
+          sparse-checkout: |
+            projects/hipfile
+            .github/workflows
+          persist-credentials: false
+      - name: Authenticating to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Starting Docker Container
+        run: |
+          docker run \
+            -dt \
+            --rm \
+            --device=/dev/kfd \
+            --device=/dev/dri \
+            --security-opt seccomp=unconfined \
+            --pull always \
+            -v "${GITHUB_WORKSPACE}:/mnt/ais:ro" \
+            --name "${AIS_CONTAINER_NAME}" \
+            "${AIS_INPUT_CI_IMAGE}"
+      - name: Make copy of the code repository and create build directories
+        # Single quotes necessary to ensure string/command substitutions happen
+        # in the container and not on the host.
+        run: |
+          docker exec \
+            -t \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              cp -R /mnt/ais /ais
+              mkdir -p /ais/build/hipfile
+            '
+      - name: Generate build files for hipFile with tsan enabled
+        # One compiler is enough to keep this job's time on the runner short.
+        # The sanitizers job above builds with both.
         run: |
           docker exec \
             -t \
@@ -98,28 +230,28 @@ jobs:
                 -DCMAKE_CXX_COMPILER=amdclang++ \
                 -DCMAKE_HIP_ARCHITECTURES="${{ env.AIS_HIP_ARCHITECTURES }}" \
                 -DCMAKE_HIP_PLATFORM=amd \
-                ${{ matrix.sanitizer.cmake_flag }} \
+                -DHIPFILE_USE_THREAD_SANITIZER=ON \
                 ../../rocm-systems/projects/hipfile
             '
-      - name: Build hipFile with ${{ matrix.sanitizer.name }}
+      - name: Build the GPU stress tests with tsan
         run: |
           docker exec \
             -t \
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              cmake --build . --parallel
+              cmake --build . --parallel --target state_mt
             '
-      - name: Run unit tests under ${{ matrix.sanitizer.name }}
-        # Sanitizer findings abort the offending test, failing the suite. Only
-        # the unit tests are run; system/stress tests are out of scope here.
+      - name: Run the GPU stress tests under tsan
+        # A data race makes TSAN fail the program at exit, and gdb passes that
+        # exit status on to ctest.
         run: |
           docker exec \
             -t \
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              ctest -V -L "unit" --parallel
+              ctest -V -R "^state_mt_test$"
             '
       - name: Cleanup & Stop the Docker container
         if: ${{ always() }}

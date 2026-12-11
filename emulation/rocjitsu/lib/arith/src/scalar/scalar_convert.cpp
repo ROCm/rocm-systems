@@ -22,7 +22,6 @@
 #include <stdint.h>
 
 namespace {
-
 enum class Convert {
   SignedToFloat,
   UnsignedToFloat,
@@ -125,10 +124,9 @@ int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a, uint32_t b = 0) 
 }
 
 // Reproduce the scalar conversion causes, without host FP-state changes. gfx12 uses the
-// shared hardware rule; Inherited keeps gfx1150 on the stored-result rule.
+// shared hardware rule, also used as the gfx115x scalar cause proxy.
 // Packed RTZ conversion deliberately leaves FP status unchanged on gfx12.
-template <Convert Op, bool FractionalInexact = false, bool Inherited = false>
-uint32_t conversion_causes(uint64_t flags, uint32_t a, uint32_t result) {
+template <Convert Op> uint32_t conversion_causes(uint64_t flags, uint32_t a, uint32_t result) {
   using namespace rocjitsu::arith;
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   if constexpr (Op == Convert::PackedHalfRtz) {
@@ -136,11 +134,7 @@ uint32_t conversion_causes(uint64_t flags, uint32_t a, uint32_t result) {
   } else if constexpr (Op == Convert::SignedToFloat || Op == Convert::UnsignedToFloat) {
     // Every 32-bit integer is exact in FP64; only INEXACT can occur.
     const double exact = Op == Convert::SignedToFloat ? double(int32_t(a)) : double(a);
-    if constexpr (Inherited) {
-      return scalar_result_causes<false>(exact, result, rounding);
-    } else {
-      return a ? rounding_causes<false>(double_bits(exact), result, rounding) : 0;
-    }
+    return a ? rounding_causes<false>(double_bits(exact), result, rounding) : 0;
   } else {
     constexpr bool half = Op == Convert::HalfToFloat || Op == Convert::HighHalfToFloat;
     constexpr uint32_t normal = half ? 0x400 : 0x800000;
@@ -160,16 +154,7 @@ uint32_t conversion_causes(uint64_t flags, uint32_t a, uint32_t result) {
       if (!__builtin_isfinite(exact) || exact < low || __builtin_trunc(exact) > high) {
         return RJ_ARITH_EXCEPTION_INVALID;
       }
-      // gfx1150 reports discarded fractional bits; gfx12 suppresses this cause.
-      if constexpr (FractionalInexact) {
-        if (__builtin_trunc(exact) != exact) {
-          causes |= RJ_ARITH_EXCEPTION_INEXACT;
-        }
-      }
-    } else if constexpr (Inherited) {
-      if (__builtin_isfinite(exact)) {
-        causes |= scalar_result_causes<!half>(exact, result, rounding);
-      }
+      // Scalar float-to-integer conversion suppresses fractional INEXACT.
     } else if (__builtin_isfinite(exact) && exact != 0) {
       causes |= rounding_causes<!half>(double_bits(exact), result, rounding);
     }
@@ -177,62 +162,59 @@ uint32_t conversion_causes(uint64_t flags, uint32_t a, uint32_t result) {
   }
 }
 
-// Compatibility preserves scalar conversion status; explicit reporting support is unchanged.
+// Explicit mode 3 reports the gfx1201 hardware-fitted scalar conversion status.
 template <Convert Op>
 int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b,
                uint32_t *status) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  if (Op != Convert::PackedHalfRtz && !status && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  const bool report = rocjitsu::arith::reports_fp_status(flags);
   if (mode >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  int error = run<Op>(flags, uint32_t(mode), d, a, b);
+  const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
+  int error = run<Op>(numeric_flags, uint32_t(mode), d, a, b);
   if constexpr (Op != Convert::PackedHalfRtz) {
-    if (!error && compatibility) {
-      *status |= conversion_causes<Op>(flags, a, *d);
+    if (!error && report) {
+      *status |= conversion_causes<Op>(numeric_flags, a, *d);
     }
   }
   return error;
 }
 
-// gfx1250 scalar conversions retain legacy NaN payloads and do not report FP status.
-// Compatibility ignores guest denormal flushing; FP16 overflow saturation remains effective.
+// gfx1250 scalar conversions retain legacy NaN payloads and do not report FP status. FP16 overflow
+// saturation remains effective.
 template <Convert Op>
 int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b = 0) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   if (int error = rocjitsu::arith::validate(
           flags, mode, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  if (compatibility) {
-    flags &= ~(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
-  }
+
   return run<Op, true>(flags, 0, d, a, b);
 }
 
-// Retain gfx1150 conversion rounding, IEEE NaNs and both packed-input causes.
+// Retain gfx1150 conversion rounding, IEEE NaNs and the shared scalar cause policy.
 template <Convert Op>
 int run_gfx1150(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b,
                 uint32_t *status) {
+  if (Op != Convert::PackedHalfRtz && !status && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   using namespace rocjitsu::arith;
   using namespace conversion_detail;
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  if (int error = prepare_gfx1150_scalar(flags)) {
-    return error;
-  }
   constexpr bool rounded =
       Op == Convert::SignedToFloat || Op == Convert::UnsignedToFloat || Op == Convert::FloatToHalf;
+  flags = gfx1150_scalar_flags(flags);
+  const bool report = reports_fp_status(flags);
+  flags = without_fp_status(flags);
   if (int error = validate(flags, mode,
                            RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                RJ_ARITH_FP_IEEE_MODE | (rounded ? RJ_ARITH_FP_ROUND_MASK : 0))) {
@@ -257,17 +239,13 @@ int run_gfx1150(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
       return error;
     }
   }
-  if (compatibility) {
-    if constexpr (Op == Convert::PackedHalfRtz) {
-      *status |= conversion_causes<Convert::FloatToHalf, false, true>(flags, a, *d & 0xffff) |
-                 conversion_causes<Convert::FloatToHalf, false, true>(flags, b, *d >> 16);
-    } else {
-      *status |= conversion_causes<Op, true, true>(flags, a, *d);
+  if constexpr (Op != Convert::PackedHalfRtz) {
+    if (report) {
+      *status |= conversion_causes<Op>(flags, a, *d);
     }
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Convert I32 to F32.
@@ -331,6 +309,7 @@ int rj_arith_s_cvt_hi_f32_f16(uint64_t flags, uint64_t instruction_flags, uint32
 // require it.
 int rj_arith_s_cvt_pk_rtz_f16_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  flags = rocjitsu::arith::without_fp_status(flags);
   return run_policy<Convert::PackedHalfRtz>(flags, instruction_flags, d, a, b, excp_flag_user);
 }
 
@@ -383,49 +362,49 @@ int rj_arith_s_cvt_pk_rtz_f16_f32_gfx1250(uint64_t flags, uint64_t instruction_f
   return run_gfx1250<Convert::PackedHalfRtz>(flags, instruction_flags, d, a, b);
 }
 
-// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+// Convert gfx1150 scalar operands with explicit guest controls and gfx1201 scalar causes.
 int rj_arith_s_cvt_f32_i32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t *fp_status) {
   return run_gfx1150<Convert::SignedToFloat>(flags, instruction_flags, d, a, 0, fp_status);
 }
 
-// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+// Convert gfx1150 scalar operands with explicit guest controls and gfx1201 scalar causes.
 int rj_arith_s_cvt_f32_u32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t *fp_status) {
   return run_gfx1150<Convert::UnsignedToFloat>(flags, instruction_flags, d, a, 0, fp_status);
 }
 
-// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+// Convert gfx1150 scalar operands with explicit guest controls and gfx1201 scalar causes.
 int rj_arith_s_cvt_i32_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t *fp_status) {
   return run_gfx1150<Convert::FloatToSigned>(flags, instruction_flags, d, a, 0, fp_status);
 }
 
-// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+// Convert gfx1150 scalar operands with explicit guest controls and gfx1201 scalar causes.
 int rj_arith_s_cvt_u32_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t *fp_status) {
   return run_gfx1150<Convert::FloatToUnsigned>(flags, instruction_flags, d, a, 0, fp_status);
 }
 
-// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+// Convert gfx1150 scalar operands with explicit guest controls and gfx1201 scalar causes.
 int rj_arith_s_cvt_f16_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t *fp_status) {
   return run_gfx1150<Convert::FloatToHalf>(flags, instruction_flags, d, a, 0, fp_status);
 }
 
-// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+// Convert gfx1150 scalar operands with explicit guest controls and gfx1201 scalar causes.
 int rj_arith_s_cvt_f32_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t *fp_status) {
   return run_gfx1150<Convert::HalfToFloat>(flags, instruction_flags, d, a, 0, fp_status);
 }
 
-// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+// Convert gfx1150 scalar operands with explicit guest controls and gfx1201 scalar causes.
 int rj_arith_s_cvt_hi_f32_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                       uint32_t a, uint32_t *fp_status) {
   return run_gfx1150<Convert::HighHalfToFloat>(flags, instruction_flags, d, a, 0, fp_status);
 }
 
-// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+// Convert gfx1150 scalar operands with explicit guest controls and gfx1201 scalar causes.
 int rj_arith_s_cvt_pk_rtz_f16_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t b, uint32_t *fp_status) {
   return run_gfx1150<Convert::PackedHalfRtz>(flags, instruction_flags, d, a, b, fp_status);

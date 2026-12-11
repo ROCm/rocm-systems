@@ -48,6 +48,8 @@ test_categories:
       - "CeHierAlltoAllvEligibilityTest.*"
       - "CeAlltoAllEligibilityTest.*"
       - "GinAllReduceEligibilityTest.*"
+      - "HostHierLayout.*"
+      - "HostHierAllReduce.*"
       - "GinAllGatherEligibilityTest.*"
       - "NetSocketTests.*"
       - "NetBootstrapInterfaceTest.*"
@@ -71,6 +73,9 @@ test_categories:
       - "P2pChannelBase.*"
       - "Search*.*"
       - "NetIbCastUdma.*"
+      - "NetIbSegmentedSendPrefix.*"
+      - "NetIbSegmentedFlushPrefix.*"
+      - "NetIbSegmentedHooks.*"
     exclude_windows:
       - "*"
     labels:

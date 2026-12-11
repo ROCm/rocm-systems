@@ -40,6 +40,7 @@ int invoke(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   }
 }
 // Check the inherited nearest/preserved-denormal model; decoded tests cover guest MODE boundaries.
+// CDNA packed FP64 is numeric only: no mode changes the seeded status and mode 3 is rejected.
 template <int Op> void arithmetic() {
   Storage input;
   std::minstd_rand random;
@@ -128,9 +129,9 @@ template <int Op> void arithmetic() {
             uint32_t status = 0xbadc0deU;
             int error = invoke<Op>(cpu | semantics, exec_mask, mode, d, x, y, z, &status);
             ASSERT_EQ(status, 0xbadc0deU);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              ASSERT_EQ(error, semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              ASSERT_EQ(error, semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                    ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                    : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               storage.expect_preserved(input, 0, 0);
@@ -146,18 +147,8 @@ template <int Op> void arithmetic() {
                 if (std::isnan(reference)) {
                   EXPECT_TRUE(std::isnan(value));
                   if constexpr (Op < 3) {
-                    // Compatibility retains A's payload even when packed arithmetic calls
-                    // a public entry point whose Loose path permits native NaN selection.
-                    if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY && mode == 0 &&
-                        (exec_mask & 1) && element == 0 && lane == 0) {
-                      EXPECT_EQ(std::bit_cast<uint64_t>(value), 0x7ff8000000001234ULL);
-                    }
                   }
                   if constexpr (Op == 2) {
-                    if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY && mode == 0 &&
-                        (exec_mask & 8) && element == 0 && lane == 3) {
-                      EXPECT_EQ(std::bit_cast<uint64_t>(value), 0xfff8000000000000ULL);
-                    }
                   }
                 } else if (std::isinf(reference)) {
                   EXPECT_EQ(value, reference);

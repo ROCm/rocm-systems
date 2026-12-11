@@ -6,12 +6,15 @@
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/sdma_ring_consumer.h"
+#include "util/log.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -54,7 +57,7 @@ public:
         producer_cursor_(ring_consumer_.config().initial_cursor.value_or(0)),
         reported_cursor_(ring_consumer_.config().initial_cursor.value_or(0)),
         last_doorbell_(config.last_doorbell), host_accessible_(config.host_accessible),
-        progress_observer_(std::move(progress_observer)) {}
+        terminal_(config.initially_terminal), progress_observer_(std::move(progress_observer)) {}
 
 private:
   friend class SdmaQueueScheduler;
@@ -133,11 +136,23 @@ SdmaQueueScheduler::Handle SdmaQueueScheduler::allocate_locked(std::shared_ptr<Q
   return Handle(slot_index, slot.generation);
 }
 
-void SdmaQueueScheduler::ensure_worker_locked() {
-  if (worker_.joinable()) {
+void SdmaQueueScheduler::ensure_worker_locked(decltype(&pthread_create) create_thread) {
+  if (worker_started_) {
     return;
   }
-  worker_ = std::jthread([this](std::stop_token stop_token) { worker_loop(stop_token); });
+  const int error = create_thread(
+      &worker_, nullptr,
+      [](void *state) -> void * {
+        auto *scheduler = static_cast<SdmaQueueScheduler *>(state);
+        scheduler->worker_loop();
+        return nullptr;
+      },
+      this);
+  if (error != 0) {
+    util::Logger::warn("cannot start SDMA scheduler worker: ", std::strerror(error));
+    std::abort();
+  }
+  worker_started_ = true;
 }
 
 SdmaQueueScheduler::Handle SdmaQueueScheduler::attach(SdmaQueueConfig config,
@@ -253,15 +268,13 @@ QueueSubmissionStatus SdmaQueueScheduler::notify(Handle handle, uint64_t produce
   return QueueSubmissionStatus::Accepted;
 }
 
-QueuePrepareCloseStatus SdmaQueueScheduler::prepare_detach(Handle handle) noexcept {
-  return detach(handle, false);
-}
-
 bool SdmaQueueScheduler::detach(Handle handle) noexcept {
-  return detach(handle, true) == QueuePrepareCloseStatus::Ready;
+  return prepare_detach(handle, QueueCloseMode::ForceCancel) == QueuePrepareCloseStatus::Ready;
 }
 
-QueuePrepareCloseStatus SdmaQueueScheduler::detach(Handle handle, bool force) noexcept {
+QueuePrepareCloseStatus
+SdmaQueueScheduler::prepare_detach(Handle handle, QueueCloseMode mode,
+                                   QueuePreemptionState *preemption) noexcept {
   std::shared_ptr<QueueRecord> queue;
   {
     std::unique_lock lock(mutex_);
@@ -275,11 +288,11 @@ QueuePrepareCloseStatus SdmaQueueScheduler::detach(Handle handle, bool force) no
     condition_.notify_all();
     condition_.wait(lock, [&queue]() { return !queue->service_active_; });
 
-    if (!force && queue->ring_consumer_.in_flight()) {
+    const bool cancel = mode == QueueCloseMode::ForceCancel ||
+                        (mode == QueueCloseMode::Destroy && queue->ring_consumer_.can_destroy());
+    if (!cancel && queue->ring_consumer_.in_flight()) {
       const QueuePrepareCloseStatus status =
-          queue->ring_consumer_.terminal() && queue->ring_consumer_.publication_pending()
-              ? QueuePrepareCloseStatus::Faulted
-              : QueuePrepareCloseStatus::Busy;
+          queue->terminal_ ? QueuePrepareCloseStatus::Faulted : QueuePrepareCloseStatus::Busy;
       queue->closing_ = false;
       if (status == QueuePrepareCloseStatus::Busy && queue->enabled_ && !queue->terminal_) {
         queue->retry_pending_ = true;
@@ -290,9 +303,12 @@ QueuePrepareCloseStatus SdmaQueueScheduler::detach(Handle handle, bool force) no
     }
 
     // The worker can retain a QueueRecord after publishing service_active_=false.
-    // Cancel its deferred owner effect before detach reports force-close done.
-    if (force) {
+    // Cancel its deferred owner effect before detach reports completion.
+    if (cancel) {
       queue->ring_consumer_.cancel_in_flight();
+    } else if (preemption != nullptr) {
+      *preemption = {.consumer_cursor = queue->ring_consumer_.initialized_cursor(),
+                     .terminal = queue->terminal_};
     }
 
     Slot &slot = slots_[handle.slot_];
@@ -422,24 +438,31 @@ bool SdmaQueueScheduler::set_packet_dialect(SdmaPacketDialect dialect) {
 }
 
 void SdmaQueueScheduler::shutdown() noexcept {
+  pthread_t worker{};
+  bool join_worker = false;
   {
-    std::jthread worker;
-    {
-      std::lock_guard lock(mutex_);
-      if (shutting_down_ && !worker_.joinable()) {
-        return;
+    std::lock_guard lock(mutex_);
+    if (shutting_down_ && !worker_started_) {
+      return;
+    }
+    shutting_down_ = true;
+    for (Slot &slot : slots_) {
+      if (slot.queue) {
+        slot.queue->closing_ = true;
       }
-      shutting_down_ = true;
-      for (Slot &slot : slots_) {
-        if (slot.queue) {
-          slot.queue->closing_ = true;
-        }
-      }
-      if (worker_.joinable()) {
-        worker_.request_stop();
-        worker = std::move(worker_);
-      }
-      condition_.notify_all();
+    }
+    if (worker_started_) {
+      worker = worker_;
+      join_worker = true;
+      worker_started_ = false;
+    }
+    condition_.notify_all();
+  }
+  if (join_worker) {
+    const int error = pthread_join(worker, nullptr);
+    if (error != 0) {
+      util::Logger::warn("cannot join SDMA scheduler worker: ", std::strerror(error));
+      std::abort();
     }
   }
   {
@@ -459,6 +482,35 @@ std::size_t SdmaQueueScheduler::active_queues() const {
 bool SdmaQueueScheduler::contains(Handle handle) const {
   std::lock_guard lock(mutex_);
   return static_cast<bool>(find_locked(handle));
+}
+
+bool SdmaQueueScheduler::has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                                     std::optional<uint32_t> queue_id) const {
+  std::lock_guard lock(mutex_);
+  return std::ranges::any_of(slots_, [&](const Slot &slot) {
+    const std::shared_ptr<QueueRecord> &queue = slot.queue;
+    if (!queue || (process_id && queue->process_id_ != *process_id) ||
+        (queue_id && queue->queue_id_ != *queue_id)) {
+      return false;
+    }
+    // The worker accesses the consumer outside mutex_. Its active flag must
+    // short-circuit the consumer reads below until that service turn finishes.
+    if (queue->service_active_ || queue->terminal_ || queue->retry_pending_) {
+      return true;
+    }
+    uint64_t producer = queue->producer_cursor_;
+    if (queue->host_accessible_) {
+      if (uint64_t *doorbell = host_doorbell_word(queue->doorbell_base_, queue->doorbell_offset_)) {
+        const uint64_t announced =
+            std::atomic_ref<uint64_t>(*doorbell).load(std::memory_order_acquire);
+        if (announced != std::numeric_limits<uint64_t>::max()) {
+          producer = std::max(producer, announced);
+        }
+      }
+    }
+    return queue->ring_consumer_.in_flight() || queue->ring_consumer_.publication_pending() ||
+           producer > queue->ring_consumer_.cursor();
+  });
 }
 
 SdmaPacketDialect SdmaQueueScheduler::packet_dialect() const {
@@ -536,22 +588,19 @@ SdmaQueueScheduler::next_wake_deadline_locked() const {
   return deadline;
 }
 
-void SdmaQueueScheduler::worker_loop(std::stop_token stop_token) {
-  while (!stop_token.stop_requested()) {
+void SdmaQueueScheduler::worker_loop() {
+  while (true) {
     std::shared_ptr<QueueRecord> queue;
     uint64_t producer = 0;
     bool synchronize_publication = false;
     {
       std::unique_lock lock(mutex_);
+      if (shutting_down_) {
+        break;
+      }
       scan_host_doorbells_locked();
       queue = select_queue_locked();
       if (!queue) {
-        // shutdown() requests stop while holding mutex_ and then notifies this
-        // condition. Recheck under the same mutex before waiting so the worker
-        // cannot miss that notification between the loop condition and wait().
-        if (stop_token.stop_requested()) {
-          break;
-        }
         const std::optional<std::chrono::steady_clock::time_point> deadline =
             next_wake_deadline_locked();
         if (deadline) {

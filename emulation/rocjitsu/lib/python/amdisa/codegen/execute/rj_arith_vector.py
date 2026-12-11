@@ -493,7 +493,9 @@ def gen_carry32(ctx: ExecuteContext) -> str | None:
         carry = f'wf.exec() ? {carry} : 0u'
     modifiers = 'inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u' if is_vop3 else '0u'
     api = 'rj_arith_' + mnemonic.lower()
-    # Pre-gfx11 Radeon preserves carry across DPP destination-only masks.
+    # The staged path also serves CDNA, SDWA and scalar-source forms. CDNA and
+    # pre-gfx11 Radeon compute carry on EXEC; profiles with dpp_masks_carry
+    # clear DPP-suppressed carry bits in the commit.
     carry_policy = (
         ', false' if arch.startswith('cdna') or arch in ('rdna1', 'rdna2') else ''
     )
@@ -505,13 +507,42 @@ def gen_carry32(ctx: ExecuteContext) -> str | None:
             f'        wf.cu().arithmetic_flags(), {modifiers}, {dst[0]}, {src[0]}, {src[1]}, input_carry, {result_writer});\n'
             '    return;\n  }\n'
         )
-    return (
+    ordinary = (
         f'  const uint64_t input_carry = {carry};\n'
         + sdwa
         + f'  amdgpu::arith::execute_carry32<{str(with_carry).lower()}{carry_policy}>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},\n'
         '      wf.cu().arithmetic_flags(),\n'
         f'      {modifiers}, {dst[0]}, {src[0]}, {src[1]}, input_carry, {result_writer});'
     )
+    if not (arch.startswith('rdna') and with_carry):
+        return ordinary
+
+    from .rj_arith_float import RjArithBody
+
+    reverse = mnemonic == 'V_SUBREV_CO_CI_U32'
+    guard = []
+    if sdwa:
+        guard.append('inst_.src0 != amdgpu::SRC_SDWA')
+    if reverse and is_vop3:
+        # A scalar/uniform second source follows a separate target policy.
+        guard.append(f'{src[1]}.decoded_vgpr()')
+    publish = (
+        f'amdgpu::write_wave_mask_scalar({dst[1]}, wf, result);'
+        if is_vop3
+        else 'wf.set_vcc_mask(result);'
+    )
+    route = (
+        f'  amdgpu::arith::execute_native_dpp_carry<{str(reverse).lower()}>('
+        f'*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},\n'
+        f'      {modifiers}, {dst[0]}, {src[0]}, {src[1]}, {carry},\n'
+        f'      [&](uint64_t result) {{ {publish} }});\n'
+    )
+    body = RjArithBody(ordinary)
+    if guard:
+        body.dpp_prefix = f'  if ({" && ".join(guard)}) {{\n{route}    return;\n  }}\n'
+    else:
+        body.native_dpp = route
+    return body
 
 
 SHIFT64_NAMES = {'V_LSHLREV_B64', 'V_LSHRREV_B64', 'V_ASHRREV_I64'}
@@ -664,7 +695,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     count = 1 if mnemonic in UNARY16 else 2 if mnemonic in BINARY16 else 3
     if len(dst) != 1 or len(src) != count:
         return None
-    # Preserve CDNA2's saturating legacy MAD; other legacy forms wrap.
+    # Legacy halfword MAD ignores CLAMP unless the profile measured saturation.
     clamp = (
         '0u'
         if ctx.inst.name.startswith('V_MAD_LEGACY_')
@@ -679,8 +710,10 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
         else ''
     )
     full_sources = mnemonic in BYTE_SHIFT_NAMES
-    rdna2_native = is_vop3 and arch == 'rdna2' and ctx.uses_vop3_half_selectors
-    # Share the decoder's instruction-level policy: native gfx1030 binaries
+    gfx10_native = (
+        is_vop3 and arch in ('rdna1', 'rdna2') and ctx.uses_vop3_half_selectors
+    )
+    # Share the decoder's instruction-level policy: native GFX10 binaries
     # and ternaries select halves, while promoted VOP1/2 forms do not.
     if full_sources:
         lines += [
@@ -690,7 +723,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     elif is_vop3 and (
         ctx.profile.uses_true16_vop3_opsel
         or mnemonic in ('V_MAD_U16', 'V_MAD_I16')
-        or rdna2_native
+        or gfx10_native
     ):
         lines += [
             '  const uint32_t opsel = amdgpu::vop3_opsel(inst_);',
@@ -726,7 +759,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     # true16 MAD preserves it; CDNA legacy MAD and other CDNA half results clear it.
     zero_high = arch in ('cdna3', 'cdna4') or (
         arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
-        and not rdna2_native
+        and not gfx10_native
         and (not is_vop3 or ctx.inst.name not in ('V_MAD_U16', 'V_MAD_I16'))
     )
     shape = f'{count}, true' if zero_high else str(count)

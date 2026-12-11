@@ -78,7 +78,9 @@ template <int Lanes, bool Gfx12, bool Exact = true, typename Call> void check_pa
           RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B,
       Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+      /*separately_tested_modifiers=*/0, /*status_free=*/true,
+      /*status_noop_exact=*/false, /*reports_status=*/Gfx12 && Exact);
 }
 
 } // namespace
@@ -181,13 +183,28 @@ TEST(ConversionPackB32F16W64Gfx950, Arithmetic) {
   check_pack<64, false, true>(rj_arith_v_pack_b32_f16_w64_gfx950);
 }
 
-// gfx10/gfx115x/gfx908/gfx90a share the RDNA3 packing model via loose-only _gfx10 wrappers.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 packing model across all 84 MODEs.
 TEST(ConversionPackB32F16W32Gfx10, Arithmetic) {
-  check_pack<32, false, false>(rj_arith_v_pack_b32_f16_w32_gfx10);
+  check_pack<32, false, true>(rj_arith_v_pack_b32_f16_w32_gfx10);
 }
 
 TEST(ConversionPackB32F16W64Gfx10, Arithmetic) {
-  check_pack<64, false, false>(rj_arith_v_pack_b32_f16_w64_gfx10);
+  check_pack<64, false, true>(rj_arith_v_pack_b32_f16_w64_gfx10);
+}
+
+// RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030):
+// IEEE=0 preserves sNaN half, IEEE=1 quiets it, input flush zeroes denormals, NEG_B toggles NaN
+// sign.
+TEST(ConversionPackB32F16Gfx10, ExactMatchesHardware) {
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
+      rj_arith_v_pack_b32_f16_w32_gfx10, 0x1f0, 0, 0x31d27c01, 0x31a90000, 0, 0, 0x7c01U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
+      rj_arith_v_pack_b32_f16_w32_gfx10, 0x3f0, 0, 0x31d27c01, 0x31a90000, 0, 0, 0x7e01U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
+      rj_arith_v_pack_b32_f16_w32_gfx10, 0x100, 0, 0x84ac0001, 0x50870400, 0, 0, 0x4000000U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
+      rj_arith_v_pack_b32_f16_w32_gfx10, 0x1f0, RJ_ARITH_ALU_NEG_B, 0x5a140000, 0x7d077e00, 0, 0,
+      0xfe000000U);
 }
 
 // gfx1250 inherits the gfx12 packing model, including its NaN quieting, but stays loose-only
@@ -213,4 +230,38 @@ TEST(ConversionPackB32F16Gfx11, ExactMatchesHardware) {
   rocjitsu::arith::test::expect_captured_conversion_gfx11<2, 1, 16>(
       rj_arith_v_pack_b32_f16_w32, 0x1f0, RJ_ARITH_ALU_NEG_B, 0x5a140000, 0x7d077e00, 0, 0,
       0xfe000000U);
+}
+
+// gfx1201 hardware-verified status for v_pack_b32_f16: INV on sNaN, DEN on subnormal when
+// input denormals are preserved.
+TEST(ConversionPackB32F16Gfx12, StatusRules) {
+  using namespace rocjitsu::arith::test;
+  const struct {
+    uint32_t a, b;
+    uint64_t fp_flags;
+    uint32_t causes;
+  } cases[] = {
+      {0x3c00U, 0x4000U, 0, 0},
+      {0x7c01U, 0x3c00U, 0, RJ_ARITH_EXCEPTION_INVALID},
+      {0x3c00U, 0x7e00U, 0, 0},
+      {0x0001U, 0x3c00U, 0, RJ_ARITH_EXCEPTION_INPUT_DENORM},
+      {0x0001U, 0x3c00U, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0},
+      {0x7c01U, 0x0001U, 0, RJ_ARITH_EXCEPTION_INVALID},
+      {0x0001U, 0x7c01U, 0, RJ_ARITH_EXCEPTION_INVALID},
+      {0x7e01U, 0x0001U, 0, 0},
+      {0x0001U, 0x7c00U, 0, 0},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (const auto &sample : cases) {
+      Registers<3, 32> r;
+      r.v[0][0] = sample.a;
+      r.v[1][0] = sample.b;
+      uint32_t status = 0x80U;
+      ASSERT_EQ(rj_arith_v_pack_b32_f16_w32_gfx12(cpu | semantics | sample.fp_flags, 1U, 0, r.v + 2,
+                                                  r.v, r.v + 1, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U | sample.causes);
+    }
+  }
 }

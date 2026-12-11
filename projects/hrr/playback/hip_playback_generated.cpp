@@ -5606,6 +5606,26 @@ static hipError_t playback_hipArrayGetPlane(PlaybackContext& ctx, const uint8_t*
   return hipSuccess;
 }
 
+static hipError_t playback_hipArrayGetMemoryRequirements(PlaybackContext& ctx, const uint8_t* payload) {
+  (void)ctx; (void)payload;
+  static std::atomic<bool> warned{false};
+  if (!warned.exchange(true)) {
+    fprintf(stderr, "[HRR] NOOP playback handler called for hipArrayGetMemoryRequirements — "
+            "this API is not replayed; results may differ from capture.\n");
+  }
+  return hipSuccess;
+}
+
+static hipError_t playback_hipGraphNodeGetParams(PlaybackContext& ctx, const uint8_t* payload) {
+  (void)ctx; (void)payload;
+  static std::atomic<bool> warned{false};
+  if (!warned.exchange(true)) {
+    fprintf(stderr, "[HRR] NOOP playback handler called for hipGraphNodeGetParams — "
+            "this API is not replayed; results may differ from capture.\n");
+  }
+  return hipSuccess;
+}
+
 static hipError_t playback___hipPopCallConfiguration(PlaybackContext& ctx, const uint8_t* payload) {
   (void)ctx; (void)payload;
   return hipSuccess;
@@ -6211,15 +6231,17 @@ const uint32_t hrr_api_min_payload_size[HRR_API_COUNT] = {
     static_cast<uint32_t>(sizeof(hrr_args_hipGraphExecGetId)),  // [556] HRR_API_HIPGRAPHEXECGETID
     static_cast<uint32_t>(sizeof(hrr_args_hipDeviceGetExecAffinitySupport)),  // [557] HRR_API_HIPDEVICEGETEXECAFFINITYSUPPORT
     static_cast<uint32_t>(sizeof(hrr_args_hipArrayGetPlane)),  // [558] HRR_API_HIPARRAYGETPLANE
-    static_cast<uint32_t>(sizeof(hrr_args___hipPopCallConfiguration)),  // [559] HRR_API_HIPPOPCALLCONFIGURATION
-    static_cast<uint32_t>(sizeof(hrr_args___hipPushCallConfiguration)),  // [560] HRR_API_HIPPUSHCALLCONFIGURATION
-    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterFatBinary)),  // [561] HRR_API_HIPREGISTERFATBINARY
-    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterFunction)),  // [562] HRR_API_HIPREGISTERFUNCTION
-    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterManagedVar)),  // [563] HRR_API_HIPREGISTERMANAGEDVAR
-    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterSurface)),  // [564] HRR_API_HIPREGISTERSURFACE
-    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterTexture)),  // [565] HRR_API_HIPREGISTERTEXTURE
-    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterVar)),  // [566] HRR_API_HIPREGISTERVAR
-    static_cast<uint32_t>(sizeof(hrr_args___hipUnregisterFatBinary)),  // [567] HRR_API_HIPUNREGISTERFATBINARY
+    static_cast<uint32_t>(sizeof(hrr_args_hipArrayGetMemoryRequirements)),  // [559] HRR_API_HIPARRAYGETMEMORYREQUIREMENTS
+    static_cast<uint32_t>(sizeof(hrr_args_hipGraphNodeGetParams)),  // [560] HRR_API_HIPGRAPHNODEGETPARAMS
+    static_cast<uint32_t>(sizeof(hrr_args___hipPopCallConfiguration)),  // [561] HRR_API_HIPPOPCALLCONFIGURATION
+    static_cast<uint32_t>(sizeof(hrr_args___hipPushCallConfiguration)),  // [562] HRR_API_HIPPUSHCALLCONFIGURATION
+    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterFatBinary)),  // [563] HRR_API_HIPREGISTERFATBINARY
+    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterFunction)),  // [564] HRR_API_HIPREGISTERFUNCTION
+    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterManagedVar)),  // [565] HRR_API_HIPREGISTERMANAGEDVAR
+    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterSurface)),  // [566] HRR_API_HIPREGISTERSURFACE
+    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterTexture)),  // [567] HRR_API_HIPREGISTERTEXTURE
+    static_cast<uint32_t>(sizeof(hrr_args___hipRegisterVar)),  // [568] HRR_API_HIPREGISTERVAR
+    static_cast<uint32_t>(sizeof(hrr_args___hipUnregisterFatBinary)),  // [569] HRR_API_HIPUNREGISTERFATBINARY
 };
 
 // ============================================================
@@ -6785,13 +6807,15 @@ hrr_playback_fn_t hrr_playback_dispatch[HRR_API_COUNT] = {
     playback_hipGraphExecGetId,  // [556] HRR_API_HIPGRAPHEXECGETID
     playback_hipDeviceGetExecAffinitySupport,  // [557] HRR_API_HIPDEVICEGETEXECAFFINITYSUPPORT
     playback_hipArrayGetPlane,  // [558] HRR_API_HIPARRAYGETPLANE
-    playback___hipPopCallConfiguration,  // [559] HRR_API_HIPPOPCALLCONFIGURATION
-    playback___hipPushCallConfiguration,  // [560] HRR_API_HIPPUSHCALLCONFIGURATION
-    playback___hipRegisterFatBinary,  // [561] HRR_API_HIPREGISTERFATBINARY
-    playback___hipRegisterFunction,  // [562] HRR_API_HIPREGISTERFUNCTION
-    playback___hipRegisterManagedVar,  // [563] HRR_API_HIPREGISTERMANAGEDVAR
-    playback___hipRegisterSurface,  // [564] HRR_API_HIPREGISTERSURFACE
-    playback___hipRegisterTexture,  // [565] HRR_API_HIPREGISTERTEXTURE
-    playback___hipRegisterVar,  // [566] HRR_API_HIPREGISTERVAR
-    playback___hipUnregisterFatBinary,  // [567] HRR_API_HIPUNREGISTERFATBINARY
+    playback_hipArrayGetMemoryRequirements,  // [559] HRR_API_HIPARRAYGETMEMORYREQUIREMENTS
+    playback_hipGraphNodeGetParams,  // [560] HRR_API_HIPGRAPHNODEGETPARAMS
+    playback___hipPopCallConfiguration,  // [561] HRR_API_HIPPOPCALLCONFIGURATION
+    playback___hipPushCallConfiguration,  // [562] HRR_API_HIPPUSHCALLCONFIGURATION
+    playback___hipRegisterFatBinary,  // [563] HRR_API_HIPREGISTERFATBINARY
+    playback___hipRegisterFunction,  // [564] HRR_API_HIPREGISTERFUNCTION
+    playback___hipRegisterManagedVar,  // [565] HRR_API_HIPREGISTERMANAGEDVAR
+    playback___hipRegisterSurface,  // [566] HRR_API_HIPREGISTERSURFACE
+    playback___hipRegisterTexture,  // [567] HRR_API_HIPREGISTERTEXTURE
+    playback___hipRegisterVar,  // [568] HRR_API_HIPREGISTERVAR
+    playback___hipUnregisterFatBinary,  // [569] HRR_API_HIPUNREGISTERFATBINARY
 };

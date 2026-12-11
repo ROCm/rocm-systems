@@ -19,9 +19,9 @@ class GpuVm;
 enum class VmAccessOutcome : uint8_t;
 
 /// @brief CP services used by packet execution.
-/// @details Queue state remains owned by CP. All callbacks must be populated and
-/// run synchronously during process_pm4_packets(); the processor does not retain
-/// the context or callbacks.
+/// @details Queue state remains owned by CP. All callbacks but timestamp must be
+/// populated, and all run synchronously during process_pm4_packets(); the
+/// processor does not retain the context or callbacks.
 struct Pm4ExecutionContext {
   /// @brief Target architecture for architecture-specific packet behavior.
   /// @details INVALID represents a CP without a compute unit.
@@ -53,6 +53,10 @@ struct Pm4ExecutionContext {
   std::function<void()> fault_queue;
   /// Apply AMDGPU_IB_FLAG_RESET_GDS_MAX_WAVE_ID before entering the supplied IB.
   std::function<void()> reset_gds_wave_id;
+  /// @brief Read the timestamp RELEASE_MEM and COPY_DATA write, in the domain of
+  /// gpu_timestamp().
+  /// @details When empty, packets write gpu_timestamp(arch).
+  std::function<uint64_t()> timestamp;
 };
 
 /// @brief Process a bounded turn of a native ring or DRM indirect-buffer stream.

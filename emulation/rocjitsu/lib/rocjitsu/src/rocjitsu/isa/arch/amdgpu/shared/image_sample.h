@@ -8,8 +8,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/image_footprint.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_sampler.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/graphics/image_cube.h"
-#include "rocjitsu/vm/graphics/image_filter.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_cube.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_filter.h"
 #include "util/data_types.h"
 
 #include <algorithm>
@@ -650,9 +650,8 @@ inline util::Result prepare_image_sample(Wavefront &wf, VectorMemState &state,
               auto &extra = access->taps[i * primary_taps + mip_tap * spatial_taps + tap];
               extra.weights[lane] = weight / 3;
               extra.addresses[lane] = addr_calc::buffer_virtual_address(
-                  resource.base +
-                  addresses.offset(*addressing, texel.x, texel.y, cube_base + texel.face, lane,
-                                   i * primary_taps + mip_tap * spatial_taps + tap));
+                  addresses.address(*addressing, texel.x, texel.y, cube_base + texel.face, lane,
+                                    i * primary_taps + mip_tap * spatial_taps + tap));
               extra.lane_mask |= uint64_t{1} << lane;
             }
             coordinate = {static_cast<uint32_t>(cx), static_cast<uint32_t>(cy), 0};
@@ -671,10 +670,10 @@ inline util::Result prepare_image_sample(Wavefront &wf, VectorMemState &state,
         if (!addresses.contains(*addressing, coordinate[0], storage_has_y ? coordinate[1] : 0, z)) {
           return fail(InstructionExecutionError::UnsupportedOperandValue);
         }
-        const uint64_t offset =
-            addresses.offset(*addressing, coordinate[0], storage_has_y ? coordinate[1] : 0, z, lane,
-                             mip_tap * spatial_taps + tap);
-        destination.addresses[lane] = addr_calc::buffer_virtual_address(resource.base + offset);
+        const uint64_t address =
+            addresses.address(*addressing, coordinate[0], storage_has_y ? coordinate[1] : 0, z,
+                              lane, mip_tap * spatial_taps + tap);
+        destination.addresses[lane] = addr_calc::buffer_virtual_address(address);
         destination.lane_mask |= uint64_t{1} << lane;
         state.lane_mask |= uint64_t{1} << lane;
       }

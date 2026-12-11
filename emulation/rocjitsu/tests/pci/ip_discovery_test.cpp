@@ -672,7 +672,7 @@ TEST(GpuGenerations, PartialDirectDeviceTopologyIsRejected) {
 TEST(GpuGenerations, ParsedOmittedTopologyKeepsGenerationDefaults) {
   util::StringDiagnostic diagnostic;
   auto device_result = rocjitsu::config::with_parsed_simulation_config_json(
-      R"({"vm":{"gpu":{"device":{"gfx_target_version":120500,"num_sdma_engines":0}}}})",
+      R"({"config_version":1,"vm":{"gpu":{"device":{"gfx_target_version":120500,"num_sdma_engines":0}}}})",
       rocjitsu::kEmbeddedSchema, diagnostic.emitter(),
       [&](const rocjitsu::fb::SimulationConfig *config) {
         return rocjitsu::config::kfd_device_from_fb(config->vm()->gpu()->device(), "vm.gpu.device",
@@ -698,7 +698,7 @@ TEST(GpuGenerations, ParsedOmittedTopologyKeepsGenerationDefaults) {
 TEST(GpuGenerations, ParsedTopologyFieldExplicitlyOverridesGenerationDefault) {
   util::StringDiagnostic diagnostic;
   auto device_result = rocjitsu::config::with_parsed_simulation_config_json(
-      R"({"vm":{"gpu":{"device":{"gfx_target_version":120500,"wave_front_size":64,"num_sdma_engines":0}}}})",
+      R"({"config_version":1,"vm":{"gpu":{"device":{"gfx_target_version":120500,"wave_front_size":64,"num_sdma_engines":0}}}})",
       rocjitsu::kEmbeddedSchema, diagnostic.emitter(),
       [&](const rocjitsu::fb::SimulationConfig *config) {
         return rocjitsu::config::kfd_device_from_fb(config->vm()->gpu()->device(), "vm.gpu.device",

@@ -66,8 +66,9 @@ TEST(ImageGetLod, Arithmetic) {
             const int status =
                 lanes == 32 ? w32(cpu | semantics, uint32_t(exec_mask), 0, d, inputs, &control)
                             : w64(cpu | semantics, exec_mask, 0, d, inputs, &control);
-            const bool supported = semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
-                                   semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+            const bool supported =
+                semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
             ASSERT_EQ(status, supported ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             for (int i = 0; i < 2; ++i) {
               for (int lane = 0; lane < lanes; ++lane) {
@@ -103,8 +104,8 @@ TEST(ImageGetLod, DistinctQuads) {
         std::fill_n(row, 32, 0xdeadbeef);
       }
       uint32_t *d[] = {output[0], output[1]};
-      const bool supported = semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
-                             semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      const bool supported = semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                             semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(rj_arith_image_get_lod_w32(cpu | semantics, exec_mask, 0, d, inputs, &control),
                 supported ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       for (const auto &row : output) {

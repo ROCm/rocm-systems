@@ -8,15 +8,15 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/graphics/image_address.h"
-#include "rocjitsu/vm/graphics/image_cube.h"
-#include "rocjitsu/vm/graphics/image_filter.h"
-#include "rocjitsu/vm/graphics/image_msaa.h"
-#include "rocjitsu/vm/graphics/image_volume.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_cube.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_filter.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_msaa.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_volume.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 
 #include <algorithm>
@@ -589,7 +589,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       if (!addressing || !addressing->contains(x, y, layer)) {
         return std::nullopt;
       }
-      return resource_base + addressing->byte_offset(x, y, layer);
+      return addressing->byte_address(resource_base, x, y, layer);
     }
     const uint64_t layer_base = image_layer_base(gfx12, resource_base + layout.offset,
                                                  layout.slice_size, layer, bytes, swizzle);
