@@ -205,6 +205,7 @@ test_categories:
       # Tile RMA tests (2D/strided operations, IPC-only)
       - "tile_put_.*"
       - "tile_get_.*"
+      - "tile_sdma_.*"
 
       # Host RMA/AMO tests (non-MPI IPC TcpBootstrap path, IPC-only)
       - "host_putmem_.*"

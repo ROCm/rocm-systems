@@ -223,6 +223,18 @@ declare -A TEST_NUMBERS=(
   ["tile_get_wave_4d_strided"]="206"
   ["host_putmem_signal"]="207"
   ["host_putmem_signal_add"]="208"
+  ["tile_sdma_put_2d"]="209"
+  ["tile_sdma_get_2d"]="210"
+  ["tile_sdma_put_wave_2d"]="211"
+  ["tile_sdma_get_wave_2d"]="212"
+  ["tile_sdma_put_wg_2d"]="213"
+  ["tile_sdma_get_wg_2d"]="214"
+  ["tile_sdma_shapes_put"]="215"
+  ["tile_sdma_shapes_get"]="216"
+  ["tile_sdma_shapes_put_wave"]="217"
+  ["tile_sdma_shapes_get_wave"]="218"
+  ["tile_sdma_shapes_put_wg"]="219"
+  ["tile_sdma_shapes_get_wg"]="220"
 )
 
 # Detect which runtime to use
@@ -394,6 +406,13 @@ ExecTest_SLR() {
       "ROCSHMEM_SDMA_ENABLED=1"
       "ROCSHMEM_SDMA_THRESHOLD=0"
     )
+  elif [[ "$TEST_NAME" == tile_sdma_* ]]; then
+    env_vars+=(
+      "ROCSHMEM_BACKEND=ipc"
+      "ROCSHMEM_SDMA_ENABLED=1"
+      "ROCSHMEM_SDMA_TILE_ENABLED=1"
+      "ROCSHMEM_SDMA_TILE_THRESHOLD=0"
+    )
   fi
   # Note: ROCSHMEM_TEST_UUID not needed - SLR always uses uniqueid approach
 
@@ -549,6 +568,13 @@ ExecTest_MPI() {
       -x "ROCSHMEM_BACKEND=ipc"
       -x "ROCSHMEM_SDMA_ENABLED=1"
       -x "ROCSHMEM_SDMA_THRESHOLD=0"
+    )
+  elif [[ "$TEST_NAME" == tile_sdma_* ]]; then
+    test_env_args+=(
+      -x "ROCSHMEM_BACKEND=ipc"
+      -x "ROCSHMEM_SDMA_ENABLED=1"
+      -x "ROCSHMEM_SDMA_TILE_ENABLED=1"
+      -x "ROCSHMEM_SDMA_TILE_THRESHOLD=0"
     )
   fi
 
@@ -1232,6 +1258,44 @@ TestTiles() {
   ExecTest  "tile_reduce_wg"            4       4            $WAVE_SIZE   65536
 }
 
+TestTilesSdma() {
+  # Like sdma_*: needs single-node IPC and a USE_SDMA build.
+  if [[ $TEST == ro* || $TEST == gda* || -n "$HOSTFILE" ]] ||
+     ! grep -q "USE_SDMA.*: ON" <<< "$ROCSHMEM_BUILD_INFO"; then
+    echo "Skip:   tile_sdma_* (requires an IPC suite, single-node placement, and USE_SDMA=ON)"
+    return
+  fi
+  ##############################################################################
+  #       | Name                        | Ranks | Workgroups | Threads    | Max Message Size #
+  ##############################################################################
+  ExecTest  "tile_sdma_shapes_put"        2       1            1
+  ExecTest  "tile_sdma_shapes_get"        2       1            1
+  ExecTest  "tile_sdma_shapes_put_wave"   2       1            $WAVE_SIZE
+  ExecTest  "tile_sdma_shapes_get_wave"   2       1            $WAVE_SIZE
+  ExecTest  "tile_sdma_shapes_put_wg"     2       1            256
+  ExecTest  "tile_sdma_shapes_get_wg"     2       1            256
+  ExecTest  "tile_sdma_put_2d"            2       1            1            1048576
+  ExecTest  "tile_sdma_get_2d"            2       1            1            1048576
+  ExecTest  "tile_sdma_put_wave_2d"       2       1            $WAVE_SIZE   1048576
+  ExecTest  "tile_sdma_get_wave_2d"       2       1            $WAVE_SIZE   1048576
+  ExecTest  "tile_sdma_put_wg_2d"         2       4            1024         1048576
+  ExecTest  "tile_sdma_get_wg_2d"         2       4            1024         1048576
+  # Every lane of a wavefront submitting its own tile to the same queue.
+  ExecTest  "tile_sdma_put_2d"            2       2            $WAVE_SIZE   65536
+  ExecTest  "tile_sdma_get_2d"            2       2            $WAVE_SIZE   65536
+
+  # The generic tile tests again, with every tile taking the SDMA path where it can.
+  local saved_log_dir=$LOG_DIR
+  LOG_DIR="$LOG_DIR/tile_sdma"
+  mkdir -p "$LOG_DIR"
+  local -x ROCSHMEM_BACKEND=ipc
+  local -x ROCSHMEM_SDMA_ENABLED=1
+  local -x ROCSHMEM_SDMA_TILE_ENABLED=1
+  local -x ROCSHMEM_SDMA_TILE_THRESHOLD=0
+  TestTiles
+  LOG_DIR=$saved_log_dir
+}
+
 TestHeatMapRMA() {
   NOTIMEOUT=1
   NOVERIF=1
@@ -1436,6 +1500,7 @@ case $TEST in
     # Tile tests are only supported on IPC and GDA backend
     if [[ ! "$TEST" =~ ^(ro) ]]; then
       TestTiles
+      TestTilesSdma
     fi
     # Host non-MPI IPC tests are only supported on IPC backend
     if [[ ! "$TEST" =~ ^(gda|ro) ]]; then
@@ -1480,8 +1545,12 @@ case $TEST in
   *"other")
     TestOther
     ;;
+  *"tiles_sdma")
+    TestTilesSdma
+    ;;
   *"tiles")
     TestTiles
+    TestTilesSdma
     ;;
   *)
     #######################################################################################

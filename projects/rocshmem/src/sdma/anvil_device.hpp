@@ -36,6 +36,7 @@
 #include "hsakmt/hsakmttypes.h"
 #include "sdma_pkt_struct.h"
 #include "sdma_pkt_struct_mi4.h"
+#include "sdma_tile_plan.hpp"
 
 namespace sdma_anvil {
 
@@ -550,6 +551,29 @@ __device__ __forceinline__ void putCounter(SdmaQueueDeviceHandle& handle, void* 
 __device__ __forceinline__ void putCounter(SdmaQueueSingleProducerDeviceHandle& handle, void* dst,
                                            void* src, size_t size, uint64_t* counter) {
   put_signal_counter_impl<true, false, true>(handle, dst, src, size, nullptr, counter);
+}
+
+// Places every packet of a tile plan under one reservation and one doorbell. Returns the write
+// index just past the last packet: the copy is done once the read pointer reaches it.
+template <typename QueueHandle>
+__device__ __forceinline__ uint64_t putTile(QueueHandle& handle, const TilePlan& plan) {
+  const size_t pkt_bytes =
+      plan.linear ? sizeof(SDMA_PKT_COPY_LINEAR) : sizeof(SDMA_PKT_COPY_LINEAR_SUB_WINDOW);
+  uint64_t offset = 0;
+  const uint64_t base = handle.ReserveQueueSpace(plan.num_packets * pkt_bytes, offset);
+  uint64_t pendingWptr = base;
+  for (uint32_t i = 0; i < plan.num_packets; i++) {
+    if (plan.linear) {
+      auto pkt = makeTileLinearPacket(plan, i);
+      handle.placePacket(pkt, pendingWptr, offset);
+    } else {
+      auto pkt = makeTileSubWindowPacket(plan, i);
+      handle.placePacket(pkt, pendingWptr, offset);
+    }
+    offset = 0;
+  }
+  handle.submitPacket(base, pendingWptr);
+  return pendingWptr;
 }
 
 // Backward-compatible alias

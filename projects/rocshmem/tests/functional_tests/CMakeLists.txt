@@ -84,6 +84,7 @@ target_sources(
     $<$<BOOL:${USE_GDA}>:qp_put_nbi_tester.cpp>
     $<$<BOOL:${USE_SDMA}>:sdma_ping_pong_tester.cpp>
     $<$<BOOL:${USE_SDMA}>:sdma_put_nbi_tester.cpp>
+    $<$<BOOL:${USE_SDMA}>:tile_sdma_tester.cpp>
 )
 
 ###############################################################################

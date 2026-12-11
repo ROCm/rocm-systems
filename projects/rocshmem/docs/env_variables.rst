@@ -368,6 +368,29 @@ control the behavior of rocSHMEM.
       - ``1024``
       - Size in bytes.
 
+    * - ``ROCSHMEM_SDMA_TILE_ENABLED``
+
+        Copy IPC tile put/get operations (all scopes) with SDMA sub-window
+        copies when ``ROCSHMEM_SDMA_ENABLED=1``. The engine copies up to three
+        tile dimensions per packet. Tiles with no dimension that is unit-stride
+        in both source and destination, and tiles that would need more than
+        128 packets, use load/store instead.
+      - ``1``
+      - * ``0``: Disabled. Tiles always use load/store.
+        * ``1``: Enabled. Tiles at or above ``ROCSHMEM_SDMA_TILE_THRESHOLD``
+          use the SDMA engine.
+
+    * - ``ROCSHMEM_SDMA_TILE_THRESHOLD``
+
+        Minimum tile payload per participating thread to copy a tile with SDMA.
+        The threshold is multiplied by the number of threads sharing the tile:
+        1 for ``rocshmem_tile_put``/``get``, the wavefront size for the
+        ``_wave`` variants and the workgroup size for the ``_wg`` variants.
+        For example, the default selects SDMA for wave tiles of at least 64KB
+        and for 1024-thread workgroup tiles of at least 1MB.
+      - ``1024``
+      - Size in bytes.
+
     * - ``ROCSHMEM_SDMA_NUM_CHANNELS``
 
         Number of SDMA channels (ring buffers) allocated per destination PE. More
