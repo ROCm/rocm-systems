@@ -7046,6 +7046,8 @@ TEST(ArithBridgeTest, Cdna3SdwaSelectionOmodMatchesVop3) {
   // Loose too: with MODE=0x150 the denormal source of MIN mul:4 flushes to +0 before scaling, so
   // CLAMP keeps +0. Scaling the selected result after the core would return 0x017ffffe.
   run(ArithmeticSemantics::Loose, cases[2], true);
+  // MAX div:2 at MODE=0x100 flushes the denormal -2^-127 with its sign: 0x80000000, not +0.
+  run(ArithmeticSemantics::Loose, cases[3], false);
 }
 
 TEST(ArithBridgeTest, Cdna4MinMaxMedianApplySourceNegation) {
