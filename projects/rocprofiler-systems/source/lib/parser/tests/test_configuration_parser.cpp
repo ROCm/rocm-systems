@@ -1102,7 +1102,8 @@ TEST(parser_configuration, a_deprecated_spelling_gives_a_warning_for_that_parse_
     EXPECT_TRUE(parser.warnings().empty());
 }
 
-TEST(parser_configuration, a_value_from_the_environment_or_a_preset_gives_no_warning)
+TEST(parser_configuration,
+     a_value_from_the_environment_or_a_preset_gives_no_deprecation_warning)
 {
     auto parser = make_deprecation_parser();
     parser.set_environment(environment_with("ROCPROFSYS_SAMPLING_FREQ", "50"));
@@ -1110,7 +1111,9 @@ TEST(parser_configuration, a_value_from_the_environment_or_a_preset_gives_no_war
         preset_with("fast", { { "ROCPROFSYS_SAMPLING_FREQ", "100" } }));
     const auto values = parser.parse({ "--preset", "fast" });
     EXPECT_TRUE(parser.errors().empty());
-    EXPECT_TRUE(parser.warnings().empty());
+    EXPECT_EQ(parser.warnings(),
+              std::vector<std::string>{ "'sampling_freq': the preset value '100' "
+                                        "overrides '50' from the environment" });
     EXPECT_EQ(values.at("sampling_freq"), "100");
 }
 
@@ -1309,4 +1312,147 @@ TEST(parser_configuration, a_preset_sets_a_row_that_has_no_command_line_spelling
 
     static_cast<void>(parser.parse({ "--hidden-switch" }));
     EXPECT_TRUE(contains_text(parser.errors(), "unknown option '--hidden-switch'"));
+}
+
+namespace
+{
+/// "--formats" flags trace and json_output from its choices, "--gpu" (bare allowed)
+/// assigns use_gpu and forwards its metrics, and "--rate" forwards its value to freq.
+schema
+composite_schema()
+{
+    schema value{};
+    auto   formats       = named("formats", param_type::enumeration_list);
+    formats.category     = "output";
+    formats.arg          = "--formats";
+    formats.choices      = { "pftrace", "proto", "json" };
+    formats.choice_flags = { { "trace", { "pftrace", "proto" } },
+                             { "json_output", { "json" } } };
+    auto gpu             = named("gpu", param_type::enumeration_list);
+    gpu.category         = "gpu";
+    gpu.arg              = "--gpu";
+    gpu.choices          = { "busy", "temp" };
+    gpu.arg_min_count    = 0;
+    gpu.implicit_value   = "";
+    gpu.assigns          = { { "use_gpu", "true" } };
+    gpu.forwards         = { "gpu_metrics" };
+    auto rate            = named("rate", param_type::integer);
+    rate.category        = "sampling";
+    rate.arg             = "--rate";
+    rate.forwards        = { "freq" };
+    auto trace           = named("trace", param_type::boolean);
+    trace.env            = "ROCPROFSYS_TRACE";
+    auto json_output     = named("json_output", param_type::boolean);
+    json_output.env      = "ROCPROFSYS_JSON_OUTPUT";
+    auto use_gpu         = named("use_gpu", param_type::boolean);
+    use_gpu.env          = "ROCPROFSYS_USE_GPU";
+    auto metrics         = named("gpu_metrics", param_type::string);
+    metrics.env          = "ROCPROFSYS_GPU_METRICS";
+    auto freq            = named("freq", param_type::number);
+    freq.env             = "ROCPROFSYS_FREQ";
+    freq.arg             = "--freq";
+    auto preset          = named("preset", param_type::string);
+    preset.arg           = "--preset";
+    for(auto& param : std::vector<schema_param>{
+            std::move(formats), std::move(gpu), std::move(rate), std::move(trace),
+            std::move(json_output), std::move(use_gpu), std::move(metrics),
+            std::move(freq), std::move(preset) })
+    {
+        add_param(value, std::move(param));
+    }
+    return value;
+}
+
+configuration_parser
+make_composite_parser()
+{
+    configuration_parser parser;
+    parser.set_environment([](std::string_view) { return std::optional<std::string>{}; });
+    EXPECT_TRUE(parser.initialize(composite_schema())) << parser.failure();
+    return parser;
+}
+}  // namespace
+
+TEST(parser_configuration, choice_flags_set_each_target_from_the_listed_choices)
+{
+    auto parser = make_composite_parser();
+    static_cast<void>(parser.parse({ "--formats", "proto" }));
+    EXPECT_TRUE(parser.errors().empty());
+    EXPECT_EQ(parser.export_as_environment(),
+              (value_map_t{ { "ROCPROFSYS_JSON_OUTPUT", "false" },
+                            { "ROCPROFSYS_TRACE", "true" } }));
+}
+
+TEST(parser_configuration, forwards_copy_a_value_that_is_not_empty)
+{
+    auto parser = make_composite_parser();
+    static_cast<void>(parser.parse({ "--gpu", "busy", "temp", "--rate", "50" }));
+    EXPECT_TRUE(parser.errors().empty());
+    const auto exported = parser.export_as_environment();
+    EXPECT_EQ(exported.at("ROCPROFSYS_GPU_METRICS"), "busy,temp");
+    EXPECT_EQ(exported.at("ROCPROFSYS_USE_GPU"), "true");
+    EXPECT_EQ(exported.at("ROCPROFSYS_FREQ"), "50");
+}
+
+TEST(parser_configuration, a_bare_list_option_assigns_but_forwards_nothing)
+{
+    auto parser = make_composite_parser();
+    static_cast<void>(parser.parse({ "--gpu" }));
+    EXPECT_TRUE(parser.errors().empty());
+    EXPECT_EQ(parser.export_as_environment(),
+              (value_map_t{ { "ROCPROFSYS_USE_GPU", "true" } }));
+}
+
+TEST(parser_configuration, a_forward_that_disagrees_with_the_same_source_is_an_error)
+{
+    auto parser = make_composite_parser();
+    static_cast<void>(parser.parse({ "--rate", "50", "--freq", "10" }));
+    EXPECT_EQ(parser.errors(),
+              std::vector<std::string>{
+                  "parameter 'rate' assigns '50' to 'freq', which the command line sets "
+                  "to '10'" });
+}
+
+TEST(parser_configuration, a_value_that_overrides_a_lower_source_gives_a_warning)
+{
+    auto parser = make_composite_parser();
+    parser.set_preset_lookup(preset_with(
+        "traced", { { "ROCPROFSYS_TRACE", "true" }, { "ROCPROFSYS_FREQ", "20" } }));
+    const auto values = parser.parse({ "--preset", "traced", "--formats", "json" });
+    EXPECT_TRUE(parser.errors().empty());
+    EXPECT_EQ(values.at("trace"), "false");
+    EXPECT_EQ(values.at("freq"), "20");
+    EXPECT_EQ(parser.warnings(),
+              std::vector<std::string>{
+                  "'trace': the command line value 'false' overrides 'true' from the "
+                  "preset" });
+}
+
+TEST(parser_configuration, a_preset_variable_without_a_row_is_passed_through)
+{
+    auto parser = make_composite_parser();
+    parser.set_preset_lookup(preset_with(
+        "wide", { { "ROCPROFSYS_USE_MPIP", " true " }, { "ROCPROFSYS_FREQ", "20" } }));
+    static_cast<void>(parser.parse({ "--preset", "wide" }));
+    EXPECT_TRUE(parser.errors().empty());
+    EXPECT_EQ(
+        parser.export_as_environment(),
+        (value_map_t{ { "ROCPROFSYS_FREQ", "20" }, { "ROCPROFSYS_USE_MPIP", "true" } }));
+}
+
+TEST(parser_configuration, refuses_choice_flags_that_do_not_fit_the_row)
+{
+    auto catalog        = composite_schema();
+    auto broken         = named("broken", param_type::enumeration_list);
+    broken.arg          = "--broken";
+    broken.choices      = { "one" };
+    broken.choice_flags = { { "gpu_metrics", { "one" } }, { "trace", { "two" } } };
+    add_param(catalog, std::move(broken));
+    configuration_parser parser;
+    EXPECT_FALSE(parser.initialize(std::move(catalog)));
+    EXPECT_NE(parser.failure().find("flags 'gpu_metrics', which is not a boolean"),
+              std::string::npos);
+    EXPECT_NE(parser.failure().find("flags 'trace' with 'two', which is not one of its "
+                                    "choices"),
+              std::string::npos);
 }

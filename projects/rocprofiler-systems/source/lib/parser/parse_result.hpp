@@ -24,6 +24,8 @@ struct parse_result
     std::vector<std::string> errors;
     /// Input that was accepted but should change, such as a deprecated spelling.
     std::vector<std::string> warnings;
+    /// Variables a preset sets that no parameter has, as the preset gave them.
+    value_map_t unmapped;
     /// The profiled command. Only the tokens after a standalone "--".
     std::vector<std::string> command;
     /// With unknown_option::forward, every unknown option before "--" with the plain

@@ -136,11 +136,59 @@ require_known_ids(const schema& config_schema, std::string_view owner,
 }
 
 void
+check_flag_choices(const schema_param& param, const std::string& target_id,
+                   const std::vector<std::string>& choices,
+                   std::vector<violation>&         errors)
+{
+    for(const auto& choice : choices)
+    {
+        if(std::ranges::find(param.choices, choice) == param.choices.end())
+        {
+            report_catalog(errors,
+                           fmt::format("parameter '{}' flags '{}' with '{}', which is "
+                                       "not one of its choices",
+                                       param.id, target_id, choice),
+                           { param.id, target_id });
+        }
+    }
+}
+
+void
+check_choice_flags(const schema& config_schema, const schema_param& param,
+                   std::vector<violation>& errors)
+{
+    if(!param.choice_flags.empty() && param.type != param_type::enumeration_list)
+    {
+        report_catalog(errors,
+                       fmt::format("parameter '{}' has choice flags but is not an "
+                                   "enumeration_list",
+                                   param.id),
+                       { param.id });
+    }
+    for(const auto& [target_id, choices] : param.choice_flags)
+    {
+        require_known(config_schema, param.id, target_id, errors);
+        const auto* target = config_schema.find_param(target_id);
+        if(target != nullptr && target->type != param_type::boolean)
+        {
+            report_catalog(
+                errors,
+                fmt::format("parameter '{}' flags '{}', which is not a boolean", param.id,
+                            target_id),
+                { param.id, target_id });
+        }
+        check_flag_choices(param, target_id, choices, errors);
+    }
+}
+
+void
 check_references(const schema& config_schema, const schema_param& param,
                  std::vector<violation>& errors)
 {
     require_known_ids(config_schema, param.id, param.conflicts, errors);
     require_known_ids(config_schema, param.id, param.required, errors);
+    require_known_ids(config_schema, param.id, param.forwards, errors);
+    check_choice_flags(config_schema, param, errors);
     for(const auto& [target_id, text] : param.assigns)
     {
         require_known(config_schema, param.id, target_id, errors);

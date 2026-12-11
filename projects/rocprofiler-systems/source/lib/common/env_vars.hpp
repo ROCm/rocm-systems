@@ -310,6 +310,10 @@ inline constexpr const char* SETTINGS_DESC          = "ROCPROFSYS_SETTINGS_DESC"
 inline constexpr const char* SETTINGS_DESC_MARKDOWN = "ROCPROFSYS_SETTINGS_DESC_MARKDOWN";
 inline constexpr const char* CRAYPAT                = "ROCPROFSYS_CRAYPAT";
 
+// --- Tool runner (internal) ---
+inline constexpr const char* k_tool_fork     = "ROCPROFSYS_TOOL_FORK";
+inline constexpr const char* k_tool_launcher = "ROCPROFSYS_TOOL_LAUNCHER";
+
 // --- Advanced ---
 inline constexpr const char* CPU_AFFINITY          = "ROCPROFSYS_CPU_AFFINITY";
 inline constexpr const char* COLLAPSE_THREADS      = "ROCPROFSYS_COLLAPSE_THREADS";

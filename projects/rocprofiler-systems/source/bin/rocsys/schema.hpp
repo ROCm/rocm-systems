@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include "rocsys/options.hpp"
+#include "rocsys/verb/parse.hpp"
+
 #include "parser/backend.hpp"
 #include "parser/schema.hpp"
 
@@ -35,4 +38,9 @@ make_trace_backend(std::vector<std::string> supported_domains);
 /// add no domain the names leave out.
 [[nodiscard]] parser::value_map_t
 traces_environment(const std::vector<std::string>& names);
+
+/// The rocsys layer: make_schema() over @p domains.defaults, with the --traces backend
+/// over @p domains.supported.
+[[nodiscard]] verb::catalog
+make_catalog(const rocm_domains& domains);
 }  // namespace rocprofsys::rocsys
