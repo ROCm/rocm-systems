@@ -588,6 +588,12 @@ case holds the record for the plugin's drain instead of completing it, and is re
 communicator allowed 256 channels or more by any message size whose channel layout lands on exactly
 255, so a plugin with a fixed record pool should account for the held records.
 
+The point-to-point count has its own ceiling, and the saturation does not lift it. With
+`ncclProfileKernelCh` enabled the count is taken from the operation's channel mask, a single 64-bit
+word, so it is exact and never exceeds 64. With those events disabled it is taken from the task's
+own channel count, which is itself an 8-bit field, so a point-to-point task on 256 channels or more
+arrives at the descriptor already wrapped and reports 0 whatever the descriptor field can hold.
+
 **The guarantee stops at 256 channels.** `kernelCh.channelId` is `uint8_t` as well, so in a
 512-channel build the ids of channels 256 and above alias onto 0-255. Neither the count nor the id
 then distinguishes those channels, so a plugin keyed on the count expects at most its own maximum,
