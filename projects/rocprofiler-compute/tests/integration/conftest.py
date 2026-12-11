@@ -9,7 +9,6 @@ isolation this layout exists to provide.
 """
 
 import argparse
-import functools
 import shutil
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -41,8 +40,8 @@ if not rocprof_compute_script_path.exists():
     raise FileNotFoundError("Cannot find rocprof-compute script")
 rocprof_compute_script_path = str(rocprof_compute_script_path)
 
-# Profile option dests that choose what is profiled; list_* options don't profile.
-# --pc-sampling alone profiles PC sampling only.
+# Dests of the profile options that choose what to profile. --pc-sampling is one,
+# since -b would make a PC sampling run also collect counters.
 BLOCK_SELECTION_DESTS = {"filter_blocks", "set_selected", "bench_only", "pc_sampling"}
 
 
@@ -53,10 +52,9 @@ def experimental_gpu_options(gpu_arch: str) -> List[str]:
     return []
 
 
-@functools.lru_cache(maxsize=None)
 def block_selection_options() -> FrozenSet[str]:
-    """Return the profile option strings that choose what is profiled or list
-    instead of profiling."""
+    """Return the option strings of the profile options that choose what to
+    profile, and of the list options, which print instead of profiling."""
     argv = ["--experimental", "profile"]
     parser = build_parser(
         rocprof_compute_home,
@@ -77,7 +75,6 @@ def block_selection_options() -> FrozenSet[str]:
     )
 
 
-@functools.lru_cache(maxsize=None)
 def blocks_without_roofline(gpu_arch: str) -> List[str]:
     """Return the -b values of the blocks a default profile run collects, without
     roofline."""
@@ -132,9 +129,8 @@ def binary_handler_profile_rocprof_compute(request, gpu_arch):
         workload_dir: Directory to store profiling output.
         options: Additional command-line options.
         check_success: If True, assert that the command succeeds.
-        roof: If False and options select no blocks, add -b with every
-            default block except roofline. Options that select block 4
-            still collect roofline.
+        roof: If False, add -b with every default block except roofline,
+            unless options already choose what to profile.
         app_name: Key in config dict for the application command.
         attach_detach_para: Parameters for attach/detach mode.
         skip_app_name: If True, skip adding --name option.
