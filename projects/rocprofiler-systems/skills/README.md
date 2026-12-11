@@ -65,9 +65,9 @@ neither the CMake install nor the install script copies them.
 
 ## Tests
 
-The skills are tested with [skillscope](https://github.com/amd/skillscope), the same
+The skills are tested with [skillgauge](https://github.com/amd/skillgauge), the same
 harness the `amd/skills` repository runs on every pull request. See its
-[README](https://github.com/amd/skillscope#readme) for the full reference. Skillscope
+[README](https://github.com/amd/skillgauge#readme) for the full reference. Skillgauge
 reads one dataset per skill, `<skill>/evals/evals.json`, and runs three kinds of test:
 
 - **Structural**: the skill is well formed (expected files, hierarchy, references).
@@ -81,7 +81,7 @@ It needs Python 3.10 or newer and, for routing and behavioral tests, an authenti
 `claude` CLI. Run it from this `skills/` folder:
 
 ```bash
-uv tool install --system-certs git+https://github.com/amd/skillscope
+uv tool install --system-certs git+https://github.com/amd/skillgauge@v0.1.3
 
 skillscope structural                        # no agent, no tokens
 skillscope structural --external             # the same, plus checking external URLs
@@ -90,8 +90,9 @@ skillscope routing --routing-room instrumenting-binaries
 skillscope routing --routing-room choosing-a-profiling-preset
 ```
 
-CI uses a pinned release, so install that one to reproduce a CI result: append
-`@v0.1.3` to the URL above, or whatever tag the `amd/skills` workflow names.
+The install above pins `v0.1.3`, the release CI uses here, so it reproduces a CI
+result. To match the `amd/skills` catalogue instead, pin whatever tag its
+workflow names.
 
 | Command | Does |
 | --- | --- |
@@ -101,10 +102,10 @@ CI uses a pinned release, so install that one to reproduce a CI result: append
 
 `--help` on any command is the reference. Reports go to stdout as markdown and to JSON
 under `.skillscope/runs/` in the repository, which is worth adding to `.gitignore`.
-How to write a dataset is in skillscope's
-[docs/authoring-evals.md](https://github.com/amd/skillscope/blob/main/docs/authoring-evals.md)
+How to write a dataset is in skillgauge's
+[docs/authoring-evals.md](https://github.com/amd/skillgauge/blob/main/docs/authoring-evals.md)
 and every flag is in its
-[docs/usage.md](https://github.com/amd/skillscope/blob/main/docs/usage.md).
+[docs/usage.md](https://github.com/amd/skillgauge/blob/main/docs/usage.md).
 
 ### Writing cases that pass
 

@@ -6,7 +6,7 @@
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/config/effective_config.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
@@ -212,8 +212,9 @@ TEST(CpuDispatchBudgetTest, JsonDistinguishesOmittedZeroAndExplicitSchemaDefault
     bool present;
     uint32_t value;
   };
-  for (const auto &c : {Case{"{}", false, 1}, Case{R"({"cpu_dispatch_threads":0})", true, 0},
-                        Case{R"({"cpu_dispatch_threads":1})", true, 1}}) {
+  for (const auto &c : {Case{R"({"config_version":1})", false, 1},
+                        Case{R"({"config_version":1,"cpu_dispatch_threads":0})", true, 0},
+                        Case{R"({"config_version":1,"cpu_dispatch_threads":1})", true, 1}}) {
     SCOPED_TRACE(c.json);
     util::StringDiagnostic diagnostic;
     auto result = config::with_parsed_simulation_config_json(
@@ -430,7 +431,10 @@ TEST(ExecutionThreadBudgetTest, MetadataMatchesBuiltTopology) {
 }
 
 TEST(ExecutionThreadBudgetTest, CountsOnlySocsThatTheLoaderConstructs) {
+  // Legacy replication without vm.gpu.device is invalid; this case keeps the
+  // legacy count at one and verifies the thread budget follows the built SoC.
   const std::string json = R"({
+  "config_version": 1,
   "cpu_thread_budget": 4,
   "thread_allocations": [
     {
@@ -445,7 +449,7 @@ TEST(ExecutionThreadBudgetTest, CountsOnlySocsThatTheLoaderConstructs) {
   "vm": {
     "arch": "cdna3",
     "gpu": {
-      "num_gpus": 4
+      "num_gpus": 1
     }
   },
   "topology": {
@@ -629,12 +633,15 @@ TEST(ExecutionThreadBudgetTest, DesktopTablesStopAtTheMeasuredCeiling) {
         settings_diagnostic.emitter());
     ASSERT_TRUE(settings_result.succeeded()) << settings_diagnostic.message();
     auto settings = std::move(settings_result).value();
-    for (uint32_t budget : {24u, 32u, 64u}) {
+    const bool rdna4 = std::string_view(name) == "gfx1201_r9700.json";
+    for (uint32_t budget : {24u, 31u, 32u, 64u}) {
       settings.request.budget = budget;
       config::ExecutionThreadAllocation plan;
       ASSERT_TRUE(resolve_valid_execution_threads(plan, settings, 128));
       EXPECT_EQ(plan.engines, 1u);
-      EXPECT_EQ(plan.dispatch, (std::vector<uint32_t>{24}));
+      const uint32_t width = rdna4 && budget >= 32 ? 32 : 24;
+      EXPECT_EQ(plan.dispatch, (std::vector<uint32_t>{width}));
+      EXPECT_EQ(plan.helpers, 0u);
     }
   }
 }

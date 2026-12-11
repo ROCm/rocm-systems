@@ -3,6 +3,7 @@
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
+#include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_transfer_batch.h"
 #include "rocjitsu/vm/amdgpu/vm_local_grants.h"
@@ -112,7 +113,7 @@ public:
       : translator(std::move(translator)), physical_memory(std::move(physical_memory)),
         fixed_execute_admission(this->translator && this->translator->execute_admission_is_fixed()),
         local_grants(this->translator ? this->translator->local_grants() : nullptr),
-        fault_reporter(std::move(fault_reporter)), cache_identity(allocate_vm_access_state_id()),
+        cache_identity(allocate_vm_access_state_id()), fault_reporter(std::move(fault_reporter)),
         cache_write_sequence(cache_write_sequence ? std::move(cache_write_sequence)
                                                   : std::make_shared<CacheWriteSequence>()),
         root_lineage(root_lineage ? std::move(root_lineage)
@@ -123,7 +124,11 @@ public:
   const std::shared_ptr<AddressSpaceTranslator> translator;
   const std::shared_ptr<PhysicalMemoryAccess> physical_memory;
   const bool fixed_execute_admission;
+  // Keep the retirement flag alongside the identity and grants checked on
+  // policy hits. Writers hold mutex, but readers of copied policy take no lease.
+  std::atomic<bool> valid{true};
   const VmLocalGrants *const local_grants;
+  const uint64_t cache_identity;
 
   std::optional<uint64_t> local_generation(uint64_t address, size_t size) const {
     if (!local_grants) {
@@ -136,7 +141,6 @@ public:
   // Generations share the callable too: pinning must not copy its target while
   // a fault callback is running under another generation's shared lease.
   const std::shared_ptr<const FaultReporter> fault_reporter;
-  const uint64_t cache_identity;
   const std::shared_ptr<CacheWriteSequence> cache_write_sequence;
   // Invalidation retains this identity; an explicit backing/root replacement
   // rotates it even if the caller reuses the same translator objects.
@@ -144,8 +148,6 @@ public:
   const std::shared_ptr<VmTransferEffectGate> effect_gate =
       std::make_shared<VmTransferEffectGate>();
   mutable util::DistributedSharedMutex mutex;
-  // Written under mutex; atomic so copied policy hits can check retirement without a lease.
-  std::atomic<bool> valid{true};
 };
 
 class GpuVmBindingState {
@@ -409,16 +411,30 @@ public:
     GpuVmAccess access;
     // Whether this snapshot was captured through the VM's VMID routing.
     bool routed = false;
+
+    bool matches_vmid(const GpuVm *owner, uint32_t vmid) const {
+      return vm == owner && vm_instance == owner->instance_id_ && routed &&
+             access.info().vmid == vmid && access.is_current();
+    }
   };
 
   // Stable storage for snapshots borrowed within the outer execution batch.
   std::deque<Snapshot> snapshots;
+
+  // Consecutive requests usually share a VMID. This hint borrows a stable
+  // deque entry until the current batch ends or the host-call scope changes.
+  inline static thread_local const Snapshot *last_routed = nullptr;
 };
 
 GpuVmAccessBatchGuard::ScopedCache::ScopedCache()
-    : previous_(std::exchange(scoped_cache_, &cache_)) {}
+    : previous_(std::exchange(scoped_cache_, &cache_)) {
+  Cache::last_routed = nullptr;
+}
 
-GpuVmAccessBatchGuard::ScopedCache::~ScopedCache() { scoped_cache_ = previous_; }
+GpuVmAccessBatchGuard::ScopedCache::~ScopedCache() {
+  Cache::last_routed = nullptr;
+  scoped_cache_ = previous_;
+}
 
 GpuVmAccessBatchGuard::Cache &GpuVmAccessBatchGuard::thread_cache() {
   if (scoped_cache_) {
@@ -446,6 +462,7 @@ GpuVmAccessBatchGuard::~GpuVmAccessBatchGuard() {
   if (--vm_access_batch_depth != 0) {
     return;
   }
+  Cache::last_routed = nullptr;
   thread_cache().snapshots.clear();
 }
 
@@ -469,11 +486,20 @@ const GpuVmAccess *GpuVmAccessBatchGuard::find_snapshot_vmid(const GpuVm *vm, ui
     return nullptr;
   }
   auto &snapshots = thread_cache().snapshots;
-  const auto entry = std::ranges::find_if(snapshots, [&](const auto &candidate) {
-    return candidate.vm == vm && candidate.vm_instance == vm->instance_id_ && candidate.routed &&
-           candidate.access.info().vmid == vmid && candidate.access.is_current();
-  });
-  return entry != snapshots.end() ? &entry->access : nullptr;
+  const auto entry = std::ranges::find_if(
+      snapshots, [&](const auto &candidate) { return candidate.matches_vmid(vm, vmid); });
+  if (entry != snapshots.end()) {
+    Cache::last_routed = &*entry;
+  } else {
+    const auto access = vm->snapshot_vmid(vmid);
+    if (!access) {
+      return nullptr;
+    }
+    retain_snapshot(vm, access->cache_namespace().address_space, *access, true);
+    // A concurrent revocation makes this access retryable, not an absent binding.
+    Cache::last_routed = &snapshots.back();
+  }
+  return &Cache::last_routed->access;
 }
 
 void GpuVmAccessBatchGuard::retain_snapshot(const GpuVm *vm, AddressSpaceHandle handle,
@@ -636,13 +662,26 @@ VmTranslationResult IdentityAddressSpaceTranslator::translate(uint64_t address, 
                           .permissions = {.readable = true, .writable = true, .executable = true}}};
 }
 
+GpuVmAccess GpuVmAccess::share_for_worker() const {
+  // Keep the original owner alive for the VM's weak list of pinned states.
+  // The alias points directly to the same state, including its revocation
+  // gate and cache identity. Align owners to separate reference-count traffic.
+  struct alignas(64) Owner {
+    std::shared_ptr<GpuVmAccessState> state;
+  };
+  auto owner = std::make_shared<Owner>(access_state_);
+  return GpuVmAccess(address_space_, info_, {std::move(owner), access_state_.get()});
+}
+
 bool GpuVmAccess::is_current() const {
   return access_state_ != nullptr && access_state_->valid.load(std::memory_order_acquire);
 }
 
-uint64_t GpuVmAccess::cache_identity() const {
-  return access_state_ != nullptr ? access_state_->cache_identity : 0;
-}
+GpuVmAccess::GpuVmAccess(AddressSpaceHandle address_space, AddressSpaceInfo info,
+                         std::shared_ptr<GpuVmAccessState> access_state)
+    : address_space_(address_space), info_(info),
+      cache_identity_(access_state ? access_state->cache_identity : 0),
+      access_state_(std::move(access_state)) {}
 
 bool GpuVmAccess::execute_admission_is_fixed() const {
   return access_state_ != nullptr && access_state_->fixed_execute_admission;
@@ -907,6 +946,26 @@ bool GpuVmAccess::try_read_uncached_ram(uint64_t address, std::span<std::byte> b
                                                           bytes);
 }
 
+VmAccessOutcome
+GpuVmAccess::try_read_local_uc_words(const VmLocalGrantView &grant, uint64_t address,
+                                     std::span<uint32_t> dst, Mtype instruction_mtype,
+                                     const std::function<void(uint64_t)> &count_word) const {
+  if (!access_state_ || grant.identity() != cache_identity() ||
+      !grant.covers(address, dst.size_bytes())) {
+    return VmAccessOutcome::Complete;
+  }
+  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+  if (pt_admitted.outcome != VmAccessOutcome::Complete) {
+    return VmAccessOutcome::Complete;
+  }
+  std::shared_lock state_lock(access_state_->mutex);
+  if (!access_state_->valid || !access_state_->translator || !access_state_->physical_memory) {
+    return VmAccessOutcome::Complete;
+  }
+  return access_state_->translator->try_read_local_uc_words(
+      *access_state_->physical_memory, grant, address, dst, instruction_mtype, count_word);
+}
+
 bool GpuVmAccess::revoked() const {
   return access_state_ != nullptr && !access_state_->valid.load(std::memory_order_acquire);
 }
@@ -999,42 +1058,66 @@ std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address) const {
   return access_state_->translator->query_mtype(address);
 }
 
-std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address, VmMtypeCache &cache) const {
-  if (access_state_ == nullptr) {
-    return std::nullopt;
-  }
-  // A hit uses copied policy only. Retirement invalidates the snapshot's state
-  // before releasing any frontend storage; misses remain under its lease.
-  const bool same_generation =
-      cache.snapshots_ && cache.cache_identity_ == access_state_->cache_identity;
-  const std::size_t index = VmMtypeCache::snapshot_index(address);
-  if (same_generation && access_state_->valid.load(std::memory_order_acquire)) {
-    const auto &snapshot = (*cache.snapshots_)[index];
-    if (snapshot.unchanged(address)) {
-      return snapshot.mtype;
-    }
-  }
-  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+namespace {
+
+// Keep the leases and snapshot construction off the stack of policy hits.
+template <typename Snapshots>
+RJ_NOINLINE std::optional<Mtype>
+refill_mtype(const GpuVmAccess &access, uint64_t address, GpuVmAccessState &state,
+             std::size_t index, uint64_t &cache_identity, std::unique_ptr<Snapshots> &snapshots) {
+  MemoryIngressAdmission pt_admitted = access.admit_pt_rewalk();
   if (pt_admitted.outcome != VmAccessOutcome::Complete) {
     return std::nullopt;
   }
-  std::shared_lock state_lock(access_state_->mutex);
-  if (!access_state_->valid || access_state_->translator == nullptr) {
+  std::shared_lock state_lock(state.mutex);
+  if (!state.valid || state.translator == nullptr) {
     return std::nullopt;
   }
-  if (!same_generation) {
-    // Complete first-use allocation before publishing the generation. Reuse the
-    // existing table on generation changes, dropping every old mutation token.
-    if (!cache.snapshots_) {
-      cache.snapshots_ = std::make_unique<VmMtypeCache::Snapshots>();
-    } else {
-      *cache.snapshots_ = {};
+  if (!snapshots) {
+    snapshots = std::make_unique<Snapshots>();
+  } else if (cache_identity != state.cache_identity) {
+    // Release the old tokens without materializing another table on the stack.
+    for (auto &snapshot : *snapshots) {
+      snapshot = {};
     }
-    cache.cache_identity_ = access_state_->cache_identity;
   }
-  auto &snapshot = (*cache.snapshots_)[index];
-  snapshot = access_state_->translator->snapshot_mtype(address);
+  cache_identity = state.cache_identity;
+  auto &snapshot = (*snapshots)[index];
+  state.translator->snapshot_mtype(address, snapshot);
   return snapshot.mtype;
+}
+
+} // namespace
+
+const VmMtypeSnapshot *GpuVmAccess::cached_snapshot(uint64_t address,
+                                                    const VmMtypeCache &cache) const {
+  // A hit uses copied policy only. Retirement invalidates the snapshot's state
+  // before releasing any frontend storage; misses remain under its lease.
+  if (access_state_ && cache.snapshots_ && cache.cache_identity_ == access_state_->cache_identity &&
+      access_state_->valid.load(std::memory_order_acquire)) {
+    const auto &snapshot = (*cache.snapshots_)[VmMtypeCache::snapshot_index(address)];
+    if (snapshot.unchanged(address)) {
+      return &snapshot;
+    }
+  }
+  return nullptr;
+}
+
+std::optional<Mtype> GpuVmAccess::cached_mtype(uint64_t address, const VmMtypeCache &cache) const {
+  const auto *snapshot = cached_snapshot(address, cache);
+  return snapshot ? snapshot->mtype : std::nullopt;
+}
+
+std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address, VmMtypeCache &cache) const {
+  if (!access_state_) {
+    return std::nullopt;
+  }
+  if (const auto *snapshot = cached_snapshot(address, cache)) {
+    return snapshot->mtype;
+  }
+  const std::size_t index = VmMtypeCache::snapshot_index(address);
+  return refill_mtype(*this, address, *access_state_, index, cache.cache_identity_,
+                      cache.snapshots_);
 }
 
 bool GpuVmAccess::cached_private_uc_hint(uint64_t address, const VmMtypeCache &cache) const {
@@ -1059,6 +1142,22 @@ std::optional<Mtype> GpuVmAccess::cached_private_ram_mtype(uint64_t address,
     return snapshot.mtype;
   }
   return std::nullopt;
+}
+
+bool GpuVmAccess::has_cached_read_coverage(uint64_t address, size_t size, const VmMtypeCache &cache,
+                                           const VmLocalGrantView &grant) const {
+  if (!access_state_ || !cache.snapshots_ || cache.cache_identity_ != cache_identity_ ||
+      grant.identity() != cache_identity_) {
+    return false;
+  }
+  const auto &policy = (*cache.snapshots_)[VmMtypeCache::snapshot_index(address)];
+  // Read mapping and grant publications are independent. Check the live
+  // grant and its issuing state after checking the captured page.
+  return policy.read_mapping_generation && policy.unchanged(address) &&
+         size <= policy.size - (address - policy.begin) &&
+         policy.read_mapping_generation == access_state_->translator->read_mapping_generation(
+                                               access_state_->physical_memory.get()) &&
+         grant.covers(address, size);
 }
 
 VmAccessOutcome GpuVmAccess::query_access(uint64_t address, std::size_t size,
@@ -2525,6 +2624,16 @@ GpuVm::try_acquire_current_namespace(AddressSpaceHandle handle,
   return CurrentNamespaceLease(std::move(lock));
 }
 
+GpuVm::CurrentNamespaceLease
+GpuVm::try_acquire_current_namespace(const GpuVmAccess &access) const noexcept {
+  const auto expected = access.cache_namespace();
+  auto lease = try_acquire_current_namespace(expected.address_space, expected);
+  if (!lease || find_locked(expected.address_space)->access_state != access.access_state_) {
+    return {};
+  }
+  return lease;
+}
+
 std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle) {
   std::lock_guard lock(mutex_);
   Binding *binding = find_locked(handle);
@@ -2584,16 +2693,11 @@ const GpuVmAccess *GpuVm::borrow_snapshot(AddressSpaceHandle handle) const {
 
 const GpuVmAccess *GpuVm::borrow_snapshot_vmid(uint32_t vmid) const {
   assert(GpuVmAccessBatchGuard::active());
-  if (const GpuVmAccess *cached = GpuVmAccessBatchGuard::find_snapshot_vmid(this, vmid)) {
-    return cached;
+  if (const auto *last = GpuVmAccessBatchGuard::Cache::last_routed;
+      last && last->matches_vmid(this, vmid)) {
+    return &last->access;
   }
-  if (const std::optional<GpuVmAccess> access = snapshot_vmid(vmid)) {
-    GpuVmAccessBatchGuard::retain_snapshot(this, access->cache_namespace().address_space, *access,
-                                           true);
-    // A concurrent revocation makes this access retryable, not an absent binding.
-    return &GpuVmAccessBatchGuard::thread_cache().snapshots.back().access;
-  }
-  return nullptr;
+  return GpuVmAccessBatchGuard::find_snapshot_vmid(this, vmid);
 }
 
 VmTranslationResult GpuVm::translate(AddressSpaceHandle handle, uint64_t address, std::size_t size,

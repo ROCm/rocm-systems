@@ -8,14 +8,16 @@
 #include "execution_plugin_test_util.h"
 #include "halt_snapshot_plugin.h"
 #include "instruction_failure_test_util.h"
+#include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/isa/arch/amdgpu/async_mma_policy.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/lds_direct.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/async_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/async_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/instruction_mix/plugin.h"
 #include "rocjitsu/vm/plugins/logging/plugin.h"
@@ -1944,6 +1946,55 @@ TEST(ExecutionPluginTest, KernelLoggingSupportsActualAsyncMma) {
   EXPECT_NE(sink.str().find("mfma detected"), std::string::npos);
 }
 
+TEST(ExecutionPluginTest, RemovingPluginPreservesSinksSlotsAndRemainingHookPolicy) {
+  class RemovedPlugin final : public DestructorWritingPlugin {
+  public:
+    explicit RemovedPlugin(std::vector<std::string> &events) : DestructorWritingPlugin(events) {}
+    bool requires_serial_hot_hooks() const override { return true; }
+    bool observes_memory_routing() const override { return true; }
+    bool observes_tensor_dma_memory_access() const override { return true; }
+    bool observes_tensor_dma_issue() const override { return true; }
+    bool observes_lds_direct_reads() const override { return true; }
+  };
+
+  std::vector<std::string> events;
+  PluginSinkConfig config;
+  config.emplace<DestructionTrackingSink>(events);
+  ExecutionPluginGroup group(std::move(config));
+  auto removed = std::make_unique<RemovedPlugin>(events);
+  RemovedPlugin *removed_ptr = removed.get();
+  ASSERT_TRUE(group.add(std::move(removed)));
+  auto retained = std::make_unique<ParallelSafePlugin>();
+  ParallelSafePlugin *retained_ptr = retained.get();
+  ASSERT_TRUE(group.add(std::move(retained)));
+  EXPECT_EQ(retained_ptr->slot_index(), 1u);
+  EXPECT_TRUE(group.requires_serial_hot_hooks());
+  removed_ptr->onShutdown();
+  ASSERT_TRUE(group.remove(removed_ptr));
+  EXPECT_EQ(events, (std::vector<std::string>{"write:destroyed\n", "plugin"}));
+  EXPECT_EQ(retained_ptr->slot_index(), 0u);
+  EXPECT_EQ(group.num_plugins(), 1u);
+  EXPECT_FALSE(group.requires_serial_hot_hooks());
+  EXPECT_FALSE(group.observes_memory_routing());
+  EXPECT_FALSE(group.observes_tensor_dma_memory_access());
+  EXPECT_FALSE(group.observes_tensor_dma_issue());
+  EXPECT_TRUE(group.observes_before_execute_instruction());
+  EXPECT_FALSE(group.supports_async_instructions());
+  retained_ptr->onShutdown();
+  ASSERT_TRUE(group.remove(retained_ptr));
+  EXPECT_TRUE(group.empty());
+  EXPECT_TRUE(group.supports_async_instructions());
+  EXPECT_FALSE(group.observes_before_execute_instruction());
+  EXPECT_FALSE(group.observes_after_execute_instruction());
+  EXPECT_FALSE(group.observes_async_instruction_issued());
+  EXPECT_FALSE(group.observes_memory_instruction_routing());
+  EXPECT_FALSE(group.observes_vgpr_reads());
+  EXPECT_FALSE(group.observes_vgpr_writes());
+  EXPECT_FALSE(group.observes_sgpr_reads());
+  EXPECT_FALSE(group.observes_scalar_register_writes());
+  EXPECT_FALSE(group.remove(nullptr));
+}
+
 TEST(ExecutionPluginTest, HotHookPolicyComesFromContainedPlugins) {
   ExecutionPluginGroup group(PluginSinkConfig{});
   EXPECT_FALSE(group.requires_serial_hot_hooks());
@@ -2113,6 +2164,14 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
   private:
     bool after_routing_;
   };
+  class CountingListener final : public amdgpu::ComputeUnitCore::RoutedMemoryListener {
+  public:
+    void memory_routed(const amdgpu::MemoryAccessObservation &, const Instruction &,
+                       const Wavefront &) override {
+      ++calls;
+    }
+    unsigned calls = 0;
+  };
 
   for (bool after_routing : {false, true}) {
     SCOPED_TRACE(after_routing);
@@ -2124,6 +2183,9 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
     auto *cu = fixture.cu();
+    // The listener hears only of accesses a pipeline takes; a failed plugin hook stops this one.
+    CountingListener listener;
+    cu->set_routed_memory_listener(&listener);
     auto *wave = cu->dispatch_wf(0, 0, 104, 256);
     ASSERT_NE(wave, nullptr);
     const uint32_t value = 0x12345678u;
@@ -2144,6 +2206,7 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
               amdgpu::VmAccessOutcome::Malformed);
     EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
     EXPECT_EQ(observed->routed_callbacks, after_routing ? 1u : 0u);
+    EXPECT_EQ(listener.calls, 0u);
     EXPECT_EQ(cu->read_vgpr_storage(destination, 0), 0xfeedu);
     EXPECT_TRUE(wave->wait_satisfied());
   }
@@ -2898,6 +2961,77 @@ TEST(HookOrderingTest, TerminatorEmitsBeforeButNotAfterInstruction) {
   // Exactly one wave, and it halted.
   EventLog log(p->events);
   EXPECT_EQ(log.count(HookEvent::WAVEFRONT_HALTED), 1u);
+}
+
+/// A target, and whether a kernel that preloads kernargs on it enters past the
+/// kernarg-loading compatibility code at its descriptor entry.
+struct KernargPreloadEntryCase {
+  std::string_view arch;
+  rocjitsu::IsaFamily family = rocjitsu::IsaFamily::Invalid;
+  uint32_t wavefront_size = 64;
+  bool skips_prologue = false;
+};
+
+/// Dispatch a kernel on @p target with and without a preloaded kernarg, and
+/// check the first PC its wave executes.
+void expect_kernarg_preload_entry(const KernargPreloadEntryCase &target) {
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kKernelObject = 0x1000;
+  constexpr uint64_t kKernargAddr = 0x8000;
+  constexpr uint32_t kKernarg = 0x12345678u;
+  const util::FailureOr<uint32_t> endpgm = build_s_endpgm(target.family);
+  ASSERT_TRUE(endpgm.succeeded());
+  for (const uint32_t preload : {0u, 1u}) {
+    SCOPED_TRACE(preload);
+    PluginFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1, target.arch, target.wavefront_size));
+    auto *p = f.attach_ordering_plugin();
+
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    kd.kernarg_size = sizeof(kKernarg);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT, 12);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2 + preload);
+    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
+                       KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+    RJ_AMDHSA_BITS_SET(kd.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH, preload);
+    // Room for the compatibility code, then the first instruction past it.
+    std::array<uint32_t, kKernargPreloadSkipBytes / sizeof(uint32_t) + 1> code;
+    code.fill(endpgm.value());
+    f.mem->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernelObject);
+    f.mem->load_image(reinterpret_cast<const uint8_t *>(code.data()), sizeof(code),
+                      kKernelObject + sizeof(kd));
+    f.mem->load_image(reinterpret_cast<const uint8_t *>(&kKernarg), sizeof(kKernarg), kKernargAddr);
+    test::AqlQueue queue(f.mem, f.cp());
+    queue.dispatch(kKernelObject, target.wavefront_size, target.wavefront_size, kKernargAddr);
+    f.run_until_idle();
+    f.shutdown();
+
+    const auto first =
+        std::ranges::find(p->events, HookEvent::BEFORE_INSTRUCTION, &HookEvent::kind);
+    ASSERT_NE(first, p->events.end());
+    const bool skips = preload != 0 && target.skips_prologue;
+    EXPECT_EQ(first->pc, kKernelObject + sizeof(kd) + (skips ? kKernargPreloadSkipBytes : 0));
+  }
+}
+
+// CDNA3 and CDNA4 preload kernargs through a firmware compatibility window:
+// firmware that writes the preload SGPRs enters past the code's s_load
+// compatibility prologue.
+TEST(KernargPreloadEntryTest, Cdna3EntersPastCompatibilityPrologue) {
+  expect_kernarg_preload_entry(
+      {.arch = "cdna3", .family = IsaFamily::Cdna3, .wavefront_size = 64, .skips_prologue = true});
+}
+
+TEST(KernargPreloadEntryTest, Cdna4EntersPastCompatibilityPrologue) {
+  expect_kernarg_preload_entry(
+      {.arch = "cdna4", .family = IsaFamily::Cdna4, .wavefront_size = 64, .skips_prologue = true});
+}
+
+// gfx1250 preloads kernargs in hardware and has one entry, the descriptor's.
+TEST(KernargPreloadEntryTest, Gfx1250EntersAtDescriptorEntry) {
+  expect_kernarg_preload_entry(
+      {.arch = "cdna5", .family = IsaFamily::Cdna5, .wavefront_size = 32, .skips_prologue = false});
 }
 
 TEST(HookOrderingTest, FiveDispatchLifecycle) {

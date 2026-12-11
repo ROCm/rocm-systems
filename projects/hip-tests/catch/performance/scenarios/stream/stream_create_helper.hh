@@ -13,28 +13,8 @@
 
 namespace stream_test {
 
-/** Which backend this process is running on.
- *
- *      GPU_ENABLE_PAL | Windows | Linux
- *      unset or ""    | PAL     | ROCr
- *      "0"            | ROCr    | ROCr
- *      "1"            | PAL     | PAL
- *      "2"            | auto    | auto
- *
- *  "2" hands the choice to the runtime, so it is reported as Unknown and the caller stays
- *  permissive rather than guessing.
- */
-enum class Backend { kRocr, kPal, kUnknown };
-
-inline Backend ActiveBackend() {
-  const std::string env = TestContext::getEnvVar("GPU_ENABLE_PAL");
-  if (env.empty()) {
-    return TestContext::get().isWindows() ? Backend::kPal : Backend::kRocr;
-  }
-  if (env == "0") return Backend::kRocr;
-  if (env == "1") return Backend::kPal;
-  return Backend::kUnknown;
-}
+using HipTest::ActiveBackend;
+using HipTest::Backend;
 
 
 enum class CreateResult {

@@ -16,7 +16,6 @@
 #include <type_traits>
 
 namespace rocjitsu::arith::test {
-
 // One captured lane. mode is the hardware MODE register: rounding in bits 3:0, denormals in bits
 // 7:4, DX10_CLAMP in bit 8, IEEE in bit 9 and FP16_OVFL in bit 23. Sources and result are raw
 // register values; a 16-bit result includes the destination's untouched half, which the capture
@@ -77,7 +76,7 @@ int call_sources(Fn fn, uint64_t flags, Mask exec, uint64_t modifiers, uint32_t 
 template <int Lanes, int Width, bool Gfx12 = false, typename Fn, size_t N>
 void check_captured_gfx11(Fn fn, const CapturedGfx11 (&lanes)[N],
                           std::initializer_list<uint64_t> semantics = {
-                              RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+                              RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
   for (const CapturedGfx11 &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
@@ -108,21 +107,15 @@ void check_captured_gfx11(Fn fn, const CapturedGfx11 (&lanes)[N],
   }
 }
 
-// Entry points whose Compatibility resolves to strict exact must reproduce captured lanes in
-// both; a faster loose path cannot then change default-mode results.
+// A faster loose path cannot then change default-mode results.
 template <int Lanes, int Width, typename Fn, size_t N>
 void check_captured_gfx11_exact(Fn fn, const CapturedGfx11 (&lanes)[N]) {
-  check_captured_gfx11<Lanes, Width>(
-      fn, lanes,
-      {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS});
+  check_captured_gfx11<Lanes, Width>(fn, lanes, {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT});
 }
 
 // The gfx1201 form of check_captured_gfx11_exact.
 template <int Lanes, int Width, typename Fn, size_t N>
 void check_captured_gfx12_exact(Fn fn, const CapturedGfx11 (&lanes)[N]) {
-  check_captured_gfx11<Lanes, Width, true>(
-      fn, lanes,
-      {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS});
+  check_captured_gfx11<Lanes, Width, true>(fn, lanes, {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT});
 }
-
 } // namespace rocjitsu::arith::test
