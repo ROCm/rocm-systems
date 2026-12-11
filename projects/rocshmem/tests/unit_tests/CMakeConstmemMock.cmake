@@ -13,12 +13,11 @@ endif()
 
 set(ALL_MOCK_HSACOS "")
 foreach(GPU_ARCH ${BITCODE_GPU_ARCHS})
-  rocshmem_bitcode_full_arch(${GPU_ARCH} _FULL_ARCH)
   set(HSACO_FILE ${CMAKE_CURRENT_BINARY_DIR}/constmem_mock_kernel_${GPU_ARCH}.hsaco)
   add_custom_command(
     OUTPUT ${HSACO_FILE}
     COMMAND ${LLVM_CLANG} -x hip --cuda-device-only --no-gpu-bundle-output
-            -std=c++17 -O1 -fvisibility=default --offload-arch=${_FULL_ARCH}
+            -std=c++17 -O1 -fvisibility=default --offload-arch=${GPU_ARCH}
             ${BITCODE_INCLUDE_FLAGS}
             ${CMAKE_CURRENT_SOURCE_DIR}/constmem_mock_kernel.hip
             -o ${HSACO_FILE}
