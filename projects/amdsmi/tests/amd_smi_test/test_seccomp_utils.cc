@@ -68,6 +68,43 @@ bool RefuseDirectoryReads(int err) {
 
 bool RefuseReads(int err) { return RefuseCalls({__NR_read}, err); }
 
+bool RefuseDirectoryOpens(int err) {
+  // The flags are the low word of openat()'s third argument and of open()'s
+  // second. A jump skips as many instructions as it says; with open(): 1 goes
+  // to 9 for another architecture, 3 to 7 for openat(), 4 to 9 for any other
+  // call, 6 to 8 after loading open()'s flags, and 8 to 10 for O_DIRECTORY.
+  const uint32_t refuse = SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA);
+#ifdef __NR_open
+  sock_filter filter[] = {
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 7, kAuditArch},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 3, 0, __NR_openat},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 4, __NR_open},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 1 * sizeof(uint64_t)},
+      {BPF_JMP | BPF_JA | BPF_K, 0, 0, 1},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 2 * sizeof(uint64_t)},
+      {BPF_JMP | BPF_JSET | BPF_K, 1, 0, O_DIRECTORY},
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
+      {BPF_RET | BPF_K, 0, 0, refuse},
+  };
+#else
+  // Without open(): 1 goes to 6 for another architecture, 3 to 6 for any call
+  // but openat(), and 5 to 7 for O_DIRECTORY.
+  sock_filter filter[] = {
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 4, kAuditArch},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 2, __NR_openat},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 2 * sizeof(uint64_t)},
+      {BPF_JMP | BPF_JSET | BPF_K, 1, 0, O_DIRECTORY},
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
+      {BPF_RET | BPF_K, 0, 0, refuse},
+  };
+#endif
+  return SetSeccompFilter(filter, std::size(filter));
+}
+
 amdsmi_status_t RunWithCallsRefused(const std::function<bool()>& refuse_calls,
                                     const std::function<amdsmi_status_t()>& fn) {
   int fds[2];

@@ -652,8 +652,8 @@ static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated
     return err == ENOENT ? 0 : err;
   }
 
-  // ENOENT would tell callers that KFD is not loaded, where /proc is gone,
-  // unmounted since /proc/devices was read.
+  // ENOENT, where the /proc directory itself is gone since /proc/devices was
+  // read, would tell callers that KFD is not loaded.
   const auto list_errno = [](int err) { return err == ENOENT ? ENOTSUP : DirReadErrno(err); };
   const UniqueDir proc_dir(opendir(ProcPathRoot()));
   if (!proc_dir) {

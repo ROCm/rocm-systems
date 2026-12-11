@@ -81,6 +81,12 @@ bool RefuseDirectoryReads(int err);
 // that fails; other calls are allowed.
 bool RefuseReads(int err);
 
+// Makes an open of a directory (one with O_DIRECTORY, as opendir() makes it)
+// fail with `err` in this process from now on; other opens are allowed. glibc
+// opens through openat(), and through open() before 2.26; openat2() is not
+// filtered. Returns false where a seccomp filter cannot be set.
+bool RefuseDirectoryOpens(int err);
+
 // Runs `fn` in a forked child once `refuse_calls` has set a seccomp filter
 // there, and returns its status: AMDSMI_STATUS_NOT_SUPPORTED where the filter
 // cannot be set, and AMDSMI_STATUS_UNKNOWN_ERROR for a failure that `fn`
