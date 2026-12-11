@@ -126,17 +126,19 @@ static bool rcclSymkReduceScatterYieldsInPartitionMode(struct ncclTuningInput_t*
   return false;  // None of the three can run; leave the choice to the cost model.
 }
 
-// In gfx1250 partition mode AllReduce runs the hierarchical kernel wherever it can, unless the user forced the
-// choice. Only the DPX table opens its window, and below the window's floor the flat kernels keep their range.
-static bool rcclSymkAllReduceYieldsInPartitionMode(struct ncclTuningInput_t* const inputs,
-                                                   enum ncclSymkKernelId kernelId, ncclSymkKernelMask valid_kmask) {
+// On gfx1250 AllReduce runs the hierarchical kernel wherever it can, unless the user forced the choice. The DPX table
+// opens its window for partitions and the SPX table for hosts in SPX; below the window's floor the flat kernels keep
+// their range.
+static bool rcclSymkAllReduceYieldsToHier(struct ncclTuningInput_t* const inputs, enum ncclSymkKernelId kernelId,
+                                          ncclSymkKernelMask valid_kmask) {
   constexpr int hier = ncclSymkKernelId_AllReduce_HierLsaLDST;
   struct ncclComm* comm = inputs->comm;
-  if (inputs->func != ncclFuncAllReduce || !ncclSymkIsGfx1250(comm) || !comm->hasMloPart ||
-      comm->tuningContext.forced[inputs->func] || inputs->winRegType != ncclSymSendRegRecvReg) {
+  if (inputs->func != ncclFuncAllReduce || !ncclSymkHierAvailable(comm) || comm->tuningContext.forced[inputs->func] ||
+      inputs->winRegType != ncclSymSendRegRecvReg) {
     return false;
   }
-  const size_t minBytes = rcclArHierSymMinR2(comm->archThresholds, comm->topo != nullptr && comm->topo->nHosts > 1);
+  const size_t minBytes = rcclArHierSymMinR2(comm->archThresholds, ncclSymkHierByHost(comm),
+                                             comm->topo != nullptr && comm->topo->nHosts > 1);
   if (minBytes == 0 || inputs->nBytes < minBytes) return false;
   return (valid_kmask >> hier & 1) && inputs->tuningMask.test(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + hier) &&
          kernelId != hier;
@@ -237,7 +239,7 @@ ncclResult_t ncclTuningSymkModelSim(struct ncclTuningInput_t* const inputs, stru
   if (rcclSymkAllGatherLLYieldsToST(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkAllGatherYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkReduceScatterYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
-      rcclSymkAllReduceYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask)) {
+      rcclSymkAllReduceYieldsToHier(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask)) {
     tuning->valid = 0;
     tuning->timeUs = -1.0;
     return ncclSuccess;

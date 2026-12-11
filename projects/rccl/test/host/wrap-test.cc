@@ -6727,6 +6727,33 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_HierWindowOnlyWhereHierRuns) {
       });
 }
 
+// In SPX across hosts the by-host window applies, and the partition-mode one does not.
+TEST(WrapMicrotestIsolated, SelectAllReduce_ByHostHierWindow) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_ByHostHierWindow",
+      []() {
+        const int symk = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
+        RegisteredAr ar(8);
+        ar.table_.arHierSymMinR2 = 8 * kMiB;
+        ar.table_.arHierSymMaxR2 = kThreshUnlimited;
+        ar.table_.arHierHostSymMinR2 = 2 * kMiB;
+        ar.table_.arHierHostSymMaxR2 = kThreshUnlimited;
+        ar.comm_->topo->nHosts = 2;
+        auto picksSymk = [&ar](size_t bytes, bool capturing = false) {
+          return ar.Select(bytes, capturing, /*query=*/true).algo == symk;
+        };
+        ScopedHook hier(g_symkHierGroups, [](struct ncclComm*) { return 2; });
+        ScopedHook byHost(g_symkHierByHost, [](struct ncclComm*) { return true; });
+        EXPECT_FALSE(picksSymk(2 * kMiB - 64)) << "below the by-host floor";
+        EXPECT_TRUE(picksSymk(2 * kMiB));
+        EXPECT_TRUE(picksSymk(1024 * kMiB));
+        EXPECT_TRUE(picksSymk(1024 * kMiB, /*capturing=*/true)) << "under capture";
+
+        ar.table_.arHierHostSymMinR2 = 0;
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "no by-host window: the partition-mode one does not apply";
+      });
+}
+
 // The CE cap counts CE's reduce launch on the chunk ncclCeAllReduce picks, smaller than the shard when the staging
 // slot is (a resolved staging size, or before ncclCeInit, RCCL_CE_AR_STAGING_BYTES).
 TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredEagerCeCapFollowsCeChunk) {
@@ -7439,6 +7466,10 @@ TEST(WrapMicrotestIsolated, SelectAllGather_HierWindowOnlyWhereHierRuns) {
 
         ScopedHook hier(g_symkHierGroups, [](struct ncclComm*) { return 8; });
         EXPECT_TRUE(picksSymk(64 * kMiB)) << "hierarchical kernel: the hierarchical window";
+        {
+          ScopedHook byHost(g_symkHierByHost, [](struct ncclComm*) { return true; });
+          EXPECT_FALSE(picksSymk(64 * kMiB)) << "SPX across hosts: no hierarchical AllGather";
+        }
 
         g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", 32 * kMiB);
         EXPECT_FALSE(picksSymk(64 * kMiB)) << "RCCL_SYM_K_MAX_BYTES wins over the hierarchical window";

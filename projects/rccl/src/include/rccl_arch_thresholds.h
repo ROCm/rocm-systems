@@ -106,6 +106,9 @@ struct rcclArchThresholds {
   size_t arHierSymMinR2;
   size_t arHierSymMinR2MultiNode;
   size_t arHierSymMaxR2;
+  // The same where its packages are hosts (ncclSymkHierByHost), so always across hosts. 0 = no window.
+  size_t arHierHostSymMinR2;
+  size_t arHierHostSymMaxR2;
   // AllReduce only, eager R2, in elements per rank: symk runs up to
   // max(symMaxR2[AllReduce], min(nRanks x this x the type size, arSymMaxR2MaxBytes)) on comms of at least
   // arSymMaxR2MinRanks ranks, since the symk / Ring crossover grows with the comm and follows the element count.
@@ -296,8 +299,9 @@ inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
 
 // Smallest AllReduce the hierarchical kernel takes over from the flat symmetric kernels, or 0 where the table
 // has no such window.
-inline size_t rcclArHierSymMinR2(const rcclArchThresholds* t, bool multiHost) {
+inline size_t rcclArHierSymMinR2(const rcclArchThresholds* t, bool byHost, bool multiHost) {
   if (t == nullptr) return 0;
+  if (byHost) return t->arHierHostSymMinR2;
   return multiHost && t->arHierSymMinR2MultiNode != 0 ? t->arHierSymMinR2MultiNode : t->arHierSymMinR2;
 }
 

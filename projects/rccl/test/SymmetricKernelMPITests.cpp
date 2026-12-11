@@ -2125,9 +2125,9 @@ TEST_F(SymmetricKernelCorruptionTest, ReduceScatterHierLsaLDST_PositionDependent
     runAll(hip_bfloat16{}, bf16PatternValue, bf16PatternSum, 0.0);
 }
 
-// AllReduce_HierLsaLDST (sum only) on gfx1250 partition mode. Counts: fewer than ranks, around the 16-byte pack, tails,
-// several rounds, and either side of 64 MiB, where the launch switches to the pipelined roles. The largest count is
-// past 64 MiB for bf16 as well as float.
+// AllReduce_HierLsaLDST (sum only) on gfx1250, in partition mode or SPX across hosts. Counts: fewer than ranks, around
+// the 16-byte pack, tails, several rounds, and either side of 64 MiB, where the launch switches to the pipelined roles.
+// The largest count is past 64 MiB for bf16 as well as float.
 TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_PositionDependentData)
 {
     runHierArDataTest(

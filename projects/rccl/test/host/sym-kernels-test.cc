@@ -681,6 +681,45 @@ TEST_F(SymKernelMicrotest, HierScaleInSize_EqualRunsOfConsecutiveRanksPerDevice)
   comm_->peerInfo = nullptr;
 }
 
+// In SPX across hosts a package is a run of consecutive ranks on one host; partition mode keeps one per device.
+TEST_F(SymKernelMicrotest, HierScaleInSize_SpxAcrossHosts_EqualRunsOfConsecutiveRanksPerHost) {
+  SetTdmCapableArch(comm_.get());
+  auto topo = std::make_unique<ncclTopoSystem>();
+  topo->nHosts = 2;
+  comm_->topo = topo.get();
+  struct {
+    const char* layout;
+    std::vector<int> hosts;  // host of each rank
+    int scaleIn;
+  } const cases[] = {
+      {"two hosts, four ranks each", {0, 0, 0, 0, 1, 1, 1, 1}, 4},
+      {"interleaved", {0, 1, 0, 1, 0, 1, 0, 1}, 0},
+      {"uneven", {0, 0, 0, 0, 1, 1}, 0},
+  };
+  for (const auto& c : cases) {
+    std::vector<ncclPeerInfo> peers(c.hosts.size());
+    for (size_t r = 0; r < peers.size(); ++r) {
+      peers[r].hostHash = uint64_t(c.hosts[r] + 1);
+      peers[r].busId = int64_t(r + 1) << 8;  // one device per rank
+    }
+    comm_->nRanks = int(peers.size());
+    comm_->peerInfo = peers.data();
+    EXPECT_EQ(computeHierScaleInSize(comm_.get()), c.scaleIn) << c.layout;
+  }
+
+  std::vector<ncclPeerInfo> peers(8);
+  for (size_t r = 0; r < peers.size(); ++r) {
+    peers[r].hostHash = r < 4 ? 1 : 2;
+    peers[r].busId = (int64_t(r / 2 + 1) << 8) | int64_t(r % 2);  // two partitions per device
+  }
+  comm_->hasMloPart = true;
+  comm_->nRanks = int(peers.size());
+  comm_->peerInfo = peers.data();
+  EXPECT_EQ(computeHierScaleInSize(comm_.get()), 2) << "partition mode across hosts";
+  comm_->peerInfo = nullptr;
+  comm_->topo = nullptr;
+}
+
 TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePackages) {
   struct {
     const char* name;
@@ -716,6 +755,28 @@ TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePac
     ncclSymkKernelMask arAvg = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
     EXPECT_FALSE(KernelBitSet(arAvg, ncclSymkKernelId_AllReduce_HierLsaLDST)) << c.name;
   }
+}
+
+// In SPX across hosts only the hierarchical AllReduce is offered, and only with two or more hosts.
+TEST_F(SymKernelMaskTest, HierKernels_SpxAcrossHosts_OnlyAllReduce) {
+  SetTdmCapableArch(comm_.get());
+  comm_->symkState.kcomm.hierScaleInSize = 2;  // the fixture's 4-rank LSA team on two hosts
+  auto topo = std::make_unique<ncclTopoSystem>();
+  topo->nHosts = 2;
+  comm_->topo = topo.get();
+  ncclSymkKernelMask ag = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024);
+  EXPECT_FALSE(KernelBitSet(ag, ncclSymkKernelId_AllGather_HierLsaST));
+  EXPECT_FALSE(KernelBitSet(ag, ncclSymkKernelId_AllGather_HierLsaTmaST));
+  EXPECT_TRUE(KernelBitSet(ag, ncclSymkKernelId_AllGather_ST));
+  ncclSymkKernelMask rs = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
+  EXPECT_FALSE(KernelBitSet(rs, ncclSymkKernelId_ReduceScatter_HierLsaLDST));
+  ncclSymkKernelMask ar = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
+  EXPECT_TRUE(KernelBitSet(ar, ncclSymkKernelId_AllReduce_HierLsaLDST));
+
+  topo->nHosts = 1;
+  ar = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
+  EXPECT_FALSE(KernelBitSet(ar, ncclSymkKernelId_AllReduce_HierLsaLDST)) << "one host";
+  comm_->topo = nullptr;
 }
 
 // Blocks step up at 16 and 64 MiB of bus bytes. The chunk drops to the small one below 512 KiB per block, and never
@@ -781,6 +842,11 @@ TEST_F(SymKernelMicrotest, HierLaunch_AllReduceSettings) {
 
   comm_->hasMloPart = false;
   EXPECT_FALSE(arTuning(1 << 20));
+  auto topo = std::make_unique<ncclTopoSystem>();
+  topo->nHosts = 2;
+  comm_->topo = topo.get();
+  EXPECT_TRUE(arTuning(1 << 20)) << "SPX across hosts";
+  comm_->topo = nullptr;
 }
 
 // The mask drops the hierarchical kernels across LSA teams, so the groups that open their window must be 0 too.

@@ -1218,7 +1218,7 @@ inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t fun
 // Where the hierarchical LSA AllGather kernel runs, the table's hierarchical window replaces the
 // AllGather symk bounds in both eager and graph mode. RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES still win.
 inline bool rcclAgHierSymWindow(struct ncclComm* comm, const rcclArchThresholds* table) {
-  return table != nullptr && table->agHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0;
+  return table != nullptr && table->agHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0 && !ncclSymkHierByHost(comm);
 }
 inline size_t rcclAgSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, bool graphMode) {
   if (rcclParamSymKMaxBytes() < 0 && rcclAgHierSymWindow(comm, table)) return table->agHierSymMaxR2;
@@ -1231,18 +1231,20 @@ inline size_t rcclAgSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds*
 
 // The same for the hierarchical AllReduce, which is built for fp32 and bf16 only.
 inline bool rcclArHierSymWindow(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
-  return table != nullptr && table->arHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0 &&
-         (datatype == ncclFloat32 || datatype == ncclBfloat16);
+  return table != nullptr && (ncclSymkHierByHost(comm) ? table->arHierHostSymMinR2 : table->arHierSymMinR2) != 0 &&
+         ncclSymkHierGroups(comm) > 0 && (datatype == ncclFloat32 || datatype == ncclBfloat16);
 }
 inline size_t rcclArSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype,
                                 bool graphMode) {
-  if (rcclParamSymKMaxBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) return table->arHierSymMaxR2;
+  if (rcclParamSymKMaxBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) {
+    return ncclSymkHierByHost(comm) ? table->arHierHostSymMaxR2 : table->arHierSymMaxR2;
+  }
   return rcclArSymMaxR2CapTab(table, graphMode, comm != nullptr ? comm->nRanks : 0, datatype);
 }
 // topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1.
 inline size_t rcclArSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
   if (rcclParamSymKMinBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) {
-    return rcclArHierSymMinR2(table, comm->topo->nHosts > 1);
+    return rcclArHierSymMinR2(table, ncclSymkHierByHost(comm), comm->topo->nHosts > 1);
   }
   return rcclSymMinR2CapTab(table, ncclFuncAllReduce);
 }
