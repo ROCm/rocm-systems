@@ -25,7 +25,7 @@ enum class Conversion64 {
 // Check wide conversions and split-word destination aliases for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, int InputWords, int OutputWords, bool Gfx12, bool Exact = true, typename Call>
-void check_float64(Call call, Conversion64 operation) {
+void check_float64(Call call, Conversion64 operation, bool preserves_status = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(InputWords == 2 ? 64 : 32);
   if (op < 2) {
@@ -94,28 +94,32 @@ void check_float64(Call call, Conversion64 operation) {
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/false);
+      /*separately_tested_modifiers=*/0, /*status_free=*/preserves_status);
 }
 } // namespace
 
 // Check wide conversions and split-word destination aliases.
 TEST(ConversionCvtF64I32W32Gfx11, Arithmetic) {
-  check_float64<32, 1, 2, false>(rj_arith_v_cvt_f64_i32_w32, Conversion64::SignedToDouble);
+  check_float64<32, 1, 2, false>(rj_arith_v_cvt_f64_i32_w32, Conversion64::SignedToDouble,
+                                 /*preserves_status=*/true);
 }
 
 // Check wide conversions and split-word destination aliases.
 TEST(ConversionCvtF64I32W32Gfx12, Arithmetic) {
-  check_float64<32, 1, 2, true>(rj_arith_v_cvt_f64_i32_w32_gfx12, Conversion64::SignedToDouble);
+  check_float64<32, 1, 2, true>(rj_arith_v_cvt_f64_i32_w32_gfx12, Conversion64::SignedToDouble,
+                                /*preserves_status=*/true);
 }
 
 // Check wide conversions and split-word destination aliases.
 TEST(ConversionCvtF64U32W32Gfx11, Arithmetic) {
-  check_float64<32, 1, 2, false>(rj_arith_v_cvt_f64_u32_w32, Conversion64::UnsignedToDouble);
+  check_float64<32, 1, 2, false>(rj_arith_v_cvt_f64_u32_w32, Conversion64::UnsignedToDouble,
+                                 /*preserves_status=*/true);
 }
 
 // Check wide conversions and split-word destination aliases.
 TEST(ConversionCvtF64U32W32Gfx12, Arithmetic) {
-  check_float64<32, 1, 2, true>(rj_arith_v_cvt_f64_u32_w32_gfx12, Conversion64::UnsignedToDouble);
+  check_float64<32, 1, 2, true>(rj_arith_v_cvt_f64_u32_w32_gfx12, Conversion64::UnsignedToDouble,
+                                /*preserves_status=*/true);
 }
 
 // Check wide conversions and split-word destination aliases.
@@ -160,22 +164,26 @@ TEST(ConversionCvtF32F64W32Gfx12, Arithmetic) {
 
 // Check wide conversions and split-word destination aliases.
 TEST(ConversionCvtF64I32W64Gfx11, Arithmetic) {
-  check_float64<64, 1, 2, false>(rj_arith_v_cvt_f64_i32_w64, Conversion64::SignedToDouble);
+  check_float64<64, 1, 2, false>(rj_arith_v_cvt_f64_i32_w64, Conversion64::SignedToDouble,
+                                 /*preserves_status=*/true);
 }
 
 // Check wide conversions and split-word destination aliases.
 TEST(ConversionCvtF64I32W64Gfx12, Arithmetic) {
-  check_float64<64, 1, 2, true>(rj_arith_v_cvt_f64_i32_w64_gfx12, Conversion64::SignedToDouble);
+  check_float64<64, 1, 2, true>(rj_arith_v_cvt_f64_i32_w64_gfx12, Conversion64::SignedToDouble,
+                                /*preserves_status=*/true);
 }
 
 // Check wide conversions and split-word destination aliases.
 TEST(ConversionCvtF64U32W64Gfx11, Arithmetic) {
-  check_float64<64, 1, 2, false>(rj_arith_v_cvt_f64_u32_w64, Conversion64::UnsignedToDouble);
+  check_float64<64, 1, 2, false>(rj_arith_v_cvt_f64_u32_w64, Conversion64::UnsignedToDouble,
+                                 /*preserves_status=*/true);
 }
 
 // Check wide conversions and split-word destination aliases.
 TEST(ConversionCvtF64U32W64Gfx12, Arithmetic) {
-  check_float64<64, 1, 2, true>(rj_arith_v_cvt_f64_u32_w64_gfx12, Conversion64::UnsignedToDouble);
+  check_float64<64, 1, 2, true>(rj_arith_v_cvt_f64_u32_w64_gfx12, Conversion64::UnsignedToDouble,
+                                /*preserves_status=*/true);
 }
 
 // Check wide conversions and split-word destination aliases.

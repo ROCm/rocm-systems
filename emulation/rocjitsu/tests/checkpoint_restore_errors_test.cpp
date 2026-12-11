@@ -88,6 +88,7 @@ struct InvalidCheckpoint {
   std::optional<uint32_t> num_vgprs = std::nullopt;
   uint32_t accum_vgpr_base = 0;
   std::optional<uint32_t> num_sgprs = std::nullopt;
+  std::optional<uint32_t> shader_engine_scratch_id = std::nullopt;
 };
 
 [[nodiscard]] testing::AssertionResult write_checkpoint(test::ScopedTempFile &file,
@@ -154,6 +155,9 @@ struct InvalidCheckpoint {
       wave.add_num_vgprs(*input.num_vgprs);
     }
     wave.add_accum_vgpr_base(input.accum_vgpr_base);
+    if (input.shader_engine_scratch_id) {
+      wave.add_shader_engine_scratch_id(*input.shader_engine_scratch_id);
+    }
     auto wave_offset = wave.Finish();
     auto waves = builder.CreateVector(&wave_offset, 1);
     const auto groups = input.dispatch_cursor ? builder.CreateVectorOfStructs(input.groups) : 0;
@@ -227,6 +231,36 @@ TEST(CheckpointRestoreErrorsTest, LegacyVgprCountsDefaultToTheConfiguredAllocati
       expect_restore_failure(invalid_file.path(), "Invalid checkpoint VGPR allocation");
     }
   }
+}
+
+TEST(CheckpointRestoreErrorsTest, RejectsAShaderEngineScratchIdOnFixedIdCus) {
+  // Restored CUs keep fixed scratch IDs, so one of them could hand the
+  // restored wave's ID to a new wave.
+  InvalidCheckpoint record;
+  record.wavefront = true;
+  record.has_lds_state = true;
+  record.kernel_wave_size = 64;
+  record.vgpr_lane_count = 64;
+  test::ScopedTempFile empty;
+  ASSERT_TRUE(write_checkpoint(empty, {}));
+  auto configured = config::restore_checkpoint(empty.path(), {});
+  ASSERT_TRUE(configured.succeeded());
+  const auto *unit = configured.value().soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  record.vgpr_bytes =
+      unit->vgpr_allocation_block_size() * record.vgpr_lane_count * sizeof(uint32_t);
+  {
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_checkpoint(file, record));
+    util::StringDiagnostic diagnostic;
+    ASSERT_TRUE(config::restore_checkpoint(file.path(), diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+  }
+  record.shader_engine_scratch_id = 0;
+  test::ScopedTempFile file;
+  ASSERT_TRUE(write_checkpoint(file, record));
+  expect_restore_failure(
+      file.path(),
+      "Cannot restore a shader-engine scratch ID onto a compute unit with fixed scratch IDs");
 }
 
 TEST(CheckpointRestoreErrorsTest, RejectsLegacyActiveWavesWithoutLdsResources) {

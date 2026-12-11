@@ -2050,8 +2050,9 @@ void VMadLegacyF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 void VMadLegacyU16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
   const uint64_t modifiers =
-      0u | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) | ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) |
-      ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) | ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
+      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
+      ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
+      ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
   amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_mad_u16_w32, rj_arith_v_mad_u16_w64,
                                             wf.cu().arithmetic_flags(), modifiers, vdst, src0,
                                             &src1, &src2);
@@ -2060,8 +2061,9 @@ void VMadLegacyU16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 void VMadLegacyI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
   const uint64_t modifiers =
-      0u | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) | ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) |
-      ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) | ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
+      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
+      ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u) |
+      ((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u);
   amdgpu::arith::execute_integer16<3, true>(wf, rj_arith_v_mad_i16_w32, rj_arith_v_mad_i16_w64,
                                             wf.cu().arithmetic_flags(), modifiers, vdst, src0,
                                             &src1, &src2);

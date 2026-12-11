@@ -26,7 +26,8 @@ namespace rocjitsu::arith::test {
 // RDNA OMOD checks for models whose scaling stages are tested separately.
 template <int Lanes, typename Call, typename Reference>
 void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool check_omod = true,
-                           bool accepts_exact = true, bool reports_fract = false,
+                           bool accepts_exact = true, bool reports_integral = false,
+                           bool frexp = false, bool reports_fract = false,
                            double best_effort_rtol = 1e-14) {
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -73,7 +74,8 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
             uint32_t fp_status = 0x80000000U;
 
             int result = call(flags, exec_mask, mode, r.v + aliasing_offset, r.v, &fp_status);
-            if (!reports_fract && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (!reports_integral && !frexp && !reports_fract &&
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
@@ -86,14 +88,21 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
               continue;
             }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            if (reports_fract && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              EXPECT_EQ(fp_status & ~0x7fU, 0x80000000U);
-            } else {
-              EXPECT_EQ(fp_status, 0x80000000U);
-            }
+            uint32_t expected_status = 0x80000000U;
             for (int lane = 0; lane < Lanes; ++lane) {
               if (!((exec_mask >> lane) & 1)) {
                 continue;
+              }
+              if ((reports_integral || frexp) && gfx12 && !(mode & RJ_ARITH_ALU_CLAMP) &&
+                  semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+                const uint64_t mag = read_fp(input.v, lane, 64) & 0x7fffffffffffffffULL;
+                if ((frexp && mag == 0x7ff0000000000000ULL) ||
+                    (mag > 0x7ff0000000000000ULL && !(mag & (1ULL << 51)))) {
+                  expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+                }
+                if (mag && mag < (1ULL << 52)) {
+                  expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                }
               }
               double x = modified_fp(fp_value(read_fp(input.v, lane, 64), 64), mode, 0);
               double value = reference(x);
@@ -103,6 +112,11 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
               write_fp(expected_registers.v + aliasing_offset, lane, 64, fp_bits(value, 64));
             }
 
+            if (reports_fract && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              EXPECT_EQ(fp_status & ~0x7fU, 0x80000000U);
+            } else {
+              EXPECT_EQ(fp_status, expected_status);
+            }
             const double rtol =
                 semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT ? best_effort_rtol : 1e-14;
             expect_fp_result<64>(input, r, expected_registers, exec_mask, aliasing_offset, mode,

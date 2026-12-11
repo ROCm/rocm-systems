@@ -1212,6 +1212,7 @@ if(BUILD_TESTS)
       transport/NetIbMPI/NetIbWqeLatMonTests.cpp
       transport/RmaMPI/RmaMPITests.cpp
       transport/RmaMPI/RmaMultiSegmentMPITests.cpp
+      transport/RmaMPI/RmaMultiSegmentElasticMPITests.cpp
       transport/NetIbMPI/StressTests.cpp
       transport/NetIbMPI/QpSharingTests.cpp
       transport/GinDeviceMPITests.cpp
@@ -1220,6 +1221,7 @@ if(BUILD_TESTS)
       ImplicitLaunchOrderMPITests.cpp
       CommMPITests.cpp
       PatForcedMPITests.cpp
+      DirectAllGatherProfilerMPITests.cpp
       BootstrapTlsMPITests.cpp
       BootstrapStrayPeerMPITests.cpp
       NChannelsPerNetPeerMPITests.cpp
@@ -1227,6 +1229,9 @@ if(BUILD_TESTS)
       MaxP2pPeersMPITests.cpp
       GdrFlushFlagProtoSwitchMPITests.cpp
       RegistrationMPITests.cpp
+      multisegment/MultiSegmentRegistrationMPITests.cpp
+      multisegment/MultiSegmentCollectiveMPITests.cpp
+      multisegment/MultiSegmentCeMPITests.cpp
       HostApiMPITests.cpp
       HostApiCustomGinPluginMPITests.cpp
       GinConnectLeakMPITests.cpp
@@ -1312,8 +1317,9 @@ if(BUILD_TESTS)
 
     list(APPEND RCCL_TEST_EXECUTABLES rccl-UnitTestsMPI)
 
-    # Recorder profiler plugin for ProfilerKernelChMPITests and PatForcedMPITests. Unlike
-    # rccl-test-profiler-stub it is a working profiler: it records what RCCL
+    # Recorder profiler plugin for ProfilerKernelChMPITests, PatForcedMPITests and
+    # DirectAllGatherProfilerMPITests. Unlike rccl-test-profiler-stub it is a
+    # working profiler: it records what RCCL
     # delivers so the test can check it. It builds against the standalone headers
     # an external plugin ships with rather than RCCL's own, and it lands and
     # installs beside the test binary, which is where the test looks for it.

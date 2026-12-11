@@ -2657,7 +2657,8 @@ def test_generated_sparse_integer_mma_dispatches_cross_lane_helper(
     body = _generated_function_body(source, f'void {class_name}::execute_impl')
     assert 'amdgpu::arith::exec_sparse_matrix<' in body
     assert 'inst_.cbsz | (uint64_t(inst_.abid) << 3)' in body
-    assert ('wf.fp16_ovfl()' in body) == (arch == 'cdna4')
+    # MI300A and MI350X both saturate the I32 sum under MODE.FP16_OVFL.
+    assert '(wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)' in body
     assert 'inst_.acc_cd' in body
     assert 'InstructionExecutionError::UnimplementedInstruction' not in body
 
@@ -3588,7 +3589,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
         (amdgpu_generated_root / 'rdna2' / 'vop3_exec.cpp').read_text(),
         'void VCeilF16Vop3::execute_impl',
     )
-    assert_routes_symbol(unary, 'rj_arith_v_ceil_f16_w32_gfx908')
+    assert_routes_symbol(unary, 'rj_arith_v_ceil_f16_w32')
     assert 'RJ_ARITH_ALU_HIGH_A' not in unary
     assert 'execute_float_unary16' in unary
 
@@ -3614,7 +3615,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
     true16_unary = _generated_method_body(
         gfx1250_vop3_alu, 'VCeilF16Vop3', 'VTruncF16Vop3'
     )
-    assert_routes_symbol(true16_unary, 'rj_arith_v_ceil_f16_w32_gfx12')
+    assert_routes_symbol(true16_unary, 'rj_arith_v_ceil_f16_w32_gfx1250')
     assert 'execute_cdna_integral_unary<true, false>' in true16_unary
     assert 'RJ_ARITH_ALU_HIGH_A' in true16_unary
     assert 'RJ_ARITH_ALU_HIGH_D' in true16_unary
@@ -4039,7 +4040,7 @@ def generated_f16_sdwa_consumers(request, tmp_path_factory):
     return request.param, output
 
 
-def test_local_true16_vop3_probe_uses_scoped_dpp_binding(tmp_path):
+def test_local_true16_vop3_probe_routes_dpp_to_arithmetic(tmp_path):
     args = SimpleNamespace(
         isafiles=[f'rdna4:{_mrisa_dir() / "amdgpu_isa_rdna4.xml"}'],
         gen_isas=True,
@@ -4061,13 +4062,10 @@ def test_local_true16_vop3_probe_uses_scoped_dpp_binding(tmp_path):
     assert 'RJ_ARITH_ALU_HIGH_A' in ceil_body and 'RJ_ARITH_ALU_HIGH_D' in ceil_body
     assert 'inst_.src0 != amdgpu::SRC_DPP' not in ceil_body
     assert 'src0.clear_delegate();' not in ceil_body
-
-    assert 'ScopedVgprWriteMask dpp_write_mask_scope_' in ceil_modifier_body
-    assert 'ScopedOperandDelegate dpp_src0_binding_' in ceil_modifier_body
-    assert 'arith::execute_float_unary16' in ceil_modifier_body
-    assert ceil_modifier_body.index(
-        'ScopedOperandDelegate dpp_src0_binding_'
-    ) < ceil_modifier_body.index('arith::execute_float_unary16')
+    assert 'arith::execute_dpp_selection<16, true>' in ceil_modifier_body
+    assert_routes_symbol(ceil_modifier_body, 'rj_arith_v_ceil_f16_w64_gfx12')
+    assert 'false, vdst, src0' in ceil_modifier_body
+    assert 'ScopedOperandDelegate' not in ceil_modifier_body
 
 
 def test_single_isa_cdna1_sources_preprocess_with_source_includes(
@@ -5528,10 +5526,19 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
     }
     if arch == 'rdna1':
         arithmetic.add('VMacF32Vop2')
-    # V_MOV_B32 DPP uses the native move route; VOP2 LDEXP_F16 uses the native division route.
+    selection = {
+        f'V{op}F{bits}Vop{2 if op in ("Min", "Max") else 1}'
+        for op in ('Ceil', 'Floor', 'Rndne', 'Trunc', 'FrexpMant', 'Min', 'Max')
+        for bits in (16, 32)
+    } | {'VFrexpExpI16F16Vop1', 'VFrexpExpI32F32Vop1'}
+    # V_MOV_B32 DPP uses the native move route; VOP2 LDEXP_F16 uses the native division route;
+    # rounding, FREXP and MIN/MAX use the native selection route.
     assert (
         native_names
-        == sfu | {'VRcpIflagF32Vop1', 'VMovB32Vop1', 'VLdexpF16Vop2'} | arithmetic
+        == sfu
+        | {'VRcpIflagF32Vop1', 'VMovB32Vop1', 'VLdexpF16Vop2'}
+        | arithmetic
+        | selection
     )
     assert all(name in opcodes for name in native_names)
 
@@ -5630,6 +5637,72 @@ def test_generated_encoding_rendering_overrides_are_inline(
             '#include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"'
             in encodings_h
         )
+
+
+@pytest.mark.parametrize('inactive_uses_bound_ctrl', [False, True])
+def test_rdna2_dpp_inactive_source_policy_follows_profile(
+    tmp_path: Path,
+    inactive_uses_bound_ctrl: bool,
+) -> None:
+    class Profile(Rdna2Profile):
+        @property
+        def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+            return inactive_uses_bound_ctrl
+
+    spec = Parser(str(_mrisa_dir() / 'amdgpu_isa_rdna2.xml'), Profile()).parse()
+    CodeGenerator(spec, str(tmp_path), derive_all_semantics(spec)).gen_encodings()
+    header = (tmp_path / 'rdna2' / 'encodings.h').read_text()
+    for encoding in ('Vop1', 'Vop2'):
+        body = header.split(f'class {encoding} : public', 1)[1]
+        body = body.split('amdgpu_register_modifiers', 1)[1].split('return; }', 1)[0]
+        policy = body.split('modifiers.inactive_uses_bound_ctrl = ', 1)[1].split(
+            ';', 1
+        )[0]
+        # MOV and ADD are outside the selection and SQRT opcode filter.
+        assert (policy == 'true') == inactive_uses_bound_ctrl
+        assert ('inst_.op' in policy) == (not inactive_uses_bound_ctrl)
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
+def test_rdna12_dpp_wait_policy_matches_native_dpp_route(
+    amdgpu_generated_root: Path,
+    arch: str,
+) -> None:
+    # Native DPP keeps BC=0 inactive-source lanes unwritten, so wait prediction must too.
+    root = amdgpu_generated_root / _generated_dir_name(arch)
+    opcodes = dict(
+        re.findall(
+            r'inline constexpr uint16_t k(\w+) = (\d+);',
+            (root / 'opcodes.h').read_text(),
+        )
+    )
+    header = (root / 'encodings.h').read_text()
+    for encoding in ('Vop1', 'Vop2'):
+        source = (root / f'{encoding.lower()}_exec.cpp').read_text()
+        starts = list(re.finditer(rf'\b(\w+{encoding})::execute\w*\(', source))
+        routed = {
+            int(opcodes[start.group(1)])
+            for start, end in zip(starts, starts[1:] + [None])
+            if re.search(
+                r'execute_dpp_(?:selection|sqrt_f32)\b',
+                source[start.end() : end and end.start()],
+            )
+        }
+        assert routed
+        body = header.split(f'class {encoding} : public', 1)[1]
+        body = body.split('amdgpu_register_modifiers', 1)[1].split('return;', 1)[0]
+        policy = body.split('modifiers.inactive_uses_bound_ctrl =', 1)[1]
+        policy = policy.partition(';')[0].strip()
+        if _profile_for_arch(arch).dpp_bound_ctrl_applies_to_inactive_sources:
+            assert policy == 'true', encoding
+            continue
+        policy_opcodes = set()
+        for low, high in re.findall(
+            r'inst_\.op >= (\d+) && inst_\.op <= (\d+)', policy
+        ):
+            policy_opcodes |= set(range(int(low), int(high) + 1))
+        policy_opcodes |= {int(op) for op in re.findall(r'inst_\.op == (\d+)', policy)}
+        assert policy_opcodes == routed, encoding
 
 
 @pytest.mark.parametrize('split_execution_sources', [False, True])
@@ -6813,10 +6886,7 @@ def test_generated_vop3_compare_dpp_masks_scalar_or_exec_destination(
         if 'void VCmpTF32Vop3::execute_impl' in vop3:
             cmp_true_body = _generated_method_body(vop3, 'VCmpTF32Vop3', 'VCmpFF64Vop3')
             assert cmp_true_body.count('commit_result') >= 2
-            if arch == 'rdna3':
-                assert 'arith::execute_float_compare<32>' in cmp_true_body
-                assert 'rj_arith_v_cmp_t_f32_w32,' in cmp_true_body
-            elif arch == 'rdna3_5':
+            if arch in ('rdna3', 'rdna3_5'):
                 assert 'arith::execute_float_compare<32>' in cmp_true_body
                 assert 'rj_arith_v_cmp_t_f32_w32_gfx1150,' in cmp_true_body
                 assert 'RJ_ARITH_FP_DX10_CLAMP_OFF' in cmp_true_body
@@ -6833,7 +6903,13 @@ def test_generated_vop3_compare_dpp_masks_scalar_or_exec_destination(
             vop3, 'VCmpxClassF32Vop3', 'VCmpxClassF64Vop3'
         )
         assert cmpx_class_body.count('commit_result') >= 2
-        assert cmpx_class_body.count('wf.set_exec(final_result);') == 1
+        if arch == 'gfx1250':
+            assert cmpx_class_body.count('wf.set_exec(final_result);') == 1
+        else:
+            assert 'execute_dpp_class<32>' in cmp_class_body
+            assert 'execute_dpp_class<32>' in cmpx_class_body
+            assert 'wf.set_exec(result);' in cmpx_class_body
+            assert 'wf.set_exec(raw_result);' in cmpx_class_body
 
     assert (
         'inline void execute_v_cmp_eq_u32_vop3' not in execute_shared_path.read_text()
@@ -6944,26 +7020,31 @@ def test_generated_vop2_dpp_carry_mask(
     source = _execution_source_path(
         arch_root / 'vop2.cpp', _profile_for_arch(arch)
     ).read_text()
-    mask_rule = 'final_result &= dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask;'
-    merge_rule = 'amdgpu::dpp::dpp_source_suppressed_result('
-    migrated = arch in ('rdna3', 'rdna3_5', 'rdna4')
-    expected_masked = set(class_names) if arch == 'gfx1250' else set()
-    if arch == 'cdna4':
-        expected_masked = {'VAddcCoU32Vop2', 'VSubbCoU32Vop2', 'VSubbrevCoU32Vop2'}
-    expected_merged = set() if migrated else set(class_names) - expected_masked
-    masked, merged = set(), set()
+    clears_masked = arch in (
+        'cdna2',
+        'cdna3',
+        'cdna4',
+        'gfx1250',
+        'rdna3',
+        'rdna3_5',
+        'rdna4',
+    )
+    carry_rule = (
+        'final_result &= dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask;'
+        if clears_masked
+        else 'amdgpu::dpp::dpp_source_suppressed_result('
+    )
+    classified = set()
     for class_name in re.findall(
         r'^RJ_NOINLINE void (\w+)::execute_modifier_impl', source, re.MULTILINE
     ):
         body = _generated_function_body(
             source, f'RJ_NOINLINE void {class_name}::execute_modifier_impl'
         )
-        if mask_rule in body:
-            masked.add(class_name)
-        if class_name in class_names and merge_rule in body:
-            merged.add(class_name)
-    assert masked == expected_masked
-    assert merged == expected_merged
+        if carry_rule in body:
+            classified.add(class_name)
+    migrated = arch in ('rdna3', 'rdna3_5', 'rdna4')
+    assert classified == (set() if migrated else set(class_names))
 
     for class_name in class_names:
         ordinary_body = _generated_function_body(
@@ -6982,13 +7063,14 @@ def test_generated_vop2_dpp_carry_mask(
             assert 'apply_dpp(' not in body and 'apply_dpp8(' not in body
             assert 'dpp_old_vcc_' not in body
             continue
-        assert 'uint64_t dpp_old_exec_ = wf.exec();' in body
-        if class_name in expected_masked:
+        if clears_masked:
             assert 'dpp_old_vcc_' not in body
+            assert 'dpp_source_suppressed_result' not in body
         else:
+            assert 'uint64_t dpp_old_exec_ = wf.exec();' in body
             assert 'uint64_t dpp_old_vcc_ = wf.vcc();' in body
             assert 'dpp_source_write_mask_ = dpp_plan_.source_write_mask;' in body
-            merge_start = body.index(merge_rule)
+            merge_start = body.index(carry_rule)
             merge_end = body.index('wf.set_vcc_mask(final_result);', merge_start)
             merge = body[merge_start:merge_end]
             assert 'dpp_old_vcc_, dpp_old_exec_, dpp_source_write_mask_' in merge
@@ -10118,8 +10200,10 @@ def test_vop3_integer_results_ignore_output_modifiers(
         source = execute_shared_path.read_text()
         start = source.index(f'inline void {shared}')
         body = source[start : source.index('\n}\n', start)]
-    assert 'inst_.omod' not in body
-    assert 'inst_.clamp' not in body
+    # FREXP returns an integer exponent but still gates reporting with both controls.
+    gates_status = arch_name == 'rdna4' and name.startswith('V_FREXP_EXP_')
+    assert ('inst_.omod' in body) == gates_status
+    assert ('inst_.clamp' in body) == gates_status
     assert 'output_modifier' not in body
     assert 'f32_to_f16' not in body
 
@@ -10391,7 +10475,8 @@ def test_older_integer_mfma_keeps_target_controls(arch, target, m, k, batch):
         body, f'rj_arith_v_mfma_i32_{m}x{m}x{k}{batch_suffix}_i8_w64_{target}'
     )
     assert f'exec_dense_fp_matrix<{m*k*batch//256}, {outputs}, 64>' in body
-    assert 'FP16_OVFL' not in body
+    # MI210 saturates the I32 sum under MODE.FP16_OVFL; gfx908 has no capture and wraps.
+    assert ('wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL' in body) == (arch == 'cdna2')
     assert 'mfma_broadcast()' in body
     assert 'std::optional<uint32_t>(const_acc)' in body
 
@@ -10797,6 +10882,74 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
             assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
             assert '_gfx1010' not in cdna_body
             assert 'UnsupportedOperandValue' in cdna_body
+
+
+def test_older_rdna_native_dpp_routes_apply_bound_ctrl_to_inactive_sources():
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+    )
+
+    def evaluate(condition: str, opcode: int) -> bool:
+        expression = (
+            condition.replace('inst_.op', str(opcode))
+            .replace('&&', ' and ')
+            .replace('||', ' or ')
+            .replace('true', 'True')
+            .replace('false', 'False')
+        )
+        return eval(expression, {'__builtins__': {}})
+
+    routed_total = 0
+    for arch in ('rdna1', 'rdna2'):
+        root = generated / arch
+        opcodes = dict(
+            re.findall(
+                r'inline constexpr uint16_t k(\w+) = (\d+);',
+                (root / 'opcodes.h').read_text(),
+            )
+        )
+        encodings = (root / 'encodings.h').read_text()
+        routed: dict[str, list[str]] = {}
+        for source in root.glob('*_exec.cpp'):
+            text = source.read_text()
+            for match in re.finditer(
+                r'void (\w+?(Vop1|Vop2|Vopc))::execute(?:_modifier)?_impl\(', text
+            ):
+                body = _generated_function_body(text, match.group(0))
+                # execute_dpp_sqrt_f32 decodes the native DPP route itself.
+                if 'decode_native_dpp' in body or 'execute_dpp_sqrt_f32' in body:
+                    routed.setdefault(match.group(2), []).append(match.group(1))
+        profile_default = _profile_for_arch(
+            arch
+        ).dpp_bound_ctrl_applies_to_inactive_sources
+        for encoding in ('Vop1', 'Vop2', 'Vopc'):
+            condition = re.search(
+                r'modifiers\.inactive_uses_bound_ctrl = ([^;]+);',
+                _generated_class_body(encodings, encoding),
+            ).group(1)
+            names = sorted(set(routed.get(encoding, [])))
+            routed_total += len(names)
+            if profile_default:
+                assert condition == 'true', (arch, encoding, condition)
+                continue
+            for name in names:
+                assert evaluate(condition, int(opcodes[name])), (arch, name)
+            # Opcodes outside the native route keep the profile default.
+            routed_opcodes = {int(opcodes[name]) for name in names}
+            others = [
+                int(value)
+                for name, value in opcodes.items()
+                if name.endswith(encoding) and int(value) not in routed_opcodes
+            ]
+            assert others
+            for opcode in others:
+                assert evaluate(condition, opcode) == profile_default, (
+                    arch,
+                    encoding,
+                    opcode,
+                )
+    assert routed_total
 
 
 def test_rdna2_dot2_f32_f16_routes_to_gfx1030_exact_entries():

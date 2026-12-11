@@ -31,6 +31,28 @@ TEST(GraphicsMullitF32W64Gfx12, Arithmetic) {
                                             rocjitsu::arith::test::GraphicsFamily::Mullit, true);
 }
 
+// gfx1010/gfx1030/gfx1036, MODE 0x2f0: max finite times two overflows
+// numerically and preserves every sticky bit. A nonpositive C substitutes -FLT_MAX.
+TEST(Mullit, Gfx10PlainStrictStatusPreservesSeed) {
+  for (auto call : {rj_arith_v_mullit_f32_w64_gfx10, rj_arith_v_mullit_f32_w64_gfx1150}) {
+    uint32_t a[64]{}, b[64]{}, c[64]{}, d[64]{};
+    a[63] = 0x7f7fffff;
+    b[63] = 0x40000000;
+    c[63] = 0x3f800000;
+    d[0] = 0xdeadbeef;
+    const uint32_t *ap = a, *bp = b, *cp = c;
+    uint32_t *dp = d, sticky = 0x55;
+    for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      auto flags = policy | RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_DX10_CLAMP_OFF;
+      ASSERT_EQ(call(flags, 1ULL << 63, 0, &dp, &ap, &bp, &cp, &sticky), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(d[63], 0x7f800000u);
+      EXPECT_EQ(d[0], 0xdeadbeefu);
+      EXPECT_EQ(sticky, 0x55u);
+    }
+  }
+}
+
 // gfx1250 keeps the gfx12 model but refuses strict exact until its captures are reviewed.
 TEST(GraphicsMullitF32W32Gfx1250, Arithmetic) {
   rocjitsu::arith::test::check_graphics<32>(rj_arith_v_mullit_f32_w32_gfx1250, 0,

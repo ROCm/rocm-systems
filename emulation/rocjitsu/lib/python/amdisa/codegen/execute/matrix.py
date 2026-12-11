@@ -119,7 +119,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             )
 
         flags = 'cu.arithmetic_flags()'
-        if arch_name == 'cdna4':
+        if arch_name in ('cdna3', 'cdna4'):
             flags += ' | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)'
 
         if (
@@ -127,8 +127,6 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             and result_type == 'F32'
             and input_type in ('F16', 'BF16', *_F8_FIXED)
         ):
-            if arch_name == 'cdna3':
-                flags += ' | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)'
             bits = 16 if input_type in ('F16', 'BF16') else 8
             suffix = '_gfx950' if arch_name == 'cdna4' and M * K * bits == 8192 else ''
             entry = f'rj_arith_{name.lower()}_w64{suffix}'
@@ -463,8 +461,9 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         flags = 'cu.arithmetic_flags()'
         # MI300 §7.1 Table 28 and CDNA4 §7.1.2 specify I32 saturation. The model
         # follows those control tables over the statements in MI300 §7.3 and
-        # CDNA4 §7.4 that integer operations ignore MODE.
-        if is_dense_i8_mfma and not older_i8_mfma:
+        # CDNA4 §7.4 that integer operations ignore MODE. MI210 also saturates;
+        # gfx908 has no capture and keeps wrapping.
+        if is_dense_i8_mfma and arch != 'cdna1':
             flags += ' | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)'
         L.append(f'      wf, {api}, {flags}, controls,')
         L.append(f'      dst, {src0_base_expr}, {src1_base_expr}, s2,')

@@ -219,6 +219,33 @@ class TestTestResult(RocprofsysTest):
 
         assert result.rocpd_files == [lower_pid_db, higher_pid_db]
 
+    @pytest.mark.parametrize(
+        ("returncode", "has_exit_status", "expected"),
+        [
+            (0, True, "exit code 0"),
+            (2, True, "exit code 2"),
+            (-11, True, "killed by signal 11 (SIGSEGV)"),
+            (-9, True, "killed by signal 9 (SIGKILL)"),
+            (-1, True, "killed by signal 1 (SIGHUP)"),
+            (-200, True, "killed by signal 200 (unknown signal)"),
+            (-1, False, None),
+        ],
+    )
+    def test_exit_description_names_exit_code_or_signal(
+        self,
+        tmp_path: Path,
+        returncode: int,
+        has_exit_status: bool,
+        expected: str | None,
+    ) -> None:
+        result = RocprofsysTestResult(
+            returncode, "", tmp_path, [], {}, has_exit_status=has_exit_status
+        )
+
+        description = result.exit_description
+
+        assert description == expected
+
     def test_rocpd_candidates_accepts_later_valid_candidate(
         self,
         tmp_path: Path,

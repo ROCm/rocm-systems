@@ -530,10 +530,11 @@ int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // Packed APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
 // The FP16 RTZ form honors input and output-denormal flushing; integer forms
 // accept those controls without numerical effect. Guest IEEE has no effect.
-// FP status reporting (bit_exact_strict_with_fp_status) is unsupported except on
-// non-DPP _gfx950 RTZ FP16 packing, where MI350X trap32 captures leave TRAPSTS unchanged
-// across six guest FP MODE presets (0x2f0, 0x200, 0x0f0, 0x2ff, 0x2f0 + FP16_OVFL,
-// 0x3f0; IEEE=0 with denormal flushing is extrapolated from those presets).
+// The unsuffixed and gfx12 FP16 RTZ entries preserve the sticky causes in strict status mode
+// for non-SDWA encodings. Non-DPP _gfx950 RTZ FP16 packing also accepts it: MI350X trap32
+// captures leave TRAPSTS unchanged across six guest FP MODE presets (0x2f0, 0x200, 0x0f0,
+// 0x2ff, 0x2f0 + FP16_OVFL, 0x3f0; IEEE=0 with denormal flushing is extrapolated from those
+// presets). Other packed forms reject FP status reporting.
 
 // Unsuffixed RTZ accepts CVT_SDWA: effective OMOD finalizes tiny/zero halves without
 // multiplying; CLAMP and guest IEEE/DX10 gates apply only to that encoding.
@@ -1014,10 +1015,10 @@ int rj_arith_v_cvt_f32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // nearest-even rounding and enabled denormals are required. Integer outputs truncate, saturate
 // overflow, map NaNs to zero, and accept CLAMP/OMOD without numeric effect; GPU exceptions are not
 // modeled. APIs without _gfx12 select RDNA3 and use TRAPSTS where applicable; _gfx12 APIs use
-// EXCP_FLAG_USER. bit_exact_strict_with_fp_status FP status reporting is unsupported, also for
-// forms without a status operand; other modes leave FP status untouched. RDNA3 ignores OMOD when
-// IEEE is set or output denormals are preserved. RDNA4 applies it independently. Guest IEEE and
-// input/output-denormal and destination rounding flags are accepted. Narrowing quiets NaNs and
+// EXCP_FLAG_USER. In strict status mode the signed and unsigned integer-to-FP64 entries preserve
+// all sticky causes. Other conversions in this family retain their own gates. RDNA3 ignores OMOD
+// when IEEE is set or output denormals are preserved. RDNA4 applies it independently. Guest IEEE
+// and input/output-denormal and destination rounding flags are accepted. Narrowing quiets NaNs and
 // retains leading payload bits; widening quiets on RDNA4 and on RDNA3 with IEEE set. Source
 // denormals flush before conversion; destination tininess is evaluated before subnormal rounding.
 // RJ_ARITH_FP_DX10_CLAMP_OFF preserves NaNs through CLAMP on RDNA3; RDNA4 always clamps NaNs to
@@ -1409,6 +1410,7 @@ int rj_arith_v_cvt_u32_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *a, uint32_t *excp_flag_user);
 
 // Round to nearest integer, breaking ties toward positive infinity.
+// Unsuffixed FLOOR and NEAREST FP32-to-I32 entries preserve all guest causes in strict status mode.
 int rj_arith_v_cvt_nearest_i32_f32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a);
@@ -1605,10 +1607,10 @@ int rj_arith_v_cvt_nearest_i32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // unsigned E5M3 via CLAMP. ABS/NEG apply to floating sources, except in the raw
 // E5M3 path; OMOD is ignored. PK writes the selected half, SR the selected byte
 // using B as the stochastic seed. All other destination bits and inactive lanes
-// are preserved. FP16_OVFL saturates finite overflow. gfx950 and CLAMP-clear
-// gfx1250 convert +infinity to FP8 0x7f (NaN) or BF8 0x7c (infinity), even with
-// FP16_OVFL, and encode input NaNs as 0xff / 0xfe; gfx950 additionally honors
-// RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS.
+// are preserved. FP16_OVFL saturates finite overflow. gfx950 converts +infinity
+// to FP8 0x7f (NaN) or BF8 0x7c (infinity), even with FP16_OVFL, and honors
+// RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; CLAMP-clear gfx1250 saturates infinities
+// too (0x7e / 0x7b). Both encode input NaNs as 0xff / 0xfe.
 int rj_arith_v_cvt_pk_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b);
@@ -1687,8 +1689,8 @@ int rj_arith_v_cvt_sr_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, ui
 // Packed RNE converts both A halves to two bytes in low/HIGH_D destination half.
 // SR converts low/HIGH_A using seed B to CVT_BYTE_0..3 of D. Other D bits survive.
 // ABS_A/NEG_A apply to both packed A halves; SR ignores source modifiers.
-// CLAMP selects raw unsigned E5M3 for FP8; OMOD and FP16_OVFL are ignored.
-// Inactive lanes remain unchanged.
+// CLAMP selects raw unsigned E5M3 for FP8; OMOD is ignored. Inactive lanes remain unchanged.
+// These forward to the _gfx1250 entries below, whose comment gives the numeric rules.
 int rj_arith_v_cvt_pk_fp8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_pk_fp8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
@@ -1709,6 +1711,33 @@ int rj_arith_v_cvt_sr_bf8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t m
 int rj_arith_v_cvt_sr_bf8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b);
+
+// MI455X (gfx1250) FP16-to-FP8/BF8 narrowing with the operand layout above. FP16_OVFL saturates
+// finite overflow and infinities to the largest finite value (FP8 0x7e, BF8 0x7b); NaNs become
+// 0xff (FP8) / 0xfe (BF8). RJ_ARITH_FP_FLUSH_INPUT_DENORMALS zeroes FP16 subnormal sources, keeping
+// their sign. SR adds only the top 7 (FP8) or 8 (BF8) seed bits, rounding at FP16 width. FP8 CLAMP
+// keeps the unsigned E5M3 model above and ignores FP16_OVFL; with the input flush it returns
+// RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS in strict modes and ignores the flush otherwise.
+int rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a);
+int rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a);
+int rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a,
+                                          const uint32_t *const *b);
+int rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a,
+                                          const uint32_t *const *b);
+int rj_arith_v_cvt_pk_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a);
+int rj_arith_v_cvt_pk_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a);
+int rj_arith_v_cvt_sr_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a,
+                                          const uint32_t *const *b);
+int rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a,
+                                          const uint32_t *const *b);
 
 // gfx942 widens FNUZ and gfx950 widens OCP, both canonicalizing NaNs to 0xffc00000.
 // gfx1250 widens OCP preserving NaN signs, with single FP8 CLAMP selecting unsigned E5M3.
@@ -1856,8 +1885,10 @@ int rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // SR supports ABS/NEG on A. Packed SR consumes the low/high 16-bit addends of C independently and
 // ignores source sign modifiers. Other arithmetic modifiers are ignored; inactive lanes remain
 // unchanged. Widening with CVT_SDWA enables inherited floating output controls and their guest FP32
-// policies. Bit_exact_strict and bit_exact_strict_with_fp_status are unsupported for this
-// unqualified SDWA policy. Ordinary widening retains its existing qualification.
+// policies. Widening, packed RNE and packed SR keep inherited NaN and denormal rules that MI350X
+// and MI455X contradict, so they return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS for bit_exact_strict
+// and bit_exact_strict_with_fp_status; use the _gfx950/_gfx1250 entries below. Single-result SR
+// retains its existing qualification.
 int rj_arith_v_cvt_f32_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                 uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_f32_bf16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
@@ -1907,7 +1938,7 @@ int rj_arith_v_cvt_sr_pk_f16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // MI350X (gfx950) BF16/FP16 conversion entry points:
 // - v_cvt_f32_bf16_gfx950 honors HIGH_A, ABS_A, NEG_A, VOP3 CDNA-gated OMOD (while CVT_SDWA
 //   ignores OMOD across all guest MODE presets), CLAMP to [0, 1] (with MODE.DX10_CLAMP NaN
-//   handling), input/output denormal flushing, and unconditional sNaN quieting, raising no
+//   handling), output (not input) denormal flushing, and unconditional sNaN quieting, raising no
 //   architectural TRAPSTS and accepting bit_exact_strict and bit_exact_strict_with_fp_status.
 // - v_cvt_{pk,sr}_bf16_f32_gfx950 honor FLUSH_INPUT_DENORMALS and quiet sNaNs while preserving
 //   upper payload bits; SR saturates +-infinity to +-max finite under FP16_OVFL.
@@ -1945,6 +1976,22 @@ int rj_arith_v_cvt_sr_f16_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uin
 int rj_arith_v_cvt_sr_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b);
+
+// MI455X (gfx1250) packed stochastic BF16 narrowing: the low/high 16-bit addends of C round A and B
+// as in v_cvt_sr_bf16_f32_gfx950 (FLUSH_INPUT_DENORMALS, quieted NaNs keeping the upper payload
+// bits, FP16_OVFL finite saturation), except that +-infinity stays infinite under FP16_OVFL. Source
+// sign modifiers are not modeled (no MI455X capture sets them): ABS/NEG on A or B returns
+// RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS in both strict modes without writing D and is ignored in
+// loose and best-effort modes; ABS/NEG on the seed C is ignored. Accepts bit_exact_strict; rejects
+// bit_exact_strict_with_fp_status with RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS (MI455X raises TRAPSTS
+// that this entry does not model). gfx1250 v_cvt_f32_bf16 and v_cvt_pk_bf16_f32 match the gfx950
+// entries above.
+int rj_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                              uint32_t *const *d, const uint32_t *const *a,
+                                              const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                              uint32_t *const *d, const uint32_t *const *a,
+                                              const uint32_t *const *b, const uint32_t *const *c);
 
 // gfx942/gfx950 conversions: a low-half destination zero-extends into its VGPR;
 // HIGH_D preserves the low half. Conversions to FP16 additionally accept CVT_SDWA

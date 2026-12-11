@@ -4583,7 +4583,6 @@ void rdna4_generated_vop2_dpp_inactive_source_preserves_destination() {
 
 template <typename Traits> void generated_vop2_dpp_carry_masks() {
   SCOPED_TRACE(Traits::name);
-  constexpr bool clears_masked_carry = Traits::arch != rocjitsu::IsaFamily::Cdna4;
   ScopedIsaExecutionBackend execution_backend_scope{&Traits::backend()};
   amdgpu::GpuMemory mem(std::string(Traits::name) + "_vop2_dpp_carry_mem");
   amdgpu::L2Cache l2(std::string(Traits::name) + "_vop2_dpp_carry_l2");
@@ -4641,14 +4640,14 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
 
   fill_vgprs(0, 0);
 
-  // ROW_SHR1 has no source for lane 0. BOUND_CTRL=0 preserves its VGPR.
-  // On GFX11 and later the corresponding carry bit clears.
+  // ROW_SHR1 has no source for lane 0. BOUND_CTRL=0 preserves its VGPR and
+  // clears the corresponding carry bit.
   wf->set_exec(full_exec);
   wf->set_vcc_raw(vcc_hi_sentinel | 1);
   auto bc0_raw = make_raw();
   execute(bc0_raw);
   EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
-  EXPECT_EQ(wf->vcc(), vcc_hi_sentinel | (clears_masked_carry ? 0u : 1u));
+  EXPECT_EQ(wf->vcc(), vcc_hi_sentinel);
 
   // BOUND_CTRL=1 supplies zero instead, so the lane executes normally and
   // consumes its incoming carry bit.
@@ -4671,7 +4670,7 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
   execute(row_bank_raw);
   EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), kSentinel);
   EXPECT_EQ(cu->read_vgpr(vbase + kDst, 4), 0u);
-  EXPECT_EQ(wf->vcc(), clears_masked_carry ? 0xFFF0FFF0u : full_exec);
+  EXPECT_EQ(wf->vcc(), full_exec & 0xFFF0FFF0FFF0FFF0ULL);
 
   // Disable a whole row independently of the bank mask.
   for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
@@ -4685,7 +4684,7 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
   execute(row_mask_raw);
   EXPECT_EQ(cu->read_vgpr(vbase + kDst, 16), kSentinel);
   EXPECT_EQ(cu->read_vgpr(vbase + kDst, wf->wf_size() == 64 ? 32 : 0), 0u);
-  EXPECT_EQ(wf->vcc(), clears_masked_carry ? 0x0000FFFFu : full_exec);
+  EXPECT_EQ(wf->vcc(), full_exec & ~0xFFFF0000ULL);
 
   // On modern DPP16, FI=0 makes lane 1's ROW_SHR1 source invalid when lane
   // 0 is inactive. Both lanes' carry bits clear.
@@ -4708,7 +4707,7 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
     auto upper_invalid_raw = make_raw();
     execute(upper_invalid_raw);
     EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
-    EXPECT_EQ(wf->vcc(), 1ULL << kUpperRowFirstLane);
+    EXPECT_EQ(wf->vcc(), 0u);
 
     fill_vgprs(0, 0);
     cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
@@ -4718,7 +4717,7 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
     auto upper_inactive_bc0_raw = make_raw();
     execute(upper_inactive_bc0_raw);
     EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), kSentinel);
-    EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
+    EXPECT_EQ(wf->vcc(), 0u);
 
     auto upper_inactive_bc1_raw = make_raw();
     upper_inactive_bc1_raw.bound_ctrl = 1;

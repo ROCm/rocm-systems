@@ -2164,6 +2164,14 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
   private:
     bool after_routing_;
   };
+  class CountingListener final : public amdgpu::ComputeUnitCore::RoutedMemoryListener {
+  public:
+    void memory_routed(const amdgpu::MemoryAccessObservation &, const Instruction &,
+                       const Wavefront &) override {
+      ++calls;
+    }
+    unsigned calls = 0;
+  };
 
   for (bool after_routing : {false, true}) {
     SCOPED_TRACE(after_routing);
@@ -2175,6 +2183,9 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
     auto *cu = fixture.cu();
+    // The listener hears only of accesses a pipeline takes; a failed plugin hook stops this one.
+    CountingListener listener;
+    cu->set_routed_memory_listener(&listener);
     auto *wave = cu->dispatch_wf(0, 0, 104, 256);
     ASSERT_NE(wave, nullptr);
     const uint32_t value = 0x12345678u;
@@ -2195,6 +2206,7 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
               amdgpu::VmAccessOutcome::Malformed);
     EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
     EXPECT_EQ(observed->routed_callbacks, after_routing ? 1u : 0u);
+    EXPECT_EQ(listener.calls, 0u);
     EXPECT_EQ(cu->read_vgpr_storage(destination, 0), 0xfeedu);
     EXPECT_TRUE(wave->wait_satisfied());
   }

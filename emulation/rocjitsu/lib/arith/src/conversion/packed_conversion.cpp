@@ -154,9 +154,7 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  flags = rocjitsu::arith::without_fp_status(flags);
   return convert<rocjitsu::arith::PackedConversion::HalfRtz, true>(flags, exec_mask,
                                                                    instruction_flags, d, a, b);
 }
@@ -206,9 +204,7 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  flags = rocjitsu::arith::without_fp_status(flags);
   return convert_wave64<rocjitsu::arith::PackedConversion::HalfRtz, true>(
       flags, exec_mask, instruction_flags, d, a, b);
 }
@@ -258,6 +254,9 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask, uint64
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
+  if (!(mode & RJ_ARITH_CVT_SDWA)) {
+    flags = rocjitsu::arith::without_fp_status(flags);
+  }
   if (rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
@@ -275,6 +274,9 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
+  }
+  if (!(mode & RJ_ARITH_CVT_SDWA)) {
+    flags = rocjitsu::arith::without_fp_status(flags);
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
@@ -399,6 +401,9 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
   return rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx12(flags, exec_mask, instruction_flags, d, a, b,
                                                  excp_flag_user);
 }
@@ -410,6 +415,9 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask
                                               uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
+  }
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx12(flags, exec_mask, instruction_flags, d, a, b,
                                                  excp_flag_user);
@@ -423,6 +431,9 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
   if (instruction_flags & RJ_ARITH_CVT_SDWA) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
   return rj_arith_v_cvt_pk_rtz_f16_f32_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
@@ -432,6 +443,9 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                              uint32_t *trapsts) {
   if (instruction_flags & RJ_ARITH_CVT_SDWA) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rj_arith_v_cvt_pk_rtz_f16_f32_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
