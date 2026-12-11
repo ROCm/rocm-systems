@@ -37,6 +37,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -249,6 +250,10 @@ class MockPidNamespace {
                                     proc_.root() + "/" + std::to_string(pid) + "/fd/3");
   }
 
+  // Makes process `pid` close /dev/kfd, or the render node it holds open.
+  void CloseKfd(uint32_t pid) { std::filesystem::remove(FdPath(pid, 3)); }
+  void CloseRenderNode(uint32_t pid) { std::filesystem::remove(FdPath(pid, 4)); }
+
   // Removes /proc/devices, as from a /proc mounted with subset=pid.
   void RemoveDevices() { std::filesystem::remove(proc_.root() + "/devices"); }
 
@@ -320,6 +325,11 @@ class MockPidNamespace {
       std::filesystem::create_symlink(files_.kfd.path, alias);
     }
     std::filesystem::create_symlink(alias, proc_.root() + "/" + std::to_string(pid) + "/fd/3");
+  }
+
+  // The path of process `pid`'s fd entry `fd`.
+  std::string FdPath(uint32_t pid, int fd) const {
+    return proc_.root() + "/" + std::to_string(pid) + "/fd/" + std::to_string(fd);
   }
 
   // Whether the mock /proc is under /dev/, where its links would look like
@@ -1760,6 +1770,73 @@ TEST(GpuUnit, PidNamespaceProcessGpusDropOnlyTheReadsTooOldToReuse) {
   ns.MoveQueue(kYoung, kOtherKfdGpuId);
   EXPECT_EQ(gpus_of(kOld), std::vector<uint32_t>{ns.other_index()}) << "read again";
   EXPECT_EQ(gpus_of(kYoung), this_gpu) << "reused";
+}
+
+// A lookup of the render nodes a process holds open reuses the read that a
+// lookup of its GPUs kept, under the same checks, rather than read its fds
+// again: within the period it reports a render node closed since that read.
+TEST(GpuUnit, PidNamespaceHeldRenderNodesReuseTheReadOfTheProcessGpus) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
+  // A queue on this GPU, and the other GPU's render node held open.
+  constexpr uint32_t kPid = 4332;
+  ns.AddProcess(kPid, true, Node::kOtherGpu, kKfdGpuId);
+  ns.WriteStartTime(kPid, 1000);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &gpu_count), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(gpu_count, 1U);
+  ns.CloseRenderNode(kPid);
+  const std::unordered_set<uint64_t> other_gpu = {kOtherKfdGpuId};
+  std::unordered_set<uint64_t> held;
+  EXPECT_EQ(amd::smi::GetKfdGpuIdsForPid(kPid, &held), 0);
+  EXPECT_EQ(held, other_gpu) << "reused";
+  // The PID now names another process: read again.
+  ns.WriteStartTime(kPid, 2000);
+  EXPECT_EQ(amd::smi::GetKfdGpuIdsForPid(kPid, &held), 0);
+  EXPECT_TRUE(held.empty()) << "read again for another start time";
+  ns.WriteStartTime(kPid, 1000);
+  // With no reuse, the lookup reads the fds again.
+  amd::smi::SetLocalReadsReuseMsForTesting(0);
+  EXPECT_EQ(amd::smi::GetKfdGpuIdsForPid(kPid, &held), 0);
+  EXPECT_TRUE(held.empty()) << "read again with no reuse";
+  // A caller who may not read the process reads it again, and fails.
+  amd::smi::SetLocalReadsReuseMsForTesting(kAMinuteMs);
+  ASSERT_NO_FATAL_FAILURE(ns.DenyFdLinks(kPid));
+  auto look_up = [&] {
+    std::unordered_set<uint64_t> unprivileged_held;
+    EXPECT_EQ(amd::smi::GetKfdGpuIdsForPid(kPid, &unprivileged_held), EACCES);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(look_up), AMDSMI_STATUS_SUCCESS);
+}
+
+// Within the period, a process that closed /dev/kfd since its GPUs were read
+// still has them; with no reuse it has none.
+TEST(GpuUnit, PidNamespaceProcessGpusAreReusedAfterDevKfdIsClosedWithinThePeriod) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
+  constexpr uint32_t kPid = 4333;
+  ns.AddProcess(kPid, true, Node::kNone, kKfdGpuId);
+  ns.WriteStartTime(kPid, 1000);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &gpu_count), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(gpu_count, 1U);
+  ns.CloseKfd(kPid);
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &gpu_count), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U) << "reused";
+  amd::smi::SetLocalReadsReuseMsForTesting(0);
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &gpu_count), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 0U) << "read again";
 }
 
 // A mock /proc whose self/ns/pid links to `target`, or is missing when it is

@@ -701,12 +701,14 @@ static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated
   return 0;
 }
 
-// A process's GPUs as GetLocalProcessGPUs() last read them, with its start
-// time, which tells a process from a later one that reuses its PID.
+// A process's GPUs as GetLocalProcessGPUs() last read them, and the GPUs whose
+// render node it held open then, with its start time, which tells a process
+// from a later one that reuses its PID.
 struct LocalGpusEntry {
   uint64_t start_time = 0;
   std::chrono::steady_clock::time_point read_at;
   std::unordered_set<uint64_t> gpus;
+  std::unordered_set<uint64_t> held;
 };
 
 // The GPUs of this PID namespace's processes by PID, and pruned_at, when the
@@ -767,35 +769,44 @@ static bool MayReadLocalGpuUse(uint32_t pid) {
          OpenFileAt(proc_fd.get(), "maps") != nullptr;
 }
 
+// The GPUs (or, if `held`, the GPUs whose render node it held open) that a
+// read of process `pid` kept less than `period` ago, if that read was of the
+// process that has `start_time`, and the caller may open what it opened: the
+// process's fd directory and maps, and /proc/devices (unlike a forked child
+// that has dropped root since its parent's read). nullopt otherwise. A seccomp
+// filter set since the read is not checked.
+static std::optional<std::unordered_set<uint64_t>> ReusedLocalGpus(uint32_t pid,
+                                                                   uint64_t start_time,
+                                                                   std::chrono::milliseconds period,
+                                                                   bool held) {
+  std::optional<std::unordered_set<uint64_t>> reused;
+  {
+    LocalGpusMemo& memo = LocalGpus();
+    std::lock_guard<std::mutex> lock(memo.mtx);
+    const auto it = memo.entries.find(pid);
+    if (it != memo.entries.end() && it->second.start_time == start_time &&
+        IsFresh(it->second.read_at, std::chrono::steady_clock::now(), period)) {
+      reused = held ? it->second.held : it->second.gpus;
+    }
+  }
+  if (reused.has_value() && MayReadLocalGpuUse(pid) && CanOpenProcDevices()) {
+    return reused;
+  }
+  return std::nullopt;
+}
+
 // The GPUs, by KFD id, that process `pid` of this PID namespace uses: those it
 // created queues on or, if none is found, those whose render node it holds
 // open. A process without /dev/kfd open, or that exits during the read, uses
-// none.
-//
-// A listing of one GPU's processes asks for each process's GPUs, so a sweep
-// over G GPUs would parse each process's maps G times. A read is therefore
-// reused for half a second (kLocalReadsReuse), as KfdAltContextRootDirsForPid()
-// reuses its listing: a queue a process creates meanwhile shows up that much
-// later. A process whose start time cannot be read is read every time. A read
-// is only reused for a caller who may open what it opened, the process's fd
-// directory and maps and /proc/devices, unlike a forked child that has
-// dropped root since its parent's read; calls that a seccomp filter set since
-// then refuses are not checked.
+// none. A read is reused for LocalReadsReusePeriod() from the read that kept
+// it (ReusedLocalGpus()), so that a sweep over several GPUs within that time
+// parses each process's maps once.
 static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus) {
   const std::chrono::milliseconds reuse_period = LocalReadsReusePeriod();
   const std::optional<uint64_t> start_time = ReadProcessStartTime(pid);
-  LocalGpusMemo& memo = LocalGpus();
   if (start_time.has_value()) {
-    std::optional<std::unordered_set<uint64_t>> reused;
-    {
-      std::lock_guard<std::mutex> lock(memo.mtx);
-      const auto it = memo.entries.find(pid);
-      if (it != memo.entries.end() && it->second.start_time == *start_time &&
-          IsFresh(it->second.read_at, std::chrono::steady_clock::now(), reuse_period)) {
-        reused = it->second.gpus;
-      }
-    }
-    if (reused.has_value() && MayReadLocalGpuUse(pid) && CanOpenProcDevices()) {
+    const auto reused = ReusedLocalGpus(pid, *start_time, reuse_period, false);
+    if (reused.has_value()) {
       gpus->insert(reused->begin(), reused->end());
       return 0;
     }
@@ -816,6 +827,7 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
   // A process without /dev/kfd open is read again next time, as it may open it.
   if (start_time.has_value() && use.has_kfd()) {
     const auto now = std::chrono::steady_clock::now();
+    LocalGpusMemo& memo = LocalGpus();
     std::lock_guard<std::mutex> lock(memo.mtx);
     // Drop the reads that are too old to reuse, such as those of exited
     // processes, at most once per period rather than each time a read is kept.
@@ -826,7 +838,7 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
       }
       memo.pruned_at = now;
     }
-    memo.entries[pid] = LocalGpusEntry{*start_time, now, std::move(used)};
+    memo.entries[pid] = LocalGpusEntry{*start_time, now, std::move(used), std::move(use.held)};
   }
   return 0;
 }
@@ -1382,10 +1394,19 @@ int GetKfdGpuIdsForPid(long pid, std::unordered_set<uint64_t>* out) {
   // In a PID namespace, KFD's directory named pid is not this process's (see
   // IsKfdPidNamespaced()). KFD's files name each GPU a process binds, which the
   // ROCm runtime does for every GPU it can see, opening its render node: report
-  // each GPU whose render node the process holds open.
+  // each GPU whose render node the process holds open. A read of the process
+  // that GetLocalProcessGPUs() kept, as a listing has just made, is reused.
   if (IsKfdPidNamespaced()) {
+    const auto local_pid = static_cast<uint32_t>(pid);
+    if (const std::optional<uint64_t> start_time = ReadProcessStartTime(local_pid)) {
+      auto held = ReusedLocalGpus(local_pid, *start_time, LocalReadsReusePeriod(), true);
+      if (held.has_value()) {
+        *out = std::move(*held);
+        return 0;
+      }
+    }
     LocalGpuUse use;
-    const int err = ReadLocalGpuUse(static_cast<uint32_t>(pid), LocalGpuRead::kHeld, &use);
+    const int err = ReadLocalGpuUse(local_pid, LocalGpuRead::kHeld, &use);
     if (err == ENOENT || err == ESRCH || (err == 0 && !use.has_kfd())) {
       return ESRCH;
     }
