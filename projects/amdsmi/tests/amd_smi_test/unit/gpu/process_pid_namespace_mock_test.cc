@@ -10,11 +10,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
-#include <linux/audit.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
 #include <sys/mman.h>
-#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
@@ -53,11 +49,18 @@
 #include "rocm_smi/rocm_smi_main.h"
 #include "rocm_smi/rocm_smi_utils.h"
 #include "test_fixture_utils.h"
+#include "test_seccomp_utils.h"
 
 namespace {
 
 using amd::smi::AMDSmiDrm;
 using amd::smi::AMDSmiGPUDevice;
+using amd::smi::testing::RefuseCalls;
+using amd::smi::testing::Refused;
+using amd::smi::testing::RefuseDirectoryReads;
+using amd::smi::testing::RefuseReads;
+using amd::smi::testing::RefuseStatCalls;
+using amd::smi::testing::RunWithCallsRefused;
 using amd::smi::testing::ScopedOverride;
 using amd::smi::testing::ScopedProcessorRegistration;
 
@@ -1328,160 +1331,6 @@ TEST(GpuUnit, PidNamespaceProcessGpusReadForOneCallerAreNotReusedForOneWhoMayNot
     return AMDSMI_STATUS_SUCCESS;
   };
   EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_gpus), AMDSMI_STATUS_SUCCESS);
-}
-
-#if defined(__x86_64__)
-constexpr uint32_t kAuditArch = AUDIT_ARCH_X86_64;
-#elif defined(__aarch64__)
-constexpr uint32_t kAuditArch = AUDIT_ARCH_AARCH64;
-#else
-constexpr uint32_t kAuditArch = 0;  // Sets no seccomp filter.
-#endif
-
-// Sets `filter`, of `size` instructions, as a seccomp filter of this process.
-// Returns false where it cannot be set.
-bool SetSeccompFilter(sock_filter* filter, size_t size) {
-  if (kAuditArch == 0) {
-    return false;
-  }
-  sock_fprog program{static_cast<unsigned short>(size), filter};
-  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
-         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
-}
-
-// The stat calls that RefuseStatCalls() refuses.
-enum class Refused {
-  kStatx,                 // statx()
-  kStatxAndFstatat,       // statx() and fstatat() of a path
-  kStatxAndFstatatOfFds,  // both, but only through a directory fd, as the
-                          // library stats a process's fds: not /proc itself
-};
-
-// Makes statx() fail with `err` in this process from now on, as a container's
-// seccomp profile that predates statx() does (EPERM), or a kernel without it
-// (ENOSYS), and fstatat() of a path too as `refused` says. fstat() is spared:
-// opendir() makes it, through the same call as fstatat() since glibc 2.33.
-// Returns false where a seccomp filter cannot be set.
-bool RefuseStatCalls(int err, Refused refused) {
-  // Allow every call of this architecture but statx() and, unless its flags
-  // (the low word of its fourth argument) hold AT_EMPTY_PATH, as fstat()'s do,
-  // fstatat(); with kStatxAndFstatatOfFds, allow those too where the directory
-  // (the low word of the first argument) is AT_FDCWD. Where fstatat() is
-  // allowed, its number is statx()'s, which never gets that far. A jump skips
-  // as many instructions as it says: instruction 1 goes to 10 for another
-  // architecture, 3 to 7 for statx(), 4 to 10 for any other call, 6 to 10 for
-  // an fstat(), and 8 to 9 + cwd_allow_jump for a path from AT_FDCWD.
-  const uint32_t fstatat_nr = refused == Refused::kStatx ? __NR_statx : __NR_newfstatat;
-  const uint8_t cwd_allow_jump = refused == Refused::kStatxAndFstatatOfFds ? 1 : 0;
-  sock_filter filter[] = {
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 8, kAuditArch},
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 3, 0, __NR_statx},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 5, fstatat_nr},
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 3 * sizeof(uint64_t)},
-      {BPF_JMP | BPF_JSET | BPF_K, 3, 0, AT_EMPTY_PATH},
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args)},
-      {BPF_JMP | BPF_JEQ | BPF_K, cwd_allow_jump, 0, static_cast<uint32_t>(AT_FDCWD)},
-      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)},
-      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
-  };
-  return SetSeccompFilter(filter, std::size(filter));
-}
-
-// Makes the calls numbered `nrs` fail with `err` in this process from now on;
-// other calls are allowed. Returns false where a seccomp filter cannot be set.
-template <size_t N>
-bool RefuseCalls(const uint32_t (&nrs)[N], int err) {
-  // With n = N calls: instruction 1 goes to 3 + n, which allows, for another
-  // architecture; 3 + i, the check of call i (from 0), goes to 4 + n, which
-  // refuses, when the number is that call's, and to the next one otherwise.
-  static_assert(N <= 254, "A jump skips at most 255 instructions; the first skips N + 1");
-  const auto n = static_cast<uint8_t>(N);
-  std::vector<sock_filter> filter = {
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, static_cast<uint8_t>(n + 1), kAuditArch},
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
-  };
-  uint8_t i = 0;
-  for (const uint32_t nr : nrs) {
-    filter.push_back({BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint8_t>(n - i), 0, nr});
-    ++i;
-  }
-  filter.push_back({BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW});
-  filter.push_back(
-      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)});
-  return SetSeccompFilter(filter.data(), filter.size());
-}
-
-// Makes getdents64() (and getdents(), where there is one), through which
-// readdir() reads a directory, fail with `err` in this process from now on.
-// Returns false where a seccomp filter cannot be set.
-bool RefuseDirectoryReads(int err) {
-  // glibc before 2.30 reads directories with getdents() where it has one;
-  // where there is none (as on aarch64), the list names getdents64() twice,
-  // which is harmless.
-#ifdef __NR_getdents
-  constexpr uint32_t kGetdentsNr = __NR_getdents;
-#else
-  constexpr uint32_t kGetdentsNr = __NR_getdents64;
-#endif
-  return RefuseCalls({__NR_getdents64, kGetdentsNr}, err);
-}
-
-// Refuses read() with `err` to this process, as a read of a file's contents
-// that fails; other calls are allowed.
-bool RefuseReads(int err) { return RefuseCalls({__NR_read}, err); }
-
-// Runs `fn` in a forked child once `refuse_calls` has set a seccomp filter
-// there, and returns its status: AMDSMI_STATUS_NOT_SUPPORTED where the filter
-// cannot be set, and AMDSMI_STATUS_UNKNOWN_ERROR for a failure that `fn`
-// records or an exception it throws, which only the child's stderr shows.
-amdsmi_status_t RunWithCallsRefused(const std::function<bool()>& refuse_calls,
-                                    const std::function<amdsmi_status_t()>& fn) {
-  int fds[2];
-  if (pipe(fds) != 0) {
-    ADD_FAILURE() << "pipe() failed: " << strerror(errno);
-    return AMDSMI_STATUS_UNKNOWN_ERROR;
-  }
-  const pid_t child = fork();
-  if (child < 0) {
-    ADD_FAILURE() << "fork() failed: " << strerror(errno);
-    close(fds[0]);
-    close(fds[1]);
-    return AMDSMI_STATUS_UNKNOWN_ERROR;
-  }
-  if (child == 0) {
-    close(fds[0]);
-    // A child that hangs ends, rather than the test program waiting for it.
-    alarm(60);
-    amdsmi_status_t status = AMDSMI_STATUS_NOT_SUPPORTED;
-    if (refuse_calls()) {
-      // An exception must not unwind into the rest of the test program here.
-      try {
-        status = fn();
-      } catch (const std::exception& e) {
-        std::cerr << "Exception in the child: " << e.what() << std::endl;
-        status = AMDSMI_STATUS_UNKNOWN_ERROR;
-      }
-      if (::testing::Test::HasFailure()) {
-        status = AMDSMI_STATUS_UNKNOWN_ERROR;
-      }
-    }
-    const ssize_t written = write(fds[1], &status, sizeof(status));
-    static_cast<void>(written);
-    _exit(0);
-  }
-  close(fds[1]);
-  amdsmi_status_t status = AMDSMI_STATUS_UNKNOWN_ERROR;
-  const ssize_t got = read(fds[0], &status, sizeof(status));
-  close(fds[0]);
-  waitpid(child, nullptr, 0);
-  if (got != static_cast<ssize_t>(sizeof(status))) {
-    ADD_FAILURE() << "The child did not report a status";
-    return AMDSMI_STATUS_UNKNOWN_ERROR;
-  }
-  return status;
 }
 
 // RunWithCallsRefused() with RefuseStatCalls(err, refused).
