@@ -4167,7 +4167,7 @@ if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # this hook-linked test can reach GoogleTest discovery.
     target_compile_options(hsa_hooks_unit_test PRIVATE -mllvm -asan-globals=0)
 endif()
-gtest_discover_tests(hsa_hooks_unit_test)
+gtest_discover_tests(hsa_hooks_unit_test TEST_FILTER "*")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_dependencies(hsa_hooks_unit_test rocjitsu_hooks)
@@ -4218,7 +4218,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_dependencies(hsa_hotswap_rocjitsu_unit_test rj_pretranslate)
     endif()
     rj_configure_target(hsa_hotswap_rocjitsu_unit_test TEST)
-    gtest_discover_tests(hsa_hotswap_rocjitsu_unit_test)
+    gtest_discover_tests(hsa_hotswap_rocjitsu_unit_test TEST_FILTER "*")
 
     # Compiles the translation store as a plain DBT component rather than
     # reaching it through a hook, which is how a second consumer would use it.
@@ -4245,7 +4245,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         PRIVATE util GTest::gtest_main ${CMAKE_DL_LIBS}
     )
     rj_configure_target(translation_store_test TEST)
-    gtest_discover_tests(translation_store_test)
+    gtest_discover_tests(translation_store_test TEST_FILTER "*")
 
     # One source, two modules differing only in build id -- which is what a
     # rebuilt translator is. Entries written against one must be invisible to the
@@ -4468,6 +4468,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_dependencies(vm_embedding_api_test rocjitsu_shared rocjitsu_memory)
         gtest_discover_tests(
             vm_embedding_api_test
+            TEST_FILTER "*"
             PROPERTIES ENVIRONMENT "LD_PRELOAD=" TIMEOUT 30
         )
     endif()

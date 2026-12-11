@@ -455,6 +455,10 @@ if(ROCJITSU_ENABLE_VFIO)
 endif()
 
 if(BUILD_TESTING)
+    # Let CTest enumerate GoogleTest cases on demand instead of after every relink.
+    if(NOT DEFINED CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE)
+        set(CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE PRE_TEST)
+    endif()
     include(rj_test_registration)
 endif()
 
