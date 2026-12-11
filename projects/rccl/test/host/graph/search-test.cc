@@ -1399,6 +1399,296 @@ TEST_F(SearchNetDevMicrotest, GetNetDev_PxnLevelTwoNeedsXgmiToTheNicGpu) {
   EXPECT_EQ(0, d.proxy);
 }
 
+// --- Receive-side PXN: relay selection (rcclTopoGetRecvPxnRank, rcclTopoGetRecvPxnRanks)
+//
+// The requirements are those of an inter-node alltoall. Every rank receives from every remote rank over its
+// P2P channels, each channel on the NIC ncclTopoGetLocalNet gives the rank. A rank whose GPU is not the one
+// next to that NIC must get the rank of the GPU that is (its relay), a rank next to its NIC must get itself,
+// and neither answer may depend on how sends are relayed.
+
+class SearchRecvPxnMicrotest : public SearchNetDevMicrotest {
+ protected:
+  static constexpr int kChannels = 8;
+  static constexpr uint64_t kThisHost = 0x11, kOtherHost = 0x22;
+
+  // One host of the scene (ranks 0..nGpus-1) and as many ranks on another host. pxnDisable is what
+  // ncclPxnDisable answers: 1 leaves sends on their own NIC, 0 lets the topology relay them.
+  void Scene(const std::string& text, int nGpus, int pxnDisable = 1) {
+    Setup(text, 2 * nGpus);
+    for (int r = 0; r < 2 * nGpus; r++) peers_[r].hostHash = r < nGpus ? kThisHost : kOtherHost;
+    comm_->pxnDisable = pxnDisable;
+    comm_->p2pnChannels = kChannels;
+    ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+  }
+
+  int64_t NetIdOfDev(int dev) {
+    for (int n = 0; n < system_->nodes[NET].count; n++) {
+      if (system_->nodes[NET].nodes[n].net.dev == dev) return system_->nodes[NET].nodes[n].id;
+    }
+    ADD_FAILURE() << "no NIC with dev " << dev;
+    return -1;
+  }
+  ncclTopoNode* GpuOfRank(int rank) { return system_->nodes[GPU].nodes + GpuIndexOfRank(system_.get(), rank); }
+
+  // The NIC of `rank` on P2P channel `channel`, and the relay the topology itself names for a receive on it
+  // (recvSetup asks with the rank as its own peer).
+  int64_t LocalNet(int rank, int channel) {
+    int64_t id = -1;
+    EXPECT_EQ(ncclSuccess, ncclTopoGetLocalNet(system_.get(), rank, channel, &id, nullptr));
+    return id;
+  }
+  int TopologyRelay(int rank, int channel) {
+    int proxy = -7;
+    EXPECT_EQ(ncclSuccess, ncclTopoGetNetDev(comm_.get(), rank, nullptr, channel, rank, nullptr, nullptr, &proxy));
+    return proxy;
+  }
+
+  int Relay(int rank, int64_t netId, ncclResult_t expect = ncclSuccess) {
+    int relay = -7;
+    EXPECT_EQ(expect, rcclTopoGetRecvPxnRank(comm_.get(), rank, netId, &relay));
+    return relay;
+  }
+  int RelayOnChannel(int rank, int channel) { return Relay(rank, LocalNet(rank, channel)); }
+
+  std::vector<int> Relays(int rank, ncclResult_t expect = ncclSuccess) {
+    comm_->rank = rank;
+    int* ranks = reinterpret_cast<int*>(0x1);
+    int n = -7;
+    EXPECT_EQ(expect, rcclTopoGetRecvPxnRanks(comm_.get(), &ranks, &n));
+    std::vector<int> out;
+    if (expect != ncclSuccess) return out;
+    if (n == 0) EXPECT_EQ(nullptr, ranks);
+    if (n > 0) out.assign(ranks, ranks + n);
+    free(ranks);
+    return out;
+  }
+};
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_SecondPartitionRelaysThroughTheFirstOneOfItsGpu) {
+  Scene(DomainPerGpuSystem(2, 2), 4);
+
+  for (int c = 0; c < kChannels; c++) {
+    SCOPED_TRACE(c);
+    EXPECT_EQ(0, RelayOnChannel(0, c));  // partition 0 of GPU 0 is the one next to NIC 0
+    EXPECT_EQ(0, RelayOnChannel(1, c));  // partition 1 of GPU 0 receives through it
+    EXPECT_EQ(2, RelayOnChannel(2, c));
+    EXPECT_EQ(2, RelayOnChannel(3, c));
+    // Sends are not relayed here, so the topology names no relay: the receive side finds it on its own.
+    for (int rank = 0; rank < 4; rank++) EXPECT_EQ(rank, TopologyRelay(rank, c)) << "rank " << rank;
+  }
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_GpuWithoutANicRelaysThroughTheGpuNextToTheNicOfEachChannel) {
+  Scene(HalfNicSystem(4), 4);
+
+  for (int c = 0; c < kChannels; c++) {
+    SCOPED_TRACE(c);
+    EXPECT_EQ(0, RelayOnChannel(0, c));
+    EXPECT_EQ(2, RelayOnChannel(2, c));
+    for (int rank : {1, 3}) {
+      int64_t net = LocalNet(rank, c);
+      EXPECT_EQ(net == NetIdOfDev(0) ? 0 : 2, Relay(rank, net)) << "rank " << rank;
+    }
+  }
+  EXPECT_NE(LocalNet(1, 0), LocalNet(1, 1));  // a GPU without a NIC spreads its channels over both NICs
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_GpuNextToItsNicIsItsOwnRelay) {
+  for (const std::string& text : {DomainPerGpuSystem(4, 1), XgmiSystem(4, 1, true)}) {
+    Scene(text, 4);
+    for (int rank = 0; rank < 4; rank++) {
+      for (int c = 0; c < kChannels; c++) EXPECT_EQ(rank, RelayOnChannel(rank, c)) << "rank " << rank << " c " << c;
+    }
+    // Asked about the NIC of another GPU, the answer is that GPU: the rule is about the NIC, not the channel.
+    EXPECT_EQ(1, Relay(0, NetIdOfDev(1)));
+    EXPECT_EQ(0, Relay(3, NetIdOfDev(0)));
+  }
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_SameAnswerWhateverRelaysTheSends) {
+  for (int pxnDisable : {1, 0}) {
+    for (int level : {0, 1, 2}) {
+      SCOPED_TRACE(testing::Message() << "NCCL_PXN_DISABLE=" << pxnDisable << " NCCL_P2P_PXN_LEVEL=" << level);
+      Scene(DomainPerGpuSystem(2, 2), 4, pxnDisable);
+      g_params["P2P_PXN_LEVEL"] = level;
+      for (int c = 0; c < kChannels; c++) {
+        for (int rank = 0; rank < 4; rank++) EXPECT_EQ(rank & ~1, RelayOnChannel(rank, c)) << "rank " << rank;
+      }
+      Scene(HalfNicSystem(4), 4, pxnDisable);
+      g_params["P2P_PXN_LEVEL"] = level;
+      for (int c = 0; c < kChannels; c++) {
+        EXPECT_EQ(LocalNet(1, c) == NetIdOfDev(0) ? 0 : 2, RelayOnChannel(1, c));
+        EXPECT_EQ(2, RelayOnChannel(2, c));
+      }
+      g_params.erase("P2P_PXN_LEVEL");
+    }
+  }
+}
+
+// With send-side PXN on at its default level the topology already names a relay for these receives, and
+// recvSetup takes that one. Both must be the same rank, or the two settings would stage on different GPUs.
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_MatchesTheRelayOfSendSidePxnLevelTwo) {
+  for (const std::string& text : {DomainPerGpuSystem(2, 2), HalfNicSystem(4), DomainPerGpuSystem(4, 1)}) {
+    Scene(text, 4, /*pxnDisable=*/0);
+    for (int rank = 0; rank < 4; rank++) {
+      for (int c = 0; c < kChannels; c++) {
+        EXPECT_EQ(TopologyRelay(rank, c), RelayOnChannel(rank, c)) << "rank " << rank << " c " << c;
+      }
+    }
+  }
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_NeedsXgmiBetweenTheRankAndTheRelay) {
+  std::string body;
+  for (int g = 0; g < 2; g++) body += Pci(SwitchBus(g), GpuPci(GpuBus(g), g, g) + NicPci(NicBus(g), Net("a", g)));
+  Scene(System(Cpu(0, body)), 2);
+
+  EXPECT_EQ(0, Relay(0, NetIdOfDev(1)));  // GPU 1 is next to NIC 1, but only reachable over PCIe
+  EXPECT_EQ(1, Relay(1, NetIdOfDev(0)));
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_NeedsGpuDirectRdmaOnTheRelay) {
+  Scene(DomainPerGpuSystem(2, 2), 4);
+  int64_t nic0 = NetIdOfDev(0);
+  ASSERT_EQ(0, Relay(1, nic0));
+
+  int n = -1;
+  ASSERT_EQ(ncclSuccess, ncclTopoIdToIndex(system_.get(), NET, nic0, &n));
+  system_->nodes[NET].nodes[n].net.gdrSupport = 0;
+  EXPECT_EQ(1, Relay(1, nic0));
+
+  system_->nodes[NET].nodes[n].net.gdrSupport = 1;
+  GpuOfRank(0)->gpu.gdrSupport = 0;
+  EXPECT_EQ(1, Relay(1, nic0));
+
+  GpuOfRank(0)->gpu.gdrSupport = 1;
+  EXPECT_EQ(0, Relay(1, nic0));
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_RelayMustBeWithinASwitchOfItsNic) {
+  Scene(HalfNicSystem(4), 4);
+  int64_t nic0 = NetIdOfDev(0);
+  int n = -1;
+  ASSERT_EQ(ncclSuccess, ncclTopoIdToIndex(system_.get(), NET, nic0, &n));
+  ncclTopoLinkList& relayToNic = GpuOfRank(0)->paths[NET][n];
+  ASSERT_EQ(PATH_PIX, relayToNic.type);
+  ASSERT_EQ(0, Relay(1, nic0));
+
+  relayToNic.type = PATH_PXB;
+  EXPECT_EQ(0, Relay(1, nic0));
+  relayToNic.type = PATH_PHB;
+  EXPECT_EQ(1, Relay(1, nic0));
+}
+
+// NCCL_PXN_C2C=1 lets a relay reach its NIC through the CPU over a C2C link, as for send-side PXN. The
+// relay still has to do GPU Direct RDMA at that distance, which is NCCL_NET_GDR_C2C.
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_PxnC2cKnobAllowsARelayBehindTheCpu) {
+  Scene(HalfNicSystem(4), 4);
+  int64_t nic0 = NetIdOfDev(0);
+  int n = -1;
+  ASSERT_EQ(ncclSuccess, ncclTopoIdToIndex(system_.get(), NET, nic0, &n));
+  ncclTopoLinkList& relayToNic = GpuOfRank(0)->paths[NET][n];
+  relayToNic.type = PATH_P2C;
+
+  const struct {
+    int pxnC2c, gdrC2c, relay;
+  } kCases[] = {{0, 0, 1}, {1, 0, 1}, {0, 1, 1}, {1, 1, 0}};
+  for (const auto& c : kCases) {
+    SCOPED_TRACE(testing::Message() << "PXN_C2C " << c.pxnC2c << " NET_GDR_C2C " << c.gdrC2c);
+    g_params["PXN_C2C"] = c.pxnC2c;
+    g_params["NET_GDR_C2C"] = c.gdrC2c;
+    EXPECT_EQ(c.relay, Relay(1, nic0));
+  }
+  relayToNic.type = PATH_PHB;  // both knobs on: still no further than C2C
+  EXPECT_EQ(1, Relay(1, nic0));
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_RelayWithoutGpuPathsIsNotUsed) {
+  Scene(DomainPerGpuSystem(2, 2), 4);
+  ncclTopoNode* relay = GpuOfRank(0);
+  ncclTopoLinkList* saved = relay->paths[GPU];
+
+  relay->paths[GPU] = nullptr;
+  EXPECT_EQ(1, Relay(1, NetIdOfDev(0)));
+  relay->paths[GPU] = saved;
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_UnknownNicOrRankFails) {
+  Scene(DomainPerGpuSystem(2, 2), 4);
+
+  EXPECT_EQ(1, Relay(1, 0x99, ncclInternalError));  // the answer still starts out as the rank itself
+  EXPECT_EQ(9, Relay(9, NetIdOfDev(0), ncclInternalError));
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRanks_ListsEachRelayOfTheP2pChannelsOnce) {
+  Scene(DomainPerGpuSystem(2, 2), 4);
+  EXPECT_EQ(std::vector<int>{}, Relays(0));
+  EXPECT_EQ(std::vector<int>{0}, Relays(1));
+  EXPECT_EQ(std::vector<int>{}, Relays(2));
+  EXPECT_EQ(std::vector<int>{2}, Relays(3));
+
+  Scene(HalfNicSystem(4), 4);
+  EXPECT_EQ(std::vector<int>{}, Relays(0));
+  std::vector<int> relays = Relays(1);
+  std::sort(relays.begin(), relays.end());
+  EXPECT_EQ((std::vector<int>{0, 2}), relays);  // one per NIC, however many channels land on it
+
+  Scene(DomainPerGpuSystem(4, 1), 4);
+  for (int rank = 0; rank < 4; rank++) EXPECT_EQ(std::vector<int>{}, Relays(rank)) << "rank " << rank;
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRanks_FollowsTheChannelCount) {
+  Scene(HalfNicSystem(4), 4);
+
+  comm_->p2pnChannels = 0;
+  EXPECT_EQ(std::vector<int>{}, Relays(1));
+  comm_->p2pnChannels = 1;  // a single channel only ever uses one NIC
+  EXPECT_EQ(std::vector<int>{RelayOnChannel(1, 0)}, Relays(1));
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRanks_SameListWhateverRelaysTheSends) {
+  for (int pxnDisable : {1, 0}) {
+    for (int level : {0, 1, 2}) {
+      SCOPED_TRACE(testing::Message() << "NCCL_PXN_DISABLE=" << pxnDisable << " NCCL_P2P_PXN_LEVEL=" << level);
+      Scene(DomainPerGpuSystem(2, 2), 4, pxnDisable);
+      g_params["P2P_PXN_LEVEL"] = level;
+      EXPECT_EQ(std::vector<int>{0}, Relays(1));
+      EXPECT_EQ(std::vector<int>{}, Relays(2));
+      g_params.erase("P2P_PXN_LEVEL");
+    }
+  }
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRanks_NoneOnASingleNodeOrWithoutNics) {
+  Scene(DomainPerGpuSystem(2, 2), 4);
+  system_->inter = 0;
+  EXPECT_EQ(std::vector<int>{}, Relays(1));
+
+  system_->inter = 1;
+  int nets = system_->nodes[NET].count;
+  system_->nodes[NET].count = 0;
+  EXPECT_EQ(std::vector<int>{}, Relays(1));
+  system_->nodes[NET].count = nets;
+  EXPECT_EQ(std::vector<int>{0}, Relays(1));
+}
+
+// The relay proxy is attached over shared memory, so only a rank of this host can be one.
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRanks_SkipsARelayOnAnotherHost) {
+  Scene(DomainPerGpuSystem(2, 2), 4);
+  peers_[0].hostHash = kOtherHost;
+
+  EXPECT_EQ(std::vector<int>{}, Relays(1));
+  EXPECT_EQ(std::vector<int>{2}, Relays(3));
+}
+
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRanks_UnknownRankFails) {
+  Scene(DomainPerGpuSystem(2, 2), 4);
+  peers_.resize(10);
+  comm_->peerInfo = peers_.data();
+
+  Relays(9, ncclInternalError);
+}
+
 TEST_F(SearchMicrotest, GetIntraNetDev_ReadsTheIntraNetsOfTheRanksSlot) {
   Use(XgmiSystem(2, 1, true), 2);
   GraphPtr graph = NewGraph(0, NCCL_TOPO_PATTERN_RING);

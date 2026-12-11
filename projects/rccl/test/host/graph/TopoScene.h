@@ -209,6 +209,65 @@ inline std::string XgmiSystem(int nGpus, int nCpus = 1, bool nics = false, const
   return System(body);
 }
 
+// --- Hosts where only some GPUs sit next to a NIC: the layout whose inter-node P2P traffic (alltoall,
+// send/recv) receive-side PXN is for.
+
+// nGpus GPUs, all-to-all XGMI, one PCI switch each on one NUMA node. Only the even GPUs share their switch
+// with a NIC (NIC g/2 next to GPU g); the odd ones reach every NIC through the CPU.
+inline std::string HalfNicSystem(int nGpus, const std::string& gcn = "gfx942") {
+  std::string body;
+  for (int g = 0; g < nGpus; g++) {
+    std::string links;
+    for (int p = 0; p < nGpus; p++) {
+      if (p != g) links += Xgmi(GpuBus(p));
+    }
+    std::string sw = GpuPci(GpuBus(g), g, g, links, "", gcn);
+    if (g % 2 == 0) sw += NicPci(NicBus(g), Net("mlx5_" + std::to_string(g / 2), g / 2));
+    body += Pci(SwitchBus(g), sw);
+  }
+  return System(Cpu(0, body));
+}
+
+// Bus id "DDDD:04:00.F" of partition `part` of GPU g, and "DDDD:03:00.0" of the NIC in its PCI domain.
+inline std::string DomainGpuBus(int g, int part = 0) {
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%04x:04:00.%d", g + 1, part);
+  return buf;
+}
+inline std::string DomainNicBus(int g) {
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%04x:03:00.0", g + 1);
+  return buf;
+}
+
+// A host in the form of NCCL_TOPO_DUMP_FILE: nGpus GPUs, each in a PCI domain of its own with one
+// NIC (NIC g) behind a bridge of that domain, every partition linked to every other one over XGMI.
+// nParts = 1: rank g is GPU g. nParts = 2: each GPU is two MLOPart partitions under one PCI device,
+// ranks 2g (partition 0) and 2g+1 (partition 1).
+inline std::string DomainPerGpuSystem(int nGpus, int nParts, const std::string& gcn = "gfx1250") {
+  std::string body;
+  for (int g = 0; g < nGpus; g++) {
+    char bridge[16];
+    snprintf(bridge, sizeof(bridge), "%04x:01:00.0", g + 1);
+    body += Pci(bridge, NicPci(DomainNicBus(g), Net("ionic_" + std::to_string(g), g)));
+    std::string parts;
+    for (int p = 0; p < nParts; p++) {
+      std::string links;
+      for (int og = 0; og < nGpus; og++) {
+        for (int op = 0; op < nParts; op++) {
+          if (og != g || op != p) links += Xgmi(DomainGpuBus(og, op));
+        }
+      }
+      int rank = g * nParts + p;
+      parts += Gpu(rank, rank, links, nParts > 1 ? "mlopart=\"" + std::to_string(p) + "\"" : "", gcn);
+    }
+    body += "<pci busid=\"" + DomainGpuBus(g) + "\" class=\"0x120000\" vendor=\"0x1002\" device=\"0x74a1\" " +
+            "subsystem_vendor=\"0x1002\" subsystem_device=\"0x74a1\" link_speed=\"32.0 GT/s PCIe\" " +
+            "link_width=\"16\">\n" + parts + "</pci>\n";
+  }
+  return System(Cpu(0, body));
+}
+
 inline SystemPtr BuildSystem(ncclXml* xml, ncclResult_t expect = ncclSuccess) {
   ncclTopoSystem* system = nullptr;
   EXPECT_EQ(expect, ncclTopoGetSystemFromXml(xml, &system, 0));

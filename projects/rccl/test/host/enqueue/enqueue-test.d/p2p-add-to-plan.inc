@@ -856,3 +856,98 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_SimpleSelected_EmittedChannelsFollowTheSim
   EXPECT_EQ(computeP2pChannels(kBytes, kMin, kMax, sc.bp.c()->p2pChunkSize, /*nNodes=*/1),
             int(work->nRecvChannels));
 }
+
+// --- Receive-side PXN (RCCL_PXN_RECV): an alltoall over the network registers no user buffer ---
+// A relayed receive lands in a staging buffer of another GPU, and which receives are relayed is decided per
+// connection at setup, so the switch turns user-buffer registration off for both ends of every network
+// send/recv. The scene is one alltoall round between two nodes: rank 0 sends to and receives from rank 1
+// through NET connectors served by a proxy of this process, the layout where registration is otherwise on.
+namespace {
+struct RecvPxnAlltoallRound {
+  Gfx94P2pLlScene sc;
+  ScopedHook<int(struct ncclComm*)> pxnDisable{g_pxnDisable, [](struct ncclComm*) { return 1; }};
+  std::vector<struct ncclConnector*> registered;
+  ScopedHook<ncclResult_t(struct ncclComm*, void*, size_t, struct ncclConnector*, int*, void**,
+                          ncclCommCallbackQueue*)>
+    reg{g_ncclRegisterP2pNetBuffer, [this](struct ncclComm*, void*, size_t, struct ncclConnector* conn, int* regFlag,
+                                           void** handle, ncclCommCallbackQueue*) {
+          registered.push_back(conn);
+          *regFlag = 1;
+          *handle = conn;
+          return ncclSuccess;
+        }};
+  struct ncclTaskP2p recvTask{};
+  struct ncclTaskP2p sendTask{};
+  int rankToNode[2] = {0, 1};
+
+  static Gfx94P2pLlOpts TwoNodes() {
+    Gfx94P2pLlOpts opts;
+    opts.nNodes = 2;
+    opts.isAllNvlink = 0;
+    return opts;
+  }
+
+  RecvPxnAlltoallRound() : sc(TwoNodes()) {
+    ncclComm* c = sc.bp.c();
+    c->rankToNode = rankToNode;
+    c->node = 0;
+    c->config.nChannelsPerNetPeer = NCCL_CONFIG_UNDEF_INT;
+    c->minNetCount = 1;
+    for (int ci = 0; ci < NCCL_MAX_CONNS; ++ci) {
+      struct ncclConnector* conns[2] = {&sc.peers[1].recv[ci], &sc.peers[1].send[ci]};
+      for (int dir = 0; dir < 2; ++dir) {
+        conns[dir]->conn.buffs[NCCL_PROTO_LL] = nullptr;  // large-message path: Simple only
+        conns[dir]->conn.buffs[NCCL_PROTO_LL128] = nullptr;
+        conns[dir]->transportComm = dir ? &netTransport.send : &netTransport.recv;
+        conns[dir]->proxyConn.sameProcess = 1;
+        conns[dir]->conn.flags = NCCL_DIRECT_NIC;
+      }
+    }
+    for (struct ncclTaskP2p* t : {&recvTask, &sendTask}) {
+      t->collAPI = ncclFuncAlltoAll;
+      t->root = 1;
+      t->allowUB = true;
+    }
+    recvTask.func = ncclFuncRecv;
+    sendTask.func = ncclFuncSend;
+  }
+
+  ncclResult_t add(ssize_t bytes = 1 << 20) {
+    struct ncclTaskP2p* tasks[2] = {&recvTask, &sendTask};
+    return addP2pToPlan(sc.bp.c(), sc.bp.p(), /*nChannelsMin=*/1, /*nChannelsMax=*/1, /*p2pRound=*/0,
+                        /*sendRank=*/1, sc.sendMem, bytes, /*recvRank=*/1, sc.recvMem, bytes,
+                        /*sendOpCount=*/0, /*recvOpCount=*/0, tasks);
+  }
+};
+}  // namespace
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_RecvPxnOff_NetworkAlltoallRegistersBothUserBuffers) {
+  for (int64_t value : {int64_t{-1}, int64_t{0}}) {  // -1: the switch is left at its default
+    SCOPED_TRACE(value);
+    if (value >= 0) SetParam("RCCL_PXN_RECV", value);
+    RecvPxnAlltoallRound round;
+    ASSERT_EQ(ncclSuccess, round.add());
+    EXPECT_EQ((std::vector<struct ncclConnector*>{&round.sc.peers[1].recv[1], &round.sc.peers[1].send[1]}),
+              round.registered);
+    auto* work = round.sc.p2pWork();
+    ASSERT_NE(nullptr, work);
+    EXPECT_EQ(1, work->recvNetReg);
+    EXPECT_EQ(1, work->sendNetReg);
+  }
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_RecvPxnOn_NetworkAlltoallRegistersNoUserBuffer) {
+  for (int64_t value : {1, 2}) {
+    SCOPED_TRACE(value);
+    SetParam("RCCL_PXN_RECV", value);
+    RecvPxnAlltoallRound round;
+    ASSERT_EQ(ncclSuccess, round.add());
+    EXPECT_TRUE(round.registered.empty());
+    auto* work = round.sc.p2pWork();
+    ASSERT_NE(nullptr, work);
+    EXPECT_EQ(0, work->recvNetReg);  // the kernel copies out of the staging buffer
+    EXPECT_EQ(0, work->sendNetReg);
+    EXPECT_EQ(0, work->recvProtoLL);
+    EXPECT_EQ(0, work->sendProtoLL);
+  }
+}

@@ -156,6 +156,38 @@ ncclResult_t ncclTopoNeedFlush(struct ncclComm* comm, int64_t netId, int netDev,
                                enum ncclTopoFlushType* flush) {
   return g_ncclTopoNeedFlush(comm, netId, netDev, rank, netManaged, flush);
 }
+// Receive-side PXN (RCCL_PXN_RECV). src/graph/search.cc: recvSetup asks for a relay only with the switch
+// set, and only when the topology named none, so the default stays fail-loud.
+static ncclResult_t DefaultTopoGetRecvPxnRank(struct ncclComm*, int, int64_t, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoGetRecvPxnRank");
+}
+std::function<ncclResult_t(struct ncclComm*, int, int64_t, int*)> g_rcclTopoGetRecvPxnRank =
+    DefaultTopoGetRecvPxnRank;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoGetRecvPxnRank, rcclTopoGetRecvPxnRank);
+ncclResult_t rcclTopoGetRecvPxnRank(struct ncclComm* comm, int rank, int64_t netId, int* proxyRank) {
+  return g_rcclTopoGetRecvPxnRank(comm, rank, netId, proxyRank);
+}
+// src/graph/search.cc: initTransportsRank lists the relays to attach with RCCL_PXN_RECV=2 only. Fail-loud.
+static ncclResult_t DefaultTopoGetRecvPxnRanks(struct ncclComm*, int**, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoGetRecvPxnRanks");
+}
+std::function<ncclResult_t(struct ncclComm*, int**, int*)> g_rcclTopoGetRecvPxnRanks = DefaultTopoGetRecvPxnRanks;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoGetRecvPxnRanks, rcclTopoGetRecvPxnRanks);
+ncclResult_t rcclTopoGetRecvPxnRanks(struct ncclComm* comm, int** relayRanks, int* nranks) {
+  return g_rcclTopoGetRecvPxnRanks(comm, relayRanks, nranks);
+}
+// src/graph/paths.cc. Every recvSetup that keeps GDR without a relay asks, switch set or not, so the
+// default answers what the guard answers for a GPU and a NIC of one PCI domain: usable.
+static ncclResult_t DefaultTopoRecvGdrUsable(struct ncclTopoSystem*, int, int64_t, int* usable) {
+  *usable = 1;
+  return ncclSuccess;
+}
+std::function<ncclResult_t(struct ncclTopoSystem*, int, int64_t, int*)> g_rcclTopoRecvGdrUsable =
+    DefaultTopoRecvGdrUsable;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoRecvGdrUsable, rcclTopoRecvGdrUsable);
+ncclResult_t rcclTopoRecvGdrUsable(struct ncclTopoSystem* topo, int rank, int64_t netId, int* usable) {
+  return g_rcclTopoRecvGdrUsable(topo, rank, netId, usable);
+}
 ncclResult_t ncclTopoGetNvbGpus(struct ncclTopoSystem* system, int rank, int* nranks, int** ranks) { ::abort(); }
 ncclResult_t ncclTopoGetPxnRanks(struct ncclComm* comm, int** intermediateRanks, int* nranks) { ::abort(); }
 // Controllable (was fail-loud). This is the FIRST call after initTransportsRank's MNNVL/intra-proc block, so arming it
@@ -280,4 +312,7 @@ void ResetTopoStubs() {
   g_ncclTopoGetIntraNetDev = DefaultTopoGetIntraNetDev;
   g_ncclTopoCheckGdr = DefaultTopoCheckGdr;
   g_ncclTopoNeedFlush = DefaultTopoNeedFlush;
+  g_rcclTopoGetRecvPxnRank = DefaultTopoGetRecvPxnRank;
+  g_rcclTopoGetRecvPxnRanks = DefaultTopoGetRecvPxnRanks;
+  g_rcclTopoRecvGdrUsable = DefaultTopoRecvGdrUsable;
 }

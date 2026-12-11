@@ -38,6 +38,18 @@ rccl_assert_source_line("${_rccl_src_root}/transport/net.cc"
 rccl_assert_source_line("${_rccl_src_root}/transport/net.cc"
   "NCCL_PARAM(GdrCopyFlushEnable, \"GDRCOPY_FLUSH_ENABLE\", 0);"
   "fakes/transport_stubs.cc: ncclParamGdrCopyFlushEnable()")
+# The receive-side PXN switch: init.cc, enqueue.cc and task_posttuning.cc read it through the fake.
+rccl_assert_source_line("${_rccl_src_root}/transport/net.cc"
+  "RCCL_PARAM(PxnRecv, \"PXN_RECV\", 0);"
+  "fakes/transport_stubs.cc: rcclParamPxnRecv()")
+rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/transport_stubs.cc"
+  "int64_t rcclParamPxnRecv() { return g_loadParam(\"RCCL_PXN_RECV\", 0); }"
+  "the net.cc PxnRecv default")
+# initTransportsRank attaches the relay proxies of receive-side PXN far past what init-test.cc can drive;
+# the tests call rcclRecvPxnAttachProxies() directly, so pin the call that makes them meaningful.
+rccl_assert_source_line("${_rccl_src_root}/init.cc"
+  "NCCLCHECKGOTO(rcclRecvPxnAttachProxies(comm), ret, fail);"
+  "init-test.cc: RecvPxnAttachProxies_* (initTransportsRank must still call it)")
 # allocator-test.cc copies misc/utils.cc's pointer hash rather than linking utils.cc.
 rccl_assert_source_line("${_rccl_src_root}/misc/utils.cc"
   "uintptr_t h = reinterpret_cast<uintptr_t>(key);" "allocator-test.cc: ncclHashPointer()")

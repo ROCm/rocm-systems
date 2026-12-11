@@ -888,6 +888,11 @@ class NetAllocMicrotestBase : public NetMicrotestBase {
       free(ps.localPeers);
     }
     for (auto*& comms : ps.netComms) free(comms);
+    // Receive comms of connections served for another local rank: one table per local rank.
+    for (auto*& perLocalRank : ps.pxnRecvComms) {
+      for (int r = 0; perLocalRank && r < proxyState_.tpLocalnRanks; r++) free(perLocalRank[r]);
+      free(perLocalRank);
+    }
     for (void* p : live_) free(p);
     NetMicrotestBase::TearDown();
   }
@@ -1315,6 +1320,9 @@ class NetProxySetupMicrotest : public NetMicrotestBase {
     req_.tpLocalRank = 1;
     req_.tpRemoteRank = 9;
     req_.netDev = 2;
+    // What recvSetup sends for a receive that is not relayed (no receive-side PXN).
+    req_.pxnDev = -1;
+    req_.pxnTpLocalRank = -1;
   }
 
   void TearDown() override {
@@ -1635,6 +1643,7 @@ class NetSetupMicrotest : public NetClientMicrotestBase {
   int intraCalls_ = 0, intraType_ = -1;
   int checkGdrRead_ = -1;
   int connectSend_ = -1, connectProxyRank_ = -1, connectTransport_ = -1;
+  int connectSameProcess_ = 1;  // what ncclProxyConnect reports: the proxy thread of this process
   int callType_ = -1, callRespSize_ = -1;
   void* callResp_ = nullptr;
   setupReq req_{};
@@ -1667,10 +1676,12 @@ class NetSetupMicrotest : public NetClientMicrotestBase {
       return ncclSuccess;
     };
     g_hipDeviceGetAttributeResult = hipSuccess;
-    g_proxyConnect = [this](ncclComm*, int transport, int send, int proxyRank, ncclProxyConnector*) {
+    g_proxyConnect = [this](ncclComm*, int transport, int send, int proxyRank, ncclProxyConnector* pc) {
       connectTransport_ = transport;
       connectSend_ = send;
       connectProxyRank_ = proxyRank;
+      pc->rank = proxyRank;
+      pc->sameProcess = connectSameProcess_;
       return ncclSuccess;
     };
     g_proxyCallBlocking = [this](ncclComm*, ncclProxyConnector*, int type, void* reqBuff, int reqSize, void* resp,
@@ -3192,6 +3203,9 @@ class NetRecvProxyConnectMicrotest : public NetProxyConnectMicrotest<recvNetReso
   recvNetResources* AddRecvConn(int shared = 0, int useGdr = 0, int tpLocalRank = 1) {
     recvNetResources* r = AddConn(shared, useGdr, tpLocalRank);
     r->netListenComm = &listenComm_;
+    // What recvProxySetup leaves for a receive that is not relayed (no receive-side PXN).
+    r->pxnDev = -1;
+    r->sharedPoolRank = tpLocalRank;
     return r;
   }
 
@@ -3263,12 +3277,17 @@ TEST_F(NetRecvProxyConnectMicrotest, Ainic_PassesChannelToPlugin) {
   }
 }
 
-TEST_F(NetRecvProxyConnectMicrotest, RemoteProxy_Rejected) {
-  AddRecvConn();
-  conns_[0].sameProcess = 0;
+// A proxy that serves another process (receive-side PXN, RCCL_PXN_RECV=2) can only hand out device
+// memory, so a connection without GDR is still refused.
+TEST_F(NetRecvProxyConnectMicrotest, RemoteProxyWithoutGdr_Rejected) {
+  for (int shared : {0, 1}) {
+    SCOPED_TRACE(shared);
+    AddRecvConn(shared);
+    conns_.back().sameProcess = 0;
 
-  EXPECT_EQ(Connect(), ncclInternalError);
-  EXPECT_EQ(hostAllocs_, 0);
+    EXPECT_EQ(Connect(conns_.size() - 1), ncclInternalError);
+  }
+  EXPECT_EQ(hostAllocs_ + devAllocs_ + shareableAllocs_, 0);
 }
 
 TEST_F(NetRecvProxyConnectMicrotest, DedicatedHostBuffers_RegistersEveryProtocol) {
@@ -4478,6 +4497,7 @@ class NetProxyRegBufferMicrotest : public NetMicrotestBase {
     NetMicrotestBase::SetUp();
     sendRes_.netSendComm = &net_.sendComm;
     recvRes_.netRecvComm = &net_.recvComm;
+    recvRes_.pxnDev = -1;  // not relayed: recvProxySetup's value without receive-side PXN
     sendConn_.transportResources = &sendRes_;
     recvConn_.transportResources = &recvRes_;
   }
@@ -5321,6 +5341,7 @@ class NetRecvProgressMicrotest : public NetProgressMicrotestBase<recvNetResource
     res_.netRecvComm = &net_.recvComm;
     res_.tpRemoteRank = 9;
     res_.maxRecvs = 1;
+    res_.pxnDev = -1;  // not relayed
     args_->collAPI = ncclFuncRecv;
   }
 
@@ -6069,6 +6090,1769 @@ TEST_F(NetRecvProgressMicrotest, ConsumedNotificationFails_ReturnsError) {
   net_.consumedResult = ncclInternalError;
 
   EXPECT_EQ(Progress(), ncclInternalError);
+}
+
+// ---------------------------------------------------------------------------
+// Receive-side PXN (RCCL_PXN_RECV): what an alltoall over the network asks of the NET transport
+// ---------------------------------------------------------------------------
+//
+// An alltoall is a set of P2P receives (no graph, shared buffers). A rank whose GPU is not next to the NIC
+// of a channel stages those receives on the GPU that is: from its own proxy (RCCL_PXN_RECV=1) or through
+// the proxy of the rank that owns that GPU (RCCL_PXN_RECV=2). The suites below follow one such receive
+// connection: the decision (recvSetup), the proxy side (recvProxySetup, recvProxyConnect, recvProxyFree,
+// recvProxyRegBuffer) and the client side (recvConnect, recvFree).
+
+// --- The decision: recvSetup
+
+// Ranks 0, 1, 2 share this host and see every GPU of it (device index = rank); rank 3 is the peer on
+// another host. This rank is 1; rank 0 owns the GPU next to the NIC.
+class NetRecvPxnSetupMicrotest : public NetSetupMicrotest {
+ protected:
+  static constexpr int kRelayRank = 0;
+  static constexpr uint64_t kThisHost = 0x11, kOtherHost = 0x22;
+
+  int relayRank_ = kRelayRank;  // what rcclTopoGetRecvPxnRank reports
+  int relayCalls_ = 0;
+  ncclTopoGdrMode gdrOf_[kRanks];  // what ncclTopoCheckGdr reports per rank
+  std::vector<int> gdrAsked_;
+  int usable_ = 1, usableCalls_ = 0;  // rcclTopoRecvGdrUsable
+  int localRankToRank_[3] = {0, 2, 1};  // local rank 2 is this rank, as NetClientMicrotestBase has it
+  std::vector<ncclProxyOps> proxyOps_ = std::vector<ncclProxyOps>(16);  // by top-parent rank
+  ncclProxyOpsPool* attachedPool_ = reinterpret_cast<ncclProxyOpsPool*>(0x1000);
+  std::vector<std::string> devBus_ = {"0001:04:00.0", "0001:04:00.1", "0002:04:00.0", "0002:04:00.1"};
+  std::vector<std::string> devName_ = {"AMD Instinct", "AMD Instinct", "AMD Instinct", "AMD Instinct"};
+  int deviceCountCalls_ = 0;
+  int hdpDev_ = -1, hdpCalls_ = 0;
+  std::vector<std::string> log_;
+  uint32_t savedLevelMask_ = 0;
+
+  static int64_t BusId(const std::string& text) {
+    int64_t id = 0;
+    EXPECT_EQ(busIdToInt64(text.c_str(), &id), ncclSuccess);
+    return id;
+  }
+
+  void SetUp() override {
+    NetSetupMicrotest::SetUp();
+    comm_.cudaDev = kMyRank;
+    comm_.localRanks = 3;
+    comm_.localRankToRank = localRankToRank_;
+    comm_.proxyState = &proxyState_;
+    comm_.ncclNetVer = 11;
+    proxyState_.proxyOps = proxyOps_.data();
+    for (int r = 0; r < kRanks; r++) {
+      peerInfo_[r].cudaDev = r;
+      peerInfo_[r].hostHash = r == kPeerRank ? kOtherHost : kThisHost;
+      peerInfo_[r].busId = BusId(devBus_[r]);
+      gdrOf_[r] = ncclTopoGdrModeDefault;
+    }
+    g_deviceCount = 4;
+    g_hipGetDeviceCount = [this](int* count) {
+      ++deviceCountCalls_;
+      *count = g_deviceCount;
+      return hipSuccess;
+    };
+    g_hipDeviceGetPCIBusId = [this](char* out, int len, int dev) {
+      snprintf(out, len, "%s", devBus_[dev].c_str());
+      return hipSuccess;
+    };
+    g_hipGetDeviceProperties = [this](hipDeviceProp_t* prop, int dev) {
+      *prop = hipDeviceProp_t{};
+      snprintf(prop->name, sizeof(prop->name), "%s", devName_[dev].c_str());
+      return hipSuccess;
+    };
+    g_hipDeviceGetAttribute = [this](int* v, hipDeviceAttribute_t attr, int dev) {
+      *v = 0;
+      if (attr == hipDeviceAttributeHdpMemFlushCntl) {
+        ++hdpCalls_;
+        hdpDev_ = dev;
+        *v = 0x4000 + dev;
+      }
+      return hipSuccess;
+    };
+    g_rcclTopoGetRecvPxnRank = [this](ncclComm* comm, int rank, int64_t netId, int* relay) {
+      ++relayCalls_;
+      EXPECT_EQ(comm, &comm_);
+      EXPECT_EQ(rank, kMyRank);
+      EXPECT_EQ(netId, 0x77);
+      *relay = relayRank_;
+      return ncclSuccess;
+    };
+    g_ncclTopoCheckGdr = [this](ncclTopoSystem*, int rank, int64_t netId, int read, ncclTopoGdrMode* mode) {
+      EXPECT_EQ(netId, 0x77);
+      EXPECT_EQ(read, 0);
+      gdrAsked_.push_back(rank);
+      *mode = gdrOf_[rank];
+      return ncclSuccess;
+    };
+    g_rcclTopoRecvGdrUsable = [this](ncclTopoSystem* topo, int rank, int64_t netId, int* usable) {
+      ++usableCalls_;
+      EXPECT_EQ(topo, topo_.get());
+      EXPECT_EQ(rank, kMyRank);
+      EXPECT_EQ(netId, 0x77);
+      *usable = usable_;
+      return ncclSuccess;
+    };
+    g_ncclDebugLog = [this](ncclDebugLogLevel, unsigned long, const char*, int, const char* msg) {
+      log_.push_back(msg);
+    };
+    savedLevelMask_ = ncclDebugLevelMask;
+    ncclDebugLevelMask = NCCL_DEBUG_LEVEL_MASK_UNINITIALIZED;  // every INFO reaches the hook
+  }
+
+  void TearDown() override {
+    ncclDebugLevelMask = savedLevelMask_;
+    NetSetupMicrotest::TearDown();
+  }
+
+  void AttachRelayProxy(int rank = kRelayRank) { proxyOps_[topParentRanks_[rank]].pool = attachedPool_; }
+
+  // One P2P receive connection of an alltoall (connection index 1) or one ring receive.
+  ncclResult_t Recv(bool p2p = true, int connIndex = 1) {
+    conn_ = {};
+    req_ = {};
+    connectProxyRank_ = -1;
+    log_.clear();
+    gdrAsked_.clear();
+    return RecvSetup(p2p ? nullptr : &graph_, connIndex);
+  }
+
+  bool Logged(const char* needle) {
+    for (const auto& line : log_) {
+      if (line.find(needle) != std::string::npos) return true;
+    }
+    return false;
+  }
+
+  // The request and the connection of a receive that is not relayed.
+  void ExpectNotRelayed() {
+    EXPECT_EQ(req_.pxnDev, -1);
+    EXPECT_EQ(req_.pxnTpLocalRank, -1);
+    EXPECT_EQ(req_.pxnRemote, 0);
+    EXPECT_EQ(connectProxyRank_, kMyRank);
+    EXPECT_EQ(connectSend_, 0);
+    EXPECT_FALSE(Logged("PXNRECV"));
+  }
+};
+
+TEST_F(NetRecvPxnSetupMicrotest, Off_NothingAsksForARelay) {
+  for (bool p2p : {true, false}) {
+    SCOPED_TRACE(p2p);
+    ASSERT_EQ(Recv(p2p), ncclSuccess);
+
+    ExpectNotRelayed();
+    EXPECT_EQ(relayCalls_, 0);
+    EXPECT_EQ(deviceCountCalls_, 0);
+    EXPECT_EQ(gdrAsked_, std::vector<int>{kMyRank});
+    EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDefault);
+    EXPECT_EQ(hdpDev_, kMyRank);
+    EXPECT_EQ(req_.sameDevice, 1);
+    EXPECT_TRUE(Logged("[receive] via NET/FakeNet/1/GDRDMA"));
+  }
+}
+
+// Send-side PXN makes the topology name the GPU next to the NIC. With the switch off, the receive still
+// goes to the own proxy and the own GPU, as it always did.
+TEST_F(NetRecvPxnSetupMicrotest, Off_RelayNamedByTheTopologyIsNotUsed) {
+  proxyRank_ = kRelayRank;
+  AttachRelayProxy();
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  ExpectNotRelayed();
+  EXPECT_EQ(relayCalls_, 0);
+  EXPECT_EQ(deviceCountCalls_, 0);
+  EXPECT_EQ(hdpDev_, kMyRank);
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, RingAndTreeReceives_NeverPickARelay) {
+  for (int value : {1, 2}) {
+    SCOPED_TRACE(value);
+    ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", value}}));
+    AttachRelayProxy();
+
+    ASSERT_EQ(Recv(/*p2p=*/false, /*connIndex=*/0), ncclSuccess);
+
+    ExpectNotRelayed();
+    EXPECT_EQ(relayCalls_, 0);
+    EXPECT_EQ(req_.isP2p, 0);
+  }
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, RankNextToItsNic_ReceivesItself) {
+  relayRank_ = kMyRank;
+  for (int value : {1, 2}) {
+    SCOPED_TRACE(value);
+    ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", value}}));
+    relayCalls_ = 0;
+
+    ASSERT_EQ(Recv(), ncclSuccess);
+
+    ExpectNotRelayed();
+    EXPECT_EQ(relayCalls_, 1);
+    EXPECT_EQ(gdrAsked_, std::vector<int>{kMyRank});  // no second answer needed
+    EXPECT_EQ(deviceCountCalls_, 0);
+    EXPECT_EQ(usableCalls_, value);  // the own GPU takes the write, so the guard is asked
+  }
+}
+
+// --- RCCL_PXN_RECV=1: the own proxy stages on the GPU next to the NIC
+
+TEST_F(NetRecvPxnSetupMicrotest, Local_P2pReceiveStagesOnTheGpuNextToTheNic) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  gdrOf_[kMyRank] = ncclTopoGdrModeDisable;  // this GPU reaches the NIC through the CPU
+  gdrOf_[kRelayRank] = ncclTopoGdrModePci;
+  comm_.ibGdrFlushFlag = true;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  EXPECT_EQ(relayCalls_, 1);
+  EXPECT_EQ(gdrAsked_, (std::vector<int>{kMyRank, kRelayRank}));
+  EXPECT_EQ(req_.pxnDev, 0);
+  EXPECT_EQ(req_.pxnTpLocalRank, topParentLocalRanks_[0]);  // rank 0 is local rank 0
+  EXPECT_EQ(req_.pxnRemote, 0);
+  EXPECT_EQ(connectProxyRank_, kMyRank);  // still the proxy of this process
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModePci);  // the answer of the GPU the NIC writes into
+  EXPECT_TRUE(conn_.conn.flags & NCCL_DIRECT_NIC);
+  EXPECT_EQ(ConnectInfoInt(sizeof(ncclNetHandle_t)), (int)ncclTopoGdrModePci);
+  EXPECT_EQ(req_.sameDevice, 0);
+  EXPECT_EQ(req_.shared, 1);
+  EXPECT_EQ(req_.isP2p, 1);
+  EXPECT_EQ(req_.gdrFlushFlag, 1);  // the flag is waited on in this process
+  EXPECT_EQ(req_.tpLocalRank, topParentLocalRanks_[comm_.localRank]);
+  EXPECT_EQ(usableCalls_, 0);  // the relay GPU takes the write
+  EXPECT_TRUE(Logged("3[0] -> 1[0] [receive] via NET/FakeNet/1(0)/PXNRECV/GDRDMA(PCI)/Shared"));
+  EXPECT_FALSE(Logged("PXNRECV/proxy"));
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Local_FlushConcernsTheStagingGpu) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  int flushRank = -1;
+  ScopedHook flush(g_ncclTopoNeedFlush, [&](ncclComm*, int64_t, int, int rank, bool, ncclTopoFlushType* f) {
+    flushRank = rank;
+    *f = ncclTopoFlushAlways;
+    return ncclSuccess;
+  });
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  EXPECT_EQ(hdpCalls_, 1);
+  EXPECT_EQ(hdpDev_, 0);  // the register of the GPU the NIC writes into
+  EXPECT_EQ(req_.curr_hdp_reg, reinterpret_cast<uint32_t*>(0x4000));
+  EXPECT_EQ(conn_.conn.curr_hdp_reg, reinterpret_cast<uint32_t*>(0x4000));
+  EXPECT_EQ(flushRank, kMyRank);
+  EXPECT_EQ(req_.needFlush, ncclTopoFlushAlways);
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Local_RelayNamedByTheTopologyIsUsed) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  proxyRank_ = kRelayRank;  // send-side PXN is on
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  EXPECT_EQ(relayCalls_, 0);
+  EXPECT_EQ(gdrAsked_, std::vector<int>{kMyRank});  // through PXN the topology answers for the relay
+  EXPECT_EQ(req_.pxnDev, 0);
+  EXPECT_EQ(req_.pxnTpLocalRank, topParentLocalRanks_[0]);
+  EXPECT_EQ(connectProxyRank_, kMyRank);
+  EXPECT_EQ(usableCalls_, 0);
+  EXPECT_TRUE(Logged("(0)/PXNRECV/GDRDMA"));
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Local_EachChannelFollowsItsOwnRelay) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+
+  relayRank_ = 0;
+  ASSERT_EQ(Recv(), ncclSuccess);
+  EXPECT_EQ(req_.pxnDev, 0);
+  EXPECT_EQ(req_.pxnTpLocalRank, topParentLocalRanks_[0]);
+
+  relayRank_ = 2;  // rank 2 is local rank 1
+  ASSERT_EQ(Recv(), ncclSuccess);
+  EXPECT_EQ(req_.pxnDev, 2);
+  EXPECT_EQ(req_.pxnTpLocalRank, topParentLocalRanks_[1]);
+  EXPECT_TRUE(Logged("(2)/PXNRECV"));
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Local_RelayWithoutGdr_NotUsed) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  gdrOf_[kRelayRank] = ncclTopoGdrModeDisable;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  ExpectNotRelayed();
+  EXPECT_EQ(deviceCountCalls_, 0);
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDefault);  // the answer of the own GPU stands
+  EXPECT_EQ(hdpDev_, kMyRank);
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Local_RelayGpuNotVisible_ReceivesItselfAndSaysSo) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  gdrOf_[kMyRank] = ncclTopoGdrModeDisable;
+  devBus_[0] = "0009:04:00.0";  // the process was not given the GPU of rank 0
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  ExpectNotRelayed();
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDisable);
+  EXPECT_FALSE(conn_.conn.flags & NCCL_DIRECT_NIC);
+  EXPECT_TRUE(Logged("Channel 02/1 : receive-side PXN through rank 0 not used, its GPU is not visible"));
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Local_RelayOnAnotherHostOrNotALocalRank_NotUsed) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+
+  peerInfo_[kRelayRank].hostHash = kOtherHost;
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+  EXPECT_EQ(deviceCountCalls_, 0);
+  EXPECT_TRUE(Logged("not visible in this process"));
+
+  peerInfo_[kRelayRank].hostHash = kThisHost;
+  localRankToRank_[0] = 3;  // the local rank table does not know the relay
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+  EXPECT_EQ(deviceCountCalls_, 0);
+}
+
+// Two ranks on one GPU: the relay is the device this rank already runs on.
+TEST_F(NetRecvPxnSetupMicrotest, Local_RelayOnTheGpuOfThisRank_NothingToRelay) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  peerInfo_[kRelayRank].busId = peerInfo_[kMyRank].busId;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  ExpectNotRelayed();
+  EXPECT_FALSE(Logged("not visible"));
+  EXPECT_EQ(usableCalls_, 1);
+}
+
+// Device names that carry a partition index: the partitions of one GPU share the bus id.
+TEST_F(NetRecvPxnSetupMicrotest, Local_PartitionIndexInTheDeviceNameSelectsTheDevice) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  devBus_ = {"0001:04:00.0", "0001:04:00.0", "0001:04:00.0", "0002:04:00.0"};
+  devName_ = {"AMD Instinct MLOPart2", "AMD Instinct MLOPart1", "AMD Instinct MLOPart0", "AMD Instinct"};
+  peerInfo_[kRelayRank].busId = BusId(devBus_[0]);
+  peerInfo_[kRelayRank].mloPart = 0;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+  EXPECT_EQ(req_.pxnDev, 2);
+
+  peerInfo_[kRelayRank].mloPart = 2;
+  ASSERT_EQ(Recv(), ncclSuccess);
+  EXPECT_EQ(req_.pxnDev, 0);
+
+  peerInfo_[kRelayRank].mloPart = 1;  // the device of this rank
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+
+  peerInfo_[kRelayRank].mloPart = 3;  // no such partition here
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+  EXPECT_TRUE(Logged("not visible"));
+}
+
+// --- RCCL_PXN_RECV=2: the proxy of the rank next to the NIC receives
+
+TEST_F(NetRecvPxnSetupMicrotest, Remote_P2pReceiveGoesThroughTheProxyOfTheRelayRank) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 2}}));
+  AttachRelayProxy();
+  gdrOf_[kMyRank] = ncclTopoGdrModeDisable;
+  comm_.ibGdrFlushFlag = true;
+  connectSameProcess_ = 0;
+  ScopedHook flush(g_ncclTopoNeedFlush, [](ncclComm*, int64_t, int, int, bool, ncclTopoFlushType* f) {
+    *f = ncclTopoFlushAlways;
+    return ncclSuccess;
+  });
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  EXPECT_EQ(relayCalls_, 1);
+  EXPECT_EQ(gdrAsked_, (std::vector<int>{kMyRank, kRelayRank}));
+  EXPECT_EQ(req_.pxnRemote, 1);
+  EXPECT_EQ(req_.pxnDev, -1);
+  EXPECT_EQ(req_.pxnTpLocalRank, -1);
+  EXPECT_EQ(deviceCountCalls_, 0);  // the relay GPU need not be visible here
+  EXPECT_EQ(connectProxyRank_, kRelayRank);
+  EXPECT_EQ(connectSend_, 0);
+  EXPECT_EQ(connectTransport_, TRANSPORT_NET);
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDefault);
+  EXPECT_TRUE(conn_.conn.flags & NCCL_DIRECT_NIC);
+  EXPECT_EQ(req_.needFlush, ncclTopoFlushAlways);
+  EXPECT_EQ(hdpCalls_, 0);  // the register address only means something in the proxy
+  EXPECT_EQ(req_.curr_hdp_reg, nullptr);
+  EXPECT_EQ(conn_.conn.curr_hdp_reg, nullptr);
+  EXPECT_EQ(req_.gdrFlushFlag, 0);  // no flag to wait on across processes
+  EXPECT_EQ(req_.sameDevice, 0);
+  EXPECT_EQ(req_.tpLocalRank, topParentLocalRanks_[comm_.localRank]);  // the proxy keys this client by it
+  EXPECT_EQ(req_.tpRank, topParentRanks_[kMyRank]);
+  EXPECT_EQ(usableCalls_, 0);
+  EXPECT_EQ(callResp_, &connectInfo_);  // the listen handle of the relay proxy goes to the sender
+  EXPECT_TRUE(Logged("3[0] -> 1[0] [receive] via NET/FakeNet/1(0)/PXNRECV/proxy/GDRDMA/Shared"));
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Remote_RelayNamedByTheTopologyIsUsed) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 2}}));
+  AttachRelayProxy();
+  proxyRank_ = kRelayRank;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  EXPECT_EQ(relayCalls_, 0);
+  EXPECT_EQ(req_.pxnRemote, 1);
+  EXPECT_EQ(connectProxyRank_, kRelayRank);
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Remote_ProxyNotAttachedDuringInit_ReceivesItselfAndSaysSo) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 2}}));
+  AttachRelayProxy(2);  // another rank's proxy is of no use
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+  EXPECT_TRUE(Logged("Channel 02/1 : receive-side PXN through rank 0 not used, its proxy was not attached"));
+  EXPECT_EQ(hdpDev_, kMyRank);
+  EXPECT_EQ(usableCalls_, 1);
+
+  proxyState_.proxyOps = nullptr;  // no proxy connection was ever made
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+  EXPECT_TRUE(Logged("its proxy was not attached"));
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, Remote_EachMissingPreconditionKeepsTheOwnProxy) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 2}}));
+  AttachRelayProxy();
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ASSERT_EQ(req_.pxnRemote, 1);
+
+  gdrOf_[kRelayRank] = ncclTopoGdrModeDisable;  // a remote proxy only hands out device memory
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+  gdrOf_[kRelayRank] = ncclTopoGdrModeDefault;
+
+  peerInfo_[kRelayRank].hostHash = kOtherHost;
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+  peerInfo_[kRelayRank].hostHash = kThisHost;
+
+  comm_.ncclNetVer = 4;  // no non-blocking accept
+  ASSERT_EQ(Recv(), ncclSuccess);
+  ExpectNotRelayed();
+  comm_.ncclNetVer = 11;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+  EXPECT_EQ(req_.pxnRemote, 1);
+}
+
+// --- A receive that is not relayed writes into the own GPU
+
+// Library defaults: the guard is not asked, the GDR answer of the topology stands as it always did.
+TEST_F(NetRecvPxnSetupMicrotest, NotRelayed_Defaults_GuardIsNotAsked) {
+  usable_ = 0;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  ExpectNotRelayed();
+  EXPECT_EQ(usableCalls_, 0);
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDefault);
+  EXPECT_TRUE(conn_.conn.flags & NCCL_DIRECT_NIC);
+  EXPECT_FALSE(Logged("receive without GPU Direct RDMA"));
+}
+
+// Unset, the guard follows RCCL_PXN_RECV. Set, it is on or off whatever RCCL_PXN_RECV says.
+TEST_F(NetRecvPxnSetupMicrotest, NotRelayed_GuardFollowsTheSwitchUnlessItIsSet) {
+  relayRank_ = kMyRank;  // nothing to relay, whatever the switch says
+  usable_ = 0;
+  constexpr int kUnset = -2;
+  for (int value : {0, 1, 2}) {
+    for (int guard : {kUnset, 0, 1}) {
+      SCOPED_TRACE(testing::Message() << "RCCL_PXN_RECV=" << value << " guard " << guard);
+      ScopedHook param(g_loadParam, [value, guard](const char* env, int64_t deft) -> int64_t {
+        if (std::string(env) == "RCCL_PXN_RECV") return value;
+        if (std::string(env) == "RCCL_PXN_RECV_GDR_GUARD" && guard != kUnset) return guard;
+        return deft;
+      });
+      usableCalls_ = 0;
+
+      ASSERT_EQ(Recv(), ncclSuccess);
+
+      bool on = guard == kUnset ? value != 0 : guard == 1;
+      ExpectNotRelayed();
+      EXPECT_EQ(usableCalls_, on ? 1 : 0);
+      EXPECT_EQ(req_.useGdr, on ? ncclTopoGdrModeDisable : ncclTopoGdrModeDefault);
+    }
+  }
+}
+
+// One GPU and one NIC per PCI domain, send-side PXN on: the topology answers "GDR" for the relay GPU, but the NIC of
+// another PCI domain cannot address this GPU.
+TEST_F(NetRecvPxnSetupMicrotest, NotRelayed_NicCannotAddressTheOwnGpu_DropsGdrAndSaysSo) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV_GDR_GUARD", 1}}));
+  usable_ = 0;
+  ScopedHook flush(g_ncclTopoNeedFlush, [](ncclComm*, int64_t, int, int, bool, ncclTopoFlushType*) {
+    return ncclInternalError;
+  });
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  ExpectNotRelayed();
+  EXPECT_EQ(usableCalls_, 1);
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDisable);
+  EXPECT_FALSE(conn_.conn.flags & NCCL_DIRECT_NIC);
+  EXPECT_EQ(ConnectInfoInt(sizeof(ncclNetHandle_t)), (int)ncclTopoGdrModeDisable);
+  EXPECT_EQ(flush.calls, 0);
+  EXPECT_EQ(hdpCalls_, 0);
+  EXPECT_TRUE(comm_.useGdr);  // only the first connection of a channel decides for the communicator
+  EXPECT_TRUE(Logged("Channel 02/1 : receive without GPU Direct RDMA, the NIC is in another PCI domain"));
+  EXPECT_TRUE(Logged("[receive] via NET/FakeNet/1/Shared"));
+
+  ASSERT_EQ(Recv(/*p2p=*/false, /*connIndex=*/0), ncclSuccess);
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDisable);
+  EXPECT_FALSE(comm_.useGdr);
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, NotRelayed_WithoutGdr_GuardIsNotAsked) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV_GDR_GUARD", 1}}));
+  gdrOf_[kMyRank] = ncclTopoGdrModeDisable;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  EXPECT_EQ(usableCalls_, 0);
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDisable);
+}
+
+// The relay could not be used (its GPU is not visible), so the own GPU takes the write after all.
+TEST_F(NetRecvPxnSetupMicrotest, FallBackFromARelay_GuardJudgesTheOwnGpu) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  proxyRank_ = kRelayRank;
+  devBus_[0] = "0009:04:00.0";
+  usable_ = 0;
+
+  ASSERT_EQ(Recv(), ncclSuccess);
+
+  ExpectNotRelayed();
+  EXPECT_EQ(usableCalls_, 1);
+  EXPECT_EQ(req_.useGdr, ncclTopoGdrModeDisable);
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, DependencyFails_ReturnsError) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  auto fails = [](auto...) { return ncclInternalError; };
+  {
+    ScopedHook hook(g_rcclTopoGetRecvPxnRank, fails);
+    EXPECT_EQ(Recv(), ncclInternalError);
+  }
+  {
+    ScopedHook hook(g_ncclTopoCheckGdr, [&](ncclTopoSystem*, int rank, int64_t, int, ncclTopoGdrMode* mode) {
+      *mode = ncclTopoGdrModeDefault;
+      return rank == kRelayRank ? ncclInternalError : ncclSuccess;
+    });
+    EXPECT_EQ(Recv(), ncclInternalError);
+  }
+  {
+    ScopedHook hook(g_hipGetDeviceCount, [](int*) { return hipErrorInvalidValue; });
+    EXPECT_EQ(Recv(), ncclUnhandledCudaError);
+  }
+  {
+    ScopedHook hook(g_hipDeviceGetPCIBusId, [](char*, int, int) { return hipErrorInvalidDevice; });
+    EXPECT_EQ(Recv(), ncclUnhandledCudaError);
+  }
+  {
+    ScopedHook hook(g_hipGetDeviceProperties, [](hipDeviceProp_t*, int) { return hipErrorInvalidDevice; });
+    EXPECT_EQ(Recv(), ncclUnhandledCudaError);
+  }
+  {
+    relayRank_ = kMyRank;
+    ScopedHook hook(g_rcclTopoRecvGdrUsable, fails);
+    EXPECT_EQ(Recv(), ncclInternalError);
+  }
+  EXPECT_EQ(callType_, -1);  // no request ever reached a proxy
+}
+
+// --- rcclScopedDevice: the proxy thread borrows the staging GPU
+
+class NetRecvPxnScopedDeviceMicrotest : public NetMicrotestBase {
+ protected:
+  std::vector<int> sets_;
+
+  void SetUp() override {
+    NetMicrotestBase::SetUp();
+    g_currentDevice = 1;
+    g_hipSetDevice = [this](int dev) {
+      sets_.push_back(dev);
+      g_currentDevice = dev;
+      return hipSuccess;
+    };
+  }
+};
+
+TEST_F(NetRecvPxnScopedDeviceMicrotest, NoStagingDevice_TouchesNothing) {
+  ScopedHook get(g_hipGetDevice, [](int*) { return hipErrorInvalidValue; });
+  {
+    rcclScopedDevice scope;
+    EXPECT_EQ(scope.enter(-1), ncclSuccess);
+    scope.leave();
+  }
+  EXPECT_EQ(get.calls, 0);
+  EXPECT_TRUE(sets_.empty());
+}
+
+TEST_F(NetRecvPxnScopedDeviceMicrotest, AlreadyOnTheDevice_NothingToRestore) {
+  {
+    rcclScopedDevice scope;
+    EXPECT_EQ(scope.enter(1), ncclSuccess);
+  }
+  EXPECT_TRUE(sets_.empty());
+  EXPECT_EQ(g_currentDevice, 1);
+}
+
+TEST_F(NetRecvPxnScopedDeviceMicrotest, OtherDevice_SwitchedAndRestoredOnce) {
+  {
+    rcclScopedDevice scope;
+    ASSERT_EQ(scope.enter(3), ncclSuccess);
+    EXPECT_EQ(g_currentDevice, 3);
+
+    scope.leave();
+    EXPECT_EQ(g_currentDevice, 1);
+    scope.leave();
+  }
+  EXPECT_EQ(sets_, (std::vector<int>{3, 1}));
+}
+
+TEST_F(NetRecvPxnScopedDeviceMicrotest, LeavingTheScope_RestoresTheDevice) {
+  {
+    rcclScopedDevice scope;
+    ASSERT_EQ(scope.enter(3), ncclSuccess);
+  }
+  EXPECT_EQ(g_currentDevice, 1);
+  EXPECT_EQ(sets_, (std::vector<int>{3, 1}));
+}
+
+TEST_F(NetRecvPxnScopedDeviceMicrotest, DeviceCallFails_ReturnsErrorAndRestoresNothing) {
+  {
+    ScopedHook get(g_hipGetDevice, [](int*) { return hipErrorInvalidValue; });
+    rcclScopedDevice scope;
+    EXPECT_EQ(scope.enter(3), ncclUnhandledCudaError);
+  }
+  EXPECT_TRUE(sets_.empty());
+  {
+    ScopedHook set(g_hipSetDevice, [](int) { return hipErrorInvalidDevice; });
+    rcclScopedDevice scope;
+    EXPECT_EQ(scope.enter(3), ncclUnhandledCudaError);
+    EXPECT_EQ(set.calls, 1);
+  }
+  EXPECT_TRUE(sets_.empty());  // nothing was switched, so nothing is switched back
+  EXPECT_EQ(g_currentDevice, 1);
+}
+
+// --- recvSharedComms: which table a shared receive comm lives in
+
+class NetRecvPxnSharedCommsMicrotest : public NetAllocMicrotestBase {
+ protected:
+  void SetUp() override {
+    NetAllocMicrotestBase::SetUp();
+    proxyState_.tpLocalnRanks = 4;
+    proxyState_.tpnRanks = 8;
+  }
+
+  ncclSharedNetComms* Comms(int netDev, int tpLocalRank, int remoteProxyRank, int pxnRemote) {
+    recvNetResources r{};
+    r.netDev = netDev;
+    r.tpLocalRank = tpLocalRank;
+    r.tpRemoteProxyRank = remoteProxyRank;
+    r.pxnRemote = pxnRemote;
+    ncclSharedNetComms* comms = nullptr;
+    EXPECT_EQ(recvSharedComms(&proxyState_, &r, &comms), ncclSuccess);
+    return comms;
+  }
+};
+
+TEST_F(NetRecvPxnSharedCommsMicrotest, OwnReceives_OneTablePerNicKeyedByTheRemoteProxyRank) {
+  ncclProxyProgressState& ps = proxyState_.progressState;
+
+  ncclSharedNetComms* comms = Comms(/*netDev=*/2, /*tpLocalRank=*/1, /*remoteProxyRank=*/6, /*pxnRemote=*/0);
+
+  ASSERT_NE(ps.netComms[2], nullptr);
+  EXPECT_EQ(comms, ps.netComms[2] + 6);
+  EXPECT_EQ(Comms(2, 3, 6, 0), comms);  // whatever the local rank says
+  EXPECT_EQ(Comms(2, 1, 7, 0), ps.netComms[2] + 7);
+  EXPECT_EQ(Comms(5, 1, 6, 0), ps.netComms[5] + 6);
+  EXPECT_EQ(ps.pxnRecvComms[2], nullptr);
+  EXPECT_EQ(ps.pxnRecvComms[5], nullptr);
+}
+
+// The senders open one connection per receiving rank, so receives served for other local ranks cannot
+// share a comm with each other or with the receives of the proxy's own rank.
+TEST_F(NetRecvPxnSharedCommsMicrotest, ReceivesServedForOtherRanks_OneTablePerClientRank) {
+  ncclProxyProgressState& ps = proxyState_.progressState;
+
+  ncclSharedNetComms* forRank2 = Comms(2, /*tpLocalRank=*/2, 6, /*pxnRemote=*/1);
+  ncclSharedNetComms* forRank3 = Comms(2, 3, 6, 1);
+  ncclSharedNetComms* own = Comms(2, 1, 6, 0);
+
+  ASSERT_NE(ps.pxnRecvComms[2], nullptr);
+  EXPECT_EQ(forRank2, ps.pxnRecvComms[2][2] + 6);
+  EXPECT_EQ(forRank3, ps.pxnRecvComms[2][3] + 6);
+  EXPECT_EQ(own, ps.netComms[2] + 6);
+  EXPECT_NE(forRank2, forRank3);
+  EXPECT_NE(forRank2, own);
+  EXPECT_EQ(Comms(2, 2, 6, 1), forRank2);  // stable
+  EXPECT_EQ(Comms(2, 2, 7, 1), forRank2 + 1);
+  EXPECT_EQ(ps.pxnRecvComms[2][0], nullptr);  // tables appear on demand
+  EXPECT_EQ(ps.pxnRecvComms[2][1], nullptr);
+  EXPECT_EQ(ps.pxnRecvComms[5], nullptr);
+}
+
+// --- The proxy side: recvProxySetup
+
+TEST_F(NetProxySetupMicrotest, RecvSetup_NotRelayed_PoolOfTheRequestingRank) {
+  req_.pxnTpLocalRank = 99;  // means nothing without a staging device
+
+  ASSERT_EQ(RecvSetup(), ncclSuccess);
+
+  EXPECT_EQ(RecvRes()->pxnDev, -1);
+  EXPECT_EQ(RecvRes()->pxnRemote, 0);
+  EXPECT_EQ(RecvRes()->sharedPoolRank, 1);
+}
+
+TEST_F(NetProxySetupMicrotest, RecvSetup_LocalRelay_PoolOfTheRankThatOwnsTheStagingGpu) {
+  ScopedHook attr(g_hipDeviceGetAttribute, [](int*, hipDeviceAttribute_t, int) { return hipErrorInvalidValue; });
+  uint32_t hdp = 0;
+  req_.useGdr = ncclTopoGdrModeDefault;
+  req_.curr_hdp_reg = &hdp;  // resolved by the client, which shares the address space
+  req_.pxnDev = 3;
+  req_.pxnTpLocalRank = 2;
+
+  ASSERT_EQ(RecvSetup(), ncclSuccess);
+
+  EXPECT_EQ(RecvRes()->pxnDev, 3);
+  EXPECT_EQ(RecvRes()->pxnRemote, 0);
+  EXPECT_EQ(RecvRes()->tpLocalRank, 1);
+  EXPECT_EQ(RecvRes()->sharedPoolRank, 2);
+  EXPECT_EQ(RecvRes()->curr_hdp_reg, &hdp);
+  EXPECT_EQ(attr.calls, 0);
+}
+
+TEST_F(NetProxySetupMicrotest, RecvSetup_LocalRelayOwnerOutOfRange_Rejected) {
+  req_.pxnDev = 3;
+  for (int owner : {-1, 4, 1000}) {
+    SCOPED_TRACE(owner);
+    ResetConn();
+    req_.pxnTpLocalRank = owner;
+    EXPECT_EQ(RecvSetup(), ncclInvalidArgument);
+    EXPECT_EQ(net_.listenCalls, 0);
+  }
+}
+
+TEST_F(NetProxySetupMicrotest, RecvSetup_RemoteRelayWithGdr_ResolvesTheFlushRegisterOfItsOwnGpu) {
+  proxyState_.cudaDev = 6;
+  int hdpDev = -1;
+  ScopedHook attr(g_hipDeviceGetAttribute, [&](int* v, hipDeviceAttribute_t a, int dev) {
+    EXPECT_EQ(a, hipDeviceAttributeHdpMemFlushCntl);
+    hdpDev = dev;
+    *v = 0x6000;
+    return hipSuccess;
+  });
+  req_.useGdr = ncclTopoGdrModeDefault;
+  req_.pxnRemote = 1;
+  req_.tpLocalRank = 2;  // the local rank of the client
+
+  ASSERT_EQ(RecvSetup(), ncclSuccess);
+
+  EXPECT_EQ(attr.calls, 1);
+  EXPECT_EQ(hdpDev, 6);
+  EXPECT_EQ(RecvRes()->curr_hdp_reg, reinterpret_cast<uint32_t*>(0x6000));
+  EXPECT_EQ(RecvRes()->pxnRemote, 1);
+  EXPECT_EQ(RecvRes()->pxnDev, -1);
+  EXPECT_EQ(RecvRes()->sharedPoolRank, 2);  // one pool per client, on the GPU of this proxy
+}
+
+TEST_F(NetProxySetupMicrotest, RecvSetup_RemoteRelayWithoutGdr_LeavesTheFlushRegisterAlone) {
+  ScopedHook attr(g_hipDeviceGetAttribute, [](int*, hipDeviceAttribute_t, int) { return hipErrorInvalidValue; });
+  req_.pxnRemote = 1;
+
+  ASSERT_EQ(RecvSetup(), ncclSuccess);
+
+  EXPECT_EQ(attr.calls, 0);
+  EXPECT_EQ(RecvRes()->curr_hdp_reg, nullptr);
+}
+
+TEST_F(NetProxySetupMicrotest, RecvSetup_RemoteRelayFlushRegisterQueryFails_ReturnsError) {
+  ScopedHook attr(g_hipDeviceGetAttribute, [](int*, hipDeviceAttribute_t, int) { return hipErrorInvalidValue; });
+  req_.useGdr = ncclTopoGdrModeDefault;
+  req_.pxnRemote = 1;
+
+  EXPECT_EQ(RecvSetup(), ncclUnhandledCudaError);
+  EXPECT_EQ(net_.listenCalls, 0);
+}
+
+// --- The proxy side: recvProxyConnect
+
+// The proxy thread runs on device 1. Every allocation and every accept records the device it ran on.
+class NetRecvPxnProxyConnectMicrotest : public NetRecvProxyConnectMicrotest {
+ protected:
+  static constexpr int kProxyDev = 1;
+  static inline std::vector<int> acceptDevs_;
+  std::vector<int> devAllocDevs_, hostAllocDevs_, shareableDevs_, sets_;
+  std::vector<size_t> shareableSizes_;
+  int shmAllocs_ = 0, shmCloses_ = 0, ipcFrees_ = 0;
+
+  static inline ncclResult_t (*fakeAccept_)(void*, void**, ncclNetDeviceHandle_t**) = nullptr;
+
+  static ncclResult_t RecordingAccept(void* listenComm, void** comm, ncclNetDeviceHandle_t** devHandle) {
+    acceptDevs_.push_back(g_currentDevice);
+    return fakeAccept_(listenComm, comm, devHandle);
+  }
+
+  void SetUp() override {
+    NetRecvProxyConnectMicrotest::SetUp();
+    proxyState_.cudaDev = kProxyDev;
+    g_currentDevice = kProxyDev;
+    acceptDevs_.clear();
+    fakeAccept_ = vtable_.accept;
+    vtable_.accept = &RecordingAccept;
+    g_hipSetDevice = [this](int dev) {
+      sets_.push_back(dev);
+      g_currentDevice = dev;
+      return hipSuccess;
+    };
+    g_hipHostMalloc = [this](void** p, size_t n, unsigned) {
+      ++hostAllocs_;
+      hostAllocDevs_.push_back(g_currentDevice);
+      *p = Alloc(n);
+      return hipSuccess;
+    };
+    g_hipExtMallocWithFlags = [this](void** p, size_t n, unsigned) {
+      ++devAllocs_;
+      devAllocDevs_.push_back(g_currentDevice);
+      *p = Alloc(n);
+      return hipSuccess;
+    };
+    g_ncclP2pAllocateShareableBuffer = [this](size_t n, int, ncclIpcDesc* desc, void** p, int, ncclMemManager*,
+                                              ncclMemType_t, bool) {
+      ++shareableAllocs_;
+      shareableDevs_.push_back(g_currentDevice);
+      shareableSizes_.push_back(n);
+      *p = Alloc(n);
+      memset(desc, 0xAB, sizeof(*desc));
+      return ncclSuccess;
+    };
+    // The control block a proxy shares with a client in another process.
+    g_shmAllocateShareableBuffer = [this](size_t n, bool, void*, void** h, void** d) {
+      ++shmAllocs_;
+      EXPECT_EQ(d, nullptr);
+      *h = Alloc(n);
+      memset(*h, 0xFF, n);
+      return ncclSuccess;
+    };
+    g_shmIpcClose = [this](shmIpcDesc*) {
+      ++shmCloses_;
+      return ncclSuccess;
+    };
+    g_ncclP2pFreeShareableBuffer = [this](ncclIpcDesc*) {
+      ++ipcFrees_;
+      return ncclSuccess;
+    };
+  }
+
+  // RCCL_PXN_RECV=1: a receive of the proxy's own rank, staged on `pxnDev`, the GPU of local rank `owner`.
+  recvNetResources* AddLocalRelay(int shared, int pxnDev = 3, int owner = 2) {
+    recvNetResources* r = AddRecvConn(shared, /*useGdr=*/1, /*tpLocalRank=*/1);
+    r->pxnDev = pxnDev;
+    r->sharedPoolRank = owner;
+    r->sameDevice = 0;
+    return r;
+  }
+
+  // RCCL_PXN_RECV=2: a receive served for local rank `client`, which lives in another process.
+  recvNetResources* AddRemoteClient(int shared, int client = 2) {
+    recvNetResources* r = AddRecvConn(shared, /*useGdr=*/1, client);
+    conns_.back().sameProcess = 0;
+    r->pxnRemote = 1;
+    r->sameDevice = 0;
+    return r;
+  }
+
+  ncclProxyPeer* Peer(int localRank) {
+    ncclProxyPeer** peers = proxyState_.progressState.localPeers;
+    return peers ? peers[localRank] : nullptr;
+  }
+  static bool AllBytes(const void* p, size_t n, unsigned char value) {
+    const auto* b = static_cast<const unsigned char*>(p);
+    for (size_t i = 0; i < n; i++) {
+      if (b[i] != value) return false;
+    }
+    return true;
+  }
+};
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, NotRelayed_NeverLeavesTheDeviceOfTheProxy) {
+  AddRecvConn(/*shared=*/1, /*useGdr=*/1);
+  AddRecvConn(0, 1);
+
+  ASSERT_EQ(Connect(0), ncclSuccess);
+  ASSERT_EQ(Connect(1), ncclSuccess);
+
+  EXPECT_TRUE(sets_.empty());
+  EXPECT_EQ(devAllocDevs_, (std::vector<int>{kProxyDev, kProxyDev}));
+  EXPECT_EQ(acceptDevs_, (std::vector<int>{kProxyDev, kProxyDev}));
+  EXPECT_EQ(resp_.cudaDev, kProxyDev);
+  ASSERT_NE(Peer(1), nullptr);
+  EXPECT_EQ(conns_[0].proxyAppendPtr, Peer(1)->recv.proxyAppend + 3);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_DedicatedBankOnTheStagingGpu_ControlBlockOnTheOwnGpu) {
+  recvNetResources* r = AddLocalRelay(/*shared=*/0);
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  EXPECT_EQ(acceptDevs_, std::vector<int>{3});  // what accept() allocates for the flush goes there too
+  EXPECT_EQ(devAllocDevs_, std::vector<int>{3});
+  EXPECT_EQ(hostAllocDevs_, std::vector<int>{kProxyDev});
+  EXPECT_EQ(sets_, (std::vector<int>{3, kProxyDev}));
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+  EXPECT_EQ(r->map.cudaDev, 3);
+  EXPECT_EQ(resp_.cudaDev, 3);  // the client peers with this device
+  EXPECT_EQ(resp_.sameProcess, 1);
+  EXPECT_EQ(shareableAllocs_ + shmAllocs_, 0);
+  for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
+    EXPECT_TRUE(InDeviceMemory(r, p)) << p;
+    EXPECT_EQ(RegMrType(Buffer(r, p)), NCCL_PTR_CUDA) << p;
+  }
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_SharedPoolBelongsToTheOwnerOfTheStagingGpu) {
+  recvNetResources* r = AddLocalRelay(/*shared=*/1, /*pxnDev=*/3, /*owner=*/2);
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  ASSERT_NE(Peer(2), nullptr);
+  EXPECT_EQ(Peer(2)->recv.refcount, 1);
+  EXPECT_NE(Peer(2)->recv.cudaBuff, nullptr);
+  EXPECT_EQ(Buffer(r, NCCL_PROTO_SIMPLE), Peer(2)->recv.cudaBuff);
+  EXPECT_EQ(r->buffSizes[NCCL_PROTO_SIMPLE], Peer(2)->recv.size);
+  EXPECT_EQ(devAllocDevs_, std::vector<int>{3});
+  EXPECT_EQ(hostAllocDevs_, std::vector<int>{kProxyDev});
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+  // The connection queues its operations where it holds a reference: on the entry of the pool.
+  EXPECT_EQ(conns_[0].proxyAppendPtr, Peer(2)->recv.proxyAppend + 3);
+  EXPECT_EQ(Peer(1), nullptr);
+  EXPECT_EQ(resp_.cudaDev, 3);
+  EXPECT_EQ(resp_.sharedPoolRank, 2);
+  EXPECT_EQ(resp_.shared, 1);
+  EXPECT_EQ(resp_.mems[NCCL_NET_MAP_SHARED_DEVMEM].gpuPtr, Peer(2)->recv.cudaBuff);
+}
+
+// A rank without a NIC of its own alternates between two NICs, hence between two staging GPUs, while a
+// receive that is not relayed keeps the pool of the rank itself.
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_OnePoolPerStagingGpu) {
+  recvNetResources* viaGpu3 = AddLocalRelay(1, /*pxnDev=*/3, /*owner=*/2);
+  recvNetResources* viaGpu0 = AddLocalRelay(1, /*pxnDev=*/0, /*owner=*/0);
+  recvNetResources* own = AddRecvConn(1, 1, 1);
+
+  for (size_t i = 0; i < 3; i++) ASSERT_EQ(Connect(i), ncclSuccess) << i;
+
+  EXPECT_EQ(devAllocDevs_, (std::vector<int>{3, 0, kProxyDev}));
+  ASSERT_NE(Peer(0), nullptr);
+  ASSERT_NE(Peer(1), nullptr);
+  ASSERT_NE(Peer(2), nullptr);
+  EXPECT_EQ(Buffer(viaGpu3, NCCL_PROTO_SIMPLE), Peer(2)->recv.cudaBuff);
+  EXPECT_EQ(Buffer(viaGpu0, NCCL_PROTO_SIMPLE), Peer(0)->recv.cudaBuff);
+  EXPECT_EQ(Buffer(own, NCCL_PROTO_SIMPLE), Peer(1)->recv.cudaBuff);
+  EXPECT_NE(Peer(0)->recv.cudaBuff, Peer(2)->recv.cudaBuff);
+  EXPECT_NE(Peer(1)->recv.cudaBuff, Peer(2)->recv.cudaBuff);
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_ConnectionsOfOneStagingGpuShareItsPoolAndQueue) {
+  recvNetResources* a = AddLocalRelay(1);
+  recvNetResources* b = AddLocalRelay(1);
+  recvNetResources* otherChannel = AddLocalRelay(1);
+  otherChannel->channelId = 1;
+
+  for (size_t i = 0; i < 3; i++) ASSERT_EQ(Connect(i), ncclSuccess) << i;
+
+  EXPECT_EQ(devAllocs_, 1);
+  ASSERT_NE(Peer(2), nullptr);
+  EXPECT_EQ(Peer(2)->recv.refcount, 3);
+  EXPECT_EQ(Buffer(a, NCCL_PROTO_SIMPLE), Buffer(b, NCCL_PROTO_SIMPLE));
+  // The slots of the pool are handed out per channel to one operation at a time, so the connections that
+  // share the pool queue on the same list of that channel.
+  EXPECT_EQ(conns_[0].proxyAppendPtr, conns_[1].proxyAppendPtr);
+  EXPECT_EQ(conns_[2].proxyAppendPtr, Peer(2)->recv.proxyAppend + 1);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_FlushSequenceStaysOnTheOwnGpu) {
+  UseIbPlugin();
+  ncclNetIb.accept = &RecordingAccept;
+  uint64_t flags[8] = {};
+  ScopedHook flag(g_ibGetGpuFlushFlag, [&](void*) { return flags; });
+  recvNetResources* r = AddLocalRelay(/*shared=*/0);
+  r->needFlush = ncclTopoFlushAlways;
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  ASSERT_NE(r->gdrFlushSeq, nullptr);
+  EXPECT_EQ(devAllocDevs_, (std::vector<int>{3, kProxyDev}));  // the bank, then the sequence the kernel waits on
+  EXPECT_EQ(resp_.gdrFlushFlag, flags);
+  EXPECT_EQ(resp_.gdrFlushSeq, r->gdrFlushSeq);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelayCuMem_ShareableBankOnTheStagingGpu) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  recvNetResources* r = AddLocalRelay(/*shared=*/0);
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  EXPECT_EQ(shareableDevs_, std::vector<int>{3});
+  ASSERT_EQ(shareableSizes_.size(), 1u);
+  EXPECT_EQ(shareableSizes_[0], (size_t)kSizes[0] + kSizes[1] + kSizes[2]);  // same process: no IPC rounding
+  EXPECT_EQ(devAllocs_, 0);
+  EXPECT_EQ(hostAllocDevs_, std::vector<int>{kProxyDev});
+  EXPECT_TRUE(AllBytes(&resp_.mems[NCCL_NET_MAP_DEVMEM].ipcDesc, sizeof(ncclIpcDesc), 0xAB));
+  EXPECT_EQ(r->map.cudaDev, 3);
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelayCuMem_ShareablePoolOnTheStagingGpu) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  AddLocalRelay(/*shared=*/1);
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  EXPECT_EQ(shareableDevs_, std::vector<int>{3});
+  ASSERT_NE(Peer(2), nullptr);
+  EXPECT_EQ(shareableSizes_[0], (size_t)Peer(2)->recv.size);
+  EXPECT_TRUE(AllBytes(&resp_.mems[NCCL_NET_MAP_SHARED_DEVMEM].ipcDesc, sizeof(ncclIpcDesc), 0xAB));
+  EXPECT_EQ(resp_.sharedPoolRank, 2);
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_EveryEarlyReturnGivesTheDeviceBack) {
+  AddLocalRelay(0);
+  net_.commReady = false;
+  EXPECT_EQ(Connect(), ncclInProgress);
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+  EXPECT_EQ(sets_, (std::vector<int>{3, kProxyDev}));
+  EXPECT_EQ(devAllocs_ + hostAllocs_, 0);
+
+  net_.commReady = true;
+  net_.acceptResult = ncclRemoteError;
+  EXPECT_EQ(Connect(), ncclRemoteError);
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+
+  net_.acceptResult = ncclSuccess;
+  {
+    ScopedHook alloc(g_hipExtMallocWithFlags, [](void**, size_t, unsigned) { return hipErrorOutOfMemory; });
+    EXPECT_NE(Connect(), ncclSuccess);
+    EXPECT_EQ(g_currentDevice, kProxyDev);
+  }
+  {
+    AddLocalRelay(0);
+    net_.regMrResult = ncclSystemError;
+    EXPECT_EQ(Connect(1), ncclSystemError);
+    EXPECT_EQ(g_currentDevice, kProxyDev);
+  }
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_StagingGpuCannotBeSelected_NothingIsAccepted) {
+  AddLocalRelay(0);
+  ScopedHook set(g_hipSetDevice, [](int) { return hipErrorInvalidDevice; });
+
+  EXPECT_EQ(Connect(), ncclUnhandledCudaError);
+
+  EXPECT_TRUE(acceptDevs_.empty());
+  EXPECT_EQ(net_.setNetAttrCalls, 0);
+  EXPECT_EQ(devAllocs_ + hostAllocs_, 0);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_SharedCommsStayInTheTableOfTheOwnReceives) {
+  AddLocalRelay(1)->maxRecvs = 2;
+  AddRecvConn(1, 1, 1)->maxRecvs = 2;
+
+  ASSERT_EQ(Connect(0), ncclSuccess);
+  ASSERT_EQ(Connect(1), ncclSuccess);
+
+  ncclProxyProgressState& ps = proxyState_.progressState;
+  ASSERT_NE(ps.netComms[2], nullptr);
+  EXPECT_EQ(ps.netComms[2][6].recvRefCount[3], 2);  // same NIC, peer proxy and channel: one comm
+  EXPECT_EQ(acceptDevs_, std::vector<int>{3});
+  EXPECT_EQ(ps.pxnRecvComms[2], nullptr);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, Remote_DedicatedBankIsShareable_ControlBlockInSharedMemory) {
+  recvNetResources* r = AddRemoteClient(/*shared=*/0);
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  EXPECT_TRUE(sets_.empty());  // the GPU of this proxy is the staging GPU
+  EXPECT_EQ(shareableDevs_, std::vector<int>{kProxyDev});
+  ASSERT_EQ(shareableSizes_.size(), 1u);
+  EXPECT_GE(shareableSizes_[0], (size_t)kSizes[0] + kSizes[1] + kSizes[2]);
+  EXPECT_EQ(shareableSizes_[0] % CUDA_IPC_MIN, 0u);  // what an IPC handle can describe
+  EXPECT_EQ((size_t)resp_.mems[NCCL_NET_MAP_DEVMEM].size, shareableSizes_[0]);
+  EXPECT_TRUE(AllBytes(&resp_.mems[NCCL_NET_MAP_DEVMEM].ipcDesc, sizeof(ncclIpcDesc), 0xAB));
+  EXPECT_EQ(devAllocs_, 0);
+  EXPECT_EQ(shmAllocs_, 1);
+  EXPECT_EQ(hostAllocs_, 0);
+  EXPECT_EQ(resp_.sameProcess, 0);
+  EXPECT_EQ(resp_.cudaDev, kProxyDev);
+  // The shared memory comes back with whatever it held: the proxy zeroes the control words itself.
+  EXPECT_EQ(r->sendMem->head, 0u);
+  EXPECT_EQ(r->recvMem->tail, 0u);
+  EXPECT_EQ(r->recvMem->connFifo[0].size, -1);
+  EXPECT_EQ(r->recvMem->connFifo[NCCL_STEPS - 1].size, -1);
+  for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) EXPECT_EQ(RegMrType(Buffer(r, p)), NCCL_PTR_CUDA) << p;
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, Remote_SharedPoolIsKeyedByTheClientAndHandedOutByIpc) {
+  recvNetResources* forRank2 = AddRemoteClient(/*shared=*/1, /*client=*/2);
+  recvNetResources* forRank3 = AddRemoteClient(1, 3);
+  recvNetResources* again = AddRemoteClient(1, 2);
+
+  for (size_t i = 0; i < 3; i++) ASSERT_EQ(Connect(i), ncclSuccess) << i;
+
+  EXPECT_EQ(shareableDevs_, (std::vector<int>{kProxyDev, kProxyDev}));
+  EXPECT_EQ(devAllocs_, 0);
+  ASSERT_NE(Peer(2), nullptr);
+  ASSERT_NE(Peer(3), nullptr);
+  EXPECT_EQ(Peer(1), nullptr);  // the proxy's own rank receives nothing here
+  EXPECT_EQ(Peer(2)->recv.refcount, 2);
+  EXPECT_EQ(Peer(3)->recv.refcount, 1);
+  EXPECT_EQ(Buffer(forRank2, NCCL_PROTO_SIMPLE), Peer(2)->recv.cudaBuff);
+  EXPECT_EQ(Buffer(again, NCCL_PROTO_SIMPLE), Peer(2)->recv.cudaBuff);
+  EXPECT_EQ(Buffer(forRank3, NCCL_PROTO_SIMPLE), Peer(3)->recv.cudaBuff);
+  EXPECT_EQ(conns_[0].proxyAppendPtr, Peer(2)->recv.proxyAppend + 3);
+  EXPECT_EQ(conns_[1].proxyAppendPtr, Peer(3)->recv.proxyAppend + 3);
+  // The last answer: no pointer of this process, the handle to import instead.
+  EXPECT_EQ(resp_.mems[NCCL_NET_MAP_SHARED_DEVMEM].gpuPtr, nullptr);
+  EXPECT_EQ(resp_.mems[NCCL_NET_MAP_SHARED_DEVMEM].size, Peer(2)->recv.size);
+  EXPECT_TRUE(AllBytes(&resp_.mems[NCCL_NET_MAP_SHARED_DEVMEM].ipcDesc, sizeof(ncclIpcDesc), 0xAB));
+  EXPECT_EQ(shmAllocs_, 3);
+  EXPECT_EQ(hostAllocs_, 0);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, Remote_SharedCommsAreAcceptedPerClient) {
+  AddRemoteClient(1, 2)->maxRecvs = 2;
+  AddRemoteClient(1, 3)->maxRecvs = 2;
+  AddRecvConn(1, 1, 1)->maxRecvs = 2;  // a receive of the proxy's own rank from the same peer proxy
+  AddRemoteClient(1, 2)->maxRecvs = 2;
+
+  for (size_t i = 0; i < 4; i++) ASSERT_EQ(Connect(i), ncclSuccess) << i;
+
+  ncclProxyProgressState& ps = proxyState_.progressState;
+  EXPECT_EQ(acceptDevs_.size(), 3u);  // the second connection of client 2 reuses its comm
+  ASSERT_NE(ps.pxnRecvComms[2], nullptr);
+  ASSERT_NE(ps.pxnRecvComms[2][2], nullptr);
+  ASSERT_NE(ps.pxnRecvComms[2][3], nullptr);
+  ASSERT_NE(ps.netComms[2], nullptr);
+  EXPECT_EQ(ps.pxnRecvComms[2][2][6].recvRefCount[3], 2);
+  EXPECT_EQ(ps.pxnRecvComms[2][3][6].recvRefCount[3], 1);
+  EXPECT_EQ(ps.netComms[2][6].recvRefCount[3], 1);
+  EXPECT_EQ(ps.pxnRecvComms[2][2][6].activeAccept[3], 2 + 1);
+  EXPECT_EQ(ps.pxnRecvComms[2][3][6].activeAccept[3], 3 + 1);
+}
+
+// Neither the flush flag nor the GDRCopy words can be waited on from another process: the proxy flushes.
+TEST_F(NetRecvPxnProxyConnectMicrotest, Remote_FlushStaysWithTheProxy) {
+  UseIbPlugin();
+  uint64_t flags[8] = {};
+  ScopedHook flag(g_ibGetGpuFlushFlag, [&](void*) { return flags; });
+  ncclGdrCopy = reinterpret_cast<gdr_t>(0x1);
+  recvNetResources* r = AddRemoteClient(/*shared=*/0);
+  r->needFlush = ncclTopoFlushAlways;
+  r->sameDevice = 1;  // device indices of two processes may coincide
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  EXPECT_EQ(r->gdrFlushSeq, nullptr);
+  EXPECT_EQ(r->gdrFlushFlag, nullptr);
+  EXPECT_EQ(resp_.gdrFlushFlag, nullptr);
+  EXPECT_EQ(resp_.gdrFlushSeq, nullptr);
+  EXPECT_EQ(r->gdcSync, nullptr);
+  EXPECT_EQ(r->gdcFlush, nullptr);
+  EXPECT_EQ(resp_.mems[NCCL_NET_MAP_GDCMEM].gpuPtr, nullptr);
+  EXPECT_EQ(r->needFlush, ncclTopoFlushAlways);
+  EXPECT_EQ(devAllocs_, 0);
+}
+
+// --- The proxy side: recvProxyFree
+
+class NetRecvPxnProxyFreeMicrotest : public NetRecvPxnProxyConnectMicrotest {
+ protected:
+  ncclResult_t Free(size_t i = 0) { return FreeConn(i, recvProxyFree); }
+};
+
+TEST_F(NetRecvPxnProxyFreeMicrotest, LocalRelay_DedicatedBankAndControlBlockFreed) {
+  AddLocalRelay(/*shared=*/0);
+  ASSERT_EQ(Connect(), ncclSuccess);
+  sets_.clear();
+
+  ASSERT_EQ(Free(), ncclSuccess);
+
+  EXPECT_EQ(devFrees_, 1);
+  EXPECT_EQ(hostFrees_, 1);
+  EXPECT_EQ(ipcFrees_ + shmCloses_, 0);
+  EXPECT_TRUE(live_.empty());
+  EXPECT_EQ(net_.closedRecvs.size(), 1u);
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+}
+
+TEST_F(NetRecvPxnProxyFreeMicrotest, LocalRelay_PoolOfTheStagingGpuGoesWithItsLastConnection) {
+  AddLocalRelay(1);
+  AddLocalRelay(1);
+  ASSERT_EQ(Connect(0), ncclSuccess);
+  ASSERT_EQ(Connect(1), ncclSuccess);
+
+  ASSERT_EQ(Free(0), ncclSuccess);
+  ASSERT_NE(Peer(2), nullptr);
+  EXPECT_EQ(Peer(2)->recv.refcount, 1);
+  EXPECT_EQ(devFrees_, 0);
+
+  ASSERT_EQ(Free(1), ncclSuccess);
+  EXPECT_EQ(devFrees_, 1);
+  EXPECT_EQ(proxyState_.progressState.localPeers, nullptr);  // nothing of the rank is left behind
+  EXPECT_TRUE(live_.empty());
+}
+
+// The sends of the rank hold the entry of the rank itself. They come and go without the relayed receives
+// losing the entry they queue on.
+TEST_F(NetRecvPxnProxyFreeMicrotest, LocalRelay_IndependentOfTheSendsOfTheRank) {
+  ASSERT_EQ(sharedNetBuffersInit(&proxyState_, /*cuda=*/0, /*tpLocalRank=*/1, /*type=*/0, 1, 1, nullptr, nullptr,
+                                 nullptr, nullptr),
+            ncclSuccess);
+  AddLocalRelay(1);
+  ASSERT_EQ(Connect(), ncclSuccess);
+  ncclProxyPeer* pool = Peer(2);
+  ASSERT_NE(pool, nullptr);
+
+  ncclProxyConnection sendConn{};
+  sendConn.sameProcess = 1;
+  ASSERT_EQ(sharedNetBuffersDestroy(&proxyState_, 1, 0, &sendConn), ncclSuccess);
+
+  EXPECT_EQ(Peer(1), nullptr);
+  EXPECT_EQ(Peer(2), pool);
+  EXPECT_EQ(conns_[0].proxyAppendPtr, pool->recv.proxyAppend + 3);
+  EXPECT_EQ(pool->recv.refcount, 1);
+
+  ASSERT_EQ(Free(), ncclSuccess);
+  EXPECT_EQ(proxyState_.progressState.localPeers, nullptr);
+  EXPECT_TRUE(live_.empty());
+}
+
+TEST_F(NetRecvPxnProxyFreeMicrotest, LocalRelayCuMem_ReleasesTheShareableBank) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  AddLocalRelay(/*shared=*/0);
+  ASSERT_EQ(Connect(), ncclSuccess);
+  CuMemReleaseHooks hooks(this);
+
+  ASSERT_EQ(Free(), ncclSuccess);
+
+  EXPECT_EQ(hooks.ipcFree.calls, 1);
+  EXPECT_EQ(shmCloses_, 0);
+  EXPECT_TRUE(live_.empty());
+}
+
+TEST_F(NetRecvPxnProxyFreeMicrotest, Remote_ClosesTheSharedControlBlockAndReleasesTheShareableBank) {
+  AddRemoteClient(/*shared=*/0);
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  ASSERT_EQ(Free(), ncclSuccess);
+
+  EXPECT_EQ(shmCloses_, 1);
+  EXPECT_EQ(ipcFrees_, 1);
+  EXPECT_EQ(hostFrees_, 0);
+  EXPECT_EQ(devFrees_, 1);
+  EXPECT_EQ(net_.closedRecvs.size(), 1u);
+}
+
+TEST_F(NetRecvPxnProxyFreeMicrotest, Remote_PoolOfAClientGoesWithItsLastConnection) {
+  AddRemoteClient(1, 2);
+  AddRemoteClient(1, 2);
+  AddRemoteClient(1, 3);
+  for (size_t i = 0; i < 3; i++) ASSERT_EQ(Connect(i), ncclSuccess) << i;
+
+  ASSERT_EQ(Free(0), ncclSuccess);
+  EXPECT_EQ(ipcFrees_, 0);
+  ASSERT_NE(Peer(2), nullptr);
+
+  ASSERT_EQ(Free(1), ncclSuccess);
+  EXPECT_EQ(ipcFrees_, 1);  // the pool was shareable
+  EXPECT_EQ(devFrees_, 1);
+  EXPECT_EQ(Peer(2), nullptr);
+  ASSERT_NE(Peer(3), nullptr);
+
+  ASSERT_EQ(Free(2), ncclSuccess);
+  EXPECT_EQ(ipcFrees_, 2);
+  EXPECT_EQ(shmCloses_, 3);
+  EXPECT_EQ(proxyState_.progressState.localPeers, nullptr);
+}
+
+TEST_F(NetRecvPxnProxyFreeMicrotest, Remote_SharedCommClosedByTheLastConnectionOfThatClient) {
+  AddRemoteClient(1, 2)->maxRecvs = 2;
+  AddRemoteClient(1, 2)->maxRecvs = 2;
+  AddRemoteClient(1, 3)->maxRecvs = 2;
+  for (size_t i = 0; i < 3; i++) ASSERT_EQ(Connect(i), ncclSuccess) << i;
+  ncclProxyProgressState& ps = proxyState_.progressState;
+
+  ASSERT_EQ(Free(0), ncclSuccess);
+  EXPECT_EQ(ps.pxnRecvComms[2][2][6].recvRefCount[3], 1);
+  EXPECT_TRUE(net_.closedRecvs.empty());
+
+  ASSERT_EQ(Free(2), ncclSuccess);  // the only connection of client 3
+  EXPECT_EQ(net_.closedRecvs.size(), 1u);
+  EXPECT_EQ(ps.pxnRecvComms[2][2][6].recvRefCount[3], 1);
+
+  ASSERT_EQ(Free(1), ncclSuccess);
+  EXPECT_EQ(net_.closedRecvs.size(), 2u);
+  EXPECT_EQ(ps.netComms[2], nullptr);  // the table of the proxy's own receives was never involved
+}
+
+// --- The proxy side: recvProxyRegBuffer
+
+// The NIC must write into the staging GPU, so a relayed receive never registers the user buffer.
+TEST_F(NetProxyRegBufferMicrotest, RecvReg_RelayedReceive_RegistersNothing) {
+  for (bool remote : {false, true}) {
+    for (int segments : {1, 2}) {  // a plain buffer and a multi-segment one
+      SCOPED_TRACE(testing::Message() << "remote " << remote << " segments " << segments);
+      recvRes_.pxnDev = remote ? -1 : 3;
+      recvRes_.pxnRemote = remote ? 1 : 0;
+      recvRes_.useGdr = ncclTopoGdrModeDefault;
+      info_.numSegments = segments;
+
+      ASSERT_EQ(Reg(/*send=*/false), ncclSuccess);
+
+      EXPECT_EQ(done_, 1);
+      EXPECT_EQ(resp_, nullptr);
+    }
+  }
+  EXPECT_TRUE(net_.regMrs.empty());
+  EXPECT_TRUE(net_.regMrDmaBufs.empty());
+  EXPECT_TRUE(ncclIntruQueueEmpty(&recvConn_.proxyMemHandleQueue));
+}
+
+TEST_F(NetProxyRegBufferMicrotest, RecvReg_RelayedReceive_StillChecksTheMessage) {
+  recvRes_.pxnDev = 3;
+
+  EXPECT_EQ(Reg(false, sizeof(netRegInfo) - 1), ncclInternalError);
+  EXPECT_EQ(Reg(false, sizeof(netRegInfo), 4), ncclInternalError);
+}
+
+// --- The client side: recvConnect and recvFree
+
+class NetRecvPxnConnectMicrotest : public NetConnectMicrotest {
+ protected:
+  void* sharedRecvDevMems_[16] = {};
+  std::vector<char> imported_ = std::vector<char>(kSimpleBytes);
+  std::vector<char> pool_ = std::vector<char>(kSimpleBytes);
+  std::vector<std::pair<int, size_t>> imports_;  // (rank of the proxy, size)
+  int shmRank_ = -1, shmMaps_ = 0;
+
+  void SetUp() override {
+    NetConnectMicrotest::SetUp();
+    proxyState_.sharedRecvDevMems = sharedRecvDevMems_;
+  }
+
+  // The proxy's pointers into its control block mean nothing in this process: recvConnect has to map the
+  // block. The mapping is hostMem_.
+  std::vector<char> proxyHost_;
+  void ProxyInAnotherProcess() {
+    proxyHost_.assign(hostMem_.size(), 0);
+    map_.mems[NCCL_NET_MAP_HOSTMEM].cpuPtr = map_.mems[NCCL_NET_MAP_HOSTMEM].gpuPtr = proxyHost_.data();
+    map_.mems[NCCL_NET_MAP_DEVMEM].cpuPtr = map_.mems[NCCL_NET_MAP_DEVMEM].gpuPtr = reinterpret_cast<char*>(0xDEAD000);
+  }
+  auto MapShm() {
+    return [this](ncclComm*, int rank, shmIpcDesc*, void** hptr, void** dptr, shmIpcDesc*) {
+      ++shmMaps_;
+      shmRank_ = rank;
+      *hptr = *dptr = hostMem_.data();
+      return ncclSuccess;
+    };
+  }
+  auto Import(std::vector<char>& memory) {
+    return [this, &memory](ncclComm*, int rank, size_t size, ncclIpcDesc*, void** ptr, void* ownerPtr,
+                           ncclMemType_t) {
+      imports_.push_back({rank, size});
+      EXPECT_EQ(ownerPtr, nullptr);
+      EXPECT_EQ(*ptr, nullptr);  // never a stale pointer of the proxy
+      *ptr = memory.data();
+      return ncclSuccess;
+    };
+  }
+  void Reconnect() {
+    free(conn_.transportResources);
+    conn_.transportResources = nullptr;
+    conn_.conn = {};
+  }
+  connectMap* Map() { return static_cast<connectMap*>(conn_.transportResources); }
+};
+
+TEST_F(NetRecvPxnConnectMicrotest, NotRelayed_UsesTheBuffersOfTheOwnProxyAsTheyAre) {
+  ScopedHook peer(g_hipDeviceEnablePeerAccess, [](int, unsigned) { return hipErrorInvalidDevice; });
+  ScopedHook shm(g_shmImportShareableBuffer, [](auto...) { return ncclInternalError; });
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, [](auto...) { return ncclInternalError; });
+  for (int cuMemOn : {0, 1}) {
+    SCOPED_TRACE(cuMemOn);
+    ScopedHook cuMem(g_cuMemEnable, [cuMemOn] { return cuMemOn; });
+    Reconnect();
+
+    ASSERT_EQ(RecvConnect(), ncclSuccess);
+
+    EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], devMem_.data());
+  }
+  EXPECT_EQ(peer.calls + shm.calls + dev.calls, 0);
+}
+
+// RCCL_PXN_RECV=1: the kernel of this rank reads the staging buffers on the GPU next to the NIC.
+TEST_F(NetRecvPxnConnectMicrotest, LocalRelay_PeersWithTheStagingGpu) {
+  BuildMap(/*sameProcess=*/1, /*cudaDev=*/3, /*shared=*/0);
+  int peerDev = -1;
+  ScopedHook peer(g_hipDeviceEnablePeerAccess, [&](int dev, unsigned) {
+    peerDev = dev;
+    return hipSuccess;
+  });
+  ScopedHook shm(g_shmImportShareableBuffer, [](auto...) { return ncclInternalError; });
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, [](auto...) { return ncclInternalError; });
+
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+
+  EXPECT_EQ(peer.calls, 1);
+  EXPECT_EQ(peerDev, 3);
+  EXPECT_EQ(shm.calls + dev.calls, 0);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], devMem_.data());  // the proxy's pointer, same address space
+  EXPECT_EQ(conn_.conn.head, &SendMem()->head);
+  EXPECT_EQ(conn_.conn.tail, &RecvMem()->tail);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, LocalRelay_PeerAccessAlreadyEnabled_Accepted) {
+  BuildMap(1, 3, 0);
+  ScopedHook peer(g_hipDeviceEnablePeerAccess, [](int, unsigned) { return hipErrorPeerAccessAlreadyEnabled; });
+  ScopedHook lastError(g_hipGetLastError, [] { return hipSuccess; });
+
+  EXPECT_EQ(RecvConnect(), ncclSuccess);
+  EXPECT_EQ(lastError.calls, 1);  // clears the sticky error
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, LocalRelay_PeerAccessFails_ReturnsInternalError) {
+  BuildMap(1, 3, 0);
+  ScopedHook peer(g_hipDeviceEnablePeerAccess, [](int, unsigned) { return hipErrorInvalidDevice; });
+
+  EXPECT_EQ(RecvConnect(), ncclInternalError);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, LocalRelayCuMem_ImportsTheBankInsteadOfPeerAccess) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  BuildMap(1, 3, 0);
+  ScopedHook peer(g_hipDeviceEnablePeerAccess, [](int, unsigned) { return hipSuccess; });
+  ScopedHook shm(g_shmImportShareableBuffer, [](auto...) { return ncclInternalError; });
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, Import(imported_));
+
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+
+  EXPECT_EQ(peer.calls + shm.calls, 0);
+  ASSERT_EQ(imports_.size(), 1u);
+  EXPECT_EQ(imports_[0].first, 2);  // the proxy connection of this rank
+  EXPECT_EQ(imports_[0].second, kSimpleBytes);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], imported_.data());
+  EXPECT_EQ(Map()->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, imported_.data());  // what recvFree releases
+  EXPECT_EQ(conn_.conn.head, &SendMem()->head);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, LocalRelayCuMem_SharedPoolImportedOncePerStagingGpu) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  BuildMap(1, /*cudaDev=*/3, /*shared=*/1, /*sharedDevBank=*/true);
+  map_.sharedPoolRank = 2;
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, Import(pool_));
+
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+  EXPECT_EQ(sharedRecvDevMems_[2], pool_.data());
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], pool_.data());
+  EXPECT_EQ(sharedDevMems_[1], nullptr);  // the send pools are a table of their own
+  EXPECT_EQ(sharedRecvDevMems_[1], nullptr);
+
+  Reconnect();
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+  EXPECT_EQ(dev.calls, 1);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], pool_.data());
+
+  // The same proxy, another staging GPU: another pool.
+  Reconnect();
+  map_.cudaDev = 0;
+  map_.sharedPoolRank = 0;
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+  EXPECT_EQ(dev.calls, 2);
+  EXPECT_EQ(sharedRecvDevMems_[0], pool_.data());
+}
+
+// RCCL_PXN_RECV=2: the proxy of another process answers.
+TEST_F(NetRecvPxnConnectMicrotest, Remote_MapsTheControlBlockAndImportsTheBank) {
+  BuildMap(/*sameProcess=*/0, /*cudaDev=*/comm_.cudaDev, /*shared=*/0);  // device indices may coincide
+  ProxyInAnotherProcess();
+  conn_.proxyConn.sameProcess = 0;
+  ScopedHook peer(g_hipDeviceEnablePeerAccess, [](int, unsigned) { return hipErrorInvalidDevice; });
+  ScopedHook shm(g_shmImportShareableBuffer, MapShm());
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, Import(imported_));
+
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+
+  EXPECT_EQ(peer.calls, 0);
+  EXPECT_EQ(shmMaps_, 1);
+  EXPECT_EQ(shmRank_, 2);
+  ASSERT_EQ(imports_.size(), 1u);
+  EXPECT_EQ(imports_[0].first, 2);
+  EXPECT_EQ(imports_[0].second, kSimpleBytes);
+  EXPECT_EQ(conn_.conn.head, &SendMem()->head);
+  EXPECT_EQ(conn_.conn.tail, &RecvMem()->tail);
+  EXPECT_EQ(conn_.conn.connFifo, RecvMem()->connFifo);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], imported_.data());
+  EXPECT_EQ(conn_.proxyConn.proxyProgress, recvProxyProgress);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, Remote_FifoModeIsWrittenThroughTheMapping) {
+  BuildMap(0, 9, /*shared=*/1, /*sharedDevBank=*/true);
+  ProxyInAnotherProcess();
+  conn_.proxyConn.sameProcess = 0;
+  ScopedHook shm(g_shmImportShareableBuffer, MapShm());
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, Import(pool_));
+
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+
+  for (int i = 0; i < NCCL_STEPS; i++) EXPECT_EQ(RecvMem()->connFifo[i].mode, NCCL_MODE_OFFSET) << i;
+  for (char byte : proxyHost_) ASSERT_EQ(byte, 0);  // the proxy's own addresses were never touched
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, Remote_SharedPoolImportedOncePerRelayProxy) {
+  BuildMap(0, 9, /*shared=*/1, /*sharedDevBank=*/true);
+  ProxyInAnotherProcess();
+  map_.sharedPoolRank = 3;  // the key inside the proxy, the local rank of this client there
+  conn_.proxyConn.sameProcess = 0;
+  ScopedHook shm(g_shmImportShareableBuffer, MapShm());
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, Import(pool_));
+
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+  EXPECT_EQ(sharedRecvDevMems_[1], pool_.data());  // keyed by the proxy (conn_.proxyConn.tpLocalRank)
+  EXPECT_EQ(sharedRecvDevMems_[3], nullptr);
+  EXPECT_EQ(sharedDevMems_[1], nullptr);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], pool_.data());
+  ASSERT_EQ(imports_.size(), 1u);
+  EXPECT_EQ(imports_[0], (std::pair<int, size_t>{2, kSimpleBytes}));
+
+  Reconnect();
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+  EXPECT_EQ(dev.calls, 1);
+  EXPECT_EQ(shmMaps_, 2);  // each connection has a control block of its own
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], pool_.data());
+
+  // The proxy of another relay rank (another NIC): its own pool.
+  Reconnect();
+  conn_.proxyConn.rank = 0;
+  conn_.proxyConn.tpLocalRank = 5;
+  ASSERT_EQ(RecvConnect(), ncclSuccess);
+  EXPECT_EQ(dev.calls, 2);
+  EXPECT_EQ(imports_.back().first, 0);
+  EXPECT_EQ(sharedRecvDevMems_[5], pool_.data());
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, Remote_ImportFails_ReturnsError) {
+  BuildMap(0, 9, 0);
+  ProxyInAnotherProcess();
+  conn_.proxyConn.sameProcess = 0;
+  {
+    ScopedHook shm(g_shmImportShareableBuffer, [](auto...) { return ncclSystemError; });
+    EXPECT_EQ(RecvConnect(), ncclSystemError);
+  }
+  Reconnect();
+  ScopedHook shm(g_shmImportShareableBuffer, MapShm());
+  {
+    ScopedHook dev(g_ncclP2pImportShareableBuffer, [](auto...) { return ncclInternalError; });
+    EXPECT_EQ(RecvConnect(), ncclInternalError);
+  }
+  Reconnect();
+  BuildMap(0, 9, 1, true);
+  ProxyInAnotherProcess();
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, [](auto...) { return ncclInternalError; });
+  EXPECT_EQ(RecvConnect(), ncclInternalError);
+  EXPECT_EQ(sharedRecvDevMems_[1], nullptr);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, RecvFree_NotRelayed_ReleasesOnlyTheMap) {
+  ScopedHook ipcClose(g_hipIpcCloseMemHandle, [](void*) { return hipSuccess; });
+  ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSuccess; });
+  ScopedHook ipcFree(g_ncclP2pFreeShareableBuffer, [](ncclIpcDesc*) { return ncclSuccess; });
+  // Also with the switch on: a rank next to its NIC keeps its buffers on its own GPU.
+  for (int value : {0, 1, 2}) {
+    for (int cuMemOn : {0, 1}) {
+      SCOPED_TRACE(testing::Message() << "RCCL_PXN_RECV=" << value << " cuMem " << cuMemOn);
+      ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", value}}));
+      ScopedHook cuMem(g_cuMemEnable, [cuMemOn] { return cuMemOn; });
+      map_.cudaDev = g_currentDevice;
+      conn_.transportResources = HeapMap();
+
+      EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
+      conn_.transportResources = nullptr;
+    }
+  }
+  EXPECT_EQ(ipcClose.calls + shmClose.calls + ipcFree.calls, 0);
+}
+
+// Library defaults: the map is released and nothing else happens, whatever the current device is.
+TEST_F(NetRecvPxnConnectMicrotest, RecvFree_SwitchOff_NeverAsksForTheCurrentDevice) {
+  ScopedHook get(g_hipGetDevice, [](int*) { return hipErrorInvalidValue; });
+  ScopedHook ipcFree(g_ncclP2pFreeShareableBuffer, [](ncclIpcDesc*) { return ncclSuccess; });
+  for (int cuMemOn : {0, 1}) {
+    SCOPED_TRACE(cuMemOn);
+    ScopedHook cuMem(g_cuMemEnable, [cuMemOn] { return cuMemOn; });
+    map_.cudaDev = 3;
+    conn_.transportResources = HeapMap();
+
+    EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
+    conn_.transportResources = nullptr;
+  }
+  EXPECT_EQ(get.calls + ipcFree.calls, 0);
+}
+
+// Peer access maps nothing that could be released: the buffers belong to the proxy of this process.
+TEST_F(NetRecvPxnConnectMicrotest, RecvFree_LocalRelay_ReleasesOnlyTheMap) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  ScopedHook ipcClose(g_hipIpcCloseMemHandle, [](void*) { return hipSuccess; });
+  ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSuccess; });
+  map_.cudaDev = 3;
+  conn_.transportResources = HeapMap();
+
+  EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
+  conn_.transportResources = nullptr;
+
+  EXPECT_EQ(ipcClose.calls + shmClose.calls, 0);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, RecvFree_LocalRelayCuMem_ReleasesTheImportedBank) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  map_.cudaDev = 3;
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  ScopedHook ipcFree(g_ncclP2pFreeShareableBuffer, [](ncclIpcDesc*) { return ncclSuccess; });
+  ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSuccess; });
+  ScopedHook retain(g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t*, void*) { return hipSuccess; });
+  ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
+  ScopedHook range(g_hipMemGetAddressRange, [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t p) {
+    *base = p;
+    *size = kSimpleBytes;
+    return hipSuccess;
+  });
+  ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) { return hipSuccess; });
+  void* freed = nullptr;
+  ScopedHook addrFree(g_hipMemAddressFree, [&](void* p, size_t) {
+    freed = p;
+    return hipSuccess;
+  });
+  conn_.transportResources = HeapMap();
+
+  EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
+  conn_.transportResources = nullptr;
+
+  EXPECT_EQ(ipcFree.calls, 1);
+  EXPECT_EQ(freed, devMem_.data());
+  EXPECT_EQ(shmClose.calls, 0);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, RecvFree_Remote_ClosesTheImportedBankAndTheControlBlock) {
+  map_.sameProcess = 0;
+  map_.cudaDev = g_currentDevice;  // device indices of two processes may coincide
+  void* closedBank = nullptr;
+  ScopedHook ipcClose(g_hipIpcCloseMemHandle, [&](void* p) {
+    closedBank = p;
+    return hipSuccess;
+  });
+  shmIpcDesc* closedShm = nullptr;
+  ScopedHook shmClose(g_shmIpcClose, [&](shmIpcDesc* desc) {
+    closedShm = desc;
+    return ncclSuccess;
+  });
+  connectMap* map = HeapMap();
+  shmIpcDesc* attached = &map->mems[NCCL_NET_MAP_HOSTMEM].attachDesc;  // compared by address only
+  conn_.transportResources = map;
+
+  EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
+  conn_.transportResources = nullptr;
+
+  EXPECT_EQ(ipcClose.calls, 1);
+  EXPECT_EQ(closedBank, devMem_.data());
+  EXPECT_EQ(shmClose.calls, 1);
+  EXPECT_EQ(closedShm, attached);
+}
+
+// The shared pool stays imported until the proxy state goes away; a bank that was never imported (the
+// connect failed half way) has no handle to close.
+TEST_F(NetRecvPxnConnectMicrotest, RecvFree_Remote_ClosesOnlyWhatTheConnectionImported) {
+  ScopedHook ipcClose(g_hipIpcCloseMemHandle, [](void*) { return hipSuccess; });
+  ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSuccess; });
+
+  BuildMap(0, 9, /*shared=*/1, /*sharedDevBank=*/true);
+  sharedRecvDevMems_[1] = pool_.data();
+  conn_.transportResources = HeapMap();
+  EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
+  EXPECT_EQ(ipcClose.calls, 0);
+  EXPECT_EQ(shmClose.calls, 1);
+  EXPECT_EQ(sharedRecvDevMems_[1], pool_.data());
+
+  BuildMap(0, 9, 0);
+  map_.mems[NCCL_NET_MAP_DEVMEM].gpuPtr = nullptr;
+  conn_.transportResources = HeapMap();
+  EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
+  conn_.transportResources = nullptr;
+  EXPECT_EQ(ipcClose.calls, 0);
+  EXPECT_EQ(shmClose.calls, 2);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, RecvFree_RemoteCuMem_ReleasesTheShareableBank) {
+  map_.sameProcess = 0;
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  ScopedHook ipcFree(g_ncclP2pFreeShareableBuffer, [](ncclIpcDesc*) { return ncclSuccess; });
+  ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSuccess; });
+  ScopedHook ipcClose(g_hipIpcCloseMemHandle, [](void*) { return hipSuccess; });
+  ScopedHook retain(g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t*, void*) { return hipSuccess; });
+  ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
+  ScopedHook range(g_hipMemGetAddressRange, [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t p) {
+    *base = p;
+    *size = kSimpleBytes;
+    return hipSuccess;
+  });
+  ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) { return hipSuccess; });
+  void* freed = nullptr;
+  ScopedHook addrFree(g_hipMemAddressFree, [&](void* p, size_t) {
+    freed = p;
+    return hipSuccess;
+  });
+  conn_.transportResources = HeapMap();
+
+  EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
+  conn_.transportResources = nullptr;
+
+  EXPECT_EQ(ipcFree.calls, 1);
+  EXPECT_EQ(freed, devMem_.data());
+  EXPECT_EQ(ipcClose.calls, 0);
+  EXPECT_EQ(shmClose.calls, 1);
+}
+
+TEST_F(NetRecvPxnConnectMicrotest, RecvFree_ReleaseFails_ReturnsError) {
+  map_.sameProcess = 0;
+  conn_.transportResources = HeapMap();
+  {
+    ScopedHook ipcClose(g_hipIpcCloseMemHandle, [](void*) { return hipErrorInvalidValue; });
+    EXPECT_EQ(recvFree(&comm_, &conn_), ncclUnhandledCudaError);
+  }
+  {
+    ScopedHook ipcClose(g_hipIpcCloseMemHandle, [](void*) { return hipSuccess; });
+    ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSystemError; });
+    EXPECT_EQ(recvFree(&comm_, &conn_), ncclSystemError);
+  }
+  {
+    // The bank of a relay in this process (cuMem): the current device tells whether it was imported.
+    static_cast<connectMap*>(conn_.transportResources)->sameProcess = 1;
+    ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+    ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+    ScopedHook get(g_hipGetDevice, [](int*) { return hipErrorInvalidValue; });
+    EXPECT_EQ(recvFree(&comm_, &conn_), ncclUnhandledCudaError);
+  }
 }
 
 }  // namespace
