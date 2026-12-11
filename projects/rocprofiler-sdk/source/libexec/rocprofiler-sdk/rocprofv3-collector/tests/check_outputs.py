@@ -125,16 +125,62 @@ expect(
     ("hipModuleGetFunction", 2, "char const*", "kname", "kernel_name") in args,
     "the hipModuleGetFunction kname argument",
 )
-processes = db.execute("select pid, command from rocpd_info_process").fetchall()
+processes = db.execute(
+    "select pid, command, start, end from rocpd_info_process"
+).fetchall()
 expect(
     len(processes) == 1 and str(processes[0][0]) in pids and "hip" in processes[0][1],
     f"the traced process and its command line, got {processes}",
+)
+# The process's lifetime: from its launch to its exit, around its calls.
+first_start = min(int(r["Start_Timestamp"]) for r in rows)
+last_end = max(int(r["End_Timestamp"]) for r in rows)
+expect(
+    len(processes) == 1
+    and 0 < processes[0][2] <= first_start
+    and last_end <= processes[0][3],
+    f"process start and end around its calls ({first_start}..{last_end}), got {processes}",
 )
 
 with open(os.path.join(out, "run_results.json")) as f:
     doc = json.load(f)
 records = doc["rocprofiler-sdk-tool"][0]["buffer_records"]["hip_api"]
 expect(len(records) == 5, f"5 hip_api records in the JSON output, got {len(records)}")
+meta = doc["rocprofiler-sdk-tool"][0]["metadata"]
+expect(
+    0 < meta["init_time"] < meta["fini_time"],
+    f"JSON init_time < fini_time, got {meta['init_time']}, {meta['fini_time']}",
+)
+
+# A process tree, one set of files per process, with OTF2: the child's output has its
+# own pid and no command line (it is gone when the files are written), not the
+# application's, and times around its calls.
+out, status = run(
+    "tree",
+    {
+        "ROCPROF_HIP_RUNTIME_API_TRACE": "1",
+        "ROCPROF_OUTPUT_FILE_NAME": "%pid%_run",
+        "ROCPROF_OUTPUT_FORMAT": "csv,json,rocpd,otf2",
+    },
+    ["2", "0", "hip", "child"],
+)
+expect(status == 0, f"exit status 0 for the tree, got {status}")
+dbs = sorted(f for f in os.listdir(out) if f.endswith("_run_results.db"))
+expect(len(dbs) == 2, f"two processes' rocpd databases, got {dbs}")
+commands = {}
+for name in dbs:
+    tree_db = sqlite3.connect(os.path.join(out, name))
+    for pid, command, start, end in tree_db.execute(
+        "select pid, command, start, end from rocpd_info_process"
+    ):
+        commands[pid] = command or ""
+        expect(0 < start <= end, f"process {pid} start <= end, got {start}, {end}")
+expect(
+    len(commands) == 2 and sorted(1 for c in commands.values() if "hip" in c) == [1],
+    f"only the launched application has its command line, got {commands}",
+)
+otf2 = [f for f in os.listdir(out) if f.endswith(".otf2")]
+expect(len(otf2) == 2, f"two OTF2 archives, got {otf2}")
 
 # The HIP compiler API only: the runtime calls are not written.
 out, status = run("compiler", {"ROCPROF_HIP_COMPILER_API_TRACE": "1"}, ["4", "0", "hip"])

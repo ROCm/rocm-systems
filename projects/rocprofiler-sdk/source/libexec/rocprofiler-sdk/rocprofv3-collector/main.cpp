@@ -54,17 +54,28 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <map>
 #include <set>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace
 {
 namespace fs   = std::filesystem;
 namespace tool = ::rocprofiler::tool;
+
+// Now on CLOCK_BOOTTIME, the clock of rocprofiler-sdk's records.
+uint64_t
+boottime_ns()
+{
+    auto now = timespec{};
+    ::clock_gettime(CLOCK_BOOTTIME, &now);
+    return (static_cast<uint64_t>(now.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(now.tv_nsec);
+}
 
 constexpr auto log_prefix = "[rocprofv3-collector] ";
 
@@ -145,9 +156,11 @@ struct trace_domains
 
 struct read_state
 {
-    trace_domains           domains    = {};
-    std::set<uint32_t>      pids       = {};  // first pass: the traced processes
-    uint32_t                pid        = 0;   // second pass: the process being written
+    trace_domains      domains = {};
+    std::set<uint32_t> pids    = {};  // first pass: the traced processes
+    // first pass: each process's first start and last end, for a process that is gone
+    std::map<uint32_t, std::pair<uint64_t, uint64_t>> bounds = {};
+    uint32_t                pid        = 0;  // second pass: the process being written
     uint64_t                written    = 0;
     rocprofiler_collector_t collector  = {};
     std::string             schema_dir = {};
@@ -159,7 +172,15 @@ collect_pids(const rocprofiler_buffer_tracing_hip_api_ext_record_t* record,
              void*                                                  user_data)
 {
     auto* state = static_cast<read_state*>(user_data);
-    if(state->domains.wants(record->kind)) state->pids.emplace(info->pid);
+    if(!state->domains.wants(record->kind)) return;
+    state->pids.emplace(info->pid);
+    auto [itr, inserted] = state->bounds.try_emplace(
+        info->pid, std::make_pair(record->start_timestamp, record->end_timestamp));
+    if(!inserted)
+    {
+        itr->second.first  = std::min(itr->second.first, record->start_timestamp);
+        itr->second.second = std::max(itr->second.second, record->end_timestamp);
+    }
 }
 
 void
@@ -446,7 +467,9 @@ main(int argc, char** argv)
         return finish(EXIT_FAILURE);
 
     install_signal_forwarding();
-    auto pid = 0;
+    // The launched application's lifetime, on the records' clock (CLOCK_BOOTTIME).
+    auto launch_ns = boottime_ns();
+    auto pid       = 0;
     if(!check(rocprofiler_collector_launch(state.collector, app.data(), &pid), "launching"))
         return finish(127);
     target_pid.store(pid);
@@ -454,6 +477,7 @@ main(int argc, char** argv)
     check(rocprofiler_collector_wait(state.collector, pid, &exit_status),
           "waiting for the application");
     target_pid.store(0);
+    auto exit_ns = boottime_ns();
     check(rocprofiler_collector_stop(state.collector), "stopping tracing");
 
     // One set of output files per traced process, as the in-process tool writes.
@@ -462,8 +486,9 @@ main(int argc, char** argv)
         if(state.pids.empty())
             std::fprintf(stderr,
                          "%swarning: no HIP API calls were recorded. The HIP runtime needs its "
-                         "trace probes (built with HIP_ENABLE_ROCM_TRACE=ON), and the "
-                         "application must use HIP\n",
+                         "trace probes (built with HIP_ENABLE_ROCM_TRACE=ON), the application "
+                         "must use HIP, and each process's trace buffers must fit in /dev/shm "
+                         "(a process whose buffers do not fit is not traced)\n",
                          log_prefix);
 
         auto metadata = tool::metadata{tool::metadata::inprocess{}};
@@ -477,7 +502,20 @@ main(int argc, char** argv)
                     if(itr != nullptr) command_line.emplace_back(itr);
             auto parent = (static_cast<int>(traced) == pid) ? getpid() : 0;
 
+            // Set explicitly: set_process_id keeps the previous process's command line when
+            // given none, and reads the start time of live processes only.
             metadata.set_process_id(static_cast<pid_t>(traced), parent, command_line);
+            metadata.command_line = command_line;
+            if(static_cast<int>(traced) == pid)
+            {
+                metadata.process_start_ns = launch_ns;
+                metadata.process_end_ns   = exit_ns;
+            }
+            else
+            {
+                metadata.process_start_ns = state.bounds[traced].first;
+                metadata.process_end_ns   = state.bounds[traced].second;
+            }
             tool::set_output_process({static_cast<pid_t>(traced), parent, command_line});
             state.pid     = traced;
             state.written = 0;
