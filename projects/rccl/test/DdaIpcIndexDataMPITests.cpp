@@ -526,16 +526,10 @@ protected:
       ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<uint32_t>(send, totalWords, [=](size_t w) {
                       return a2aWord(call, rank, static_cast<int>(w / chunkWords), w % chunkWords);
                     }));
-      int algo = -1;
-      int protocol = -1;
-      int maxChannels = -1;
-      ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAlltoAll, count, dtype, ncclSum, send, recv, 0,
-                                                     &algo, &protocol, &maxChannels));
-      const char* algoName = nullptr;
-      rcclGetAlgoName(algo, &algoName);
-      EXPECT_EQ(static_cast<int>(RCCL_DDA_IPC), algo)
-        << "Rank " << rank_ << ": " << tag << " selected " << (algoName ? algoName : "?");
-      ASSERT_MPI_EQ(static_cast<int>(RCCL_DDA_IPC), algo);
+      expectAlgo(ncclFuncAlltoAll, count, dtype, send, recv, static_cast<int>(RCCL_DDA_IPC), tag);
+      if (HasFailure() || IsSkipped()) {
+        return;
+      }
     }
     // The fills above are synchronous; every launch below is queued without a sync in between.
     for (int i = 0; i < kA2aCallsPerCase; ++i) {
@@ -563,9 +557,7 @@ protected:
       }
     }
     EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag << ": " << detail;
-    int badRanks = ok ? 0 : 1;
-    MPI_Allreduce(MPI_IN_PLACE, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-    EXPECT_EQ(0, badRanks) << tag << ": " << badRanks << " rank(s) received wrong values";
+    expectAllRanksOk(ok, tag);
   }
 };
 
