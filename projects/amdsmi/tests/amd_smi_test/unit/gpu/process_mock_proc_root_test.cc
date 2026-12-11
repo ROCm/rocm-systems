@@ -17,7 +17,9 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <limits>
+#include <map>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -1222,4 +1224,108 @@ TEST(GpuUnit, ProcessListingFailsWhenKfdsProcessDirectoryCannotBeRead) {
     }
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << std::strerror(failure.err);
   }
+}
+
+// Puts process `pid` on the GPU of KFD id `gpu_id` and PCI address `pdev`
+// through a KFD queue.
+void AddProcessOnGpu(MockProcessRoots* roots, uint32_t pid, uint64_t gpu_id, const char* pdev) {
+  roots->kfd().WriteFile(std::to_string(pid) + "/queues/0/gpuid", std::to_string(gpu_id) + "\n");
+  AddKfdFilesForEveryGpu(&roots->kfd(), std::to_string(pid));
+  AddProcess(&roots->proc(), pid, pdev);
+}
+
+// A call over several GPUs lists the KFD processes once: the GPUs' lists share
+// the first listing that succeeds, and each GPU still gets its own processes. A
+// list of one GPU after the call lists them again.
+TEST(GpuUnit, ProcessListByPidListsTheKfdProcessesOnce) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  constexpr uint32_t kOnFirst = 4272;
+  constexpr uint32_t kOnSecond = 4273;
+  AddProcessOnGpu(&roots, kOnFirst, kKfdGpuId, kBdfText);
+  AddProcessOnGpu(&roots, kOnSecond, kOtherKfdGpuId, kOtherBdfText);
+  TestGpu first;
+  TestGpu second("card10", OtherTestBdf(), kOtherKfdGpuId);
+  ScopedKfdNode first_node(kKfdGpuId, first.index());
+  ScopedKfdNode second_node(kOtherKfdGpuId, second.index());
+  ScopedKfdProcessLister lister(CountListing);
+  ScopedProcessListCacheMs cache_period(0);
+  g_listings = 0;
+  amdsmi_processor_handle handles[] = {first.handle(), second.handle()};
+  uint32_t num_pids = 4;
+  amdsmi_proc_info_by_pid_t by_pid[4] = {};
+  ASSERT_EQ(amdsmi_get_gpu_process_list_by_pid(handles, 2, by_pid, &num_pids),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(g_listings.load(), 1);
+  ASSERT_EQ(num_pids, 2U);
+  std::map<uint32_t, uint32_t> gpu_of;
+  for (uint32_t i = 0; i < num_pids; ++i) {
+    ASSERT_EQ(by_pid[i].num_gpus, 1U) << "pid " << by_pid[i].pid;
+    gpu_of[by_pid[i].pid] = by_pid[i].gpus[0].gpu_index;
+  }
+  EXPECT_EQ(gpu_of[kOnFirst], first.index());
+  EXPECT_EQ(gpu_of[kOnSecond], second.index());
+  uint32_t num_processes = 4;
+  amdsmi_proc_info_t list[4] = {};
+  EXPECT_EQ(amdsmi_get_gpu_process_list(first.handle(), &num_processes, list),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(g_listings.load(), 2);
+}
+
+// A listing that finds no KFD process is shared too.
+TEST(GpuUnit, ProcessListByPidSharesAListingWithoutProcesses) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  TestGpu first;
+  TestGpu second("card10", OtherTestBdf(), kOtherKfdGpuId);
+  ScopedKfdNode first_node(kKfdGpuId, first.index());
+  ScopedKfdNode second_node(kOtherKfdGpuId, second.index());
+  ScopedKfdProcessLister lister(CountListing);
+  ScopedProcessListCacheMs cache_period(0);
+  g_listings = 0;
+  amdsmi_processor_handle handles[] = {first.handle(), second.handle()};
+  uint32_t num_pids = 4;
+  amdsmi_proc_info_by_pid_t by_pid[4] = {};
+  ASSERT_EQ(amdsmi_get_gpu_process_list_by_pid(handles, 2, by_pid, &num_pids),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_pids, 0U);
+  EXPECT_EQ(g_listings.load(), 1);
+}
+
+// The listing a scope shares is its own thread's: while one thread's scope
+// holds a listing, another thread's list of the same GPU lists the processes
+// itself.
+TEST(GpuUnit, ProcessListingScopeSharesOnlyWithinItsThread) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  AddProcessOnGpu(&roots, 4274, kKfdGpuId, kBdfText);
+  TestGpu gpu;
+  ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
+  ScopedKfdProcessLister lister(CountListing);
+  // So that the second list is not served from the first one's cache.
+  ScopedProcessListCacheMs cache_period(0);
+  g_listings = 0;
+  auto list_processes = [&] {
+    uint32_t num_processes = 4;
+    amdsmi_proc_info_t list[4] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_processes, 1U);
+  };
+  std::promise<void> listed;
+  std::promise<void> done;
+  std::future<void> listed_future = listed.get_future();
+  std::future<void> done_future = done.get_future();
+  std::thread with_scope([&] {
+    SmiKfdListingScope scope;
+    list_processes();
+    listed.set_value();
+    done_future.wait();
+  });
+  listed_future.wait();
+  EXPECT_EQ(g_listings.load(), 1);
+  list_processes();
+  EXPECT_EQ(g_listings.load(), 2);
+  done.set_value();
+  with_scope.join();
 }

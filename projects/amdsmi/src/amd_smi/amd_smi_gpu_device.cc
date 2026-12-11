@@ -193,6 +193,9 @@ std::chrono::milliseconds ComputeProcessCacheDuration() {
   return ms >= 0 ? std::chrono::milliseconds(ms) : kComputeProcessCacheDuration;
 }
 
+// The innermost SmiKfdListingScope of this thread, or nullptr.
+thread_local SmiKfdListingScope* t_listing_scope = nullptr;
+
 // Set only by smi_amdgpu_set_kfd_process_lister_for_testing().
 std::atomic<SmiKfdProcessListerFn> g_kfd_process_lister_override{nullptr};
 
@@ -229,13 +232,24 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
   }
 
   // List the KFD processes by PID only; each one's stats are read below, for
-  // this GPU.
-  std::vector<rsmi_process_info_t> procs;
-  const amdsmi_status_t list_status =
-      smi_amdgpu_list_kfd_processes(KfdProcessLister(), cache_ptr->num_kfd_processes, &procs);
-  if (list_status != AMDSMI_STATUS_SUCCESS) {
-    return list_status;
+  // this GPU. A call over several GPUs shares one listing (SmiKfdListingScope).
+  SmiKfdListingScope* const scope = SmiKfdListingScope::Current();
+  std::vector<rsmi_process_info_t> listed;
+  const std::vector<rsmi_process_info_t>* listing = &listed;
+  if (scope != nullptr && scope->listing.has_value()) {
+    listing = &*scope->listing;
+  } else {
+    const amdsmi_status_t list_status =
+        smi_amdgpu_list_kfd_processes(KfdProcessLister(), cache_ptr->num_kfd_processes, &listed);
+    if (list_status != AMDSMI_STATUS_SUCCESS) {
+      return list_status;
+    }
+    if (scope != nullptr) {
+      scope->listing = std::move(listed);
+      listing = &*scope->listing;
+    }
   }
+  const std::vector<rsmi_process_info_t>& procs = *listing;
   cache_ptr->num_kfd_processes = static_cast<uint32_t>(procs.size());
   // Without a KFD process there is nothing to place on this GPU, so an idle
   // poll reads no more than the listing.
@@ -1226,6 +1240,14 @@ auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_in
 }
 
 }  // namespace amd::smi
+
+SmiKfdListingScope::SmiKfdListingScope() : outer_(amd::smi::t_listing_scope) {
+  amd::smi::t_listing_scope = this;
+}
+
+SmiKfdListingScope::~SmiKfdListingScope() { amd::smi::t_listing_scope = outer_; }
+
+SmiKfdListingScope* SmiKfdListingScope::Current() { return amd::smi::t_listing_scope; }
 
 void smi_amdgpu_set_kfd_process_lister_for_testing(SmiKfdProcessListerFn lister) {
   amd::smi::g_kfd_process_lister_override.store(lister);

@@ -8932,7 +8932,8 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
  *  for every GPU that PID is active on. Results are sorted ascending by PID. Each
  *  GPU's processes are listed as amdsmi_get_gpu_process_list() lists them, and an
  *  entry's name and container_name come from the first GPU whose list has them.
- *  Handles that do not resolve to a GPU are skipped.
+ *  The GPUs' lists share the first successful listing of the KFD processes; a
+ *  failed listing is not shared. Handles that do not resolve to a GPU are skipped.
  *
  *  A GPU whose processes cannot be listed is left out, so the result lacks its
  *  processes, and the call still returns ::AMDSMI_STATUS_SUCCESS if another GPU's

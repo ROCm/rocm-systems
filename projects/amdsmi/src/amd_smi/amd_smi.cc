@@ -40,6 +40,7 @@
 #include "amd_smi/impl/amd_smi_cper.h"
 #include "amd_smi/impl/amd_smi_gpu_device.h"
 #include "amd_smi/impl/amd_smi_gpu_mutex.h"
+#include "amd_smi/impl/amd_smi_kfd_process_list.h"
 #include "amd_smi/impl/amd_smi_nic_stats.h"
 #include "amd_smi/impl/amd_smi_processor.h"
 #include "amd_smi/impl/amd_smi_rdma_port.h"
@@ -6382,6 +6383,9 @@ amdsmi_status_t amdsmi_get_gpu_process_list_by_pid(amdsmi_processor_handle* proc
   if (!processor_handles || num_processors == 0 || !max_processes) {
     return AMDSMI_STATUS_INVAL;
   }
+
+  // The GPUs' lists share one listing of the KFD processes.
+  SmiKfdListingScope listing_scope;
 
   // Collect processes from all GPUs, grouped by PID. Handles that are not GPUs
   // are skipped. A GPU whose list cannot be read, such as one that processes kept

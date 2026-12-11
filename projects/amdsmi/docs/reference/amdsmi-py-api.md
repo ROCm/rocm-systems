@@ -1971,7 +1971,7 @@ finally:
 
 ### amdsmi_get_gpu_process_list_by_pid
 
-Description: Returns the list of processes running across one or more GPUs, grouped by PID. Each entry aggregates the per-GPU usage for every GPU the process is active on; the calling process is omitted. Requires root level access to display root process names; otherwise the name is reported as "N/A". A GPU whose processes cannot be listed is left out, and the result lacks its processes (`amdsmi_get_gpu_process_list` raises the error for it); the call raises only when no GPU's processes can be listed.
+Description: Returns the list of processes running across one or more GPUs, grouped by PID. Each entry aggregates the per-GPU usage for every GPU the process is active on; the calling process is omitted. Requires root level access to display root process names; otherwise the name is reported as "N/A". A GPU whose processes cannot be listed is left out, and the result lacks its processes (`amdsmi_get_gpu_process_list` raises the error for it); the call raises only when no GPU's processes can be listed. The GPUs' lists share the first successful listing of the KFD processes.
 
 Input parameters:
 

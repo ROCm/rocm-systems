@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
@@ -42,6 +43,29 @@ using SmiKfdProcessListerFn = int (*)(rsmi_process_info_t* procs, uint32_t num_a
  */
 auto smi_amdgpu_list_kfd_processes(const SmiKfdProcessLister& list, uint32_t expected,
                                    std::vector<rsmi_process_info_t>* procs) -> amdsmi_status_t;
+
+/**
+ *  @brief While one lives on a thread, the GPU process lists that the thread
+ *  builds share the first listing of KFD processes that succeeds, so that a
+ *  call over several GPUs lists the processes once. A failed listing is not
+ *  shared. A scope made inside another starts without a listing.
+ */
+class SmiKfdListingScope {
+ public:
+  SmiKfdListingScope();
+  ~SmiKfdListingScope();
+  SmiKfdListingScope(const SmiKfdListingScope&) = delete;
+  SmiKfdListingScope& operator=(const SmiKfdListingScope&) = delete;
+
+  // The innermost scope of the calling thread, or nullptr.
+  static SmiKfdListingScope* Current();
+
+  // The shared listing, once one has succeeded.
+  std::optional<std::vector<rsmi_process_info_t>> listing;
+
+ private:
+  SmiKfdListingScope* outer_;
+};
 
 // Test-only: GPU process lists list KFD processes with `lister` instead of
 // amd::smi::GetProcessInfo(); nullptr restores it.
