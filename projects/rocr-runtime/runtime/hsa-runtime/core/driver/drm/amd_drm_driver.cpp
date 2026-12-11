@@ -673,21 +673,14 @@ hsa_status_t DrmDriver::BindXnackMode(uint32_t node_id) const {
 
   if (DrmVmSetStallingFault(dev) == 0) return HSA_STATUS_SUCCESS;
 
-  // Classify the failure the way the sibling DrmDriver::SetTrapHandler does: a kernel
-  // that lacks the STALLING_FAULT opcode reports it as unavailable (EOPNOTSUPP),
-  // which is benign -- the GPUVM stays in default XNACK- and we continue rather than
-  // failing agent init. Any other errno is a real failure and is surfaced. XNACK
-  // selection stays best-effort at the call site, but the degraded case is now
-  // distinguishable in the log instead of collapsed into one status.
+  // Any failure is fatal. XnackEnabled() is true here, so this agent already
+  // advertises an xnack+ target-id; leaving its GPUVM in default XNACK- would make
+  // the first recoverable fault fatal. A kernel that lacks the opcode returns EINVAL
+  // (amdgpu_vm_ioctl's default arm), indistinguishable from a malformed request, so
+  // no errno is treated as benign.
   const int err = errno;
-  if (err == EOPNOTSUPP) {
-    debug_print("DrmDriver::BindXnackMode: STALLING_FAULT opcode unavailable "
-                "(EOPNOTSUPP) on node %u; GPUVM stays in default XNACK-\n",
-                node_id);
-    return HSA_STATUS_SUCCESS;
-  }
   debug_print("DrmDriver::BindXnackMode: DRM_IOCTL_AMDGPU_VM STALLING_FAULT on node %u "
-              "failed (errno %d); GPUVM stays in default XNACK- mode\n",
+              "failed (errno %d); XNACK+ requested but GPUVM is XNACK-\n",
               node_id, err);
   return HSA_STATUS_ERROR;
 }

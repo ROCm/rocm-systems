@@ -1249,7 +1249,8 @@ hsa_status_t GpuAgent::PostToolsInit() {
   InitAllocators();
   InitScratchPool();
   BindTrapHandler();
-  BindXnack();
+  hsa_status_t xnack_status = BindXnack();
+  if (xnack_status != HSA_STATUS_SUCCESS) return xnack_status;
   InitDma();
 
   const auto& flag = core::Runtime::runtime_singleton_->flag();
@@ -3703,17 +3704,16 @@ void GpuAgent::BindTrapHandler() {
   assert(trap_err == HSA_STATUS_SUCCESS && "SetTrapHandler() failed");
 }
 
-void GpuAgent::BindXnack() {
+hsa_status_t GpuAgent::BindXnack() {
   // Apply the XNACK mode on the DRM/UKI path: DrmDriver::BindXnackMode() enforces
   // Runtime::XnackEnabled() (the single oracle that also fixed this agent's ISA
   // target-id) by issuing the per-GPUVM STALLING_FAULT latch when XNACK is enabled
   // -- which is why this runs per-agent, after the render fd exists and before any
   // queue is created. On the KFD path the driver call is a no-op (KFD selected XNACK
   // globally in its own BindXnackMode()).
-  // Best-effort: a failure (e.g. a kernel without the opcode) leaves the GPUVM in
-  // default XNACK- and is already classified/logged by the driver; do not fail
-  // agent init.
-  driver().BindXnackMode(node_id());
+  // A latch failure fails agent init: the agent already advertises xnack+, so
+  // continuing with an XNACK- GPUVM would turn recoverable faults into fatal ones.
+  return driver().BindXnackMode(node_id());
 }
 
 void GpuAgent::InvalidateCodeCaches(void *ptr, size_t size) {

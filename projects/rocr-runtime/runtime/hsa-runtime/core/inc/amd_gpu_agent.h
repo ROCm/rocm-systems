@@ -647,8 +647,8 @@ class GpuAgent : public GpuAgentInt {
   // DRM/UKI path the driver enforces Runtime::XnackEnabled() and, when enabled,
   // issues the per-GPUVM STALLING_FAULT ioctl before queues are created; on the KFD
   // path the driver call is a no-op (KFD selected XNACK globally in its own
-  // BindXnackMode()).
-  void BindXnack();
+  // BindXnackMode()). Returns an error if the latch fails while XNACK is enabled.
+  hsa_status_t BindXnack();
 
   // @brief Override from core::Agent.
   hsa_status_t EnableDmaProfiling(bool enable) override;
