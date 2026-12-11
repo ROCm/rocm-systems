@@ -46,9 +46,13 @@
 #define ROCRTST_SUITES_STRESS_QUEUE_WRITE_INDEX_CONCURRENT_TESTS_H_
 
 
+#include <chrono>
+
 #include "common/base_rocr.h"
 #include "hsa/hsa.h"
 #include "suites/test_common/test_base.h"
+
+typedef std::chrono::steady_clock::time_point queue_soak_deadline_t;
 
 
 class QueueWriteIndexConcurrentTest : public TestBase {
@@ -91,9 +95,12 @@ class QueueWriteIndexConcurrentTest : public TestBase {
   void QueueLoadStoreWriteIndexAtomic(void);
 
  private:
-  void QueueAddWriteIndexAtomic(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent);
-  void QueueCasWriteIndexAtomic(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent);
-  void QueueLoadStoreWriteIndexAtomic(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent);
+  void QueueAddWriteIndexAtomic(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
+                                queue_soak_deadline_t deadline);
+  void QueueCasWriteIndexAtomic(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
+                                queue_soak_deadline_t deadline);
+  void QueueLoadStoreWriteIndexAtomic(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
+                                      queue_soak_deadline_t deadline);
 };
 
 #endif  // ROCRTST_SUITES_STRESS_QUEUE_WRITE_INDEX_CONCURRENT_TESTS_H_

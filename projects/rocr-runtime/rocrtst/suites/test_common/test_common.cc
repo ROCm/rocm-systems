@@ -49,6 +49,7 @@
 #include <getopt.h>
 
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <sstream>
 
@@ -61,10 +62,12 @@ static const struct option long_options[] = {
   {"iterations", required_argument, nullptr, 'i'},
   {"verbose", required_argument, nullptr, 'v'},
   {"monitor_verbose", required_argument, nullptr, 'm'},
+  {"duration", required_argument, nullptr, 'd'},
+  {"seed", required_argument, nullptr, 's'},
 
   {nullptr, 0, nullptr, 0}
 };
-static const char* short_options = "i:v:m:r";
+static const char* short_options = "i:v:m:d:s:r";
 
 static void PrintHelp(void) {
   std::cout <<
@@ -84,7 +87,11 @@ static void PrintHelp(void) {
      "   0    -- don't read or print out any GPU monitor information;\n"
      "   1    -- print out all available monitor information before the first "
                  "test and after each test\n"
-     "   >= 2 -- print out even more monitor information (test specific)\n";
+     "   >= 2 -- print out even more monitor information (test specific)\n"
+     "--duration, -d <seconds>  run stress tests as soak tests for the "
+         "specified duration (overrides --iterations for stress tests)\n"
+     "--seed, -s <seed>         random seed for reproducible soak tests "
+         "(0 = time-based seed)\n";
 }
 
 uint32_t ProcessCmdline(RocrTstGlobals* test, int arg_cnt, char** arg_list) {
@@ -100,17 +107,63 @@ uint32_t ProcessCmdline(RocrTstGlobals* test, int arg_cnt, char** arg_list) {
       break;
     }
 
+    auto parse_uint32 = [](const char* str, const char* name, uint32_t& out) -> bool {
+      if (str[0] == '-') {
+        std::cerr << "Error: " << name << " must be non-negative" << std::endl;
+        return false;
+      }
+      try {
+        out = static_cast<uint32_t>(std::stoul(str));
+      } catch (const std::exception& e) {
+        std::cerr << "Error: invalid value for " << name << ": " << str << std::endl;
+        return false;
+      }
+      return true;
+    };
+
+    auto parse_uint64 = [](const char* str, const char* name, uint64_t& out) -> bool {
+      if (str[0] == '-') {
+        std::cerr << "Error: " << name << " must be non-negative" << std::endl;
+        return false;
+      }
+      try {
+        out = std::stoull(str);
+      } catch (const std::exception& e) {
+        std::cerr << "Error: invalid value for " << name << ": " << str << std::endl;
+        return false;
+      }
+      return true;
+    };
+
     switch (a) {
       case 'i':
-        test->num_iterations = std::stoi(optarg);
+        if (!parse_uint32(optarg, "--iterations", test->num_iterations)) {
+          PrintHelp(); return 1;
+        }
         break;
 
       case 'v':
-        test->verbosity = std::stoi(optarg);
+        if (!parse_uint32(optarg, "--verbose", test->verbosity)) {
+          PrintHelp(); return 1;
+        }
         break;
 
       case 'm':
-        test->monitor_verbosity = std::stoi(optarg);
+        if (!parse_uint32(optarg, "--monitor_verbose", test->monitor_verbosity)) {
+          PrintHelp(); return 1;
+        }
+        break;
+
+      case 'd':
+        if (!parse_uint32(optarg, "--duration", test->duration_seconds)) {
+          PrintHelp(); return 1;
+        }
+        break;
+
+      case 's':
+        if (!parse_uint64(optarg, "--seed", test->seed)) {
+          PrintHelp(); return 1;
+        }
         break;
 
       case 'r':
