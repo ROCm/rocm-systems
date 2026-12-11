@@ -535,6 +535,8 @@ TEST(WrapMicrotest, GetAlgoName_DdaFabricVariantsAllAliasToDda) {
   EXPECT_STREQ("DDA", name);
   ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_DDA_IPC, &name));
   EXPECT_STREQ("DDA-IPC", name);  // NOT aliased with the fabric variants above.
+  ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, &name));
+  EXPECT_STREQ("DDA-Hier", name);  // Its own label: the protocol column alone would read as fabric Simple.
 }
 
 // Dead code, not a coverage gap: the inner switch's `default:` (rccl_wrap.cc
@@ -8724,6 +8726,111 @@ TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250RankScaledLL128) {
         EXPECT_EQ(ll128, algo(128 * kMiB));
         EXPECT_NE(ll128, algo(128 * kMiB + 4 * 16));
         DeleteCommWithArch(comm);
+      });
+}
+
+// The hierarchical DDA AllGather window: from 32 MiB up to 16 ranks and from 16 MiB above, up to 1 GiB below 4
+// nodes and up to 512 MiB from 4 nodes.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierWindow) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierWindow",
+      []() {
+        ScopedHook hierEligible(g_allGatherDdaFabricHierEligible,
+                                [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        rcclArchThresholds table = *Gfx1250Table();
+        table.ddaAgHierMinBytes = 32 * kMiB;
+        table.ddaAgHierMaxBytes = 1024 * kMiB;
+        table.ddaAgHierSmallCommMaxRanks = 16;
+        table.ddaAgHierLargeCommMinBytes = 16 * kMiB;
+        table.ddaAgHierManyNodes = 4;
+        table.ddaAgHierManyNodesMaxBytes = 512 * kMiB;
+        ncclComm* comm = MakeArDdaComm(16);
+        comm->archThresholds = &table;
+        auto isHier = [&](int nRanks, int nNodes, size_t totalBytes) {
+          comm->nRanks = nRanks;
+          comm->nNodes = nNodes;
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess, rcclSelectAllGather(comm, nullptr, nullptr,
+                                                      totalBytes / sizeof(float) / (size_t)nRanks, ncclFloat32,
+                                                      /*stream=*/nullptr, /*query=*/true,
+                                                      /*graphCapturingHint=*/false, &decision));
+          if (decision.algo != (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER) return false;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, decision.protocol);
+          EXPECT_EQ(125u, decision.nMaxChannels);  // proves ncclAllGatherDdaFabricHierBlocks ran, not a sibling
+          return true;
+        };
+        // Up to 16 ranks the window starts at 32 MiB, and fewer than 4 nodes it runs to 1 GiB.
+        EXPECT_TRUE(isHier(16, 1, 32 * kMiB));
+        EXPECT_FALSE(isHier(16, 1, 32 * kMiB - 16 * 4));
+        EXPECT_TRUE(isHier(16, 3, 1024 * kMiB));
+        EXPECT_FALSE(isHier(16, 3, 1024 * kMiB + 16 * 4));
+        // From 4 nodes it runs to 512 MiB.
+        EXPECT_TRUE(isHier(16, 4, 512 * kMiB));
+        EXPECT_FALSE(isHier(16, 4, 512 * kMiB + 16 * 4));
+        // Above 16 ranks the window starts at 16 MiB.
+        EXPECT_TRUE(isHier(32, 4, 16 * kMiB));
+        EXPECT_FALSE(isHier(32, 4, 16 * kMiB - 32 * 4));
+        // A table without a hierarchical window never takes it.
+        table.ddaAgHierMaxBytes = 0;
+        table.ddaAgHierManyNodesMaxBytes = 0;
+        EXPECT_FALSE(isHier(16, 1, 64 * kMiB));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Selects a 64 MiB AllGather on 16 ranks, inside the hierarchical window, with the hierarchical tier eligible.
+static int SelectAllGatherInDdaFabricHierWindow() {
+  ScopedHook hierEligible(g_allGatherDdaFabricHierEligible,
+                          [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+  rcclArchThresholds table = *Gfx1250Table();
+  table.ddaAgHierMinBytes = 32 * kMiB;
+  table.ddaAgHierMaxBytes = 1024 * kMiB;
+  ncclComm* comm = MakeArDdaComm(16);
+  comm->archThresholds = &table;
+  comm->nNodes = 1;
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectAllGather(comm, nullptr, nullptr, 64 * kMiB / sizeof(float) / 16, ncclFloat32,
+                                              /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false,
+                                              &decision));
+  DeleteCommWithArch(comm);
+  return decision.algo;
+}
+
+// The hierarchical window steps aside when the user sets any DDA threshold, so RCCL_DDA_*_THRESHOLD keep their
+// meaning: with all of them 0, an unregistered AllGather skips DDA as before.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToVmmThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToVmmThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToLLThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToLLThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToLL128ThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToLL128ThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL128_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+// Without an env threshold the same call takes the hierarchical tier, so the env alone turns it off above.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierWithoutThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierWithoutThresholdEnv",
+      []() {
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
       });
 }
 

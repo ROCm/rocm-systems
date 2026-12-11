@@ -21,6 +21,8 @@
 
 #include <algorithm>
 
+RCCL_PARAM_DECLARE(DdaAgHier);
+
 namespace RcclUnitTesting
 {
 
@@ -288,6 +290,13 @@ TEST(DdaFabricScratchSizingTest, PayloadCapTakesMaxAcrossDdaAndCeScratchTables)
 
     table.ddaVmmMaxGraph[ncclFuncAllReduce] = 0;
     EXPECT_EQ(rcclDdaScratchPayloadCap(mock.get()), 32ULL * 1024 * 1024);
+
+    // The hierarchical AllGather stages every chunk in scratch, so its scratch request counts too, but not its
+    // message ceiling: larger receives go through the scratch in rounds.
+    table.ddaAgHierScratchBytes = 64ULL * 1024 * 1024;
+    EXPECT_EQ(rcclDdaScratchPayloadCap(mock.get()), 64ULL * 1024 * 1024);
+    table.ddaAgHierMaxBytes = kThreshUnlimited;
+    EXPECT_EQ(rcclDdaScratchPayloadCap(mock.get()), 64ULL * 1024 * 1024);
 }
 
 TEST(DdaFabricScratchSizingTest, PayloadCapUsesPreTableDefaultsWhenNoArchTable)
@@ -772,6 +781,134 @@ TEST_F(DdaFabricEligibilityTest, AllGatherLL128_ScratchTooSmallForOneSlice)
     ASSERT_EQ(ddaLL128AGPerRankCapBytes(mockComm_.comm.nRanks, mockComm_.comm.ddaScratchBytes), 0u);
     EXPECT_FALSE(ncclAllGatherDdaFabricLL128Eligible(
         mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32));
+}
+
+// ---------------------------------------------------------------------------
+// AllGather hierarchical
+// ---------------------------------------------------------------------------
+
+// Eight ranks on four devices of two partitions each (DPX).
+class DdaFabricHierEligibilityTest : public DdaFabricEligibilityTest
+{
+protected:
+    void SetUp() override
+    {
+        DdaFabricEligibilityTest::SetUp();
+        if (!rcclParamDdaAgHier())
+            GTEST_SKIP() << "hierarchical AllGather disabled (RCCL_DDA_AG_HIER=0)";
+        mockComm_.comm.ddaHierScaleIn = 2;
+    }
+    bool eligible(size_t sendcount, ncclDataType_t datatype = ncclFloat32)
+    {
+        return ncclAllGatherDdaFabricHierEligible(mockComm_.get(), sendbuff_, recvbuff_, sendcount, datatype);
+    }
+};
+
+TEST_F(DdaFabricHierEligibilityTest, EligibleDpx)
+{
+    EXPECT_TRUE(eligible(4));
+    EXPECT_TRUE(eligible(8, ncclFloat16));
+    EXPECT_TRUE(eligible(8, ncclBfloat16));
+}
+
+TEST_F(DdaFabricHierEligibilityTest, UnsupportedDatatype)
+{
+    EXPECT_FALSE(eligible(4, ncclInt32));
+}
+
+TEST_F(DdaFabricHierEligibilityTest, NullComm)
+{
+    EXPECT_FALSE(ncclAllGatherDdaFabricHierEligible(nullptr, sendbuff_, recvbuff_, 4, ncclFloat32));
+}
+
+TEST_F(DdaFabricHierEligibilityTest, MissingBootstrap)
+{
+    mockComm_.comm.bootstrap = nullptr;
+    EXPECT_FALSE(eligible(4));
+}
+
+TEST_F(DdaFabricHierEligibilityTest, MissingFabricResources)
+{
+    mockComm_.setFabricResourcesPresent(false);
+    EXPECT_FALSE(eligible(4));
+}
+
+TEST_F(DdaFabricHierEligibilityTest, ZeroCount)
+{
+    EXPECT_FALSE(eligible(0));
+}
+
+// The kernel moves 16-byte lines of both user buffers.
+TEST_F(DdaFabricHierEligibilityTest, UnalignedCountOrBuffers)
+{
+    EXPECT_FALSE(eligible(3));
+    EXPECT_FALSE(ncclAllGatherDdaFabricHierEligible(mockComm_.get(), reinterpret_cast<void*>(0x1008), recvbuff_, 4,
+                                                    ncclFloat32));
+    EXPECT_FALSE(ncclAllGatherDdaFabricHierEligible(mockComm_.get(), sendbuff_, reinterpret_cast<void*>(0x2008), 4,
+                                                    ncclFloat32));
+}
+
+// In place, sendbuff is this rank's slot of recvbuff.
+TEST_F(DdaFabricHierEligibilityTest, InPlace)
+{
+    mockComm_.comm.rank = 3;
+    char* recv = static_cast<char*>(recvbuff_);
+    EXPECT_TRUE(ncclAllGatherDdaFabricHierEligible(mockComm_.get(), recv + 3 * 16, recv, 4, ncclFloat32));
+}
+
+// The comm must split into two or more devices of 2 to 4 (kDdaAgHierMaxScaleIn) consecutive ranks.
+TEST_F(DdaFabricHierEligibilityTest, Topology)
+{
+    constexpr int kMaxScaleIn = 4;
+    mockComm_.comm.ddaHierScaleIn = 0;  // ranks not grouped by device (SPX)
+    EXPECT_FALSE(eligible(4));
+    mockComm_.comm.ddaHierScaleIn = 1;
+    EXPECT_FALSE(eligible(4));
+    mockComm_.comm.ddaHierScaleIn = kMaxScaleIn + 1;
+    mockComm_.comm.nRanks = 2 * (kMaxScaleIn + 1);
+    EXPECT_FALSE(eligible(4));
+    mockComm_.comm.ddaHierScaleIn = kMaxScaleIn;
+    mockComm_.comm.nRanks = 2 * kMaxScaleIn;
+    EXPECT_TRUE(eligible(4));
+    mockComm_.comm.nRanks = kMaxScaleIn;  // one device
+    EXPECT_FALSE(eligible(4));
+    mockComm_.comm.ddaHierScaleIn = 3;
+    mockComm_.comm.nRanks = 8;  // not a whole number of devices
+    EXPECT_FALSE(eligible(4));
+}
+
+// A receive that fits the scratch runs in one round, a larger one in rounds of half the scratch; only a scratch
+// without one 16-byte line per rank per half is too small.
+TEST_F(DdaFabricHierEligibilityTest, ScratchRounds)
+{
+    const size_t nRanks = (size_t)mockComm_.comm.nRanks;
+    mockComm_.comm.ddaScratchBytes = 2 * nRanks * 16;
+    EXPECT_TRUE(eligible(2 * 16 / sizeof(float)));     // one round: two lines per rank fill the scratch
+    EXPECT_TRUE(eligible(1024 * 16 / sizeof(float)));  // 1024 rounds of one line
+    mockComm_.comm.ddaScratchBytes = 2 * nRanks * 16 - 16;
+    EXPECT_TRUE(eligible(16 / sizeof(float)));       // one round of one line
+    EXPECT_FALSE(eligible(2 * 16 / sizeof(float)));  // two lines per rank do not fit, and half holds none
+}
+
+TEST(DdaFabricHierBlocksTest, Grid)
+{
+    DdaFabricMockComm mock;
+    mock.comm.nRanks = 8;
+    mock.comm.ddaFabricMaxBlocks = 256;
+    const size_t big = 64ULL * 1024 * 1024;
+    // 72 blocks while the total message (per-rank bytes times nRanks) is up to 32 MiB, 96 above.
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 96u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (4ULL << 20) / sizeof(float), ncclFloat32), 72u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (4ULL << 20) / sizeof(float) + 4, ncclFloat32), 96u);
+    mock.comm.nRanks = 32;
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 96u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (1ULL << 20) / sizeof(float), ncclFloat32), 72u);
+    // No block without a full row of 256 16-byte lines.
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), 10 * 256 * 16 / sizeof(float), ncclFloat32), 10u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), 4, ncclFloat32), 1u);
+    // At most the init block cap.
+    mock.comm.ddaFabricMaxBlocks = 48;
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 48u);
 }
 
 // ---------------------------------------------------------------------------

@@ -206,6 +206,22 @@ struct rcclArchThresholds {
   int ddaRsLLLargeCommMinRanks;
   size_t ddaRsLLLargeCommMaxBytes;
 
+  // AllGather only: inclusive total-byte window of the hierarchical DDA fabric AllGather, which runs ahead of the
+  // other DDA tiers on unregistered buffers of comms with two or more devices. A max of 0 turns it off. A receive
+  // larger than the fabric scratch goes through it in rounds.
+  size_t ddaAgHierMinBytes;
+  size_t ddaAgHierMaxBytes;
+  // On comms of more than ddaAgHierSmallCommMaxRanks ranks the window's min is ddaAgHierLargeCommMinBytes instead of
+  // ddaAgHierMinBytes. ddaAgHierSmallCommMaxRanks 0 = ddaAgHierMinBytes at any rank count.
+  int ddaAgHierSmallCommMaxRanks;
+  size_t ddaAgHierLargeCommMinBytes;
+  // On comms of at least ddaAgHierManyNodes nodes (comm->nNodes) the window's max is ddaAgHierManyNodesMaxBytes
+  // instead of ddaAgHierMaxBytes. ddaAgHierManyNodes 0 = ddaAgHierMaxBytes at any node count.
+  int ddaAgHierManyNodes;
+  size_t ddaAgHierManyNodesMaxBytes;
+  // Fabric scratch the hierarchical AllGather asks for; the scratch is sized to cover it.
+  size_t ddaAgHierScratchBytes;
+
   // Ring / Tree crossovers that replace the tuning model's ranges on single-node
   // comms (nNodes == 1). Sizes are per rank as rcclGetSizePerRank() reports them
   // (AllReduce: the whole message, hence nRanks x the entry). 0 = keep the

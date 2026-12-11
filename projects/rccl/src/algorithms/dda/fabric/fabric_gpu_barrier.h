@@ -115,9 +115,9 @@ public:
     }
   }
 
-  // Waits until every store this wave has issued has completed, so a system-scope store has reached its
-  // destination and then syncs the block so every wave's stores are done.
-  __device__ __forceinline__ void orderDestWrites() {
+  // Waits until every store this wave has issued has completed, so a system-scope store has reached its destination.
+  // No block sync: a warp group that posts on its own pairs this with a sync of its own waves.
+  static __device__ __forceinline__ void drainWaveWrites() {
 #if defined(__gfx1250__)
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     asm volatile("s_wait_loadcnt 0x0\n\ts_wait_storecnt 0x0" ::: "memory");
@@ -125,6 +125,11 @@ public:
 #else
     __threadfence_system();
 #endif
+  }
+
+  // drainWaveWrites, then syncs the block so every wave's stores are done.
+  __device__ __forceinline__ void orderDestWrites() {
+    drainWaveWrites();
     __builtin_amdgcn_s_barrier();
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
   }
@@ -166,6 +171,8 @@ public:
   // epochEnd, so it survives CUDA graph replays. Scratch accesses are system-scope: no fence besides orderDestWrites().
   __device__ __forceinline__ FlagType epochBegin() const { return epochCell()[blockIdx.x] + 1; }
 
+  __device__ __forceinline__ uint32_t* abortFlag() const { return const_cast<uint32_t*>(params_.flag); }
+
   // Must be called by every thread of the block after its last use of the epoch flags. Every launch advances all the
   // cells (cell e is written by block e % gridDim.x), so the cells stay equal across block indices, which a drain block
   // needs: it waits on flags posted by other block indices.
@@ -193,6 +200,35 @@ public:
     __syncthreads();
   }
 
+  // The post half of epochSignalWaitPeers: posts epoch to every peerOf(i), i < nPeers, and does not wait. A caller
+  // waits for a peer's epoch before it first writes to that peer.
+  template <typename PeerOf>
+  __device__ __forceinline__ void epochSignalPeers(int nPeers, PeerOf peerOf, FlagType epoch) {
+    for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
+      __scoped_atomic_store_n(peerFlags_[peerOf(i)] + getEpochFlagIdx(selfRank_, blockIdx.x), epoch, __ATOMIC_RELEASE,
+                              __MEMORY_SCOPE_SYSTEM);
+    }
+  }
+
+  // Entry handshake with nPeers ranks, peerOf(i) for i < nPeers, each of which handshakes with this rank too: posts
+  // epoch to all of them, then waits for all. Every post precedes every wait, so it cannot deadlock.
+  template <typename PeerOf>
+  __device__ __forceinline__ void epochSignalWaitPeers(int nPeers, PeerOf peerOf, FlagType epoch) {
+    for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
+      __scoped_atomic_store_n(peerFlags_[peerOf(i)] + getEpochFlagIdx(selfRank_, blockIdx.x), epoch, __ATOMIC_RELEASE,
+                              __MEMORY_SCOPE_SYSTEM);
+    }
+    for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
+      const FlagType* flag = epochFlagFrom(peerOf(i));
+      int spins = 0;
+      while (static_cast<int32_t>(__scoped_atomic_load_n(flag, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM) - epoch) < 0) {
+        if (params_.abortSpinTick(spins)) break;
+      }
+    }
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
+    __syncthreads();
+  }
+
   // Posts value to rank `to` once every store of the block has completed.
   __device__ __forceinline__ void epochPost(int to, FlagType value) {
     orderDestWrites();
@@ -207,6 +243,38 @@ public:
   __device__ __forceinline__ void epochPostPiece(int to, FlagType epoch, unsigned piece) {
     epochPost(to, epoch + 2 + piece);
   }
+  // epochPostPiece without the store drain, for a block posting one piece to several ranks: call orderDestWrites()
+  // once, then this for each rank.
+  __device__ __forceinline__ void epochPostPieceDrained(int to, FlagType epoch, unsigned piece) {
+    if (threadIdx.x == 0) epochStorePiece(to, epoch, piece);
+  }
+  // The store of epochPostPieceDrained from whichever single thread calls it, for a warp group that drains its own
+  // stores (drainWaveWrites plus a sync of its waves) and posts from its leader.
+  __device__ __forceinline__ void epochStorePiece(int to, FlagType epoch, unsigned piece) {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "");
+    epochStorePieceRelaxed(to, epoch, piece);
+  }
+  // epochStorePiece without the fence, for a thread posting one piece to several ranks: one system-scope release
+  // fence, then this for each rank.
+  __device__ __forceinline__ void epochStorePieceRelaxed(int to, FlagType epoch, unsigned piece) {
+    __scoped_atomic_store_n(peerFlags_[to] + getEpochFlagIdx(selfRank_, blockIdx.x), epoch + 2 + piece,
+                            __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+  }
+  // epochWaitPiece for one wave: lane 0 polls and the wave goes on alone. Every lane must call it; the wavefront
+  // fences publish lane 0's acquire to the other lanes.
+  __device__ __forceinline__ void epochWaitPieceWave(const FlagType* ready, FlagType epoch, unsigned piece) const {
+    if (threadIdx.x % warpSize == 0) {
+      const FlagType want = epoch + 2 + piece;
+      int spins = 0;
+      while (static_cast<int32_t>(__scoped_atomic_load_n(ready, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM) - want) < 0) {
+        if (params_.abortSpinTick(spins)) break;
+      }
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
+    }
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront");
+    __builtin_amdgcn_wave_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront");
+  }
 
   __device__ __forceinline__ void epochWaitPiece(const FlagType* ready, FlagType epoch, unsigned piece) {
     if (threadIdx.x == 0) {
@@ -217,6 +285,33 @@ public:
       }
       __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
     }
+    __syncthreads();
+  }
+
+  // Release flags, for kernels that reuse a scratch region within a launch: a reader posts epoch + round when its
+  // block is done reading round `round`, and a writer waits for that before overwriting the region. They have their
+  // own slots, apart from the piece posts, and stay below the next launch's epoch while rounds < pieces + 2.
+  template <typename PeerOf>
+  __device__ __forceinline__ void epochPostReleased(int nPeers, PeerOf peerOf, FlagType epoch, unsigned round) {
+    orderDestWrites();
+    for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
+      __builtin_amdgcn_fence(__ATOMIC_RELEASE, "");
+      __scoped_atomic_store_n(peerFlags_[peerOf(i)] + getReleaseFlagIdx(selfRank_, blockIdx.x), epoch + round,
+                              __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    }
+  }
+  // Waits until every peerOf(i), i < nPeers, has posted at least epoch + round to this block.
+  template <typename PeerOf>
+  __device__ __forceinline__ void epochWaitReleased(int nPeers, PeerOf peerOf, FlagType epoch, unsigned round) {
+    const FlagType want = epoch + round;
+    for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
+      const FlagType* flag = peerFlags_[selfRank_] + getReleaseFlagIdx(peerOf(i), blockIdx.x);
+      int spins = 0;
+      while (static_cast<int32_t>(__scoped_atomic_load_n(flag, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM) - want) < 0) {
+        if (params_.abortSpinTick(spins)) break;
+      }
+    }
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
     __syncthreads();
   }
 
@@ -283,12 +378,16 @@ private:
     return block * nRanks_ + rank;
   }
 
-  // Buffer layout: [0, n * b) toggle flags, [n * b, 2 * n * b) epoch flags, then b epoch cells (n ranks, b blocks).
+  // Buffer layout: [0, n * b) toggle flags, [n * b, 2 * n * b) epoch flags, then b epoch cells, then n * b release
+  // flags (n ranks, b blocks).
   __device__ inline int getEpochFlagIdx(int rank, int block) const {
     return nBlocks_ * nRanks_ + block * nRanks_ + rank;
   }
   __device__ inline FlagType* epochCell() const {
     return peerFlags_[selfRank_] + 2 * nBlocks_ * nRanks_;
+  }
+  __device__ inline int getReleaseFlagIdx(int rank, int block) const {
+    return 2 * nBlocks_ * nRanks_ + nBlocks_ + block * nRanks_ + rank;
   }
 };
 
