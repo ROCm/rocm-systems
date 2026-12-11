@@ -153,21 +153,8 @@ struct odl_tb5_stream_dmabuf {
 
 /* ── Legacy ioctls (kept for backward compatibility) ────────────────── */
 
-struct odl_tb5_xfer_request {
-	__u64 offset;
-	__u64 len;
-	__u32 flags;
-	__u32 reserved;
-};
-
-#define ODL_TB5_XFER_FLAG_CTRL  (1 << 0)
-
-struct odl_tb5_ring_request {
-	__s32 dmabuf_fd;
-	__u32 reserved;
-	__s64 offset;
-	__u64 len;
-};
+/* 0x01-0x04 (SEND, RECV, SEND_DMABUF, RECV_DMABUF) were the legacy
+ * transfer ioctls; they are gone and their numbers are not reused. */
 
 struct odl_tb5_completion {
 	__u32 tx_completed;
@@ -183,10 +170,6 @@ struct odl_tb5_buf_info {
 	__u32 rx_buf_count;
 };
 
-#define ODL_TB5_IOCTL_SEND             _IOW(ODL_TB5_IOCTL_MAGIC, 0x01, struct odl_tb5_xfer_request)
-#define ODL_TB5_IOCTL_RECV             _IOW(ODL_TB5_IOCTL_MAGIC, 0x02, struct odl_tb5_xfer_request)
-#define ODL_TB5_IOCTL_SEND_DMABUF      _IOW(ODL_TB5_IOCTL_MAGIC, 0x03, struct odl_tb5_ring_request)
-#define ODL_TB5_IOCTL_RECV_DMABUF      _IOW(ODL_TB5_IOCTL_MAGIC, 0x04, struct odl_tb5_ring_request)
 #define ODL_TB5_IOCTL_POLL_COMPLETION  _IOR(ODL_TB5_IOCTL_MAGIC, 0x05, struct odl_tb5_completion)
 #define ODL_TB5_IOCTL_WAIT_COMPLETION  _IOR(ODL_TB5_IOCTL_MAGIC, 0x06, struct odl_tb5_completion)
 #define ODL_TB5_IOCTL_GET_BUF_INFO     _IOR(ODL_TB5_IOCTL_MAGIC, 0x08, struct odl_tb5_buf_info)

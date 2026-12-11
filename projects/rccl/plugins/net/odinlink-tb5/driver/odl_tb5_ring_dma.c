@@ -282,6 +282,7 @@ void odl_tb5_tx_callback(struct tb_ring *ring,
 				atomic_dec(&s->tx_in_flight);
 				wake_up_interruptible(&s->tx_waitq);
 				kfree(msg);
+				odl_tb5_stream_put(s);
 			}
 		}
 
@@ -349,6 +350,7 @@ void odl_tb5_tx_batch_callback(struct tb_ring *ring,
 		atomic_dec(&s->tx_in_flight);
 		wake_up_interruptible(&s->tx_waitq);
 		kfree(msg);
+		odl_tb5_stream_put(s);
 	}
 }
 
@@ -877,7 +879,7 @@ int odl_tb5_submit_tx(struct odl_tb5_device *dev,
 
 	buf = &dev->tx.bufs[dev->tx.front];
 
-	if (offset + len > buf->size)
+	if (len > buf->size || offset > buf->size - len)
 		return -EINVAL;
 
 	nframes = DIV_ROUND_UP(len, ODL_TB5_FRAME_SIZE);
@@ -940,7 +942,7 @@ int odl_tb5_submit_rx(struct odl_tb5_device *dev,
 
 	buf = &dev->rx.bufs[dev->rx.front];
 
-	if (offset + len > buf->size)
+	if (len > buf->size || offset > buf->size - len)
 		return -EINVAL;
 
 	nframes = DIV_ROUND_UP(len, ODL_TB5_FRAME_SIZE);
@@ -976,228 +978,6 @@ int odl_tb5_submit_rx(struct odl_tb5_device *dev,
 		&buf->phys, dev->rx.ring->hop);
 
 	return 0;
-}
-
-int odl_tb5_submit_tx_dmabuf(struct odl_tb5_device *dev,
-			     int dmabuf_fd, loff_t offset, size_t len)
-{
-	struct dma_buf *dmabuf;
-	struct dma_buf_attachment *attach;
-	struct sg_table *sgt;
-	struct scatterlist *sg;
-	dma_addr_t sg_addr;
-	size_t sg_remaining, chunk;
-	size_t total_remaining;
-	loff_t skip;
-	int frame_idx = 0;
-	int nents_i;
-	int ret = 0;
-
-	if (dev->state != ODL_TB5_STATE_CONNECTED &&
-	    dev->state != ODL_TB5_STATE_READY)
-		return -ENOTCONN;
-
-	dmabuf = dma_buf_get(dmabuf_fd);
-	if (IS_ERR(dmabuf))
-		return PTR_ERR(dmabuf);
-
-	if (offset < 0 || len == 0 ||
-	    (size_t)offset + len > dmabuf->size) {
-		ret = -EINVAL;
-		goto err_put;
-	}
-
-	attach = dma_buf_attach(dmabuf, dev->dev);
-	if (IS_ERR(attach)) {
-		ret = PTR_ERR(attach);
-		goto err_put;
-	}
-
-	sgt = dma_buf_map_attachment(attach, DMA_TO_DEVICE);
-	if (IS_ERR(sgt)) {
-		ret = PTR_ERR(sgt);
-		goto err_detach;
-	}
-
-	skip = offset;
-	total_remaining = len;
-
-	for_each_sgtable_dma_sg(sgt, sg, nents_i) {
-		sg_addr = sg_dma_address(sg);
-		sg_remaining = sg_dma_len(sg);
-
-		if (skip > 0) {
-			if ((size_t)skip >= sg_remaining) {
-				skip -= sg_remaining;
-				continue;
-			}
-			sg_addr += skip;
-			sg_remaining -= skip;
-			skip = 0;
-		}
-
-		while (sg_remaining > 0 && total_remaining > 0) {
-			struct ring_frame *frame;
-
-			if (frame_idx >= dev->tx.ring_size) {
-				ret = -ENOSPC;
-				goto err_unmap;
-			}
-
-			frame = &dev->tx.frames[frame_idx];
-
-			chunk = min3((size_t)ODL_TB5_FRAME_SIZE,
-				     sg_remaining, total_remaining);
-
-			frame->buffer_phy = sg_addr;
-			frame->size = chunk;
-			frame->callback = odl_tb5_tx_callback;
-			frame->sof = ODL_TB5_PDF_SOF_DATA;
-			frame->eof = ODL_TB5_PDF_EOF_DATA;
-
-			ret = tb_ring_tx(dev->tx.ring, frame);
-			if (ret < 0)
-				goto err_unmap;
-
-			sg_addr += chunk;
-			sg_remaining -= chunk;
-			total_remaining -= chunk;
-			frame_idx++;
-		}
-
-		if (total_remaining == 0)
-			break;
-	}
-
-	atomic_add(frame_idx, &dev->tx.submitted);
-
-	wait_event_interruptible(dev->tx.waitq,
-		atomic_read(&dev->tx.completed) >=
-		atomic_read(&dev->tx.submitted));
-
-	dma_buf_unmap_attachment(attach, sgt, DMA_TO_DEVICE);
-	dma_buf_detach(dmabuf, attach);
-	dma_buf_put(dmabuf);
-	return 0;
-
-err_unmap:
-	dma_buf_unmap_attachment(attach, sgt, DMA_TO_DEVICE);
-err_detach:
-	dma_buf_detach(dmabuf, attach);
-err_put:
-	dma_buf_put(dmabuf);
-	return ret;
-}
-
-int odl_tb5_submit_rx_dmabuf(struct odl_tb5_device *dev,
-			     int dmabuf_fd, loff_t offset, size_t len)
-{
-	struct dma_buf *dmabuf;
-	struct dma_buf_attachment *attach;
-	struct sg_table *sgt;
-	struct scatterlist *sg;
-	dma_addr_t sg_addr;
-	size_t sg_remaining, chunk;
-	size_t total_remaining;
-	loff_t skip;
-	int frame_idx = 0;
-	int nents_i;
-	int ret = 0;
-
-	if (dev->state != ODL_TB5_STATE_CONNECTED &&
-	    dev->state != ODL_TB5_STATE_READY)
-		return -ENOTCONN;
-
-	dmabuf = dma_buf_get(dmabuf_fd);
-	if (IS_ERR(dmabuf))
-		return PTR_ERR(dmabuf);
-
-	if (offset < 0 || len == 0 ||
-	    (size_t)offset + len > dmabuf->size) {
-		ret = -EINVAL;
-		goto err_put;
-	}
-
-	attach = dma_buf_attach(dmabuf, dev->dev);
-	if (IS_ERR(attach)) {
-		ret = PTR_ERR(attach);
-		goto err_put;
-	}
-
-	sgt = dma_buf_map_attachment(attach, DMA_FROM_DEVICE);
-	if (IS_ERR(sgt)) {
-		ret = PTR_ERR(sgt);
-		goto err_detach;
-	}
-
-	skip = offset;
-	total_remaining = len;
-
-	for_each_sgtable_dma_sg(sgt, sg, nents_i) {
-		sg_addr = sg_dma_address(sg);
-		sg_remaining = sg_dma_len(sg);
-
-		if (skip > 0) {
-			if ((size_t)skip >= sg_remaining) {
-				skip -= sg_remaining;
-				continue;
-			}
-			sg_addr += skip;
-			sg_remaining -= skip;
-			skip = 0;
-		}
-
-		while (sg_remaining > 0 && total_remaining > 0) {
-			struct ring_frame *frame;
-
-			if (frame_idx >= dev->rx.ring_size) {
-				ret = -ENOSPC;
-				goto err_unmap;
-			}
-
-			frame = &dev->rx.frames[frame_idx];
-
-			chunk = min3((size_t)ODL_TB5_FRAME_SIZE,
-				     sg_remaining, total_remaining);
-
-			frame->buffer_phy = sg_addr;
-			frame->size = chunk;
-			frame->callback = odl_tb5_rx_callback;
-			frame->sof = ODL_TB5_PDF_SOF_DATA;
-			frame->eof = ODL_TB5_PDF_EOF_DATA;
-
-			ret = tb_ring_rx(dev->rx.ring, frame);
-			if (ret < 0)
-				goto err_unmap;
-
-			sg_addr += chunk;
-			sg_remaining -= chunk;
-			total_remaining -= chunk;
-			frame_idx++;
-		}
-
-		if (total_remaining == 0)
-			break;
-	}
-
-	atomic_add(frame_idx, &dev->rx.submitted);
-
-	wait_event_interruptible(dev->rx.waitq,
-		atomic_read(&dev->rx.completed) >=
-		atomic_read(&dev->rx.submitted));
-
-	dma_buf_unmap_attachment(attach, sgt, DMA_FROM_DEVICE);
-	dma_buf_detach(dmabuf, attach);
-	dma_buf_put(dmabuf);
-	return 0;
-
-err_unmap:
-	dma_buf_unmap_attachment(attach, sgt, DMA_FROM_DEVICE);
-err_detach:
-	dma_buf_detach(dmabuf, attach);
-err_put:
-	dma_buf_put(dmabuf);
-	return ret;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -1575,7 +1355,8 @@ static void odl_tb5_stream_free(struct kref *ref)
 	}
 
 	odl_tb5_rx_msg_put(stream->dev, stream->rx_asm_msg);
-	kfree(stream);
+	/* odl_tb5_stream_lookup() may still be walking past it under RCU */
+	kfree_rcu(stream, rcu);
 }
 
 struct odl_tb5_stream *odl_tb5_stream_create(struct odl_tb5_device *dev,
@@ -1629,17 +1410,17 @@ struct odl_tb5_stream *odl_tb5_stream_create(struct odl_tb5_device *dev,
 	atomic_set(&stream->rx_error, 0);
 	init_waitqueue_head(&stream->rx_waitq);
 
-	kref_init(&stream->refcount);
+	kref_init(&stream->refcount);		/* the stream table's */
+	kref_get(&stream->refcount);		/* the caller's */
 
 	mutex_lock(&dev->stream_lock);
-	hash_add(dev->streams, &stream->node, stream->id);
-	mutex_unlock(&dev->stream_lock);
-
+	hash_add_rcu(dev->streams, &stream->node, stream->id);
 	if (owner) {
 		spin_lock(&owner->lock);
 		list_add(&stream->owner_list, &owner->streams);
 		spin_unlock(&owner->lock);
 	}
+	mutex_unlock(&dev->stream_lock);
 
 	/* Start RX repost on first stream open */
 	if (dev->rx_target == 0 && dev->frame_pool.slots) {
@@ -1654,29 +1435,35 @@ struct odl_tb5_stream *odl_tb5_stream_create(struct odl_tb5_device *dev,
 	return stream;
 }
 
-void odl_tb5_stream_destroy(struct odl_tb5_stream *stream)
+bool odl_tb5_stream_destroy(struct odl_tb5_stream *stream)
 {
 	struct odl_tb5_device *dev = stream->dev;
-	long long drops = atomic64_read(&stream->rx_drops);
+	long long drops;
 
-	pr_info("odl_tb5: stream %u destroying\n", stream->id);
-	if (drops > 0)
-		pr_warn("odl_tb5: stream %u destroyed with %lld total rx_queue drops\n",
-			stream->id, drops);
-
+	/* Leave the table and the owner's list together, once: a close can
+	 * race another close, a release, or a device remove. */
 	mutex_lock(&dev->stream_lock);
-
+	if (!hash_hashed(&stream->node)) {
+		mutex_unlock(&dev->stream_lock);
+		return false;
+	}
 	hash_del_rcu(&stream->node);
-	mutex_unlock(&dev->stream_lock);
-
 	if (stream->owner) {
 		spin_lock(&stream->owner->lock);
 		list_del(&stream->owner_list);
 		spin_unlock(&stream->owner->lock);
 	}
+	mutex_unlock(&dev->stream_lock);
+
+	drops = atomic64_read(&stream->rx_drops);
+	pr_info("odl_tb5: stream %u destroying\n", stream->id);
+	if (drops > 0)
+		pr_warn("odl_tb5: stream %u destroyed with %lld total rx_queue drops\n",
+			stream->id, drops);
 
 	ida_free(&dev->stream_ida, stream->id);
 	kref_put(&stream->refcount, odl_tb5_stream_free);
+	return true;
 }
 
 void odl_tb5_stream_put(struct odl_tb5_stream *stream)
@@ -1686,24 +1473,23 @@ void odl_tb5_stream_put(struct odl_tb5_stream *stream)
 
 void odl_tb5_streams_destroy_all(struct odl_tb5_device *dev)
 {
-	struct odl_tb5_stream *stream;
-	struct hlist_node *tmp;
+	struct odl_tb5_stream *stream, *s;
 	int bkt;
 
-	mutex_lock(&dev->stream_lock);
-	hash_for_each_safe(dev->streams, bkt, tmp, stream, node) {
-
-		hash_del_rcu(&stream->node);
-
-		if (stream->owner) {
-			spin_lock(&stream->owner->lock);
-			list_del(&stream->owner_list);
-			spin_unlock(&stream->owner->lock);
+	for (;;) {
+		stream = NULL;
+		mutex_lock(&dev->stream_lock);
+		hash_for_each(dev->streams, bkt, s, node) {
+			stream = s;
+			kref_get(&stream->refcount);
+			break;
 		}
-		ida_free(&dev->stream_ida, stream->id);
-		kref_put(&stream->refcount, odl_tb5_stream_free);
+		mutex_unlock(&dev->stream_lock);
+		if (!stream)
+			break;
+		odl_tb5_stream_destroy(stream);
+		odl_tb5_stream_put(stream);
 	}
-	mutex_unlock(&dev->stream_lock);
 }
 
 struct odl_tb5_stream *odl_tb5_stream_lookup(struct odl_tb5_device *dev,
@@ -1712,9 +1498,10 @@ struct odl_tb5_stream *odl_tb5_stream_lookup(struct odl_tb5_device *dev,
 	struct odl_tb5_stream *stream;
 
 	rcu_read_lock();
-	hash_for_each_possible(dev->streams, stream, node, stream_id) {
-		if (stream->id == stream_id) {
-			kref_get(&stream->refcount);
+	hash_for_each_possible_rcu(dev->streams, stream, node, stream_id) {
+		/* A stream being destroyed can still be on the chain */
+		if (stream->id == stream_id &&
+		    kref_get_unless_zero(&stream->refcount)) {
 			rcu_read_unlock();
 			return stream;
 		}
@@ -1811,6 +1598,8 @@ static int odl_tb5_stream_send_latency(struct odl_tb5_stream *stream,
 	msg->sent = 0;
 	atomic_set(&msg->frames_pending, 0);
 	msg->done = false;
+	/* Completion runs after the send returns, possibly after a close */
+	kref_get(&stream->refcount);
 	msg->stream = stream;
 	INIT_LIST_HEAD(&msg->list);
 
@@ -1889,6 +1678,7 @@ wait_pending:
 		atomic_dec(&stream->tx_in_flight);
 		wake_up_interruptible(&stream->tx_waitq);
 		kfree(msg);
+		odl_tb5_stream_put(stream);
 	}
 	return (int)ret;
 }
@@ -1922,6 +1712,8 @@ static int odl_tb5_stream_send_throughput(struct odl_tb5_stream *stream,
 	msg->sent = 0;
 	atomic_set(&msg->frames_pending, 0);
 	msg->done = false;
+	/* Completion runs after the send returns, possibly after a close */
+	kref_get(&stream->refcount);
 	msg->stream = stream;
 	INIT_LIST_HEAD(&msg->list);
 
@@ -2045,6 +1837,7 @@ wait_pending:
 		atomic_dec(&stream->tx_in_flight);
 		wake_up_interruptible(&stream->tx_waitq);
 		kfree(msg);
+		odl_tb5_stream_put(stream);
 	}
 	return (int)ret;
 }

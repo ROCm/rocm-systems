@@ -44,28 +44,11 @@ void *odl_tb5_tx_buffer(odl_tb5_t handle, size_t *size);
 /* Get pointer to the back RX buffer (userspace reads here) */
 void *odl_tb5_rx_buffer(odl_tb5_t handle, size_t *size);
 
-/* Submit data from TX front buffer for DMA transfer */
-int odl_tb5_send(odl_tb5_t handle, size_t offset, size_t len);
-
-/* Submit control message from TX front buffer */
-int odl_tb5_send_ctrl(odl_tb5_t handle, size_t offset, size_t len);
-
-/* Post receive into RX front buffer */
-int odl_tb5_recv(odl_tb5_t handle, size_t offset, size_t len);
-
 /* Swap TX double buffer (front <-> back) */
 int odl_tb5_swap_tx(odl_tb5_t handle);
 
 /* Swap RX double buffer (front <-> back) */
 int odl_tb5_swap_rx(odl_tb5_t handle);
-
-/* Send from a DMA-buf (GPU memory, zero-copy) */
-int odl_tb5_send_dmabuf(odl_tb5_t handle, int dmabuf_fd,
-			off_t offset, size_t len);
-
-/* Receive into a DMA-buf (GPU memory, zero-copy) */
-int odl_tb5_recv_dmabuf(odl_tb5_t handle, int dmabuf_fd,
-			off_t offset, size_t len);
 
 /* Poll for completions (non-blocking) */
 int odl_tb5_poll(odl_tb5_t handle, struct odl_tb5_completion *comp);

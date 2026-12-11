@@ -19,14 +19,28 @@ static struct class *odl_tb5_class;
 
 static int odl_tb5_open(struct inode *inode, struct file *filp)
 {
-	struct odl_tb5_device *dev;
+	struct odl_tb5_device *dev = NULL, *d;
 	struct odl_tb5_file_ctx *ctx;
 
-	dev = container_of(inode->i_cdev, struct odl_tb5_device, cdev);
+	/* Find the device by minor under the list lock and take a reference,
+	 * so a concurrent remove cannot free it under the open file. */
+	mutex_lock(&odl_tb5_devices_lock);
+	list_for_each_entry(d, &odl_tb5_devices_list, list) {
+		if (d->index == iminor(inode) && !atomic_read(&d->removing)) {
+			dev = d;
+			kref_get(&dev->kref);
+			break;
+		}
+	}
+	mutex_unlock(&odl_tb5_devices_lock);
+	if (!dev)
+		return -ENODEV;
 
 	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
-	if (!ctx)
+	if (!ctx) {
+		odl_tb5_dev_put(dev);
 		return -ENOMEM;
+	}
 
 	ctx->dev = dev;
 	INIT_LIST_HEAD(&ctx->streams);
@@ -42,21 +56,50 @@ static int odl_tb5_release(struct inode *inode, struct file *filp)
 {
 	struct odl_tb5_file_ctx *ctx = filp->private_data;
 	struct odl_tb5_device *dev = ctx->dev;
-	struct odl_tb5_stream *stream, *tmp;
+	struct odl_tb5_stream *stream;
 
-	/* Crash-safe cleanup: destroy all streams owned by this fd */
-	spin_lock(&ctx->lock);
-	list_for_each_entry_safe(stream, tmp, &ctx->streams, owner_list) {
-		spin_unlock(&ctx->lock);
-		odl_tb5_stream_destroy(stream);
+	/* Crash-safe cleanup: destroy all streams owned by this fd. A stream
+	 * leaves ctx->streams under stream_lock when it is destroyed, so one
+	 * found there under that lock is still live; a remove may destroy it
+	 * concurrently, which odl_tb5_stream_destroy() tolerates. */
+	for (;;) {
+		mutex_lock(&dev->stream_lock);
 		spin_lock(&ctx->lock);
+		stream = list_first_entry_or_null(&ctx->streams,
+						  struct odl_tb5_stream,
+						  owner_list);
+		if (stream)
+			kref_get(&stream->refcount);
+		spin_unlock(&ctx->lock);
+		mutex_unlock(&dev->stream_lock);
+		if (!stream)
+			break;
+		odl_tb5_stream_destroy(stream);
+		odl_tb5_stream_put(stream);
 	}
-	spin_unlock(&ctx->lock);
 
 	kfree(ctx);
 	atomic_dec(&dev->open_count);
+	odl_tb5_dev_put(dev);
 
 	return 0;
+}
+
+/* Look up a stream that belongs to this fd. Streams are shared on the device,
+ * but only their opener may use them. */
+static struct odl_tb5_stream *odl_tb5_ctx_stream(struct odl_tb5_file_ctx *ctx,
+						 u8 stream_id)
+{
+	struct odl_tb5_stream *stream;
+
+	stream = odl_tb5_stream_lookup(ctx->dev, stream_id);
+	if (!stream)
+		return ERR_PTR(-ENOENT);
+	if (stream->owner != ctx) {
+		odl_tb5_stream_put(stream);
+		return ERR_PTR(-EPERM);
+	}
+	return stream;
 }
 
 static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
@@ -65,6 +108,9 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 	struct odl_tb5_file_ctx *ctx = filp->private_data;
 	struct odl_tb5_device *dev = ctx->dev;
 	void __user *uarg = (void __user *)arg;
+
+	if (atomic_read(&dev->removing))
+		return -ENODEV;
 
 	switch (cmd) {
 
@@ -84,32 +130,30 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 		req.stream_id = stream->id;
 		if (copy_to_user(uarg, &req, sizeof(req))) {
 			odl_tb5_stream_destroy(stream);
+			odl_tb5_stream_put(stream);
 			return -EFAULT;
 		}
 
+		odl_tb5_stream_put(stream);
 		return 0;
 	}
 
 	case ODL_TB5_IOCTL_STREAM_CLOSE: {
 		struct odl_tb5_stream_req req;
 		struct odl_tb5_stream *stream;
+		int ret;
 
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
 
-		stream = odl_tb5_stream_lookup(dev, req.stream_id);
-		if (!stream)
-			return -ENOENT;
+		stream = odl_tb5_ctx_stream(ctx, req.stream_id);
+		if (IS_ERR(stream))
+			return PTR_ERR(stream);
 
-		/* Only owner can close */
-		if (stream->owner != ctx) {
-			odl_tb5_stream_put(stream);
-			return -EPERM;
-		}
-
+		/* A concurrent close may have destroyed it first */
+		ret = odl_tb5_stream_destroy(stream) ? 0 : -ENOENT;
 		odl_tb5_stream_put(stream);
-		odl_tb5_stream_destroy(stream);
-		return 0;
+		return ret;
 	}
 
 	case ODL_TB5_IOCTL_STREAM_SEND: {
@@ -120,9 +164,9 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
 
-		stream = odl_tb5_stream_lookup(dev, req.stream_id);
-		if (!stream)
-			return -ENOENT;
+		stream = odl_tb5_ctx_stream(ctx, req.stream_id);
+		if (IS_ERR(stream))
+			return PTR_ERR(stream);
 
 		ret = odl_tb5_stream_send(stream, req.dst_id,
 					  (const void __user *)req.data,
@@ -139,9 +183,9 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
 
-		stream = odl_tb5_stream_lookup(dev, req.stream_id);
-		if (!stream)
-			return -ENOENT;
+		stream = odl_tb5_ctx_stream(ctx, req.stream_id);
+		if (IS_ERR(stream))
+			return PTR_ERR(stream);
 
 		ret = odl_tb5_stream_recv(stream,
 					  (void __user *)req.data,
@@ -168,9 +212,9 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
 
-		stream = odl_tb5_stream_lookup(dev, req.stream_id);
-		if (!stream)
-			return -ENOENT;
+		stream = odl_tb5_ctx_stream(ctx, req.stream_id);
+		if (IS_ERR(stream))
+			return PTR_ERR(stream);
 
 		ret = odl_tb5_stream_wait_tx(stream, req.timeout_ms);
 		odl_tb5_stream_put(stream);
@@ -185,9 +229,9 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
 
-		stream = odl_tb5_stream_lookup(dev, req.stream_id);
-		if (!stream)
-			return -ENOENT;
+		stream = odl_tb5_ctx_stream(ctx, req.stream_id);
+		if (IS_ERR(stream))
+			return PTR_ERR(stream);
 
 		ret = odl_tb5_stream_wait_rx(stream, req.timeout_ms);
 		odl_tb5_stream_put(stream);
@@ -195,57 +239,6 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 	}
 
 	/* ── Legacy ioctls ──────────────────────────────────────────── */
-
-	case ODL_TB5_IOCTL_SEND: {
-		struct odl_tb5_xfer_request req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		if (dev->state != ODL_TB5_STATE_CONNECTED &&
-		    dev->state != ODL_TB5_STATE_READY)
-			return -ENOTCONN;
-
-		return odl_tb5_submit_tx(dev, req.offset, req.len,
-					 !!(req.flags & ODL_TB5_XFER_FLAG_CTRL));
-	}
-
-	case ODL_TB5_IOCTL_RECV: {
-		struct odl_tb5_xfer_request req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		if (dev->state != ODL_TB5_STATE_CONNECTED &&
-		    dev->state != ODL_TB5_STATE_READY)
-			return -ENOTCONN;
-
-		return odl_tb5_submit_rx(dev, req.offset, req.len);
-	}
-
-	case ODL_TB5_IOCTL_SEND_DMABUF: {
-		struct odl_tb5_ring_request req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		if (dev->state != ODL_TB5_STATE_CONNECTED &&
-		    dev->state != ODL_TB5_STATE_READY)
-			return -ENOTCONN;
-
-		return odl_tb5_submit_tx_dmabuf(dev, req.dmabuf_fd,
-						req.offset, req.len);
-	}
-
-	case ODL_TB5_IOCTL_RECV_DMABUF: {
-		struct odl_tb5_ring_request req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		if (dev->state != ODL_TB5_STATE_CONNECTED &&
-		    dev->state != ODL_TB5_STATE_READY)
-			return -ENOTCONN;
-
-		return odl_tb5_submit_rx_dmabuf(dev, req.dmabuf_fd,
-						req.offset, req.len);
-	}
 
 	case ODL_TB5_IOCTL_POLL_COMPLETION: {
 		struct odl_tb5_completion comp;
@@ -410,6 +403,9 @@ static int odl_tb5_mmap(struct file *filp, struct vm_area_struct *vma)
 	struct device *dma_dev;
 	size_t vma_size;
 
+	if (atomic_read(&dev->removing))
+		return -ENODEV;
+
 	mmap_offset = vma->vm_pgoff << PAGE_SHIFT;
 
 	switch (mmap_offset) {
@@ -455,13 +451,20 @@ int odl_tb5_chardev_create(struct odl_tb5_device *dev)
 
 	dev->devt = MKDEV(MAJOR(odl_tb5_devt), dev->index);
 
-	cdev_init(&dev->cdev, &odl_tb5_fops);
-	dev->cdev.owner = THIS_MODULE;
+	/* Allocated apart from dev: open files keep the cdev until their last
+	 * fput, and dev itself until their release. */
+	dev->cdev = cdev_alloc();
+	if (!dev->cdev)
+		return -ENOMEM;
+	dev->cdev->ops = &odl_tb5_fops;
+	dev->cdev->owner = THIS_MODULE;
 
-	ret = cdev_add(&dev->cdev, dev->devt, 1);
+	ret = cdev_add(dev->cdev, dev->devt, 1);
 	if (ret) {
 		pr_err("odl_tb5: cdev_add failed for index %d: %d\n",
 		       dev->index, ret);
+		kobject_put(&dev->cdev->kobj);
+		dev->cdev = NULL;
 		return ret;
 	}
 
@@ -477,14 +480,18 @@ int odl_tb5_chardev_create(struct odl_tb5_device *dev)
 	return 0;
 
 err_cdev_del:
-	cdev_del(&dev->cdev);
+	cdev_del(dev->cdev);
+	dev->cdev = NULL;
 	return ret;
 }
 
 void odl_tb5_chardev_destroy(struct odl_tb5_device *dev)
 {
+	if (!dev->cdev)
+		return;
 	device_destroy(odl_tb5_class, dev->devt);
-	cdev_del(&dev->cdev);
+	cdev_del(dev->cdev);
+	dev->cdev = NULL;
 }
 
 int odl_tb5_chardev_init(void)

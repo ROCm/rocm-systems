@@ -15,29 +15,7 @@
 #define ODL_TB5_IOCTL_MAGIC    'O'
 #define ODL_TB5_MAX_DEVICES    16
 
-/* Transfer request for internal double buffers */
-struct odl_tb5_xfer_request {
-	uint64_t offset;
-	uint64_t len;
-	uint32_t flags;
-	uint32_t reserved;
-};
-
-#define ODL_TB5_XFER_FLAG_CTRL  (1 << 0)
-
-/* Transfer request for external DMA-buf (RCCL / GPU) */
-struct odl_tb5_ring_request {
-	int32_t  dmabuf_fd;
-	uint32_t reserved;
-	int64_t  offset;
-	uint64_t len;
-};
-
 /* Ioctl commands */
-#define ODL_TB5_IOCTL_SEND             _IOW(ODL_TB5_IOCTL_MAGIC, 0x01, struct odl_tb5_xfer_request)
-#define ODL_TB5_IOCTL_RECV             _IOW(ODL_TB5_IOCTL_MAGIC, 0x02, struct odl_tb5_xfer_request)
-#define ODL_TB5_IOCTL_SEND_DMABUF      _IOW(ODL_TB5_IOCTL_MAGIC, 0x03, struct odl_tb5_ring_request)
-#define ODL_TB5_IOCTL_RECV_DMABUF      _IOW(ODL_TB5_IOCTL_MAGIC, 0x04, struct odl_tb5_ring_request)
 #define ODL_TB5_IOCTL_POLL_COMPLETION  _IOR(ODL_TB5_IOCTL_MAGIC, 0x05, struct odl_tb5_completion)
 #define ODL_TB5_IOCTL_GET_PEER         _IOR(ODL_TB5_IOCTL_MAGIC, 0x07, struct odl_tb5_peer_info)
 #define ODL_TB5_IOCTL_GET_BUF_INFO     _IOR(ODL_TB5_IOCTL_MAGIC, 0x08, struct odl_tb5_buf_info)

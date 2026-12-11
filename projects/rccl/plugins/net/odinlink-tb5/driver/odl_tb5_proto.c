@@ -188,8 +188,10 @@ static int odl_tb5_proto_handle_packet(const void *buf, size_t size,
 			dev->remote_tx_hopid = pkg->transmit_path;
 			dev->login_received = true;
 			mutex_unlock(&dev->state_lock);
+			/* Under the list lock: see odl_tb5_remove() */
+			if (!atomic_read(&dev->removing))
+				schedule_work(&dev->restart_work);
 			mutex_unlock(&odl_tb5_devices_lock);
-			schedule_work(&dev->restart_work);
 			return 1;
 		}
 
@@ -199,9 +201,9 @@ static int odl_tb5_proto_handle_packet(const void *buf, size_t size,
 			need_complete = true;
 		mutex_unlock(&dev->state_lock);
 
-		mutex_unlock(&odl_tb5_devices_lock);
-		if (need_complete)
+		if (need_complete && !atomic_read(&dev->removing))
 			schedule_work(&dev->connect_work);
+		mutex_unlock(&odl_tb5_devices_lock);
 
 		return 1;
 	}
@@ -215,8 +217,9 @@ static int odl_tb5_proto_handle_packet(const void *buf, size_t size,
 		dev->login_sent = false;
 		mutex_unlock(&dev->state_lock);
 
+		if (!atomic_read(&dev->removing))
+			schedule_work(&dev->restart_work);
 		mutex_unlock(&odl_tb5_devices_lock);
-		schedule_work(&dev->restart_work);
 
 		return 1;
 
@@ -294,7 +297,7 @@ int odl_tb5_proto_send_login(struct odl_tb5_device *dev)
 	pr_info("OdinLink: login sent OK, remote_tx_hopid=%d\n",
 		dev->remote_tx_hopid);
 
-	if (need_complete)
+	if (need_complete && !atomic_read(&dev->removing))
 		schedule_work(&dev->connect_work);
 
 	return 0;
@@ -407,6 +410,9 @@ static int odl_tb5_complete_connection(struct odl_tb5_device *dev)
 				"throughput mode disabled\n", bret);
 	}
 
+	if (atomic_read(&dev->removing))
+		return -ENODEV;
+
 	hrtimer_start(&dev->rx_poll_timer,
 		      ns_to_ktime(ODL_TB5_POLL_INTERVAL_NS),
 		      HRTIMER_MODE_REL);
@@ -429,6 +435,8 @@ static void odl_tb5_connect_work_fn(struct work_struct *work)
 		dev->login_received = false;
 		mutex_unlock(&dev->state_lock);
 
+		if (atomic_read(&dev->removing))
+			return;
 		pr_warn("OdinLink: connection completion failed (%d), "
 			"retrying handshake\n", ret);
 		schedule_delayed_work(&dev->login_work,
@@ -672,20 +680,13 @@ out_reset:
 }
 
 /* Tear down stale connection and restart the handshake. */
-static void odl_tb5_restart_work_fn(struct work_struct *work)
+/*
+ * Tear down the XDomain paths and stop the rings, if a connection brought
+ * them up. Shared by restart and remove, so whichever runs first does it once.
+ */
+void odl_tb5_proto_stop_paths(struct odl_tb5_device *dev)
 {
-	struct odl_tb5_device *dev =
-		container_of(work, struct odl_tb5_device, restart_work);
-	int remote_hopid;
-
-	hrtimer_cancel(&dev->rx_poll_timer);
-	cancel_work_sync(&dev->verify_work);
-	cancel_work_sync(&dev->ctrl_reply_work);
-	cancel_work_sync(&dev->connect_work);
-	cancel_delayed_work_sync(&dev->login_work);
-	dev->pong_received = false;
-	dev->peer_verify_done = false;
-	remote_hopid = dev->stale_remote_tx_hopid >= 0 ?
+	int remote_hopid = dev->stale_remote_tx_hopid >= 0 ?
 		dev->stale_remote_tx_hopid : dev->remote_tx_hopid;
 
 	if (dev->tx.started) {
@@ -699,6 +700,22 @@ static void odl_tb5_restart_work_fn(struct work_struct *work)
 		if (remote_hopid >= 0)
 			tb_xdomain_release_in_hopid(dev->xd, remote_hopid);
 	}
+}
+
+static void odl_tb5_restart_work_fn(struct work_struct *work)
+{
+	struct odl_tb5_device *dev =
+		container_of(work, struct odl_tb5_device, restart_work);
+
+	hrtimer_cancel(&dev->rx_poll_timer);
+	cancel_work_sync(&dev->verify_work);
+	cancel_work_sync(&dev->ctrl_reply_work);
+	cancel_work_sync(&dev->connect_work);
+	cancel_delayed_work_sync(&dev->login_work);
+	dev->pong_received = false;
+	dev->peer_verify_done = false;
+
+	odl_tb5_proto_stop_paths(dev);
 
 	mutex_lock(&dev->state_lock);
 	dev->state = ODL_TB5_STATE_HANDSHAKE;
@@ -707,6 +724,8 @@ static void odl_tb5_restart_work_fn(struct work_struct *work)
 	dev->stale_remote_tx_hopid = -1;
 	mutex_unlock(&dev->state_lock);
 
+	if (atomic_read(&dev->removing))
+		return;
 	pr_info("OdinLink: connection restarted, beginning handshake\n");
 	schedule_delayed_work(&dev->login_work, 0);
 }

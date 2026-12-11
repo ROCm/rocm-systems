@@ -56,10 +56,13 @@ static int odl_tb5_probe(struct tb_service *svc,
 		return -ENOMEM;
 
 	dev->svc = svc;
-	dev->xd  = tb_service_parent(svc);
+	/* Open files can outlive the service; keep the xdomain until then */
+	dev->xd  = tb_xdomain_get(tb_service_parent(svc));
+	kref_init(&dev->kref);
 
 	ret = ida_alloc_max(&odl_tb5_ida, ODL_TB5_MAX_DEVICES - 1, GFP_KERNEL);
 	if (ret < 0) {
+		tb_xdomain_put(dev->xd);
 		kfree(dev);
 		return ret;
 	}
@@ -146,8 +149,44 @@ err_chardev:
 	odl_tb5_chardev_destroy(dev);
 err_free_dev:
 	ida_free(&odl_tb5_ida, dev->index);
+	tb_xdomain_put(dev->xd);
 	kfree(dev);
 	return ret;
+}
+
+static void odl_tb5_dev_release(struct kref *kref)
+{
+	struct odl_tb5_device *dev =
+		container_of(kref, struct odl_tb5_device, kref);
+
+	ida_destroy(&dev->stream_ida);
+
+	odl_tb5_rx_pool_free(dev);
+	odl_tb5_frame_pool_free(dev);
+	odl_tb5_batch_pool_free(dev);
+	odl_tb5_dma_bufs_free(dev);
+	odl_tb5_rings_free(dev);
+
+	tb_xdomain_put(dev->xd);
+	kfree(dev);
+}
+
+void odl_tb5_dev_put(struct odl_tb5_device *dev)
+{
+	kref_put(&dev->kref, odl_tb5_dev_release);
+}
+
+static void odl_tb5_cancel_work(struct odl_tb5_device *dev)
+{
+	hrtimer_cancel(&dev->rx_poll_timer);
+
+	cancel_work_sync(&dev->verify_work);
+	cancel_work_sync(&dev->ctrl_reply_work);
+	cancel_work_sync(&dev->restart_work);
+	cancel_work_sync(&dev->connect_work);
+	cancel_delayed_work_sync(&dev->login_work);
+	cancel_work_sync(&dev->tx_drain_work);
+	cancel_work_sync(&dev->rx_reap_work);
 }
 
 static void odl_tb5_remove(struct tb_service *svc)
@@ -158,7 +197,11 @@ static void odl_tb5_remove(struct tb_service *svc)
 	if (!dev)
 		return;
 
+	/* Set under the list lock: the protocol handler finds the device and
+	 * queues its work under that lock, and queues none once this is set. */
+	mutex_lock(&odl_tb5_devices_lock);
 	atomic_set(&dev->removing, 1);
+	mutex_unlock(&odl_tb5_devices_lock);
 
 	mutex_lock(&dev->state_lock);
 	saved_state = dev->state;
@@ -169,49 +212,29 @@ static void odl_tb5_remove(struct tb_service *svc)
 	    saved_state == ODL_TB5_STATE_READY)
 		odl_tb5_proto_send_logout(dev);
 
-	hrtimer_cancel(&dev->rx_poll_timer);
+	/* Work that starts after removing is set queues no more work, but an
+	 * item already running may queue one more; the second pass cancels it. */
+	odl_tb5_cancel_work(dev);
+	odl_tb5_cancel_work(dev);
 
-	cancel_work_sync(&dev->verify_work);
-	cancel_work_sync(&dev->ctrl_reply_work);
-	cancel_work_sync(&dev->restart_work);
-	cancel_work_sync(&dev->connect_work);
-	cancel_delayed_work_sync(&dev->login_work);
-	cancel_work_sync(&dev->tx_drain_work);
-	cancel_work_sync(&dev->rx_reap_work);
-
+	/* After the cancels: a restart that ran meanwhile has already torn
+	 * the paths down, and doing it again frees the input HopID twice. */
+	odl_tb5_proto_stop_paths(dev);
 	odl_tb5_rings_stop(dev);
-
-	if (saved_state == ODL_TB5_STATE_CONNECTED ||
-	    saved_state == ODL_TB5_STATE_READY) {
-		tb_xdomain_disable_paths(dev->xd,
-					 dev->local_tx_hopid,
-					 dev->tx.ring ? dev->tx.ring->hop : -1,
-					 dev->remote_tx_hopid,
-					 dev->rx.ring ? dev->rx.ring->hop : -1);
-		tb_xdomain_release_in_hopid(dev->xd, dev->remote_tx_hopid);
-	}
-
-	synchronize_rcu();
 
 	mutex_lock(&odl_tb5_devices_lock);
 	list_del_rcu(&dev->list);
 	mutex_unlock(&odl_tb5_devices_lock);
+	synchronize_rcu();
 
 	odl_tb5_streams_destroy_all(dev);
-	ida_destroy(&dev->stream_ida);
-
-	odl_tb5_rx_pool_free(dev);
-	odl_tb5_frame_pool_free(dev);
-	odl_tb5_batch_pool_free(dev);
-	odl_tb5_dma_bufs_free(dev);
-	odl_tb5_rings_free(dev);
-
 	odl_tb5_chardev_destroy(dev);
 
 	pr_info("odl_tb5: removed device index %d\n", dev->index);
 
 	ida_free(&odl_tb5_ida, dev->index);
-	kfree(dev);
+	/* Open files keep the rest until their release */
+	odl_tb5_dev_put(dev);
 }
 
 static struct tb_service_driver odl_tb5_driver = {
@@ -333,4 +356,3 @@ module_exit(odl_tb5_exit);
 MODULE_LICENSE("Dual MIT/GPL");
 MODULE_AUTHOR("OdinLink Team");
 MODULE_DESCRIPTION("OdinLink Thunderbolt 5 DMA Ring Driver");
-MODULE_IMPORT_NS("DMA_BUF");

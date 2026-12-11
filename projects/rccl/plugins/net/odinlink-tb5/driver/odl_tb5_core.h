@@ -14,7 +14,6 @@
 #include <linux/module.h>
 #include <linux/thunderbolt.h>
 #include <linux/cdev.h>
-#include <linux/dma-buf.h>
 #include <linux/wait.h>
 #include <linux/atomic.h>
 #include <linux/mutex.h>
@@ -207,8 +206,11 @@ struct odl_tb5_stream {
 	bool			rx_asm_dropping;
 	atomic_t		rx_error;
 
+	/* One reference for the stream table, dropped when the stream is
+	 * destroyed, plus one per lookup and per in-flight TX message. */
 	struct kref		refcount;
 	struct hlist_node	node;
+	struct rcu_head		rcu;
 };
 
 /* ── Per-fd context (crash-safe auto-cleanup) ────────────────────────── */
@@ -283,7 +285,7 @@ struct odl_tb5_device {
 	struct mutex		state_lock;
 
 	/* Character device */
-	struct cdev		cdev;
+	struct cdev		*cdev;
 	dev_t			devt;
 	struct device		*dev;
 	int			index;
@@ -328,6 +330,11 @@ struct odl_tb5_device {
      * Used by callbacks for early exit during module unload,
      * preventing use-after-free after the device memory is released. */
 	atomic_t			removing;
+
+	/* Held by probe until remove, and by every open file. The rings, pools
+	 * and DMA buffers are freed with the last reference, so a file that
+	 * outlives the device never touches freed memory. */
+	struct kref		kref;
 };
 
 extern struct list_head odl_tb5_devices_list;
@@ -339,6 +346,7 @@ extern unsigned int     odl_rx_pool_mb;
 
 int  odl_tb5_service_init(void);
 void odl_tb5_service_exit(void);
+void odl_tb5_dev_put(struct odl_tb5_device *dev);
 
 /* ── Ring allocation (NHI level) ─────────────────────────────────────── */
 
@@ -385,17 +393,16 @@ int  odl_tb5_submit_tx(struct odl_tb5_device *dev,
 int  odl_tb5_submit_rx(struct odl_tb5_device *dev,
 		       size_t offset, size_t len);
 
-int  odl_tb5_submit_tx_dmabuf(struct odl_tb5_device *dev,
-			      int dmabuf_fd, loff_t offset, size_t len);
-int  odl_tb5_submit_rx_dmabuf(struct odl_tb5_device *dev,
-			      int dmabuf_fd, loff_t offset, size_t len);
-
 /* ── Stream management ───────────────────────────────────────────────── */
 
+/* Returns a stream holding a reference for the caller; drop it with
+ * odl_tb5_stream_put(). odl_tb5_stream_destroy() needs the caller to hold a
+ * reference and may be called more than once; only the call that destroys
+ * the stream returns true. */
 struct odl_tb5_stream *odl_tb5_stream_create(struct odl_tb5_device *dev,
 					     struct odl_tb5_file_ctx *owner,
 					     u8 filter_id);
-void odl_tb5_stream_destroy(struct odl_tb5_stream *stream);
+bool odl_tb5_stream_destroy(struct odl_tb5_stream *stream);
 void odl_tb5_streams_destroy_all(struct odl_tb5_device *dev);
 void odl_tb5_stream_put(struct odl_tb5_stream *stream);
 struct odl_tb5_stream *odl_tb5_stream_lookup(struct odl_tb5_device *dev,
@@ -454,5 +461,6 @@ int  odl_tb5_proto_init(struct odl_tb5_device *dev);
 void odl_tb5_proto_exit(struct odl_tb5_device *dev);
 int  odl_tb5_proto_send_login(struct odl_tb5_device *dev);
 int  odl_tb5_proto_send_logout(struct odl_tb5_device *dev);
+void odl_tb5_proto_stop_paths(struct odl_tb5_device *dev);
 
 #endif /* ODL_TB5_CORE_H */
