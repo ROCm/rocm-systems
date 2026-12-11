@@ -2391,21 +2391,22 @@ def test_cdna_ternary_selection_mapping(arch):
             context(arch, name, ['d'], ['a', 'b', 'c'], is_vop3=True)
         )
         for wave in (32, 64):
-            # MI300X (CDNA3) MED3 matches MI350X and preserves D[31:16].
-            gfx950_entry = arch == 'cdna4' or (
-                arch == 'cdna3' and name.startswith('V_MED3_')
-            )
+            # MI300A (CDNA3) MIN3/MAX3/MED3 match MI350X and preserve D[31:16].
             api = (
                 'rj_arith_'
                 + name.lower()
                 + '_w'
                 + str(wave)
-                + ('_gfx950' if gfx950_entry else '_gfx942' if arch == 'cdna3' else '')
+                + ('' if arch == 'cdna5' else '_gfx950')
             )
             assert_routes_symbol(body, api)
             assert_routes_symbol(generated, api)
+            if arch == 'cdna3':
+                inherited = f'rj_arith_{name.lower()}_w{wave}_gfx942'
+                assert_not_routes_symbol(body, inherited)
+                assert_not_routes_symbol(generated, inherited)
         if name.endswith('_F16'):
-            assert (', true, true);' in body) == (arch == 'cdna3' and not gfx950_entry)
+            assert ', true, true);' not in body
         assert 'RJ_ARITH_ALU_NEG_C' in body
 
 
