@@ -269,7 +269,7 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
     size_t chunk_count = 0;
     if (limited_size > 0) {
         stream->ensureSignalSlot();
-        stream->ensureAsyncBuffer();
+        stream->ensureAsyncBuffer(limited_size);
 
         size_t chunk_size = stream->asyncBufferSize();
         chunk_count       = (limited_size + chunk_size - 1) / chunk_size;

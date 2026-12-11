@@ -40,12 +40,14 @@ stream.
 
 The bounce buffer is pinned host memory, ``HIPFILE_ASYNC_BUFFER_SIZE`` bytes
 long: 16 MiB by default (see :doc:`/reference/hipFile-environment-variables`).
-Its size doesn't depend on the size of the transfers. A registered stream has
-one, which every transfer on the stream shares, so an application with many
-registered streams pins that much host memory for each of them. A transfer on an
-unregistered stream allocates one for itself and frees it when the transfer has
-finished. The buffer is allocated for any transfer that can use the fallback
-path, including a fastpath transfer that turns out not to need it.
+A registered stream has one, of that size whatever the size of its transfers,
+which every transfer on the stream shares. An application with many registered
+streams pins that much host memory for each of them. A transfer on an
+unregistered stream allocates one for itself, no larger than the transfer, and
+frees it some time after the transfer has finished. Many transfers in flight on
+unregistered streams therefore pin up to the sum of their sizes. The buffer is
+allocated for any transfer that can use the fallback path, including a fastpath
+transfer that turns out not to need it.
 
 If a fastpath transfer fails in a way the fallback path can handle, hipFile
 retries it on the fallback path, still in stream order.
