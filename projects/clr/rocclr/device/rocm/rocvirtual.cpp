@@ -2376,7 +2376,7 @@ void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
 // ================================================================================================
 void VirtualGPU::ringQueueDoorbell(uint64_t index) {
   if (doorbell_ptr_) {
-    amd::ringDoorbell(doorbell_ptr_, index, use_movdir64b_);
+    amd::ringDoorbell(doorbell_ptr_, index);
   } else {
     Hsa::signal_store_screlease(gpu_queue_->doorbell_signal, index);
   }

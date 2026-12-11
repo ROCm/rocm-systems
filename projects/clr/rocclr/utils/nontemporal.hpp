@@ -191,8 +191,8 @@ namespace amd {
 // When MOVDIR64B is available (hasMovdir64b()), the submission path
 // switches to an optimised flow that reduces 3 sfences to 2:
  //
- // MOVDIR64B atomically writes 64 bytes and closes the WC buffer after
- // execution.  If used for both the metadata packet and the dispatch
+ // MOVDIR64B writes 64 bytes in a single undivided transaction.  If used
+ // for both the metadata packet and the dispatch
  // packet, the body-to-header ordering within each 64-byte write is
 // guaranteed atomically, eliminating sfences #1 and #2.  The explicit
 // sfence before the dispatch MOVDIR64B ensures kernarg NT stores and
@@ -389,19 +389,17 @@ static inline void nontemporalStoreFence() {
 }
 
 // Write the hardware doorbell directly, bypassing hsa_signal_store_screlease.
-// Ordering: the sfence flushes the WC buffer so that the packet header written
-// by packet_store_release (step #10) is visible before the UC doorbell write
-// reaches the GPU (steps #11 / #12).  The UC write itself also implicitly
-// flushes any remaining WC data.
+// Ordering: the sfence makes the packet header globally visible before the UC
+// doorbell write reaches the GPU (steps #11 / #12).  The UC write may also
+// drain the WC buffer, but that is a property of UC accesses, not a guarantee
+// the store sequence can rely on.
 //
-// When skip_fence is true (MOVDIR64B path), the sfence is omitted: MOVDIR64B
-// already closed the WC buffer, so the dispatch packet is posted before the
-// UC doorbell store reaches the GPU.
-static inline void ringDoorbell(volatile uint64_t* doorbell, uint64_t index,
-                                bool skip_fence = false) {
-  if (!skip_fence) {
-    nontemporalStoreFence();
-  }
+// MOVDIR64B does not remove the need for this fence.  The SDM only makes a
+// direct store "eligible for immediate eviction" from the write-combining
+// buffer, and states direct stores are weakly ordered relative to other stores,
+// recommending SFENCE or MFENCE when ordering is required.
+static inline void ringDoorbell(volatile uint64_t* doorbell, uint64_t index) {
+  nontemporalStoreFence();
   *doorbell = index;
 }
 
@@ -439,10 +437,11 @@ static inline void streamingLoadFence() {
 
 // ---- MOVDIR64B support ----------------------------------------------------------
 //
-// MOVDIR64B atomically writes 64 bytes and closes the WC buffer after
-// execution.  When used for AQL packet submission it eliminates multiple
-// sfences — see the "MOVDIR64B optimisation" section in the long comment
-// above for the full ordering analysis.
+// MOVDIR64B writes 64 bytes in a single undivided transaction.  When used for
+// AQL packet submission it eliminates the body-to-header sfences — see the
+// "MOVDIR64B optimisation" section in the long comment above for the full
+// ordering analysis.  It is weakly ordered against later stores, so it does not
+// eliminate the fence before the doorbell.
 //
 // Detection lives in Os::hasMovdir64b() (CPUID leaf 7, sub-leaf 0, ECX
 // bit 28).  The result is cached on first call.
@@ -480,9 +479,9 @@ static inline void movdir64b_copy64(void* __restrict dst, const void* __restrict
 // Write a full 64-byte AQL packet (body + valid header) atomically using
 // MOVDIR64B.  Unlike the split nontemporalCopyAQL + sfence +
 // packet_store_release sequence, this writes all 64 bytes including the
-// valid header in a single atomic store.  The WC buffer is closed after
-// execution, so no sfence is needed between this write and a subsequent
-// UC doorbell store.
+// valid header in a single atomic store.  The 64 bytes arrive in one undivided
+// transaction, but the store stays weakly ordered against later stores: a
+// following doorbell write still needs an sfence.
 //
 // src is the caller's CPU-side staging packet (e.g. dispatchPacket on the
 // stack).  The valid header/rest are merged into a local aligned copy
