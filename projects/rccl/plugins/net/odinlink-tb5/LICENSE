@@ -23,9 +23,10 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-This directory vendors OdinLink-Five userspace only (the RCCL net plugin and
-libodl_tb5). The kernel driver odl_tb5.ko is licensed under GPL-2.0 and is
-not included here; obtain it from https://github.com/Geramy/OdinLink-Five.
+This directory vendors the OdinLink-Five RCCL net plugin, libodl_tb5 and the
+sources of the odl_tb5.ko kernel driver (driver/). The driver sources are
+under the MIT License above; the built module declares
+MODULE_LICENSE("Dual MIT/GPL") to the kernel.
 
 Headers under nccl/ are copied from the in-tree RCCL net plugin example and
 retain their upstream NVIDIA copyright (BSD / Apache-2.0 as marked in each

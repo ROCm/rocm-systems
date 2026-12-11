@@ -135,7 +135,7 @@ See:
 
 _______________________________________________________________
 
-Dependencies on OdinLink-Five userspace (MIT License)
+Dependencies on OdinLink-Five (MIT License)
 
     Copyright (c) OdinLink-Five contributors
     https://github.com/Geramy/OdinLink-Five
@@ -158,8 +158,9 @@ Dependencies on OdinLink-Five userspace (MIT License)
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-Vendored userspace only (RCCL net plugin and libodl_tb5). The kernel driver
-odl_tb5.ko is licensed under GPL-2.0 and is not included in this tree.
+Vendored: the RCCL net plugin, libodl_tb5 and the odl_tb5.ko kernel driver
+sources. The driver sources are MIT; the built module declares
+MODULE_LICENSE("Dual MIT/GPL") to the kernel.
 
 See:
 

@@ -222,13 +222,14 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 ==============================================================================
-OdinLink-Five userspace (RCCL net plugin + libodl_tb5) is under the MIT License:
+OdinLink-Five (RCCL net plugin, libodl_tb5, odl_tb5.ko) is under the MIT License:
 ==============================================================================
 
 OdinLink-Five (https://github.com/Geramy/OdinLink-Five) - MIT License
 
-Only the userspace net plugin and library under plugins/net/odinlink-tb5/ are
-vendored here. The kernel driver odl_tb5.ko is GPL-2.0 and is not included.
+The net plugin, its library and the odl_tb5.ko kernel driver sources are
+vendored under plugins/net/odinlink-tb5/. The driver sources are MIT; the
+built module declares MODULE_LICENSE("Dual MIT/GPL") to the kernel.
 
 MIT License
 

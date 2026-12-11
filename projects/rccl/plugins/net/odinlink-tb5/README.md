@@ -8,8 +8,7 @@ The plugin is a single shared library, `librccl-net-odl_tb5.so`. RCCL loads it w
 dynamic-loader path).
 
 Runtime I/O goes through `/dev/odl_tb5_N`, so the OdinLink kernel module
-(`odl_tb5.ko`) must already be loaded. The driver is not part of RCCL; build and
-install it from [OdinLink-Five](https://github.com/Geramy/OdinLink-Five).
+(`odl_tb5.ko`) must already be loaded. Its sources are in [`driver/`](driver).
 
 ## Layout
 
@@ -19,6 +18,7 @@ install it from [OdinLink-Five](https://github.com/Geramy/OdinLink-Five).
 | `lib/` | Userspace `libodl_tb5` sources, compiled into the plugin |
 | `include/odl_tb5/` | Device ioctl / stream API headers |
 | `nccl/` | Vendored net plugin ABI headers |
+| `driver/` | `odl_tb5.ko` kernel driver (Thunderbolt XDomain service, NHI DMA rings, `/dev/odl_tb5_N`) and its udev rules |
 
 GPU buffers are staged to host memory by RCCL (`ptrSupport = NCCL_PTR_HOST`).
 Each send/recv comm owns one TB5 stream; worker threads issue the blocking
@@ -50,6 +50,27 @@ cmake --build /tmp/odl-tb5-plugin -j$(nproc)
 In-tree (optional): configure RCCL with
 `BUILD_TESTS=ON -DBUILD_PLUGIN_EXAMPLES=ON`.
 
+### Kernel driver
+
+The driver builds against the running kernel's headers with kbuild; RCCL's
+build does not build it. It registers a Thunderbolt XDomain service, so it
+needs a kernel with the `thunderbolt` driver and must be loaded on both ends
+of every cable.
+
+```bash
+make -C plugins/net/odinlink-tb5/driver
+# produces driver/odl_tb5.ko
+
+# /dev/odl_tb5_* access for the render group, and no runtime PM on the
+# NHI so XDomain hotplug events are not missed
+sudo cp plugins/net/odinlink-tb5/driver/71-odl-tb5.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger
+```
+
+Without the rule only root can open `/dev/odl_tb5_*`. With it, the user running
+RCCL must be in the `render` group, which ROCm already requires for `/dev/kfd`
+and `/dev/dri`.
+
 ## Use
 
 Disable PCIe ASPM on every node before running. ASPM power-saving states add
@@ -61,8 +82,8 @@ echo performance | sudo tee /sys/module/pcie_aspm/parameters/policy
 cat /sys/module/pcie_aspm/parameters/policy
 # expect: [performance] ...
 
-# Kernel module from OdinLink-Five
-sudo insmod /path/to/odl_tb5.ko
+# Kernel module, on every node
+sudo insmod plugins/net/odinlink-tb5/driver/odl_tb5.ko
 
 export NCCL_NET_PLUGIN=odl_tb5
 export LD_LIBRARY_PATH=/path/to/this/plugin:$LD_LIBRARY_PATH
@@ -93,5 +114,5 @@ from [OdinLink-Five](https://github.com/Geramy/OdinLink-Five). See [`LICENSE`](L
 NCCL ABI headers under `nccl/` keep their upstream NVIDIA copyright
 (BSD / Apache-2.0 as marked in each file).
 
-The kernel driver `odl_tb5.ko` is **GPL-2.0** and is **not** vendored in this
-tree. Obtain it from OdinLink-Five.
+Kernel driver sources (`driver/`): **MIT**, from OdinLink-Five. The built
+`odl_tb5.ko` declares `MODULE_LICENSE("Dual MIT/GPL")` to the kernel.

@@ -2,3 +2,10 @@ librccl-net-odl_tb5.so
 *.o
 build/
 odl_tb5_plugin_test
+# kbuild output under driver/
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+Module.symvers
+modules.order

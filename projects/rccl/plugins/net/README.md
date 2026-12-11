@@ -429,4 +429,4 @@ data is valid or not.
 
 - `example/` — skeleton net plugin used by RCCL unit tests.
 - `google-fastsocket/` — Google FastSocket plugin (cloned at build time).
-- `odinlink-tb5/` — OdinLink Thunderbolt 5 / USB4 plugin (`librccl-net-odl_tb5.so`). See `odinlink-tb5/README.md`. Load with `NCCL_NET_PLUGIN=odl_tb5`. Requires the out-of-tree `odl_tb5.ko` kernel module at runtime.
+- `odinlink-tb5/` — OdinLink Thunderbolt 5 / USB4 plugin (`librccl-net-odl_tb5.so`). See `odinlink-tb5/README.md`. Load with `NCCL_NET_PLUGIN=odl_tb5`. Requires the `odl_tb5.ko` kernel module (built from `odinlink-tb5/driver/`) at runtime.

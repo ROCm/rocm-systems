@@ -9,8 +9,8 @@
 #   1. Standalone: cmake -S . -B build && cmake --build build
 #   2. As part of the main RCCL build via add_subdirectory(plugins/net/odinlink-tb5)
 #
-# Runtime requires the OdinLink kernel module (odl_tb5.ko) from
-# https://github.com/Geramy/OdinLink-Five
+# Runtime requires the OdinLink kernel module (odl_tb5.ko); its sources are in
+# driver/ and build with the kernel's kbuild, not with this file.
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.16)
