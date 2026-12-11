@@ -2491,7 +2491,7 @@ struct ShaderEngineOutsideAnXcd {
         "vm": {"arch": ")" + std::string(arch) +
                                R"("}, "topology": {"root": )";
     const std::string cus = R"({"name": "cu[0:2]", "type": "compute_unit"})";
-    const std::string engine =
+    const std::string se_json =
         R"({"name": "se", "type": "shader_engine", "children": [)" +
         std::string(wrapped ? "" : R"({"name": "vram", "type": "gpu_memory"},
               {"name": "l2", "type": "l2_cache"},)") +
@@ -2502,8 +2502,8 @@ struct ShaderEngineOutsideAnXcd {
                              (wrapped ? R"({"name": "gpu", "type": "composite", "children": [
               {"name": "vram", "type": "gpu_memory"},
               {"name": "l2", "type": "l2_cache"},)" +
-                                            engine + "]}"
-                                      : engine) +
+                                            se_json + "]}"
+                                      : se_json) +
                              R"(, "links": []}})";
     ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
     auto *root = dynamic_cast<simdojo::CompositeComponent *>(loaded.build_result.root.get());
