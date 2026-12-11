@@ -390,52 +390,71 @@ protected:
         return env.empty() ? env : "AllToAll CVARs are cached per process; launch with" + env;
     }
 
-    // Encoding must stay within float32 exact integer range (2^24 = 16.7M).
-    // With 144 ranks: rank*10000 + dest*100 + idx%97 gives max ~1.44M.
-    hipError_t fillAllToAllSend(void* buf, size_t countPerPeer)
+    // Encoding must stay within float32 exact integer range (2^24 = 16.7M). Iteration `iter` adds
+    // iter * kAllToAllIterStride, so every iteration of runAllToAll sends a payload no other iteration
+    // does. With 144 ranks: rank*10000 + dest*100 + idx%97 gives max ~1.44M, and runAllToAll checks
+    // that iterations * kAllToAllIterStride stays below the remaining range.
+    static constexpr int kAllToAllIterStride = 1000000;
+
+    hipError_t fillAllToAllSend(void* buf, size_t countPerPeer, int iter = 0)
     {
         return initializeBufferWithPattern<float>(
-            buf, countPerPeer * static_cast<size_t>(nRanks_), [this, countPerPeer](size_t i) {
+            buf, countPerPeer * static_cast<size_t>(nRanks_), [this, countPerPeer, iter](size_t i) {
                 const size_t dest = i / countPerPeer;
                 const size_t idx = i % countPerPeer;
                 return static_cast<float>(
-                    rank_ * 10000 + static_cast<int>(dest) * 100 + idx % 97);
+                    iter * kAllToAllIterStride + rank_ * 10000 + static_cast<int>(dest) * 100
+                    + idx % 97);
             });
     }
 
-    bool checkAllToAllRecv(void* buf, size_t countPerPeer)
+    bool checkAllToAllRecv(void* buf, size_t countPerPeer, int iter = 0)
     {
         return verifyBufferData<float>(
-            buf, countPerPeer * static_cast<size_t>(nRanks_), [this, countPerPeer](size_t i) {
+            buf, countPerPeer * static_cast<size_t>(nRanks_), [this, countPerPeer, iter](size_t i) {
                 const size_t src = i / countPerPeer;
                 const size_t idx = i % countPerPeer;
                 return static_cast<float>(
-                    static_cast<int>(src) * 10000 + rank_ * 100 + idx % 97);
+                    iter * kAllToAllIterStride + static_cast<int>(src) * 10000 + rank_ * 100
+                    + idx % 97);
             });
     }
 
+    // Runs `iterations` back-to-back AllToAlls (no sync in between, so consecutive kernels can overlap across
+    // ranks) and checks every one. Each iteration has its own send and recv buffer and its own payload (see
+    // kAllToAllIterStride), so scratch left by iteration i-1 never equals what iteration i must deliver: a rank
+    // that reads a peer's scratch before the peer has published this iteration's data returns stale data, and
+    // the check of that iteration fails. recvbuff starts poisoned (all bits set, a NaN) so a missing write
+    // cannot match a zero payload. Out of place only: gfx1250 in-place AlltoAll takes Direct, not a DDA tier.
     void runAllToAll(int iterations, size_t desiredCount, const char* needle)
     {
         const size_t countPerPeer = allToAllCount(desiredCount);
         ASSERT_GT(countPerPeer, 0u);
         const size_t totalCount = countPerPeer * static_cast<size_t>(nRanks_);
         const size_t bytes = totalCount * sizeof(float);
+        ASSERT_LT(static_cast<long long>(iterations) * kAllToAllIterStride
+                      + static_cast<long long>(nRanks_) * 10100,
+                  1LL << 24)
+            << "payload encoding would leave the float32 exact integer range";
 
-        void* sendBuf = nullptr;
-        void* recvBuf = nullptr;
-        ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendBuf, bytes));
-        DeviceBufferAutoGuard sendGuard(sendBuf);
-        ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvBuf, bytes));
-        DeviceBufferAutoGuard recvGuard(recvBuf);
-
-        ASSERT_MPI_EQ(hipSuccess, fillAllToAllSend(sendBuf, countPerPeer));
-        ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, bytes));
+        std::vector<void*> sendBufs(iterations, nullptr);
+        std::vector<void*> recvBufs(iterations, nullptr);
+        std::vector<std::unique_ptr<DeviceBufferAutoGuard>> guards;
+        for(int i = 0; i < iterations; ++i)
+        {
+            ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendBufs[i], bytes));
+            guards.push_back(std::make_unique<DeviceBufferAutoGuard>(sendBufs[i]));
+            ASSERT_MPI_EQ(hipSuccess, fillAllToAllSend(sendBufs[i], countPerPeer, i));
+            ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvBufs[i], bytes));
+            guards.push_back(std::make_unique<DeviceBufferAutoGuard>(recvBufs[i]));
+            ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBufs[i], 0xFF, bytes));
+        }
 
         for(int i = 0; i < iterations; ++i)
         {
             ASSERT_MPI_EQ(ncclSuccess,
-                          ncclAllToAll(sendBuf,
-                                       recvBuf,
+                          ncclAllToAll(sendBufs[i],
+                                       recvBufs[i],
                                        countPerPeer,
                                        ncclFloat32,
                                        getActiveCommunicator(),
@@ -443,7 +462,11 @@ protected:
         }
 
         ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-        ASSERT_MPI_TRUE(checkAllToAllRecv(recvBuf, countPerPeer));
+        for(int i = 0; i < iterations; ++i)
+        {
+            SCOPED_TRACE("AllToAll iteration " + std::to_string(i));
+            ASSERT_MPI_TRUE(checkAllToAllRecv(recvBufs[i], countPerPeer, i));
+        }
         expectLog(needle);
     }
 
