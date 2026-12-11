@@ -3,6 +3,7 @@
 
 // Decoded F32/F64 exponent extraction: integer results, guest modes and routed operands.
 #include "decode_test_util.h"
+#include "fp_reference.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/execution_backend.h"
@@ -155,7 +156,12 @@ TEST(FrexpExponent, Arithmetic) {
       if ((cdna && !cdna5_family && lanes == 32) || (cdna5_family && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        // CDNA entries are numeric-only and reject explicit FP status reporting.
+        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -224,7 +230,8 @@ TEST(FrexpExponent, Arithmetic) {
                                                      (uint32_t(family.vop1[wide]) << 9) | source,
                                                  0};
               if (sdwa) {
-                // WORD_1 input/output, preserving other destination bytes; OMOD is ignored.
+                // WORD_1 input/output, preserving other destination bytes. Encoded OMOD
+                // leaves the integer result intact and suppresses GFX10 causes.
                 words[0] = (words[0] & ~0x1ffU) | 249;
                 words[1] = 0x00055500;
               } else if (dpp) {
@@ -239,7 +246,11 @@ TEST(FrexpExponent, Arithmetic) {
                   decode_valid(dpp && wide ? *wide_decoder : *decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              const bool output_modified =
+                  sample.modifiers || (sdwa && (words[1] & (7U << 13)) != 0);
+              uint32_t expected_status = 0x100;
+              const bool reports = gfx1150 || family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                   family.arch == rocjitsu::IsaFamily::Rdna2;
               for (int lane = 0; lane < lanes; ++lane) {
                 uint32_t expected = aliasing_offset == 0   ? uint32_t(input[lane])
                                     : aliasing_offset == 1 ? uint32_t(input[lane] >> 32)
@@ -257,11 +268,18 @@ TEST(FrexpExponent, Arithmetic) {
                   }
                   const bool flush =
                       !((wide ? wave->fp_denorm_mode_f16_f64() : wave->fp_denorm_mode_f32()) & 1);
+                  if (reports && !wave->dx10_clamp() && !output_modified &&
+                      semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+                    expected_status |=
+                        rocjitsu::test::decomposition_input_causes(bits, wide, flush, true);
+                  }
+
                   const uint32_t value = reference(bits, wide, flush);
                   expected = sdwa ? (expected & 0xffff) | (value << 16) : value;
                 }
                 EXPECT_EQ(cu->read_vgpr(base + aliasing_offset, lane), expected) << "lane=" << lane;
               }
+              EXPECT_EQ(wave->trapsts(), expected_status);
             }
           }
         }

@@ -139,6 +139,63 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
     std::atomic<uint64_t> generation{0};
     std::vector<BackingKeyRange> shared_mappings;
     bool complete = false;
+
+    void append(uintptr_t first, uintptr_t last, uintptr_t offset, unsigned major, unsigned minor,
+                uint64_t inode) {
+      const uintptr_t file = shared_backing_base(major, minor, inode);
+      shared_mappings.push_back({first, last, UINTPTR_MAX, file + offset - first});
+    }
+
+    // The mapping lease pins shared VMAs across calls. Private regions use
+    // virtual addresses, so the kernel can skip them during each refresh.
+    bool query_shared_mappings(long fd) {
+      struct procmap_query query {};
+      query.size = sizeof(query);
+      query.query_flags = PROCMAP_QUERY_VMA_SHARED | PROCMAP_QUERY_COVERING_OR_NEXT_VMA;
+      while (::syscall(SYS_ioctl, fd, PROCMAP_QUERY, &query) == 0) {
+        if (query.vma_start < query.query_addr || query.vma_end <= query.vma_start ||
+            !(query.vma_flags & PROCMAP_QUERY_VMA_SHARED)) {
+          return false;
+        }
+        append(query.vma_start, query.vma_end, query.vma_offset, query.dev_major, query.dev_minor,
+               query.inode);
+        query.query_addr = query.vma_end;
+      }
+      // Require a successful query before interpreting ENOENT as end-of-list.
+      return errno == ENOENT && !shared_mappings.empty();
+    }
+
+    bool read_shared_mappings(long fd) {
+      std::string pending;
+      char buffer[8192];
+      for (;;) {
+        const long got = ::syscall(SYS_read, fd, buffer, sizeof(buffer));
+        if (got < 0 && errno == EINTR) {
+          continue;
+        }
+        if (got <= 0) {
+          return got == 0 && pending.empty();
+        }
+        pending.append(buffer, static_cast<size_t>(got));
+        size_t begin = 0;
+        for (size_t end = pending.find('\n'); end != std::string::npos;
+             end = pending.find('\n', begin)) {
+          uintptr_t first, last, offset;
+          unsigned major, minor;
+          unsigned long long inode;
+          char permissions[5]{};
+          if (std::sscanf(pending.c_str() + begin, "%zx-%zx %4s %zx %x:%x %llu", &first, &last,
+                          permissions, &offset, &major, &minor, &inode) != 7) {
+            return false;
+          }
+          if (permissions[3] == 's') {
+            append(first, last, offset, major, minor, inode);
+          }
+          begin = end + 1;
+        }
+        pending.erase(0, begin);
+      }
+    }
   };
   // All callers hold the mapping lease. Publication requires a mutex because
   // multiple readers may see a new layout, but the previous index has no
@@ -157,43 +214,13 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
       const int saved_errno = errno;
       const long fd = ::syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
       if (fd >= 0) {
-        std::string pending;
-        char buffer[8192];
-        bool valid = true;
-        while (valid) {
-          const long got = ::syscall(SYS_read, fd, buffer, sizeof(buffer));
-          if (got < 0 && errno == EINTR) {
-            continue;
-          }
-          if (got <= 0) {
-            index.complete = got == 0 && pending.empty();
-            break;
-          }
-          pending.append(buffer, static_cast<size_t>(got));
-          size_t begin = 0;
-          for (size_t end = pending.find('\n'); end != std::string::npos;
-               end = pending.find('\n', begin)) {
-            uintptr_t first, last, offset;
-            unsigned major, minor;
-            unsigned long long inode;
-            char permissions[5]{};
-            if (std::sscanf(pending.c_str() + begin, "%zx-%zx %4s %zx %x:%x %llu", &first, &last,
-                            permissions, &offset, &major, &minor, &inode) != 7) {
-              valid = false;
-              break;
-            }
-            // System V shmid 0 appears as a shared mapping with inode 0.
-            if (permissions[3] == 's') {
-              const uintptr_t file =
-                  (inode * 0x9e3779b97f4a7c15ULL ^ (uint64_t{major} << 32) ^ minor)
-                  << kBackingAtomicGranuleShift;
-              index.shared_mappings.push_back({first, last, UINTPTR_MAX, file + offset - first});
-            }
-            begin = end + 1;
-          }
-          pending.erase(0, begin);
+        index.complete = index.query_shared_mappings(fd);
+        if (!index.complete) {
+          // Older kernels and restricted guests may reject the ioctl.
+          // Discard any partial index and retry via the same descriptor.
+          index.shared_mappings.clear();
+          index.complete = index.read_shared_mappings(fd);
         }
-
         ::syscall(SYS_close, fd);
       }
       errno = saved_errno;

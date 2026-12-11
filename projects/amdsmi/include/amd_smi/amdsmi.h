@@ -536,6 +536,12 @@ typedef enum {
  * @brief This enumeration is used to indicate from which part of the processor a
  * temperature reading should be obtained.
  *
+ * Setting the environment variable RSMI_DISABLE_REVISIONED_BOARD_TEMPS to 1 makes GPU
+ * board and baseboard types on tables that use the newer sensor layout and
+ * GPUBOARD_VDDIO_HBM_B/D on tables of the older layout report AMDSMI_STATUS_NOT_SUPPORTED.
+ * The newer layout renumbers sensor IDs, so falling back to the older map would mislabel
+ * readings; VDDIO_HBM_B/D are exposed only via the revisioned support.
+ *
  * @cond @tag{gpu_bm_linux} @tag{host} @tag{guest_windows} @endcond
  */
 typedef enum {
@@ -562,6 +568,30 @@ typedef enum {
                                                                 temperature */
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_OAM_X_04_HBM_D_VR, /**< OAM X 0.4V HBM D voltage regulator
                                                                 temperature */
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_1,             //!< IBC 1 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_2,             //!< IBC 2 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_3,             //!< IBC 3 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_POL,  //!< VDD 1.8V voltage regulator temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL,      //!< VDD 1.8V HBM B voltage regulator
+                                                               //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL,      //!< VDD 1.8V HBM D voltage regulator
+                                                               //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_54V_FUSE,              //!< 54V Fuse temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0,     //!< PCB Temp Sensor 0 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1,     //!< PCB Temp Sensor 1 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2,     //!< PCB Temp Sensor 2 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3,     //!< PCB Temp Sensor 3 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4,     //!< PCB Temp Sensor 4 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5,     //!< PCB Temp Sensor 5 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6,     //!< PCB Temp Sensor 6 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7,     //!< PCB Temp Sensor 7 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8,     //!< PCB Temp Sensor 8 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9,     //!< PCB Temp Sensor 9 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0,  //!< GPU Thermal Sensor 0 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1,  //!< GPU Thermal Sensor 1 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2,  //!< GPU Thermal Sensor 2 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3,  //!< GPU Thermal Sensor 3 temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_FPGA,                  //!< FPGA temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_LAST = 149,
 
   // GPU Board VR (Voltage Regulator) temperature
@@ -606,10 +636,20 @@ typedef enum {
                                                         //!< temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C,  //!< VDDIO 0.65V UCIEAM C voltage regulator
                                                         //!< temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDAN_075,  //!< VDDAN 0.75V voltage regulator temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDAN_075,    //!< VDDAN 0.75V voltage regulator temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X0,     //!< VDDCR X0 voltage regulator temperature, a
+                                                 //!< separate rail from VDDCR_VDD0
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X1,     //!< VDDCR X1 voltage regulator temperature, a
+                                                 //!< separate rail from VDDCR_VDD1
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_HBM_B,  //!< VDDIO HBM B voltage regulator temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_HBM_D,  //!< VDDIO HBM D voltage regulator temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_B,  //!< VDDCR HBM B voltage regulator temperature, a
+                                                 //!< separate rail from VDDCR_11_HBM_B
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_D,  //!< VDDCR HBM D voltage regulator temperature, a
+                                                 //!< separate rail from VDDCR_11_HBM_D
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VR_LAST = 199,
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST =
-      AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDAN_075,  //!< Last GPU board temperature type
+      AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_D,  //!< Last GPU board temperature type
 
   // Baseboard System temperature
   AMDSMI_TEMPERATURE_TYPE_BASEBOARD_FIRST = 200,
@@ -647,6 +687,15 @@ typedef enum {
                                                                  temperature */
   AMDSMI_TEMPERATURE_TYPE_BASEBOARD_IBC_HSC,                //!< IBC HSC temperature
   AMDSMI_TEMPERATURE_TYPE_BASEBOARD_IBC,                    //!< IBC temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX,    //!< AMC Thermal FPGA DX temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1,   //!< AMC Thermal Sensor 1
+                                                            //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_2,   //!< AMC Thermal Sensor 2
+                                                            //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_3,   //!< AMC Thermal Sensor 3
+                                                            //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4,   //!< AMC Thermal Sensor 4
+                                                            //!< temperature
   AMDSMI_TEMPERATURE_TYPE_BASEBOARD_LAST = 249,
   AMDSMI_TEMPERATURE_TYPE__MAX =
       AMDSMI_TEMPERATURE_TYPE_BASEBOARD_LAST  //!< Maximum per GPU temperature type

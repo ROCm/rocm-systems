@@ -24,6 +24,7 @@
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/ordered_count.h"
 #include "rocjitsu/vm/amdgpu/cu/texel_byte_range.h"
+#include "rocjitsu/vm/amdgpu/cu/vgpr_writeback.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
@@ -146,6 +147,15 @@ void MemoryPipeline::release_wait_counters(Wavefront &wf, const WaitCounterToken
   }
 }
 
+void MemoryPipeline::record_issue_charges(Wavefront &wf, const WaitCounterTokens &counters) {
+  if (!wf.recording_issue()) {
+    return;
+  }
+  for (uint8_t i = 0; i < counters.size; ++i) {
+    wf.record_issue_charge(counters.types[i]);
+  }
+}
+
 VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
                                                std::unique_ptr<Instruction> &inst) {
   assert(inst.get() == entry.inst);
@@ -206,6 +216,8 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
   if (access == VmAccessOutcome::Unavailable)
     statistics_.unavailable();
   if (access == VmAccessOutcome::Unavailable && retain_unavailable) {
+    // The retry keeps its counters until it completes or is cancelled.
+    record_issue_charges(wf, counters);
     issued_.push({.inst = inst.release(),
                   .wf = &wf,
                   .counters = counters,
@@ -241,13 +253,19 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
     inst.reset();
     return access;
   }
-  return complete_entry({.inst = inst.get(),
-                         .wf = &wf,
-                         .counters = counters,
-                         .wave_generation = wf.dispatch_generation(),
-                         .issue_pc = wf.pc,
-                         .routing_observed = routing_observed},
-                        inst);
+  const VmAccessOutcome outcome = complete_entry({.inst = inst.get(),
+                                                  .wf = &wf,
+                                                  .counters = counters,
+                                                  .wave_generation = wf.dispatch_generation(),
+                                                  .issue_pc = wf.pc,
+                                                  .routing_observed = routing_observed},
+                                                 inst);
+  // A faulted access released its counters above, and a rejected writeback
+  // releases them in complete_entry(). Only an accepted access charges them.
+  if (outcome == VmAccessOutcome::Complete) {
+    record_issue_charges(wf, counters);
+  }
+  return outcome;
 }
 
 VmAccessOutcome MemoryPipeline::issue(Instruction *inst, Wavefront &wf) {
@@ -271,6 +289,7 @@ void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
   statistics_.unavailable();
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
+  record_issue_charges(wf, counters);
   issued_.push({.inst = inst,
                 .wf = &wf,
                 .counters = counters,
@@ -650,6 +669,62 @@ MemoryAccessCompletion complete_lds_dst_load(VectorMemState &d, Wavefront &wf, C
                                                        : MemoryAccessCompletion::Complete;
 }
 
+/// @brief The shared writeback for one completion, or false when the per-lane
+/// loop still has to take it.
+/// @details Declines a missing format, a block transfer, a destination register
+/// count mismatch (such as compact wave64 transpose), shared VGPRs, and a
+/// response shorter than a whole wave: the writeback reads inactive lanes too.
+/// The caller has checked ownership. Completion writes raw storage and sends no
+/// register observation.
+bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUnitCore &cu,
+                         uint32_t dst_reg_base, uint32_t vgpr_count,
+                         const std::vector<uint8_t> &response, uint64_t result_lanes,
+                         std::optional<vgpr_writeback::DstFormat> format) {
+  // Dispatch admits only Wave32 and Wave64, no wider than Isa::WF_SIZE_MAX,
+  // which is also the VGPR storage's lane count (ComputeUnitCore::dispatch_wf_at).
+  assert((d.wf_size == 32 || d.wf_size == 64) && d.wf_size <= cu.vgpr_storage_lane_count());
+  if (!format || d.is_block_transfer)
+    return false;
+  const uint32_t reg_count = vgpr_writeback::regs(*format);
+  if (reg_count != vgpr_count || wf.overlaps_shared_vgprs(dst_reg_base, reg_count))
+    return false;
+  // Ensure the response buffer covers the wave footprint.
+  if (response.size() < size_t{d.wf_size} * format->elem_size * format->num_elems)
+    return false;
+  // Mutable raw storage materializes a lazily backed register; with no lanes
+  // to write, leave the destinations as the per-lane loop would.
+  const uint64_t wave_mask = vgpr_writeback::prefix(d.wf_size);
+  const uint64_t lanes = result_lanes & wave_mask;
+  if (lanes == 0)
+    return true;
+  // Full-wave one-dword load: lane-major response data already matches VGPR
+  // layout, so retain the direct bulk memcpy without dispatch or masked stores.
+  if (lanes == wave_mask && format->elem_size == 4 && format->num_elems == 1) {
+    std::memcpy(cu.raw_vgpr_data(dst_reg_base), response.data(),
+                size_t{d.wf_size} * sizeof(uint32_t));
+    return true;
+  }
+  uint32_t *dst[4];
+  for (uint32_t r = 0; r < reg_count; ++r)
+    dst[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst_reg_base + r));
+  // Each address of a dual B64 load has its own interleaved pair of dwords.
+  // Split a full wave at a fixed stride without dispatching twice per instruction.
+  if (d.ds2_active && d.elem_size == sizeof(uint64_t) && reg_count == 2 &&
+      d.atomic_op == AtomicOp::NONE && lanes == wave_mask) {
+    const uint32_t size = d.wf_size;
+    const auto *src = response.data();
+    for (uint32_t lane = 0; lane < size; ++lane) {
+      std::memcpy(dst[0] + lane, src, sizeof(uint32_t));
+      std::memcpy(dst[1] + lane, src + sizeof(uint32_t), sizeof(uint32_t));
+      src += sizeof(uint64_t);
+    }
+    return true;
+  }
+  vgpr_writeback::write_back(cu.host_cpu_flags(), *format, dst, cu.sram_ecc(), d.wf_size, lanes,
+                             response.data());
+  return true;
+}
+
 MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, ComputeUnitCore &cu,
                                        uint64_t result_lanes,
                                        const MemoryAccessCompletionFactory &take_completion) {
@@ -731,9 +806,11 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
            (!d.is_block_transfer || cu.owns_vgpr_range(wf, d.dst_reg_base + word, 1));
   };
   const uint32_t size = d.wf_size;
-  const bool raw_load = !is_atomic && !d.sign_extend && size <= cu.vgpr_storage_lane_count() &&
-                        !wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count);
-  const bool raw_dwords = raw_load && d.elem_size == sizeof(uint32_t) && !d.d16_hi && !d.d16_lo;
+  const auto raw_dwords = [&] {
+    return !is_atomic && !d.sign_extend && size <= cu.vgpr_storage_lane_count() &&
+           !wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) &&
+           d.elem_size == sizeof(uint32_t) && !d.d16_hi && !d.d16_lo;
+  };
 
   // Zero destination VGPRs for OOB lanes. Per AMD ISA spec, out-of-bounds
   // buffer loads return 0. exec_mask is the effective issue mask; ordinary OOB
@@ -750,50 +827,55 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
          << "] OOB zeroing: exec=" << std::hex << d.exec_mask << " lane=" << d.lane_mask
          << " oob=" << oob_mask << std::dec << " dst=" << d.dst_reg_base << " vgprs=" << vgpr_count;
     });
-  }
-  if (oob_mask && !raw_dwords) {
-    for (uint32_t lane = 0; lane < size; ++lane) {
-      if (!(oob_mask & (1ULL << lane))) {
-        continue;
+    if (raw_dwords()) {
+      const uint64_t wave_mask = size >= 64 ? UINT64_MAX : (uint64_t{1} << size) - 1;
+      const uint64_t zero_lanes = oob_mask & wave_mask;
+      if (zero_lanes) {
+        for (uint32_t i = 0; i < vgpr_count; ++i) {
+          if (!writes_dword(i)) {
+            continue;
+          }
+          auto *destination = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(d.dst_reg_base + i));
+          if (zero_lanes == wave_mask) {
+            std::fill_n(destination, size, 0u);
+          } else {
+            for (uint64_t lanes = zero_lanes; lanes; lanes &= lanes - 1) {
+              destination[std::countr_zero(lanes)] = 0;
+            }
+          }
+        }
       }
-      for (uint32_t i = 0; i < vgpr_count; ++i) {
-        if (!writes_dword(i)) {
+    } else {
+      for (uint32_t lane = 0; lane < size; ++lane) {
+        if (!(oob_mask & (1ULL << lane))) {
           continue;
         }
-        uint32_t val = 0;
-        if (!cu.sram_ecc() && d.elem_size <= 2 && (d.d16_hi || d.d16_lo)) {
-          const uint32_t old = cu.read_vgpr_storage(d.dst_reg_base + i, lane);
-          val = d.d16_hi ? (old & 0x0000FFFFu) : (old & 0xFFFF0000u);
+        for (uint32_t i = 0; i < vgpr_count; ++i) {
+          if (!writes_dword(i)) {
+            continue;
+          }
+          uint32_t val = 0;
+          if (!cu.sram_ecc() && d.elem_size <= 2 && (d.d16_hi || d.d16_lo)) {
+            const uint32_t old = cu.read_vgpr_storage(d.dst_reg_base + i, lane);
+            val = d.d16_hi ? (old & 0x0000FFFFu) : (old & 0xFFFF0000u);
+          }
+          cu.write_vgpr(d.dst_reg_base + i, lane, val);
         }
-        cu.write_vgpr(d.dst_reg_base + i, lane, val);
       }
     }
   }
-  // A dense halfword load widens into one VGPR or updates the selected half.
-  // Resolve the register and the preservation policy once per wave.
-  const bool full_wave =
-      (size == 32 && result_lanes == UINT32_MAX) || (size == 64 && result_lanes == UINT64_MAX);
-  if (raw_load && full_wave && d.elem_size == sizeof(uint16_t) && d.num_elems == 1 &&
-      writes_dword(0)) {
-    auto *dst = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(d.dst_reg_base));
-    const uint32_t shift = d.d16_hi ? 16 : 0;
-    const uint32_t preserve = (d.d16_hi || d.d16_lo) && !cu.sram_ecc() ? ~(0xffffu << shift) : 0u;
-    for (uint32_t lane = 0; lane < size; ++lane) {
-      uint16_t halfword;
-      std::memcpy(&halfword, d.response_data.data() + lane * sizeof(halfword), sizeof(halfword));
-      const uint32_t retained = preserve ? (dst[lane] & preserve) : 0;
-      dst[lane] = retained | (static_cast<uint32_t>(halfword) << shift);
-    }
+  // Formats format_of() accepts. The loop below stays for what it declines.
+  const uint32_t result_elems = is_atomic ? 1 : d.num_elems;
+  if (write_back_response(
+          d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes,
+          vgpr_writeback::format_of(d.elem_size, result_elems, d.sign_extend, d.d16_hi, d.d16_lo)))
     return MemoryAccessCompletion::Complete;
-  }
-  // Performance-only fast path for ordinary dword loads. The general completion
-  // path below remains authoritative for atomics, conversions, and partial-register
-  // writes. Ownership is validated above for ordinary loads and per DWORD for
-  // blocks, so this path can use one raw pointer per written register. Memory completion is VM
-  // bookkeeping and deliberately has no instruction-side observation to preserve.
-  if (raw_dwords) {
-    const uint64_t wave_mask = size >= 64 ? UINT64_MAX : (uint64_t{1} << size) - 1;
-    const uint64_t zero_lanes = oob_mask & wave_mask;
+  // Whole dwords format_of() or write_back_response() declined, such as block
+  // transfers, compact wave64 transposes, or >16-byte loads. Ownership is
+  // already checked, and completion sends no register observation.
+  if (raw_dwords()) {
+    const bool full_wave =
+        (size == 32 && result_lanes == UINT32_MAX) || (size == 64 && result_lanes == UINT64_MAX);
     for (uint32_t i = 0; i < vgpr_count; ++i) {
       if (!writes_dword(i)) {
         continue;
@@ -814,15 +896,6 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
           }
         }
         continue;
-      }
-      // Clear only active OOB lanes, using the same ownership and block
-      // checks as returned dwords. An entire wave can use a single fill.
-      if (zero_lanes == wave_mask) {
-        std::fill_n(destination, size, 0u);
-      } else {
-        for (uint64_t lanes = zero_lanes; lanes; lanes &= lanes - 1) {
-          destination[std::countr_zero(lanes)] = 0;
-        }
       }
       uint64_t lanes = result_lanes;
       while (lanes) {
@@ -2005,7 +2078,7 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
                              const uint8_t *src) {
   assert(addresses.size() == 32 || addresses.size() == 64);
   assert((dst != nullptr) != (src != nullptr));
-  end = std::min<uint64_t>(end, data_.size());
+  end = std::min<uint64_t>(end, materialized_bytes_);
   if (end < base || bytes_per_lane == 0 || bytes_per_lane > end - base) {
     return false;
   }
@@ -2018,9 +2091,9 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
       contiguous_ds_lanes(cpu_flags, addresses.data(), active, bytes_per_lane, bytes) ==
           addresses.size()) {
     if (dst) {
-      std::memcpy(dst, data_.data() + first, bytes);
+      std::memcpy(dst, data_.get() + first, bytes);
     } else {
-      std::memcpy(data_.data() + first, src, bytes);
+      std::memcpy(data_.get() + first, src, bytes);
     }
     return true;
   }
@@ -2037,7 +2110,7 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
   }
 
   const auto transfer = [&]<unsigned Bytes>() {
-    auto *backing = data_.data();
+    auto *backing = data_.get();
     if (auto *out = dst) {
       for (uint64_t address : addresses) {
         std::memcpy(out, backing + address, Bytes);
@@ -2988,25 +3061,15 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     auto &cu = wf.raw_cu();
     const uint32_t vgpr_count = d.ds2_destination_vgpr_count();
     // Both destination ranges were validated before the first writeback.
-    // As in the ordinary dword-load path, VM completion does not emit an
-    // instruction-side register observation. Resolve storage once per register.
-    if (!wf.overlaps_shared_vgprs(d.ds2_dst_reg_base, vgpr_count) &&
-        d.atomic_op == AtomicOp::NONE && !d.lds_stack_inputs && d.num_elems == 1 &&
-        (d.elem_size == 4 || d.elem_size == 8) && vgpr_count == d.elem_size / 4 &&
-        d.wf_size <= cu.vgpr_storage_lane_count()) {
-      const uint64_t wave_mask = d.wf_size == 64 ? ~uint64_t{0} : (uint64_t{1} << d.wf_size) - 1;
-      const uint64_t write_mask = d.lane_mask & wave_mask;
-      if (write_mask) {
-        for (uint32_t i = 0; i < vgpr_count; ++i) {
-          auto *destination =
-              reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(d.ds2_dst_reg_base + i));
-          for (uint64_t lanes = write_mask; lanes; lanes &= lanes - 1) {
-            const uint32_t lane = std::countr_zero(lanes);
-            std::memcpy(&destination[lane], &d.ds2_response_data[lane * d.elem_size + i * 4], 4);
-          }
-        }
-      }
-    } else {
+    // Two-address loads and returning atomics are b32 or b64, one element per
+    // lane, written as plain dwords (the loop below neither extends nor merges
+    // d16 halves), which the shared writeback does a wave at a time. LDS stack
+    // inputs return one register whatever their element count.
+    const bool shared = !d.lds_stack_inputs && d.num_elems == 1 && d.elem_size >= 4 &&
+                        vgpr_count == d.elem_size / 4;
+    if (!shared || !write_back_response(
+                       d, wf, cu, d.ds2_dst_reg_base, vgpr_count, d.ds2_response_data, d.lane_mask,
+                       vgpr_writeback::format_of(d.elem_size, 1, false, false, false))) {
       for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
         if (!(d.lane_mask & (1ULL << lane))) {
           continue;

@@ -16,6 +16,7 @@
 /// submission for the Vulkan userspace driver.
 
 #include "rocjitsu/base/rj_compiler.h"
+#include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/dbt_guest_config.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/guest_kfd.h"
@@ -4101,6 +4102,7 @@ public:
         return nullptr;
       }
 
+      rocjitsu::config::ConfigParseScope parse_scope;
       util::StringDiagnostic diagnostic;
       auto maybe_dbt_guest =
           rocjitsu::config::load_dbt_guest_config_from_handoff(*handoff, diagnostic.emitter());

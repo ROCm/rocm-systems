@@ -896,6 +896,87 @@ void add_math(std::vector<Benchmark> &cases) {
   add(cases, "math", "v_fract_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
     return rj_arith_v_fract_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
   });
+  // Wave 2 qualifies selection, rounding and FREXP on the older and CDNA5 exports.
+  // The coverage gate compares the CSV against the declared symbols, so each new
+  // entry point needs its own row even where it wraps an existing model.
+  add(cases, "math", "v_ceil_f16_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ceil_f16_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_ceil_f16_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ceil_f16_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_ceil_f32_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ceil_f32_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_ceil_f32_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ceil_f32_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_floor_f16_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_floor_f16_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_floor_f16_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_floor_f16_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_floor_f32_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_floor_f32_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_floor_f32_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_floor_f32_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f16_w32_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f16_w32_gfx10(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f16_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f16_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f16_w64_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f16_w64_gfx10(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f16_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f16_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f32_w32_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f32_w32_gfx10(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f32_w32_gfx11", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f32_w32_gfx11(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f32_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f32_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f32_w64_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f32_w64_gfx10(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f32_w64_gfx11", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f32_w64_gfx11(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_frexp_mant_f32_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_frexp_mant_f32_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_rndne_f16_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_rndne_f16_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_rndne_f16_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_rndne_f16_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_rndne_f32_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_rndne_f32_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_rndne_f32_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_rndne_f32_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_trunc_f16_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_trunc_f16_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_trunc_f16_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_trunc_f16_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_trunc_f32_w32_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_trunc_f32_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_trunc_f32_w64_gfx1250", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_trunc_f32_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
 
   // GFX10 routes for the SFU and trigonometric families qualified in this change.
   add(cases, "math", "v_cos_f16_w32_gfx10", [](Operands &r, uint64_t flags) {

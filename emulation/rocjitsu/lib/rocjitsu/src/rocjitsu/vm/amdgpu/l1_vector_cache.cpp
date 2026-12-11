@@ -73,7 +73,9 @@ void L1VectorCache::set_l2(L2Cache *l2) {
 }
 
 void L1VectorCache::set_gpu_vm(GpuVm *gpu_vm) {
-  auto l1_access = DeviceCacheCoherence::acquire_l1_exclusive(registered_domain_.get());
+  // The shared gate excludes scoped maintenance. Only this L1 changes,
+  // and all its VM accesses hold maintenance_mutex_.
+  auto l1_access = DeviceCacheCoherence::acquire_l1_access(registered_domain_.get());
   std::lock_guard lock(maintenance_mutex_);
   invalidate_all_lines();
   gpu_vm_ = gpu_vm;
@@ -102,10 +104,10 @@ VmAccessOutcome L1VectorCache::load_translated_local(const GpuVmAccess &access, 
   // a clean hit, without keeping a VM registry lock across a backing read.
   auto domain_access = registered_domain_->acquire_local_cache_access();
   auto l1_access = DeviceCacheCoherence::acquire_l1_access(registered_domain_.get());
+  std::lock_guard lock(maintenance_mutex_);
   if (gpu_vm_ == nullptr) {
     return VmAccessOutcome::Malformed;
   }
-  std::lock_guard lock(maintenance_mutex_);
   synchronize_epoch();
   const uint64_t line_address = CacheStore::line_address(address);
   const auto selected =
@@ -446,11 +448,33 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
     }
   });
 
-  // Recheck the grant before consuming resident bytes. A fill also needs
-  // backing coverage and revalidation after reading L2. Only share the
-  // request's VM snapshot with L2 when both caches route through the same VM.
-  const auto read_local = [&](uint64_t ea, uint32_t chunk, uint8_t *out,
+  const auto bypasses_l1 = [&](Mtype policy) {
+    return policy == Mtype::UC || policy == Mtype::CC || non_temporal || request_l1_bypass;
+  };
+  const auto read_bypassed = [&](uint64_t ea, uint32_t chunk, uint8_t *out, Mtype policy,
+                                 const VmLocalGrantView *grant) {
+    statistics_.bypass();
+    cache_.invalidate(ea, vmid);
+    if (grant && policy == Mtype::UC && gpu_vm_ == l2_->gpu_vm_) {
+      // A vector transaction fits in one L2 line. Only share the grant
+      // with the VM that supplied it.
+      static_assert(kMaxMemoryTransactionBytes <= L2Cache::LINE_SIZE);
+      return l2_->read_impl(ea, out, chunk, policy, vmid, grant, mtypes.access());
+    }
+    return l2_->read(ea, out, chunk, policy, vmid);
+  };
+
+  // Recheck the grant after resolving policy and before consuming resident
+  // bytes. A fill also needs backing coverage and revalidation after reading
+  // L2. Only share the request's VM snapshot when both caches use the same VM.
+  const auto read_local = [&](uint64_t ea, uint32_t chunk, uint8_t *out, Mtype policy,
                               const VmLocalGrantView &grant) -> std::optional<VmAccessOutcome> {
+    if (bypasses_l1(policy)) {
+      if (!grant.covers(ea, chunk)) {
+        return std::nullopt;
+      }
+      return read_bypassed(ea, chunk, out, policy, &grant);
+    }
     const uint32_t offset = CacheStore::line_offset(ea);
     const uint64_t line_addr = CacheStore::line_address(ea);
     const auto *line = cache_.line_data_for_read_if(ea, vmid, 0, [&](const auto &tag) {
@@ -487,13 +511,10 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
   };
 
   const bool single = size != 0 && transactions_.chunk_size(addr, size) == size;
-  if (single && !non_temporal && !request_l1_bypass) {
+  if (single) {
     if (const auto *grant = mtypes.local_grant(CacheStore::line_address(addr), LINE_SIZE)) {
-      const auto policy = mtypes.at(addr);
-      if (policy != Mtype::UC && policy != Mtype::CC) {
-        if (const auto outcome = read_local(addr, size, dst, *grant)) {
-          return *outcome;
-        }
+      if (const auto outcome = read_local(addr, size, dst, mtypes.at(addr), *grant)) {
+        return *outcome;
       }
     }
   }
@@ -508,13 +529,11 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
     const uint32_t chunk = transactions_.chunk_size(ea, size - copied);
     const Mtype chunk_mtype = mtypes.at(ea);
     const uint64_t line_addr = CacheStore::line_address(ea);
-    const bool bypass =
-        chunk_mtype == Mtype::UC || chunk_mtype == Mtype::CC || non_temporal || request_l1_bypass;
     // Ordered runs can span several transactions. Admit the complete range
     // first, then independently resolve policy and coverage for every chunk.
-    if (!single && !bypass) {
+    if (!single) {
       if (const auto *grant = mtypes.local_grant(line_addr, LINE_SIZE)) {
-        if (const auto outcome = read_local(ea, chunk, dst + copied, *grant)) {
+        if (const auto outcome = read_local(ea, chunk, dst + copied, chunk_mtype, *grant)) {
           if (*outcome != VmAccessOutcome::Complete) {
             return *outcome;
           }
@@ -533,10 +552,8 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
     const bool cache_line = line_admission && line_admission.cacheable &&
                             line_admission.generation == chunk_admission.generation;
 
-    if (!cache_line || bypass) {
-      statistics_.bypass();
-      cache_.invalidate(ea, vmid);
-      const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, chunk_mtype, vmid);
+    if (!cache_line || bypasses_l1(chunk_mtype)) {
+      const VmAccessOutcome outcome = read_bypassed(ea, chunk, dst + copied, chunk_mtype, nullptr);
       if (outcome != VmAccessOutcome::Complete) {
         return outcome;
       }

@@ -7073,6 +7073,41 @@ TEST(MemoryWaitFootprintTest, Fp16ComparisonsTrackOnlyTheSelectedGfx10Bytes) {
   }
 }
 
+// Compact F16 DWORD consumes its low half unless the SDWA sign modifier
+// opens the full word. Byte and word selectors keep their physical position.
+TEST(MemoryWaitFootprintTest, Gfx10SdwaFloatCompareWaitsMatchSelectedBytes) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0x7d942af9, 0x06060014}, // F16 CMP EQ, DWORD/DWORD
+      {0x7d942af9, 0x06160014}, // DWORD/DWORD, NEG A
+      {0x7d942af9, 0x26060014}, // DWORD/DWORD, ABS B
+      {0x7db42af9, 0x04050014}, // F16 CMPX EQ, high A, low B
+      {0x7c042af9, 0x01000014}, // F32 CMP EQ, BYTE_0/BYTE_1
+      {0x7d902af9, 0x24150014}, // F16 CMP F, NEG high A, ABS low B
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned wave : {32u, 64u}) {
+      for (const auto &encoding : cases) {
+        SCOPED_TRACE(testing::Message()
+                     << arch << " W" << wave << " extension=" << std::hex << encoding[1]);
+        check_vector_footprints(arch, wave, 32, {encoding});
+      }
+    }
+  }
+}
+
+TEST(MemoryWaitFootprintTest, MullitDppReadsOriginalBCAndRoutedA) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0xd618841e, 0x845a2aea, 0xde54c114}, // DPP8 CLAMP with B/C VGPRs.
+      {0xd6180414, 0xe87e2afa, 0xff051114}, // Row shift, D=A and SGPR C.
+  };
+  for (const auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(arch, width, 32, cases);
+    }
+  }
+}
+
 TEST(MemoryWaitFootprintTest, DppCompareWaitsMatchUnpermutedReadsAndModifierStaging) {
   // Keep SRC0's modifier staging and compare SRC1's acquisition against
   // the applied row and bank masks, including each selected FP16 half.
@@ -7260,6 +7295,47 @@ TEST_F(MemoryWaitScoreboardTest, Gfx10DppDropsSuppressedDestinationHazard) {
   }
 }
 
+// Hardware-encoded DPP8/16 witnesses. The observer and the pending-byte
+// scoreboard must agree on routed A, lane-local B/C and preserved destination bytes.
+TEST(MemoryWaitFootprintTest, RoutedFREXPSelectionAndRounding) {
+  for (unsigned width : {32u, 64u}) {
+    for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+      check_vector_footprints(arch, width, 52,
+                              {
+                                  {0x7e64b8fa, 0xff011128}, // CEIL_F16 ROW_SHR:1, FI=0, BC=0
+                                  {0x1e6452fa, 0xff051128}, // MIN_F32 ROW_SHR:1, FI=1
+                              });
+    }
+    check_vector_footprints(
+        rocjitsu::IsaFamily::Rdna3, width, 52,
+        {
+            {0xd5db4832, 0x000000e9, 0xde54c128}, // FLOOR_F16 high halves, DPP8
+            {0xd5c00132, 0x200000fa, 0xff051128}, // FREXP_MANT_F32 -abs(A), FI
+            {0xd64c5832, 0x04aa52fa, 0x2f051128}, // MAX3_F16, high A/B/D, row mask 2
+        });
+    check_vector_footprints(
+        rocjitsu::IsaFamily::Rdna4, width, 52,
+        {
+            {0xd7660132, 0x600252fa, 0xff051128}, // MAXIMUM_F32 signed operands
+            {0xd62f5832, 0x04aa52e9, 0xde54c128}, // MINIMUM3_F16 high halves, DPP8
+        });
+  }
+}
+
+TEST(MemoryWaitFootprintTest, CubeDppReadsRoutedXAndParticipatingYZ) {
+  // v_cubeid_f32_e64_dpp v4, v0, v1, v2 row_shr:1 fi:1
+  const std::vector<std::vector<uint32_t>> words{
+      {0xd60c0004, 0x040a02fa, 0xf1051100},
+      {0xd60c0004, 0x040a02fa, 0x00051100},
+  };
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(arch, width, 6, words);
+    }
+  }
+}
+
 // Keep DOT4 source observations and memory-wait preflight consistent under DPP masks.
 TEST(MemoryWaitFootprintTest, Dot4DppFiltersSourceHazards) {
   rdna4::Vop3pVopDpp16MachineInst raw{};
@@ -7279,6 +7355,21 @@ TEST(MemoryWaitFootprintTest, Dot4DppFiltersSourceHazards) {
   std::memcpy(words.data(), &raw, sizeof(raw));
   for (unsigned lanes : {32u, 64u}) {
     check_vector_footprints(rocjitsu::IsaFamily::Rdna4, lanes, 16, {words});
+  }
+}
+
+TEST(MemoryWaitFootprintTest, Gfx10SdwaClassReportsSelectedSourceBytes) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0x7d1e02f9, 0x06068400}, // FP16, DWORD/DWORD reads both low halves.
+      {0x7d1e02f9, 0x06168400}, // FP16, NEG_A requests the full selected DWORD.
+      {0x7d1e02f9, 0x16068400}, // FP16, raw NEG_B preserves the class mask.
+      {0x7d1e02f9, 0x02058400}, // FP16, WORD_1/BYTE_2
+      {0x7d1002f9, 0x05008400}, // FP32, BYTE_0/WORD_1
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(arch, width, 3, cases);
+    }
   }
 }
 
@@ -7303,6 +7394,42 @@ TEST(MemoryWaitFootprintTest, NativeDppLdexpFiltersUnroutedSources) {
     for (unsigned wave_size : {32u, 64u}) {
       SCOPED_TRACE(wave_size);
       check_vector_footprints(arch, wave_size, 32, {cases[3]});
+    }
+  }
+}
+
+TEST(MemoryWaitFootprintTest, DotAndClassDppUsePhysicalSourcesAndSelectedBytes) {
+  {
+    const std::vector<std::vector<uint32_t>> cases{
+        {0x40402fau, 0x13051100u}, // v_dot2c_f32_f16, FI=1
+        {0x40402fau, 0x13011100u}, // FI=0, BC=0 suppresses an inactive source
+    };
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(rocjitsu::IsaFamily::Rdna2, width, 6, cases);
+    }
+  }
+  {
+    const std::vector<std::vector<uint32_t>> cases{
+        {0xd47d1804u, 0x202fau, 0x13051100u},    // v_cmp_class_f16_e64
+        {0x7cfc02fau, 0x13051100u},              // v_cmp_class_f32
+        {0xd6660003u, 0x40a02fau, 0x13051100u},  // v_dot2_f16_f16_e64
+        {0xcc134003u, 0x1c0a02fau, 0x13051100u}, // v_dot2_f32_f16_e64
+        {0x40602fau, 0x13051100u},               // v_dot2acc_f32_f16
+    };
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(rocjitsu::IsaFamily::Rdna3, width, 6, cases);
+    }
+  }
+  {
+    const std::vector<std::vector<uint32_t>> cases{
+        {0xd47d1804u, 0x202fau, 0x13051100u},    // v_cmp_class_f16_e64
+        {0x7cfc02fau, 0x13051100u},              // v_cmp_class_f32
+        {0xd6660003u, 0x40a02fau, 0x13051100u},  // v_dot2_f16_f16_e64
+        {0xcc134003u, 0x1c0a02fau, 0x13051100u}, // v_dot2_f32_f16_e64
+        {0xcc244003u, 0x1c0a02fau, 0x13051100u}, // v_dot4_f32_fp8_bf8_e64
+    };
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(rocjitsu::IsaFamily::Rdna4, width, 6, cases);
     }
   }
 }
@@ -7539,6 +7666,125 @@ TEST_F(MemoryWaitScoreboardTest, ReverseSubtractDpp8FetchesTheMinuendFromTheSele
              0xf});
   state.check_instruction(*scalar.value(), *wf);
   EXPECT_TRUE(hazards.empty());
+}
+
+// DPP CUBE and floating DOT4 fetch scalar B/C only when some destination lane writes.
+TEST_F(MemoryWaitScoreboardTest, CubeAndDot4DppSkipScalarSourcesWithoutWrites) {
+  // v_cubeid_f32_e64_dpp v4, v0, s1, s2 row_shr:1 fi:1 bank_mask:0x1
+  const auto cube = [](uint32_t row_mask) {
+    return std::vector<uint32_t>{0xd60c0004u, 0x000802fau, (row_mask << 28) | 0x01051100u};
+  };
+  // v_dot4_f32_fp8_fp8_e64_dpp v2, v0, s1, s2 row_shr:1 fi:1 bank_mask:0xe
+  const auto dot4 = [](uint32_t row_mask) {
+    rdna4::Vop3pVopDpp16MachineInst raw{};
+    raw.encoding = 0xcc;
+    raw.op = rdna4::kVDot4F32Fp8Fp8Vop3p;
+    raw.vdst = 2;
+    raw.src0 = amdgpu::SRC_DPP;
+    raw.src1 = 1;
+    raw.src2 = 2;
+    raw.opsel_hi = 3;
+    raw.dpp_ctrl = amdgpu::dpp::ROW_SHR1;
+    raw.fi = 1;
+    raw.row_mask = row_mask;
+    raw.bank_mask = 0xe;
+    std::vector<uint32_t> words(sizeof(raw) / sizeof(uint32_t));
+    std::memcpy(words.data(), &raw, sizeof(raw));
+    return words;
+  };
+  // RDNA3 DPP requires VGPR B/C; RDNA4 VOP3 DPP accepts SGPRs.
+  for (bool dot : {false, true}) {
+    for (unsigned wave_size : {32u, 64u}) {
+      GpuMemory memory("cube_scalar_memory");
+      L2Cache l2("cube_scalar_l2");
+      ComputeUnitCore::Config config{};
+      config.arch = rocjitsu::IsaFamily::Rdna4;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 128;
+      config.vgprs_per_wf = 16;
+      config.lds_size_kb = 64;
+      std::unique_ptr<ComputeUnitCore> cu;
+      ASSERT_NO_FATAL_FAILURE(
+          rocjitsu::test::initialize_compute_unit(cu, "cube_scalar_cu", config, &memory, &l2));
+      auto *wf = cu->dispatch_wf(0, 0x100, 104, 16, wave_size);
+      ASSERT_NE(wf, nullptr);
+      wf->set_exec(wave_size == 64 ? ~uint64_t{0} : uint64_t{0xffffffff});
+      auto decoder = Decoder::create(config.arch);
+      for (uint32_t row_mask : {0u, 0xfu}) {
+        const auto words = dot ? dot4(row_mask) : cube(row_mask);
+        util::StringDiagnostic error;
+        auto inst = decoder->decode_window(words, 0, error.emitter());
+        ASSERT_TRUE(inst.succeeded()) << "dot " << dot << ": " << error.message();
+        for (uint16_t pending : {uint16_t{1}, uint16_t{2}}) {
+          SCOPED_TRACE(::testing::Message() << "dot " << dot << " wave " << wave_size
+                                            << " row_mask " << row_mask << " s" << pending);
+          state.clear();
+          hazards.clear();
+          state.add({state.issue(WaitCounterKind::Km),
+                     0x100,
+                     ~uint64_t{0},
+                     {RegClass::SGPR, pending, 1},
+                     WaitCounterKind::Km,
+                     0xf});
+          state.check_instruction(*inst.value(), *wf);
+          EXPECT_EQ(hazards.size(), row_mask ? 1u : 0u);
+        }
+      }
+    }
+  }
+}
+
+// RDNA2 native DPP: FI=0 and BOUND_CTRL=0 with an inactive source lane leave the
+// destination lane unwritten (gfx1010/gfx1036 silicon keeps the old value). DOT2C still
+// reads old D as C there, but must not report an overwrite, and the pending result stays
+// live for a later writer. FI=1 fetches the inactive source and writes the lane.
+TEST_F(MemoryWaitScoreboardTest, Gfx1030Dot2cDppSuppressedLaneKeepsPendingDestination) {
+  for (unsigned wave_size : {32u, 64u}) {
+    GpuMemory memory("dot2c_bc_memory");
+    L2Cache l2("dot2c_bc_l2");
+    ComputeUnitCore::Config config{};
+    config.arch = rocjitsu::IsaFamily::Rdna2;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 16;
+    config.lds_size_kb = 64;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "dot2c_bc_cu", config, &memory, &l2));
+    auto *wf = cu->dispatch_wf(0, 0x100, 104, 16, wave_size);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(2);
+    auto decoder = Decoder::create(config.arch);
+    const auto move_words = rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = 256, .vdst = 2});
+    auto move = decoder->decode_window(move_words);
+    ASSERT_TRUE(move.succeeded());
+    for (bool fetch_inactive : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << "wave " << wave_size << " fi " << fetch_inactive);
+      // v_dot2c_f32_f16_dpp v2, v0, v1 row_shr:1 row_mask:0xf bank_mask:0xf bound_ctrl:0
+      const std::array<uint32_t, 2> dot_words{
+          rdna2::build_vop2(rdna2::kVDot2cF32F16Vop2, {.src0 = 250, .vsrc1 = 1, .vdst = 2})[0],
+          0xff011100u | (fetch_inactive ? 1u << 18 : 0u)};
+      auto dot = decoder->decode_window(dot_words);
+      ASSERT_TRUE(dot.succeeded());
+      // A replayed producer reports only overwrites.
+      state.clear();
+      hazards.clear();
+      load(2, WaitCounterKind::X, 1u << 1);
+      state.check_instruction(*dot.value(), *wf);
+      EXPECT_EQ(hazards.size(), fetch_inactive ? 1u : 0u);
+      if (!fetch_inactive) {
+        state.check_instruction(*move.value(), *wf);
+        ASSERT_EQ(hazards.size(), 1u);
+        EXPECT_TRUE(hazards[0].write);
+        state.clear();
+        hazards.clear();
+        load(2, WaitCounterKind::Load, 1u << 1);
+        state.check_instruction(*dot.value(), *wf);
+        ASSERT_EQ(hazards.size(), 1u);
+        EXPECT_FALSE(hazards[0].write);
+      }
+    }
+  }
 }
 
 TEST(MemoryWaitFootprintTest, SdwaChecksSelectedBytesWithoutPreservationReads) {

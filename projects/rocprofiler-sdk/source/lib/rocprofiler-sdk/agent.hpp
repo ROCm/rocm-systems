@@ -138,7 +138,7 @@ struct cu_bitmap
     uint32_t              num_xcc         = 0;
     uint32_t              num_se          = 0;  // per XCC
     uint32_t              num_sa          = 0;  // per SE
-    uint32_t              cu_bits_per_wgp = 2;  // 1 on GFX9 and gfx1250
+    uint32_t              cu_bits_per_wgp = 2;  // 1 on GFX9 and gfx125x
     std::vector<uint32_t> masks           = {};
 
     uint32_t get_mask(uint32_t xcc, uint32_t se, uint32_t sa) const;
