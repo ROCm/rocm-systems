@@ -12,7 +12,6 @@
 #include "core/trace_cache/rocpd_processor.hpp"
 
 #include "fake_profiler_hub_writer.hpp"
-#include "mock_profiler_hub_types.hpp"
 
 #include <cstddef>
 #include <cstdint>

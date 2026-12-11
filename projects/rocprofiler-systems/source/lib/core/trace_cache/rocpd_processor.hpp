@@ -6,8 +6,8 @@
 #include "agent.hpp"
 #include "agent_manager.hpp"
 #include "common/units/data_size.hpp"
+#include "core/categories.hpp"
 #include "core/common_types.hpp"
-#include "core/config.hpp"
 #include "core/demangler.hpp"
 #include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
@@ -25,6 +25,7 @@
 #include "policies/profiler-hub/writer.hpp"
 
 #include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 #include <rocprofiler-sdk/callback_tracing.h>
 #include <rocprofiler-sdk/context.h>
 #include <rocprofiler-sdk/fwd.h>
@@ -73,8 +74,8 @@ class rocpd_processor_t : public sample_processor_interface
     static_assert(policies::profiler_hub::processor_policy<Policy>,
                   "Policy does not satisfy policies::profiler_hub::processor_policy");
 
-    using writer_t = typename Policy::writer_t;
-    using types    = typename Policy::types;
+    using writer_t = Policy::writer_t;
+    using types    = Policy::types;
 
 public:
     /**
@@ -110,10 +111,10 @@ private:
     /// What every PMC sample of one collector sample shares.
     struct pmc_sample_context
     {
-        typename types::agent_unique_id_t agent_uid;
-        typename types::event_data_t      event;
-        std::uint64_t                     timestamp  = 0;
-        size_t                            process_id = 0;
+        types::agent_unique_id_t agent_uid;
+        types::event_data_t      event;
+        std::uint64_t            timestamp  = 0;
+        size_t                   process_id = 0;
     };
 
     void insert_pmc_sample(const pmc_sample_context& context, std::string_view pmc_name,
@@ -268,7 +269,7 @@ rocpd_processor_t<Policy>::handle(const kernel_dispatch_sample& kds)
 
     auto const event = rocpd_helpers::make_event<types>(
         kds.correlation_id_internal, kds.correlation_id_ancestor, 0,
-        trait::name<category::rocm_kernel_dispatch>::value);
+        tim::trait::name<tim::category::rocm_kernel_dispatch>::value);
 
     typename types::kernel_dispatch_data_t kernel_dispatch;
     kernel_dispatch.event                = event;
@@ -308,7 +309,7 @@ rocpd_processor_t<Policy>::handle(const scratch_memory_sample& sms)
 
     auto const event = rocpd_helpers::make_event<types>(
         sms.correlation_id_internal, sms.correlation_id_ancestor, 0,
-        trait::name<category::rocm_scratch_memory>::value);
+        tim::trait::name<tim::category::rocm_scratch_memory>::value);
 
     typename types::memory_alloc_data_t alloc;
     alloc.event           = event;
@@ -339,7 +340,7 @@ rocpd_processor_t<Policy>::handle(const memory_copy_sample& mcs)
 
     auto const event = rocpd_helpers::make_event<types>(
         mcs.correlation_id_internal, mcs.correlation_id_ancestor, 0,
-        trait::name<category::rocm_memory_copy>::value);
+        tim::trait::name<tim::category::rocm_memory_copy>::value);
 
     typename types::memory_copy_data_t memory_copy;
     memory_copy.event           = event;
@@ -379,7 +380,7 @@ rocpd_processor_t<Policy>::handle([[maybe_unused]] const memory_allocate_sample&
 
         auto const event = rocpd_helpers::make_event<types>(
             mas.correlation_id_internal, mas.correlation_id_ancestor, 0,
-            trait::name<category::rocm_memory_allocate>::value);
+            tim::trait::name<tim::category::rocm_memory_allocate>::value);
 
         typename types::memory_alloc_data_t alloc;
         alloc.event           = event;
@@ -565,9 +566,9 @@ rocpd_processor_t<Policy>::handle(const gpu_pmc_sample& gpu_pmc)
     const auto& agent_ref =
         m_agent_manager->get_agent_by_type_index(gpu_pmc.device_id, agent_type::gpu);
     const pmc_sample_context context{
-        .agent_uid  = rocpd_helpers::make_agent_uid<types>(agent_ref),
-        .event      = rocpd_helpers::make_event<types>(0, 0, 0,
-                                                       trait::name<category::amd_smi>::value),
+        .agent_uid = rocpd_helpers::make_agent_uid<types>(agent_ref),
+        .event     = rocpd_helpers::make_event<types>(
+            0, 0, 0, tim::trait::name<tim::category::amd_smi>::value),
         .timestamp  = gpu_pmc.timestamp,
         .process_id = static_cast<size_t>(m_metadata->get_process_info().pid)
     };
@@ -586,7 +587,7 @@ rocpd_processor_t<Policy>::insert_gpu_scalar(const pmc_sample_context& context,
 {
     if(is_enabled)
     {
-        insert_pmc_sample(context, trait::name<Category>::value,
+        insert_pmc_sample(context, tim::trait::name<Category>::value,
                           info::format_track_name<Category>(), value);
     }
 }
@@ -599,30 +600,30 @@ rocpd_processor_t<Policy>::insert_gpu_scalar_metrics(const pmc_sample_context& c
     const auto& values  = gpu_pmc.metric_values;
     const auto& enabled = gpu_pmc.enabled_metric;
 
-    insert_gpu_scalar<category::amd_smi_gfx_busy>(context, enabled.bits.gfx_activity,
-                                                  values.gfx_activity);
-    insert_gpu_scalar<category::amd_smi_umc_busy>(context, enabled.bits.umc_activity,
-                                                  values.umc_activity);
-    insert_gpu_scalar<category::amd_smi_mm_busy>(context, enabled.bits.mm_activity,
-                                                 values.mm_activity);
-    insert_gpu_scalar<category::amd_smi_temp>(
+    insert_gpu_scalar<tim::category::amd_smi_gfx_busy>(context, enabled.bits.gfx_activity,
+                                                       values.gfx_activity);
+    insert_gpu_scalar<tim::category::amd_smi_umc_busy>(context, enabled.bits.umc_activity,
+                                                       values.umc_activity);
+    insert_gpu_scalar<tim::category::amd_smi_mm_busy>(context, enabled.bits.mm_activity,
+                                                      values.mm_activity);
+    insert_gpu_scalar<tim::category::amd_smi_temp>(
         context, enabled.bits.hotspot_temperature || enabled.bits.edge_temperature,
         enabled.bits.hotspot_temperature ? values.hotspot_temperature
                                          : values.edge_temperature);
-    insert_gpu_scalar<category::amd_smi_power>(
+    insert_gpu_scalar<tim::category::amd_smi_power>(
         context, enabled.bits.current_socket_power || enabled.bits.average_socket_power,
         pmc::collectors::gpu::select_socket_power(enabled, values));
-    insert_gpu_scalar<category::amd_smi_memory_usage>(
+    insert_gpu_scalar<tim::category::amd_smi_memory_usage>(
         context, enabled.bits.memory_usage,
         common::units::data_size_cast<common::units::megabytes>(
             common::units::bytes{ static_cast<double>(values.memory_usage) })
             .count());
-    insert_gpu_scalar<category::amd_smi_sdma_usage>(context, enabled.bits.sdma_usage,
-                                                    values.sdma_usage);
-    insert_gpu_scalar<category::amd_smi_gfx_clock>(context, enabled.bits.gfx_clock,
-                                                   values.gfx_clock_mhz);
-    insert_gpu_scalar<category::amd_smi_mem_clock>(context, enabled.bits.mem_clock,
-                                                   values.mem_clock_mhz);
+    insert_gpu_scalar<tim::category::amd_smi_sdma_usage>(context, enabled.bits.sdma_usage,
+                                                         values.sdma_usage);
+    insert_gpu_scalar<tim::category::amd_smi_gfx_clock>(context, enabled.bits.gfx_clock,
+                                                        values.gfx_clock_mhz);
+    insert_gpu_scalar<tim::category::amd_smi_mem_clock>(context, enabled.bits.mem_clock,
+                                                        values.mem_clock_mhz);
 }
 
 template <typename Policy>
@@ -647,7 +648,7 @@ rocpd_processor_t<Policy>::insert_gpu_xcp_metrics(const pmc_sample_context& cont
     {
         for(size_t xcp = 0; xcp < xcp_stats.size(); ++xcp)
         {
-            insert_engines.template operator()<category::amd_smi_vcn_activity>(
+            insert_engines.template operator()<tim::category::amd_smi_vcn_activity>(
                 xcp, xcp_stats[xcp].vcn_busy);
         }
     }
@@ -655,7 +656,7 @@ rocpd_processor_t<Policy>::insert_gpu_xcp_metrics(const pmc_sample_context& cont
     {
         for(size_t xcp = 0; xcp < xcp_stats.size(); ++xcp)
         {
-            insert_engines.template operator()<category::amd_smi_jpeg_activity>(
+            insert_engines.template operator()<tim::category::amd_smi_jpeg_activity>(
                 xcp, xcp_stats[xcp].jpeg_busy);
         }
     }
@@ -683,9 +684,9 @@ rocpd_processor_t<Policy>::insert_gpu_device_level_metrics(
             });
     };
 
-    insert_engines(info::format_track_name<category::amd_smi_vcn_activity>(),
+    insert_engines(info::format_track_name<tim::category::amd_smi_vcn_activity>(),
                    enabled.bits.vcn_activity, values.vcn_activity);
-    insert_engines(info::format_track_name<category::amd_smi_jpeg_activity>(),
+    insert_engines(info::format_track_name<tim::category::amd_smi_jpeg_activity>(),
                    enabled.bits.jpeg_activity, values.jpeg_activity);
 }
 
@@ -697,18 +698,18 @@ rocpd_processor_t<Policy>::insert_gpu_link_metrics(const pmc_sample_context& con
     const auto& values  = gpu_pmc.metric_values;
     const auto& enabled = gpu_pmc.enabled_metric;
 
-    insert_gpu_scalar<category::amd_smi_pcie_link_width>(context, enabled.bits.pcie,
-                                                         values.pcie.link.width);
-    insert_gpu_scalar<category::amd_smi_pcie_link_speed>(context, enabled.bits.pcie,
-                                                         values.pcie.link.speed);
-    insert_gpu_scalar<category::amd_smi_pcie_bandwidth_acc>(context, enabled.bits.pcie,
-                                                            values.pcie.bandwidth.acc);
-    insert_gpu_scalar<category::amd_smi_pcie_bandwidth_inst>(context, enabled.bits.pcie,
-                                                             values.pcie.bandwidth.inst);
-    insert_gpu_scalar<category::amd_smi_xgmi_link_width>(context, enabled.bits.xgmi,
-                                                         values.xgmi.link.width);
-    insert_gpu_scalar<category::amd_smi_xgmi_link_speed>(context, enabled.bits.xgmi,
-                                                         values.xgmi.link.speed);
+    insert_gpu_scalar<tim::category::amd_smi_pcie_link_width>(context, enabled.bits.pcie,
+                                                              values.pcie.link.width);
+    insert_gpu_scalar<tim::category::amd_smi_pcie_link_speed>(context, enabled.bits.pcie,
+                                                              values.pcie.link.speed);
+    insert_gpu_scalar<tim::category::amd_smi_pcie_bandwidth_acc>(
+        context, enabled.bits.pcie, values.pcie.bandwidth.acc);
+    insert_gpu_scalar<tim::category::amd_smi_pcie_bandwidth_inst>(
+        context, enabled.bits.pcie, values.pcie.bandwidth.inst);
+    insert_gpu_scalar<tim::category::amd_smi_xgmi_link_width>(context, enabled.bits.xgmi,
+                                                              values.xgmi.link.width);
+    insert_gpu_scalar<tim::category::amd_smi_xgmi_link_speed>(context, enabled.bits.xgmi,
+                                                              values.xgmi.link.speed);
 
     if(!enabled.bits.xgmi)
     {
@@ -726,8 +727,10 @@ rocpd_processor_t<Policy>::insert_gpu_link_metrics(const pmc_sample_context& con
     };
 
     const auto& data_acc = values.xgmi.data_acc;
-    insert_links(trait::name<category::amd_smi_xgmi_read_data>::value, data_acc.read);
-    insert_links(trait::name<category::amd_smi_xgmi_write_data>::value, data_acc.write);
+    insert_links(tim::trait::name<tim::category::amd_smi_xgmi_read_data>::value,
+                 data_acc.read);
+    insert_links(tim::trait::name<tim::category::amd_smi_xgmi_write_data>::value,
+                 data_acc.write);
 }
 
 template <typename Policy>
@@ -735,7 +738,7 @@ void
 rocpd_processor_t<Policy>::handle([[maybe_unused]] const ainic_pmc_sample& nic_sample)
 {
     // Insert NIC RDMA metrics into rocpd database
-    const auto* name         = trait::name<category::amd_smi_nic>::value;
+    const auto* name         = tim::trait::name<tim::category::amd_smi_nic>::value;
     const auto& process_info = m_metadata->get_process_info();
     const auto& nic_agent =
         m_agent_manager->get_agent_by_id(nic_sample.device_id, agent_type::nic);
@@ -778,36 +781,45 @@ rocpd_processor_t<Policy>::handle([[maybe_unused]] const ainic_pmc_sample& nic_s
     const auto& mtrcs   = nic_sample.metric_values;
     const auto& enabled = nic_sample.enabled_metric;
 
-    insert_event_and_sample(enabled.bits.rx_rdma_ucast_bytes,
-                            trait::name<category::amd_smi_nic_rx_ucast_bytes>::value,
-                            "ainic_rx_rdma_ucast_bytes", mtrcs.rx_rdma_ucast_bytes);
-    insert_event_and_sample(enabled.bits.tx_rdma_ucast_bytes,
-                            trait::name<category::amd_smi_nic_tx_ucast_bytes>::value,
-                            "ainic_tx_rdma_ucast_bytes", mtrcs.tx_rdma_ucast_bytes);
-    insert_event_and_sample(enabled.bits.rx_rdma_ucast_pkts,
-                            trait::name<category::amd_smi_nic_rx_ucast_pkts>::value,
-                            "ainic_rx_rdma_ucast_pkts", mtrcs.rx_rdma_ucast_pkts);
-    insert_event_and_sample(enabled.bits.tx_rdma_ucast_pkts,
-                            trait::name<category::amd_smi_nic_tx_ucast_pkts>::value,
-                            "ainic_tx_rdma_ucast_pkts", mtrcs.tx_rdma_ucast_pkts);
-    insert_event_and_sample(enabled.bits.rx_rdma_cnp_pkts,
-                            trait::name<category::amd_smi_nic_rx_cnp_pkts>::value,
-                            "ainic_rx_rdma_cnp_pkts", mtrcs.rx_rdma_cnp_pkts);
-    insert_event_and_sample(enabled.bits.tx_rdma_cnp_pkts,
-                            trait::name<category::amd_smi_nic_tx_cnp_pkts>::value,
-                            "ainic_tx_rdma_cnp_pkts", mtrcs.tx_rdma_cnp_pkts);
-    insert_event_and_sample(enabled.bits.tx_rdma_ack_timeout,
-                            trait::name<category::amd_smi_nic_tx_rdma_ack_timeout>::value,
-                            "ainic_tx_rdma_ack_timeout", mtrcs.tx_rdma_ack_timeout);
-    insert_event_and_sample(enabled.bits.resp_tx_pkt_seq_err,
-                            trait::name<category::amd_smi_nic_resp_tx_pkt_seq_err>::value,
-                            "ainic_resp_tx_pkt_seq_err", mtrcs.resp_tx_pkt_seq_err);
-    insert_event_and_sample(enabled.bits.req_rx_pkt_seq_err,
-                            trait::name<category::amd_smi_nic_req_rx_pkt_seq_err>::value,
-                            "ainic_req_rx_pkt_seq_err", mtrcs.req_rx_pkt_seq_err);
+    insert_event_and_sample(
+        enabled.bits.rx_rdma_ucast_bytes,
+        tim::trait::name<tim::category::amd_smi_nic_rx_ucast_bytes>::value,
+        "ainic_rx_rdma_ucast_bytes", mtrcs.rx_rdma_ucast_bytes);
+    insert_event_and_sample(
+        enabled.bits.tx_rdma_ucast_bytes,
+        tim::trait::name<tim::category::amd_smi_nic_tx_ucast_bytes>::value,
+        "ainic_tx_rdma_ucast_bytes", mtrcs.tx_rdma_ucast_bytes);
+    insert_event_and_sample(
+        enabled.bits.rx_rdma_ucast_pkts,
+        tim::trait::name<tim::category::amd_smi_nic_rx_ucast_pkts>::value,
+        "ainic_rx_rdma_ucast_pkts", mtrcs.rx_rdma_ucast_pkts);
+    insert_event_and_sample(
+        enabled.bits.tx_rdma_ucast_pkts,
+        tim::trait::name<tim::category::amd_smi_nic_tx_ucast_pkts>::value,
+        "ainic_tx_rdma_ucast_pkts", mtrcs.tx_rdma_ucast_pkts);
+    insert_event_and_sample(
+        enabled.bits.rx_rdma_cnp_pkts,
+        tim::trait::name<tim::category::amd_smi_nic_rx_cnp_pkts>::value,
+        "ainic_rx_rdma_cnp_pkts", mtrcs.rx_rdma_cnp_pkts);
+    insert_event_and_sample(
+        enabled.bits.tx_rdma_cnp_pkts,
+        tim::trait::name<tim::category::amd_smi_nic_tx_cnp_pkts>::value,
+        "ainic_tx_rdma_cnp_pkts", mtrcs.tx_rdma_cnp_pkts);
+    insert_event_and_sample(
+        enabled.bits.tx_rdma_ack_timeout,
+        tim::trait::name<tim::category::amd_smi_nic_tx_rdma_ack_timeout>::value,
+        "ainic_tx_rdma_ack_timeout", mtrcs.tx_rdma_ack_timeout);
+    insert_event_and_sample(
+        enabled.bits.resp_tx_pkt_seq_err,
+        tim::trait::name<tim::category::amd_smi_nic_resp_tx_pkt_seq_err>::value,
+        "ainic_resp_tx_pkt_seq_err", mtrcs.resp_tx_pkt_seq_err);
+    insert_event_and_sample(
+        enabled.bits.req_rx_pkt_seq_err,
+        tim::trait::name<tim::category::amd_smi_nic_req_rx_pkt_seq_err>::value,
+        "ainic_req_rx_pkt_seq_err", mtrcs.req_rx_pkt_seq_err);
     insert_event_and_sample(
         enabled.bits.req_rx_impl_nak_seq_err,
-        trait::name<category::amd_smi_nic_req_rx_impl_nak_seq_err>::value,
+        tim::trait::name<tim::category::amd_smi_nic_req_rx_impl_nak_seq_err>::value,
         "ainic_req_rx_impl_nak_seq_err", mtrcs.req_rx_impl_nak_seq_err);
 }
 
@@ -817,7 +829,7 @@ rocpd_processor_t<Policy>::handle(const hipfile_pmc_sample& hipfile_sample)
 {
     namespace collector = pmc::collectors::hipfile;
 
-    const auto* name         = trait::name<category::hipfile>::value;
+    const auto* name         = tim::trait::name<tim::category::hipfile>::value;
     const auto& process_info = m_metadata->get_process_info();
     const auto& agent_ref    = m_agent_manager->get_agent_by_type_index(
         hipfile_sample.device_id, agent_type::gpu);
@@ -922,9 +934,9 @@ rocpd_processor_t<Policy>::handle(const cpu_pmc_sample& cpu_pmc_smpl)
     const auto& agent_ref =
         m_agent_manager->get_agent_by_type_index(device_id, agent_type::cpu);
     const pmc_sample_context context{
-        .agent_uid  = rocpd_helpers::make_agent_uid<types>(agent_ref),
-        .event      = rocpd_helpers::make_event<types>(0, 0, 0,
-                                                       trait::name<category::cpu_freq>::value),
+        .agent_uid = rocpd_helpers::make_agent_uid<types>(agent_ref),
+        .event     = rocpd_helpers::make_event<types>(
+            0, 0, 0, tim::trait::name<tim::category::cpu_freq>::value),
         .timestamp  = cpu_pmc_smpl.timestamp,
         .process_id = static_cast<size_t>(m_metadata->get_process_info().pid)
     };
@@ -952,8 +964,8 @@ rocpd_processor_t<Policy>::insert_cpu_process_metrics(const pmc_sample_context& 
     auto const insert_metric = [&]<typename Category>(bool is_enabled, double value) {
         if(is_enabled)
         {
-            insert_pmc_sample(context, trait::name<Category>::value,
-                              trait::name<Category>::value, value);
+            insert_pmc_sample(context, tim::trait::name<Category>::value,
+                              tim::trait::name<Category>::value, value);
         }
     };
     auto const to_megabytes = [](auto bytes) {
@@ -967,19 +979,19 @@ rocpd_processor_t<Policy>::insert_cpu_process_metrics(const pmc_sample_context& 
         }.count();
     };
 
-    insert_metric.template operator()<category::process_page>(
+    insert_metric.template operator()<tim::category::process_page>(
         enabled.bits.page_rss, to_megabytes(process.page_rss));
-    insert_metric.template operator()<category::process_virt>(
+    insert_metric.template operator()<tim::category::process_virt>(
         enabled.bits.virt_mem, to_megabytes(process.virt_mem));
-    insert_metric.template operator()<category::process_peak>(
+    insert_metric.template operator()<tim::category::process_peak>(
         enabled.bits.peak_rss, to_megabytes(process.peak_rss));
-    insert_metric.template operator()<category::process_context_switch>(
+    insert_metric.template operator()<tim::category::process_context_switch>(
         enabled.bits.ctx_switches, static_cast<double>(process.context_switches));
-    insert_metric.template operator()<category::process_page_fault>(
+    insert_metric.template operator()<tim::category::process_page_fault>(
         enabled.bits.page_faults, static_cast<double>(process.page_faults));
-    insert_metric.template operator()<category::process_user_mode_time>(
+    insert_metric.template operator()<tim::category::process_user_mode_time>(
         enabled.bits.user_time, to_seconds(process.user_mode_time));
-    insert_metric.template operator()<category::process_kernel_mode_time>(
+    insert_metric.template operator()<tim::category::process_kernel_mode_time>(
         enabled.bits.kernel_time, to_seconds(process.kernel_mode_time));
 }
 
@@ -1002,12 +1014,12 @@ rocpd_processor_t<Policy>::insert_cpu_core_metrics(const pmc_sample_context& con
 
     if(enabled.bits.frequency)
     {
-        insert_cores(trait::name<category::cpu_freq>::value,
+        insert_cores(tim::trait::name<tim::category::cpu_freq>::value,
                      rocpd_detail::deserialize_core_values<float>(cpu_pmc_smpl.freqs));
     }
     if(enabled.bits.load)
     {
-        insert_cores(trait::name<category::cpu_load>::value,
+        insert_cores(tim::trait::name<tim::category::cpu_load>::value,
                      rocpd_detail::deserialize_core_values<double>(cpu_pmc_smpl.loads));
     }
 }

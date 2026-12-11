@@ -17,7 +17,7 @@ namespace rocprofsys::trace_cache::rocpd_helpers
 {
 
 template <typename Types>
-typename Types::agent_unique_id_t
+Types::agent_unique_id_t
 make_agent_uid(const agent& agnt)
 {
     const auto type_to_string = [](agent_type type) -> std::optional<std::string_view> {
@@ -37,7 +37,7 @@ make_agent_uid(const agent& agnt)
 }
 
 template <typename Types>
-typename Types::trace_environment_t
+Types::trace_environment_t
 make_trace_env(std::size_t node_id, std::size_t process_id, std::size_t thread_id)
 {
     typename Types::trace_environment_t env;
@@ -48,7 +48,7 @@ make_trace_env(std::size_t node_id, std::size_t process_id, std::size_t thread_i
 }
 
 template <typename Types>
-typename Types::trace_environment_t
+Types::trace_environment_t
 make_trace_env_with_agent(std::size_t node_id, std::size_t process_id,
                           std::size_t thread_id, const agent& agnt)
 {
@@ -58,7 +58,7 @@ make_trace_env_with_agent(std::size_t node_id, std::size_t process_id,
 }
 
 template <typename Types>
-typename Types::trace_environment_t
+Types::trace_environment_t
 make_trace_env_with_agent_queue_stream(std::size_t node_id, std::size_t process_id,
                                        std::size_t thread_id, const agent& agnt,
                                        std::size_t queue_id, std::size_t stream_id)
@@ -70,7 +70,7 @@ make_trace_env_with_agent_queue_stream(std::size_t node_id, std::size_t process_
 }
 
 template <typename Types>
-typename Types::event_data_t
+Types::event_data_t
 make_event(size_t stack_id, size_t parent_stack_id, size_t correlation_id,
            const char* category)
 {

@@ -73,8 +73,8 @@ template <typename Policy>
 class writer_contract_test : public ::testing::Test
 {
 protected:
-    using types  = typename Policy::types;
-    using writer = typename Policy::writer_t;
+    using types  = Policy::types;
+    using writer = Policy::writer_t;
 
     void SetUp() override
     {
@@ -96,8 +96,7 @@ protected:
 
     // ---- rows ----------------------------------------------------------------
 
-    static typename types::agent_unique_id_t agent_id(const char* type  = "GPU",
-                                                      size_t      index = 0)
+    static types::agent_unique_id_t agent_id(const char* type = "GPU", size_t index = 0)
     {
         typename types::agent_unique_id_t uid;
         uid.agent_type = type;
@@ -105,7 +104,7 @@ protected:
         return uid;
     }
 
-    static typename types::trace_environment_t env()
+    static types::trace_environment_t env()
     {
         typename types::trace_environment_t result;
         result.node_id    = k_node;
@@ -114,7 +113,7 @@ protected:
         return result;
     }
 
-    static typename types::trace_environment_t env_with_agent_queue_stream()
+    static types::trace_environment_t env_with_agent_queue_stream()
     {
         auto result      = env();
         result.agent_id  = agent_id();
@@ -123,7 +122,7 @@ protected:
         return result;
     }
 
-    static typename types::track_info_t track(const char* name = "track")
+    static types::track_info_t track(const char* name = "track")
     {
         typename types::track_info_t result;
         result.name       = name;
@@ -133,7 +132,7 @@ protected:
         return result;
     }
 
-    static typename types::event_data_t event()
+    static types::event_data_t event()
     {
         typename types::event_data_t result;
         result.stack_id       = 1;
@@ -141,7 +140,7 @@ protected:
         return result;
     }
 
-    static typename types::pmc_info_t pmc(const char* arch = "GPU")
+    static types::pmc_info_t pmc(const char* arch = "GPU")
     {
         typename types::pmc_info_t result;
         result.unique_id.name     = "counter";
@@ -153,7 +152,7 @@ protected:
         return result;
     }
 
-    static typename types::region_data_t region()
+    static types::region_data_t region()
     {
         typename types::region_data_t result;
         result.name            = "region";
@@ -162,7 +161,7 @@ protected:
         return result;
     }
 
-    static typename types::arg_data_t arg(const char* type, const char* name)
+    static types::arg_data_t arg(const char* type, const char* name)
     {
         typename types::arg_data_t result;
         result.type     = type;
@@ -171,8 +170,8 @@ protected:
         return result;
     }
 
-    static typename types::memory_alloc_data_t memory_alloc(const char* type  = "ALLOC",
-                                                            const char* level = "REAL")
+    static types::memory_alloc_data_t memory_alloc(const char* type  = "ALLOC",
+                                                   const char* level = "REAL")
     {
         typename types::memory_alloc_data_t result;
         result.type            = type;

@@ -189,7 +189,8 @@ to_owned(const std::optional<std::string_view>& value)
 inline agent_key
 to_key(const agent_unique_id_t& agent_id)
 {
-    return { to_owned(agent_id.agent_type), agent_id.type_index };
+    return { .agent_type = to_owned(agent_id.agent_type),
+             .type_index = agent_id.type_index };
 }
 
 inline std::optional<agent_key>
@@ -205,13 +206,16 @@ to_key(const std::optional<agent_unique_id_t>& agent_id)
 inline pmc_key
 to_key(const pmc_info_unique_id_t& pmc_id)
 {
-    return { std::string{ pmc_id.name }, to_key(pmc_id.agent_id) };
+    return { .name = std::string{ pmc_id.name }, .agent = to_key(pmc_id.agent_id) };
 }
 
 inline track_key
 to_key(const track_info_t& track)
 {
-    return { to_owned(track.name), track.node_id, track.process_id, track.thread_id };
+    return { .name       = to_owned(track.name),
+             .node_id    = track.node_id,
+             .process_id = track.process_id,
+             .thread_id  = track.thread_id };
 }
 
 inline std::string
@@ -312,10 +316,13 @@ public:
         }
         require_node(process.node_id);
         m_processes.insert(process.pid);
-        m_process_records.push_back({ process.ppid, process.pid, process.start,
-                                      process.end, fake_detail::to_owned(process.command),
-                                      std::string{ process.environment },
-                                      std::string{ process.extdata } });
+        m_process_records.push_back({ .ppid    = process.ppid,
+                                      .pid     = process.pid,
+                                      .start   = process.start,
+                                      .end     = process.end,
+                                      .command = fake_detail::to_owned(process.command),
+                                      .environment = std::string{ process.environment },
+                                      .extdata     = std::string{ process.extdata } });
     }
 
     void register_agent_info(const agent_info_t& agent)
@@ -331,10 +338,13 @@ public:
                                                             k_agent_types, "agent type");
         m_agents.insert(key);
         m_agent_records.push_back(
-            { key, agent.absolute_index, fake_detail::to_owned(agent.name),
-              fake_detail::to_owned(agent.model_name),
-              fake_detail::to_owned(agent.vendor_name),
-              fake_detail::to_owned(agent.product_name), std::string{ agent.extdata } });
+            { .unique_id      = key,
+              .absolute_index = agent.absolute_index,
+              .name           = fake_detail::to_owned(agent.name),
+              .model_name     = fake_detail::to_owned(agent.model_name),
+              .vendor_name    = fake_detail::to_owned(agent.vendor_name),
+              .product_name   = fake_detail::to_owned(agent.product_name),
+              .extdata        = std::string{ agent.extdata } });
     }
 
     void register_pmc_info(const pmc_info_t& pmc)
@@ -350,9 +360,11 @@ public:
         fake_detail::require_allowed<std::invalid_argument>(
             pmc.target_arch, k_agent_types, "PMC target_arch");
         m_pmcs.insert(key);
-        m_pmc_records.push_back(
-            { key, fake_detail::to_owned(pmc.target_arch), std::string{ pmc.symbol },
-              fake_detail::to_owned(pmc.description), fake_detail::to_owned(pmc.units) });
+        m_pmc_records.push_back({ .unique_id   = key,
+                                  .target_arch = fake_detail::to_owned(pmc.target_arch),
+                                  .symbol      = std::string{ pmc.symbol },
+                                  .description = fake_detail::to_owned(pmc.description),
+                                  .units       = fake_detail::to_owned(pmc.units) });
     }
 
     void register_thread_info(const thread_info_t& thread)
@@ -364,8 +376,10 @@ public:
         require_node(thread.node_id);
         require_process(thread.process_id);
         m_threads.insert(thread.thread_id);
-        m_thread_records.push_back({ thread.thread_id, fake_detail::to_owned(thread.name),
-                                     thread.start, thread.end });
+        m_thread_records.push_back({ .thread_id = thread.thread_id,
+                                     .name      = fake_detail::to_owned(thread.name),
+                                     .start     = thread.start,
+                                     .end       = thread.end });
     }
 
     void register_stream_info(const stream_info_t& stream)
@@ -444,11 +458,14 @@ public:
         }
         auto args = record_args(region);
         require_env_track(env, region.event.has_value());
-        m_regions.push_back({ std::string{ region.name },
-                              fake_detail::category_of(region.event),
-                              fake_detail::extdata_of(region.event),
-                              region.start_timestamp, region.end_timestamp, thread_id,
-                              fake_detail::to_owned(env.track_name), std::move(args) });
+        m_regions.push_back({ .name            = std::string{ region.name },
+                              .category        = fake_detail::category_of(region.event),
+                              .event_extdata   = fake_detail::extdata_of(region.event),
+                              .start_timestamp = region.start_timestamp,
+                              .end_timestamp   = region.end_timestamp,
+                              .thread_id       = thread_id,
+                              .track_name      = fake_detail::to_owned(env.track_name),
+                              .args            = std::move(args) });
     }
 
     void insert_pmc_event_data(const pmc_event_data_t&     pmc_event,
@@ -464,9 +481,12 @@ public:
                                  "sample track");
         }
         m_pmc_events.push_back(
-            { std::move(key), fake_detail::category_of(pmc_event.event),
-              fake_detail::extdata_of(pmc_event.event), pmc_event.value,
-              pmc_event.sample.timestamp, std::move(track) });
+            { .pmc           = std::move(key),
+              .category      = fake_detail::category_of(pmc_event.event),
+              .event_extdata = fake_detail::extdata_of(pmc_event.event),
+              .value         = pmc_event.value,
+              .timestamp     = pmc_event.sample.timestamp,
+              .track         = std::move(track) });
     }
 
     void insert_kernel_dispatch_data(const kernel_dispatch_data_t& dispatch,
@@ -488,21 +508,22 @@ public:
 
         const auto& event = dispatch.event;
         m_kernel_dispatches.push_back(
-            { fake_detail::to_owned(dispatch.name),
-              fake_detail::category_of(event),
-              event ? event->correlation_id : std::nullopt,
-              event ? event->stack_id : std::nullopt,
-              event ? event->parent_stack_id : std::nullopt,
-              dispatch.dispatch_id,
-              dispatch.kernel_symbol_id,
-              dispatch.start_timestamp,
-              dispatch.end_timestamp,
-              { dispatch.workgroup_size_x, dispatch.workgroup_size_y,
-                dispatch.workgroup_size_z },
-              { dispatch.grid_size_x, dispatch.grid_size_y, dispatch.grid_size_z },
-              agent,
-              queue_id,
-              stream_id });
+            { .name             = fake_detail::to_owned(dispatch.name),
+              .category         = fake_detail::category_of(event),
+              .correlation_id   = event ? event->correlation_id : std::nullopt,
+              .stack_id         = event ? event->stack_id : std::nullopt,
+              .parent_stack_id  = event ? event->parent_stack_id : std::nullopt,
+              .dispatch_id      = dispatch.dispatch_id,
+              .kernel_symbol_id = dispatch.kernel_symbol_id,
+              .start_timestamp  = dispatch.start_timestamp,
+              .end_timestamp    = dispatch.end_timestamp,
+              .workgroup_size   = { dispatch.workgroup_size_x, dispatch.workgroup_size_y,
+                                    dispatch.workgroup_size_z },
+              .grid_size        = { dispatch.grid_size_x, dispatch.grid_size_y,
+                                    dispatch.grid_size_z },
+              .agent            = agent,
+              .queue_id         = queue_id,
+              .stream_id        = stream_id });
     }
 
     void insert_memory_copy_data(const memory_copy_data_t&  copy,
@@ -518,12 +539,17 @@ public:
         fake_detail::validate_optional(m_queues, env.queue_id, "Queue", "queue_id");
         fake_detail::validate_optional(m_streams, env.stream_id, "Stream", "stream_id");
         require_env_track(env, copy.event.has_value());
-        m_memory_copies.push_back(
-            { std::string{ copy.name }, fake_detail::category_of(copy.event),
-              copy.start_timestamp, copy.end_timestamp, copy.size,
-              fake_detail::to_key(copy.src_agent_id),
-              fake_detail::to_key(copy.dst_agent_id), copy.src_address, copy.dst_address,
-              env.stream_id, env.queue_id });
+        m_memory_copies.push_back({ .name     = std::string{ copy.name },
+                                    .category = fake_detail::category_of(copy.event),
+                                    .start_timestamp = copy.start_timestamp,
+                                    .end_timestamp   = copy.end_timestamp,
+                                    .size            = copy.size,
+                                    .src_agent   = fake_detail::to_key(copy.src_agent_id),
+                                    .dst_agent   = fake_detail::to_key(copy.dst_agent_id),
+                                    .src_address = copy.src_address,
+                                    .dst_address = copy.dst_address,
+                                    .stream_id   = env.stream_id,
+                                    .queue_id    = env.queue_id });
     }
 
     void insert_memory_alloc_data(const memory_alloc_data_t& alloc,
@@ -541,11 +567,15 @@ public:
         fake_detail::require_allowed<std::runtime_error>(alloc.level, k_alloc_levels,
                                                          "Memory Alloc level");
         require_env_track(env, alloc.event.has_value());
-        m_memory_allocs.push_back(
-            { fake_detail::to_owned(alloc.type), fake_detail::to_owned(alloc.level),
-              fake_detail::category_of(alloc.event), alloc.start_timestamp,
-              alloc.end_timestamp, alloc.address, alloc.size,
-              fake_detail::to_key(env.agent_id), std::string{ alloc.extdata } });
+        m_memory_allocs.push_back({ .type     = fake_detail::to_owned(alloc.type),
+                                    .level    = fake_detail::to_owned(alloc.level),
+                                    .category = fake_detail::category_of(alloc.event),
+                                    .start_timestamp = alloc.start_timestamp,
+                                    .end_timestamp   = alloc.end_timestamp,
+                                    .address         = alloc.address,
+                                    .size            = alloc.size,
+                                    .agent           = fake_detail::to_key(env.agent_id),
+                                    .extdata         = std::string{ alloc.extdata } });
     }
 
     void flush_in_memory_data_to_disk() { ++m_flush_count; }
@@ -644,8 +674,10 @@ private:
                     fmt::format("Type or name is empty for Arg Data: type: {}, name: {}",
                                 arg.type, arg.name));
             }
-            args.push_back({ arg.position, std::string{ arg.type },
-                             std::string{ arg.name }, fake_detail::to_owned(arg.value) });
+            args.push_back({ .position = arg.position,
+                             .type     = std::string{ arg.type },
+                             .name     = std::string{ arg.name },
+                             .value    = fake_detail::to_owned(arg.value) });
         }
         return args;
     }
@@ -661,8 +693,10 @@ private:
             fake_detail::require(m_nodes, env.node_id, "Node", "node_id");
         fake_detail::require(
             m_tracks,
-            std::optional<track_key>{ track_key{ std::string{ *env.track_name }, node_id,
-                                                 env.process_id, env.thread_id } },
+            std::optional<track_key>{ track_key{ .name = std::string{ *env.track_name },
+                                                 .node_id    = node_id,
+                                                 .process_id = env.process_id,
+                                                 .thread_id  = env.thread_id } },
             "Track", "trace_environment track_name");
     }
 

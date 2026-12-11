@@ -26,6 +26,7 @@
 #include <profiler-hub/cpp/storage.hpp>
 #include <profiler-hub/cpp/writer.hpp>
 
+#include <sched.h>
 #include <sys/stat.h>
 
 #include <cstdint>
