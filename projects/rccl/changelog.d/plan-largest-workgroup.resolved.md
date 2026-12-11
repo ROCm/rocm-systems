@@ -1,0 +1,1 @@
+* Fixed the workgroup size of a kernel that runs several collectives of different sizes (for example a PAT collective followed by a ring collective on gfx1250): it took the last collective's size, which could leave an earlier collective short of threads. It now launches the largest.

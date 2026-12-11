@@ -10,11 +10,11 @@
 #include "common/validation.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 // Select between two sources by lane condition for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <bool Half>
@@ -37,13 +37,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::cndmask_x86_64_v4<Half>(exec_mask, mode, d[0], a[0], b[0], condition);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::cndmask_x86_64_v3<Half>(exec_mask, mode, d[0], a[0], b[0], condition);
     return RJ_ARITH_SUCCESS;
   }
@@ -91,14 +91,14 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   // Without DPP, share one SIMD call and its modifier setup across the whole wave.
   if (!(mode >> 32)) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::cndmask_x86_64_v4<Half, 64>(exec_mask, uint32_t(mode), d[0], a[0], b[0],
                                                    condition);
       return RJ_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::cndmask_x86_64_v3<Half, 64>(exec_mask, uint32_t(mode), d[0], a[0], b[0],
                                                    condition);
       return RJ_ARITH_SUCCESS;
@@ -125,12 +125,10 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Replace the selected lanes with all ones, preserving the existing values elsewhere.
 int rj_arith_v_cndmask_b32_inplace_ones_w32(uint64_t flags, uint32_t lanes, uint32_t *d) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate(flags, 0)) {
     return error;
   }
@@ -138,13 +136,13 @@ int rj_arith_v_cndmask_b32_inplace_ones_w32(uint64_t flags, uint32_t lanes, uint
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::fill_ones_x86_64_v4(lanes, d);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::fill_ones_x86_64_v3(lanes, d);
     return RJ_ARITH_SUCCESS;
   }
@@ -162,7 +160,6 @@ int rj_arith_v_cndmask_b32_inplace_ones_w32(uint64_t flags, uint32_t lanes, uint
 int rj_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t condition) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -174,7 +171,6 @@ int rj_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 int rj_arith_v_cndmask_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t condition) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -186,7 +182,6 @@ int rj_arith_v_cndmask_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 int rj_arith_v_cndmask_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint64_t condition) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -198,7 +193,6 @@ int rj_arith_v_cndmask_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
 int rj_arith_v_cndmask_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint64_t condition) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

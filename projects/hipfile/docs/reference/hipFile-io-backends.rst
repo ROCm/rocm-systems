@@ -6,19 +6,30 @@
 hipFile fastpath and fallback backends
 ***************************************
 
-When an I/O operation is submitted to hipFile, the operation can either be completed by the fastpath or the fallback.
+When an I/O operation is submitted to hipFile, the operation can either be
+completed by the fastpath or the fallback.
 
-The fastpath transfers data between storage and the GPU without the use of a buffer. The fallback method routes the operation through a host-side buffer first before transferring data to the GPU.
+The fastpath transfers data between storage and the GPU without the use of a
+buffer. The fallback method routes the operation through a host-side buffer
+first before transferring data to the GPU.
 
 .. note::
 
-   The fastpath backend is only supported on ext4 and xfs file systems
+   The fastpath backend is supported on ext4 with ordered journaling, XFS, and NFS over RDMA.
 
-At submission time, both the fastpath and fallback backends inspect the I/O and provide an eagerness score. The fastpath backend will return an eagerness score of 100 if it can handle the request. The fallback backend will return an eagerness score of 1 if it can handle the request. In the case where a backend can't handle the request, it will return a score of -1.
+At submission time, both the fastpath and fallback backends inspect the I/O and
+provide an eagerness score. The fastpath backend will return an eagerness score
+of 100 if it can handle the request. The fallback backend will return an
+eagerness score of 1 if it can handle the request. In the case where a backend
+can't handle the request, it will return a score of -1.
 
-hipFile will use the backend with the highest score. In most situations, the fastpath backend will have the highest score.
+hipFile will use the backend with the highest score. In most situations, the
+fastpath backend will have the highest score.
 
-If I/O is routed through the fastpath but an unexpected error occurs and the I/O request can't be fulfilled by the fastpath backend, the I/O request will be retried using the fallback backend. If the I/O operation fails on the fallback, it won't be retried.
+If I/O is routed through the fastpath but an unexpected error occurs and the
+I/O request can't be fulfilled by the fastpath backend, the I/O request will be
+retried using the fallback backend. If the I/O operation fails on the fallback,
+it won't be retried.
 
 .. note::
 
@@ -26,26 +37,50 @@ If I/O is routed through the fastpath but an unexpected error occurs and the I/O
 
    If the ``HIPFILE_FORCE_COMPAT_MODE`` environment variable is set to ``true``, the fastpath backend will never be used and all I/O will go through the fallback backend.
 
+Fastpath will only return 100 if the file was opened with ``O_DIRECT``
+and if the destination or the source of the transfer is device
+memory. ``hipFileHandleRegister()`` only accepts regular files and block
+devices, and returns ``hipFileInvalidFileType`` for any other type of file. If
+the file is a regular file, the file must reside on an ext4 filesystem with
+ordered journaling mode, on an xfs filesystem, or on an NFS mount using
+``proto=rdma`` or ``proto=rdma6``. Files on other filesystems are rejected
+by the fastpath backend unless ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS`` is set to
+``true``.
 
-.. note::
+File offsets, buffer offsets, and I/O sizes must be aligned to the file
+system's direct I/O alignment for fastpath to return a score of 100.
 
-   ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS`` must be set to ``true`` when using NFSoRDMA on Linux
+The fallback backend uses POSIX ``pread`` and ``pwrite`` system calls combined
+with ``hipMemcpy``. It will reject the I/O operation if the buffer type is not
+``hipMemoryTypeDevice``.
 
-Fastpath will only return 100 if the file was open with ``O_DIRECT`` and if the destination or the source of the transfer is device memory. ``hipFileHandleRegister()`` only accepts regular files and block devices, and returns ``hipFileInvalidFileType`` for any other type of file. If the file is a regular file, the file must reside on an ext4 filesystem with ordered journaling mode or on an xfs filesystem. Files on other filesystems are rejected by the fastpath backend unless ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS`` is set to ``true``.
+I/O fails when both backends reject the request, or when a fastpath runtime
+error isn't eligible for automatic fallback retry. Fastpath rejects a request
+when:
 
-File offsets, buffer offsets, and I/O sizes must be aligned to the file system's direct I/O alignment for fastpath to return a score of 100.
-
-The fallback backend uses POSIX ``pread`` and ``pwrite`` system calls combined with ``hipMemcpy``. It will reject the I/O operation if the buffer type is not ``hipMemoryTypeDevice``.
-
-I/O fails when both backends reject the request, or when a fastpath runtime error isn't eligible for automatic fallback retry. Fastpath rejects a request when:
-
-- ``HIPFILE_FORCE_COMPAT_MODE`` is ``true``, which disables the fastpath entirely.
-- An earlier fastpath request in the process failed with ``ENOTTY``, which disables the fastpath for the rest of the process.
+- ``HIPFILE_FORCE_COMPAT_MODE`` is ``true``, which disables the fastpath
+  entirely.
+- An earlier fastpath request in the process failed with ``ENOTTY``, which
+  disables the fastpath for the rest of the process.
 - The HIP runtime doesn't expose ``hipAmdFileRead()`` or ``hipAmdFileWrite()``.
-- The file doesn't have an ``O_DIRECT`` file descriptor. hipFile tries to open one at registration, but if the file or file system doesn't support ``O_DIRECT``, fastpath can't service any requests for that file.
-- The file is a regular file on a file system other than ext4 with ordered journaling or XFS, and ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS`` isn't set to ``true``.
-- The buffer isn't ``hipMemoryTypeDevice``. Both fastpath and fallback require device memory. Non-device buffers cause both backends to reject the request.
-- The file offset or I/O size isn't aligned to the file system's offset alignment, or the device buffer address isn't aligned to the memory alignment. These two alignment values can differ depending on what the kernel reports through ``statx()``.
+- The file doesn't have an ``O_DIRECT`` file descriptor. hipFile tries to
+  open one at registration, but if the file or file system doesn't support
+  ``O_DIRECT``, fastpath can't service any requests for that file.
+- The file is a regular file on a file system other than ext4 with ordered
+  journaling, XFS, or NFS over RDMA, and ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS``D
+  isn't set to ``true``.
+- The buffer isn't ``hipMemoryTypeDevice``. Both fastpath and fallback require
+  device memory. Non-device buffers cause both backends to reject the request.
+- The file offset or I/O size isn't aligned to the file system's offset
+  alignment, or the device buffer address isn't aligned to the memory
+  alignment. These two alignment values can differ depending on what the kernel
+  reports through ``statx()``.
 
-When the fastpath accepts a request but encounters a runtime error, only ``ENODEV``, ``EREMOTEIO``, and ``ENOTTY`` trigger an automatic retry on the fallback backend. ``ENOTTY`` means the amdgpu kernel driver doesn't support AIS (for example, the inbox Linux driver). All other errors, including ``EINVAL``, ``EBADF``, and ``EIO``, cause the I/O to fail immediately. Setting ``HIPFILE_ALLOW_COMPAT_MODE`` to ``false`` disables the fallback backend entirely, which also prevents automatic retry.
+When the fastpath accepts a request but encounters a runtime error, only
+``ENODEV``, ``EREMOTEIO``, and ``ENOTTY`` trigger an automatic retry on the
+fallback backend. ``ENOTTY`` means the amdgpu kernel driver doesn't support AIS
+(for example, the inbox Linux driver). All other errors, including ``EINVAL``,
+``EBADF``, and ``EIO``, cause the I/O to fail immediately. Setting
+``HIPFILE_ALLOW_COMPAT_MODE`` to ``false`` disables the fallback backend
+entirely, which also prevents automatic retry.
 

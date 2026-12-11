@@ -21,13 +21,13 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -216,8 +216,8 @@ TEST_P(ScalarBufferInstructionTest, ScalarBufferLoadsZeroOnlyOutOfRangeDwords) {
       if (arch == rocjitsu::IsaFamily::Cdna5) {
         harness.write_sgpr(1, records << 25);
         harness.write_sgpr(2, 0);
-        // STRIDE_SCALE must be ignored by scalar loads.
-        harness.write_sgpr(3, (stride << 12) | (3u << 26));
+        // S_BUFFER ignores VBUFFER stride scaling, swizzle, and OOB_SELECT.
+        harness.write_sgpr(3, (stride << 12) | 0x3c000000u);
       } else {
         harness.write_sgpr(1, stride << 16);
         harness.write_sgpr(2, records);
@@ -531,7 +531,7 @@ TEST(Gfx1250AddrCalcTest, ScalarBufferUsesWideDescriptorAndUnscaledStride) {
     cu->write_sgpr(sb, uint32_t(base));
     cu->write_sgpr(sb + 1, uint32_t(base >> 32) | (uint32_t(records & 127) << 25));
     cu->write_sgpr(sb + 2, uint32_t(records >> 7));
-    cu->write_sgpr(sb + 3, uint32_t(records >> 39) | (stride << 12) | (3u << 26));
+    cu->write_sgpr(sb + 3, uint32_t(records >> 39) | (stride << 12) | 0x3c000000u);
   };
   cdna5::SmemMachineInst inst{};
   inst.op = 18;

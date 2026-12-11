@@ -736,7 +736,8 @@ static ncclResult_t postTuneLegacyEnqueueCollWork(
 
 static ncclResult_t postTuneLegacyRecordAlgoNeedConnect(struct ncclComm* comm, int algorithm, bool regNeedConnect,
                                                         bool* algoNeedConnect, bool* needConnect) {
-  if (!comm->runtimeConn || comm->initAlgoChannels[algorithm]) return ncclSuccess;
+  // PAT connects on demand even with runtimeConn off (NCCL_PAT_LAZY_INIT=1 default), as enqueue.cc does for legacy.
+  if ((!comm->runtimeConn && algorithm != NCCL_ALGO_PAT) || comm->initAlgoChannels[algorithm]) return ncclSuccess;
 
   if (algorithm == NCCL_ALGO_NVLS_TREE && comm->initAlgoChannels[NCCL_ALGO_NVLS] == false && regNeedConnect == true) {
     comm->initAlgoChannels[NCCL_ALGO_NVLS] = true;
@@ -748,6 +749,22 @@ static ncclResult_t postTuneLegacyRecordAlgoNeedConnect(struct ncclComm* comm, i
     *needConnect = true;
   }
   return ncclSuccess;
+}
+
+// Preconnect is not meant to be captured; run it in relaxed capture mode so HIP graph capture works, as group.cc does.
+// A failed restore must not hide the preconnect's own error.
+static ncclResult_t postTunePreconnectRelaxed(struct ncclComm* comm, bool* algoNeedConnect) {
+  cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+  CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+  ncclResult_t ret = ncclCollPreconnect(comm, algoNeedConnect);
+  if (mode != cudaStreamCaptureModeRelaxed) {
+    if (ret != ncclSuccess) {
+      CUDACHECKIGNORE(cudaThreadExchangeStreamCaptureMode(&mode));
+    } else {
+      CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+    }
+  }
+  return ret;
 }
 
 static ncclResult_t postTuneLegacyTasks(
@@ -781,7 +798,7 @@ static ncclResult_t postTuneLegacyTasks(
   }
 
   if (needConnect) {
-    NCCLCHECK(ncclCollPreconnect(comm, algoNeedConnect));
+    NCCLCHECK(postTunePreconnectRelaxed(comm, algoNeedConnect));
   }
 
   for (struct ncclTaskTuningInfo* tInfo = ncclIntruQueueHead(legacyTaskQueue); tInfo != nullptr; tInfo = tInfo->next) {
@@ -816,7 +833,7 @@ static ncclResult_t postTuneAllGatherVEnsureRingConnected(struct ncclComm* comm)
   memset(algoNeedConnect, 0, sizeof(algoNeedConnect));
   comm->initAlgoChannels[NCCL_ALGO_RING] = true;
   algoNeedConnect[NCCL_ALGO_RING] = true;
-  NCCLCHECK(ncclCollPreconnect(comm, algoNeedConnect));
+  NCCLCHECK(postTunePreconnectRelaxed(comm, algoNeedConnect));
   return ncclSuccess;
 }
 

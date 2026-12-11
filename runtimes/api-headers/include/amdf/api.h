@@ -79,8 +79,8 @@ typedef struct amdf_api_t {
   ///
   /// The operation is thread-safe and performs no allocation, locking or lazy
   /// initialization. It reads the snapshot established by endpoint_open, not
-  /// live driver state. The caller initializes `out_info` and its
-  /// complete extension chain before the call. No output is modified when
+  /// live driver state. The caller initializes `out_info` and its optional
+  /// output extension before the call. No output is modified when
   /// validation fails.
   amdf_status_t(AMDF_CALL* endpoint_query_info)(amdf_endpoint_t* endpoint,
                                                 amdf_endpoint_info_t* out_info);
@@ -126,6 +126,20 @@ typedef struct amdf_api_t {
       amdf_endpoint_t* endpoint, uint32_t queue_family_ordinal,
       amdf_queue_family_info_t* out_info);
 
+  /// Copies the complete placement contract established at device creation.
+  ///
+  /// The ordinal names a family from the device's endpoint. Families without
+  /// user publication report no explicit placements and UNKNOWN publication
+  /// requirements. This is an immutable device-lifetime snapshot, not a
+  /// resource reservation. The caller initializes the output header and
+  /// extension chain. Failure leaves all output bytes unchanged.
+  ///
+  /// This thread-safe query performs no allocation, system call, locking,
+  /// device initialization or lazy setup, including on the first call.
+  amdf_status_t(AMDF_CALL* device_query_queue_family_placement_info)(
+      amdf_device_t* device, uint32_t queue_family_ordinal,
+      amdf_queue_family_placement_info_t* out_info);
+
   /// Destroys a materialized device after its dependent resources are released.
   ///
   /// The caller must have exclusive access. Returns
@@ -159,8 +173,10 @@ typedef struct amdf_api_t {
   /// Returned physical scopes are owned by the device's endpoint and remain
   /// valid while that endpoint lives. Allocations require their storage device
   /// in the live access set. Context-private scopes come from their extension.
-  /// This reads achieved profiles without allocation, native queries, locking
-  /// or lazy setup; it creates no resources.
+  /// Device creation establishes complete immutable physical-scope metadata
+  /// before returning. Later devices through that endpoint reuse the
+  /// descriptor. This reads achieved profiles without allocation, native
+  /// queries, locking or lazy setup; it creates no resources.
   amdf_status_t(AMDF_CALL* device_enumerate_memory_scopes)(
       amdf_device_t* device, uint32_t capacity, amdf_memory_scope_t** scopes,
       uint32_t* out_count);
@@ -411,7 +427,8 @@ typedef struct amdf_api_t {
   amdf_status_t(AMDF_CALL* memory_destroy)(
       amdf_memory_t* memory, amdf_memory_release_info_t* out_release_info);
 
-  /// Copies immutable properties cached when `queue` was created.
+  /// Copies cached properties of `queue`. Exclusive native inactivation
+  /// withdraws the progress observation before it releases the mapping.
   ///
   /// The operation is thread-safe and performs no system call, allocation,
   /// native progress query, retry, sleep, or device wait. No output is modified
@@ -464,10 +481,13 @@ typedef struct amdf_api_t {
       uint64_t timeout_nanoseconds, uint64_t poll_duration_nanoseconds);
 
   /// Destroys one queue after every accepted submission has retired.
+  /// Successful GPU kernel_queue_inactivate also permits destruction without
+  /// retirement of the aborted submissions.
   ///
   /// The caller must have exclusive access. The operation samples progress once
   /// and returns API-domain BUSY without waiting or native mutation while work
-  /// remains; the queue stays live. Every other result for a valid queue
+  /// remains without successful inactivation; the queue stays live. Every other
+  /// result for a valid queue
   /// consumes the handle, including a native cleanup error. Native errors
   /// retain their domains: a native busy error is not the API-domain
   /// precondition rejection. Failed cleanup preserves unreleased native
@@ -507,6 +527,26 @@ typedef struct amdf_api_t {
       amdf_user_queue_mapping_t* mapping,
       amdf_user_queue_mapping_info_t* out_info);
 
+  /// Completes host command stores for a mapping with HOST_API publication.
+  ///
+  /// The producer calls this after writing command bodies and before publishing
+  /// a valid header or producer index. It performs the native release and CPU
+  /// ordering, without reading command-ring contents, accepting commands,
+  /// notifying the device, waiting for execution, allocating, or taking a host
+  /// lock. device_query_queue_family_placement_info reports native device reads
+  /// and kernel calls for each placement. Other executors and device mappings
+  /// return UNSUPPORTED.
+  ///
+  /// Native failure terminally fails the queue and is retained by subsequent
+  /// status queries and waits. It never proves completion or permits storage
+  /// reuse. The caller stops publication and reports failure to its waiters;
+  /// there is no implicit notification, retry, or rollback. The mapping and
+  /// queue remain owned by the caller under their ordinary teardown contract.
+  /// Concurrent independent producers may release their own stores; conflicting
+  /// command writes and mapping destruction require caller synchronization.
+  amdf_status_t(AMDF_CALL* user_queue_mapping_flush)(
+      amdf_user_queue_mapping_t* mapping);
+
   /// Releases one queue mapping after that producer has stopped using it.
   ///
   /// The caller must have exclusive access. Failure leaves the mapping live so
@@ -544,9 +584,12 @@ typedef struct amdf_api_t {
 
   /// Destroys one directly published queue after all mappings are gone and all
   /// published work has been consumed.
+  /// Successful GPU user_queue_inactivate removes the consumption requirement;
+  /// producer uses and mappings must still have ended.
   ///
   /// The caller must have exclusive access. The operation returns BUSY without
-  /// native mutation while a mapping or unconsumed publication remains. This
+  /// native mutation while a mapping remains, or while publication remains
+  /// unconsumed without successful inactivation. This
   /// API-domain rejection leaves the queue live. Every other result for a valid
   /// queue consumes the handle, including a native cleanup error. Native errors
   /// retain their domains: a native busy error is not a precondition rejection.
@@ -582,8 +625,9 @@ typedef struct amdf_api_t {
   ///
   /// Success supplies sufficient release/acquire recipes for every successful
   /// construction with the same scope, profile, backing requirements, complete
-  /// live consumer set and registration cache class. Host sites require
-  /// HOST_VISIBLE in required_flags. Views must provide the declared
+  /// live consumer set and registration host properties. Ordinary host sites
+  /// require HOST_VISIBLE; reservation host sites require HOST_MAPPING_SOURCE.
+  /// Views must provide the declared
   /// permissions. Allocation size, addresses and host-view ranges may vary
   /// within the profile; callers still satisfy each transition's range and
   /// execution requirements. This describes access to one shared backing, not
@@ -604,6 +648,10 @@ typedef struct amdf_api_t {
   /// and provenance supplied at construction. Opaque payloads preserve their
   /// exporter-provided interpretation; changing the tag does not qualify a
   /// foreign payload.
+  /// HOST_RESERVATION instead qualifies the CPU alias of prepared backing
+  /// installed into a reservation. Its cache recipe belongs to that alias,
+  /// independently of the source's ordinary memory_map recipe. Reservation
+  /// address geometry and device-domain admission are queried separately.
   ///
   /// This thread-safe cold metadata query uses the same native selection and
   /// visibility policy as construction and concrete pair queries. It performs
@@ -740,9 +788,11 @@ typedef struct amdf_api_t {
   /// Validation failure changes nothing. A native failure can leave partial
   /// mappings and makes the affected native mapping group unusable except for
   /// full-group detach or terminal destruction. Old and proposed backing stay
-  /// alive until checked removal succeeds. The library retains no source
-  /// objects or backing identities. A provider may retain native view handles
-  /// in pre-sized reservation-local storage to support independent removal.
+  /// alive until checked removal succeeds. Each update describes its previous
+  /// and desired backing; the caller owns that installed-state information.
+  /// The library retains no source objects or backing identities after update
+  /// completion and maintains no installed-source index. Native view handles
+  /// required for address-space operations remain reservation-owned.
   /// This cold operation may allocate temporary descriptors, register native
   /// views, lock native VM mutation and wait for mapping readiness. None of
   /// this work occurs on dispatch. Zero updates is empty on a healthy
@@ -819,6 +869,20 @@ typedef struct amdf_api_t {
       amdf_kernel_queue_t* queue, amdf_memory_reservation_t* reservation,
       uint32_t access_ordinal, uint32_t update_count,
       const amdf_memory_mapping_update_t* updates, uint64_t* out_submission);
+
+  /// Samples current physical capacity and native allocation headroom.
+  /// Requires AVAILABLE_BYTES in the scope's immutable flags; unsupported
+  /// scopes return UNSUPPORTED. The caller initializes the output header.
+  /// Success publishes a complete snapshot; failure leaves output unchanged.
+  ///
+  /// This explicit cold query may enter the OS/driver. It waits for no device
+  /// work and creates no execution resource or worker. It tracks no
+  /// allocations. Values include external memory pressure and native residency
+  /// policy; they are advisory and do not reserve storage or establish
+  /// execution dependencies.
+  amdf_status_t(AMDF_CALL* memory_scope_sample_observation)(
+      amdf_memory_scope_t* scope,
+      amdf_memory_scope_observation_t* out_observation);
 } amdf_api_t;
 
 /// Function type used to acquire the immutable API table.
