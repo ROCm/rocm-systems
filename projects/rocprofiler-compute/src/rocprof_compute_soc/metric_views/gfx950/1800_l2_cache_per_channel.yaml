@@ -20,16 +20,16 @@ tables:
   metrics:
   - metric: l2.chan_hit_rate_per_chan
     label: Channel ::_1
-- title: L2 Requests (per normUnit)
+- title: L2 Requests
   header:
     metric: Metric
     expr: Expression
   placeholder_range:
     ::_1: $total_l2_chan
   metrics:
-  - metric: l2.chan_req_per_normunit
+  - metric: l2.chan_req
     label: Channel ::_1
-- title: L2 Read Requests per Channel (per normUnit)
+- title: L2 Read Requests per Channel
   header:
     metric: Metric
     value: L2 Read
@@ -38,7 +38,7 @@ tables:
   metrics:
   - metric: l2.chan_rd
     label: Channel ::_1
-- title: L2 Write Requests per Channel (per normUnit)
+- title: L2 Write Requests per Channel
   header:
     metric: Metric
     value: L2 Write
@@ -47,7 +47,7 @@ tables:
   metrics:
   - metric: l2.chan_wr
     label: Channel ::_1
-- title: L2 Atomic Requests per Channel (per normUnit)
+- title: L2 Atomic Requests per Channel
   header:
     metric: Metric
     value: L2 Atomic
@@ -56,7 +56,7 @@ tables:
   metrics:
   - metric: l2.chan_atomic
     label: Channel ::_1
-- title: L2-Fabric Read Requests per Channel (per normUnit)
+- title: L2-Fabric Read Requests per Channel
   header:
     metric: Metric
     value: L2-Fabric Read
@@ -65,7 +65,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_rd
     label: Channel ::_1
-- title: L2-Fabric Write and Atomic Requests per Channel (per normUnit)
+- title: L2-Fabric Write and Atomic Requests per Channel
   header:
     metric: Metric
     value: L2-Fabric Write and Atomic
@@ -74,7 +74,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_wr_atomic
     label: Channel ::_1
-- title: L2-Fabric Atomic Requests per Channel (per normUnit)
+- title: L2-Fabric Atomic Requests per Channel
   header:
     metric: Metric
     value: L2-Fabric Atomic
@@ -110,7 +110,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_atomic_lat_cycles
     label: Channel ::_1
-- title: L2-Fabric Read Stall (PCIe) per Channel (Cycles per normUnit)
+- title: L2-Fabric Read Stall (PCIe) per Channel (Cycles)
   header:
     metric: Metric
     value: L2-Fabric Read Stall (PCIe)
@@ -119,7 +119,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_rd_stall_pcie
     label: Channel ::_1
-- title: L2-Fabric Read Stall (Infinity Fabric) per Channel (Cycles per normUnit)
+- title: L2-Fabric Read Stall (Infinity Fabric) per Channel (Cycles)
   header:
     metric: Metric
     value: L2-Fabric Read Stall (Infinity Fabric™)
@@ -128,7 +128,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_rd_stall_infinity_fabric
     label: Channel ::_1
-- title: L2-Fabric Read Stall (HBM) per Channel (Cycles per normUnit)
+- title: L2-Fabric Read Stall (HBM) per Channel (Cycles)
   header:
     metric: Metric
     value: L2-Fabric Read Stall (HBM)
@@ -137,7 +137,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_rd_stall_hbm
     label: Channel ::_1
-- title: L2-Fabric Write Stall (PCIe) per Channel (Cycles per normUnit)
+- title: L2-Fabric Write Stall (PCIe) per Channel (Cycles)
   header:
     metric: Metric
     value: L2-Fabric Write Stall (PCIe)
@@ -146,7 +146,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_wr_stall_pcie
     label: Channel ::_1
-- title: L2-Fabric Write Stall (Infinity Fabric) per Channel (Cycles per normUnit)
+- title: L2-Fabric Write Stall (Infinity Fabric) per Channel (Cycles)
   header:
     metric: Metric
     value: L2-Fabric Write Stall (Infinity Fabric™)
@@ -155,7 +155,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_wr_stall_infinity_fabric
     label: Channel ::_1
-- title: L2-Fabric Write Stall (HBM) per Channel (Cycles per normUnit)
+- title: L2-Fabric Write Stall (HBM) per Channel (Cycles)
   header:
     metric: Metric
     value: L2-Fabric Write Stall (HBM)
@@ -164,7 +164,7 @@ tables:
   metrics:
   - metric: l2.chan_fabric_wr_stall_hbm
     label: Channel ::_1
-- title: L2-Fabric Write Starve per Channel (Cycles per normUnit)
+- title: L2-Fabric Write Starve per Channel (Cycles)
   header:
     metric: Metric
     value: L2-Fabric Write Starve
@@ -173,12 +173,12 @@ tables:
   metrics:
   - metric: l2.chan_fabric_wr_starve
     label: Channel ::_1
-- title: L2-Fabric (128B read requests per normUnit)
+- title: L2-Fabric (128B read requests)
   header:
     metric: Metric
     expr: Expression
   placeholder_range:
     ::_1: $total_l2_chan
   metrics:
-  - metric: l2.chan_fabric_128b_rd_req_per_normunit
+  - metric: l2.chan_fabric_128b_rd_req
     label: Channel ::_1

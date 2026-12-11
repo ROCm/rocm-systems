@@ -6,11 +6,11 @@
 
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
-#include "rocjitsu/isa/isa_operand_simd_inl.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/operand_execution_access.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/isa_operand_bulk_inl.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/operand_execution_access.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include <format>
 #include <optional>
 #include <string>
@@ -88,7 +88,7 @@ uint64_t read_immediate64(OperandType opr_type, int ev) {
 
 } // namespace
 
-// ISA-scoped SIMD traits are used directly by split execution output.
+// ISA-scoped operand traits are used directly by split execution output.
 // Non-split profiles consume them through AmdgpuIsaOperand<Isa>.
 std::optional<uint32_t> Isa::resolved_vgpr_offset(OperandType opr_type, int ev) {
   if (is_vgpr_only_type(opr_type)) {
@@ -103,14 +103,14 @@ std::optional<uint32_t> Isa::resolved_vgpr_offset(OperandType opr_type, int ev) 
   return std::nullopt;
 }
 
-bool Isa::simd_capable_value(OperandType opr_type, int ev) {
+bool Isa::supports_bulk_access_value(OperandType opr_type, int ev) {
   return resolved_vgpr_offset(opr_type, ev).has_value() || is_immediate_type(opr_type) ||
          amdgpu::can_resolve_src_scalar(ev, rocjitsu::IsaFamily::Rdna4);
 }
 
-bool Operand::simd_capable_exec() const {
+bool Operand::supports_bulk_access_exec() const {
   if (delegate()) {
-    return delegate()->simd_capable();
+    return delegate()->supports_bulk_access();
   }
   if (!reads_value()) {
     return false;
@@ -121,7 +121,7 @@ bool Operand::simd_capable_exec() const {
   if (packed_16bit_vgpr_dst(packed_16bit_dst_, size_bits_, opr_type_, encoding_value_)) {
     return false;
   }
-  return Isa::simd_capable_value(opr_type_, encoding_value_);
+  return Isa::supports_bulk_access_value(opr_type_, encoding_value_);
 }
 
 void Operand::read_lane_chunk_exec(const amdgpu::Wavefront &wf, uint32_t lane_base, uint32_t count,
@@ -369,14 +369,14 @@ void Operand::write_scalar64_exec(amdgpu::Wavefront &wf, uint64_t val) const {
   amdgpu::resolve_dst_write64(wf, encoding_value_, val);
 }
 
-std::optional<uint32_t> Operand::simd_vgpr_base_exec(const amdgpu::Wavefront &wf) const {
+std::optional<uint32_t> Operand::vgpr_base_exec(const amdgpu::Wavefront &wf) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     return wf.vgpr_alloc().base + amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
   }
   return std::nullopt;
 }
 
-std::optional<uint32_t> Operand::simd_vgpr_base_mut_exec(amdgpu::Wavefront &wf) const {
+std::optional<uint32_t> Operand::vgpr_base_mut_exec(amdgpu::Wavefront &wf) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     amdgpu::VgprMsbRole role =
         vgpr_msb_role() == amdgpu::VgprMsbRole::None ? amdgpu::VgprMsbRole::Dst : vgpr_msb_role();
@@ -385,7 +385,7 @@ std::optional<uint32_t> Operand::simd_vgpr_base_mut_exec(amdgpu::Wavefront &wf) 
   return std::nullopt;
 }
 
-amdgpu::ConstVgprStorage Operand::simd_vgpr_storage_exec(const amdgpu::Wavefront &wf) const {
+amdgpu::ConstVgprStorage Operand::vgpr_storage_exec(const amdgpu::Wavefront &wf) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
     const auto &cu = amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu());
@@ -395,7 +395,7 @@ amdgpu::ConstVgprStorage Operand::simd_vgpr_storage_exec(const amdgpu::Wavefront
   return {};
 }
 
-amdgpu::VgprStorage Operand::simd_vgpr_storage_mut_exec(amdgpu::Wavefront &wf) const {
+amdgpu::VgprStorage Operand::vgpr_storage_mut_exec(amdgpu::Wavefront &wf) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     amdgpu::VgprMsbRole role =
         vgpr_msb_role() == amdgpu::VgprMsbRole::None ? amdgpu::VgprMsbRole::Dst : vgpr_msb_role();
@@ -406,8 +406,7 @@ amdgpu::VgprStorage Operand::simd_vgpr_storage_mut_exec(amdgpu::Wavefront &wf) c
   return {};
 }
 
-amdgpu::ConstVgprStoragePair64
-Operand::simd_vgpr_storage64_exec(const amdgpu::Wavefront &wf) const {
+amdgpu::ConstVgprStoragePair64 Operand::vgpr_storage64_exec(const amdgpu::Wavefront &wf) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
     uint32_t reg = wf.vgpr_alloc().base + voff;
@@ -420,7 +419,7 @@ Operand::simd_vgpr_storage64_exec(const amdgpu::Wavefront &wf) const {
   return {};
 }
 
-amdgpu::VgprStoragePair64 Operand::simd_vgpr_storage64_mut_exec(amdgpu::Wavefront &wf) const {
+amdgpu::VgprStoragePair64 Operand::vgpr_storage64_mut_exec(amdgpu::Wavefront &wf) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     amdgpu::VgprMsbRole role =
         vgpr_msb_role() == amdgpu::VgprMsbRole::None ? amdgpu::VgprMsbRole::Dst : vgpr_msb_role();
@@ -432,7 +431,7 @@ amdgpu::VgprStoragePair64 Operand::simd_vgpr_storage64_mut_exec(amdgpu::Wavefron
   return {};
 }
 
-void Operand::simd_notify_read_exec(const amdgpu::Wavefront &wf, uint64_t lane_mask,
+void Operand::notify_vgpr_read_exec(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                     uint8_t byte_mask) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
@@ -441,16 +440,7 @@ void Operand::simd_notify_read_exec(const amdgpu::Wavefront &wf, uint64_t lane_m
   }
 }
 
-void Operand::simd_notify_read_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                        uint8_t byte_mask) const {
-  if (auto off = resolved_vgpr_offset_exec(wf)) {
-    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
-    amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu()).notify_vgpr_read(
-        &wf, wf.vgpr_alloc().base + voff, lane_mask, byte_mask);
-  }
-}
-
-void Operand::simd_notify_read64_exec(const amdgpu::Wavefront &wf, uint64_t lane_mask,
+void Operand::notify_vgpr_read64_exec(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                       uint8_t byte_mask) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
@@ -462,19 +452,7 @@ void Operand::simd_notify_read64_exec(const amdgpu::Wavefront &wf, uint64_t lane
   }
 }
 
-void Operand::simd_notify_read64_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                          uint8_t byte_mask) const {
-  if (auto off = resolved_vgpr_offset_exec(wf)) {
-    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
-    uint32_t reg = wf.vgpr_alloc().base + voff;
-    amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu()).notify_vgpr_read(&wf, reg, lane_mask,
-                                                                               byte_mask);
-    amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu()).notify_vgpr_read(
-        &wf, reg + 1, lane_mask, byte_mask);
-  }
-}
-
-void Operand::simd_notify_write_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
+void Operand::notify_vgpr_write_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                          uint8_t byte_mask) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     amdgpu::VgprMsbRole role =
@@ -485,7 +463,7 @@ void Operand::simd_notify_write_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_ma
   }
 }
 
-void Operand::simd_notify_write64_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
+void Operand::notify_vgpr_write64_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                            uint8_t byte_mask) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     amdgpu::VgprMsbRole role =
@@ -501,7 +479,7 @@ void Operand::simd_notify_write64_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_
 
 const void *Operand::full_execution_backend() {
   static const ExecutionBackend backend{
-      &Operand::simd_capable_exec,
+      &Operand::supports_bulk_access_exec,
       &Operand::read_lane_chunk_exec,
       &Operand::write_lane_chunk_exec,
       &Operand::read_scalar_exec,
@@ -512,36 +490,35 @@ const void *Operand::full_execution_backend() {
       &Operand::write_lane64_exec,
       &Operand::read_scalar64_exec,
       &Operand::write_scalar64_exec,
-      &Operand::simd_vgpr_base_exec,
-      &Operand::simd_vgpr_base_mut_exec,
-      &Operand::simd_vgpr_storage_exec,
-      &Operand::simd_vgpr_storage_mut_exec,
-      &Operand::simd_vgpr_storage64_exec,
-      &Operand::simd_vgpr_storage64_mut_exec,
-      &Operand::simd_notify_read_exec,
-      &Operand::simd_notify_read_mut_exec,
-      &Operand::simd_notify_read64_exec,
-      &Operand::simd_notify_read64_mut_exec,
-      &Operand::simd_notify_write_mut_exec,
-      &Operand::simd_notify_write64_mut_exec,
+      &Operand::vgpr_base_exec,
+      &Operand::vgpr_base_mut_exec,
+      &Operand::vgpr_storage_exec,
+      &Operand::vgpr_storage_mut_exec,
+      &Operand::vgpr_storage64_exec,
+      &Operand::vgpr_storage64_mut_exec,
+      &Operand::notify_vgpr_read_exec,
+      &Operand::notify_vgpr_read64_exec,
+      &Operand::notify_vgpr_write_mut_exec,
+      &Operand::notify_vgpr_write64_mut_exec,
   };
   return &backend;
 }
 
 bool Operand::full_execution_backend_complete() {
   const auto is_complete = [](const ExecutionBackend &backend) {
-    return backend.simd_capable != nullptr && backend.read_lane_chunk != nullptr &&
+    return backend.supports_bulk_access != nullptr && backend.read_lane_chunk != nullptr &&
            backend.write_lane_chunk != nullptr && backend.read_scalar != nullptr &&
            backend.read_lane != nullptr && backend.write_scalar != nullptr &&
            backend.write_lane != nullptr && backend.read_lane64 != nullptr &&
            backend.write_lane64 != nullptr && backend.read_scalar64 != nullptr &&
-           backend.write_scalar64 != nullptr && backend.simd_vgpr_base != nullptr &&
-           backend.simd_vgpr_base_mut != nullptr && backend.simd_vgpr_storage != nullptr &&
-           backend.simd_vgpr_storage_mut != nullptr && backend.simd_vgpr_storage64 != nullptr &&
-           backend.simd_vgpr_storage64_mut != nullptr && backend.simd_notify_read != nullptr &&
-           backend.simd_notify_read_mut != nullptr && backend.simd_notify_read64 != nullptr &&
-           backend.simd_notify_read64_mut != nullptr && backend.simd_notify_write_mut != nullptr &&
-           backend.simd_notify_write64_mut != nullptr;
+           backend.write_scalar64 != nullptr && backend.vgpr_base != nullptr &&
+           backend.vgpr_base_mut != nullptr && backend.vgpr_storage != nullptr &&
+           backend.vgpr_storage_mut != nullptr && backend.vgpr_storage64 != nullptr &&
+           backend.vgpr_storage64_mut != nullptr && backend.notify_vgpr_read != nullptr &&
+
+           backend.notify_vgpr_read64 != nullptr &&
+
+           backend.notify_vgpr_write_mut != nullptr && backend.notify_vgpr_write64_mut != nullptr;
   };
   return is_complete(*static_cast<const ExecutionBackend *>(full_execution_backend()));
 }

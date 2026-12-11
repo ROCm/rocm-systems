@@ -234,14 +234,7 @@ read what each counter means in the
 [performance model](../../docs/conceptual/performance-model.rst). Ground every
 recommendation in a number you read from the report.
 
-## 6. Normalization
-
-`-n` / `--normal-unit` applies to every metric in the report at once:
-`per_kernel` (default), `per_wave`, `per_cycle`, `per_second`. Keep the default
-for a mixed report. Change it only when the user asks about one metric family
-and the unit still makes sense for it. Bandwidth per cycle does not.
-
-## 7. Compare two runs
+## 6. Compare two runs
 
 Pass `--path` twice to put two workloads side by side. Use this for:
 
@@ -263,14 +256,14 @@ different hardware, so compare percent of peak rather than absolute values.
 Never present a comparison across different GPUs, partition modes, or clock
 settings without stating that those differ.
 
-## 8. Save a report
+## 7. Save a report
 
 Terminal output is the default. Only choose a format when the user asks to save
 or export. `--output-format` takes `txt`, `csv`, or `db`, each of which
 disables terminal output, and `--output-name` sets the file name. See
 [analysis output format](../../docs/how-to/analyze/cli.rst).
 
-## 9. When something looks wrong
+## 8. When something looks wrong
 
 | Symptom | Likely cause |
 |---|---|

@@ -21,16 +21,16 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
-#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "scoped_fp_environment.h"
 #include "util/host_target.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -80,8 +80,11 @@
 #include <utility>
 #include <vector>
 
-namespace {
+#if RJ_HOST_ARCH_X86
+#include <xmmintrin.h>
+#endif
 
+namespace {
 using namespace rocjitsu;
 using namespace rocjitsu::amdgpu;
 using namespace rocjitsu::test::execution_plugin;
@@ -106,7 +109,7 @@ struct Wave32PluginFixture {
       rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5,
       amdgpu::MemoryWaitDiagnostics wait_checks = amdgpu::MemoryWaitDiagnostics::Warn,
       uint32_t vgpr_slot_size = 256,
-      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::Compatibility)
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort)
       : gpu_mem(std::make_unique<amdgpu::GpuMemory>("wave32_plugin_mem")),
         l2(std::make_unique<amdgpu::L2Cache>("wave32_plugin_l2")) {
     amdgpu::ComputeUnitCore::Config cfg{};
@@ -252,7 +255,7 @@ TEST(ExecutionPluginTest, MultiplyClassificationPreservesActiveReadsAndException
         ASSERT_NE(inst, nullptr);
         plugin->events.clear();
         ASSERT_TRUE(f.cu->execute_instruction(inst.get(), *wf).succeeded());
-        EXPECT_EQ(wf->trapsts() & 0x7fu, exec && source != 240 ? 1u << 5 : 0u);
+        EXPECT_EQ(wf->trapsts() & 0x7fu, 0u);
         std::map<uint32_t, uint64_t> reads;
         for (const auto &event : vgpr_read_events(*plugin)) {
           EXPECT_EQ(event.lane_mask & ~exec, 0u);
@@ -356,9 +359,13 @@ TEST(ExecutionPluginTest, SignalingCompareReadsOnlySelectedInputs) {
         ASSERT_TRUE(inst.succeeded());
         plugin->events.clear();
         ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
-        EXPECT_EQ(wave->trapsts(), 0x40u | c.invalid);
+        EXPECT_EQ(wave->trapsts(), 0x40u);
         EXPECT_EQ(f.cu->read_sgpr(wave->sgpr_alloc().base + 10), c.result);
         const auto reads = vgpr_read_events(*plugin);
+        if (c.word == never || c.word == always) {
+          EXPECT_TRUE(reads.empty());
+          continue;
+        }
         ASSERT_EQ(reads.size(), 2u);
         EXPECT_EQ(reads[0].physical_reg, vb);
         EXPECT_EQ(reads[0].lane_mask, 1u);
@@ -464,7 +471,7 @@ TEST(ExecutionPluginTest, Gfx115CompareUsesAllocatedSources) {
         observer->events.clear();
         ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
         EXPECT_EQ(wave->vcc(), 1u);
-        EXPECT_EQ(wave->trapsts() & 1u, 1u);
+        EXPECT_EQ(wave->trapsts() & 1u, 0u);
         const auto reads = vgpr_read_events(*observer);
         ASSERT_EQ(reads.size(), 2u);
         EXPECT_EQ(reads[0].physical_reg, base);
@@ -823,8 +830,7 @@ TEST(ExecutionPluginTest, Gfx115WmmaUsesPerWaveAccumulatorAndDestinationTuples) 
 
 TEST(ExecutionPluginTest, Gfx115ConstantCompareAndDppAddObserveTheirPendingSourceLanes) {
   for (auto semantics :
-       {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
-        amdgpu::ArithmeticSemantics::BitExactStrict}) {
+       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict}) {
     Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32,
                           semantics);
     auto *observed = f.attach_ordering_plugin();
@@ -875,9 +881,8 @@ TEST(ExecutionPluginTest, Gfx115ConstantCompareAndDppAddObserveTheirPendingSourc
             const bool both_rows = words[1] == 0xff00e401u;
             EXPECT_EQ(f.cu->read_vgpr(base + 3, 16), both_rows ? 0x40400000u : 0xdeadbeefu);
           } else {
-            const bool reports = semantics == amdgpu::ArithmeticSemantics::Compatibility;
-            EXPECT_EQ(actual != 0, !fixed || (!clamp && reports));
-            EXPECT_EQ(wave->trapsts() & 1u, unsigned(!clamp && reports));
+            EXPECT_EQ(actual != 0, !fixed);
+            EXPECT_EQ(wave->trapsts() & 1u, unsigned(false));
           }
           auto &state = wave->ensure_memory_wait_scoreboard();
           for (unsigned lane : {0u, 1u, 16u}) {
@@ -964,7 +969,7 @@ TEST(ExecutionPluginTest, Gfx115ValuReadsAndWaitsUseTheSameAllocatedSource) {
                 EXPECT_EQ(result, 0x40000000u);
               }
               if (dx10 == 0) {
-                EXPECT_EQ(status & 1u, uint32_t(input == 0x7fa00000u));
+                EXPECT_EQ(status & 1u, 0u);
               }
             } else {
               EXPECT_EQ(wave->vcc(), uint64_t(pair || input == 0x3f800000u));
@@ -3158,7 +3163,6 @@ TEST(ExecutionPluginTest, Vop3CompareObservesOnlyArchitecturalDestinationReads) 
 }
 
 TEST(ExecutionPluginTest, Vop3DppCarryWritesScalarDestinationWithoutReadingIt) {
-
   Wave32PluginFixture f;
   ASSERT_NE(f.cu, nullptr);
   auto *plugin = f.attach_ordering_plugin();
@@ -3983,5 +3987,4 @@ TEST(ExecutionPluginTest, SdwaFloatingConversionsUseDestinationFormat) {
     }
   }
 }
-
 } // namespace

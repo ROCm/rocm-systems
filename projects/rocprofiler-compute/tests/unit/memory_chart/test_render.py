@@ -17,7 +17,7 @@ from memory_chart.units import display_unit, panel_units
 from rocprof_compute_soc.metric_views.loader import MetricIdMap
 from utils.utils_common import strip_ansi
 
-DEFAULT_TITLE = "3. Memory Chart (Normalization: per_kernel)"
+DEFAULT_TITLE = "3. Memory Chart"
 MEMORY_CHART_ARCHS = common.memory_chart_archs()
 
 

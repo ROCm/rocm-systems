@@ -689,9 +689,18 @@ TEST_F(DaemonTest, InterposerProcMapsNamesRemoteKfdMarker) {
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 
-TEST_F(DaemonTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
+TEST_F(DaemonTest, ShortHugeReplacementClearsSvmTail) {
+  auto r =
+      run_hip_test(interposer_dup_bin(), "InterposerDupTest.ShortHugeReplacementClearsSvmTail");
+  ASSERT_EQ(r.exit_code, 0) << r.output;
+  if (r.output.find("[  SKIPPED ]") != std::string::npos) {
+    GTEST_SKIP() << r.output;
+  }
+}
+
+TEST_F(DaemonTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   auto r = run_hip_test(interposer_dup_bin(),
-                        "InterposerDupTest.ClientMunmapClearsOnlyReplacedSvmPolicy");
+                        "InterposerDupTest.ClientHostChangesClearOnlyReplacedSvmPolicy");
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 

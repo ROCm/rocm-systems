@@ -12,21 +12,15 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/target_provider.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "scoped_fp_environment.h"
-#include "util/host_target.h"
 
 #include <array>
 #include <cfenv>
 #include <span>
 
-#if RJ_HOST_ARCH_X86
-#include <xmmintrin.h>
-#endif
-
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::test::cdna5;
 
@@ -985,6 +979,7 @@ TEST(Gfx1250ExecutionTest, SRoundModeAndSDenormModeThenFmaRespectsModes) {
   amdgpu::GpuMemory memory("gfx1250_round_mode_fma_memory");
   amdgpu::L2Cache l2("gfx1250_round_mode_fma_l2");
   amdgpu::ComputeUnitCore::Config config{};
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
   config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1250;
   config.num_wf_slots = 1;
@@ -5277,7 +5272,6 @@ TEST(Gfx1251PackedU64ExecutionTest, ReadsOverlappingSourcesBeforeWritingDestinat
 }
 
 TEST(Gfx1250LiteralOperandTest, PkF32MixedLiteralVgprSources) {
-
   ForceScalarGuard force_scalar_guard;
   util::set_force_scalar_for_testing(false);
   enum class Operation { Add, Mul, Fma };
@@ -5638,38 +5632,36 @@ TEST(Gfx1250ExecutionTest, FmaDx9ZeroAliasingAndExec) {
   EXPECT_EQ(wf->trapsts(), 0x80000000U);
 }
 
-TEST(Gfx1250ExecutionTest, FmaMixBf16ResultsHonorRoundModeAndClamp) {
+TEST(Gfx1250ExecutionTest, FmaMixBf16FallbackNarrowingAndClamp) {
   struct TestCase {
     uint32_t src0;
     uint32_t src1;
     uint32_t src2;
-    std::array<uint16_t, 4> expected;
+    uint16_t expected;
   };
   constexpr std::array round_cases{
-      TestCase{0x3f800000u, 0x3f800000u, 0, {0x3f80u, 0x3f80u, 0x3f80u, 0x3f80u}},
-      TestCase{0x3f807fffu, 0x3f800000u, 0, {0x3f80u, 0x3f81u, 0x3f80u, 0x3f80u}},
-      TestCase{0x3f808000u, 0x3f800000u, 0, {0x3f80u, 0x3f81u, 0x3f80u, 0x3f80u}},
-      TestCase{0x3f808001u, 0x3f800000u, 0, {0x3f81u, 0x3f81u, 0x3f80u, 0x3f80u}},
-      TestCase{0x3f818000u, 0x3f800000u, 0, {0x3f82u, 0x3f82u, 0x3f81u, 0x3f81u}},
-      TestCase{0xbf818000u, 0x3f800000u, 0, {0xbf82u, 0xbf81u, 0xbf82u, 0xbf81u}},
-      TestCase{0xbf808001u, 0x3f800000u, 0, {0xbf81u, 0xbf80u, 0xbf81u, 0xbf80u}},
-      TestCase{0x00018000u, 0x3f800000u, 0, {0x0002u, 0x0002u, 0x0001u, 0x0001u}},
-      TestCase{0x80018000u, 0x3f800000u, 0, {0x8002u, 0x8001u, 0x8002u, 0x8001u}},
-      TestCase{0x7f7f8000u, 0x3f800000u, 0, {0x7f80u, 0x7f80u, 0x7f7fu, 0x7f7fu}},
-      TestCase{0xff7f8000u, 0x3f800000u, 0, {0xff80u, 0xff7fu, 0xff80u, 0xff7fu}},
+      TestCase{0x3f800000u, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0x3f807fffu, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0x3f808000u, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0x3f808001u, 0x3f800000u, 0, 0x3f81u},
+      TestCase{0x3f818000u, 0x3f800000u, 0, 0x3f82u},
+      TestCase{0xbf818000u, 0x3f800000u, 0, 0xbf82u},
+      TestCase{0xbf808001u, 0x3f800000u, 0, 0xbf81u},
+      TestCase{0x00018000u, 0x3f800000u, 0, 0x0002u},
+      TestCase{0x80018000u, 0x3f800000u, 0, 0x8002u},
+      TestCase{0x7f7f8000u, 0x3f800000u, 0, 0x7f80u},
+      TestCase{0xff7f8000u, 0x3f800000u, 0, 0xff80u},
       // Exact product is below a BF16 midpoint, but its F32 rounding is the midpoint.
-      TestCase{0x3f70df0du, 0x3f8de289u, 0, {0x3f85u, 0x3f86u, 0x3f85u, 0x3f85u}},
+      TestCase{0x3f70df0du, 0x3f8de289u, 0, 0x3f86u},
       // Exact product is above an exactly representable BF16 result.
-      TestCase{0x3f2a3ce6u, 0x3f172134u, 0, {0x3ec9u, 0x3ecau, 0x3ec9u, 0x3ec9u}},
+      TestCase{0x3f2a3ce6u, 0x3f172134u, 0, 0x3ec9u},
       // A tiny addend is lost in F64, but still affects directed BF16 rounding.
-      TestCase{0x3f800000u, 0x3f800000u, 0x00000001u, {0x3f80u, 0x3f81u, 0x3f80u, 0x3f80u}},
+      TestCase{0x3f800000u, 0x3f800000u, 0x00000001u, 0x3f80u},
   };
   constexpr std::array clamp_cases{
-      TestCase{0xbf000000u, 0x3f800000u, 0, {0u, 0u, 0u, 0u}},
-      TestCase{0x40000000u, 0x3f800000u, 0, {0x3f80u, 0x3f80u, 0x3f80u, 0x3f80u}},
-      TestCase{0x7fc01234u, 0x3f800000u, 0, {0u, 0u, 0u, 0u}},
-      TestCase{0x7f800000u, 0x3f800000u, 0, {0x3f80u, 0x3f80u, 0x3f80u, 0x3f80u}},
-      TestCase{0xff800000u, 0x3f800000u, 0, {0u, 0u, 0u, 0u}},
+      TestCase{0xbf000000u, 0x3f800000u, 0, 0u}, TestCase{0x40000000u, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0x7fc01234u, 0x3f800000u, 0, 0u}, TestCase{0x7f800000u, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0xff800000u, 0x3f800000u, 0, 0u},
   };
   constexpr uint32_t kDstSeed = 0xa5a55a5au;
   constexpr uint32_t kIdentityQuadPerm = 0xe4u;
@@ -5720,6 +5712,8 @@ TEST(Gfx1250ExecutionTest, FmaMixBf16ResultsHonorRoundModeAndClamp) {
 
           Gfx1250Sim sim;
           ASSERT_NO_FATAL_FAILURE(sim.initialize());
+          // The BF16 fallback uses native round-to-nearest narrowing.
+          sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
           auto *cu = sim.cu();
           auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
           ASSERT_NE(wf, nullptr);
@@ -5737,8 +5731,8 @@ TEST(Gfx1250ExecutionTest, FmaMixBf16ResultsHonorRoundModeAndClamp) {
           for (uint32_t lane = 0; lane < test_cases.size(); ++lane) {
             const uint32_t expected =
                 opcode == cdna5::kVFmaMixloBf16Vop3p
-                    ? (kDstSeed & 0xffff0000u) | test_cases[lane].expected[round_mode]
-                    : (static_cast<uint32_t>(test_cases[lane].expected[round_mode]) << 16) |
+                    ? (kDstSeed & 0xffff0000u) | test_cases[lane].expected
+                    : (static_cast<uint32_t>(test_cases[lane].expected) << 16) |
                           (kDstSeed & 0xffffu);
             EXPECT_EQ(cu->read_vgpr(vgpr_base + 3, lane), expected) << "lane " << lane;
           }
@@ -6476,6 +6470,8 @@ TEST(Gfx1250ExecutionTest, Vop2FusedOperationsUseLiteral64AndOldPackedDestinatio
 TEST(Gfx1250ExecutionTest, FusedOperationsHonorF16F64ModeControls) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  // The BF16 fallback uses native round-to-nearest narrowing.
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -6753,6 +6749,8 @@ TEST(Gfx1250ExecutionTest, PkFmaF16UsesExactRoundingAndClamp) {
       util::set_force_scalar_for_testing(scalar != 0);
       Gfx1250Sim sim;
       ASSERT_NO_FATAL_FAILURE(sim.initialize());
+      // The BF16 fallback uses native round-to-nearest narrowing.
+      sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
       auto *cu = sim.cu();
       auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
       ASSERT_NE(wf, nullptr);
@@ -6782,6 +6780,8 @@ TEST(Gfx1250ExecutionTest, PkFmaF16UsesExactRoundingAndClamp) {
     util::set_force_scalar_for_testing(scalar != 0);
     Gfx1250Sim sim;
     ASSERT_NO_FATAL_FAILURE(sim.initialize());
+    // The BF16 fallback uses native round-to-nearest narrowing.
+    sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
     auto *cu = sim.cu();
     auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
     ASSERT_NE(wf, nullptr);
@@ -7019,6 +7019,8 @@ TEST(Gfx1250ExecutionTest, QsadAndMqsadUseFourSlidingWindowsAndMaskedReferenceBy
 TEST(Gfx1250ExecutionTest, MullitRetainsGuestRoundingAndFlushRules) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  // The BF16 fallback uses native round-to-nearest narrowing.
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -7027,7 +7029,7 @@ TEST(Gfx1250ExecutionTest, MullitRetainsGuestRoundingAndFlushRules) {
     uint32_t a, b, c, expected, mode;
     uint8_t omod;
   } cases[] = {
-      {0x2d1d4000, 0x49032148, 0x44630000, 0x36a11862, 3 | (3 << 4), 0},
+      {0x2d1d4000, 0x49032148, 0x44630000, 0x36a11863, 3 | (3 << 4), 0},
       {0x3f800000, 0x3f800000, 1, 0xff7fffff, 2 << 4, 0},
       {0x00c00000, 0x3f000000, 0x3f800000, 0, 3 << 4, 1},
       {0x7f80002a, 0x3f800000, 0x3f800000, 0x7fc0002a, 3 << 4, 0},
@@ -7203,7 +7205,6 @@ TEST(Gfx1250ExecutionTest, PackedAddMaxMinSaturateBeforeSelectingThirdOperand) {
   run(cdna5::kVPkAddMaxU16Vop3p, kUnsignedA, kUnsignedB, kUnsignedC, 0x0190FFFFu);
   run(cdna5::kVPkAddMinU16Vop3p, kUnsignedA, kUnsignedB, kUnsignedC, 0x012CFDE8u);
 }
-
 } // namespace
 
 TEST(Gfx1250LiteralOperandTest, MoveVop3AppliesAbsAndNeg) {

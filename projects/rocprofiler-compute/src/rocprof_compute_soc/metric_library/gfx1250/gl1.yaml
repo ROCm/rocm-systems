@@ -1,7 +1,7 @@
 gl1.gl1a_req:
   name: GL1A Requests
-  formula: SUM(GL1A_ARB_REQUESTS_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1A_ARB_REQUESTS_sum)
+  unit: Requests
   description: Total requests arbitrated by GL1 Arbiter.
 gl1.gl1a_req_bus_util:
   name: GL1A Request Bus Utilization
@@ -45,23 +45,23 @@ gl1.gl1c_glarb_rd_lat:
   description: ''
 gl1.gl1c_glarb_rd_req_256b:
   name: GL1C-GLARB Read Requests - 256B
-  formula: SUM(GL1C_GL2_REQ_READ_256B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_READ_256B_sum)
+  unit: Requests
   description: Number of 256-byte GL1 to Graphics Level Arbiter read requests.
 gl1.gl1c_glarb_rd_req_32b:
   name: GL1C-GLARB Read Requests - 32B
-  formula: SUM(GL1C_GL2_REQ_READ_32B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_READ_32B_sum)
+  unit: Requests
   description: Number of 32-byte GL1 to Graphics Level Arbiter read requests.
 gl1.gl1c_glarb_rd_req_64b:
   name: GL1C-GLARB Read Requests - 64B
-  formula: SUM(GL1C_GL2_REQ_READ_64B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_READ_64B_sum)
+  unit: Requests
   description: Number of 64-byte GL1 to Graphics Level Arbiter read requests.
 gl1.gl1c_glarb_wr_acks:
   name: GL1C-GLARB Write ACKs
-  formula: SUM(GL1C_GL2_RET_ACK_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL1C_GL2_RET_ACK_sum)
+  unit: Count
   description: >-
     Number of write acknowledgments received from Graphics Level Arbiter by GL1.
 gl1.gl1c_glarb_wr_bw:
@@ -79,33 +79,33 @@ gl1.gl1c_glarb_wr_lat:
   description: ''
 gl1.gl1c_glarb_wr_req_128b:
   name: GL1C-GLARB Write Requests - 128B
-  formula: SUM(GL1C_GL2_REQ_WRITE_128B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_WRITE_128B_sum)
+  unit: Requests
   description: Number of 128-byte GL1 to Graphics Level Arbiter write requests.
 gl1.gl1c_glarb_wr_req_256b:
   name: GL1C-GLARB Write Requests - 256B
-  formula: SUM(GL1C_GL2_REQ_WRITE_256B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_WRITE_256B_sum)
+  unit: Requests
   description: Number of 256-byte GL1 to Graphics Level Arbiter write requests.
 gl1.gl1c_glarb_wr_req_32b:
   name: GL1C-GLARB Write Requests - 32B
-  formula: SUM(GL1C_GL2_REQ_WRITE_32B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_WRITE_32B_sum)
+  unit: Requests
   description: Number of 32-byte GL1 to Graphics Level Arbiter write requests.
 gl1.gl1c_glarb_wr_req_64b:
   name: GL1C-GLARB Write Requests - 64B
-  formula: SUM(GL1C_GL2_REQ_WRITE_64B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_WRITE_64B_sum)
+  unit: Requests
   description: Number of 64-byte GL1 to Graphics Level Arbiter write requests.
 gl1.gl1c_multicast_req_128b:
   name: GL1C Multicast Request - 128B
-  formula: SUM(GL1C_REQ_MULTICAST_128B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_MULTICAST_128B_sum)
+  unit: Requests
   description: Number of 128-byte multicast requests processed by GL1 Cache.
 gl1.gl1c_multicast_req_256b:
   name: GL1C Multicast Request - 256B
-  formula: SUM(GL1C_REQ_MULTICAST_256B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_MULTICAST_256B_sum)
+  unit: Requests
   description: Number of 256-byte multicast requests processed by GL1 Cache.
 gl1.gl1c_multicast_to_unicast_downgrade_rate:
   name: GL1C Multicast-to-Unicast Downgrade Rate
@@ -141,13 +141,13 @@ gl1.gl1c_multicast_tracker_depletion_stall:
     Percentage of GL1 Cache busy cycles the multicast tracker resource is depleted.
 gl1.gl1c_req_atomic_with_return:
   name: GL1C Requests - Atomic with Return
-  formula: SUM(GL1C_REQ_ATOMIC_WITH_RET_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_ATOMIC_WITH_RET_sum)
+  unit: Requests
   description: Number of returning GL1 atomic requests.
 gl1.gl1c_req_atomic_without_return:
   name: GL1C Requests - Atomic Without Return
-  formula: SUM(GL1C_REQ_ATOMIC_WITHOUT_RET_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_ATOMIC_WITHOUT_RET_sum)
+  unit: Requests
   description: Number of non-returning GL1 atomic requests.
 gl1.gl1c_req_bw_multicast:
   name: GL1C Request Bandwidth - Multicast
@@ -171,28 +171,28 @@ gl1.gl1c_return_arbitration_lat:
   description: ''
 gl1.gl2_rd_128b_req:
   name: GL1-GL2 Read Requests (128B)
-  formula: SUM(GL1C_GL2_REQ_READ_128B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_READ_128B_sum)
+  unit: Requests
   description: Number of 128-byte GL1 to Graphics Level Arbiter read requests.
 gl1.gl2_rd_req:
   name: GL1-GL2 Read Requests
-  formula: SUM(GL1C_GL2_REQ_READ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_READ_sum)
+  unit: Requests
   description: Number of GL1 to Graphics Level Arbiter read requests.
 gl1.gl2_wr_req:
   name: GL1-GL2 Write Requests
-  formula: SUM(GL1C_GL2_REQ_WRITE_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_WRITE_sum)
+  unit: Requests
   description: Number of GL1C to Graphics Level Arbiter write requests.
 gl1.rd_req:
   name: GL1 Read Requests
-  formula: SUM(GL1C_REQ_READ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_READ_sum)
+  unit: Requests
   description: Number of GL1 read requests.
 gl1.total_req:
   name: GL1 Total Requests
-  formula: SUM(GL1C_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_sum)
+  unit: Requests
   description: Total requests processed by GL1.
 gl1.util:
   name: GL1 Cache Utilization
@@ -201,6 +201,6 @@ gl1.util:
   description: Percentage of cycles the GL1 is processing requests.
 gl1.wr_req:
   name: GL1 Write Requests
-  formula: SUM(GL1C_REQ_WRITE_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_WRITE_sum)
+  unit: Requests
   description: Number of GL1 write requests.

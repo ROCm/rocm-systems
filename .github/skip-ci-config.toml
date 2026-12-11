@@ -46,6 +46,10 @@ common = [
     ".github/workflows/kpack-*.yml",
     ".github/workflows/lstt-*.yml",
     ".github/scripts/lstt_*.py",
+    # The host GPU lock helper for the AMDSMI workflows, and its test. Only
+    # amdsmi-build.yml, amdsmi-asan.yml and amdsmi-gpu-lock-test.yml use them.
+    ".github/scripts/gpu-state-lock.sh",
+    ".github/scripts/tests/gpu_state_lock_test.py",
     ".github/workflows/media-libs-*.yml",
     ".github/workflows/profiler-hub-*.yml",
     ".github/workflows/rccl-*.yml",
@@ -107,6 +111,10 @@ common = [
 
     # Vendored API headers are not yet integrated into TheRock builds.
     "runtimes/api-headers/*",
+
+    # rocm-trace is not yet part of a TheRock build: HIP uses it only with
+    # HIP_ENABLE_ROCM_TRACE, which TheRock does not set. Remove this when it does.
+    "shared/rocm-trace/*",
 
     # Changes to experimental code do not run standard build/test workflows.
     "experimental/*",

@@ -359,7 +359,6 @@ def test_create_df_pmc_combines_result_files_of_one_workload(tmp_path) -> None:
     assert len(df) == 1
     assert df["SQ_WAVES"].iloc[0] == 4
     assert df["SQ_BUSY_CYCLES"].iloc[0] == 100
-    assert df["Dispatch_Unit"].iloc[0] == 1
 
 
 def test_create_df_pmc_rejects_wide_result_file(tmp_path) -> None:

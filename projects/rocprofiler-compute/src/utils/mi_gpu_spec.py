@@ -68,6 +68,9 @@ class MIGPUSpecs:
     # gpu_archs marked experimental: true, usable only with --experimental
     _experimental_archs: Set[str] = set()
 
+    # gpu_archs marked sdk_counter_definitions: true
+    _sdk_counter_definition_archs: Set[str] = set()
+
     # key: gpu_arch, the arch's roofline block; only archs with a roofline benchmark
     _roofline: Dict[str, Dict[str, Any]] = {}
     # key: gpu_arch, the roofline.csv columns its benchmark measures
@@ -130,6 +133,8 @@ class MIGPUSpecs:
                         | -- memory_levels
                     |-- roofline: what the roofline benchmark measures
                     |-- experimental: needs --experimental to profile or analyze
+                    |-- sdk_counter_definitions: profile with the counter
+                        definitions that rocprofiler-sdk ships (default: false)
         """
 
         current_dir = Path(__file__).parent
@@ -154,6 +159,8 @@ class MIGPUSpecs:
                 cls._gpu_series_dict[curr_gpu_arch] = curr_gpu_series
                 if archs.get("experimental"):
                     cls._experimental_archs.add(curr_gpu_arch)
+                if archs.get("sdk_counter_definitions", False):
+                    cls._sdk_counter_definition_archs.add(curr_gpu_arch)
                 cls._perfmon_config[curr_gpu_arch] = archs.get("perfmon_config", {})
                 cls._gpu_model_dict[curr_gpu_arch] = []
                 if "roofline" in archs:
@@ -217,6 +224,12 @@ class MIGPUSpecs:
     def get_experimental_archs(cls) -> Set[str]:
         """Return the gpu_archs that need --experimental."""
         return cls._experimental_archs
+
+    @classmethod
+    def uses_sdk_counter_definitions(cls, gpu_arch: str) -> bool:
+        """Return True if gpu_arch profiles with the counter definitions that
+        rocprofiler-sdk ships instead of sdk_config.yaml."""
+        return gpu_arch in cls._sdk_counter_definition_archs
 
     @classmethod
     def get_gpu_series_dict(cls) -> Dict[str, str]:

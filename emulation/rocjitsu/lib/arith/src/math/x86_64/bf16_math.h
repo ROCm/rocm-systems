@@ -8,11 +8,9 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith {
-
 // Operation identities shared by the BF16 entry points and native CPU backends.
 enum class Bf16MathOp { Rcp, Rsq, Sqrt, Exp, Log, Sin, Cos, Tanh };
 
-// FP32 core used by Compatibility and staged Loose sine/cosine.
 using Bf16MathCore = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *,
                              const uint32_t *const *, uint32_t *);
 // Widen selected halves, evaluate core without FP status, then scale/truncate and mask stores.
@@ -28,5 +26,4 @@ template <Bf16MathOp Op>
 void bf16_math_loose_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a);
 template <Bf16MathOp Op>
 void bf16_math_loose_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a);
-
 } // namespace rocjitsu::arith

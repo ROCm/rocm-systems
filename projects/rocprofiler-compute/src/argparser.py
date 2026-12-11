@@ -806,16 +806,6 @@ Examples:
         '"Top Stats" tables (Default: 10).',
     )
     analyze_advanced_group.add_argument(
-        "-n",
-        "--normal-unit",
-        dest="normal_unit",
-        metavar="<unit>",
-        default="per_kernel",
-        choices=["per_wave", "per_cycle", "per_second", "per_kernel"],
-        help="Specify the normalization unit (Default: per_kernel).\n"
-        "Values: %(choices)s",
-    )
-    analyze_advanced_group.add_argument(
         "-t",
         "--time-unit",
         dest="time_unit",

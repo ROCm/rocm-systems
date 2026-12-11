@@ -22,7 +22,7 @@ from membw_analysis.summary import (
     status_text,
 )
 from memory_chart.loader import Layouts
-from memory_chart.render import format_mem_chart_heading, plot_mem_chart
+from memory_chart.render import plot_mem_chart
 from memory_chart.units import panel_units
 from rocprof_compute_soc.metric_views.loader import (
     MetricIdMap,
@@ -690,7 +690,7 @@ def show_all(
 
         # Emit the merged memory chart for the panel.
         if mem_chart_data:
-            heading = format_mem_chart_heading(args.normal_unit, panel_id=panel_id)
+            heading = f"{panel_id // 100}. Memory Chart"
             membw_result = getattr(first_run, "membw_result", None)
             chart_output = plot_mem_chart(
                 mem_chart_data,

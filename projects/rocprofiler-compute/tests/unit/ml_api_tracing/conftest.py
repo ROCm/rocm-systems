@@ -1,28 +1,13 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Fixtures for the ML API tracing tests: trace inputs and the backend registry."""
+"""Fixtures for the ML API tracing tests."""
 
 import common
 import pandas as pd
 import pytest
 
-from ml_api_tracing.inject_roctx import backend_contract
 from utils import csv_compression
-
-
-class FindSpecWithout:
-    """Behave like find_spec but report one name as missing."""
-
-    def __init__(self, absent_name, real_find_spec):
-        self.absent_name = absent_name
-        self.real_find_spec = real_find_spec
-
-    def __call__(self, name, *args, **kwargs):
-        if name == self.absent_name:
-            return None
-        return self.real_find_spec(name, *args, **kwargs)
-
 
 TEST_GUID = "00000000-0000-0000-0000-000000000001"
 TEST_GUID_OTHER = "00000000-0000-0000-0000-000000000002"
@@ -47,11 +32,6 @@ class UnreadableDtype:
     @property
     def dtype(self):
         raise ValueError("dtype is unavailable")
-
-
-@pytest.fixture
-def find_spec_without():
-    return FindSpecWithout
 
 
 @pytest.fixture
@@ -87,13 +67,6 @@ def write_native_tool_ml_api_pass():
 @pytest.fixture
 def native_tool_pid():
     return TEST_NATIVE_TOOL_PID
-
-
-@pytest.fixture
-def fresh_registry(monkeypatch):
-    """Isolate the backend registry shared by the contract and installer tests."""
-    monkeypatch.setattr(backend_contract, "_REGISTRY", {})
-    return backend_contract
 
 
 def build_write_ml_api_pass(workload_dir, pass_id, marker_rows, counter_rows):

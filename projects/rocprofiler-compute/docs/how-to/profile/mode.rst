@@ -891,6 +891,49 @@ workload (counter data, traces) untouched:
       $ rocprof-compute profile --roofline-bench-only --overwrite --output-directory workloads/vcopy/MI300X_A1
       $ rocprof-compute analyze --path workloads/vcopy/MI300X_A1
 
+.. _ml-api-trace:
+
+ML API trace
+============
+
+ML API trace maps the performance counters of each GPU kernel to the ML
+framework operator that launched it. Pass the frameworks to
+``--trace-ml-api``, separated by spaces:
+
+* ``torch``: PyTorch operators (see :ref:`torch-operator-mapping`)
+* ``triton``: Triton kernels launched from Python (see :ref:`triton-trace`)
+* ``jax``: JAX compiled calls and eager operations (see :ref:`jax-trace`)
+
+Without values, ``--trace-ml-api`` traces every framework in this list. Every
+run also records user ROCTx regions, so ``--trace-ml-api`` has no ``user``
+value.
+
+.. warning::
+
+   ML API trace is an experimental feature. Pass ``--experimental`` to the
+   profile command with ``--trace-ml-api``, and to the analyze command with
+   ``--list-operators`` or ``--operator``.
+
+.. code-block:: shell-session
+
+   $ rocprof-compute profile --experimental --trace-ml-api --name torch_triton_net -- python torch_triton_net.py
+
+Each kernel is attributed to the framework that launched it. Analyze the
+results with ``--list-operators`` and ``--operator`` (see
+:doc:`../analyze/cli`). To select a user ROCTx region and the GPU work inside
+it, use ``--list-operators user`` or ``--operator 'user:PATTERN'``.
+
+.. note::
+
+   * JAX and ``torch.compile`` compile a function on its first call. While
+     compiling, they try several candidate kernels to pick the fastest.
+   * The candidate kernels differ between profiling passes, so analyze can
+     stop with a "Pass marker mismatch" error.
+   * To avoid this, run the workload once without the profiler to fill its
+     compilation cache, then profile it. For JAX, first turn on the
+     `persistent compilation cache
+     <https://docs.jax.dev/en/latest/persistent_compilation_cache.html>`_.
+
 .. _torch-operator-mapping:
 
 Torch trace
@@ -902,13 +945,6 @@ the PyTorch workloads at the operator granularity.
 When enabled, this feature instruments your PyTorch application to correlate GPU
 kernel executions with their originating PyTorch operators, providing insights into
 which operators contribute to specific performance counter values.
-
-.. warning::
-
-   Torch trace is currently an experimental feature. You must pass ``--experimental`` to
-   both **profile** and **analyze** command when using the Torch trace related options
-   (``--trace-ml-api torch`` for profile; ``--list-operators torch`` and ``--operator``
-   for analyze).
 
 .. note::
 
@@ -1019,6 +1055,8 @@ Output
 
 Analyze prints an operator call tree and a per-operator summary (for example
 with ``--list-operators torch`` or ``--operator``).
+The call tree also shows the arguments of each operator (see
+:ref:`operator-call-tree`).
 
 Performance counter data
 ------------------------
@@ -1032,8 +1070,6 @@ Limitations
 -----------
 
 The Torch trace feature currently has the following limitations:
-
-* Torch trace is experimental. Pass ``--experimental`` to both the profile and analyze commands.
 
 * The ``--trace-ml-api torch`` option requires the application to be a Python command or Python script.
 
@@ -1092,8 +1128,9 @@ Example:
 :doc:`../analyze/cli`) to list and filter operators. ``--operator`` takes
 shell-style glob patterns, such as ``--operator 'torch:*relu*'`` or
 ``--operator '*/aten::addmm'``. A pattern can match an operator name or its
-call path. A ``torch:``, ``triton:``, or ``jax:`` prefix limits a pattern to that
-framework. To select all operators, pass no arguments or ``**``.
+call path. A group prefix such as ``torch:`` limits a pattern to that group
+(see :ref:`operator-filtering`). To select all operators, pass no arguments or
+``**``.
 
 Combining Torch operator with other options
 -------------------------------------------
@@ -1121,20 +1158,12 @@ In addition to PyTorch, ROCm Compute Profiler can map performance counters to
 the Triton kernels that your code launches, such as ``@triton.jit`` functions.
 Enable it with the ``--trace-ml-api triton`` option. It writes the same
 ``ml_api_trace`` output as Torch trace and is analyzed the same way.
-Each traced Triton launch records the kernel operands on the operator tree:
-tensor dtype and shape, and scalar values. For example,
-``args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096, BLOCK_SIZE=1024)``.
+The operator call tree also shows the arguments of each kernel launch (see
+:ref:`operator-call-tree`).
 
 ``--trace-ml-api triton`` does not capture the Triton kernels that ``torch.compile``
 generates, because PyTorch launches those kernels itself. Use ``--trace-ml-api torch``
 for them. They appear under the ``torch.compile`` call in the operator tree.
-
-.. warning::
-
-   Triton trace is currently an experimental feature. You must pass
-   ``--experimental`` to both **profile** and **analyze** commands when using the
-   Triton trace related options (``--trace-ml-api triton`` for profile;
-   ``--list-operators triton`` and ``--operator 'triton:PATTERN'`` for analyze).
 
 Requirements
 ------------
@@ -1171,29 +1200,27 @@ To analyze the captured Triton kernels, use ``--list-operators triton`` and
 JAX trace
 =========
 
-ROCm Compute Profiler can map performance counters to the ``jax.jit``,
-``jax.pmap``, or ``jax.shard_map`` compiled call, or the eager primitive, that
-launched them. Enable it with the ``--trace-ml-api jax`` option. It writes the
-same ``ml_api_trace`` output as Torch and Triton trace and is analyzed the same
-way.
+ROCm Compute Profiler can map performance counters to the JAX call that
+launched each kernel. That call is a ``jax.jit``, ``jax.pmap``, or
+``jax.shard_map`` call, or an eager operation: one JAX operation run outside
+``jax.jit``. Enable it with the ``--trace-ml-api jax`` option.
 
-A nested or inner JAX call is not listed as a child operator; its kernels stay
-under the outer compiled call or eager primitive. Kernels launched from another
-thread are not attributed.
+.. note::
 
-.. warning::
-
-   JAX trace is currently an experimental feature. You must pass
-   ``--experimental`` to both **profile** and **analyze** commands when using the
-   JAX trace related options (``--trace-ml-api jax`` for profile;
-   ``--list-operators jax`` and ``--operator 'jax:PATTERN'`` for analyze).
+   * A ``jax.jit`` function called inside another one does not get its own
+     operator. XLA compiles it into the outer function, so its kernels
+     appear under the outer call. In the example below, the kernels of
+     ``matmul_relu`` appear under ``train_step``, which calls it.
+   * Kernels that JAX launches from its own worker threads are not
+     attributed to any operator. Multi-GPU ``jax.pmap`` and
+     ``jax.shard_map`` calls launch their kernels this way. Analyze reports
+     them as unmatched dispatches.
 
 Requirements
 ------------
 
-* ROCm JAX in the profiling environment. See `Install JAX for ROCm
-  <https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/jax/install.html>`_.
-  JAX 0.11 requires ``numpy`` 2.1 or later.
+* JAX for ROCm in the profiling environment (see `Install JAX for ROCm
+  <https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/jax/install.html>`_).
 * The application must be a Python script or a Python command.
 
 Usage
@@ -1208,36 +1235,27 @@ To enable JAX mapping, use ``--experimental`` with the
 
 To analyze the captured JAX operators, use ``--list-operators jax`` and
 ``--operator 'jax:PATTERN'`` in analyze mode (see :doc:`../analyze/cli`).
+``--list-operators jax`` prints one operator for each traced call:
 
-.. _ml-api-trace:
+.. code-block:: text
 
-ML API trace
-============
+   jax.jit.train_step jax_workload.py:40 (calls: 1, dispatches: 3, total: 0.01 ms, dispatch_mean: 4.99 us,
+   dispatch_min: 2.36 us, dispatch_max: 9.84 us)
+   ├─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 93) (dispatches: 1, total: 9.84 us)
+   ├─ input_reduce_fusion (id 137) (dispatches: 1, total: 2.76 us)
+   └─ input_reduce_fusion_1 (id 138) (dispatches: 1, total: 2.36 us)
 
-``--trace-ml-api`` without values traces every supported ML framework.
-Every ``--trace-ml-api`` run also records user ROCTx regions.
+   jax.pmap.pmap_matmul jax_workload.py:44 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
+   └─ gemm_fusion_dot_general_1 (id 3) (dispatches: 1, total: 0.01 ms)
 
-The accepted framework values are ``torch``, ``triton``, and ``jax``, separated by
-spaces, as in ``--trace-ml-api torch triton jax``. User regions are always
-included, so ``user`` is not a profile value.
+   jax.dot_general jax_workload.py:39 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
+   └─ gemm_fusion_dot_general_1 (id 3) (dispatches: 1, total: 0.01 ms)
 
-.. warning::
-
-   ML API trace is currently an experimental feature. You must pass
-   ``--experimental`` when using it.
-
-The workload's Python version must match the Python version used by ``roctx``.
-
-.. code-block:: shell-session
-
-   $ rocprof-compute profile --experimental --trace-ml-api --name torch_triton_net -- python torch_triton_net.py
-
-The output is the same as naming every framework, as in
-``--trace-ml-api torch triton jax``. Each kernel is attributed to the framework
-that launched it. Analyze the results with ``--list-operators`` and
-``--operator`` (see :doc:`../analyze/cli`). To select a user ROCTx region and
-the GPU work inside it, use ``--list-operators user`` or
-``--operator 'user:PATTERN'``.
+* Each top-level operator is one ``jax.jit``, ``jax.pmap``, or
+  ``jax.shard_map`` call, or one eager operation such as ``jax.dot_general``.
+  The file and line of the call follow its name.
+* The kernels under an operator are the kernels that XLA compiled for that
+  call.
 
 .. _profile-vllm-workloads:
 

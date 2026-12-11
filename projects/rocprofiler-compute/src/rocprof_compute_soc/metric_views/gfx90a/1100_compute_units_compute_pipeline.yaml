@@ -42,8 +42,8 @@ tables:
     max: Max
     unit: Unit
   metrics:
-  - metric: compute.flops_per_norm
-  - metric: compute.iops_per_norm
+  - metric: compute.flops
+  - metric: compute.iops
   - metric: compute.f16_ops
   - metric: compute.bf16_ops
   - metric: compute.f32_ops
