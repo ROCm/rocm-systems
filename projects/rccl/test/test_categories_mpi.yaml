@@ -806,9 +806,10 @@ test_categories:
       - "RCCL_DDA_IPC_BANKED_SCRATCH=1"
       - "NCCL_CUMEM_ENABLE=0"
   standard_env_dda_ipc_unbanked:
-    description: "Unbanked control for the production mixed-call and graph-replay banking tests; runs in a separate fresh process."
+    description: "Unbanked control for the production mixed-call and graph-replay banking tests, and the DDA IPC Simple Broadcast on its unbanked kernel; runs in a separate fresh process."
     test_patterns:
       - "DdaIpcMPI_BankedScratch.*"
+      - "DdaMPI_BroadcastIpc.*"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_standard_labels
     env_variables:

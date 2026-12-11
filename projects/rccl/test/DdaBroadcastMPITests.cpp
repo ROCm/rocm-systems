@@ -18,6 +18,8 @@
  * first read, so the settings below must be in the environment before the first
  * communicator. The standard_env_dda_bc category in test_categories_mpi.yaml does
  * that; a process whose cached settings differ skips on every rank.
+ * standard_env_dda_ipc_unbanked repeats DdaMPI_BroadcastIpc with banked scratch off,
+ * so the unbanked kernel and its trailing barrier run too.
  *
  * Run (example):
  *   RCCL_DDA_BC=1 RCCL_DDA_LL_THRESHOLD=262144 RCCL_DDA_LL128_THRESHOLD=4194304 \

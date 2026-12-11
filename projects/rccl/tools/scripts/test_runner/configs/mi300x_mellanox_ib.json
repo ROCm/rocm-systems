@@ -61,6 +61,15 @@
           "env_variables": {
             "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
           }
+        },
+        {
+          "name": "DDA_IpcUnbankedBroadcast_8Ranks",
+          "description": "DDA Broadcast Simple one-shot over IPC with banked scratch off: the unbanked kernel and its trailing barrier on every root, type, placement, alignment and graph replay",
+          "test_filter": "DdaMPI_BroadcastIpc.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0",
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1"
+          }
         }
       ]
     },
