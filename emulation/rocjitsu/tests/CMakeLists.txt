@@ -2109,7 +2109,15 @@ add_executable(
     dbt/translate_test.cpp
     mtype_flags_test.cpp
     sysfs_test.cpp
+    kfd_ioctl_debug_test.cpp
+    kfd_ioctl_memory_test.cpp
+    kfd_ioctl_peer_access_test.cpp
+    kfd_ioctl_peer_dispatch_test.cpp
+    kfd_ioctl_peer_test.cpp
+    kfd_ioctl_queue_test.cpp
+    kfd_ioctl_remote_test.cpp
     kfd_ioctl_test.cpp
+    kfd_ioctl_trap_test.cpp
     memory_backing_test.cpp
     waitcnt_counter_test.cpp
     wait_hazard_test.cpp
