@@ -1758,6 +1758,19 @@ PID only, so they show `N/A` there. Other users' processes are listed only when
 `amd-smi` has the `CAP_SYS_PTRACE` capability, as in a privileged container.
 Share the host's PID namespace to see host processes and these values.
 
+If the processes of a GPU cannot be read, `amd-smi process` shows
+`[<status>] Unable to get the process list` for that GPU, still lists the other
+GPUs' processes, and exits with that status's code, or with 204 when GPUs fail
+with different statuses. Without `--sort-by-pid`, when only one GPU is queried
+(with `--gpu`, or because it is the only one), or when the status is
+`AMDSMI_STATUS_NO_PERM`, the command stops with an error and lists no
+processes. With `--sort-by-pid`, a GPU whose list cannot be read is left out of
+the output without a message, and the command fails with the first such GPU's
+status only when no GPU's list can be read. `amd-smi` with no subcommand prints
+`[<status>] Unable to get the process list for GPU <n>` to standard error,
+still shows the other GPUs, and sets the exit code as `amd-smi process` does,
+except that `AMDSMI_STATUS_NOT_SUPPORTED` leaves it unchanged.
+
 Use the `--general` flag to display only pid, process name, and memory usage, or
 `--engine` flag to display engine usage:
 

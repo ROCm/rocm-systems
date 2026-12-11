@@ -6,11 +6,12 @@
 
 import importlib.util
 import io
+import json
 import os
 import sys
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from common.common import cli_search_order, find_cli_dir, stub_modules_at_import
@@ -37,9 +38,39 @@ _NO_PACKAGE = {
 }
 
 
+# AMDSMI_STATUS_* values, as amdsmi_wrapper has them.
+_NOT_SUPPORTED = 2
+_RETRY = 9
+_NO_PERM = 10
+_STATUS_NAMES = {
+    _NOT_SUPPORTED: "AMDSMI_STATUS_NOT_SUPPORTED",
+    _RETRY: "AMDSMI_STATUS_RETRY",
+    _NO_PERM: "AMDSMI_STATUS_NO_PERM",
+}
+
+
 class _LibraryError(Exception):
-    def get_error_info(self) -> str:
-        return "not supported"
+    def __init__(self, code: int = _NOT_SUPPORTED) -> None:
+        super().__init__(code)
+        self.code = code
+
+    def get_error_code(self) -> int:
+        return self.code
+
+    def get_error_info(self, detailed: bool = True) -> str:
+        name = _STATUS_NAMES[self.code]
+        return f"{name} - details" if detailed else name
+
+
+# A process as amdsmi_get_gpu_process_list() returns it.
+_PROCESS = {
+    "pid": 4242,
+    "name": "app",
+    "memory_usage": {"gtt_mem": 0, "vram_mem": 1024, "cpu_mem": 0},
+    "mem": 1024,
+    "sdma_usage": 0,
+    "cu_occupancy": "N/A",
+}
 
 
 def _cli_file(relative_path: str) -> Path:
@@ -57,10 +88,12 @@ def _raise(*_args: object, **_kwargs: object) -> None:
     raise _LibraryError()
 
 
-def _load_default_module() -> types.ModuleType:
+def _load_default_module(
+    handles: tuple = ("gpu0",), process_list: object = _raise
+) -> types.ModuleType:
     interface = types.SimpleNamespace(
         amdsmi_get_rocm_version=lambda: (True, "10.1.0"),
-        amdsmi_get_processor_handles=lambda: ["gpu0"],
+        amdsmi_get_processor_handles=lambda: list(handles),
         amdsmi_get_fw_info=_raise,
         amdsmi_get_gpu_vbios_info=_raise,
         amdsmi_get_gpu_metrics_info=_raise,
@@ -75,8 +108,9 @@ def _load_default_module() -> types.ModuleType:
         amdsmi_get_gpu_total_ecc_count=_raise,
         amdsmi_get_gpu_fan_speed=_raise,
         amdsmi_get_gpu_fan_speed_max=_raise,
-        amdsmi_get_gpu_process_list=_raise,
+        amdsmi_get_gpu_process_list=process_list,
         _NA_amdsmi_get_gpu_metrics_info=lambda: "N/A",
+        amdsmi_wrapper=types.SimpleNamespace(AMDSMI_STATUS_NOT_SUPPORTED=_NOT_SUPPORTED),
     )
     amdsmi = types.ModuleType("amdsmi")
     amdsmi.amdsmi_interface = interface
@@ -121,8 +155,77 @@ def _run_default() -> dict:
         unit_format=lambda _logger, value, _unit: str(value),
     )
     commands.group_check_printed = True
-    commands.default(types.SimpleNamespace())
+    # The process list fails; its message goes to standard error.
+    with redirect_stderr(io.StringIO()):
+        commands.default(types.SimpleNamespace())
     return commands.logger.output
+
+
+def _run_default_with_process_lists(process_lists: dict, logger: object = None) -> tuple:
+    """Runs bare amd-smi over the GPUs named in `process_lists`, whose process list
+    is the list given for each, or raises the _LibraryError given. Returns the
+    output, what went to standard output and to standard error, and the exit code
+    the CLI's real error collector resolves."""
+    handles = tuple(process_lists)
+
+    def process_list(handle: str) -> list:
+        value = process_lists[handle]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    module = _load_default_module(handles, process_list)
+    exceptions = _load_module("amdsmi_cli_exceptions.py", "cli_exceptions_under_test")
+    collector = exceptions.AmdSmiErrorCollector()
+    commands = object.__new__(module.DefaultCommands)
+
+    class _Logger:
+        def is_json_format(self) -> bool:
+            return True
+
+        def is_csv_format(self) -> bool:
+            return False
+
+        def print_output(self) -> None:
+            return None
+
+    commands.logger = logger if logger is not None else _Logger()
+    commands.helpers = types.SimpleNamespace(
+        is_amdgpu_initialized=lambda: True,
+        check_required_groups=lambda: None,
+        get_gpu_driver_info=lambda _gpu: _DRIVER_INFO,
+        get_gpu_id_from_device_handle=handles.index,
+        get_apu_memory_type_and_name=lambda _gpu, _gpu_id: (0, "VRAM"),
+        convert_SI_unit=lambda value, _unit: value,
+        convert_bytes_to_readable=lambda value: str(value),
+        unit_format=lambda _logger, value, _unit: str(value),
+        error_collector=collector,
+    )
+    commands.group_check_printed = True
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        commands.default(types.SimpleNamespace())
+    return (
+        commands.logger.output,
+        stdout.getvalue(),
+        stderr.getvalue(),
+        collector.resolve_exit_code(),
+    )
+
+
+def _json_logger() -> object:
+    """The CLI's real logger, printing JSON to standard output."""
+    helpers_module = types.ModuleType("amdsmi_helpers")
+    helpers_module.AMDSMIHelpers = type("AMDSMIHelpers", (), {})
+    restore = stub_modules_at_import({"amdsmi_helpers": helpers_module})
+    try:
+        module = _load_module("amdsmi_logger.py", "json_logger_under_test")
+    finally:
+        restore()
+    return module.AMDSMILogger(
+        format="json", helpers=types.SimpleNamespace(os_info=lambda: "Linux Baremetal")
+    )
 
 
 def _run_default_without_amdgpu(gpus_without_driver: list) -> dict:
@@ -225,6 +328,48 @@ class TestDefaultDriverHeader(unittest.TestCase):
         self.assertEqual(_row(lines, "amdgpu Version:"), "")
         self.assertEqual(_row(lines, "amdgpu Package:"), "")
         self.assertIn(" 6.8.0-124-generic ", _row(lines, "OS kernel Version:"))
+
+    def test_a_failed_process_list_is_reported_and_sets_the_exit_code(self) -> None:
+        output, _stdout, stderr, exit_code = _run_default_with_process_lists(
+            {"gpu0": [_PROCESS], "gpu1": _LibraryError(_RETRY)}
+        )
+
+        self.assertIn("[AMDSMI_STATUS_RETRY] Unable to get the process list for GPU 1", stderr)
+        self.assertNotIn("GPU 0", stderr)
+        self.assertEqual([proc["pid"] for proc in output["processes"]], [_PROCESS["pid"]])
+        self.assertEqual(exit_code, _RETRY)
+
+    def test_no_perm_on_every_gpu_keeps_the_gpu_table(self) -> None:
+        output, _stdout, stderr, exit_code = _run_default_with_process_lists(
+            {"gpu0": _LibraryError(_NO_PERM), "gpu1": _LibraryError(_NO_PERM)}
+        )
+
+        self.assertEqual(len(output["gpu_info_list"]), 2)
+        self.assertEqual(output["processes"], [])
+        self.assertIn("[AMDSMI_STATUS_NO_PERM] Unable to get the process list for GPU 0", stderr)
+        self.assertIn("[AMDSMI_STATUS_NO_PERM] Unable to get the process list for GPU 1", stderr)
+        self.assertEqual(exit_code, _NO_PERM)
+
+    def test_a_process_list_not_supported_is_reported_but_exits_0(self) -> None:
+        _output, _stdout, stderr, exit_code = _run_default_with_process_lists(
+            {"gpu0": _LibraryError(_NOT_SUPPORTED)}
+        )
+
+        self.assertIn(
+            "[AMDSMI_STATUS_NOT_SUPPORTED] Unable to get the process list for GPU 0", stderr
+        )
+        self.assertEqual(exit_code, 0)
+
+    def test_json_output_stays_json_when_a_process_list_fails(self) -> None:
+        _output, stdout, stderr, exit_code = _run_default_with_process_lists(
+            {"gpu0": [_PROCESS], "gpu1": _LibraryError(_RETRY)}, logger=_json_logger()
+        )
+
+        printed = json.loads(stdout)
+        self.assertIn("Unable to get the process list for GPU 1", stderr)
+        self.assertNotIn("Unable to get the process list", stdout)
+        self.assertEqual(exit_code, _RETRY)
+        self.assertTrue(printed)
 
     def test_missing_amdgpu_with_a_gpu_present_names_the_driver(self) -> None:
         with self.assertRaises(Exception) as ctx:
