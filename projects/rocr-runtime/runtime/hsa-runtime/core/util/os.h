@@ -410,7 +410,7 @@ intptr_t IPCRecvHandle(IPCSocket conn);
 /// namespace could request an exported dma-buf descriptor. The server uses this
 /// to reject connections from other users.
 /// @param conn Accepted IPCSocket connection handle.
-/// @return true if the peer's effective uid matches this process' effective uid;
+/// @return true if the peer's effective uid matches this process's effective uid;
 ///         false otherwise, including when the peer credentials are unavailable.
 bool IsIPCSocketPeerSameUser(IPCSocket conn);
 
