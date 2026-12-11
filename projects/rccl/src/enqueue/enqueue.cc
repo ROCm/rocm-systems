@@ -3001,7 +3001,7 @@ NCCL_PARAM(MemSyncDomain, "MEM_SYNC_DOMAIN", cudaLaunchMemSyncDomainRemote);
 #endif
 
 #if (defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)) && defined(HIP_CLUSTER_LAUNCH)
-// Older ROCm stream capture drops or rewrites the cluster dimension (ROCM-32533, ROCM-36008).
+// Older ROCm stream capture drops or rewrites the cluster dimension.
 RCCL_PARAM(CgaGraphEnable, "CGA_GRAPH_ENABLE", 0);
 
 // Effective workgroup-cluster size for this launch; 0 = plain launch (all non-gfx1250 archs, and the default).

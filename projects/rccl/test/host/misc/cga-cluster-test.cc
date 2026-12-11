@@ -5,7 +5,7 @@
  ************************************************************************/
 
 // Host-only microtests for src/misc/cga_cluster.cc: the gfx1250 gate, clamping and fallbacks that turn
-// NCCL's cgaClusterSize into a HIP workgroup-cluster launch (AICOMRCCL-873).
+// NCCL's cgaClusterSize into a HIP workgroup-cluster launch.
 
 #include <gtest/gtest.h>
 
