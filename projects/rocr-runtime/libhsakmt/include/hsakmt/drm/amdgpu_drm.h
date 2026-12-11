@@ -60,12 +60,13 @@ extern "C" {
 #define DRM_AMDGPU_GEM_LIST_HANDLES	0x19
 #define DRM_AMDGPU_PROC_OPTIONS     0x1A
 #define DRM_AMDGPU_CWSR			0x1B
-/* ROCr-local (NOT in kernel UAPI): 0x1C is the next free slot after the
- * kernel's current range (0x1B = CWSR). SVM is a downstream kernel feature
+#define DRM_AMDGPU_PROFILER		0x1C
+/* ROCr-local (NOT in kernel UAPI): 0x1F is the next free slot after the
+ * kernel's current range (0x1E = WAIT_EVENT). SVM is a downstream kernel feature
  * not yet merged upstream; this slot must be vacated if the kernel claims
- * 0x1C for a different purpose.
+ * 0x1F for a different purpose.
  */
-#define DRM_AMDGPU_GEM_SVM		0x1C
+#define DRM_AMDGPU_GEM_SVM		0x1F
 /* not upstream */
 #define DRM_AMDGPU_GEM_DGMA		0x5c
 
@@ -103,6 +104,7 @@ extern "C" {
 /* ROCr-local (NOT in kernel UAPI) */
 #define DRM_IOCTL_AMDGPU_GEM_SVM	DRM_IOWR(DRM_COMMAND_BASE + DRM_AMDGPU_GEM_SVM, struct drm_amdgpu_gem_svm)
 #define DRM_IOCTL_AMDGPU_UALINK_HANDLE DRM_IOWR(DRM_COMMAND_BASE + DRM_AMDGPU_UALINK_HANDLE, union drm_amdgpu_ualink_handle)
+#define DRM_IOCTL_AMDGPU_PROFILER	DRM_IOWR(DRM_COMMAND_BASE + DRM_AMDGPU_PROFILER, struct drm_amdgpu_profiler_args)
 
 #define DRM_IOCTL_AMDGPU_GEM_DGMA	DRM_IOWR(DRM_COMMAND_BASE + DRM_AMDGPU_GEM_DGMA, struct drm_amdgpu_gem_dgma)
 
@@ -2080,6 +2082,176 @@ struct drm_amdgpu_gem_svm {
 	__u32 nattr;
 	/** User pointer to an array of @nattr struct drm_amdgpu_svm_attribute */
 	__u64 attrs_ptr;
+};
+
+#define AMDGPU_PROFILER_VERSION_NUM	2
+
+enum amdgpu_profiler_ops {
+	AMDGPU_PROFILER_OP_VERSION = 1,
+	AMDGPU_PROFILER_OP_RESERVE = 2,
+	AMDGPU_PROFILER_OP_PMC = 3,
+	AMDGPU_PROFILER_OP_PCS = 4,
+};
+
+enum amdgpu_profiler_reserve_ops {
+	/* release the device reservation, only the reservation owner do this */
+	AMDGPU_PROFILER_RELEASE = 0,
+	/* reserve the device profiler */
+	AMDGPU_PROFILER_RESERVE = 1,
+	/* Clear the device profiler reservation, in case the reservation
+	 * owner can no longer release the reservation(e.g., it crashes),
+	 * This operation does not take the reservation nor touch profiler state
+	 */
+	AMDGPU_PROFILER_CLEAR_RESERVATION = 2,
+};
+
+/*
+ * PC sampling: sample the program counter of the calling file's shaders on
+ * the partition the file is opened on.
+ *
+ * A session belongs to the file that created it and is destroyed when the
+ * file is closed. All the sessions of a method on a partition share one
+ * format: CREATE with another unit or interval fails with EEXIST and returns
+ * the format in use in *sample_info_ptr. START fails with EALREADY for a
+ * started session, with EBUSY during a GPU reset or while the device is
+ * suspended and with ENODEV if the partition has no GFX instance. DESTROY
+ * fails with EBUSY for a started session.
+ *
+ * The kernel stops all the sessions on suspend, on a GPU reset and on device
+ * removal, and reports that in the kernel log only. They stay created and
+ * can be started again. STOP fails with EALREADY for them, but should still
+ * be called, and before DESTROY: until the file has stopped such a session,
+ * started one again or is closed, its shaders are sampled whenever another
+ * file samples on the partition.
+ *
+ * Every op fails with EACCES on a file that is not opened on a render node,
+ * and with EOPNOTSUPP if the device does not support PC sampling; CREATE
+ * also if it does not support the method with the unit that is asked for.
+ * EINVAL is returned for an interval the format does not allow, for a
+ * trace_id the file did not create, and for a field that must be zero and
+ * is not.
+ */
+enum amdgpu_pcs_ops {
+	/* query the sampling methods the device supports */
+	AMDGPU_PCS_OP_QUERY_CAPABILITIES = 0,
+	/* create a sampling session, returns its trace_id */
+	AMDGPU_PCS_OP_CREATE = 1,
+	/* destroy the sampling session trace_id */
+	AMDGPU_PCS_OP_DESTROY = 2,
+	/* start taking samples for the sampling session trace_id */
+	AMDGPU_PCS_OP_START = 3,
+	/* stop taking samples for the sampling session trace_id */
+	AMDGPU_PCS_OP_STOP = 4,
+};
+
+enum amdgpu_pcs_method {
+	AMDGPU_PCS_METHOD_HOSTTRAP = 1,
+	AMDGPU_PCS_METHOD_STOCHASTIC = 2,
+};
+
+/* the unit of the sampling interval */
+enum amdgpu_pcs_type {
+	/* microseconds */
+	AMDGPU_PCS_TYPE_TIME_US = 0,
+	/* graphics core clock cycles */
+	AMDGPU_PCS_TYPE_CLOCK_CYCLES = 1,
+	/* instructions issued by the compute units */
+	AMDGPU_PCS_TYPE_INSTRUCTIONS = 2,
+};
+
+/* drm_amdgpu_pcs_sample_info.flags: the interval has to be a power of 2 */
+#define AMDGPU_PCS_FLAG_POWER_OF_2	(1ULL << 0)
+
+struct drm_amdgpu_pcs_sample_info {
+	/*
+	 * [in] for AMDGPU_PCS_OP_CREATE: the sampling interval, in the unit
+	 * given by type. [out] the interval in use where the format in use is
+	 * returned, 0 in a format the device supports.
+	 */
+	__aligned_u64 interval;
+	/* [out] smallest supported interval; ignored by AMDGPU_PCS_OP_CREATE */
+	__aligned_u64 interval_min;
+	/* [out] largest supported interval; ignored by AMDGPU_PCS_OP_CREATE */
+	__aligned_u64 interval_max;
+	/*
+	 * [out] AMDGPU_PCS_FLAG_*, restrictions on the interval; ignored by
+	 * AMDGPU_PCS_OP_CREATE
+	 */
+	__aligned_u64 flags;
+	/* [in/out] enum amdgpu_pcs_method */
+	__u32 method;
+	/* [in/out] enum amdgpu_pcs_type */
+	__u32 type;
+};
+
+/*
+ * drm_amdgpu_pcs_args.flags for AMDGPU_PCS_OP_QUERY_CAPABILITIES: return
+ * all the formats the device supports. If not set and there are sampling
+ * sessions on the partition, return only the formats they use.
+ */
+#define AMDGPU_PCS_QUERY_TYPE_FULL	(1 << 0)
+
+struct drm_amdgpu_pcs_args {
+	/*
+	 * [in] pointer to an array of struct drm_amdgpu_pcs_sample_info, which
+	 * AMDGPU_PCS_OP_QUERY_CAPABILITIES fills in. AMDGPU_PCS_OP_CREATE reads
+	 * it, with exactly one entry, and writes it when it fails with EEXIST.
+	 * The other ops ignore it and num_sample_info.
+	 */
+	__aligned_u64 sample_info_ptr;
+	/*
+	 * [in/out] number of entries in the array. On return from
+	 * AMDGPU_PCS_OP_QUERY_CAPABILITIES it is the number of formats there
+	 * are to return. With sample_info_ptr or num_sample_info zero, only
+	 * that number is returned. With an array that is too small for all
+	 * of them, the query fails with ENOSPC and returns no format.
+	 */
+	__u32 num_sample_info;
+	/* enum amdgpu_pcs_ops */
+	__u32 op;
+	/*
+	 * The sampling session: [out] for AMDGPU_PCS_OP_CREATE, never 0;
+	 * [in] for AMDGPU_PCS_OP_DESTROY, AMDGPU_PCS_OP_START and
+	 * AMDGPU_PCS_OP_STOP. Ignored by AMDGPU_PCS_OP_QUERY_CAPABILITIES.
+	 */
+	__u32 trace_id;
+	/*
+	 * [in] AMDGPU_PCS_QUERY_* for AMDGPU_PCS_OP_QUERY_CAPABILITIES, with
+	 * the unused bits zero; must be zero for the other ops
+	 */
+	__u32 flags;
+	/*
+	 * [out] version of the PC sampling interface, returned by
+	 * AMDGPU_PCS_OP_QUERY_CAPABILITIES: major version in the upper 16
+	 * bits, minor version in the lower 16 bits. Ignored on input.
+	 */
+	__u32 version;
+	/* must be zero */
+	__u32 pad;
+};
+
+struct drm_amdgpu_profiler_args {
+	/* enum amdgpu_profiler_ops */
+	__u8 op;
+	/* must be zero; pads the header to 64 bits */
+	__u8 pad[7];
+	/*
+	 * The arguments of the op, at a 64-bit aligned offset on every ABI.
+	 * The argument struct of a new profiler feature is added here and
+	 * must be 64-bit aligned, which means: no implicit padding,
+	 * __aligned_u64 for its 64-bit members, and a size that is a multiple
+	 * of 8 bytes.
+	 */
+	union {
+		/* AMDGPU_PROFILER_OP_RESERVE: enum amdgpu_profiler_reserve_ops */
+		__u8 reserve;
+		/* AMDGPU_PROFILER_OP_PMC: 1 enable PMC, 0 disable PMC */
+		__u8 perfcount_enable;
+		/* AMDGPU_PROFILER_OP_VERSION: AMDGPU_PROFILER_VERSION_NUM */
+		__u32 version;
+		/* AMDGPU_PROFILER_OP_PCS */
+		struct drm_amdgpu_pcs_args pcs;
+	};
 };
 
 #if defined(__cplusplus)
