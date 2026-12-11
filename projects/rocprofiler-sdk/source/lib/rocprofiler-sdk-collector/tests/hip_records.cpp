@@ -106,17 +106,40 @@ call_of(const std::string& api, std::vector<ctf::field_value> arguments)
     return call;
 }
 
+// The exit event of a call's results, as the generator describes them: "result", or a
+// struct returned by value flattened as result_<member>.
+collector::schema_event
+exit_event(const collector::api_call& call)
+{
+    auto event = collector::schema_event{};
+    event.api  = call.name;
+    for(const auto& value : call.results)
+    {
+        if(value.name == "exception")
+            event.fields.push_back({value.name, "exception", "exception", {}, "none"});
+        else if(value.name.rfind("result_", 0) == 0)
+            event.fields.push_back(
+                {value.name, "result", "result", {value.name.substr(7)}, "none"});
+        else
+            event.fields.push_back({value.name, "result", "result", {}, "none"});
+    }
+    return event;
+}
+
 rocprofiler_buffer_tracing_hip_api_ext_record_t
 make_record(const collector::api_call&     call,
             const collector::schema_event& enter,
             collector::string_store*       strings,
-            uint32_t                       expected_missing = 0)
+            uint32_t                       expected_missing = 0,
+            uint32_t                       capture_level    = 2)
 {
     auto record   = rocprofiler_buffer_tracing_hip_api_ext_record_t{};
     auto clocks   = collector::clock_conversion{};
     clocks.offset = 500;
     clocks.stable = true;
-    auto status   = collector::make_hip_api_record(call, enter, nullptr, clocks, strings, &record);
+    auto exit     = exit_event(call);
+    auto status =
+        collector::make_hip_api_record(call, enter, &exit, clocks, capture_level, strings, &record);
     EXPECT_TRUE(status.known_api);
     EXPECT_EQ(status.missing_args, expected_missing);
     return record;
@@ -343,9 +366,67 @@ TEST(hip_records, reports_what_it_cannot_fill)
                                                  schema_event("hipNotAnApi", {}),
                                                  nullptr,
                                                  collector::clock_conversion{},
+                                                 2,
                                                  &strings,
                                                  &unknown);
     EXPECT_FALSE(status.known_api);
+}
+
+TEST(hip_records, leaves_fields_below_the_capture_level_missing)
+{
+    // Below a field's capture level the probes write a placeholder (0, ""): it is missing,
+    // not a value. kname is recorded at full only.
+    auto strings = collector::string_store{};
+    auto enter   = schema_event(
+        "hipModuleGetFunction",
+        {{"function", "function", {}}, {"module", "module", {}}, {"kname", "kname", {}}});
+    enter.fields.back().capture = "full";
+    auto call                   = call_of("hipModuleGetFunction",
+                        {unsigned_value("function", 0x1000),
+                         unsigned_value("module", 0x2000),
+                         string_value("kname", "")});
+
+    auto full = make_record(call, enter, &strings, 0, 2);
+    EXPECT_STREQ(full.args.hipModuleGetFunction.kname, "");
+
+    auto scalars = make_record(call, enter, &strings, 1, 1);
+    EXPECT_EQ(scalars.args.hipModuleGetFunction.kname, nullptr);
+    EXPECT_EQ(scalars.args.hipModuleGetFunction.module, reinterpret_cast<hipModule_t>(0x2000));
+
+    // At none, the scalar arguments are placeholders too.
+    make_record(call, enter, &strings, 3, 0);
+
+    EXPECT_EQ(collector::capture_rank("none"), 0u);
+    EXPECT_EQ(collector::capture_rank("scalars"), 1u);
+    EXPECT_EQ(collector::capture_rank("full"), 2u);
+}
+
+TEST(hip_records, rebuilds_a_struct_returned_by_value)
+{
+    // hipCreateChannelDesc returns a hipChannelFormatDesc, recorded flattened.
+    auto strings = collector::string_store{};
+    auto enter   = schema_event(
+        "hipCreateChannelDesc",
+        {{"x", "x", {}}, {"y", "y", {}}, {"z", "z", {}}, {"w", "w", {}}, {"f", "f", {}}});
+    auto call          = call_of("hipCreateChannelDesc",
+                        {signed_value("x", 8),
+                         signed_value("y", 8),
+                         signed_value("z", 0),
+                         signed_value("w", 0),
+                         signed_value("f", hipChannelFormatKindUnsigned)});
+    call.results       = {signed_value("result_x", 8),
+                    signed_value("result_y", 8),
+                    signed_value("result_z", 0),
+                    signed_value("result_w", 0),
+                    signed_value("result_f", hipChannelFormatKindUnsigned),
+                    unsigned_value("exception", 0)};
+    auto        record = make_record(call, enter, &strings);
+    const auto& desc   = record.retval.hipChannelFormatDesc_retval;
+    EXPECT_EQ(desc.x, 8);
+    EXPECT_EQ(desc.y, 8);
+    EXPECT_EQ(desc.z, 0);
+    EXPECT_EQ(desc.w, 0);
+    EXPECT_EQ(desc.f, hipChannelFormatKindUnsigned);
 }
 
 TEST(hip_records, keeps_one_copy_of_each_string)
