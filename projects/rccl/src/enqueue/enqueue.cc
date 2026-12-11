@@ -3116,20 +3116,15 @@ ncclResult_t ncclLaunchKernel(struct ncclComm* comm, struct ncclKernelPlan* plan
   CUfunction fn;
   CUDACHECKGOTO(cudaGetFuncBySymbol(&fn, sym), ret, do_return);
 
+  int clusterSize; // 0 = plain launch
 #if (defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)) && defined(HIP_CLUSTER_LAUNCH)
-  if (int clusterSize = rcclCgaLaunchClusterSize(comm, plan, sym, grid, block, smem)) {
-    if (userKernelEvent) CUDACHECKGOTO(cudaEventRecord(plan->launchCompletionEvent, launchStream), ret, do_return);
-    latency_profiler::collTraceRecordStartEvent(comm, launchStream, event.get());
-    CUDACHECKGOTO(rcclCgaLaunch(fn, grid, block, smem, launchStream, extra, clusterSize), ret, do_return);
-    latency_profiler::collTraceRecordEndEvent(comm, plan, launchStream, std::move(event));
-    // No fused stopEvent on the attribute launch; an explicit record also works under capture.
-    CUDACHECKGOTO(hipEventRecord(comm->doneEvent, launchStream), ret, do_return);
-    comm->lastStreamTag = ncclStreamTag(launchStream);
-    goto do_return;
-  }
+  clusterSize = rcclCgaLaunchClusterSize(comm, plan, sym, grid, block, smem);
+#else
+  clusterSize = 0;
 #endif
 
-  if (planner->numStreams == 1 && !plan->persistent) {
+  // Cluster launches take the standard path below: the attribute launch has no fused stopEvent.
+  if (planner->numStreams == 1 && !plan->persistent && clusterSize == 0) {
     // No launch-completion attribute on this path; record the user event before launch as upstream's fallback does.
     if (userKernelEvent) CUDACHECKGOTO(cudaEventRecord(plan->launchCompletionEvent, launchStream), ret, do_return);
     latency_profiler::collTraceRecordStartEvent(comm, launchStream, event.get());
@@ -3259,8 +3254,18 @@ ncclResult_t ncclLaunchKernel(struct ncclComm* comm, struct ncclKernelPlan* plan
   // Standard kernel launch
   if (userKernelEvent) CUDACHECKGOTO(cudaEventRecord(plan->launchCompletionEvent, launchStream), ret, do_return);
   latency_profiler::collTraceRecordStartEvent(comm, launchStream, event.get());
+#if (defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)) && defined(HIP_CLUSTER_LAUNCH)
+  if (clusterSize) {
+    CUDACHECKGOTO(rcclCgaLaunch(fn, grid, block, smem, launchStream, extra, clusterSize), ret, do_return);
+  } else {
+    CUCHECKGOTO(cuLaunchKernel(fn, grid.x, grid.y, grid.z, block.x, block.y, block.z, smem, launchStream, nullptr,
+                               extra),
+                ret, do_return);
+  }
+#else
   CUCHECKGOTO(cuLaunchKernel(fn, grid.x, grid.y, grid.z, block.x, block.y, block.z, smem, launchStream, nullptr, extra),
               ret, do_return);
+#endif
   latency_profiler::collTraceRecordEndEvent(comm, plan, launchStream, std::move(event));
   // Mirror the fast path. Deliberately not fused into the launch: this path also serves graph-captured plans, where
   // a stopEvent is silently dropped (never bound), while hipEventRecord still does its stream-capture bookkeeping.

@@ -3618,6 +3618,7 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
   comm->archName = archName;
   comm->cuCount = cuCount;
   comm->cgaSupported = cgaSupported;
+  INFO(NCCL_INIT, "CGA cluster launch %s on %s", cgaSupported ? "supported" : "not supported", archName);
   // [RCCL] Host mirrors of device side NCCL_LL128_LINEELEMS / NCCL_LL128_DATAELEMS / NCCL_LL128_SHMEM_ELEMS_PER_THREAD
   comm->ll128LineElems = rcclLL128LineElemsFromArch(comm->archName);
   comm->ll128DataElems = rcclLL128DataElemsFromArch(comm->archName);

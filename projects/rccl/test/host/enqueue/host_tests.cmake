@@ -43,6 +43,7 @@ set(_enq_sources
   fakes/bootstrap_stubs.cc
   fakes/ce_fakes.cc
   fakes/channel_fakes.cc
+  fakes/coll_trace_func_stubs.cc          # ncclLaunchKernel trace bracket
   fakes/collconfig_fakes.cc
   fakes/collectives_fakes.cc
   fakes/comm_fakes.cc

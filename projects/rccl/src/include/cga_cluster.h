@@ -11,7 +11,7 @@
 
 // NCCL CGA cluster size mapped to HIP workgroup clusters (gfx1250 only). 0 means a plain launch.
 
-// Why a requested cluster size was reduced; logged on every launch.
+// Why a requested cluster size was reduced; logged on every launch that requests clusters on a capable device.
 enum rcclCgaFallback {
   rcclCgaFallbackNone = 0,
   rcclCgaFallbackNotRequested, // requested size <= 1

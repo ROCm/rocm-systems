@@ -48,6 +48,13 @@ ASSERT_HOOK_MATCHES_PROD(g_hipMemGetHandleForAddressRange, hipMemGetHandleForAdd
 ASSERT_HOOK_MATCHES_PROD(g_hipMemRelease,                 hipMemRelease);
 ASSERT_HOOK_MATCHES_PROD(g_hipPointerGetAttribute,        hipPointerGetAttribute);
 ASSERT_HOOK_MATCHES_PROD(g_hipDriverGetVersion,           hipDriverGetVersion);
+#ifdef HIP_CLUSTER_LAUNCH
+ASSERT_HOOK_MATCHES_PROD(g_hipOccupancyMaxPotentialClusterSize, hipOccupancyMaxPotentialClusterSize);
+ASSERT_HOOK_MATCHES_PROD(g_hipOccupancyMaxActiveClusters, hipOccupancyMaxActiveClusters);
+ASSERT_HOOK_MATCHES_PROD(g_hipDrvLaunchKernelEx,          hipDrvLaunchKernelEx);
+ASSERT_HOOK_MATCHES_PROD(g_hipFuncGetAttributes,          hipFuncGetAttributes);
+ASSERT_HOOK_MATCHES_PROD(g_hipGetFuncBySymbol,            hipGetFuncBySymbol);
+#endif
 ASSERT_HOOK_MATCHES_PROD(g_hipEventRecord,                hipEventRecord);
 ASSERT_HOOK_MATCHES_PROD(g_hipStreamWaitEvent,            hipStreamWaitEvent);
 ASSERT_HOOK_MATCHES_PROD(g_hipMemGetAllocationGranularity, hipMemGetAllocationGranularity);
@@ -545,6 +552,14 @@ static hipError_t DefaultHipDrvLaunchKernelEx(const HIP_LAUNCH_CONFIG*, hipFunct
 }
 std::function<hipError_t(const HIP_LAUNCH_CONFIG*, hipFunction_t, void**, void**)> g_hipDrvLaunchKernelEx =
     DefaultHipDrvLaunchKernelEx;
+static hipError_t DefaultHipFuncGetAttributes(hipFuncAttributes*, const void*) {
+    FailLoudUnfaked("hip_fakes", "hipFuncGetAttributes");
+}
+std::function<hipError_t(hipFuncAttributes*, const void*)> g_hipFuncGetAttributes = DefaultHipFuncGetAttributes;
+static hipError_t DefaultHipGetFuncBySymbol(hipFunction_t*, const void*) {
+    FailLoudUnfaked("hip_fakes", "hipGetFuncBySymbol");
+}
+std::function<hipError_t(hipFunction_t*, const void*)> g_hipGetFuncBySymbol = DefaultHipGetFuncBySymbol;
 #endif
 
 // --- the working host-memory VMM stand-in (opt-in) -----------------------
@@ -826,6 +841,13 @@ void ResetHipFakes()
     g_hipGetLastError               = DefaultHipGetLastError;
     g_hipExtLaunchKernel            = DefaultHipExtLaunchKernel;
     g_hipLaunchKernel               = DefaultHipLaunchKernel;
+#ifdef HIP_CLUSTER_LAUNCH
+    g_hipOccupancyMaxPotentialClusterSize = DefaultHipOccupancyMaxPotentialClusterSize;
+    g_hipOccupancyMaxActiveClusters = DefaultHipOccupancyMaxActiveClusters;
+    g_hipDrvLaunchKernelEx          = DefaultHipDrvLaunchKernelEx;
+    g_hipFuncGetAttributes          = DefaultHipFuncGetAttributes;
+    g_hipGetFuncBySymbol            = DefaultHipGetFuncBySymbol;
+#endif
     g_hipEventRecord                = DefaultHipEventRecord;
     g_hipStreamWaitEvent            = DefaultHipStreamWaitEvent;
     g_hipEventSynchronize           = DefaultHipEventSynchronize;
@@ -1251,10 +1273,9 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f, const 
 hipError_t hipDrvLaunchKernelEx(const HIP_LAUNCH_CONFIG* config, hipFunction_t f, void** params, void** extra) {
   return g_hipDrvLaunchKernelEx(config, f, params, extra);
 }
-// Diagnostic-only in the cluster path (LDS/VGPR in the CGA limits log): zeroed attributes, success.
-hipError_t hipFuncGetAttributes(hipFuncAttributes* attr, const void*) {
-  if (attr) *attr = {};
-  return hipSuccess;
+hipError_t hipFuncGetAttributes(hipFuncAttributes* attr, const void* func) { return g_hipFuncGetAttributes(attr, func); }
+hipError_t hipGetFuncBySymbol(hipFunction_t* functionPtr, const void* symbolPtr) {
+  return g_hipGetFuncBySymbol(functionPtr, symbolPtr);
 }
 #endif
 #ifndef RCCL_HIP_FAKES_OMIT_hipLaunchHostFunc

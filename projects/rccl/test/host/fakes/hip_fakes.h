@@ -261,6 +261,8 @@ extern std::function<hipError_t(int* /*numClusters*/, const void* /*f*/, const h
 extern std::function<hipError_t(const HIP_LAUNCH_CONFIG* /*config*/, hipFunction_t /*f*/, void** /*params*/,
                                 void** /*extra*/)>
     g_hipDrvLaunchKernelEx;
+extern std::function<hipError_t(hipFuncAttributes* /*attr*/, const void* /*func*/)> g_hipFuncGetAttributes;
+extern std::function<hipError_t(hipFunction_t* /*functionPtr*/, const void* /*symbolPtr*/)> g_hipGetFuncBySymbol;
 #endif
 
 // Event-record seam. The default delegates to g_hipAsyncOpsResult so the CE
