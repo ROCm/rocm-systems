@@ -13233,6 +13233,13 @@ TEST(ArithBridgeTest, CdnaFp8Narrowing) {
               if (saturate && (raw & 0x7fffffffU) == 0x7f800000U) {
                 return 0x80U;
               }
+              // MI300X SR truncates alignment bits before adding the seed, so inputs[9] after
+              // ABS and NEG (0xb7800001) with an all-ones seed rounds to one FP8 (0x81) or two
+              // BF8 (0x82) subnormal units (MI300X corpus, MI300A). The inherited model returns
+              // BF8 0x83 here; exactly -2^-16 (0xb7800000) gives 0x82 under both models.
+              if (sr && raw == 0xb7800001U && seed == UINT32_MAX) {
+                return bf8 ? 0x82U : 0x81U;
+              }
               if (bf8) {
                 return sr ? util::f32_to_bf8_e5m2_fnuz_sr_mode(value, seed, saturate)
                           : util::f32_to_bf8_e5m2_fnuz_rne_mode(value, saturate);
@@ -13316,6 +13323,61 @@ TEST(ArithBridgeTest, Cdna3FnuzNarrowingKeepsInfinityNanUnderFp16Ovfl) {
                     saturate ? row.saturated : row.unsaturated)
               << "lane=" << lane;
         }
+      }
+    }
+  }
+}
+
+// MI300A (gfx942) probe, FP_DENORM 0x7 vs 0xf: with MODE[7] clear, FNUZ PK narrowing flushes inputs
+// below 1 - 2^-(fraction bits + 2) of the smallest normal to 0x00 and SR flushes subnormal results
+// to 0x00. SR truncates alignment bits before adding the seed, so a tiny value with a large seed
+// still rounds up to the smallest subnormal when MODE[7] is set.
+TEST(ArithBridgeTest, Cdna3FnuzNarrowingFlushesTinyResultsWithoutMode7) {
+  struct Row {
+    uint32_t a, b, flushed, kept;
+  };
+  // [PK FP8, PK BF8, SR FP8, SR BF8][row]; SR's B is the seed.
+  constexpr Row rows[4][4] = {{{0x3bf7ffff, 0x37efffff, 0x0000, 0x0008},
+                               {0x3bf80000, 0xbbf7ffff, 0x0008, 0x8808},
+                               {0x3b800000, 0x3a800000, 0x0000, 0x0104},
+                               {0x37f00000, 0x3f800000, 0x4000, 0x4000}},
+                              {{0x37efffff, 0x3bf7ffff, 0x2400, 0x2404},
+                               {0x37f00000, 0xb7efffff, 0x0004, 0x8404},
+                               {0x37800000, 0x37000000, 0x0000, 0x0102},
+                               {0x3b800000, 0x40000000, 0x4420, 0x4420}},
+                              {{0x3bffffff, 0x00000000, 0x00, 0x07},
+                               {0x3bffffff, 0xffffffff, 0x08, 0x08},
+                               {0x384b85fd, 0xffffffff, 0x00, 0x01},
+                               {0xb68225b0, 0xfffffffd, 0x00, 0x81}},
+                              {{0x37ffffff, 0x00000000, 0x00, 0x03},
+                               {0x37ffffff, 0xffffffff, 0x04, 0x04},
+                               {0x2f07ace8, 0xffffffd0, 0x00, 0x01},
+                               {0xaf964e23, 0xfffffffa, 0x00, 0x81}}};
+  constexpr uint16_t ops[] = {cdna3::kVCvtPkFp8F32Vop3, cdna3::kVCvtPkBf8F32Vop3,
+                              cdna3::kVCvtSrFp8F32Vop3, cdna3::kVCvtSrBf8F32Vop3};
+  for (bool flush : {true, false}) {
+    for (int op = 0; op < 4; ++op) {
+      SCOPED_TRACE(::testing::Message() << flush << '/' << op);
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna3, 64,
+                            {.semantics = ArithmeticSemantics::BitExactStrict});
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      // FP_DENORM 0x7 keeps every denormal control except FP16/FP64 output (MODE[7]).
+      fixture.wave->set_mode_raw(flush ? 0x270 : 0x2f0);
+      fixture.wave->set_exec(~0ULL);
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        fixture.cu->write_vgpr(fixture.base(), lane, rows[op][lane % 4].a);
+        fixture.cu->write_vgpr(fixture.base() + 1, lane, rows[op][lane % 4].b);
+        fixture.cu->write_vgpr(fixture.base() + 2, lane, 0);
+      }
+      auto words = cdna3::build_vop3(ops[op], {.vdst = 2, .src0 = 256, .src1 = 257});
+      auto instruction = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        const Row &row = rows[op][lane % 4];
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), flush ? row.flushed : row.kept)
+            << "lane=" << lane;
       }
     }
   }
