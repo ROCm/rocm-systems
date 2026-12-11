@@ -848,6 +848,19 @@ ROCm application
 | `SET_EVENT` | `set_event_ioctl` | Marks slot non-zero with `memory_order_release`; notifies waiters |
 | `WAIT_EVENTS` | `wait_events_ioctl` | Waits up to 100ms then returns; simulates `wake_up_interruptible` |
 
+In functional daemon mode, an aligned 32- or 64-bit atomic may operate on
+a writable, uncached peer VRAM mapping backed by one shared allocation. This
+requires a live grant and a unique route whose every hop is Infinity Fabric. The
+strict VM atomic updates the same storage as the owner synchronously. It
+does not model fabric latency or count as a fabric transfer. Ordinary peer
+reads and writes still use the fabric. Cacheable peers, clocked execution
+and VFIO peer BAR atomics are outside this support.
+
+SDMA polls use atomic ingress for these peer counters and read ingress for
+local counters, including read-only waits. A peer decrement updates only the
+counter. The HSA mailbox and event ID following a local signal do not belong
+to the imported counter and SDMA skips those reads.
+
 ### Signal event page
 
 libhsakmt expects a shared backing page at the KFD mmap offset

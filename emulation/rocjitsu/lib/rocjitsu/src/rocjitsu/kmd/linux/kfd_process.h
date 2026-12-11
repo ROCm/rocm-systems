@@ -22,6 +22,7 @@
 #include "rocjitsu/vm/amdgpu/raw_backing_write_gate.h"
 #include "rocjitsu/vm/amdgpu/vm_mutation_epoch.h"
 #include "simdojo/components/retained_memory_range.h"
+#include "uapi/linux/kfd_ioctl.h"
 #include "util/distributed_shared_mutex.h"
 #include "util/intrusive_shared_ptr.h"
 #include "util/unique_handle.h"
@@ -341,6 +342,7 @@ public:
     size_t first_extent_bytes = 0;
     bool peer_candidate = false;
     bool first_peer_candidate = false;
+    bool peer_atomic_backing = false;
     // Only the first range may supply an owned local-write effect. This is
     // independent of the aggregate raw-backing write policy.
     bool first_controlled_local_write_candidate = false;
@@ -497,6 +499,15 @@ private:
             static_cast<size_t>(std::min<uint64_t>(size, range_end - address));
         decision.first_peer_candidate =
             range.domain == GpuGrantDomain::Vram && range.owner_gpu_id != gpu_id;
+        // The IPC mapping starts at byte zero of the backing. Both the GPU
+        // operand and its backing offset must be naturally aligned.
+        decision.peer_atomic_backing =
+            decision.first_peer_candidate && range.writable && (size == 4 || size == 8) &&
+            ((address | range.gpu_va) & (size - 1)) == 0 && decision.first_extent_bytes == size &&
+            range.backing_owner && range.backing_owner->gpu_id() == range.owner_gpu_id &&
+            last_byte - range.gpu_va < range.backing_owner->size() &&
+            !range.cacheable_peer_for_testing &&
+            !range.backing_owner->controlled_peer_for_testing();
         decision.first_controlled_local_write_candidate =
             range.domain == GpuGrantDomain::Vram && range.owner_gpu_id == gpu_id &&
             range.backing_owner &&
@@ -1057,8 +1068,8 @@ private:
       next->ranges.push_back({allocation.gpu_va, allocation.size, allocation.admission_generations,
                               allocation.driver_gpu_mapping, allocation.driver_admission_generation,
                               allocation.backing_owner, domain, allocation.gpu_id,
-                              allocation.local_backing_owner,
-                              allocation.cacheable_peer_for_testing});
+                              allocation.local_backing_owner, allocation.cacheable_peer_for_testing,
+                              (allocation.flags & KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE) != 0});
     }
     next->ranges.insert(next->ranges.end(), retired_ranges.begin(), retired_ranges.end());
     std::sort(next->ranges.begin(), next->ranges.end(),
@@ -1768,6 +1779,7 @@ public:
     uint32_t owner_gpu_id = 0;
     std::shared_ptr<const GpuBacking> local_backing_owner;
     bool cacheable_peer_for_testing = false;
+    bool writable = false;
     // A freed USERPTR tombstone lasts only while its original host VMA exists.
     bool host_vma_backed = false;
   };
