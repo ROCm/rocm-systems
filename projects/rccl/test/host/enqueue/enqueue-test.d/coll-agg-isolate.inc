@@ -240,7 +240,7 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_BroadcastConfigWithCTAPolicyUnset_TakesT
   tagged.userProfilerTag = 0x1234;
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
-    for (const ncclCollConfig_t* user : {static_cast<const ncclCollConfig_t*>(nullptr), &untouched, &tagged}) {
+    for (const ncclCollConfig_t* user : {static_cast<ncclCollConfig_t*>(nullptr), &untouched, &tagged}) {
       ncclCollConfig_t cfg = ParsedCollConfig(user);
       AggResult r = AppendColl(ncclFuncBroadcast, commPolicy, &cfg);
       EXPECT_EQ(1, r.nTasksBcast);
