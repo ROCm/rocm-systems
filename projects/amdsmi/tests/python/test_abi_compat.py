@@ -971,6 +971,35 @@ class GeneratorBitfieldPaddingTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "partly filled"):
             self._unify(["('a', ctypes.c_uint16, 8)", "('PADDING_0', ctypes.c_uint32, 32)"])
 
+    def test_a_plain_field_closes_the_open_unit(self):
+        # x is a plain field, so it closes a's unit and PADDING_0 keeps its own type.
+        fields = [
+            "('a', ctypes.c_uint16, 16)",
+            "('x', ctypes.c_uint32)",
+            "('PADDING_0', ctypes.c_uint8, 8)",
+            "('y', ctypes.c_uint8)",
+        ]
+        self.assertEqual(self._unify(fields), fields)
+
+    def test_a_bit_field_after_a_plain_field_starts_its_own_unit(self):
+        # b does not join a's half-full unit across x, so PADDING_0 fills b's unit and one more.
+        fields = [
+            "('a', ctypes.c_uint16, 8)",
+            "('x', ctypes.c_uint32)",
+            "('b', ctypes.c_uint16, 8)",
+            "('PADDING_0', ctypes.c_uint32, 24)",
+        ]
+        self.assertEqual(
+            self._unify(fields),
+            [
+                "('a', ctypes.c_uint16, 8)",
+                "('x', ctypes.c_uint32)",
+                "('b', ctypes.c_uint16, 8)",
+                "('PADDING_0', ctypes.c_uint16, 8)",
+                "('PADDING_0_1', ctypes.c_uint16, 16)",
+            ],
+        )
+
     def _assert_finished(self, wrapper_source):
         namespace = {}
         exec(wrapper_source, namespace)
