@@ -8,18 +8,14 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Changed
 
-- `rocsys <subcommand> --traces` now takes every ROCm domain the installed ROCprofiler-SDK
-  supports, spelled as `ROCPROFSYS_ROCM_DOMAINS` spells it, such as `hip_runtime_api` or
-  `kernel_dispatch`. `hip`, `hsa`, `rccl`, and `openmp` are short names for `hip_api`,
-  `hsa_api`, `rccl_api`, and `ompt`, so `rccl` and `openmp` now add a ROCm domain instead
-  of setting `ROCPROFSYS_USE_RCCLP` and `ROCPROFSYS_USE_OMPT`. The names `hip-api`,
-  `hsa-api`, `kernel-dispatch`, `memory-copy`, `memory-allocation`, and `rocshmem` are
-  removed; use `hip_api`, `hsa_api`, `kernel_dispatch`, `memory_copy`,
-  `memory_allocation`, and `rocshmem_api`. `rocsys traces --help` lists the defaults and
-  the short names; run `rocsys avail -S -d -r ROCM_DOMAINS` for every domain name.
+- `rocsys <subcommand> --traces` is renamed `--trace`; `--traces` still works, with a
+  deprecation warning. `--trace` now takes every ROCm domain the installed ROCprofiler-SDK
+  supports.
 - Listing `ompt` in `ROCPROFSYS_ROCM_DOMAINS` now turns on `ROCPROFSYS_USE_OMPT`, which the
   OpenMP tool needs to start. Before, the OpenMP tool started only when
   `ROCPROFSYS_USE_OMPT` was also set.
+- `rocsys profile` now reads the profile options itself instead of forwarding them to
+  `rocprof-sys-run`. An unknown option is an error.
 
 ### Resolved issues
 

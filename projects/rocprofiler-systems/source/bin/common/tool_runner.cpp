@@ -9,6 +9,7 @@
 #include "common/env_vars.hpp"
 #include "common/environment.hpp"
 #include "common/path.hpp"
+#include "common/string_utility.hpp"
 #include "core/argparse.hpp"
 #include "core/mproc.hpp"
 #include "core/timemory.hpp"
@@ -29,6 +30,7 @@
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <stdlib.h>  // POSIX ::unsetenv
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
@@ -98,6 +100,28 @@ getenv_string(std::string_view key, std::string_view default_value)
 {
     const auto* val = std::getenv(std::string{ key }.c_str());
     return (val != nullptr) ? std::string{ val } : std::string{ default_value };
+}
+
+/// The value of @p name, removed from @p env and from the process environment, so a
+/// copy of the tool started under a launcher does not read it again.
+std::optional<std::string>
+take_variable(rocprofsys::argparse::env_snapshot& env, std::string_view name)
+{
+    const auto  key   = std::string{ name };
+    const auto* value = std::getenv(key.c_str());
+    if(value == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto       text   = std::string{ value };
+    const auto prefix = key + "=";
+    const auto named  = [&prefix](const std::string& entry) {
+        return entry.starts_with(prefix);
+    };
+    std::erase_if(env.current, named);
+    std::erase_if(env.initial, named);
+    ::unsetenv(key.c_str());
+    return text;
 }
 
 // All string_view fields point at static-storage data (string literals from the
@@ -249,6 +273,7 @@ private:
     void               print_usage() const;
     void               update_verbose_from_env();
     void               get_initial_environment();
+    void               apply_rocsys_options();
     void               prepare_command(const char* exe);
     void               prepare_environment();
     void               parse_command_fast_path();
@@ -264,6 +289,9 @@ private:
     tool_config                                 config;
     parser_data_t                               data{};
     rocprofsys::common_utils::domain_flag_state domain_state{};
+    /// --fork and --launcher as rocsys passes them (ROCPROFSYS_TOOL_*).
+    std::optional<std::string> m_rocsys_fork;
+    std::optional<std::string> m_rocsys_launcher;
 };
 
 std::string
@@ -341,6 +369,14 @@ tool_runner::get_initial_environment()
         data.env.set(env_vars::SCRIPT_PATH, libexec_path);
     }
 
+    m_rocsys_fork     = take_variable(data.env, env_vars::k_tool_fork);
+    m_rocsys_launcher = take_variable(data.env, env_vars::k_tool_launcher);
+    if(const auto* monochrome = std::getenv(env_vars::MONOCHROME))
+    {
+        data.out.monochrome = rocprofsys::utility::string::to_bool(monochrome);
+        monochrome_flag().store(data.out.monochrome, std::memory_order_relaxed);
+    }
+
     update_verbose_from_env();
     if(auto const llvm_dir = rocprofsys::common::discover_llvm_libdir_for_ompt();
        !llvm_dir.empty())
@@ -361,6 +397,21 @@ tool_runner::get_initial_environment()
         // Bool value flows through update_env's to_env_string(bool) overload,
         // becoming "true"/"false" in the env string.
         data.env.set(env_vars::USE_SAMPLING, (mode != "causal"));
+    }
+}
+
+/// rocsys's --fork and --launcher, where the tool's own options did not set them.
+void
+tool_runner::apply_rocsys_options()
+{
+    if(config.enable_fork && m_rocsys_fork)
+    {
+        data.out.fork_exec =
+            data.out.fork_exec || rocprofsys::utility::string::to_bool(*m_rocsys_fork);
+    }
+    if(config.enable_launcher && data.out.launcher.empty() && m_rocsys_launcher)
+    {
+        data.out.launcher = *m_rocsys_launcher;
     }
 }
 
@@ -619,6 +670,7 @@ try
     {
         return *exit_code;
     }
+    apply_rocsys_options();
 
     if(config.enable_launcher)
     {
