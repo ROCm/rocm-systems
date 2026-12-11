@@ -1108,14 +1108,13 @@ typedef enum hsa_amd_agent_info_s {
    * bit when the runtime does not copy with SDMA on this agent
    * (HSA_ENABLE_SDMA=0, or an agent with the full profile). A set bit means the
    * operation is supported, not that an SDMA queue is available at the time of
-   * the call. ::HSA_AMD_MEMORY_COPY_OP_LINEAR is always supported and
-   * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST is supported on every GPU agent
-   * that copies with SDMA, so neither is reported. On gfx125+, SWAP and INDIRECT
-   * are reported only when the CPU link has 64-bit platform atomics, because the
-   * copy fan-out refuses those operations without them; without them the copy
-   * fan-out also refuses multi-entry LINEAR and LINEAR_BROADCAST, so the
-   * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST support above does not hold for
-   * every size or destination count. CPU agents report 0.
+   * the call. ::HSA_AMD_MEMORY_COPY_OP_LINEAR is always supported, so it is not
+   * reported. On gfx125+, SWAP and INDIRECT are reported only when the CPU link
+   * has 64-bit platform atomics, because the copy fan-out refuses those
+   * operations without them; without them the copy fan-out also refuses
+   * multi-entry LINEAR and LINEAR_BROADCAST above its size and destination
+   * limits, so a set BROADCAST bit does not hold for every size or destination
+   * count there. CPU agents report 0.
    * The type of this attribute is uint8_t[8].
    */
   HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES = 0xA12B
@@ -1145,6 +1144,11 @@ typedef enum hsa_amd_agent_memory_copy_properties_s {
    * supported.
    */
   HSA_AMD_MEMORY_COPY_PROPERTY_INDIRECT = 2,
+  /**
+   * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST is supported, with at most
+   * ::HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS destinations.
+   */
+  HSA_AMD_MEMORY_COPY_PROPERTY_BROADCAST = 3,
 } hsa_amd_agent_memory_copy_properties_t;
 
 /**

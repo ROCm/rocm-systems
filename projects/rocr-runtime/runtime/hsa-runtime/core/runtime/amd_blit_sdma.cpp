@@ -1406,7 +1406,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
   if (is_indirect && !indirect_copy_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-  if (is_swap && !swap_supported_ && !is_gfx125plus_)
+  if (is_swap && !swap_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const size_t max_copy_size = is_swap

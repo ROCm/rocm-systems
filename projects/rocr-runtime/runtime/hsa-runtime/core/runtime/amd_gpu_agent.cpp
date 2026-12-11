@@ -1736,8 +1736,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     }
   }
 
-  if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP &&
-      !coordinator->SwapSupported() && !coordinator->IsGfx125Plus())
+  if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP && !coordinator->SwapSupported())
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   // Swap ops alignment validation
@@ -2544,6 +2543,10 @@ void GpuAgent::GetInfoMemoryCopyProperties(uint8_t value[8]) const {
 
   // DmaCopyRect rejects ISAs older than gfx9.
   if (major >= 9) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_RECT);
+
+  // A broadcast is served by the SDMA multicast/broadcast packet or by per-destination
+  // fan-out, so every agent that copies with SDMA accepts it.
+  if (MaxBroadcastDestinations() > 0) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_BROADCAST);
 
   // gfx125+ fan-out refuses copies without 64-bit platform atomics (DmaCopyFanOutOp).
   // Read the CPU link the SDMA blit reads so the query agrees.
