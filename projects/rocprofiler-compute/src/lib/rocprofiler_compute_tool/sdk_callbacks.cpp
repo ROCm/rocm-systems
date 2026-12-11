@@ -334,6 +334,15 @@ void SdkCallbacksImpl::marker_callback(rocprofiler_callback_tracing_record_t rec
                                                    std::move(open_range.message)});
 }
 
+void SdkCallbacksImpl::pc_sampling_callback(rocprofiler_record_header_t** headers,
+                                            size_t                        num_headers,
+                                            void*                         callback_data)
+{
+    assert(callback_data);
+    auto* tool = static_cast<std::unique_ptr<tool_data_t>*>(callback_data)->get();
+    tool->pc_sampling->on_buffer_records(headers, num_headers);
+}
+
 void SdkCallbacksImpl::tool_tracing_callback(rocprofiler_callback_tracing_record_t record,
                                              void*                                 callback_data)
 {
