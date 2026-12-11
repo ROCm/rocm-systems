@@ -835,9 +835,9 @@ void VMfmaI3232x32x4i8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
   const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 32, 64>(
-      wf, rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a, cu.arithmetic_flags(), controls, dst,
-      src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      wf, rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a,
+      cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
+      src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
       amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
@@ -859,9 +859,9 @@ void VMfmaI3216x16x4i8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
   const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 16, 64>(
-      wf, rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a, cu.arithmetic_flags(), controls, dst,
-      src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      wf, rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a,
+      cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
+      src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
       amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
@@ -883,9 +883,9 @@ void VMfmaI324x4x4i8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
   const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 4, 64>(
-      wf, rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a, cu.arithmetic_flags(), controls, dst,
-      src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      wf, rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a,
+      cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
+      src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
       amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
@@ -907,9 +907,9 @@ void VMfmaI3232x32x8i8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
   const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 16, 64>(
-      wf, rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, cu.arithmetic_flags(), controls, dst,
-      src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      wf, rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a,
+      cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
+      src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
       amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 
@@ -931,9 +931,9 @@ void VMfmaI3216x16x16i8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3) | (uint64_t(inst_.blgp) << 7);
   const auto broadcast = mfma_broadcast();
   amdgpu::arith::exec_dense_fp_matrix<1, 4, 64>(
-      wf, rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, cu.arithmetic_flags(), controls, dst,
-      src0_base, src1_base, s2,
-      !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
+      wf, rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a,
+      cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
+      src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
       amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));
 }
 

@@ -36,6 +36,7 @@ rj_configure_target(rocjitsu_translate_cli TOOL)
 add_executable(rj_dbt_translate rj_dbt_translate_main.cpp)
 target_link_libraries(rj_dbt_translate PRIVATE rocjitsu_translate_cli)
 rj_configure_target(rj_dbt_translate TOOL)
+install(TARGETS rj_dbt_translate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 add_executable(rj_code_mutate rj_code_mutate.cpp)
 target_link_libraries(
@@ -254,7 +255,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         INSTALL_COMMAND
             python3
             tools/test_shared_cli_tools.py
-            bin/rj_dbt_translate
+            \${RJ_INSTALLED_BINDIR}/rj_dbt_translate
             \${RJ_INSTALLED_BINDIR}/rj_pretranslate
             bin/rj-ip-discovery
             bin/rj_decode_fuzz

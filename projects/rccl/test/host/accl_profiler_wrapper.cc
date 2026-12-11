@@ -49,6 +49,11 @@ extern "C" {
     struct acclCommContext* ctx = (struct acclCommContext*)ctxv;
     return ctx->outputFile ? fileno(ctx->outputFile) : -1;
   }
+  // Gives a live context the serial a new context would get: from the plugin's point of
+  // view it was freed and another created at the same address.
+  void test_acclRenewSerial(void* ctxv) {
+    ((struct acclCommContext*)ctxv)->serial = __atomic_add_fetch(&gCtxSerial, 1, __ATOMIC_RELAXED);
+  }
   // Current tenancy of a proxy-op slot; a step pins this at start.
   unsigned long test_acclProxyOpGeneration(void* ctxv, int slot) {
     struct acclCommContext* ctx = (struct acclCommContext*)ctxv;
