@@ -277,6 +277,21 @@ Device::~Device() {
   // Final drain of deferred destroys on the main thread before hsa_shut_down.
   DrainDeferredQueueDestroys();
 
+  // Every queue has given its pooled signals back by now: the application's queues before the
+  // device is destroyed, the internal coopQueue_ and xferQueue_ just above. Each signal holds 0, so
+  // ~ProfilingSignal does not wait. Release the pool's reference; a pending signal still held
+  // elsewhere is destroyed by its last holder.
+  for (QueueSignalPool& pool : queue_signal_pools_) {
+    for (ProfilingSignal* signal : pool.free_) {
+      signal->release();
+    }
+    for (ProfilingSignal* signal : pool.pending_) {
+      signal->release();
+    }
+    pool.free_.clear();
+    pool.pending_.clear();
+  }
+
   for (auto& it : queuePool_) {
     for (auto qIter = it.begin(); qIter != it.end();) {
       hsa_queue_t* queue = qIter->first;
@@ -4508,7 +4523,7 @@ bool Device::CreateHwEvents(int count, bool batched, std::vector<void*>& hw_even
 // ================================================================================================
 bool Device::CreateSignals(uint32_t count, hsa_signal_value_t initial_value, uint64_t attributes,
                            bool batched, bool device_memory, hsa_signal_t* signals,
-                           bool& in_device_memory) const {
+                           bool& in_device_memory, bool host_fallback) const {
   in_device_memory = false;
   // Device memory is only reachable through a batch
   if (batched || device_memory) {
@@ -4530,6 +4545,18 @@ bool Device::CreateSignals(uint32_t count, hsa_signal_value_t initial_value, uin
                                                        batch_attributes, pool, &batch, signals)) {
       Hsa::signal_batch_destroy(batch);
       in_device_memory = device_memory;
+      return true;
+    }
+    if (device_memory && !host_fallback) {
+      return false;
+    }
+    // A device batch that cannot be allocated is tried once in host memory, which is one
+    // allocation, before falling back to creating the signals one by one. Example: a batch of
+    // 1024 signals would otherwise be 1024 hsa_signal_create calls.
+    if (device_memory &&
+        HSA_STATUS_SUCCESS == Hsa::signal_batch_create(count, initial_values.data(), 0, nullptr,
+                                                       attributes, host_pool, &batch, signals)) {
+      Hsa::signal_batch_destroy(batch);
       return true;
     }
   }
@@ -4580,6 +4607,238 @@ void Device::ReturnHwEvents(std::vector<void*>& hw_events) const {
   std::scoped_lock lock(graph_hw_events_lock_);
   graph_hw_events_.insert(graph_hw_events_.end(), hw_events.begin(), hw_events.end());
   hw_events.clear();
+}
+
+// ================================================================================================
+uint64_t Device::QueueSignalAttributes(bool interrupt) const {
+  // An interrupt signal is system scope when ROC_SYSTEM_SCOPE_SIGNAL is set; every other queue
+  // signal is GPU-only
+  return (interrupt && settings().system_scope_signal_) ? 0 : HSA_AMD_SIGNAL_AMD_GPU_ONLY;
+}
+
+// ================================================================================================
+void Device::RecycleQueueSignals(QueueSignalPool& pool,
+                                 std::unique_lock<std::mutex>& lock) const {
+  // Pending signals whose other holders let go (only the pool's reference left) become usable.
+  // Example: a queue was destroyed while a hipEvent recorded on it still held its last signal;
+  // once the event is destroyed, referenceCount() is 1 and the signal can go out again.
+  // ReturnQueueSignals already readied the signals nobody held, so pending_ holds only shared ones,
+  // which events may keep for long. A call scans at most kRecycleScan of them, oldest first, so a
+  // refill on the launch path does a bounded amount of work, as RetiringSignalTracker's
+  // RecycleParked does.
+  constexpr size_t kRecycleScan = 64;
+  std::vector<ProfilingSignal*> ready;
+  const size_t num_scans = std::min(pool.pending_.size(), kRecycleScan);
+  for (size_t scan = 0; scan < num_scans; ++scan) {
+    ProfilingSignal* signal = pool.pending_.front();
+    pool.pending_.pop_front();
+    if (signal->referenceCount() == 1) {
+      ready.push_back(signal);
+    } else {
+      pool.pending_.push_back(signal);
+    }
+  }
+  if (ready.empty()) {
+    return;
+  }
+  // Readied outside the lock: the reset stores to device memory and flushes them
+  lock.unlock();
+  ResetQueueSignals(ready);
+  lock.lock();
+  pool.free_.insert(pool.free_.end(), ready.begin(), ready.end());
+}
+
+// ================================================================================================
+bool Device::AcquireQueueSignals(bool interrupt, bool device_memory, uint32_t count,
+                                 std::vector<ProfilingSignal*>& signals) const {
+  // Signals per new batch, by kind. A device batch is one allocation that ROCr maps to every GPU
+  // agent and rounds up to 2 MB (measured on MI300X: 2.0 MB of VRAM for a batch of 64 and for one
+  // of 1024 128-byte signals). A larger batch therefore costs no more device memory, but each
+  // signal in it costs host memory from the start (about 270 B for its ROCr and ProfilingSignal
+  // objects).
+  // - Plain, device memory: 1024, a heuristic between the two. With active wait (HIP's default) a
+  //   queue takes 84 (ROC_SIGNAL_POOL_SIZE 64 for its ring, 16 for its kernarg buffer, 4 for its
+  //   staging buffer), so one batch serves about 12 queues, for about 270 KB of host memory.
+  constexpr uint32_t kDeviceBatch = 1024;
+  // - Plain, host memory: the signals PlaceForUse puts in a slot for SDMA and timing-only uses,
+  //   and device-memory requests after a device batch failed. Needs no device allocation or
+  //   mapping; 256 per batch keeps the number of allocations low.
+  constexpr uint32_t kHostBatch = 256;
+  // - Interrupt: each signal also holds a KFD event, of which a process has at most 4096
+  //   (KFD_SIGNAL_EVENT_LIMIT) across all devices, and the pool keeps what it took until the
+  //   device is destroyed. With active wait every interrupt signal is in host memory: a queue
+  //   takes 5, and 4 more at a time while callbacks pile up, so 16 covers a device's transfer
+  //   queue and default stream, and 64 CPX agents hold 1024 events.
+  constexpr uint32_t kInterruptBatch = 16;
+  // - Interrupt, device memory: only without active wait, where every signal of a queue's ring has
+  //   an interrupt, so the ring alone already holds 64 events. Ring growth and held-signal
+  //   replacement take 16 at a time; 64 per 2 MB batch keeps those batches 4 times rarer than 16
+  //   would, for at most 48 events not yet in use per device.
+  constexpr uint32_t kInterruptDeviceBatch = 64;
+  // Pool index: interrupt or not (2 or 0), plus 1 for host memory. The signals of one index share
+  // attributes (QueueSignalAttributes) and placement, as the signals of one ROCr batch do.
+  const int8_t device_index = interrupt ? 2 : 0;
+  const int8_t host_index = device_index + 1;
+  int8_t pool_index = device_memory ? device_index : host_index;
+  std::unique_lock lock(queue_signal_pool_lock_);
+  // Steps, in order:
+  // 1. Signals given back to this pool and no longer held elsewhere become usable
+  RecycleQueueSignals(queue_signal_pools_[pool_index], lock);
+  ClPrint(amd::LOG_INFO, amd::LOG_SIG, "Queue signal pool %d: take %u, free %zu, pending %zu",
+          pool_index, count, queue_signal_pools_[pool_index].free_.size(),
+          queue_signal_pools_[pool_index].pending_.size());
+  // 2. If the last device-memory grow failed, device-memory requests take host signals (step 3
+  //    set how many) before trying device memory again. Example: a device batch of 1024 could not
+  //    be allocated and the host pool had 300 free signals; the next requests use those 300, and
+  //    the request after them tries device memory again instead of staying on host memory.
+  QueueSignalPool& device_pool = queue_signal_pools_[device_index];
+  if (device_memory && device_pool.fallback_left_ > 0 && device_pool.free_.size() < count) {
+    RecycleQueueSignals(queue_signal_pools_[host_index], lock);
+    if (queue_signal_pools_[host_index].free_.size() >= count) {
+      pool_index = host_index;
+    } else {
+      device_pool.fallback_left_ = 0;
+    }
+  }
+  // 3. Grow by whole batches until count are free. Creation allocates and maps device memory, so
+  //    it runs unlocked, and another thread may take the new signals before this one relocks (as
+  //    AcquireHwEvents). A device-memory pool grows in device memory only. If that batch cannot be
+  //    allocated, the request moves to the host pool: its free signals if it has enough, else a
+  //    new host batch. The host pool's free signals then are step 2's allowance, so while device
+  //    memory stays short, retries reuse host signals instead of adding a batch each time.
+  bool device_batch_failed = false;
+  while (queue_signal_pools_[pool_index].free_.size() < count) {
+    const bool in_device_pool = (pool_index == device_index);
+    const uint32_t batch_size = std::max(
+        count, interrupt ? (in_device_pool ? kInterruptDeviceBatch : kInterruptBatch)
+                         : (in_device_pool ? kDeviceBatch : kHostBatch));
+    lock.unlock();
+    ClPrint(amd::LOG_INFO, amd::LOG_SIG, "Queue signal pool %d: new batch of %u signals",
+            pool_index, batch_size);
+    std::vector<hsa_signal_t> handles(batch_size);
+    bool in_device_memory = false;
+    if (!CreateSignals(batch_size, 0, QueueSignalAttributes(interrupt), /*batched=*/true,
+                       in_device_pool, handles.data(), in_device_memory,
+                       /*host_fallback=*/!in_device_pool)) {
+      if (!in_device_pool) {
+        return false;
+      }
+      ClPrint(amd::LOG_WARNING, amd::LOG_SIG,
+              "Queue signal pool %d (%s): device-memory batch of %u failed, using host memory",
+              device_index, interrupt ? "interrupt" : "plain", batch_size);
+      device_batch_failed = true;
+      lock.lock();
+      RecycleQueueSignals(queue_signal_pools_[host_index], lock);
+      pool_index = host_index;
+      continue;
+    }
+    std::vector<ProfilingSignal*> batch;
+    batch.reserve(batch_size);
+    for (hsa_signal_t handle : handles) {
+      ProfilingSignal* signal = new ProfilingSignal(SignalHints());
+      signal->signal_ = handle;
+      signal->flags_.interrupt_ = interrupt;
+      signal->in_device_memory_ = in_device_memory;
+      signal->event_id_ = amd_signal_from_handle(handle.handle)->event_id;
+      signal->queue_pool_ = pool_index;
+      batch.push_back(signal);
+    }
+    lock.lock();
+    if (in_device_pool) {
+      device_pool.fallback_left_ = 0;
+    }
+    queue_signal_pools_[pool_index].free_.insert(queue_signal_pools_[pool_index].free_.end(),
+                                                  batch.begin(), batch.end());
+  }
+  if (device_batch_failed) {
+    device_pool.fallback_left_ =
+        static_cast<uint32_t>(queue_signal_pools_[host_index].free_.size());
+  }
+  // 4. Hand out the tail. Right after a grow the tail is consecutive slots of one batch.
+  //    The pool keeps no reference while a queue owns the signal; the queue's reference comes
+  //    back with ReturnQueueSignals.
+  QueueSignalPool& pool = queue_signal_pools_[pool_index];
+  signals.insert(signals.end(), pool.free_.end() - count, pool.free_.end());
+  pool.free_.resize(pool.free_.size() - count);
+  if (device_memory && pool_index == host_index) {
+    // A device-memory request served from the host pool (step 2 or 3)
+    device_pool.fallback_left_ -= std::min(device_pool.fallback_left_, count);
+  }
+  return true;
+}
+
+// ================================================================================================
+void Device::ReturnQueueSignals(const std::vector<ProfilingSignal*>& signals) const {
+  // No Timestamp lists these signals: trackers harvest the timing in GiveUpSignal, and
+  // ManagedBuffer chunk signals never have any. A holder such as a hipEvent can still wait on or
+  // query a signal's value; the pool does not hand it out until that holder lets go.
+  // Steps, in order:
+  // 1. Signals nobody else holds are reset now, on the thread that destroys the queue, so a later
+  //    refill on the launch path finds them ready. Example: a destroyed stream whose ring had grown
+  //    to 1000 signals returns them here instead of leaving 1000 resets to the next refill.
+  std::vector<ProfilingSignal*> ready;
+  std::vector<ProfilingSignal*> held;
+  for (ProfilingSignal* signal : signals) {
+    assert(signal->queue_pool_ >= 0 && "Only pooled signals go back to the pool");
+    (signal->referenceCount() == 1 ? ready : held).push_back(signal);
+  }
+  if (!ready.empty()) {
+    ResetQueueSignals(ready);
+  }
+  // 2. Ready signals become free, held ones pending (RecycleQueueSignals checks them again)
+  std::scoped_lock lock(queue_signal_pool_lock_);
+  for (ProfilingSignal* signal : ready) {
+    queue_signal_pools_[signal->queue_pool_].free_.push_back(signal);
+  }
+  for (ProfilingSignal* signal : held) {
+    queue_signal_pools_[signal->queue_pool_].pending_.push_back(signal);
+  }
+}
+
+// ================================================================================================
+void Device::ResetQueueSignals(const std::vector<ProfilingSignal*>& signals) const {
+  // The callers saw referenceCount() == 1, a relaxed load. The fence orders the resets after the
+  // other holders' last accesses, which they ended with an acq_rel release().
+  std::atomic_thread_fence(std::memory_order_acquire);
+  hsa_signal_t last_stored{0};
+  for (ProfilingSignal* signal : signals) {
+    // The previous owner harvested the timing when it gave the signal back
+    assert(signal->ts_ == nullptr && "A pooled signal must not be listed by a Timestamp");
+    // Back to the state of a newly created signal; the new owner's tracker starts from there
+    signal->use_seq_ = 0;
+    signal->use_aql_slot_ = kInvalidAqlSlot;
+    signal->use_queue_gen_ = 0;
+    signal->use_fence_ = false;
+    signal->use_retired_ = true;
+    signal->armed_ = false;
+    signal->binary_use_ = false;
+    signal->timed_use_ = true;
+    signal->engine_ = HwQueueEngine::Compute;
+    signal->flags_.timing_processed_ = true;
+    signal->ResetCachedTiming();
+    // Clear the timestamps as well, as ROCr does for a new signal: a use that captures none leaves
+    // them untouched, and the timing code treats zero as "not captured". Stale nonzero ones from
+    // the previous owner would read as this use's times. Example: a stream's first event marker
+    // that captures no timestamps reported a time 4 ms earlier, from the signal's last use in
+    // another stream.
+    auto* amd_signal = reinterpret_cast<amd_signal_t*>(signal->signal_.handle);
+    if (signal->in_device_memory_) {
+      // As ResetHwEvents: a plain store could leave the line in the CPU cache of a host that maps
+      // device memory write-back
+      amd::nontemporalStore64(reinterpret_cast<volatile int64_t*>(&amd_signal->start_ts), 0);
+      amd::nontemporalStore64(reinterpret_cast<volatile int64_t*>(&amd_signal->end_ts), 0);
+      amd::nontemporalStore64(&amd_signal->value, 0);
+      last_stored = signal->signal_;
+    } else {
+      amd_signal->start_ts = 0;
+      amd_signal->end_ts = 0;
+      Hsa::signal_silent_store_relaxed(signal->signal_, 0);
+    }
+  }
+  if (last_stored.handle != 0) {
+    amd::nontemporalStoreFence();
+    FlushSignalStores(last_stored, 0);
+  }
 }
 
 // ================================================================================================
