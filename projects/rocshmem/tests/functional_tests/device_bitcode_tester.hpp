@@ -43,7 +43,8 @@ class DeviceBitcodeTester : public Tester {
   void verifyResults(uint64_t size) override;
 
  private:
-  std::string resolve_hsaco_path();
+  std::string gpu_arch();
+  std::string resolve_hsaco_path(const std::string& arch);
   void launch(const char* kernel, void** args);
 
   template <typename T>

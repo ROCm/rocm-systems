@@ -357,6 +357,15 @@ and looking for the ``Name:`` field under each agent, for example
   feature metadata. The chosen variant is reported at configure time, for example:
   ``Multiple feature variants requested for gfx90a (...); device bitcode will embed gfx90a:xnack+``.
 
+.. note::
+
+  Each source file in ``librocshmem_device_<arch>.bc`` is optimized at ``-O3``, but the merged
+  file is not optimized again as a whole module. Calls between rocSHMEM source files are
+  inlined when the consumer links the bitcode with optimization enabled (for example
+  ``hipcc -fgpu-rdc -O3`` or an LTO link). A consumer that compiles the bitcode with no
+  optimization (such as ``clang -c -x ir`` without ``-O``) gets correct code, but without
+  that cross-file inlining. Build such consumers with ``-O3``.
+
 .. _build-options-reference:
 
 Build options reference
@@ -516,8 +525,9 @@ Code generation and tuning options
         and examples, and for the device-bitcode test HSACO. Unlike
         ``ROCSHMEM_NATIVE_LINK_JOBS``, this speeds up single-architecture
         builds. ``AUTO`` uses a quarter of the host's logical cores, capped
-        at 16, with Clang 19 or newer, and ``1`` otherwise. ``1`` disables
-        it. Higher values use more total CPU time and memory. Not applied to
+        at 16. Partitioning needs Clang 19 or newer; with an older compiler
+        the value is forced to ``1`` (with a warning for an explicit ``N``).
+        ``1`` disables it. Higher values use more total CPU time and memory. Not applied to
         projects that link against an installed rocSHMEM.
 
 Tests, tools, and examples
