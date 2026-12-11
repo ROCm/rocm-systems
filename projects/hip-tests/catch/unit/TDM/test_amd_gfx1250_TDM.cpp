@@ -7,7 +7,9 @@
 #include <resource_guards.hh>
 #include <hip/amd_detail/amd_gfx1250_TDM.h>
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #if defined(__clang__) && defined(__HIP__)
 typedef uint32_t v4u __attribute__((ext_vector_type(4)));
@@ -179,6 +181,58 @@ __global__ void TDM_gather_load_tester(const int* data, int* result) {
   }
 }
 
+// Both D2 and D3 contain indices above the 16-bit limit to expose truncation.
+constexpr uint32_t kWideIndices[] = {65537, 3, 65540, 1, 7, 65536, 2, 65539};
+constexpr int kWideTensorRows = 65541;
+constexpr int kWideTileRows = sizeof(kWideIndices) / sizeof(kWideIndices[0]);
+constexpr int kWideTileElems = kWideTileRows * kGatherRowWidth;
+
+template <bool Scatter> __global__ void TDM_copy_32bit_indices(const int* input, int* result) {
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_tensor_load_to_lds)) {
+    __shared__ int shmem[kWideTileElems];
+
+    gfx1250_TDM_GROUP0 group0;
+    group0.globalAddr(reinterpret_cast<uintptr_t>(Scatter ? result : input));
+    group0.ldsAddr(reinterpret_cast<uintptr_t>(shmem));
+    group0.gatherMode(/*enable=*/1, /*value=*/1);  // 32-bit indices
+
+    gfx1250_TDM_GROUP1 group1;
+    group1.dataSize(2);
+    group1.tensorDim0(kGatherRowWidth);
+    group1.tensorDim1(kWideTensorRows);
+    group1.tensorDim0Stride(kGatherRowWidth);
+    group1.tileDim0(kGatherRowWidth);
+    group1.tileDim1(kWideTileRows);
+
+    gfx1250_TDM_GATHER_GROUP2_32BIT group2;
+    group2.rowIndex(0, kWideIndices[0]);
+    group2.rowIndex(1, kWideIndices[1]);
+    group2.rowIndex(2, kWideIndices[2]);
+    group2.rowIndex(3, kWideIndices[3]);
+
+    gfx1250_TDM_GATHER_GROUP3_32BIT group3;
+    group3.rowIndex(0, kWideIndices[4]);
+    group3.rowIndex(1, kWideIndices[5]);
+    group3.rowIndex(2, kWideIndices[6]);
+    group3.rowIndex(3, kWideIndices[7]);
+
+    // Use ordinary accesses on the other side of LDS to test one TDM operation at a time.
+    if constexpr (Scatter) {
+      shmem[threadIdx.x] = input[threadIdx.x];
+      __syncthreads();
+      __builtin_amdgcn_tensor_store_from_lds(group0.m_bitfield, group1.m_bitfield,
+                                             group2.m_bitfield, group3.m_bitfield, v8u{}, 0);
+      __builtin_amdgcn_s_wait_tensorcnt(0);
+    } else {
+      __builtin_amdgcn_tensor_load_to_lds(group0.m_bitfield, group1.m_bitfield, group2.m_bitfield,
+                                          group3.m_bitfield, v8u{}, 0);
+      __builtin_amdgcn_s_wait_tensorcnt(0);
+      __syncthreads();
+      result[threadIdx.x] = shmem[threadIdx.x];
+    }
+  }
+}
+
 // Verifies that stride setters spanning the 48-bit lo/hi split (GROUP1's dim0/dim1
 // strides, GROUP2's dim2 stride, GROUP3's dim3 stride) pack their upper bits into the
 // correct SGPR without disturbing neighboring bitfields. Writes the raw SGPR words back
@@ -323,6 +377,49 @@ TEST_CASE("TDM_Gather_load_16bit_indices") {
     }
   }
 }
+
+template <bool Scatter> static void RunTdm32BitIndexTest() {
+  if (!IsTDMCapable()) {
+    HIP_SKIP_TEST("32-bit TDM row index tests require gfx1250 or gfx1251");
+    return;
+  }
+
+  constexpr int kTensorElems = kWideTensorRows * kGatherRowWidth;
+  constexpr int kSourceElems = Scatter ? kWideTileElems : kTensorElems;
+  constexpr int kResultElems = Scatter ? kTensorElems : kWideTileElems;
+  LinearAllocGuard<int> input_dev(LinearAllocs::hipMalloc, kSourceElems * sizeof(int));
+  LinearAllocGuard<int> result_dev(LinearAllocs::hipMalloc, kResultElems * sizeof(int));
+  std::vector<int> input(kSourceElems);
+  std::vector<int> result(kResultElems);
+  std::vector<int> expected(kResultElems, -1);
+
+  for (int i = 0; i < kSourceElems; ++i) {
+    input[i] = i + 1;
+  }
+  for (int row = 0; row < kWideTileRows; ++row) {
+    const int src_row = Scatter ? row : kWideIndices[row];
+    const int dst_row = Scatter ? kWideIndices[row] : row;
+    for (int col = 0; col < kGatherRowWidth; ++col) {
+      expected[dst_row * kGatherRowWidth + col] = input[src_row * kGatherRowWidth + col];
+    }
+  }
+
+  HIP_CHECK(
+      hipMemcpy(input_dev.ptr(), input.data(), kSourceElems * sizeof(int), hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(result_dev.ptr(), 0xFF, kResultElems * sizeof(int)));
+  TDM_copy_32bit_indices<Scatter><<<1, kWideTileElems>>>(input_dev.ptr(), result_dev.ptr());
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipMemcpy(result.data(), result_dev.ptr(), kResultElems * sizeof(int),
+                      hipMemcpyDeviceToHost));
+
+  const auto mismatch = std::mismatch(expected.begin(), expected.end(), result.begin());
+  CAPTURE(mismatch.first - expected.begin());
+  REQUIRE(mismatch.first == expected.end());
+}
+
+TEST_CASE("TDM_Gather_load_32bit_indices") { RunTdm32BitIndexTest<false>(); }
+
+TEST_CASE("TDM_Scatter_store_32bit_indices") { RunTdm32BitIndexTest<true>(); }
 
 TEST_CASE("TDM_Stride_Encoding") {
   if (!IsTDMCapable()) {
