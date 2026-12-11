@@ -524,7 +524,8 @@ struct hip_registrations : hip::hip_register_data
     void forget(const std::string& name, uint64_t exe)
     {
         auto it = waiting.find(name);
-        if(it != waiting.end() && it->second.erase(exe) && it->second.empty()) waiting.erase(it);
+        if(it != waiting.end() && it->second.erase(exe) != 0u && it->second.empty())
+            waiting.erase(it);
     }
 };
 
@@ -898,7 +899,8 @@ code_object_load_callback(hsa_executable_t         executable,
                 HSA_VEN_AMD_LOADER_LOADED_CODE_OBJECT_INFO_CODE_OBJECT_STORAGE_MEMORY_SIZE,
                 &data.memory_size);
         }
-        if(data.memory_base && data.memory_size && data.memory_size <= code_obj_v.image.max_size())
+        if(data.memory_base != 0u && data.memory_size != 0u &&
+           data.memory_size <= code_obj_v.image.max_size())
         {
             // NOLINTNEXTLINE(performance-no-int-to-ptr)
             const auto* src = reinterpret_cast<const char*>(data.memory_base);
@@ -1031,7 +1033,7 @@ initialize_hip_binary_data()
 constexpr auto code_object_kind = ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;
 constexpr auto object_load      = ROCPROFILER_CODE_OBJECT_LOAD;
 constexpr auto device_symbol    = ROCPROFILER_CODE_OBJECT_DEVICE_KERNEL_SYMBOL_REGISTER;
-constexpr auto host_symbol      = ROCPROFILER_CODE_OBJECT_HOST_KERNEL_SYMBOL_REGISTER;
+constexpr auto host_symbol_op   = ROCPROFILER_CODE_OBJECT_HOST_KERNEL_SYMBOL_REGISTER;
 
 bool
 traces_code_objects(const context_t* ctx)
@@ -1086,7 +1088,7 @@ notify_host_symbol(const context_t* ctx, hsa::kernel_symbol& symbol, object_deli
     host.kernel_id        = symbol.rocp_data.kernel_id;
     deliveries.hosts.emplace(host.kernel_id);
     auto user_data = user_data_t{};
-    notify(ctx, host_symbol, ROCPROFILER_CALLBACK_PHASE_LOAD, host, user_data);
+    notify(ctx, host_symbol_op, ROCPROFILER_CALLBACK_PHASE_LOAD, host, user_data);
 }
 
 void
@@ -1097,7 +1099,7 @@ report_loads(const std::vector<code_object_view>&   objects,
     const auto& domains = ctx->callback_tracer->domains;
     const bool  object  = domains(code_object_kind, object_load);
     const bool  device  = domains(code_object_kind, device_symbol);
-    const bool  host    = domains(code_object_kind, host_symbol);
+    const bool  host    = domains(code_object_kind, host_symbol_op);
     for(const auto& view : objects)
     {
         if(ledger->retired) return;
