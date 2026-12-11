@@ -62,6 +62,27 @@ ROBackend::ROBackend(MPI_Comm comm)
 
   wf_size_ = get_wf_size(device_id);
 
+  /*
+   * The RO control flags shared between the CPU proxy and the GPU (status
+   * flags and queue descriptors) are signaled by the CPU with unfenced stores.
+   * On an APU those stores only reach the polling GPU through host-coherent
+   * memory; fine-grained device memory would hang. On a discrete GPU, keep the
+   * flags in fine-grained device memory so the GPU's hot spin stays device-
+   * local (hardware coherence covers the rare CPU write). Unset env => auto by
+   * platform; set => force on/off (useful for A/B on an APU without rebuild).
+   */
+  bool host_coherent_flags{
+      envvar::ro::host_coherent_flags.is_default()
+          ? is_integrated_device(device_id)
+          : envvar::ro::host_coherent_flags.get_value()};
+  status_alloc_ = host_coherent_flags
+                      ? MemoryAllocator(HIPHostAllocator())
+                      : MemoryAllocator(HIPAllocatorFinegrained());
+  LOG_INFO("RO shared flags (status + queue descriptors) use %s memory (%s)\n",
+           host_coherent_flags ? "host-coherent" : "fine-grained device",
+           envvar::ro::host_coherent_flags.is_default() ? "auto-detected"
+                                                         : "env override");
+
   setup_default_ctx_buffers();
 
   size_t num_buff_elems = envvar::max_num_contexts * max_wg_size_;
@@ -72,7 +93,7 @@ ROBackend::ROBackend(MPI_Comm comm)
 
   status_ = StatusProxyT(num_buff_elems, status_alloc_);
 
-  queue_ = Queue(envvar::max_num_contexts, queue_size_);
+  queue_ = Queue(envvar::max_num_contexts, queue_size_, status_alloc_);
 
   transport_ = new MPITransport(backend_comm, &queue_);
   num_pes = transport_->getNumPes();

@@ -180,6 +180,12 @@ namespace envvar {
     const var<bool> net_cpu_queue("NET_CPU_QUEUE",
       "Use CPU queue for network operations in Reverse Offload backend",
       false);
+    const var<bool> host_coherent_flags("HOST_COHERENT_FLAGS",
+      "Back the CPU/GPU-shared RO control flags (queue descriptors and status "
+      "flags) with host-coherent memory instead of fine-grained device memory. "
+      "Unset (default) auto-selects: host-coherent on an APU, fine-grained "
+      "device on a discrete GPU. Set to 1/0 to force the choice.",
+      false);
   }  // namespace ro
 
   namespace gda {
