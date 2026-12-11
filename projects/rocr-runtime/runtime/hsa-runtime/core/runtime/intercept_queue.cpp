@@ -40,6 +40,8 @@
 //
 ////////////////////////////////////////////////////////////////////////////////
 
+#include <algorithm>
+
 #include "core/inc/intercept_queue.h"
 #include "core/inc/intercept_queue_logic.h"
 #include "core/inc/amd_aql_queue.h"
@@ -60,6 +62,28 @@ namespace {
 bool inline IsInterceptMarkerPacket(const AqlPacket* packet) {
   return (AqlPacket::type(packet->packet.header) == HSA_PACKET_TYPE_VENDOR_SPECIFIC) &&
       (packet->amd_vendor.format == AMD_AQL_FORMAT_INTERCEPT_MARKER);
+}
+
+uint64_t CountInterceptMarkerPackets(const AqlPacket* packets, uint64_t count) {
+  uint64_t n = 0;
+  for (uint64_t i = 0; i < count; i++) {
+    if (IsInterceptMarkerPacket(&packets[i])) ++n;
+  }
+  return n;
+}
+
+// Number of consecutive slots starting at `write` (at most `limit`) that the packet processor
+// has retired, i.e. whose header reads INVALID (see PlanSubmit). The processor retires slots in
+// order, so a prefix count is enough; a new ring is filled with INVALID packets, so the first
+// lap passes too.
+uint64_t RetiredSlots(const AqlPacket* ring, uint64_t mask, uint64_t write, uint64_t limit) {
+  uint64_t n = 0;
+  for (; n < limit; ++n) {
+    const uint16_t header =
+        atomic::Load(&ring[(write + n) & mask].packet.header, std::memory_order_relaxed);
+    if (AqlPacket::type(header) != HSA_PACKET_TYPE_INVALID) break;
+  }
+  return n;
 }
 
 }  // namespace
@@ -196,7 +220,11 @@ bool InterceptQueue::HandleRetryDoorbell(hsa_signal_value_t value, void* arg) {
   }
   queue->retry_doorbell_->StoreRelaxed(DOORBELL_MAX);
   // Tracked retry barrier completed. Clearing here (the only clear site) lets Submit()
-  // insert a fresh barrier if overflow_ remains, keeping at most one outstanding.
+  // insert a fresh barrier if overflow_ remains, keeping at most one outstanding. The barrier
+  // has the barrier bit set, so every packet up to it has been consumed; publish that before
+  // the flag so a Submit() that sees the flag clear also sees the retired index.
+  queue->retry_retired_upto_.store(queue->retry_index_.load(std::memory_order_acquire) + 1,
+                                   std::memory_order_relaxed);
   queue->retry_outstanding_.store(false, std::memory_order_release);
   queue->StoreRelease(value);
   return true;
@@ -217,37 +245,56 @@ void InterceptQueue::Submit(const void* pkts, uint64_t pkt_count, uint64_t user_
   InterceptQueue* queue = reinterpret_cast<InterceptQueue*>(data);
   const AqlPacket* packets = (const AqlPacket*)pkts;
 
-  // Submit final packet transform to hardware.
-  uint64_t submitted_count = queue->Submit(packets, pkt_count);
+  // Submit final packet transform to hardware. A rewriter may call the writer more than once
+  // per batch; once packets wait in overflow_, later ones must queue behind them.
+  uint64_t marker_count = CountInterceptMarkerPackets(packets, pkt_count);
+  uint64_t submitted_count =
+      queue->overflow_.empty() ? queue->Submit(packets, pkt_count, marker_count) : 0;
   if (submitted_count == pkt_count) return;
 
   // Could not submit all the final packets, stash unsubmitted ones for later.
-  assert(queue->overflow_.empty() && "Packet intercept error: overflow buffer not empty.\n");
-  for (uint64_t i = submitted_count; i < pkt_count; i++)
-    queue->overflow_.push_back(packets[i]);
+  if (submitted_count != 0)
+    marker_count = CountInterceptMarkerPackets(&packets[submitted_count],
+                                               pkt_count - submitted_count);
+  queue->overflow_markers_ += marker_count;
+  queue->overflow_.insert(queue->overflow_.end(), &packets[submitted_count], &packets[pkt_count]);
 }
 
-uint64_t InterceptQueue::Submit(const AqlPacket* packets, uint64_t count) {
+uint64_t InterceptQueue::Submit(const AqlPacket* packets, uint64_t count,
+                                uint64_t marker_count) {
   if (count == 0) return 0;
 
-  uint64_t marker_count = 0;
-  for (uint64_t i = 0; i < count; i++) {
-    if (IsInterceptMarkerPacket(&packets[i])) ++marker_count;
-  }
-
   AqlPacket* ring = reinterpret_cast<AqlPacket*>(wrapped->amd_queue_.hsa_queue.base_address);
-  uint64_t mask = wrapped->amd_queue_.hsa_queue.size - 1;
+  const uint64_t qsize = wrapped->amd_queue_.hsa_queue.size;
+  uint64_t mask = qsize - 1;
+
+  // Only a hardware packet processor retires slots by writing INVALID headers; a software queue
+  // need not, and must not be gated on it.
+  const bool processor_retires_slots = AMD::AqlQueue::IsType(wrapped.get());
 
   while (true) {
     uint64_t write = wrapped->LoadWriteIndexRelaxed();
-    uint64_t read = wrapped->LoadReadIndexRelaxed();
+    // Load the flag before the retired index (HandleRetryDoorbell() stores them in the other
+    // order), so a cleared flag comes with the index its barrier retired.
     bool pending_retry_point = IsPendingRetryPoint();
+    uint64_t read = intercept_queue_logic::EffectiveReadIndex(
+        wrapped->LoadReadIndexRelaxed(), retry_retired_upto_.load(std::memory_order_relaxed),
+        write);
+
+    // Header reads are only needed for slots the plan may use: at most one per non-marker
+    // packet plus one for a retry barrier, and no more than the read index has released.
+    uint64_t retired_slots = UINT64_MAX;
+    if (processor_retires_slots) {
+      const uint64_t limit = std::min(count - marker_count + 1,
+                                      intercept_queue_logic::FreeSlots(write, read, qsize));
+      retired_slots = RetiredSlots(ring, mask, write, limit);
+    }
 
     // Pure slot-accounting decision (overflow/underflow hardening, unit tested). The
     // non-atomic write/read snapshot (transient read > write) is handled inside PlanSubmit.
-    const auto plan = intercept_queue_logic::PlanSubmit(
-        write, read, wrapped->amd_queue_.hsa_queue.size, count, marker_count, pending_retry_point,
-        !overflow_.empty());
+    const auto plan =
+        intercept_queue_logic::PlanSubmit(write, read, qsize, count, marker_count,
+                                          pending_retry_point, !overflow_.empty(), retired_slots);
     uint64_t submitted_count = plan.submitted_count;
 
     // If packets remain unsubmitted, insert a retry barrier to drain them later
@@ -257,6 +304,7 @@ uint64_t InterceptQueue::Submit(const AqlPacket* packets, uint64_t count) {
       assert(barrier == write &&
              "Packet intercept error: wrapped queue has been updated by another thread.\n");
       ++write;
+      retry_index_.store(barrier, std::memory_order_release);
 
       // Mark the retry outstanding BEFORE publishing the packet and ringing the doorbell.
       // The GPU may complete the barrier immediately; HandleRetryDoorbell() must then observe
@@ -340,17 +388,23 @@ void InterceptQueue::StoreRelaxed(hsa_signal_value_t value) {
 
   // Submit overflow packets.
   if (!overflow_.empty()) {
-    uint64_t submitted_count = Submit(&overflow_[0], overflow_.size());
+    const AqlPacket* pending = &overflow_[overflow_head_];
+    const uint64_t pending_count = overflow_.size() - overflow_head_;
+    uint64_t submitted_count = Submit(pending, pending_count, overflow_markers_);
 
-    if (submitted_count < overflow_.size()) {
-      overflow_.erase(overflow_.begin(), overflow_.begin() + submitted_count);
+    if (submitted_count < pending_count) {
+      overflow_markers_ -= CountInterceptMarkerPackets(pending, submitted_count);
+      overflow_head_ += submitted_count;
       // Since there was no space to submit all the overflow packets, there is
       // no space for other packets either.
+      EnsureDrainWakeup();
       return;
     }
 
     // All overflow packets have been submitted.
     overflow_.clear();
+    overflow_head_ = 0;
+    overflow_markers_ = 0;
   }
 
   Cursor.queue = this;
@@ -429,6 +483,21 @@ void InterceptQueue::StoreRelaxed(hsa_signal_value_t value) {
   next_packet_ = i;
   Cursor.queue = nullptr;
   atomic::Store(&amd_queue_.read_dispatch_id, next_packet_, std::memory_order_release);
+
+  // The final rewriter may have left packets in overflow_.
+  if (!overflow_.empty()) EnsureDrainWakeup();
+}
+
+void InterceptQueue::EnsureDrainWakeup() {
+  // A pending retry barrier wakes the drain through HandleRetryDoorbell(). PlanSubmit() keeps a
+  // slot for one whenever none is pending, so packets are left without one only while the slot
+  // still reads valid (see RetiredSlots) or when the flag was cleared after Submit() read it;
+  // both pass quickly, and the producer may be blocked on the full proxy ring, so re-run the
+  // drain from the async doorbell thread rather than wait here with lock_ held.
+  // HandleAsyncDoorbell() resets the signal, so any other value trips its NE condition; the
+  // teardown handshake is keyed on quit_, not on the value.
+  if (IsPendingRetryPoint() || quit_) return;
+  async_doorbell_->StoreRelaxed(next_packet_);
 }
 
 hsa_status_t InterceptQueue::GetInfo(hsa_queue_info_attribute_t attribute, void* value) {

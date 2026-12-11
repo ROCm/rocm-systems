@@ -221,16 +221,28 @@ class InterceptQueue : public QueueProxy, private LocalSignal, public DoorbellSi
   // Largest processed packet index.
   uint64_t next_packet_;
 
-  // Post interception packet overflow buffer
+  // Post interception packet overflow buffer. Packets before overflow_head_ have been
+  // submitted; overflow_markers_ counts the marker packets among the rest. The buffer is
+  // cleared once fully submitted, so overflow_.empty() means nothing is waiting.
   std::vector<AqlPacket> overflow_;
+  size_t overflow_head_ = 0;
+  uint64_t overflow_markers_ = 0;
 
   // Authoritative "a retry barrier is outstanding" flag: set when one is inserted, cleared
   // by its dedicated retry_doorbell_ completion handler. The wrapped queue read index is not
   // used for this, since it can race a delayed completion handler.
   std::atomic<bool> retry_outstanding_{false};
+  // Wrapped-queue index of the outstanding retry barrier, and one past the last retry barrier
+  // seen completed (see intercept_queue_logic::EffectiveReadIndex).
+  std::atomic<uint64_t> retry_index_{0};
+  std::atomic<uint64_t> retry_retired_upto_{0};
 
   // Whether a retry barrier is still outstanding (i.e. retry_outstanding_ is set).
   bool IsPendingRetryPoint() const;
+
+  // Re-runs the overflow drain from the async doorbell thread when overflow_ is non-empty and
+  // no retry barrier will wake it. Call with lock_ held.
+  void EnsureDrainWakeup();
 
   // Event signal to use for async packet processing and control flag.
   Signal* async_doorbell_;
@@ -260,9 +272,9 @@ class InterceptQueue : public QueueProxy, private LocalSignal, public DoorbellSi
   static bool HandleRetryDoorbell(hsa_signal_value_t value, void* arg);
   static void PacketWriter(const void* pkts, uint64_t pkt_count);
 
-  // Submit packets to the wrapped queue and return number of packets that were
-  // submitted.
-  uint64_t Submit(const AqlPacket* packets, uint64_t count);
+  // Submit packets, marker_count of which are marker packets, to the wrapped queue and return
+  // number of packets that were submitted.
+  uint64_t Submit(const AqlPacket* packets, uint64_t count, uint64_t marker_count);
 
   // Used as the final packet rewriter that submits the packets to the wrapped
   // queue.
