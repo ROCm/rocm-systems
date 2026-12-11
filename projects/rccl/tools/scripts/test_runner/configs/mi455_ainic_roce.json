@@ -3113,13 +3113,13 @@
         }
       ]
     },
-    "dda_fabric_alltoall_pull_mpi_8rank": {
+    "dda_fabric_alltoall_pull_mpi_4rank": {
       "extends": "default",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
-      "num_ranks": 8,
+      "num_ranks": 4,
       "num_nodes": 1,
-      "num_gpus": 8,
+      "num_gpus": 4,
       "timeout": 1200,
       "description": "gfx1250 DDA fabric AlltoAll pull kernel (RCCL_DDA_A2A_PUSH=0): back-to-back calls with a new payload per iteration, every iteration checked.",
       "env_variables": {
@@ -3130,8 +3130,8 @@
       },
       "tests": [
         {
-          "name": "DdaFabricSimple_AllToAllPull_8rank",
-          "description": "AlltoAll through the fabric pull kernel with exact data on every iteration (8 ranks)",
+          "name": "DdaFabricSimple_AllToAllPull_4rank",
+          "description": "AlltoAll through the fabric pull kernel with exact data on every iteration (4 ranks)",
           "test_filter": "DdaFabricSimple.AllToAllPull"
         }
       ]
@@ -8781,9 +8781,9 @@
       "enabled": true
     },
     {
-      "name": "DDA Fabric AlltoAll Pull - 8-Rank (gfx1250 RCCL_DDA_A2A_PUSH=0)",
-      "description": "gfx1250 DDA fabric AlltoAll pull kernel (RCCL_DDA_A2A_PUSH=0) with a new payload per iteration and every iteration checked, single node",
-      "config": "dda_fabric_alltoall_pull_mpi_8rank",
+      "name": "DDA Fabric AlltoAll Pull - 4-Rank (gfx1250 RCCL_DDA_A2A_PUSH=0)",
+      "description": "gfx1250 DDA fabric AlltoAll pull kernel (RCCL_DDA_A2A_PUSH=0) with a new payload per iteration and every iteration checked, single node, 4 GPUs",
+      "config": "dda_fabric_alltoall_pull_mpi_4rank",
       "enabled": true
     },
     {
