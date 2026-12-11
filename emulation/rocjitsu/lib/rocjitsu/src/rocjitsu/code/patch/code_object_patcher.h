@@ -32,31 +32,21 @@ struct TextOffsetRelocation {
   uint64_t target_offset = 0;
 };
 
-/// @brief One relocated literal64 PC builder whose target is outside `.text`.
+/// @brief One relocated PC builder whose target is outside `.text`.
+///
+/// @details The literal at @c target_literal_offset receives the new 64-bit delta from the getpc to
+/// the target. A split add/addc builder instead names the literal of its high half as well: the
+/// low literal receives the delta's low 32 bits and @c target_high_literal_offset its high 32 bits.
+/// One whose addc takes an inline constant sets @c fixed_high_half to that constant instead: only
+/// the low literal is written, and the new delta's high 32 bits must still equal the constant,
+/// since the hardware carries the low add into it.
 struct PcRelativeDataRelocation {
   uint64_t target_getpc_offset = 0;
   uint64_t target_literal_offset = 0;
   uint64_t source_target_vaddr = 0;
+  std::optional<uint64_t> target_high_literal_offset;
+  std::optional<uint32_t> fixed_high_half = std::nullopt;
 };
-
-/// @brief Section-relative location of an address in allocated non-executable storage.
-struct AllocatedDataSectionAddress {
-  size_t section_index = 0;
-  uint64_t section_offset = 0;
-};
-
-/// @brief Resolve a data address, including a nonempty section's one-past-end value.
-///
-/// @details Returns the first allocated, non-executable, nonempty section that contains @p vaddr or
-/// ends there. Empty sections do not own an endpoint. If two sections meet at @p vaddr, callers
-/// must not rely on which one is returned.
-[[nodiscard]] std::optional<AllocatedDataSectionAddress>
-resolve_allocated_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr);
-
-/// @brief Resolve a PC-relative data target without reclassifying an address inside source text.
-[[nodiscard]] std::optional<AllocatedDataSectionAddress>
-resolve_pc_relative_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr,
-                                         uint64_t text_vaddr, uint64_t text_size);
 
 /// @brief One relocated literal64 PC builder whose target is inside `.text`.
 ///

@@ -13,6 +13,7 @@
 #include "rocjitsu/code/patch/checked_text_edits.h"
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
 #include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/code/patch/patch_refusal.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -66,6 +67,12 @@ FaultMutationError translate_fault_mutation_edit_error(const TextEditError &edit
                               : FaultMutationErrorCode::ValidationFailure,
           .offset = edit.offset,
           .message = edit.message};
+}
+
+FaultMutationError translate_fault_mutation_refusal(const PatchRefusal &refusal) {
+  return {.code = FaultMutationErrorCode::UnsupportedForm,
+          .offset = refusal.offset,
+          .message = refusal.message};
 }
 
 namespace {

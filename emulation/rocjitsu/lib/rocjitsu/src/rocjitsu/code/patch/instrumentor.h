@@ -48,7 +48,9 @@
 #pragma once
 
 #include "rocjitsu/code/analysis/instruction_boundaries.h"
+#include "rocjitsu/code/analysis/pc_links.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
+#include "rocjitsu/code/patch/patch_refusal.h"
 #include "rocjitsu/code/patch/probe_callable.h"
 #include "rocjitsu/code/patch/probe_clobber.h"
 #include "rocjitsu/code/patch/spill_manager.h"
@@ -78,6 +80,23 @@ class Decoder;
 class Instruction;
 class LivenessAnalysis;
 struct SourceTextFacts;
+
+/// @brief The getpc chains in the source .text whose value is allocated data and whose literals
+/// can be rebased, and the getpcs that are neither that nor code.
+struct PcDataReferences {
+  struct Reference {
+    uint64_t getpc_offset = 0;
+    PcLiteralOperands literals;
+    uint64_t target_vaddr = 0;
+    /// The source delta's high 32 bits when the chain's addc takes an inline constant, which no
+    /// rebase can change.
+    std::optional<uint32_t> fixed_high_half;
+  };
+  std::vector<Reference> references;
+  std::vector<uint64_t> unsupported;
+  /// False when the source .text does not decode end to end, so neither list is known.
+  bool decoded = false;
+};
 
 /// @brief Where the instrumentation should attach relative to the anchor.
 ///
@@ -273,6 +292,8 @@ struct InstrumentedCodeObject {
   /// Present only when every accumulated error is a known guest capability rejection.
   /// Identifies the first kind; callback, ABI and preservation errors remain untyped.
   std::optional<CallableCapabilityError> callable_capability_error;
+  /// Present when patch() declines an input form it does not support; errors retains the message.
+  std::optional<PatchRefusal> refusal;
   std::vector<std::string> warnings;
   std::vector<InstrumentedSite> sites;
   /// Legacy-path resources; zero for explicit entry requests, even one selection.
@@ -566,6 +587,8 @@ public:
     /// Request-shape and option errors use errors only, as in the patch result.
     std::optional<TextEditError> edit_error;
     std::optional<CallableCapabilityError> callable_capability_error;
+    /// Present when patch() would decline the code object, as in the patch result.
+    std::optional<PatchRefusal> refusal;
   };
 
   /// @brief Look up each queued point's anchor and validate it.
@@ -645,6 +668,8 @@ private:
   // bypass the gates.
   friend struct InstrumentorTestAccess;
   bool skip_patch_gates_ = false;
+  // Tests can leave PC-relative data literals unrebased to observe the stale reads they prevent.
+  bool skip_pc_relative_rebase_ = false;
 
   // Lazily populated.
   std::unique_ptr<Decoder> decoder_;
@@ -664,6 +689,8 @@ private:
   // use an effective-program index as proof of original instruction extents.
   InstructionBoundaries instruction_boundaries_;
   std::shared_ptr<const SourceTextFacts> source_facts_;
+  // Computed once from the source .text and shared with fork()s.
+  std::shared_ptr<const PcDataReferences> pc_data_references_;
   bool blocks_built_ = false;
 
   // Returns false if no decoder exists for arch_ (RV32I/RV64I/INVALID/etc.);
@@ -672,6 +699,11 @@ private:
   [[nodiscard]] bool ensure_blocks_built(std::string *error_out = nullptr);
   [[nodiscard]] bool ensure_decoder(std::string *error_out = nullptr);
   [[nodiscard]] bool ensure_source_facts(TextEditError &error);
+  [[nodiscard]] const PcDataReferences &ensure_pc_data_references();
+  // A getpc that patch() can neither rebase nor leave alone, or a data literal that one of
+  // @p replacements removes, once growth moves storage.
+  [[nodiscard]] std::optional<PatchRefusal>
+  pc_relative_refusal(std::span<const ResolvedInstrumentationSite> replacements);
   [[nodiscard]] bool ensure_liveness_built(uint8_t wave_size,
                                            std::span<const KernelDescriptorInfo> kernels,
                                            std::string *error_out = nullptr,

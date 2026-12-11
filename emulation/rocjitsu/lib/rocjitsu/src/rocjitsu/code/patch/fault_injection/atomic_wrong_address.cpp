@@ -647,6 +647,10 @@ FailureOr<AtomicResult> apply_atomic_wrong_address(const FaultMutationContext &c
                            .probe_args = {},
                            .replacement = std::move(edit)});
   InstrumentedCodeObject applied = instrumentor->patch();
+  if (applied.refusal) {
+    error = translate_fault_mutation_refusal(*applied.refusal);
+    return Result::failure();
+  }
   if (applied.edit_error) {
     error = translate_fault_mutation_edit_error(*applied.edit_error);
     return Result::failure();

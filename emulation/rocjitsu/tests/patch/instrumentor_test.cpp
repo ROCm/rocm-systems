@@ -7194,7 +7194,7 @@ TEST(InstrumentorProbePatch, KernelEntryChecksDispatchVgprStorageDespiteGuestBac
   constexpr uint32_t kNop = build_s_nop(0, kArch).value();
   constexpr uint32_t kGetPc = build_s_getpc_b64(8, kArch).value();
   constexpr uint32_t kAddLow = build_s_add_u32(8, 8, 255, kArch).value();
-  constexpr uint32_t kAddHigh = build_s_addc_u32(9, 9, 193, kArch).value();
+  constexpr uint32_t kAddHigh = build_s_addc_u32(9, 9, 255, kArch).value();
   constexpr uint32_t kExitIfExecZero =
       rdna4::build_sopp(rdna4::kSCbranchExeczSopp, {.simm16 = 1})[0];
   constexpr uint32_t kJump = build_s_setpc_b64(8, kArch).value();
@@ -7204,10 +7204,11 @@ TEST(InstrumentorProbePatch, KernelEntryChecksDispatchVgprStorageDespiteGuestBac
   const AmdGpuCodeObject probe(body.data(), body.size());
   for (const bool dynamic : {false, true}) {
     SCOPED_TRACE(dynamic);
-    // s_getpc returns byte 8. The conditional splits the computed jump from its
-    // address calculation, leaving the backedge to byte 0 unresolved by the CFG.
+    // s_getpc returns byte 8, so the computed jump goes back to byte 0. The
+    // high half is a literal, as LLVM emits it, and the CFG resolves the jump.
     std::vector<uint8_t> image = make_amdgpu_kernel_elf(
-        {kNop, kGetPc, kAddLow, static_cast<uint32_t>(-8), kAddHigh, kExitIfExecZero, kJump, kEnd},
+        {kNop, kGetPc, kAddLow, static_cast<uint32_t>(-8), kAddHigh, 0xffffffffu, kExitIfExecZero,
+         kJump, kEnd},
         0, 3, EF_AMDGPU_MACH_AMDGCN_GFX1200, 3, 0, false, false, false, false, true);
     if (dynamic) {
       ASSERT_NO_FATAL_FAILURE(enable_dynamic_vgprs(image, kArch));
@@ -7219,23 +7220,36 @@ TEST(InstrumentorProbePatch, KernelEntryChecksDispatchVgprStorageDespiteGuestBac
       Instrumentor instrumentor(object, kArch);
       instrumentor.add_point(
           {.kind = kind, .probe_obj = &probe, .probe_symbol = "entry_storage", .probe_args = {}});
-      const bool admitted = kind == InstrumentationKind::KernelEntry && !dynamic;
+      // Either kind needs a static VGPR allocation. They differ in what the jump
+      // back to byte 0 reaches: KernelEntry runs from a stub at dispatch and
+      // leaves byte 0 alone, so its probe runs once; BeforeInst turns byte 0
+      // into a branch to its trampoline, so its probe runs on every pass.
+      const bool admitted = !dynamic;
       const Instrumentor::ValidationResult validation = instrumentor.validate_points();
       EXPECT_EQ(validation.errors.empty(), admitted);
       const InstrumentedCodeObject result = instrumentor.patch();
       EXPECT_EQ(result.errors.empty(), admitted)
           << (result.errors.empty() ? "" : result.errors.front());
-      EXPECT_EQ(result.sites.size(), admitted ? 1u : 0u);
+      ASSERT_EQ(result.sites.size(), admitted ? 1u : 0u);
       EXPECT_EQ(result.elf_bytes.empty(), !admitted);
       if (admitted && result.errors.empty()) {
         const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
-        const std::optional<uint64_t> entry = test::patched_entry_text_offset(patched);
-        ASSERT_TRUE(entry.has_value());
-        EXPECT_NE(*entry, 0u);
         const std::vector<uint32_t> words = section_words(patched, ".text");
-        ASSERT_GT(words.size(), 6u);
-        EXPECT_EQ(words[0], kNop);
-        EXPECT_EQ(words[6], kJump);
+        ASSERT_GT(words.size(), 7u);
+        EXPECT_EQ(words[7], kJump);
+        if (kind == InstrumentationKind::KernelEntry) {
+          const std::optional<uint64_t> entry = test::patched_entry_text_offset(patched);
+          ASSERT_TRUE(entry.has_value());
+          EXPECT_NE(*entry, 0u);
+          EXPECT_EQ(words[0], kNop);
+        } else {
+          const std::optional<int16_t> to_trampoline =
+              compute_sopp_branch_simm16(0, result.sites.front().instrumentation_offset);
+          ASSERT_TRUE(to_trampoline.has_value());
+          const util::FailureOr<uint32_t> branch = build_s_branch(*to_trampoline, kArch);
+          ASSERT_TRUE(branch.succeeded());
+          EXPECT_EQ(words[0], branch.value());
+        }
       }
     }
   }
@@ -8469,14 +8483,16 @@ TEST(InstrumentorProbePatch, StorageProofBoundsRewrittenReturnsAndRejectsUnknown
   constexpr util::FailureOr<uint32_t> unknown_call = build_s_swappc_b64(4, 6, kArch);
   constexpr util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, 255, kArch);
   constexpr util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 193, kArch);
+  constexpr util::FailureOr<uint32_t> high_literal = build_s_addc_u32(5, 5, 255, kArch);
   constexpr util::FailureOr<uint32_t> bad_high = build_s_addc_u32(5, 5, 128, kArch);
   constexpr util::FailureOr<uint32_t> clobber = build_s_mov_b32(4, 128, kArch);
   constexpr util::FailureOr<uint32_t> ret = build_s_setpc_b64(4, kArch);
   constexpr util::FailureOr<uint32_t> probe_ret = build_s_setpc_b64(30, kArch);
   constexpr util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
   static_assert(call.succeeded() && unknown_call.succeeded() && low.succeeded() &&
-                high.succeeded() && bad_high.succeeded() && clobber.succeeded() &&
-                ret.succeeded() && probe_ret.succeeded() && getpc.succeeded());
+                high.succeeded() && high_literal.succeeded() && bad_high.succeeded() &&
+                clobber.succeeded() && ret.succeeded() && probe_ret.succeeded() &&
+                getpc.succeeded());
   const std::vector<uint8_t> body =
       make_amdgpu_probe_elf("bounded_return", {probe_ret.value()}, EF_AMDGPU_MACH_AMDGCN_GFX1200);
   const AmdGpuCodeObject probe(body.data(), body.size());
@@ -8518,9 +8534,15 @@ TEST(InstrumentorProbePatch, StorageProofBoundsRewrittenReturnsAndRejectsUnknown
     if (test_case.clobbers_link) {
       words.push_back(clobber.value());
     }
-    words.insert(words.end(),
-                 {low.value(), static_cast<uint32_t>(test_case.delta),
-                  test_case.wrong_high ? bad_high.value() : high.value(), ret.value()});
+    if (test_case.from_getpc) {
+      // LLVM emits the high half of a getpc chain as a literal.
+      words.insert(words.end(), {low.value(), static_cast<uint32_t>(test_case.delta),
+                                 high_literal.value(), 0xffffffffu, ret.value()});
+    } else {
+      words.insert(words.end(),
+                   {low.value(), static_cast<uint32_t>(test_case.delta),
+                    test_case.wrong_high ? bad_high.value() : high.value(), ret.value()});
+    }
     if (test_case.falls_off) {
       std::vector<uint32_t> open_text = {
           rdna4::build_sopp(rdna4::kSCbranchScc1Sopp, {.simm16 = 7})[0],

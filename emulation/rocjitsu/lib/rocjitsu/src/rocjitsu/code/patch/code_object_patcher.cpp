@@ -1321,31 +1321,6 @@ void adjust_kernel_descriptor_entry_offsets_in_moved_sections(
 
 } // namespace
 
-std::optional<AllocatedDataSectionAddress>
-resolve_allocated_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr) {
-  const auto section = std::ranges::find_if(sections, [&](const Elf64_Shdr &candidate) {
-    return (candidate.sh_flags & SHF_ALLOC) != 0 && (candidate.sh_flags & SHF_EXECINSTR) == 0 &&
-           candidate.sh_size != 0 && vaddr >= candidate.sh_addr &&
-           vaddr - candidate.sh_addr <= candidate.sh_size;
-  });
-  if (section == sections.end()) {
-    return std::nullopt;
-  }
-  return AllocatedDataSectionAddress{
-      .section_index = static_cast<size_t>(section - sections.begin()),
-      .section_offset = vaddr - section->sh_addr,
-  };
-}
-
-std::optional<AllocatedDataSectionAddress>
-resolve_pc_relative_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr,
-                                         uint64_t text_vaddr, uint64_t text_size) {
-  if (vaddr >= text_vaddr && vaddr - text_vaddr < text_size) {
-    return std::nullopt;
-  }
-  return resolve_allocated_data_section_address(sections, vaddr);
-}
-
 CodeObjectPatcher::CodeObjectPatcher(const AmdGpuCodeObject &obj)
     : image_(obj.image_data(), obj.image_data() + obj.image_size()), text_offset_(0), text_size_(0),
       text_vaddr_(0), text_tail_size_(0) {
@@ -1722,11 +1697,16 @@ bool CodeObjectPatcher::replace_text(
   };
   std::vector<ResolvedDataRelocation> resolved_data_relocations;
   resolved_data_relocations.reserve(data_relocations.size());
+  const auto fits_in_text = [&](uint64_t offset, uint64_t size) {
+    return offset <= new_text.size() && size <= new_text.size() - offset;
+  };
   for (const PcRelativeDataRelocation &relocation : data_relocations) {
-    if (relocation.target_getpc_offset > new_text.size() ||
-        sizeof(uint32_t) > new_text.size() - relocation.target_getpc_offset ||
-        relocation.target_literal_offset > new_text.size() ||
-        sizeof(uint64_t) > new_text.size() - relocation.target_literal_offset) {
+    const bool split = relocation.target_high_literal_offset.has_value();
+    const bool low_only = relocation.fixed_high_half.has_value();
+    if ((split && low_only) || !fits_in_text(relocation.target_getpc_offset, sizeof(uint32_t)) ||
+        !fits_in_text(relocation.target_literal_offset,
+                      split || low_only ? sizeof(uint32_t) : sizeof(uint64_t)) ||
+        (split && !fits_in_text(*relocation.target_high_literal_offset, sizeof(uint32_t)))) {
       return false;
     }
     const auto target =
@@ -1867,8 +1847,23 @@ bool CodeObjectPatcher::replace_text(
     const uint64_t getpc_result =
         text_header.sh_addr + resolved.relocation.target_getpc_offset + sizeof(uint32_t);
     const uint64_t delta = target_vaddr - getpc_result;
-    std::memcpy(image_.data() + text_offset_ + resolved.relocation.target_literal_offset, &delta,
-                sizeof(delta));
+    uint8_t *const text = image_.data() + text_offset_;
+    if (const std::optional<uint64_t> high = resolved.relocation.target_high_literal_offset) {
+      const auto low_half = static_cast<uint32_t>(delta);
+      const auto high_half = static_cast<uint32_t>(delta >> 32);
+      std::memcpy(text + resolved.relocation.target_literal_offset, &low_half, sizeof(low_half));
+      std::memcpy(text + *high, &high_half, sizeof(high_half));
+      continue;
+    }
+    if (const std::optional<uint32_t> fixed = resolved.relocation.fixed_high_half) {
+      if (static_cast<uint32_t>(delta >> 32) != *fixed) {
+        return false;
+      }
+      const auto low_half = static_cast<uint32_t>(delta);
+      std::memcpy(text + resolved.relocation.target_literal_offset, &low_half, sizeof(low_half));
+      continue;
+    }
+    std::memcpy(text + resolved.relocation.target_literal_offset, &delta, sizeof(delta));
   }
 
   // A code target needs no section lookup: both ends are offsets in the text just written, so the

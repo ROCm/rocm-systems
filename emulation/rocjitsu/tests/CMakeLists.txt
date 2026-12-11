@@ -1865,6 +1865,7 @@ add_executable(
     patch/sidecar_metadata_test.cpp
     patch/trampoline_builder_test.cpp
     patch/instrumentor_test.cpp
+    patch/pc_relative_rebase_test.cpp
     code/amdhsa_metadata_test.cpp
     code/kernel_descriptor_rsrc3_test.cpp
     patch/probe_symbol_test.cpp
@@ -2771,6 +2772,7 @@ add_executable(
     rocjitsu_analysis_tests
     analysis/decoder_window_test.cpp
     analysis/free_registers_test.cpp
+    analysis/pc_links_test.cpp
     analysis/reachable_cfg_test.cpp
     analysis/static_barriers_test.cpp
     code/amdgpu_code_object_test.cpp
@@ -5434,6 +5436,15 @@ if(HSA_RUNTIME64)
             CONFIG_NAME ${RJ_CDNA2_KMD_CONFIG_NAME}
             TIMEOUT 300
         )
+        register_hsa_dbi_nop_asm_case(
+            Cdna2
+            Hardware
+            RebasesPcRelativeDataAcrossTextGrowth
+            SIM
+            CONFIG ${RJ_CDNA2_KMD_CONFIG}
+            CONFIG_NAME ${RJ_CDNA2_KMD_CONFIG_NAME}
+            TIMEOUT 300
+        )
 
         register_hsa_dbi_nop_asm_case(
             Cdna2
@@ -5518,6 +5529,15 @@ if(HSA_RUNTIME64)
             CONFIG_NAME ${RJ_CDNA4_KMD_CONFIG_NAME}
             TIMEOUT 300
         )
+        register_hsa_dbi_nop_asm_case(
+            Cdna4
+            Hardware
+            RebasesPcRelativeDataAcrossTextGrowth
+            SIM
+            CONFIG ${RJ_CDNA4_KMD_CONFIG}
+            CONFIG_NAME ${RJ_CDNA4_KMD_CONFIG_NAME}
+            TIMEOUT 300
+        )
 
         if(HAS_CDNA4_GPU)
             register_hsa_dbi_nop_asm_case(
@@ -5571,6 +5591,15 @@ if(HSA_RUNTIME64)
             Rdna4
             Hardware
             TrampolineIsActuallyExecutedByGpu
+            SIM
+            CONFIG ${RJ_RDNA4_KMD_CONFIG}
+            CONFIG_NAME ${RJ_RDNA4_KMD_CONFIG_NAME}
+            TIMEOUT 300
+        )
+        register_hsa_dbi_nop_asm_case(
+            Rdna4
+            Hardware
+            RebasesPcRelativeDataAcrossTextGrowth
             SIM
             CONFIG ${RJ_RDNA4_KMD_CONFIG}
             CONFIG_NAME ${RJ_RDNA4_KMD_CONFIG_NAME}

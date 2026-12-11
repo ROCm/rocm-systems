@@ -5029,7 +5029,8 @@ TranslatedCodeObject BinaryTranslator::translate_impl(const AmdGpuCodeObject &ob
       data_relocations.push_back(
           {.target_getpc_offset = getpc->second + target_delta,
            .target_literal_offset = add->second + target_delta + sizeof(uint32_t),
-           .source_target_vaddr = dispatch.source_table_address_vaddr});
+           .source_target_vaddr = dispatch.source_table_address_vaddr,
+           .target_high_literal_offset = std::nullopt});
       patched_address_add_offsets.insert(dispatch.source_address_add_offset);
     }
 
@@ -5062,7 +5063,8 @@ TranslatedCodeObject BinaryTranslator::translate_impl(const AmdGpuCodeObject &ob
         data_relocations.push_back(
             {.target_getpc_offset = getpc->second + target_delta,
              .target_literal_offset = add->second + target_delta + sizeof(uint32_t),
-             .source_target_vaddr = builder.target_vaddr});
+             .source_target_vaddr = builder.target_vaddr,
+             .target_high_literal_offset = std::nullopt});
         continue;
       }
       // A code address the builder merely computes -- stored to a function pointer, passed as an

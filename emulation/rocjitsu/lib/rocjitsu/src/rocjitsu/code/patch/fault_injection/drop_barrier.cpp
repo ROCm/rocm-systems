@@ -242,6 +242,10 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
     instrumentor->add_point(std::move(point));
   }
   InstrumentedCodeObject applied = instrumentor->patch();
+  if (applied.refusal) {
+    error = translate_fault_mutation_refusal(*applied.refusal);
+    return Result::failure();
+  }
   if (applied.edit_error) {
     error = translate_fault_mutation_edit_error(*applied.edit_error);
     return Result::failure();

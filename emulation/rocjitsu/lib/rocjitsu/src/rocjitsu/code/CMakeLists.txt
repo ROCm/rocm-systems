@@ -59,6 +59,7 @@ rj_add_object_library(rocjitsu_analysis
     analysis/gfx1250_vgpr_msb.cpp
     analysis/indirect_branch_discovery.cpp
     analysis/instruction_boundaries.cpp
+    analysis/pc_links.cpp
     analysis/static_barriers.cpp
     analysis/liveness.cpp
 )

@@ -351,7 +351,12 @@ TEST_F(Gfx1100LdsCliControls, NonAddressProfilesAndMissingConcreteFormsCannotPub
 TEST_F(Gfx1100LdsCliControls, PcRelativeAndRangeEmissionFailuresDoNotPublishPartialOutput) {
   const std::vector<test::TargetLdsCase> cases =
       test::target_lds_cases(ROCJITSU_CODE_TARGET_GFX1100);
-  constexpr std::array<uint32_t, 1> get_pc = rdna3::build_sop1(rdna3::kSGetPcB64Sop1, {.sdst = 0});
+  // getpc s[0:1]; s_add_u32 s0, s0, lit; s_addc_u32 s1, s1, 0 builds an address outside every
+  // section, which patch() can neither rebase nor leave alone.
+  const std::array<uint32_t, 4> get_pc = {
+      rdna3::build_sop1(rdna3::kSGetPcB64Sop1, {.sdst = 0})[0],
+      rdna3::build_sop2(rdna3::kSAddU32Sop2, {.ssrc0 = 0, .ssrc1 = 255, .sdst = 0})[0], 0x40000000u,
+      rdna3::build_sop2(rdna3::kSAddcU32Sop2, {.ssrc0 = 1, .ssrc1 = 128, .sdst = 1})[0]};
   const std::vector<uint32_t> distant_suffix(32769, 0xbf800000u);
   for (uint32_t wave : {32u, 64u}) {
     const std::vector<test::TargetLdsCase>::const_iterator fixture =
@@ -370,7 +375,7 @@ TEST_F(Gfx1100LdsCliControls, PcRelativeAndRangeEmissionFailuresDoNotPublishPart
       EXPECT_FALSE(std::filesystem::exists(output_));
       EXPECT_EQ(stdout_.find("logical_mutations="), std::string::npos);
       if (pc_relative) {
-        EXPECT_NE(stderr_.find("retained PC-relative"), std::string::npos);
+        EXPECT_NE(stderr_.find("PC-relative"), std::string::npos);
       }
       EXPECT_EQ(read_bytes(input_), image);
     }

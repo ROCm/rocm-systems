@@ -11,6 +11,7 @@
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/exec_state.h"
 #include "rocjitsu/code/analysis/gfx1250_vgpr_msb.h"
+#include "rocjitsu/code/analysis/indirect_branch_discovery.h"
 #include "rocjitsu/code/analysis/liveness.h"
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
@@ -87,6 +88,7 @@ struct Instrumentor::ResolvedPoints {
   std::vector<std::string> errors;
   std::optional<TextEditError> edit_error;
   std::optional<CallableCapabilityError> callable_capability_error;
+  std::optional<PatchRefusal> refusal;
   // The object's kernel descriptors and the wave size they share. A probe-call
   // site is resolved only when there is at least one kernel and one wave size.
   std::vector<KernelDescriptorInfo> kernels;
@@ -628,6 +630,121 @@ struct AppliedSite {
   uint16_t link_pair_base = 0;
   uint16_t target_pair_base = 0;
 };
+
+/// @brief The storage that growing .text moves: allocated sections and loaded bytes after it.
+class TextGrowthLayout {
+public:
+  /// @brief Read @p object's layout, or nullopt when its program headers are invalid.
+  [[nodiscard]] static std::optional<TextGrowthLayout> read(const AmdGpuCodeObject &object) {
+    const Section &text = *object.text_sections().front();
+    const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(object.image_data()),
+                                         object.image_size());
+    Elf64_Ehdr header = {};
+    std::memcpy(&header, image.data(), sizeof(header));
+    std::optional<std::vector<Elf64_Phdr>> segments =
+        read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
+    if (!segments) {
+      return std::nullopt;
+    }
+    TextGrowthLayout layout;
+    layout.text_end_ = text.vaddr() + text.size();
+    layout.file_end_ = text.sectionOffset() + text.size();
+    layout.sections_ = CodeObjectPatcher(object).section_headers();
+    layout.segments_ = std::move(*segments);
+    return layout;
+  }
+
+  /// @brief Whether growth moves the storage at @p destination, or any storage when it is empty.
+  [[nodiscard]] bool moves(std::optional<uint64_t> destination) const {
+    const auto contains = [&](uint64_t base, uint64_t size, uint64_t begin = 0) {
+      return size > begin &&
+             (!destination ||
+              (*destination >= base && *destination - base >= begin && *destination - base < size));
+    };
+    for (const Elf64_Shdr &section : sections_) {
+      if ((section.sh_flags & SHF_ALLOC) != 0 && section.sh_addr >= text_end_ &&
+          contains(section.sh_addr, section.sh_size)) {
+        return true;
+      }
+    }
+    for (const Elf64_Phdr &segment : segments_) {
+      if (segment.p_type != PT_LOAD || segment.p_memsz == 0) {
+        continue;
+      }
+      if (segment.p_offset >= file_end_) {
+        if (segment.p_vaddr >= text_end_ && contains(segment.p_vaddr, segment.p_memsz)) {
+          return true;
+        }
+      } else {
+        // Include unsectioned file-backed data and zero-fill after .text.
+        const uint64_t insertion_offset = file_end_ - segment.p_offset;
+        if (insertion_offset <= segment.p_filesz &&
+            contains(segment.p_vaddr, segment.p_memsz, insertion_offset)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+private:
+  uint64_t text_end_ = 0;
+  uint64_t file_end_ = 0;
+  std::vector<Elf64_Shdr> sections_;
+  std::vector<Elf64_Phdr> segments_;
+};
+
+/// @brief Records that keep each PC-relative data reference on its target once replace_text()
+/// grows .text.
+///
+/// @details A trampoline that replays its anchor moves that instruction, so a literal inside the
+/// anchor is rewritten in the copy that executes. A getpc is never an observation anchor, so the
+/// chain's value does not depend on where its literals execute. A reference whose getpc or literal
+/// a replacement removes gets no record; pc_relative_refusal() decides the second case.
+[[nodiscard]] std::vector<PcRelativeDataRelocation>
+pc_relative_data_relocations(std::span<const PcDataReferences::Reference> references,
+                             std::span<const AppliedSite *const> sites) {
+  const auto place = [&](uint64_t literal) -> std::optional<uint64_t> {
+    for (const AppliedSite *site : sites) {
+      const ResolvedInstrumentationSite &anchor = *site->site;
+      if (anchor.kind == InstrumentationKind::KernelEntry || literal < anchor.anchor_offset ||
+          literal - anchor.anchor_offset >= anchor.original_size) {
+        continue;
+      }
+      if (anchor.kind == InstrumentationKind::ReplaceWithInst) {
+        return std::nullopt;
+      }
+      return site->trampoline_offset + site->bytes.original_byte_offset +
+             (literal - anchor.anchor_offset);
+    }
+    return literal;
+  };
+  const auto getpc_replaced = [&](uint64_t getpc) {
+    return std::ranges::any_of(sites, [&](const AppliedSite *site) {
+      const ResolvedInstrumentationSite &anchor = *site->site;
+      return anchor.kind == InstrumentationKind::ReplaceWithInst && getpc >= anchor.anchor_offset &&
+             getpc - anchor.anchor_offset < anchor.original_size;
+    });
+  };
+  std::vector<PcRelativeDataRelocation> relocations;
+  for (const PcDataReferences::Reference &reference : references) {
+    if (getpc_replaced(reference.getpc_offset)) {
+      continue;
+    }
+    const std::optional<uint64_t> low = place(reference.literals.low_offset);
+    const std::optional<uint64_t> high =
+        reference.literals.high_offset ? place(*reference.literals.high_offset) : std::nullopt;
+    if (!low || (reference.literals.high_offset && !high)) {
+      continue;
+    }
+    relocations.push_back({.target_getpc_offset = reference.getpc_offset,
+                           .target_literal_offset = *low,
+                           .source_target_vaddr = reference.target_vaddr,
+                           .target_high_literal_offset = high,
+                           .fixed_high_half = reference.fixed_high_half});
+  }
+  return relocations;
+}
 
 // Human-readable register name for spill diagnostics. Ordinary registers are
 // named by prefix and index (s5, v3, acc2); special singletons carry no index.
@@ -2608,7 +2725,162 @@ FailureOr<std::unique_ptr<Instrumentor>> Instrumentor::fork(TextEditError &error
   }
   std::unique_ptr<Instrumentor> child = std::make_unique<Instrumentor>(obj_, arch_, options_);
   child->source_facts_ = source_facts_;
+  // Analyze on the seed so every fork shares one result.
+  (void)ensure_pc_data_references();
+  child->pc_data_references_ = pc_data_references_;
   return child;
+}
+
+const PcDataReferences &Instrumentor::ensure_pc_data_references() {
+  if (pc_data_references_) {
+    return *pc_data_references_;
+  }
+  auto computed = std::make_shared<PcDataReferences>();
+  pc_data_references_ = computed;
+  if (!ensure_decoder() || obj_.text_sections().size() != 1) {
+    return *computed;
+  }
+  const Section &text = *obj_.text_sections().front();
+  const std::optional<size_t> text_index = text.sectionHeaderIndex();
+  if (text.data() == nullptr || text.size() % sizeof(uint32_t) != 0 || !text_index) {
+    return *computed;
+  }
+  const std::span<const uint32_t> words(reinterpret_cast<const uint32_t *>(text.data()),
+                                        text.size() / sizeof(uint32_t));
+  std::vector<std::unique_ptr<Instruction>> owned;
+  std::vector<const Instruction *> instructions;
+  std::vector<uint64_t> getpcs;
+  const TextAlignmentGaps alignment_gaps(obj_, arch_);
+  for (size_t cursor = 0; cursor < words.size();) {
+    if (is_text_padding_word(arch_, words[cursor]) ||
+        (words[cursor] == 0 && alignment_gaps.contains(cursor * sizeof(uint32_t)))) {
+      ++cursor;
+      continue;
+    }
+    util::StringDiagnostic diagnostic;
+    DecodeResult decoded =
+        decoder_->decode_window(words.subspan(cursor), cursor * 4, diagnostic.emitter());
+    if (decoded.failed() || decoded.value()->size() == 0 || decoded.value()->size() % 4 != 0 ||
+        static_cast<size_t>(decoded.value()->size()) / 4 > words.size() - cursor) {
+      return *computed;
+    }
+    const amdgpu::Operation operation = decoded.value()->amdgpu_operation();
+    if (operation == amdgpu::Operation::S_GETPC_B64 ||
+        operation == amdgpu::Operation::S_GET_PC_I64) {
+      getpcs.push_back(cursor * sizeof(uint32_t));
+    }
+    cursor += static_cast<size_t>(decoded.value()->size()) / 4;
+    owned.push_back(std::move(decoded).value());
+    instructions.push_back(owned.back().get());
+  }
+  computed->decoded = true;
+  if (getpcs.empty()) {
+    return *computed;
+  }
+  const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj_.image_data()),
+                                       obj_.image_size());
+  std::vector<uint64_t> kernel_entries;
+  for (const KernelDescriptorInfo &kernel : scan_kernel_descriptors(
+           image, text.sectionOffset(), text.size(), text.sectionHeaderIndex())) {
+    kernel_entries.push_back(kernel.entry_text_offset);
+  }
+  PcLinkTable links;
+  (void)discover_indirect_branch_edges(
+      instructions,
+      std::span(reinterpret_cast<const uint8_t *>(text.data()), static_cast<size_t>(text.size())),
+      arch_, kernel_entries, ExternalEntryPolicy::InferPredecessorless, nullptr, {}, {},
+      effective_target(obj_, arch_), &links);
+  const CodeObjectPatcher patcher(obj_);
+  const std::vector<Elf64_Shdr> sections = patcher.section_headers();
+  for (const uint64_t getpc : getpcs) {
+    const std::span<const PcLink> getpc_links = links.links_for(getpc);
+    const PcLinkTarget target = classify_pc_getpc(getpc_links, sections, *text_index);
+    if (target.kind == PcLinkTargetKind::Code) {
+      continue;
+    }
+    const PcLiteralOperands literals =
+        getpc_links.empty() ? PcLiteralOperands{} : getpc_links.front().literals;
+    const bool rebasable =
+        literals.form == PcLiteralForm::Lit64 || literals.form == PcLiteralForm::SplitAdd;
+    if (target.kind != PcLinkTargetKind::Data || !rebasable) {
+      computed->unsupported.push_back(getpc);
+      continue;
+    }
+    const uint64_t target_vaddr = sections[target.section_index].sh_addr + target.section_offset;
+    std::optional<uint32_t> fixed_high_half;
+    if (literals.form == PcLiteralForm::SplitAdd && !literals.high_offset) {
+      // A getpc leaves the address of the instruction after it.
+      const uint64_t delta =
+          target_vaddr - (sections[*text_index].sh_addr + getpc + sizeof(uint32_t));
+      fixed_high_half = static_cast<uint32_t>(delta >> 32);
+    }
+    computed->references.push_back({.getpc_offset = getpc,
+                                    .literals = literals,
+                                    .target_vaddr = target_vaddr,
+                                    .fixed_high_half = fixed_high_half});
+  }
+  return *computed;
+}
+
+std::optional<PatchRefusal>
+Instrumentor::pc_relative_refusal(std::span<const ResolvedInstrumentationSite> replacements) {
+  const PcDataReferences &found = ensure_pc_data_references();
+  const auto replacing = [&](uint64_t offset) {
+    return std::ranges::find_if(replacements, [&](const ResolvedInstrumentationSite &site) {
+      return offset >= site.anchor_offset && offset - site.anchor_offset < site.original_size;
+    });
+  };
+  // A replacement that removes a getpc removes the value its chain builds.
+  const auto removed = [&](uint64_t offset) { return replacing(offset) != replacements.end(); };
+  std::optional<PatchRefusal> refusal;
+  const std::vector<uint64_t>::const_iterator unsupported =
+      std::ranges::find_if_not(found.unsupported, removed);
+  if (!found.decoded) {
+    refusal = PatchRefusal{.code = PatchRefusalCode::UnsupportedPcRelativeAddress,
+                           .offset = 0,
+                           .message = "the source .text does not decode end to end, so its "
+                                      "PC-relative addresses cannot be checked, and growing .text "
+                                      "moves the storage after it"};
+  } else if (unsupported != found.unsupported.end()) {
+    refusal = PatchRefusal{.code = PatchRefusalCode::UnsupportedPcRelativeAddress,
+                           .offset = *unsupported,
+                           .message = "the PC-relative address built at .text offset " +
+                                      std::to_string(*unsupported) +
+                                      " is neither code nor data whose literals can be rebased, "
+                                      "and growing .text moves the storage after it"};
+  }
+  for (const PcDataReferences::Reference &reference : found.references) {
+    if (refusal) {
+      break;
+    }
+    if (removed(reference.getpc_offset)) {
+      continue;
+    }
+    std::span<const ResolvedInstrumentationSite>::iterator site =
+        replacing(reference.literals.low_offset);
+    if (site == replacements.end() && reference.literals.high_offset) {
+      site = replacing(*reference.literals.high_offset);
+    }
+    if (site != replacements.end()) {
+      refusal = PatchRefusal{.code = PatchRefusalCode::ReplacedPcRelativeLiteral,
+                             .offset = site->anchor_offset,
+                             .message = "the replacement at .text offset " +
+                                        std::to_string(site->anchor_offset) +
+                                        " removes a literal of the PC-relative data reference "
+                                        "built at .text offset " +
+                                        std::to_string(reference.getpc_offset) +
+                                        ", and growing .text moves the storage after it"};
+    }
+  }
+  if (!refusal) {
+    return std::nullopt;
+  }
+  // Invalid program headers fail text growth on their own.
+  const std::optional<TextGrowthLayout> layout = TextGrowthLayout::read(obj_);
+  if (!layout || !layout->moves(std::nullopt)) {
+    return std::nullopt;
+  }
+  return refusal;
 }
 
 bool Instrumentor::ensure_decoder(std::string *error_out) {
@@ -3083,75 +3355,36 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
     }
     requests = std::move(merged);
 
-    // Linked getpc/add constants carry no ELF relocation to adjust when data
-    // moves. Keep those layouts unsupported until the complete builder can be
-    // relocated; a getpc removed by this batch no longer produces a stale VA.
+    // pc_relative_refusal() decides a getpc in .text. One in another executable section is not
+    // analyzed, so growth that moves storage still rejects it.
     const auto is_removed = [&](const SourceTextFacts::SourceLocation &source) {
       return source.text_offset && replacement_indices.contains(*source.text_offset);
     };
-    const std::vector<SourceTextFacts::SourceLocation>::const_iterator retained_pc =
-        std::ranges::find_if(
-            source_facts_->pc_reads,
-            [&](const SourceTextFacts::SourceLocation &source) { return !is_removed(source); });
+    const std::vector<SourceTextFacts::SourceLocation>::const_iterator foreign_pc =
+        std::ranges::find_if(source_facts_->pc_reads,
+                             [](const SourceTextFacts::SourceLocation &source) {
+                               return !source.text_offset.has_value();
+                             });
     const bool has_retained_edge = std::ranges::any_of(
         source_facts_->flow_edges,
         [&](const SourceTextFacts::ControlFlowEdge &edge) { return !is_removed(edge.source); });
-    if (retained_pc != source_facts_->pc_reads.end() || has_retained_edge ||
+    if (foreign_pc != source_facts_->pc_reads.end() || has_retained_edge ||
         !source_facts_->foreign_kernel_entries.empty()) {
-      const Section &text = *obj_.text_sections().front();
-      const uint64_t text_end = text.vaddr() + text.size();
-      const uint64_t file_end = text.sectionOffset() + text.size();
-      const CodeObjectPatcher source_patcher(obj_);
-      const std::vector<Elf64_Shdr> sections = source_patcher.section_headers();
-      const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj_.image_data()),
-                                           obj_.image_size());
-      Elf64_Ehdr header = {};
-      std::memcpy(&header, image.data(), sizeof(header));
-      const std::optional<std::vector<Elf64_Phdr>> segments =
-          read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
-      if (!segments) {
+      const std::optional<TextGrowthLayout> layout = TextGrowthLayout::read(obj_);
+      if (!layout) {
         out.errors.emplace_back("invalid program headers for replacement text growth");
         return out;
       }
       const auto storage_moves = [&](std::optional<uint64_t> destination) {
-        const auto contains = [&](uint64_t base, uint64_t size, uint64_t begin = 0) {
-          return size > begin &&
-                 (!destination || (*destination >= base && *destination - base >= begin &&
-                                   *destination - base < size));
-        };
-        for (const Elf64_Shdr &section : sections) {
-          if ((section.sh_flags & SHF_ALLOC) != 0 && section.sh_addr >= text_end &&
-              contains(section.sh_addr, section.sh_size)) {
-            return true;
-          }
-        }
-        for (const Elf64_Phdr &segment : *segments) {
-          if (segment.p_type != PT_LOAD || segment.p_memsz == 0) {
-            continue;
-          }
-          if (segment.p_offset >= file_end) {
-            if (segment.p_vaddr >= text_end && contains(segment.p_vaddr, segment.p_memsz)) {
-              return true;
-            }
-          } else {
-            // Include unsectioned file-backed data and zero-fill after .text.
-            const uint64_t insertion_offset = file_end - segment.p_offset;
-            if (insertion_offset <= segment.p_filesz &&
-                contains(segment.p_vaddr, segment.p_memsz, insertion_offset)) {
-              return true;
-            }
-          }
-        }
-        return false;
+        return layout->moves(destination);
       };
-      if (retained_pc != source_facts_->pc_reads.end() && storage_moves(std::nullopt)) {
+      if (foreign_pc != source_facts_->pc_reads.end() && storage_moves(std::nullopt)) {
         out.errors.emplace_back(
-            "replacement growth cannot preserve retained PC-relative addresses to moved storage");
-        if (!retained_pc->text_offset) {
-          out.errors.back() += " (source VA " + std::to_string(retained_pc->address) + ")";
-        }
+            "replacement growth cannot preserve retained PC-relative addresses to moved storage "
+            "(source VA " +
+            std::to_string(foreign_pc->address) + ")");
         out.edit_error = TextEditError{.code = TextEditErrorCode::UnsupportedReferences,
-                                       .offset = retained_pc->text_offset.value_or(0),
+                                       .offset = 0,
                                        .message = out.errors.back()};
         return out;
       }
@@ -3670,6 +3903,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
     offsets.insert(pt.anchor_offset);
   }
 
+  // Object-wide, so it only decides requests that are otherwise valid.
+  if (out.errors.empty()) {
+    if (std::optional<PatchRefusal> refusal = pc_relative_refusal(replacements)) {
+      out.errors.push_back(refusal->message);
+      out.refusal = std::move(refusal);
+    }
+  }
   if (out.errors.empty()) {
     out.sites = std::move(sites);
   } else {
@@ -3810,6 +4050,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       Instrumentor validator(
           obj_, arch_,
           {.register_growth = std::nullopt, .cdna5_spacing = requests[index].cdna5_spacing});
+      (void)ensure_pc_data_references();
+      validator.pc_data_references_ = pc_data_references_;
       validator.planning_descriptor_offset_ = requests[index].descriptor_file_offset;
       for (InstrumentationPoint &point : entry_points[index]) {
         validator.add_point(std::move(point));
@@ -3818,6 +4060,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       if (!validation.errors.empty()) {
         result.errors = std::move(validation.errors);
         result.callable_capability_error = validation.callable_capability_error;
+        result.refusal = std::move(validation.refusal);
         return result;
       }
       sites.insert(sites.end(), std::make_move_iterator(validation.sites.begin()),
@@ -3851,6 +4094,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
                           .register_growth = request.register_growth,
                           .cdna5_spacing = request.cdna5_spacing});
     planner.skip_patch_gates_ = skip_patch_gates_;
+    (void)ensure_pc_data_references();
+    planner.pc_data_references_ = pc_data_references_;
     planner.planning_descriptor_offset_ = request.descriptor_file_offset;
     planner.planning_cave_offset_ = cursor;
     planner.entry_plan_ = &plans[index];
@@ -3863,6 +4108,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       result.edit_error = std::move(planned.edit_error);
       result.trampoline_error = planned.trampoline_error;
       result.callable_capability_error = planned.callable_capability_error;
+      result.refusal = std::move(planned.refusal);
       return result;
     }
     cursor = plans[index].cave_end;
@@ -3984,7 +4230,17 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     result.errors.emplace_back("cannot encode code-end padding");
     return result;
   }
-  if (!patcher.replace_text(new_text)) {
+  std::vector<const AppliedSite *> applied_sites;
+  for (const EntryPatchPlan &plan : plans) {
+    for (const AppliedSite &site : plan.applied) {
+      applied_sites.push_back(&site);
+    }
+  }
+  const std::vector<PcRelativeDataRelocation> data_relocations =
+      skip_pc_relative_rebase_
+          ? std::vector<PcRelativeDataRelocation>{}
+          : pc_relative_data_relocations(ensure_pc_data_references().references, applied_sites);
+  if (!patcher.replace_text(new_text, {}, data_relocations)) {
     result.errors.emplace_back("failed to replace whole-image instrumented text");
     return result;
   }
@@ -4160,6 +4416,7 @@ Instrumentor::ValidationResult Instrumentor::validate_points() {
     entry_validation_ = nullptr;
     result.errors = validation.errors;
     result.callable_capability_error = validation.callable_capability_error;
+    result.refusal = validation.refusal;
     return result;
   }
   ResolvedPoints resolved = resolve_points();
@@ -4167,6 +4424,7 @@ Instrumentor::ValidationResult Instrumentor::validate_points() {
   result.errors = std::move(resolved.errors);
   result.edit_error = std::move(resolved.edit_error);
   result.callable_capability_error = resolved.callable_capability_error;
+  result.refusal = std::move(resolved.refusal);
   result.sites = std::move(resolved.sites);
   return result;
 }
@@ -4233,6 +4491,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     result.errors = std::move(resolved.errors);
     result.edit_error = std::move(resolved.edit_error);
     result.callable_capability_error = resolved.callable_capability_error;
+    result.refusal = std::move(resolved.refusal);
     return result;
   }
 
@@ -4942,7 +5201,15 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   if (append_code_end_padding(new_text, arch_, &append_error).failed()) {
     return result;
   }
-  if (!patcher.replace_text(new_text)) {
+  std::vector<const AppliedSite *> applied_sites;
+  for (const AppliedSite &site : applied) {
+    applied_sites.push_back(&site);
+  }
+  const std::vector<PcRelativeDataRelocation> data_relocations =
+      skip_pc_relative_rebase_
+          ? std::vector<PcRelativeDataRelocation>{}
+          : pc_relative_data_relocations(ensure_pc_data_references().references, applied_sites);
+  if (!patcher.replace_text(new_text, {}, data_relocations)) {
     result.errors.emplace_back("failed to replace .text with the instrumented code");
     return result;
   }

@@ -16,6 +16,7 @@ namespace rocjitsu {
 
 struct Elf64_Ehdr;
 struct FaultBarrierRecord;
+struct PatchRefusal;
 struct TextEditError;
 
 class FaultMutationContext::State {
@@ -40,5 +41,6 @@ Result reject_fault_mutation(FaultMutationError &error, FaultMutationErrorCode c
 Result validate_fault_mutation_source_header(std::span<const uint8_t> image, Elf64_Ehdr &header,
                                              FaultMutationError &error);
 FaultMutationError translate_fault_mutation_edit_error(const TextEditError &edit);
+FaultMutationError translate_fault_mutation_refusal(const PatchRefusal &refusal);
 
 } // namespace rocjitsu

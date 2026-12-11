@@ -306,10 +306,10 @@ through another affected owner of the same immutable source; unrelated owners an
 foreign or expired contexts cannot authorize it.
 
 These owner facts do not change emission: LDS uses the existing `ReplaceWithInst`
-trampoline pipeline. Recovered-call inventory can succeed while apply rejects
-retained PC-relative references when growth moves storage. Out-of-range
+trampoline pipeline. Inventory can succeed while apply refuses a retained
+PC-relative address it cannot rebase when growth moves storage. Out-of-range
 trampolines also remain unsupported; neither failure publishes a mutant. No
-stationary replacement option or PC-builder relocation is introduced.
+stationary replacement option is introduced.
 For CDNA3/4 this window ends at the accumulator allocation base when that base
 is below the total allocation. These checks do not prove that the register has
 been initialized or holds a valid LDS address at runtime: the caller must arrange
@@ -339,13 +339,13 @@ section. No partial mutant is returned and the source context remains unchanged.
 Drop introduces extra branches and NOPs, so it does not preserve instruction
 counts or timing. Host transformation tests do not establish physical execution.
 
-Apply also rejects retained `s_getpc_b64` / `s_get_pc_i64` when text growth
-moves allocated storage or consumes a loaded file or zero-fill tail. This
-shared replacement guard checks the whole image, including sibling kernels:
-unchanged instruction bytes alone cannot preserve linked PC-relative data
-addresses. The restriction is conservative and can reject a safe target when
-unrelated allocated metadata moves. Complete address-builder relocation is not
-implemented; see [replacement validation](dbi-design.md#instruction-replacement).
+When text growth moves allocated storage or consumes a loaded file or zero-fill
+tail, apply rebases every retained `s_getpc_b64` / `s_get_pc_i64` data chain in
+the image, including those in sibling kernels, and leaves chains to code alone.
+A getpc it can neither rebase nor leave alone, or a selected replacement that
+removes a literal of a retained data chain, fails apply with `UnsupportedForm`
+at that `.text` offset; see
+[PC-relative data references](dbi-design.md#pc-relative-data-references).
 
 Retained direct branches also reject when growth moves their source and
 destination differently, including later allocated sections and loaded tails.

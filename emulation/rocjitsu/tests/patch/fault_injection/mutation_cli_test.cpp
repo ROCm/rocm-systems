@@ -1215,7 +1215,7 @@ TEST_F(FaultMutationCli, SharedLdsDisclosesBothOwnersAndMatchesLibrary) {
   EXPECT_FALSE(std::filesystem::exists(output_));
 }
 
-TEST_F(FaultMutationCli, RecoveredSharedLdsListsOwnersAndRejectsGrowth) {
+TEST_F(FaultMutationCli, RecoveredSharedLdsListsOwnersAndMutatesAcrossGrowth) {
   const std::vector<uint8_t> image = test::make_shared_lds_elf(true);
   write(input_, image);
   const FaultMutationContext source(image);
@@ -1234,16 +1234,18 @@ TEST_F(FaultMutationCli, RecoveredSharedLdsListsOwnersAndRejectsGrowth) {
     const FailureOr<LdsSelection> selection =
         select_lds_wrong_address(inventory.value(), {}, error);
     ASSERT_TRUE(selection.succeeded());
-    EXPECT_TRUE(apply_lds_wrong_address(source, selection.value(), 1, error).failed());
-    const std::string expected_error = error.message;
-    EXPECT_NE(invoke({"--input", input_.string(), "--kernel", std::string(entry), "--kind",
+    const FailureOr<LdsResult> expected =
+        apply_lds_wrong_address(source, selection.value(), 1, error);
+    ASSERT_TRUE(expected.succeeded()) << error.message;
+    ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", std::string(entry), "--kind",
                       "LdsWrongAddress", "--output", output_.string(), "--address-vgpr", "1",
                       "--exact", "512", "--ordinal", "999"}),
-              0);
-    EXPECT_NE(stderr_.find(expected_error), std::string::npos);
-    EXPECT_TRUE(stdout_.empty());
-    EXPECT_FALSE(std::filesystem::exists(output_));
+              0)
+        << stderr_;
+    EXPECT_EQ(read(output_), expected.value().image);
+    EXPECT_TRUE(test::lds_owner_output_matches(source, 512, 1, read(output_)));
     EXPECT_EQ(read(input_), image);
+    ASSERT_TRUE(std::filesystem::remove(output_));
   }
 }
 

@@ -135,7 +135,7 @@ TEST(FaultLdsWrongAddress, DirectSharedHelperIsDiscoverableFromEachOwner) {
   }
 }
 
-TEST(FaultLdsWrongAddress, RecoveredSharedInventoryPreservesGrowthRejection) {
+TEST(FaultLdsWrongAddress, RecoveredSharedInventoryKeepsItsGetpcCallAcrossGrowth) {
   const std::vector<uint8_t> image = test::make_shared_lds_elf(true);
   const FaultMutationContext source(image);
   for (std::string_view owner : {"test_kernel0", "test_kernel1"}) {
@@ -150,10 +150,8 @@ TEST(FaultLdsWrongAddress, RecoveredSharedInventoryPreservesGrowthRejection) {
     ASSERT_TRUE(selection.succeeded()) << error.message;
     const FailureOr<LdsResult> mutant =
         apply_lds_wrong_address(source, selection.value(), 1, error);
-    EXPECT_TRUE(mutant.failed());
-    EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
-    EXPECT_NE(error.message.find("replacement growth cannot preserve retained PC-relative"),
-              std::string::npos);
+    ASSERT_TRUE(mutant.succeeded()) << error.message;
+    EXPECT_TRUE(test::lds_owner_output_matches(source, 512, 1, mutant.value().image));
     EXPECT_TRUE(std::ranges::equal(source.image(), image));
   }
 }
@@ -178,12 +176,6 @@ TEST(FaultLdsWrongAddress, CdnaSharedHelpersRetainEveryOwner) {
         ASSERT_TRUE(selection.succeeded()) << error.message;
         const FailureOr<LdsResult> mutant =
             apply_lds_wrong_address(source, selection.value(), 1, error);
-        if (indirect) {
-          EXPECT_TRUE(mutant.failed());
-          EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
-          EXPECT_NE(error.message.find("retained PC-relative"), std::string::npos);
-          continue;
-        }
         ASSERT_TRUE(mutant.succeeded()) << error.message;
         EXPECT_TRUE(test::lds_owner_output_matches(source, 512, 1, mutant.value().image));
       }
@@ -211,12 +203,6 @@ TEST(FaultLdsWrongAddress, Gfx1200SharedHelpersRetainEveryOwner) {
       ASSERT_TRUE(selection.succeeded()) << error.message;
       const FailureOr<LdsResult> mutant =
           apply_lds_wrong_address(source, selection.value(), 1, error);
-      if (indirect) {
-        EXPECT_TRUE(mutant.failed());
-        EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
-        EXPECT_NE(error.message.find("retained PC-relative"), std::string::npos);
-        continue;
-      }
       ASSERT_TRUE(mutant.succeeded()) << error.message;
       EXPECT_TRUE(test::lds_owner_output_matches(source, 512, 1, mutant.value().image));
     }

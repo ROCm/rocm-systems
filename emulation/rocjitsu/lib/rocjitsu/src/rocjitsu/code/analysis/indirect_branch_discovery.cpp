@@ -5,6 +5,7 @@
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/analysis/control_flow.h"
+#include "rocjitsu/code/analysis/pc_links.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
@@ -194,6 +195,13 @@ struct PcValue {
   /// materialize an address derived from an unrelated register. Fully determined by
   /// source_getpc_offset, so carrying it splits no lattice value that was previously merged.
   uint16_t source_sreg = 0;
+  /// @brief How the chain encodes its delta, and where its literals sit relative to the getpc.
+  ///
+  /// @details Fully determined by the chain's instructions, like source_sreg, so carrying it splits
+  /// no lattice value. A high offset of zero means the high half has no literal.
+  PcLiteralForm literal_form = PcLiteralForm::None;
+  uint16_t low_literal_from_getpc = 0;
+  uint16_t high_literal_from_getpc = 0;
   uint64_t source_recovery_begin_offset = 0;
   uint64_t source_recovery_end_offset = 0;
   /// @brief False once a non-chain instruction was observed inside the recovery
@@ -219,6 +227,51 @@ struct PcValue {
 
   friend bool operator==(const PcValue &, const PcValue &) = default;
 };
+
+// The lattice copies PcValue on every transfer; the literal provenance fills padding after
+// source_sreg.
+static_assert(sizeof(PcValue) == 56);
+
+/// @brief Getpc-relative offset of a literal at text offset @p literal_offset, if it fits.
+[[nodiscard]] std::optional<uint16_t> literal_from_getpc(const PcValue &value,
+                                                         uint64_t literal_offset) {
+  if (literal_offset <= value.source_getpc_offset ||
+      literal_offset - value.source_getpc_offset > std::numeric_limits<uint16_t>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<uint16_t>(literal_offset - value.source_getpc_offset);
+}
+
+/// @brief Record the chain's first delta step. A second step leaves the form Unrecorded.
+void note_delta_literal(PcValue &value, PcLiteralForm form, uint64_t literal_offset) {
+  const std::optional<uint16_t> low = literal_from_getpc(value, literal_offset);
+  if (value.literal_form != PcLiteralForm::None || !low) {
+    value.literal_form = PcLiteralForm::Unrecorded;
+    return;
+  }
+  value.literal_form = form;
+  value.low_literal_from_getpc = *low;
+}
+
+/// @brief Record the literal that closes a split chain's high half.
+void note_high_literal(PcValue &value, uint64_t literal_offset) {
+  if (value.literal_form != PcLiteralForm::SplitAdd &&
+      value.literal_form != PcLiteralForm::SplitSub) {
+    return;
+  }
+  const std::optional<uint16_t> high = literal_from_getpc(value, literal_offset);
+  if (!high) {
+    value.literal_form = PcLiteralForm::Unrecorded;
+    return;
+  }
+  value.high_literal_from_getpc = *high;
+}
+
+/// @brief Record a delta added from other SGPRs rather than from a literal.
+void note_temp_delta(PcValue &value) {
+  value.literal_form = value.literal_form == PcLiteralForm::None ? PcLiteralForm::TempRegister
+                                                                 : PcLiteralForm::Unrecorded;
+}
 
 struct TempDeltaPattern {
   int64_t delta = 0;
@@ -377,7 +430,42 @@ struct AnalysisContext {
   // consumer can name. Every PendingConsumer producer must originate from one
   // of the setpc/swappc operands recorded here.
   std::bitset<REGISTER_SET_MAX_SGPRS> consumer_pairs;
+
+  // PC links, when the caller asked for them. Links observed at a setpc or swappc accumulate over
+  // rounds, like the fixups they describe; the others describe the current round's blocks.
+  // escape_links holds code values that leave their block or cross a call, which resolve only if a
+  // setpc or swappc consumes the same getpc.
+  std::vector<PcLink> *consumer_links = nullptr;
+  std::vector<PcLink> *block_links = nullptr;
+  std::vector<PcLink> *escape_links = nullptr;
 };
+
+[[nodiscard]] bool is_text_value(const AnalysisContext &ctx, const PcValue &value) {
+  return value.offset >= 0 && static_cast<uint64_t>(value.offset) < ctx.text.size();
+}
+
+/// @brief Record that a getpc chain's pair was observed holding @p value.
+///
+/// @details @p followed is false when the observer may derive an address the lattice does not
+/// model from @p value, so the link resolves nothing.
+void note_link(std::vector<PcLink> *sink, const PcValue &value, bool followed = true) {
+  if (sink == nullptr) {
+    return;
+  }
+  PcLiteralOperands literals;
+  literals.form = value.literal_form;
+  if (value.literal_form == PcLiteralForm::SplitAdd ||
+      value.literal_form == PcLiteralForm::SplitSub || value.literal_form == PcLiteralForm::Lit64) {
+    literals.low_offset = value.source_getpc_offset + value.low_literal_from_getpc;
+    if (value.high_literal_from_getpc != 0) {
+      literals.high_offset = value.source_getpc_offset + value.high_literal_from_getpc;
+    }
+  }
+  sink->push_back(PcLink{.getpc_offset = value.source_getpc_offset,
+                         .target_text_offset = value.offset,
+                         .resolved = followed && !value.pending_high_carry,
+                         .literals = literals});
+}
 
 /// @brief Per-pair summary for one analysis block.
 ///
@@ -549,6 +637,10 @@ private:
 /// the analysis from re-walking large regions once for every s_getpc seed.
 class BlockState {
 public:
+  /// @brief Where invalidate_written_sgprs() records the value of each pair it kills.
+  void set_link_sink(std::vector<PcLink> *links) { links_ = links; }
+  [[nodiscard]] std::vector<PcLink> *link_sink() const { return links_; }
+
   void set_builder(uint16_t pair_lo, PcValue value) {
     if (pair_lo >= kMaxTrackedSgprPair) {
       return;
@@ -648,6 +740,7 @@ private:
 
   std::array<std::optional<PcValue>, REGISTER_SET_MAX_SGPRS> builders_;
   std::vector<uint16_t> active_pairs_;
+  std::vector<PcLink> *links_ = nullptr;
   static_assert(REGISTER_SET_MAX_SGPRS <= 128, "dirty set uses two 64-bit words");
   uint64_t dirty_lo_ = 0;
   uint64_t dirty_hi_ = 0;
@@ -925,6 +1018,16 @@ void invalidate_written_sgprs(AnalysisContext &ctx, size_t index, BlockState &st
   // processed normally.
   ensure_written_sgprs(ctx, index);
   const InstructionFacts &facts = ctx.facts[index];
+  if (state.link_sink() != nullptr) {
+    for (uint16_t pair_lo : state.active_pairs()) {
+      const PcValue *value = state.builder(pair_lo);
+      if (value != nullptr && (!protected_pair || pair_lo != *protected_pair) &&
+          (facts.written_sgprs.test(pair_lo) || facts.written_sgprs.test(pair_lo + 1) ||
+           (facts.writes_scc && value->pending_high_carry))) {
+        note_link(state.link_sink(), *value);
+      }
+    }
+  }
   facts.written_sgprs.for_each([&](uint16_t sgpr) { state.invalidate_half(sgpr, protected_pair); });
   if (facts.writes_scc) {
     const std::vector<uint16_t> pairs = state.active_pairs();
@@ -1114,14 +1217,23 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
                                                                      uint16_t pair_lo) {
   // Match:
   //   s_add_i32  tmp, literal, 4
+  //   [s_delay_alu]
   //   s_abs_i32  tmp, tmp
   //   s_sub_u32  pair_lo, pair_lo, tmp
   //   s_subb_u32 pair_hi, pair_hi, 0
   //
   // This is the straight-line negative half of the signed PC-delta template.
   // The actual delta is still the signed `literal + 4`; the abs/sub pair is
-  // just the encoding sequence used when that delta is negative.
+  // just the encoding sequence used when that delta is negative. gfx1250 code
+  // places an s_delay_alu between the temporary and its abs.
   if (index + 3 > last_index) {
+    return std::nullopt;
+  }
+  size_t abs_index = index + 1;
+  if (ctx.insts[abs_index]->amdgpu_operation() == amdgpu::Operation::S_DELAY_ALU) {
+    ++abs_index;
+  }
+  if (abs_index + 2 > last_index) {
     return std::nullopt;
   }
 
@@ -1133,9 +1245,9 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   }
 
   const Instruction &temp_inst = *ctx.insts[index];
-  const Instruction &abs_inst = *ctx.insts[index + 1];
-  const Instruction &low_inst = *ctx.insts[index + 2];
-  const Instruction &high_inst = *ctx.insts[index + 3];
+  const Instruction &abs_inst = *ctx.insts[abs_index];
+  const Instruction &low_inst = *ctx.insts[abs_index + 1];
+  const Instruction &high_inst = *ctx.insts[abs_index + 2];
   const uint32_t temp_word = ctx.facts[index].word;
   const auto temp_sdst = static_cast<uint16_t>((temp_word >> 16) & 0x7fu);
   if (temp_sdst == pair_lo || temp_sdst == static_cast<uint16_t>(pair_lo + 1)) {
@@ -1152,15 +1264,15 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   if (delta > 0) {
     return std::nullopt;
   }
-  if (!sop1_same_sreg(abs_inst, ctx.facts[index + 1].word, amdgpu::Operation::S_ABS_I32,
+  if (!sop1_same_sreg(abs_inst, ctx.facts[abs_index].word, amdgpu::Operation::S_ABS_I32,
                       temp_sdst)) {
     return std::nullopt;
   }
-  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[index + 2].word, *sub_u32_opcode, pair_lo,
+  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[abs_index + 1].word, *sub_u32_opcode, pair_lo,
                                 pair_lo, temp_sdst)) {
     return std::nullopt;
   }
-  if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[index + 3].word, *subb_u32_opcode,
+  if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[abs_index + 2].word, *subb_u32_opcode,
                                      static_cast<uint16_t>(pair_lo + 1),
                                      static_cast<uint16_t>(pair_lo + 1))) {
     return std::nullopt;
@@ -1169,7 +1281,7 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   return TempDeltaPattern{
       .delta = delta,
       .end_offset = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
-      .instruction_count = 4,
+      .instruction_count = abs_index + 3 - index,
   };
 }
 
@@ -1207,10 +1319,12 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
                                 literal)) {
     delta = static_cast<int64_t>(static_cast<int32_t>(literal));
     value.pending_high_operation = ScalarSop2Op::AddcU32;
+    note_delta_literal(value, PcLiteralForm::SplitAdd, inst.src_loc() + sizeof(uint32_t));
   } else if (sop2_sreg_literal_to_sreg(inst, word, literal_word, *sub_u32_opcode, pair_lo, pair_lo,
                                        literal)) {
     delta = -static_cast<int64_t>(static_cast<int32_t>(literal));
     value.pending_high_operation = ScalarSop2Op::SubbU32;
+    note_delta_literal(value, PcLiteralForm::SplitSub, inst.src_loc() + sizeof(uint32_t));
   } else {
     return false;
   }
@@ -1246,6 +1360,7 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
     if (literal == value.pending_high_literal) {
       value.source_recovery_end_offset = inst.src_loc() + static_cast<uint64_t>(inst.size());
       value.pending_high_carry = false;
+      note_high_literal(value, inst.src_loc() + sizeof(uint32_t));
       return true;
     }
   }
@@ -1296,14 +1411,16 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
     literal = text_word_at(text, inst.src_loc() + sizeof(uint32_t));
   }
 
-  // s_add_nc_u64 performs modulo-2^64 arithmetic. A valid local text target is
-  // representable as a non-negative int64 offset after the modulo addition.
-  const uint64_t updated = static_cast<uint64_t>(value.offset) + literal;
-  if (updated > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-    return false;
-  }
-  value.offset = static_cast<int64_t>(updated);
+  // s_add_nc_u64 wraps modulo 2^64; the result is a signed text offset, negative for a target
+  // before .text such as .rodata.
+  value.offset = static_cast<int64_t>(static_cast<uint64_t>(value.offset) + literal);
   value.source_recovery_end_offset = inst.src_loc() + static_cast<uint64_t>(inst.size());
+  // A 32-bit literal cannot hold every rebased delta, so only the 64-bit form is recorded.
+  if (inst.size() == sizeof(uint32_t) + sizeof(uint64_t)) {
+    note_delta_literal(value, PcLiteralForm::Lit64, inst.src_loc() + sizeof(uint32_t));
+  } else {
+    value.literal_form = PcLiteralForm::Unrecorded;
+  }
   return true;
 }
 
@@ -1313,6 +1430,7 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   // A target outside this section cannot become a local BasicBlock successor.
   // The emitter must preserve that loss of target-set completeness on any
   // remaining local targets; another executable section may contain the target.
+  note_link(ctx.consumer_links, value);
   if (value.offset < 0 || static_cast<uint64_t>(value.offset) >= ctx.text.size()) {
     return std::nullopt;
   }
@@ -1687,6 +1805,7 @@ std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const A
       updated.offset += pattern->delta;
       updated.source_recovery_end_offset = pattern->end_offset;
       updated.contiguous = updated.contiguous && adjacent;
+      note_temp_delta(updated);
 
       for (size_t i = 0; i < pattern->instruction_count; ++i) {
         invalidate_written_sgprs(ctx, index + i, state, pair_lo);
@@ -1699,6 +1818,7 @@ std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const A
       updated.offset += pattern->delta;
       updated.source_recovery_end_offset = pattern->end_offset;
       updated.contiguous = updated.contiguous && adjacent;
+      note_temp_delta(updated);
 
       for (size_t i = 0; i < pattern->instruction_count; ++i) {
         invalidate_written_sgprs(ctx, index + i, state, pair_lo);
@@ -1963,6 +2083,40 @@ void emit_fixups_for_values(const AnalysisContext &ctx, size_t inst_index, uint1
   }
 }
 
+/// @brief Record the value of each tracked pair an instruction the lattice does not model reads.
+///
+/// @details FLAT and GLOBAL `saddr` appear only in implicit_uses(). An M0-relative source can name
+/// any SGPR, so it reads every tracked pair. Such an instruction can compute a data address from a
+/// code address it reads: `s_add_u32 s4, s4, s8` with a delta in s8, a load through its
+/// displacement or offset register, or a `v_writelane_b32` whose lane is restored and offset
+/// later. That link is unresolved.
+void note_unmodeled_reads(const AnalysisContext &ctx, size_t index, const BlockState &state) {
+  const Instruction &inst = *ctx.insts[index];
+  const bool reads_any_sgpr = (inst.flags() & RELATIVE_SGPR_SOURCE) != 0;
+  RegisterSet implicit_reads;
+  inst.implicit_uses(implicit_reads);
+  for (uint16_t pair_lo : state.active_pairs()) {
+    const PcValue *value = state.builder(pair_lo);
+    if (value == nullptr) {
+      continue;
+    }
+    bool reads =
+        reads_any_sgpr || implicit_reads.intersects(RegisterRef{RegClass::SGPR, pair_lo, 2});
+    for (int i = 0; i < inst.num_src_operands() && !reads; ++i) {
+      const Operand *operand = inst.src_operand(i);
+      const std::optional<RegisterRef> ref =
+          operand != nullptr && inst.tracks_explicit_source(static_cast<uint8_t>(i))
+              ? operand->to_register_ref()
+              : std::nullopt;
+      reads = ref && ref->cls == RegClass::SGPR && ref->index <= pair_lo + 1 &&
+              ref->index + ref->width > pair_lo;
+    }
+    if (reads) {
+      note_link(ctx.block_links, *value, !is_text_value(ctx, *value));
+    }
+  }
+}
+
 void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBlock> &blocks,
                 std::vector<PendingConsumer> &pending_consumers,
                 std::vector<IndirectCallFixup> &recovered, FixupIndex &recovered_index,
@@ -1976,6 +2130,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
   // through an unmodeled in-block write.
   AnalysisBlock &block = blocks[block_index];
   BlockState state;
+  state.set_link_sink(ctx.block_links);
 
   // Publish every still-live builder's current value. Called only where the
   // tracked pairs are about to stop being tracked, so the published value is
@@ -1992,9 +2147,13 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
     }
   };
 
-  const auto note_live_pc_builders = [&] {
+  // A code value that leaves the block may become a data address through arithmetic in a later
+  // block, which this scan does not see.
+  const auto note_live_pc_builders = [&](bool leaves_block) {
     for (uint16_t pair_lo : state.active_pairs()) {
       if (const PcValue *value = state.builder(pair_lo)) {
+        note_link(leaves_block && is_text_value(ctx, *value) ? ctx.escape_links : ctx.block_links,
+                  *value);
         publish_or_poison(pair_lo, *value);
       }
     }
@@ -2020,6 +2179,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
       // to a VGPR lane, rebuild -- would leave a poisoned record behind for the first pointer and
       // defeat any whole-scope or whole-object claim that every code address is relocated.
       if (const PcValue *replaced = state.builder(pair_lo)) {
+        note_link(ctx.block_links, *replaced);
         publish_or_poison(pair_lo, *replaced);
       }
       seed_pc_builder(pc_builders, inst.src_loc(), pair_lo);
@@ -2043,7 +2203,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
     if (consumer_pair) {
       // The consumer terminates this block, and its destination pair write can
       // clobber a tracked builder. Publish the pre-consumer values first.
-      note_live_pc_builders();
+      note_live_pc_builders(true);
       // A consumer resolved from local state is the strongest case: the builder
       // and the branch/call through that builder are in the same straight-line
       // block. Emit now so BasicBlock can split at the consumer and target.
@@ -2084,7 +2244,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
       // clobber. Fail closed by killing every carried builder at the call site.
       // The values are still exactly what the builder ranges produced up to
       // here, so publish them before dropping them.
-      note_live_pc_builders();
+      note_live_pc_builders(true);
       const std::vector<uint16_t> active_pairs = state.active_pairs();
       for (uint16_t pair_lo : active_pairs) {
         state.invalidate_pair(pair_lo);
@@ -2110,10 +2270,13 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
     // tracked pair kills that pair; every write to an otherwise-pristine pair
     // marks it dirty so a later consumer cannot incorrectly fall back to
     // predecessor facts.
+    if (ctx.block_links != nullptr) {
+      note_unmodeled_reads(ctx, index, state);
+    }
     invalidate_written_sgprs(ctx, index, state);
   }
 
-  note_live_pc_builders();
+  note_live_pc_builders(!block.successors.empty());
   finalize_block_transfers(block, state, ctx.consumer_pairs);
 }
 
@@ -2908,6 +3071,7 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
     return;
   }
   const size_t initial_recovered_size = recovered.size();
+  const size_t initial_link_count = ctx.consumer_links != nullptr ? ctx.consumer_links->size() : 0;
   const std::vector<uint8_t> external_entries =
       explicit_external_entries(blocks, sorted_extra_leaders, entry_policy);
 
@@ -3732,6 +3896,9 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
       (void)scan_block(block, entry_states[block_index], true, nullptr);
       if (analysis_budget_exhausted) {
         recovered.resize(initial_recovered_size);
+        if (ctx.consumer_links != nullptr) {
+          ctx.consumer_links->resize(initial_link_count);
+        }
         return;
       }
     }
@@ -3749,6 +3916,7 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
   //
   //   s_getpc_b64 pair
   //   s_add_i32 tmp, literal, 4
+  //   [s_delay_alu]
   //   s_cmp_ge_i32 tmp, 0
   //   s_cbranch_scc1 add_half
   // sub_half:
@@ -3801,8 +3969,12 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
       continue;
     }
 
-    const size_t getpc_index = entry.last_index - 3;
-    const size_t temp_index = entry.last_index - 2;
+    // gfx1250 code places an s_delay_alu between the temporary and the compare.
+    const bool delayed =
+        entry.last_index >= entry.first_index + 4 &&
+        ctx.insts[entry.last_index - 2]->amdgpu_operation() == amdgpu::Operation::S_DELAY_ALU;
+    const size_t getpc_index = entry.last_index - (delayed ? 4 : 3);
+    const size_t temp_index = getpc_index + 1;
     const Instruction &getpc_inst = *ctx.insts[getpc_index];
     const Instruction &temp_inst = *ctx.insts[temp_index];
     auto pair_lo =
@@ -3865,6 +4037,7 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
         .offset = static_cast<int64_t>(getpc_next) + static_cast<int32_t>(literal + 4u),
         .source_getpc_offset = getpc_inst.src_loc(),
         .source_sreg = *pair_lo,
+        .literal_form = PcLiteralForm::TempRegister,
         .source_recovery_begin_offset = getpc_next,
         .source_recovery_end_offset = sub_consumer->recovery_end,
     };
@@ -3900,10 +4073,18 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
     rocjitsu::IsaFamily arch, std::span<const uint64_t> extra_leaders,
     ExternalEntryPolicy entry_policy, std::vector<PcAddressBuilder> *pc_builders,
     std::span<const uint64_t> extra_split_points, std::span<const uint64_t> analysis_root_offsets,
-    rj_code_target_id_t target) {
+    rj_code_target_id_t target, PcLinkTable *links) {
   std::vector<IndirectCallFixup> recovered;
   FixupIndex recovered_index;
   AnalysisContext ctx = build_context(insts, text, arch, target);
+  std::vector<PcLink> consumer_links;
+  std::vector<PcLink> block_links;
+  std::vector<PcLink> escape_links;
+  if (links != nullptr) {
+    ctx.consumer_links = &consumer_links;
+    ctx.block_links = &block_links;
+    ctx.escape_links = &escape_links;
+  }
   std::vector<uint64_t> sorted_extra_leaders(extra_leaders.begin(), extra_leaders.end());
   std::ranges::sort(sorted_extra_leaders);
   sorted_extra_leaders.erase(std::ranges::unique(sorted_extra_leaders).begin(),
@@ -3924,6 +4105,9 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
 
   PcAddressBuilderMap round_builders;
   for (size_t iteration = 0; iteration < kMaxIndirectDiscoveryIterations; ++iteration) {
+    // Like the builders, block links describe the final round's CFG only.
+    block_links.clear();
+    escape_links.clear();
     add_recovered_leaders(leaders, recovered);
 
     std::vector<AnalysisBlock> blocks = build_analysis_blocks(ctx, leaders);
@@ -3997,6 +4181,20 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
     }
     std::ranges::sort(*pc_builders, {}, &PcAddressBuilder::source_getpc_offset);
   }
+  if (links != nullptr) {
+    std::unordered_set<uint64_t> consumed;
+    for (const PcLink &link : consumer_links) {
+      if (link.resolved) {
+        consumed.insert(link.getpc_offset);
+      }
+    }
+    for (PcLink &link : escape_links) {
+      link.resolved = link.resolved && consumed.contains(link.getpc_offset);
+    }
+    block_links.insert(block_links.end(), escape_links.begin(), escape_links.end());
+    block_links.insert(block_links.end(), consumer_links.begin(), consumer_links.end());
+    *links = PcLinkTable(std::move(block_links));
+  }
 
   std::ranges::sort(recovered, {}, &IndirectCallFixup::source_call_offset);
   return recovered;
@@ -4019,9 +4217,12 @@ std::vector<IndirectCallFixup> discover_indirect_branch_edges(
     rocjitsu::IsaFamily arch, std::span<const uint64_t> extra_leaders,
     ExternalEntryPolicy entry_policy, std::vector<PcAddressBuilder> *pc_builders,
     std::span<const uint64_t> extra_split_points, std::span<const uint64_t> analysis_root_offsets,
-    rj_code_target_id_t target) {
+    rj_code_target_id_t target, PcLinkTable *links) {
   if (pc_builders != nullptr) {
     pc_builders->clear();
+  }
+  if (links != nullptr) {
+    *links = {};
   }
   if (insts.empty()) {
     return {};
@@ -4041,15 +4242,28 @@ std::vector<IndirectCallFixup> discover_indirect_branch_edges(
     // recovery path for another consumer kind must extend the predicate above.
     const auto unfiltered = discover_indirect_branch_edges_unfiltered(
         insts, text, arch, extra_leaders, entry_policy, nullptr, extra_split_points,
-        analysis_root_offsets, target);
+        analysis_root_offsets, target, nullptr);
     assert(unfiltered.empty() && "indirect-recovery prefilter skipped a fixup-producing consumer");
 #endif
+    // The section's getpcs still have uses. Run the pass for its links alone; it recovers no fixup
+    // here, and pc_builders stays empty as above.
+    const bool has_getpc =
+        links != nullptr && std::ranges::any_of(insts, [](const Instruction *inst) {
+          const amdgpu::Operation operation = inst->amdgpu_operation();
+          return operation == amdgpu::Operation::S_GETPC_B64 ||
+                 operation == amdgpu::Operation::S_GET_PC_I64;
+        });
+    if (has_getpc) {
+      (void)discover_indirect_branch_edges_unfiltered(insts, text, arch, extra_leaders,
+                                                      entry_policy, nullptr, extra_split_points,
+                                                      analysis_root_offsets, target, links);
+    }
     return {};
   }
 
   return discover_indirect_branch_edges_unfiltered(insts, text, arch, extra_leaders, entry_policy,
                                                    pc_builders, extra_split_points,
-                                                   analysis_root_offsets, target);
+                                                   analysis_root_offsets, target, links);
 }
 
 } // namespace rocjitsu
