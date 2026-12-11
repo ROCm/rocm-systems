@@ -28,20 +28,24 @@ enum class unknown_option : std::uint8_t
  *
  * A value option accepts both "--name value" and "--name=value". "--name=value" is
  * exactly one token. In the space form, arg_min_count and arg_max_count select how
- * many following tokens belong to the option; unset counts mean one value, or none
- * for a boolean. An enumeration list with no arg_max_count reads every token up to the
- * next option or "--", and its tokens are one list value: a token boundary separates
- * two names, and a separator already at the boundary is not doubled, so "hip," "mpi"
- * and "hip" "," "mpi" both give hip,mpi. That value is read like the same text from
- * any other source, so "," alone is refused; the error names the element at fault, and
- * the option then stores nothing. A repeated enumeration list adds to the elements
- * given earlier. The tokens of any other option are joined with the list separator,
- * and a repeat keeps the last value. A following token that starts with '-' is the
- * next option, not a value. A boolean option stores "true" and does not consume the
- * next token; "--name=false" still sets the value. An integer or number may be
- * negative ("--num -5"). A single-letter bundle such as "-qv" is accepted when every
- * letter is a boolean option. "--" ends option parsing, and only the tokens after it
- * are the command.
+ * many following tokens belong to the option; unset counts mean one value, zero or
+ * one for a boolean ("--flag" or "--flag false") and for an option with an
+ * implicit_value. An enumeration list with
+ * no arg_max_count reads every token up to the next option or "--", and its tokens are
+ * one list value: a token boundary separates two names, and a separator already at the
+ * boundary is not doubled, so "hip," "mpi" and "hip" "," "mpi" both give hip,mpi. That
+ * value is read like the same text from any other source, so "," alone is refused; the
+ * error names the element at fault, and the option then stores nothing. A repeated
+ * enumeration list adds to the elements given earlier. The tokens of any other option are
+ * joined with the list separator, and a repeat keeps the last value; the separator is the
+ * row's separator, or the list separator when it has none. A following token that starts
+ * with '-' is the next option, not a value. A boolean option stores "true" and does not
+ * consume the next token; "--name=false" still sets the value. An option with an
+ * implicit_value that is given with no value stores it in implicit_values, not values.
+ * Using a deprecated spelling adds one warning for that spelling. An integer or number
+ * may be negative ("--num -5"). A single-letter bundle such as "-qv" is accepted when
+ * every letter is a boolean option. "--" ends option parsing, and only the tokens after
+ * it are the command.
  *
  * Plain tokens right after an option and its values are unexpected arguments, as in
  * "--traces=hip mpi"; after the = form of a list, the error suggests the comma form,
