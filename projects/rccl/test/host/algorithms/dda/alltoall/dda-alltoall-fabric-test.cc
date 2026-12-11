@@ -265,8 +265,9 @@ const void* TdmPushKernel() {
   return KernelPtr(&dda::common::ddaAllToAllFabricTdmPush<kA2ATdmTileBytes, kA2ATdmUnrollPeers>);
 }
 
+template <int VecBytes = 3072>
 const void* TdmPeerPushKernel() {
-  return KernelPtr(&dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>);
+  return KernelPtr(&dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers, VecBytes>);
 }
 
 constexpr size_t kMiB = size_t{1} << 20;
@@ -297,7 +298,8 @@ class DdaAlltoallFabricPushMicrotest : public ::testing::Test {
 
   ncclComm& comm() { return mock_.comm; }
 
-  // Push CVARs on top of their defaults (PUSH=1, PUSH_PEER=1, TDM=1, PUSH_PEER_PIECES=0, PUSH_PEER_DRAIN=-1).
+  // Push CVARs on top of their defaults (PUSH=1, PUSH_PEER=1, TDM=1, PUSH_PEER_PIECES=0, PUSH_PEER_DRAIN=-1,
+  // TDM_VEC_BYTES=3072).
   void SetParams(std::initializer_list<std::pair<const char*, int64_t>> kv) { g_loadParam = ParamOverride(kv); }
 
   // One alltoall of `bytes` per peer (float32); returns its only launch, or nullptr if it failed or launched more.
@@ -326,6 +328,22 @@ TEST_F(DdaAlltoallFabricPushMicrotest, Dispatch_DefaultIsPeerMajorTdmWithoutStag
   ASSERT_NE(launch, nullptr);
   EXPECT_EQ(launch->kernel, TdmPeerPushKernel());
   EXPECT_TRUE(copies_.empty());
+}
+
+TEST_F(DdaAlltoallFabricPushMicrotest, Dispatch_TdmVecBytesSelectsThePeerMajorInstantiation) {
+  SKIP_WITHOUT_TDM_TOOLCHAIN();
+  const std::pair<int64_t, const void*> cases[] = {{0, TdmPeerPushKernel<0>()},
+                                                   {2048, TdmPeerPushKernel<2048>()},
+                                                   {3072, TdmPeerPushKernel<3072>()},
+                                                   {4096, TdmPeerPushKernel<4096>()},
+                                                   {1000, TdmPeerPushKernel<0>()}};
+  for (const auto& [vecBytes, kernel] : cases) {
+    SCOPED_TRACE(vecBytes);
+    SetParams({{"RCCL_DDA_A2A_TDM_VEC_BYTES", vecBytes}});
+    const DdaLaunch* launch = RunBytes(kMiB);
+    ASSERT_NE(launch, nullptr);
+    EXPECT_EQ(launch->kernel, kernel);
+  }
 }
 
 TEST_F(DdaAlltoallFabricPushMicrotest, Dispatch_PushPeerOffUsesAllPeerTdm) {

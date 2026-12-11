@@ -126,32 +126,70 @@ ddaAllToAllFabricTdmPush(uint8_t* const* __restrict__ peerScratch, uint8_t* __re
 }
 
 #if TDM_SUPPORTED
+// One wave copies Bytes (whole 512 B rows, both sides 16 B aligned) through registers, every load in flight at once.
+template <int Bytes>
+__device__ __forceinline__ void ddaA2AVecCopy(uint8_t* dst, const uint8_t* src) {
+  using V4 = uint32_t __attribute__((ext_vector_type(4)));
+  constexpr int Row = kDdaA2ATdmWave * sizeof(V4);
+  constexpr int U = Bytes / Row;
+  const uint32_t lane = __lane_id() * sizeof(V4);
+  V4 r[U];
+#pragma unroll
+  for (int u = 0; u < U; ++u) r[u] = __builtin_nontemporal_load(reinterpret_cast<const V4*>(src + u * Row + lane));
+#pragma unroll
+  for (int u = 0; u < U; ++u) __builtin_nontemporal_store(r[u], reinterpret_cast<V4*>(dst + u * Row + lane));
+}
+
 // Copies, from src to dst, the tile groups that start at begin, begin + stride, ... below limit (UnrollPeers tiles per
 // group, clipped to nTiles), staging each group through this wave's LDS window. Load and Store are the cache policies
-// of the TDM load and store.
-template <CachePolicy Load, CachePolicy Store, int TileBytes, int UnrollPeers>
+// of the TDM load and store. With VecBytes != 0 (and both buffers 16 B aligned), the last VecBytes of every full tile
+// go through registers instead, while the group's TDM legs are in flight: the first half of the group's tiles under
+// the loads, the rest under the stores.
+template <CachePolicy Load, CachePolicy Store, int TileBytes, int UnrollPeers, int VecBytes = 0>
 __device__ __forceinline__ void ddaA2ATdmPeerCopy(uint8_t* window, uint8_t* dst, const uint8_t* src, size_t begin,
                                                   size_t limit, size_t stride, size_t nTiles, size_t bytesPerRank) {
+  static_assert(VecBytes % (kDdaA2ATdmWave * 16) == 0 && VecBytes < TileBytes, "vector share in whole wave rows");
+  static_assert((TileBytes - VecBytes) % kDdaA2ATdmAlign == 0, "TDM share in whole 256 B rows");
+  constexpr int VecUnderLoads = (UnrollPeers + 1) / 2;
+  const bool vec = VecBytes != 0 && ((reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst)) & 15) == 0;
+  auto tileLen = [&](size_t t) {
+    const size_t off = t * TileBytes;
+    return bytesPerRank - off < TileBytes ? bytesPerRank - off : size_t(TileBytes);
+  };
+  auto tdmLen = [&](size_t t) {
+    const size_t n = tileLen(t);
+    return vec && n == TileBytes ? size_t(TileBytes - VecBytes) : n;
+  };
+  auto vecPart = [&](size_t t) {
+    if constexpr (VecBytes != 0) {
+      if (vec && t < nTiles && tileLen(t) == TileBytes) {
+        const size_t off = t * TileBytes + (TileBytes - VecBytes);
+        ddaA2AVecCopy<VecBytes>(dst + off, src + off);
+      }
+    }
+  };
   for (size_t base = begin; base < nTiles && base < limit; base += stride) {
 #pragma unroll
     for (int u = 0; u < UnrollPeers; ++u) {
       const size_t t = base + u;
       if (t < nTiles) {
-        const size_t off = t * TileBytes;
-        const size_t n = bytesPerRank - off < TileBytes ? bytesPerRank - off : TileBytes;
-        tdm::asyncLoadToLDS<SyncPolicy::Async, Load, /*Aligned=*/false>(src + off, window + u * TileBytes, n);
+        tdm::asyncLoadToLDS<SyncPolicy::Async, Load, /*Aligned=*/false>(src + t * TileBytes, window + u * TileBytes,
+                                                                         tdmLen(t));
       }
     }
+#pragma unroll
+    for (int u = 0; u < VecUnderLoads; ++u) vecPart(base + u);
     tdm::tdmWait();
 #pragma unroll
     for (int u = 0; u < UnrollPeers; ++u) {
       const size_t t = base + u;
       if (t < nTiles) {
-        const size_t off = t * TileBytes;
-        const size_t n = bytesPerRank - off < TileBytes ? bytesPerRank - off : TileBytes;
-        tdm::asyncStoreFromLDS<SyncPolicy::Async, Store, /*Aligned=*/false>(window + u * TileBytes, dst + off, n);
+        tdm::asyncStoreFromLDS<SyncPolicy::Async, Store, /*Aligned=*/false>(window + u * TileBytes, dst + t * TileBytes,
+                                                                             tdmLen(t));
       }
     }
+#pragma unroll
+    for (int u = VecUnderLoads; u < UnrollPeers; ++u) vecPart(base + u);
     tdm::tdmWait();
   }
 }
@@ -164,7 +202,9 @@ __device__ __forceinline__ void ddaA2ATdmPeerCopy(uint8_t* window, uint8_t* dst,
 // waitPeer of FabricGpuBarrier), then posts p. With drain > 0, drain * (nRanks - 1) extra blocks do the draining (see
 // ddaAllToAllFabricPushPeer). Push blocks start with a two-rank handshake with their peer; at exit every block syncs
 // with the same block index on all ranks, so the scratch is not reused (e.g. by LL/LL128) before every rank is done.
-template <int TileBytes, int UnrollPeers>
+// VecBytes is the vector share of each tile pushed to a peer (see ddaA2ATdmPeerCopy). The push to self and the drains
+// stay all TDM: the vector share only pays off on the fabric store leg.
+template <int TileBytes, int UnrollPeers, int VecBytes = 0>
 __global__ void __launch_bounds__(kDdaA2ATdmMaxWarpsPerBlock* kDdaA2ATdmWave)
 ddaAllToAllFabricTdmPushPeer(uint8_t* const* __restrict__ peerScratch, uint8_t* __restrict__ recvbuff,
                               const uint8_t* __restrict__ sendbuff, size_t bytesPerRank, int selfRank, int nRanks,
@@ -233,7 +273,10 @@ ddaAllToAllFabricTdmPushPeer(uint8_t* const* __restrict__ peerScratch, uint8_t* 
   // Every TDM store of a piece has drained (tdmWait) before epochPostPiece, which also waits for the wave's stores and
   // syncs the block before thread 0 posts. Every wave polls the source's flag itself.
   for (size_t p = 0; p <= nPieces; ++p) {
-    if (p < nPieces) {
+    if (p < nPieces && k != 0) {
+      ddaA2ATdmPeerCopy<kDdaA2ATdmDevPolicy, kDdaA2ATdmSysPolicy, TileBytes, UnrollPeers, VecBytes>(
+          window, dst, src, pieceBegin(first, p), pieceBegin(first, p + 1), stride, nTiles, bytesPerRank);
+    } else if (p < nPieces) {
       ddaA2ATdmPeerCopy<kDdaA2ATdmDevPolicy, kDdaA2ATdmSysPolicy, TileBytes, UnrollPeers>(
           window, dst, src, pieceBegin(first, p), pieceBegin(first, p + 1), stride, nTiles, bytesPerRank);
     }
