@@ -76,7 +76,7 @@ public:
     /**
      * Attach every listed thread except @p exclude_tid.
      *
-     * @throws environment_error when the threads cannot be listed; whatever the
+     * @throws std::runtime_error when the threads cannot be listed; whatever the
      *         trigger's attach_tid throws.
      */
     void attach_initial(triggers::i_trigger& trigger, pid_t exclude_tid);

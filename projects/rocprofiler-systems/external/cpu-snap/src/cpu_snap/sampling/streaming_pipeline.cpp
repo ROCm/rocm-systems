@@ -13,7 +13,6 @@
 #include <sys/types.h>
 #include <utility>
 
-#include "cpu_snap/error.hpp"
 #include "cpu_snap/sampling/dl_module_watcher.hpp"
 #include "cpu_snap/sampling/flat_tid_map.hpp"
 #include "cpu_snap/sampling/frame_trie.hpp"
@@ -47,7 +46,7 @@ streaming_pipeline::streaming_pipeline(config cfg)
 {
     if(!m_cfg.sink)
     {
-        throw config_error("streaming_pipeline: sink_fn must not be null");
+        throw std::invalid_argument("streaming_pipeline: sink_fn must not be null");
     }
     if(m_cfg.maps_poll_interval == 0)
     {

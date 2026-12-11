@@ -24,8 +24,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include "cpu_snap/error.hpp"
-
 namespace cpu_snap::sampling::internal
 {
 
@@ -92,7 +90,7 @@ public:
      * @param ip        Instruction pointer that labels this edge.
      * @return Pair { id, was_new }. Returned id is always >= 1.
      *
-     * @throws cpu_snap::resource_error iff a non-zero cap set via
+     * @throws std::runtime_error iff a non-zero cap set via
      *         set_max_nodes() would be exceeded by the allocation.
      */
     [[nodiscard]] intern_result intern(node_id parent_id, std::uint64_t ip)
@@ -107,7 +105,7 @@ public:
         if((m_max_nodes != 0 && m_nodes.size() >= m_max_nodes) ||
            m_nodes.size() >= std::numeric_limits<node_id>::max())
         {
-            throw resource_error("frame_trie: max_nodes exceeded");
+            throw std::runtime_error("frame_trie: max_nodes exceeded");
         }
 
         const auto new_id = static_cast<node_id>(m_nodes.size() + 1);

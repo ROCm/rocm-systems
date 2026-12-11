@@ -182,10 +182,10 @@ public:
      * the internal worker thread, and arms the rescan loop. Idempotent
      * (re-entry is a no-op).
      *
-     * @throws cpu_snap::environment_error On a timer, signal or eventfd
-     *         failure, or when /proc/self/task cannot be enumerated.
-     * @throws cpu_snap::resource_error When a backend capacity is exhausted
-     *         (e.g. the signal backend's tid table is full). On either, the
+     * @throws std::system_error On a timer, signal or eventfd failure.
+     * @throws std::runtime_error When /proc/self/task cannot be enumerated, or
+     *         a backend capacity is exhausted (e.g. the signal backend's tid
+     *         table is full). On either, the
      *         recorder is rolled back to its pre-start state first: every
      *         attached thread is released and nothing more is written to
      *         the sink.

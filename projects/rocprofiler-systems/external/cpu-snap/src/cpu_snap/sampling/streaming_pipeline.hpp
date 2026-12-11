@@ -88,7 +88,7 @@ public:
     /**
      * @brief Construct a pipeline that emits via @p cfg.sink.
      * @param cfg Pipeline configuration.
-     * @throws cpu_snap::config_error if @p cfg.sink is null, or if any
+     * @throws std::invalid_argument if @p cfg.sink is null, or if any
      *         underlying component constructor throws (e.g. chunk_bytes
      *         below chunk_framer's minimum).
      */

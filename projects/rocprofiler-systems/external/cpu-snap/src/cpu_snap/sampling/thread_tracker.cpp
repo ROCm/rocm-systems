@@ -5,12 +5,12 @@
 
 #include <algorithm>
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
 #include <unistd.h>
 
-#include "cpu_snap/error.hpp"
 #include "cpu_snap/sampling/thread_comm.hpp"
 
 namespace cpu_snap::sampling::internal
@@ -48,7 +48,7 @@ thread_tracker::attach_initial(triggers::i_trigger& trigger, pid_t exclude_tid)
     const auto threads = m_source();
     if(!threads)
     {
-        throw environment_error("sampler: cannot enumerate /proc/self/task");
+        throw std::runtime_error("sampler: cannot enumerate /proc/self/task");
     }
     for(const auto& entry : *threads)
     {

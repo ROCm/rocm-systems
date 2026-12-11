@@ -68,7 +68,6 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-#include "cpu_snap/error.hpp"
 #include "cpu_snap/sampling/streaming_pipeline.hpp"
 #include "cpu_snap/sampling/time.hpp"
 #include "cpu_snap/sampling/triggers/signal/ring_table.hpp"
@@ -455,7 +454,7 @@ backend::backend(config cfg)
     if(!g_backend_active.compare_exchange_strong(expected, true,
                                                  std::memory_order_acq_rel))
     {
-        throw usage_error(
+        throw std::logic_error(
             "backend: another signal backend is already active");
     }
 
@@ -464,7 +463,7 @@ backend::backend(config cfg)
     {
         const int err = errno;
         g_backend_active.store(false, std::memory_order_release);
-        throw environment_error::from_errno(err, "backend: eventfd");
+        throw std::system_error(err, std::generic_category(), "backend: eventfd");
     }
 
     if(const int err = claim_signal(m_cfg.signal_no); err != 0)
@@ -472,9 +471,10 @@ backend::backend(config cfg)
         ::close(m_wake_fd);
         m_wake_fd = -1;
         g_backend_active.store(false, std::memory_order_release);
-        throw environment_error::from_errno(
-            err, err == EBUSY ? "backend: the realtime signal already has a host handler"
-                              : "backend: sigaction");
+        throw std::system_error(
+            err, std::generic_category(),
+            err == EBUSY ? "backend: the realtime signal already has a host handler"
+                         : "backend: sigaction");
     }
 
     m_fork_epoch = g_fork_epoch.load(std::memory_order_relaxed);
@@ -562,8 +562,7 @@ void backend::attach_tid(pid_t tid)
         snapshot_ring* ring_raw = st.ring.get();
         if(!g_ring_table.publish(tid, ring_raw))
         {
-            throw resource_error(std::error_code(ENOSPC, std::generic_category()),
-                                 "backend: tid table full");
+            throw std::runtime_error("backend: tid table full");
         }
 
         sigevent sev{};
@@ -583,7 +582,7 @@ void backend::attach_tid(pid_t tid)
                 m_timers.erase(it);
                 return;
             }
-            throw environment_error::from_errno(err, "backend: timer_create");
+            throw std::system_error(err, std::generic_category(), "backend: timer_create");
         }
     } catch(...)
     {

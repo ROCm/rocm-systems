@@ -139,11 +139,11 @@ public:
      * previous disposition of the signal is restored by the destructor.
      *
      * @param cfg Already-validated configuration.
-     * @throws cpu_snap::environment_error If the eventfd cannot be created, the signal
+     * @throws std::system_error If the eventfd cannot be created, the signal
      *         handler cannot be installed, or the host already installed its own
      *         handler (or SIG_IGN) for config::signal_no (EBUSY); pick another
      *         signal_rt_offset in that case.
-     * @throws cpu_snap::usage_error If another backend is already active
+     * @throws std::logic_error If another backend is already active
      *         (the process-wide handler routes to one backend at a time).
      */
     explicit backend(config cfg);
@@ -165,9 +165,9 @@ public:
      * @p tid is already attached.
      *
      * @param tid Linux thread id to attach.
-     * @throws cpu_snap::environment_error on timer_create / timer_settime failure
+     * @throws std::system_error on timer_create / timer_settime failure
      *         other than the thread having already exited (silent no-op).
-     * @throws cpu_snap::resource_error (code() == ENOSPC) when the
+     * @throws std::runtime_error when the
      *         handler-readable tid table has no room for @p tid. Nothing is
      *         armed or tracked in either case.
      */

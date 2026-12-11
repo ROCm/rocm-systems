@@ -39,7 +39,6 @@
 
 #include "cpu_snap/core/records.hpp"
 #include "cpu_snap/core/types.hpp"
-#include "cpu_snap/error.hpp"
 
 namespace cpu_snap::core
 {
@@ -97,7 +96,7 @@ public:
      *             k_default_chunk_bytes (1 MiB).
      * @param sink Host callback invoked once per completed chunk. Must
      *             not be null.
-     * @throws cpu_snap::config_error if sink is null, chunk_bytes is
+     * @throws std::invalid_argument if sink is null, chunk_bytes is
      *         below k_min_chunk_bytes, or chunk_bytes exceeds
      *         k_default_chunk_bytes.
      */
@@ -107,16 +106,16 @@ public:
     {
         if(!m_sink)
         {
-            throw config_error("chunk_framer: sink_fn must not be null");
+            throw std::invalid_argument("chunk_framer: sink_fn must not be null");
         }
         if(m_cfg.chunk_bytes < k_min_chunk_bytes)
         {
-            throw config_error(
+            throw std::invalid_argument(
                 "chunk_framer: chunk_bytes too small for header + footer");
         }
         if(m_cfg.chunk_bytes > k_default_chunk_bytes)
         {
-            throw config_error(
+            throw std::invalid_argument(
                 "chunk_framer: chunk_bytes exceeds inline buffer capacity");
         }
     }
@@ -132,13 +131,13 @@ public:
      * @brief Open the first chunk.
      *
      * Must be called exactly once before write().
-     * @throws cpu_snap::usage_error if called more than once.
+     * @throws std::logic_error if called more than once.
      */
     void start()
     {
         if(m_started)
         {
-            throw usage_error("chunk_framer::start called twice");
+            throw std::logic_error("chunk_framer::start called twice");
         }
         m_started = true;
         open_chunk();
@@ -149,9 +148,9 @@ public:
      *
      * Flushes the current chunk first if the encoded record would not fit.
      * @param rec Record to append.
-     * @throws cpu_snap::usage_error if called before start() or after a
+     * @throws std::logic_error if called before start() or after a
      *         second start().
-     * @throws cpu_snap::resource_error if the encoded record body exceeds
+     * @throws std::runtime_error if the encoded record body exceeds
      *         k_max_record_body_bytes (u16 limit) or, somehow, exceeds
      *         the configured chunk capacity.
      * @throws Whatever the sink throws when a full chunk is emitted.
@@ -160,13 +159,13 @@ public:
     {
         if(!m_started)
         {
-            throw usage_error("chunk_framer::write called before start()");
+            throw std::logic_error("chunk_framer::write called before start()");
         }
 
         const std::uint32_t body_size = encoded_body_size(rec);
         if(body_size > k_max_record_body_bytes)
         {
-            throw resource_error("chunk_framer: record body exceeds u16 limit");
+            throw std::runtime_error("chunk_framer: record body exceeds u16 limit");
         }
 
         const std::uint32_t record_total = k_record_header_bytes + body_size;
@@ -176,7 +175,7 @@ public:
             open_chunk();
             if(sizeof(chunk_header) + record_total > m_cfg.chunk_bytes)
             {
-                throw resource_error(
+                throw std::runtime_error(
                     "chunk_framer: single record larger than chunk capacity");
             }
         }
