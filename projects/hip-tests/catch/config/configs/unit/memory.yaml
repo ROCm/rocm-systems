@@ -890,6 +890,9 @@ memory:
   Unit_hipMemcpyBatchAsync_D2D_ManyBroadcasts:
     <<: *level_default
     tags: [transfer]
+  Unit_hipMemcpyBatchAsync_D2D_ManyBroadcasts_BehindBlockedStream:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_Swap:
     <<: *level_default
     tags: [transfer]

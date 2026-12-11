@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1987,6 +1988,124 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_BroadcastsWithShaderCopy) {
     requireBufferEquals(dst, expected, LinearAllocs::hipMalloc);
     requireBufferEquals(shaderDst, shaderValues, LinearAllocs::hipMalloc);
   }
+}
+
+namespace {
+
+// The consumer waits for the flag that the producer writes. `release` is only the test's way out when the batch call does not return.
+__global__ void WaitForFlagKernel(volatile int* flag, volatile int* release) {
+  while (*flag == 0 && *release == 0) {
+  }
+}
+
+__global__ void SetFlagKernel(volatile int* flag) {
+  *flag = 1;
+  __threadfence_system();
+}
+
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ * - Verifies that a batch of more SDMA operations than the device-memory signal ring holds
+ *   (16 x ROC_SIGNAL_POOL_SIZE) returns while its stream is blocked behind a kernel. The kernel
+ *   waits for a flag that a second kernel writes, and the same thread launches that second kernel
+ *   after the batch call, so a call that waits inside the API for a signal of the blocked stream
+ *   never returns. A watchdog thread frees the first kernel after a timeout and the test fails.
+ *   Each source is copied to two destinations, so every source is its own broadcast operation.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_ManyBroadcasts_BehindBlockedStream) {
+  // Four times the ring's 16 x ROC_SIGNAL_POOL_SIZE signals (RetiringSignalTracker::max_signals_)
+  const char* poolEnv = std::getenv("ROC_SIGNAL_POOL_SIZE");
+  const size_t pool =
+      poolEnv != nullptr ? std::clamp<size_t>(std::strtoul(poolEnv, nullptr, 10), 1, 1024) : 64;
+  const size_t kSources = 4 * 16 * pool;
+  constexpr size_t kDstsPerSource = 2;
+  const size_t kCopyCount = kSources * kDstsPerSource;
+  constexpr size_t kCopySize = 64;
+  constexpr int kTimeoutMs = 10000;
+
+  StreamGuard consumer_guard(Streams::created);
+  StreamGuard producer_guard(Streams::created);
+  std::vector<unsigned char> srcValues(kSources * kCopySize);
+  std::vector<unsigned char> dstValues(kCopyCount * kCopySize);
+  for (size_t i = 0; i < kSources; ++i) {
+    std::fill_n(srcValues.begin() + i * kCopySize, kCopySize,
+                static_cast<unsigned char>(i % 251 + 1));
+  }
+  for (size_t i = 0; i < kCopyCount; ++i) {
+    std::copy_n(srcValues.begin() + i / kDstsPerSource * kCopySize, kCopySize,
+                dstValues.begin() + i * kCopySize);
+  }
+  std::vector<LinearAllocGuard<unsigned char>> allocations;
+  char* src = static_cast<char*>(addBuffer(allocations, srcValues, LinearAllocs::hipMalloc));
+  char* dst = static_cast<char*>(addBuffer(
+      allocations, std::vector<unsigned char>(dstValues.size(), 0), LinearAllocs::hipMalloc));
+
+  std::vector<void*> srcPtrs(kCopyCount);
+  std::vector<void*> dstPtrs(kCopyCount);
+  std::vector<size_t> sizes(kCopyCount, kCopySize);
+  for (size_t i = 0; i < kCopyCount; ++i) {
+    srcPtrs[i] = src + i / kDstsPerSource * kCopySize;
+    dstPtrs[i] = dst + i * kCopySize;
+  }
+  // PreferCE keeps the same-device copies on SDMA, where equal sources become broadcasts.
+  hipMemcpyAttributes attr{hipMemcpySrcAccessOrderStream, {}, {}, hipMemcpyFlagExtPreferCE};
+  size_t attrsIdx = 0;
+
+  int* flag = nullptr;
+  HIP_CHECK(hipMalloc(&flag, sizeof(int)));
+  HIP_CHECK(hipMemset(flag, 0, sizeof(int)));
+  int* release_host = nullptr;
+  HIP_CHECK(hipHostMalloc(&release_host, sizeof(int), hipHostMallocCoherent));
+  *release_host = 0;
+  int* release_device = nullptr;
+  HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&release_device), release_host, 0));
+
+  // The consumer runs before the batch is issued, so the copies queue behind it.
+  hipLaunchKernelGGL(WaitForFlagKernel, dim3(1), dim3(1), 0, consumer_guard.stream(),
+                     static_cast<volatile int*>(flag), static_cast<volatile int*>(release_device));
+  HIP_CHECK(hipGetLastError());
+
+  std::atomic<bool> returned{false};
+  std::atomic<bool> timed_out{false};
+  std::thread watchdog([&] {
+    for (int waited = 0; waited < kTimeoutMs && !returned; waited += 10) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (!returned) {
+      timed_out = true;
+      *reinterpret_cast<volatile int*>(release_host) = 1;
+    }
+  });
+
+  const hipError_t batch_status =
+      hipMemcpyBatchAsync(dstPtrs.data(), srcPtrs.data(), sizes.data(), kCopyCount, &attr,
+                          &attrsIdx, 1, nullptr, consumer_guard.stream());
+  returned = true;
+  watchdog.join();
+
+  // The producer is launched by the thread that issued the batch, after the call.
+  hipLaunchKernelGGL(SetFlagKernel, dim3(1), dim3(1), 0, producer_guard.stream(),
+                     static_cast<volatile int*>(flag));
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipStreamSynchronize(producer_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(consumer_guard.stream()));
+  HIP_CHECK(hipFree(flag));
+  HIP_CHECK(hipHostFree(release_host));
+
+  INFO("hipMemcpyBatchAsync did not return within " << kTimeoutMs
+       << " ms while its stream waited for a kernel launched after the call");
+  REQUIRE_FALSE(timed_out.load());
+  HIP_CHECK(batch_status);
+  requireBufferEquals(dst, dstValues, LinearAllocs::hipMalloc);
 }
 #endif
 
