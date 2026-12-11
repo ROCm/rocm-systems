@@ -5,7 +5,6 @@
  */
 
 #include <sys/stat.h>
-#include <atomic>
 #include <cinttypes>
 #include <cassert>
 #include "impl/wddm/gpu_memory.h"
@@ -430,109 +429,81 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
 
   const auto &device_info = GetDevice()->DeviceInfo();
 
-  // Host-accessible device memory wants lockable, CPU-visible FB; a KMD that refuses that
-  // combination gets GART instead, via the kSystem path. Deliberately not latched -- caching
-  // one refusal would demote every later allocation -- so skip the attempt entirely where
-  // there is no visible FB to land in.
-  const bool host_access_local = IsLocal() && (desc_.mem_flags & Wkmi::kHostAccess);
-  const int first_attempt =
-      (host_access_local && GetDevice()->LocalVisibleHeapSize() == 0) ? 1 : 0;
+  // Placement follows directly from the domain: kLocal is FB, kGart is lockable GART. The
+  // caller has already picked one, and neither can stand in for the other, so there is no
+  // placement retry to drive from here.
+  memset(priv_drv_data, 0, total_size);
+  Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
 
-  auto status = ErrorCode::Success;
-  for (int attempt = first_attempt; attempt < (host_access_local ? 2 : 1); ++attempt) {
-    // Attempt 1 requests wkmi's kSystem (GART) placement. desc_.domain stays kLocal: this is
-    // still device memory above, and hsaKmtMemoryCpuMapToVa gates the host grant on IsLocal().
-    const bool gart_fallback = (attempt == 1);
+  size_t size = desc_.size;
+  uint64_t addr = desc_.gpu_addr;
+  char *cpu_addr = static_cast<char *>(desc_.cpu_addr);
 
-    // SetAllocationInfo ORs flags into the descriptor, so reset the private data each attempt.
-    memset(priv_drv_data, 0, total_size);
-    Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
+  for (size_t i = 0; i < num_allocations; i++) {
 
-    size_t size = desc_.size;
-    uint64_t addr = desc_.gpu_addr;
-    char *cpu_addr = static_cast<char *>(desc_.cpu_addr);
-    const auto wkmi_domain = gart_fallback ? Wkmi::AllocDomain::kSystem : desc_.domain;
-    // No pages of our own, so the KMD must allocate them (clears ExistingSysMem).
-    const uint32_t wkmi_flags =
-        gart_fallback ? (desc_.mem_flags | Wkmi::kKmdOwnedPages) : desc_.mem_flags;
+    void* priv_data = (void*)((char*)priv_alloc_data + priv_alloc_data_size * i);
+    size_t block_size = std::min(size, WDDMDevice::GpuMemoryChunkSize);
 
-    for (size_t i = 0; i < num_allocations; i++) {
-
-      void* priv_data = (void*)((char*)priv_alloc_data + priv_alloc_data_size * i);
-      size_t block_size = std::min(size, WDDMDevice::GpuMemoryChunkSize);
-
-      if (IsUserMemory() || IsSystem()) {
-        Wkmi::SetAllocationInfo(priv_data, block_size, wkmi_domain, 0, wkmi_flags, desc_.engine_flag, device_info);
-        alloc_info[i].pSystemMem = static_cast<void *>(cpu_addr);
-        cpu_addr += block_size;
-      } else {
-        Wkmi::SetAllocationInfo(priv_data, block_size, wkmi_domain, addr, wkmi_flags, desc_.engine_flag, device_info);
-      }
-
-      size -= block_size;
-      addr += block_size;
-
-      alloc_info[i].pPrivateDriverData = priv_data;
-      alloc_info[i].PrivateDriverDataSize = priv_alloc_data_size;
-      alloc_info[i].VidPnSourceId = D3DDDI_ID_UNINITIALIZED;
-    }
-
-    D3DKMT_CREATEALLOCATION args = {};
-    args.hDevice = device_->DeviceHandle();
-    args.pPrivateDriverData = priv_drv_data;
-    args.PrivateDriverDataSize = priv_drv_data_size;
-    args.NumAllocations = num_allocations;
-    args.pAllocationInfo2 = alloc_info;
-
-    /* The PhysicallyContiguous flag causes allocation failure
-     * args.Flags.PhysicallyContiguous = IsPhysicalContiguous();
-     */
-
-    SharedHandleInfo shared_info;
-    if (IsShared()) {
-      shared_info.size = desc_.size;
-      shared_info.client_size = desc_.client_size;
-      shared_info.domain = desc_.domain;
-      shared_info.adapter_luid = desc_.adapter_luid;
-      shared_info.flags = static_cast<uint32_t>(desc_.flags.reserved);
-      shared_info.mem_flags = desc_.mem_flags;
-      shared_info.pid = dxg_runtime->parent_pid;
-      shared_info.gpu_addr = desc_.gpu_addr;
-      args.pPrivateRuntimeData = &shared_info;
-      args.PrivateRuntimeDataSize = sizeof(shared_info);
-      args.Flags.NtSecuritySharing = 1;
-      args.Flags.CreateShared = 1;
-      args.Flags.CreateResource = 1;
-    }
-
-    // Keep the raw NTSTATUS; TranslateNtStatus collapses it to ErrorCode::Unknown.
-    const NTSTATUS raw = DXCORE_CALL(D3DKMTCreateAllocation2(&args));
-    status = TranslateNtStatus(raw);
-
-    if (status == ErrorCode::Success) {
-      for (size_t i = 0; i < num_allocations; i++)
-        alloc_handles_ptr_[i] = alloc_info[i].hAllocation;
-
-      resource_ = args.hResource;
-      is_phymem_created = 1;
-      break;
-    } else if (!gart_fallback && host_access_local) {
-      // Expected where the KMD refuses lockable FB; the GART retry handles it. Report once
-      // so the demotion is visible. pr_err on purpose: pr_warn is a no-op under NDEBUG.
-      static std::atomic<bool> reported(false);
-      if (!reported.exchange(true, std::memory_order_relaxed))
-        pr_err("[alloc] lockable visible-FB placement refused (NTSTATUS=0x%08x, code=%d, "
-               "size=%zu, visible_fb=%llu); host-accessible device memory falls back to GART\n",
-               static_cast<unsigned>(raw), static_cast<int>(status), desc_.size,
-               static_cast<unsigned long long>(GetDevice()->LocalVisibleHeapSize()));
+    if (IsUserMemory() || IsSystem()) {
+      Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, 0, desc_.mem_flags, desc_.engine_flag, device_info);
+      alloc_info[i].pSystemMem = static_cast<void *>(cpu_addr);
+      cpu_addr += block_size;
     } else {
-      pr_err("[alloc] CreateAllocation failed: NTSTATUS=0x%08x code=%d domain=%d mem_flags=0x%x "
-             "size=%zu chunks=%zu gart_fallback=%d priv_drv=%d priv_alloc=%d\n",
-             static_cast<unsigned>(raw), static_cast<int>(status),
-             static_cast<int>(desc_.domain), static_cast<unsigned>(desc_.mem_flags),
-             desc_.size, num_allocations, static_cast<int>(gart_fallback),
-             priv_drv_data_size, priv_alloc_data_size);
+      Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, addr, desc_.mem_flags, desc_.engine_flag, device_info);
     }
+
+    size -= block_size;
+    addr += block_size;
+
+    alloc_info[i].pPrivateDriverData = priv_data;
+    alloc_info[i].PrivateDriverDataSize = priv_alloc_data_size;
+    alloc_info[i].VidPnSourceId = D3DDDI_ID_UNINITIALIZED;
+  }
+
+  D3DKMT_CREATEALLOCATION args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.pPrivateDriverData = priv_drv_data;
+  args.PrivateDriverDataSize = priv_drv_data_size;
+  args.NumAllocations = num_allocations;
+  args.pAllocationInfo2 = alloc_info;
+
+  /* The PhysicallyContiguous flag causes allocation failure
+   * args.Flags.PhysicallyContiguous = IsPhysicalContiguous();
+   */
+
+  SharedHandleInfo shared_info;
+  if (IsShared()) {
+    shared_info.size = desc_.size;
+    shared_info.client_size = desc_.client_size;
+    shared_info.domain = desc_.domain;
+    shared_info.adapter_luid = desc_.adapter_luid;
+    shared_info.flags = static_cast<uint32_t>(desc_.flags.reserved);
+    shared_info.mem_flags = desc_.mem_flags;
+    shared_info.pid = dxg_runtime->parent_pid;
+    shared_info.gpu_addr = desc_.gpu_addr;
+    args.pPrivateRuntimeData = &shared_info;
+    args.PrivateRuntimeDataSize = sizeof(shared_info);
+    args.Flags.NtSecuritySharing = 1;
+    args.Flags.CreateShared = 1;
+    args.Flags.CreateResource = 1;
+  }
+
+  // Keep the raw NTSTATUS; TranslateNtStatus collapses it to ErrorCode::Unknown.
+  const NTSTATUS raw = DXCORE_CALL(D3DKMTCreateAllocation2(&args));
+  auto status = TranslateNtStatus(raw);
+
+  if (status == ErrorCode::Success) {
+    for (size_t i = 0; i < num_allocations; i++)
+      alloc_handles_ptr_[i] = alloc_info[i].hAllocation;
+
+    resource_ = args.hResource;
+    is_phymem_created = 1;
+  } else {
+    pr_err("[alloc] CreateAllocation failed: NTSTATUS=0x%08x code=%d domain=%d mem_flags=0x%x "
+           "size=%zu chunks=%zu priv_drv=%d priv_alloc=%d\n",
+           static_cast<unsigned>(raw), static_cast<int>(status),
+           static_cast<int>(desc_.domain), static_cast<unsigned>(desc_.mem_flags),
+           desc_.size, num_allocations, priv_drv_data_size, priv_alloc_data_size);
   }
 
   free(priv_drv_data);

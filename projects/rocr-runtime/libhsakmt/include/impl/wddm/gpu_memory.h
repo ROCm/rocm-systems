@@ -233,7 +233,7 @@ public:
   inline uint32_t Flags() const { return desc_.flags.reserved; }
   inline int GetAllocInfo() const { return desc_.mem_flags; }
   inline bool IsFineGrain() const { return (desc_.mem_flags & Wkmi::kFineGrain); }
-  inline bool IsHostAccessible() const { return (desc_.mem_flags & Wkmi::kHostAccess); }
+  inline bool IsGart() const { return desc_.domain == Wkmi::kGart; }
   inline bool IsSameAdapter(const LUID &luid) const {
     return (desc_.adapter_luid.HighPart == luid.HighPart &&
       desc_.adapter_luid.LowPart == luid.LowPart);

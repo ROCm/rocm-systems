@@ -258,13 +258,6 @@ HSAKMT_STATUS hsaKmtAllocMemoryAlignInternal(HSAuint32 PreferredNode,
   if (!MemFlags.ui32.CoarseGrain)
     create_info.mem_flags = Wkmi::kFineGrain;
 
-  /* CreatePhysicalMemory asks for lockable visible FB first, then retries through the
-     kSystem (GART) path if the KMD refuses that placement. */
-#if defined(__linux__)  // WSL only: native Windows builds these same sources.
-  if (MemFlags.ui32.NoAddress && MemFlags.ui32.HostAccess)
-    create_info.mem_flags |= Wkmi::kHostAccess;
-#endif
-
   //In hsa-runtime, only kernarg region set Uncached.
   if (MemFlags.ui32.Uncached)
     create_info.mem_flags |= Wkmi::kKernarg;
@@ -284,10 +277,21 @@ HSAKMT_STATUS hsaKmtAllocMemoryAlignInternal(HSAuint32 PreferredNode,
       (MemFlags.ui32.ExecuteBlit && MemFlags.ui32.ExecuteAccess &&
       (create_info.domain == Wkmi::AllocDomain::kSystem));
   /*when only alloc virtual or only physical, it's vmm allocation, force to local*/
+  bool vmem_host_access = false;
+#if defined(__linux__)  // WSL only: native Windows builds these same sources.
+  /* A vmem handle that needs a CPU view cannot live in FB: the view comes from D3DKMTLock2,
+     which needs a Lockable allocation, and VidMm refuses Lockable together with Heap_FB.
+     kGart is lockable GART whose pages the KMD still owns, so the handle keeps behaving like
+     device memory across export and remap. Handles without this flag stay in FB at full
+     bandwidth; ROCr copies the contents across on the first host grant. */
+  vmem_host_access = MemFlags.ui32.NoAddress && MemFlags.ui32.HostAccess;
+#endif
   if (create_info.flags.virtual_alloc || create_info.flags.physical_only
         || create_info.flags.physical_contiguous) {
     if (dxg_runtime->hsakmt_debug_sysmem) {
       create_info.domain = Wkmi::AllocDomain::kSystem;
+    } else if (vmem_host_access) {
+      create_info.domain = Wkmi::AllocDomain::kGart;
     } else {
       create_info.domain = Wkmi::AllocDomain::kLocal;
     }
@@ -1482,8 +1486,8 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMap(HsaMemoryObjectHandle Handle,
     return HSAKMT_STATUS_SUCCESS;
   }
 
-  // kLocal also excludes IPC imports, which copy mem_flags and need the null-pointer path.
-  if (!gpu_mem->IsLocal() || !gpu_mem->IsHostAccessible())
+  // Only a kGart handle is lockable; anything else has no CPU view to hand back.
+  if (!gpu_mem->IsGart())
     return HSAKMT_STATUS_SUCCESS;
 
   if (gpu_mem->CpuMap(out_cpu_ptr) != ErrorCode::Success)
@@ -1505,12 +1509,11 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
   if (Offset != 0)
     return HSAKMT_STATUS_INVALID_PARAMETER;
 
-  // No CPU view here, and granting one anyway would SIGSEGV on first touch.
-  if (gpu_mem->IsSysMemFd() || !gpu_mem->IsLocal())
-    return HSAKMT_STATUS_NOT_SUPPORTED;
-
-  // An import carries none of the creator's mem_flags; let D3DKMTLock2 below answer instead.
-  if (!gpu_mem->IsImportedVramVmem() && !gpu_mem->IsHostAccessible())
+  /* Only a kGart handle is lockable, so only it can deliver a CPU view; granting one that
+     cannot be backed would SIGSEGV on first touch. A device-local handle has to be migrated
+     by ROCr first. An import inherits the creator's domain through shared_info, so one made
+     over a kGart allocation is served here just like a local one. */
+  if (gpu_mem->IsSysMemFd() || !gpu_mem->IsGart())
     return HSAKMT_STATUS_NOT_SUPPORTED;
 
   switch (gpu_mem->CpuMapToVa(TargetVa, static_cast<size_t>(Size))) {
