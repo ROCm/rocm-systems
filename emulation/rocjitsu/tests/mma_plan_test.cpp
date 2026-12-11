@@ -1098,4 +1098,59 @@ TEST(MmaPlanTest, RejectedSerialChainSetsNonTruncatedSpanAndInvalidatesOnEpochCh
   EXPECT_FALSE(cache.rejected_span(0).contains(&fake_wave, 1, icache.epoch(), 64, wmma_pcs[0]));
 }
 
+TEST(MmaPlanTest, Cdna4DenseF64F32Bf16I8AndSparseSmfmacPlanCorrectly) {
+  auto decoder = Decoder::create(IsaFamily::Cdna4);
+  for (uint16_t opcode :
+       {cdna4::kVMfmaF6416x16x4F64Vop3pMfma, cdna4::kVMfmaF3232x32x2F32Vop3pMfma,
+        cdna4::kVMfmaF3216x16x16Bf16Vop3pMfma, cdna4::kVMfmaI3216x16x64I8Vop3pMfma}) {
+    Program p;
+    for (unsigned acc = 0; acc != 2; ++acc) {
+      const uint8_t dst = static_cast<uint8_t>(64 + 16 * acc);
+      const auto w = cdna4::build_vop3p_mfma(
+          opcode, {.vdst = dst, .src0 = 256 + 0, .src1 = 256 + 8, .src2 = uint16_t(256 + dst)});
+      p.words.insert(p.words.end(), w.begin(), w.end());
+    }
+    const auto compiled = p.compile();
+    ASSERT_TRUE(compiled.accept) << "opcode=" << opcode;
+    EXPECT_EQ(count(compiled, plan::StepKind::Offload), 2u) << "opcode=" << opcode;
+  }
+
+  const auto smfmac0_w = cdna4::build_vop3p_mfma(
+      cdna4::kVSmfmacF3216x16x64F16Vop3pMfma,
+      {.vdst = 64, .src0 = 256 + 0, .src1 = 256 + 16, .src2 = 256 + 40});
+  std::unique_ptr<Instruction> smfmac0(decode_valid(*decoder, smfmac0_w.data()));
+  ASSERT_TRUE(plan::offloadable(*smfmac0, /*has_accvgprs=*/true));
+  const auto mo = plan::member_operands(*smfmac0, 0, 256, /*has_accvgprs=*/true, 64);
+  ASSERT_TRUE(mo.has_value());
+  EXPECT_EQ(mo->a_base, 0u);
+  EXPECT_EQ(mo->a_regs, 4u);
+  EXPECT_EQ(mo->b_base, 16u);
+  EXPECT_EQ(mo->b_regs, 8u);
+  EXPECT_EQ(mo->sa_regs, 0u);
+  EXPECT_EQ(mo->sb_regs, 0u);
+  EXPECT_TRUE(mo->other.reads.test(64) && mo->other.reads.test(67));
+  EXPECT_TRUE(mo->other.writes.test(64) && mo->other.writes.test(67));
+  EXPECT_TRUE(mo->other.reads.test(40));
+
+  Program sp;
+  sp.pack_limit = 1;
+  sp.words.insert(sp.words.end(), smfmac0_w.begin(), smfmac0_w.end());
+  const auto smfmac1_w = cdna4::build_vop3p_mfma(
+      cdna4::kVSmfmacF3216x16x64F16Vop3pMfma,
+      {.vdst = 72, .src0 = 256 + 0, .src1 = 256 + 24, .src2 = 256 + 41});
+  sp.words.insert(sp.words.end(), smfmac1_w.begin(), smfmac1_w.end());
+  sp.ds_read_b128(0); // overwrites A=v[0:3]: copied at submission, no join
+  const auto mov_idx = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 256 + 42, .vdst = 40});
+  sp.words.insert(sp.words.end(), mov_idx.begin(), mov_idx.end());
+  const auto compiled_sp = sp.compile();
+  ASSERT_TRUE(compiled_sp.accept);
+  EXPECT_EQ(count(compiled_sp, plan::StepKind::Offload), 2u);
+  EXPECT_EQ(compiled_sp.steps[0].snapshot[0].a_regs, 4u);
+  EXPECT_EQ(compiled_sp.steps[2].wait, 0u) << "A overwrite must copy, not wait";
+  EXPECT_EQ(compiled_sp.steps[3].wait, plan::JobMask{1} << compiled_sp.steps[0].job)
+      << "sparse index overwrite must wait for job 0";
+  EXPECT_EQ(compiled_sp.steps[2].kind, plan::StepKind::Ordinary);
+  EXPECT_TRUE(compiled_sp.steps[0].direct_vgpr_wait);
+}
+
 } // namespace

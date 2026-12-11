@@ -99,7 +99,7 @@ struct Step {
   JobMask wait = 0;  ///< Helper jobs joined before the step.
   uint8_t members = 0;
   bool direct_vgpr_wait = false; ///< True when vgpr_wait_mask suffices for MemoryWaitScoreboard prefilter.
-  std::array<uint64_t, 4> vgpr_wait_mask{}; ///< Precompiled VGPR [0..255] reads|writes for wait checks.
+  std::array<uint64_t, 8> vgpr_wait_mask{}; ///< Precompiled VGPR [0..255] + AccVGPR [256..511] reads|writes.
   Instruction *inst = nullptr;
   std::array<Instruction *, kMaxChain> chain{};
   bool snapshots = false;
@@ -113,15 +113,17 @@ struct Step {
 inline bool offloadable(const Instruction &inst, bool has_accvgprs) {
   if (!async_mma_policy::candidate(inst))
     return false;
+  const bool cdna_smfmac = async_mma_policy::is_cdna4_smfmac(inst.amdgpu_operation());
   const int sources = inst.num_src_operands();
-  if (inst.num_dst_operands() != 1 || (sources != 3 && sources != 5))
+  if (inst.num_dst_operands() != 1 ||
+      (cdna_smfmac ? sources != 4 : (sources != 3 && sources != 5)))
     return false;
   for (int i = 0; i <= sources; ++i) {
     const auto *operand = i == sources ? inst.dst_operand(0) : inst.src_operand(i);
     const auto ref = operand->to_register_ref();
     if (ref && (ref->cls == RegClass::VGPR || (has_accvgprs && ref->cls == RegClass::ACC_VGPR)))
       continue;
-    if (i < 2 || i == sources || !operand->const_value())
+    if (cdna_smfmac || i < 2 || i == sources || !operand->const_value())
       return false;
   }
   return true;
@@ -244,8 +246,23 @@ inline unsigned mma_weight(const Instruction &inst) {
   case Operation::V_MFMA_F32_16X16X32_BF16:
   case Operation::V_MFMA_F32_32X32X16_BF16:
     return 9;
+  case Operation::V_MFMA_F64_16X16X4_F64:
+  case Operation::V_MFMA_F64_4X4X4_4B_F64:
+    return 3;
+  case Operation::V_MFMA_F32_32X32X2_F32:
+    return 15;
+  case Operation::V_MFMA_F32_16X16X4_F32:
+    return 2;
+  case Operation::V_MFMA_I32_16X16X64_I8:
+  case Operation::V_MFMA_I32_32X32X32_I8:
+    return 10;
+  case Operation::V_MFMA_I32_16X16X32_I8:
+  case Operation::V_MFMA_I32_32X32X16_I8:
+    return 6;
   case Operation::V_MFMA_F32_16X16X16_F16:
   case Operation::V_MFMA_F32_32X32X8_F16:
+  case Operation::V_MFMA_F32_16X16X16_BF16:
+  case Operation::V_MFMA_F32_32X32X8_BF16:
     return 5;
   case Operation::V_WMMA_F32_16X16X16_FP8_FP8:
   case Operation::V_WMMA_F32_16X16X16_FP8_BF8:
@@ -378,7 +395,9 @@ inline std::optional<MemberOperands> member_operands(const Instruction &inst, un
                                                      uint32_t wave_size = 32) {
   MemberOperands member;
   member.step = step;
-  const bool tied_dst = async_mma_policy::is_rdna4_swmmac(inst.amdgpu_operation());
+  const Operation op = inst.amdgpu_operation();
+  const bool cdna_smfmac = async_mma_policy::is_cdna4_smfmac(op);
+  const bool tied_dst = async_mma_policy::is_rdna4_swmmac(op) || cdna_smfmac;
   const auto range = [&](const Operand *operand, uint16_t &base,
                          uint8_t &regs) -> std::optional<bool> {
     const auto ref = operand ? operand->to_register_ref() : std::nullopt;
@@ -402,6 +421,21 @@ inline std::optional<MemberOperands> member_operands(const Instruction &inst, un
       return std::nullopt;
     if (!*found)
       continue;
+    if (cdna_smfmac) {
+      // CDNA4 V_SMFMAC_* puts tied vdst at src[0], A at src[1], B at src[2],
+      // and sparse index at src[3].
+      if (i == 1) {
+        member.a_base = base;
+        member.a_regs = regs;
+      } else if (i == 2) {
+        member.b_base = base;
+        member.b_regs = regs;
+      } else {
+        for (unsigned r = 0; r != regs; ++r)
+          member.other.reads.set(base + r);
+      }
+      continue;
+    }
     if (i == 0) {
       member.a_base = base;
       member.a_regs = regs;
@@ -615,18 +649,16 @@ void compile(Plan &plan, Decoder &decoder, Fetch &&fetch_words, uint64_t pc, uin
     Step step;
     step.size = static_cast<uint8_t>(inst->size());
     step.offset = static_cast<uint16_t>(offset);
-    // Precompile the VGPR [0..255] wait-check mask so replay_mma_plan can skip
-    // per-operand virtual calls in MemoryWaitScoreboard::check_instruction().
+    // Precompile the VGPR [0..255] + AccVGPR [256..511] wait-check mask so
+    // replay_mma_plan can skip per-operand virtual calls in
+    // MemoryWaitScoreboard::check_instruction().
     {
       const auto touched = access->reads | access->writes;
-      bool has_acc_bits = false;
       for_each_register(touched, [&](unsigned r) {
-        if (r < 256u)
+        if (r < 512u)
           step.vgpr_wait_mask[r >> 6] |= uint64_t{1} << (r & 63u);
-        else
-          has_acc_bits = true;
       });
-      bool direct = !has_acc_bits && (inst->flags() & DIRECT_REGISTER_ACCESSES) != 0;
+      bool direct = (inst->flags() & DIRECT_REGISTER_ACCESSES) != 0;
       if (direct) {
         for (int i = 0; i < inst->num_src_operands() && direct; ++i) {
           const auto *op = inst->src_operand(i);
