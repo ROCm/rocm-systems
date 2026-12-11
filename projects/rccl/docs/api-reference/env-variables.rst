@@ -1863,8 +1863,9 @@ threshold table introduced for gfx1250.
 
     * - | ``RCCL_DDA_IPC_BANKED_SCRATCH``
         | Banked scratch for single-node DDA IPC flat ``ncclAllReduce``,
-          ``ncclAllGather``, ``ncclReduceScatter`` and ``ncclAllToAll`` calls whose
-          kernel copies the input into the DDA scratch and the footprint fits a bank.
+          ``ncclAllGather``, ``ncclReduceScatter``, ``ncclAllToAll`` and
+          ``ncclBroadcast`` calls whose kernel copies the input (for ``ncclBroadcast``,
+          the root's) into the DDA scratch and the footprint fits a bank.
           AllReduce tree kernels remain unbanked, including those that copy their input
           in the kernel. A banked call uses one of two
           8 MiB banks at the top of the scratch, alternating per
