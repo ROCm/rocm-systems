@@ -151,6 +151,20 @@ class ResetCommands:
             # Add all non-hive GPUs to reset individually
             gpus_to_reset.extend(gpus_without_hive)
 
+            # One confirmation naming, for each XGMI hive, the other GPUs reset with it.
+            hive_warnings = []
+            for gpu_list in hive_to_gpus.values():
+                peer_ids = self._xgmi_hive_peer_ids(gpu_list[0])
+                if peer_ids:
+                    gpu_id = self.helpers.get_gpu_id_from_device_handle(gpu_list[0])
+                    hive_warnings.append(
+                        f"Resetting GPU {gpu_id} also resets GPUs"
+                        f" {', '.join(map(str, peer_ids))} in the same XGMI hive."
+                    )
+            if hive_warnings:
+                self.helpers.confirm_gpu_reset_warning("\n".join(hive_warnings))
+                args.gpureset_confirmed = True
+
             # Update args.gpu to only the GPUs to reset
             if gpus_to_reset:
                 args.gpu = gpus_to_reset
@@ -195,15 +209,15 @@ class ResetCommands:
         if self.helpers.is_baremetal():
             if args.gpureset:
                 if self.helpers.is_amd_device(args.gpu):
-                    # amdgpu mode-1 resets the whole XGMI hive (UALink resets per device).
-                    # Read the hive ID before the reset; the GPU is busy right after it.
-                    hive_note = ""
-                    if not self.helpers.device_has_ualink(args.gpu):
-                        try:
-                            if amdsmi_interface.amdsmi_get_xgmi_info(args.gpu)["xgmi_hive_id"]:
-                                hive_note = " and all GPUs in its XGMI hive"
-                        except (amdsmi_exception.AmdSmiLibraryException, KeyError, TypeError):
-                            pass
+                    # amdgpu mode-1 resets the whole XGMI hive. Find the other hive GPUs
+                    # before the reset; the GPUs are busy right after it.
+                    peer_ids = ", ".join(map(str, self._xgmi_hive_peer_ids(args.gpu)))
+                    if peer_ids and not getattr(args, "gpureset_confirmed", False):
+                        self.helpers.confirm_gpu_reset_warning(
+                            f"Resetting GPU {gpu_id} also resets GPUs {peer_ids} in the same"
+                            " XGMI hive."
+                        )
+                    hive_note = f" and GPUs {peer_ids} in its XGMI hive" if peer_ids else ""
                     try:
                         amdsmi_interface.amdsmi_reset_gpu(args.gpu)
                         result = "Successfully reset GPU" + hive_note
@@ -446,3 +460,28 @@ class ResetCommands:
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return
+
+    def _xgmi_hive_peer_ids(self, device_handle):
+        """Return the IDs of the other GPUs in device_handle's XGMI hive (reset with it).
+
+        UALink GPUs share a hive ID but reset per device, so they have no peers.
+        """
+        if self.helpers.device_has_ualink(device_handle):
+            return []
+        try:
+            hive_id = amdsmi_interface.amdsmi_get_xgmi_info(device_handle)["xgmi_hive_id"]
+        except (amdsmi_exception.AmdSmiException, KeyError, TypeError):
+            return []
+        if not hive_id:
+            return []
+        gpu_id = self.helpers.get_gpu_id_from_device_handle(device_handle)
+        peer_ids = []
+        for handle in self.device_handles:
+            try:
+                peer_hive_id = amdsmi_interface.amdsmi_get_xgmi_info(handle)["xgmi_hive_id"]
+            except (amdsmi_exception.AmdSmiException, KeyError, TypeError):
+                continue
+            peer_id = self.helpers.get_gpu_id_from_device_handle(handle)
+            if peer_hive_id == hive_id and peer_id != gpu_id:
+                peer_ids.append(peer_id)
+        return peer_ids
