@@ -756,6 +756,46 @@ TEST(ArithBridgeTest, FloatUnaryRejectedStateReportingDoesNotCommit) {
   }
 }
 
+// Probe 7 (rdna-carry-probe-1210, 2026-12-10): gfx1010, gfx1030 and gfx1201 agree that an
+// inactive DPP source preserves the destination VGPR but still writes the carry as 0, even
+// with every row and bank enabled. The carry is forced to 0, not computed from the
+// suppressed lane's fallback operands: 0xffffffff + 1 on that lane would carry out 1 and
+// the bit still ends clear. BOUND_CTRL=1 supplies zero and writes both.
+TEST(ArithBridgeTest, Rdna12DppInactiveSourceClearsCarryButKeepsDestination) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned lanes : {32U, 64U}) {
+      for (bool bound : {false, true}) {
+        for (bool would_carry : {false, true}) {
+          BridgeFixture f(arch, lanes, ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+          ASSERT_FALSE(::testing::Test::HasFatalFailure());
+          f.wave->set_mode_raw(0);
+          // Lane 1 active; row_shr:1 makes it read inactive lane 0.
+          f.wave->set_exec(2ULL);
+          f.wave->set_vcc(2ULL); // carry-in set for lane 1
+          const uint32_t src0_inactive = would_carry ? 0xffffffffU : 0x11111111U;
+          const uint32_t addend = would_carry ? 1U : 0U;
+          f.cu->write_vgpr(f.base(), 0, src0_inactive);
+          f.cu->write_vgpr(f.base(), 1, 0x22222222U);
+          f.cu->write_vgpr(f.base() + 1, 1, addend);
+          f.cu->write_vgpr(f.base() + 2, 1, 0xdeadbeefU);
+          const std::array<uint32_t, 2> words{
+              rdna1::build_vop2(rdna1::kVAddCoCiU32Vop2,
+                                {.src0 = amdgpu::SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
+              0xff000000U | (amdgpu::dpp::ROW_SHR1 << 8) | (uint32_t(bound) << 19)};
+          auto inst = f.decoder->decode_window(words);
+          ASSERT_TRUE(inst.succeeded());
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          // BOUND_CTRL=0: destination preserved. BOUND_CTRL=1: zero supplied, so it writes.
+          const uint32_t expected = bound ? (0U + addend + 1U) : 0xdeadbeefU;
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 1), expected) << "bound=" << bound;
+          // The carry is cleared either way; it is never preserved from the old VCC.
+          EXPECT_EQ(f.wave->vcc(), 0ULL) << "bound=" << bound << " carry=" << would_carry;
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Rdna3BinaryRaisesUnderflowOnlyWithoutEncodedOmod) {
   for (auto semantics : {ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     for (uint8_t omod : {0u, 1u}) {
