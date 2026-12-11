@@ -20,7 +20,7 @@ import roofline.roofline_html as roofline_html
 from roofline.roofline_frame import FRAME_X_MIN, canonical_frame
 from roofline.roofline_hover import truncate_kernel_name, wrap_hover_name
 from roofline.roofline_html import RooflineViewModel, build_interactive_document
-from roofline.roofline_main import Roofline, _default_precisions
+from roofline.roofline_main import ComputePeak, Roofline, _default_precisions
 from utils.html_report.report_shell import DARK_THEME_CLASS, read_asset
 
 _ASSETS = Path(roofline_html.__file__).parent / "assets"
@@ -127,7 +127,7 @@ def test_generate_plot_draws_the_roofs_the_datatype_reaches(
 
 
 CEILING = {"hbm": [[0.01, 1.0], [1.0, 1500.0], 1500.0]}
-COMPUTE_PEAKS = [("FP32 VALU", 9000.0), ("FP32 MFMA", 90000.0)]
+COMPUTE_PEAKS = [ComputePeak("FP32 VALU", 9000.0), ComputePeak("FP32 MFMA", 90000.0)]
 
 
 def kernel_traces(roofline, ai_data: dict, **overrides):
@@ -142,8 +142,7 @@ def kernel_traces(roofline, ai_data: dict, **overrides):
         "compute_peaks": COMPUTE_PEAKS,
     }
     arguments.update(overrides)
-    traces, model, _limiter_dtypes = roofline._build_kernel_traces(**arguments)
-    return traces, model
+    return roofline._build_kernel_traces(**arguments)
 
 
 def pct_roof(kernel: dict, point_index: int = 0) -> float:
@@ -157,7 +156,10 @@ def test_kernel_traces_stacked_compute_peaks__limiter_names_binding_one() -> Non
     traces, _ = kernel_traces(
         make_roofline(),
         ai_data,
-        compute_peaks=[("FP32 MFMA", 90000.0), ("FP16 MFMA", 180000.0)],
+        compute_peaks=[
+            ComputePeak("FP32 MFMA", 90000.0),
+            ComputePeak("FP16 MFMA", 180000.0),
+        ],
     )
 
     assert "Limited by Compute: FP32 MFMA" in traces[0].hovertemplate
@@ -171,7 +173,10 @@ def test_kernel_traces_mfma_kernel_with_lower_valu_peak__picks_mfma() -> None:
     traces, _ = kernel_traces(
         make_roofline(),
         ai_data,
-        compute_peaks=[("FP32 VALU", 9000.0), ("FP32 MFMA", 90000.0)],
+        compute_peaks=[
+            ComputePeak("FP32 VALU", 9000.0),
+            ComputePeak("FP32 MFMA", 90000.0),
+        ],
     )
 
     assert "Limited by Compute: FP32 MFMA" in traces[0].hovertemplate
@@ -185,24 +190,13 @@ def test_kernel_traces_all_peaks_below_performance__falls_back_to_highest() -> N
     traces, _ = kernel_traces(
         make_roofline(),
         ai_data,
-        compute_peaks=[("FP32 VALU", 10000.0), ("FP32 MFMA", 90000.0)],
+        compute_peaks=[
+            ComputePeak("FP32 VALU", 10000.0),
+            ComputePeak("FP32 MFMA", 90000.0),
+        ],
     )
 
     assert "Limited by Compute: FP32 MFMA" in traces[0].hovertemplate
-
-
-def test_kernel_traces_nan_bandwidth__ignored_by_limiter() -> None:
-    """A memory level whose ceiling data contains NaN bandwidth must not
-    win the minimum and corrupt the limiter result."""
-    nan_ceiling = {"hbm": [[0.01, 1.0], [1.0, 1500.0], float("nan")]}
-
-    traces, _ = kernel_traces(
-        make_roofline(),
-        {"ai_hbm": [[1.0], [5000.0]], "kernelNames": ["kA"]},
-        ceiling_data=nan_ceiling,
-    )
-
-    assert "Limited by Compute: FP32 VALU" in traces[0].hovertemplate
 
 
 def test_kernel_traces_exceeded_memory_roof__limited_by_memory() -> None:

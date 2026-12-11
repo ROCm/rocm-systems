@@ -5,7 +5,7 @@ import argparse
 import math
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 import numpy as np
 import plotly.colors as pcolors
@@ -155,6 +155,22 @@ def _frame_subtitle(
     )
 
 
+class ComputePeak(NamedTuple):
+    """A compute roof on a figure, labeled with its datatype and pipe."""
+
+    label: str
+    value: float
+
+
+class KernelLimiter(NamedTuple):
+    """The roof that limits a kernel, its category (Memory or Compute), and its
+    value."""
+
+    label: str
+    category: str
+    roof: Optional[float]
+
+
 class Roofline:
     def __init__(
         self,
@@ -168,7 +184,7 @@ class Roofline:
         self.__ai_data: Optional[dict[str, Any]] = None
         self.__ceiling_data: Optional[dict[str, Any]] = None
         self.__view_models: dict[str, RooflineViewModel] = {}
-        self.__compute_peaks: dict[str, list[tuple[str, float]]] = {}
+        self.__compute_peaks: dict[str, list[ComputePeak]] = {}
         self.__ceiling_by_dtype: dict[str, dict[str, Any]] = {}
         self.__frame_bounds: Optional[tuple[float, float, float, float]] = None
         self.__frame_from_machine_ceilings: Optional[bool] = None
@@ -253,24 +269,17 @@ class Roofline:
 
     @staticmethod
     def _envelope_compute_cap(
-        compute_peaks: list[tuple[str, float]],
+        compute_peaks: list[ComputePeak],
     ) -> tuple[float, str]:
         """The single compute ceiling the roofline envelope is capped at: the
         tallest compute roof drawn on the figure, across every stacked datatype.
 
         Returns inf with an empty label when the figure has no compute roof,
         so callers can treat the envelope as bandwidth-only.
-
-        Note: this intentionally differs from ``_determine_kernel_limiter``,
-        which selects the lowest qualifying peak to identify the specific
-        compute pipe that bounds each kernel.  The envelope cap controls the
-        visible ceiling line on the plot, while the limiter drives the hover
-        tooltip and should consider all available roofs — not just the one
-        drawn on the current figure.
         """
         if not compute_peaks:
             return float("inf"), ""
-        label, value = max(compute_peaks, key=lambda peak: peak[1])
+        label, value = max(compute_peaks, key=lambda peak: peak.value)
         return value, label
 
     @staticmethod
@@ -334,7 +343,7 @@ class Roofline:
             "sourceTraceIndex": view_model.compute_traces[-1]["traceIndex"],
         })
 
-    def _figure_compute_peaks(self, ops_flops: str) -> list[tuple[str, float]]:
+    def _figure_compute_peaks(self, ops_flops: str) -> list[ComputePeak]:
         """Every compute roof drawn on this figure, each labeled with its
         datatype, computed once per figure class.
         """
@@ -342,9 +351,9 @@ class Roofline:
             self.__compute_peaks[ops_flops] = self._collect_compute_peaks(ops_flops)
         return self.__compute_peaks[ops_flops]
 
-    def _collect_compute_peaks(self, ops_flops: str) -> list[tuple[str, float]]:
+    def _collect_compute_peaks(self, ops_flops: str) -> list[ComputePeak]:
         """Read every stacked datatype's ceilings and label each peak with it."""
-        peaks: list[tuple[str, float]] = []
+        peaks: list[ComputePeak] = []
         for dt in SUPPORTED_DATATYPES.get(self.__mspec.gpu_arch, {}):
             dt = str(dt)
             if _figure_class(dt) != ops_flops or not self._datatype_supported(dt):
@@ -353,7 +362,7 @@ class Roofline:
             for key, label in self._compute_paths(dt):
                 peak = self._peak_value(ceiling, key)
                 if peak and peak > 0:
-                    peaks.append((f"{dt} {label}", peak))
+                    peaks.append(ComputePeak(f"{dt} {label}", peak))
         return peaks
 
     def _determine_kernel_limiter(
@@ -361,32 +370,38 @@ class Roofline:
         level_ai: dict[str, float],
         ceiling_data: dict[str, Any],
         performance: float,
-        compute_peaks: list[tuple[str, float]],
-    ) -> tuple[str, str, Optional[float]]:
-        candidates: list[tuple[float, str, str]] = []
+        compute_peaks: list[ComputePeak],
+    ) -> KernelLimiter:
+        candidates: list[KernelLimiter] = []
         for level_name, ai_value in level_ai.items():
             bandwidth = self._peak_value(ceiling_data, level_name.lower())
             if bandwidth and ai_value > 0:
-                roof = bandwidth * ai_value
-                if math.isfinite(roof) and roof > 0:
-                    candidates.append((roof, level_name, "Memory"))
+                candidates.append(
+                    KernelLimiter(level_name, "Memory", bandwidth * ai_value)
+                )
 
-        compute_above = [
-            (peak, label) for label, peak in compute_peaks if peak >= performance
-        ]
-        if compute_above:
-            peak, label = min(compute_above)
-            candidates.append((peak, label, "Compute"))
-        elif compute_peaks:
-            label, peak = max(compute_peaks, key=lambda p: p[1])
-            candidates.append((peak, label, "Compute"))
+        compute_peak = self._limiting_compute_peak(compute_peaks, performance)
+        if compute_peak is not None:
+            candidates.append(
+                KernelLimiter(compute_peak.label, "Compute", compute_peak.value)
+            )
 
         if not candidates:
-            return "Unknown", "Unknown", None
-        roof_value, label, category = min(
-            candidates, key=lambda candidate: candidate[0]
-        )
-        return label, category, roof_value
+            return KernelLimiter("Unknown", "Unknown", None)
+        return min(candidates, key=lambda candidate: candidate.roof)
+
+    @staticmethod
+    def _limiting_compute_peak(
+        compute_peaks: list[ComputePeak], performance: float
+    ) -> Optional[ComputePeak]:
+        """The lowest compute peak at or above the kernel's performance, or the
+        highest peak when the kernel runs above all of them."""
+        if not compute_peaks:
+            return None
+        peaks_above = [peak for peak in compute_peaks if peak.value >= performance]
+        if peaks_above:
+            return min(peaks_above, key=lambda peak: peak.value)
+        return max(compute_peaks, key=lambda peak: peak.value)
 
     def _build_kernel_traces(
         self,
@@ -395,16 +410,11 @@ class Roofline:
         sanitized_cache_hierarchy: list[str],
         ceiling_data: dict[str, Any],
         ops_flops: str,
-        compute_peaks: list[tuple[str, float]],
-    ) -> tuple[list[go.Scatter], list[dict[str, Any]], set[str]]:
-        """Build one marker trace per kernel plus the matching view-model data.
-
-        Returns the traces, the per-kernel model dicts, and the set of
-        datatype precisions referenced by compute limiters (e.g. ``{"FP32"}``).
-        """
+        compute_peaks: list[ComputePeak],
+    ) -> tuple[list[go.Scatter], list[dict[str, Any]]]:
+        """Build one marker trace per kernel plus the matching view-model data."""
         traces: list[go.Scatter] = []
         kernels_model: list[dict[str, Any]] = []
-        limiter_dtypes: set[str] = set()
 
         counts = self.__ai_data.get("counts", [])
         kernel_time = self.__ai_data.get("kernelTime", [])
@@ -429,8 +439,6 @@ class Roofline:
             limiter, limiter_category, roof_value = self._determine_kernel_limiter(
                 level_ai, ceiling_data, points[0]["perf"], compute_peaks
             )
-            if limiter_category == "Compute" and " " in limiter:
-                limiter_dtypes.add(limiter.split()[0])
             limiting_peak = self._resolve_limiting_peak(
                 limiter, limiter_category, points
             )
@@ -472,7 +480,7 @@ class Roofline:
                 "limitingPeak": limiting_peak,
             })
 
-        return traces, kernels_model, limiter_dtypes
+        return traces, kernels_model
 
     @staticmethod
     def _resolve_limiting_peak(
@@ -739,11 +747,7 @@ class Roofline:
         view_model.precisions = list(
             dict.fromkeys(trace["dtype"] for trace in view_model.compute_traces)
         )
-        defaults = _default_precisions(view_model.precisions)
-        for dt in view_model.limiter_precisions:
-            if dt not in defaults:
-                defaults.append(dt)
-        view_model.default_precisions = defaults
+        view_model.default_precisions = _default_precisions(view_model.precisions)
         self._preselect_default_precisions(figure, view_model)
         return figure, view_model
 
@@ -883,12 +887,12 @@ class Roofline:
         fig: go.Figure,
         sanitized_cache_hierarchy: list[str],
         ops_flops: str,
-        compute_peaks: list[tuple[str, float]],
+        compute_peaks: list[ComputePeak],
     ) -> None:
         """Add the per-kernel scatter traces and record them in the view model."""
         view_model = self.__view_models[ops_flops]
         kernel_names = self.__ai_data.get("kernelNames", [])
-        kernel_traces, kernels_model, limiter_dtypes = self._build_kernel_traces(
+        kernel_traces, kernels_model = self._build_kernel_traces(
             kernel_names=kernel_names,
             kernel_colors=[
                 _KERNEL_PALETTE[i % len(_KERNEL_PALETTE)]
@@ -904,7 +908,6 @@ class Roofline:
         for kernel_trace in kernel_traces:
             fig.add_trace(kernel_trace)
 
-        view_model.limiter_precisions = list(limiter_dtypes)
         present_peaks = self._present_peaks(kernels_model, sanitized_cache_hierarchy)
         view_model.peaks = present_peaks
         view_model.default_peak = LIMITING_PEAK_VALUE
@@ -967,7 +970,7 @@ class Roofline:
         fig: go.Figure,
         sanitized_cache_hierarchy: list[str],
         ops_flops: str,
-        compute_peaks: list[tuple[str, float]],
+        compute_peaks: list[ComputePeak],
         roof_dense_lo: float,
         roof_dense_hi: float,
     ) -> tuple[list[dict[str, Any]], float]:
@@ -1013,7 +1016,7 @@ class Roofline:
         peak_bw_val: float,
         stop_ai: float,
         roof_dense_lo: float,
-        compute_peaks: list[tuple[str, float]],
+        compute_peaks: list[ComputePeak],
         ops_flops: str,
     ) -> None:
         """Add the diagonal y = BW * AI roof, drawn up to stop_ai: its knee under

@@ -68,11 +68,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x, which have no XCDs.
 
-* Fixed roofline limiter detection misidentifying memory-bound kernels as compute-bound
-  when performance exceeded a memory ceiling. Affected kernels now show the correct
-  "Limited by Memory" label in the hover tooltip, report percent-of-roof against the
-  binding memory bandwidth, and reposition to the memory-level point in the "Limited by"
-  AI-axis view.
+* Fixed the roofline HTML showing memory-bound kernels as compute-bound when they ran above a memory roof. The hover and the *Limited by* view now show their memory limiter.
 
 * Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
   value.
