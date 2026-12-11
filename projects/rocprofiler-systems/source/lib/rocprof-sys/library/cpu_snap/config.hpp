@@ -5,11 +5,9 @@
 
 #include "core/trace_cache/cpu_snap_decoder.hpp"
 #include "logger/debug.hpp"
+#include "services/callstack/sampler.hpp"
 
-#include <cpu_snap/sampling/backend_kind.hpp>
-#include <cpu_snap/sampling/clock_kind.hpp>
 #include <cpu_snap/sampling/logger.hpp>
-#include <cpu_snap/sampling/sampler.hpp>
 
 #include <fmt/format.h>
 
@@ -30,13 +28,12 @@ struct sampler_settings
  * @brief cpu-snap configuration for @p settings, without sink and logger.
  *
  * Samples wall time with the signal trigger: per-thread POSIX timers and a real-time
- * signal, no perf_event_open. CPU-time sampling is not supported yet. Timestamps use
- * CLOCK_BOOTTIME, the rocprof-sys timeline clock.
+ * signal.
  *
  * @throws std::logic_error When CPU time is requested: configure_settings() rejects
  *         that for the cpu-snap engine.
  */
-[[nodiscard]] inline ::cpu_snap::sampling::sampler::config
+[[nodiscard]] inline callstack::sampler::config
 make_sampler_config(const sampler_settings& settings)
 {
     if(settings.cputime)
@@ -45,10 +42,8 @@ make_sampler_config(const sampler_settings& settings)
                                "configure_settings() should have rejected this");
     }
 
-    auto cfg                  = ::cpu_snap::sampling::sampler::config{};
-    cfg.backend               = ::cpu_snap::sampling::backend_kind::signal;
+    auto cfg                  = callstack::sampler::config{};
     cfg.signal.sample_freq_hz = static_cast<std::uint32_t>(std::lround(settings.freq_hz));
-    cfg.clock                 = ::cpu_snap::sampling::clock_kind::boottime;
     return cfg;
 }
 

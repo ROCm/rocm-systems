@@ -18,153 +18,76 @@
  * user-facing filtering, and NO user callbacks during sampling.
  * All work is fixed-cost decode + encode.
  *
- * For symbol resolution + filtering of the recorded data, use
- * cpu_snap::processing::symbols::sample_postprocessor after stop(). To keep a capture
- * in memory for same-process analysis, pair a core::memory_sink (bounded,
- * stop-when-full) with core::sample_reconstructor to decode the captured
- * bytes back into per-tid core::raw_sample vectors plus a core::module_map.
- *
  * Concurrency
  *   * The worker thread is the only caller into the sink. Readers of
  *     sink-owned state MUST call stop() first; the join in stop()
  *     synchronises-with subsequent reads.
  *   * Stats counters use std::atomic with relaxed ordering.
  *
- * Out-of-line bodies live in sampling/src/sampler.cpp. Declarations and
- * trivial accessors stay in this header. The neutral driver owns a
- * triggers::i_trigger (the capture mechanism, via unique_ptr), the one
- * unwind::unwinder every trigger drains against, and the
- * streaming_pipeline (the per-sample sink). C++20.
+ * The sampler owns the signal trigger (triggers::i_trigger, via unique_ptr),
+ * the DWARF unwinder the trigger drains against, and the streaming_pipeline
+ * (the per-sample sink).
  */
 
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <string>
-#include <string_view>
 #include <thread>
+#include <variant>
 
-#include <sys/types.h>  // NOLINT(misc-include-cleaner): pid_t (include-cleaner mis-attributes)
+#include <sys/types.h>
 
-#include "cpu_snap/core/frame_limits.hpp"
-#include "cpu_snap/core/raw_sample.hpp"
-#include "cpu_snap/core/types.hpp"
-#include "cpu_snap/sampling/backend_kind.hpp"
-#include "cpu_snap/sampling/clock_kind.hpp"
-#include "cpu_snap/sampling/logger.hpp"
-#include "cpu_snap/sampling/streaming_pipeline.hpp"
-#include "cpu_snap/sampling/thread_tracker.hpp"
-#include "cpu_snap/sampling/triggers/i_trigger.hpp"
-#include "cpu_snap/sampling/unwind/unwinder.hpp"
-#include "cpu_snap/sampling/unwind_mode.hpp"
+#include <cpu_snap/core/types.hpp>
+#include <cpu_snap/sampling/logger.hpp>
+#include <cpu_snap/sampling/streaming_pipeline.hpp>
+#include <cpu_snap/sampling/thread_tracker.hpp>
+#include <cpu_snap/sampling/triggers/i_trigger.hpp>
+#include <cpu_snap/sampling/unwind/unwinder.hpp>
 
-namespace cpu_snap::sampling
+namespace rocprofsys::callstack
 {
-
-/** @brief Default sampling frequency in Hz when caller does not override. */
-inline constexpr std::uint32_t k_default_sample_freq_hz = 200;
 
 /**
  * @brief Per-thread CPU stack recorder.
  *
  * Arms one signal timer per existing tid in /proc/self/task, drains
- * the snapshot rings on an internal worker thread, and optionally
- * rescans for newly spawned threads.
+ * the snapshot rings on an internal worker thread, and rescans for
+ * newly spawned threads.
  *
  * @note The instance is the HOT PATH. It performs no symbol resolution,
  *       no user-facing filtering, and invokes no callbacks during
  *       sampling.
- * @note A streaming sink is mandatory (see config::streaming::sink). Use
- *       core::sample_reconstructor to decode the captured bytes after
- *       stop(), then cpu_snap::processing::symbols::sample_postprocessor for
- *       symbolization + filtering.
+ * @note A streaming sink is mandatory (see config::streaming::sink).
  */
 class sampler
 {
 public:
     /**
-     * @brief Stack-capture options: how many frames, and how they are unwound.
-     *
-     * The name is left from the removed perf backend.
-     */
-    struct perf_attr_options
-    {
-        /**
-         * Maximum number of frames stored per sample, at most
-         * core::k_max_callchain_depth.
-         */
-        std::uint32_t callchain_depth = core::k_default_callchain_depth;
-
-        /** Stack-walk strategy. See unwind_mode. */
-        unwind_mode unwind = unwind_mode::auto_best;
-    };
-
-    /**
      * @brief Signal/timer-backend attribute options.
      *
-     * Used when @ref config::backend resolves to backend_kind::signal. The backend
-     * arms one per-thread wall-time (CLOCK_MONOTONIC) timer (SIGEV_THREAD_ID) delivering
+     * The backend arms one per-thread wall-time timer (SIGEV_THREAD_ID) delivering
      * a realtime signal; the handler snapshots regs + a bounded stack copy into a
-     * preallocated per-thread ring, and the worker runs an off-handler unwind
-     * (DWARF, per @ref perf_attr_options::unwind) to emit the
-     * full frame chain. Sampling is wall-time per thread (see signal/backend.hpp
-     * for why the clock is not per-thread CPU-time).
+     * preallocated per-thread ring, and the worker runs an off-handler DWARF unwind
+     * to emit the full frame chain. Sampling is wall-time per thread (see
+     * signal/backend.hpp for why the clock is not per-thread CPU-time).
      */
     struct signal_attr_options
     {
         /** Target per-thread sample rate in Hertz. Timer period = 1 / freq. */
-        std::uint32_t sample_freq_hz = k_default_sample_freq_hz;
-
-        /**
-         * Realtime delivery-signal offset above SIGRTMIN. The backend uses
-         * SIGRTMIN + signal_rt_offset (NOT SIGPROF, to avoid collision). Must
-         * resolve to a signal within [SIGRTMIN, SIGRTMAX].
-         */
-        std::uint32_t signal_rt_offset = 4;
-
-        /**
-         * Bytes of user stack copied per snapshot inside the handler. Must be
-         * 8-byte aligned. Larger = deeper walkable chains, larger ring.
-         */
-        std::uint32_t stack_snapshot_bytes = 8192;
-
-        /** Snapshot slots per per-thread ring; rounded up to a power of two. */
-        std::uint32_t ring_capacity = 256;
-
-        /** Startup delay before the first tick per thread, in nanoseconds. */
-        std::uint64_t start_delay_ns = 0;
+        std::uint32_t sample_freq_hz = 0;
     };
 
     /**
      * @brief Thread-attach behavior.
      *
-     * Controls which tids the recorder opens events on and how it
-     * discovers new threads spawned after start().
+     * Controls which tids the recorder attaches to.
      */
     struct thread_attach_options
     {
-        /** Period between /proc/self/task rescans for newly spawned threads. */
-        std::chrono::milliseconds rescan_period{ 100 };
-
-        /** When true, the recorder rescans /proc/self/task and attaches to new tids. */
-        bool watch_new_threads = true;
-
-        /** When false, the calling process's main thread is NOT attached. */
-        bool include_main_thread = true;
-
-        /**
-         * When true (default), the recorder will NOT attach to its own
-         * internal worker thread. Prevents the sampler from sampling its
-         * own drain loop, which would pollute the trace with self-cost
-         * stacks like `worker_loop` / `drain_ring`.
-         */
-        bool exclude_sampler_worker = true;
-
         /**
          * Tids for which this returns true are never attached, and are detached
          * if already tracked. Called from the sampler's worker thread (and from
@@ -189,44 +112,20 @@ public:
         /**
          * Mandatory streaming sink. The recorder routes every sample
          * through cpu_snap::sampling::internal::streaming_pipeline -> sink
-         * (host owns persistence and any memory bound). Constructing a
-         * sampler without a sink throws cpu_snap::config_error. For a
-         * bounded in-memory capture (analyze after stop() in this
-         * process), use core::memory_sink plus core::sample_reconstructor.
+         * (host owns persistence and any memory bound).
          */
-        cpu_snap::core::sink_fn sink;
-
-        /** Streaming pipeline chunk size in bytes (forwarded to streaming_pipeline). */
-        std::uint32_t chunk_bytes = cpu_snap::core::k_default_chunk_bytes;
-
-        /** Sample-count cadence for dl_module_watcher polling. */
-        std::size_t maps_poll_interval = internal::k_default_pipeline_interval;
-
-        /** Hard cap on frame_trie node count (default 2^22). Zero = uncapped. */
-        std::size_t trie_max_nodes = internal::k_default_trie_max_nodes;
+        ::cpu_snap::core::sink_fn sink;
     };
 
     /**
      * @brief Recorder configuration.
      *
-     * Aggregates the backend selector plus four groups of knobs:
-     *   - @ref backend, which capture mechanism to build (only signal)
-     *   - @ref perf, frame count and unwind mode
-     *   - @ref threads, which tids the recorder attaches to
-     *   - @ref streaming, streaming-pipeline options (sink is mandatory)
-     *   - @ref signal, signal/timer-backend options (used when backend == signal)
-     *
      * Passed by value to sampler at construction. Designated init recommended.
-     *
-     * @note perf / threads / streaming keep their position and shape; existing
-     *       call sites compile unchanged.
      */
     struct config
     {
-        perf_attr_options     perf{};
         thread_attach_options threads{};
         streaming_options     streaming{};
-        backend_kind          backend = backend_kind::signal;
         signal_attr_options   signal{};
 
         /**
@@ -234,15 +133,7 @@ public:
          * lifecycle and diagnostic messages; see logger.hpp for the
          * threading contract. Never called per sample or from a signal handler.
          */
-        log_sink logger{};
-
-        /**
-         * Clock of every timestamp the library produces: sample timestamps
-         * (signal-handler clock_gettime), module records, and
-         * log_record::timestamp_ns. Not affected: timer scheduling clocks,
-         * and the thread rescan period.
-         */
-        clock_kind clock = clock_kind::monotonic;
+        ::cpu_snap::sampling::log_sink logger{};
     };
 
     /**
@@ -251,25 +142,9 @@ public:
      * Validates @p cfg. Does not arm any timer yet.
      *
      * @param cfg Configuration (see sampler::config).
-     * @param backend Optional capture trigger to use instead of the one
-     *        selected by cfg.backend (null = build the configured one).
-     * @throws cpu_snap::config_error When streaming.sink is unset (a sink is
-     *         mandatory; see core::memory_sink for a bounded in-memory sink).
-     * @throws cpu_snap::config_error When callchain_depth is zero or above
-     *         core::k_max_callchain_depth, or a signal option is out of range.
-     * @throws cpu_snap::config_error When the selected (trigger, unwinder)
-     *         pair is incompatible.
+     * @throws cpu_snap::config_error When signal.sample_freq_hz is zero.
      */
-    explicit sampler(config cfg, std::unique_ptr<triggers::i_trigger> backend = nullptr);
-
-    /**
-     * @brief Unwind mode actually in use after auto_best resolution.
-     * @return Resolved stack-walking strategy.
-     */
-    [[nodiscard]] unwind_mode resolved_unwind_mode() const noexcept
-    {
-        return m_cfg.perf.unwind;
-    }
+    explicit sampler(config cfg);
 
     /**
      * @brief Destructor.
@@ -314,10 +189,10 @@ public:
     void start();
 
     /**
-     * @brief Temporarily disable sample firing on every per-tid event.
+     * @brief Temporarily disable sample firing on every per-tid timer.
      *
      * The worker thread keeps running so there is no create/join cost,
-     * but no new PERF_RECORD_SAMPLE records appear until resume().
+     * but no new samples are taken until resume().
      * Idempotent; no-op when not running.
      */
     void pause() noexcept;
@@ -339,15 +214,6 @@ public:
     }
 
     /**
-     * @brief Whether the recorder is between start() and stop().
-     * @return True while the recorder is running.
-     */
-    [[nodiscard]] bool is_running() const noexcept
-    {
-        return m_running.load(std::memory_order_acquire);
-    }
-
-    /**
      * @brief Stop the recorder.
      *
      * Disarms every timer, joins the worker thread, performs one final
@@ -359,7 +225,7 @@ public:
     // ----- stats (callable any time) ---------------------------------------
 
     /**
-     * @brief Total samples received from the kernel (including dropped).
+     * @brief Total samples the worker drained (including dropped).
      * @return Cumulative sample count.
      */
     [[nodiscard]] std::size_t total_samples() const noexcept
@@ -368,7 +234,7 @@ public:
     }
 
     /**
-     * @brief Samples lost by kernel ring overflow (PERF_RECORD_LOST).
+     * @brief Samples lost to a full signal ring.
      * @return Cumulative lost-sample count.
      */
     [[nodiscard]] std::size_t lost_samples() const noexcept
@@ -390,9 +256,9 @@ public:
     /**
      * @brief Internal failures swallowed by the streaming pipeline.
      *
-     * Counts streaming-mode errors (sink throw, bad_alloc, frame_trie cap)
-     * that the pipeline absorbs to keep the recorder alive. Distinct from
-     * lost_samples(), which only counts kernel-side PERF_RECORD_LOST.
+     * Counts streaming-mode errors (bad_alloc, frame_trie cap) that the
+     * pipeline absorbs to keep the recorder alive. Distinct from
+     * lost_samples(), which only counts samples lost to a full signal ring.
      *
      * The final value of the last run stays readable after stop().
      *
@@ -427,18 +293,17 @@ public:
      *
      * Those words come from the sampled process's live memory, which may
      * differ from the memory at sample time, so a high count relative to
-     * total_samples() means parts of the stacks may be stale. Raise
-     * signal.stack_snapshot_bytes to shrink it.
+     * total_samples() means parts of the stacks may be stale.
      * Cumulative for the sampler's lifetime and still readable after stop().
      * Counted over every sampled thread, so one thread with a deep stack (even
      * an idle one) raises it.
      *
-     * @return Cumulative count, or 0 for unwinders that do not copy stacks
-     *         (kernel callchain, frame-pointer copy).
+     * @return Cumulative count.
      */
     [[nodiscard]] std::uint64_t unwinder_live_stack_samples() const noexcept
     {
-        const auto* dwarf = std::get_if<unwind::dwarf_unwinder>(&m_unwinder);
+        const auto* dwarf =
+            std::get_if<::cpu_snap::sampling::unwind::dwarf_unwinder>(&m_unwinder);
         return dwarf != nullptr ? dwarf->live_stack_read_samples() : 0;
     }
 
@@ -459,8 +324,7 @@ public:
     /**
      * @brief Whether the worker thread terminated on an unexpected exception.
      *
-     * Once true, no more samples are drained until stop(); is_running()
-     * still reports true until then.
+     * Once true, no more samples are drained until stop().
      *
      * @return True if the worker died.
      */
@@ -480,7 +344,7 @@ private:
      */
     void drain_once();
 
-    internal::streaming_pipeline::config build_streaming_config();
+    ::cpu_snap::sampling::internal::streaming_pipeline::config build_streaming_config();
 
     void                                rescan_threads();
     [[nodiscard]] pid_t                 excluded_tid() const noexcept;
@@ -490,25 +354,25 @@ private:
     // ----- worker thread (hot path; no allocations per sample) -------------
     void worker_loop() noexcept;
 
-    config                                      m_cfg;
-    unwind::unwinder                            m_unwinder{};
-    std::unique_ptr<triggers::i_trigger>        m_backend;
-    std::optional<internal::streaming_pipeline> m_streaming;
-    internal::streaming_pipeline::stats         m_final_stream_stats{};
-    std::thread                                 m_worker;
-    std::atomic<bool>                           m_running{ false };
-    std::atomic<bool>                           m_paused{ false };
-    std::atomic<bool>                           m_shutdown{ false };
-    std::atomic<std::size_t>                    m_total{ 0 };
-    std::atomic<std::size_t>                    m_lost{ 0 };
-    std::atomic<std::size_t>                    m_peak_tracked{ 0 };
-    std::atomic<pid_t>                          m_worker_tid{ -1 };
-    std::atomic<std::uint64_t>                  m_rescan_failures{ 0 };
-    std::atomic<bool>                           m_worker_failed{ false };
+    config                                                            m_cfg;
+    ::cpu_snap::sampling::unwind::unwinder                            m_unwinder{};
+    std::unique_ptr<::cpu_snap::sampling::triggers::i_trigger>        m_backend;
+    std::optional<::cpu_snap::sampling::internal::streaming_pipeline> m_streaming;
+    ::cpu_snap::sampling::internal::streaming_pipeline::stats m_final_stream_stats{};
+    std::thread                                               m_worker;
+    std::atomic<bool>                                         m_running{ false };
+    std::atomic<bool>                                         m_paused{ false };
+    std::atomic<bool>                                         m_shutdown{ false };
+    std::atomic<std::size_t>                                  m_total{ 0 };
+    std::atomic<std::size_t>                                  m_lost{ 0 };
+    std::atomic<std::size_t>                                  m_peak_tracked{ 0 };
+    std::atomic<pid_t>                                        m_worker_tid{ -1 };
+    std::atomic<std::uint64_t>                                m_rescan_failures{ 0 };
+    std::atomic<bool>                                         m_worker_failed{ false };
     // Guards m_backend topology, m_streaming lifetime and m_threads
     // between the worker's rescan and caller-thread pause/resume/stats/stop.
-    mutable std::mutex                      m_state_mutex;
-    std::optional<internal::thread_tracker> m_threads;
+    mutable std::mutex                                            m_state_mutex;
+    std::optional<::cpu_snap::sampling::internal::thread_tracker> m_threads;
 };
 
-}  // namespace cpu_snap::sampling
+}  // namespace rocprofsys::callstack

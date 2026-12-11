@@ -1,74 +1,83 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// sampler.cpp
-//
-// Out-of-line implementations of cpu_snap::sampling::sampler. The
+// Out-of-line implementations of rocprofsys::callstack::sampler. The
 // header keeps the class declaration + trivial accessors; this TU owns
-// the heavy bodies and selects the capture backend at construction.
+// the heavy bodies and builds the signal trigger at construction.
 
-#include "cpu_snap/sampling/sampler.hpp"
+#include "services/callstack/sampler.hpp"
 
-#include <array>
-#include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
 #include <exception>
 #include <memory>
 #include <mutex>
-#include <span>
-#include <stdexcept>
 #include <string>
-#include <string_view>
 #include <thread>
-#include <type_traits>
 #include <utility>
-#include <variant>
-#include <vector>
 
-#include <pthread.h>
 #include <sys/syscall.h>
-#include <sys/types.h>  // NOLINT(misc-include-cleaner): pid_t (include-cleaner mis-attributes)
+#include <sys/types.h>
 #include <unistd.h>
 
 #include <csignal>
 
-#include "cpu_snap/error.hpp"
-#include "cpu_snap/sampling/fork_registry.hpp"
-#include "cpu_snap/sampling/logger.hpp"
-#include "cpu_snap/sampling/sampler_plan.hpp"
-#include "cpu_snap/sampling/streaming_pipeline.hpp"
-#include "cpu_snap/sampling/thread_comm.hpp"
-#include "cpu_snap/sampling/thread_tracker.hpp"
-#include "cpu_snap/sampling/time.hpp"
-#include "cpu_snap/sampling/triggers/signal/backend.hpp"
-#include "cpu_snap/sampling/unwind_mode.hpp"
+#include <cpu_snap/core/frame_limits.hpp>
+#include <cpu_snap/core/types.hpp>
+#include <cpu_snap/error.hpp>
+#include <cpu_snap/sampling/clock_kind.hpp>
+#include <cpu_snap/sampling/fork_registry.hpp>
+#include <cpu_snap/sampling/logger.hpp>
+#include <cpu_snap/sampling/streaming_pipeline.hpp>
+#include <cpu_snap/sampling/thread_tracker.hpp>
+#include <cpu_snap/sampling/triggers/signal/backend.hpp>
 
-namespace cpu_snap::sampling
+namespace rocprofsys::callstack
 {
 
 namespace
 {
 
-unwind::capture_kind
-required_capture_of(const unwind::unwinder& unw) noexcept
+using ::cpu_snap::config_error;
+using ::cpu_snap::sampling::clock_kind;
+using ::cpu_snap::sampling::log_level;
+
+namespace internal = ::cpu_snap::sampling::internal;
+namespace triggers = ::cpu_snap::sampling::triggers;
+
+// Settings rocprof-sys never changes. They were the defaults of cpu-snap's
+// sampler::config, except the clock: rocprof-sys's timeline clock is boottime.
+constexpr clock_kind    k_clock            = clock_kind::boottime;
+constexpr std::uint32_t k_callchain_depth  = ::cpu_snap::core::k_default_callchain_depth;
+constexpr std::uint32_t k_signal_rt_offset = 4;  // delivery signal SIGRTMIN + 4
+constexpr std::uint32_t k_stack_snapshot_bytes = 8192;
+constexpr std::size_t   k_ring_capacity        = 256;
+constexpr std::uint64_t k_start_delay_ns       = 0;
+constexpr bool          k_include_main_thread  = true;
+constexpr std::chrono::milliseconds k_rescan_period{ 100 };
+
+void
+validate_config(const sampler::config& cfg)
 {
-    return std::visit(
-        [](const auto& u) { return std::decay_t<decltype(u)>::required_capture(); }, unw);
+    if(cfg.signal.sample_freq_hz == 0)
+    {
+        throw config_error("signal.sample_freq_hz must be > 0");
+    }
 }
 
-[[nodiscard]] std::string_view
-clock_name(clock_kind clock) noexcept
+[[nodiscard]] triggers::signal::backend::config
+make_signal_config(const sampler::config& cfg) noexcept
 {
-    switch(clock)
-    {
-        case clock_kind::boottime: return "boottime";
-        case clock_kind::wallclock: return "wallclock";
-        case clock_kind::monotonic: break;
-    }
-    return "monotonic";
+    return triggers::signal::backend::config{
+        .freq_hz              = cfg.signal.sample_freq_hz,
+        .signal_no            = SIGRTMIN + static_cast<int>(k_signal_rt_offset),
+        .stack_snapshot_bytes = k_stack_snapshot_bytes,
+        .callchain_depth      = k_callchain_depth,
+        .ring_capacity        = k_ring_capacity,
+        .start_delay_ns       = k_start_delay_ns,
+        .clock                = k_clock,
+    };
 }
 
 [[nodiscard]] std::string
@@ -88,35 +97,19 @@ describe_exception(std::exception_ptr error)
 
 }  // namespace
 
-sampler::sampler(config cfg, std::unique_ptr<triggers::i_trigger> backend)
-: m_cfg{}
-, m_backend{ std::move(backend) }
+sampler::sampler(config cfg)
+: m_cfg{ std::move(cfg) }
 {
-    auto plan = internal::resolve_plan(std::move(cfg), m_backend != nullptr);
-    m_cfg                      = std::move(plan.cfg);
-    const bool unwind_was_auto = plan.unwind_was_auto;
-    m_threads.emplace(internal::proc_thread_source(), m_cfg.logger, m_cfg.clock,
-                      m_cfg.threads.include_main_thread, m_cfg.threads.is_excluded);
+    validate_config(m_cfg);
+    m_threads.emplace(internal::proc_thread_source(), m_cfg.logger, k_clock,
+                      k_include_main_thread, m_cfg.threads.is_excluded);
 
-    if(!m_backend)
-    {
-        m_backend =
-            std::make_unique<triggers::signal::backend>(internal::make_signal_config(m_cfg));
-    }
+    m_backend = std::make_unique<triggers::signal::backend>(make_signal_config(m_cfg));
 
-    // capture_kind handshake, checked once here against the real constructed
-    // trigger (an injected one may not provide what the unwinder needs).
-    if(!m_backend->can_provide(required_capture_of(m_unwinder)))
-    {
-        throw config_error(
-            "sampler: selected trigger cannot provide the capture kind the "
-            "chosen unwinder requires");
-    }
-
-    internal::emit(m_cfg.logger, m_cfg.clock, log_level::info, [&] {
-        return "configuration: backend=signal clock=" + std::string(clock_name(m_cfg.clock)) +
-               " unwind=dwarf" + (unwind_was_auto ? " (auto_best)" : "") +
-               " freq=" + std::to_string(m_cfg.signal.sample_freq_hz) + "Hz";
+    internal::emit(m_cfg.logger, k_clock, log_level::info, [&] {
+        return "configuration: backend=signal clock=boottime unwind=dwarf (auto_best) "
+               "freq=" +
+               std::to_string(m_cfg.signal.sample_freq_hz) + "Hz";
     });
 }
 
@@ -183,7 +176,7 @@ sampler::start()
         throw;
     }
 
-    internal::emit(m_cfg.logger, m_cfg.clock, log_level::info, [this] {
+    internal::emit(m_cfg.logger, k_clock, log_level::info, [this] {
         return "sampler started: backend=signal freq=" +
                std::to_string(m_cfg.signal.sample_freq_hz) + " unwind=dwarf";
     });
@@ -259,7 +252,7 @@ sampler::stop()
         }
     }
 
-    internal::emit(m_cfg.logger, m_cfg.clock, log_level::info, [this] {
+    internal::emit(m_cfg.logger, k_clock, log_level::info, [this] {
         return "sampler stopped: samples=" + std::to_string(total_samples()) +
                " dropped=" + std::to_string(streaming_dropped_samples()) +
                " internal_errors=" + std::to_string(streaming_internal_errors()) +
@@ -278,21 +271,20 @@ sampler::build_streaming_config()
 {
     return internal::streaming_pipeline::config{
         .sink               = m_cfg.streaming.sink,
-        .chunk_bytes        = m_cfg.streaming.chunk_bytes,
-        .maps_poll_interval = m_cfg.streaming.maps_poll_interval,
-        .trie_max_nodes     = m_cfg.streaming.trie_max_nodes,
+        .chunk_bytes        = ::cpu_snap::core::k_default_chunk_bytes,
+        .maps_poll_interval = internal::k_default_pipeline_interval,
+        .trie_max_nodes     = internal::k_default_trie_max_nodes,
         .total_counter      = &m_total,
         .lost_counter       = &m_lost,
-        .clock              = m_cfg.clock,
+        .clock              = k_clock,
     };
 }
 
 pid_t
 sampler::excluded_tid() const noexcept
 {
-    return m_cfg.threads.exclude_sampler_worker
-               ? m_worker_tid.load(std::memory_order_acquire)
-               : pid_t{ -1 };
+    // The sampler never samples its own worker thread.
+    return m_worker_tid.load(std::memory_order_acquire);
 }
 
 std::shared_ptr<void>
@@ -329,19 +321,17 @@ sampler::worker_loop() noexcept
         // tick latency so shutdown + rescan still fire when no ring has
         // data.
         constexpr int k_wait_timeout_ms = 10;
-        auto next_rescan = std::chrono::steady_clock::now() + m_cfg.threads.rescan_period;
+        auto          next_rescan = std::chrono::steady_clock::now() + k_rescan_period;
 
         while(!m_shutdown.load(std::memory_order_acquire))
         {
             (void) m_backend->wait(k_wait_timeout_ms);
             drain_once();
 
-            if(m_cfg.threads.watch_new_threads &&
-               std::chrono::steady_clock::now() >= next_rescan)
+            if(std::chrono::steady_clock::now() >= next_rescan)
             {
                 rescan_threads();
-                next_rescan =
-                    std::chrono::steady_clock::now() + m_cfg.threads.rescan_period;
+                next_rescan = std::chrono::steady_clock::now() + k_rescan_period;
             }
         }
     }
@@ -349,11 +339,11 @@ sampler::worker_loop() noexcept
     catch(...)
     {
         m_worker_failed.store(true, std::memory_order_release);
-        internal::emit(m_cfg.logger, m_cfg.clock, log_level::error, [] {
+        internal::emit(m_cfg.logger, k_clock, log_level::error, [] {
             return "worker thread terminated by an exception: " +
                    describe_exception(std::current_exception());
         });
     }
 }
 
-}  // namespace cpu_snap::sampling
+}  // namespace rocprofsys::callstack

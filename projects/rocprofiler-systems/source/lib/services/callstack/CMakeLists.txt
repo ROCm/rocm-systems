@@ -9,8 +9,8 @@ add_library(
 
 target_sources(
     rocprofiler-systems-callstack-service
-    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
-    PUBLIC ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/reader.cpp ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
+    PUBLIC ${CMAKE_CURRENT_LIST_DIR}/reader.hpp ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
 )
 
 target_include_directories(
@@ -20,7 +20,7 @@ target_include_directories(
 
 target_link_libraries(
     rocprofiler-systems-callstack-service
-    PUBLIC cpu_snap::core
+    PUBLIC cpu_snap::core cpu_snap::sampling
     PRIVATE
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>

@@ -11,8 +11,8 @@
 #include "core/trace_cache/sample_type.hpp"
 #include "library/cpu_snap/config.hpp"
 #include "logger/debug.hpp"
+#include "services/callstack/sampler.hpp"
 
-#include <cpu_snap/sampling/sampler.hpp>
 #include <fmt/format.h>
 
 #include <cstddef>
@@ -33,7 +33,7 @@ namespace
 // Created by setup() and released by post_process(), both on the main thread.
 // pause() and resume() run on other threads only in between: the control session that
 // calls them subscribes after setup() and shuts down before post_process().
-std::unique_ptr<::cpu_snap::sampling::sampler> g_sampler;
+std::unique_ptr<callstack::sampler> g_sampler;
 
 // cpu-snap's sink, called on the sampler's worker thread. cpu-snap catches and counts
 // what it throws (chunk_framer::emit_to_sink); a chunk lost that way leaves a gap in
@@ -70,7 +70,7 @@ setup()
             thread_list::get_internal_thread_list().begin_rescan());
     };
 
-    g_sampler = std::make_unique<::cpu_snap::sampling::sampler>(std::move(cfg));
+    g_sampler = std::make_unique<callstack::sampler>(std::move(cfg));
     g_sampler->start();
     LOG_INFO("{}: sampling wall time (signal trigger) at {} Hz",
              trace_cache::k_cpu_snap_display_name, settings.freq_hz);

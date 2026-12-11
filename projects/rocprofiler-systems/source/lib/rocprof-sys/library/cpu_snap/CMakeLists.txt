@@ -14,8 +14,11 @@ target_sources(
 )
 
 # Object files carry no link dependencies: the libraries built from them link
-# rocprofiler-systems-cpu-snap too (source/lib/rocprof-sys/CMakeLists.txt).
+# rocprofiler-systems-cpu-snap too (source/lib/rocprof-sys/CMakeLists.txt), and get
+# the call-stack service through rocprofiler-systems-core.
 target_link_libraries(
     rocprofiler-systems-object-library
-    PRIVATE rocprofiler-systems::rocprofiler-systems-cpu-snap
+    PRIVATE
+        rocprofiler-systems::rocprofiler-systems-callstack-service
+        rocprofiler-systems::rocprofiler-systems-cpu-snap
 )

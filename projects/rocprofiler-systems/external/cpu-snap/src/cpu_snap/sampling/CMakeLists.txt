@@ -7,9 +7,7 @@ endif()
 
 add_library(sampling STATIC
     dl_module_watcher.cpp
-    sampler.cpp
     fork_registry.cpp
-    sampler_plan.cpp
     streaming_pipeline.cpp
     thread_tracker.cpp
     triggers/signal/backend.cpp
