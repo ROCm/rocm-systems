@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-#include "amd_smi/impl/amd_smi_utils.h"
+#include "amd_smi/impl/amd_smi_fdinfo.h"
 
 // The keys amdgpu prints, as amdgpu_fdinfo.c formats them: KiB, and a space
 // before the tab for gtt and cpu.

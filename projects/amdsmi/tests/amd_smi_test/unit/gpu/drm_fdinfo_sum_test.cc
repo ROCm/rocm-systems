@@ -11,7 +11,7 @@
 #include <string>
 
 #include "amd_smi/amdsmi.h"
-#include "amd_smi/impl/amd_smi_utils.h"
+#include "amd_smi/impl/amd_smi_fdinfo.h"
 #include "test_fixture_utils.h"
 
 namespace {
