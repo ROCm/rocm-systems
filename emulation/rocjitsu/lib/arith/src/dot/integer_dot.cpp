@@ -87,14 +87,19 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *co
   if (int error = rocjitsu::arith::validate(flags, instruction_flags & ~uint64_t(known))) {
     return error;
   }
+  if constexpr (IgnoreClamp) {
+    // CLAMP is unmeasured here, so strict modes refuse it and the others wrap.
+    if ((instruction_flags & RJ_ARITH_DOT_CLAMP) &&
+        (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+    }
+    instruction_flags &= ~uint64_t(RJ_ARITH_DOT_CLAMP);
+  }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
   if constexpr (FixedSigned) {
     instruction_flags |= RJ_ARITH_DOT_SIGNED_A | RJ_ARITH_DOT_SIGNED_B;
-  }
-  if constexpr (IgnoreClamp) {
-    instruction_flags &= ~uint64_t(RJ_ARITH_DOT_CLAMP);
   }
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
   if constexpr (Bits == 4 || Bits == 8) {
@@ -289,7 +294,7 @@ int rj_arith_v_dot4_i32_iu8_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
   return run<8, false, false, false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
-// No MI455X capture overflows U8 DOT4, so CLAMP stays ignored here until one is measured.
+// No MI455X capture overflows U8 DOT4, so strict modes refuse CLAMP; the others ignore it.
 int rj_arith_v_dot4_u32_u8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -297,7 +302,7 @@ int rj_arith_v_dot4_u32_u8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
   return run<8, true, false, false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
-// No MI455X capture overflows U8 DOT4, so CLAMP stays ignored here until one is measured.
+// No MI455X capture overflows U8 DOT4, so strict modes refuse CLAMP; the others ignore it.
 int rj_arith_v_dot4_u32_u8_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
