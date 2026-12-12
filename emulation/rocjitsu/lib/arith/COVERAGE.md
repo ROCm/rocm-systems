@@ -320,12 +320,18 @@ CLAMP) and INPUT_DENORM on lanes active on entry; DX10_CLAMP set suppresses both
 reports, so callers needing INVALID from an active sNaN must select mode 3. RDNA3 equivalence is
 assumed for gfx1150/gfx1151; validation against gfx1100 captures is not native RDNA3.5 qualification.
 
-Gfx950 supports all 16 FP16/FP32/FP64 CMP and CMPX predicates with strict FP status.
-Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes (captured on MI350X at `MODE = 0x3f0`
-with `IEEE = 1`; `0x1f0` with `IEEE = 0` follows the same `DX10_CLAMP` gate pending a dedicated
-`0x1f0` capture); `MODE.DX10_CLAMP == 0` (`RJ_ARITH_FP_DX10_CLAMP_OFF`) accumulates `INVALID`
-(signaling NaNs, or any NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite subnormal pairs,
-suppressed when paired with `±Inf` or `NaN`).
+Gfx942 and gfx950 support all 16 FP16/FP32/FP64 CMP and CMPX predicates with strict FP status via
+the `_gfx950` comparison entry points (MI300X `gfx942` captures cover VOPC `_e32` across all 48
+predicates plus VOP3 `_e64` `CLAMP` and `CMPX` forms at `MODE` = `{0x2f0, 0x200, 0x0f0, 0x000,
+0x2ff, 0x3f0, 0x300}` and `0x2f0` with `FP16_OVFL = 1`; guest `cdna3` routes VOPC, VOP3, and SDWA,
+while `cdna3` VOPC DPP16 floating comparisons do not decode and `V_CMP_CLASS_*`/`V_CMPX_CLASS_*`
+still reject `bit_exact_strict_with_fp_status`).
+Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes (captured on MI300X at `MODE = 0x300,
+0x3f0` and MI350X at `MODE = 0x3f0` with `IEEE = 1`; `0x1f0` with `IEEE = 0` was not captured on
+either target and follows the same `DX10_CLAMP` gate pending a dedicated `0x1f0` capture);
+`MODE.DX10_CLAMP == 0` (`RJ_ARITH_FP_DX10_CLAMP_OFF`) accumulates `INVALID` (signaling NaNs, or any
+NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite subnormal pairs, suppressed when paired with
+`±Inf` or `NaN`).
 
 ## Scalar floating point
 
