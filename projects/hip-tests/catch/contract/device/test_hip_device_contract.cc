@@ -70,6 +70,19 @@ HIP_TEST_CASE(Contract_Device_HipDeviceGetAttribute_WarpSize_MatchesProperties) 
   REQUIRE(attribute_warp_size == properties.warpSize);
 }
 
+// @asserts: hipDeviceGetAttribute - hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported implies hipDeviceAttributeGPUDirectRDMASupported
+HIP_TEST_CASE(Contract_Device_HipDeviceGetAttribute_GPUDirectRDMAWithHipVMM_ImpliesGPUDirectRDMA) {
+  int vmm_rdma = 0;
+  int rdma = 0;
+
+  HIP_CHECK(hipDeviceGetAttribute(&vmm_rdma, hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported,
+                                  CurrentDevice()));
+  HIP_CHECK(hipDeviceGetAttribute(&rdma, hipDeviceAttributeGPUDirectRDMASupported, CurrentDevice()));
+
+  INFO("GPUDirectRDMAWithHipVMMSupported=" << vmm_rdma << " GPUDirectRDMASupported=" << rdma);
+  REQUIRE((vmm_rdma == 0 || rdma == 1));
+}
+
 // @asserts: hipGetDevice - the current device ordinal is in range [0, device_count)
 HIP_TEST_CASE(Contract_Device_HipGetDevice_CurrentOrdinal_IsWithinDeviceCount) {
   int device_count = 0;

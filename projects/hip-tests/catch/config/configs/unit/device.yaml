@@ -12,6 +12,9 @@ device:
   Unit_hipDeviceFlushGPUDirectRDMAWrites_AttributesMatchProperties:
     <<: *level_default
     tags: [query]
+  Unit_hipDeviceFlushGPUDirectRDMAWrites_VmmImpliesRdma:
+    <<: *level_default
+    tags: [query]
   Unit_hipDeviceFlushGPUDirectRDMAWrites_CapabilityConsistency:
     <<: *level_default
     tags: [query]
