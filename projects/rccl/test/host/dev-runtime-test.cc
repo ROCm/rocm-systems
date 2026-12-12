@@ -9186,10 +9186,10 @@ TEST_F(DevCommCreateFailureTest, MultimemWithoutNvls_RearchJobPath_ReleasesCopy)
 }
 
 // RCCL's devrGinContextsTotal (the max over every active backend) is gone: since
-// upstream 37af9bbbf1e ncclGinDevCommSetup runs before the per-context resource
-// regions are sized, so ncclDevrCommCreateInternal sizes them from
-// outDevComm->ginContextCount, which setup sets for the one backend it selected
-// via ncclGinContextCount (gin/gin_host.h).
+// upstream d02f9daa690 ncclDevrCommCreateInternal sizes the per-context resource
+// regions after ncclGinDevCommSetup, from outDevComm->ginContextCount, which setup
+// sets for the one backend it selected via ncclGinContextCount (gin/gin_host.h).
+// Upstream 37af9bbbf1e later took the signal count from setup as well.
 
 TEST(GinContextCount, RoundsUpToConnectionCount) {
   EXPECT_EQ(ncclGinContextCount(/*nGinContextsRequested=*/8, /*ginCommCount=*/3), 9);
@@ -9437,11 +9437,12 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount
   reqs.ginContextCount = 4;
   reqs.ginSignalCount = 1;
   comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  // Setup re-sizes NCCL's barriers for the selected backend (37af9bbbf1e), so its signal count differs too.
   ScopedHook ginSetup(g_devrGinDevCommSetup,
                       [](ncclComm*, ncclDevCommRequirements const* r, ncclDevResourceRequirements*,
                          ncclGinBarrierReq const*, int, ncclDevComm* devComm, uint32_t, ncclDevCommCompat const*) {
                         devComm->ginContextCount = ncclGinContextCount(r->ginContextCount, /*ginCommCount=*/3);
-                        devComm->ginSignalCount = r->ginSignalCount;
+                        devComm->ginSignalCount = 2;
                         return ncclSuccess;
                       });
 
@@ -9456,10 +9457,35 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount
   EXPECT_NE(Create(), ncclSuccess);
   EXPECT_EQ(ginSetup.calls, 1);
   EXPECT_EQ(create.calls, 1);
-  // ROUNDUP(4, 3) = 6 contexts; shadow and Anvil regions each use 6 * 1 * 8 bytes.
-  EXPECT_EQ(allocationSize, 96u);
+  // ROUNDUP(4, 3) = 6 contexts; shadow and Anvil regions each use 6 * 2 * 8 bytes.
+  EXPECT_EQ(allocationSize, 192u);
   // A failed cuMemCreate is never counted.
   EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+}
+
+// AICOMRCCL-3181: a 0 request still gets one context per connection, and both regions must cover all of them.
+TEST_F(DevrCommCreateInternalTest, GinSignalRegions_ZeroContextRequest_SizedForPromotedCount) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
+  reqs.ginContextCount = 0;
+  reqs.ginSignalCount = 1;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  ScopedHook ginSetup(g_devrGinDevCommSetup,
+                      [](ncclComm*, ncclDevCommRequirements const* r, ncclDevResourceRequirements*,
+                         ncclGinBarrierReq const*, int, ncclDevComm* devComm, uint32_t, ncclDevCommCompat const*) {
+                        devComm->ginContextCount = ncclGinContextCount(r->ginContextCount, /*ginCommCount=*/3);
+                        devComm->ginSignalCount = r->ginSignalCount;
+                        return ncclSuccess;
+                      });
+  size_t allocationSize = 0;
+  ScopedHook create(g_hipMemCreate, [&](hipMemGenericAllocationHandle_t*, size_t size, const hipMemAllocationProp*,
+                                        unsigned long long) {
+    allocationSize = size;
+    return hipErrorInvalidValue;
+  });
+
+  EXPECT_NE(Create(), ncclSuccess);
+  // ncclGinContextCount(0, 3) = 3 contexts; shadow and Anvil regions each use 3 * 1 * 8 bytes.
+  EXPECT_EQ(allocationSize, 48u);
 }
 
 // The resource window is counted once cuMemCreate succeeds, and a failure before its
