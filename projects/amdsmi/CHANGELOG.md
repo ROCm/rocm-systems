@@ -301,6 +301,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
   - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
 
+- **Fixed `amdsmi_get_power_info()` reporting a power of exactly 255 W as N/A in the Python library**.  
+  - `amd-smi metric --power` showed `N/A` for a socket or UBB power of exactly 255 W.
+
+- **Fixed wrong overdrive clock values from `amdsmi_get_gpu_od_volt_info()`**.  
+  - The memory clock range showed the fabric clock range, and the clock limits did not show the values the GPU reported, in the C, Python and Rust libraries.
+
+- **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
+  - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
+
 ### Upcoming Changes
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  
