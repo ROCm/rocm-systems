@@ -3201,11 +3201,13 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::BuildMemoryWaitCommand(char* cmd_add
     *cmd_size = poll_64b_command_size_;
   } else {
     // POLL_REGMEM compares one dword: the masked compare must fit in one half.
+    bool low_only, high_only;
+    ClassifyMemoryWaitDword(value, mask, &low_only, &high_only);
     uint32_t* dw = reinterpret_cast<uint32_t*>(addr);
-    if ((mask >> 32) == 0 && (value >> 32) == 0) {
+    if (low_only) {
       BuildPollCommand(cmd_addr, &dw[0], static_cast<uint32_t>(value), static_cast<uint32_t>(mask),
                        function);
-    } else if (static_cast<uint32_t>(mask) == 0 && static_cast<uint32_t>(value) == 0) {
+    } else if (high_only) {
       BuildPollCommand(cmd_addr, &dw[1], static_cast<uint32_t>(value >> 32),
                        static_cast<uint32_t>(mask >> 32), function);
     } else {

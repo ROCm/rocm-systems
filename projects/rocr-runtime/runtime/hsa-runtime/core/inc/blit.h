@@ -119,6 +119,50 @@ class Blit {
 
   virtual void GangLeader(bool gang_leader) = 0;
   virtual bool GangLeader() const { return false; };
+
+  /// @brief Whether this blit implements SubmitSwapCopyCommand below.
+  virtual bool SupportsSwapCopyCommand() const { return false; }
+
+  /// @brief Submit a batch of swap copy commands, exchanging each address
+  /// pair's contents. All entries share @p out_signal.
+  virtual hsa_status_t SubmitSwapCopyCommand(
+      uint32_t num_entries, void* const* addr_a_list, void* const* addr_b_list,
+      const size_t* size_list, std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  /// @brief Single-pair form of the above. Deliberately non-virtual.
+  hsa_status_t SubmitSwapCopyCommand(void* addr_a, void* addr_b, size_t size,
+                                     std::vector<core::Signal*>& dep_signals,
+                                     core::Signal& out_signal) {
+    void* const addr_a_list[1] = {addr_a};
+    void* const addr_b_list[1] = {addr_b};
+    const size_t size_list[1] = {size};
+    return SubmitSwapCopyCommand(1, addr_a_list, addr_b_list, size_list,
+                                 dep_signals, out_signal);
+  }
+
+  /// @brief Decrement @p out_signal once, on the GPU, with no dependencies -
+  /// avoids a host RMW that is unsafe when @p out_signal is shared across ops.
+  virtual hsa_status_t SubmitCompletionBarrier(core::Signal& out_signal) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  /// @brief Plan* record, on the batch call's engaged queue budget, the queue packets the
+  /// matching Submit* call will write, and fail as it would. Blits without AQL packets record none.
+  virtual hsa_status_t PlanLinearCopyCommand(size_t num_dep_signals, size_t size) {
+    return HSA_STATUS_SUCCESS;
+  }
+
+  virtual hsa_status_t PlanSwapCopyCommand(uint32_t num_entries, void* const* addr_a_list,
+                                           void* const* addr_b_list, const size_t* size_list,
+                                           size_t num_dep_signals,
+                                           const core::Signal& out_signal) {
+    return HSA_STATUS_SUCCESS;
+  }
+
+  virtual hsa_status_t PlanCompletionBarrier() { return HSA_STATUS_SUCCESS; }
 };
 }  // namespace core
 }  // namespace rocr
