@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -1066,6 +1067,67 @@ TEST_F(AqlProfileV2ApiTest, SpmTcaProgramsOneDelayPerInstance)
         const auto*                 delays = block_info->delay_info.val;
         const std::vector<uint32_t> expected_delays(delays, delays + block_info->instance_count);
         EXPECT_EQ(written_delays, expected_delays) << gfxip;
+    }
+}
+
+TEST_F(AqlProfileV2ApiTest, PmcGfx12AccumulatesWgpResidency)
+{
+    for(const char* gfxip : {"gfx1200", "gfx1201", "gfx1250"})
+    {
+        SCOPED_TRACE(gfxip);
+        auto info          = test_agent_info_v1_;
+        info.agent_gfxip   = gfxip;
+        const auto agent   = aql_profile::RegisterAgent(&info);
+        auto*      factory = aql_profile::Pm4Factory::Create(agent);
+        ASSERT_NE(factory, nullptr);
+
+        constexpr auto sqg_block =
+            static_cast<hsa_ven_amd_aqlprofile_block_name_t>(AQLPROFILE_BLOCK_NAME_SQG);
+        constexpr uint32_t     level_wgp_active = 0x2c;
+        constexpr uint32_t     accum_prev       = 0x0d;
+        aqlprofile_pmc_event_t events[2]{};
+        events[0].block_name           = sqg_block;
+        events[0].event_id             = level_wgp_active;
+        events[0].flags.sq_flags.accum = AQLPROFILE_ACCUMULATION_HI_RES;
+        events[1].block_name           = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_GRBM;
+
+        bool valid = false;
+        ASSERT_EQ(aqlprofile_validate_pmc_event(agent, &events[0], &valid), HSA_STATUS_SUCCESS);
+        ASSERT_TRUE(valid);
+
+        std::vector<std::vector<uint8_t>> copies{};
+        aqlprofile_handle_t               handle{};
+        aqlprofile_pmc_aql_packets_t      packets{};
+        const aqlprofile_pmc_profile_t    profile{agent, events, 2};
+        ASSERT_EQ(aqlprofile_pmc_create_packets(&handle,
+                                                &packets,
+                                                profile,
+                                                memory_alloc_mock,
+                                                memory_dealloc_mock,
+                                                record_memory_copy,
+                                                &copies),
+                  HSA_STATUS_SUCCESS);
+        aqlprofile_pmc_delete_packets(handle);
+        ASSERT_EQ(copies.size(), 3u);
+
+        // The start packet must program the level event immediately before its ACCUM_PREV lane.
+        const auto& start      = copies[1];
+        auto        next       = start.begin();
+        const auto* block      = factory->GetBlockInfo(sqg_block);
+        const auto* ip_offsets = acquire_ip_offset_table(aql_profile::GetAgentInfo(agent));
+        ASSERT_NE(block, nullptr);
+        ASSERT_NE(ip_offsets, nullptr);
+        const uint32_t selectors[] = {level_wgp_active, accum_prev};
+        for(size_t i = 0; i < 2; ++i)
+        {
+            pm4_builder::CmdBuffer write{};
+            factory->GetCmdBuilder()->BuildWriteConfigRegPacket(
+                &write, (*ip_offsets)[block->counter_reg_info[i].select_addr], selectors[i]);
+            const auto* bytes = static_cast<const uint8_t*>(write.Data());
+            next              = std::search(next, start.end(), bytes, bytes + write.Size());
+            ASSERT_NE(next, start.end()) << "Missing SQG selector " << selectors[i];
+            next += write.Size();
+        }
     }
 }
 
