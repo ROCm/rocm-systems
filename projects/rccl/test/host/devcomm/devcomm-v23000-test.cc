@@ -127,6 +127,7 @@ TEST_F(DevcommV23000Microtest, Compat_ExportsVersionRangeAndCallbacks) {
   EXPECT_EQ(ncclDevCommRequirementsFilter_v23000, ncclDevCommCompat_v23000.devCommRequirementsFilter);
   EXPECT_EQ(ncclDevCommCopyNewToOld_v23000, ncclDevCommCompat_v23000.devCommCopyNewToOld);
   EXPECT_EQ(ncclDevCommCopyOldToNew_v23000, ncclDevCommCompat_v23000.devCommCopyOldToNew);
+  EXPECT_EQ(&ncclDevCommGinSignalsPerBarrier_v22902, ncclDevCommCompat_v23000.ginSignalsPerBarrier);
 }
 
 TEST_F(DevcommV23000Microtest, RequirementsFilter_UnfinalizedUsesFirstBackend) {

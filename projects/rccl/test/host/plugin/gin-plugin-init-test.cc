@@ -372,6 +372,29 @@ TEST_F(GinFinalizeTest, AssignToComm_HonorsGinTypesList) {
   }
 }
 
+// The backend record keeps the barrier preference the plugin reports, which sizes NCCL's own GIN barriers.
+TEST_F(GinFinalizeTest, AssignToComm_RecordsThePluginsBarrierOptions) {
+  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+  fake_.netDeviceType = NCCL_NET_DEVICE_GIN_PROXY;
+  const struct {
+    ncclGinBarrierOptions_t reported;
+    ncclGinBarrierOptions_t stale;
+  } cases[] = {{NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, NCCL_GIN_BARRIER_DEFAULT},
+               {NCCL_GIN_BARRIER_DEFAULT, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.reported);
+    comm_.ginState.numActiveBackends = 0;
+    comm_.ginState.backends[0].barrierOptions = c.stale;
+    fake_.barrierOptions = c.reported;
+    bool isAssigned = false;
+    ASSERT_EQ(ncclGinPluginAssignToComm(&comm_, 0, nullptr, &isAssigned), ncclSuccess);
+    ASSERT_TRUE(isAssigned);
+    ASSERT_EQ(comm_.ginState.numActiveBackends, 1);
+    EXPECT_EQ(comm_.ginState.backends[0].barrierOptions, c.reported);
+  }
+}
+
 // An empty NCCL_GIN_TYPE is unset to ncclParamGinType(), so the list still filters.
 TEST_F(GinFinalizeTest, AssignToComm_EmptyGinType_StillHonorsGinTypesList) {
   ScopedEnv ty("NCCL_GIN_TYPE", "");

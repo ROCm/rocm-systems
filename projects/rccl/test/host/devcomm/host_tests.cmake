@@ -5,6 +5,7 @@ set(_MICRO_DEVCOMM_DEFS
   DEVCOMM_V22902_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/devcomm/devcomm_v22902.cc"
   DEVCOMM_V22907_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/devcomm/devcomm_v22907.cc"
   DEVCOMM_V23000_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/devcomm/devcomm_v23000.cc"
+  DEVCOMM_V23100_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/devcomm/devcomm_v23100.cc"
   DEVCOMM_V23204_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/devcomm/devcomm_v23204.cc")
 
 # One src/devcomm/ test file per binary; see rccl_add_unit_micro_binary().
