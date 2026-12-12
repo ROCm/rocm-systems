@@ -11185,41 +11185,54 @@ TEST(HwregHelperTest, ReportsReadWriteResultContracts) {
   }
 }
 
-TEST(HwregHelperTest, Gfx1250PreservesWaveSchedModeHwreg) {
-  amdgpu::GpuMemory gpu_mem("hwreg_helper_gfx1250_wave_sched_mem");
-  amdgpu::L2Cache l2("hwreg_helper_gfx1250_wave_sched_l2");
+TEST(HwregHelperTest, Gfx12PreservesWaveSchedModeHwreg) {
+  struct Gfx12HwregCase {
+    rocjitsu::IsaFamily arch;
+    const char *name;
+  };
 
-  amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = rocjitsu::IsaFamily::Cdna5;
-  cfg.num_wf_slots = 1;
-  cfg.sgprs_per_wf = 106;
-  cfg.vgprs_per_wf = 256;
-  cfg.lds_size_kb = 64;
+  const Gfx12HwregCase cases[] = {
+      {rocjitsu::IsaFamily::Rdna4, "rdna4"},
+      {rocjitsu::IsaFamily::Cdna5, "gfx1250"},
+  };
 
-  auto cu = amdgpu::ComputeUnitCore::create("gfx1250", cfg, &gpu_mem, &l2);
-  ASSERT_NE(cu, nullptr);
+  for (const Gfx12HwregCase &arch_case : cases) {
+    SCOPED_TRACE(arch_case.name);
+    amdgpu::GpuMemory gpu_mem(std::string("hwreg_helper_wave_sched_mem_") + arch_case.name);
+    amdgpu::L2Cache l2(std::string("hwreg_helper_wave_sched_l2_") + arch_case.name);
 
-  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
-  ASSERT_NE(wf, nullptr);
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch_case.arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
 
-  constexpr uint32_t kWaveSchedMode = 0xA5A55A5Au;
-  uint32_t value = 0;
-  wf->set_wave_sched_mode_raw(kWaveSchedMode);
+    auto cu = amdgpu::ComputeUnitCore::create(arch_case.name, cfg, &gpu_mem, &l2);
+    ASSERT_NE(cu, nullptr);
 
-  EXPECT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(26)), "WAVE_SCHED_MODE");
-  EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(value, kWaveSchedMode);
-  EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26, 8, 8), value),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(value, 0x5Au);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
 
-  EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 4, 4), 0x3u),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(wf->wave_sched_mode_raw(), 0xA5A55A3Au);
+    constexpr uint32_t kWaveSchedMode = 0xA5A55A5Au;
+    uint32_t value = 0;
+    wf->set_wave_sched_mode_raw(kWaveSchedMode);
 
-  if (!wf->is_halted()) {
-    wf->halt();
+    EXPECT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(26)), "WAVE_SCHED_MODE");
+    EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(value, kWaveSchedMode);
+    EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26, 8, 8), value),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(value, 0x5Au);
+
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 4, 4), 0x3u),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(wf->wave_sched_mode_raw(), 0xA5A55A3Au);
+
+    if (!wf->is_halted()) {
+      wf->halt();
+    }
   }
 }
 
