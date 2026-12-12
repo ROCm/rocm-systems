@@ -79,23 +79,6 @@ struct FuncSumPostDiv;
 template <typename Fn>
 struct RedOpArg { // default case: no argument
   static constexpr bool ArgUsed = false;
-  __device__ __forceinline__ static uint64_t loadArg(void* ptr) {
-    return 0;
-  }
-};
-
-template <typename T>
-struct RedOpArg<FuncMinMax<T>> {
-  static constexpr bool ArgUsed = true;
-  __device__ __forceinline__ static uint64_t loadArg(void* ptr) {
-    union {
-      uint64_t u64;
-      T val;
-    };
-    u64 = 0;
-    val = *(T*)ptr;
-    return u64;
-  }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -879,14 +862,6 @@ struct Apply_PreOp<FuncPreMulSum<rccl_bfloat8>, /*EltPerPack=*/1> {
 ////////////////////////////////////////////////////////////////////////////////
 // FuncSumPostDiv
 
-template <typename T>
-struct RedOpArg<FuncSumPostDiv<T>> {
-  static constexpr bool ArgUsed = true;
-  __device__ __forceinline__ static uint64_t loadArg(void* ptr) {
-    return *(uint64_t*)ptr;
-  }
-};
-
 #if defined(__CUDA_BF16_TYPES_EXIST__)
 template <>
 struct FuncSumPostDiv<__nv_bfloat16> {
@@ -957,6 +932,7 @@ struct FuncSumPostDiv<float> {
   }
 };
 
+#if !defined(__HIP_PLATFORM_AMD__)
 template <>
 struct FuncSumPostDiv<double> {
   using EltType = double;
@@ -970,6 +946,7 @@ struct FuncSumPostDiv<double> {
     scalar = val;
   }
 };
+#endif
 
 #if defined(__CUDA_FP8_TYPES_EXIST__)
 #if __CUDA_ARCH__ >= 900
@@ -1060,10 +1037,6 @@ struct Divider {
 template <>
 struct Divider<uint64_t> {
   __device__ __forceinline__ static uint64_t divide(uint64_t dividend, uint64_t divisor) {
-    if (divisor == 0) {
-      return UINT64_MAX;
-    }
-
     uint64_t quotient = 0;
     uint64_t remainder = 0;
 
@@ -1132,6 +1105,7 @@ struct Apply_PostOp<FuncSumPostDiv<float>, /*EltPerPack=*/1> {
   }
 };
 
+#if !defined(__HIP_PLATFORM_AMD__)
 template <>
 struct Apply_PostOp<FuncSumPostDiv<double>, /*EltPerPack=*/1> {
   static constexpr bool IsIdentity = false;
@@ -1140,6 +1114,7 @@ struct Apply_PostOp<FuncSumPostDiv<double>, /*EltPerPack=*/1> {
     return toPack<double>(fromPack<double>(a) * fn.scalar);
   }
 };
+#endif
 
 #if defined(__CUDA_BF16_TYPES_EXIST__)
 template <>
@@ -1167,6 +1142,7 @@ struct Apply_PostOp<FuncSumPostDiv<__nv_bfloat16>, /*EltPerPack=*/2> {
 #endif // __CUDA_ARCH__ >= 800
 #endif
 
+#if !defined(__HIP_PLATFORM_AMD__)
 template <>
 struct Apply_PostOp<FuncSumPostDiv<half>, /*EltPerPack=*/1> {
   static constexpr bool IsIdentity = false;
@@ -1187,6 +1163,8 @@ struct Apply_PostOp<FuncSumPostDiv<half>, /*EltPerPack=*/2> {
     return toPack<half2>(__hmul2(fromPack<half2>(a), fn.scalar));
   }
 };
+#endif
+
 #endif
 
 #if defined(__CUDA_FP8_TYPES_EXIST__)

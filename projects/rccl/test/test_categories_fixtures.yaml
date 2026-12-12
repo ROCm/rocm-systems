@@ -71,6 +71,7 @@ test_categories:
       - "DdaLL128PollWire.*"
       - "DdaLL128ArchGeometry.*"
       - "Fp8ReduceTest.*"
+      - "ReductionArgsTest.*"
       - "CheapPostSendFenceTests.*"
       - "Gfx1250SendRecvLl128WindowTests.*"
       - "ProfilerOverhead.*"

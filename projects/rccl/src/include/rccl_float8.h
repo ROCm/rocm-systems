@@ -257,19 +257,19 @@ inline std::ostream& operator<<(std::ostream& os, const rccl_bfloat8& bf8) {
   return os << float(bf8);
 }
 
-inline __host__ __device__ float operator*(rccl_float8 a, rccl_float8 b) {
+inline __host__ float operator*(rccl_float8 a, rccl_float8 b) {
   return float(a) * float(b);
 }
 
-inline __host__ __device__ float operator*(rccl_bfloat8 a, rccl_bfloat8 b) {
+inline __host__ float operator*(rccl_bfloat8 a, rccl_bfloat8 b) {
   return float(a) * float(b);
 }
 
-inline __host__ __device__ float operator*(rccl_float8 a, float b) {
+inline __host__ float operator*(rccl_float8 a, float b) {
   return float(a) * float(b);
 }
 
-inline __host__ __device__ float operator*(rccl_bfloat8 a, float b) {
+inline __host__ float operator*(rccl_bfloat8 a, float b) {
   return float(a) * float(b);
 }
 
@@ -880,52 +880,52 @@ inline __host__ __device__ rccl_bfloat8& operator+=(rccl_bfloat8& a, rccl_bfloat
 }
 
 // overloading multiplication, always returns float,
-inline __host__ __device__ float operator*(rccl_float8 a, rccl_float8 b) {
+inline __host__ float operator*(rccl_float8 a, rccl_float8 b) {
   return float(a) * float(b);
 }
 
-inline __host__ __device__ float operator*(float a, rccl_float8 b) {
+inline __host__ float operator*(float a, rccl_float8 b) {
   return (a * float(b));
 }
 
-inline __host__ __device__ float operator*(rccl_float8 a, float b) {
+inline __host__ float operator*(rccl_float8 a, float b) {
   return (float(a) * b);
 }
 
-inline __host__ __device__ float operator*(int32_t a, rccl_float8 b) {
+inline __host__ float operator*(int32_t a, rccl_float8 b) {
   return ((float)a * float(b));
 }
 
-inline __host__ __device__ float operator*(double a, rccl_float8 b) {
+inline __host__ float operator*(double a, rccl_float8 b) {
   return ((float)a * float(b));
 }
 
-inline __host__ __device__ float operator*(rccl_bfloat8 a, rccl_bfloat8 b) {
+inline __host__ float operator*(rccl_bfloat8 a, rccl_bfloat8 b) {
   return float(a) * float(b);
 }
 
-inline __host__ __device__ float operator*(float a, rccl_bfloat8 b) {
+inline __host__ float operator*(float a, rccl_bfloat8 b) {
   return (a * float(b));
 }
 
-inline __host__ __device__ float operator*(rccl_bfloat8 a, float b) {
+inline __host__ float operator*(rccl_bfloat8 a, float b) {
   return (float(a) * b);
 }
 
-inline __host__ __device__ float operator*(int32_t a, rccl_bfloat8 b) {
+inline __host__ float operator*(int32_t a, rccl_bfloat8 b) {
   return ((float)a * float(b));
 }
 
-inline __host__ __device__ float operator*(double a, rccl_bfloat8 b) {
+inline __host__ float operator*(double a, rccl_bfloat8 b) {
   return ((float)a * float(b));
 }
 
 // overloading for mixed f8 and bf8 types
-inline __host__ __device__ float operator*(rccl_float8 a, rccl_bfloat8 b) {
+inline __host__ float operator*(rccl_float8 a, rccl_bfloat8 b) {
   return float(a) * float(b);
 }
 
-inline __host__ __device__ float operator*(rccl_bfloat8 a, rccl_float8 b) {
+inline __host__ float operator*(rccl_bfloat8 a, rccl_float8 b) {
   return float(a) * float(b);
 }
 

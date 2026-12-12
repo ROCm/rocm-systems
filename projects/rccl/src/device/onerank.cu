@@ -61,8 +61,10 @@ __global__ __launch_bounds__(512, 1) void oneRankReduce(void* dst, void* src, vo
 
   // As in common.h: RedOpArg knows how the scalar in user memory maps onto opArg, which
   // for fp8 is not simply its own bits.
-  if (RedOpArg<RedOp>::ArgUsed && redOpArgIsPtr) {
-    redOpArg = RedOpArg<RedOp>::loadArg(reinterpret_cast<void*>(redOpArg));
+  if constexpr (RedOpArg<RedOp>::ArgUsed) {
+    if (redOpArgIsPtr) {
+      redOpArg = RedOpArg<RedOp>::loadArg(reinterpret_cast<void*>(redOpArg));
+    }
   }
 
   if (acc != nullptr) {
