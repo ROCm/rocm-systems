@@ -1666,6 +1666,12 @@ graph:
   Unit_hipGraphExecDestroy_Positive_Basic:
     <<: *level_default
     tags: [lifecycle]
+  Unit_hipGraphExecDestroy_Positive_InFlightMultiStream:
+    <<: *level_default
+    tags: [lifecycle]
+  Unit_hipGraphExecDestroy_Positive_InFlightTrimAndReset:
+    <<: *level_default
+    tags: [lifecycle]
   Unit_hipGraphUpload_Functional:
     <<: *level_default
     tags: [exec]
