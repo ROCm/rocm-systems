@@ -203,6 +203,11 @@ public:
             LOG_WARNING("Failed to stop context for device {} ({})",
                         m_agent->device_type_index, e.what());
         }
+
+        // The context is not running after a stop attempt, also when the SDK reports it
+        // was already stopped (it stops a client's contexts before tool_detach). Clearing
+        // the flag lets sample_metrics() start it again on the next attach.
+        m_context_started = false;
     }
 
 private:
