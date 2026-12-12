@@ -167,6 +167,14 @@ These settings may impact performance and stability and should only be used when
       - | 0: Fragment allocator enabled (normal operation).
         | 1: Fragment allocator disabled. Helps debug tools identify memory faults at their origin by preventing cached memory blocks from masking out-of-bounds writes.
 
+    * - | ``HSA_APU_SPLIT_LOCAL_MEM``
+        | Controls whether a device memory allocation larger than 1 GiB on an APU can be made of several blocks. The kernel driver places each block in a memory pool, so one allocation can use more than one pool. Linux only.
+      - ``1``
+      - | 0: Each allocation is one block.
+        | 1: An allocation that does not fit in one block is split into blocks.
+        | 2: Every allocation larger than 1 GiB is split into blocks. For testing.
+        | A split allocation cannot be shared with other processes or exported as one DMA buffer.
+
     * - | ``HSA_DEVICE_MEM_NO_HOST_ACCESS``
         | Makes CPU access to GPU device-local memory fault, for example to check portability to platforms where device allocations are not host-accessible. Not intended for production performance runs.
       - ``0``
