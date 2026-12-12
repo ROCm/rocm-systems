@@ -7280,7 +7280,9 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
     // maps only a short or protected view of the BO.
     const bool private_vram = (args->flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM) != 0 &&
                               (args->flags & KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC) == 0;
-    if (!is_doorbell && (daemon_mode_ || private_vram)) {
+    // A daemon's mmap view can differ from the client's GPU VA. Back a
+    // GPUVM doorbell at that VA with an alias of the same polling slice.
+    if (daemon_mode_ || (!is_doorbell && private_vram)) {
       auto *mapped =
           safe_mmap(nullptr, alloc.size, PROT_READ | PROT_WRITE, MAP_SHARED, alloc.backing_fd, 0);
       if (mapped == MAP_FAILED) {
@@ -7856,6 +7858,28 @@ int SimulatedKfd::free_memory_ioctl(
   return 0;
 }
 
+namespace {
+constexpr uint32_t kMappableMemoryTypes =
+    KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_USERPTR |
+    KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL;
+
+bool valid_mapping_target(const KfdProcess::GpuAllocation &alloc, bool known_gpu,
+                          bool system_node) {
+  switch (alloc.flags & kMappableMemoryTypes) {
+  case KFD_IOC_ALLOC_MEM_FLAGS_GTT:
+  case KFD_IOC_ALLOC_MEM_FLAGS_USERPTR:
+    return known_gpu || system_node;
+  case KFD_IOC_ALLOC_MEM_FLAGS_VRAM:
+    return known_gpu;
+  case KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL:
+    return known_gpu &&
+           alloc.host_mapping_kind == KfdProcess::GpuAllocation::HostMappingKind::InternalBacking;
+  default:
+    return false;
+  }
+}
+} // namespace
+
 int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
   auto *args = static_cast<kfd_ioctl_map_memory_to_gpu_args *>(arg);
   if (args->n_success > args->n_devices) {
@@ -7879,9 +7903,7 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
                       alloc.handle, alloc.gpu_va, alloc.size, args->n_devices,
                       alloc.host_ptr != nullptr);
   });
-  constexpr uint32_t kMemoryTypes =
-      KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
-  const uint32_t memory_type = alloc.flags & kMemoryTypes;
+  const uint32_t memory_type = alloc.flags & kMappableMemoryTypes;
   for (uint32_t i = args->n_success; i < args->n_devices; ++i) {
     uint32_t gpu_id = 0;
     const uint64_t offset = uint64_t{i} * sizeof(gpu_id);
@@ -7890,11 +7912,8 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
       return -EFAULT;
     }
 
-    const bool system_memory = memory_type == KFD_IOC_ALLOC_MEM_FLAGS_GTT ||
-                               memory_type == KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
     const GpuDevice *requester = find_gpu(gpu_id);
-    const bool known_gpu = requester || (system_memory && gpu_id == 0 && !gpus_.empty());
-    if (!known_gpu || (!system_memory && memory_type != KFD_IOC_ALLOC_MEM_FLAGS_VRAM)) {
+    if (!valid_mapping_target(alloc, requester != nullptr, gpu_id == 0 && !gpus_.empty())) {
       return -EINVAL;
     }
 
@@ -8038,8 +8057,6 @@ int SimulatedKfd::unmap_memory_ioctl(KfdProcess &proc, void *arg) {
 
   // UNMAP only changes a mapping grant and its shared page-table side effect.
   // FREE_MEMORY_OF_GPU owns the allocation and backing descriptors.
-  constexpr uint32_t kMemoryTypes =
-      KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
   for (uint32_t i = args->n_success; i < args->n_devices; ++i) {
     uint32_t gpu_id = 0;
     const uint64_t offset = uint64_t{i} * sizeof(gpu_id);
@@ -8060,11 +8077,8 @@ int SimulatedKfd::unmap_memory_ioctl(KfdProcess &proc, void *arg) {
       if (alloc.retirement_in_progress) {
         return -EAGAIN;
       }
-      const uint32_t memory_type = alloc.flags & kMemoryTypes;
-      const bool system_memory = memory_type == KFD_IOC_ALLOC_MEM_FLAGS_GTT ||
-                                 memory_type == KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
-      const bool known_gpu = find_gpu(gpu_id) || (system_memory && gpu_id == 0 && !gpus_.empty());
-      if (!known_gpu || (!system_memory && memory_type != KFD_IOC_ALLOC_MEM_FLAGS_VRAM) ||
+      if (!valid_mapping_target(alloc, find_gpu(gpu_id) != nullptr,
+                                gpu_id == 0 && !gpus_.empty()) ||
           !alloc.mapped_device_ids.contains(gpu_id)) {
         return -EINVAL;
       }
