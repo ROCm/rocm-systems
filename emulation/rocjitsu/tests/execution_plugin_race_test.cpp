@@ -377,6 +377,36 @@ protected:
   bool ds_read(int wave, uint32_t address) { return ds_access(wave, address, true); }
   bool ds_write(int wave, uint32_t address) { return ds_access(wave, address, false); }
 
+  /// Issue a 64-lane dword DS access at `pc` with lane i at `address(i)` and
+  /// report whether it produced a race. Reusing a PC exercises repeated
+  /// executions of one instruction. `allocation` bounds the workgroup's LDS.
+  template <typename Address>
+  bool ds_lanes(int wave, uint64_t pc, bool is_load, Address address,
+                std::optional<LdsAllocationRange> allocation = std::nullopt) {
+    waves[wave]->pc = pc;
+    const size_t previous = sink->str().size();
+    auto state = std::make_unique<VectorMemState>(LOCAL_MEM);
+    state->elem_size = sizeof(uint32_t);
+    state->num_elems = 1;
+    state->is_load = is_load;
+    state->wf_size = waves[wave]->wf_size();
+    const uint64_t lanes =
+        waves[wave]->wf_size() >= 64 ? ~uint64_t{0} : (uint64_t{1} << waves[wave]->wf_size()) - 1;
+    state->exec_mask = lanes;
+    state->lane_mask = lanes;
+    state->dst_reg_base = waves[wave]->vgpr_alloc().base;
+    for (uint32_t lane = 0; lane < waves[wave]->wf_size(); ++lane) {
+      state->per_lane_addr[lane] = address(lane);
+    }
+    TestMemoryInstruction inst(std::move(state),
+                               {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}});
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(pc, inst, *waves[wave]);
+    MemoryAccessObservation access = local_access(lanes);
+    access.lds_allocation = allocation;
+    fixture.plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, *waves[wave]);
+    return sink->str().find("RACE ", previous) != std::string::npos;
+  }
+
   /// Issue a one-lane Direct-to-LDS write of one dword, as an async load to LDS
   /// does, and report whether it produced a race. A nonzero `cluster_mcast_mask`
   /// makes it a cluster load with that M0 multicast mask.
@@ -606,6 +636,18 @@ TEST_F(TensorDmaRaceTest, SameWaveTensorLoadsReportWawAtTheSecondOverlappingWrit
   EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
 }
 
+TEST_F(TensorDmaRaceTest, TensorWawReportsTheFirstConflictingRangeInIssueOrder) {
+  ASSERT_FALSE(ds_write(0, 0));
+  ASSERT_FALSE(ds_write(0, 8));
+  waves[1]->pc = 0x200;
+
+  const size_t previous = sink->str().size();
+  ASSERT_TRUE(tensor_load(1, {{.address = 8, .bytes = 4}, {.address = 0, .bytes = 4}}));
+  const std::string report = sink->str().substr(previous);
+  EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
+  EXPECT_NE(report.find("reg=8 wave=1 lane=-1"), std::string::npos) << report;
+}
+
 TEST_F(TensorDmaRaceTest, SameWaveLoadOverwritingAPendingStoreSourceRaces) {
   // Transfers from one wave complete in order; the detector conservatively
   // treats their LDS accesses as unordered.
@@ -638,6 +680,48 @@ TEST_F(TensorDmaRaceTest, DsWriteOverAnotherWavesWriteRacesUntilWaitAndBarrier) 
   wait_dscnt(1);
   barrier();
   EXPECT_FALSE(ds_write(0, 4));
+}
+
+namespace {
+
+auto strided_lanes(uint32_t base, uint32_t stride) {
+  return [base, stride](uint32_t lane) { return base + stride * lane; };
+}
+
+} // namespace
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternCoversTheNewAddresses) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(1024, 4)));
+  EXPECT_FALSE(ds_read(1, 1024 + 128));
+  EXPECT_FALSE(ds_read(1, 512));
+  EXPECT_TRUE(ds_read(1, 1024 + 124));
+}
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternKeepsTheEarlierAccess) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(1024, 4)));
+  EXPECT_FALSE(ds_read(1, 128));
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(TensorDmaRaceTest, ChangedDsLanePatternAtOnePcFollowsTheNewOffsets) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(2048, 8)));
+  EXPECT_FALSE(ds_read(1, 2048 + 4));
+  EXPECT_FALSE(ds_read(1, 2048 + 8 * 32));
+  EXPECT_TRUE(ds_read(1, 2048 + 8 * 31));
+}
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternPastTheAllocationDropsThoseLanes) {
+  constexpr uint32_t kSize = 1024;
+  const auto allocation = LdsAllocationRange::from_size(0, kSize);
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4), allocation));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(kSize - 64, 4), allocation));
+  EXPECT_FALSE(ds_read(1, kSize - 68));
+  EXPECT_FALSE(ds_read(1, kSize));
+  EXPECT_FALSE(ds_read(1, kSize + 60));
+  EXPECT_TRUE(ds_read(1, kSize - 4));
 }
 
 TEST_F(TensorDmaRaceTest, LdsWawPreservesThePendingReadDiagnostic) {
@@ -6765,6 +6849,65 @@ TEST(RaceDetectorPluginTest, Cdna1Src2TracksValidSourceReadsAndAtomicDestination
       run({cdna1::kDsReadB32, addr}, dropped, false, writes, addr);
       run(dropped, {cdna1::kDsWriteB32, addr}, false, writes, addr);
     }
+  }
+}
+
+TEST(RaceDetectorPluginTest, RoutedLdsLoadClipsToWholeElementsAtTheTighterBound) {
+  for (const bool allocation_limits : {false, true}) {
+    SCOPED_TRACE(allocation_limits);
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, "rdna4", 32, 104));
+    auto plugin = std::make_unique<RaceDetectorPlugin>();
+    const auto *race_plugin = plugin.get();
+    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
+    fixture.soc->set_plugin_group(fixture.plugin_group_);
+    fixture.plugin_group_->onInit();
+
+    auto *wave = fixture.cu()->dispatch_wf(0, 0x1000, 104, 128);
+    ASSERT_NE(wave, nullptr);
+    const uint64_t backing_end = wave->lds().size_bytes();
+    ASSERT_GT(backing_end, 128u);
+    constexpr uint32_t allocation_begin = 32;
+    const uint64_t allocation_end = allocation_limits ? 128 : backing_end + 16;
+    const auto limit = std::min(backing_end, allocation_end);
+    constexpr uint64_t exec = 0xf;
+    wave->set_exec(exec);
+    wave->set_lds_size(static_cast<uint32_t>(backing_end));
+    std::array waves{wave};
+    fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 128, 104, waves);
+
+    auto memory = std::make_unique<VectorMemState>(LOCAL_MEM);
+    memory->elem_size = 4;
+    memory->num_elems = 2;
+    memory->is_load = true;
+    memory->wf_size = wave->wf_size();
+    memory->exec_mask = memory->lane_mask = exec;
+    memory->wait_counter_type = WaitCounterType::DSCNT;
+    memory->dst_reg_base = wave->vgpr_alloc().base;
+    memory->per_lane_addr[0] = allocation_begin - 4;
+    memory->per_lane_addr[1] = allocation_begin;
+    memory->per_lane_addr[2] = limit - 6;
+    memory->per_lane_addr[3] = limit;
+    TestMemoryInstruction instruction(std::move(memory));
+    MemoryAccessObservation access;
+    access.lds_allocation = LdsAllocationRange{allocation_begin, allocation_end};
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave->pc, instruction, *wave);
+    fixture.plugin_group_->onAmdgpuMemoryAccessRouted(access, instruction, *wave);
+
+    const auto *state =
+        static_cast<RaceWavefrontState *>(wave->plugin_state(race_plugin->slot_index()));
+    ASSERT_NE(state, nullptr);
+    const auto &events = state->race_state->getDetector()->events();
+    ASSERT_EQ(events.totalAllocated(), 1);
+    const EventId event{0};
+    const auto &intervals = events.ldsIntervals(event);
+    ASSERT_EQ(intervals.size(), 2);
+    EXPECT_EQ(intervals.begin()->start, allocation_begin);
+    EXPECT_EQ(intervals.begin()->end, allocation_begin + 8);
+    EXPECT_EQ(std::prev(intervals.end())->start, limit - 6);
+    EXPECT_EQ(std::prev(intervals.end())->end, limit - 2);
+    EXPECT_EQ(events.pendingCounterIncrement(event, WaitCounterType::DSCNT), 1);
   }
 }
 
@@ -13049,6 +13192,32 @@ TEST(RingBufferTest, KeepsInsertionOrderBeforeAndAfterWrapping) {
   for (size_t i = 0; i < buffer.size(); ++i) {
     EXPECT_EQ(buffer[i], static_cast<int>(i) + 3);
   }
+}
+
+TEST(RingBufferTest, CopiesWrappedEntriesAndReleasesOverwrittenValues) {
+  auto element = std::make_shared<int>(1);
+  std::weak_ptr<int> retained = element;
+  RingBuffer<std::shared_ptr<int>, 3> buffer;
+  buffer.push(element);
+  element.reset();
+  buffer.push(std::make_shared<int>(2));
+  buffer.push(std::make_shared<int>(3));
+  EXPECT_FALSE(retained.expired());
+
+  buffer.push(std::make_shared<int>(4));
+  EXPECT_TRUE(retained.expired());
+  auto copy = buffer;
+  buffer.push(std::make_shared<int>(5));
+  ASSERT_EQ(copy.size(), 3u);
+  EXPECT_EQ(*copy[0], 2);
+  EXPECT_EQ(*copy[2], 4);
+  EXPECT_EQ(*buffer[0], 3);
+  EXPECT_EQ(*buffer[2], 5);
+
+  RingBuffer<std::shared_ptr<int>, 3> empty;
+  std::weak_ptr<int> released = copy[0];
+  copy = empty;
+  EXPECT_TRUE(released.expired());
 }
 
 TEST(FormatTraceTest, WaveLaneAnnotations) {

@@ -626,7 +626,11 @@ bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool is
 
 bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
                                    MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
-  // Fast path: no live event has bytes in any 16-byte chunk the access touches.
+  if (pendingWrites ? liveLdsWriteEvents_ == 0
+                    : (liveLdsReadEvents_ == 0 && attachedLdsReads.empty())) {
+    return false;
+  }
+  // Fast path: no live event has bytes in any chunk the access touches.
   const std::vector<LdsChunkCounts> &counts = pendingWrites ? byteWriteCounts : byteReadCounts;
   if (!std::ranges::any_of(accessed, [&](const Interval &interval) {
         return hasPotentialLdsConflict(interval.start, interval.end - interval.start, counts, wave,
@@ -681,6 +685,21 @@ bool RaceDetector::hasPotentialLdsConflict(int addr, int nBytes,
 
 void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunkCounts> &counts,
                                     int delta, WaveId orderedWave) {
+  const auto adjust = [&](LdsChunkCounts &chunk, int nBytes) {
+    if (delta > 0) {
+      if (chunk.bytes == 0) {
+        chunk.orderedWave = orderedWave;
+      } else if (chunk.orderedWave != orderedWave) {
+        chunk.orderedWave = WaveId{-1};
+      }
+    }
+    chunk.bytes += delta * nBytes;
+  };
+  const auto adjustPartial = [&](int c, const Interval &iv) {
+    int byteStart = std::max(iv.start, c * kCountGranularity);
+    int nBytes = std::min(iv.end - byteStart, kCountGranularity - byteStart % kCountGranularity);
+    adjust(counts[c], nBytes);
+  };
   for (const auto &iv : ivs) {
     if (iv.start < 0 || iv.end <= iv.start ||
         !validLdsRange(iv.start, static_cast<uint64_t>(iv.end) - iv.start)) {
@@ -691,18 +710,18 @@ void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunk
     if (cEnd > static_cast<int>(counts.size())) {
       counts.resize(cEnd);
     }
-    for (int c = cStart; c < cEnd; ++c) {
-      int byteStart = std::max(iv.start, c * kCountGranularity);
-      int nBytes = std::min(iv.end - byteStart, kCountGranularity - byteStart % kCountGranularity);
-      auto &chunk = counts[c];
-      if (delta > 0) {
-        if (chunk.bytes == 0) {
-          chunk.orderedWave = orderedWave;
-        } else if (chunk.orderedWave != orderedWave) {
-          chunk.orderedWave = WaveId{-1};
-        }
-      }
-      chunk.bytes += delta * nBytes;
+    // Chunks wholly inside the interval count all of their bytes; only the
+    // first and last chunk can be partial.
+    const int fullStart = std::min(cEnd, (iv.start + kCountGranularity - 1) / kCountGranularity);
+    const int fullEnd = std::max(fullStart, iv.end / kCountGranularity);
+    for (int c = cStart; c < fullStart; ++c) {
+      adjustPartial(c, iv);
+    }
+    for (int c = fullStart; c < fullEnd; ++c) {
+      adjust(counts[c], kCountGranularity);
+    }
+    for (int c = fullEnd; c < cEnd; ++c) {
+      adjustPartial(c, iv);
     }
   }
 }

@@ -26,6 +26,7 @@
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_footprint_cache.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/tensor_dma_issue_observation.h"
@@ -813,7 +814,8 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
       wavefronts.front()->lds().size_bytes(), lds_waw_);
 
   for (uint32_t w = 0; w < num_waves; ++w) {
-    auto state = std::make_unique<RaceWavefrontState>();
+    // Default-initialize the state without zeroing unused trace slots.
+    auto state = std::make_unique_for_overwrite<RaceWavefrontState>();
     state->race_state =
         std::shared_ptr<WaveRaceState>(detector, &detector->getWaveRaceState(static_cast<int>(w)));
     wavefronts[w]->set_plugin_state(slot_index(), std::move(state));
@@ -1088,8 +1090,15 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     }
     const uint32_t perLaneBytes = d.num_elems * d.elem_size;
     const uint32_t elementBytes = d.atomic_op == amdgpu::AtomicOp::NONE ? granule : perLaneBytes;
+    const uint32_t wholeLaneBytes = elementBytes ? perLaneBytes / elementBytes * elementBytes : 0;
     const auto allocation = access.lds_allocation;
-    const auto end = allocation ? std::optional{allocation->end} : access.flat_local_allocation_end;
+    const uint64_t begin = allocation ? allocation->begin : 0;
+    const uint64_t allocationEnd =
+        allocation
+            ? allocation->end
+            : access.flat_local_allocation_end.value_or(std::numeric_limits<uint64_t>::max());
+    // Both limits use the same element size, so intersect them before rounding.
+    const uint64_t end = std::min<uint64_t>(wf.lds().size_bytes(), allocationEnd);
 
     const auto bounds =
         amdgpu::indexed_ds_access_bounds(d, wf.cu().arch(), wf.lds_base(), wf.lds_size());
@@ -1107,33 +1116,72 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     }
     const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr, secondAddresses};
     const size_t numAddressSets = secondAccess || d.ds_src2 ? 2 : 1;
+    std::array<uint64_t, 2> setLanes{};
+    for (size_t set = 0; set < numAddressSets; ++set) {
+      setLanes[set] = ldsMask & ~(set == 0 ? d.ds_oob_lane_mask : d.ds2_oob_lane_mask);
+      if (wf.wf_size() < 64) {
+        setLanes[set] &= (1ULL << wf.wf_size()) - 1;
+      }
+    }
     // Retain each address set's own in-bounds lanes and bytes within the LDS allocation.
-    std::array<std::array<uint32_t, 64>, 2> laneBytes{};
+    std::array<std::array<uint32_t, 64>, 2> laneBytes;
+    bool laneBytesKnown = false;
+    IntervalSet intervals;
+    const bool wholeElements = perLaneBytes != 0 && wholeLaneBytes == perLaneBytes;
+    // Allocate on first use so static TLS stays small on preloaded host threads.
+    thread_local std::unique_ptr<LdsFootprintCache> footprintCache;
+    if (!footprintCache) {
+      footprintCache = std::make_unique<LdsFootprintCache>();
+    }
+    LdsFootprintCache &footprints = *footprintCache;
+    const LdsFootprintCache::Access footprint{instruction.pc(), perLaneBytes, wf.wf_size(),
+                                              setLanes, addressSets};
+    const bool cacheable = wholeElements && !d.ds_src2 && !ldsAccess.read_modify_write &&
+                           std::ranges::all_of(std::array{size_t{0}, size_t{1}}, [&](size_t set) {
+                             return !setLanes[set] || addressSets[set].size() >= wf.wf_size();
+                           });
+    const std::optional<uint64_t> base =
+        cacheable ? LdsFootprintCache::base(footprint) : std::nullopt;
+    const LdsFootprintCache::Shape *shape = base ? footprints.find(footprint, *base) : nullptr;
+    if (shape) {
+      const uint64_t lowest = *base + shape->lowest();
+      const uint64_t highest = *base + shape->highest();
+      const bool fits = lowest >= begin &&
+                        (!bounds || (bounds->contains(lowest) && bounds->contains(highest))) &&
+                        highest < end && end - highest >= perLaneBytes &&
+                        highest + perLaneBytes <= std::numeric_limits<int>::max();
+      if (fits) {
+        shape->appendTo(intervals, *base);
+      } else {
+        shape = nullptr;
+      }
+    }
     // Appending one address set at a time lets neighboring lanes merge into
     // the previous interval before the final sort.
-    IntervalSet intervals;
-    for (size_t set = 0; set < numAddressSets; ++set) {
-      const uint64_t lanes = ldsMask & ~(set == 0 ? d.ds_oob_lane_mask : d.ds2_oob_lane_mask);
-      for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-        if (!(lanes & (1ULL << lane))) {
-          continue;
-        }
+    bool everyLaneKeepsAllBytes = true;
+    for (size_t set = 0; !shape && set < numAddressSets; ++set) {
+      if (set == 0) {
+        laneBytes = {};
+        laneBytesKnown = true;
+      }
+      for (uint64_t lanes = setLanes[set]; lanes; lanes &= lanes - 1) {
+        const auto lane = static_cast<uint32_t>(std::countr_zero(lanes));
         const uint64_t address = addressSets[set][lane];
-        if ((allocation && address < allocation->begin) || (bounds && !bounds->contains(address))) {
+        if (address < begin || address >= end || (bounds && !bounds->contains(address))) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
-        auto bytes = detector->ldsBytesInRange(address, perLaneBytes, elementBytes);
-        if (allocation) {
-          bytes = allocation->retained_bytes(address, bytes, elementBytes);
-        } else if (end) {
-          bytes = amdgpu::whole_element_bytes_in_range(address, bytes, elementBytes, *end);
-        }
+        const uint64_t available = end - address;
+        const uint64_t bytes =
+            available >= wholeLaneBytes ? wholeLaneBytes : available / elementBytes * elementBytes;
         if (bytes == 0) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
         // Interval endpoints use signed indices even when the configured LDS
         // backing is larger. Keep its counter position below.
         if (address + bytes > std::numeric_limits<int>::max()) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
         if (set == 1 && d.ds_src2) {
@@ -1144,11 +1192,29 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         if (ldsAccess.aligned_atomic_bytes && !atomicWidth(address, bytes)) {
           ldsAccess.aligned_atomic_bytes = 0;
         }
+        everyLaneKeepsAllBytes &= bytes == perLaneBytes;
         laneBytes[set][lane] = static_cast<uint32_t>(bytes);
         intervals.append(static_cast<int>(address), static_cast<int>(address + bytes));
       }
     }
-    intervals.finalize();
+    if (!shape) {
+      intervals.finalize();
+      if (base && everyLaneKeepsAllBytes && !intervals.empty()) {
+        footprints.store(footprint, *base, intervals);
+      }
+    }
+    const auto knownLaneBytes = [&]() -> const std::array<std::array<uint32_t, 64>, 2> & {
+      if (!laneBytesKnown) {
+        laneBytes = {};
+        for (size_t set = 0; set < numAddressSets; ++set) {
+          for (uint64_t lanes = setLanes[set]; lanes; lanes &= lanes - 1) {
+            laneBytes[set][std::countr_zero(lanes)] = perLaneBytes;
+          }
+        }
+        laneBytesKnown = true;
+      }
+      return laneBytes;
+    };
     // The global pipeline validates translations before touching mixed FLAT's LDS lanes.
     // Keep the counter positions at issue, and attach the LDS bytes at access.
     const bool defer_lds =
@@ -1171,9 +1237,10 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                              detector->mayConflict(intervals, waveId, /*isWrite=*/true, ldsOrder,
                                                    ldsAccess.aligned_atomic_bytes);
     if (defer_lds || checkReads || checkWrites) {
+      const auto &bytesByLane = knownLaneBytes();
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          const int bytes = static_cast<int>(bytesByLane[set][lane]);
           if (bytes == 0) {
             continue;
           }
@@ -1196,9 +1263,10 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     }
     // Finish WAR checks for the whole instruction before WAW can claim its PC.
     if (checkWrites && lds_waw_) {
+      const auto &bytesByLane = knownLaneBytes();
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          const int bytes = static_cast<int>(bytesByLane[set][lane]);
           if (bytes == 0) {
             continue;
           }
@@ -1435,25 +1503,39 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
 
   // A transfer has no lanes; its violations report lane -1. The core takes
   // its own range type, independent of the observation protocol.
-  std::vector<LdsByteRange> ranges;
-  ranges.reserve(issue.lds_ranges.size());
-  for (const auto &range : issue.lds_ranges) {
+  const auto clipped_range =
+      [&](const amdgpu::TensorDmaLdsRange &range) -> std::optional<Interval> {
     const uint64_t bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
-    if (bytes == 0) {
+    const uint64_t end = range.address + bytes;
+    if (bytes == 0 || end > std::numeric_limits<int>::max()) {
+      return std::nullopt;
+    }
+    return Interval{static_cast<int>(range.address), static_cast<int>(end)};
+  };
+  IntervalSet intervals;
+  intervals.reserve(issue.lds_ranges.size());
+  for (const auto &range : issue.lds_ranges) {
+    const auto clipped = clipped_range(range);
+    if (!clipped) {
       continue;
     }
-    ranges.push_back({.address = range.address, .bytes = static_cast<uint32_t>(bytes)});
-    const int addr = static_cast<int>(range.address);
+    const int bytes = clipped->end - clipped->start;
     if (issue.is_load) {
-      detector->validateWriteAfterRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateWriteAfterRead(clipped->start, waveId, -1, bytes, ldsAccessOrder);
     } else {
-      detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateRead(clipped->start, waveId, -1, bytes, ldsAccessOrder);
     }
+    intervals.append(clipped->start, clipped->end);
   }
+  intervals.finalize();
   if (issue.is_load && lds_waw_) {
-    for (const auto &range : ranges) {
-      detector->validateWriteAfterWrite(static_cast<int>(range.address), waveId, -1,
-                                        static_cast<int>(range.bytes), ldsAccessOrder);
+    // The first report for this instruction wins. Check WAW in issue order,
+    // after every range has been checked for WAR.
+    for (const auto &range : issue.lds_ranges) {
+      if (const auto clipped = clipped_range(range)) {
+        detector->validateWriteAfterWrite(clipped->start, waveId, -1, clipped->end - clipped->start,
+                                          ldsAccessOrder);
+      }
     }
   }
 
@@ -1466,9 +1548,9 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   // established.
   const std::array obligations{
       amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::TENSORCNT, memoryOrder}};
-  s->tensor_transfer = rs->registerLdsRangeEvent(
+  s->tensor_transfer = rs->registerEventWithIntervals(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
-      ranges, obligations, memoryOrder);
+      std::move(intervals), obligations, memoryOrder);
 }
 
 void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
@@ -1524,6 +1606,12 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
   detector->barrierCellArrived(waveId, arrival.cell_address, kind, arrival.phase_completed);
 }
 
+void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(
+    uint64_t pc, const Instruction &inst, amdgpu::Wavefront &wf,
+    std::span<const uint32_t> /*fetch_window*/) {
+  onAmdgpuBeforeExecuteInstruction(pc, inst, wf);
+}
+
 void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
                                                           amdgpu::Wavefront &wf) {
   util::FailureOr<InstructionSnapshot> instruction = capture_instruction(pc, inst, wf);
@@ -1534,6 +1622,17 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   assert(s && s->race_state);
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
+  if (!s->lds_operand_reads.empty()) {
+    s->lds_operand_reads.clear();
+  }
+  if (s->image_query_counter) {
+    s->image_query_counter.reset();
+  }
+  const uint64_t flags = inst.flags();
+  if ((flags & (MEMORY_OP | MEMORY_WAIT_PRODUCER | EMBEDDED_MEMORY_WAIT | SALU)) == 0 &&
+      inst.amdgpu_operation() != amdgpu::Operation::Unknown) {
+    return;
+  }
   if (inst.has_embedded_memory_wait() && !inst.is_waitcnt()) {
     const auto fields =
         waitcheck_detail::WaitcheckTarget::embedded_wait_fields(inst, wf.cu().arch());
@@ -1541,10 +1640,6 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       apply_wait_fields(*s->race_state, *fields.value(), wf.cu().arch());
     }
   }
-  // Failed instructions skip the after-execute callback. A retried query
-  // starts a fresh capture and can publish only its own result.
-  s->lds_operand_reads.clear();
-  s->image_query_counter.reset();
   const auto arch = wf.cu().arch();
   const auto operation = inst.amdgpu_operation();
   // Inline queries reserve their issue slot before accessing mip/coordinate

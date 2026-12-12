@@ -302,3 +302,58 @@ TEST(IntervalSet, FirstOverlapSkipsIntervalsBeforeTheQueryAndGaps) {
   EXPECT_EQ(s.firstOverlap(14, 30), 20);
   EXPECT_EQ(s.firstOverlap(4, 10), std::nullopt);
 }
+
+// Sets larger than the inline capacity move to the heap and keep every interval.
+TEST(IntervalSet, GrowsBeyondInlineCapacity) {
+  constexpr int kCount = static_cast<int>(SmallIntervalVector::kInlineCapacity) + 3;
+  IntervalSet s;
+  for (int i = kCount - 1; i >= 0; --i) {
+    s.append(i * 10, i * 10 + 4);
+  }
+  s.finalize();
+  ASSERT_EQ(s.size(), static_cast<size_t>(kCount));
+  EXPECT_EQ(s.getTotalBytes(), 4 * kCount);
+  int expected = 0;
+  for (const Interval &interval : s) {
+    EXPECT_EQ(interval.start, expected);
+    EXPECT_EQ(interval.end, expected + 4);
+    expected += 10;
+  }
+  EXPECT_TRUE(s.overlapsRange((kCount - 1) * 10, (kCount - 1) * 10 + 1));
+}
+
+// Merging a heap-stored set down to a few intervals keeps the merged result.
+TEST(IntervalSet, FinalizeMergesHeapSetBelowInlineCapacity) {
+  IntervalSet s;
+  for (int i = 0; i < 8; ++i) {
+    s.append(i * 8 + 4, i * 8 + 8);
+  }
+  for (int i = 0; i < 8; ++i) {
+    s.append(i * 8, i * 8 + 4);
+  }
+  s.finalize();
+  ASSERT_EQ(s.size(), 1u);
+  EXPECT_EQ(s.begin()->start, 0);
+  EXPECT_EQ(s.begin()->end, 64);
+}
+
+TEST(IntervalSet, MoveLeavesSourceEmpty) {
+  for (int count : {2, 9}) {
+    IntervalSet source;
+    for (int i = 0; i < count; ++i) {
+      source.append(i * 10, i * 10 + 2);
+    }
+    IntervalSet copy = source;
+    IntervalSet moved = std::move(source);
+    EXPECT_TRUE(source.empty()) << count;
+    EXPECT_EQ(moved.size(), static_cast<size_t>(count));
+    EXPECT_EQ(copy.size(), static_cast<size_t>(count));
+    EXPECT_TRUE(moved.contains((count - 1) * 10 + 1));
+    IntervalSet assigned;
+    assigned.append(500, 501);
+    assigned = std::move(moved);
+    EXPECT_TRUE(moved.empty()) << count;
+    EXPECT_EQ(assigned.size(), static_cast<size_t>(count));
+    EXPECT_FALSE(assigned.contains(500));
+  }
+}

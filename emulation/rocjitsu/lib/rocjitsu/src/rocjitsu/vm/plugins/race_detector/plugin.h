@@ -15,6 +15,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/register_hazard_observation.h"
 
+#include <array>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -40,23 +42,61 @@ struct MarkedInstruction {
 
 /// Retains the last N pushed values. Elements are never default-constructed.
 template <typename T, size_t N> class RingBuffer {
+  static_assert(N > 0);
+
 public:
+  RingBuffer() = default;
+  RingBuffer(const RingBuffer &other) {
+    for (size_t i = 0; i < other.size(); ++i) {
+      push(other[i]);
+    }
+  }
+  RingBuffer &operator=(const RingBuffer &other) {
+    if (this != &other) {
+      clear();
+      for (size_t i = 0; i < other.size(); ++i) {
+        push(other[i]);
+      }
+    }
+    return *this;
+  }
+  ~RingBuffer() { clear(); }
+
   void push(const T &val) {
-    if (data_.size() < N) {
-      data_.push_back(val);
+    if (size_ < N) {
+      std::construct_at(std::addressof(slots_[head_].value), val);
+      ++size_;
     } else {
-      data_[head_] = val;
+      slots_[head_].value = val;
     }
     head_ = (head_ + 1) % N;
   }
 
   /// Element i in insertion order; 0 is the oldest retained element.
   /// Entries start at index 0 while filling; once full, head_ is the oldest entry.
-  const T &operator[](size_t i) const { return data_[data_.size() < N ? i : (head_ + i) % N]; }
-  size_t size() const { return data_.size(); }
+  const T &operator[](size_t i) const { return slots_[size_ < N ? i : (head_ + i) % N].value; }
+  size_t size() const { return size_; }
 
 private:
-  std::vector<T> data_;
+  void clear() {
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+      for (size_t i = 0; i < size_; ++i) {
+        std::destroy_at(std::addressof(slots_[i].value));
+      }
+    }
+    size_ = 0;
+    head_ = 0;
+  }
+
+  // A slot has no live value until its first push.
+  union Slot {
+    Slot() noexcept {}
+    ~Slot() {}
+    T value;
+  };
+
+  std::array<Slot, N> slots_;
+  size_t size_ = 0;
   size_t head_ = 0;
 };
 
@@ -200,6 +240,8 @@ public:
 
   void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
                                         amdgpu::Wavefront &wf) override;
+  void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst, amdgpu::Wavefront &wf,
+                                        std::span<const uint32_t> fetch_window) override;
 
   void onAmdgpuAfterExecuteInstruction(uint64_t pc, const Instruction &inst,
                                        amdgpu::Wavefront &wf) override;
