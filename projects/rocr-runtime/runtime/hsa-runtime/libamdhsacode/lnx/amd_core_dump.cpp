@@ -56,6 +56,7 @@
 #include <sstream>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include "core/util/utils.h"
 #include "core/inc/runtime.h"
 #include "core/inc/agent.h"
@@ -1041,10 +1042,24 @@ static std::vector<AMD::AqlQueue*> suspend_all_unsuspended_queues() {
 
 }   //  namespace impl
 
+static std::mutex core_dump_lock;
+static hsa_status_t core_dump_allowed = HSA_STATUS_SUCCESS;
+
 hsa_status_t dump_gpu_core(std::vector<AMD::AqlQueue*>* suspended_queues_out) {
   if (core::Runtime::runtime_singleton_->flag().core_dump_disable()) {
     return HSA_STATUS_SUCCESS;
   }
+
+  // Multiple threads or handlers can dump the core.
+  // Avoid early abort of runtime instance on one thread
+  // while core is doing dump by holding a process lock.
+  // Also avoid re-dumping the core when process lock
+  // serialized.
+  std::lock_guard<std::mutex> core_dump_guard(core_dump_lock);
+  if (core_dump_allowed != HSA_STATUS_SUCCESS) {
+    return core_dump_allowed;
+  }
+  MAKE_SCOPE_GUARD([&]() { core_dump_allowed = HSA_STATUS_ERROR; });
 
   // Check ulimit -c
   struct rlimit rlimit;
