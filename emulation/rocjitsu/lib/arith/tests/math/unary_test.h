@@ -40,7 +40,8 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
                  bool accepts_exact = true, bool integral_status = false,
                  bool frexp_status = false) {
   if constexpr (Half) {
-    if (op <= 6) {
+    // RCP, RSQ, SQRT, EXP and LOG all have exact FP16 SIMD backends.
+    if (op <= 8) {
       // Exhaust all half encodings against the inherited scalar implementation.
       // Rotate policies across waves; independent model checkpoints below
       // remain the model oracle rather than treating SIMD agreement as proof.

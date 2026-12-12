@@ -23,7 +23,7 @@ struct Coefficient {
 };
 
 // Q30, Q28, Q34, Q37. Entry32 refines the upper half of mantissa interval1.
-static const Coefficient coefficients[] = {
+inline constexpr Coefficient coefficients[] = {
     {15u, 12102179u, 12095174u, 1925858u},       {47667825u, 11735468u, 11378345u, 1799053u},
     {93912517u, 11390291u, 10714741u, 1610016u}, {138816594u, 11064855u, 10111507u, 1477533u},
     {182455591u, 10757500u, 9557803u, 1359325u}, {224898847u, 10466758u, 9048378u, 1253542u},

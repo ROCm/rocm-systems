@@ -75,13 +75,14 @@ inline Words sine_phase(Words mantissa, Words shift) {
 }
 
 struct SineProducts {
-  Products linear, quadratic, small;
+  Products linear, quadratic;
 };
 
 // Form full 64-bit products from the lower dword of each pair. In the second
 // sine interval the final sum uses Q34 instead of the ordinary Q29.
-inline SineProducts sine_products(Products linear, Products coordinate, Products square,
-                                  Products inner, Products near, Products mantissa) {
+[[gnu::always_inline]] inline SineProducts sine_products(Products linear, Products coordinate,
+                                                         Products square, Products inner,
+                                                         Products near) {
   const Products prod = mul32(linear, coordinate);
   const Products quadratic = mul32(inner, mul32(square, square) >> 10);
   const Products large = prod >> 45;
@@ -94,23 +95,79 @@ inline SineProducts sine_products(Products linear, Products coordinate, Products
   const Products near_linear = (prod >> 20) << 4;
   const Products near_quadratic = (quadratic + 0x3fffff + ((quadratic >> 23) & 1)) >> 23;
   const Products mask = -(near & 1);
+  return {choose(mask, near_linear, general_linear),
+          choose(mask, near_quadratic, general_quadratic)};
+}
 
-  // Normal small inputs multiply by the captured significand before RNE.
+[[gnu::always_inline]] inline Products small_sine_half(Products mantissa) {
   const Products small = mul32(mantissa, Products{} + 0xc90fd5);
   const Products top = small >> 47;
   const Products aligned = small << (top ^ 1);
   const Products rounded = (aligned + 0x7fffff + ((aligned >> 24) & 1)) >> 24;
-  return {choose(mask, near_linear, general_linear),
-          choose(mask, near_quadratic, general_quadratic), rounded + (top << 23)};
+  return rounded + (top << 23);
 }
 
-inline Words sine_merge(Products even, Products odd) {
+[[gnu::always_inline]] inline Words sine_merge(Products even, Products odd) {
   return (Words)((even & 0xffffffffULL) | (odd << 32));
+}
+
+[[gnu::always_inline]] inline Products p_sllv(Products a, Products s) {
+#if defined(__AVX512F__)
+  return (Products)_mm512_sllv_epi64((__m512i)a, (__m512i)s);
+#else
+  return (Products)_mm256_sllv_epi64((__m256i)a, (__m256i)s);
+#endif
+}
+
+[[gnu::always_inline]] inline Products p_srlv(Products a, Products s) {
+#if defined(__AVX512F__)
+  return (Products)_mm512_srlv_epi64((__m512i)a, (__m512i)s);
+#else
+  return (Products)_mm256_srlv_epi64((__m256i)a, (__m256i)s);
+#endif
+}
+
+// Vectorized zero-origin sine interval (!table && index == 0) matching trig_model.h.
+[[gnu::always_inline]] inline Products idx0_half(Products fraction, Products reflected,
+                                                 Products square_in, Products staged_inner,
+                                                 Products norm, Products oshift) {
+  Products lin_in = p_sllv(fraction, oshift);
+  Products sat_hit = reflected & (Products)((p_sllv(fraction, norm) & 0xfffffULL) == 0ULL);
+  lin_in -= (sat_hit & 1ULL);
+  constexpr uint64_t c0_linear = uint32_t(coefficients[1][0]);
+  Products lin = p_srlv(mul32(Products{} + c0_linear, lin_in), 18ULL + oshift - norm);
+  Products sq_prec = choose((Products)(24ULL + norm < 34ULL), 24ULL + norm, Products{} + 34ULL);
+  Products staged_sq = p_srlv(mul32(square_in, square_in), 34ULL - sq_prec);
+  Products qprod = mul32(staged_inner, staged_sq);
+  Products qshift = sq_prec + 33ULL - (34ULL + norm);
+  Products half_m1 = p_sllv(Products{} + 1ULL, qshift - 1ULL) - 1ULL;
+  Products quad = p_srlv(qprod + half_m1 + (p_srlv(qprod, qshift) & 1ULL), qshift);
+  static_assert(coefficients[0][0] == 0);
+  return (lin << 2) - quad;
+}
+
+[[gnu::always_inline]] inline Words pack_idx0(Products even_sum, Products odd_sum, Words norm) {
+#if defined(__AVX512F__)
+  Products ez = (Products)_mm512_lzcnt_epi64((__m512i)even_sum);
+  Products oz = (Products)_mm512_lzcnt_epi64((__m512i)odd_sum);
+  Words zeros = sine_merge(ez, oz);
+  Words sig = sine_merge(p_sllv(even_sum, ez) >> 40, p_sllv(odd_sum, oz) >> 40);
+#else
+  Words sum32 = sine_merge(even_sum, odd_sum);
+  Words hi = sum32 >> 8;
+  Words use_hi = (Words)(hi != 0);
+  Words f_in = choose(use_hi, hi, sum32);
+  Words f_exp = ((Words)_mm256_castps_si256(_mm256_cvtepi32_ps((__m256i)f_in)) >> 23) - 127;
+  Words bit_pos = f_exp + (use_hi & 8);
+  Words zeros = 63 - bit_pos;
+  Words sig = (Words)_mm256_sllv_epi32((__m256i)sum32, (__m256i)(31 - bit_pos)) >> 8;
+#endif
+  return ((155 - zeros - norm) << 23) + sig;
 }
 
 // Truncate a Q29 or Q34 sum to FP32. AVX2 extracts its leading position by
 // converting at most 24 significant bits, so host rounding and status stay unchanged.
-inline Words sine_pack(Words sum, Words near) {
+[[gnu::always_inline]] inline Words sine_pack(Words sum, Words near) {
 #if defined(__AVX512F__)
   const Words zeros = (Words)_mm512_lzcnt_epi32((__m512i)sum);
   const Words exponent = choose(near, Words{} + 123, Words{} + 128) - zeros;
@@ -122,7 +179,24 @@ inline Words sine_pack(Words sum, Words near) {
 #endif
 }
 
-inline Words sine_values(Words bits, Words &fallback, bool quiet_snan) {
+template <bool Cosine>
+[[gnu::noinline]] inline Words fallback_cold(Words inputs, Words values, unsigned pending,
+                                             unsigned denorm, bool quiet_snan) {
+  constexpr unsigned lanes = sizeof(Words) / sizeof(uint32_t);
+  uint32_t in_arr[lanes], val_arr[lanes];
+  __builtin_memcpy(in_arr, &inputs, sizeof(in_arr));
+  __builtin_memcpy(val_arr, &values, sizeof(val_arr));
+  while (pending) {
+    const unsigned index = bit_count_zero<true>(pending);
+    val_arr[index] = evaluate(in_arr[index], Cosine, denorm, quiet_snan);
+    pending &= pending - 1;
+  }
+  __builtin_memcpy(&values, val_arr, sizeof(val_arr));
+  return values;
+}
+
+template <bool Cosine>
+[[gnu::always_inline]] inline Words trig_values(Words bits, Words &fallback, bool quiet_snan) {
   const Words magnitude = bits & 0x7fffffff;
   const Words mantissa = (magnitude & 0x7fffff) | 0x800000;
   const Words phase = sine_phase(mantissa, (magnitude >> 23) - 119);
@@ -130,15 +204,15 @@ inline Words sine_values(Words bits, Words &fallback, bool quiet_snan) {
   const Words reflected = (Words)(quarter >= 0x10000000);
   const Words offset = quarter ^ (reflected & 0x1fffffff);
   const Words index = offset >> 24, fraction = offset & 0xffffff;
-  const Words cosine = -((quadrant ^ reflected) & 1);
-  const Words near = ~cosine & (Words)(index < 2);
+  const Words cosine_table = -(((quadrant ^ reflected) ^ uint32_t(Cosine)) & 1);
+  const Words near = ~cosine_table & (Words)(index < 2);
 
   const auto &c = sine_coefficients;
-  const Words constant = sine_lookup(c.constant, index, cosine);
-  const Words linear = sine_lookup(c.linear, index, cosine);
-  const Words quadratic = sine_lookup(c.inner, index, cosine);
-  const Words cubic = sine_lookup(c.cubic, index, cosine);
-  const Words scaled = cubic * ((fraction ^ (cosine & 0xffffff)) >> 6);
+  const Words constant = sine_lookup(c.constant, index, cosine_table);
+  const Words linear = sine_lookup(c.linear, index, cosine_table);
+  const Words quadratic = sine_lookup(c.inner, index, cosine_table);
+  const Words cubic = sine_lookup(c.cubic, index, cosine_table);
+  const Words scaled = cubic * ((fraction ^ (cosine_table & 0xffffff)) >> 6);
   const Words inner = quadratic + ((scaled + 1023 + ((scaled >> 11) & 1)) >> 11);
   const Words square = fraction >> 7;
 
@@ -150,49 +224,99 @@ inline Words sine_values(Words bits, Words &fallback, bool quiet_snan) {
       choose(near, choose((Words)(near_input > block_end), block_end, near_input) << 2,
              choose((Words)(general_input > 0xfffff), Words{} + 0xfffff, general_input) << 4);
   const auto even = sine_products((Products)linear, (Products)coord, (Products)square,
-                                  (Products)inner, (Products)near, (Products)mantissa);
+                                  (Products)inner, (Products)near);
   const auto odd =
       sine_products((Products)linear >> 32, (Products)coord >> 32, (Products)square >> 32,
-                    (Products)inner >> 32, (Products)near >> 32, (Products)mantissa >> 32);
+                    (Products)inner >> 32, (Products)near >> 32);
   const Words linear_term = sine_merge(even.linear, odd.linear);
   const Words sum = (constant << choose(near, Words{} + 8, Words{} + 3)) +
-                    ((linear_term ^ cosine) - cosine) - sine_merge(even.quadratic, odd.quadratic);
-  const Words unit = cosine & (Words)(offset < 46592), origin = ~cosine & (Words)(quarter == 0);
-  const Words sign = ((quadrant << 30) ^ bits) & 0x80000000;
-  Words result = (choose(unit, Words{} + 0x3f800000, sine_pack(sum, near)) | sign) & ~origin;
-  const Words pending = ~(unit | origin) & ((near & (Words)(index == 0)) |
-                                            ((Words)(sum < 256) | (Words)(sum > 0x7fffffff)));
+                    ((linear_term ^ cosine_table) - cosine_table) -
+                    sine_merge(even.quadratic, odd.quadratic);
+  const Words unit = cosine_table & (Words)(offset < 46592),
+              origin = ~cosine_table & (Words)(quarter == 0);
+  Words sign;
+  if constexpr (Cosine) {
+    sign = ((quadrant << 30) ^ (quadrant << 31)) & 0x80000000;
+  } else {
+    sign = ((quadrant << 30) ^ bits) & 0x80000000;
+  }
+  Words packed = sine_pack(sum, near);
 
-  const Words small = (Words)(magnitude < 0x39c00000), integral = (Words)(magnitude >= 0x4b000000);
+  // Evaluate the zero-origin sine interval in SIMD when any lane hits it.
+  const Words is_idx0 = ~(unit | origin) & near & (Words)(index == 0);
+#if defined(__AVX512F__)
+  unsigned idx0_mask = _mm512_movepi32_mask((__m512i)is_idx0);
+#else
+  unsigned idx0_mask = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps((__m256i)is_idx0)));
+#endif
+  if (idx0_mask) {
+    Words red = choose(is_idx0, fraction + (reflected & 1), Words{} + 1);
+#if defined(__AVX512F__)
+    Words width = 32 - (Words)_mm512_lzcnt_epi32((__m512i)red);
+#else
+    Words width = ((Words)_mm256_castps_si256(_mm256_cvtepi32_ps((__m256i)red)) >> 23) - 126;
+#endif
+    Words norm = choose((Words)(width < 24), (24 - width) & ~3U, Words{});
+    Words oshift = choose((Words)(width < 25), (25 - width) & ~3U, Words{});
+    Products e0 =
+        idx0_half((Products)red & 0xffffffffULL, (Products)(reflected & 1) & 0xffffffffULL,
+                  (Products)square & 0xffffffffULL, (Products)inner & 0xffffffffULL,
+                  (Products)norm & 0xffffffffULL, (Products)oshift & 0xffffffffULL);
+    Products o0 =
+        idx0_half((Products)red >> 32, (Products)(reflected & 1) >> 32, (Products)square >> 32,
+                  (Products)inner >> 32, (Products)norm >> 32, (Products)oshift >> 32);
+    packed = choose(is_idx0, pack_idx0(e0, o0, norm), packed);
+  }
+
+  Words result = (choose(unit, Words{} + 0x3f800000, packed) | sign) & ~origin;
+  const Words pending =
+      ~(unit | origin | is_idx0) & ((Words)(sum < 256) | (Words)(sum > 0x7fffffff));
+
+  const Words integral = (Words)(magnitude >= 0x4b000000);
   const Words empty = (Words)(magnitude == 0);
-  const Words tiny_result =
-      ((magnitude & 0x7f800000) + 0x800000 + sine_merge(even.small, odd.small)) |
-      (bits & 0x80000000);
-  result = choose(empty, bits, choose(small, tiny_result, result) & ~integral);
-  fallback = (~empty & (Words)(magnitude < 0x800000)) | (~(small | integral) & pending);
+  if constexpr (Cosine) {
+    result = choose(empty | integral | (Words)(magnitude < 0x800000), Words{} + 0x3f800000, result);
+    fallback = ~(empty | integral | (Words)(magnitude < 0x800000)) & pending;
+  } else {
+    const Words small = (Words)(magnitude < 0x39c00000);
+#if defined(__AVX512F__)
+    unsigned small_mask = _mm512_movepi32_mask((__m512i)(small & ~empty));
+#else
+    unsigned small_mask =
+        unsigned(_mm256_movemask_ps(_mm256_castsi256_ps((__m256i)(small & ~empty))));
+#endif
+    if (small_mask) [[unlikely]] {
+      const Words tiny_result = ((magnitude & 0x7f800000) + 0x800000 +
+                                 sine_merge(small_sine_half((Products)mantissa),
+                                            small_sine_half((Products)mantissa >> 32))) |
+                                (bits & 0x80000000);
+      result = choose(small, tiny_result, result);
+    }
+    result = choose(empty, bits, result & ~integral);
+    fallback = (~empty & (Words)(magnitude < 0x800000)) | (~(small | integral) & pending);
+  }
   const Words nonfinite = choose((Words)(magnitude == 0x7f800000), Words{} + 0xffc00000,
                                  bits | uint32_t(quiet_snan ? 0x400000 : 0));
   return choose((Words)(magnitude >= 0x7f800000), nonfinite, result);
 }
 
 // Snapshot each input group before writing its results so d and a may alias.
+template <bool Cosine = false>
 inline void evaluate_wave(uint32_t *d, const uint32_t *a, unsigned denorm, bool quiet_snan) {
   constexpr unsigned lanes = sizeof(Words) / sizeof(uint32_t);
   for (unsigned lane = 0; lane < 32; lane += lanes) {
     Words input, fallback;
     __builtin_memcpy(&input, a + lane, sizeof(input));
-    Words values = sine_values(input, fallback, quiet_snan);
-    __builtin_memcpy(d + lane, &values, sizeof(values));
+    Words values = trig_values<Cosine>(input, fallback, quiet_snan);
 #if defined(__AVX512F__)
     unsigned pending = _mm512_movepi32_mask((__m512i)fallback);
 #else
     unsigned pending = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps((__m256i)fallback)));
 #endif
-    while (pending) {
-      const unsigned index = bit_count_zero<true>(pending);
-      d[lane + index] = evaluate(input[index], false, denorm, quiet_snan);
-      pending &= pending - 1;
+    if (pending) [[unlikely]] {
+      values = fallback_cold<Cosine>(input, values, pending, denorm, quiet_snan);
     }
+    __builtin_memcpy(d + lane, &values, sizeof(values));
   }
 }
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::trig
