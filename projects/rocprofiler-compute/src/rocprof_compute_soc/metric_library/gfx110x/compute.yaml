@@ -1,31 +1,31 @@
 compute.insts_dual_valu_vopd:
   name: Instructions - Dual VALU (VOPD)
   formula: SUM(SQ_INSTS_DUAL_VALU_WAVE32_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     The number of dual-issue VALU instructions issued in wave32 mode. The VOPD encoding
     pairs two independent VALU operations that issue in the same cycle.
 compute.insts_flat_load:
   name: Instructions - Flat Load
   formula: SUM(SQ_INSTS_FLAT_LOAD_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: Number of flat-addressed load instructions issued.
 compute.insts_flat_store:
   name: Instructions - Flat Store
   formula: SUM(SQ_INSTS_FLAT_STORE_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: Number of flat-addressed store instructions issued.
 compute.insts_internal:
   name: Instructions - Internal
   formula: SUM(SQ_INSTS_INTERNAL_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of internal SQ instructions issued: bookkeeping or other work that is not
     visible to the user.
 compute.insts_lds:
   name: Instructions - LDS
   formula: SUM(SQ_INSTS_LDS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Instructions
   description: >-
     Number of LDS instructions issued, including FLAT instructions that resolve to LDS.
     It counts instructions, not data movement, so it does not distinguish reads from
@@ -33,7 +33,7 @@ compute.insts_lds:
 compute.insts_salu:
   name: Instructions - SALU
   formula: SUM(SQ_INSTS_SALU_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of SALU instructions issued. The SALU runs operations on values that are
     uniform across the wavefront. Efficient kernels often have a balance of VALU and
@@ -41,7 +41,7 @@ compute.insts_salu:
 compute.insts_smem:
   name: Instructions - SMEM
   formula: SUM(SQ_INSTS_SMEM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of scalar memory (SMEM) instructions issued. SMEM loads constant and uniform
     data through the scalar cache. High counts may indicate heavy use of constant
@@ -49,27 +49,27 @@ compute.insts_smem:
 compute.insts_tex_load:
   name: Instructions - TEX Load
   formula: SUM(SQ_INSTS_TEX_LOAD_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of buffer load, image load, sample and atomic-with-return instructions
     issued.
 compute.insts_tex_store:
   name: Instructions - TEX Store
   formula: SUM(SQ_INSTS_TEX_STORE_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of buffer store, image store and atomic-without-return instructions issued.
 compute.insts_transcendental:
   name: Instructions - Transcendental
   formula: SUM(SQ_INSTS_VALU_TRANS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of transcendental VALU instructions issued. These are hardware approximations
     such as sin, cos and log on the VALU.
 compute.insts_valu:
   name: Instructions - VALU
   formula: SUM(SQ_INSTS_VALU_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of VALU instructions issued. The VALU runs arithmetic and logic operations
     across all work-items in a wavefront. High VALU counts indicate compute-intensive
@@ -77,7 +77,7 @@ compute.insts_valu:
 compute.insts_vmem:
   name: Instructions - VMEM
   formula: SUM(SQ_INSTS_TEX_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of vector memory (VMEM) instructions issued, including global, buffer and
     texture operations. High VMEM counts relative to VALU may indicate memory-bound
@@ -85,7 +85,7 @@ compute.insts_vmem:
 compute.insts_vmem_flat:
   name: Instructions - VMEM Flat
   formula: SUM(SQ_INSTS_FLAT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: Number of flat-addressed VMEM instructions issued.
 compute.ipc:
   name: IPC
@@ -96,21 +96,21 @@ compute.ipc:
 compute.lds_direct_load_insts:
   name: LDS Direct Load Instructions
   formula: SUM(SQ_INSTS_LDS_DIRECT_LOAD_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of direct LDS load instructions. Direct loads fetch data from LDS without
     address indirection. These are typically faster than indexed LDS operations.
 compute.lds_parameter_load_insts:
   name: LDS Parameter Load Instructions
   formula: SUM(SQ_INSTS_LDS_PARAM_LOAD_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of LDS parameter load instructions. These load shader input parameters that
     have been staged in LDS for efficient access by the wavefront.
 compute.total_insts:
   name: Total Instructions
   formula: SUM(SQ_INSTS_ALL_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: Total instructions issued.
 compute.valu_flops:
   name: VALU FLOPs
@@ -133,7 +133,7 @@ compute.valu_flops_f64:
 compute.wave32_lds_parameter_load_insts:
   name: WAVE32 LDS Parameter Load Instructions
   formula: SUM(SQ_INSTS_WAVE32_LDS_PARAM_LOAD_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of LDS parameter loads executed in wave32 mode. RDNA3 supports both wave32
     and wave64 execution modes, with wave32 providing lower latency for some operations.

@@ -1,7 +1,7 @@
 spi.compute_wave_dispatches:
   name: Compute Wave Dispatches
-  formula: SUM(SPI_CSN_WAVE) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(SQ_WAVES_sum)
+  unit: Count
   description: >-
     Total number of compute wavefronts dispatched by the Shader Processor Input. This
     represents the work scheduled for execution on the shader engines. Compare with

@@ -89,7 +89,7 @@ Memory chart - Instruction Cache:
   L1I Requests:
     plain: Total Instruction Cache fetch requests.
     rst: Total Instruction Cache fetch requests.
-    unit: (Requests + $normUnit)
+    unit: Requests
   L1I Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
     rst: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
@@ -102,7 +102,7 @@ Memory chart - Scalar Data Cache:
   sL1D Requests:
     plain: Total Scalar Data Cache requests.
     rst: Total Scalar Data Cache requests.
-    unit: (Requests + $normUnit)
+    unit: Requests
   sL1D Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
     rst: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
@@ -115,11 +115,11 @@ Memory chart - TCP Cache:
   GL0 Read Requests:
     plain: Number of read requests to the GL0 vector cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess cache effectiveness for read traffic.
     rst: Number of read requests to the GL0 vector cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess cache effectiveness for read traffic.
-    unit: (Requests + $normUnit)
+    unit: Requests
   GL0 Write Requests:
     plain: Number of write requests to the GL0 vector cache. Write traffic may include global memory stores and cache writebacks. High write counts indicate write-intensive workloads.
     rst: Number of write requests to the GL0 vector cache. Write traffic may include global memory stores and cache writebacks. High write counts indicate write-intensive workloads.
-    unit: (Requests + $normUnit)
+    unit: Requests
   GL0 Hit Rate:
     plain: Percentage of GL0 cache requests that hit in the cache.
     rst: Percentage of GL0 cache requests that hit in the cache.
@@ -132,7 +132,7 @@ Memory chart - LDS (Local Data Share):
   LDS Instructions:
     plain: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
     rst: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
-    unit: (Count + $normUnit)
+    unit: Instructions
   LDS Utilization:
     plain: Percentage of the LDS cycle budget across all CUs spent servicing indexed (non-direct, non-interpolation) accesses, measured over GPU-active cycles. Because two CUs share a workgroup processor's LDS, a saturated LDS reads well below 100% on this architecture.
     rst: Percentage of the LDS cycle budget across all CUs spent servicing indexed (non-direct, non-interpolation) accesses, measured over GPU-active cycles. Because two CUs share a workgroup processor's LDS, a saturated LDS reads well below 100% on this architecture.
@@ -286,45 +286,45 @@ MEC Stall Cycles:
   ME1 Stall on RCIU Ready:
     plain: Cycles the Micro Engine is stalled waiting for the Register Cache Interface Unit. High stall counts may indicate register allocation bottlenecks or excessive register pressure during command processing.
     rst: Cycles the Micro Engine is stalled waiting for the Register Cache Interface Unit. High stall counts may indicate register allocation bottlenecks or excessive register pressure during command processing.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
   ME1 Stall on Memory Read:
     plain: Cycles the Micro Engine is stalled waiting for memory read operations to complete. High stall counts indicate memory latency is impacting command processing throughput.
     rst: Cycles the Micro Engine is stalled waiting for memory read operations to complete. High stall counts indicate memory latency is impacting command processing throughput.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
   ME1 Stall on Memory Write:
     plain: Cycles the Micro Engine is stalled waiting for memory write operations to complete. High stall counts may indicate memory bandwidth saturation or write queue pressure.
     rst: Cycles the Micro Engine is stalled waiting for memory write operations to complete. High stall counts may indicate memory bandwidth saturation or write queue pressure.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
   ME1 Stall on ROQ Data:
     plain: Cycles the Micro Engine is stalled waiting for data from the Ring Output Queue. High stall counts may indicate command stream processing bottlenecks.
     rst: Cycles the Micro Engine is stalled waiting for data from the Ring Output Queue. High stall counts may indicate command stream processing bottlenecks.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
 CPC Memory Requests:
   TCIU Read Requests:
     plain: Number of read requests issued by the command processor through the texture cache interface. These requests fetch command buffer data and kernel arguments.
     rst: Number of read requests issued by the command processor through the texture cache interface. These requests fetch command buffer data and kernel arguments.
-    unit: (Count + $normUnit)
+    unit: Count
   TCIU Write Requests:
     plain: Number of write requests issued by the command processor through the texture cache interface. These handle completion signals and status updates.
     rst: Number of write requests issued by the command processor through the texture cache interface. These handle completion signals and status updates.
-    unit: (Count + $normUnit)
+    unit: Count
   GUS Read Requests:
     plain: Number of read requests to the Global Unified Shader memory interface. This path handles direct memory access for command processor operations.
     rst: Number of read requests to the Global Unified Shader memory interface. This path handles direct memory access for command processor operations.
-    unit: (Count + $normUnit)
+    unit: Count
   GUS Write Requests:
     plain: Number of write requests to the Global Unified Shader memory interface. High write counts may indicate frequent state updates or completion notifications.
     rst: Number of write requests to the Global Unified Shader memory interface. High write counts may indicate frequent state updates or completion notifications.
-    unit: (Count + $normUnit)
+    unit: Count
 MEC Instruction Cache:
   Instruction Cache Hits:
     plain: Number of Micro Engine instruction fetches serviced from the instruction cache. Higher hit counts indicate good instruction locality in command processing code.
     rst: Number of Micro Engine instruction fetches serviced from the instruction cache. Higher hit counts indicate good instruction locality in command processing code.
-    unit: (Count + $normUnit)
+    unit: Count
   Instruction Cache Misses:
     plain: Number of Micro Engine instruction fetches that missed in the instruction cache. High miss counts increase command processing latency due to memory fetches.
     rst: Number of Micro Engine instruction fetches that missed in the instruction cache. High miss counts increase command processing latency due to memory fetches.
-    unit: (Count + $normUnit)
+    unit: Count
   Instruction Cache Hit Rate:
     plain: Percentage of Micro Engine instruction fetches that hit in cache. High hit rates are essential for efficient command processing. Low rates may indicate complex or large command processing routines.
     rst: Percentage of Micro Engine instruction fetches that hit in cache. High hit rates are essential for efficient command processing. Low rates may indicate complex or large command processing routines.
@@ -338,7 +338,7 @@ Wave Dispatch Statistics:
   Compute Wave Dispatches:
     plain: Total number of compute wavefronts dispatched by the Shader Processor Input. This represents the work scheduled for execution on the shader engines. Compare with completed wavefronts to identify dispatch-related bottlenecks.
     rst: Total number of compute wavefronts dispatched by the Shader Processor Input. This represents the work scheduled for execution on the shader engines. Compare with completed wavefronts to identify dispatch-related bottlenecks.
-    unit: (Count + $normUnit)
+    unit: Count
   Wave Dispatch Rate:
     plain: Average wavefronts dispatched per GPU active cycle. Values greater than one indicate parallel dispatch across multiple shader engines. Low dispatch rates may indicate workload submission bottlenecks or insufficient parallelism in the application.
     rst: Average wavefronts dispatched per GPU active cycle. Values greater than one indicate parallel dispatch across multiple shader engines. Low dispatch rates may indicate workload submission bottlenecks or insufficient parallelism in the application.
@@ -391,73 +391,73 @@ VMEM Instruction Mix:
   Total Instructions:
     plain: Total instructions issued.
     rst: Total instructions issued.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - Internal:
     plain: 'Number of internal SQ instructions issued: bookkeeping or other work that is not visible to the user.'
     rst: 'Number of internal SQ instructions issued: bookkeeping or other work that is not visible to the user.'
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - VALU:
     plain: Number of VALU instructions issued. The VALU runs arithmetic and logic operations across all work-items in a wavefront. High VALU counts indicate compute-intensive kernels.
     rst: Number of VALU instructions issued. The VALU runs arithmetic and logic operations across all work-items in a wavefront. High VALU counts indicate compute-intensive kernels.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - SALU:
     plain: Number of SALU instructions issued. The SALU runs operations on values that are uniform across the wavefront. Efficient kernels often have a balance of VALU and SALU operations.
     rst: Number of SALU instructions issued. The SALU runs operations on values that are uniform across the wavefront. Efficient kernels often have a balance of VALU and SALU operations.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - SMEM:
     plain: Number of scalar memory (SMEM) instructions issued. SMEM loads constant and uniform data through the scalar cache. High counts may indicate heavy use of constant buffers or kernel arguments.
     rst: Number of scalar memory (SMEM) instructions issued. SMEM loads constant and uniform data through the scalar cache. High counts may indicate heavy use of constant buffers or kernel arguments.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - Transcendental:
     plain: Number of transcendental VALU instructions issued. These are hardware approximations such as sin, cos and log on the VALU.
     rst: Number of transcendental VALU instructions issued. These are hardware approximations such as sin, cos and log on the VALU.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - Dual VALU (VOPD):
     plain: The number of dual-issue VALU instructions issued in wave32 mode. The VOPD encoding pairs two independent VALU operations that issue in the same cycle.
     rst: The number of dual-issue VALU instructions issued in wave32 mode. The VOPD encoding pairs two independent VALU operations that issue in the same cycle.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - VMEM:
     plain: Number of vector memory (VMEM) instructions issued, including global, buffer and texture operations. High VMEM counts relative to VALU may indicate memory-bound workloads.
     rst: Number of vector memory (VMEM) instructions issued, including global, buffer and texture operations. High VMEM counts relative to VALU may indicate memory-bound workloads.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - LDS:
     plain: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
     rst: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
-    unit: (Count + $normUnit)
+    unit: Instructions
 LDS Instruction Mix:
   Instructions - VMEM Flat:
     plain: Number of flat-addressed VMEM instructions issued.
     rst: Number of flat-addressed VMEM instructions issued.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - TEX Load:
     plain: Number of buffer load, image load, sample and atomic-with-return instructions issued.
     rst: Number of buffer load, image load, sample and atomic-with-return instructions issued.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - TEX Store:
     plain: Number of buffer store, image store and atomic-without-return instructions issued.
     rst: Number of buffer store, image store and atomic-without-return instructions issued.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - Flat Load:
     plain: Number of flat-addressed load instructions issued.
     rst: Number of flat-addressed load instructions issued.
-    unit: (Count + $normUnit)
+    unit: Count
   Instructions - Flat Store:
     plain: Number of flat-addressed store instructions issued.
     rst: Number of flat-addressed store instructions issued.
-    unit: (Count + $normUnit)
+    unit: Count
 Wait State Analysis:
   LDS Direct Load Instructions:
     plain: Number of direct LDS load instructions. Direct loads fetch data from LDS without address indirection. These are typically faster than indexed LDS operations.
     rst: Number of direct LDS load instructions. Direct loads fetch data from LDS without address indirection. These are typically faster than indexed LDS operations.
-    unit: (Count + $normUnit)
+    unit: Count
   LDS Parameter Load Instructions:
     plain: Number of LDS parameter load instructions. These load shader input parameters that have been staged in LDS for efficient access by the wavefront.
     rst: Number of LDS parameter load instructions. These load shader input parameters that have been staged in LDS for efficient access by the wavefront.
-    unit: (Count + $normUnit)
+    unit: Count
   WAVE32 LDS Parameter Load Instructions:
     plain: Number of LDS parameter loads executed in wave32 mode. RDNA3 supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
     rst: Number of LDS parameter loads executed in wave32 mode. RDNA3 supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
-    unit: (Count + $normUnit)
+    unit: Count
 WGP Instruction Cache:
   Wait for Any:
     plain: Percentage of wavefront execution time spent waiting for data dependencies to resolve, such as pending memory operations or prior instruction results. High values indicate latency-bound execution that could benefit from increased occupancy or reduced dependency chains.
@@ -489,19 +489,19 @@ GL0 Request Statistics:
   Total Requests:
     plain: Total number of requests to the GL0 vector cache, including reads, writes, and atomics. This represents the overall memory traffic generated by vector memory instructions from the shader cores.
     rst: Total number of requests to the GL0 vector cache, including reads, writes, and atomics. This represents the overall memory traffic generated by vector memory instructions from the shader cores.
-    unit: (Requests + $normUnit)
+    unit: Requests
   Read Requests:
     plain: Number of read requests to the GL0 vector cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess cache effectiveness for read traffic.
     rst: Number of read requests to the GL0 vector cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess cache effectiveness for read traffic.
-    unit: (Requests + $normUnit)
+    unit: Requests
   Write Requests:
     plain: Number of write requests to the GL0 vector cache. Write traffic may include global memory stores and cache writebacks. High write counts indicate write-intensive workloads.
     rst: Number of write requests to the GL0 vector cache. Write traffic may include global memory stores and cache writebacks. High write counts indicate write-intensive workloads.
-    unit: (Requests + $normUnit)
+    unit: Requests
   Miss Requests:
     plain: Number of GL0 cache requests that missed and required fetching from GL1. High miss counts increase memory access latency. Consider improving data locality or access patterns to reduce misses.
     rst: Number of GL0 cache requests that missed and required fetching from GL1. High miss counts increase memory access latency. Consider improving data locality or access patterns to reduce misses.
-    unit: (Count + $normUnit)
+    unit: Count
 GL0 Cache Performance:
   Hit Rate:
     plain: Percentage of GL0 cache requests that hit in the cache.
@@ -511,28 +511,28 @@ GL0-GL1 Interface:
   GL1 Read Requests:
     plain: Number of read requests forwarded from GL0 (TCP) to GL1 cache due to misses. This represents GL0 miss traffic that must be serviced by higher cache levels.
     rst: Number of read requests forwarded from GL0 (TCP) to GL1 cache due to misses. This represents GL0 miss traffic that must be serviced by higher cache levels.
-    unit: (Requests + $normUnit)
+    unit: Requests
   GL1 Read 128B Requests:
     plain: Number of 128-byte read requests forwarded from GL0 (TCP) to GL1 cache. This represents large cache line fetches for memory-intensive workloads.
     rst: Number of 128-byte read requests forwarded from GL0 (TCP) to GL1 cache. This represents large cache line fetches for memory-intensive workloads.
-    unit: (Count + $normUnit)
+    unit: Count
   GL1 Write Requests:
     plain: Number of write requests forwarded from GL0 (TCP) to GL1 cache. This includes writebacks and stores that missed in GL0.
     rst: Number of write requests forwarded from GL0 (TCP) to GL1 cache. This includes writebacks and stores that missed in GL0.
-    unit: (Requests + $normUnit)
+    unit: Requests
 GL0 Stalls:
   TA Requests Stall:
     plain: Cycles the Texture Addresser was stalled waiting for the GL0 cache to accept requests. High stall counts indicate GL0 cache backpressure limiting memory request throughput.
     rst: Cycles the Texture Addresser was stalled waiting for the GL0 cache to accept requests. High stall counts indicate GL0 cache backpressure limiting memory request throughput.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
   GL1 Back Pressure:
     plain: Cycles the GL0 cache was stalled due to backpressure from the GL1 cache. High values indicate GL1 cache contention or bandwidth limitations impacting GL0 throughput.
     rst: Cycles the GL0 cache was stalled due to backpressure from the GL1 cache. High values indicate GL1 cache contention or bandwidth limitations impacting GL0 throughput.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
   Data FIFO Stall:
     plain: Cycles the GL0 cache data FIFO was stalled. High stall counts may indicate data path congestion or insufficient buffering for high-throughput workloads.
     rst: Cycles the GL0 cache data FIFO was stalled. High stall counts may indicate data path congestion or insufficient buffering for high-throughput workloads.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
 GL1 Cache Utilization:
   GL1 Cache Busy:
     plain: Percentage of cycles the GL1 cache is actively processing requests. GL1 cache is shared across multiple Workgroup Processors within a Shader Engine. High utilization indicates active memory traffic from the GL0 caches.
@@ -546,19 +546,19 @@ GL1 Cache Request Statistics:
   Total Requests:
     plain: Total requests processed by GL1.
     rst: Total requests processed by GL1.
-    unit: (Requests + $normUnit)
+    unit: Requests
   Read Requests:
     plain: Number of GL1 read requests.
     rst: Number of GL1 read requests.
-    unit: (Requests + $normUnit)
+    unit: Requests
   Write Requests:
     plain: Number of GL1 write requests.
     rst: Number of GL1 write requests.
-    unit: (Requests + $normUnit)
+    unit: Requests
   Miss Requests:
     plain: Number of GL1 cache requests that missed and required fetching from GL2. High miss counts increase memory latency and traffic to GL2. Consider improving data locality at the shader engine level.
     rst: Number of GL1 cache requests that missed and required fetching from GL2. High miss counts increase memory latency and traffic to GL2. Consider improving data locality at the shader engine level.
-    unit: (Count + $normUnit)
+    unit: Count
 GL1 Cache Performance:
   Hit Rate:
     plain: Percentage of L1 cache (GL1C) requests that hit in cache. GL1C is shared across multiple workgroup processors within a shader engine. Higher hit rates reduce traffic to the L2 cache and improve performance.
@@ -568,24 +568,24 @@ GL1-GL2 Interface:
   GL2 Read Requests:
     plain: Number of read requests from GL1 to the GL2 cache.
     rst: Number of read requests from GL1 to the GL2 cache.
-    unit: (Requests + $normUnit)
-  GL2 Read 128B Requests:
+    unit: Requests
+  GL1-GL2 Read Requests (128B):
     plain: Number of 128-byte read requests from GL1 to the GL2 cache.
     rst: Number of 128-byte read requests from GL1 to the GL2 cache.
-    unit: (Requests + $normUnit)
+    unit: Requests
   GL2 Write Requests:
     plain: Number of write requests from GL1 to the GL2 cache.
     rst: Number of write requests from GL1 to the GL2 cache.
-    unit: (Requests + $normUnit)
+    unit: Requests
 GL1 Cache Stalls:
   GL2 Stall:
     plain: Cycles the GL1 cache was stalled waiting for GL2 to accept requests. High stall counts indicate GL2 bandwidth saturation or contention, limiting GL1 throughput.
     rst: Cycles the GL1 cache was stalled waiting for GL2 to accept requests. High stall counts indicate GL2 bandwidth saturation or contention, limiting GL1 throughput.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
   LFIFO Full Stall:
     plain: Cycles the GL1 cache was stalled due to the LFIFO (Load FIFO) being full. High stall counts indicate data return path congestion from GL2 to GL1.
     rst: Cycles the GL1 cache was stalled due to the LFIFO (Load FIFO) being full. High stall counts indicate data return path congestion from GL2 to GL1.
-    unit: (Cycles + $normUnit)
+    unit: Cycles
 GL2 Cache Performance:
   GL2 Cache Hit Rate:
     plain: Percentage of GL2 cache requests that hit in the cache.
@@ -594,36 +594,36 @@ GL2 Cache Performance:
   GL2 Cache Hits:
     plain: Number of GL2 cache requests that were serviced from cache. High hit counts relative to total requests indicate effective caching. Low hit counts suggest memory-bound workloads or poor data locality.
     rst: Number of GL2 cache requests that were serviced from cache. High hit counts relative to total requests indicate effective caching. Low hit counts suggest memory-bound workloads or poor data locality.
-    unit: (Count + $normUnit)
+    unit: Count
   GL2 Cache Misses:
     plain: Number of GL2 cache requests that missed and required fetching through GCEA (Graphics Core Efficiency Arbiter). High miss counts indicate heavy memory traffic. Consider improving data locality or reducing working set size.
     rst: Number of GL2 cache requests that missed and required fetching through GCEA (Graphics Core Efficiency Arbiter). High miss counts indicate heavy memory traffic. Consider improving data locality or reducing working set size.
-    unit: (Count + $normUnit)
+    unit: Count
 GL2 Cache Request Statistics:
   Total Requests:
     plain: Total number of GL2 cache requests.
     rst: Total number of GL2 cache requests.
-    unit: (Count + $normUnit)
+    unit: Count
   Read Requests:
     plain: Number of read requests to the GL2 cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess GL2 cache effectiveness for reads.
     rst: Number of read requests to the GL2 cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess GL2 cache effectiveness for reads.
-    unit: (Count + $normUnit)
+    unit: Count
   Write Requests:
     plain: Number of write requests to the GL2 cache. Write traffic includes stores and cache writebacks from GL1. High write counts indicate write-intensive workloads.
     rst: Number of write requests to the GL2 cache. Write traffic includes stores and cache writebacks from GL1. High write counts indicate write-intensive workloads.
-    unit: (Count + $normUnit)
+    unit: Count
   Atomic Requests:
     plain: Number of atomic memory operations processed by the GL2 cache. Atomics provide thread-safe memory access but may serialize at contended addresses. High counts may impact performance.
     rst: Number of atomic memory operations processed by the GL2 cache. Atomics provide thread-safe memory access but may serialize at contended addresses. High counts may impact performance.
-    unit: (Count + $normUnit)
+    unit: Count
   EA Read Requests (DRAM):
     plain: Number of GL2 read requests sent through the EA toward VRAM.
     rst: Number of GL2 read requests sent through the EA toward VRAM.
-    unit: (Count + $normUnit)
+    unit: Requests
   EA Write Requests (DRAM):
     plain: Number of GL2 write requests sent through the EA toward VRAM.
     rst: Number of GL2 write requests sent through the EA toward VRAM.
-    unit: (Count + $normUnit)
+    unit: Requests
 GL2 Cache Bandwidth:
   GL2 Cache Read Bandwidth:
     plain: The number of bytes per second read from the L2 cache. It shows L2 cache read traffic and helps identify memory subsystem bottlenecks.
@@ -637,36 +637,36 @@ DRAM Read Interface:
   DRAM Read Requests:
     plain: Number of read requests sent to VRAM. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
     rst: Number of read requests sent to VRAM. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
-    unit: (Count + $normUnit)
+    unit: Count
   DRAM Read Chained Requests:
     plain: Number of sequential read request chains to VRAM. Chained requests combine multiple sequential accesses for better memory efficiency. High chain counts indicate good memory access patterns.
     rst: Number of sequential read request chains to VRAM. Chained requests combine multiple sequential accesses for better memory efficiency. High chain counts indicate good memory access patterns.
-    unit: (Count + $normUnit)
+    unit: Count
   DRAM Read Banks Active:
     plain: Number of VRAM banks with pending read requests. More active banks enable better memory-level parallelism. Low bank utilization may indicate suboptimal access patterns limiting bandwidth.
     rst: Number of VRAM banks with pending read requests. More active banks enable better memory-level parallelism. Low bank utilization may indicate suboptimal access patterns limiting bandwidth.
-    unit: (Count + $normUnit)
+    unit: Count
   DRAM Read Size (32B Increments):
     plain: Total volume of read data transferred from VRAM, in 32-byte increments.
     rst: Total volume of read data transferred from VRAM, in 32-byte increments.
-    unit: (Count + $normUnit)
+    unit: Count
 DRAM Write Interface:
   DRAM Write Requests:
     plain: Number of write requests sent to VRAM. High write request counts indicate write-intensive workloads. Combined with read requests, this shows total memory traffic.
     rst: Number of write requests sent to VRAM. High write request counts indicate write-intensive workloads. Combined with read requests, this shows total memory traffic.
-    unit: (Count + $normUnit)
+    unit: Count
   DRAM Write Chained Requests:
     plain: Number of sequential write request chains to VRAM. Chained writes combine sequential stores for better efficiency. High chain counts indicate good write access patterns.
     rst: Number of sequential write request chains to VRAM. Chained writes combine sequential stores for better efficiency. High chain counts indicate good write access patterns.
-    unit: (Count + $normUnit)
+    unit: Count
   DRAM Write Banks Active:
     plain: Number of VRAM banks with pending write requests. Higher bank utilization enables better write bandwidth. Low values may indicate access pattern issues.
     rst: Number of VRAM banks with pending write requests. Higher bank utilization enables better write bandwidth. Low values may indicate access pattern issues.
-    unit: (Count + $normUnit)
+    unit: Count
   DRAM Write Size (32B Increments):
     plain: Total volume of write data transferred to VRAM, in 32-byte increments. High values indicate write-intensive workloads.
     rst: Total volume of write data transferred to VRAM, in 32-byte increments. High values indicate write-intensive workloads.
-    unit: (Count + $normUnit)
+    unit: Count
 System Arbiter (SARB):
   SARB Busy:
     plain: Percentage of cycles the System Arbiter is actively processing memory requests. High busy percentage indicates significant off-chip memory traffic. This is a key indicator of memory-bound behavior.
@@ -683,24 +683,24 @@ System Arbiter (SARB):
   SARB Total Requests:
     plain: Total memory requests processed by the System Arbiter. This represents all traffic between the GPU caches and VRAM interface, including reads, writes, and atomics.
     rst: Total memory requests processed by the System Arbiter. This represents all traffic between the GPU caches and VRAM interface, including reads, writes, and atomics.
-    unit: (Count + $normUnit)
+    unit: Count
   SARB DRAM Requests:
     plain: Memory requests specifically destined for VRAM. This excludes requests serviced by other system components. High counts indicate memory-intensive workloads.
     rst: Memory requests specifically destined for VRAM. This excludes requests serviced by other system components. High counts indicate memory-intensive workloads.
-    unit: (Count + $normUnit)
+    unit: Count
 Return Interface:
   Read Returns:
     plain: Number of completed read operations returning data from VRAM. Each return delivers requested data to the GPU caches. High counts indicate successful memory read traffic.
     rst: Number of completed read operations returning data from VRAM. Each return delivers requested data to the GPU caches. High counts indicate successful memory read traffic.
-    unit: (Count + $normUnit)
+    unit: Count
   Write Returns:
     plain: Number of completed write acknowledgements from VRAM. Each return confirms successful data write. High counts indicate write-intensive workloads completing successfully.
     rst: Number of completed write acknowledgements from VRAM. Each return confirms successful data write. High counts indicate write-intensive workloads completing successfully.
-    unit: (Count + $normUnit)
+    unit: Count
   Probe Requests:
     plain: Number of cache coherency probe operations. These occur when external agents or system components require cache synchronization. High counts may indicate coherency traffic impacting performance.
     rst: Number of cache coherency probe operations. These occur when external agents or system components require cache synchronization. High counts may indicate coherency traffic impacting performance.
-    unit: (Count + $normUnit)
+    unit: Count
 GPU Utilization:
   GPU Busy:
     plain: Percentage of time the GPU was actively processing work. This is the primary utilization metric showing overall GPU activity. Low GPU busy indicates underutilization, possibly due to insufficient workload or host-side bottlenecks.

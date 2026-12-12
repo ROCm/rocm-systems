@@ -1,7 +1,7 @@
 gl2.atomic_req:
   name: GL2 Atomic Requests
   formula: SUM(GL2C_ATOMIC_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of atomic memory operations processed by the GL2 cache. Atomics provide
     thread-safe memory access but may serialize at contended addresses. High counts may
@@ -9,12 +9,12 @@ gl2.atomic_req:
 gl2.ea_rd_req_dram:
   name: EA Read Requests (DRAM)
   formula: SUM(GL2C_EA_RDREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Requests
   description: Number of GL2 read requests sent through the EA toward VRAM.
 gl2.ea_wr_req_dram:
   name: EA Write Requests (DRAM)
   formula: SUM(GL2C_EA_WRREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Requests
   description: Number of GL2 write requests sent through the EA toward VRAM.
 gl2.fabric_rd_bw:
   name: GL2-Fabric Read Bandwidth
@@ -41,30 +41,15 @@ gl2.hit_rate:
 gl2.hits:
   name: GL2 Cache Hits
   formula: SUM(GL2C_HIT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of GL2 cache requests that were serviced from cache. High hit counts relative
     to total requests indicate effective caching. Low hit counts suggest memory-bound
     workloads or poor data locality.
-gl2.memory_ai:
-  name: Memory Arithmetic Intensity
-  formula: SUM($wave_size * SQ_INSTS_VALU_sum) / (32 * SUM(GCEA_RDRAM_SIZE_REQ_sum + GCEA_WDRAM_SIZE_REQ_sum))
-  unit: FLOPs/Byte
-  description: >-
-    Arithmetic intensity relative to GCEA DRAM bytes destined for VRAM. The counters
-    are 32-byte granules after Infinity Cache.
-gl2.memory_bw:
-  name: Memory Bandwidth
-  formula: 32 * SUM(GCEA_RDRAM_SIZE_REQ_sum + GCEA_WDRAM_SIZE_REQ_sum) / SUM(End_Timestamp - Start_Timestamp)
-  unit: GB/s
-  description: >-
-    The number of bytes per second of GCEA DRAM read and write traffic to VRAM. Counts
-    32-byte granules from GCEA_RDRAM_SIZE_REQ and GCEA_WDRAM_SIZE_REQ. Unlike the
-    gfx120x GL2C EA DRAM_32B path, these counters are post Infinity Cache.
 gl2.misses:
   name: GL2 Cache Misses
   formula: SUM(GL2C_MISS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of GL2 cache requests that missed and required fetching through GCEA
     (Graphics Core Efficiency Arbiter). High miss counts indicate heavy memory traffic.
@@ -72,14 +57,14 @@ gl2.misses:
 gl2.rd_req:
   name: GL2 Read Requests
   formula: SUM(GL2C_READ_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of read requests to the GL2 cache. High read counts indicate memory-intensive
     load operations. Compare with hit rate to assess GL2 cache effectiveness for reads.
 gl2.total_req:
   name: GL2 Total Requests
   formula: SUM(GL2C_REQ_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: Total number of GL2 cache requests.
 gl2.util:
   name: GL2 Cache Utilization
@@ -97,7 +82,7 @@ gl2.wr_bw:
 gl2.wr_req:
   name: GL2 Write Requests
   formula: SUM(GL2C_WRITE_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: Count
   description: >-
     Number of write requests to the GL2 cache. Write traffic includes stores and cache
     writebacks from GL1. High write counts indicate write-intensive workloads.
