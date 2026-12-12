@@ -799,6 +799,10 @@ foreach(_coll all_reduce reduce_scatter all_gather alltoall)
 endforeach()
 foreach(_coll all_reduce reduce_scatter all_gather alltoall)
   foreach(_proto "" _ll _ll128)
+    # all_reduce has no fabric LL128 launcher: AllReduce LL128 lives in dda_all_reduce_fabric_ll.
+    if(_coll STREQUAL "all_reduce" AND _proto STREQUAL "_ll128")
+      continue()
+    endif()
     dl_add_fat_object(dda_${_coll}_fabric${_proto}
       ${_dda_dir}/${_coll}/dda_${_coll}_fabric${_proto}.cu.cpp SUPPRESS_WARNINGS)
   endforeach()
