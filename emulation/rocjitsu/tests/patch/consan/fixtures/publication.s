@@ -17,11 +17,11 @@ CONSAN_KERNEL:
 #endif
   s_wait_kmcnt 0
   s_mov_b32 vcc_lo, 0x12500001
-  s_mov_b32 exec_lo, 1
+  MASK_MOVE MASK_EXEC, 1
   s_cmp_eq_u32 s0, s0
   v_mov_b32 v2, s4
   v_mov_b32 v3, s5
-  v_lshrrev_b32 v7, 3, v0
+  v_lshrrev_b32 v7, WAVE_SHIFT-2, v0
 #if CONSAN_CASE == 3
   // Lane zero in waves 0 and 1 selects the first and second aligned U32.
   VECTOR_ADD v2, v7, v2
@@ -39,9 +39,21 @@ CONSAN_KERNEL:
 #endif
 #if CONSAN_CASE == 6
   ds_load_b32 v4, v7
+#if defined(__gfx1201__)
+  s_wait_loadcnt_dscnt 0
+#else
   s_wait_dscnt 0
 #endif
+#endif
   v_mov_b32 v4, 1
+#if defined(__gfx1201__)
+  s_wait_storecnt 0
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5
+  s_nop 0
+#else
+  s_wait_loadcnt_dscnt 0
+#endif
+#else
   s_wait_loadcnt 0
   s_wait_storecnt 0
 #if CONSAN_CASE == 2 || CONSAN_CASE == 5
@@ -59,18 +71,21 @@ CONSAN_KERNEL:
   s_wait_dscnt 0
 #endif
   s_wait_xcnt 0
+#endif
   global_atomic_add_u32 v5, v[2:3], v4, off th:TH_ATOMIC_RETURN scope:SCOPE_DEV
   s_wait_loadcnt 0
   global_inv scope:SCOPE_DEV
+#if !defined(__gfx1201__)
   s_wait_loadcnt 0
   s_wait_dscnt 0
+#endif
   s_cselect_b32 s8, vcc_lo, 0
   v_mov_b32 v13, s8
   global_store_b32 v7, v13, s[6:7] offset:12
   v_mov_b32 v13, exec_lo
   global_store_b32 v7, v13, s[6:7] offset:20
   global_store_b32 v7, v5, s[6:7]
-  v_cmp_eq_u32 vcc_lo, 1, v5
+  v_cmp_eq_u32 MASK_VCC, 1, v5
   s_cbranch_vccz .Ldone
   v_mov_b32 v9, 0
   ds_load_b32 v10, v9

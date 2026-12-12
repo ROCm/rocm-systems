@@ -611,13 +611,15 @@ require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
 
-On gfx1250 wave32, the device-publication profile admits one returning
-`global_atomic_add_u32` of one at device scope in the entry block, within
-the original release writeback, LDS drain, return-ready wait and acquire
-invalidate sequence. A single 64-thread workgroup runs in one dispatch. Each
-wave must execute the atomic with only lane 0 active (`EXEC_LO == 1`).
-The probe records the runtime mask. A mask such as `3` can pass preparation.
-Replay marks the recorded outcome invalid when the mask differs from `1`.
+The device-publication profile supports gfx1250 wave32 and gfx1201 wave32 and
+wave64. It admits one returning `global_atomic_add_u32` of one at device scope
+in the entry block, within the original release, return-ready wait and
+acquire invalidate sequence. The gfx1250 release uses device writeback and
+an LDS drain. The gfx1201 release uses a store wait and a combined load/LDS
+drain. A single workgroup of two full waves runs in one dispatch. Each wave
+must execute the atomic with only lane 0 active (`EXEC_LO == 1` and, on wave64,
+`EXEC_HI == 0`). Preparation can admit other masks. Replay uses the mask
+recorded by the probe to reject outcomes with other active lanes.
 
 Each wave has one outcome slot independent of LDS sampling. Replay reports
 the lane-zero address, returned old value, wave-local sequence and possible
@@ -631,12 +633,16 @@ For a lane-zero write and peer lane-zero read, replay checks their
 original program order and observed sequences against the two returning
 operations. An aligned four-byte token with unique transitions 0→1 and 1→2
 can order the pair when every possible modifier is accounted for and the
-original addend move is safe from outstanding memory results. Preparation
-requires an original completion wait before the move if an earlier load
-could overwrite the addend. Otherwise, it retains the capture and replay
-leaves the dependent pair unresolved. An
-acquire-only control replaces the three-dword device writeback and one-dword
-LDS drain with four NOPs. Its load, store and XNACK waits remain in place.
+original addend move is safe from outstanding memory results. An earlier load
+that can overwrite the addend needs an original completion wait before the
+move. If preparation cannot prove the addend, it rejects the gfx1201 entry.
+On gfx1250, preparation still allows capture with an unproven addend and
+replay leaves the dependent pair unresolved.
+
+An acquire-only gfx1250 control replaces the three-dword device writeback
+and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain
+in place.
+On gfx1201 the acquire-only control replaces the combined load/LDS drain with a NOP.
 With complete evidence the overlapping pair remains a confirmed conflict
 when no earlier guest wait could have drained the LDS write. An earlier
 standalone or combined DS wait can participate in a workgroup release with
@@ -649,7 +655,8 @@ It reaches the same consumer branch and retains the peer conflict.
 For this profile, preparation can bound B32 global stores whose scalar base
 is an ordinary SGPR pair from a completed B64 load of a naturally aligned kernarg
 pointer slot. The vector byte offset is either
-zero or the initial workitem X shifted right by three under lane-zero EXEC.
+zero or the initial workitem X shifted right by three (wave32) or four (wave64)
+under lane-zero EXEC. Both halves of wave64 EXEC must identify lane zero alone.
 Replay checks the aggregate byte range against both observed token addresses
 using the saved pointer argument. An unknown or overlapping range leaves
 the affected cross-phase pair unresolved. Replay only trusts store bounds
