@@ -6820,6 +6820,69 @@
         {"name": "nodeParams_reserved2", "role": "output", "param": "nodeParams", "path": ["reserved2"], "type": "long long", "param_type": "hipGraphNodeParams *", "encoding": "Int64", "capture": "full", "on_success": true},
         {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
       ]},
+    {"name": "hipGraphAddDependencies_v2_enter", "api": "hipGraphAddDependencies_v2", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "graph", "role": "argument", "param": "graph", "type": "hipGraph_t", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "from", "role": "argument", "param": "from", "type": "const hipGraphNode_t *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "to", "role": "argument", "param": "to", "type": "const hipGraphNode_t *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "edgeData", "role": "argument", "param": "edgeData", "type": "const hipGraphEdgeData *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "numDependencies", "role": "argument", "param": "numDependencies", "type": "size_t", "encoding": "UInt64", "capture": "scalars"}
+      ]},
+    {"name": "hipGraphAddDependencies_v2_exit", "api": "hipGraphAddDependencies_v2", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
+        {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
+      ]},
+    {"name": "hipGraphRemoveDependencies_v2_enter", "api": "hipGraphRemoveDependencies_v2", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "graph", "role": "argument", "param": "graph", "type": "hipGraph_t", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "from", "role": "argument", "param": "from", "type": "const hipGraphNode_t *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "to", "role": "argument", "param": "to", "type": "const hipGraphNode_t *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "edgeData", "role": "argument", "param": "edgeData", "type": "const hipGraphEdgeData *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "numDependencies", "role": "argument", "param": "numDependencies", "type": "size_t", "encoding": "UInt64", "capture": "scalars"}
+      ]},
+    {"name": "hipGraphRemoveDependencies_v2_exit", "api": "hipGraphRemoveDependencies_v2", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
+        {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
+      ]},
+    {"name": "hipGraphGetEdges_v2_enter", "api": "hipGraphGetEdges_v2", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "graph", "role": "argument", "param": "graph", "type": "hipGraph_t", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "from", "role": "argument", "param": "from", "type": "hipGraphNode_t *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "to", "role": "argument", "param": "to", "type": "hipGraphNode_t *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "edgeData", "role": "argument", "param": "edgeData", "type": "hipGraphEdgeData *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "numEdges", "role": "argument", "param": "numEdges", "type": "size_t *", "encoding": "Pointer", "capture": "scalars"}
+      ]},
+    {"name": "hipGraphGetEdges_v2_exit", "api": "hipGraphGetEdges_v2", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
+        {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
+      ]},
+    {"name": "hipGraphNodeGetDependencies_v2_enter", "api": "hipGraphNodeGetDependencies_v2", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "node", "role": "argument", "param": "node", "type": "hipGraphNode_t", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "pDependencies", "role": "argument", "param": "pDependencies", "type": "hipGraphNode_t *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "edgeData", "role": "argument", "param": "edgeData", "type": "hipGraphEdgeData *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "pNumDependencies", "role": "argument", "param": "pNumDependencies", "type": "size_t *", "encoding": "Pointer", "capture": "scalars"}
+      ]},
+    {"name": "hipGraphNodeGetDependencies_v2_exit", "api": "hipGraphNodeGetDependencies_v2", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
+        {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
+      ]},
+    {"name": "hipGraphNodeGetDependentNodes_v2_enter", "api": "hipGraphNodeGetDependentNodes_v2", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "node", "role": "argument", "param": "node", "type": "hipGraphNode_t", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "pDependentNodes", "role": "argument", "param": "pDependentNodes", "type": "hipGraphNode_t *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "edgeData", "role": "argument", "param": "edgeData", "type": "hipGraphEdgeData *", "encoding": "Pointer", "capture": "scalars"},
+        {"name": "pNumDependentNodes", "role": "argument", "param": "pNumDependentNodes", "type": "size_t *", "encoding": "Pointer", "capture": "scalars"}
+      ]},
+    {"name": "hipGraphNodeGetDependentNodes_v2_exit", "api": "hipGraphNodeGetDependentNodes_v2", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
+      "fields": [
+        {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
+        {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
+      ]},
     {"name": "__hipPopCallConfiguration_enter", "api": "__hipPopCallConfiguration", "table": "HipCompilerDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
       "fields": [
         {"name": "gridDim", "role": "argument", "param": "gridDim", "type": "dim3 *", "encoding": "Pointer", "capture": "scalars"},
