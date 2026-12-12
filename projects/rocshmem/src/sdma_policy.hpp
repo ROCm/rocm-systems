@@ -35,6 +35,7 @@
 #if defined(USE_SDMA)
 #include "sdma/anvil.hpp"
 #include "sdma/anvil_device.hpp"
+#include "sdma/anvil_split.hpp"
 #endif
 
 namespace rocshmem {
@@ -68,6 +69,14 @@ class SdmaImpl {
   int local_rank{0};   // this rank's position among them
   // Host-side key of the queues this init connected (sdma_policy.cpp); 0 = none.
   int wiringId{0};
+
+  // Split puts (sdmaSplitPut): once pod peers share queues, a large alltoall put is spread over
+  // the splitQueues distinct queues, named by their pod slot in splitSlots_d. splitParts < 2
+  // means puts are not split.
+  int* splitSlots_d{nullptr};
+  int splitQueues{0};
+  int splitParts{1};
+  size_t splitMinBytes{0};
 
   // Gathers bytes_per_rank bytes from every pod rank into buf, indexed by pod rank. The caller has
   // already written its own entry at buf + pod_rank * bytes_per_rank.
@@ -155,6 +164,62 @@ class SdmaImpl {
   __device__ void sdmaQuietAll() {
     sdmaDrainBits(atomic::exchange<atomic::memory_scope::device,
                                    atomic::memory_order::relaxed>(&sdmaDirty, 0ULL));
+  }
+
+  __device__ bool sdmaSplits(size_t size) const {
+    return splitParts > 1 && splitMinBytes != 0 && size >= splitMinBytes;
+  }
+
+  // The pooled queue piece `part` of a put from team rank `rank` to `peer` goes on.
+  __device__ sdma_anvil::SdmaQueueDeviceHandle* sdmaSplitHandle(int peer, int rank, int nRanks,
+                                                                int part) const {
+    const int j = sdma_anvil::splitQueueIndex(peer, rank, nRanks, splitQueues, part);
+    return deviceHandles_d[splitSlots_d[j]];
+  }
+
+  // Posts a put as splitParts pieces on distinct pooled queues, each in its sender-relative
+  // sub-round, and piece 0's staggered tail last. The pieces set no dirty bits: lanes share the
+  // pooled queues, and a lane clearing another's bit would skip that lane's drain. Callers drain
+  // with sdmaSplitQuiet.
+  __device__ void sdmaSplitPut(void* dst, const void* src, size_t size, int peer, int rank,
+                               int nRanks) {
+    char* d = static_cast<char*>(dst);
+    char* s = const_cast<char*>(static_cast<const char*>(src));
+    const int myRound = sdma_anvil::splitPostRound(peer, rank, nRanks, splitQueues);
+    const int rounds = sdma_anvil::splitPostRounds(nRanks, splitQueues);
+    const sdma_anvil::SplitPiece opening = sdma_anvil::splitPartAt(size, splitParts, 0);
+    const size_t tail =
+        sdma_anvil::splitStaggerBytes(peer, rank, nRanks, splitQueues, opening.bytes);
+    // Same GL2 flush as sdmaCopy, before the engine reads src.
+    atomic::threadfence<atomic::memory_scope::device, atomic::memory_order::release>();
+#pragma unroll 1
+    for (int part = 0; part < splitParts; ++part) {
+      sdma_anvil::SplitPiece piece = sdma_anvil::splitPartAt(size, splitParts, part);
+      if (part == 0) piece.bytes -= tail;
+#pragma unroll 1
+      for (int round = 0; round < rounds; ++round) {
+        if (round == myRound && piece.bytes != 0) {
+          sdma_anvil::put(*sdmaSplitHandle(peer, rank, nRanks, part), d + piece.offset,
+                          s + piece.offset, piece.bytes);
+        }
+        // Convergent, so the compiler keeps every round instead of folding the loop to the one
+        // round that posts, which would let lanes of different rounds post together.
+        __builtin_amdgcn_wave_barrier();
+      }
+    }
+    if (tail != 0) {
+      const size_t off = opening.offset + opening.bytes - tail;
+      sdma_anvil::put(*sdmaSplitHandle(peer, rank, nRanks, 0), d + off, s + off, tail);
+    }
+  }
+
+  // Waits for every pooled queue a split put of `size` bytes to `peer` used.
+  __device__ void sdmaSplitQuiet(size_t size, int peer, int rank, int nRanks) {
+#pragma unroll 1
+    for (int part = 0; part < splitParts; ++part) {
+      if (sdma_anvil::splitPartAt(size, splitParts, part).bytes == 0) continue;
+      sdma_anvil::quiet(*sdmaSplitHandle(peer, rank, nRanks, part));
+    }
   }
 };
 #endif  // USE_SDMA
