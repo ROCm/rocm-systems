@@ -230,6 +230,8 @@ TEST(OlderPackedInteger, Arithmetic) {
           // Distinct high/low triples catch lost selectors and destination-byte mismatches.
           const bool cdna = family.arch == rocjitsu::IsaFamily::Cdna1 ||
                             family.arch == rocjitsu::IsaFamily::Cdna2;
+          // MI210 keeps VDST[31:16] for MIN3/MAX3/MED3 16-bit; CDNA1 is unmeasured.
+          const bool clears_high = family.arch == rocjitsu::IsaFamily::Cdna1;
           const uint32_t prefix = cdna ? 0xd0000000U : 0xd4000000U;
           const uint16_t low[] = {1, 1, 9, 9, 2, 2};
           const uint16_t high[] = {0x8000, 4, 4, 0xffff, 0xffff, 0x8000};
@@ -238,7 +240,7 @@ TEST(OlderPackedInteger, Arithmetic) {
               const bool high_half = opsel != 0;
               const uint32_t value = high_half ? high[operation] : low[operation];
               const uint32_t expected =
-                  high_half ? (value << 16) | 9U : (cdna ? 0U : 0xffff0000U) | value;
+                  high_half ? (value << 16) | 9U : (clears_high ? 0U : 0xffff0000U) | value;
               for (unsigned lane = 0; lane < lanes; ++lane) {
                 cu->write_vgpr(base, lane, 0xffff0009);
                 cu->write_vgpr(base + 1, lane, 0x00040002);

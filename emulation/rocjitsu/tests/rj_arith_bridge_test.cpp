@@ -5341,6 +5341,60 @@ TEST(ArithBridgeTest, DecodedInteger16SelectorsClampAliasesAndInactiveHalves) {
   }
 }
 
+// MI210/MI300A/MI350X: the VOP3-only 16-bit integer forms keep VDST[31:16].
+TEST(ArithBridgeTest, CdnaVop3OnlyInteger16PreservesDestinationHighHalf) {
+  // add_i16, sub_i16, min3/max3/med3 _i16/_u16 on a=3, b=5, c=4.
+  const uint32_t expected_low[] = {8, 0xfffe, 3, 3, 5, 5, 4, 4};
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    ArithmeticPolicy policy{};
+    policy.semantics = ArithmeticSemantics::BitExactStrict;
+    BridgeFixture fixture(arch, 64, policy);
+    ASSERT_NE(fixture.wave, nullptr);
+    const uint64_t exec_mask = 1ULL | (1ULL << 63);
+    fixture.wave->set_exec(exec_mask);
+    for (unsigned operation = 0; operation < 8; ++operation) {
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        fixture.cu->write_vgpr(fixture.base(), lane, 0xa5a55a5aU);
+        fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x12340003U);
+        fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x56780005U);
+        fixture.cu->write_vgpr(fixture.base() + 3, lane, 0x9abc0004U);
+      }
+      const uint16_t src2 = operation < 2 ? 0 : 259;
+      std::array<uint32_t, 2> words;
+      if (arch == rocjitsu::IsaFamily::Cdna2) {
+        const uint16_t opcodes[] = {
+            cdna2::kVAddI16Vop3,  cdna2::kVSubI16Vop3,  cdna2::kVMin3I16Vop3, cdna2::kVMin3U16Vop3,
+            cdna2::kVMax3I16Vop3, cdna2::kVMax3U16Vop3, cdna2::kVMed3I16Vop3, cdna2::kVMed3U16Vop3};
+        words = cdna2::build_vop3(opcodes[operation],
+                                  {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = src2});
+      } else if (arch == rocjitsu::IsaFamily::Cdna3) {
+        const uint16_t opcodes[] = {
+            cdna3::kVAddI16Vop3,  cdna3::kVSubI16Vop3,  cdna3::kVMin3I16Vop3, cdna3::kVMin3U16Vop3,
+            cdna3::kVMax3I16Vop3, cdna3::kVMax3U16Vop3, cdna3::kVMed3I16Vop3, cdna3::kVMed3U16Vop3};
+        words = cdna3::build_vop3(opcodes[operation],
+                                  {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = src2});
+      } else {
+        const uint16_t opcodes[] = {
+            cdna4::kVAddI16Vop3,  cdna4::kVSubI16Vop3,  cdna4::kVMin3I16Vop3, cdna4::kVMin3U16Vop3,
+            cdna4::kVMax3I16Vop3, cdna4::kVMax3U16Vop3, cdna4::kVMed3I16Vop3, cdna4::kVMed3U16Vop3};
+        words = cdna4::build_vop3(opcodes[operation],
+                                  {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = src2});
+      }
+      auto instruction = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        const uint32_t expected =
+            ((exec_mask >> lane) & 1) ? 0xa5a50000U | expected_low[operation] : 0xa5a55a5aU;
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), expected)
+            << arch << " operation=" << operation << " lane=" << lane;
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Integer16RecordsOnlySelectedBytesAndNoPreservationRead) {
   for (uint32_t lanes : {32u, 64u}) {
     for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
@@ -18738,8 +18792,9 @@ TEST(ArithBridgeTest, Cdna4Wave64IntegerOpcodeRouting) {
   check(cdna4::build_vop2(cdna4::kVMinI16Vop2, binary), 0xfffeu);
   check(cdna4::build_vop3(cdna4::kVMovB32Vop3, {.vdst = 2, .src0 = 256}), a);
   const cdna4::Vop3BuilderFields extended{.vdst = 2, .src0 = 256, .src1 = 257};
-  check(cdna4::build_vop3(cdna4::kVAddI16Vop3, extended), 1u);
-  check(cdna4::build_vop3(cdna4::kVSubI16Vop3, extended), 0xfffbu);
+  // MI350X keeps VDST[31:16] for these VOP3-only 16-bit forms.
+  check(cdna4::build_vop3(cdna4::kVAddI16Vop3, extended), 0xdead0001u);
+  check(cdna4::build_vop3(cdna4::kVSubI16Vop3, extended), 0xdeadfffbu);
   check(cdna4::build_vop3(cdna4::kVSubI32Vop3, extended), a - b);
 }
 
