@@ -243,8 +243,6 @@ class GpuAgent : public GpuAgentInt {
 
   uint16_t GetMicrocodeVersion() const;
 
-  uint16_t GetSdmaMicrocodeVersion() const;
-
   // @brief Assembles SP3 shader source into ISA or AQL code object.
   //
   // @param [in] src_sp3 SP3 shader source text representation.

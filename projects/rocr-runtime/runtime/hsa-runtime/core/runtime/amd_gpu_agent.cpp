@@ -3779,10 +3779,6 @@ uint16_t GpuAgent::GetMicrocodeVersion() const {
   return (properties_.uCodeEngineVersions.uCodeCompute);
 }
 
-uint16_t GpuAgent::GetSdmaMicrocodeVersion() const {
-  return (properties_.uCodeEngineVersions.uCodeSDMA);
-}
-
 void GpuAgent::SyncClocks() {
   [[maybe_unused]] hsa_status_t sync_err = driver().GetClockCounters(node_id(), &t1_);
   assert(sync_err == HSA_STATUS_SUCCESS && "hsaGetClockCounters error");
