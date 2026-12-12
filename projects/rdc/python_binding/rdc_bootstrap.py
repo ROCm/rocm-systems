@@ -101,6 +101,13 @@ class rdc_field_t(c_int):
     RDC_FI_GPU_COUNT = 1
     RDC_FI_DEV_NAME = 2
     RDC_FI_OAM_ID = 3
+    RDC_FI_DEV_ID = 4
+    RDC_FI_REV_ID = 5
+    RDC_FI_TARGET_GRAPHICS_VERSION = 6
+    RDC_FI_NUM_OF_COMPUTE_UNITS = 7
+    RDC_FI_UUID = 8
+    RDC_FI_GPU_PARTITION_COUNT = 9
+    RDC_FI_KFD_ID = 10
     RDC_FI_GPU_CLOCK = 100
     RDC_FI_MEM_CLOCK = 101
     RDC_FI_GPU_CLOCK_MIN = 102
@@ -206,6 +213,7 @@ class rdc_field_t(c_int):
     RDC_FI_ECC_IH_DE = 657
     RDC_FI_ECC_MPIO_DE = 658
     RDC_FI_ECC_DEFERRED_TOTAL = 659
+    RDC_FI_AFID = 680
     RDC_FI_XGMI_0_READ_KB = 700
     RDC_FI_XGMI_1_READ_KB = 701
     RDC_FI_XGMI_2_READ_KB = 702
@@ -332,29 +340,36 @@ class rdc_field_t(c_int):
     RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC = 3024
     RDC_HEALTH_GFX_CLK_LMT_TOTAL_PCT = 3025
 
-    RDC_FI_CPU_COUNT = 10000
+    RDC_FI_CPU_SKT_COUNT = 10000
     RDC_FI_CPU_MODEL = 10001
-    RDC_FI_CPU_CORE_ENERGY = 10002
-    RDC_FI_CPU_SOCKET_ENERGY = 10003
-    RDC_FI_CPU_THREADS_PER_CORE = 10004
-    RDC_FI_CPU_HSMP_DRIVER_VERSION = 10005
-    RDC_FI_CPU_SMU_FW_VERSION = 10006
-    RDC_FI_CPU_HSMP_PROTO_VERSION = 10007
-    RDC_FI_CPU_FCLK_FREQUENCY = 10008
-    RDC_FI_CPU_MCLK_FREQUENCY = 10009
-    RDC_FI_CPU_CCLK_LIMIT = 10010
-    RDC_FI_CPU_SOCKET_ACTIVE_FREQ_LIMIT = 10011
-    RDC_FI_CPU_SOCKET_FREQ_LIMIT_SRC = 10012
-    RDC_FI_CPU_SOCKET_FREQ_RANGE_MAX = 10013
-    RDC_FI_CPU_SOCKET_FREQ_RANGE_MIN = 10014
-    RDC_FI_CPU_CORE_FREQ_LIMIT = 10015
-    RDC_FI_CPU_CORE_BOOST_LIMIT = 10016
-    RDC_FI_CPU_SOCKET_C0_RESIDENCY = 10017
-    RDC_FI_CPU_SOCKET_LCLK_DPM_LEVEL = 10018
-    RDC_FI_CPU_FAMILY = 10019
-    RDC_FI_CPU_MODEL_ID = 10020
-    RDC_FI_CPU_CORES_PER_SOCKET = 10021
-    RDC_FI_CPU_SOCKET_COUNT = 10022
+    RDC_FI_CPU_MODEL_ID = 10002
+    RDC_FI_CPU_FAMILY = 10003
+    RDC_FI_CPU_CORES_PER_SKT = 10004
+    RDC_FI_CPU_SKT_ENERGY = 10005
+    RDC_FI_CPU_HSMP_DRIVER_VERSION = 10006
+    RDC_FI_CPU_SMU_FW_VERSION = 10007
+    RDC_FI_CPU_HSMP_PROTO_VERSION = 10008
+    RDC_FI_CPU_FCLK_FREQUENCY = 10009
+    RDC_FI_CPU_MCLK_FREQUENCY = 10010
+    RDC_FI_CPU_CCLK_LIMIT = 10011
+    RDC_FI_CPU_SKT_ACTIVE_FREQ_LIMIT = 10012
+    RDC_FI_CPU_SKT_FREQ_LIMIT_SRC = 10013
+    RDC_FI_CPU_SKT_FREQ_RANGE_MAX = 10014
+    RDC_FI_CPU_SKT_FREQ_RANGE_MIN = 10015
+    RDC_FI_CPU_SKT_C0_RESIDENCY = 10016
+    RDC_FI_CPU_SKT_LCLK_DPM_LEVEL = 10017
+
+    # Names that earlier releases of this module used for these fields.
+    RDC_FI_CPU_COUNT = RDC_FI_CPU_SKT_COUNT
+    RDC_FI_CPU_SOCKET_COUNT = RDC_FI_CPU_SKT_COUNT
+    RDC_FI_CPU_CORES_PER_SOCKET = RDC_FI_CPU_CORES_PER_SKT
+    RDC_FI_CPU_SOCKET_ENERGY = RDC_FI_CPU_SKT_ENERGY
+    RDC_FI_CPU_SOCKET_ACTIVE_FREQ_LIMIT = RDC_FI_CPU_SKT_ACTIVE_FREQ_LIMIT
+    RDC_FI_CPU_SOCKET_FREQ_LIMIT_SRC = RDC_FI_CPU_SKT_FREQ_LIMIT_SRC
+    RDC_FI_CPU_SOCKET_FREQ_RANGE_MAX = RDC_FI_CPU_SKT_FREQ_RANGE_MAX
+    RDC_FI_CPU_SOCKET_FREQ_RANGE_MIN = RDC_FI_CPU_SKT_FREQ_RANGE_MIN
+    RDC_FI_CPU_SOCKET_C0_RESIDENCY = RDC_FI_CPU_SKT_C0_RESIDENCY
+    RDC_FI_CPU_SOCKET_LCLK_DPM_LEVEL = RDC_FI_CPU_SKT_LCLK_DPM_LEVEL
 
     _rdc_metric_type_lookup = {
         RDC_FI_INVALID: rdc_metric_type_t.INVALID,
@@ -403,7 +418,12 @@ rdc_field_grp_t = c_uint32
 
 
 class rdc_device_attributes_t(Structure):
-    _fields_ = [("device_name", c_char * 256)]
+    _fields_ = [
+        ("device_name", c_char * 256),
+        ("device_id", c_uint64),
+        ("num_of_compute_units", c_uint32),
+        ("target_graphics_version", c_uint64),
+    ]
 
 
 class rdc_group_info_t(Structure):
@@ -430,6 +450,9 @@ class rdc_gpu_usage_info_t(Structure):
         ("pcie_tx", rdc_stats_summary_t),
         ("pcie_rx", rdc_stats_summary_t),
         ("pcie_total", rdc_stats_summary_t),
+        ("pcie_lc_perf_other_end_recovery_count", c_uint32),
+        ("pcie_nak_sent_count_acc", c_uint32),
+        ("pcie_nak_rcvd_count_acc", c_uint32),
         ("power_usage", rdc_stats_summary_t),
         ("gpu_clock", rdc_stats_summary_t),
         ("memory_clock", rdc_stats_summary_t),

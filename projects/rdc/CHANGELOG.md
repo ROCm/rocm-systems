@@ -188,6 +188,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdc_device_get_attributes()` reports the device ID, the number of compute units and the target graphics version**. These fields were always 0.
   - `RDC_FI_DEV_ID` is N/A when AMD SMI cannot read the device ID, instead of AMD SMI's "not available" value.
 
+- **The Python binding's structures and field IDs match `rdc.h`**.
+  - `rdc_job_get_stats()` and `rdc_device_get_attributes()` no longer write past the binding's structures, and Python gets correct job statistics. CPU field IDs no longer name other fields; earlier names remain as aliases, except the four that have no RDC field, such as `RDC_FI_CPU_CORE_ENERGY`, which are removed.
+
 - `rdc_instance_profile_get()` sets the profile's `resource_type` to the resource asked for. It left whatever the caller's structure held.
 
 - RDC's log reports a field that fails to read with its AMD SMI status, and with the RDC status converted once, as `rdc.h` now documents for `rdc_field_value.status`. Some lines printed an RDC status as an AMD SMI one, or a status converted twice.
