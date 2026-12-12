@@ -72,6 +72,8 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed `rocpd` summary never producing the marker summary (marker_summary), including with --region-categories MARKER.
 - Fixed a child process `fork`ed from a profiled application sometimes never returning from `fork()` and outliving the application with `/dev/kfd` open, most often when it was `fork`ed while `rocprofv3` was writing output after a termination signal. GPU use in a `fork`ed child that does not `exec` remains unsupported.
 
+- Fixed `rocprofv3 --replay-mode kernel` replaying kernels that the kernel filters do not select. `--kernel-exclude-regex`, `--kernel-include-regex`, and `--kernel-iteration-range` only stopped counters being collected; an excluded kernel, or a launch outside the iteration range, was still snapshotted and re-run once per counter group. Such dispatches now run once with no replay. This makes kernel replay usable under `mpirun`, where collective communication kernels must be excluded from replay. See `using-kernel-replay-rocprofv3` for the MPI usage.
+
 ### Known issues
 
 ### Removed

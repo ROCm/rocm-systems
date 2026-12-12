@@ -291,8 +291,10 @@ Limitations
 * **Only single-packet, single-dispatch submissions** are replayed. Multi-packet batches warn once
   and run once.
 * **Writer lock serializes the agent** for the whole replay window. Different GPUs use different
-  locks, so they replay concurrently (``test-kernel-replay-multi-agent`` replays on two at once),
-  but there is no MPI coordination.
+  locks, so they replay concurrently (``test-kernel-replay-multi-agent`` replays on two at once).
+  Replay is per process and does not coordinate MPI ranks, so a tool must not replay a kernel with
+  effects outside its process, such as a collective communication kernel. ``rocprofv3`` honors its
+  kernel filters for this: see :ref:`kernel-replay-with-mpi`.
 * **Tool callbacks must not allocate or free device memory during a replay.** The PASS callbacks,
   and the callbacks of services such as dispatch counting for the replayed passes, run while the
   SDK holds the allocation inventory's read lock, so such a call waits on that lock, and the replay
