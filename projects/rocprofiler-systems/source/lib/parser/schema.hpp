@@ -33,6 +33,17 @@ enum class param_level : std::uint8_t
 
 using value_map_t = std::map<std::string, std::string, std::less<>>;
 
+/// A deprecated parameter, or deprecated spellings of one.
+struct deprecation
+{
+    /// What to use instead, shown in the warning and in help, such as
+    /// "--sampling-freq".
+    std::string replacement;
+    /// Deprecated spellings among arg and arg_aliases. Empty: the parameter itself, so
+    /// every spelling it has is deprecated.
+    std::vector<std::string> spellings;
+};
+
 struct schema_param
 {
     /// Unique key, used by get() and as the key in a configuration file.
@@ -63,9 +74,21 @@ struct schema_param
     std::optional<std::string> arg;
     /// Other command-line spellings of arg, such as "-f".
     std::vector<std::string> arg_aliases;
+    /// Set when the parameter, or some of its spellings, is deprecated. A deprecated
+    /// spelling still works and records a warning when the command line uses it.
+    std::optional<deprecation> deprecated;
     /// How many tokens follow the option. Unset means one, or none for a boolean.
     std::optional<std::size_t> arg_min_count;
     std::optional<std::size_t> arg_max_count;
+    /// The value stored when the option is given without one, such as "--cpu" alone.
+    /// Needs arg and an arg_min_count of 0. To also accept "--cpu 50", set
+    /// arg_max_count to 1. An empty string is the empty list of an enumeration_list. It
+    /// ranks below a value given explicitly (config_source::implicit_command_line).
+    std::optional<std::string> implicit_value;
+    /// Joins the tokens of an option that takes several, such as ":" for "-c a b". Unset
+    /// means k_list_separator. Needs an arg_max_count above 1, and is not for an
+    /// enumeration_list, whose tokens are always one list.
+    std::optional<std::string> separator;
     /// Name of the backend that lists the allowed values at run time, for an
     /// enumeration or enumeration_list. Parsing leaves a name that is not in choices
     /// to that backend, so --amd-smi-metrics temp can name a metric only amd-smi lists.
@@ -81,6 +104,10 @@ struct schema_param
 
 /// Separator between elements of an enumeration_list value.
 inline constexpr std::string_view k_list_separator = ",";
+
+/// True when @p spelling, one of the spellings of @p param, is deprecated.
+[[nodiscard]] bool
+is_deprecated_spelling(const schema_param& param, std::string_view spelling);
 
 /// Split a list on @p separator, trimming each element.
 /// One separator at either end is ignored when the value names something, so "a," and

@@ -887,7 +887,7 @@ TEST(parser_configuration, help_lists_arg_aliases)
     ASSERT_TRUE(parser.initialize(std::move(catalog))) << parser.failure();
 
     const auto help = parser.render_help();
-    EXPECT_NE(help.find("  --output-format, -f <value>\n"), std::string::npos) << help;
+    EXPECT_NE(help.find("  -f, --output-format <value>\n"), std::string::npos) << help;
     EXPECT_NE(help.find("choices: pftrace proto\n"), std::string::npos) << help;
 }
 
@@ -914,7 +914,7 @@ TEST(parser_configuration, summary_lists_each_row_on_one_line_under_its_category
 {
     EXPECT_EQ(format_summary(summary_schema()),
               "output\n"
-              "  --output-format, -f  Output format\n"
+              "  -f, --output-format  Output format\n"
               "\n"
               "tracing\n"
               "  --trace              Enable tracing\n"
@@ -929,7 +929,7 @@ TEST(parser_configuration, summary_shows_advanced_rows_at_the_advanced_level)
 {
     EXPECT_EQ(format_summary(summary_schema(), param_level::advanced),
               "output\n"
-              "  --output-format, -f  Output format\n"
+              "  -f, --output-format  Output format\n"
               "\n"
               "tracing\n"
               "  --trace              Enable tracing\n"
@@ -949,7 +949,7 @@ TEST(parser_configuration, help_topic_names_one_option_by_any_of_its_spellings)
     configuration_parser parser;
     ASSERT_TRUE(parser.initialize(summary_schema())) << parser.failure();
     const auto* expected = "output\n"
-                           "  --output-format, -f <value>\n"
+                           "  -f, --output-format <value>\n"
                            "      Output format\n"
                            "      choices: pftrace proto\n"
                            "\n";
@@ -1008,4 +1008,305 @@ TEST(parser_configuration, reads_argc_and_reports_an_uninitialized_parser)
                                const_cast<char*>("2"), nullptr };
     const auto           values = parser.parse(3, argv.data());
     EXPECT_EQ(values.at("verbose"), "2");
+}
+
+namespace
+{
+constexpr std::string_view k_freq_deprecation =
+    "'--freq' is deprecated. Use '--sampling-freq' instead.";
+
+/// "-f, --sampling-freq" with "--freq" as a deprecated spelling, and a deprecated row.
+schema
+deprecation_schema()
+{
+    schema value{};
+    auto   freq      = named("sampling_freq", param_type::number);
+    freq.category    = "sampling";
+    freq.description = "Sampling frequency";
+    freq.env         = "ROCPROFSYS_SAMPLING_FREQ";
+    freq.arg         = "--sampling-freq";
+    freq.arg_aliases = { "--freq", "-f" };
+    freq.deprecated =
+        deprecation{ .replacement = "--sampling-freq", .spellings = { "--freq" } };
+    auto old_row        = named("old_row", param_type::boolean);
+    old_row.category    = "sampling";
+    old_row.description = "An old switch";
+    old_row.arg         = "--old";
+    old_row.arg_aliases = { "-o" };
+    old_row.deprecated  = deprecation{ .replacement = "--new", .spellings = {} };
+    auto preset         = named("preset", param_type::string);
+    preset.arg          = "--preset";
+    add_param(value, std::move(freq));
+    add_param(value, std::move(old_row));
+    add_param(value, std::move(preset));
+    return value;
+}
+
+configuration_parser
+make_deprecation_parser()
+{
+    configuration_parser parser;
+    parser.set_environment([](std::string_view) { return std::optional<std::string>{}; });
+    EXPECT_TRUE(parser.initialize(deprecation_schema())) << parser.failure();
+    return parser;
+}
+
+/// "--cpu" (an integer with the implicit value 100, from a preset or the environment
+/// too) that assigns "use_sampling" true, and the switch "--use-sampling".
+schema
+implicit_schema()
+{
+    schema value{};
+    auto   cpu         = named("cpu", param_type::integer);
+    cpu.category       = "sampling";
+    cpu.env            = "ROCPROFSYS_CPU";
+    cpu.arg            = "--cpu";
+    cpu.arg_min_count  = 0;
+    cpu.arg_max_count  = 1;
+    cpu.implicit_value = "100";
+    cpu.assigns        = { { "use_sampling", "true" } };
+    auto sampling      = named("use_sampling", param_type::boolean);
+    sampling.category  = "sampling";
+    sampling.env       = "ROCPROFSYS_USE_SAMPLING";
+    sampling.arg       = "--use-sampling";
+    auto preset        = named("preset", param_type::string);
+    preset.arg         = "--preset";
+    add_param(value, std::move(cpu));
+    add_param(value, std::move(sampling));
+    add_param(value, std::move(preset));
+    return value;
+}
+
+configuration_parser
+make_implicit_parser()
+{
+    configuration_parser parser;
+    parser.set_environment([](std::string_view) { return std::optional<std::string>{}; });
+    EXPECT_TRUE(parser.initialize(implicit_schema())) << parser.failure();
+    return parser;
+}
+}  // namespace
+
+TEST(parser_configuration, a_deprecated_spelling_gives_a_warning_for_that_parse_only)
+{
+    auto       parser = make_deprecation_parser();
+    const auto values = parser.parse({ "--freq", "50", "--", "./app" });
+    EXPECT_TRUE(parser.errors().empty());
+    EXPECT_EQ(parser.warnings(),
+              std::vector<std::string>{ std::string{ k_freq_deprecation } });
+    EXPECT_EQ(values.at("sampling_freq"), "50");
+
+    static_cast<void>(parser.parse({ "--sampling-freq", "50" }));
+    EXPECT_TRUE(parser.warnings().empty());
+    static_cast<void>(parser.parse({ "-f=50" }));
+    EXPECT_TRUE(parser.warnings().empty());
+}
+
+TEST(parser_configuration, a_value_from_the_environment_or_a_preset_gives_no_warning)
+{
+    auto parser = make_deprecation_parser();
+    parser.set_environment(environment_with("ROCPROFSYS_SAMPLING_FREQ", "50"));
+    parser.set_preset_lookup(
+        preset_with("fast", { { "ROCPROFSYS_SAMPLING_FREQ", "100" } }));
+    const auto values = parser.parse({ "--preset", "fast" });
+    EXPECT_TRUE(parser.errors().empty());
+    EXPECT_TRUE(parser.warnings().empty());
+    EXPECT_EQ(values.at("sampling_freq"), "100");
+}
+
+TEST(parser_configuration, a_new_initialize_drops_the_warnings_of_the_last_parse)
+{
+    auto parser = make_deprecation_parser();
+    static_cast<void>(parser.parse({ "--freq", "50" }));
+    ASSERT_EQ(parser.warnings().size(), 1U);
+    ASSERT_TRUE(parser.initialize(deprecation_schema())) << parser.failure();
+    EXPECT_TRUE(parser.warnings().empty());
+}
+
+TEST(parser_configuration, help_moves_a_deprecated_spelling_to_a_deprecated_line)
+{
+    const auto parser = make_deprecation_parser();
+    EXPECT_EQ(parser.render_help(param_level::basic, "--sampling-freq"),
+              "sampling\n"
+              "  -f, --sampling-freq <value>\n"
+              "      Sampling frequency\n"
+              "      deprecated: --freq, use --sampling-freq\n"
+              "      env: ROCPROFSYS_SAMPLING_FREQ\n"
+              "\n");
+    EXPECT_EQ(parser.render_help(param_level::basic, "--freq"),
+              parser.render_help(param_level::basic, "--sampling-freq"));
+}
+
+TEST(parser_configuration, help_keeps_every_spelling_of_a_deprecated_row)
+{
+    const auto parser = make_deprecation_parser();
+    EXPECT_EQ(parser.render_help(param_level::basic, "-o"),
+              "sampling\n"
+              "  -o, --old\n"
+              "      An old switch\n"
+              "      deprecated: use --new\n"
+              "\n");
+}
+
+TEST(parser_configuration, the_summary_leaves_out_a_deprecated_row_and_spelling)
+{
+    EXPECT_EQ(format_summary(deprecation_schema()),
+              "sampling\n"
+              "  -f, --sampling-freq  Sampling frequency\n"
+              "\n"
+              "  --preset\n"
+              "\n");
+}
+
+TEST(parser_configuration, the_summary_leaves_out_a_category_of_only_deprecated_rows)
+{
+    schema value{};
+    auto   old_row     = named("old_row", param_type::boolean);
+    old_row.category   = "legacy";
+    old_row.arg        = "--old";
+    old_row.deprecated = deprecation{ .replacement = "--new", .spellings = {} };
+    add_param(value, std::move(old_row));
+    add_param(value, flag_row("trace", "tracing", "Enable tracing"));
+    EXPECT_EQ(format_summary(value), "tracing\n"
+                                     "  --trace  Enable tracing\n"
+                                     "\n");
+    EXPECT_NE(format_help(value).find("legacy\n  --old\n"), std::string::npos);
+}
+
+TEST(parser_configuration, help_puts_short_spellings_first_in_any_order_given)
+{
+    schema value{};
+    auto   format      = named("output_format", param_type::enumeration);
+    format.category    = "output";
+    format.arg         = "--output-format";
+    format.arg_aliases = { "--format", "-f", "-F" };
+    format.choices     = { "pftrace" };
+    add_param(value, std::move(format));
+    EXPECT_NE(format_help(value).find("  -f, -F, --output-format, --format <value>\n"),
+              std::string::npos);
+    EXPECT_EQ(format_summary(value), "output\n"
+                                     "  -f, -F, --output-format, --format\n"
+                                     "\n");
+}
+
+TEST(parser_configuration, an_implicit_value_ranks_above_a_preset_and_the_environment)
+{
+    auto parser = make_implicit_parser();
+    parser.set_environment(environment_with("ROCPROFSYS_CPU", "10"));
+    parser.set_preset_lookup(preset_with("slow", { { "ROCPROFSYS_CPU", "20" } }));
+
+    EXPECT_EQ(parser.parse({}).at("cpu"), "10");
+    EXPECT_EQ(parser.parse({ "--preset", "slow" }).at("cpu"), "20");
+    EXPECT_EQ(parser.parse({ "--preset", "slow", "--cpu" }).at("cpu"), "100");
+    EXPECT_TRUE(parser.errors().empty());
+}
+
+TEST(parser_configuration, an_explicit_value_beats_the_implicit_one_of_the_same_option)
+{
+    auto parser = make_implicit_parser();
+    EXPECT_EQ(parser.parse({ "--cpu", "50", "--cpu" }).at("cpu"), "50");
+    EXPECT_EQ(parser.parse({ "--cpu", "--cpu=50" }).at("cpu"), "50");
+    EXPECT_TRUE(parser.errors().empty());
+}
+
+TEST(parser_configuration, an_implicit_value_is_exported_like_a_command_line_value)
+{
+    auto parser = make_implicit_parser();
+    static_cast<void>(parser.parse({ "--cpu" }));
+    EXPECT_EQ(parser.export_as_environment(),
+              (value_map_t{ { "ROCPROFSYS_CPU", "100" },
+                            { "ROCPROFSYS_USE_SAMPLING", "true" } }));
+}
+
+TEST(parser_configuration, an_explicit_option_beats_what_an_implicit_value_assigns)
+{
+    auto       parser = make_implicit_parser();
+    const auto values = parser.parse({ "--cpu", "--use-sampling=false" });
+    EXPECT_TRUE(parser.errors().empty());
+    EXPECT_EQ(values.at("cpu"), "100");
+    EXPECT_EQ(values.at("use_sampling"), "false");
+}
+
+TEST(parser_configuration, two_explicit_values_that_disagree_still_conflict)
+{
+    auto       parser = make_implicit_parser();
+    const auto values = parser.parse({ "--cpu", "50", "--use-sampling=false" });
+    EXPECT_EQ(parser.errors(),
+              std::vector<std::string>{
+                  "parameter 'cpu' assigns 'true' to 'use_sampling', which the command "
+                  "line sets to 'false'" });
+    EXPECT_EQ(values.at("use_sampling"), "false");
+}
+
+TEST(parser_configuration, an_implicit_value_a_backend_refuses_is_reported_and_dropped)
+{
+    auto catalog          = letter_schema();
+    auto letter           = named("letter_or_bare", param_type::enumeration);
+    letter.category       = "demo";
+    letter.arg            = "--bare-letter";
+    letter.arg_min_count  = 0;
+    letter.arg_max_count  = 1;
+    letter.backend        = "letters";
+    letter.implicit_value = "nope";
+    add_param(catalog, std::move(letter));
+    configuration_parser parser;
+    parser.set_environment([](std::string_view) { return std::optional<std::string>{}; });
+    ASSERT_TRUE(parser.initialize(std::move(catalog))) << parser.failure();
+    ASSERT_TRUE(parser.add_backend(std::make_unique<letter_backend>()));
+
+    const auto values = parser.parse({ "--bare-letter" });
+    EXPECT_FALSE(values.contains("letter_or_bare"));
+    EXPECT_EQ(parser.errors(),
+              std::vector<std::string>{ "invalid value 'nope' for parameter "
+                                        "'letter_or_bare' from command line (implicit "
+                                        "value)" });
+    EXPECT_EQ(parser.parse({ "--bare-letter", "beta" }).at("letter_or_bare"), "beta");
+}
+
+TEST(parser_configuration,
+     two_options_that_assign_different_values_to_one_target_conflict)
+{
+    auto catalog   = effect_schema();
+    auto quiet     = named("quiet", param_type::boolean);
+    quiet.category = "logging";
+    quiet.arg      = "--quiet";
+    quiet.assigns  = { { "log_level", "quiet" } };
+    add_param(catalog, std::move(quiet));
+    configuration_parser parser;
+    parser.set_environment([](std::string_view) { return std::optional<std::string>{}; });
+    ASSERT_TRUE(parser.initialize(std::move(catalog))) << parser.failure();
+
+    static_cast<void>(parser.parse({ "--debug", "--quiet" }));
+    EXPECT_EQ(parser.errors(),
+              std::vector<std::string>{
+                  "parameter 'quiet' assigns 'quiet' to 'log_level', which the command "
+                  "line sets to 'debug'" });
+    static_cast<void>(parser.parse({ "--quiet" }));
+    EXPECT_TRUE(parser.errors().empty());
+}
+
+TEST(parser_configuration, a_preset_sets_a_row_that_has_no_command_line_spelling)
+{
+    schema value{};
+    auto   hidden   = named("hidden_switch", param_type::boolean);
+    hidden.category = "internal";
+    hidden.env      = "ROCPROFSYS_HIDDEN_SWITCH";
+    add_param(value, std::move(hidden));
+    add_param(value, flag_row("trace", "tracing", "Enable tracing"));
+    auto preset = named("preset", param_type::string);
+    preset.arg  = "--preset";
+    add_param(value, std::move(preset));
+    configuration_parser parser;
+    parser.set_environment([](std::string_view) { return std::optional<std::string>{}; });
+    ASSERT_TRUE(parser.initialize(std::move(value))) << parser.failure();
+    parser.set_preset_lookup(
+        preset_with("on", { { "ROCPROFSYS_HIDDEN_SWITCH", "true" } }));
+
+    const auto values = parser.parse({ "--preset", "on" });
+    EXPECT_TRUE(parser.errors().empty());
+    EXPECT_EQ(values.at("hidden_switch"), "true");
+    EXPECT_EQ(parser.export_as_environment().at("ROCPROFSYS_HIDDEN_SWITCH"), "true");
+
+    static_cast<void>(parser.parse({ "--hidden-switch" }));
+    EXPECT_TRUE(contains_text(parser.errors(), "unknown option '--hidden-switch'"));
 }

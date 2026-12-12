@@ -199,6 +199,116 @@ check_bounds(const schema_param& param, std::vector<violation>& errors)
     }
 }
 
+/// arg and each of arg_aliases.
+std::vector<std::string_view>
+spellings_of(const schema_param& param)
+{
+    std::vector<std::string_view> spellings;
+    if(param.arg)
+    {
+        spellings.emplace_back(*param.arg);
+    }
+    spellings.insert(spellings.end(), param.arg_aliases.begin(), param.arg_aliases.end());
+    return spellings;
+}
+
+void
+check_deprecation(const schema_param& param, std::vector<violation>& errors)
+{
+    if(!param.deprecated)
+    {
+        return;
+    }
+    if(param.deprecated->replacement.empty())
+    {
+        report_catalog(
+            errors,
+            fmt::format("parameter '{}' is deprecated with no replacement", param.id),
+            { param.id });
+    }
+    const auto& deprecated = param.deprecated->spellings;
+    const auto  own        = spellings_of(param);
+    for(const auto& spelling : deprecated)
+    {
+        if(std::ranges::find(own, spelling) == own.end())
+        {
+            report_catalog(errors,
+                           fmt::format("parameter '{}' deprecates spelling '{}', which "
+                                       "it does not have",
+                                       param.id, spelling),
+                           { param.id });
+        }
+    }
+    const bool all_deprecated =
+        !deprecated.empty() && !own.empty() &&
+        std::ranges::all_of(own, [&deprecated](std::string_view spelling) {
+            return std::ranges::find(deprecated, spelling) != deprecated.end();
+        });
+    if(all_deprecated)
+    {
+        report_catalog(errors,
+                       fmt::format("parameter '{}' deprecates every spelling it has; "
+                                   "deprecate the parameter instead",
+                                   param.id),
+                       { param.id });
+    }
+}
+
+void
+check_implicit_value(const schema_param& param, std::vector<violation>& errors)
+{
+    if(!param.implicit_value)
+    {
+        return;
+    }
+    if(!param.arg || !param.arg_min_count || *param.arg_min_count != 0)
+    {
+        report_catalog(errors,
+                       fmt::format("parameter '{}' has an implicit value, which needs "
+                                   "arg and an arg_min_count of 0",
+                                   param.id),
+                       { param.id });
+    }
+    if(!is_valid_value(param, *param.implicit_value))
+    {
+        report_catalog(errors,
+                       fmt::format("parameter '{}' has an invalid implicit value '{}'",
+                                   param.id, *param.implicit_value),
+                       { param.id });
+    }
+}
+
+void
+check_separator(const schema_param& param, std::vector<violation>& errors)
+{
+    if(!param.separator)
+    {
+        return;
+    }
+    if(param.separator->empty())
+    {
+        report_catalog(errors,
+                       fmt::format("parameter '{}' has an empty separator", param.id),
+                       { param.id });
+    }
+    if(param.type == param_type::enumeration_list)
+    {
+        report_catalog(errors,
+                       fmt::format("parameter '{}' is a list, which always joins its "
+                                   "tokens with the list separator",
+                                   param.id),
+                       { param.id });
+    }
+    else if(param.arg_max_count.value_or(0) <= 1)
+    {
+        report_catalog(errors,
+                       fmt::format("parameter '{}' has a separator but takes at most "
+                                   "one token",
+                                   param.id),
+                       { param.id });
+    }
+}
+
 void
 check_param_shape(const schema& config_schema, const schema_param& param,
                   std::vector<violation>& errors)
@@ -212,6 +322,9 @@ check_param_shape(const schema& config_schema, const schema_param& param,
     }
     check_bounds(param, errors);
     check_argument_counts(param, errors);
+    check_deprecation(param, errors);
+    check_implicit_value(param, errors);
+    check_separator(param, errors);
     check_references(config_schema, param, errors);
 }
 }  // namespace

@@ -24,10 +24,11 @@ namespace rocprofsys::parser
  * and the command line.
  *
  * Precedence, from lowest to highest, is default_value, file, environment, preset,
- * then command_line. After that, assigns runs for a parameter that is on, as
- * is_enabled() decides, and whose winning source is not the default, so --debug=false
- * assigns nothing. A target with a higher source is left alone. The config file
- * path and the preset name are the "config_file" and "preset" values given on the
+ * implicit_command_line (an option given without a value, which stores its
+ * implicit_value), then command_line. After that, assigns runs for a parameter that is
+ * on, as is_enabled() decides, and whose winning source is not the default, so
+ * --debug=false assigns nothing. A target with a higher source is left alone. The config
+ * file path and the preset name are the "config_file" and "preset" values given on the
  * command line; a config file or a preset holds settings and cannot choose either. An
  * empty preset name is unset. An empty lookup for a named preset means that name is
  * unknown. initialize() builds an empty backend registry. A missing registration
@@ -84,6 +85,14 @@ public:
     {
         return m_errors;
     }
+    /// What the last parse accepted but the user should change: one line,
+    /// "'<spelling>' is deprecated. Use '<replacement>' instead.", for each deprecated
+    /// spelling the command line used. A value from a preset, the environment, or a
+    /// config file adds none.
+    [[nodiscard]] const std::vector<std::string>& warnings() const noexcept
+    {
+        return m_warnings;
+    }
 
     /// Environment name to canonical text. Defaults are omitted. The environment parser
     /// reads each value back the same, except a blank one, which it reads as unset.
@@ -113,6 +122,7 @@ private:
     std::vector<std::string>          m_command;
     std::vector<std::string>          m_unparsed;
     std::vector<std::string>          m_errors;
+    std::vector<std::string>          m_warnings;
 };
 
 template <typename ValueT>

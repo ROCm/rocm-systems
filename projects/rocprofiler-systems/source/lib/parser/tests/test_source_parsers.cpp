@@ -758,3 +758,235 @@ TEST(parser_sources, the_same_text_gets_the_same_verdict_from_every_source)
     expect_one_verdict(make_traces(), { "hip", " hip , mpi ", "hip,", ",hip", ",", ",,",
                                         " , ", "hip,,mpi", "hip,bogus" });
 }
+
+namespace
+{
+constexpr double           k_sampling_frequency = 50.0;
+constexpr double           k_repeated_frequency = 2.0;
+constexpr std::int64_t     k_explicit_cpu       = 50;
+constexpr std::int64_t     k_implicit_cpu       = 100;
+constexpr std::string_view k_freq_warning =
+    "'--freq' is deprecated. Use '--sampling-freq' instead.";
+
+/// "--sampling-freq" with the short "-f" and the deprecated spelling "--freq".
+schema
+make_sampling_freq_schema()
+{
+    auto freq        = make_param("sampling_freq", param_type::number);
+    freq.env         = "ROCPROFSYS_SAMPLING_FREQ";
+    freq.arg         = "--sampling-freq";
+    freq.arg_aliases = { "-f", "--freq" };
+    freq.deprecated =
+        deprecation{ .replacement = "--sampling-freq", .spellings = { "--freq" } };
+    schema value{};
+    add_param(value, std::move(freq));
+    return value;
+}
+
+parse_result
+parse_with(const schema& value, std::vector<std::string> args)
+{
+    return cli_parser{ std::move(args), unknown_option::report }.parse(value);
+}
+
+/// "--cpu" with a value of 0 or 1 tokens, 100 when given none, and "--sample", a list
+/// whose implicit value is the empty list.
+schema
+make_optional_value_schema()
+{
+    auto cpu              = make_param("cpu", param_type::integer);
+    cpu.arg               = "--cpu";
+    cpu.arg_min_count     = 0;
+    cpu.arg_max_count     = 1;
+    cpu.implicit_value    = "100";
+    auto sample           = make_param("sample", param_type::enumeration_list);
+    sample.arg            = "--sample";
+    sample.arg_min_count  = 0;
+    sample.choices        = { "cputime", "realtime" };
+    sample.implicit_value = "";
+    schema value{};
+    add_param(value, std::move(cpu));
+    add_param(value, std::move(sample));
+    return value;
+}
+
+schema
+make_joined_schema(std::optional<std::string> separator)
+{
+    auto configs          = make_param("configs", param_type::string);
+    configs.arg           = "--configs";
+    configs.arg_min_count = 1;
+    configs.arg_max_count = 3;
+    configs.separator     = std::move(separator);
+    schema value{};
+    add_param(value, std::move(configs));
+    return value;
+}
+}  // namespace
+
+TEST(parser_cli, a_deprecated_spelling_warns_and_still_sets_the_value)
+{
+    const auto value = make_sampling_freq_schema();
+    for(const auto& args : { std::vector<std::string>{ "--freq", "50" },
+                             std::vector<std::string>{ "--freq=50" } })
+    {
+        const auto parsed = parse_with(value, args);
+        EXPECT_TRUE(parsed.errors.empty());
+        EXPECT_EQ(parsed.warnings,
+                  std::vector<std::string>{ std::string{ k_freq_warning } });
+        expect_stored(parsed.values, "sampling_freq", k_sampling_frequency);
+    }
+}
+
+TEST(parser_cli, a_live_spelling_of_a_row_with_a_deprecated_spelling_does_not_warn)
+{
+    const auto value = make_sampling_freq_schema();
+    for(const auto& args :
+        { std::vector<std::string>{ "--sampling-freq", "50" },
+          std::vector<std::string>{ "-f", "50" }, std::vector<std::string>{ "-f=50" } })
+    {
+        const auto parsed = parse_with(value, args);
+        EXPECT_TRUE(parsed.errors.empty());
+        EXPECT_TRUE(parsed.warnings.empty());
+        expect_stored(parsed.values, "sampling_freq", k_sampling_frequency);
+    }
+}
+
+TEST(parser_cli, a_deprecated_spelling_used_twice_warns_once)
+{
+    const auto parsed =
+        parse_with(make_sampling_freq_schema(), { "--freq", "1", "--freq=2" });
+    EXPECT_EQ(parsed.warnings, std::vector<std::string>{ std::string{ k_freq_warning } });
+    expect_stored(parsed.values, "sampling_freq", k_repeated_frequency);
+}
+
+TEST(parser_cli, a_deprecated_spelling_warns_even_when_its_value_is_refused)
+{
+    const auto parsed = parse_with(make_sampling_freq_schema(), { "--freq", "abc" });
+    EXPECT_EQ(parsed.warnings, std::vector<std::string>{ std::string{ k_freq_warning } });
+    ASSERT_EQ(parsed.errors.size(), 1U);
+    EXPECT_EQ(parsed.errors.front(), "invalid value 'abc' for parameter 'sampling_freq'");
+}
+
+TEST(parser_cli, a_deprecated_row_warns_for_each_spelling_used)
+{
+    auto old_option        = make_param("old_option", param_type::string);
+    old_option.arg         = "--old";
+    old_option.arg_aliases = { "-o" };
+    old_option.deprecated  = deprecation{ .replacement = "--new", .spellings = {} };
+    schema value{};
+    add_param(value, std::move(old_option));
+
+    const auto parsed = parse_with(value, { "-o", "a", "--old=b", "--old", "c" });
+    EXPECT_TRUE(parsed.errors.empty());
+    EXPECT_EQ(parsed.warnings, (std::vector<std::string>{
+                                   "'-o' is deprecated. Use '--new' instead.",
+                                   "'--old' is deprecated. Use '--new' instead." }));
+    expect_stored(parsed.values, "old_option", std::string{ "c" });
+}
+
+TEST(parser_cli, a_deprecated_flag_in_a_bundle_warns)
+{
+    auto quiet          = make_param("quiet", param_type::boolean);
+    quiet.arg           = "-q";
+    auto verbose        = make_param("verbose", param_type::boolean);
+    verbose.arg         = "--verbose";
+    verbose.arg_aliases = { "-v" };
+    verbose.deprecated = deprecation{ .replacement = "--verbose", .spellings = { "-v" } };
+    schema value{};
+    add_param(value, std::move(quiet));
+    add_param(value, std::move(verbose));
+
+    const auto parsed = parse_with(value, { "-qv" });
+    EXPECT_TRUE(parsed.errors.empty());
+    EXPECT_EQ(parsed.warnings,
+              std::vector<std::string>{ "'-v' is deprecated. Use '--verbose' instead." });
+    expect_stored(parsed.values, "quiet", true);
+    expect_stored(parsed.values, "verbose", true);
+}
+
+TEST(parser_cli, an_option_given_no_value_stores_its_implicit_value_apart)
+{
+    const auto value = make_optional_value_schema();
+
+    const auto bare = parse_with(value, { "--cpu", "--sample", "--", "./app" });
+    EXPECT_TRUE(bare.errors.empty());
+    EXPECT_TRUE(bare.values.empty());
+    expect_stored(bare.implicit_values, "cpu", k_implicit_cpu);
+    expect_stored(bare.implicit_values, "sample", std::vector<std::string>{});
+    EXPECT_EQ(bare.command, std::vector<std::string>{ "./app" });
+}
+
+TEST(parser_cli, an_option_given_a_value_stores_no_implicit_value)
+{
+    const auto value = make_optional_value_schema();
+    for(const auto& args : { std::vector<std::string>{ "--cpu", "50" },
+                             std::vector<std::string>{ "--cpu=50" } })
+    {
+        const auto parsed = parse_with(value, args);
+        EXPECT_TRUE(parsed.errors.empty());
+        expect_stored(parsed.values, "cpu", k_explicit_cpu);
+        EXPECT_TRUE(parsed.implicit_values.empty());
+    }
+
+    const auto list = parse_with(value, { "--sample", "cputime", "realtime" });
+    EXPECT_TRUE(list.errors.empty());
+    expect_stored(list.values, "sample",
+                  std::vector<std::string>{ "cputime", "realtime" });
+    EXPECT_TRUE(list.implicit_values.empty());
+}
+
+TEST(parser_cli, a_bare_repeat_keeps_the_explicit_value_beside_the_implicit_one)
+{
+    const auto parsed =
+        parse_with(make_optional_value_schema(), { "--cpu", "50", "--cpu" });
+    EXPECT_TRUE(parsed.errors.empty());
+    expect_stored(parsed.values, "cpu", k_explicit_cpu);
+    expect_stored(parsed.implicit_values, "cpu", k_implicit_cpu);
+}
+
+TEST(parser_cli, an_implicit_value_the_row_refuses_is_reported_and_not_stored)
+{
+    auto cpu           = make_param("cpu", param_type::integer);
+    cpu.arg            = "--cpu";
+    cpu.arg_min_count  = 0;
+    cpu.implicit_value = "many";
+    schema value{};
+    add_param(value, std::move(cpu));
+
+    const auto parsed = parse_with(value, { "--cpu" });
+    EXPECT_TRUE(parsed.implicit_values.empty());
+    ASSERT_EQ(parsed.errors.size(), 1U);
+    EXPECT_EQ(parsed.errors.front(), "invalid value 'many' for parameter 'cpu'");
+}
+
+TEST(parser_cli, a_row_without_an_implicit_value_still_requires_one)
+{
+    auto cpu = make_param("cpu", param_type::integer);
+    cpu.arg  = "--cpu";
+    schema value{};
+    add_param(value, std::move(cpu));
+
+    const auto parsed = parse_with(value, { "--cpu" });
+    EXPECT_TRUE(parsed.implicit_values.empty());
+    ASSERT_EQ(parsed.errors.size(), 1U);
+    EXPECT_NE(parsed.errors.front().find("requires a value"), std::string::npos);
+}
+
+TEST(parser_cli, tokens_of_a_row_that_is_not_a_list_join_with_its_separator)
+{
+    const auto joined = [](std::optional<std::string> separator,
+                           std::vector<std::string>   args) {
+        return parse_with(make_joined_schema(std::move(separator)), std::move(args));
+    };
+    expect_stored(joined(":", { "--configs", "a", "b", "c" }).values, "configs",
+                  std::string{ "a:b:c" });
+    expect_stored(joined(" ", { "--configs", "a", "b" }).values, "configs",
+                  std::string{ "a b" });
+    expect_stored(joined(std::nullopt, { "--configs", "a", "b" }).values, "configs",
+                  std::string{ "a,b" });
+    expect_stored(joined(":", { "--configs", "a" }).values, "configs",
+                  std::string{ "a" });
+    expect_stored(joined(":", { "--configs=a:b" }).values, "configs",
+                  std::string{ "a:b" });
+}
