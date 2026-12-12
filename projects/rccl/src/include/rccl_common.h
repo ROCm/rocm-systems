@@ -83,9 +83,7 @@ typedef enum {
   RCCL_CE_2SHOT,        // eager Copy-Engine 2-shot AllReduce (staging buffer)
   RCCL_CE_REGISTERED,   // Copy-Engine via registered symmetric windows (CTAPolicy=ZERO)
   RCCL_CE_SCRATCH,      // Copy-Engine via DDA scratch buffer (RCCL_FORCE_CE + unregistered)
-  // RCCL_DDA_FABRIC_LL is the DDA LL tier on either transport: fabric (VMM, gfx1250) or single-node IPC (gfx942,
-  // gfx950; AllReduce, ReduceScatter and Broadcast). LL128 and VMM run on fabric only; RCCL_DDA_IPC is IPC Simple only.
-  RCCL_DDA_FABRIC_LL,   // DDA LL protocol, fabric or IPC (small-message fast lane)
+  RCCL_DDA_FABRIC_LL,   // DDA fabric, LL protocol (small-message fast lane)
   RCCL_DDA_FABRIC_LL128,// DDA fabric, LL128 protocol (mid-message fast lane)
   RCCL_DDA_FABRIC_VMM,  // DDA fabric, VMM/Simple path
   RCCL_DDA_IPC,         // DDA IPC Simple (single-node, fixed nRanks)
@@ -241,7 +239,7 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
 ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                 ncclDataType_t datatype, cudaStream_t stream, bool query, bool graphCapturingHint,
                                 struct rcclCollDecision* decision);
-// Broadcast selection: DDA LL -> LL128 (fabric; LL only on the single-node IPC path),
+// Broadcast selection: DDA LL -> LL128 on fabric, the DDA Simple one-shot on single-node IPC,
 // else a native-algo placeholder (enqueue unchanged).
 // root is checked only when query=false.
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
@@ -424,7 +422,6 @@ constexpr size_t  kDdaVmmBaseDefault  = 134217728;  // 128 MiB
 // defaults (kDdaLLBaseDefault / kDdaLL128BaseDefault / kDdaVmmBaseDefault),
 // which apply to every collective the way the old global env vars did. A table
 // entry of 0 still disables that collective. A NULL `comm` uses the defaults.
-bool rcclDdaIpcLLWanted(const ncclComm* comm);
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func);
 size_t rcclDdaLL128Threshold(const ncclComm* comm, ncclFunc_t func);
 size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func);
@@ -476,6 +473,8 @@ size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm);
 const struct rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm);
 // Largest DDA IPC AllReduce tree message whose kernel copies sendbuff into scratch, from the arch table, or 0.
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm);
+// Arch table whose ddaIpcGeom rules set the DDA IPC Simple launch geometry, or null for the default grid.
+const struct rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm);
 
 // Cap for the DDA entry gate: the max of the LL, LL128 and VMM caps above,
 // skipping tiers turned off by RCCL_DDA_LL / RCCL_DDA_LL128. Pass this to

@@ -15,8 +15,8 @@
 namespace dda::common {
 
 // kBanked (kCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs then holds both
-// banks' peer pointers.
-template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel = false, bool kBanked = false>
+// banks' peer pointers. kAligned as in ddaAllReduceFlatIpc.
+template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel = false, bool kBanked = false, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -36,11 +36,7 @@ __launch_bounds__(512)
   // The per-shard loop is the same for a one-block message and a multi-block one,
   // so there is no fused whole-buffer copy and no second size cutoff in here.
   if constexpr (kCopyInKernel) {
-#pragma unroll NRANKS
-    for (int s = 0; s < NRANKS; ++s) {
-      const size_t off = static_cast<size_t>(s) * count;
-      copyFromSrcToDest<T>(sendbuff + off, bufs[selfRank] + off, idxStart, idxEnd, idxStride);
-    }
+    stageShards<T, NRANKS, kAligned>(sendbuff, bufs[selfRank], count, idxStart, idxStride);
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
@@ -48,7 +44,8 @@ __launch_bounds__(512)
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
-  reduceScatter<T, NRANKS, hasAcc>(bufs, recvbuff, nullptr, selfRank, NRANKS, idxStart, idxEnd, idxStride, 0);
+  reduceScatter<T, NRANKS, hasAcc, /*kBatchPeers=*/kCopyInKernel, kAligned>(bufs, recvbuff, nullptr, selfRank, NRANKS,
+                                                                            idxStart, idxEnd, idxStride, 0);
 
   // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
   barrier.syncAfterPeerReads<kBanked>(barrierAborted);

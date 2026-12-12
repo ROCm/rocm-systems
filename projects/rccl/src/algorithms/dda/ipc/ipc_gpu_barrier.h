@@ -55,11 +55,14 @@ constexpr int NRANKS = 8;
 
 } // namespace
 
-// Staging bank control words in a small zeroed buffer of the owning rank, never IPC-exported: call count, arrivals.
+// Control words in a small zeroed buffer of the owning rank, never IPC-exported: the staging bank call count and
+// arrivals, then from kIpcEpochWordBase one barrier epoch per block.
 constexpr int kIpcStagingBankCallWord = 0;
 constexpr int kIpcStagingBankArrivedWord = 1;
-constexpr size_t kIpcStagingBankCtlBytes = 64;
-static_assert(kIpcStagingBankCtlBytes >= (kIpcStagingBankArrivedWord + 1) * sizeof(uint32_t));
+constexpr int kIpcEpochWordBase = 16;
+constexpr int kIpcEpochMaxBlocks = 48;
+constexpr size_t kIpcBarrierCtlBytes = 256;
+static_assert(kIpcBarrierCtlBytes >= (kIpcEpochWordBase + kIpcEpochMaxBlocks) * sizeof(uint32_t));
 
 __host__ __device__ constexpr int ipcStagingBankOfCall(uint32_t call) {
   return static_cast<int>(call & 1u);
@@ -70,6 +73,7 @@ __host__ __device__ constexpr bool ipcStagingBankLastArrival(uint32_t arrivedBef
   return arrivedBefore + 1 == nBlocks;
 }
 
+// One slot per (sender rank, sender block). Only that sender writes it, with its barrier epochs, which only grow.
 class DeviceMailbox {
 public:
   using FlagType = uint32_t;
@@ -79,25 +83,41 @@ public:
 
   __host__ DeviceMailbox(int nRanks, int nBlocks, void* flagsBuf);
 
-  __device__ inline bool setFlagNoMemFence(int senderRank, int senderBlock, DdaKernelParams params) const {
-    return putFlag<std::memory_order_relaxed>(flags_ + getFlagIdx(senderRank, senderBlock), params);
+  // A posted store, no round trip. kRelease orders the sender's earlier writes before it.
+  template <bool kRelease>
+  __device__ inline void postEpoch(int senderRank, int senderBlock, uint32_t epoch) const {
+    FlagType* const slot = flags_ + getFlagIdx(senderRank, senderBlock);
+    if constexpr (kRelease) {
+      __scoped_atomic_store_n(slot, epoch, __ATOMIC_RELEASE, __MEMORY_SCOPE_SYSTEM);
+    } else {
+      __scoped_atomic_store_n(slot, epoch, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    }
   }
 
-  __device__ inline bool waitFlagNoMemFence(int senderRank, int senderBlock, DdaKernelParams params) const {
-    return waitFlag<std::memory_order_relaxed>(flags_ + getFlagIdx(senderRank, senderBlock), params);
-  }
-
-  __device__ inline bool setFlagWithMemFence(int senderRank, int senderBlock, DdaKernelParams params) const {
-    return putFlag<std::memory_order_release>(flags_ + getFlagIdx(senderRank, senderBlock), params);
-  }
-
-  __device__ inline bool waitFlagWithMemFence(int senderRank, int senderBlock, DdaKernelParams params) const {
-    return waitFlag<std::memory_order_acquire>(flags_ + getFlagIdx(senderRank, senderBlock), params);
+  // Polls until the sender's epoch reaches `epoch` (wrap-safe), or false on abort. kAcquire orders later reads.
+  template <bool kAcquire>
+  __device__ inline bool waitEpoch(int senderRank, int senderBlock, uint32_t epoch, DdaKernelParams params) const {
+    FlagType* const slot = flags_ + getFlagIdx(senderRank, senderBlock);
+    int spins = 0;
+    while (static_cast<int32_t>(pollWord(slot) - epoch) < 0) {
+      if (params.abortSpinTick(spins)) {
+        return false;
+      }
+    }
+    if constexpr (kAcquire) {
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
+    }
+    return true;
   }
 
 private:
   int nBlocks_;
   FlagType* flags_;
+
+  // Reads a slot with an RMW: polling loads slow the peers' bulk reads of a large message, an RMW poll does not.
+  __device__ static inline FlagType pollWord(FlagType* slot) {
+    return __scoped_atomic_fetch_add(slot, 0u, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+  }
 
   __device__ inline int getFlagIdx(int rank, int block) const {
     return block * NRANKS + rank;
@@ -110,7 +130,7 @@ struct IpcGpuBarrierResources {
   bool initialized = false;
   std::unique_ptr<ncclIpcMemHandler> ipcMemHandler;
   std::unique_ptr<DeviceBuffer> selfMailboxBuf;
-  std::unique_ptr<DeviceBuffer> stagingBankCtlBuf;
+  std::unique_ptr<DeviceBuffer> barrierCtlBuf;
 };
 
 class IpcGpuBarrier {
@@ -136,46 +156,41 @@ public:
   //
   // kStagingBankArrive (first barrier of a banked call): lane 0 counts the block in after every wave read the call
   // counter; the last block bumps it.
+  //
+  // Block b counts its barriers in its epoch word. Every rank launches the same grid and runs the same barriers per
+  // block, so barrier n of block b posts epoch n on every rank, and a rank passes once each peer's slot reaches it.
   template <bool hasPreviousMemAccess, bool hasSubsequentMemAccess, bool kStagingBankArrive = false>
   __device__ __forceinline__ void syncOnSameBlockIdx(bool& aborted) const {
     static_assert(hasPreviousMemAccess || hasSubsequentMemAccess);
     static_assert(!kStagingBankArrive || hasPreviousMemAccess, "the arrival must follow every wave's counter read");
 
-    // Release fence on set only if this block wrote before; acquire on wait only if it reads after.
+    // Release on the post only if this block wrote before; acquire after the wait only if it reads after.
     if constexpr (hasPreviousMemAccess) {
       __syncthreads();
     }
     uint32_t arrivedBefore = ~0u;
     if (threadIdx.x < NRANKS && !aborted) {
-      auto peerRank = threadIdx.x;
-      bool signaled = false;
-      if constexpr (!hasPreviousMemAccess) {
-        signaled = allMailboxes_[peerRank].setFlagNoMemFence(selfRank_, blockIdx.x, params_);
-      } else {
-        signaled = allMailboxes_[peerRank].setFlagWithMemFence(selfRank_, blockIdx.x, params_);
-      }
+      const int peerRank = threadIdx.x;
+      FlagType* const epochWord = barrierCtl_ + kIpcEpochWordBase + blockIdx.x;
+      const uint32_t epoch = __scoped_atomic_load_n(epochWord, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) + 1u;
+      allMailboxes_[peerRank].postEpoch<hasPreviousMemAccess>(selfRank_, blockIdx.x, epoch);
       if constexpr (kStagingBankArrive) {
         if (peerRank == 0) {
           // Relaxed: each used counter read fed a staging store before the barrier, so it returned before this arrival.
-          arrivedBefore = __scoped_atomic_fetch_add(stagingBankCtl_ + kIpcStagingBankArrivedWord, 1u, __ATOMIC_RELAXED,
+          arrivedBefore = __scoped_atomic_fetch_add(barrierCtl_ + kIpcStagingBankArrivedWord, 1u, __ATOMIC_RELAXED,
                                                     __MEMORY_SCOPE_DEVICE);
         }
       }
-
-      bool arrived = false;
-      if (signaled) {
-        if constexpr (!hasSubsequentMemAccess) {
-          arrived = allMailboxes_[selfRank_].waitFlagNoMemFence(peerRank, blockIdx.x, params_);
-        } else {
-          arrived = allMailboxes_[selfRank_].waitFlagWithMemFence(peerRank, blockIdx.x, params_);
-        }
-      }
+      const bool arrived =
+        allMailboxes_[selfRank_].waitEpoch<hasSubsequentMemAccess>(peerRank, blockIdx.x, epoch, params_);
       aborted = __any(!arrived);
+      // Every signaling lane stores the same epoch, so its next barrier reads back its own write.
+      __scoped_atomic_store_n(epochWord, epoch, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
     }
     if constexpr (kStagingBankArrive) {
       if (threadIdx.x == 0 && ipcStagingBankLastArrival(arrivedBefore, gridDim.x)) {
         // RMWs keep an overlapping call's arrivals. Two banked kernels in flight on a comm break its banks for good.
-        FlagType* const ctl = stagingBankCtl_;
+        FlagType* const ctl = barrierCtl_;
         __scoped_atomic_fetch_sub(ctl + kIpcStagingBankArrivedWord, gridDim.x, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
         __scoped_atomic_fetch_add(ctl + kIpcStagingBankCallWord, 1u, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
       }
@@ -189,7 +204,7 @@ public:
   template <bool kBanked, typename T>
   __device__ __forceinline__ T* const* stagingBuffers(T* const* bufs) const {
     if constexpr (kBanked) {
-      const uint32_t call = __scoped_atomic_load_n(stagingBankCtl_ + kIpcStagingBankCallWord, __ATOMIC_RELAXED,
+      const uint32_t call = __scoped_atomic_load_n(barrierCtl_ + kIpcStagingBankCallWord, __ATOMIC_RELAXED,
                                                    __MEMORY_SCOPE_DEVICE);
       return bufs + NRANKS * ipcStagingBankOfCall(call);
     } else {
@@ -211,10 +226,10 @@ private:
   int selfRank_{-1};
   std::array<DeviceMailbox, NRANKS> allMailboxes_;
   DdaKernelParams params_{};
-  FlagType* stagingBankCtl_{nullptr};
+  FlagType* barrierCtl_{nullptr};
 
   __host__ IpcGpuBarrier(int nRanks, int nBlocks, int selfRank, const std::array<DeviceMailbox, NRANKS>& allMailboxes,
-                         DdaKernelParams params, FlagType* stagingBankCtl);
+                         DdaKernelParams params, FlagType* barrierCtl);
 };
 
 } // namespace dda::common

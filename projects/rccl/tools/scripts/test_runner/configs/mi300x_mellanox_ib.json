@@ -43,7 +43,6 @@
       "env_variables": {
         "RCCL_DDA_ENABLE": "1",
         "RCCL_DDA_LL": "0",
-        "RCCL_DDA_IPC_LL_THRESHOLD": "0",
         "NCCL_CUMEM_ENABLE": "0"
       },
       "tests": [
@@ -59,6 +58,23 @@
           "name": "DDA_IpcUnbankedMixed_8Ranks",
           "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
           "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedBroadcast_8Ranks",
+          "description": "DDA Broadcast Simple one-shot over IPC with banked scratch off: the unbanked kernel and its trailing barrier on every root, type, placement, alignment and graph replay",
+          "test_filter": "DdaMPI_BroadcastIpc.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0",
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedMisalignedRank_8Ranks",
+          "description": "DDA IPC Simple collectives with one rank's buffers off 16-byte alignment, banked scratch off: every rank takes DDA and the odd rank runs the unaligned unbanked kernels",
+          "test_filter": "DdaIpcMPI_Simple.OneRankMisaligned",
           "env_variables": {
             "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
           }
@@ -3615,6 +3631,26 @@
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcReduceScatter"
         },
         {
+          "name": "IncompleteCollective_DdaIpcSmallAllReduce",
+          "description": "Rank 7 skips a 4 KiB one-block DDA-IPC AllReduce so ranks 0-6 wait in the IPC barrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcSmallAllReduce"
+        },
+        {
+          "name": "IncompleteCollective_DdaIpcSmallReduceScatter",
+          "description": "Rank 7 skips a 32 KiB one-block DDA-IPC ReduceScatter so ranks 0-6 wait in the IPC barrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcSmallReduceScatter"
+        },
+        {
+          "name": "IncompleteCollective_DdaIpcBroadcast",
+          "description": "Rank 7 skips a 256 KiB DDA-IPC Simple Broadcast so the root and ranks 1-6 wait in the IPC barrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcast"
+        },
+        {
+          "name": "AbortDdaIpc_IncompleteCollectives",
+          "description": "Rank 7 skips DDA-IPC Simple AllReduce, ReduceScatter and Broadcast calls; ncclCommAbort must release ranks 0-6 from the IPC barrier",
+          "test_filter": "AbortDdaIpcMPITest.*"
+        },
+        {
           "name": "IncompleteCollective_DdaIpcAlltoAll",
           "description": "Rank 7 skips DDA-IPC AlltoAll so ranks 0-6 wait in IpcGpuBarrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcAlltoAll"
@@ -4230,28 +4266,22 @@
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
         },
         {
-          "name": "DDA_IpcBroadcastLLIndexData_8Ranks",
-          "description": "DDA Broadcast LL one-shot over the IPC scratch at the arch table caps, and its banks are not misread from stale Simple staging; needs RCCL_DDA_LL and RCCL_DDA_LL_THRESHOLD unset",
-          "test_filter": "DdaIpcMPI_IndexData.BroadcastLL*:DdaIpcMPI_IndexData.LLIgnoresStaleSimpleScratch:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
+          "name": "DDA_IpcBroadcastIndexData_8Ranks",
+          "description": "DDA Broadcast Simple one-shot over IPC at the arch table cap, a late rank in the IPC barrier, and no LL epoch cells on an IPC comm",
+          "test_filter": "DdaIpcMPI_IndexData.Broadcast:DdaIpcMPI_IndexData.LateRankSimple:DdaIpcMPI_IndexData.InitAllocatesNoLLEpochCells"
         },
         {
-          "name": "DDA_IpcBroadcastLL_8Ranks",
-          "description": "DDA Broadcast LL one-shot over the IPC scratch: every root, in-place, unaligned and back-to-back calls up to the LL cap; the caps are cached per process",
-          "test_filter": "DdaMPI_BroadcastLL.*",
+          "name": "DDA_IpcBroadcastSimple_8Ranks",
+          "description": "DDA Broadcast Simple one-shot over IPC: every root, every type, in-place, unaligned buffers, partial 16 B lines on the ring with guard bytes, back-to-back calls and graph replays",
+          "test_filter": "DdaMPI_BroadcastIpc.*",
           "env_variables": {
-            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
-            "RCCL_DDA_BC": "1",
-            "RCCL_DDA_LL_THRESHOLD": "262144",
-            "RCCL_DDA_LL128_THRESHOLD": "4194304"
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1"
           }
         },
         {
-          "name": "DDA_IpcLLOneShots_8Ranks",
-          "description": "DDA IPC LL one-shot AllReduce and ReduceScatter over the IPC LL region, interleaved with Broadcast LL and graph replays, plus AllReduce, ReduceScatter and Broadcast LL revoke while a peer flag is pending; the IPC LL cap is cached per process and leaves Broadcast at its table cap",
-          "test_filter": "DdaIpcMPI_LL.*:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast",
-          "env_variables": {
-            "RCCL_DDA_IPC_LL_THRESHOLD": "2097152"
-          }
+          "name": "DDA_IpcSimpleOneShots_8Ranks",
+          "description": "DDA IPC Simple one-shots at the tuned grids, interleaved collectives on grids of 1 to 24 blocks, graph replays, and bf16 fp32 accumulation with bit-identical results on every rank",
+          "test_filter": "DdaIpcMPI_Simple.*:DdaIpcMPI_Numerics.*"
         },
         {
           "name": "DDA_IpcCommLifecycle_8Ranks",

@@ -16,8 +16,9 @@
 namespace dda::common {
 
 // kBanked (kStagingCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs then holds
-// both banks' peer pointers.
-template <typename T, int NRANKS, bool hasAcc, bool kStagingCopyInKernel = false, bool kBanked = false>
+// both banks' peer pointers. kAligned as in ddaAllReduceFlatIpc.
+template <typename T, int NRANKS, bool hasAcc, bool kStagingCopyInKernel = false, bool kBanked = false,
+          bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -40,9 +41,8 @@ __launch_bounds__(512)
 
   if constexpr (kStagingCopyInKernel) {
     // Small messages: fuse sendbuff -> scratch copy into the kernel to avoid
-    // cudaMemcpyAsync launch overhead on ROCm.
-    const size_t copyCount = count * NRANKS;
-    copyFromSrcToDest<T>(sendbuff, bufs[selfRank], idxStart, copyCount, idxStride);
+    // cudaMemcpyAsync launch overhead on ROCm. Block b stages the slot indices block b of every peer reads.
+    stageShards<T, NRANKS, kAligned>(sendbuff, bufs[selfRank], count, idxStart, idxStride);
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
@@ -51,12 +51,32 @@ __launch_bounds__(512)
   }
 
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+    if constexpr (kStagingCopyInKernel) {
+      uint4 v[NRANKS];
+#pragma unroll
+      for (int r = 0; r < NRANKS; ++r) {
+        v[r] = reinterpret_cast<const uint4*>(&bufs[r][idx + static_cast<size_t>(selfRank) * idxEnd])[0];
+      }
+#pragma unroll
+      for (int r = 0; r < NRANKS; ++r) {
+        if constexpr (kAligned) {
+          *reinterpret_cast<uint4*>(&recvbuff[idx + static_cast<size_t>(r) * idxEnd]) = v[r];
+        } else {
+          ddaUserStoreLine<false>(&recvbuff[idx + static_cast<size_t>(r) * idxEnd], v[r]);
+        }
+      }
+      continue;
+    }
 #pragma unroll NRANKS
     for (int r = 0; r < NRANKS; ++r) {
       int srcRank = r;
       size_t srcIdx = idx + selfRank * idxEnd;
       size_t destIdx = idx + r * idxEnd;
-      *reinterpret_cast<uint4*>(&recvbuff[destIdx]) = reinterpret_cast<const uint4*>(&bufs[srcRank][srcIdx])[0];
+      if constexpr (kAligned) {
+        *reinterpret_cast<uint4*>(&recvbuff[destIdx]) = reinterpret_cast<const uint4*>(&bufs[srcRank][srcIdx])[0];
+      } else {
+        ddaUserStoreLine<false>(&recvbuff[destIdx], reinterpret_cast<const uint4*>(&bufs[srcRank][srcIdx])[0]);
+      }
     }
   }
 

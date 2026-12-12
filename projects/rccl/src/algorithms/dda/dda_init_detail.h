@@ -10,6 +10,7 @@
 #include "algorithms/dda/device/CollCommon_ll128.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "algorithms/dda/ipc/ipc_gpu_barrier.h"
+#include "rccl_arch_thresholds.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -21,9 +22,7 @@
 
 #define DDA_IPC_MAXBLOCKS 24
 #define DDA_IPC_BUFFER_SIZE 268435456
-static_assert(DDA_IPC_BUFFER_SIZE > dda::common::kDdaIpcLLRegionBytes, "the IPC LL region must leave Simple scratch");
-static_assert(DDA_IPC_BUFFER_SIZE % 16 == 0 && dda::common::kDdaIpcLLRegionBytes % 16 == 0,
-              "the IPC LL region offset must be a whole number of 16B LL lines");
+static_assert(DDA_IPC_MAXBLOCKS <= dda::common::kIpcEpochMaxBlocks, "every IPC barrier block needs an epoch word");
 
 #define DDA_FABRIC_MAXBLOCKS 256
 
@@ -81,16 +80,13 @@ inline size_t ddaFabricScratchSizing(int nRanks, int64_t overrideBytes, int64_t 
   return bytes;
 }
 
-// IPC scratch top down: LL region when ready, staging banks 1 and 0 when banked, then the Simple / CE payload.
+// IPC scratch top down: staging banks 1 and 0 when banked, then the Simple / CE payload.
 constexpr size_t kDdaIpcStagingBankBytes = size_t{8} << 20;  // larger in-kernel staging runs unbanked
-static_assert(kDdaIpcStagingBankBytes == dda::common::kDdaIpcLLRegionBytes,
-              "reclaiming the LL region must shift the staging-bank pair by exactly one candidate");
-static_assert(DDA_IPC_BUFFER_SIZE > dda::common::kDdaIpcLLRegionBytes + 2 * kDdaIpcStagingBankBytes,
-              "the staging banks must leave IPC payload scratch");
+static_assert(DDA_IPC_BUFFER_SIZE > 2 * kDdaIpcStagingBankBytes, "the staging banks must leave IPC payload scratch");
 
-// Device peer table entries: scratch bases, LL region bases, then three candidate bank bases at 232, 240 and 248 MiB.
-constexpr int kDdaIpcStagingBankPeerIndex = 2 * kDdaNranks;
-constexpr int kDdaIpcPeerTableEntries = 5 * kDdaNranks;
+// Device peer table entries: scratch bases, then the bank 0 and bank 1 bases at 240 and 248 MiB.
+constexpr int kDdaIpcStagingBankPeerIndex = kDdaNranks;
+constexpr int kDdaIpcPeerTableEntries = 3 * kDdaNranks;
 
 // What each rank publishes on the first bootstrap gather of fabric DDA init.
 struct DdaFabricInitInfo {
@@ -133,13 +129,12 @@ inline bool ddaIpcBankedScratchWanted(int64_t param, bool archDefault) {
   return param == -1 ? archDefault : param != 0;
 }
 
-// Simple / CE payload bytes: reserve only agreed LL and staging-bank regions.
-inline size_t ddaIpcPayloadBytes(size_t allocBytes, bool banked, bool llReady = true) {
-  return allocBytes - (llReady ? dda::common::kDdaIpcLLRegionBytes : 0) -
-         (banked ? 2 * kDdaIpcStagingBankBytes : 0);
+// Simple / CE payload bytes: reserve the staging banks only when every rank agreed to bank.
+inline size_t ddaIpcPayloadBytes(size_t allocBytes, bool banked) {
+  return allocBytes - (banked ? 2 * kDdaIpcStagingBankBytes : 0);
 }
 
-// Candidate bank bases: use candidates 0 and 1 with LL, or 1 and 2 without LL.
+// Base of staging bank 0 or 1, at the top of the scratch.
 inline size_t ddaIpcStagingBankOffset(size_t allocBytes, int bank) {
   return ddaIpcPayloadBytes(allocBytes, /*banked=*/true) + static_cast<size_t>(bank) * kDdaIpcStagingBankBytes;
 }
@@ -185,6 +180,21 @@ inline int ddaMaxNBlocksForScratch() {
 // Grid and block of the IPC Simple kernels for `count` elements of `typeSize` bytes.
 inline std::pair<dim3, dim3> ddaIpcSimpleGeom(size_t count, int typeSize) {
   return dda::common::getGridAndBlockDims(count, typeSize, ddaMaxNBlocksForScratch());
+}
+
+// IPC Simple grid and block of a func call of totalBytes: the table's ddaIpcGeom rule, else `def`. Every rank derives
+// it from the same table and size, so block b pairs with block b of every peer in the barrier.
+inline std::pair<dim3, dim3> ddaIpcTunedGeom(const rcclArchThresholds* table, ncclFunc_t func, size_t totalBytes,
+                                             std::pair<dim3, dim3> def) {
+  const rcclDdaIpcGeomRule* rule = rcclDdaIpcGeomRuleFor(table, func, totalBytes);
+  if (rule == nullptr) {
+    return def;
+  }
+  const unsigned blocks = std::min<unsigned>(rule->blocks, static_cast<unsigned>(ddaMaxNBlocksForScratch()));
+  const unsigned threads = std::clamp<unsigned>(rule->threads / dda::common::kDdaThreadGranule *
+                                                  dda::common::kDdaThreadGranule,
+                                                dda::common::kDdaThreadGranule, dda::common::kDdaSimpleThreads);
+  return std::make_pair(dim3(blocks), dim3(threads));
 }
 
 struct DdaFabricMaxBlocksOverride {

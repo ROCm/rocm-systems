@@ -68,23 +68,22 @@ static ncclResult_t ncclAllToAllDdaFabricLLTyped(
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  }
+  // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), perChunkBytes, comm->rank, nRanks,
+                          epochDev, epochLen, bankSize, params);
+  };
+  // In place, the kInPlace instance reads every chunk through recvbuff (alltoall_dda_fabric_ll.h).
+  const bool inPlace = sendbuff == recvbuff;
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
+    constexpr int kN = decltype(n)::value;
+    if (inPlace) {
+      launch(dda::common::ddaAllToAllFabricLL<T, kN, true>);
+    } else {
+      launch(dda::common::ddaAllToAllFabricLL<T, kN>);
+    }
+  });
 
   CUDACHECK(cudaGetLastError());
 

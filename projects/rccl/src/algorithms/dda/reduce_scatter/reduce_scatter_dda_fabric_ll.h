@@ -1,11 +1,10 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * LL-protocol reduce-scatter device kernel for the DDA fabric and single-node IPC
- * paths. Each 16-byte line holds 8 bytes of payload and two 4-byte flags; the
- * flags carry cross-rank sync, so no GPU barrier is needed. Staging uses the LL
- * region (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
- * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
+ * LL-protocol reduce-scatter device kernel for the DDA fabric path. Each 16-byte
+ * line holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
+ * sync, so no GPU barrier is needed. Staging uses the DDA scratch
+ * (comm->ddaScratch, reachable via comm->ddaPeerPtrsDev).
  *
  * Reduce-scatter combines the personalized scatter of all-to-all with the fold
  * of all-reduce: rank selfRank owns output shard selfRank, so recvbuff[i] =
@@ -43,7 +42,7 @@ constexpr size_t ddaLLRsBankBytes(int nRanks) {
   return (size_t)nRanks * kDdaLLRsSlotStridePkts * sizeof(LLPacket16);
 }
 
-// Per-rank slot stride: the fixed one, or the bank's per-rank share when smaller (the 4 MiB IPC LL bank).
+// Per-rank slot stride: the fixed one, or the bank's per-rank share when smaller.
 constexpr size_t ddaLLRsSlotPkts(size_t bankSize, int nRanks) {
   const size_t bankSlot = ddaLLPeerSlotPkts(bankSize, nRanks);
   return bankSlot < kDdaLLRsSlotStridePkts ? bankSlot : kDdaLLRsSlotStridePkts;
@@ -76,14 +75,14 @@ template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
-  __global__ void ddaReduceScatterFabricLL(T* const* __restrict__ peerScratch, // ddaLLRegion: nRanks LL region bases
+  __global__ void ddaReduceScatterFabricLL(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: nRanks scratch bases
                                            T* __restrict__ recvbuff, // local user output (recvcount elems)
                                            const T* __restrict__ sendbuff, // local user input (recvcount*nRanks)
                                            size_t recvcount, // per-rank shard element count
                                            int selfRank, int nRanksRt,
                                            uint32_t* __restrict__ epochDev, // per-block LL epoch cells
                                            int epochLen, // number of cells in epochDev
-                                           size_t bankSize, // LL bank size (ddaLLRegion)
+                                           size_t bankSize, // scratch bank size (from host)
                                            DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;

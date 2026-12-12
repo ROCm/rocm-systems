@@ -1767,9 +1767,6 @@ threshold table introduced for gfx1250.
         | Upper bound in bytes for the DDA LL (low-latency) tier. Messages at or
           below this size use the LL protocol; larger messages move to LL128 or VMM.
           When ``-1`` (default), resolved from ``ddaLLMax`` in the arch table.
-          On gfx950 and gfx942 it also moves the DDA Broadcast LL ceiling, which
-          stays bounded by the LL bank of the IPC scratch, and the IPC LL ceilings
-          of AllReduce and ReduceScatter unless ``RCCL_DDA_IPC_LL_THRESHOLD`` is set.
       - | ``-1``: Resolved from the per-arch table at runtime (default).
         | ``0``: Disable the DDA LL tier.
         | ``N`` (bytes): Use ``N`` as the LL tier ceiling, overriding the table.
@@ -1866,11 +1863,12 @@ threshold table introduced for gfx1250.
 
     * - | ``RCCL_DDA_IPC_BANKED_SCRATCH``
         | Banked scratch for single-node DDA IPC flat ``ncclAllReduce``,
-          ``ncclAllGather``, ``ncclReduceScatter`` and ``ncclAllToAll`` calls whose
-          kernel copies the input into the DDA scratch and the footprint fits a bank.
+          ``ncclAllGather``, ``ncclReduceScatter``, ``ncclAllToAll`` and
+          ``ncclBroadcast`` calls whose kernel copies the input (for ``ncclBroadcast``,
+          the root's) into the DDA scratch and the footprint fits a bank.
           AllReduce tree kernels remain unbanked, including those that copy their input
           in the kernel. A banked call uses one of two
-          8 MiB banks right below the LL region of the scratch, alternating per
+          8 MiB banks at the top of the scratch, alternating per
           call, and skips the barrier at its end. The other DDA IPC calls, and the
           copy-engine paths that use the DDA scratch, use the scratch below the
           banks. If any rank has it off, no rank uses it. ``RCCL_DDA_ENABLE=0``
@@ -1882,35 +1880,22 @@ threshold table introduced for gfx1250.
         | Any other non-zero value: On.
 
     * - | ``RCCL_DDA_BC``
-        | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path and the
-          single-node 8-rank IPC path on gfx950 and gfx942. The DDA LL and LL128
-          tier ceilings always apply, and ``RCCL_DDA_LL_THRESHOLD`` and
-          ``RCCL_DDA_LL128_THRESHOLD`` apply to every collective: when set they
-          replace the table ceilings, so setting them for another collective also
-          changes the Broadcast ceilings. Ignored when ``NCCL_ALGO`` is set or
-          ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not apply to the DDA tiers.
+        | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path, which runs the
+          LL and LL128 one-shots, and on the single-node 8-rank IPC path on gfx950
+          and gfx942, which runs the DDA Simple one-shot up to 256 KiB on messages of
+          whole 16-byte lines. The tier ceilings always apply. On the fabric path
+          ``RCCL_DDA_LL_THRESHOLD`` and ``RCCL_DDA_LL128_THRESHOLD`` set the
+          ceilings; on the IPC path ``RCCL_DDA_THRESHOLD`` sets it, and the LL and
+          LL128 thresholds do not apply. These variables apply to every collective:
+          when set they replace the table ceilings, so setting one for another
+          collective also changes the Broadcast ceiling. Ignored when ``NCCL_ALGO``
+          is set or ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not apply to the DDA
+          tiers.
       - | ``-1``: Follow the per-arch table: on where it has a Broadcast DDA tier
           (gfx1250, gfx950 and gfx942), off elsewhere (default).
         | ``0``: Disable DDA Broadcast.
         | ``1`` (or any positive value): Enable DDA Broadcast, subject to the tier
           ceilings and eligibility checks.
-
-    * - | ``RCCL_DDA_IPC_LL_THRESHOLD``
-        | Ceiling in total message bytes of the DDA LL one-shot for ``ncclAllReduce``
-          and ``ncclReduceScatter`` on the single-node 8-rank IPC path (gfx950 and
-          gfx942): no GPU barrier, no staging copy, no more blocks than the IPC kernel
-          it replaces. Above it the previous IPC path runs. When set, it replaces
-          ``RCCL_DDA_LL_THRESHOLD`` and the table there; ``RCCL_DDA_LL=0`` also turns
-          it off. ``RCCL_IGNORE_ARCH_TABLE=1`` keeps the table on gfx950 and gfx942,
-          so ``0`` is the way to run the previous IPC path at every size.
-      - | ``-1``: Per-arch table: 4 KiB for ``ncclAllReduce``, 32 KiB for
-          ``ncclReduceScatter`` (default).
-        | ``0``: Disable the IPC LL one-shot.
-        | ``N`` (bytes): Up to ``N`` total bytes for both. The LL region holds at most
-          256 KiB for ``ncclAllReduce`` and 2 MiB for ``ncclReduceScatter``; larger
-          messages take the previous IPC path whatever ``N`` is.
-          ``ncclAllReduce`` also remains limited by ``RCCL_DDA_LL_ONESHOT_THRESHOLD``;
-          raising the IPC ceiling does not override that limit.
 
     * - | ``RCCL_DDA_LL128_A2A_THREADS``
         | Threads per block for the gfx1250 DDA fabric LL128 ``ncclAlltoAll`` kernel.
@@ -1950,10 +1935,12 @@ threshold table introduced for gfx1250.
         | ``N`` (bytes): Copy in the kernel up to ``N``, overriding the table.
 
     * - | ``RCCL_DDA_BC_MAX_BLOCKS``
-        | Lowers the per-rank block budget of the DDA Broadcast kernels. The
-          budget is otherwise the DDA fabric block cap (``RCCL_DDA_FABRIC_MAXBLOCKS``)
-          or the CU count; this variable cannot raise it. The root still launches
-          at least one block per peer.
+        | Lowers the per-rank block budget of the DDA fabric Broadcast kernels on
+          gfx1250. The budget is otherwise the DDA fabric block cap
+          (``RCCL_DDA_FABRIC_MAXBLOCKS``) or the CU count; this variable cannot raise
+          it. The root still launches at least one block per peer. The DDA Simple
+          Broadcast over IPC on gfx950 and gfx942 takes its grid from the
+          per-arch table and ignores it.
       - | ``0``: Keep the CU-derived budget (default).
         | ``N``: Use at most ``N`` blocks per rank when ``N`` is below the budget.
 

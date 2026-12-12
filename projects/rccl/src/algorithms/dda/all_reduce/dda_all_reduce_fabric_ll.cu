@@ -23,7 +23,6 @@
 #include "algorithms/dda/all_reduce/all_reduce_dda_ll128.h"
 #include "algorithms/dda/all_reduce/all_reduce_dda_ll128_twoshot.h"
 #include "algorithms/dda/all_reduce/all_reduce_dda_ll128_peerpar.h"
-#include "algorithms/dda/dda_ll_region.h"
 #include "archinfo.h"
 #include "checks.h"
 #include "comm.h"
@@ -81,13 +80,9 @@ static inline std::pair<dim3, dim3> ddaArFabricLLGrid(const ncclComm* comm, size
   return std::make_pair(dim3((unsigned)std::max<size_t>(blocks, 1)), dim3(threads));
 }
 
-// Per-tier geometry, shared by the launchers and *Blocks reporters.
-// LL one-shot: a thread per 8-byte packet; IPC: in the Simple grid (ddaIpcLLBlocks).
+// Per-tier geometry for `bytes` of message, shared by each launcher and the *Blocks reporters.
+// LL one-shot: 8-byte packets of the whole message, one thread each.
 static inline std::pair<dim3, dim3> ddaArLLOneShotGeom(const ncclComm* comm, size_t bytes, rcclDdaLaunchCap cap) {
-  if (nccl_dda_detail::ddaLLOnIpc(comm)) {
-    const unsigned threads = dda::common::ddaCapThreads(dda::common::kDdaSimpleThreads, cap.threads);
-    return std::make_pair(dim3(nccl_dda_detail::ddaIpcLLBlocks(comm, bytes, threads, cap.blocks)), dim3(threads));
-  }
   return ddaArFabricLLGrid(comm, bytes >> 3, ddaArLLOneShotThreads(comm), 1, cap);
 }
 
@@ -157,8 +152,7 @@ static bool ddaLLArSpreadWins(size_t bytes, int nRanks, unsigned oneShotThreads)
 // blocks are full width, a shard fits the two-shot slot and the spread wins.
 static bool ddaLLArSpreadSelected(ncclComm* comm, size_t bytes, unsigned threads) {
   const int nRanks = comm->nRanks;
-  // The IPC path runs the one-shot only.
-  if (nRanks < 2 || nccl_dda_detail::ddaLLOnIpc(comm)) {
+  if (nRanks < 2) {
     return false;
   }
   // The rule is tuned on full kDdaLLSpreadThreads blocks; a cap that narrows them keeps the one-shot.
@@ -187,12 +181,12 @@ static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* re
   const size_t bytes = count * sizeof(T);
   const size_t nPk = bytes >> 3; // 8 payload bytes per packet (for logging)
 
-  // The LL region of either handler, under the epoch counter every LL tier shares, so bank = flag & 1 never aliases.
-  const nccl_dda_detail::DdaLLRegion region = nccl_dda_detail::ddaLLRegion(comm);
-  T** peers = reinterpret_cast<T**>(region.peers);
+  T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
+  // Shared epoch counter (same as AG/RS) so bank = flag & 1 is consistent
+  // across all LL operation types and cannot alias scratch banks.
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
-  const size_t bankSize = region.bank;
+  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   bool spread = false;
@@ -227,8 +221,8 @@ static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* re
     return ncclSuccess;
   }
 
-  INFO(NCCL_COLL, "DDA fabric AllReduce LL%s: nRanks=%d bytes=%zu nPk=%zu grid=%u block=%u",
-       nccl_dda_detail::ddaLLOnIpc(comm) ? " (IPC)" : "", nRanks, bytes, nPk, grid.x, block.x);
+  INFO(NCCL_COLL, "DDA fabric AllReduce LL: nRanks=%d bytes=%zu nPk=%zu grid=%u block=%u", nRanks, bytes, nPk, grid.x,
+       block.x);
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
   // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
@@ -240,7 +234,7 @@ static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* re
   // In place, the kInPlace instance reads its input through recvbuff (all_reduce_dda_ll.h).
   const bool inPlace = sendbuff == recvbuff;
   // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback (up to kDdaMaxNranks).
-  nccl_dda_detail::ddaLLPickRanksCt(nRanks, [&](auto n) {
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
     constexpr int kN = decltype(n)::value;
     if (inPlace) {
       launch(dda::common::ddaAllReduceFlatLL<T, kN, true>);
@@ -307,7 +301,7 @@ static std::pair<dim3, dim3> ddaArLL128Geom(const ncclComm* comm, size_t bytes, 
 template <typename T>
 static DdaArLL128Kernel<T> ddaArLL128OneShotKernel(int nRanks, bool aligned) {
   return dda::common::ddaPickAligned(aligned, [nRanks](auto a) {
-    return nccl_dda_detail::ddaLLPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
+    return dda::common::ddaPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
       constexpr int kN = decltype(n)::value;
       return &dda::common::ddaAllReduceFlatLL128<T, kN, decltype(a)::value>;
     });
@@ -317,7 +311,7 @@ static DdaArLL128Kernel<T> ddaArLL128OneShotKernel(int nRanks, bool aligned) {
 template <typename T>
 static DdaArLL128Kernel<T> ddaArLL128OneShotPeerParKernel(int nRanks, bool aligned) {
   return dda::common::ddaPickAligned(aligned, [nRanks](auto a) {
-    return nccl_dda_detail::ddaLLPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
+    return dda::common::ddaPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
       constexpr int kN = decltype(n)::value;
       return &dda::common::ddaAllReduceFlatLL128PeerPar<T, kN, decltype(a)::value>;
     });
@@ -327,7 +321,7 @@ static DdaArLL128Kernel<T> ddaArLL128OneShotPeerParKernel(int nRanks, bool align
 template <typename T>
 static DdaArLL128Kernel<T> ddaArLL128TwoShotKernel(int nRanks, int wire, bool peerPar, bool aligned) {
   return dda::common::ddaPickAligned(aligned, [nRanks, wire, peerPar](auto a) {
-    return nccl_dda_detail::ddaLLPickRanksCt(nRanks, [wire, peerPar](auto n) -> DdaArLL128Kernel<T> {
+    return dda::common::ddaPickRanksCt(nRanks, [wire, peerPar](auto n) -> DdaArLL128Kernel<T> {
       constexpr int kN = decltype(n)::value;
       constexpr bool kAligned = decltype(a)::value;
       if (peerPar) {
@@ -492,9 +486,8 @@ bool ddaLLArOneShotEligible(ncclComm* comm, const void* sendbuff, void* recvbuff
   if (comm == nullptr || comm->bootstrap == nullptr) {
     return false;
   }
-  // The fabric or the IPC LL region (nccl_dda_detail::ddaLLRegionReady). Nothing below reads the buffers, so every
-  // rank decides alike.
-  if (!nccl_dda_detail::ddaLLRegionReady(comm)) {
+  // Fabric path: requires the fabric handler + scratch + peer table.
+  if (comm->ddaFabricMemHandler == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
     return false;
   }
   if (comm->nRanks < 2 || comm->nRanks > dda::common::kDdaMaxNranks) {
@@ -518,7 +511,7 @@ bool ddaLLArOneShotEligible(ncclComm* comm, const void* sendbuff, void* recvbuff
   // One packet carries 8B of payload, so the whole message has to fit the slot
   // the bank gives each rank. A bank too small for one packet per rank takes the
   // tier out entirely.
-  if ((bytes >> 3) > ddaLLArSlotPkts(nccl_dda_detail::ddaLLRegion(comm).bank, comm->nRanks)) {
+  if ((bytes >> 3) > ddaLLArSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) {
     return false;
   }
 
@@ -712,8 +705,8 @@ ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size
 
   if (ddaLLArOneShotEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
     INFO(NCCL_COLL,
-         "AllReduce: taking DDA LL one-shot path: transport=%s nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
-         nccl_dda_detail::ddaLLOnIpc(comm) ? "IPC" : "fabric", comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
+         "AllReduce: taking DDA fabric LL one-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
+         comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
     (void)op;
     switch (datatype) {
     case ncclFloat32:
@@ -733,8 +726,8 @@ ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size
 
   if (ddaLLArTwoShotEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
     INFO(NCCL_COLL,
-         "AllReduce: taking DDA LL two-shot path: transport=%s nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
-         nccl_dda_detail::ddaLLOnIpc(comm) ? "IPC" : "fabric", comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
+         "AllReduce: taking DDA fabric LL two-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
+         comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
     switch (datatype) {
     case ncclFloat32:
       return ncclAllReduceDdaFabricLLTwoShotTyped<float>(sendbuff, recvbuff, count, comm, stream, cap);

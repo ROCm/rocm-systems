@@ -122,7 +122,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     return true;
   };
 
-  // Device peer table: scratch bases, LL bases, then three bank candidates so the ready vote needs no new upload.
+  // Device peer table: scratch bases, then the two staging bank bases, so the ready vote needs no new upload.
   void* peerDev = nullptr;
   void* hostPtrs[nccl_dda_detail::kDdaIpcPeerTableEntries] = {};
   bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, sizeof(hostPtrs)), "cudaMalloc(peer table)");
@@ -131,8 +131,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
       WARN("ncclDdaIpcCommInit: getPeerDeviceMemPtr failed");
       tableOk = false;
     } else {
-      hostPtrs[kDdaNranks + peer] = static_cast<char*>(hostPtrs[peer]) + (bytes - dda::common::kDdaIpcLLRegionBytes);
-      for (int bank = 0; bank < 3; ++bank) {
+      for (int bank = 0; bank < 2; ++bank) {
         hostPtrs[nccl_dda_detail::kDdaIpcStagingBankPeerIndex + bank * kDdaNranks + peer] =
           static_cast<char*>(hostPtrs[peer]) + nccl_dda_detail::ddaIpcStagingBankOffset(bytes, bank);
       }
@@ -163,37 +162,12 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     barrierState->barrierHost = barrierPair.second;
   }
 
-  // Zero fills run on their own non-blocking stream and are synced before the ready gather, so they land before any
-  // rank's first DDA kernel on any stream. Syncing the null stream would also consume the app's async errors.
-  cudaStream_t zeroStream = nullptr;
-  bool zeroed =
-    tableOk && cudaOk(cudaStreamCreateWithFlags(&zeroStream, cudaStreamNonBlocking), "zero-fill stream create");
-  // Zeroed once, so an LL line never false-matches a first epoch (>= 1); the copy-based paths overwrite per op.
-  zeroed = zeroed && cudaOk(cudaMemsetAsync(scratch, 0, bytes, zeroStream), "scratch memset");
-  // LL epoch cells (Broadcast, AR/RS LL); optional, a failure only disables those tiers. Zeroed cells make the first
-  // flag 1. Sized for the CU-derived cap so no LL grid is limited by the cells.
-  const size_t epochLen = nccl_dda_detail::ddaLLEpochCount(
-    kDdaNranks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(comm->cuCount, nullptr));
-  uint32_t* epochDev = nullptr;
-  const bool wantLL = rcclDdaIpcLLWanted(comm);
-  const bool epochOk = wantLL && zeroed && barrierState != nullptr &&
-                       cudaOk(cudaMalloc(&epochDev, epochLen * sizeof(uint32_t)), "LL epoch alloc") &&
-                       cudaOk(cudaMemsetAsync(epochDev, 0, epochLen * sizeof(uint32_t), zeroStream), "LL epoch memset");
-  if (zeroStream != nullptr) {
-    zeroed = cudaOk(cudaStreamSynchronize(zeroStream), "zero-fill sync") && zeroed;
-    CUDACHECKIGNORE(cudaStreamDestroy(zeroStream));
-  }
-  if (!zeroed || !epochOk) {
-    CUDACHECKIGNORE(cudaFree(epochDev));
-    epochDev = nullptr;
-  }
-
   const bool archBanked = comm->archThresholds != nullptr && comm->archThresholds->ddaIpcBankedScratch;
   const bool wantBanked = rcclParamDdaEnable() &&
                           nccl_dda_detail::ddaIpcBankedScratchWanted(rcclParamDdaIpcBankedScratch(), archBanked);
 
-  // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: no LL epoch cells, 2: all.
-  int ready = (barrierState == nullptr || !zeroed) ? 0 : (epochDev == nullptr ? 1 : 2);
+  // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: ready.
+  int ready = (barrierState == nullptr || !tableOk) ? 0 : 1;
   bool banked = false;
   std::vector<int> allReady(kDdaNranks, 0);
   allReady[comm->rank] = nccl_dda_detail::ddaIpcReadyWord(ready, wantBanked);  // banks only if every rank wants them
@@ -205,10 +179,6 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     if (wantBanked && !banked) {
       WARN("ncclDdaIpcCommInit: a rank turned banked scratch off; DDA IPC runs without banked scratch");
     }
-  }
-  if (ready < 2 && epochDev != nullptr) {
-    CUDACHECKIGNORE(cudaFree(epochDev));
-    epochDev = nullptr;
   }
   if (ready == 0) {
     auto* resources = barrierState != nullptr ? barrierState->resources.get() : barrierPair.first.get();
@@ -244,25 +214,18 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     ATTN("DDA IPC setup failed on a rank; skipping the DDA IPC path");
     return ncclSuccess;
   }
-  if (ready == 1 && wantLL) {
-    ATTN("LL epoch cells unavailable on a rank; DDA IPC LL tiers (Broadcast, AR/RS one-shots) disabled");
-  }
 
   barrierState->scratchAllocBytes = bytes;
   void** const peerTable = static_cast<void**>(peerDev);
-  const bool llReady = ready >= 2;
-  const int bankPeerIndex = nccl_dda_detail::kDdaIpcStagingBankPeerIndex + (llReady ? 0 : kDdaNranks);
-  barrierState->stagingBankPeerPtrsDev = banked ? peerTable + bankPeerIndex : nullptr;
+  barrierState->stagingBankPeerPtrsDev = banked ? peerTable + nccl_dda_detail::kDdaIpcStagingBankPeerIndex : nullptr;
   barrierState->stagingBankBytes = banked ? nccl_dda_detail::kDdaIpcStagingBankBytes : 0;
 
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
-  // Simple staging and CE copies stop below the staging banks and the LL region (ddaIpcPayloadBytes).
-  comm->ddaScratchBytes = nccl_dda_detail::ddaIpcPayloadBytes(bytes, banked, llReady);
+  // Simple staging and CE copies stop below the staging banks (ddaIpcPayloadBytes).
+  comm->ddaScratchBytes = nccl_dda_detail::ddaIpcPayloadBytes(bytes, banked);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
-  comm->ddaLLEpochDev = epochDev;
-  comm->ddaLLEpochLen = epochDev != nullptr ? (int)epochLen : 0;
   INFO(NCCL_INIT, "ncclDdaIpcCommInit: scratch %zu bytes, IpcGpuBarrier nBlocks=%d banked=%d, peer table on device",
        bytes, nBlocksMax, banked);
   return ncclSuccess;
@@ -363,9 +326,6 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
   comm->ddaPeerPtrsDev = nullptr;
   free(comm->ddaPeerPtrsHost);
   comm->ddaPeerPtrsHost = nullptr;
-  CUDACHECKIGNORE(cudaFree(comm->ddaLLEpochDev));
-  comm->ddaLLEpochDev = nullptr;
-  comm->ddaLLEpochLen = 0;
   if (comm->ddaIpcMemHandler != nullptr) {
     delete comm->ddaIpcMemHandler;
     comm->ddaIpcMemHandler = nullptr;

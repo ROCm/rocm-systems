@@ -20,6 +20,15 @@
 // an unset env var uses this table, and an arch with no table gets 0.
 enum { RCCL_DDA_FUNC_COUNT = ncclFuncAlltoAll + 1 };
 
+// One DDA IPC Simple launch rule: calls of up to maxBytes total bytes launch blocks x threads; blocks 0 keeps the
+// default grid. A list ends at the first maxBytes of 0.
+struct rcclDdaIpcGeomRule {
+  size_t maxBytes;
+  unsigned blocks;
+  unsigned threads;
+};
+enum { RCCL_DDA_IPC_GEOM_RULES = 6 };
+
 // Sentinel for symMaxR2/symMaxR2Graph: no upper-bound suppression (keep symk at all sizes).
 // Use this instead of 0 in symMaxR2 arrays -- 0 in a DDA array means disabled, which is
 // inconsistent with the no-suppression meaning needed for symMaxR2 unused/uncapped slots.
@@ -33,7 +42,7 @@ bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes);
 
 struct rcclArchThresholds {
   // DDA tier upper bounds, per collective.  gfx1250 uses fabric LL/LL128/VMM;
-  // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL128 unused; LL: IPC LL one-shots).
+  // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL/LL128 unused, stay 0).
   // All arrays are indexed by ncclFunc_t; 0 disables that tier for that coll.
   // All collectives compare total message bytes against the table values.
   size_t ddaLLMax[RCCL_DDA_FUNC_COUNT];     // DDA LL tier:    0 .. ddaLLMax[func]
@@ -270,6 +279,8 @@ struct rcclArchThresholds {
   // DDA IPC: in-kernel staged calls alternate between two scratch banks and skip the trailing barrier.
   // RCCL_DDA_IPC_BANKED_SCRATCH overrides it.
   bool ddaIpcBankedScratch;
+  // DDA IPC Simple launch rules per collective, in ascending maxBytes; the first that covers the total bytes wins.
+  rcclDdaIpcGeomRule ddaIpcGeom[RCCL_DDA_FUNC_COUNT][RCCL_DDA_IPC_GEOM_RULES];
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;
@@ -299,6 +310,23 @@ inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
 inline size_t rcclArHierSymMinR2(const rcclArchThresholds* t, bool multiHost) {
   if (t == nullptr) return 0;
   return multiHost && t->arHierSymMinR2MultiNode != 0 ? t->arHierSymMinR2MultiNode : t->arHierSymMinR2;
+}
+
+// The ddaIpcGeom rule of func for totalBytes, or null when the default grid applies.
+inline const rcclDdaIpcGeomRule* rcclDdaIpcGeomRuleFor(const rcclArchThresholds* t, ncclFunc_t func,
+                                                       size_t totalBytes) {
+  if (t == nullptr || func < 0 || func >= RCCL_DDA_FUNC_COUNT) {
+    return nullptr;
+  }
+  for (const rcclDdaIpcGeomRule& rule : t->ddaIpcGeom[func]) {
+    if (rule.maxBytes == 0) {
+      break;
+    }
+    if (totalBytes <= rule.maxBytes) {
+      return rule.blocks > 0 ? &rule : nullptr;
+    }
+  }
+  return nullptr;
 }
 
 const rcclArchThresholds* rcclGetArchThresholds(const char* gcn,

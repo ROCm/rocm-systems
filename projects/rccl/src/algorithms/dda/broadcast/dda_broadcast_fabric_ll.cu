@@ -8,7 +8,6 @@
 #include "algorithms/dda/broadcast/dda_broadcast.h"
 
 #include "algorithms/dda/broadcast/broadcast_dda_fabric_ll.h"
-#include "algorithms/dda/dda_ll_region.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
 #include "checks.h"
 #include "comm.h"
@@ -31,6 +30,7 @@ RCCL_PARAM(DdaLLBcThreads, "DDA_LL_BC_THREADS", kDdaLLBcDefaultThreads);
 
 namespace {
 
+using dda::common::ddaBankSize;
 using dda::common::ddaLLBcSlotPkts;
 
 constexpr size_t kDdaLLBcMaxChunks = 8;
@@ -94,7 +94,7 @@ bool ncclBroadcastDdaFabricLLEligible(ncclComm* comm, size_t count, ncclDataType
   if (bytes > rcclDdaLLThreshold(comm, ncclFuncBroadcast)) {
     return false;
   }
-  if ((bytes >> 3) > ddaLLBcSlotPkts(nccl_dda_detail::ddaLLRegion(comm).bank, comm->nRanks)) {
+  if ((bytes >> 3) > ddaLLBcSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) {
     return false;
   }
   // Both the root and the non-root grid must fit the epoch cells.
@@ -121,8 +121,8 @@ ncclResult_t ncclBroadcastDdaFabricLL(const void* sendbuff, void* recvbuff, size
     reinterpret_cast<uintptr_t>(recvbuff) | (isRoot ? reinterpret_cast<uintptr_t>(sendbuff) : 0);
   const bool aligned = addrs % sizeof(uint32_t) == 0;
 
-  const nccl_dda_detail::DdaLLRegion region = nccl_dda_detail::ddaLLRegion(comm);
-  char* const* peers = reinterpret_cast<char* const*>(region.peers);
+  char* const* peers = reinterpret_cast<char* const*>(comm->ddaPeerPtrsDev);
+  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
 
   INFO(NCCL_COLL, "DDA Broadcast LL: nRanks=%d root=%d bytes=%zu grid=%ux%u block=%u aligned=%d", comm->nRanks, root,
@@ -133,12 +133,12 @@ ncclResult_t ncclBroadcastDdaFabricLL(const void* sendbuff, void* recvbuff, size
     hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL<true>), grid, dim3(threads), 0, stream,
                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<char*>(recvbuff),
                           static_cast<const char*>(sendbuff), bytes, comm->rank, comm->nRanks, root,
-                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, region.bank, params);
+                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, bankSize, params);
   } else {
     hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL<false>), grid, dim3(threads), 0, stream,
                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<char*>(recvbuff),
                           static_cast<const char*>(sendbuff), bytes, comm->rank, comm->nRanks, root,
-                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, region.bank, params);
+                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, bankSize, params);
   }
   CUDACHECK(cudaGetLastError());
   return ncclSuccess;
