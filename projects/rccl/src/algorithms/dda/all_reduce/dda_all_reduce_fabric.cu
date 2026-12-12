@@ -22,6 +22,16 @@
 #include <cstdint>
 #include <utility>
 
+// The fabric path runs only on gfx1250 (ncclDdaUseFabricPath requires it), so
+// only the gfx1250 device passes launch, and so instantiate, the fabric kernels.
+// Other device passes then emit no code for all_reduce_dda_fabric.h. The host
+// pass keeps every launch.
+#if !defined(__HIP_DEVICE_COMPILE__) || defined(__gfx1250__) || defined(__gfx1250_strict__)
+#define DDA_AR_FABRIC_LAUNCH(...) hipExtLaunchKernelGGL(__VA_ARGS__)
+#else
+#define DDA_AR_FABRIC_LAUNCH(...) ((void)0)
+#endif
+
 namespace {
 
 using nccl_dda_detail::DdaFabricBarrierState;
@@ -87,42 +97,42 @@ static ncclResult_t ncclAllReduceDdaFabricTyped(const void* sendbuff, void* recv
     switch (nRanks) {
     case 4:
       INFO(NCCL_COLL, "DDA fabric AllReduce: tree path, NRANKS_CT=4 (unrolled)");
-      hipExtLaunchKernelGGL((dda::common::ddaAllReduceTreeFabric<T, 4, false>), grid, block, 0, stream,
-                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff),
-                            count, static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
+      DDA_AR_FABRIC_LAUNCH((dda::common::ddaAllReduceTreeFabric<T, 4, false>), grid, block, 0, stream,
+                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
+                           static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
       break;
     case 8:
       INFO(NCCL_COLL, "DDA fabric AllReduce: tree path, NRANKS_CT=8 (unrolled)");
-      hipExtLaunchKernelGGL((dda::common::ddaAllReduceTreeFabric<T, 8, false>), grid, block, 0, stream,
-                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff),
-                            count, static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
+      DDA_AR_FABRIC_LAUNCH((dda::common::ddaAllReduceTreeFabric<T, 8, false>), grid, block, 0, stream,
+                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
+                           static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
       break;
     default:
       INFO(NCCL_COLL, "DDA fabric AllReduce: tree path, NRANKS_CT=0 (runtime, nRanks=%d)", nRanks);
-      hipExtLaunchKernelGGL((dda::common::ddaAllReduceTreeFabric<T, 0, false>), grid, block, 0, stream,
-                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff),
-                            count, static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
+      DDA_AR_FABRIC_LAUNCH((dda::common::ddaAllReduceTreeFabric<T, 0, false>), grid, block, 0, stream,
+                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
+                           static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
       break;
     }
   } else {
     switch (nRanks) {
     case 4:
       INFO(NCCL_COLL, "DDA fabric AllReduce: flat path, NRANKS_CT=4 (unrolled)");
-      hipExtLaunchKernelGGL((dda::common::ddaAllReduceFlatFabric<T, 4, false>), grid, block, 0, stream,
-                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff),
-                            count, static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
+      DDA_AR_FABRIC_LAUNCH((dda::common::ddaAllReduceFlatFabric<T, 4, false>), grid, block, 0, stream,
+                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
+                           static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
       break;
     case 8:
       INFO(NCCL_COLL, "DDA fabric AllReduce: flat path, NRANKS_CT=8 (unrolled)");
-      hipExtLaunchKernelGGL((dda::common::ddaAllReduceFlatFabric<T, 8, false>), grid, block, 0, stream,
-                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff),
-                            count, static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
+      DDA_AR_FABRIC_LAUNCH((dda::common::ddaAllReduceFlatFabric<T, 8, false>), grid, block, 0, stream,
+                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
+                           static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
       break;
     default:
       INFO(NCCL_COLL, "DDA fabric AllReduce: flat path, NRANKS_CT=0 (runtime, nRanks=%d)", nRanks);
-      hipExtLaunchKernelGGL((dda::common::ddaAllReduceFlatFabric<T, 0, false>), grid, block, 0, stream,
-                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff),
-                            count, static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
+      DDA_AR_FABRIC_LAUNCH((dda::common::ddaAllReduceFlatFabric<T, 0, false>), grid, block, 0, stream,
+                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
+                           static_cast<const T*>(sendbuff), comm->rank, nRanks, barrierHost, nullptr);
       break;
     }
   }
