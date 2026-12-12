@@ -879,37 +879,90 @@ inline void execute_float_binary32(Wavefront &wave, FloatBinary32Function wave32
       });
 }
 
-// Evaluate A * B + C, including explicit accumulator/literal operands. Rejected
-// calls commit neither vector results nor optional architectural state.
+// Borrow ordinary unobserved VGPR inputs and use the masked output view
+// as the original accumulator. Only a declined view permits a retry.
+template <typename Invoke>
+inline std::optional<int> try_borrow_fmac32(Wavefront &wave, RegisterAccess &registers,
+                                            const Operand &destination, const Operand &lhs,
+                                            const Operand &rhs, Invoke &&invoke) {
+  if (wave.gpr_idx_en() || wave.vgpr_msb_mode() || wave.cu().observes_register_access() ||
+      wave.instruction_execution_failed()) {
+    return std::nullopt;
+  }
+  // The ordinary bank begins at zero. One upper bound checks all three
+  // words and rejects the sentinel for indirect or non-word operands.
+  const auto reg = [](const Operand &op) {
+    return op.size_bits() == 32 && op.decoded_scalar_encoding() == Operand::ScalarEncoding::None
+               ? op.decoded_whole_vgpr().value_or(UINT32_MAX)
+               : UINT32_MAX;
+  };
+  const auto lhs_index = reg(lhs);
+  const auto rhs_index = reg(rhs);
+  const auto dest_index = reg(destination);
+  if (!wave.vgpr_bank(false).contains(std::max({lhs_index, rhs_index, dest_index}))) {
+    return std::nullopt;
+  }
+  const uint32_t base = wave.vgpr_alloc().base;
+  const auto *lhs_lanes = registers.try_bulk_read_vgpr(base + lhs_index);
+  const auto *rhs_lanes = registers.try_bulk_read_vgpr(base + rhs_index);
+  if (!lhs_lanes || !rhs_lanes) {
+    return std::nullopt;
+  }
+  return registers.try_masked_bulk_write_vgprs<1>(
+      base + dest_index, wave.exec(), [&](uint32_t *const *dest_lanes, uint64_t mask) {
+        return invoke(dest_lanes, mask, &lhs_lanes, &rhs_lanes, dest_lanes);
+      });
+}
+
+// Evaluate A * B + C with one dispatch and cause policy for borrowed and
+// resolved operands. Rejection commits neither vector results nor causes.
 template <bool Dx9, typename Wave32Function, typename Wave64Function>
 inline void execute_float_fma32(Wavefront &wave, Wave32Function wave32, Wave64Function wave64,
                                 uint64_t flags, uint64_t modifiers, const Operand &destination,
                                 const Operand &lhs, const Operand &rhs, const Operand &addend,
                                 bool rdna3) {
-  const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   if (!wave.exec()) {
     return;
   }
+  const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   flags = float32_flags(wave, flags, rdna3);
-  RegisterAccess registers(wave);
-  VectorInput32 a(registers, wave, lhs, wave.exec());
-  VectorInput32 b(registers, wave, rhs, wave.exec());
-  VectorInput32 c(registers, wave, addend, wave.exec());
   uint32_t causes = 0;
-  const bool success = write_vector32_result(
-      wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t write_mask) {
-        if constexpr (Dx9) {
-          return wave.wf_size() == 32
-                     ? wave32(flags, uint32_t(write_mask), modifiers, d, &a.data, &b.data, &c.data)
-                     : wave64(flags, write_mask, modifiers, d, &a.data, &b.data, &c.data);
-        } else {
-          return wave.wf_size() == 32
-                     ? wave32(flags, uint32_t(write_mask), modifiers, d, &a.data, &b.data, &c.data,
-                              &causes)
-                     : wave64(flags, write_mask, modifiers, d, &a.data, &b.data, &c.data, &causes);
-        }
-      });
-  if (success) {
+  const auto invoke = [&](uint32_t *const *d, uint64_t mask, const uint32_t *const *a,
+                          const uint32_t *const *b, const uint32_t *const *c) {
+    if constexpr (Dx9) {
+      return wave.wf_size() == 32 ? wave32(flags, uint32_t(mask), modifiers, d, a, b, c)
+                                  : wave64(flags, mask, modifiers, d, a, b, c);
+    } else {
+      return wave.wf_size() == 32 ? wave32(flags, uint32_t(mask), modifiers, d, a, b, c, &causes)
+                                  : wave64(flags, mask, modifiers, d, a, b, c, &causes);
+    }
+  };
+
+  RegisterAccess registers(wave);
+  std::optional<int> status;
+  if constexpr (!Dx9) {
+    // FMAC supplies the same operand for both D and C.
+    if (&addend == &destination && lhs.decoded_vgpr() && rhs.decoded_vgpr()) {
+      status = try_borrow_fmac32(wave, registers, destination, lhs, rhs, invoke);
+    }
+  }
+  if (status) {
+    if (*status != RJ_ARITH_SUCCESS) {
+      wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+      return;
+    }
+  } else {
+    VectorInput32 a(registers, wave, lhs, wave.exec());
+    VectorInput32 b(registers, wave, rhs, wave.exec());
+    VectorInput32 c(registers, wave, addend, wave.exec());
+    if (!write_vector32_result(wave, registers, destination, exec_mask,
+                               [&](uint32_t *const *d, uint64_t mask) {
+                                 return invoke(d, mask, &a.data, &b.data, &c.data);
+                               })) {
+      return;
+    }
+  }
+  if constexpr (!Dx9) {
     wave.set_trapsts(wave.trapsts() | causes);
     wave.raise_alu_causes(causes);
   }
