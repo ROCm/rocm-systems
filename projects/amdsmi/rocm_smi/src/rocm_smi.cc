@@ -46,7 +46,8 @@ using amd::smi::getRSMIStatusString;
 using amd::smi::monitorTypesToString;
 
 static const uint32_t kMaxOverdriveLevel = 20;
-static const float kEnergyCounterResolution = 15.3F;
+// Energy counter unit: 2^-16 joules, expressed in microjoules per count.
+static const float kEnergyCounterResolution = 15.2587890625F;
 
 static const std::map<rsmi_clk_type_t, std::string> kClkStateMap = {
     {RSMI_CLK_TYPE_SYS, "SCLK"},   {RSMI_CLK_TYPE_DF, "DFCLK"}, {RSMI_CLK_TYPE_DCEF, "DCEFCLK"},

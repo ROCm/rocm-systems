@@ -139,6 +139,9 @@ public:
   /// @brief Raw ELF image size in bytes.
   std::size_t image_size() const { return image_.size(); }
 
+  /// @brief Program headers validated when the image was loaded.
+  std::span<const Elf64_Phdr> program_headers() const { return program_headers_; }
+
   /// @brief Memory size required to load the ELF at its virtual addresses.
   /// @returns The highest VA + size across all LOAD segments.
   std::size_t mem_size() const {

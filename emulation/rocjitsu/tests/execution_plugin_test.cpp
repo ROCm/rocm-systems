@@ -2973,7 +2973,7 @@ struct KernargPreloadEntryCase {
 };
 
 /// Dispatch a kernel on @p target with and without a preloaded kernarg, and
-/// check the first PC its wave executes.
+/// check the entry PC and the argument registers.
 void expect_kernarg_preload_entry(const KernargPreloadEntryCase &target) {
   using namespace rocjitsu::amdhsa;
   constexpr uint64_t kKernelObject = 0x1000;
@@ -2981,19 +2981,26 @@ void expect_kernarg_preload_entry(const KernargPreloadEntryCase &target) {
   constexpr uint32_t kKernarg = 0x12345678u;
   const util::FailureOr<uint32_t> endpgm = build_s_endpgm(target.family);
   ASSERT_TRUE(endpgm.succeeded());
-  for (const uint32_t preload : {0u, 1u}) {
+  for (const auto &[pointer, preload] :
+       {std::pair{true, 0u}, std::pair{true, 1u}, std::pair{false, 1u}}) {
+    SCOPED_TRACE(pointer);
     SCOPED_TRACE(preload);
+    const uint32_t pointer_sgprs = pointer ? 2u : 0u;
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1, target.arch, target.wavefront_size));
     auto *p = f.attach_ordering_plugin();
+    auto snapshot = std::make_unique<test::HaltSnapshotPlugin>();
+    const auto &waves = snapshot->snapshots();
+    ASSERT_TRUE(f.plugin_group().add(std::move(snapshot)));
 
     kernel_descriptor_t kd{};
     kd.kernel_code_entry_byte_offset = sizeof(kd);
     kd.kernarg_size = sizeof(kKernarg);
     RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT, 12);
-    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2 + preload);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT,
+                       pointer_sgprs + preload);
     RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
-                       KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+                       KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, pointer);
     RJ_AMDHSA_BITS_SET(kd.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH, preload);
     // Room for the compatibility code, then the first instruction past it.
     std::array<uint32_t, kKernargPreloadSkipBytes / sizeof(uint32_t) + 1> code;
@@ -3012,12 +3019,26 @@ void expect_kernarg_preload_entry(const KernargPreloadEntryCase &target) {
     ASSERT_NE(first, p->events.end());
     const bool skips = preload != 0 && target.skips_prologue;
     EXPECT_EQ(first->pc, kKernelObject + sizeof(kd) + (skips ? kKernargPreloadSkipBytes : 0));
+    // The kernel only executes s_endpgm, so its user SGPRs still contain the dispatch values.
+    ASSERT_EQ(waves.size(), 1u);
+    ASSERT_GE(waves.front().sgprs.size(), pointer_sgprs + preload);
+    if (pointer) {
+      EXPECT_EQ(waves.front().sgprs[0], kKernargAddr);
+    }
+    if (preload != 0) {
+      EXPECT_EQ(waves.front().sgprs[pointer_sgprs], kKernarg);
+    }
   }
 }
 
-// CDNA3 and CDNA4 preload kernargs through a firmware compatibility window:
+// CDNA2 through CDNA4 preload kernargs through a firmware compatibility window:
 // firmware that writes the preload SGPRs enters past the code's s_load
 // compatibility prologue.
+TEST(KernargPreloadEntryTest, Gfx90aEntersPastCompatibilityPrologue) {
+  expect_kernarg_preload_entry(
+      {.arch = "cdna2", .family = IsaFamily::Cdna2, .wavefront_size = 64, .skips_prologue = true});
+}
+
 TEST(KernargPreloadEntryTest, Cdna3EntersPastCompatibilityPrologue) {
   expect_kernarg_preload_entry(
       {.arch = "cdna3", .family = IsaFamily::Cdna3, .wavefront_size = 64, .skips_prologue = true});

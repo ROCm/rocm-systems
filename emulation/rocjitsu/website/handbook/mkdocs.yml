@@ -88,6 +88,7 @@ nav:
       - QEMU VFIO-user compute: qemu-vfio.md
       - Vulkan compute: vulkan-compute.md
       - Memory wait diagnostics: memory-wait-diagnostics.md
+      - Static wait checking: waitcheck/README.md
       - ISA diagnostics: isa-diagnostics.md
   - Developer guide:
       - Architecture: architecture.md

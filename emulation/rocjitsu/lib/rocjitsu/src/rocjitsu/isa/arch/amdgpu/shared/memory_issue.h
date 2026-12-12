@@ -17,6 +17,13 @@
 
 namespace rocjitsu::amdgpu {
 
+/// Active generic FLAT issues both VM/VS and LGKM on legacy targets.
+[[nodiscard]] constexpr bool legacy_flat_issues_both_counter_domains(rocjitsu::IsaFamily arch) {
+  return arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2 ||
+         arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4 ||
+         arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+}
+
 /// Generic FLAT allocates both counter positions, including for a single route.
 /// CDNA1–4 section 10.2 specifies both positions for an issued FLAT. Keep the
 /// existing empty-EXEC policy on those targets pending hardware validation.

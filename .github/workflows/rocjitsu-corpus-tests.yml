@@ -208,6 +208,8 @@ jobs:
             libdrm-dev \
             libfdt1 \
             libgtest-dev \
+            libzstd-dev \
+            zlib1g-dev \
             ninja-build \
             tini \
             clang

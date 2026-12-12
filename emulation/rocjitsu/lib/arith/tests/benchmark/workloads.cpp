@@ -5,6 +5,7 @@
 
 #include "benchmark/workloads.h"
 
+#include <memory>
 #include <random>
 
 namespace rocjitsu::arith::test {
@@ -13,6 +14,46 @@ namespace rocjitsu::arith::test {
 const std::vector<uint64_t> &cpu_levels() {
   static const auto levels = rocjitsu::arith::test::supported_cpu_levels();
   return levels;
+}
+
+void register_workload(std::vector<Benchmark> &cases, const char *category, const char *instruction,
+                       OperandLayout layout, const char *variant, const Probe &call,
+                       const Sample &sample) {
+  for (bool one_nan_lane : {false, true}) {
+    auto operands = std::make_shared<Operands>(instruction, one_nan_lane, layout);
+    if (one_nan_lane && !operands->floating_point) {
+      break;
+    }
+    const uint64_t modes[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                              RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+    const char *names[] = {"loose", "bit_exact_strict", "bit_exact_strict_with_fp_status"};
+    for (int mode = 0; mode < 3; ++mode) {
+      for (uint64_t cpu : cpu_levels()) {
+        Benchmark row;
+        row.non_finite_inputs = one_nan_lane ? "one NaN lane" : "";
+        row.category = category;
+        row.instruction = instruction;
+        row.wave = operands->wave;
+        if (*variant) {
+          row.variants.push_back(variant);
+        }
+        if (operands->accumulator_registers != 0) {
+          row.variants.push_back("accumulator reset");
+        }
+        row.semantics = names[mode];
+        row.cpu = rj_cpu_name(cpu);
+        uint64_t flags = modes[mode] | cpu;
+        operands->reset();
+        row.api_status = operands->valid ? call(*operands, flags) : RJ_ARITH_ERROR_INVALID_FLAGS;
+        if (row.api_status == RJ_ARITH_SUCCESS) {
+          row.sample = [operands, flags, sample, iterations = uint64_t(0)](double min_ms) mutable {
+            return sample(*operands, flags, min_ms, iterations);
+          };
+        }
+        cases.push_back(std::move(row));
+      }
+    }
+  }
 }
 
 namespace {

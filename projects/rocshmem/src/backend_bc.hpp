@@ -594,11 +594,6 @@ class Backend {
   void init_mpi_once(MPI_Comm comm);
 };
 
-/**
- * @brief Global handle used by the device to access the backend.
- */
-extern __constant__ Backend* device_backend_proxy;
-
 }  // namespace rocshmem
 
 #endif  // LIBRARY_SRC_BACKEND_BC_HPP_

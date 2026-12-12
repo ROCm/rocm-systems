@@ -108,23 +108,19 @@ rj_code_target_id_t effective_target(const AmdGpuCodeObject &object, rocjitsu::I
   return target == nullptr ? ROCJITSU_CODE_TARGET_INVALID : target->public_id;
 }
 
-// CDNA3/CDNA4 retain a second dispatch entry for compatible preload firmware.
-// Hardware preloading on gfx1250 uses only the descriptor entry.
 bool has_kernarg_preload_firmware_entry(const KernelDescriptorInfo &kernel,
                                         rocjitsu::IsaFamily arch) {
-  return (arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4) &&
-         kernarg_preload_length(kernel.descriptor) != 0;
+  return uses_kernarg_preload_firmware_skip(arch) && kernarg_preload_length(kernel.descriptor) != 0;
 }
 
 std::optional<uint64_t> kernarg_preload_firmware_entry(const KernelDescriptorInfo &kernel,
                                                        rocjitsu::IsaFamily arch,
                                                        uint64_t text_size) {
-  constexpr uint64_t kFirmwareSkip = 256;
   if (!has_kernarg_preload_firmware_entry(kernel, arch) || kernel.entry_text_offset >= text_size ||
-      text_size - kernel.entry_text_offset <= kFirmwareSkip) {
+      text_size - kernel.entry_text_offset <= kKernargPreloadSkipBytes) {
     return std::nullopt;
   }
-  return kernel.entry_text_offset + kFirmwareSkip;
+  return kernel.entry_text_offset + kKernargPreloadSkipBytes;
 }
 
 // Ownership requires a complete descriptor inventory. The shared scanner and

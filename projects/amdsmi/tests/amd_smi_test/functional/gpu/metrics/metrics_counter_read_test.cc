@@ -68,6 +68,7 @@ void TestMetricsCounterRead::Run(void) {
       }
     } else {
       CHK_ERR_ASRT(err);
+      EXPECT_EQ(counter_resolution, 15.2587890625F);
       IF_VERB(STANDARD) {
         std::cout << std::dec << "energy_accumulator counter=" << energy_accumulator << '\n';
         std::cout << "energy_accumulator in uJ="
