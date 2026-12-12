@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <sys/mman.h>
@@ -1600,6 +1601,8 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
   ASSERT_NE(load, nullptr);
   ASSERT_NE(store, nullptr);
   const amdgpu::TensorDmaLdsRange first_element{.address = wf->lds_base(), .bytes = 4};
+  const amdgpu::TensorDmaLdsRange zero_filled_first_element{
+      .address = wf->lds_base(), .bytes = 4, .zero_fill = true};
 
   struct Case {
     const char *name;
@@ -1614,7 +1617,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
       {"in-bounds load", 1, 1, false, {first_element}},
       {"in-bounds store", 1, 1, true, {first_element}},
       // A load wholly outside the tensor still zero-fills its tile.
-      {"load outside the tensor", 1, 0, false, {first_element}},
+      {"load outside the tensor", 1, 0, false, {zero_filled_first_element}},
       {"store outside the tensor", 1, 0, true, {}},
       {"NULL load", 0, 1, false, {}},
       {"NULL store", 0, 1, true, {}},
@@ -1647,9 +1650,77 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
   EXPECT_TRUE(observer.issues.empty());
 }
 
+/// Records tensor DMA issues and loads that have written LDS, with the LDS
+/// dword at the wave's LDS base when the write is reported.
+class TensorDmaLdsWritePlugin final : public ExecutionPlugin,
+                                      public AmdgpuLdsDestinationWriteObserver {
+public:
+  TensorDmaLdsWritePlugin() : ExecutionPlugin("tensor_dma_lds_write") {}
+  bool observes_tensor_dma_issue() const override { return true; }
+  bool observes_memory_routing() const override { return true; }
+
+  void onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
+                               const amdgpu::Wavefront &) override {
+    issued.push_back(issue.instruction);
+  }
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+    written.push_back({&inst, std::as_const(wf.lds()).read32(wf.lds_base())});
+  }
+
+  struct Write {
+    const Instruction *instruction;
+    uint32_t first_lds_dword;
+  };
+  std::vector<const Instruction *> issued;
+  std::vector<Write> written;
+};
+
+// A tensor load reports that it has written LDS, naming the instruction from its
+// issue observation, once its tile (here a zero fill) is in LDS. A store does not.
+TEST(Gfx1250ExecutionTest, TensorDmaLoadReportsLdsWrittenAfterWritingItsTile) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<TensorDmaLdsWritePlugin>();
+  auto &observer = *plugin;
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  sim.plugin_group = group;
+  sim.soc->set_plugin_group(sim.plugin_group);
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_lds_base(cu->allocate_lds(256));
+  wf->set_lds_size(256);
+  cu->lds().write32(wf->lds_base(), 0xdeadbeefu);
+  write_tensor_dma_d0(*cu, *wf, 0, 0x188000);
+  write_wave_sgpr(*cu, *wf, 12, 2u << 16); // i32 elements.
+  write_wave_sgpr(*cu, *wf, 13, 0);        // tensor dim0 0: every element is zero-filled.
+  write_wave_sgpr(*cu, *wf, 14, 0);
+  write_wave_sgpr(*cu, *wf, 15, 1u << 16); // tile dim0.
+  for (uint32_t reg = 16; reg < 20; ++reg) {
+    write_wave_sgpr(*cu, *wf, reg, 0);
+  }
+  const std::array<uint32_t, 3> load_words = {0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  const std::array<uint32_t, 3> store_words = {0xd0714001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decode_gfx1250(load_words, "tensor_load_to_lds");
+  auto store = decode_gfx1250(store_words, "tensor_store_from_lds");
+  ASSERT_NE(load, nullptr);
+  ASSERT_NE(store, nullptr);
+
+  EXPECT_TRUE(cu->execute_instruction(load.get(), *wf).succeeded());
+  ASSERT_EQ(observer.issued, std::vector<const Instruction *>{load.get()});
+  ASSERT_EQ(observer.written.size(), 1u);
+  EXPECT_EQ(observer.written[0].instruction, load.get());
+  EXPECT_EQ(observer.written[0].first_lds_dword, 0u);
+
+  EXPECT_TRUE(cu->execute_instruction(store.get(), *wf).succeeded());
+  EXPECT_EQ(observer.issued.size(), 2u);
+  EXPECT_EQ(observer.written.size(), 1u);
+}
+
 // A load covers every element of its tile, zero-filling those outside the
-// tensor; a store covers only in-bounds elements. Here a 3x2 tile overhangs a
-// 2x2 tensor by one column.
+// tensor in runs of their own; a store covers only in-bounds elements. Here a
+// 3x2 tile overhangs a 2x2 tensor by one column.
 TEST(Gfx1250ExecutionTest, TensorDmaIssueCoversTheWholeLoadTileButOnlyInBoundsStoreElements) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
@@ -1677,7 +1748,11 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueCoversTheWholeLoadTileButOnlyInBoundsSt
   }
   ASSERT_EQ(observer.issues.size(), 2u);
   EXPECT_EQ(observer.issues[0].lds_ranges,
-            (std::vector<amdgpu::TensorDmaLdsRange>{{.address = wf->lds_base(), .bytes = 24}}));
+            (std::vector<amdgpu::TensorDmaLdsRange>{
+                {.address = wf->lds_base(), .bytes = 8},
+                {.address = wf->lds_base() + 8, .bytes = 4, .zero_fill = true},
+                {.address = wf->lds_base() + 12, .bytes = 8},
+                {.address = wf->lds_base() + 20, .bytes = 4, .zero_fill = true}}));
   EXPECT_EQ(observer.issues[1].lds_ranges,
             (std::vector<amdgpu::TensorDmaLdsRange>{{.address = wf->lds_base(), .bytes = 8},
                                                     {.address = wf->lds_base() + 12, .bytes = 8}}));

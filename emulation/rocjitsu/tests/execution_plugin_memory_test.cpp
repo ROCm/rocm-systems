@@ -47,6 +47,70 @@ public:
   using ScalarMemPipeline::ScalarMemPipeline;
 };
 
+/// Records each load into LDS, with the LDS dword at `lds_address` when notified.
+class LdsDestinationWriteRecorder final : public ExecutionPlugin,
+                                          public AmdgpuLdsDestinationWriteObserver {
+public:
+  LdsDestinationWriteRecorder() : ExecutionPlugin("lds_destination_writes") {}
+  bool observes_memory_routing() const override { return true; }
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+    uint32_t value = 0;
+    std::as_const(wf.lds()).read(lds_address, reinterpret_cast<uint8_t *>(&value), sizeof(value));
+    writes.push_back({&inst, value});
+  }
+
+  struct Write {
+    const Instruction *instruction;
+    uint32_t lds_value;
+  };
+  uint32_t lds_address = 0;
+  std::vector<Write> writes;
+};
+
+// A load with an LDS destination notifies the observer once, with its bytes
+// already in LDS.
+TEST(ExecutionPluginTest, LdsDestinationLoadNotifiesAfterWritingLds) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
+  f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto recorder = std::make_unique<LdsDestinationWriteRecorder>();
+  auto *observer = recorder.get();
+  ASSERT_TRUE(f.plugin_group_->add(std::move(recorder)));
+  f.soc->set_plugin_group(f.plugin_group_);
+  f.plugin_group_->onInit();
+  auto *cu = f.cu();
+  auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wf, nullptr);
+  const uint32_t lds_base = cu->allocate_lds(256);
+  wf->set_lds_base(lds_base);
+  wf->set_lds_size(256);
+  observer->lds_address = lds_base;
+
+  constexpr uint64_t kAddress = 0x8000;
+  constexpr uint32_t kLoadedValue = 0x12345678u;
+  f.mem->load_image(reinterpret_cast<const uint8_t *>(&kLoadedValue), sizeof(kLoadedValue),
+                    kAddress);
+  auto state = std::make_unique<VectorMemState>(GLOBAL_MEM);
+  state->elem_size = sizeof(kLoadedValue);
+  state->num_elems = 1;
+  state->is_load = true;
+  state->lds_dst = true;
+  state->lds_per_lane_addr = true;
+  state->wf_size = wf->wf_size();
+  state->exec_mask = 1;
+  state->lane_mask = 1;
+  state->per_lane_addr[0] = kAddress;
+  state->per_lane_lds_addr[0] = lds_base;
+  auto *load = new TestMemoryInstruction(std::move(state));
+
+  GlobalMemPipeline pipeline(&cu->l1_vector(), cu->l2());
+  pipeline.issue(load, *wf);
+
+  ASSERT_EQ(observer->writes.size(), 1u);
+  EXPECT_EQ(observer->writes[0].instruction, load);
+  EXPECT_EQ(observer->writes[0].lds_value, kLoadedValue);
+}
+
 TEST(ExecutionPluginTest, MemoryPipelineCompletionDoesNotObserveInstructionWrite) {
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));

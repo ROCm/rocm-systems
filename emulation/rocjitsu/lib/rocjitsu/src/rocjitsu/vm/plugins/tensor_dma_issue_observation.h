@@ -9,12 +9,18 @@
 #include <cstdint>
 #include <span>
 
+namespace rocjitsu {
+class Instruction;
+} // namespace rocjitsu
+
 namespace rocjitsu::amdgpu {
 
 /// @brief One contiguous run of LDS bytes touched by a tensor DMA transfer.
 struct TensorDmaLdsRange {
   uint32_t address = 0; ///< Absolute CU LDS byte address.
   uint32_t bytes = 0;
+  /// A load writes zeros here: the run's elements lie outside the tensor.
+  bool zero_fill = false;
 
   bool operator==(const TensorDmaLdsRange &) const = default;
 };
@@ -35,7 +41,8 @@ struct TensorDmaLdsRange {
 ///
 /// The LDS ranges are the bytes the transfer will write (loads) or read
 /// (stores), in element order, with adjacent elements merged. A load writes
-/// every element of its tile, zero-filling those outside the tensor; a store
+/// every element of its tile, zero-filling those outside the tensor, which
+/// form runs of their own marked zero_fill; a store
 /// reads only in-bounds elements. Padding bytes and bytes outside the wave's
 /// LDS allocation, which are not transferred, are excluded, so a range can end
 /// mid-element: an element that straddles the end of the allocation contributes
@@ -52,6 +59,10 @@ struct TensorDmaLdsRange {
 struct TensorDmaIssueObservation {
   bool is_load = true; ///< True for a global-to-LDS load, false for an LDS-to-global store.
   std::span<const TensorDmaLdsRange> lds_ranges{}; ///< LDS bytes the transfer will touch.
+  /// The issuing instruction. A load's later
+  /// AmdgpuLdsDestinationWriteObserver::onAmdgpuLdsDestinationWritten() names
+  /// the same instruction, once its LDS bytes are written.
+  const Instruction *instruction = nullptr;
 };
 
 } // namespace rocjitsu::amdgpu
