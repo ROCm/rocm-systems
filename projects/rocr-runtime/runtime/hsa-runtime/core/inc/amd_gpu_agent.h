@@ -140,7 +140,10 @@ class GpuAgentInt : public core::Agent {
 
    // @brief Translate timestamp agent domain to host domain.
    //
-   // @param [out] time Timestamp in agent domain.
+   // @param [in] tick Timestamp in agent domain.
+   //
+   // @retval Timestamp in host domain, or 0 if the agent's GPU clock counter does
+   // not advance, so that no agent tick can be translated.
    virtual uint64_t TranslateTime(uint64_t tick) = 0;
 
    // @brief Invalidate caches on the agent which may hold code object data.
@@ -772,6 +775,11 @@ class GpuAgent : public GpuAgentInt {
   HsaClockCounters t1_;
 
   double historical_clock_ratio_;
+
+  // @brief os::TimeNanos() time before which TranslateTime does not resample a
+  // GPU clock counter found stalled; 0 if never found stalled.  Protected by
+  // t1_lock_.
+  uint64_t clock_stall_retry_time_;
 
   // @brief Offset (in GPU ticks) between the packet timestamp clock and the
   // GPUClockCounter from GetClockCounters.  Non-zero on Windows and WSL (DXG),
