@@ -192,6 +192,9 @@ public:
   void *CpuAddress() const { return desc_.cpu_addr; }
   uint64_t HandleApeAddress() const { return desc_.handle_ape_addr; }
 
+  inline Wkmi::AllocDomain Domain() const { return desc_.domain; }
+  inline gpusize Alignment() const { return desc_.alignment; }
+
   inline bool IsLocal() const { return desc_.domain == Wkmi::kLocal; }
   inline bool IsUserMemory() const { return desc_.domain == Wkmi::kUserMemory; }
   inline bool IsSystem() const { return desc_.domain == Wkmi::kSystem; }

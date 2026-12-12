@@ -1363,6 +1363,17 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
 	return HSAKMT_STATUS_NOT_IMPLEMENTED;
 }
 
+/* KFD callers copy through the GPU agent's own blit, so the thunk offers none. */
+HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCopyLinear(HsaMemoryObjectHandle Dst,
+						HsaMemoryObjectHandle Src,
+						HSAuint64 Size)
+{
+	(void)Dst;
+	(void)Src;
+	(void)Size;
+	return HSAKMT_STATUS_NOT_IMPLEMENTED;
+}
+
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuUnmapFromVa(HsaMemoryObjectHandle Handle,
 						void* TargetVa,
 						HSAuint64 Offset,

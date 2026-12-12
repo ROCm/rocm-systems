@@ -109,13 +109,6 @@ template <typename T> class lazy_ptr {
    */
   void touch() const { make(false); }
 
-  /*
-   * Ensures that the object is created, blocking until it is.
-   * Unlike touch(), returns only once construction has finished.
-   * Construction may still fail silently (leaving a nullptr).
-   */
-  void prepare() const { make(true); }
-
   // Tells if the lazy object has been constructed or not.
   // Construction may fail silently (return nullptr).
   bool created() const {

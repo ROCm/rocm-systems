@@ -285,9 +285,6 @@ class GpuAgent : public GpuAgentInt {
   // @brief Override from core::Agent.
   hsa_status_t DmaCopy(void* dst, const void* src, size_t size) override;
 
-  // @brief Wait for construction of the device-to-device blit. See core::Agent.
-  void PrepareDeviceCopy() override { blits_[BlitDevToDev].prepare(); }
-
   // @brief Override from core::Agent.
   hsa_status_t DmaCopy(void* dst, core::Agent& dst_agent, const void* src,
                        core::Agent& src_agent, size_t size,

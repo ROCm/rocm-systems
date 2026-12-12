@@ -799,20 +799,6 @@ hsa_status_t Runtime::AllowAccess(uint32_t num_agents, const hsa_agent_t* agents
   const AMD::MemoryRegion* amd_region = NULL;
   size_t alloc_size = 0;
 
-  /* WSL only: a host grant can rebuild the handle under memory_lock_, and building a blit
-     allocates, retaking that non-recursive lock. The scan never runs off WSL. */
-  if (thunkLoader()->IsWslDxg()) {
-    for (uint32_t i = 0; i < num_agents; i++) {
-      /* Bad handles are rejected downstream; here they just mean no host agent was named. */
-      Agent* agent = Agent::Convert(agents[i]);
-      if (agent != nullptr && agent->IsValid() &&
-          agent->device_type() == Agent::DeviceType::kAmdCpuDevice) {
-        PrepareHostAccessCopy();
-        break;
-      }
-    }
-  }
-
   {
     std::lock_guard<std::shared_mutex> lock(memory_lock_);
 
@@ -5038,9 +5024,6 @@ hsa_status_t Runtime::VMemorySetAccess(void* va, size_t size,
         desc[i].permissions != HSA_ACCESS_PERMISSION_NONE)
       grants_host = true;
   }
-
-  /* WSL only; see AllowAccess(). */
-  if (grants_host && thunkLoader()->IsWslDxg()) PrepareHostAccessCopy();
 
   std::lock_guard<std::shared_mutex> lock(memory_lock_);
 

@@ -58,54 +58,6 @@
 namespace rocr {
 namespace core {
 
-namespace {
-
-/* Private full-size RW mapping of a backing store; never in mapped_handle_map_. */
-class ScratchMapping {
- public:
-  ScratchMapping(DriverMemoryHandle handle, Agent* agent, size_t size, size_t alignment)
-      : agent_(agent), size_(size) {
-    HsaMemFlags memFlags = {};
-    memFlags.ui32.OnlyAddress = 1;
-    if (HSAKMT_CALL(hsaKmtAllocMemoryAlign(0, size, alignment, memFlags, &va_)) !=
-        HSAKMT_STATUS_SUCCESS) {
-      va_ = nullptr;
-      return;
-    }
-
-    if (agent_->driver().ImportMemoryHandle(*agent_, &driver_handle_, ShareType::DMABUF_FD,
-                                            &handle) != HSA_STATUS_SUCCESS)
-      return;
-    imported_ = true;
-
-    if (agent_->driver().Map(driver_handle_, va_, 0, size, HSA_ACCESS_PERMISSION_RW,
-                             agent_->node_id()) != HSA_STATUS_SUCCESS)
-      return;
-    mapped_ = true;
-  }
-
-  ~ScratchMapping() {
-    if (mapped_) agent_->driver().Unmap(driver_handle_, va_, 0, size_, agent_->node_id());
-    if (imported_) agent_->driver().DestroyMemoryHandle(&driver_handle_);
-    if (va_ != nullptr) HSAKMT_CALL(hsaKmtFreeMemory(va_, size_));
-  }
-
-  ScratchMapping(const ScratchMapping&) = delete;
-  ScratchMapping& operator=(const ScratchMapping&) = delete;
-
-  bool valid() const { return mapped_; }
-  void* va() const { return va_; }
-
- private:
-  Agent* agent_;
-  size_t size_;
-  void* va_ = nullptr;
-  DriverMemoryHandle driver_handle_ = {};
-  bool imported_ = false;
-  bool mapped_ = false;
-};
-
-}  // namespace
 
 /* CPU mappability is fixed at creation, so rebuild the handle and copy contents forward. */
 hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
@@ -145,7 +97,6 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
   }
 
   const size_t size = memHandle->driver_handle.size;
-  const size_t alignment = region->GetPageSize();
 
   /* Build the replacement first, so everything up to the swap unwinds by returning. */
   const MemoryRegion::AllocateFlags oldFlags = memHandle->alloc_flag;
@@ -171,35 +122,15 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
   newHandleShareable = true;
 
   /* A handle with no live grant may still hold data, so copy whenever a GPU ever reached it.
-     Live mappings are unusable as a source (partial, or on an agent that cannot copy), so map
-     both stores privately on the owner and copy FB -> GART in one pass. */
+     The thunk owns the engine: it addresses both stores directly, so neither has to be
+     exported, imported or mapped here just to be read. */
   if (memHandle->ever_gpu_mapped) {
-    /* Importing needs an fd; a locally created handle keeps none. */
-    DriverMemoryHandle srcImportable = memHandle->driver_handle;
-    bool created_src_fd = false;
-    if (srcImportable.dmabuf_fd == -1) {
-      status = owner->driver().ExportMemoryHandle(*owner, memHandle->driver_handle,
-                                                  ShareType::DMABUF_FD, &srcImportable.dmabuf_fd);
-      if (status != HSA_STATUS_SUCCESS) return status;
-      created_src_fd = true;
-    }
-    MAKE_SCOPE_GUARD([&]() {
-      if (created_src_fd) os::DmaBufClose(&srcImportable.dmabuf_fd);
-    });
-
-    DriverMemoryHandle dstImportable = newHandle;
-    status = owner->driver().ExportMemoryHandle(*owner, newHandle, ShareType::DMABUF_FD,
-                                                &dstImportable.dmabuf_fd);
-    if (status != HSA_STATUS_SUCCESS) return status;
-    MAKE_SCOPE_GUARD([&]() { os::DmaBufClose(&dstImportable.dmabuf_fd); });
-
-    ScratchMapping source(srcImportable, owner, size, alignment);
-    if (!source.valid()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-    ScratchMapping dest(dstImportable, owner, size, alignment);
-    if (!dest.valid()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-
-    status = owner->DmaCopy(dest.va(), source.va(), size);
-    if (status != HSA_STATUS_SUCCESS) return status;
+    if (HSAKMT_CALL(hsaKmtMemoryCopyLinear) == nullptr) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+    if (HSAKMT_CALL(hsaKmtMemoryCopyLinear(
+            reinterpret_cast<HsaMemoryObjectHandle>(newHandle.handle),
+            reinterpret_cast<HsaMemoryObjectHandle>(memHandle->driver_handle.handle),
+            static_cast<HSAuint64>(size))) != HSAKMT_STATUS_SUCCESS)
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
 
   /* From here the handle changes; until the commit below, unwind onto the old store, still
@@ -295,11 +226,6 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
   owner->driver().DestroyMemoryHandle(&retired);
 
   return HSA_STATUS_SUCCESS;
-}
-
-/* Building a blit allocates, retaking non-recursive memory_lock_. Owner unknown, so all. */
-void Runtime::PrepareHostAccessCopy() {
-  for (Agent* gpu : gpu_agents()) gpu->PrepareDeviceCopy();
 }
 
 }  // namespace core

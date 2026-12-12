@@ -1207,7 +1207,6 @@ class Runtime {
 
   // Pre-builds every GPU blit before memory_lock_ is taken, so a copy under the lock cannot
   // allocate and retake it.
-  void PrepareHostAccessCopy();
 
   // Rebuilds a device-local handle CPU-mappable, keeping its contents and grants. Needs the lock.
   hsa_status_t MigrateHandleToHostAccess(MemoryHandle* memHandle);

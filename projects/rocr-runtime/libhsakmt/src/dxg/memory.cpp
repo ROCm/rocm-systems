@@ -37,6 +37,7 @@
 #include <fcntl.h>
 #include <vector>
 #include "impl/wddm/gpu_memory.h"
+#include "impl/wddm/sdma_blit.h"
 #include "util/simple_heap.h"
 #include "util/os.h"
 
@@ -1531,6 +1532,27 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
     default:
       return HSAKMT_STATUS_ERROR;
   }
+}
+
+HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCopyLinear(HsaMemoryObjectHandle Dst,
+              HsaMemoryObjectHandle Src, HSAuint64 Size)
+{
+	CHECK_DXG_OPEN();
+  wsl::thunk::GpuMemory* dst = reinterpret_cast<wsl::thunk::GpuMemory*>(Dst);
+  wsl::thunk::GpuMemory* src = reinterpret_cast<wsl::thunk::GpuMemory*>(Src);
+  if (!dst || !src)
+    return HSAKMT_STATUS_INVALID_HANDLE;
+  if (Size > dst->Size() || Size > src->Size())
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+
+  /* The copy runs on the device that owns the destination: it is the one allocation the
+     caller is guaranteed to have just created here, so its device is always a live one. */
+  wsl::thunk::SdmaBlit* blit = dst->GetDevice()->Blit();
+  if (blit == nullptr)
+    return HSAKMT_STATUS_NOT_SUPPORTED;
+
+  return blit->Copy(dst, src, Size) == ErrorCode::Success ? HSAKMT_STATUS_SUCCESS
+                                                          : HSAKMT_STATUS_ERROR;
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuUnmapFromVa(HsaMemoryObjectHandle Handle,

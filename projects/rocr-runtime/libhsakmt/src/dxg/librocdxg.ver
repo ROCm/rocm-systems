@@ -116,6 +116,7 @@ hsaKmtMemoryGetCpuAddr;
 hsaKmtMemoryCpuMap;
 hsaKmtMemoryCpuMapToVa;
 hsaKmtMemoryCpuUnmapFromVa;
+hsaKmtMemoryCopyLinear;
 hsaKmtGetAmdGPUDeviceFd;
 hsaKmtSetPersistingCacheSize;
 rocdxg_smi_get_device_count;
