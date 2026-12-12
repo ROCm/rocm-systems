@@ -339,6 +339,12 @@ jobs:
           - workload: deepseek-r1-sglang-disagg
             nodes: '4'
             job_timeout_minutes: '330'
+          # 2 nodes: FSDP8 trainer on the first, TP8 vLLM server on the second.
+          # 270 = 60 + 180 (3 h time_limit) + 30. Less queue slack than the
+          # others because it takes one allocation for one run, not two phases.
+          - workload: nccl-m2n-vllm-weight-sync
+            nodes: '2'
+            job_timeout_minutes: '270'
     uses: ./.github/workflows/therock-rccl-test-madengine.yml
     secrets: inherit
     with:
