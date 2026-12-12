@@ -28,6 +28,8 @@
 
 #ifdef _WIN32
 #include <d3d9.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
 #include <d3d10_1.h>
 #include "CL/cl_d3d10.h"
 #include "CL/cl_d3d11.h"
@@ -361,10 +363,10 @@ void NullDevice::fillDeviceInfo(const Pal::DeviceProperties& palProp,
 
   // The aperture is host DRAM the GPU addresses directly, so discount it by at most
   // 25%, capped at 4 GiB, rather than the 50/75% heuristic. Applies to every APU.
-  const uint64_t gartCredit = gartSize - std::min<uint64_t>(gartSize / 4, 4 * Gi);
+  gartCredit_ = gartSize - std::min<uint64_t>(gartSize / 4, 4 * Gi);
 
   if (settings().apuSystem_) {
-    info_.globalMemSize_ += gartCredit;
+    info_.globalMemSize_ += gartCredit_;
   }
 
   // Find the largest heap form FB memory
@@ -2033,7 +2035,86 @@ bool Device::unbindExternalDevice(uint flags, void* const pDevice[], void* pCont
   return true;
 }
 
+#if IS_WINDOWS
+static bool getAdapterResidentMemory(int32_t luidHighPart, uint32_t luidLowPart,
+                                     uint64_t* localUsage, uint64_t* sharedUsage) {
+  static const auto query = []() {
+    const auto entry = reinterpret_cast<PFND3DKMT_QUERYSTATISTICS>(GetProcAddress(
+        LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32),
+        "D3DKMTQueryStatistics"));
+    if (entry == nullptr) {
+      ClPrint(amd::LOG_WARNING, amd::LOG_INIT,
+              "D3DKMTQueryStatistics is unavailable, adapter memory usage is not queried");
+    }
+    return entry;
+  }();
+  if (query == nullptr) {
+    return false;
+  }
+  D3DKMT_QUERYSTATISTICS adapter = {};
+  adapter.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
+  adapter.AdapterLuid.LowPart = luidLowPart;
+  adapter.AdapterLuid.HighPart = luidHighPart;
+  if (query(&adapter) < 0) {
+    return false;
+  }
+  uint64_t localResident = 0;
+  uint64_t sharedResident = 0;
+  for (ULONG id = 0; id < adapter.QueryResult.AdapterInformation.NbSegments; ++id) {
+    D3DKMT_QUERYSTATISTICS segment = {};
+    segment.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
+    segment.AdapterLuid = adapter.AdapterLuid;
+    segment.QuerySegment.SegmentId = id;
+    if (query(&segment) < 0) {
+      return false;
+    }
+    const auto& info = segment.QueryResult.SegmentInformation;
+    (info.Aperture ? sharedResident : localResident) += info.BytesResident;
+  }
+  *localUsage = localResident;
+  *sharedUsage = sharedResident;
+  return true;
+}
+#endif
+
+bool Device::canAllocateBacking(uint64_t size, bool host) const {
+  if (!PAL_ADMISSION_CHECK || !amd::IS_HIP || !settings().apuSystem_ ||
+      !settings().alwaysResident_ || !heapInitComplete_) {
+    return true;
+  }
+  const auto availableBytes = [this, host]() -> uint64_t {
+    size_t freeMemory[2] = {};
+    uint64_t sharedUsage = std::numeric_limits<uint64_t>::max();
+    if (!globalFreeMemory(freeMemory, &sharedUsage)) {
+      return std::numeric_limits<uint64_t>::max();
+    }
+    uint64_t available = static_cast<uint64_t>(freeMemory[0]) * Ki;
+    const uint64_t cache = resourceCache().cacheSize();
+    available = (available > cache) ? available - cache : 0;
+    if (host && sharedUsage != std::numeric_limits<uint64_t>::max()) {
+      const uint64_t hostFree = (gartCredit_ > sharedUsage) ? gartCredit_ - sharedUsage : 0;
+      available = std::min(available, hostFree);
+    }
+    return available;
+  };
+  uint64_t available = availableBytes();
+  if (size > available && resourceCache().free()) {
+    available = availableBytes();
+  }
+  if (size > available) {
+    LogPrintfError("%s backing admission: %llu bytes exceed available %llu bytes",
+                   host ? "Host" : "Device", static_cast<unsigned long long>(size),
+                   static_cast<unsigned long long>(available));
+    return false;
+  }
+  return true;
+}
+
 bool Device::globalFreeMemory(size_t* freeMemory) const {
+  return globalFreeMemory(freeMemory, nullptr);
+}
+
+bool Device::globalFreeMemory(size_t* freeMemory, uint64_t* sharedUsage) const {
   constexpr uint32_t TotalFreeMemory = 0;
   constexpr uint32_t LargestFreeBlock = 1;
 
@@ -2074,6 +2155,17 @@ bool Device::globalFreeMemory(size_t* freeMemory) const {
     if (apu_system) {
       os_alloced += mem_budget_info.usage[Pal::GpuHeapGroupNonLocal];
       os_cached = resourceCache().cacheSize();
+      uint64_t localUsage = 0;
+      uint64_t gpuSharedUsage = 0;
+      if ((sharedUsage != nullptr || PAL_REPORT_ADAPTER_MEMORY) &&
+          getAdapterResidentMemory(properties().osProperties.luidHighPart,
+                                   properties().osProperties.luidLowPart, &localUsage,
+                                   &gpuSharedUsage)) {
+        os_alloced = std::max<Pal::gpusize>(os_alloced, localUsage + gpuSharedUsage);
+        if (sharedUsage != nullptr) {
+          *sharedUsage = gpuSharedUsage;
+        }
+      }
     }
     // Avoid possible negative values in case of alignments
     if (os_alloced > os_cached) {
