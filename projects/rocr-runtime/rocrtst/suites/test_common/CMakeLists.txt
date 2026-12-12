@@ -760,6 +760,14 @@ set_tests_properties(intercept_queue_logic_test PROPERTIES
   LABELS "quick;standard;pr;pre-commit"
   TIMEOUT 60)
 
+# Re-run the async copy test with SDMA disabled so copies use the blit kernels.
+add_test(NAME rocrtst_async_copy_blit_kernel
+  COMMAND ${ROCRTST} --gtest_filter=rocrtstPerf.Memory_Async_Copy)
+set_tests_properties(rocrtst_async_copy_blit_kernel PROPERTIES
+  ENVIRONMENT "HSA_ENABLE_SDMA=0"
+  LABELS "standard;pr"
+  TIMEOUT 1800)
+
 #Build kernels
 add_custom_target(rocrtst_kernels ALL DEPENDS ${HSACO_TARG_LIST})
 
@@ -832,6 +840,8 @@ if(EXISTS "${TEST_CATEGORIES_CMAKE}" AND EXISTS "${TEST_CATEGORIES_YAML}")
         "\n"
         "add_test(intercept_queue_logic_test \"../intercept_queue_logic_test\")\n"
         "set_tests_properties(intercept_queue_logic_test PROPERTIES LABELS \"quick;standard;pr;pre-commit\" TIMEOUT 60)\n\n"
+        "add_test(rocrtst_async_copy_blit_kernel \"../${ROCRTST}\" \"--gtest_filter=rocrtstPerf.Memory_Async_Copy\")\n"
+        "set_tests_properties(rocrtst_async_copy_blit_kernel PROPERTIES ENVIRONMENT \"HSA_ENABLE_SDMA=0\" LABELS \"standard;pr\" TIMEOUT 1800)\n\n"
     )
 
     install(
