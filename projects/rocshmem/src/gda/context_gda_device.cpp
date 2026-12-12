@@ -216,9 +216,8 @@ __device__ void* GDAContext::shmem_ptr(const void* dest, int pe) {
 __device__ void GDAContext::putmem_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  // Uniform by API contract: selects the IPC path (see isIpcAvailable_uniform).
-  if (wave_uniform(ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
-                   (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr) {
     ipcImpl_.ipcCopy_wg<MemcpyKind::PutBlocking>(remote, const_cast<void*>(source), nelems,
                                                  local_pe);
     return;
@@ -234,9 +233,8 @@ __device__ void GDAContext::putmem_wg(void* dest, const void* source, size_t nel
 __device__ void GDAContext::getmem_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  // Uniform by API contract: selects the IPC path (see isIpcAvailable_uniform).
-  if (wave_uniform(ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
-                   (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr) {
     ipcImpl_.ipcCopy_wg<MemcpyKind::GetBlocking>(dest, remote, nelems, local_pe);
     return;
   }
@@ -251,9 +249,8 @@ __device__ void GDAContext::getmem_wg(void* dest, const void* source, size_t nel
 __device__ void GDAContext::putmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  // Uniform by API contract: selects the IPC path (see isIpcAvailable_uniform).
-  if (wave_uniform(ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
-                   (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr) {
     ipcImpl_.ipcCopy_wg<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, local_pe);
     return;
   }
@@ -267,9 +264,8 @@ __device__ void GDAContext::putmem_nbi_wg(void* dest, const void* source, size_t
 __device__ void GDAContext::getmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  // Uniform by API contract: selects the IPC path (see isIpcAvailable_uniform).
-  if (wave_uniform(ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
-                   (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr) {
     ipcImpl_.ipcCopy_wg<MemcpyKind::Get>(dest, remote, nelems, local_pe);
     return;
   }
@@ -283,9 +279,8 @@ __device__ void GDAContext::getmem_nbi_wg(void* dest, const void* source, size_t
 __device__ void GDAContext::putmem_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  // Uniform by API contract: selects the IPC path (see isIpcAvailable_uniform).
-  if (wave_uniform(ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
-                   (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr) {
     ipcImpl_.ipcCopy_wave<MemcpyKind::PutBlocking>(remote, const_cast<void*>(source), nelems,
                                                    local_pe);
     return;
@@ -301,9 +296,8 @@ __device__ void GDAContext::putmem_wave(void* dest, const void* source, size_t n
 __device__ void GDAContext::getmem_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  // Uniform by API contract: selects the IPC path (see isIpcAvailable_uniform).
-  if (wave_uniform(ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
-                   (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr) {
     ipcImpl_.ipcCopy_wave<MemcpyKind::GetBlocking>(dest, remote, nelems, local_pe);
     return;
   }
@@ -318,9 +312,8 @@ __device__ void GDAContext::getmem_wave(void* dest, const void* source, size_t n
 __device__ void GDAContext::putmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  // Uniform by API contract: selects the IPC path (see isIpcAvailable_uniform).
-  if (wave_uniform(ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
-                   (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr) {
     ipcImpl_.ipcCopy_wave<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, local_pe);
     return;
   }
@@ -334,9 +327,8 @@ __device__ void GDAContext::putmem_nbi_wave(void* dest, const void* source, size
 __device__ void GDAContext::getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  // Uniform by API contract: selects the IPC path (see isIpcAvailable_uniform).
-  if (wave_uniform(ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
-                   (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr) {
     ipcImpl_.ipcCopy_wave<MemcpyKind::Get>(dest, remote, nelems, local_pe);
     return;
   }
