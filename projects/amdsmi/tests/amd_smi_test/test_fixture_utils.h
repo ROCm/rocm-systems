@@ -6,11 +6,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#include <array>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -141,57 +138,48 @@ class ScopedProcessorRegistration {
   amd::smi::AMDSmiProcessor* processor_;
 };
 
-// RAII wrapper around an inotify(7) watch on a single, already-existing file
-// path. Tallies file operations (open, write-close) performed by ANY
-// process on that path -- including a forked-and-privilege-dropped child --
-// with zero changes to the production code under test. `path` must already
-// exist when constructed. Construct BEFORE locking a file down (e.g. via
-// FakeSysfsTree::SetPermissions()), not after, to keep IsAvailable() true
-// regardless of which privilege level the test binary runs under. See
-// docs/design/faking-external-interfaces.md's "Monitoring file operations
-// in tests" section for the full design, constraints, and alternatives
-// considered.
-class ScopedFileWatch {
- public:
-  // event_mask is a bitwise-OR of IN_* flags (<sys/inotify.h>), e.g.
-  // IN_OPEN | IN_CLOSE_WRITE, naming which operations this watch observes.
-  ScopedFileWatch(const std::string& path, uint32_t event_mask);
-  ~ScopedFileWatch();
-
-  ScopedFileWatch(const ScopedFileWatch&) = delete;
-  ScopedFileWatch& operator=(const ScopedFileWatch&) = delete;
-
-  // False if the watch couldn't be established -- inotify unavailable,
-  // `path` didn't exist at construction time, or the constructing process
-  // lacked read permission on `path` at that time (inotify_add_watch(2)).
-  // Tests should GTEST_SKIP() (or skip just the affected assertion), not assert/fail, when this is
-  // false: it means the mechanism itself is unusable here, not that zero events happened.
-  bool IsAvailable() const { return watch_fd_ >= 0; }
-
-  // Cumulative count of events matching any bit in `mask` seen since
-  // construction. Drains pending inotify events on every call.
-  uint32_t Count(uint32_t mask);
-
-  // Convenience wrappers for the two cases this codebase needs today.
-  uint32_t OpenCount();
-  uint32_t WriteCount();
-
- private:
-  // uint32_t is guaranteed exactly 32 bits by <cstdint>; this names that fact
-  // instead of repeating the literal 32 at each use.
-  static constexpr std::size_t kBitsPerMask = std::numeric_limits<uint32_t>::digits;
-
-  void Drain();
-
-  int inotify_fd_ = -1;
-  int watch_fd_ = -1;
-  std::array<uint32_t, kBitsPerMask> event_tally_{};  // indexed by bit position of each IN_* flag
-};
-
 // Runs `fn` as an unprivileged user and returns its status, so a test sees real file-permission
 // failures whoever runs the suite. Not root: calls `fn` directly. Root bypasses file modes, so
 // `fn` runs in a forked child that drops to "nobody"; the child only reports the status back.
 amdsmi_status_t RunAsUnprivilegedUser(const std::function<amdsmi_status_t()>& fn);
+
+// What TraceOpens() saw.
+struct OpenTraceResult {
+  // False when `fn` did not run under the tracer (ptrace or seccomp refused, an unsupported
+  // architecture, or the tracer failed). Everything else means nothing then.
+  bool available = false;
+  uint32_t attempted = 0;  // open()/openat()/creat() calls on the path, failed or not
+  uint32_t succeeded = 0;  // those that returned a file descriptor
+  // What `fn` returned, exactly as it returned it, so any status (including
+  // AMDSMI_STATUS_UNKNOWN_ERROR) can be checked for. Empty only if `fn` never returned one, e.g.
+  // it crashed or could not drop privileges; the test has been failed for that already.
+  std::optional<amdsmi_status_t> status;
+};
+
+// Counts how often `fn` opens `path`, counting only `fn`'s own process (and any threads or children
+// it starts). Other processes opening the same file do not count, which an inotify watch cannot
+// promise: endpoint-security agents such as CrowdStrike Falcon open every freshly written /tmp
+// file and add to its count.
+//
+// `fn` runs in a forked child, like RunAsUnprivilegedUser(): what it changes in memory is lost.
+// A gtest failure recorded inside it is not seen by gtest either, so it is recorded again in the
+// calling test, as is a child that never reported. Build the fixture before calling this, and
+// make every call to be counted inside `fn`. When `as_unprivileged` is set and the suite runs as
+// root, `fn` runs as "nobody" (see RunAsUnprivilegedUser()); otherwise it runs as the current
+// user.
+//
+// It needs no capability, and only the open family of syscalls is slowed down. It has the same
+// limits as any ptrace use: it is unavailable when the forked child cannot be traced (the suite
+// is run under `strace -f`, or gdb following children) and on architectures other than x86_64,
+// and an open made without one of those syscalls (io_uring, open_by_handle_at) is not seen.
+// `path` is made absolute (a relative one is taken relative to the test's cwd at the call) and
+// compared after resolving the tracee's relative names against its cwd or directory fd, so give a
+// path without symlinks in it.
+//
+// When it is unavailable the test should GTEST_SKIP(). A test that also checks the call's status
+// should run the call itself first, so that check is not lost.
+OpenTraceResult TraceOpens(const std::string& path, const std::function<amdsmi_status_t()>& fn,
+                           bool as_unprivileged = false);
 
 }  // namespace amd::smi::testing
 

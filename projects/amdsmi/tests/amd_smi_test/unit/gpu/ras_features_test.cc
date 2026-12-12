@@ -15,11 +15,10 @@
 // though, and must not be conflated with a failure.
 
 #include <gtest/gtest.h>
-#include <sys/inotify.h>
 #include <sys/stat.h>
 
 #include <cstdint>
-#include <iostream>
+#include <functional>
 #include <string>
 
 #include "amd_smi/amdsmi.h"
@@ -33,9 +32,9 @@ namespace {
 
 using amd::smi::AMDSmiDrm;
 using amd::smi::AMDSmiGPUDevice;
-using amd::smi::testing::ScopedFileWatch;
 using amd::smi::testing::ScopedOverride;
 using amd::smi::testing::ScopedProcessorRegistration;
+using amd::smi::testing::TraceOpens;
 namespace test_hooks = amd::smi::test_hooks;
 
 // Fixture content for a real, arbitrary-but-valid RAS features mask, shared
@@ -45,20 +44,8 @@ constexpr char kValidFeatureMaskLine[] = "feature mask: 0x1abf877\n";
 constexpr char kZeroFeatureMaskLine[] = "feature mask: 0x0\n";
 constexpr char kAllOnesFeatureMaskLine[] = "feature mask: 0xffffffffffffffff\n";
 
-// The call and its verbose printing, for a device stack the caller already built. Use it where
-// building the stack inside the call would not work, such as in RunAsUnprivilegedUser().
-amdsmi_status_t CallTotalEccCount_NoMock(amdsmi_processor_handle handle, const std::string& card,
-                                         amdsmi_error_count_t* ec, amdsmi_status_t expected) {
-  const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
-  DISPLAY_AMDSMI_API("amdsmi_get_gpu_total_ecc_count", "card=" + card, verbose);
-  amdsmi_status_t ret = amdsmi_get_gpu_total_ecc_count(handle, ec);
-  DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, ret, expected);
-  return ret;
-}
-
-// Constructs the full synthetic device stack (rocm_smi::Device + AMDSmiDrm +
-// AMDSmiGPUDevice + AMDSmiSystem registration) and calls the real public
-// amdsmi_get_gpu_total_ecc_count() against it.
+// A synthetic GPU for `card`: the rocm_smi::Device + AMDSmiDrm + AMDSmiGPUDevice +
+// AMDSmiSystem registration that the public API needs to find it without hardware.
 //
 // `tree` supplies the SAME root to two independent things, which is why the
 // production code and the test end up reading the exact same file:
@@ -69,42 +56,66 @@ amdsmi_status_t CallTotalEccCount_NoMock(amdsmi_processor_handle handle, const s
 //      (production default, no override active: "/sys/class/drm/card0/device/ras/features").
 //   2. The fake rocm_smi::Device's own path (tree.root() + "/" + card), used
 //      only to satisfy SMIGPUDEVICE_MUTEX -- not read from in these tests.
+//
+// Build it before TraceOpens() or RunAsUnprivilegedUser(): their forked child inherits it and only
+// reads, so any fixture failure happens in the parent, where gtest records it.
+class FakeGpu {
+ public:
+  explicit FakeGpu(const FakeSysfsTree& tree, const std::string& card = "card0")
+      : card_(card),
+        rocm_device_(tree.root() + "/" + card),
+        gpu_device_(rocm_device_.index(), card, amdsmi_bdf_t{}, drm_),
+        registration_(&gpu_device_) {}
+
+  // Calls the real public amdsmi_get_gpu_total_ecc_count(), with its verbose printing.
+  amdsmi_status_t TotalEccCount(amdsmi_error_count_t* ec, amdsmi_status_t expected) const {
+    DISPLAY_AMDSMI_API("amdsmi_get_gpu_total_ecc_count", "card=" + card_, IsVerbose());
+    amdsmi_status_t ret = amdsmi_get_gpu_total_ecc_count(registration_.handle(), ec);
+    DISPLAY_AMDSMI_STATUS(IsVerbose(), __FILE__, __LINE__, ret, expected);
+    return ret;
+  }
+
+  // The same call with a throwaway result, as something TraceOpens() or RunAsUnprivilegedUser()
+  // can run. It borrows this object, which must outlive the returned function.
+  std::function<amdsmi_status_t()> TotalEccCountCall(amdsmi_status_t expected) const {
+    return [this, expected] {
+      amdsmi_error_count_t ec = {};
+      return TotalEccCount(&ec, expected);
+    };
+  }
+
+  // Calls amdsmi_get_gpu_ras_block_features_enabled() for a single block.
+  amdsmi_status_t FeaturesEnabled(amdsmi_gpu_block_t block, amdsmi_ras_err_state_t* state,
+                                  amdsmi_status_t expected) const {
+    DISPLAY_AMDSMI_API("amdsmi_get_gpu_ras_block_features_enabled",
+                       "card=" + card_ + ", block=" + GetBlockNameStr(block), IsVerbose());
+    amdsmi_status_t ret =
+        amdsmi_get_gpu_ras_block_features_enabled(registration_.handle(), block, state);
+    DISPLAY_AMDSMI_STATUS(IsVerbose(), __FILE__, __LINE__, ret, expected);
+    return ret;
+  }
+
+ private:
+  // Declared in construction order: each member uses the ones above it.
+  std::string card_;
+  ScopedRocmSmiDevice rocm_device_;
+  AMDSmiDrm drm_;
+  AMDSmiGPUDevice gpu_device_;
+  ScopedProcessorRegistration registration_;
+};
+
+// Builds a FakeGpu and calls amdsmi_get_gpu_total_ecc_count() against it, for a test with no use
+// for the FakeGpu afterwards.
 amdsmi_status_t CallTotalEccCount(const FakeSysfsTree& tree, const std::string& card,
                                   amdsmi_error_count_t* ec, amdsmi_status_t expected) {
-  ScopedRocmSmiDevice rocm_device(tree.root() + "/" + card);
-  AMDSmiDrm drm;
-  AMDSmiGPUDevice gpu_device(rocm_device.index(), card, amdsmi_bdf_t{}, drm);
-  ScopedProcessorRegistration registration(&gpu_device);
-  return CallTotalEccCount_NoMock(registration.handle(), card, ec, expected);
+  return FakeGpu(tree, card).TotalEccCount(ec, expected);
 }
 
-// Same synthetic device stack as CallTotalEccCount(), but calls
-// amdsmi_get_gpu_ras_block_features_enabled() for a single block.
+// Same as CallTotalEccCount(), but for amdsmi_get_gpu_ras_block_features_enabled().
 amdsmi_status_t CallFeaturesEnabled(const FakeSysfsTree& tree, const std::string& card,
                                     amdsmi_gpu_block_t block, amdsmi_ras_err_state_t* state,
                                     amdsmi_status_t expected) {
-  ScopedRocmSmiDevice rocm_device(tree.root() + "/" + card);
-  AMDSmiDrm drm;
-  AMDSmiGPUDevice gpu_device(rocm_device.index(), card, amdsmi_bdf_t{}, drm);
-  ScopedProcessorRegistration registration(&gpu_device);
-
-  const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
-  DISPLAY_AMDSMI_API("amdsmi_get_gpu_ras_block_features_enabled",
-                     "card=" + card + ", block=" + GetBlockNameStr(block), verbose);
-  amdsmi_status_t ret =
-      amdsmi_get_gpu_ras_block_features_enabled(registration.handle(), block, state);
-  DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, ret, expected);
-  return ret;
-}
-
-// Skips the assertion (rather than failing) when the watch itself couldn't be
-// established -- see ScopedFileWatch::IsAvailable()'s doc comment.
-void ExpectNoFileOpens(ScopedFileWatch& watch) {
-  if (!watch.IsAvailable()) {
-    std::cerr << "ScopedFileWatch unavailable; skipping OpenCount() assertion" << std::endl;
-    return;
-  }
-  EXPECT_EQ(watch.OpenCount(), 0u);
+  return FakeGpu(tree, card).FeaturesEnabled(block, state, expected);
 }
 
 TEST(GpuUnit, RAS_FEATURES__ValidMaskSucceeds) {
@@ -207,9 +218,10 @@ TEST(GpuUnit, RAS_FEATURES__MultipleBlocksSumCorrectlyIgnoringUnreadableBlock) {
 // amdsmi_get_gpu_total_ecc_count() call, not once per RAS block (up to 39
 // reads pre-fix). A multi-block mask exercises the full block-iteration
 // loop, so a regression back to the old per-block read pattern would be
-// caught here. Uses a real inotify watch (ScopedFileWatch) rather than an
-// in-process counter -- see docs/design/faking-external-interfaces.md's
-// "Monitoring file operations in tests" section for why.
+// caught here. The opens are counted by tracing the call's own process
+// (TraceOpens), not with an inotify watch: inotify counts opens by every
+// process, and an endpoint-security agent that opens each new /tmp file
+// (CrowdStrike Falcon on the shark/strix-halo CI pool) made that count flaky.
 TEST(GpuUnit, RAS_FEATURES__ReadsMaskExactlyOncePerCall) {
   ScopedAmdsmiInit smi_init;
   FakeSysfsTree tree;
@@ -217,17 +229,16 @@ TEST(GpuUnit, RAS_FEATURES__ReadsMaskExactlyOncePerCall) {
   ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
                                          tree.root());
 
-  // IN_ACCESS is also watched so back-to-back IN_OPEN events can't coalesce
-  // in the inotify queue -- see faking-external-interfaces.md's "Limitation:
-  // inotify can't exactly count back-to-back identical events" section.
-  ScopedFileWatch watch(tree.root() + "/card0/device/ras/features", IN_OPEN | IN_ACCESS);
-  if (!watch.IsAvailable()) {
-    GTEST_SKIP() << "inotify watch unavailable in this environment";
+  FakeGpu gpu(tree);
+  const auto call = gpu.TotalEccCountCall(AMDSMI_STATUS_SUCCESS);
+  const auto trace = TraceOpens(tree.root() + "/card0/device/ras/features", call);
+  if (!trace.available) {
+    EXPECT_EQ(call(), AMDSMI_STATUS_SUCCESS);  // Without the count, the status is still checked.
+    GTEST_SKIP() << "open tracing (ptrace + seccomp) unavailable in this environment";
   }
-
-  amdsmi_error_count_t ec = {};
-  EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_SUCCESS), AMDSMI_STATUS_SUCCESS);
-  EXPECT_EQ(watch.OpenCount(), 1u);
+  EXPECT_EQ(trace.status, AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(trace.attempted, 1u);
+  EXPECT_EQ(trace.succeeded, 1u);
 }
 
 // A cleanly-parsed 0x0 is a legitimate "no RAS blocks enabled" reading on real
@@ -370,42 +381,31 @@ TEST(GpuUnit, RAS_FEATURES__FileRemovedAfterCreationIsNotSupported) {
 }
 
 // Permission-denied read (EACCES): a 0000 file read as an unprivileged user. Root would bypass the
-// mode, so RunAsUnprivilegedUser() drops to "nobody" in a child when the suite runs as root.
+// mode, so TraceOpens() drops to "nobody" in a child when the suite runs as root.
 TEST(GpuUnit, RAS_FEATURES__PermissionDeniedIsNotSupported) {
   constexpr mode_t kNoPermissions = 0000;
 
   ScopedAmdsmiInit smi_init;
   FakeSysfsTree tree;
   tree.WriteFile("card0/device/ras/features", kValidFeatureMaskLine);
-
-  // Constructed BEFORE SetPermissions() below, while the file is still
-  // readable -- inotify_add_watch() itself needs read permission at
-  // attach time, but once attached the watch keeps observing that inode
-  // regardless of later permission changes (verified empirically; see
-  // ScopedFileWatch's doc comment). This keeps the watch valid under both
-  // root and non-root test runs.
-  ScopedFileWatch watch(tree.root() + "/card0/device/ras/features", IN_OPEN);
-
   tree.SetPermissions("card0/device/ras/features", kNoPermissions);
 
   ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
                                          tree.root());
 
-  // Built here, as root: a forked child inherits it and only reads, so any fixture failure happens
-  // in the parent, where gtest records it.
-  ScopedRocmSmiDevice rocm_device(tree.root() + "/card0");
-  AMDSmiDrm drm;
-  AMDSmiGPUDevice gpu_device(rocm_device.index(), "card0", amdsmi_bdf_t{}, drm);
-  ScopedProcessorRegistration registration(&gpu_device);
-
-  auto read_total_ecc_count = [&] {
-    amdsmi_error_count_t ec = {};
-    return CallTotalEccCount_NoMock(registration.handle(), "card0", &ec,
-                                    AMDSMI_STATUS_NOT_SUPPORTED);
-  };
-  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_total_ecc_count),
-            AMDSMI_STATUS_NOT_SUPPORTED);
-  ExpectNoFileOpens(watch);
+  FakeGpu gpu(tree);
+  const auto call = gpu.TotalEccCountCall(AMDSMI_STATUS_NOT_SUPPORTED);
+  const auto trace = TraceOpens(tree.root() + "/card0/device/ras/features", call,
+                                /*as_unprivileged=*/true);
+  if (!trace.available) {
+    // Without the count, the status is still checked, as the unprivileged user.
+    EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(call), AMDSMI_STATUS_NOT_SUPPORTED);
+    GTEST_SKIP() << "open tracing (ptrace + seccomp) unavailable in this environment";
+  }
+  EXPECT_EQ(trace.status, AMDSMI_STATUS_NOT_SUPPORTED);
+  // The read was tried and refused, not skipped: the file was never successfully opened.
+  EXPECT_EQ(trace.attempted, 1u);
+  EXPECT_EQ(trace.succeeded, 0u);
 }
 
 // UMC (bit 0) | SDMA (bit 1): two enabled blocks, so a failure in one must not
@@ -427,16 +427,9 @@ TEST(GpuUnit, RAS_FEATURES__BlockReadPermissionDeniedReturnsNoPerm) {
   ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
                                          tree.root());
 
-  ScopedRocmSmiDevice rocm_device(tree.root() + "/card0");
-  AMDSmiDrm drm;
-  AMDSmiGPUDevice gpu_device(rocm_device.index(), "card0", amdsmi_bdf_t{}, drm);
-  ScopedProcessorRegistration registration(&gpu_device);
-
-  auto read_total_ecc_count = [&] {
-    amdsmi_error_count_t ec = {};
-    return CallTotalEccCount_NoMock(registration.handle(), "card0", &ec, AMDSMI_STATUS_NO_PERM);
-  };
-  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_total_ecc_count), AMDSMI_STATUS_NO_PERM);
+  FakeGpu gpu(tree);
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(gpu.TotalEccCountCall(AMDSMI_STATUS_NO_PERM)),
+            AMDSMI_STATUS_NO_PERM);
 }
 
 // An enabled block whose count file is empty must surface UNEXPECTED_DATA
