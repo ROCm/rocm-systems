@@ -46,6 +46,7 @@ extern bool hsakmt_is_dgpu;
 extern int hsakmt_zfb_support;
 extern int hsakmt_pm4_target_xcc;
 extern int hsakmt_force_mbind;
+extern int hsakmt_split_local_mem;
 
 extern HsaVersionInfo hsakmt_kfd_version_info;
 extern HsaKFDContext hsakmt_primary_kfd_ctx;
