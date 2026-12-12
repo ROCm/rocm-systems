@@ -100,6 +100,16 @@ else()
   endif()
 endif()
 find_package(OpenGL REQUIRED)
+find_package(X11)
+# The GL interop code includes GL, EGL and X11 headers. On Linux they are in the
+# default include path; on FreeBSD they are in /usr/local, which is not.
+target_include_directories(rocclr SYSTEM PUBLIC ${OPENGL_INCLUDE_DIR})
+if(OpenGL_EGL_FOUND)
+  target_include_directories(rocclr SYSTEM PUBLIC ${OPENGL_EGL_INCLUDE_DIRS})
+endif()
+if(X11_FOUND)
+  target_include_directories(rocclr SYSTEM PUBLIC ${X11_INCLUDE_DIR})
+endif()
 
 # ABCE (Accelerated Blit Copy Engine) is header-only and lives in the monorepo's
 # runtimes/api-headers; detached CLR checkouts can point this at a matching tree.

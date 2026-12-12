@@ -6,8 +6,8 @@
 
 #if !defined(_WIN32) && !defined(__CYGWIN__)
 #include <unistd.h>
-#include <sys/syscall.h>
 #include "os/os.hpp"
+#include "os/os_posix.hpp"
 #include "thread/thread.hpp"
 
 #include <iostream>
@@ -18,15 +18,14 @@
 #include <sys/wait.h>
 #include <sys/types.h>
 #include <sys/stat.h>
-#include <sys/sysinfo.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <dlfcn.h>
 #include <signal.h>
 #include <cxxabi.h>
 
-#include <sys/prctl.h>
 #include <sys/resource.h>
 
 #include <link.h>
@@ -46,6 +45,13 @@
 #include <algorithm>
 #include <mutex>
 #include <fstream>
+
+// FreeBSD never implemented MAP_NORESERVE and has retired the flag. Its default overcommit policy
+// doesn't refuse large anonymous mappings, so the reservation in reserveMemory() behaves the same
+// without it.
+#ifndef MAP_NORESERVE
+#define MAP_NORESERVE 0
+#endif
 
 namespace amd {
 
@@ -82,9 +88,9 @@ void ReleaseThreadAffinityState() {
 bool GetCurrentThreadAffinity(std::vector<uint64_t>* affinity) {
   const uint32_t size = CPU_ALLOC_SIZE(amd::Os::processorCount());
   affinity->assign((size + sizeof(uint64_t) - 1) / sizeof(uint64_t), 0);
-  if (syscall(__NR_sched_getaffinity, 0, size, affinity->data()) < 0) {
-    ClPrint(amd::LOG_DEBUG, amd::LOG_RESOURCE,
-            "syscall(__NR_sched_getaffinity, size=%u) failed", size);
+  if (GetAffinityMask(size, affinity->data()) < 0) {
+    ClPrint(amd::LOG_DEBUG, amd::LOG_RESOURCE, "sched_getaffinity(size=%u) failed: %s", size,
+            strerror(errno));
     return false;
   }
   return true;
@@ -92,9 +98,9 @@ bool GetCurrentThreadAffinity(std::vector<uint64_t>* affinity) {
 
 bool SetCurrentThreadAffinity(const std::vector<uint64_t>& affinity) {
   const uint32_t size = static_cast<uint32_t>(affinity.size() * sizeof(uint64_t));
-  if (syscall(__NR_sched_setaffinity, 0, size, affinity.data()) < 0) {
-    ClPrint(amd::LOG_DEBUG, amd::LOG_RESOURCE,
-            "syscall(__NR_sched_setaffinity, size=%u) failed", size);
+  if (SetAffinityMask(size, affinity.data()) < 0) {
+    ClPrint(amd::LOG_DEBUG, amd::LOG_RESOURCE, "sched_setaffinity(size=%u) failed: %s", size,
+            strerror(errno));
     return false;
   }
   return true;
@@ -211,7 +217,7 @@ static void divisionErrorHandler(int sig, siginfo_t* info, void* ptr) {
   address insn;
 
 #if defined(ATI_ARCH_X86)
-  insn = (address)uc->uc_mcontext.gregs[LP64_SWITCH(REG_EIP, REG_RIP)];
+  insn = GetInstructionPointer(uc);
 #else
   assert(!"Unimplemented");
 #endif
@@ -219,7 +225,7 @@ static void divisionErrorHandler(int sig, siginfo_t* info, void* ptr) {
   if (Thread::current()->isWorkerThread()) {
     if (Os::skipIDIV(insn)) {
 #if defined(ATI_ARCH_X86)
-      uc->uc_mcontext.gregs[LP64_SWITCH(REG_EIP, REG_RIP)] = (greg_t)insn;
+      SetInstructionPointer(uc, insn);
 #else
       assert(!"Unimplemented");
 #endif
@@ -268,7 +274,7 @@ bool Os::init() {
   pageSize_ = (size_t)::sysconf(_SC_PAGESIZE);
   processorCount_ = ::sysconf(_SC_NPROCESSORS_CONF);
 
-  pthread_getaffinity_np(pthread_self(), sizeof(cpu_set_t), &nativeMask_);
+  GetAffinityMask(sizeof(cpu_set_t), &nativeMask_);
 
   return Thread::init();
 }
@@ -314,7 +320,7 @@ address Os::reserveMemory(address start, size_t size, size_t alignment, MemProt 
 
   size_t requested = size + alignment - pageSize();
   address mem = (address)::mmap(start, requested, memProtToOsProt(prot),
-                                MAP_PRIVATE | MAP_NORESERVE | MAP_ANONYMOUS, 0, 0);
+                                MAP_PRIVATE | MAP_NORESERVE | MAP_ANONYMOUS, -1, 0);
 
   // check for out of memory
   if (mem == MAP_FAILED) return NULL;
@@ -337,6 +343,8 @@ address Os::reserveMemory(address start, size_t size, size_t alignment, MemProt 
   }
 
   // Hint to enable THP for large host allocations which can help in performance gain
+  // FreeBSD has no MADV_HUGEPAGE: it promotes to superpages without a hint.
+#if defined(MADV_HUGEPAGE)
   constexpr size_t kLargePageSize = 2 * Mi;
   if (size >= kLargePageSize) {
     int status = madvise(aligned, size, MADV_HUGEPAGE);
@@ -347,6 +355,7 @@ address Os::reserveMemory(address start, size_t size, size_t alignment, MemProt 
               aligned, size, status, strerror(errno));
     }
   }
+#endif
 
   return aligned;
 }
@@ -411,8 +420,8 @@ void Os::currentStackInfo(address* base, size_t* size) {
   pthread_t self = ::pthread_self();
 
   pthread_attr_t threadAttr;
-  if (0 != ::pthread_getattr_np(self, &threadAttr)) {
-    fatal("pthread_getattr_np() failed");
+  if (0 != GetThreadAttributes(self, &threadAttr)) {
+    fatal("failed to query current thread attributes");
   }
 
   if (0 != ::pthread_attr_getstack(&threadAttr, (void**)base, size)) {
@@ -425,8 +434,6 @@ void Os::currentStackInfo(address* base, size_t* size) {
   assert(Os::currentStackPtr() >= *base - *size && Os::currentStackPtr() < *base &&
          "just checking");
 }
-
-void Os::setCurrentThreadName(const char* name) { ::prctl(PR_SET_NAME, name); }
 
 void* Thread::entry(Thread* thread) {
   sigset_t set;
@@ -820,35 +827,6 @@ address Os::currentStackPtr() {
   return (address)value;
 }
 
-size_t Os::getPhysicalMemSize() {
-  struct ::sysinfo si;
-
-  if (::sysinfo(&si) != 0) {
-    return 0;
-  }
-
-  if (si.mem_unit == 0) {
-    // Linux kernels prior to 2.3.23 return sizes in bytes.
-    si.mem_unit = 1;
-  }
-
-  return (size_t)si.totalram * si.mem_unit;
-}
-
-void Os::getAppPathAndFileName(std::string& appName, std::string& appPathAndName) {
-  std::unique_ptr<char[]> buff(new char[FILE_PATH_MAX_LENGTH]());
-
-  if (readlink("/proc/self/exe", buff.get(), FILE_PATH_MAX_LENGTH) > 0) {
-    // Get filename without path and extension.
-    appName = std::string(basename(buff.get()));
-    appPathAndName = std::string(buff.get());
-  } else {
-    appName = "";
-    appPathAndName = "";
-  }
-  return;
-}
-
 bool Os::GetURIFromMemory(const void* image, size_t image_size, std::string& uri) {
   pid_t pid = getpid();
   std::ostringstream uri_stream;
@@ -893,51 +871,6 @@ bool Os::GetFileHandle(const char* fname, FileDesc* fd_ptr, size_t* sz_ptr) {
   *sz_ptr = stat_buf.st_size;
 
   return true;
-}
-
-bool amd::Os::FindFileNameFromAddress(const void* image, std::string* fname_ptr,
-                                      size_t* foffset_ptr) {
-  // Get the list of mapped file list
-  bool ret_value = false;
-  std::ifstream proc_maps;
-  proc_maps.open("/proc/self/maps", std::ifstream::in);
-  if (!proc_maps.is_open() || !proc_maps.good()) {
-    return ret_value;
-  }
-
-  // For every line on the list map find out low, high address
-  std::string line;
-  while (std::getline(proc_maps, line)) {
-    char dash;
-    std::stringstream tokens(line);
-    uintptr_t low_address, high_address;
-    tokens >> std::hex >> low_address >> std::dec >> dash >> std::hex >> high_address >> std::dec;
-    if (dash != '-') {
-      continue;
-    }
-
-    // If address is > low_address and < high_address, then this
-    // is the mapped file. Get the URI path and offset.
-    uintptr_t address = reinterpret_cast<uintptr_t>(image);
-    if ((address >= low_address) && (address < high_address)) {
-      std::string permissions, device, uri_file_path;
-      size_t offset;
-      uint64_t inode;
-      tokens >> permissions >> std::hex >> offset >> std::dec >> device >> inode;
-      std::getline(tokens >> std::ws, uri_file_path);
-
-      if (inode == 0 || uri_file_path.empty()) {
-        return ret_value;
-      }
-
-      *fname_ptr = uri_file_path;
-      *foffset_ptr = offset + address - low_address;
-      ret_value = true;
-      break;
-    }
-  }
-
-  return ret_value;
 }
 
 bool Os::MemoryMapFileDesc(FileDesc fdesc, size_t fsize, size_t foffset, const void** mmap_ptr) {
@@ -1099,36 +1032,8 @@ void Os::CxaDemangle(const std::string& name, std::string* result) {
 namespace numa {
 
 // ================================================================================================
-uint32_t getCurrentNumaNode() {
-  unsigned cpu, node;
-  if (syscall(__NR_getcpu, &cpu, &node, nullptr) < 0) {
-    return static_cast<uint32_t>(-1);
-  }
-  return static_cast<uint32_t>(node);
-}
-
-// ================================================================================================
 NumaPolicy::NumaPolicy(const uint32_t numa_node_count) :
   node_map_((numa_node_count + kBitsPerUInt64 - 1) / kBitsPerUInt64, 0) { }
-
-// ================================================================================================
-bool NumaPolicy::GetMemPolicy() {
-  int policy = 0;
-  if (syscall(__NR_get_mempolicy, &policy, node_map_.data(),
-      node_map_.size() * kBitsPerUInt64, nullptr, 0) < 0) {
-    ClPrint(amd::LOG_DEBUG, amd::LOG_RESOURCE,
-        "syscall(__NR_get_mempolicy, size=%zu) failed to query policy",
-        node_map_.size() * kBitsPerUInt64);
-    return false;
-  }
-  if (policy < static_cast<int>(Policy::kDefault) || policy > static_cast<int>(Policy::kMax)) {
-    ClPrint(amd::LOG_DEBUG, amd::LOG_RESOURCE,
-            "syscall(__NR_get_mempolicy) returned wrong policy %d", policy);
-    return false;
-  }
-  policy_ = static_cast<Policy>(policy);
-  return true;
-}
 
 // ================================================================================================
 bool NumaPolicy::IsPolicySetAt(uint32_t node_index) const {
@@ -1193,10 +1098,9 @@ bool NumaNode::SchedSetAffinity() {
   if (!GetAffinity()) {
     return false;
   }
-  if (syscall(__NR_sched_setaffinity, 0, size_,
-              static_cast<std::vector<uint64_t>*>(affinity_)->data()) < 0) {
-    ClPrint(amd::LOG_DEBUG, amd::LOG_RESOURCE,
-            "syscall(__NR_sched_setaffinity, size=%u) failed", size_);
+  if (SetAffinityMask(size_, static_cast<std::vector<uint64_t>*>(affinity_)->data()) < 0) {
+    ClPrint(amd::LOG_DEBUG, amd::LOG_RESOURCE, "sched_setaffinity(size=%u) failed: %s", size_,
+            strerror(errno));
     return false;
   }
   return true;

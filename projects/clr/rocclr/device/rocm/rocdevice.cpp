@@ -43,9 +43,13 @@
 #include "device/rocm/rocurilocator.hpp"
 #endif
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <climits>
 #include <unistd.h>
+// FreeBSD doesn't define HOST_NAME_MAX; its hostname limit is the POSIX minimum of 255.
+#ifndef HOST_NAME_MAX
+#define HOST_NAME_MAX _POSIX_HOST_NAME_MAX
+#endif
 #endif
 
 #include <algorithm>
@@ -4364,7 +4368,7 @@ device::Signal* Device::createIpcSignal() const {
 
 // ================================================================================================
 static std::string GetLocalHostName() {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   char buf[HOST_NAME_MAX + 1];
   buf[HOST_NAME_MAX] = '\0';
   if (gethostname(buf, sizeof(buf)) == 0) return buf;
