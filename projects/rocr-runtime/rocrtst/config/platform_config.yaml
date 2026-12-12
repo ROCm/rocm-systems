@@ -247,4 +247,11 @@ platforms:
       # there is nothing deprecated to skip. DoorbellTypeValidation.* (pure
       # logic) still runs on FFM.
       - rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest
+      # HSA_DEVICE_MEM_NO_HOST_ACCESS tests need the kernel to map device memory
+      # PROT_NONE on the CPU. Under FFM model mode the model owns the backing
+      # memory and the CPU can still read and write it, so the Enabled test's
+      # CPU probes never fault. The Default test passes but checks nothing a
+      # real host mapping would.
+      - rocrtstFunc.Device_Mem_No_Host_Access_Default_Test
+      - rocrtstFunc.Device_Mem_No_Host_Access_Enabled_Test
 
