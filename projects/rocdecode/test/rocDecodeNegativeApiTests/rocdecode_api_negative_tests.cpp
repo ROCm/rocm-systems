@@ -310,6 +310,145 @@ int RocDecodeApiNegativeTests::TestInvalidDecodeFrame() {
     return EXIT_SUCCESS;
 }
 
+int RocDecodeApiNegativeTests::TestDecodeFrameKeepsPicParams() {
+    std::cout << "info: Executing test cases for rocDecDecodeFrame leaving the caller's RocdecPicParams unchanged" << std::endl;
+    // Each picture has valid picture indices followed by a reference index one past the decoder's surfaces. The call must
+    // fail without changing RocdecPicParams or the AV1 anchor frame list it points to, including the indices checked
+    // before the invalid one, so the caller can correct the index and submit the same parameters again. The picture
+    // also has a bitstream and a slice that covers it, so the call still reaches the index checks if checks on those are
+    // added before them.
+    const uint32_t num_decode_surfaces = 4;
+    const int invalid_idx = static_cast<int>(num_decode_surfaces);
+    const uint32_t width = 1920, height = 1080;
+    const rocDecVideoCodec codecs[] = {rocDecVideoCodec_HEVC, rocDecVideoCodec_AVC, rocDecVideoCodec_VP9, rocDecVideoCodec_AV1};
+    int result = EXIT_SUCCESS;
+    for (rocDecVideoCodec codec : codecs) {
+        const std::string config_name = "codec_type " + std::to_string(codec) + " (8-bit 4:2:0, " + std::to_string(width) + "x" + std::to_string(height) + ")";
+        RocdecDecodeCaps decode_caps = {};
+        decode_caps.codec_type = codec;
+        decode_caps.chroma_format = rocDecVideoChromaFormat_420;
+        decode_caps.bit_depth_minus_8 = 0;
+        rocDecStatus rocdecode_status = rocDecGetDecoderCaps(&decode_caps);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << config_name << ": expected ROCDEC_SUCCESS from rocDecGetDecoderCaps but got " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (!decode_caps.is_supported || width < decode_caps.min_width || height < decode_caps.min_height ||
+            (decode_caps.max_width > 0 && width > decode_caps.max_width) || (decode_caps.max_height > 0 && height > decode_caps.max_height)) {
+            std::cout << "info: " << config_name << " is not supported, skipped" << std::endl;
+            continue;
+        }
+        RocDecoderCreateInfo create_info = {};
+        create_info.codec_type = codec;
+        create_info.chroma_format = rocDecVideoChromaFormat_420;
+        create_info.output_format = rocDecVideoSurfaceFormat_NV12;
+        create_info.width = create_info.max_width = create_info.target_width = width;
+        create_info.height = create_info.max_height = create_info.target_height = height;
+        create_info.num_decode_surfaces = num_decode_surfaces;
+        create_info.num_output_surfaces = 1;
+        rocDecDecoderHandle decoder = nullptr;
+        rocdecode_status = rocDecCreateDecoder(&decoder, &create_info);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << config_name << ": expected ROCDEC_SUCCESS from rocDecCreateDecoder but got " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            if (decoder != nullptr) {
+                rocDecDestroyDecoder(decoder);
+            }
+            return EXIT_FAILURE;
+        }
+
+        uint8_t bitstream[16] = {};
+        RocdecHevcSliceParams hevc_slice = {};
+        RocdecAvcSliceParams avc_slice = {};
+        RocdecVp9SliceParams vp9_slice = {};
+        RocdecAv1SliceParams av1_slice = {};
+        hevc_slice.slice_data_size = avc_slice.slice_data_size = vp9_slice.slice_data_size = av1_slice.slice_data_size = sizeof(bitstream);
+        int anchor_frames[2] = {0, 2};
+        RocdecPicParams pic_params = {};
+        pic_params.pic_width = static_cast<int>(width);
+        pic_params.pic_height = static_cast<int>(height);
+        pic_params.curr_pic_idx = 1;
+        pic_params.bitstream_data = bitstream;
+        pic_params.bitstream_data_len = sizeof(bitstream);
+        pic_params.num_slices = 1;
+        switch (codec) {
+            case rocDecVideoCodec_HEVC: {
+                RocdecHevcPicParams &hevc = pic_params.pic_params.hevc;
+                hevc.curr_pic.pic_idx = 1;
+                for (auto &ref_frame : hevc.ref_frames) {
+                    ref_frame.pic_idx = 0xFF;
+                }
+                hevc.ref_frames[0].pic_idx = 2;
+                hevc.ref_frames[1].pic_idx = 3;
+                hevc.ref_frames[2].pic_idx = invalid_idx;
+                pic_params.slice_params.hevc = &hevc_slice;
+                break;
+            }
+            case rocDecVideoCodec_AVC: {
+                RocdecAvcPicParams &avc = pic_params.pic_params.avc;
+                avc.curr_pic.pic_idx = 1;
+                for (auto &ref_frame : avc.ref_frames) {
+                    ref_frame.pic_idx = 0xFF;
+                }
+                avc.ref_frames[0].pic_idx = 2;
+                avc.ref_frames[1].pic_idx = 3;
+                avc.ref_frames[2].pic_idx = invalid_idx;
+                pic_params.slice_params.avc = &avc_slice;
+                break;
+            }
+            case rocDecVideoCodec_VP9: {
+                RocdecVp9PicParams &vp9 = pic_params.pic_params.vp9;
+                for (auto &ref_frame : vp9.reference_frames) {
+                    ref_frame = 0xFF;
+                }
+                vp9.reference_frames[0] = 2;
+                vp9.reference_frames[1] = 3;
+                vp9.reference_frames[2] = invalid_idx;
+                pic_params.slice_params.vp9 = &vp9_slice;
+                break;
+            }
+            case rocDecVideoCodec_AV1: {
+                RocdecAv1PicParams &av1 = pic_params.pic_params.av1;
+                av1.current_frame = 1;
+                av1.current_display_picture = 3;
+                av1.anchor_frames_num = 2;
+                av1.anchor_frames_list = anchor_frames;
+                for (auto &ref_frame : av1.ref_frame_map) {
+                    ref_frame = 0xFF;
+                }
+                av1.ref_frame_map[0] = 2;
+                av1.ref_frame_map[1] = invalid_idx;
+                pic_params.slice_params.av1 = &av1_slice;
+                break;
+            }
+            default:
+                break;
+        }
+        RocdecPicParams pic_params_before;
+        memcpy(&pic_params_before, &pic_params, sizeof(pic_params));
+        const int anchor_frames_before[2] = {anchor_frames[0], anchor_frames[1]};
+
+        rocdecode_status = rocDecDecodeFrame(decoder, &pic_params);
+        rocDecDestroyDecoder(decoder);
+        // Each codec is checked, so a failure report lists every codec that fails
+        if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+            std::cerr << config_name << ": expected ROCDEC_INVALID_PARAMETER for reference index " << invalid_idx << " but got " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            result = EXIT_FAILURE;
+        } else if (memcmp(&pic_params_before, &pic_params, sizeof(pic_params)) != 0) {
+            size_t offset = 0;
+            while (reinterpret_cast<const uint8_t *>(&pic_params_before)[offset] == reinterpret_cast<const uint8_t *>(&pic_params)[offset]) {
+                offset++;
+            }
+            std::cerr << config_name << ": rocDecDecodeFrame returned " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ") but changed the RocdecPicParams it was passed, first at byte offset " << offset << std::endl;
+            result = EXIT_FAILURE;
+        } else if (anchor_frames[0] != anchor_frames_before[0] || anchor_frames[1] != anchor_frames_before[1]) {
+            std::cerr << config_name << ": rocDecDecodeFrame returned " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ") but changed anchor_frames_list from {"
+                      << anchor_frames_before[0] << ", " << anchor_frames_before[1] << "} to {" << anchor_frames[0] << ", " << anchor_frames[1] << "}" << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
 int RocDecodeApiNegativeTests::TestInvalidGetDecodeStatus() {
     std::cout << "info: Executing negative test cases for the rocDecGetDecodeStatus API" << std::endl;
     // Scenario 1: Test with invalid picture parameters
@@ -667,6 +806,7 @@ int RocDecodeApiNegativeTests::TestinvalidDestroyBitstreamReader() {
 
 int RocDecodeApiNegativeTests::RunTests() {
     if (TestInvalidCreateDecoder() || TestCreateDecoderSizeOutsideCaps() || TestInvalidDestroyDecoder() || TestInvalidGetDecoderCaps() || TestInvalidDecodeFrame() ||
+        TestDecodeFrameKeepsPicParams() ||
         TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestFailedReconfigureDecoder() ||
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestinvalidDestroyVideoParser() ||
