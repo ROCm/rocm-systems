@@ -43,6 +43,7 @@
 #ifndef HSA_RUNTIME_CORE_INC_AMD_BLIT_SDMA_H_
 #define HSA_RUNTIME_CORE_INC_AMD_BLIT_SDMA_H_
 
+#include <atomic>
 #include <mutex>
 #include <stdint.h>
 #include <vector>
@@ -345,8 +346,12 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   virtual hsa_status_t EnableProfiling(bool enable) override;
 
   virtual uint64_t PendingBytes() override;
-  virtual void GangLeader(bool gang_leader) override { gang_leader_ = gang_leader; }
-  virtual bool GangLeader() const override { return gang_leader_; }
+  virtual void GangLeader(bool gang_leader) override {
+    gang_leader_.store(gang_leader, std::memory_order_relaxed);
+  }
+  virtual bool GangLeader() const override {
+    return gang_leader_.load(std::memory_order_relaxed);
+  }
   bool BroadcastSupported() const override { return broadcast_supported_; }
   bool MulticastSupported() const override { return multicast_supported_; }
   bool PlatformAtomicSupport() const override { return platform_atomic_support_; }
@@ -634,8 +639,14 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   /// True if sDMA supports HDP flush
   bool hdp_flush_support_;
 
-  /// True if SDMA blit is gang leader
-  bool gang_leader_;
+  /// True if SDMA blit is gang leader. Written only by the gang path of
+  /// GpuAgent::DmaCopy under sdma_gang_lock_, but read by SubmitCommand on
+  /// lock-free non-gang submissions that share the same blit (H2D/D2H, and
+  /// xGMI peer copies with gang_factor == 1). Atomic so that read is not a data
+  /// race; relaxed is sufficient because a non-gang submit passes empty
+  /// gang_signals, which makes the gang-leader value irrelevant to the packets
+  /// it builds, and the gang path's own read is ordered by sdma_gang_lock_.
+  std::atomic<bool> gang_leader_;
 
   /// True if SDMA blit is ganged
   bool is_ganged_;

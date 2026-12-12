@@ -448,6 +448,13 @@ TEST(rocrtstFunc, MemoryCopyEngine_Peer) {
     RunCustomTestEpilog(&ce);
 }
 
+TEST(rocrtstFunc, MemoryCopyEngine_SameDeviceDefault) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.SameDeviceDefaultCopyTest();
+    RunCustomTestEpilog(&ce);
+}
+
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
     ScratchMemoryTest sm;
     if (!RunCustomTestProlog(&sm)) return;
