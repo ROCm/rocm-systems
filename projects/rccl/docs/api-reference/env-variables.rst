@@ -207,6 +207,28 @@ in the following table.
       - | ``0``: Disabled (default).
         | ``1``: Enabled.
 
+    * - | ``RCCL_DIAGNOSTICS_IB_MEMORY``
+        | Memory that the network bandwidth (``ib_write_bw``) and 64-byte
+          latency (``ib_write_lat``) checks of ``NCCL_RUN_DIAGNOSTICS`` use.
+          All ranks use the value of rank 0. See :ref:`network-bandwidth-check`.
+      - | ``0``: Default. Bandwidth uses GPU memory when perftest on both ends
+          supports it, otherwise host memory. Latency uses host memory.
+        | ``1``: Host memory for both checks.
+        | ``2``: GPU memory for both checks. A pair that cannot use GPU memory
+          is reported and not measured.
+        | ``3``: Both checks run twice, first with host memory, then with GPU
+          memory.
+        | Other values are treated as ``0``.
+
+    * - | ``RCCL_DIAGNOSTICS_IB_LAT_TIMEOUT``
+        | Time limit, in seconds, for the 64-byte latency check of
+          ``NCCL_RUN_DIAGNOSTICS``, like ``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT``
+          for the bandwidth check. All ranks check the limit before each test
+          phase. With ``RCCL_DIAGNOSTICS_IB_MEMORY=3`` each memory pass gets
+          the full limit.
+      - | Default ``5``.
+        | Values below ``1`` are replaced with ``5``.
+
     * - | ``NCCL_CHECK_MODE``
         | Selects how thoroughly RCCL validates the arguments of every
           collective call. Checking costs latency, so it is disabled by default
