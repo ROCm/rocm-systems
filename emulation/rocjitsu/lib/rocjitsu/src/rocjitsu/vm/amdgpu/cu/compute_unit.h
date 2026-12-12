@@ -545,7 +545,8 @@ public:
   /// @brief Execute up to one functional quantum of step() iterations on this CU.
   /// @returns Whether wavefronts ran and whether one requested an event-loop yield.
   FunctionalQuantumResult run_quantum() {
-    const InstructionFetchScope fetch_scope(*this);
+    InstructionFetchScope fetch_scope(*this);
+    fetch_scope.borrow_worker_cache();
     // Publish progress once per process per quantum, outside the instruction hot path.
     class ProgressBatch {
     public:
@@ -1973,6 +1974,7 @@ public:
     scalar_memory_storage_ = {};
     vector_memory_storage_ = {};
     direct_alu_hints_ = false;
+    uses_registry_decoder_ = false;
     decoder_ = std::move(decoder);
   }
 
@@ -2325,6 +2327,7 @@ protected:
   bool sram_ecc_ = false;
   const bool setreg_vgpr_msb_fixup_ = false;
   bool direct_alu_hints_ = false;
+  bool uses_registry_decoder_ = true;
   std::unique_ptr<Decoder> decoder_;
   SgprFile sgpr_file_{"sgpr"};
   /// Null slots are idle; materialized waves persist across dispatches.
@@ -2473,7 +2476,10 @@ protected:
   L1ScalarCache l1_scalar_;
   L1VectorCache l1_vector_;
   InstructionCache inst_cache_;
+  /// Used for clocked issue, direct steps and quanta that don't borrow a worker cache.
   DecodedInstructionCache decoded_inst_cache_;
+  /// Locality hint only. A CU can have resident waves from more than one kernel.
+  std::atomic<uint64_t> last_entry_pc_{0};
   /// Retain one synchronous scalar and one vector payload across static decodes.
   Instruction::RetiredStorage scalar_memory_storage_;
   Instruction::RetiredStorage vector_memory_storage_;
@@ -2540,14 +2546,14 @@ protected:
   /// @details CU, VM and address-space identity prevent reuse across nested dispatches.
   struct InstructionVmSnapshot {
     ComputeUnitCore *compute_unit = nullptr;
+    WorkerDecodeCacheScope *worker_cache = nullptr;
     GpuVm *owner = nullptr;
     AddressSpaceHandle address_space{};
     uint32_t vmid = 0;
     std::optional<GpuVmAccess> access{};
   };
-  /// Only the scope pointer is thread-local; the snapshot itself lives in the
-  /// InstructionFetchScope of the running quantum or issue cycle and releases
-  /// all backing references before that returns.
+  /// The fetch scope owns the snapshot and releases its VM references
+  /// before the quantum or issue cycle returns.
   static constinit thread_local InstructionVmSnapshot *instruction_vm_snapshot_;
   /// @brief Restore the enclosing fetch scope after a quantum or nested issue.
   /// @details A null scope prevents nested memory requests from borrowing fetch access.
@@ -2563,13 +2569,14 @@ protected:
     InstructionVmSnapshot *&slot_;
     InstructionVmSnapshot *previous_;
   };
-  /// @brief Batch VM accesses and reuse instruction-fetch snapshots for one run
-  /// of issue: a functional quantum or a clocked issue cycle. Restores the outer
-  /// scope on exceptions and nested runs too.
+  /// @brief Batch fetches for one functional quantum or clocked issue cycle.
   class InstructionFetchScope {
   public:
     explicit InstructionFetchScope(ComputeUnitCore &cu)
         : snapshot_{.compute_unit = &cu}, scope_(instruction_vm_snapshot_, &snapshot_) {}
+    ~InstructionFetchScope();
+    /// Functional workers can reuse decodes across CUs running the same kernel.
+    void borrow_worker_cache();
 
   private:
     const GpuVmAccessBatchGuard vm_access_batch_;
