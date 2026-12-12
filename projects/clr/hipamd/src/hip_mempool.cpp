@@ -355,6 +355,8 @@ hipError_t hipMemPoolDestroy(hipMemPool_t mem_pool) {
     device->SetCurrentManagedMemoryPool(device->GetDefaultManagedMemoryPool());
   }
 
+  // ~Device() must not drop this reference again if the pool outlives the call.
+  hip_mem_pool->SetUserReleased();
   hip_mem_pool->release();
 
   HIP_RETURN(hipSuccess);
