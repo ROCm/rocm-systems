@@ -25,6 +25,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ScopedHook.h"
@@ -289,6 +290,7 @@ class NetIbCastConnectMicrotest : public ::testing::Test {
     ResetNcclFakes();
     rcclTelemetryEnabled = 0;
     IbCastMaxPostSendBytes = UINT32_MAX;
+    IbCastUseSqCmb = -1;
     g_testOpen = nullptr;
     g_verbs = nullptr;
   }
@@ -1559,6 +1561,127 @@ TEST_F(NetIbCastConnectQpMicrotest, DestroyBase_CqFailureKeepsThePdReference) {
   EXPECT_EQ(IbCastDevs[0].pdRefs, 1);
   destroyCqResult_ = ncclSuccess;
   IbCastDevs[0].pdRefs = 0;
+}
+
+// RCCL_AINIC_SQ_CMB and IONIC_SQ_CMB, observed through ionic_dv_pd_set_sqcmb calls on a new PD.
+class NetIbCastConnectSqCmbMicrotest : public NetIbCastConnectQpMicrotest {
+ protected:
+  struct SqCmbCall {
+    ibv_pd* pd;
+    bool enable, expdb, require;
+  };
+
+  // Resolves the two variables as IbCastInit does on AINIC; returns what it logged.
+  std::string Resolve(std::optional<int64_t> rccl, const char* ionic = nullptr) {
+    if (rccl.has_value()) Param("RCCL_AINIC_SQ_CMB", *rccl);
+    if (ionic) SetMicroEnv("IONIC_SQ_CMB", ionic);
+    return InfoLog([] { IbCastSetUseSqCmb(); });
+  }
+
+  // Creates the first comm on device 0 and returns the calls libionic received.
+  std::vector<SqCmbCall> InitDevice(bool ainic = true) {
+    IbCastAinicRoce = ainic;
+    std::vector<SqCmbCall> calls;
+    Hook(g_ionicdvPdSetSqcmb, [&](ibv_pd* pd, bool enable, bool expdb, bool require) {
+      calls.push_back({pd, enable, expdb, require});
+      return ncclSuccess;
+    });
+    ncclIbNetCommDevBase a = {};
+    EXPECT_EQ(IbCastInitCommDevBase(0, &a, nullptr, 8), ncclSuccess);
+    if (!calls.empty()) EXPECT_EQ(calls[0].pd, a.pd);
+    IbCastDestroyBase(&a);
+    return calls;
+  }
+};
+
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableUnset_DefaultsToHostMemory) {
+  const std::string log = Resolve(std::nullopt);
+  EXPECT_TRUE(LogHas(log, "send queues in host memory")) << log;
+  auto calls = InitDevice();
+  ASSERT_EQ(calls.size(), 1u);
+  EXPECT_FALSE(calls[0].enable);
+}
+
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableMinusOne_LeavesThePdAlone) {
+  const std::string log = Resolve(-1);
+  EXPECT_TRUE(LogHas(log, "keep the libionic default")) << log;
+  EXPECT_TRUE(InitDevice().empty());
+}
+
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableZero_DisablesCmbOnThePd) {
+  Resolve(0);
+  auto calls = InitDevice();
+  ASSERT_EQ(calls.size(), 1u);
+  EXPECT_FALSE(calls[0].enable);
+  EXPECT_FALSE(calls[0].require);
+}
+
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableOne_EnablesCmbWithExpressDoorbellOnThePd) {
+  Resolve(1);
+  auto calls = InitDevice();
+  ASSERT_EQ(calls.size(), 1u);
+  EXPECT_TRUE(calls[0].enable);
+  EXPECT_TRUE(calls[0].expdb);
+  EXPECT_FALSE(calls[0].require);
+}
+
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableSet_AppliesOnlyWhenThePdIsCreated) {
+  Resolve(0);
+  IbCastAinicRoce = true;
+  int calls = 0;
+  Hook(g_ionicdvPdSetSqcmb, [&](ibv_pd*, bool, bool, bool) {
+    ++calls;
+    return ncclSuccess;
+  });
+  ncclIbNetCommDevBase a = {}, b = {}, c = {};
+  ASSERT_EQ(IbCastInitCommDevBase(0, &a, nullptr, 8), ncclSuccess);
+  ASSERT_EQ(IbCastInitCommDevBase(0, &b, nullptr, 8), ncclSuccess);  // shares the PD
+  EXPECT_EQ(calls, 1);
+  ASSERT_EQ(IbCastInitCommDevBase(1, &c, nullptr, 8), ncclSuccess);  // another device, another PD
+  EXPECT_EQ(calls, 2);
+  IbCastDestroyBase(&a);
+  IbCastDestroyBase(&b);
+  IbCastDestroyBase(&c);
+}
+
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableSetButNotAinic_LeavesThePdAlone) {
+  Resolve(0);
+  EXPECT_TRUE(InitDevice(/*ainic=*/false).empty());
+}
+
+TEST_F(NetIbCastConnectSqCmbMicrotest, LibionicLacksTheVerb_WarnsAndStillCreatesTheComm) {
+  Resolve(0);
+  IbCastAinicRoce = true;
+  Hook(g_ionicdvPdSetSqcmb, [](ibv_pd*, bool, bool, bool) { return ncclSystemError; });
+  ncclIbNetCommDevBase a = {};
+  const std::string log = CaptureLog([&] { ASSERT_EQ(IbCastInitCommDevBase(0, &a, nullptr, 8), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "fake0: ionic_dv_pd_set_sqcmb failed")) << log;
+  IbCastDestroyBase(&a);
+}
+
+TEST_F(NetIbCastConnectSqCmbMicrotest, IonicVariableSet_LeavesThePdAloneAndSaysSo) {
+  // Any value counts, including an empty one and one that disagrees with RCCL_AINIC_SQ_CMB.
+  const std::pair<const char*, std::optional<int64_t>> cases[] = {
+      {"0", std::nullopt}, {"1", std::nullopt}, {"", std::nullopt}, {"xw", std::nullopt}, {"0", 1}, {"e", 0}, {"", 1}};
+  for (const auto& [ionic, rccl] : cases) {
+    const std::string log = Resolve(rccl, ionic);
+    EXPECT_TRUE(LogHas(log, (std::string("IONIC_SQ_CMB set to ") + ionic + ", ignoring internal defaults").c_str()))
+        << "'" << ionic << "': " << log;
+    EXPECT_FALSE(LogHas(log, "send queues in")) << "'" << ionic << "': " << log;
+    EXPECT_TRUE(InitDevice().empty()) << "'" << ionic << "'";
+  }
+}
+
+// The documented values are -1, 0 and 1. Any other value warns and falls back to the default 0.
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableOutOfRange_WarnsAndUsesHostMemory) {
+  for (int64_t value : {2, -2}) {
+    const std::string log = Resolve(value);
+    EXPECT_TRUE(LogHas(log, (std::string("RCCL_AINIC_SQ_CMB=") + std::to_string(value) + " is not -1, 0 or 1").c_str()))
+        << value << ": " << log;
+    auto calls = InitDevice();
+    ASSERT_EQ(calls.size(), 1u) << value;
+    EXPECT_FALSE(calls[0].enable) << value;
+  }
 }
 
 TEST_F(NetIbCastConnectMicrotest, MatchingScheme_FollowsOffloadSharingOooRqFailoverThenTheParam) {

@@ -195,6 +195,41 @@ void IbCastReportMatchingScheme()
        IbCastIsCtsOffloadEnabled(1)? "ON":"OFF" , IbCastResolveRecvMatchingScheme(IbCastIsCtsOffloadEnabled(1)));
 }
 
+// 0 (default): send queues in host memory, 1: send queues in CMB, -1: leave the libionic default.
+// IONIC_SQ_CMB, when set to any value, takes over and RCCL leaves the PD alone.
+RCCL_PARAM(AinicSqCmb, "AINIC_SQ_CMB", 0);
+static int IbCastUseSqCmb = -1;
+
+void IbCastSetUseSqCmb() {
+  IbCastUseSqCmb = -1;
+  const char* ionicEnv = ncclGetEnv("IONIC_SQ_CMB");
+  if (ionicEnv != NULL) {
+    INFO(NCCL_INIT | NCCL_NET, "NET/IB : IONIC_SQ_CMB set to %s, ignoring internal defaults", ionicEnv);
+    return;
+  }
+
+  int value = (int) rcclParamAinicSqCmb();
+  if (value != -1 && value != 0 && value != 1) {
+    WARN("NET/IB : RCCL_AINIC_SQ_CMB=%d is not -1, 0 or 1; using the default 0", value);
+    value = 0;
+  }
+  if (value == -1) {
+    INFO(NCCL_INIT | NCCL_NET, "NET/IB : RCCL_AINIC_SQ_CMB=-1: AINIC send queues keep the libionic default");
+    return;
+  }
+  IbCastUseSqCmb = value;
+  INFO(NCCL_INIT | NCCL_NET, "NET/IB : RCCL_AINIC_SQ_CMB=%d: AINIC allocates send queues in %s", IbCastUseSqCmb,
+       IbCastUseSqCmb ? "CMB" : "host memory");
+}
+
+static inline void IbCastApplyAinicSqCmb(const ncclIbDev* ibDev) {
+  // Express doorbell only where the device supports it, as in the libionic default.
+  if (IbCastUseSqCmb == -1) return;
+  if (wrap_ionicdv_pd_set_sqcmb(ibDev->pd, IbCastUseSqCmb == 1, true, false) != ncclSuccess) {
+    WARN("NET/IB : %s: ionic_dv_pd_set_sqcmb failed or is missing from libionic; send queues keep the libionic "
+         "default", ibDev->devName);
+  }
+}
 
 ncclResult_t IbCastInitCommDevBase(int ibDevN, struct ncclIbNetCommDevBase* base, void* cq_context, int64_t cqSize) {
   base->ibDevN = ibDevN;
@@ -203,6 +238,9 @@ ncclResult_t IbCastInitCommDevBase(int ibDevN, struct ncclIbNetCommDevBase* base
     std::lock_guard<std::mutex> lock(ibDev->mutex);
     if (0 == ibDev->pdRefs++) {
       NCCLCHECK(wrap_ibv_alloc_pd(&ibDev->pd, ibDev->context));
+      if (IbCastAinicRoce) {
+        IbCastApplyAinicSqCmb(ibDev);
+      }
     }
     base->pd = ibDev->pd;
   }
