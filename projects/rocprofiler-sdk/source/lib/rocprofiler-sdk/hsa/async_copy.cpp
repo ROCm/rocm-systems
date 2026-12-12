@@ -830,15 +830,19 @@ async_copy_handler(hsa_signal_value_t, void* arg)
         if(!_data->traced_copies.empty())
         {
             const auto& _copy = _data->traced_copies.front();
-            ROCP_CI_LOG(ERROR) << fmt::format(
+            ROCP_CI_LOG(WARNING) << fmt::format(
                 "hsa_amd_profiling_get_async_copy_time for the {} copy operation from agent-{} "
-                "to agent-{} returned status={} :: {}",
+                "to agent-{} returned status={} :: {}; using host submit/complete times",
                 std::string_view{hsa::async_copy::name_by_id(_copy.direction)},
                 CHECK_NOTNULL(agent::get_agent(_copy.src_agent))->node_id,
                 CHECK_NOTNULL(agent::get_agent(_copy.dst_agent))->node_id,
                 static_cast<int>(copy_time_status),
                 hsa::get_hsa_status_string(copy_time_status));
         }
+
+        // No device timestamps: fall back to host submit/completion so EXIT and the record
+        // still fire instead of being dropped.
+        _profile_time = tracing::profiling_time{HSA_STATUS_SUCCESS, _data->start_ts, ts};
     }
 
     if(_profile_time.status == HSA_STATUS_SUCCESS)
@@ -1356,8 +1360,10 @@ async_batch_copy_impl(const hsa_amd_memory_copy_op_t* copy_ops,
 
     if(_status != HSA_STATUS_SUCCESS)
     {
+        // The runtime may already have queued earlier ops before failing on a later one, so
+        // freeing any op's data here races its completion handler; leave it for the handler.
+        // A never-queued op's signal never completes, so its data leaks, bounded per call.
         _intercept_locks.clear();
-        _cleanup(true, true);
         return _status;
     }
 
