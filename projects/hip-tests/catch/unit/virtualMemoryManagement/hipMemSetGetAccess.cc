@@ -1876,6 +1876,71 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_afterDeviceUse) {
 }
 
 /**
+ * A host grant must leave the CPU and the GPU addressing the same memory, in both directions.
+ *
+ * Worth stating explicitly because a backend that rebuilds the backing store to serve the host
+ * view can leave the GPU page tables on the retired store. Every call still reports success and
+ * the host still reads back its own writes, so a test that only writes from one side passes
+ * against a completely incoherent mapping. Only a read-back across the boundary detects it.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHostDevice_coherentBothDirections) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypeNone;
+
+  constexpr size_t N = 1024;
+  constexpr size_t bytes = N * sizeof(int);
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  void* addr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(addr, mapSize, 0, handle, 0));
+
+  hipMemAccessDesc acc[2]{};
+  acc[0].flags = hipMemAccessFlagsProtReadWrite;
+  acc[0].location.type = hipMemLocationTypeDevice;
+  acc[0].location.id = 0;
+  acc[1].flags = hipMemAccessFlagsProtReadWrite;
+  acc[1].location.type = hipMemLocationTypeHost;
+  acc[1].location.id = 0;
+
+  if (hipMemSetAccess(addr, mapSize, acc, 2) == hipSuccess) {
+    int* hostPtr = reinterpret_cast<int*>(addr);
+    std::vector<int> buf(N);
+
+    // Host writes, device reads.
+    for (size_t i = 0; i < N; ++i) hostPtr[i] = static_cast<int>(i) * 3 - 5;
+    HIP_CHECK(hipMemcpyDtoH(buf.data(), reinterpret_cast<hipDeviceptr_t>(addr), bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+    for (size_t i = 0; i < N; ++i) REQUIRE(buf[i] == static_cast<int>(i) * 3 - 5);
+
+    // Device writes, host reads.
+    for (size_t i = 0; i < N; ++i) buf[i] = static_cast<int>(i) * 11 + 2;
+    HIP_CHECK(hipMemcpyHtoD(reinterpret_cast<hipDeviceptr_t>(addr), buf.data(), bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+    for (size_t i = 0; i < N; ++i) REQUIRE(hostPtr[i] == static_cast<int>(i) * 11 + 2);
+  } else {
+    // Refusing is allowed; serving an incoherent view is not.
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipMemUnmap(addr, mapSize));
+  HIP_CHECK(hipMemAddressFree(addr, mapSize));
+  HIP_CHECK(hipMemRelease(handle));
+}
+
+/**
  * Same migration, but with no grant live when host access is requested: the handle is unmapped
  * after the device has written it, then remapped and given host access first. The data still has
  * to come across, so the decision to preserve it cannot be read off the current mappings.
