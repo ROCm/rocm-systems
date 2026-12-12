@@ -54,13 +54,13 @@ To enable tracing for the rocDecode and rocJPEG APIs, update the ``ROCPROFSYS_RO
 
 .. code-block:: shell
 
-  ROCPROFSYS_ROCM_DOMAINS=hip_runtime_api,marker_api,kernel_dispatch,memory_copy,scratch_memory,page_migration
+  ROCPROFSYS_ROCM_DOMAINS=hip_runtime_api,marker_api,kernel_dispatch,memory_copy,scratch_memory
 
 Add ``rocdecode_api`` and ``rocjpeg_api`` to include tracing for rocDecode and rocJPEG APIs:
 
 .. code-block:: shell
 
-  ROCPROFSYS_ROCM_DOMAINS=hip_runtime_api,marker_api,kernel_dispatch,memory_copy,scratch_memory,page_migration,rocdecode_api,rocjpeg_api
+  ROCPROFSYS_ROCM_DOMAINS=hip_runtime_api,marker_api,kernel_dispatch,memory_copy,scratch_memory,rocdecode_api,rocjpeg_api
 
 .. note::
 
@@ -116,7 +116,7 @@ Edit ``.rocprofsys.cfg`` with the following settings:
 
   ROCPROFSYS_USE_AMD_SMI     = true
   ROCPROFSYS_AMD_SMI_METRICS = busy,temp,power,mem_usage,vcn_activity,jpeg_activity
-  ROCPROFSYS_ROCM_DOMAINS    = hip_runtime_api,marker_api,kernel_dispatch,memory_copy,scratch_memory,page_migration,rocdecode_api,rocjpeg_api
+  ROCPROFSYS_ROCM_DOMAINS    = hip_runtime_api,marker_api,kernel_dispatch,memory_copy,scratch_memory,rocdecode_api,rocjpeg_api
 
 3. Profile the rocDecode sample.
 
@@ -128,10 +128,14 @@ Edit ``.rocprofsys.cfg`` with the following settings:
 
    If the ``rocdecode-dev`` package is installed, then the sample videos will be located in ``/opt/rocm/share/rocdecode/video``, by default.
 
-At the end of the run, a similar message appears::
+At the end of the run, an output summary lists the generated files, including the ``.pftrace`` file::
 
-  [rocprofiler-systems][964294][perfetto]> Outputting '/home/demo/rocprofsys-videodecodebatch-output/2025-04-25_15.52/perfetto-trace-964294.pftrace'
-  (2792.91 KB / 2.79 MB / 0.00 GB)... Done
+  Output Summary
+    Output dir: /home/demo/rocprofsys-videodecodebatch-output/2025-04-25_15.52
+
+  Process tree
+  ● [964294] videodecodebatch  main
+    └─ perfetto     2.79 MB  /home/demo/rocprofsys-videodecodebatch-output/2025-04-25_15.52/perfetto-trace-964294.pftrace
 
 
 To view the generated ``.pftrace`` file in the browser, open the

@@ -153,10 +153,14 @@ Edit ``.rocprofsys.cfg`` with the following settings:
 
    For information on installing TransferBench, refer to `Building TransferBench from source <https://rocm.docs.amd.com/projects/TransferBench/en/latest/install/build_from_source.html>`_.
 
-At the end of the run, a similar message appears::
+At the end of the run, an output summary lists the generated files, including the ``.pftrace`` file::
 
-  [rocprofiler-systems][964294][perfetto]> Outputting '/home/demo/rocprofsys-transferBench-output/2025-04-25_15.52/perfetto-trace-964294.pftrace'
-  (3124.52 KB / 3.12 MB / 0.00 GB)... Done
+  Output Summary
+    Output dir: /home/demo/rocprofsys-transferBench-output/2025-04-25_15.52
+
+  Process tree
+  ● [964294] TransferBench  main
+    └─ perfetto     3.12 MB  /home/demo/rocprofsys-transferBench-output/2025-04-25_15.52/perfetto-trace-964294.pftrace
 
 
 To view the generated ``.pftrace`` file in the browser, open the `Perfetto UI page
@@ -234,7 +238,7 @@ Tips for effective profiling
 
 1. Multi-GPU workloads: XGMI metrics are most useful when profiling applications that use multiple GPUs and transfer data between them.
 
-2. Sampling frequency: Adjust the sampling frequency using ``ROCPROFSYS_PROCESS_SAMPLING_FREQ`` (default is 50Hz) to capture more or fewer samples based on your analysis needs.
+2. Sampling frequency: Adjust the sampling frequency using ``ROCPROFSYS_PROCESS_SAMPLING_FREQ`` (default is ``0``, which uses the value of ``ROCPROFSYS_SAMPLING_FREQ``) to capture more or fewer samples based on your analysis needs.
 
 3. Focus on specific metrics: If you only need XGMI, PCIe, or SDMA metrics, you can
    specify just those:

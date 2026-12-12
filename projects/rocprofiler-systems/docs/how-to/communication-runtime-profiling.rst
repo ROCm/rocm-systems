@@ -465,7 +465,7 @@ rocSHMEM is AMD's GPU-native PGAS library for HPC applications. When rocSHMEM AP
 tracing is enabled, rocprofiler-systems records API names, timing, and call metadata
 for rocSHMEM host-stream operations.
 
-When enabled, rocprofiler-systems captures all nine rocSHMEM host-stream APIs:
+When enabled, rocprofiler-systems captures all eleven rocSHMEM host-stream APIs:
 
 * ``barrier_all_on_stream``
 * ``quiet_on_stream``
@@ -476,6 +476,8 @@ When enabled, rocprofiler-systems captures all nine rocSHMEM host-stream APIs:
 * ``broadcastmem_on_stream``
 * ``alltoallmem_on_stream``
 * ``signal_wait_until_on_stream``
+* ``signal_add_on_stream``
+* ``signal_set_on_stream``
 
 .. important::
 
@@ -509,7 +511,7 @@ rocSHMEM profiling output
 
 When rocSHMEM API tracing is enabled, rocprofiler-systems generates:
 
-* **ROCm Profiling Data (rocpd)**: When ``ROCPROFSYS_USE_ROCPD=ON`` is set, rocSHMEM API call records are written to the SQLite3 rocpd database under the ``rocm_rocshmem_api`` category, including API name, timestamps, and captured arguments.
+* **ROCm Profiling Data (rocpd)**: When ``ROCPROFSYS_USE_ROCPD`` is enabled (the default), rocSHMEM API call records are written to the SQLite3 rocpd database under the ``rocm_rocshmem_api`` category, including API name, timestamps, and captured arguments.
 * **Perfetto traces**: rocSHMEM API calls appear on dedicated tracks under the ``rocm_rocshmem_api`` category, showing call durations and overlap with HIP kernels and memory copies.
 * **Timemory profiles**: Call counts and timing summaries for each traced rocSHMEM API.
 
@@ -635,8 +637,8 @@ Here is a complete configuration example for comprehensive communication profili
    # Additional metrics
    ROCPROFSYS_TIMEMORY_COMPONENTS     = wall_clock peak_rss
 
-   # Verbosity
-   ROCPROFSYS_VERBOSE                 = 1
+   # Logging
+   ROCPROFSYS_LOG_LEVEL               = info
 
 This configuration can be saved to a file (for example, ``comm-profile.cfg``) and loaded using:
 
