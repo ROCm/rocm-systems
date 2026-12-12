@@ -53,33 +53,52 @@ function(generic_package)
         endif()
         set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${ASAN_COMPILER_FLAGS}" PARENT_SCOPE)
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${ASAN_COMPILER_FLAGS}" PARENT_SCOPE)
-        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${ASAN_LINKER_FLAGS}" PARENT_SCOPE)
-        set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${ASAN_LINKER_FLAGS}" PARENT_SCOPE)
+        string(APPEND CMAKE_EXE_LINKER_FLAGS " ${ASAN_LINKER_FLAGS}")
+        string(APPEND CMAKE_SHARED_LINKER_FLAGS " ${ASAN_LINKER_FLAGS}")
     else()
         ## Security breach mitigation flags
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_FORTIFY_SOURCE=2 -fstack-protector-all -Wcast-align" PARENT_SCOPE)
+        # _FORTIFY_SOURCE needs optimization: glibc warns without it, which the
+        # -Werror NIC library fails on (no -O when CMAKE_BUILD_TYPE is empty).
+        # Flags that already set it, as packagers' do, keep their own: a second
+        # definition with another value fails that library too.
+        string(TOUPPER "${CMAKE_BUILD_TYPE}" BUILD_TYPE_UPPER)
+        set(_AMDSMI_ALL_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${BUILD_TYPE_UPPER}}")
+        set(FORTIFY_FLAG "")
+        if(
+            _AMDSMI_ALL_CXX_FLAGS MATCHES "(^| )-O([1-3sgz]|fast)?( |$)"
+            AND NOT _AMDSMI_ALL_CXX_FLAGS MATCHES "_FORTIFY_SOURCE"
+        )
+            set(FORTIFY_FLAG " -D_FORTIFY_SOURCE=2")
+        endif()
+        string(APPEND CMAKE_CXX_FLAGS "${FORTIFY_FLAG} -fstack-protector-all -Wcast-align")
         ## More security breach mitigation flags
         set(HARDENING_LDFLAGS "${HARDENING_LDFLAGS} -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now")
-        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${HARDENING_LDFLAGS}" PARENT_SCOPE)
-        set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${HARDENING_LDFLAGS}" PARENT_SCOPE)
+        string(APPEND CMAKE_EXE_LINKER_FLAGS " ${HARDENING_LDFLAGS}")
+        string(APPEND CMAKE_SHARED_LINKER_FLAGS " ${HARDENING_LDFLAGS}")
 
         include(CheckCXXCompilerFlag)
         check_cxx_compiler_flag("-Wtrampolines" CXX_SUPPORTS_WTRAMPOLINES)
         if(CXX_SUPPORTS_WTRAMPOLINES)
-            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wtrampolines" PARENT_SCOPE)
+            string(APPEND CMAKE_CXX_FLAGS " -Wtrampolines")
         endif()
         check_cxx_compiler_flag("-Werror=stringop-overflow" CXX_SUPPORTS_STRINGOP_OVERFLOW)
         if(CXX_SUPPORTS_STRINGOP_OVERFLOW)
-            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Werror=stringop-overflow" PARENT_SCOPE)
+            string(APPEND CMAKE_CXX_FLAGS " -Werror=stringop-overflow")
         endif()
+        # Export once: set(... PARENT_SCOPE) leaves this function's copy
+        # unchanged, so a write per flag would keep only the last flag.
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}" PARENT_SCOPE)
     endif()
 
     # Clang does not set the build-id
     # similar to if(NOT CMAKE_COMPILER_IS_GNUCC)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--build-id=sha1" PARENT_SCOPE)
-        set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--build-id=sha1" PARENT_SCOPE)
+        string(APPEND CMAKE_EXE_LINKER_FLAGS " -Wl,--build-id=sha1")
+        string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,--build-id=sha1")
     endif()
+    # Export the linker flags once too, for the same reason.
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}" PARENT_SCOPE)
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS}" PARENT_SCOPE)
 
     # configure packaging
     # cpack version is populated with CMAKE_PROJECT_VERSION implicitly
