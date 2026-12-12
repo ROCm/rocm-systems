@@ -3585,6 +3585,27 @@
         }
       ]
     },
+    "revoke_incomplete_p2p": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_P2P_USE_CUDA_MEMCPY": "0",
+        "NCCL_P2P_LL_THRESHOLD": "0",
+        "NCCL_ALLOC_P2P_NET_LL_BUFFERS": "0"
+      },
+      "tests": [
+        {
+          "name": "IncompleteP2P_Revoke_Destroy",
+          "description": "Revoke an unmatched receive after the forward transfer completes",
+          "test_filter": "RevokeMPITest.IncompleteP2P_Revoke_Destroy"
+        }
+      ]
+    },
     "revoke_mpi_tests": {
       "extends": "default",
       "is_gtest": true,
@@ -5609,6 +5630,12 @@
     }
   },
   "test_suites": [
+    {
+      "name": "Revoke MPI Tests - Incomplete P2P (2-rank)",
+      "description": "Two-rank Simple P2P recovery from a missing send",
+      "config": "revoke_incomplete_p2p",
+      "enabled": true
+    },
     {
       "name": "DDA IPC Mixed Scratch - Eight Ranks",
       "description": "Real mixed-collective calls with banking explicitly enabled and disabled on one node",
