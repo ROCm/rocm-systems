@@ -11,13 +11,16 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
 #include <vector>
 
+#include "amd_smi/impl/amd_smi_processor.h"
 #include "amd_smi/impl/amd_smi_system.h"
+#include "test_fixture_utils.h"
 
 namespace {
 
@@ -180,3 +183,65 @@ TEST(SystemUnit, CpuSocketsFromNumaNodeRejectsNegativePhysicalPackageId) {
 
   EXPECT_TRUE(sockets.empty());
 }
+
+#if ENABLE_ESMI_LIB
+TEST(SystemUnit, CpuModelNameRejectsNullOutput) {
+  ScopedAmdsmiInit smi_init;
+  amd::smi::AMDSmiProcessor processor(AMDSMI_PROCESSOR_TYPE_AMD_CPU, 0);
+  amd::smi::testing::ScopedProcessorRegistration registration(&processor);
+
+  EXPECT_EQ(amdsmi_get_cpu_model_name(registration.handle(), nullptr), AMDSMI_STATUS_INVAL);
+}
+
+TEST(SystemUnit, CpuModelNameOutputDoesNotDependOnInitialFill) {
+  ScopedAmdsmiInit smi_init;
+  amd::smi::AMDSmiProcessor processor(AMDSMI_PROCESSOR_TYPE_AMD_CPU, 0);
+  amd::smi::testing::ScopedProcessorRegistration registration(&processor);
+  amdsmi_cpu_info_t first;
+  amdsmi_cpu_info_t second;
+  std::memset(&first, 0, sizeof(first));
+  std::memset(&second, 0xa5, sizeof(second));
+
+  ASSERT_EQ(amdsmi_get_cpu_model_name(registration.handle(), &first), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(amdsmi_get_cpu_model_name(registration.handle(), &second), AMDSMI_STATUS_SUCCESS);
+  EXPECT_NE(first.model_name[0], '\0');
+  EXPECT_STREQ(first.model_name, second.model_name);
+  EXPECT_EQ(first.cpu_family_id, second.cpu_family_id);
+  EXPECT_EQ(first.model_id, second.model_id);
+  EXPECT_EQ(first.threads_per_core, second.threads_per_core);
+  EXPECT_EQ(first.cores_per_socket, second.cores_per_socket);
+  EXPECT_EQ(first.frequency_boost, second.frequency_boost);
+  EXPECT_EQ(first.vendor_id, second.vendor_id);
+  EXPECT_STREQ(first.vendor_name, second.vendor_name);
+  EXPECT_EQ(first.subvendor_id, second.subvendor_id);
+  EXPECT_EQ(first.device_id, second.device_id);
+  EXPECT_EQ(first.rev_id, second.rev_id);
+  EXPECT_STREQ(first.asic_serial, second.asic_serial);
+  EXPECT_EQ(first.socket_id, second.socket_id);
+  EXPECT_EQ(first.core_id, second.core_id);
+  EXPECT_EQ(first.num_of_cpu_cores, second.num_of_cpu_cores);
+  EXPECT_EQ(first.core_count, second.core_count);
+  EXPECT_EQ(first.socket_count, second.socket_count);
+  for (size_t index = 0; index < sizeof(first.reserved) / sizeof(first.reserved[0]); ++index) {
+    EXPECT_EQ(first.reserved[index], second.reserved[index]);
+  }
+}
+
+TEST(SystemUnit, CpuTopologyRejectsNullOutputs) {
+  EXPECT_EQ(amdsmi_get_cpu_cores_per_socket(1, nullptr), AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_get_cpu_socket_count(nullptr), AMDSMI_STATUS_INVAL);
+}
+
+TEST(SystemUnit, CpuCoresPerSocketOutputDoesNotDependOnInitialFill) {
+  amdsmi_sock_info_t first;
+  amdsmi_sock_info_t second;
+  std::memset(&first, 0, sizeof(first));
+  std::memset(&second, 0xa5, sizeof(second));
+
+  ASSERT_EQ(amdsmi_get_cpu_cores_per_socket(1, &first), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(amdsmi_get_cpu_cores_per_socket(1, &second), AMDSMI_STATUS_SUCCESS);
+  EXPECT_GT(first.cores_per_socket, 0u);
+  EXPECT_EQ(first.cores_per_socket, second.cores_per_socket);
+  EXPECT_EQ(first.socket_id, second.socket_id);
+}
+#endif
