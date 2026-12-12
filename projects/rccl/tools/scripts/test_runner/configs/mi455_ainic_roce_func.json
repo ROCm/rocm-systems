@@ -190,7 +190,8 @@
       "env_variables": {
         "NCCL_DMABUF_ENABLE": "1",
         "RCCL_CTS_OFFLOAD_ENABLED": "0",
-        "NCCL_GDR_FLUSH_DISABLE": "1"
+        "NCCL_GDR_FLUSH_DISABLE": "1",
+        "NCCL_IB_MERGE_NICS": "1"
       }
     },
     "net_ib_multithread_independent": {

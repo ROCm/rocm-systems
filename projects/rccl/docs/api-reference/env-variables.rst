@@ -804,7 +804,8 @@ internal slot.
     * - | ``NCCL_NET_FORCE_MERGE``
         | Merges the listed groups of NICs regardless of
           ``NCCL_NET_MERGE_LEVEL``. NICs that are not listed are then merged
-          automatically.
+          automatically. On AINIC with the ``IB-CAST`` transport, also set
+          ``NCCL_IB_MERGE_NICS=1``, otherwise communicator initialization fails.
       - | Semicolon-separated list of groups, each a comma-separated list of
           device names in ``NCCL_IB_HCA`` notation.
         | Default: unset.

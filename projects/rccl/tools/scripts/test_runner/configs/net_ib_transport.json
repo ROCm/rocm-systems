@@ -28,7 +28,8 @@
     "ainic": {
       "NCCL_SOCKET_IFNAME": "eno0",
       "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3",
-      "NCCL_NET_FORCE_MERGE": "rdma0,rdma1;rdma2,rdma3"
+      "NCCL_NET_FORCE_MERGE": "rdma0,rdma1;rdma2,rdma3",
+      "NCCL_IB_MERGE_NICS": "1"
     },
     "thor2": {
       "NCCL_SOCKET_IFNAME": "eno8303",
