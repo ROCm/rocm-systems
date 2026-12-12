@@ -3716,7 +3716,8 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
       // Check CL_MEM_SVM_ATOMICS flag to see if we used system_coarse_segment_
       auto memFlags = srcMemory.owner()->getMemFlags();
       bool srcSvmAtomics = (memFlags & CL_MEM_SVM_ATOMICS) != 0;
-      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_)) {
+      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_) ||
+          dstMemory.isHostMemDirectAccess()) {
         // Flush caches for coherency as the MTYPE of the src buffer is
         // non-coherent(ie read it again from memory).
         // For device to device copy(intra device), we dont need a flush.
