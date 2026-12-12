@@ -502,6 +502,7 @@ if(BUILD_TESTS)
       device/TestFp8Reduce.cpp
       device/RcclEpTests.cpp
       device/LlFifoSysScopeTests.cpp
+      device/LlA2AEpochTests.cpp
       device/DdaIpcGpuBarrierOrderingTests.cpp
       device/DdaReduceScatterFabricLLTests.cpp
       device/DdaAllReduceFabricLLTests.cpp
@@ -1231,6 +1232,7 @@ if(BUILD_TESTS)
       WarpSpeedMPITests.cpp
       ImplicitLaunchOrderMPITests.cpp
       CommMPITests.cpp
+      LL128BoundaryMPITests.cpp
       PatForcedMPITests.cpp
       DirectAllGatherProfilerMPITests.cpp
       BootstrapTlsMPITests.cpp

@@ -991,20 +991,11 @@ inline bool ncclNvlsSupported(int devRedOp, int type) {
 // Map the uint64_t key to funcIdx
 extern std::unordered_map<uint64_t, int> ncclDevFuncNameToId;
 
-// LL128 for these collectives is generated as two separate kernels selected by
-// user-buffer registration mode (UserRegMode 1=registered, 2=non-registered).
-// Keep in sync with `ll128_reg_variant_colls` in src/device/generate.py.
 inline bool ncclDevFuncIsLL128RegVariant(int coll, int proto) {
   return proto == NCCL_PROTO_LL128 &&
          (coll == ncclFuncAllReduce || coll == ncclFuncAllGather || coll == ncclFuncBroadcast);
 }
 
-// Map user-buffer registration status to the LL128 reg-variant UserRegMode:
-//   1 = registered     (Direct path, system-scope cache-bypassing load/store)
-//   2 = non-registered (plain / non-temporal path)
-// A buffer counts as registered if either the IPC/NVLS (regUsed) or the network
-// (netRegUsed) registration is active. Keep in sync with the UserRegMode kernel
-// dimension in src/device/generate.py and the selection in src/enqueue.cc.
 inline int ncclDevFuncLL128RegMode(bool regUsed, bool netRegUsed) {
   return (regUsed || netRegUsed) ? 1 : 2;
 }

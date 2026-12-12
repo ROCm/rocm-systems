@@ -81,6 +81,7 @@ test_categories:
       - "HierarchicalShuffleTest.*"
       - "Masks/ChannelMaskMapTest.*"
       - "LlFifoSysScopeDeviceTest.*"
+      - "LlA2AEpochTest.*"
       - "LlFifoSysScope.*"
       - "DdaIpcGpuBarrierOrdering.*"
       - "DdaReduceScatterFabricLL.*"
