@@ -12,7 +12,12 @@ import pandas as pd
 import pytest
 
 from pc_sampling import pc_sampling_analysis
+from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import SampleClass
+from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import Pipeline
 from pc_sampling.pc_sampling_analysis import (
+    add_sample_class,
+    add_sample_pipeline,
+    add_sample_weight,
     aggregate_instruction_lines,
     aggregate_pc_sample_records,
     detect_pc_sampling_method,
@@ -85,8 +90,9 @@ def make_record(
     inst_type: str | None = None,
     exec_mask: int | None = None,
     wave_cnt: int | None = None,
+    snapshot_fields: dict | None = None,
 ) -> dict:
-    snapshot = {}
+    snapshot = dict(snapshot_fields or {})
     if stall_reason is not None:
         snapshot["stall_reason"] = stall_reason
     record = {
@@ -430,6 +436,77 @@ def test_load_pc_sample_records_missing_snapshot() -> None:
     df = load_pc_sample_records(make_tool_data(stochastic=[record]))
     assert len(df) == 1
     assert df.iloc[0]["stall_reason"] is None
+
+
+def test_when_record_has_inst_type__loaded_inst_type_has_no_sdk_prefix() -> None:
+    """The SDK enum prefix is removed, so inst_type reads VALU, FLAT, NO_INST."""
+    record = make_record(5, 0x10, 0, dispatch_id=0, inst_type=f"{INST_PREFIX}VALU")
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df.iloc[0]["inst_type"] == "VALU"
+
+
+def test_when_wave_did_not_issue__loaded_stall_reason_has_no_sdk_prefix() -> None:
+    """The SDK enum prefix is removed, so stall_reason reads WAITCNT, OTHER_WAIT."""
+    record = make_record(
+        5, 0x10, 0, dispatch_id=0, wave_issued=False, stall_reason=f"{PREFIX}WAITCNT"
+    )
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df.iloc[0]["stall_reason"] == "WAITCNT"
+
+
+def test_when_record_has_no_inst_type__loaded_inst_type_is_none() -> None:
+    """A missing inst_type stays None instead of failing on the prefix."""
+    record = make_record(5, 0x10, 0, dispatch_id=0)
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df.iloc[0]["inst_type"] is None
+
+
+@pytest.mark.parametrize(
+    "pipe", ["valu", "matrix", "lds", "scalar", "vmem_tex", "flat", "misc"]
+)
+def test_when_record_has_arbiter_state__loaded_issue_and_stall_are_the_flags(
+    pipe: str,
+) -> None:
+    """Each pipe's arbiter issue and stall bits load as issue_<pipe>/stall_<pipe>."""
+    record = make_record(
+        5,
+        0x10,
+        0,
+        dispatch_id=0,
+        snapshot_fields={f"arb_state_issue_{pipe}": 1, f"arb_state_stall_{pipe}": 0},
+    )
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df[f"issue_{pipe}"].tolist() == [True]
+    assert df[f"stall_{pipe}"].tolist() == [False]
+
+
+def test_when_record_has_dual_issue_valu__loaded_dual_issue_valu_is_the_flag() -> None:
+    """The dual-issue bit of the snapshot loads as dual_issue_valu."""
+    record = make_record(
+        5, 0x10, 0, dispatch_id=0, snapshot_fields={"dual_issue_valu": 1}
+    )
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df["dual_issue_valu"].tolist() == [True]
+
+
+def test_when_record_has_wave_issued_as_integer__loaded_wave_issued_is_boolean() -> (
+    None
+):
+    """The SDK writes wave_issued as 0 or 1, but the column holds booleans."""
+    issued = make_record(5, 0x10, 0, dispatch_id=0, wave_issued=1)
+    not_issued = make_record(5, 0x20, 1, dispatch_id=0, wave_issued=0)
+    df = load_pc_sample_records(make_tool_data(stochastic=[issued, not_issued]))
+    assert df["wave_issued"].tolist() == [True, False]
+    assert df["wave_issued"].dtype == "boolean"
+
+
+def test_when_record_is_host_trap__loaded_arbiter_state_is_missing() -> None:
+    """A host-trap sample has no snapshot, so its flags stay missing, not False."""
+    record = make_host_trap_record(5, 0x10, 0, dispatch_id=0)
+    df = load_pc_sample_records(make_tool_data(host_trap=[record]))
+    assert df["issue_valu"].dtype == "boolean"
+    assert df["issue_valu"].isna().all()
+    assert df["wave_issued"].isna().all()
 
 
 def test_load_pc_sample_records_skips_incomplete_pc() -> None:
@@ -1044,6 +1121,287 @@ def test_enrich_kernel_name_unmapped_is_none() -> None:
         make_aggregated_row(kernel_id=999), tool_data, attach={"kernel_name"}
     )
     assert df.iloc[0]["kernel_name"] is None
+
+
+# ═══════════════════════════════════════════════════════════════
+# add_sample_weight
+# ═══════════════════════════════════════════════════════════════
+
+
+def load_records_with_wave_counts(*wave_counts: int | None) -> pd.DataFrame:
+    """Load one stochastic sample per given wave count."""
+    records = [
+        make_record(5, 0x10 * index, index, dispatch_id=0, wave_cnt=wave_count)
+        for index, wave_count in enumerate(wave_counts)
+    ]
+    return load_pc_sample_records(make_tool_data(stochastic=records))
+
+
+def test_when_max_waves_per_cu_is_known__weight_is_wave_count_over_it() -> None:
+    """A sample that saw 8 of 32 wave slots in use weighs 0.25."""
+    records = load_records_with_wave_counts(8, 32)
+    add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert records["weight"].tolist() == [0.25, 1.0]
+
+
+def test_when_max_waves_per_cu_is_known__weight_is_a_nullable_float() -> None:
+    """Float64 keeps a missing weight missing through later arithmetic."""
+    records = load_records_with_wave_counts(8)
+    add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert records["weight"].dtype == "Float64"
+
+
+def test_when_max_waves_per_cu_is_a_string__it_is_read_as_a_number() -> None:
+    """sysinfo.csv values can arrive as text."""
+    records = load_records_with_wave_counts(8)
+    add_sample_weight(records, {"max_waves_per_cu": "32"})
+    assert records["weight"].tolist() == [0.25]
+
+
+def test_when_weight_is_added__records_are_changed_in_place() -> None:
+    """The weight is the only new column, and nothing is returned."""
+    records = load_records_with_wave_counts(8)
+    columns_before = list(records.columns)
+    result = add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert result is None
+    assert list(records.columns) == [*columns_before, "weight"]
+
+
+@pytest.mark.parametrize(
+    "sys_info", [{}, {"max_waves_per_cu": None}, {"max_waves_per_cu": "n/a"}]
+)
+def test_when_max_waves_per_cu_is_unknown__weights_are_missing(
+    sys_info: dict,
+) -> None:
+    """An unknown spec leaves the weight unknown instead of failing."""
+    records = load_records_with_wave_counts(8)
+    add_sample_weight(records, sys_info)
+    assert records["weight"].isna().all()
+
+
+@pytest.mark.parametrize("max_waves_per_cu", [0, -1])
+def test_when_max_waves_per_cu_is_not_positive__weights_are_missing(
+    max_waves_per_cu: int,
+) -> None:
+    """A bad spec leaves the weight unknown instead of raising."""
+    records = load_records_with_wave_counts(8)
+    add_sample_weight(records, {"max_waves_per_cu": max_waves_per_cu})
+    assert records["weight"].isna().all()
+
+
+def test_when_wave_count_is_missing__weight_is_missing() -> None:
+    """A sample without a wave count has no weight."""
+    records = load_records_with_wave_counts(None, 8)
+    add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert records["weight"].isna().tolist() == [True, False]
+
+
+# ═══════════════════════════════════════════════════════════════
+# add_sample_pipeline
+# ═══════════════════════════════════════════════════════════════
+
+
+def load_records_with_inst_types(
+    *offsets_and_inst_types: tuple[int, str | None],
+) -> pd.DataFrame:
+    """Load one stochastic sample per (offset, instruction type name) pair."""
+    records = [
+        make_record(
+            5,
+            offset,
+            index,
+            dispatch_id=0,
+            inst_type=None if name is None else f"{INST_PREFIX}{name}",
+        )
+        for index, (offset, name) in enumerate(offsets_and_inst_types)
+    ]
+    return load_pc_sample_records(make_tool_data(stochastic=records))
+
+
+def test_when_instruction_type_is_valu__pipeline_is_valu() -> None:
+    """The pipeline that runs the sampled instruction is added to each sample."""
+    records = load_records_with_inst_types((0x10, "VALU"))
+    add_sample_pipeline(records)
+    assert records["pipeline"].tolist() == [Pipeline.VALU]
+
+
+def test_when_sample_has_no_instruction__pipeline_is_taken_from_same_offset() -> None:
+    """A NO_INST sample takes the pipeline of the real instruction at its offset."""
+    records = load_records_with_inst_types((0x10, "NO_INST"), (0x10, "VALU"))
+    add_sample_pipeline(records)
+    assert records["pipeline"].tolist() == [Pipeline.VALU, Pipeline.VALU]
+
+
+def test_when_no_sample_at_offset_has_instruction__pipeline_is_none() -> None:
+    """An offset that only ever shows NO_INST is an internal instruction."""
+    records = load_records_with_inst_types((0x10, "NO_INST"))
+    add_sample_pipeline(records)
+    assert records["pipeline"].tolist() == [Pipeline.NONE]
+
+
+def test_when_instruction_type_is_missing__pipeline_is_missing() -> None:
+    """A sample without an instruction type gets no pipeline, and no error."""
+    records = load_records_with_inst_types((0x10, None), (0x20, "VALU"))
+    add_sample_pipeline(records)
+    assert records["pipeline"].isna().tolist() == [True, False]
+
+
+def test_when_instruction_type_is_unknown__value_error_names_it() -> None:
+    """A type with no pipeline stops the analysis instead of being skipped."""
+    records = load_records_with_inst_types((0x10, "EXPORT"), (0x20, "VALU"))
+    with pytest.raises(ValueError, match="EXPORT"):
+        add_sample_pipeline(records)
+
+
+def test_when_pipeline_is_added__records_are_changed_in_place() -> None:
+    """The pipeline is the only new column, and nothing is returned."""
+    records = load_records_with_inst_types((0x10, "VALU"))
+    columns_before = list(records.columns)
+    result = add_sample_pipeline(records)
+    assert result is None
+    assert list(records.columns) == [*columns_before, "pipeline"]
+
+
+def test_when_there_are_no_records__pipeline_column_is_empty() -> None:
+    """An empty frame, as a run without samples gives, passes through."""
+    records = load_pc_sample_records(make_tool_data())
+    add_sample_pipeline(records)
+    assert records["pipeline"].empty
+
+
+# ═══════════════════════════════════════════════════════════════
+# add_sample_class
+# ═══════════════════════════════════════════════════════════════
+
+CDNA_PIPE_NAMES = ["valu", "matrix", "lds", "scalar", "vmem_tex", "flat", "misc"]
+
+
+def make_arbiter_record(
+    index: int,
+    inst_type: str | None,
+    issuing: tuple[str, ...] = (),
+    stalled: tuple[str, ...] = (),
+    stall_reason: str | None = None,
+) -> dict:
+    """A stochastic sample with the arbiter state of every pipe."""
+    snapshot_fields = {"dual_issue_valu": 0}
+    for pipe in CDNA_PIPE_NAMES:
+        snapshot_fields[f"arb_state_issue_{pipe}"] = int(pipe in issuing)
+        snapshot_fields[f"arb_state_stall_{pipe}"] = int(pipe in stalled)
+    return make_record(
+        5,
+        0x10 * index,
+        index,
+        dispatch_id=0,
+        wave_issued=False,
+        stall_reason=None if stall_reason is None else f"{PREFIX}{stall_reason}",
+        inst_type=None if inst_type is None else f"{INST_PREFIX}{inst_type}",
+        snapshot_fields=snapshot_fields,
+    )
+
+
+def load_records_with_pipeline(
+    stochastic: list[dict] | None = None, host_trap: list[dict] | None = None
+) -> pd.DataFrame:
+    """Load the given samples and add their pipeline, as the class step needs."""
+    records = load_pc_sample_records(
+        make_tool_data(stochastic=stochastic or [], host_trap=host_trap or [])
+    )
+    add_sample_pipeline(records)
+    return records
+
+
+def test_when_pipe_of_sample_issued_without_stall__sample_class_is_issued() -> None:
+    """A sample whose pipe issued an instruction without stalling is issued."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(0, "VALU", issuing=("valu",))]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].tolist() == [SampleClass.ISSUED]
+
+
+def test_when_pipe_stalled_and_wave_lost_arbitration__class_is_indeterminate() -> None:
+    """The stall cannot be blamed on a wave that lost arbitration."""
+    records = load_records_with_pipeline(
+        stochastic=[
+            make_arbiter_record(
+                0,
+                "VALU",
+                issuing=("valu",),
+                stalled=("valu",),
+                stall_reason="ARBITER_NOT_WIN",
+            )
+        ]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].tolist() == [SampleClass.INDETERMINATE]
+
+
+def test_when_pipe_of_sample_did_not_issue__sample_class_is_latency() -> None:
+    """Another pipe issuing does not help a sample whose own pipe did not."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(0, "VALU", issuing=("scalar",))]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].tolist() == [SampleClass.LATENCY]
+
+
+def test_when_sample_is_host_trap__sample_class_is_missing() -> None:
+    """A host-trap sample has no arbiter state to classify."""
+    records = load_records_with_pipeline(
+        host_trap=[make_host_trap_record(5, 0x10, 0, dispatch_id=0)]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].isna().tolist() == [True]
+
+
+def test_when_sample_has_no_arbiter_state__sample_class_is_missing() -> None:
+    """A stochastic record without the arbiter fields cannot be classified."""
+    record = make_record(
+        5, 0x10, 0, dispatch_id=0, wave_issued=False, inst_type=f"{INST_PREFIX}VALU"
+    )
+    records = load_records_with_pipeline(stochastic=[record])
+    add_sample_class(records)
+    assert records["sample_class"].isna().tolist() == [True]
+
+
+def test_when_sample_has_no_pipeline__sample_class_is_missing() -> None:
+    """Without an instruction type there is no pipeline to read the state of."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(0, None, issuing=("valu",))]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].isna().tolist() == [True]
+
+
+def test_when_samples_are_mixed__each_sample_is_classified_on_its_own() -> None:
+    """Host-trap samples stay unclassified without affecting the others."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(1, "VALU", issuing=("valu",))],
+        host_trap=[make_host_trap_record(5, 0x0, 0, dispatch_id=0)],
+    )
+    add_sample_class(records)
+    classes = records.sort_values("code_object_offset")["sample_class"]
+    assert classes.isna().tolist() == [True, False]
+    assert classes.iloc[1] == SampleClass.ISSUED
+
+
+def test_when_class_is_added__records_are_changed_in_place() -> None:
+    """The class is the only new column, and nothing is returned."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(0, "VALU", issuing=("valu",))]
+    )
+    columns_before = list(records.columns)
+    result = add_sample_class(records)
+    assert result is None
+    assert list(records.columns) == [*columns_before, "sample_class"]
+
+
+def test_when_there_are_no_records__sample_class_column_is_empty() -> None:
+    """An empty frame, as a run without samples gives, passes through."""
+    records = load_records_with_pipeline()
+    add_sample_class(records)
+    assert records["sample_class"].empty
 
 
 # ═══════════════════════════════════════════════════════════════

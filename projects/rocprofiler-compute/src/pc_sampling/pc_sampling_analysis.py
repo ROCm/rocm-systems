@@ -13,6 +13,16 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 import numpy as np
 import pandas as pd
 
+from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import (
+    PCSampleClassifier,
+)
+from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
+    PHYSICAL_PIPELINES,
+    PCSamplePipeline,
+    issue_column_name,
+    stall_column_name,
+)
+from pc_sampling.pc_samples_derived_stats.pc_sample_weight import PCSampleWeight
 from utils.logger import console_warning
 
 PC_SAMPLING_NOT_ISSUE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
@@ -34,6 +44,20 @@ STALL_REASON_KEYS = frozenset({
     "LAST",
 })
 
+# Normalized column of each snapshot bit that tells what the GPU pipelines did
+# in the sampled cycle, mapped to the field name the SDK writes.
+ARBITER_STATE_FIELDS = {
+    "dual_issue_valu": "dual_issue_valu",
+    **{
+        issue_column_name(pipe): f"arb_state_issue_{pipe.name.lower()}"
+        for pipe in PHYSICAL_PIPELINES
+    },
+    **{
+        stall_column_name(pipe): f"arb_state_stall_{pipe.name.lower()}"
+        for pipe in PHYSICAL_PIPELINES
+    },
+}
+
 NORMALIZED_RECORD_COLUMNS = [
     "inst_index",
     "code_object_id",
@@ -45,6 +69,7 @@ NORMALIZED_RECORD_COLUMNS = [
     "wave_cnt",
     "stall_reason",
     "inst_type",
+    *ARBITER_STATE_FIELDS,
 ]
 
 SOURCE_LINE_MISSING = "N/A"
@@ -132,6 +157,7 @@ def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
         if None in (code_object_id, code_object_offset, inst_index):
             continue
         dispatch_id = record.get("dispatch_id")
+        snapshot = record.get("snapshot", {})
         rows.append({
             "inst_index": inst_index,
             "code_object_id": code_object_id,
@@ -145,12 +171,24 @@ def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
             "stall_reason": (
                 None
                 if record.get("wave_issued")
-                else record.get("snapshot", {}).get("stall_reason")
+                else _strip_prefix(
+                    snapshot.get("stall_reason"), PC_SAMPLING_NOT_ISSUE_PREFIX
+                )
             ),
-            "inst_type": record.get("inst_type"),
+            "inst_type": _strip_prefix(
+                record.get("inst_type"), PC_SAMPLING_INST_TYPE_PREFIX
+            ),
+            **{
+                column: snapshot.get(field)
+                for column, field in ARBITER_STATE_FIELDS.items()
+            },
         })
 
     df = pd.DataFrame(rows, columns=NORMALIZED_RECORD_COLUMNS)
+    # The SDK writes flags as 0 or 1, and a host-trap sample has none. The
+    # nullable boolean type keeps both the flag and its absence.
+    flag_columns = ["wave_issued", *ARBITER_STATE_FIELDS]
+    df[flag_columns] = df[flag_columns].astype("boolean")
     # A column holding both integers and missing values is inferred as float64,
     # which cannot hold a 64-bit mask exactly. UInt64 keeps every bit.
     df["exec_mask"] = pd.array([row["exec_mask"] for row in rows], dtype="UInt64")
@@ -160,6 +198,49 @@ def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
     # nullable and lets the ufunc propagate it correctly.
     df["wave_cnt"] = df["wave_cnt"].astype("Float64")
     return df
+
+
+def add_sample_weight(records_df: pd.DataFrame, sys_info: dict[str, Any]) -> None:
+    """Add the weight of each sample, the share of a CU's wave slots in use."""
+    max_waves_per_cu = pd.to_numeric(sys_info.get("max_waves_per_cu"), errors="coerce")
+    # A spec that is missing or not positive leaves the weight unknown, like
+    # the other percentages that depend on it.
+    if not max_waves_per_cu > 0:
+        records_df["weight"] = pd.Series(pd.NA, index=records_df.index, dtype="Float64")
+        return
+    records_df["weight"] = PCSampleWeight(max_waves_per_cu).calculate(
+        records_df["wave_cnt"]
+    )
+
+
+def add_sample_pipeline(records_df: pd.DataFrame) -> None:
+    """Add the pipeline that runs the instruction of each sample.
+
+    A sample without an instruction type, such as a host-trap sample, gets none.
+    An instruction type that has no pipeline raises a ValueError.
+    """
+    has_inst_type = records_df["inst_type"].notna()
+    records_df["pipeline"] = PCSamplePipeline().calculate(records_df[has_inst_type])
+
+
+def add_sample_class(records_df: pd.DataFrame) -> None:
+    """Add the class of each sample: latency, issued or indeterminate.
+
+    The records need the pipeline column from add_sample_pipeline. A sample with
+    no pipeline or no arbiter state, such as a host-trap sample, gets no class.
+    """
+    pipe_state_columns = [
+        column_name(pipe)
+        for pipe in PHYSICAL_PIPELINES
+        for column_name in (issue_column_name, stall_column_name)
+    ]
+    can_classify = records_df["pipeline"].notna() & records_df[
+        pipe_state_columns
+    ].notna().all(axis=1)
+    classifiable = records_df[can_classify].astype(
+        dict.fromkeys(pipe_state_columns, bool)
+    )
+    records_df["sample_class"] = PCSampleClassifier().classify(classifiable)
 
 
 def aggregate_pc_sample_records(
@@ -189,7 +270,10 @@ def aggregate_pc_sample_records(
         )
 
     records_with_active_lanes = records_df.assign(
-        active_lanes=_count_set_bits(records_df["exec_mask"])
+        active_lanes=_count_set_bits(records_df["exec_mask"]),
+        # A nullable boolean column makes groupby cast the issue and stall
+        # counts back to booleans, so aggregate it as plain objects.
+        wave_issued=records_df["wave_issued"].astype(object),
     )
     aggregations = {
         "count": ("inst_index", "size"),
@@ -297,6 +381,9 @@ def load_aggregated_pc_sampling(
     its dispatch ran, then joins the code object catalog (load_base).
     """
     records_df = load_pc_sample_records(tool_data)
+    add_sample_weight(records_df, sys_info)
+    add_sample_pipeline(records_df)
+    add_sample_class(records_df)
     aggregated_df = aggregate_pc_sample_records(
         records_df,
         group_by=["code_object_id", "code_object_offset", "kernel_id"],
@@ -403,6 +490,13 @@ def _to_instruction_line_record(row: Any) -> InstructionLineRecord:  # noqa: ANN
     )
 
 
+def _strip_prefix(name: Optional[str], prefix: str) -> Optional[str]:
+    """Remove the SDK enum prefix from a name, leaving a missing name missing."""
+    if name is not None and name.startswith(prefix):
+        return name[len(prefix) :]
+    return name
+
+
 def _count_set_bits(exec_masks: pd.Series) -> pd.Series:
     """Count the set lanes of every mask, leaving missing masks missing."""
     set_bits = pd.Series(pd.NA, index=exec_masks.index, dtype="Float64")
@@ -438,19 +532,17 @@ def _aggregate_stall_reason(stall_reason: pd.Series) -> Optional[dict[str, int]]
     present = stall_reason.dropna()
     if present.empty:
         return None
-    stripped = present.str[len(PC_SAMPLING_NOT_ISSUE_PREFIX) :]
-    valid = stripped[stripped.isin(STALL_REASON_KEYS)]
+    valid = present[present.isin(STALL_REASON_KEYS)]
     return valid.value_counts().to_dict()
 
 
 def _aggregate_inst_type(inst_type: pd.Series) -> Optional[dict[str, int]]:
     """Count sampled instruction types as a descending {type: count} dict.
 
-    None when no inst_type info exists. The raw SDK enum prefix is stripped so
-    stored values read as VALU, FLAT, NO_INST, etc.
+    None when no inst_type info exists. The loader has already stripped the SDK
+    enum prefix, so stored values read as VALU, FLAT, NO_INST, etc.
     """
     present = inst_type.dropna()
     if present.empty:
         return None
-    stripped = present.str[len(PC_SAMPLING_INST_TYPE_PREFIX) :]
-    return stripped.value_counts().to_dict()
+    return present.value_counts().to_dict()
