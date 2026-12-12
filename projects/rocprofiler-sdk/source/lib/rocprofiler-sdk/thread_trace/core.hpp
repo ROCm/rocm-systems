@@ -97,13 +97,19 @@ struct thread_trace_parameter_pack
     bool are_params_valid() const;
 };
 
+enum class trace_mode
+{
+    dispatch,
+    device
+};
+
 class ThreadTracerAgent
 {
     using code_object_id_t = uint64_t;
 
 public:
     /// Owns the lifetime of an ATT queue for a single GPU agent.
-    ThreadTracerAgent(thread_trace_parameter_pack _params, rocprofiler_agent_id_t);
+    ThreadTracerAgent(thread_trace_parameter_pack _params, rocprofiler_agent_id_t, trace_mode);
     virtual ~ThreadTracerAgent();
 
     /// Register the provided code object so trace markers have symbol context.
@@ -137,8 +143,9 @@ private:
     /// Acquire a copy of the control packet, with optional increment to active_traces
     std::unique_ptr<hsa::TraceControlAQLPacket> get_control(bool bStart = false);
 
-    uint32_t        num_shader_engines = 0;
-    att_queue_ptr_t queue{};
+    const trace_mode mode;
+    uint32_t         num_shader_engines = 0;
+    att_queue_ptr_t  queue{};
 
     std::atomic<int> active_traces{0};
     std::mutex       trace_resources_mut{};
