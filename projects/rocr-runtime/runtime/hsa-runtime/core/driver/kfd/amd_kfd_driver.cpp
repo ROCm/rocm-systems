@@ -325,6 +325,12 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
   kmt_alloc_flags.ui32.QueueObject =
       (alloc_flags & core::MemoryRegion::AllocateQueueObject ? 1
                                                              : kmt_alloc_flags.ui32.QueueObject);
+
+  /* Only set on the WSL/DXG host-access path; elsewhere the bit is left as-is. */
+  kmt_alloc_flags.ui32.HostAccess =
+      (alloc_flags & core::MemoryRegion::AllocateHostAccess ? 1
+                                                            : kmt_alloc_flags.ui32.HostAccess);
+
   if (kmt_alloc_flags.ui32.Uncached) {
     /* Uncached overwrites CoarseGrain and ExtendedCoherent */
     kmt_alloc_flags.ui32.CoarseGrain = 0;

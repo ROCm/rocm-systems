@@ -1619,6 +1619,406 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
   HIP_CHECK(hipMemAddressFree(addr, mapSize));
   HIP_CHECK(hipMemRelease(handle));
 }
+
+/**
+ * Host access on an IMPORTED handle must resolve at the API call, not crash. Whether it can
+ * be served is backend-dependent, so a success must be dereferenceable and a refusal clean.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHost_importedHandleNegative) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  // ROCr's VMM path only accepts this type; hipMemHandleTypeWin32 fails in hipMemCreate().
+  constexpr hipMemAllocationHandleType kHandleType = hipMemHandleTypePosixFileDescriptor;
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = kHandleType;
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = gran;
+
+  // An imported handle is the precondition, not the subject: skip where export is unsupported.
+  hipMemGenericAllocationHandle_t handle{};
+  if (hipMemCreate(&handle, mapSize, &prop, 0) != hipSuccess) {
+    (void)hipGetLastError();
+    HIP_SKIP_TEST("Exportable VMM allocation unsupported on this backend. Skipping Test..");
+    return;
+  }
+
+  int shareable_handle = -1;
+  if (hipMemExportToShareableHandle(&shareable_handle, handle, kHandleType, 0) != hipSuccess) {
+    (void)hipGetLastError();
+    HIP_CHECK(hipMemRelease(handle));
+    HIP_SKIP_TEST("VMM shareable-handle export unsupported on this backend. Skipping Test..");
+    return;
+  }
+
+  hipMemGenericAllocationHandle_t imported_handle{};
+  HIP_CHECK(hipMemImportFromShareableHandle(
+      &imported_handle, reinterpret_cast<void*>(static_cast<uintptr_t>(shareable_handle)),
+      kHandleType));
+
+  // The import holds its own reference; the exported fd is ours to close.
+#ifdef __linux__
+  REQUIRE(close(shareable_handle) == 0);
+#endif
+
+  void* addr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(addr, mapSize, 0, imported_handle, 0));
+
+  hipMemAccessDesc accHost{};
+  accHost.flags = hipMemAccessFlagsProtReadWrite;
+  accHost.location.type = hipMemLocationTypeHost;
+  accHost.location.id = 0;
+
+  if (hipMemSetAccess(addr, mapSize, &accHost, 1) == hipSuccess) {
+    // Granted, so every page must be usable from the host.
+    auto* hostPtr = reinterpret_cast<unsigned char*>(addr);
+    for (size_t i = 0; i < mapSize; i += 4096) hostPtr[i] = static_cast<unsigned char>(i / 4096);
+    for (size_t i = 0; i < mapSize; i += 4096)
+      REQUIRE(hostPtr[i] == static_cast<unsigned char>(i / 4096));
+  } else {
+    // Refused; the unmap/release below check no partial grant was left behind.
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipMemUnmap(addr, mapSize));
+  HIP_CHECK(hipMemAddressFree(addr, mapSize));
+  HIP_CHECK(hipMemRelease(imported_handle));
+  HIP_CHECK(hipMemRelease(handle));
+}
+
+/**
+ * A host grant must either error or yield a usable pointer. Reporting success and then
+ * faulting on first touch turns a diagnosable API failure into a crash in user code.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHost_grantImpliesDereferenceable) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypeNone;
+
+  constexpr size_t N = 1024;
+  constexpr size_t bytes = N * sizeof(int);
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  void* addr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(addr, mapSize, 0, handle, 0));
+
+  hipMemAccessDesc accHost{};
+  accHost.flags = hipMemAccessFlagsProtReadWrite;
+  accHost.location.type = hipMemLocationTypeHost;
+  accHost.location.id = 0;
+
+  if (hipMemSetAccess(addr, mapSize, &accHost, 1) == hipSuccess) {
+    // The grant was accepted, so the range has to be genuinely usable from the host.
+    int* hostPtr = reinterpret_cast<int*>(addr);
+    for (size_t i = 0; i < N; ++i) hostPtr[i] = static_cast<int>(i);
+    for (size_t i = 0; i < N; ++i) REQUIRE(hostPtr[i] == static_cast<int>(i));
+  } else {
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipMemUnmap(addr, mapSize));
+  HIP_CHECK(hipMemAddressFree(addr, mapSize));
+  HIP_CHECK(hipMemRelease(handle));
+}
+
+/**
+ * Host access on one handle mapped at two VAs: either both views work, or the second is
+ * refused and the first stays usable. Silently tearing the first down leaves it aliasing.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHost_twoVirtualAddresses) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypeNone;
+
+  constexpr size_t N = 256;
+  constexpr size_t bytes = N * sizeof(int);
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  void* va1 = nullptr;
+  void* va2 = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&va1, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemAddressReserve(&va2, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(va1, mapSize, 0, handle, 0));
+  HIP_CHECK(hipMemMap(va2, mapSize, 0, handle, 0));
+
+  hipMemAccessDesc accHost{};
+  accHost.flags = hipMemAccessFlagsProtReadWrite;
+  accHost.location.type = hipMemLocationTypeHost;
+  accHost.location.id = 0;
+
+  const hipError_t first = hipMemSetAccess(va1, mapSize, &accHost, 1);
+  if (first == hipSuccess) {
+    const hipError_t second = hipMemSetAccess(va2, mapSize, &accHost, 1);
+    (void)hipGetLastError();
+
+    int* p1 = reinterpret_cast<int*>(va1);
+    for (size_t i = 0; i < N; ++i) p1[i] = static_cast<int>(i);
+
+    if (second == hipSuccess) {
+      // Both views are live, so they must refer to the same memory.
+      int* p2 = reinterpret_cast<int*>(va2);
+      for (size_t i = 0; i < N; ++i) REQUIRE(p2[i] == static_cast<int>(i));
+    } else {
+      // The second was refused; the first must be unaffected.
+      for (size_t i = 0; i < N; ++i) REQUIRE(p1[i] == static_cast<int>(i));
+    }
+  } else {
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipMemUnmap(va1, mapSize));
+  HIP_CHECK(hipMemUnmap(va2, mapSize));
+  HIP_CHECK(hipMemAddressFree(va1, mapSize));
+  HIP_CHECK(hipMemAddressFree(va2, mapSize));
+  HIP_CHECK(hipMemRelease(handle));
+}
+
+/**
+ * Host access granted AFTER the device has used the allocation, which forces the backing
+ * store to be re-homed with live contents. Checks that the data survives and that the device
+ * grant still works on the replacement handle; if the grant is refused, that the original is
+ * left untouched.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHost_afterDeviceUse) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypeNone;
+
+  constexpr size_t N = 1024;
+  constexpr size_t bytes = N * sizeof(int);
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  void* addr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(addr, mapSize, 0, handle, 0));
+
+  // Device access first: this is what makes the later host grant a migration of live data.
+  hipMemAccessDesc accDev{};
+  accDev.flags = hipMemAccessFlagsProtReadWrite;
+  accDev.location.type = hipMemLocationTypeDevice;
+  accDev.location.id = 0;
+  HIP_CHECK(hipMemSetAccess(addr, mapSize, &accDev, 1));
+
+  std::vector<int> pattern(N);
+  for (size_t i = 0; i < N; ++i) pattern[i] = static_cast<int>(i) * 7 + 1;
+  HIP_CHECK(hipMemcpyHtoD(reinterpret_cast<hipDeviceptr_t>(addr), pattern.data(), bytes));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  hipMemAccessDesc accHost{};
+  accHost.flags = hipMemAccessFlagsProtReadWrite;
+  accHost.location.type = hipMemLocationTypeHost;
+  accHost.location.id = 0;
+
+  std::vector<int> readback(N, 0);
+
+  if (hipMemSetAccess(addr, mapSize, &accHost, 1) == hipSuccess) {
+    // The contents written through the device grant must have come across.
+    int* hostPtr = reinterpret_cast<int*>(addr);
+    for (size_t i = 0; i < N; ++i) REQUIRE(hostPtr[i] == pattern[i]);
+
+    // The device grant was rebuilt on the new backing store, so it must still see host writes.
+    for (size_t i = 0; i < N; ++i) hostPtr[i] = static_cast<int>(i) * 3 - 5;
+    HIP_CHECK(hipMemcpyDtoH(readback.data(), reinterpret_cast<hipDeviceptr_t>(addr), bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+    for (size_t i = 0; i < N; ++i) REQUIRE(readback[i] == static_cast<int>(i) * 3 - 5);
+  } else {
+    // Refused: the unwind must have put the original allocation back, intact and still mapped.
+    (void)hipGetLastError();
+    HIP_CHECK(hipMemcpyDtoH(readback.data(), reinterpret_cast<hipDeviceptr_t>(addr), bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+    for (size_t i = 0; i < N; ++i) REQUIRE(readback[i] == pattern[i]);
+  }
+
+  HIP_CHECK(hipMemUnmap(addr, mapSize));
+  HIP_CHECK(hipMemAddressFree(addr, mapSize));
+  HIP_CHECK(hipMemRelease(handle));
+}
+
+/**
+ * A host grant must leave the CPU and the GPU addressing the same memory, in both directions.
+ *
+ * Worth stating explicitly because a backend that rebuilds the backing store to serve the host
+ * view can leave the GPU page tables on the retired store. Every call still reports success and
+ * the host still reads back its own writes, so a test that only writes from one side passes
+ * against a completely incoherent mapping. Only a read-back across the boundary detects it.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHostDevice_coherentBothDirections) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypeNone;
+
+  constexpr size_t N = 1024;
+  constexpr size_t bytes = N * sizeof(int);
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  void* addr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(addr, mapSize, 0, handle, 0));
+
+  hipMemAccessDesc acc[2]{};
+  acc[0].flags = hipMemAccessFlagsProtReadWrite;
+  acc[0].location.type = hipMemLocationTypeDevice;
+  acc[0].location.id = 0;
+  acc[1].flags = hipMemAccessFlagsProtReadWrite;
+  acc[1].location.type = hipMemLocationTypeHost;
+  acc[1].location.id = 0;
+
+  if (hipMemSetAccess(addr, mapSize, acc, 2) == hipSuccess) {
+    int* hostPtr = reinterpret_cast<int*>(addr);
+    std::vector<int> buf(N);
+
+    // Host writes, device reads.
+    for (size_t i = 0; i < N; ++i) hostPtr[i] = static_cast<int>(i) * 3 - 5;
+    HIP_CHECK(hipMemcpyDtoH(buf.data(), reinterpret_cast<hipDeviceptr_t>(addr), bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+    for (size_t i = 0; i < N; ++i) REQUIRE(buf[i] == static_cast<int>(i) * 3 - 5);
+
+    // Device writes, host reads.
+    for (size_t i = 0; i < N; ++i) buf[i] = static_cast<int>(i) * 11 + 2;
+    HIP_CHECK(hipMemcpyHtoD(reinterpret_cast<hipDeviceptr_t>(addr), buf.data(), bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+    for (size_t i = 0; i < N; ++i) REQUIRE(hostPtr[i] == static_cast<int>(i) * 11 + 2);
+  } else {
+    // Refusing is allowed; serving an incoherent view is not.
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipMemUnmap(addr, mapSize));
+  HIP_CHECK(hipMemAddressFree(addr, mapSize));
+  HIP_CHECK(hipMemRelease(handle));
+}
+
+/**
+ * Same migration, but with no grant live when host access is requested: the handle is unmapped
+ * after the device has written it, then remapped and given host access first. The data still has
+ * to come across, so the decision to preserve it cannot be read off the current mappings.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHost_remapHostFirstAfterDeviceUse) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypeNone;
+
+  constexpr size_t N = 1024;
+  constexpr size_t bytes = N * sizeof(int);
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  hipMemAccessDesc accDev{};
+  accDev.flags = hipMemAccessFlagsProtReadWrite;
+  accDev.location.type = hipMemLocationTypeDevice;
+  accDev.location.id = 0;
+
+  std::vector<int> pattern(N);
+  for (size_t i = 0; i < N; ++i) pattern[i] = static_cast<int>(i) * 11 + 3;
+
+  // First mapping: device-only, written and torn down. The handle keeps the allocation.
+  void* firstAddr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&firstAddr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(firstAddr, mapSize, 0, handle, 0));
+  HIP_CHECK(hipMemSetAccess(firstAddr, mapSize, &accDev, 1));
+  HIP_CHECK(hipMemcpyHtoD(reinterpret_cast<hipDeviceptr_t>(firstAddr), pattern.data(), bytes));
+  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipMemUnmap(firstAddr, mapSize));
+  HIP_CHECK(hipMemAddressFree(firstAddr, mapSize));
+
+  // Second mapping, at a fresh VA: host is the first and only grant the handle has ever seen.
+  void* addr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(addr, mapSize, 0, handle, 0));
+
+  hipMemAccessDesc accHost{};
+  accHost.flags = hipMemAccessFlagsProtReadWrite;
+  accHost.location.type = hipMemLocationTypeHost;
+  accHost.location.id = 0;
+
+  std::vector<int> readback(N, 0);
+
+  if (hipMemSetAccess(addr, mapSize, &accHost, 1) == hipSuccess) {
+    // Written through a grant that no longer exists, so only the handle's history preserved it.
+    int* hostPtr = reinterpret_cast<int*>(addr);
+    for (size_t i = 0; i < N; ++i) REQUIRE(hostPtr[i] == pattern[i]);
+
+    // The device must still reach the replacement backing store.
+    HIP_CHECK(hipMemSetAccess(addr, mapSize, &accDev, 1));
+    for (size_t i = 0; i < N; ++i) hostPtr[i] = static_cast<int>(i) * 13 - 2;
+    HIP_CHECK(hipMemcpyDtoH(readback.data(), reinterpret_cast<hipDeviceptr_t>(addr), bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+    for (size_t i = 0; i < N; ++i) REQUIRE(readback[i] == static_cast<int>(i) * 13 - 2);
+  } else {
+    // Refused: the unwind must have left the original allocation and its contents alone.
+    (void)hipGetLastError();
+    HIP_CHECK(hipMemSetAccess(addr, mapSize, &accDev, 1));
+    HIP_CHECK(hipMemcpyDtoH(readback.data(), reinterpret_cast<hipDeviceptr_t>(addr), bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+    for (size_t i = 0; i < N; ++i) REQUIRE(readback[i] == pattern[i]);
+  }
+
+  HIP_CHECK(hipMemUnmap(addr, mapSize));
+  HIP_CHECK(hipMemAddressFree(addr, mapSize));
+  HIP_CHECK(hipMemRelease(handle));
+}
 /**
  * End doxygen group VirtualMemoryManagementTest.
  * @}

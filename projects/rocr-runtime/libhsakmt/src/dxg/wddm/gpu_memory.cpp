@@ -11,10 +11,107 @@
 #include "impl/wddm/device.h"
 #include "util/utils.h"
 
+/* This file is also built for native Windows; the CPU-view relocation is Linux-only. */
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <cerrno>
+#include <cstring>
+#endif
+
 using namespace std;
 
 namespace wsl {
 namespace thunk {
+
+#if defined(__linux__)
+namespace {
+
+/* Relocating a D3DKMTLock2 view is WDDM-only, so these stay here rather than in the runtime's
+   os abstraction. */
+
+/* Move a same-length mapping onto target, leaving source unmapped. Equal lengths dodge
+   mremap's VM_PFNMAP rejection, so /dev/dxg ranges move too. */
+bool RemapView(void* source, void* target, size_t size) {
+  if (source == nullptr || target == nullptr || size == 0) return false;
+  if (source == target) return true;
+
+  void* moved = ::mremap(source, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, target);
+  if (moved == MAP_FAILED) {
+    pr_err("[cpu-map] mremap(%p -> %p, %zu) failed: %s\n", source, target, size, strerror(errno));
+    return false;
+  }
+  return moved == target;
+}
+
+/* As RemapView, but leaves source mapped so it is never briefly free. Some kernels restrict
+   MREMAP_DONTUNMAP to private anonymous mappings and refuse VM_PFNMAP: the caller falls back. */
+bool RemapViewKeepSource(void* source, void* target, size_t size) {
+  if (source == nullptr || target == nullptr || size == 0) return false;
+  if (source == target) return true;
+
+#if defined(MREMAP_DONTUNMAP)
+  void* moved =
+      ::mremap(source, size, size, MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP, target);
+  if (moved != MAP_FAILED) return moved == target;
+
+  pr_err("[cpu-map] mremap(%p -> %p, %zu, DONTUNMAP) failed: %s\n", source, target, size,
+         strerror(errno));
+#endif
+  return false;
+}
+
+/* Map an inaccessible range at exactly addr, failing rather than replacing. Reclaims an
+   address that was briefly free. */
+bool ReserveExact(void* addr, size_t size) {
+#if defined(MAP_FIXED_NOREPLACE)
+  void* mapped = ::mmap(addr, size, PROT_NONE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+  if (mapped == MAP_FAILED) {
+    pr_err("[cpu-map] mmap(%p, %zu, FIXED_NOREPLACE) failed: %s\n", addr, size, strerror(errno));
+    return false;
+  }
+  /* Older kernels ignore MAP_FIXED_NOREPLACE and treat it as a hint, so verify the address. */
+  if (mapped != addr) {
+    ::munmap(mapped, size);
+    return false;
+  }
+  return true;
+#else
+  (void)addr;
+  (void)size;
+  return false;
+#endif
+}
+
+/* Apply a HsaCpuViewPermission mask to a placed view. Execute is a GPU VM permission and
+   has no meaning for a host mapping, so only the read/write bits are honoured. */
+ErrorCode ProtectView(void* addr, size_t size, uint32_t permissions) {
+  int prot = PROT_NONE;
+  if (permissions & HSA_CPU_VIEW_PERMISSION_READ) prot |= PROT_READ;
+  if (permissions & HSA_CPU_VIEW_PERMISSION_WRITE) prot |= PROT_READ | PROT_WRITE;
+
+  if (::mprotect(addr, size, prot) != 0) {
+    pr_err("[cpu-map] mprotect(%p, %zu, 0x%x) failed: %s\n", addr, size, prot, strerror(errno));
+    return ErrorCode::Unknown;
+  }
+  return ErrorCode::Success;
+}
+
+/* Replace a range with an inaccessible anonymous reservation, so the VA stays ours. */
+bool UncommitRange(void* addr, size_t size) {
+  if (addr == nullptr || size == 0) return false;
+
+  void* mapped = ::mmap(addr, size, PROT_NONE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+  if (mapped == MAP_FAILED) {
+    pr_err("[cpu-map] mmap(%p, %zu, FIXED) failed: %s\n", addr, size, strerror(errno));
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+#endif  // defined(__linux__)
 
 // Base-address alignment a tiled surface requires, derived from its swizzle mode.
 //
@@ -116,6 +213,10 @@ GpuMemory::~GpuMemory() {
   // Release the Lock2 pin before tearing down the allocation handles, since
   // DestroyAllocation invalidates the handles Unlock2 needs.
   UnlockSystemMemory();
+  // Unlock2 munmaps cpu_lock_addr_, not cpu_view_va_. Drop a live grant through the path
+  // that uncommits the view, or it outlives the allocation as a writable mapping.
+  if (cpu_view_va_ != nullptr) CpuUnmapFromVa(cpu_view_va_, desc_.size);
+  CpuUnmap();
   // A peer view maps the owner's VA. The owner frees that reservation.
   if (owner_ == nullptr) {
     FreeGpuVirtualAddress(GpuAddress(), Size());
@@ -397,6 +498,13 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
   assert(!IsVirtual() && NumChunks() > 0);
 
   const auto num_allocations = NumChunks();
+
+  // FreePhysicalMemory repoints at the single-element alloc_handle_ but leaves
+  // num_allocations_ alone, so reuse after a free would write N handles into one slot.
+  if (num_allocations > 1 && alloc_handles_ptr_ == &alloc_handle_) {
+    alloc_handles_ptr_ = new WinAllocationHandle[num_allocations];
+    memset(alloc_handles_ptr_, 0, num_allocations * sizeof(WinAllocationHandle));
+  }
   void *priv_drv_data;
   void *priv_alloc_data;
   int priv_drv_data_size;
@@ -410,17 +518,21 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
   if (!priv_drv_data)
     return ErrorCode::OutOfMemory;
 
-  memset(priv_drv_data, 0, total_size);
-  Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
-
   priv_alloc_data = static_cast<unsigned char*>(priv_drv_data) + priv_drv_data_size;
   auto alloc_info = reinterpret_cast<D3DDDI_ALLOCATIONINFO2*>(
        static_cast<unsigned char*>(priv_alloc_data) + priv_alloc_data_size * num_allocations);
 
+  const auto &device_info = GetDevice()->DeviceInfo();
+
+  // Placement follows directly from the domain: kLocal is FB, kGart is lockable GART. The
+  // caller has already picked one, and neither can stand in for the other, so there is no
+  // placement retry to drive from here.
+  memset(priv_drv_data, 0, total_size);
+  Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
+
   size_t size = desc_.size;
   uint64_t addr = desc_.gpu_addr;
   char *cpu_addr = static_cast<char *>(desc_.cpu_addr);
-  const auto &device_info = GetDevice()->DeviceInfo();
 
   for (size_t i = 0; i < num_allocations; i++) {
 
@@ -471,14 +583,24 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
     args.Flags.CreateResource = 1;
   }
 
-  auto status = d3dthunk::CreateAllocation(&args);
+  // Keep the raw NTSTATUS; TranslateNtStatus collapses it to ErrorCode::Unknown.
+  const NTSTATUS raw = DXCORE_CALL(D3DKMTCreateAllocation2(&args));
+  auto status = TranslateNtStatus(raw);
+
   if (status == ErrorCode::Success) {
     for (size_t i = 0; i < num_allocations; i++)
       alloc_handles_ptr_[i] = alloc_info[i].hAllocation;
 
     resource_ = args.hResource;
     is_phymem_created = 1;
+  } else {
+    pr_err("[alloc] CreateAllocation failed: NTSTATUS=0x%08x code=%d domain=%d mem_flags=0x%x "
+           "size=%zu chunks=%zu priv_drv=%d priv_alloc=%d\n",
+           static_cast<unsigned>(raw), static_cast<int>(status),
+           static_cast<int>(desc_.domain), static_cast<unsigned>(desc_.mem_flags),
+           desc_.size, num_allocations, priv_drv_data_size, priv_alloc_data_size);
   }
+
   free(priv_drv_data);
   return status;
 }
@@ -494,6 +616,9 @@ ErrorCode GpuMemory::FreePhysicalMemory() {
 
   alloc_handle_ = 0;
   alloc_handles_ptr_ = &alloc_handle_;
+
+  // DestroyAllocation took the resource down too; keeping it dangles on the next free.
+  resource_ = 0;
 
   is_phymem_created = 0;
   return code;
@@ -574,6 +699,166 @@ ErrorCode GpuMemory::UnlockSystemMemory() {
   is_sysmem_locked_ = false;
   return final_code;
 }
+
+ErrorCode GpuMemory::CpuMap(void** out_cpu_addr) {
+  *out_cpu_addr = nullptr;
+
+  // kSystem recorded its host pointer at Init().
+  if (desc_.cpu_addr) {
+    *out_cpu_addr = desc_.cpu_addr;
+    return ErrorCode::Success;
+  }
+
+  // Drop any earlier mapping. A relocated one lives at cpu_view_va_, which CpuUnmap() clears
+  // without unmapping -- that would strand it over memory the Lock2 below can reissue.
+  if (cpu_view_va_ != nullptr)
+    CpuUnmapFromVa(cpu_view_va_, desc_.size);
+  else if (is_cpu_mapped_)
+    CpuUnmap();
+
+  // Lock2 maps one handle, so chunks cannot form a contiguous CPU range.
+  if (NumChunks() != 1) {
+    pr_err("[cpu-map] cannot map a %zu-chunk allocation as one CPU range\n", NumChunks());
+    return ErrorCode::UnSupported;
+  }
+
+  D3DKMT_LOCK2 args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.hAllocation = GetAllocationHandle(0);
+
+  // Keep the raw NTSTATUS; TranslateNtStatus collapses it to ErrorCode::Unknown.
+  const NTSTATUS raw = DXCORE_CALL(D3DKMTLock2(&args));
+  auto code = TranslateNtStatus(raw);
+  if (code != ErrorCode::Success) {
+    // Expected when the allocation was not created lockable.
+    pr_err("[cpu-map] D3DKMTLock2 failed (NTSTATUS=0x%08x, code=%d) size=%llu mem_flags=0x%x\n",
+           static_cast<unsigned>(raw), static_cast<int>(code),
+           static_cast<unsigned long long>(desc_.size),
+           static_cast<unsigned>(desc_.mem_flags));
+    return code;
+  }
+
+  // Not desc_.cpu_addr: that is the thunk's own kSystem mapping; this one moves.
+  is_cpu_mapped_ = true;
+  *out_cpu_addr = args.pData;
+  return ErrorCode::Success;
+}
+
+ErrorCode GpuMemory::CpuUnmap() {
+  if (!is_cpu_mapped_)
+    return ErrorCode::Success;
+
+  D3DKMT_UNLOCK2 args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.hAllocation = GetAllocationHandle(0);
+
+  auto code = d3dthunk::Unlock2(&args);
+  if (code != ErrorCode::Success)
+    pr_err("[cpu-map] D3DKMTUnlock2 failed (code=%d)\n", static_cast<int>(code));
+
+  is_cpu_mapped_ = false;
+  cpu_view_va_ = nullptr;
+  cpu_lock_addr_ = nullptr;
+  return code;
+}
+
+#if defined(__linux__)
+ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size, uint32_t permissions) {
+  if (target_va == nullptr || size == 0)
+    return ErrorCode::InvalidateParams;
+
+  // kSystem's host pointer is the thunk's own mapping from Init(); not ours to relocate.
+  if (desc_.cpu_addr)
+    return ErrorCode::UnSupported;
+
+  // Re-granting the same VA: already mapped and still pinned, so only the access changes.
+  if (cpu_view_va_ == target_va)
+    return ProtectView(target_va, size, permissions);
+
+  // One view per allocation: mremap cannot map the PFN range twice, and tearing the first
+  // one down here would leave it aliasing whatever the host maps next.
+  if (cpu_view_va_ != nullptr) {
+    pr_err("[cpu-map] handle already has a CPU view at %p; refusing a second at %p\n",
+           cpu_view_va_, target_va);
+    return ErrorCode::UnSupported;
+  }
+
+  // Lock2 maps a whole allocation, never a sub-range or a multi-chunk span.
+  if (NumChunks() != 1) {
+    pr_err("[cpu-map] cannot map a %zu-chunk allocation as one CPU range\n", NumChunks());
+    return ErrorCode::UnSupported;
+  }
+  if (size != desc_.size) {
+    pr_err("[cpu-map] partial CPU view (%zu of %llu bytes) is not supported\n", size,
+           static_cast<unsigned long long>(desc_.size));
+    return ErrorCode::UnSupported;
+  }
+
+  void* cpu_ptr = nullptr;
+  auto code = CpuMap(&cpu_ptr);
+  if (code != ErrorCode::Success)
+    return code;
+  if (cpu_ptr == nullptr)
+    return ErrorCode::UnSupported;
+
+  // KeepSource would avoid vacating the lock address, but the kernel refuses
+  // MREMAP_DONTUNMAP for VM_PFNMAP, so in practice this falls through to move-then-reclaim.
+  if (!RemapViewKeepSource(cpu_ptr, target_va, size)) {
+    if (!RemapView(cpu_ptr, target_va, size)) {
+      pr_err("[cpu-map] failed to relocate the lock view %p onto %p\n", cpu_ptr, target_va);
+      CpuUnmap();
+      return ErrorCode::Unknown;
+    }
+
+    // Unlock2 munmaps the lock address, so it must stay ours. mremap leaves it briefly free
+    // and there is no atomic move-and-reclaim, so reclaim without replacing.
+    if (!ReserveExact(cpu_ptr, size)) {
+      // The winner of the race owns cpu_ptr now, so Unlock2 would munmap memory that is no
+      // longer ours. Strand the pin instead; destroying the allocation releases it.
+      pr_err("[cpu-map] lost the race to reclaim the vacated lock address %p; "
+             "refusing the host grant and stranding the lock\n", cpu_ptr);
+      UncommitRange(target_va, size);
+      is_cpu_mapped_ = false;
+      cpu_lock_addr_ = nullptr;
+      cpu_view_va_ = nullptr;
+      return ErrorCode::Unknown;
+    }
+  }
+
+  cpu_lock_addr_ = cpu_ptr;
+  cpu_view_va_ = target_va;
+
+  /* Lock2 hands back a read-write mapping, so a narrower grant has to be applied. Failing
+     here leaves a view the caller was never told about, so tear it back down. */
+  auto prot_code = ProtectView(target_va, size, permissions);
+  if (prot_code != ErrorCode::Success) {
+    CpuUnmapFromVa(target_va, size);
+    return prot_code;
+  }
+  return ErrorCode::Success;
+}
+
+ErrorCode GpuMemory::CpuUnmapFromVa(void* target_va, size_t size) {
+  /* No view at target_va, so nothing to drop: the caller's reservation is untouched. */
+  if (cpu_view_va_ == nullptr || cpu_view_va_ != target_va)
+    return ErrorCode::Success;
+  if (size != desc_.size)
+    return ErrorCode::InvalidateParams;
+
+  // Return the range to a bare reservation first: the PFN mapping lives at target_va, but
+  // Unlock2 only knows the address it handed out.
+  if (!UncommitRange(target_va, size)) {
+    pr_err("[cpu-map] failed to return %p to a reservation\n", target_va);
+    return ErrorCode::Unknown;
+  }
+
+  // Drops the pin and munmaps cpu_lock_addr_, ours since the relocation.
+  return CpuUnmap();
+}
+#else
+ErrorCode GpuMemory::CpuMapToVa(void*, size_t) { return ErrorCode::UnSupported; }
+ErrorCode GpuMemory::CpuUnmapFromVa(void*, size_t) { return ErrorCode::UnSupported; }
+#endif  // defined(__linux__)
 
 ErrorCode GpuMemory::Evict() {
 

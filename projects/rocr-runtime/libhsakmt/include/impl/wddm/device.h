@@ -62,6 +62,8 @@
 #include "wkmi.h"
 #include "impl/wddm/va_mgr.h"
 #include "impl/wddm/status.h"
+
+namespace wsl { namespace thunk { class SdmaBlit; } }
 #include "impl/wddm/types.h"
 #include "impl/wddm/gpu_memory.h"
 #include "impl/wddm/cmd_util.h"
@@ -273,6 +275,10 @@ public:
   bool RegisterRuntimeState(uint32_t runtime_state, const void* r_debug, bool ttmp_setup_hint);
   bool SetTrapHandler(uint64_t tba, uint64_t tma) const;
 
+  // The device's own SDMA copy engine, built on first use. Null when this device cannot
+  // serve one; callers must handle that rather than assume a copy is always available.
+  SdmaBlit* Blit();
+
 private:
   bool Escape(void* priv_data, uint32_t priv_size, bool hw_access) const;
   NTSTATUS ParseDeviceInfo(void);
@@ -346,6 +352,11 @@ private:
 
   //! Guards alloced_events_, base_mailbox_va_ and event create/register/unregister.
   mutable std::mutex event_lock_;
+
+  // Guards the one-time construction of blit_.
+  std::mutex blit_lock_;
+  SdmaBlit* blit_ = nullptr;
+  bool blit_tried_ = false;
 };
 
 NTSTATUS WDDMCreateDevices(std::vector<WDDMDevice *> &devices);

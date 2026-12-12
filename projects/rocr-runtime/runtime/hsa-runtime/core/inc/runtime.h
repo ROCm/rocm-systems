@@ -1142,6 +1142,11 @@ class Runtime {
     MemoryRegion::AllocateFlags alloc_flag;
     core::Agent* drm_owner;  // Gpu agent used for import of host memory, NULL for device
                              // memory/imported handles
+    bool host_accessible;    // Backing store needs nothing further for the CPU to map it
+    // A GPU grant existed at some point, so the backing store may hold data worth preserving.
+    bool ever_gpu_mapped = false;
+    // Handed out as a dmabuf/fabric handle, so the backing store cannot be swapped under it.
+    bool exported = false;
   };
   // hsa_amd_vmem_alloc_handle_t (MemoryHandle*) to MemoryHandle mapping. Owns MemoryHandle
   // lifetime. Uniqueness is guaranteed by the runtime, independent of any driver-supplied
@@ -1196,6 +1201,15 @@ class Runtime {
   hsa_status_t VMemorySetAccessPerHandle(void* va, MappedHandle& MappedHandle,
                                          const hsa_amd_memory_access_desc_t* desc,
                                          const size_t desc_cnt);
+
+  /* WSL/DXG host access, defined in runtime_host_migration.cpp and reached only under
+     IsWslDxg(). Placing the CPU view itself is the thunk's job. */
+
+  // Pre-builds every GPU blit before memory_lock_ is taken, so a copy under the lock cannot
+  // allocate and retake it.
+
+  // Rebuilds a device-local handle CPU-mappable, keeping its contents and grants. Needs the lock.
+  hsa_status_t MigrateHandleToHostAccess(MemoryHandle* memHandle);
 
   void InitIPCDmaBufSupport();
   bool ipc_dmabuf_supported_;
