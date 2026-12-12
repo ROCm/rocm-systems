@@ -405,7 +405,8 @@ TEST(parser_preset, maps_environment_settings_to_parameters)
 
     const auto parsed = preset_parser{}.parse(make_schema(), settings);
     EXPECT_EQ(parsed.values, (typed_values_t{ { "trace", config_value_t{ true } } }));
-    ASSERT_EQ(parsed.errors.size(), 2U);
+    EXPECT_EQ(parsed.unmapped, (value_map_t{ { "ROCPROFSYS_OTHER", "1" } }));
+    ASSERT_EQ(parsed.errors.size(), 1U);
     EXPECT_NE(parsed.errors.front().find("invalid value '9' for parameter 'freq'"),
               std::string::npos);
 }

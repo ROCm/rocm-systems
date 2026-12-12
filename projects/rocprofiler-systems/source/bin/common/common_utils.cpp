@@ -449,7 +449,15 @@ export_config(const std::vector<std::string>&        current_env,
               const std::string& preset_name, std::string_view tool_name,
               const std::string& output_file)
 {
-    auto const settings = collect_resolved_settings(current_env, updated_envs);
+    export_config(collect_resolved_settings(current_env, updated_envs), preset_name,
+                  tool_name, output_file);
+}
+
+void
+export_config(const std::map<std::string, std::string>& settings,
+              const std::string& preset_name, std::string_view tool_name,
+              const std::string& output_file)
+{
     auto const json_str =
         rocprofsys::json_config::export_config_as_json(settings, preset_name, tool_name);
 

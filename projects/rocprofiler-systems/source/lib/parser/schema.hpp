@@ -97,9 +97,18 @@ struct schema_param
     std::vector<std::string> conflicts;
     /// Parameters that must also be set when this one is.
     std::vector<std::string> required;
-    /// Parameter ids and the values they take when this one is on (is_enabled()). For
-    /// example, "--gpu" uses it to set use_amd_smi and use_process_sampling to "true".
+    /// Parameter ids and the values they take when this one is on: set by a source other
+    /// than the default, and not false. For example, "--gpu" uses it to set use_amd_smi
+    /// and use_process_sampling to "true".
     value_map_t assigns;
+    /// Parameter ids that take this parameter's value, as text, when it is on and the
+    /// value is not empty: "--cpu 50" forwards 50 to sampling_freq.
+    std::vector<std::string> forwards;
+    /// For an enumeration_list: boolean parameter ids, each with some of its choices.
+    /// When the value names any choice, each target is set to true if the value names
+    /// one of its choices and to false otherwise: "--output-format json" sets
+    /// json_output to true and trace to false.
+    std::map<std::string, std::vector<std::string>, std::less<>> choice_flags;
 };
 
 /// Separator between elements of an enumeration_list value.
