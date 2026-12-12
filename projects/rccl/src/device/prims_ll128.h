@@ -313,6 +313,15 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload, Metadata,
        * defer that shuffle, which incurs a dependency stall, until after other
        * memops are launched by the caller.
        */
+#if defined(__gfx1250_strict__) || defined(__gfx1250__)
+      // A per-lane guard makes each load a conditional write of regs, and the copies that follow
+      // wait on it, serializing the slice. Slots past eltN reread the last block instead; flag
+      // lanes' odd slots are overwritten in Finish(), so what they load is never used.
+#pragma unroll
+      for (int g = 0; g < WordPerThread / 2; g++)
+        loadUser128((uint64_t*)(src + min(ix[g] * EltPer16B, (eltN - 1) & -EltPer16B)), regs[2 * g + 0],
+                    regs[2 * g + 1]);
+#else
 #pragma unroll
       for (int g = 0; g < WordPerThread / 2; g++) {
         if (!flagThread || g % 2 == 0) {
@@ -320,6 +329,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload, Metadata,
             loadUser128((uint64_t*)(src + ix[g] * EltPer16B), regs[2 * g + 0], regs[2 * g + 1]);
         }
       }
+#endif
     } else {
 #if TDM_LL128_ON
       // This fallback stages through the same per-warp scratch the TDM store leg
