@@ -203,7 +203,8 @@
       "num_nodes": 1,
       "num_gpus": 2,
       "env_variables": {
-        "NCCL_DMABUF_ENABLE": "1"
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_IB_MERGE_NICS": "1"
       }
     },
     "net_ib_multithread_independent": {

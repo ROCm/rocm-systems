@@ -57,7 +57,8 @@ static int netRefCount;
 
 NCCL_PARAM(IbCastDisable, "IB_DISABLE", 0);
 NCCL_PARAM(IbCastMergeVfs, "IB_MERGE_VFS", 1);
-NCCL_PARAM(IbCastMergeNics, "IB_MERGE_NICS", 1);
+// -1 means unset: the default then depends on the fabric, see IbCastMakeVDeviceInternal.
+NCCL_PARAM(IbCastMergeNics, "IB_MERGE_NICS", -1);
 NCCL_PARAM(IbCastDevicePciOrder, "IB_DEVICE_PCI_ORDER", 1);
 
 extern int64_t ncclParamIbCastArThreshold();
@@ -251,7 +252,9 @@ ncclResult_t IbCastMakeVDeviceInternal(int* d, ncclNetVDeviceProps_t* props) {
   // On AINIC, NIC fusion (cast) is disabled by default: each NIC runs independently.
   // User must explicitly set NCCL_IB_MERGE_NICS=1 to override.
   if (props->ndevs > 1) {
-    if (ncclParamIbCastMergeNics() == 0 || (rcclUseAinic() && ncclParamIbCastMergeNics() != 1)) {
+    int64_t mergeNics = ncclParamIbCastMergeNics();
+    if (mergeNics < 0) mergeNics = rcclUseAinic() ? 0 : 1;
+    if (mergeNics == 0 || (rcclUseAinic() && mergeNics != 1)) {
       WARN("NET/IB : Skipping makeVDevice%s, Please set NCCL_IB_MERGE_NICS=1",
            rcclUseAinic() ? " (disabled by default on AINIC)" : "");
       return ncclInvalidUsage;

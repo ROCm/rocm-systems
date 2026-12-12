@@ -780,13 +780,12 @@ internal slot.
     * - | ``NCCL_IB_MERGE_NICS``
         | Enables RCCL to combine several physical IB NICs that are close to the
           same GPU into a single logical network device (NIC Fusion). This allows
-          RCCL to aggregate the bandwidth of those NICs. Use
-          ``NCCL_NET_MERGE_LEVEL`` and ``NCCL_NET_FORCE_MERGE`` to control which
-          NICs are combined.
-      - | ``1``: Enabled (default).
+          RCCL to aggregate the bandwidth of those NICs. On AINIC with the
+          ``IB-CAST`` transport, NIC Fusion is off by default and only an
+          explicit ``1`` enables it. Use ``NCCL_NET_MERGE_LEVEL`` and
+          ``NCCL_NET_FORCE_MERGE`` to control which NICs are combined.
+      - | ``1``: Enabled (default, except on AINIC with ``IB-CAST``).
         | ``0``: Disabled.
-        | On AINIC with the ``IB-CAST`` transport, merging is off unless this
-          variable is explicitly set to ``1``.
 
     * - | ``NCCL_NET_MERGE_LEVEL``
         | Sets the maximum topological distance between two NICs that can be
@@ -805,7 +804,8 @@ internal slot.
     * - | ``NCCL_NET_FORCE_MERGE``
         | Merges the listed groups of NICs regardless of
           ``NCCL_NET_MERGE_LEVEL``. NICs that are not listed are then merged
-          automatically.
+          automatically. On AINIC with the ``IB-CAST`` transport, also set
+          ``NCCL_IB_MERGE_NICS=1``, otherwise communicator initialization fails.
       - | Semicolon-separated list of groups, each a comma-separated list of
           device names in ``NCCL_IB_HCA`` notation.
         | Default: unset.

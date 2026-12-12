@@ -14,6 +14,19 @@
 // Deadline for the vNIC accept/connect poll loops in this file.
 static constexpr int kConnectPollTimeoutSec = 30;
 
+extern int64_t ncclParamIbMergeNics();
+extern int64_t ncclParamIbCastMergeNics();
+
+// Whether makeVDevice accepts a multi-device merge: the plugin's own guard, read through
+// the plugin's own NCCL_IB_MERGE_NICS parameter. IB-CAST leaves it unset (negative) by
+// default and then fuses everywhere but AINIC, where only an explicit 1 fuses.
+static bool MergeNicsEnabled(const ncclNet_t* net) {
+    if (net != &netIbCast) return ncclParamIbMergeNics() != 0;
+    int64_t mergeNics = ncclParamIbCastMergeNics();
+    if (mergeNics < 0) return !rcclUseAinic();
+    return rcclUseAinic() ? mergeNics == 1 : mergeNics != 0;
+}
+
 // Virtual Device Tests
 
 TEST_F(NetIbMPITest, MakeVirtualDevice) {
@@ -137,9 +150,8 @@ TEST_F(NetIbMPITest, MakeVirtualDeviceCrossNuma) {
     SKIP_UNLESS_MPI_PREREQS(kMinProcessesForMPI, MPITestConstants::kNoProcessLimit,
                                          kRequirePowerOfTwo, 1, kNoNodeLimit);
 
-    const char* mergeEnv = getenv("NCCL_IB_MERGE_NICS");
-    if (mergeEnv && atoi(mergeEnv) == 0) {
-        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS=0)";
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     int ndev = 0;
@@ -202,12 +214,10 @@ TEST_F(NetIbMPITest, MakeVirtualDeviceDuplicateDevs) {
     SKIP_UNLESS_MPI_PREREQS(kMinProcessesForMPI, MPITestConstants::kNoProcessLimit,
                                          kRequirePowerOfTwo, 1, kNoNodeLimit);
 
-    // Dedup yields a 1-device vNIC, which requires merging to be enabled
-    // (NCCL_IB_MERGE_NICS defaults to 1). Skip only when it is explicitly off,
-    // otherwise the merge must succeed so the dedup arm is actually exercised.
-    const char* mergeEnv = getenv("NCCL_IB_MERGE_NICS");
-    if (mergeEnv && atoi(mergeEnv) == 0) {
-        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS=0)";
+    // Dedup yields a 1-device vNIC, which requires merging to be enabled. Skip only
+    // when it is off, otherwise the merge must succeed so the dedup arm is exercised.
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     int ndev = 0;
@@ -246,6 +256,9 @@ TEST_F(NetIbMPITest, ConnectAndTransfer_VNic) {
 
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     // Create a fused vNIC from physical devices 0 and 1.
@@ -319,6 +332,9 @@ TEST_F(NetIbMPITest, AsymmetricMerge_VNic) {
 
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     int rank = MPIEnvironment::world_rank;
@@ -435,9 +451,10 @@ TEST_F(NetIbMPITest, DisjointMergeRailLocal_VNic) {
     if (failoverEnv && strcmp(failoverEnv, "1") == 0) skip = 1;
     if (!warnEnv || atoi(warnEnv) == 0) skip = 1;
     if (minNdev < 5) skip = 1;
+    if (!MergeNicsEnabled(net_)) skip = 1;
     MPI_Allreduce(MPI_IN_PLACE, &skip, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
     if (skip) {
-        GTEST_SKIP() << "Need NCCL_IB_WARN_RAIL_LOCAL=1, failover off, and >=5 NICs "
+        GTEST_SKIP() << "Need NCCL_IB_WARN_RAIL_LOCAL=1, NIC merging on, failover off, and >=5 NICs "
                      << "(have " << minNdev << ") for disjoint rail-local coverage";
     }
 
@@ -512,6 +529,9 @@ TEST_F(NetIbMPITest, CloseWithoutTransfer_VNic) {
 
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     const int rank = MPIEnvironment::world_rank;
@@ -588,6 +608,9 @@ TEST_F(NetIbMPITest, RegDeregCycling_VNic) {
 
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     const int rank = MPIEnvironment::world_rank;
@@ -738,6 +761,9 @@ TEST_F(NetIbMPITest, LargeTransfer_VNic) {
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
     }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
+    }
 
     const int rank = MPIEnvironment::world_rank;
 
@@ -822,6 +848,9 @@ TEST_F(NetIbMPITest, MixedSizes_VNic) {
 
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     const int rank = MPIEnvironment::world_rank;
@@ -913,6 +942,9 @@ TEST_F(NetIbMPITest, UnalignedSizeTransfer_VNic) {
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
     }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
+    }
 
     const int rank = MPIEnvironment::world_rank;
 
@@ -998,6 +1030,9 @@ TEST_F(NetIbMPITest, Bidirectional_VNic) {
 
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     int rank = MPIEnvironment::world_rank;
@@ -1133,6 +1168,9 @@ TEST_F(NetIbMPITest, FlushRepeated_VNic) {
 
     if (SkipAgreedAcrossRanks(ndev < 2)) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     // Check GDR support on device 0 before creating the vNIC.
@@ -1342,6 +1380,9 @@ TEST_F(NetIbMPITest, SequentialTransfers_VNic) {
 
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     // Create a fused vNIC from physical devices 0 and 1.
@@ -2169,9 +2210,8 @@ TEST_F(NetIbMPITest, MergeMultipleDevices) {
 
     // With merging off, every ndevs > 1 request is refused and the over-limit case would
     // pass for the wrong reason.
-    const char* mergeEnv = getenv("NCCL_IB_MERGE_NICS");
-    if (mergeEnv && atoi(mergeEnv) == 0) {
-        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS=0)";
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     ASSERT_EQ(InitNetIb(), ncclSuccess);
@@ -2334,6 +2374,9 @@ TEST_F(NetIbMPITest, Reconnect_VNic) {
 
     if (ndev < 2) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
+    }
+    if (!MergeNicsEnabled(net_)) {
+        GTEST_SKIP() << "NIC merging disabled (NCCL_IB_MERGE_NICS)";
     }
 
     // Create a fused vNIC once, reuse across all reconnect cycles.
