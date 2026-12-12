@@ -119,6 +119,11 @@ struct PendingEvent {
   // If this GFX11 LDS result or expert memory-source read is pending,
   // its issuing EXEC was nonempty until the mask is overwritten.
   bool implies_active_exec = false;
+  // For an XCNT or dedicated VM_VSRC store source, guaranteed younger primary FIFO credits.
+  // A CDNA5 FLAT translation has two possible completion FIFOs. Track
+  // their ages independently, with kNoPendingEventAge for a completed route.
+  uint8_t min_younger_primary = 0;
+  uint8_t min_younger_ds = 0;
   // GFX10 scalar sources can retire when the same primary operation completes.
   // A generic FLAT load also requires its matching LGKM position.
   WaitEventKind gfx10_vmem_primary = WaitEventKind::Unknown;
@@ -148,12 +153,10 @@ struct PendingEvent {
   uint32_t min_younger = 0;
   WaitCounterKind counter = WaitCounterKind::Load;
   bool vmem_atomic = false;
+  bool point_sample_accel = false;
   bool check_memory_order = false;
   bool check_program_end = false;
   bool check_counter_parity_order = false;
-  // For an XCNT or dedicated VM_VSRC store source, guaranteed younger primary FIFO credits.
-  // For FLAT, count only same-family credits guaranteed on both possible routes.
-  uint8_t min_younger_primary = 0;
   // Core progress past this window proves a CDNA5 WMMA complete.
   // Earlier TRANS/DP events can inherit the window of a later ordered WMMA.
   uint8_t wmma_wait_states = 0;
@@ -377,13 +380,12 @@ struct WaitcheckStateOps : WaitcheckTarget {
   static void age_events(PendingState &state, const PendingEvent &event, rocjitsu::IsaFamily arch,
                          uint32_t maximum_wait, uint32_t units = 1,
                          bool expanded_source_issues = false, bool results_allocated = true,
-                         bool ordered_xdl = false);
+                         bool ordered_xdl = false, bool ordered_vmcnt = false);
 
   [[nodiscard]] static bool is_completion_counter(WaitCounterKind counter);
-  [[nodiscard]] static std::optional<uint32_t> guaranteed_issue_order(WaitCounterKind counter,
-                                                                      WaitEventKind kind,
-                                                                      rocjitsu::IsaFamily arch,
-                                                                      bool exec_nonzero);
+  [[nodiscard]] static std::optional<uint32_t>
+  guaranteed_issue_order(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch,
+                         bool exec_nonzero, bool ordered_vmcnt = false);
   static void apply_admission(PendingState &state, const Instruction &inst,
                               std::span<const ClassifiedEvent> events, rocjitsu::IsaFamily arch,
                               bool after_source_reads);

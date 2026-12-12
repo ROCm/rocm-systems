@@ -2083,8 +2083,9 @@ bool ComputeUnitCore::nullify_unallocated_memory_result(Instruction &inst, const
   uint32_t words = d.destination_vgpr_count() + d.buffer_tfe;
   // On GFX12 the VBUFFER status register still participates in allocation
   // when the data fits exactly. LDS and FLAT have no such encoded status.
-  if (wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 &&
-      d.dst_reg_base + words == allocation.base + allocation.count) {
+  if ((wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 ||
+       wf.cu().arch() == rocjitsu::IsaFamily::Cdna5) &&
+      !d.buffer_tfe && d.dst_reg_base + words == allocation.base + allocation.count) {
     RegisterModifiers modifiers;
     inst.amdgpu_register_modifiers(modifiers);
     words += modifiers.buffer_tfe;
@@ -2128,7 +2129,7 @@ VmAccessOutcome ComputeUnitCore::route_memory_inst(std::unique_ptr<Instruction> 
   if (arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5) {
     qualify_gfx11_memory(*inst, wf);
   }
-  if (arch() == rocjitsu::IsaFamily::Rdna4) {
+  if (arch() == rocjitsu::IsaFamily::Rdna4 || arch() == rocjitsu::IsaFamily::Cdna5) {
     nullify_unallocated_memory_result(*inst, wf);
   }
   return route_prepared_memory_inst(inst, wf, deferred_gds_sources);
@@ -2562,15 +2563,14 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                            : lds   ? WaitCounterKind::Ds
                            : store ? vmem_store_wait_counter(model)
                                    : WaitCounterKind::Load;
-      if (wf.exec() == 0 &&
-          !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
+      auto &scoreboard = wf.ensure_memory_wait_scoreboard();
+      if (wf.exec() == 0 && !scoreboard.counts_with_zero_exec(inst, config_.arch, counter)) {
         return;
       }
       const auto kind = scalar  ? WaitEventKind::Smem
                         : lds   ? WaitEventKind::Ds
                         : store ? WaitEventKind::VmemStore
                                 : WaitEventKind::VmemNoSamplerLoad;
-      auto &scoreboard = wf.ensure_memory_wait_scoreboard();
       bind_memory_wait(scoreboard, inst, wf);
       uint64_t lanes = ~uint64_t{0};
       if (!scalar) {
@@ -2694,6 +2694,9 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                                           : flat_requests & ~flat_shared_lanes;
   };
   const auto issues_flat_counter = [&](WaitCounterKind counter) {
+    if (!memory_lanes.issue && !scoreboard.counts_with_zero_exec(inst, config_.arch, counter)) {
+      return false;
+    }
     return issue_both || flat_counter_lanes(counter) != 0;
   };
   const auto is_flat_memory_counter = [&](WaitCounterKind counter) {
@@ -2853,8 +2856,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   std::optional<WaitCounterKind> xcnt_completion;
   for (const auto &event : classified) {
     const auto counter = event.counter;
-    if (wf.exec() == 0 &&
-        !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
+    if (wf.exec() == 0 && !scoreboard.counts_with_zero_exec(inst, config_.arch, counter)) {
       continue;
     }
     if (is_flat_memory_counter(counter) && !issues_flat_counter(counter)) {
@@ -2869,7 +2871,6 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                           reg, counter, MemoryWaitScoreboard::kFullDwordByteMask});
         };
         // Zero-EXEC VMEM still occupies a queue entry but has no data sources.
-        // EXEC itself must survive until the instruction can no longer replay.
         if (xscalar || vector_lanes) {
           RegisterModifiers modifiers;
           inst.amdgpu_register_modifiers(modifiers);
@@ -2910,7 +2911,9 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
             implicit.for_each(add_source);
           }
         }
-        if (!xscalar) {
+        // Changing EXEC can enable an empty request during replay. It
+        // cannot make a rejected destination fit the wave's allocation.
+        if (!xscalar && (vector_lanes || !wf.memory_destination_out_of_range(inst))) {
           add_source({RegClass::EXEC, 0, static_cast<uint8_t>(wf.wf_size() / 32)});
         }
       }
@@ -2984,6 +2987,10 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
         // to registers in order with native LDS results.
         if (event.kind == WaitEventKind::FlatLoad && counter == WaitCounterKind::Ds) {
           result.ordered_overwrite = has_ordered_flat_lds_writeback(config_.arch);
+        }
+        if (event.kind == WaitEventKind::FlatLoad && counter == WaitCounterKind::Load &&
+            arch_is_cdna_4_or_lower(config_.arch)) {
+          result.writeback = VmemWriteback::GenericFlat;
         }
         if (feedback_reg && d.reg.cls == RegClass::VGPR && d.reg.index == *feedback_reg) {
           const auto order = scoreboard.ordered_write_order(event, config_.arch);

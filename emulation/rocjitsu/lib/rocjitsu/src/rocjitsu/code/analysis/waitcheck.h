@@ -194,6 +194,8 @@ struct WaitcheckKernelInfo {
   uint16_t max_memory_vgprs = 0, max_memory_acc_vgprs = 0;
   /// At least one descriptor for this entry and wave size requests kernarg preloading.
   bool has_kernarg_preload = false;
+  /// All descriptors for this GFX11 entry and wave size order VMcnt across loads and samples.
+  bool ordered_vmcnt = false;
 };
 
 /// @brief Result of one waitcheck analysis run.

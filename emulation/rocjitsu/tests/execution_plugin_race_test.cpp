@@ -7851,7 +7851,7 @@ TEST(RaceDetectorPluginTest, MixedFlatAccessesLdsOnlyAfterItsGlobalLanesSucceed)
       const auto flat =
           op == Access::Load
               ? cdna5::build_vflat(cdna5::kFlatLoadB32Vflat,
-                                   {.saddr = kModernNullSelector, .vdst = 32, .vaddr = 4})
+                                   {.saddr = kModernNullSelector, .vdst = 31, .vaddr = 4})
               : cdna5::build_vflat(op == Access::Store ? cdna5::kFlatStoreB32Vflat
                                                        : cdna5::kFlatAtomicAddU32Vflat,
                                    {.saddr = kModernNullSelector, .vsrc = 6, .vaddr = 4});
@@ -10476,6 +10476,9 @@ TEST(RaceDetectorPluginTest, Gfx11WritebacksRespectImageAndLdsClasses) {
             cu->set_apertures(shared, shared + UINT32_MAX, 0, 0);
             auto *wf = cu->dispatch_wf(0, pc, 128, 32, 32);
             ASSERT_NE(wf, nullptr);
+            // Model a MEM_ORDERED launch. The partial wait orders VMcnt,
+            // while overlapping VGPR writes still depend on the return class.
+            wf->set_ib_sts2_gfx11((cu->arch() == IsaFamily::Rdna3 ? 2u : 1u) << 8);
             wf->set_lds_size(1024);
             wf->set_exec(15);
             wf->set_m0(0);
@@ -11018,7 +11021,11 @@ TEST(RaceDetectorPluginTest, EmptyMemoryIssuesOrderOlderResultsOnGfx11AndGfx12) 
           const auto diagnostics = cu->memory_wait_diagnostic_count();
           const auto output = sink.str().size();
           ASSERT_NO_FATAL_FAILURE(advance(code.size()));
-          const bool hazard = younger == Younger::None && threshold == 1;
+          // An empty GFX11 FLAT cannot prove progress of the older LDS
+          // result, even when VM work was pending at issue.
+          const bool empty_flat = !split && route == Route::Flat &&
+                                  (younger == Younger::EmptyLoad || younger == Younger::EmptyStore);
+          const bool hazard = threshold == 1 && (younger == Younger::None || empty_flat);
           EXPECT_EQ(cu->memory_wait_diagnostic_count() != diagnostics, hazard);
           EXPECT_EQ(sink.str().find("Race on VGPR v8", output) != std::string::npos, hazard);
           EXPECT_EQ(wf->debug_read_vgpr(3, 0), 10u);
@@ -14183,6 +14190,7 @@ TEST(RaceDetectorPluginTest, Gfx11ImageCountersRetireInOrderAcrossWritebackClass
     auto *cu = f.cu();
     auto *wf = cu->dispatch_wf(0, 0x8000, 96, 32, 32);
     ASSERT_TRUE(wf);
+    wf->set_ib_sts2_gfx11((cu->arch() == IsaFamily::Rdna3 ? 2u : 1u) << 8);
     wf->set_exec(1);
     std::array waves{wf};
     f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 32, 96, waves);

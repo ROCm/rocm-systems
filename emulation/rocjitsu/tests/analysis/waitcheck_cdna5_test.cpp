@@ -201,6 +201,57 @@ TEST(WaitcheckTest, Gfx1250OrdinaryLoadParityTracksLaterQueueAdmission) {
   }
 }
 
+TEST(WaitcheckTest, Gfx1250FlatReplayUsesIndependentVmemAndLdsCredits) {
+  for (bool store : {false, true}) {
+    std::vector<uint32_t> prefix;
+    // The dedicated request adds a VMEM credit. The opposite FLAT
+    // family adds an LDS credit but uses a different VMEM counter.
+    constexpr auto off = amdgpu::kModernNullSelector;
+    const auto load = [&](uint8_t address) {
+      append_inst(prefix, cdna5::build_vflat(cdna5::kFlatLoadB32Vflat,
+                                             {.saddr = off, .vdst = 10, .vaddr = address}));
+    };
+    const auto write = [&](uint8_t address) {
+      append_inst(prefix, cdna5::build_vflat(cdna5::kFlatStoreB32Vflat,
+                                             {.saddr = off, .vsrc = 3, .vaddr = address}));
+    };
+    if (store) {
+      write(4);
+      append_inst(prefix, global_store_b32(3, 6, off));
+      load(8);
+    } else {
+      load(4);
+      append_inst(prefix, global_load_b32(12, 6, off));
+      write(8);
+    }
+    for (unsigned vm : {1u, 2u}) {
+      for (unsigned ds : {1u, 2u}) {
+        for (unsigned form : {0u, 1u, 2u}) {
+          SCOPED_TRACE(testing::Message()
+                       << store << " vm=" << vm << " ds=" << ds << " form=" << form);
+          auto program = prefix;
+          const auto vwait = sopp(store ? 73 : 72, (vm << 8) | ds);
+          if (form == 0) {
+            append_inst(program, vwait);
+          } else {
+            const auto primary = sopp(store ? 65 : 64, vm);
+            const auto local = sopp(70, ds);
+            append_inst(program, form == 1 ? primary : local);
+            append_inst(program, form == 1 ? local : primary);
+          }
+          append_inst(program, v_mov_b32(4, 0));
+          const auto report = analyze_gfx1250_normal(program);
+          ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+          const bool warned = std::ranges::any_of(report.diagnostics, [](const auto &diag) {
+            return diag.counter == WaitCounterKind::X && diag.reg.index == 4;
+          });
+          EXPECT_EQ(warned, vm > 1 || ds > 1) << diagnostic_summary(report);
+        }
+      }
+    }
+  }
+}
+
 TEST(WaitcheckTest, Gfx1250CombinedWaitCompletesFlatReplayOnEitherRoute) {
   constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
   for (bool same_family : {false, true}) {
@@ -1152,6 +1203,31 @@ TEST(WaitcheckTest, Gfx1250AcquireInvalidateWaitOrdersFollowingGlobalRead) {
   run(rocjitsu::IsaFamily::Cdna5, 1, false, false, false, 1);
   run(rocjitsu::IsaFamily::Cdna5, 3, false, true, false, 2);
   run(rocjitsu::IsaFamily::Rdna4, 3, false, false, false, 1);
+}
+
+TEST(WaitcheckTest, Gfx1250ClusterLoadsShareGlobalLoadOrderingAcrossAJoin) {
+  for (const auto opcode : {cdna5::kClusterLoadB32Vglobal, cdna5::kClusterLoadB64Vglobal,
+                            cdna5::kClusterLoadB128Vglobal}) {
+    SCOPED_TRACE(opcode);
+    std::vector<uint32_t> program;
+    append_inst(program,
+                cdna5::build_vglobal(
+                    opcode, {.saddr = amdgpu::kModernNullSelector, .vdst = 0, .vaddr = 8}));
+    append_inst(program, global_load_b32(4));
+    const auto branch = program.size();
+    program.push_back(0xbfa10001u); // s_cbranch_scc0 skips the wait.
+    append_inst(program, waitcheck_test::s_wait_loadcnt(1));
+    append_inst(program, v_mov_b32(5, 0));
+    append_inst(program, s_endpgm());
+    const auto report = analyze_gfx1250_normal(program);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+    EXPECT_EQ(report.diagnostics[0].counter, WaitCounterKind::Load);
+    EXPECT_EQ(report.diagnostics[0].required_count, 1u);
+    program[branch] = 0xbfa10000u; // Both paths wait.
+    const auto guarded = analyze_gfx1250_normal(program);
+    EXPECT_TRUE(guarded.passed()) << diagnostic_summary(guarded);
+  }
 }
 
 TEST(WaitcheckTest, Gfx1250GlobalLoadWithSaddrUsesSingleVaddrRegister) {
@@ -2735,6 +2811,69 @@ TEST(WaitcheckTest, Gfx1250PartialXcntAcrossFallthroughJoinKeepsYoungestTranslat
   ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
   EXPECT_EQ(report.diagnostics[0].counter, WaitCounterKind::X);
   EXPECT_EQ(report.diagnostics[0].reg, (RegisterRef{RegClass::VGPR, 10, 1}));
+}
+
+TEST(WaitcheckTest, Cdna5AsyncLdsUsesUniformByteRanges) {
+  // Both LDS bases are zero. The store offset is the only difference
+  // between the disjoint and overlapping programs.
+  const std::vector<uint32_t> program{
+      0x7e000280u, 0x7e020280u, 0x7e0402aau, // v0 = 0, v1 = 0, v2 = 42
+      0xbefd0083u,                           // s_mov_b32 m0, 3
+      0xee1ac000u, 0x00010000u, 0x00000001u, // cluster_load_async_to_lds_b32 ... scale_offset
+      0xd8340000u, 0x00000200u,              // ds_store_b32 v0, v2
+      0xbfca0000u, 0xbfb00000u};             // s_wait_asynccnt 0, s_endpgm
+  auto check = [](const auto &words, bool conflict, std::string_view modifier = {}) {
+    for (auto mach : {EF_AMDGPU_MACH_AMDGCN_GFX1250, EF_AMDGPU_MACH_AMDGCN_GFX1251}) {
+      auto image = waitcheck_test::make_gfx_code_object(words, mach, true, false);
+      AmdGpuCodeObject object(image.data(), image.size());
+      auto report = analyze_waitcnts_for_kernel(object, IsaFamily::Cdna5, 0);
+      ASSERT_TRUE(report.complete && report.supported) << report.analysis_error;
+      ASSERT_EQ(report.diagnostics.size(), conflict ? 1u : 0u) << diagnostic_summary(report);
+      if (conflict) {
+        const auto &diag = report.diagnostics.front();
+        EXPECT_EQ(diag.counter, WaitCounterKind::Async);
+        EXPECT_EQ(diag.access, WaitcheckAccessKind::MemoryOrder);
+        EXPECT_EQ(diag.required_count, 0u);
+        EXPECT_NE(diag.instruction.find(modifier), std::string::npos);
+        EXPECT_NE(diag.producer_instruction.find("scale_offset"), std::string::npos);
+      }
+    }
+  };
+  check(program, true);
+  auto words = program;
+  words[7] |= 128;
+  check(words, false);
+  words[6] |= 128u << 8; // IOFFSET applies to LDS, too.
+  check(words, true, "offset:128");
+  words = program;
+  words[4] += 2u << 14; // cluster_load_async_to_lds_b128
+  words[7] |= 12;
+  check(words, true, "offset:12");
+  words[7] += 4;
+  check(words, false);
+
+  words = program;
+  words[6] |= 256u << 8;
+  words[7] |= 256; // Check the high byte of the DS offset.
+  check(words, true, "offset:256");
+  words = program;
+  words[0] = 0x7e0002c4u; // v0 = -4
+  words[6] |= 4u << 8;    // The 32-bit LDS address wraps to zero.
+  words[8] |= 1;          // Use v1 = 0 for the store.
+  check(words, true);
+
+  // Newly active lanes may have missed the constant move.
+  words = program;
+  words[7] |= 128;
+  words.insert(words.begin() + 4, 0xbefe00c1u); // s_mov_b32 exec_lo, -1
+  words.insert(words.begin(), 0xbefe0081u);     // s_mov_b32 exec_lo, 1
+  check(words, true, "offset:128");
+
+  // With a varying v0, one lane's store can alias another lane's transfer.
+  words = program;
+  words[0] = 0xbf800000u; // s_nop 0
+  words[7] |= 128;
+  check(words, true, "offset:128");
 }
 
 TEST(WaitcheckTest, Gfx1250ReportsAsynccntBeforeLdsUse) {

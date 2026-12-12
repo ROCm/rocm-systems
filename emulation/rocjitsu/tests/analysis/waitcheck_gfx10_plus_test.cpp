@@ -68,6 +68,140 @@ TEST(WaitcheckTest, Gfx1100ReportsMissingVmcntBeforeGlobalLoadUse) {
   EXPECT_NE(report.diagnostics[0].message.find("s_waitcnt vmcnt(0)"), std::string::npos);
 }
 
+TEST(WaitcheckTest, Gfx11SampleAndLoadVmcntFollowsTheDescriptor) {
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    for (const bool sample_first : {false, true}) {
+      // The W7900 probe uses disjoint destinations v16 and v20.
+      std::vector<uint32_t> code;
+      if (sample_first) {
+        code = {0xf07c0104u, 0x18041004u,  // image_sample_lz v16, v[4:5]
+                0xdc520000u, 0x147c000au}; // global_load_b32 v20, v[10:11], off
+      } else {
+        code = {0xdc520000u, 0x107c0008u,  // global_load_b32 v16, v[8:9], off
+                0xf07c0104u, 0x18041402u}; // image_sample_lz v20, v[2:3]
+      }
+      code.push_back(0xbf8907f7u); // s_waitcnt vmcnt(1)
+      code.push_back(0x7e380310u); // v_mov_b32 v28, v16
+      for (const bool ordered : {false, true}) {
+        amdhsa::kernel_descriptor_t kd{};
+        kd.compute_pgm_rsrc1 = 7;
+        RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED, ordered);
+        const auto kernel = waitcheck_kernel_from_descriptor(
+            "mixed", 0, 0, code.size() * sizeof(uint32_t), arch, kd);
+        const auto report = analyze_waitcnts_for_kernel(TestCodeObject(code), arch, kernel);
+        ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+        ASSERT_EQ(report.diagnostics.size(), ordered ? 0u : 1u) << diagnostic_summary(report);
+        if (!ordered) {
+          EXPECT_EQ(report.diagnostics.front().reg.index, 16u);
+          EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+        }
+      }
+      // A descriptorless stream cannot assume ordered completion.
+      const auto report = analyze_waitcnts(code, arch);
+      ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+      EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+    }
+  }
+}
+
+TEST(WaitcheckTest, Gfx11OrderedVmcntDoesNotOrderMixedWritebacks) {
+  const std::vector<uint32_t> code{
+      0xf07c0104u, 0x18041004u, // image_sample_lz v16, v[4:5]
+      0xdc520000u, 0x107c000au, // global_load_b32 v16, v[10:11], off
+  };
+  amdhsa::kernel_descriptor_t kd{};
+  kd.compute_pgm_rsrc1 = 7;
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED, 1);
+  constexpr auto arch = IsaFamily::Rdna3;
+  const auto kernel =
+      waitcheck_kernel_from_descriptor("overwrite", 0, 0, code.size() * sizeof(uint32_t), arch, kd);
+  const auto report = analyze_waitcnts_for_kernel(TestCodeObject(code), arch, kernel);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::Def);
+  EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+}
+
+TEST(WaitcheckTest, Gfx11VmcntOrderingRequiresEveryAliasedDescriptor) {
+  const std::vector<uint32_t> code{
+      0xf07c0104u, 0x18041004u, // image_sample_lz v16, v[4:5]
+      0xdc520000u, 0x147c000au, // global_load_b32 v20, v[10:11], off
+      0xbf8907f7u, 0x7e380310u, // s_waitcnt vmcnt(1), v_mov_b32 v28, v16
+      0xbfb00000u};
+  auto image = waitcheck_test::make_gfx1100_code_object(code);
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  Elf64_Shdr rodata{};
+  std::memcpy(&rodata, image.data() + header.e_shoff + 2 * sizeof(rodata), sizeof(rodata));
+  using Descriptor = amdhsa::kernel_descriptor_t;
+  ASSERT_EQ(rodata.sh_size, 2 * sizeof(Descriptor));
+  for (unsigned mask : {1, 2, 3}) {
+    for (unsigned i = 0; i < 2; ++i) {
+      uint32_t rsrc1 = 7;
+      RJ_AMDHSA_BITS_SET(rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED, (mask >> i) & 1);
+      const auto offset = rodata.sh_offset + i * sizeof(Descriptor);
+      std::memcpy(image.data() + offset + offsetof(Descriptor, compute_pgm_rsrc1), &rsrc1,
+                  sizeof(rsrc1));
+    }
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts_for_kernel(object, IsaFamily::Rdna3, 0);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    EXPECT_EQ(report.diagnostics_observed, mask == 3 ? 0u : 1u) << diagnostic_summary(report);
+  }
+}
+
+TEST(WaitcheckTest, Rdna35NsaBvhPointerUsesVgprZeroOutsideTheAllocation) {
+  for (uint32_t address : {254u, 255u}) {
+    // lds_direct_load v0 followed by image_bvh64_intersect_ray with a
+    // two-word node pointer and separately encoded ray coordinates.
+    const std::vector<uint32_t> code{0xce150100u, 0xf06bf0cfu, 0x7f00u | address, 0x006c7e02u};
+    WaitcheckKernelInfo kernel;
+    kernel.code_size = code.size() * sizeof(uint32_t);
+    kernel.wavefront_size = 32;
+    kernel.min_vgprs = kernel.max_vgprs = kernel.max_memory_vgprs = 256;
+    const auto report =
+        analyze_waitcnts_for_kernel(TestCodeObject(code), rocjitsu::IsaFamily::Rdna3_5, kernel);
+    ASSERT_TRUE(report.complete && report.supported) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), address == 255 ? 1u : 0u) << diagnostic_summary(report);
+    if (address == 255) {
+      EXPECT_EQ(report.diagnostics.front().counter, WaitCounterKind::Exp);
+      EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 0, 1}));
+    }
+  }
+}
+
+TEST(WaitcheckTest, Rdna35PointSamplesCanUseDifferentWritebackPaths) {
+  // image_sample_lz v3, v8, s[0:7], s[0:3] dmask:1 dim:1D.
+  std::vector<uint32_t> program{0xf07c0100u, 0x308u, 0xf07c0100u, 0x308u};
+  const auto report = analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3_5);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics[0].counter, WaitCounterKind::Load);
+  EXPECT_EQ(report.diagnostics[0].access, WaitcheckAccessKind::Def);
+  EXPECT_EQ(report.diagnostics[0].required_count, 0u);
+  EXPECT_TRUE(analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3).passed());
+  program.insert(program.begin() + 2, 0xbf8903f7u); // s_waitcnt vmcnt(0).
+  EXPECT_TRUE(analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3_5).passed());
+}
+
+TEST(WaitcheckTest, Rdna35SampleOverwriteCanRequireAStrongerWaitThanItsSource) {
+  constexpr uint32_t sample = 0xf0800100u; // image_sample_c
+  constexpr uint32_t point = 0xf07c0100u;  // image_sample_lz
+  for (bool incoming_point : {false, true}) {
+    // Produce v128, v3 and v5. The last sample reads v128 and writes
+    // v3. Only one younger request separates the two writes to v3.
+    const std::vector<uint32_t> code{sample, 0x8040u, incoming_point ? sample : point, 0x340u,
+                                     sample, 0x540u,  incoming_point ? point : sample, 0x380u};
+    const auto report = analyze_waitcnts(code, rocjitsu::IsaFamily::Rdna3_5);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+    for (const auto &d : report.diagnostics) {
+      EXPECT_EQ(d.section_offset, 24u);
+      EXPECT_EQ(d.required_count, d.access == WaitcheckAccessKind::Def ? 1u : 2u);
+    }
+  }
+}
+
 TEST(WaitcheckTest, Rdna35ReportsMissingVmcntBeforeGlobalLoadUse) {
   std::vector<uint32_t> program;
   append_gfx1100_global_load_b32_v0_v8_s0(program);

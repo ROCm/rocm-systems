@@ -175,6 +175,8 @@ struct WaitcheckTarget : WaitCounterPolicy {
 
   [[nodiscard]] static std::optional<RegisterRef> register_operand(const Operand &operand,
                                                                    rocjitsu::IsaFamily arch);
+  [[nodiscard]] static std::optional<RegisterRef>
+  source_register(const Instruction &inst, int index, rocjitsu::IsaFamily arch);
 
   [[nodiscard]] static util::FailureOr<std::optional<WaitFields>>
   embedded_wait_fields(const Instruction &inst, rocjitsu::IsaFamily arch);
@@ -224,8 +226,10 @@ struct WaitcheckTarget : WaitCounterPolicy {
   normalized_hardware_event_kind(WaitCounterKind counter, WaitEventKind kind, WaitcntModel model);
 
   // Completion order is independent from register writeback order.
-  [[nodiscard]] static std::optional<uint32_t>
-  completion_order_kind(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch);
+  [[nodiscard]] static std::optional<uint32_t> completion_order_kind(WaitCounterKind counter,
+                                                                     WaitEventKind kind,
+                                                                     rocjitsu::IsaFamily arch,
+                                                                     bool ordered_vmcnt = false);
 
   [[nodiscard]] static bool flat_issues_both_counters(rocjitsu::IsaFamily arch);
 
