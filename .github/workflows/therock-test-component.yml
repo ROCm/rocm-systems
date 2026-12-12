@@ -26,6 +26,15 @@ on:
       default_container_image:
         type: string
         default: "ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:4150afe4759d14822f0e3f8930e1124f26e11f68b5c7b91ec9a02b20b1ebbb98"
+      aws_role_to_assume:
+        # IAM role assumed before the test step, for components whose test
+        # script needs AWS access. Empty by default, which skips the credential
+        # step entirely.
+        type: string
+        default: ""
+      aws_region:
+        type: string
+        default: "us-east-1"
 
 
 permissions:
@@ -39,6 +48,11 @@ jobs:
       ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}
     runs-on: ${{ inputs.test_runs_on }}
     continue-on-error: ${{ fromJSON(inputs.component).expect_failure == true }}
+    permissions:
+      contents: read
+      # Every caller must grant this: permissions can only be reduced through a
+      # reusable-workflow chain, so withholding it fails the run at startup.
+      id-token: write
     container:
       # If the component has specified an alternate image, honor that option.
       # Otherwise use the default image.
@@ -124,6 +138,14 @@ jobs:
             echo "KUBE_CPU_REQUEST not set, thread limits not configured"
           fi
 
+      # Last step before the test, so the whole session lifetime is available.
+      - name: Configure AWS credentials
+        if: ${{ inputs.aws_role_to_assume != '' && !github.event.pull_request.head.repo.fork }}
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          aws-region: ${{ inputs.aws_region }}
+          role-to-assume: ${{ inputs.aws_role_to_assume }}
+
       - name: Test
         timeout-minutes: ${{ fromJSON(inputs.component).timeout_minutes }}
         env:
@@ -134,6 +156,9 @@ jobs:
           # Windows hip-tests (PAL=1, ROCR=0) set this via matrix; other
           # components leave it empty. See: https://github.com/ROCm/TheRock/issues/3587
           GPU_ENABLE_PAL: ${{ fromJSON(inputs.component).gpu_enable_pal }}
+          # Fork PRs get no credentials, so there a missing corpus is a skip.
+          # Everywhere else it is a failure.
+          ROCDECODE_CONFORMANCE_REQUIRED: ${{ inputs.aws_role_to_assume != '' && !github.event.pull_request.head.repo.fork }}
         run: |
           if [[ "${{ inputs.amdgpu_families }}" == "gfx125X-dcgpu" ]]; then
             python ./build_tools/memory_monitor.py --phase "Test ${{ fromJSON(inputs.component).job_name }}" -- \

@@ -16,6 +16,7 @@ import platform
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 from typing import Dict
 
@@ -132,6 +133,22 @@ def execute_tests(env: Dict[str, str], test_source_dir: Path, build_dir: Path) -
     subprocess.run(cmd, cwd=build_dir, check=True, env=env)
 
 
+def execute_conformance(env: Dict[str, str], script_dir: Path, build_dir: Path) -> None:
+    """Run the conformance sweep after CTest, raising if it fails."""
+    runner = script_dir / "run_conformance_sweep.py"
+    if not runner.is_file():
+        raise FileNotFoundError(f"conformance runner not found at {runner}")
+
+    cmd = [
+        sys.executable,
+        str(runner),
+        "--results-dir",
+        str(build_dir / "conformance-results"),
+    ]
+    logging.info(f"++ Exec [{build_dir}]$ {shlex.join(cmd)}")
+    subprocess.run(cmd, cwd=build_dir, check=True, env=env)
+
+
 def main() -> None:
     parse_args()
     script_dir = Path(__file__).resolve().parent
@@ -145,6 +162,7 @@ def main() -> None:
     if not setup_env(env, rocm_path):
         return
     execute_tests(env, test_source_dir, build_dir)
+    execute_conformance(env, script_dir, build_dir)
 
 
 if __name__ == "__main__":
