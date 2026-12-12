@@ -1,0 +1,234 @@
+name: AMDSMI C/C++ Static Analysis
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'projects/amdsmi/**'
+      - '.github/workflows/amdsmi-codeql.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'projects/amdsmi/**'
+      - '.github/workflows/amdsmi-codeql.yml'
+  schedule:
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  codeql:
+    name: CodeQL C/C++
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}
+    runs-on:
+      - self-hosted
+      - ${{ vars.RUNNER_TYPE }}
+    timeout-minutes: 60
+    container:
+      image: ${{ vars.Ubuntu22_DOCKER_IMAGE }}
+      options: --user root
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Verify container image is configured
+        run: |
+          if [[ -z "${{ vars.Ubuntu22_DOCKER_IMAGE }}" ]]; then
+            echo "::error::Set the Ubuntu22_DOCKER_IMAGE repository variable"
+            exit 1
+          fi
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git pkg-config python3 \
+            libdrm-dev libudev-dev libnl-3-dev libnl-genl-3-dev libmnl-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            projects/amdsmi
+            .github/workflows
+
+      - name: Set Project Directory
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/projects/amdsmi" >> "$GITHUB_ENV"
+
+      - name: Download and extract CodeQL bundle
+        run: |
+          curl --fail --show-error --location -o codeql-bundle-linux64.tar.gz \
+            "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.1/codeql-bundle-linux64.tar.gz"
+          tar -xzf codeql-bundle-linux64.tar.gz
+          chmod +x ./codeql/codeql
+          ./codeql/codeql --version
+
+      - name: Create CodeQL database
+        run: |
+          ./codeql/codeql database create codeqldb --language=cpp --source-root="$PROJECT_DIR" \
+            --command="cmake -S \"$PROJECT_DIR\" -B \"$PROJECT_DIR/build\" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_WRAPPER=OFF" \
+            --command="cmake --build \"$PROJECT_DIR/build\" --parallel 2"
+
+      - name: Perform CodeQL Analysis
+        run: |
+          mkdir -p sarif-results
+          ./codeql/codeql database analyze codeqldb \
+            codeql/cpp-queries:codeql-suites/cpp-security-extended.qls \
+            --format=sarifv2.1.0 \
+            --sarif-category '/workflow:amdsmi-codeql/language:cpp' \
+            --output=sarif-results/cpp.sarif
+
+      - name: Filter E-SMI findings
+        uses: advanced-security/filter-sarif@2da736ff05ef065cb2894ac6892e47b5eac2c3c0 # v1.1
+        with:
+          patterns: |
+            -**/esmi_ib_library/**
+          input: sarif-results/cpp.sarif
+          output: sarif-results/cpp-filtered.sarif
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4
+        with:
+          sarif_file: sarif-results/cpp-filtered.sarif
+          checkout_path: ${{ env.PROJECT_DIR }}
+          category: '/workflow:amdsmi-codeql/language:cpp'
+          wait-for-processing: true
+
+      - name: Fail on open CodeQL alerts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          repository = os.environ["GITHUB_REPOSITORY"]
+          ref = os.environ["GITHUB_REF"]
+          commit = os.environ["GITHUB_SHA"]
+          category = "/workflow:amdsmi-codeql/language:cpp"
+          api = f"{os.environ['GITHUB_API_URL']}/repos/{repository}/code-scanning/alerts"
+
+          def pages(url: str, params: dict) -> list:
+              results = []
+              page = 1
+              while True:
+                  query = urlencode({**params, "per_page": 100, "page": page})
+                  request = Request(f"{url}?{query}", headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  })
+                  with urlopen(request) as response:
+                      batch = json.load(response)
+                  if not isinstance(batch, list):
+                      raise ValueError("Unexpected code-scanning API response")
+                  results.extend(batch)
+                  if len(batch) < 100:
+                      return results
+                  page += 1
+
+          alerts = pages(api, {"state": "open", "ref": ref, "tool_name": "CodeQL"})
+          open_alerts = []
+          for alert in alerts:
+              instances = pages(f"{api}/{alert['number']}/instances", {"ref": ref})
+              if any(instance["state"] == "open" and instance["category"] == category
+                     and instance["commit_sha"] == commit for instance in instances):
+                  open_alerts.append(alert["number"])
+
+          if open_alerts:
+              scope = f"pr:{ref.split('/')[2]}" if ref.startswith("refs/pull/") else f"branch:{ref.removeprefix('refs/heads/')}"
+              query = urlencode({"query": f"tool:CodeQL {scope}"})
+              alerts_url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/security/code-scanning?{query}"
+              print(f"::error::CodeQL detected {len(open_alerts)} open alert(s). View code scanning alerts: {alerts_url}")
+              sys.exit(1)
+          print("CodeQL detected no open alerts for this analysis")
+          PY
+
+      - name: Publish CodeQL report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: amdsmi-codeql-report
+          path: sarif-results/cpp.sarif
+          if-no-files-found: warn
+          retention-days: 14
+
+  clang-tidy:
+    name: clang-tidy C/C++ (report-only)
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}
+    runs-on:
+      - self-hosted
+      - ${{ vars.RUNNER_TYPE }}
+    timeout-minutes: 60
+    container:
+      image: ${{ vars.Ubuntu22_DOCKER_IMAGE }}
+      options: --user root
+    steps:
+      - name: Verify container image is configured
+        run: |
+          if [[ -z "${{ vars.Ubuntu22_DOCKER_IMAGE }}" ]]; then
+            echo "::error::Set the Ubuntu22_DOCKER_IMAGE repository variable"
+            exit 1
+          fi
+
+      - name: Install build and analysis dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang-tidy-14 cmake git pkg-config python3 \
+            libdrm-dev libudev-dev libnl-3-dev libnl-genl-3-dev libmnl-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            projects/amdsmi
+            .github/workflows
+
+      - name: Set Project Directory
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/projects/amdsmi" >> "$GITHUB_ENV"
+
+      - name: Configure and build
+        run: |
+          cmake -S "$PROJECT_DIR" -B "$PROJECT_DIR/build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_WRAPPER=OFF
+          cmake --build "$PROJECT_DIR/build" --parallel 2
+
+      - name: Run clang-tidy (report-only)
+        run: |
+          set -euo pipefail
+          run-clang-tidy-14 -clang-tidy-binary clang-tidy-14 \
+            -p "$PROJECT_DIR/build" -j 2 -extra-arg=-Wno-error \
+            -header-filter "^$PROJECT_DIR/(include/amd_smi/|rocm_smi/include/rocm_smi/|src/(amd_smi|nic)/)" \
+            "^$PROJECT_DIR/(src/(amd_smi/|nic/|rocm_smi_properties[.]cc$)|rocm_smi/src/|goamdsmi_shim/smiwrapper/)" \
+            2>&1 | tee "$PROJECT_DIR/clang-tidy-report.txt"
+
+      - name: Publish clang-tidy report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: amdsmi-clang-tidy-report
+          path: ${{ env.PROJECT_DIR }}/clang-tidy-report.txt
+          if-no-files-found: warn
+          retention-days: 14
