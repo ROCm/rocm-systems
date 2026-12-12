@@ -10,6 +10,9 @@
 #include "rocjitsu/vm/amdgpu/cu/compute_unit_isa.h"
 #include "rocjitsu/vm/amdgpu/cu/workgroup_processor.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
+#include "rocjitsu/vm/rj_vm.h"
+#include "rocjitsu/vm/rj_vm_impl.h"
+#include "rocjitsu/vm/soc.h"
 #include "simdojo/sim/clocked.h"
 #include "simdojo/sim/simulation.h"
 
@@ -39,6 +42,7 @@ public:
   }
 
   bool wired = false;
+  bool drained = false;
 
 private:
   const uint32_t max_wave_slots_;
@@ -147,6 +151,7 @@ std::string config_for(const std::string &type, const std::string &key = "max_wa
   return R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna3"},"topology":{"root":{
     "type":"soc","children":[{"name":"vram","type":"gpu_memory"},
     {"name":"xcd","type":"xcd","children":[{"name":"cp","type":"command_processor"},
+    {"name":"l2","type":"l2_cache"},
     {"name":"se","type":"shader_engine","children":[
     {"name":"group[0:2]","type":")" +
          type + R"(","config":[{"key":")" + key +
@@ -176,6 +181,25 @@ TEST(TopologyProvider, SelectsOnlyExplicitModelAndCountsGroupedCus) {
   // A second, built-in topology remains independent of the first.
   auto plain = load_config_from_string(config_for("wgp"), kEmbeddedSchema, diagnostic.emitter());
   ASSERT_TRUE(plain.succeeded()) << diagnostic.message();
+}
+
+TEST(TopologyProvider, OnlyOrderlyShutdownDrainsTheTopology) {
+  for (const bool orderly : {false, true}) {
+    rj_vm_t *raw = nullptr;
+    ASSERT_EQ(rj_vm_create_from_string(config_for("test_group").c_str(), RJ_VM_MODE_DEFAULT, &raw),
+              ROCJITSU_STATUS_SUCCESS);
+    std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, rj_vm_destroy);
+    if (orderly)
+      request_vm_shutdown(vm.get(), "orderly stop");
+    else
+      rj_vm_request_exit(vm.get(), "interruption");
+    auto *se = vm->soc->xcd(0)->shader_engine(0);
+    for (const auto &child : se->children()) {
+      const auto *group = dynamic_cast<TestGroup *>(child.get());
+      ASSERT_NE(group, nullptr);
+      EXPECT_EQ(group->drained, orderly);
+    }
+  }
 }
 
 TEST(TopologyProvider, ValidationAndConstructionReportTheSameErrors) {
@@ -257,7 +281,11 @@ TEST(TopologyProvider, OneClockEdgeLaunchesIssuesAndRetiresAnAqlWave) {
 TopologyProvider linked_topology_provider() {
   static constexpr ComponentFactory factories[] = {{"test_group", make_group, true},
                                                    {"edge_group", make_edge_group, true}};
-  return {factories, configure};
+  return {factories, configure, [](const simdojo::Topology &topology) {
+            for (auto *component : topology.collect_all_components())
+              if (auto *group = dynamic_cast<TestGroup *>(component))
+                group->drained = true;
+          }};
 }
 
 } // namespace rocjitsu::config

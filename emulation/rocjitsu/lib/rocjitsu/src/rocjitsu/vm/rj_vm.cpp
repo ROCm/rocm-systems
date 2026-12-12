@@ -5,6 +5,7 @@
 
 #include "embedded_schema.h"
 #include "rocjitsu/config/checkpoint.h"
+#include "rocjitsu/config/topology_provider.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -34,6 +35,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using namespace rocjitsu;
@@ -453,6 +455,8 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
 void rocjitsu::request_vm_shutdown(rj_vm_t *vm, const char *reason) {
   if (!vm || !vm->engine)
     return;
+  if (const auto drain = config::linked_topology_provider().drain)
+    drain(std::as_const(*vm->engine).topology());
   vm->statistics_orderly_stop.store(true, std::memory_order_release);
   vm->engine->request_exit(reason ? reason : "orderly shutdown");
 }

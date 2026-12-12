@@ -406,6 +406,11 @@ wiring. An optional provider callback checks relationships after the tree is
 built. During validation, CUs are placeholders and the callback must avoid
 execution side effects. Type selection and factory calls occur during setup.
 
+An optional `drain` callback runs on the frontend before orderly VM
+shutdown. Use it to finish publishing results of completed work. It must
+ignore unrelated topologies, synchronize with producers and bound any wait.
+An explicit exit request bypasses this callback.
+
 #### Exploring provisional resource limits
 
 The [synthetic provider test](../tests/topology_provider_test.cpp) models
