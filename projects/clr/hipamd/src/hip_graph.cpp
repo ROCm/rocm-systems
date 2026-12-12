@@ -574,7 +574,8 @@ hipError_t capturehipLaunchByPtr(hipStream_t& stream, hipFunction_t func, dim3 b
 
 hipError_t capturehipLaunchCooperativeKernel(hipStream_t& stream, const void*& f, dim3& gridDim,
                                              dim3& blockDim, void**& kernelParams,
-                                             uint32_t& sharedMemBytes) {
+                                             uint32_t& sharedMemBytes, dim3& clusterDim,
+                                             bool& clusterDimsSpecified) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
           "[hipGraph] Current capture node LaunchCooperativeKernel on stream : %p", stream);
   if (!hip::isValid(stream)) {
@@ -590,11 +591,13 @@ hipError_t capturehipLaunchCooperativeKernel(hipStream_t& stream, const void*& f
   nodeParams.sharedMemBytes = sharedMemBytes;
   nodeParams.extra = nullptr;
 
+  const dim3 nodeClusterDim = clusterDimsSpecified ? clusterDim : dim3(0, 0, 0);
   hip::GraphNode* pGraphNode;
   hipError_t status =
       ihipGraphAddKernelNode(&pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
                              s->GetLastCapturedNodes().size(), &nodeParams, nullptr, true,
-                             amd::NDRangeKernelCommand::CooperativeGroups, s->DeviceId());
+                             amd::NDRangeKernelCommand::CooperativeGroups, s->DeviceId(),
+                             0, 0, 0, nodeClusterDim);
   if (status != hipSuccess) {
     return status;
   }
