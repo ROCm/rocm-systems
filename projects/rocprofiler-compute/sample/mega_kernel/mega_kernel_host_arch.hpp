@@ -27,6 +27,7 @@ detect_architecture(const char* arch, char* out_name, size_t out_name_sz, int* o
         int         typ;
     } map[] = {
         {"gfx1250", 7},
+        {"gfx1102", 8}, {"gfx1101", 8}, {"gfx1100", 8},
         {"gfx1153", 6}, {"gfx1152", 6}, {"gfx1151", 6}, {"gfx1150", 6},
         {"gfx1201", 5}, {"gfx1200", 4},
         {"gfx950", 3},
@@ -57,6 +58,7 @@ arch_description(int arch_type)
         case 6:
             return "Strix/Strix Halo/Krackan (RDNA3.5/gfx115x APU)";
         case 7: return "gfx1250";
+        case 8: return "Navi 31/32/33 (RDNA3/gfx110x dGPU)";
         default: return "Unknown Architecture";
     }
 }

@@ -124,6 +124,12 @@ GFX115X_SECTIONS: Dict[str, str] = {
     "17.1": "GPU Utilization",
     "17.2": "Shader Engine Utilization",
 }
+GFX110X_SECTIONS: Dict[str, str] = {
+    **GFX115X_SECTIONS,
+    # Navi3 dGPUs expose discrete VRAM on the GCEA path.
+    "3.9": "Memory chart - GCEA to VRAM",
+}
+
 GFX120X_SECTIONS: Dict[str, str] = {
     "2.1": "GPU Speed-of-Light",
     "2.2": "Compute Throughput",
@@ -254,6 +260,7 @@ SECTIONS: Dict[str, Dict[str, str]] = {
     "gfx90a": CDNA_SECTIONS,
     "gfx942": CDNA_SECTIONS,
     "gfx950": CDNA_SECTIONS,
+    "gfx110x": GFX110X_SECTIONS,
     "gfx115x": GFX115X_SECTIONS,
     "gfx120x": GFX120X_SECTIONS,
     "gfx1250": GFX1250_SECTIONS,

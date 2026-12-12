@@ -1,0 +1,25 @@
+lds.bank_conflict_rate:
+  name: LDS Bank Conflict Rate
+  formula: 100 * SUM(SQC_LDS_BANK_CONFLICT_sum) / SUM(SQC_LDS_IDX_ACTIVE_sum)
+  unit: Percent
+  description: >-
+    Percentage of LDS accesses that experienced bank conflicts. Conflicts occur when
+    multiple work-items in a wavefront access different addresses in the same LDS bank.
+    High conflict rates reduce effective LDS bandwidth. Restructuring data layouts can
+    help.
+lds.theoretical_bw:
+  name: Theoretical LDS Bandwidth
+  formula: SUM((SQC_LDS_IDX_ACTIVE_sum - SQC_LDS_BANK_CONFLICT_sum) * 4 * $lds_banks_per_cu) / SUM(End_Timestamp - Start_Timestamp)
+  unit: GB/s
+  description: >-
+    The maximum number of bytes per second the LDS could have moved, from its active
+    cycles without bank conflicts. It ignores the execution mask.
+lds.util:
+  name: LDS Utilization
+  formula: 100 * SUM(SQC_LDS_IDX_ACTIVE_sum) / (SUM(GRBM_GUI_ACTIVE) * $cu_per_gpu)
+  unit: Percent
+  description: >-
+    Percentage of the LDS cycle budget across all CUs spent servicing indexed
+    (non-direct, non-interpolation) accesses, measured over GPU-active cycles. Because
+    two CUs share a workgroup processor's LDS, a saturated LDS reads well below 100% on
+    this architecture.

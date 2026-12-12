@@ -50,11 +50,11 @@ VERSION_LOC: List[str] = [
 def spec_family_for_arch(gpu_arch: Optional[str]) -> Type["MachineSpecs"]:
     """Return the MachineSpecs subclass for a GPU arch (by series).
 
-    RDNA3.5 and RDNA4 share shader-array GL1 caches and GDDR channel fields.
+    RDNA3, RDNA3.5 and RDNA4 share shader-array GL1 caches and GDDR channel fields.
     Other supported families use the CDNA specification record.
     """
     series = mi_gpu_specs.get_gpu_series(gpu_arch) if gpu_arch else None
-    if series and series.upper() in {"RDNA3.5", "RDNA4"}:
+    if series and series.upper() in {"RDNA3", "RDNA3.5", "RDNA4"}:
         return MachineSpecsRDNA
     return MachineSpecsCDNA
 
@@ -136,6 +136,20 @@ def totall2_banks(
 
     if L2banks is not None and xcd_count is not None:
         return str(int(L2banks) * int(xcd_count))
+    return None
+
+
+def resolve_l2_banks(
+    gpu_arch: Optional[str],
+    gpu_model: Optional[str],
+) -> Optional[str]:
+    """Resolve GL2C channels per XCD from mi_gpu_spec.yaml."""
+    looked_up = mi_gpu_specs.get_l2_banks(gpu_arch, gpu_model)
+    if looked_up is not None:
+        return str(looked_up)
+    console_warning(
+        f"No l2_banks in mi_gpu_spec.yaml for arch={gpu_arch!r} model={gpu_model!r}"
+    )
     return None
 
 
@@ -834,7 +848,14 @@ class MachineSpecs:
     )
     l2_banks: Optional[str] = field(
         default=None,
-        metadata={"show_in_table": True},
+        metadata={
+            "doc": (
+                "GL2C channels per XCD from mi_gpu_spec.yaml "
+                "(design.l2_banks, else the arch default)."
+            ),
+            "name": "L2 Banks",
+            "show_in_table": True,
+        },
     )
     total_l2_chan: Optional[str] = field(
         default=None,
@@ -911,6 +932,7 @@ class MachineSpecs:
 
     def finalize_soc_fields(self, gpu_info: Dict[str, Any]) -> None:
         """Derive shared SoC-dependent fields. Subclasses override and call super()."""
+        self.l2_banks = resolve_l2_banks(self.gpu_arch, self.gpu_model)
         self.total_l2_chan = totall2_banks(
             self.gpu_arch,
             self.gpu_model,
@@ -1071,10 +1093,15 @@ class MachineSpecsCDNA(MachineSpecs):
 @_kw_only
 @dataclass(repr=False)
 class MachineSpecsRDNA(MachineSpecs):
-    """Specs of RDNA 3.5 and RDNA 4 GPUs.
+    """Specs of RDNA 3, RDNA 3.5 and RDNA 4 GPUs.
 
     They also hold the number of GL1 caches and of GDDR channels.
     """
+
+    num_xcd: Optional[str] = field(
+        default=None,
+        metadata={"name": "Num XCDs", "unit": "XCDs", "show_in_table": True},
+    )
 
     num_gl1c: Optional[str] = field(
         default=None,
@@ -1102,6 +1129,8 @@ class MachineSpecsRDNA(MachineSpecs):
     )
 
     def finalize_soc_fields(self, gpu_info: Dict[str, Any]) -> None:
+        self.num_xcd = str(mi_gpu_specs.get_num_xcds(self.gpu_arch, self.gpu_model))
+
         if self.se_per_gpu is None or self.sa_per_se is None:
             self.num_gl1c = None
         else:

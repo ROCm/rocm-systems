@@ -433,3 +433,76 @@ def test_normal_functionality_still_works():
 
     result = MIGPUSpecs.get_num_xcds(gpu_arch="gfx90a")
     assert result == 1
+
+
+@pytest.mark.misc
+@pytest.mark.parametrize(
+    "gpu_arch, gpu_model, expected",
+    [
+        ("gfx908", "mi100", 32),
+        ("gfx90a", "mi210", 32),
+        ("gfx942", None, 16),
+        ("gfx950", None, 16),
+        ("gfx1100", "navi31_1", 24),
+        ("gfx1101", "navi32_1", 16),
+        ("gfx1102", "navi33_1", 8),
+        ("gfx1103", "phoenix_hawkpoint", 8),
+        ("GFX1100", "NAVI31_5", 24),
+        ("gfx1150", None, 8),
+        ("gfx1151", None, 8),
+        ("gfx1152", None, 4),
+        ("gfx1153", None, 4),
+        ("gfx1200", None, 16),
+        ("gfx1201", None, 32),
+        ("gfx1250", None, 24),
+    ],
+    ids=[
+        "gfx908",
+        "gfx90a",
+        "gfx942",
+        "gfx950",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "uppercase_model",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+        "gfx1200",
+        "gfx1201",
+        "gfx1250",
+    ],
+)
+def test_get_l2_banks_arch_defaults(gpu_arch, gpu_model, expected):
+    assert MIGPUSpecs.get_l2_banks(gpu_arch, gpu_model) == expected
+
+
+@pytest.mark.misc
+def test_get_l2_banks_model_override(monkeypatch):
+    monkeypatch.setitem(MIGPUSpecs._l2_banks_dict, "gfx1100", 24)
+    monkeypatch.setitem(
+        MIGPUSpecs._gpu_design,
+        "navi31_override",
+        {
+            "l2_banks": 20,
+            "gpu_arch": "gfx1100",
+            "gpu_series": "rdna3",
+            "memory_levels": ["LDS", "L2"],
+        },
+    )
+    assert MIGPUSpecs.get_l2_banks("gfx1100", "NAVI31_OVERRIDE") == 20
+
+
+@pytest.mark.misc
+def test_get_l2_banks_unknown_arch_returns_none():
+    assert MIGPUSpecs.get_l2_banks("gfx_unknown", "no_such_model") is None
+
+
+@pytest.mark.misc
+def test_every_supported_arch_has_l2_banks():
+    for arch in MIGPUSpecs.get_gpu_series_dict():
+        assert MIGPUSpecs.get_l2_banks(arch, None) is not None, (
+            f"l2_banks missing for {arch} in mi_gpu_spec.yaml"
+        )

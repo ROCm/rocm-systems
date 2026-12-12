@@ -11,6 +11,9 @@
  *   - gfx90a  (MI250/CDNA2)
  *   - gfx942  (MI300/CDNA3)
  *   - gfx950  (MI350/CDNA4)
+ *   - gfx1100 (Navi 31 / RDNA3)
+ *   - gfx1101 (Navi 32 / RDNA3)
+ *   - gfx1102 (Navi 33 / RDNA3)
  *   - gfx1150 (Strix Point / RDNA 3.5)
  *   - gfx1151 (Strix Halo / RDNA 3.5)
  *   - gfx1152 (Krackan / RDNA 3.5)
@@ -245,7 +248,7 @@ print_test_result(const char* test_name, int passed, int expected = 1)
 
 // Global variable to store detected architecture for later use
 static char g_arch_name[64] = "";
-// 0=unknown, 1=gfx90a, 2=gfx942, 3=gfx950, 4=gfx1200, 5=gfx1201, 6=gfx115x, 7=gfx1250
+// 0=unknown, 1=gfx90a, 2=gfx942, 3=gfx950, 4=gfx1200, 5=gfx1201, 6=gfx115x, 7=gfx1250, 8=gfx110x
 static int g_arch_type = 0;
 
 namespace {
@@ -986,6 +989,13 @@ main(int argc, char** argv)
             printf("  - VOPD same-wave dual-issue VALU\n");
             printf("  - No CDNA-style FP8/BF8 cvt builtins; scalar FP; s_singleuse_vdst\n");
             printf("  - Async LDS, WGP architecture\n");
+            break;
+
+        case 8:  // Navi 31/32/33 (RDNA3 dGPU)
+            printf("  - RDNA3 dGPU: Navi 31 (gfx1100) / Navi 32 (gfx1101) / "
+                   "Navi 33 (gfx1102)\n");
+            printf("  - Wave32 native, WGP architecture\n");
+            printf("  - No gfx110x-specific code path yet; generic tests only\n");
             break;
 
         case 7:  // gfx1250

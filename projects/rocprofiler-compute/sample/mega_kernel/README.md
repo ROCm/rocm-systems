@@ -17,6 +17,15 @@
 | **RX 9070 XT/9070** | RDNA4 | gfx1201 | FP8/BF8 OCP, Async LDS, Wave32, WMMA (gfx12 path) |
 | **RX 9060 series** | RDNA4 | gfx1200 | Same as gfx1201 with different CU count |
 
+### RDNA3 (gfx110x)
+
+| GPU Series | Architecture | GFXIP | Key Features |
+|------------|--------------|-------|--------------|
+| **Navi 31** | RDNA3 | gfx1100 | Wave32; shared `gfx110x` metrics / Memory Chart |
+| **Navi 32** | RDNA3 | gfx1101 | Same as gfx1100 |
+| **Navi 33** | RDNA3 | gfx1102 | Same as gfx1100 |
+| **Phoenix / Hawk Point** | RDNA3 | gfx1103 | iGPU; same shared `gfx110x` configs (experimental) |
+
 ### RDNA 3.5(gfx115x-class APU)
 
 | GPU Series | Architecture | GFXIP | Key Features |
@@ -48,6 +57,9 @@ make
 make gfx950      # MI350/MI355X (CDNA4)
 make gfx942      # MI300/MI300X/MI325X (CDNA3)
 make gfx90a      # MI250/MI250X (CDNA2)
+make gfx1100     # Navi 31 (RDNA3)
+make gfx1101     # Navi 32 (RDNA3)
+make gfx1102     # Navi 33 (RDNA3)
 make gfx1150     # Strix Point (RDNA 3.5)
 make gfx1151     # Strix Halo (RDNA 3.5)
 make gfx1152     # Krackan (RDNA 3.5)

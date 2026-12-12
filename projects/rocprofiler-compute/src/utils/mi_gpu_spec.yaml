@@ -10,6 +10,7 @@
 #   |-- series: the specific series; mi50, mi100, mi200, mi300
 #       |-- architecture: currently, only mi300 gpus hold different architectures
 #           |-- perfmon_config, copy from aqlprofile from gfxip/gfx<version>/gfx<version>_block_info.h block counter registers
+#           |-- l2_banks # GL2C channels per XCD; arch default when a model has no override
 #           |-- gpu model
 #           |-- chip_ids: chip id is specific to the environment the gpu is being used on
 #               | -- physical
@@ -24,6 +25,7 @@
 #               | -- physical_aid # Number of physical AIDs (CDNA)
 #               | -- logical_partitions_per_die # Logical AID partitions per physical AID (CDNA)
 #               | -- memory_levels # Cache and memory levels supported by the arch
+#               | -- l2_banks # Per-SKU override of the arch default (confirmed values only)
 #           |-- roofline: ceilings the roofline benchmark measures (archs without it have none)
 #               | -- bandwidth # Memory levels with a bandwidth ceiling
 #               | -- valu # Data types with a VALU ceiling
@@ -40,6 +42,7 @@ mi_gpu_spec:
   - gpu_series: mi100
     gpu_archs:
       - gpu_arch: gfx908
+        l2_banks: 32
         perfmon_config:
           SQ: 8
           TA: 2
@@ -59,6 +62,7 @@ mi_gpu_spec:
   - gpu_series: mi200
     gpu_archs:
       - gpu_arch: gfx90a
+        l2_banks: 32
         perfmon_config:
           SQ: 8
           TA: 2
@@ -94,6 +98,7 @@ mi_gpu_spec:
   - gpu_series: mi300
     gpu_archs:
       - gpu_arch: gfx942
+        l2_banks: 16
         perfmon_config:
           SQ: 8
           TA: 2
@@ -257,6 +262,7 @@ mi_gpu_spec:
   - gpu_series: mi350
     gpu_archs:
       - gpu_arch: gfx950
+        l2_banks: 16
         perfmon_config:
           SQ: 8
           TA: 2
@@ -374,12 +380,155 @@ mi_gpu_spec:
               virtual: 30136
 
   #########################################################
+  # RDNA 3 family (gfx110x). Navi 31, 32, and 33 are dGPUs with L2, Infinity Cache,
+  # and VRAM.
+  - gpu_series: rdna3
+    gpu_archs:
+      - gpu_arch: gfx1100
+        # Confirmed for RX 7900 XTX. Per-SKU design.l2_banks overrides when set.
+        l2_banks: 24
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          TCP: 4
+          GRBM: 2
+          CPC: 2
+          CPF: 2
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+          GCEA: 2
+        # One model per unique PCI device ID (navi3N_M) for products on
+        # https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html.
+        models:
+          - gpu_model: navi31_1
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29768  # 0x7448  Radeon PRO W7900
+          - gpu_model: navi31_2
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29769  # 0x7449  Radeon PRO W7800 48GB
+          - gpu_model: navi31_3
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29770  # 0x744A  Radeon PRO W7900 Dual Slot
+          - gpu_model: navi31_4
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29771  # 0x744B  Radeon PRO W7900D
+          - gpu_model: navi31_5
+            design:
+              # Confirmed GL2C channel counts for this chip ID differ by SKU
+              # (RX 7900 XTX: 24, RX 7900 XT: 20). No design.l2_banks until a
+              # SKU discriminator is available. Uses the gfx1100 arch default.
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29772  # 0x744C  RX 7900 XTX / XT / GRE
+          - gpu_model: navi31_6
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29790  # 0x745E  Radeon PRO W7800
+      - gpu_arch: gfx1101
+        # Confirmed for RX 7800 XT. Per-SKU design.l2_banks overrides when set.
+        l2_banks: 16
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          TCP: 4
+          GRBM: 2
+          CPC: 2
+          CPF: 2
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+          GCEA: 2
+        models:
+          - gpu_model: navi32_1
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29792  # 0x7460  Radeon PRO V710
+          - gpu_model: navi32_2
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29793  # 0x7461  Radeon PRO V710
+          - gpu_model: navi32_3
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29808  # 0x7470  Radeon PRO W7700
+          - gpu_model: navi32_4
+            design:
+              # Confirmed for RX 7800 XT (16). RX 7700 XT on this chip ID has no
+              # confirmed value yet, so there is no design.l2_banks override.
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29822  # 0x747E  RX 7800 XT / 7700 XT
+      - gpu_arch: gfx1102
+        # Confirmed for RX 7600 XT. Per-SKU design.l2_banks overrides when set.
+        l2_banks: 8
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          TCP: 4
+          GRBM: 2
+          CPC: 2
+          CPF: 2
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+          GCEA: 2
+        models:
+          - gpu_model: navi33_1
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29824  # 0x7480  RX 7600
+      # Phoenix / Hawk Point iGPU (Radeon 780M). Unified memory; no MALL/VRAM.
+      - gpu_arch: gfx1103
+        experimental: true
+        l2_banks: 8
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          TCP: 4
+          GRBM: 2
+          CPC: 2
+          CPF: 2
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+          GCEA: 2
+        models:
+          - gpu_model: phoenix_hawkpoint
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2"]
+            chip_ids:
+              physical: 6400  # 0x1900  Ryzen AI / Hawk Point Radeon 780M
+
+  #########################################################
   # RDNA 3.5 family (gfx115x)
   - gpu_series: rdna3.5
     # gfx115x parts use unified memory (no separate MCDs like a dGPU)
     gpu_archs:
       - gpu_arch: gfx1150
         sdk_counter_definitions: true
+        l2_banks: 8
         perfmon_config:
           SQ: 8
           TA: 2
@@ -405,6 +554,7 @@ mi_gpu_spec:
 
       - gpu_arch: gfx1151
         sdk_counter_definitions: true
+        l2_banks: 8
         perfmon_config:
           SQ: 8
           TA: 2
@@ -430,6 +580,7 @@ mi_gpu_spec:
 
       - gpu_arch: gfx1152
         sdk_counter_definitions: true
+        l2_banks: 4
         perfmon_config:
           SQ: 8
           TA: 2
@@ -455,6 +606,7 @@ mi_gpu_spec:
 
       - gpu_arch: gfx1153
         sdk_counter_definitions: true
+        l2_banks: 4
         perfmon_config:
           SQ: 8
           TA: 2
@@ -483,6 +635,7 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx1200
         experimental: true
+        l2_banks: 16
         perfmon_config:
           SQ: 8
           SQG: 8
@@ -517,6 +670,7 @@ mi_gpu_spec:
               physical: 29839  # 0x748F
       - gpu_arch: gfx1201
         experimental: true
+        l2_banks: 32
         perfmon_config:
           SQ: 8
           SQG: 8
@@ -555,6 +709,7 @@ mi_gpu_spec:
   - gpu_series: gfx1250_series
     gpu_archs:
       - gpu_arch: gfx1250
+        l2_banks: 24
         perfmon_config:
           CHA: 4
           CHC: 4

@@ -54,10 +54,12 @@ class MIGPUSpecs:
     _num_xcds_dict: Dict[str, Dict[str, int]] = {}  # key: gpu_model
     _chip_id_dict: Dict[int, str] = {}  # key: chip_id (int)
     _perfmon_config: Dict[str, Any] = {}  # key: gpu_arch
+    # key: gpu_arch, GL2C channels per XCD (arch default)
+    _l2_banks_dict: Dict[str, int] = {}
 
     # key: gpu_model, identifies die specs, and allows for reverse search of gpu arch
     # and gpu series by model identifier
-    _gpu_design: Dict[str, Dict[str, int]] = {}
+    _gpu_design: Dict[str, Dict[str, Any]] = {}
 
     # key: gpu_arch, used for gpu archs containing only one gpu model and
     # thus one compute partition
@@ -120,6 +122,7 @@ class MIGPUSpecs:
         |-- series
             |-- architecture (list)
                     |-- perfmon_config
+                    |-- l2_banks (GL2C channels per XCD; arch default)
                     |-- gpu model
                     |-- chip_ids
                         | -- physical
@@ -131,6 +134,7 @@ class MIGPUSpecs:
                         | -- physical_aid (CDNA)
                         | -- logical_partitions_per_die (CDNA)
                         | -- memory_levels
+                        | -- l2_banks (per-SKU override)
                     |-- roofline: what the roofline benchmark measures
                     |-- experimental: needs --experimental to profile or analyze
                     |-- sdk_counter_definitions: profile with the counter
@@ -162,6 +166,8 @@ class MIGPUSpecs:
                 if archs.get("sdk_counter_definitions", False):
                     cls._sdk_counter_definition_archs.add(curr_gpu_arch)
                 cls._perfmon_config[curr_gpu_arch] = archs.get("perfmon_config", {})
+                if "l2_banks" in archs:
+                    cls._l2_banks_dict[curr_gpu_arch] = int(archs["l2_banks"])
                 cls._gpu_model_dict[curr_gpu_arch] = []
                 if "roofline" in archs:
                     cls._roofline[curr_gpu_arch] = archs["roofline"]
@@ -456,6 +462,35 @@ class MIGPUSpecs:
         Return a list of the cache and memory levels supported by the specific gpu model
         """
         return cls._gpu_design.get(gpu_model.lower(), {}).get("memory_levels", [])
+
+    @classmethod
+    def get_l2_banks(
+        cls, gpu_arch: Optional[str], gpu_model: Optional[str]
+    ) -> Optional[int]:
+        """Return GL2C channels per XCD from mi_gpu_spec.yaml.
+
+        Prefers design.l2_banks on the model. Falls back to the arch default.
+        """
+        if gpu_model:
+            model_key = gpu_model.lower().strip()
+            model_value = cls._gpu_design.get(model_key, {}).get("l2_banks")
+            if model_value is not None:
+                return int(model_value)
+
+        if not gpu_arch:
+            return None
+
+        arch_key = gpu_arch.lower().strip()
+        arch_value = cls._l2_banks_dict.get(arch_key)
+        if arch_value is None:
+            return None
+
+        console_debug(
+            "mi_gpu_spec",
+            f"Using arch default l2_banks={arch_value} for "
+            f"{gpu_arch}" + (f" / {gpu_model}" if gpu_model else ""),
+        )
+        return arch_value
 
     @classmethod
     def get_chip_id_dict(cls) -> Dict[int, str]:
