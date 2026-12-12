@@ -651,6 +651,11 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
     std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
     std::vector<core::Signal*>& gang_signals) {
 
+  // DTIF/FFM fast path: an empty dep list becomes an immediate host memcpy with
+  // no barrier packet. Callers that rely on dependency ordering must therefore
+  // pass the dep_signals on every entry under enable_dtif_fast_copy() - see
+  // GpuAgent::DmaCopyBatchFallback (amd_gpu_agent.cpp), whose per-entry barrier
+  // optimization keeps the deps on later entries specifically when this is on.
   if (core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy() && dep_signals.empty()) {
     LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] src = %p, dst = %p, size = 0x%lx", src, dst, size);
     memcpy(dst, src, size);
