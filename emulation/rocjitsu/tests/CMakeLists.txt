@@ -2840,6 +2840,7 @@ add_executable(
     patch/checked_text_edits_test.cpp
     patch/bi_edit_safety_test.cpp
     patch/instrumentor_replacement_test.cpp
+    patch/text_growth_plan_test.cpp
 )
 target_include_directories(
     rocjitsu_text_edit_tests
