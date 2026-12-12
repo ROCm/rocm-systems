@@ -226,8 +226,10 @@ struct WaitcheckTarget : WaitCounterPolicy {
   normalized_hardware_event_kind(WaitCounterKind counter, WaitEventKind kind, WaitcntModel model);
 
   // Completion order is independent from register writeback order.
-  [[nodiscard]] static std::optional<uint32_t>
-  completion_order_kind(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch);
+  [[nodiscard]] static std::optional<uint32_t> completion_order_kind(WaitCounterKind counter,
+                                                                     WaitEventKind kind,
+                                                                     rocjitsu::IsaFamily arch,
+                                                                     bool ordered_vmcnt = false);
 
   [[nodiscard]] static bool flat_issues_both_counters(rocjitsu::IsaFamily arch);
 

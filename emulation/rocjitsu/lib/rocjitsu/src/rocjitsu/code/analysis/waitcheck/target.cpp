@@ -78,7 +78,8 @@ std::optional<RegisterRef> WaitcheckTarget::register_operand(const Operand &oper
 
 std::optional<uint32_t> WaitcheckTarget::completion_order_kind(WaitCounterKind counter,
                                                                WaitEventKind event_kind,
-                                                               rocjitsu::IsaFamily arch) {
+                                                               rocjitsu::IsaFamily arch,
+                                                               bool ordered_vmcnt) {
   const auto model = amdgpu::waitcnt_model(arch).value();
   const bool legacy_flat =
       model == WaitcntModel::LegacyNoVscnt &&
@@ -105,9 +106,11 @@ std::optional<uint32_t> WaitcheckTarget::completion_order_kind(WaitCounterKind c
                                                     ? WaitEventKind::AsyncLdsStore
                                                     : WaitEventKind::AsyncLdsLoad);
   }
-  // Older RDNA samples and BVH operations share VMcnt, not a completion FIFO.
+  // On GFX11, MEM_ORDERED lets a wait count samples and ordinary loads
+  // in issue order. It does not order their writes to the same VGPR.
   if (model == WaitcntModel::LegacyVscnt && counter == WaitCounterKind::Load &&
-      (event_kind == WaitEventKind::Sample || event_kind == WaitEventKind::Bvh)) {
+      ((event_kind == WaitEventKind::Sample && !ordered_vmcnt) ||
+       event_kind == WaitEventKind::Bvh)) {
     kind = uint32_t{1} << static_cast<unsigned>(event_kind);
   }
   return kind;

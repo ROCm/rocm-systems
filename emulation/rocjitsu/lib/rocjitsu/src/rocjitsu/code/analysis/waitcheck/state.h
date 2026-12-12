@@ -380,13 +380,12 @@ struct WaitcheckStateOps : WaitcheckTarget {
   static void age_events(PendingState &state, const PendingEvent &event, rocjitsu::IsaFamily arch,
                          uint32_t maximum_wait, uint32_t units = 1,
                          bool expanded_source_issues = false, bool results_allocated = true,
-                         bool ordered_xdl = false);
+                         bool ordered_xdl = false, bool ordered_vmcnt = false);
 
   [[nodiscard]] static bool is_completion_counter(WaitCounterKind counter);
-  [[nodiscard]] static std::optional<uint32_t> guaranteed_issue_order(WaitCounterKind counter,
-                                                                      WaitEventKind kind,
-                                                                      rocjitsu::IsaFamily arch,
-                                                                      bool exec_nonzero);
+  [[nodiscard]] static std::optional<uint32_t>
+  guaranteed_issue_order(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch,
+                         bool exec_nonzero, bool ordered_vmcnt = false);
   static void apply_admission(PendingState &state, const Instruction &inst,
                               std::span<const ClassifiedEvent> events, rocjitsu::IsaFamily arch,
                               bool after_source_reads);

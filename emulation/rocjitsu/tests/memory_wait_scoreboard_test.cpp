@@ -1383,6 +1383,49 @@ TEST(MemoryWaitExecutionTest, Gfx10GetLodWaitsOnQuadGradientInputsOnly) {
   }
 }
 
+TEST(MemoryWaitExecutionTest, Gfx11SampleAndLoadVmcntFollowsTheLaunchMode) {
+  using namespace waitcheck_detail;
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    GpuMemory memory("vmcnt_memory");
+    L2Cache l2("vmcnt_l2");
+    ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 32;
+    config.lds_size_kb = 64;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "vmcnt_cu", config, &memory, &l2));
+    auto *wf = cu->dispatch_wf(0, 0x100, 128, 32);
+    ASSERT_NE(wf, nullptr);
+    auto &state = wf->ensure_memory_wait_scoreboard();
+    const ClassifiedEvent sample{WaitCounterKind::Load, WaitEventKind::Sample};
+    const ClassifiedEvent load{WaitCounterKind::Load, WaitEventKind::VmemNoSamplerLoad};
+    const RegisterRef reg{RegClass::VGPR, 16, 1};
+    for (bool ordered : {false, true}) {
+      wf->set_ib_sts2_gfx11(ordered ? (arch == rocjitsu::IsaFamily::Rdna3 ? 2u : 1u) << 8 : 0u);
+      for (bool sample_first : {false, true}) {
+        state.clear();
+        unsigned reports = 0;
+        state.bind(0x200, &reports, [](void *context, const auto &hazard) {
+          ++*static_cast<unsigned *>(context);
+          EXPECT_EQ(hazard.required_wait, 0u);
+        });
+        const auto seq = state.issue(sample_first ? sample : load, arch);
+        state.add({seq, 0x100, 1, reg, WaitCounterKind::Load, 0xf});
+        state.issue(sample_first ? load : sample, arch);
+        state.wait(WaitCounterKind::Load, 1);
+        state.access(reg, 1, 0xf, false);
+        EXPECT_EQ(reports, ordered ? 0u : 1u);
+        state.wait(WaitCounterKind::Load, 0);
+        state.access(reg, 1, 0xf, false);
+        EXPECT_EQ(reports, ordered ? 0u : 1u);
+      }
+    }
+  }
+}
+
 TEST(MemoryWaitExecutionTest, D16ImageWaitsTrackPartialResultsAndRealImplicitReads) {
   for (const auto arch :
        {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {

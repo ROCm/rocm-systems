@@ -2183,9 +2183,15 @@ VmemWriteback vmem_writeback(const waitcheck_detail::ClassifiedEvent &event,
 }
 
 std::optional<uint32_t> completion_order_kind(const waitcheck_detail::ClassifiedEvent &event,
-                                              rocjitsu::IsaFamily arch) {
+                                              rocjitsu::IsaFamily arch, const Wavefront *wave) {
   using namespace waitcheck_detail;
   const auto model = waitcnt_model(arch).value();
+  if (event.counter == WaitCounterKind::Load && event.kind == WaitEventKind::Sample &&
+      (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5)) {
+    // The command processor copies MEM_ORDERED into IB_STS2.MEM_ORDER[9:8].
+    const bool ordered = wave && (wave->ib_sts2_gfx11() & (3u << 8));
+    return WaitcheckTarget::completion_order_kind(event.counter, event.kind, arch, ordered);
+  }
   const bool legacy_flat =
       model == WaitcntModel::LegacyNoVscnt &&
       (event.kind == WaitEventKind::FlatLoad || event.kind == WaitEventKind::FlatStore);
@@ -2220,7 +2226,7 @@ std::optional<uint32_t> completion_order_kind(const waitcheck_detail::Classified
 
 uint64_t MemoryWaitScoreboard::issue(const waitcheck_detail::ClassifiedEvent &event,
                                      rocjitsu::IsaFamily arch, uint32_t units) {
-  const auto kind = completion_order_kind(event, arch);
+  const auto kind = completion_order_kind(event, arch, wave_);
   const auto sequence = issue(event.counter, !kind, kind.value_or(0), units);
   const auto fifo = last_order_[static_cast<size_t>(event.counter)];
   if (fifo != kUnordered) {
@@ -2255,7 +2261,7 @@ uint32_t MemoryWaitScoreboard::issue_units(const Instruction &inst,
 MemoryWaitScoreboard::WriteOrder
 MemoryWaitScoreboard::ordered_write_order(const waitcheck_detail::ClassifiedEvent &event,
                                           rocjitsu::IsaFamily arch) const {
-  const auto kind = completion_order_kind(event, arch);
+  const auto kind = completion_order_kind(event, arch, wave_);
   if (!kind) {
     return kUnordered;
   }

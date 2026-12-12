@@ -10476,6 +10476,9 @@ TEST(RaceDetectorPluginTest, Gfx11WritebacksRespectImageAndLdsClasses) {
             cu->set_apertures(shared, shared + UINT32_MAX, 0, 0);
             auto *wf = cu->dispatch_wf(0, pc, 128, 32, 32);
             ASSERT_NE(wf, nullptr);
+            // Model a MEM_ORDERED launch. The partial wait orders VMcnt,
+            // while overlapping VGPR writes still depend on the return class.
+            wf->set_ib_sts2_gfx11((cu->arch() == IsaFamily::Rdna3 ? 2u : 1u) << 8);
             wf->set_lds_size(1024);
             wf->set_exec(15);
             wf->set_m0(0);
@@ -14187,6 +14190,7 @@ TEST(RaceDetectorPluginTest, Gfx11ImageCountersRetireInOrderAcrossWritebackClass
     auto *cu = f.cu();
     auto *wf = cu->dispatch_wf(0, 0x8000, 96, 32, 32);
     ASSERT_TRUE(wf);
+    wf->set_ib_sts2_gfx11((cu->arch() == IsaFamily::Rdna3 ? 2u : 1u) << 8);
     wf->set_exec(1);
     std::array waves{wf};
     f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 32, 96, waves);
