@@ -7025,6 +7025,10 @@ def test_generated_vop2_dpp_carry_mask(
         'cdna3',
         'cdna4',
         'gfx1250',
+        # Probe 7 (rdna-carry-probe-1210): a DPP-suppressed RDNA1/2 lane keeps its
+        # destination but writes the carry as 0, matching RDNA3 and RDNA4.
+        'rdna1',
+        'rdna2',
         'rdna3',
         'rdna3_5',
         'rdna4',

@@ -2471,6 +2471,17 @@ class Rdna1Profile(_AmdgpuProfileBase):
         # gfx1010/gfx1030 MOV and ADD preserve the destination for FI=BC=0.
         return True
 
+    @property
+    def dpp_masks_carry(self) -> bool:
+        # The destination and the carry do not follow the same rule. RX 5700 XT,
+        # RX 6800 XT and RX 9070 XT agree (rdna-carry-probe-1210, Probe 7): with
+        # every row and bank enabled, FI=0 and BOUND_CTRL=0, an inactive DPP source
+        # preserves the destination VGPR but still writes the carry as 0, clearing
+        # a VCC bit that was already 1. The 0 is forced, not computed from the
+        # suppressed lane's fallback operands: inputs that would carry out 1 if
+        # evaluated still leave the bit clear. RDNA3 and RDNA4 already do this.
+        return True
+
     gfx10_buffer_tfe = True
     buffer_lds_dword_extend = True
     coincident_ds_ignores_data1 = True
