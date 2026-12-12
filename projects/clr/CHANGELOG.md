@@ -8,6 +8,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
+* Resolved a crash (general protection fault) when creating a stream (typically the first `hipStreamCreate` or `hipStreamCreateWithFlags` call of a process) when the runtime is built with AVX2 or AVX-512 code, for example distribution packages built with `-march=x86-64-v3` or later. The runtime allocated its device queue object, which has 64-byte aligned members, with only the default heap alignment.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
