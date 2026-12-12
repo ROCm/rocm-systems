@@ -621,24 +621,33 @@ FILE* inspectorDumpThread::getOrCreateFileHandle(const char* deviceUuidStr,
     needsFlush = true;
   }
 
-  // Close existing handle if we need to flush (recreate file)
+  // Flush (clear) the file by truncating the handle we already hold. Reopening
+  // would re-run the ownership check on a file this process created, which
+  // fails on root_squash/all_squash exports where it is owned by nobody.
   if (needsFlush && deviceFlushEntries[flushIndex].fileHandle) {
-    fclose(deviceFlushEntries[flushIndex].fileHandle);
-    deviceFlushEntries[flushIndex].fileHandle = NULL;
+    FILE* fp = deviceFlushEntries[flushIndex].fileHandle;
+    if (fflush(fp) != 0 || ftruncate(fileno(fp), 0) != 0) {
+      INFO_INSPECTOR("NCCL Inspector: Failed to truncate Prometheus file %s: %s",
+                     filename, strerror(errno));
+      fclose(fp);
+      deviceFlushEntries[flushIndex].fileHandle = NULL;
+      return NULL;
+    }
+    rewind(fp);
+    deviceFlushEntries[flushIndex].lastFlushTime = currentTime;
+    TRACE_INSPECTOR("NCCL Inspector: Flushed Prometheus file %s", filename);
   }
 
   // Open/create file if needed
   if (!deviceFlushEntries[flushIndex].fileHandle) {
     // Create file if flushing, otherwise append
-    const char* mode = needsFlush ? "w" : "a";
-    FILE* file = fopen(filename, mode);
+    FILE* file = jsonOpenOutputFile(filename, /*append=*/!needsFlush);
 
     if (!file) {
-      INFO_INSPECTOR("NCCL Inspector: Failed to open Prometheus file %s", filename);
+      INFO_INSPECTOR("NCCL Inspector: Failed to open Prometheus file %s: %s", filename,
+                     strerror(errno));
       return NULL;
     }
-
-    chmod(filename, 0777);
 
     deviceFlushEntries[flushIndex].fileHandle = file;
 
@@ -732,7 +741,6 @@ inspectorResult_t inspectorDumpThread::inspectorStateDumpJSON(const char* output
       INFO_INSPECTOR("Cannot open %s for writing: %s", tmp, jsonErrorString(result));
       return inspectorFileOpenError;
     }
-    chmod(tmp, 0666);
   }
 
   if (jfo != nullptr) {
