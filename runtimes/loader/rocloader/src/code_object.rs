@@ -3,16 +3,21 @@
 
 //! AMD HSA ELF identity, target compatibility, and symbol interpretation.
 
-use rocddi::topology::GpuInfo;
-use rocelf::constants::{
+use crate::elf::constants::{
     ELF_MACHINE_AMDGPU, ELF_OS_ABI_AMDGPU_HSA, ELF_TYPE_DYN, ELF_TYPE_EXEC, SECTION_DYNSYM,
     SECTION_FLAG_AMDGPU_HSA_AGENT, SECTION_FLAG_AMDGPU_HSA_READONLY, SECTION_FLAG_WRITE,
     SECTION_SYMTAB, SYMBOL_BINDING_GLOBAL, SYMBOL_COMMON, SYMBOL_TYPE_AMDGPU_HSA_INDIRECT_FUNCTION,
     SYMBOL_TYPE_COMMON, SYMBOL_TYPE_OBJECT, SYMBOL_UNDEFINED,
 };
-use rocelf::{Layout, read_u16, read_u32};
+use crate::elf::{Layout, read_u16, read_u32};
+use rocddi::topology::GpuInfo;
 
 use crate::Error;
+
+mod metadata;
+
+/// HSA requires a multiple of 16 bytes and at least 16-byte alignment.
+const KERNARG_GRANULE: u32 = 16;
 
 const AMDGPU_MACHINE_MASK: u32 = 0xff;
 const AMDGPU_MACHINE_GFX908: u32 = 0x30;
@@ -148,10 +153,10 @@ pub enum FloatRoundingMode {
 /// Execution properties interpreted from the supported code-object format.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CodeObjectContract {
-    /// Required HSA profile.
-    pub profile: Profile,
-    /// Required default floating-point rounding mode.
-    pub rounding: FloatRoundingMode,
+    /// Declared HSA profile, or `None` when the format imposes no requirement.
+    pub profile: Option<Profile>,
+    /// Declared rounding mode, or `None` when the format imposes no requirement.
+    pub rounding: Option<FloatRoundingMode>,
 }
 
 impl CodeObjectContract {
@@ -164,8 +169,10 @@ impl CodeObjectContract {
             FloatRoundingMode::Default => FloatRoundingMode::Near,
             mode => mode,
         };
-        if self.profile != profile
-            || (self.rounding != FloatRoundingMode::Default && self.rounding != rounding)
+        if self.profile.is_some_and(|required| required != profile)
+            || self.rounding.is_some_and(|required| {
+                required != FloatRoundingMode::Default && required != rounding
+            })
         {
             return Err(Error::IncompatibleTarget);
         }
@@ -194,18 +201,20 @@ impl<'a> CodeObject<'a> {
 
     /// Returns the checked ELF header.
     #[must_use]
-    pub fn layout(&self) -> Layout {
+    pub(crate) fn layout(&self) -> Layout {
         self.layout
     }
 
     /// Returns the execution contract of a modern AMDGPU HSA code object.
     #[must_use]
     pub fn contract(&self) -> CodeObjectContract {
-        // V3 and later use the AMDGPU base-profile ABI. Legacy HSAIL notes and
-        // amd_kernel_code_t are rejected by parse_code_object_layout below.
+        // V3 and later do not declare the legacy HSAIL profile or default
+        // rounding mode. Per-kernel descriptor rounding fields describe initial
+        // GPU state, not an object-wide executable requirement. V1/V2 objects
+        // are rejected by the parser below.
         CodeObjectContract {
-            profile: Profile::Base,
-            rounding: FloatRoundingMode::Near,
+            profile: None,
+            rounding: None,
         }
     }
 
@@ -214,7 +223,11 @@ impl<'a> CodeObject<'a> {
     /// # Errors
     /// Returns `InvalidObject` for malformed or unrepresentable load segments.
     pub fn load_size(&self) -> Result<usize, Error> {
-        let plan = rocelf::LoadPlan::new(self.bytes, self.layout, super::image::CODE_ALIGNMENT)?;
+        let plan = crate::elf::LoadPlan::new(
+            self.bytes,
+            self.layout,
+            super::loaded_image::CODE_ALIGNMENT,
+        )?;
         usize::try_from(plan.virtual_end() - plan.virtual_base()).map_err(|_| Error::InvalidObject)
     }
 
@@ -257,7 +270,7 @@ impl<'a> CodeObject<'a> {
 /// # Errors
 /// Returns `InvalidObject` for a malformed or non-HSA ELF object.
 fn parse_code_object_layout(bytes: &[u8]) -> Result<Layout, Error> {
-    let layout = rocelf::parse_elf64(bytes)?;
+    let layout = crate::elf::parse_elf64(bytes)?;
     if layout.os_abi != ELF_OS_ABI_AMDGPU_HSA
         || !matches!(layout.kind, ELF_TYPE_EXEC | ELF_TYPE_DYN)
         || layout.machine != ELF_MACHINE_AMDGPU
@@ -454,11 +467,13 @@ pub struct Symbol {
     pub segment: VariableSegment,
     /// Alignment, saturated to the HSA ABI field width.
     pub alignment: u32,
-    /// HSA const-query value derived from the section write flag as in `ROCr`.
+    /// Whether the variable is defined in read-only storage.
     pub is_const: bool,
-    /// Kernel argument segment size.
+    /// Exact descriptor payload size used when validating private dispatches.
     pub kernarg_size: u32,
-    /// Kernel argument segment alignment.
+    /// Allocation size reported by HSA, rounded up to a multiple of 16 bytes.
+    pub kernarg_segment_size: u32,
+    /// Kernel argument segment alignment in bytes, including the HSA minimum.
     pub kernarg_alignment: u32,
     /// Kernel group segment size.
     pub group_size: u32,
@@ -496,6 +511,7 @@ impl Symbol {
             alignment: 0,
             is_const: segment == VariableSegment::Readonly,
             kernarg_size: 0,
+            kernarg_segment_size: 0,
             kernarg_alignment: 0,
             group_size: 0,
             private_size: 0,
@@ -512,13 +528,28 @@ fn split_symbol_name(full_name: &str) -> (&str, &str) {
     })
 }
 
-fn variable_metadata(section_flags: u64) -> (VariableSegment, bool) {
-    let segment = if section_flags & SECTION_FLAG_AMDGPU_HSA_READONLY != 0 {
-        VariableSegment::Readonly
-    } else {
-        VariableSegment::Global
-    };
-    (segment, section_flags & SECTION_FLAG_WRITE != 0)
+/// Reject a descriptor whose HSA allocation size cannot fit the public u32.
+fn kernarg_segment_size(payload: u32) -> Result<u32, Error> {
+    payload
+        .checked_next_multiple_of(KERNARG_GRANULE)
+        .ok_or(Error::InvalidObject)
+}
+
+fn gfx_major(flags: u32) -> u32 {
+    TARGETS
+        .iter()
+        .find(|(id, _, _)| *id == flags & AMDGPU_MACHINE_MASK)
+        .map_or_else(
+            || match flags & AMDGPU_MACHINE_MASK {
+                0x52 | 0x53 => 10,
+                0x54 | 0x62 => 11,
+                AMDGPU_MACHINE_GFX12_GENERIC
+                | AMDGPU_MACHINE_GFX12_5_GENERIC
+                | AMDGPU_MACHINE_GFX1250_STRICT => 12,
+                _ => 9,
+            },
+            |(_, _, gfx)| gfx.0,
+        )
 }
 
 /// Interprets AMD HSA symbols from the first available preferred ELF table.
@@ -530,21 +561,9 @@ fn parse_symbols(
     layout: Layout,
     order: SymbolTableOrder,
 ) -> Result<Vec<Symbol>, Error> {
-    let entries = rocelf::amdgpu_symbols(bytes, layout, &order.section_types())?;
-    let gfx_major = TARGETS
-        .iter()
-        .find(|(id, _, _)| *id == layout.flags & AMDGPU_MACHINE_MASK)
-        .map_or_else(
-            || match layout.flags & AMDGPU_MACHINE_MASK {
-                0x52 | 0x53 => 10,
-                0x54 | 0x62 => 11,
-                AMDGPU_MACHINE_GFX12_GENERIC
-                | AMDGPU_MACHINE_GFX12_5_GENERIC
-                | AMDGPU_MACHINE_GFX1250_STRICT => 12,
-                _ => 9,
-            },
-            |(_, _, gfx)| gfx.0,
-        );
+    let entries = crate::elf::amdgpu_symbols(bytes, layout, &order.section_types())?;
+    let arguments = metadata::kernel_arguments(bytes, layout)?;
+    let gfx_major = gfx_major(layout.flags);
     let mut symbols = Vec::new();
     for symbol in entries {
         let kind = if symbol.is_kernel {
@@ -559,9 +578,8 @@ fn parse_symbols(
         let is_definition = symbol.section_index != SYMBOL_UNDEFINED
             && symbol.section_index != SYMBOL_COMMON
             && symbol.symbol_type != SYMBOL_TYPE_COMMON;
-        let (segment, is_const) = variable_metadata(symbol.section_flags);
         if kind == SymbolKind::Kernel
-            && (symbol.symbol_type == rocelf::constants::SYMBOL_TYPE_AMDGPU_HSA_KERNEL
+            && (symbol.symbol_type == crate::elf::constants::SYMBOL_TYPE_AMDGPU_HSA_KERNEL
                 || (is_definition && symbol.kernel_descriptor.is_none()))
         {
             return Err(Error::InvalidObject);
@@ -577,6 +595,7 @@ fn parse_symbols(
                 )
             });
         let (module_name, name) = split_symbol_name(symbol.name);
+        let requirements = arguments.get(symbol.name).copied().unwrap_or_default();
         symbols.push(Symbol {
             full_name: symbol.name.to_owned(),
             name: name.to_owned(),
@@ -596,11 +615,23 @@ fn parse_symbols(
             } else {
                 VariableAllocation::Program
             },
-            segment,
+            segment: if symbol.section_flags & SECTION_FLAG_AMDGPU_HSA_READONLY != 0 {
+                VariableSegment::Readonly
+            } else {
+                VariableSegment::Global
+            },
             alignment: u32::try_from(symbol.alignment).unwrap_or(0),
-            is_const,
+            // Declarations and symbols without a defining section have no
+            // storage permissions from which to infer constness.
+            is_const: kind == SymbolKind::Variable
+                && is_definition
+                && usize::from(symbol.section_index) < layout.section_count
+                && symbol.section_flags & SECTION_FLAG_WRITE == 0,
             kernarg_size,
-            kernarg_alignment: 16,
+            // Cover both the descriptor and note. Early V3 producers left
+            // the descriptor's size field reserved and wrote zero there.
+            kernarg_segment_size: kernarg_segment_size(kernarg_size.max(requirements.size))?,
+            kernarg_alignment: requirements.alignment.max(KERNARG_GRANULE),
             group_size,
             private_size,
             dynamic_callstack,
@@ -660,29 +691,56 @@ mod tests {
     }
 
     #[test]
-    fn modern_contract_rejects_mismatched_executable_policy() {
-        let bytes = modern_object(AMDGPU_MACHINE_GFX1201);
-        let contract = CodeObject::parse(&bytes).unwrap().contract();
-        assert!(
-            contract
-                .validate(Profile::Base, FloatRoundingMode::Default)
-                .is_ok()
-        );
-        assert!(
-            contract
-                .validate(Profile::Base, FloatRoundingMode::Near)
-                .is_ok()
-        );
-        assert!(
-            contract
-                .validate(Profile::Base, FloatRoundingMode::Zero)
-                .is_err()
-        );
-        assert!(
-            contract
-                .validate(Profile::Full, FloatRoundingMode::Near)
-                .is_err()
-        );
+    fn modern_contract_accepts_each_executable_profile_and_rounding_mode() {
+        let mut bytes = modern_object(AMDGPU_MACHINE_GFX1201);
+        for abi in 1..=4 {
+            bytes[8] = abi;
+            let contract = CodeObject::parse(&bytes).unwrap().contract();
+            assert_eq!(contract.profile, None);
+            assert_eq!(contract.rounding, None);
+            for profile in [Profile::Base, Profile::Full] {
+                for rounding in [
+                    FloatRoundingMode::Default,
+                    FloatRoundingMode::Zero,
+                    FloatRoundingMode::Near,
+                ] {
+                    assert!(contract.validate(profile, rounding).is_ok());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn declared_contract_rejects_profile_and_rounding_mismatches() {
+        for profile in [Profile::Base, Profile::Full] {
+            for rounding in [
+                FloatRoundingMode::Default,
+                FloatRoundingMode::Zero,
+                FloatRoundingMode::Near,
+            ] {
+                let contract = CodeObjectContract {
+                    profile: Some(Profile::Full),
+                    rounding: Some(FloatRoundingMode::Near),
+                };
+                assert_eq!(
+                    contract.validate(profile, rounding).is_ok(),
+                    profile == Profile::Full && rounding != FloatRoundingMode::Zero
+                );
+                let contract = CodeObjectContract {
+                    profile: None,
+                    rounding: Some(FloatRoundingMode::Zero),
+                };
+                assert_eq!(
+                    contract.validate(profile, rounding).is_ok(),
+                    rounding == FloatRoundingMode::Zero
+                );
+                let contract = CodeObjectContract {
+                    profile: None,
+                    rounding: Some(FloatRoundingMode::Default),
+                };
+                assert!(contract.validate(profile, rounding).is_ok());
+            }
+        }
     }
 
     #[test]
@@ -701,7 +759,7 @@ mod tests {
         let object = CodeObject::parse(&bytes).unwrap();
         // Segment [0x180, 0x281) occupies [0x100, 0x281) at code alignment.
         assert_eq!(object.load_size().unwrap(), 0x181);
-        let plan = rocelf::LoadPlan::new(&bytes, object.layout(), 256).unwrap();
+        let plan = crate::elf::LoadPlan::new(&bytes, object.layout(), 256).unwrap();
         assert_eq!(plan.allocation_size(), 0x200);
         let mut image = vec![0xcc; plan.allocation_size()];
         plan.write_amdgpu_image(0x1000, &mut image, |_| None)
@@ -737,6 +795,119 @@ mod tests {
     }
 
     #[test]
+    fn generic_targets_require_v6_and_match_only_their_device_family() {
+        // Each representative device names its expected generic machine, if any.
+        let devices = [
+            ((9, 0, 10), 0),
+            ((9, 4, 2), 0x5f),
+            ((9, 5, 0), 0x5f),
+            ((10, 1, 3), 0x52),
+            ((10, 3, 6), 0x53),
+            ((11, 0, 3), 0x54),
+            ((11, 5, 0), 0x54),
+            ((11, 7, 1), 0x62),
+            ((12, 0, 1), 0x59),
+            ((12, 5, 1), 0x5b),
+            ((12, 5, 2), 0),
+        ];
+        for machine in [0x5f, 0x52, 0x53, 0x54, 0x62, 0x59, 0x5b] {
+            for (abi, revision) in [(3, 1), (4, 0), (4, 1)] {
+                let mut bytes = modern_object(machine | (revision << 24));
+                bytes[8] = abi;
+                let object = CodeObject::parse(&bytes).unwrap();
+                assert_eq!(object.target().unwrap().1, 1);
+                for ((major, minor, step), family) in devices {
+                    let result = object.validate_target(target(major, minor, step));
+                    if abi == 4 && revision == 1 && machine == family {
+                        result.unwrap();
+                    } else {
+                        assert!(matches!(result, Err(Error::IncompatibleTarget)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strict_gfx1250_is_selected_by_asic_revision() {
+        for (machine, revision) in [(0xeb, 0), (0x49, 1)] {
+            let bytes = modern_object(machine);
+            let object = CodeObject::parse(&bytes).unwrap();
+            for asic_revision in [0, 1] {
+                let device = Target {
+                    asic_revision,
+                    ..target(12, 5, 0)
+                };
+                assert_eq!(
+                    object.validate_target(device).is_ok(),
+                    revision == asic_revision
+                );
+            }
+            assert!(matches!(
+                object.validate_target(target(12, 5, 1)),
+                Err(Error::IncompatibleTarget)
+            ));
+        }
+        let bytes = modern_object(0xff);
+        let object = CodeObject::parse(&bytes).unwrap();
+        assert!(matches!(object.target(), Err(Error::InvalidTarget)));
+        assert!(matches!(
+            object.validate_target(target(12, 5, 0)),
+            Err(Error::InvalidTarget)
+        ));
+    }
+
+    #[test]
+    fn feature_requirements_follow_the_code_object_version() {
+        // V3 encodes two booleans. Later versions give each feature an
+        // unsupported, unspecified, disabled or enabled two-bit requirement.
+        let modes = [None, Some(false), Some(true)];
+        let compatible = |required: Option<bool>, observed: Option<bool>| {
+            required.is_none() || observed.is_none() || required == observed
+        };
+        for abi in 1..=4 {
+            for flags in 0..16 {
+                let mut bytes = modern_object(AMDGPU_MACHINE_GFX908 | (flags << 8));
+                bytes[8] = abi;
+                let object = CodeObject::parse(&bytes).unwrap();
+                assert_eq!(object.version().unwrap(), u32::from(abi) + 2);
+                let requirement = |field| match field {
+                    2 => Some(false),
+                    3 => Some(true),
+                    _ => None,
+                };
+                let (xnack, ecc) = if abi == 1 {
+                    (Some(flags & 1 != 0), Some(flags & 2 != 0))
+                } else {
+                    (requirement(flags & 3), requirement(flags >> 2))
+                };
+                for xnack_enabled in modes {
+                    for sram_ecc_enabled in modes {
+                        let device = Target {
+                            xnack_enabled,
+                            sram_ecc_enabled,
+                            ..target(9, 0, 8)
+                        };
+                        let expected = (abi != 1 || flags < 4)
+                            && compatible(xnack, xnack_enabled)
+                            && compatible(ecc, sram_ecc_enabled);
+                        assert_eq!(
+                            object.validate_target(device).is_ok(),
+                            expected,
+                            "abi={abi}, flags={flags}, {device:?}"
+                        );
+                    }
+                }
+                let mut bytes = modern_object(AMDGPU_MACHINE_GFX1201 | (flags << 8));
+                bytes[8] = abi;
+                let object = CodeObject::parse(&bytes).unwrap();
+                let expected = flags == 0 || (abi > 1 && matches!(flags, 1 | 4 | 5));
+                assert_eq!(object.validate_target(target(12, 0, 1)).is_ok(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn gfx101_xnack_requirements_match_the_active_process_mode() {
         let bytes = modern_object(0x33 | AMDGPU_XNACK_ON);
         let object = CodeObject::parse(&bytes).unwrap();
@@ -752,17 +923,12 @@ mod tests {
                 .is_err()
         );
     }
-
-    #[test]
-    fn variable_metadata_matches_rocr_section_flag_interpretation() {
-        assert_eq!(variable_metadata(0), (VariableSegment::Global, false));
-        assert_eq!(
-            variable_metadata(SECTION_FLAG_WRITE),
-            (VariableSegment::Global, true)
-        );
-        assert_eq!(
-            variable_metadata(SECTION_FLAG_AMDGPU_HSA_READONLY),
-            (VariableSegment::Readonly, false)
-        );
-    }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod format_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod corpus_tests;

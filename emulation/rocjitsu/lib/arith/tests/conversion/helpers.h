@@ -24,7 +24,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // A/B/C each have two slots, followed by D. Edge encodings supplement arbitrary
 // high-bit draws, so narrow formats, rounding ties and saturation are not rare.
 template <int Lanes> Registers<8, Lanes> conversion_inputs(int source_width) {
@@ -57,10 +56,16 @@ template <int Lanes> Registers<8, Lanes> conversion_inputs(int source_width) {
       input.v[reg][lane] = random_word(random);
     }
   }
-  // Rotate edge encodings between operands so exceptional values do not always coincide.
+  // Rotate edge encodings between operands so exceptional values do not always
+  // coincide, and place them in every 16-lane group rather than only the first.
+  // Confining ties, NaNs and saturation to lanes 0-15 would let a backend whose
+  // exceptional handling is right in one lane group pass the whole suite.
   for (int reg : {0, 2, 4}) {
-    for (int lane = 0; lane < 16; ++lane) {
-      int index = (lane + reg * 3) % 16;
+    for (int lane = 0; lane < Lanes; ++lane) {
+      if (lane >= 16 && lane % 16 >= 10) {
+        continue;
+      }
+      int index = (lane + lane / 16 * 7 + reg * 3) % 16;
       if (source_width == 64) {
         input.v[reg][lane] = uint32_t(edge64[index]);
         input.v[reg + 1][lane] = uint32_t(edge64[index] >> 32);
@@ -116,13 +121,90 @@ int invoke_conversion(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, 
   }
 }
 
+// IEEE mode is set as on the capture hardware. A may hold FP64 bits; B and C are passed only to
+// multi-source conversions; D seeds the destination bits a conversion preserves. gfx1100 rows pass
+// their own IEEE bit and instruction modifiers through expect_captured_conversion_gfx11.
+template <int Operands, int OutputWords, typename Call>
+void expect_captured_conversion_lane(Call call, uint64_t flags_without_cpu, uint64_t modifiers,
+                                     uint64_t a, uint32_t b, uint32_t c, uint64_t d,
+                                     uint64_t expected) {
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : hardware_semantics()) {
+      SCOPED_TRACE(::testing::Message() << std::hex << cpu << '/' << semantics << '/' << a);
+      Registers<8, 32> r;
+      r.v[0][0] = uint32_t(a);
+      r.v[1][0] = uint32_t(a >> 32);
+      r.v[2][0] = b;
+      r.v[4][0] = c;
+      r.v[6][0] = uint32_t(d);
+      r.v[7][0] = uint32_t(d >> 32);
+      const uint32_t *const *sources[] = {r.v, r.v + 2, r.v + 4};
+      const uint64_t flags = cpu | semantics | flags_without_cpu;
+      int error;
+      if constexpr (Operands == 1) {
+        error =
+            invoke_conversion(call, flags, uint32_t(1), modifiers, r.v + 6, nullptr, sources[0]);
+      } else if constexpr (Operands == 2) {
+        error = invoke_conversion(call, flags, uint32_t(1), modifiers, r.v + 6, nullptr, sources[0],
+                                  sources[1]);
+      } else {
+        error = invoke_conversion(call, flags, uint32_t(1), modifiers, r.v + 6, nullptr, sources[0],
+                                  sources[1], sources[2]);
+      }
+      ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[6][0] | (OutputWords == 2 ? uint64_t(r.v[7][0]) << 32 : uint64_t(0)), expected);
+    }
+  }
+}
+
+template <int Operands, int OutputWords, typename Call>
+void expect_captured_conversion(Call call, uint64_t guest_flags, uint64_t a, uint32_t b, uint32_t c,
+                                uint64_t d, uint64_t expected) {
+  expect_captured_conversion_lane<Operands, OutputWords>(call, RJ_ARITH_FP_IEEE_MODE | guest_flags,
+                                                         0, a, b, c, d, expected);
+}
+
+// One captured gfx1100 lane. mode is the hardware MODE register as in CapturedGfx11: rounding
+// in bits 3:0 (FP32 in 1:0, FP16/FP64 in 3:2), denormals in 7:4, DX10_CLAMP in bit 8, IEEE in
+// bit 9 and FP16_OVFL in bit 23. Width selects the rounding and denormal fields of the operand
+// format that rounds.
+template <int Operands, int OutputWords, int Width, typename Call>
+void expect_captured_conversion_gfx11(Call call, uint32_t mode, uint64_t modifiers, uint64_t a,
+                                      uint32_t b, uint32_t c, uint64_t d, uint64_t expected) {
+  constexpr int shift = Width == 32 ? 0 : 2;
+  uint64_t flags = uint64_t((mode >> shift) & 3) << 24;
+  if (!(mode & 0x100)) {
+    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
+  if (!(mode & (0x10U << shift))) {
+    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  }
+  if (!(mode & (0x20U << shift))) {
+    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  }
+  if (mode & 0x200) {
+    flags |= RJ_ARITH_FP_IEEE_MODE;
+  }
+  if (mode & (1U << 23)) {
+    flags |= RJ_ARITH_FP16_OVFL;
+  }
+  expect_captured_conversion_lane<Operands, OutputWords>(call, flags, modifiers, a, b, c, d,
+                                                         expected);
+}
+
 // A narrow conversion shares this memory/semantics contract with widening and
 // packing. References return one or two words; comparators own numeric rules.
+// Exact entry points without a status parameter accept mode 3 only when status_free;
+// status_noop_exact qualifies non-DPP mode-3 calls whose hardware leaves TRAPSTS unchanged.
+// reports_status marks entry points that accumulate FP status in mode 3;
+// reports_silent qualifies status-parameter entry points that accept mode 3 without reporting.
 template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, typename Call,
           typename Reference, typename Compare>
 void check_conversion(Call call, const Registers<8, Lanes> &input, Reference reference,
                       Compare compare, uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
-                      uint64_t separately_tested_modifiers = 0) {
+                      uint64_t separately_tested_modifiers = 0, bool status_free = true,
+                      bool status_noop_exact = false, bool reports_status = false,
+                      bool reports_silent = false) {
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
@@ -180,12 +262,18 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                                                    : scenario >= 5 + int(modes.size()) ? 0
                                                    : scenario % 2                      ? 0
                                                                                        : 3);
-        int error = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL && status_parameter
-                        ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                    : !exact && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                                 semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL)
-                        ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                        : RJ_ARITH_SUCCESS;
+        const bool dpp_mode = (mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) != 0;
+        const bool status_supported =
+            reports_status || (status_noop_exact ? !dpp_mode
+                                                 : ((!status_parameter || reports_silent) &&
+                                                    (!exact || status_free)));
+        int error =
+            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !status_supported
+                ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+            : !exact && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                         semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)
+                ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                : RJ_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         // Whole-source aliases and, for wide destinations, overlapping D words.
         for (int alias = 0; alias < Operands + 1 + (OutputWords == 2); ++alias) {
@@ -196,14 +284,22 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
           // A nonzero sentinel detects unwanted writes when FP status is unused or reporting is
           // rejected.
           uint32_t status = 0x80000055U;
-          uint32_t *status_ptr = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL || scenario % 2
-                                     ? &status
-                                     : nullptr;
+          const bool reporting =
+              reports_status && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          uint32_t *status_ptr =
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+                  ? &status
+                  : nullptr;
           ASSERT_EQ(invoke(flags, exec_mask, mode, exec_mask ? d : nullptr,
                            exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr,
                            exec_mask ? r.v + 4 : nullptr, status_ptr),
                     error);
-          EXPECT_EQ(status, 0x80000055U);
+          if (!reporting || error || !exec_mask) {
+            EXPECT_EQ(status, 0x80000055U);
+          } else {
+            EXPECT_EQ(status & 0xffffff80U, 0x80000000U);
+            EXPECT_EQ(status & 0x80000055U, 0x80000055U);
+          }
           if (error) {
             r.expect_preserved(input, 0, 0);
             continue;
@@ -271,5 +367,4 @@ inline void conversion_float(uint64_t actual, uint64_t expected, int width) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

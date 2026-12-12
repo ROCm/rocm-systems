@@ -10,7 +10,6 @@
 #include "rocjitsu/vm/amdgpu/mtype.h"
 #include "rocjitsu/vm/amdgpu/prt_residency.h"
 #include "rocjitsu/vm/amdgpu/vm_mutation_epoch.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
 #include "util/intrusive_shared_ptr.h"
 #include "util/result.h"
 
@@ -33,21 +32,42 @@ namespace rocjitsu::amdgpu {
 class GpuVm;
 class GpuVmAccess;
 class GpuVmAccessState;
+struct PendingCacheFill;
+class GpuVmTransferBatch;
 class DeviceCacheMaintenanceLease;
+struct CacheMaintenanceResult;
 class VmTransferEffectGate;
 
 /// @brief Acquire a move-only cache lease for one tokenized data step.
 /// @details Acquisition runs without the VM state lock. A local backing step
 /// keeps the lease through its effect; a deferred request releases it before
 /// submission or polling.
-using VmTransferMaintenance = std::function<util::FailureOr<DeviceCacheMaintenanceLease>()>;
+using VmTransferMaintenance = std::function<util::FailureOr<CacheMaintenanceResult>()>;
 
 /// @brief Cache immutable VM snapshots for one bounded execution quantum.
 /// @details Nested guards share the outer cache. Borrowed objects remain alive
 /// until the outer guard exits, but each operation independently checks and
 /// leases its access state. Revoked entries are skipped on subsequent lookups.
 class GpuVmAccessBatchGuard {
+  class Cache;
+
 public:
+  /// @brief Bound synchronous execution caches to the call instead of its host thread.
+  /// @details Engine workers keep their persistent cache outside this scope.
+  class ScopedCache {
+  public:
+    ScopedCache();
+    ~ScopedCache();
+    ScopedCache(const ScopedCache &) = delete;
+    ScopedCache &operator=(const ScopedCache &) = delete;
+
+  private:
+    // Lazily allocated snapshots used by this host call's execution batches.
+    std::unique_ptr<Cache> cache_;
+    // Borrowed enclosing scope, restored when this call returns.
+    std::unique_ptr<Cache> *previous_;
+  };
+
   GpuVmAccessBatchGuard();
   ~GpuVmAccessBatchGuard();
 
@@ -60,6 +80,10 @@ public:
 
 private:
   friend class GpuVm;
+
+  static Cache &thread_cache();
+  // Borrowed host-call cache owner, or null for ordinary engine-worker caching.
+  inline static thread_local std::unique_ptr<Cache> *scoped_cache_ = nullptr;
 
   [[nodiscard]] static const GpuVmAccess *find_snapshot(const GpuVm *vm, AddressSpaceHandle handle);
   [[nodiscard]] static const GpuVmAccess *find_snapshot_vmid(const GpuVm *vm, uint32_t vmid);
@@ -130,8 +154,9 @@ public:
   ~MemoryIngressPermit() { reset(); }
 
   void reset() {
-    if (auto release = std::exchange(release_, {}))
+    if (auto release = std::exchange(release_, {})) {
       release();
+    }
     pt_epoch_ = {};
   }
   explicit operator bool() const { return static_cast<bool>(release_); }
@@ -204,13 +229,15 @@ struct VmLocalGrant {
 class VmLocalGrantView {
 public:
   VmLocalGrantView() = default;
-  explicit operator bool() const { return grant_.end != 0; }
-  uint64_t generation() const { return grant_.generation; }
+  explicit operator bool() const { return end_ != 0; }
+  uint64_t generation() const { return generation_; }
   uint64_t identity() const { return identity_; }
 
-  bool covers(uint64_t address, size_t size) const {
-    return address >= grant_.begin && address < grant_.end && size &&
-           size <= grant_.end - address &&
+  [[gnu::always_inline]] bool covers(uint64_t address, size_t size) const {
+    // An address past the end wraps remaining above end_, hence above length_.
+    // An address before the start also leaves more than length_ bytes.
+    const uint64_t remaining = end_ - address;
+    return size && size <= remaining && remaining <= length_ &&
            publication_->load(std::memory_order_acquire) == epoch_ &&
            valid_->load(std::memory_order_acquire);
   }
@@ -219,10 +246,12 @@ private:
   friend class GpuVmAccess;
   VmLocalGrantView(VmLocalGrant grant, const std::atomic<uint64_t> &publication,
                    const std::atomic<bool> &valid, uint64_t epoch, uint64_t identity)
-      : grant_(grant), publication_(&publication), valid_(&valid), epoch_(epoch),
-        identity_(identity) {}
+      : end_(grant.end), length_(grant.end - grant.begin), generation_(grant.generation),
+        publication_(&publication), valid_(&valid), epoch_(epoch), identity_(identity) {}
 
-  VmLocalGrant grant_;
+  uint64_t end_ = 0;
+  uint64_t length_ = 0;
+  uint64_t generation_ = 0;
   const std::atomic<uint64_t> *publication_ = nullptr;
   const std::atomic<bool> *valid_ = nullptr;
   uint64_t epoch_ = 0;
@@ -278,12 +307,6 @@ public:
   VmPermissions permissions;
 };
 
-/// @brief One completed read stamp and whether the read used a VFIO peer route.
-struct VmCompletedRead {
-  CanonicalLineFreshness::ReadStamp stamp;
-  bool peer_origin = false;
-};
-
 /// @brief Outcome and address metadata produced by one translation attempt.
 class VmTranslationResult {
 public:
@@ -332,8 +355,9 @@ public:
 
   template <typename Effect> [[nodiscard]] bool commit(Effect &&effect) {
     std::optional<Permit> permit = try_acquire();
-    if (!permit)
+    if (!permit) {
       return false;
+    }
     std::invoke(std::forward<Effect>(effect));
     return true;
   }
@@ -375,14 +399,13 @@ enum class VmDeferredWriteMaintenance : uint8_t { Caller, ControlledLocalEndpoin
 class VmDeferredTransfer {
 public:
   virtual ~VmDeferredTransfer() = default;
-  virtual void submit() = 0;
+  enum class CacheAllocation { Bypass, RequestFill };
+  virtual void submit(CacheAllocation allocation = CacheAllocation::Bypass) = 0;
   [[nodiscard]] virtual VmAccessOutcome poll(std::span<std::byte> read_result) = 0;
   [[nodiscard]] virtual VmAccessOutcome reconcile_revocation(std::span<std::byte> read_result) = 0;
-  /// Owned canonical line versions for a completed deferred read, when the
-  /// provider can prove them. Valid only after poll or reconciliation completes.
-  [[nodiscard]] virtual std::optional<CanonicalLineFreshness::ReadStamp>
-  completed_read_stamp() const {
-    return std::nullopt;
+  /// Available after a successful cacheable read submitted with RequestFill.
+  [[nodiscard]] virtual std::shared_ptr<const PendingCacheFill> pending_cache_fill() const {
+    return {};
   }
   virtual void cancel() noexcept = 0;
 
@@ -397,7 +420,6 @@ private:
   uint64_t address_ = 0;
   VmAccessKind kind_ = VmAccessKind::Read;
   VmDeferredWriteMaintenance write_maintenance_ = VmDeferredWriteMaintenance::Caller;
-  bool peer_origin_ = false;
   bool submitted_ = false;
 };
 
@@ -408,12 +430,13 @@ private:
 class VmTransferToken {
 public:
   VmTransferToken() = default;
-  VmTransferToken(std::unique_ptr<VmDeferredTransfer> operation, std::size_t bytes,
-                  VmDeferredWriteMaintenance write_maintenance = VmDeferredWriteMaintenance::Caller,
-                  bool peer_origin = false);
+  VmTransferToken(
+      std::unique_ptr<VmDeferredTransfer> operation, std::size_t bytes,
+      VmDeferredWriteMaintenance write_maintenance = VmDeferredWriteMaintenance::Caller);
   ~VmTransferToken() {
-    if (operation_)
+    if (operation_) {
       operation_->cancel();
+    }
   }
   VmTransferToken(const VmTransferToken &) = delete;
   VmTransferToken &operator=(const VmTransferToken &) = delete;
@@ -421,17 +444,11 @@ public:
   VmTransferToken &operator=(VmTransferToken &&other) noexcept;
 
   [[nodiscard]] bool pending() const noexcept { return operation_ != nullptr; }
-  /// Take the stamp and peer-route marker of the most recently completed read
-  /// step after its bytes have been copied into the caller's result span.
-  [[nodiscard]] std::optional<VmCompletedRead> take_completed_read() noexcept {
-    return std::exchange(completed_read_, std::nullopt);
-  }
   void cancel() noexcept;
 
 private:
   friend class GpuVmAccess;
   std::unique_ptr<VmDeferredTransfer> operation_;
-  std::optional<VmCompletedRead> completed_read_;
 };
 
 /// @brief Result of one strong compare/exchange against physical backing.
@@ -647,13 +664,15 @@ public:
                                                             uint64_t lane_mask, uint32_t width,
                                                             const AtomicLaneMutation &mutation,
                                                             uint32_t &next_lane) {
-    if (addresses.size() > 64)
+    if (addresses.size() > 64) {
       return VmAccessOutcome::Malformed;
+    }
     uint32_t lane = 0;
     const AtomicMutation lane_mutation = [&](std::span<std::byte> bytes) { mutation(lane, bytes); };
     for (lane = next_lane; lane < addresses.size(); ++lane) {
-      if (!(lane_mask & (1ULL << lane)))
+      if (!(lane_mask & (1ULL << lane))) {
         continue;
+      }
       if (!mutation) {
         next_lane = lane;
         return VmAccessOutcome::Malformed;
@@ -699,6 +718,9 @@ struct VmMtypeSnapshot {
   // proof before copying; it never grants access or retains backing storage.
   bool may_batch_private_uc = false;
   bool may_batch_private_ram = false;
+  // A nonzero generation records complete read coverage of the policy span.
+  // The translator must revalidate it independently of the MTYPE epoch.
+  uint32_t read_mapping_generation = 0;
   uint64_t begin = 0;
   uint64_t size = 0;
   util::IntrusiveSharedPtr<const VmMutationEpoch> mutation_epoch{};
@@ -738,7 +760,7 @@ public:
 
 private:
   friend class GpuVmAccess;
-  static constexpr std::size_t kSnapshotCount = 256;
+  static constexpr std::size_t kSnapshotCount = 512;
   using Snapshots = std::array<VmMtypeSnapshot, kSnapshotCount>;
   // Interleaved lanes revisit short page runs in widely separated rows.
   // Offset each 128-page block by eight slots to separate those runs without
@@ -809,6 +831,10 @@ private:
 /// never the retryable Unavailable outcome.
 class GpuVmAccess {
 public:
+  /// @brief Share this exact VM state through a separate reference count.
+  /// Copies retained by one worker then avoid contending with other workers.
+  [[nodiscard]] GpuVmAccess share_for_worker() const;
+
   /// @brief Whether this snapshot's access state is still valid.
   /// @details Replacement, invalidation, and unregistration retire ordinary snapshots.
   /// Pinned snapshots remain valid across replacement until invalidation or unregistration.
@@ -821,7 +847,10 @@ public:
   /// @brief Process-unique identity of this immutable backing generation.
   /// @details Ordinary snapshots of one live generation share the identity;
   /// replacement, invalidation, or VMID reuse receives a different one.
-  [[nodiscard]] uint64_t cache_identity() const;
+  [[nodiscard]] uint64_t cache_identity() const {
+    // A moved-from snapshot no longer owns the state or its grant counters.
+    return access_state_ ? cache_identity_ : 0;
+  }
   /// @brief Whether this binding's execute policy permits resident I$ hits
   /// without consulting live frontend grants.
   [[nodiscard]] bool execute_admission_is_fixed() const;
@@ -833,8 +862,9 @@ public:
   [[nodiscard]] std::optional<uint64_t> local_grant_generation(uint64_t address, size_t size) const;
   [[nodiscard]] std::optional<VmAccessAdmission> local_admission(uint64_t address,
                                                                  size_t size) const {
-    if (const auto generation = local_grant_generation(address, size))
+    if (const auto generation = local_grant_generation(address, size)) {
       return VmAccessAdmission{.generation = *generation};
+    }
     return std::nullopt;
   }
   [[nodiscard]] VmLocalGrantView local_grant_view(uint64_t address, size_t size) const;
@@ -846,6 +876,10 @@ public:
   /// Whether two snapshots descend from one explicit VM root binding.
   /// Invalidation preserves the lineage; root replacement starts a new one.
   [[nodiscard]] bool same_root_lineage(const GpuVmAccess &other) const;
+  /// @brief Whether this binding raises a VM fault event for its failed translations.
+  /// @details Without a reporter, a terminal fault reaches no runtime event, so
+  /// its issuer must notify the queue owner directly.
+  [[nodiscard]] bool reports_faults() const;
   [[nodiscard]] VmCacheNamespace cache_namespace() const {
     return {.address_space = address_space_, .translation_epoch = info_.translation_epoch};
   }
@@ -896,9 +930,17 @@ public:
   [[nodiscard]] std::optional<Mtype> query_mtype(uint64_t address) const;
   /// @brief Reuse a copied policy while its access state and mutation token are valid.
   [[nodiscard]] std::optional<Mtype> query_mtype(uint64_t address, VmMtypeCache &cache) const;
+  /// @brief Look up copied policy without taking a request lease on a miss.
+  [[nodiscard]] std::optional<Mtype> cached_mtype(uint64_t address,
+                                                  const VmMtypeCache &cache) const;
   /// Read a copied optimization hint without refreshing policy or invoking a
   /// translator. Uncertain/stale policy declines; true never grants access.
   [[nodiscard]] bool cached_private_uc_hint(uint64_t address, const VmMtypeCache &cache) const;
+  /// @brief Try to prove a bounded local read probe using copied page policy.
+  /// @details A miss requires the ordinary probe. A hit grants no backing access.
+  [[nodiscard]] bool has_cached_read_coverage(uint64_t address, size_t size,
+                                              const VmMtypeCache &cache,
+                                              const VmLocalGrantView &grant) const;
   /// @brief Query whether a complete virtual range currently permits an access.
   /// @details This side-effect-free query is for provisioning and routing decisions
   /// where an absent mapping is expected and must not be delivered as a GPU fault.
@@ -935,6 +977,11 @@ public:
                                      const VmTransferMaintenance &maintenance,
                                      const VmTransferIngress &ingress = {},
                                      const VmPrivateUcGttCopySource &copy_source = {}) const;
+  /// Request optional cache placement for this CU read. A completed deferred
+  /// step returns its fill alongside the bytes it contributed to this call.
+  [[nodiscard]] VmAccessOutcome read_for_cache(uint64_t address, std::span<std::byte> bytes,
+                                               std::size_t &completed_bytes, VmTransferToken &token,
+                                               std::shared_ptr<const PendingCacheFill> &fill) const;
   [[nodiscard]] VmAccessOutcome write(uint64_t address, std::span<const std::byte> bytes) const;
   /// @brief Resume a translated write at @p completed_bytes.
   [[nodiscard]] VmAccessOutcome write(uint64_t address, std::span<const std::byte> bytes,
@@ -954,9 +1001,25 @@ public:
   /// Optional fault-free read from private UC RAM, with no allocation or callbacks.
   /// Refusal leaves the destination unchanged; issue original accesses afterward.
   [[nodiscard]] bool try_read_uncached_ram(uint64_t address, std::span<std::byte> bytes) const;
+  /// Read a prefix of same-line UC words using ordinary backing transactions.
+  /// count_word observes each attempted dword, including one that faults. The
+  /// observer runs with backing leases held and must only update counters.
+  /// On Complete, retry any unattempted suffix through the ordinary path.
+  [[nodiscard]] VmAccessOutcome
+  try_read_local_uc_words(const VmLocalGrantView &grant, uint64_t address, std::span<uint32_t> dst,
+                          Mtype instruction_mtype,
+                          const std::function<void(uint64_t)> &count_word) const;
   /// No-effect refusal; sources must not overlap the admitted guest destination.
   [[nodiscard]] bool try_write_private_dwords(std::span<const VmRamDwordStore> stores,
                                               Mtype instruction_mtype, Mtype expected_mtype) const;
+  static constexpr size_t kMaxReadRows = 64;
+  static constexpr size_t kMaxContiguousBytes = 256;
+  /// Attempt one bounded run of complete rows from ordinary local memory.
+  /// Returns the number of rows copied in order. The remaining destination
+  /// bytes stay untouched and the caller retains exact element-level fallback.
+  /// The caller supplies simulator-owned storage disjoint from guest memory.
+  [[nodiscard]] size_t try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
+                                     std::span<std::byte> dst) const;
   /// Copied policy only; never refreshes metadata or authorizes a transfer.
   [[nodiscard]] std::optional<Mtype> cached_private_ram_mtype(uint64_t address,
                                                               const VmMtypeCache &cache) const;
@@ -991,9 +1054,10 @@ private:
   friend class GpuVm;
 
   GpuVmAccess(AddressSpaceHandle address_space, AddressSpaceInfo info,
-              std::shared_ptr<GpuVmAccessState> access_state)
-      : address_space_(address_space), info_(info), access_state_(std::move(access_state)) {}
+              std::shared_ptr<GpuVmAccessState> access_state);
+  const VmMtypeSnapshot *cached_snapshot(uint64_t address, const VmMtypeCache &cache) const;
 
+  friend class GpuVmTransferBatch;
   void report_terminal_fault(uint64_t address, VmAccessKind access, VmAccessOutcome outcome) const;
   [[nodiscard]] VmAccessOutcome probe_impl(uint64_t address, std::size_t size, VmAccessKind access,
                                            bool report_fault) const;
@@ -1002,10 +1066,13 @@ private:
   transfer_tokenized(uint64_t address, Span bytes, std::size_t &completed_bytes,
                      VmTransferToken &token, VmAccessKind access, bool allow_deferred,
                      const VmTransferMaintenance &maintenance, const VmTransferIngress &ingress,
-                     const VmPrivateUcGttCopySource &copy_source) const;
+                     const VmPrivateUcGttCopySource &copy_source,
+                     GpuVmTransferBatch *batch = nullptr,
+                     std::shared_ptr<const PendingCacheFill> *fill = nullptr) const;
 
   AddressSpaceHandle address_space_;
   AddressSpaceInfo info_;
+  uint64_t cache_identity_;
   std::shared_ptr<GpuVmAccessState> access_state_;
 };
 

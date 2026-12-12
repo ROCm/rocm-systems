@@ -6,11 +6,13 @@
 use std::sync::atomic::{Ordering, fence};
 
 use crate::ffi::*;
-use crate::runtime::{boundary, initialized_mut, lock};
+use crate::lifecycle::{initialized_mut, lock};
+use crate::signal::valid_consumers;
 use crate::signal::wait::{
     prepare_multi_wait, signal_group_wait_any, signal_wait, signal_wait_all_open,
-    signal_wait_any_open, signal_wait_inputs,
+    signal_wait_inputs,
 };
+use crate::status::boundary;
 
 #[cfg_attr(
     all(hsa_tool_dispatch, not(test)),
@@ -115,36 +117,29 @@ pub unsafe extern "C" fn hsa_signal_group_create(
         if signal_count == 0
             || signals.is_null()
             || group.is_null()
-            || (consumer_count != 0 && consumers.is_null())
+            || consumer_count == 0
+            // SAFETY: A non-null list provides consumer_count readable handles.
+            || !unsafe { valid_consumers(consumer_count, consumers) }
         {
             return INVALID_ARGUMENT;
         }
         // SAFETY: The caller supplies signal_count readable handles.
         let signals = unsafe { std::slice::from_raw_parts(signals, signal_count as usize) };
-        if signals
+        // SAFETY: valid_consumers checked this nonempty list.
+        let consumers = unsafe { std::slice::from_raw_parts(consumers, consumer_count as usize) };
+        if consumers
             .iter()
-            .any(|signal| !runtime.signal_state.owns_signal(*signal))
+            .any(|agent| !runtime.agents.is_agent(*agent))
         {
-            return INVALID_SIGNAL;
-        }
-        if consumer_count != 0 {
-            // SAFETY: The caller supplies consumer_count readable handles.
-            let consumers =
-                unsafe { std::slice::from_raw_parts(consumers, consumer_count as usize) };
-            if consumers.iter().any(|agent| !runtime.is_agent(*agent)) {
-                return INVALID_AGENT;
-            }
+            return INVALID_AGENT;
         }
         let handle = match runtime.allocate_handle() {
             Ok(handle) => handle,
             Err(status) => return status,
         };
-        let mut stored = Vec::new();
-        if stored.try_reserve_exact(signals.len()).is_err() {
-            return OUT_OF_RESOURCES;
+        if let Err(status) = runtime.signal_state.insert_group(handle, signals) {
+            return status;
         }
-        stored.extend_from_slice(signals);
-        runtime.signal_state.insert_group(handle, stored);
         // SAFETY: The caller supplied writable output storage.
         unsafe { group.write(HsaSignalGroup { handle }) };
         SUCCESS
@@ -252,7 +247,7 @@ pub unsafe extern "C" fn hsa_amd_signal_wait_any(
     wait_state_hint: u32,
     satisfying_value: *mut SignalValue,
 ) -> u32 {
-    let Some(_call) = crate::runtime::enter_public_raw_handle() else {
+    let Some(_call) = crate::admission::enter_public_raw_handle() else {
         return u32::MAX;
     };
     let mut guard = match lock() {
@@ -267,25 +262,19 @@ pub unsafe extern "C" fn hsa_amd_signal_wait_any(
     else {
         return u32::MAX;
     };
-    // SAFETY: The registry lock protects validation and retention; the returned
-    // registration stays alive until this wait returns.
-    let registration = match unsafe { prepare_multi_wait(runtime, &inputs.signals) } {
-        Some(registration) => registration,
-        None => return u32::MAX,
+    // SAFETY: The registry lock covers validation and signal retention.
+    let Some(prepared) = (unsafe { inputs.prepare(runtime) }) else {
+        return u32::MAX;
     };
     drop(guard);
-    // SAFETY: The caller supplied optional writable output storage.
-    unsafe {
-        signal_wait_any_open(
-            &registration.entries,
-            &inputs.conditions,
-            &inputs.values,
-            timeout_hint,
-            wait_state_hint,
-            satisfying_value,
-            &registration.stop,
-        )
+    let Some(satisfied) = prepared.wait_any(timeout_hint, wait_state_hint) else {
+        return u32::MAX;
+    };
+    if !satisfying_value.is_null() {
+        // SAFETY: The caller supplies optional writable output storage.
+        unsafe { satisfying_value.write(satisfied.value) };
     }
+    satisfied.index
 }
 
 #[cfg_attr(
@@ -303,7 +292,7 @@ pub unsafe extern "C" fn hsa_amd_signal_wait_all(
     wait_state_hint: u32,
     satisfying_values: *mut SignalValue,
 ) -> u32 {
-    let Some(_call) = crate::runtime::enter_public_raw_handle() else {
+    let Some(_call) = crate::admission::enter_public_raw_handle() else {
         return u32::MAX;
     };
     let mut guard = match lock() {

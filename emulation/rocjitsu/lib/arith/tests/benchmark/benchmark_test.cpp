@@ -8,6 +8,7 @@
 #include "benchmark/sampling.h"
 #include "benchmark/workloads.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -250,29 +251,36 @@ TEST(BenchmarkSampling, CalibratesOnlyOnce) {
 TEST(BenchmarkCsv, SemanticsCpuRowsAndBaselines) {
   using namespace rocjitsu::arith::test;
   std::vector<Benchmark> registered;
-  uint64_t observed_flags = ~0ULL;
-  add(registered, "fp", "v_fma_f16_w32_gfx12", [&](Operands &r, uint64_t flags) {
+  // Exercise both sampling wrappers. A captureless lambda needs static storage
+  // to report which flags the timed call actually received.
+  static uint64_t observed_flags;
+  auto call = [](Operands &r, uint64_t flags) {
     observed_flags = flags;
     return rj_arith_v_fma_f16_w32_gfx12(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
+  };
+  add(registered, "fp", "v_fma_f16_w32_gfx12", call);
   ASSERT_EQ(registered.size(), 6 * cpu_levels().size());
+  add(registered, "fp", "v_fma_f16_w32_gfx12",
+      [call](Operands &r, uint64_t flags) { return call(r, flags); });
+  ASSERT_EQ(registered.size(), 12 * cpu_levels().size());
   for (const auto &row : registered) {
     ASSERT_TRUE(bool(row.sample)) << row.cpu << '/' << row.semantics;
+    observed_flags = ~0ULL;
     ASSERT_TRUE(row.sample(0).succeeded());
-    EXPECT_EQ(row.cpu, rj_arith_cpu_name(observed_flags & RJ_ARITH_CPU_MASK));
+    EXPECT_EQ(row.cpu, rj_cpu_name(observed_flags & RJ_CPU_LEVEL_MASK));
     const auto semantics = observed_flags & RJ_ARITH_SEMANTICS_MASK;
     if (row.semantics == "loose") {
       EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_LOOSE);
-    } else if (row.semantics == "bit_exact_empirical") {
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+    } else if (row.semantics == "bit_exact_strict_with_fp_status") {
+      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
     } else {
-      ASSERT_EQ(row.semantics, "bit_exact_empirical_no_fp_status");
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+      ASSERT_EQ(row.semantics, "bit_exact_strict");
+      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
     }
   }
   std::vector<Benchmark> rows;
   int baseline = 100;
-  for (const char *semantics : {"loose", "bit_exact_empirical"}) {
+  for (const char *semantics : {"loose", "bit_exact_strict_with_fp_status"}) {
     for (const char *non_finite : {"", "one NaN lane"}) {
       for (const char *variant : {"", "OMOD x2"}) {
         Benchmark row;
@@ -318,9 +326,9 @@ TEST(BenchmarkOperands, DivisionScalingSetsCondition) {
                OperandLayout::DivisionScaling);
     const auto call =
         wide ? rj_arith_v_div_scale_f64_w32_gfx12 : rj_arith_v_div_scale_f32_w32_gfx12;
-    ASSERT_EQ(
-        call(RJ_ARITH_SEMANTICS_COMPATIBILITY, UINT32_MAX, 0, r.d, &r.condition32, r.a, r.a, r.c),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, r.d, &r.condition32,
+                   r.a, r.a, r.c),
+              RJ_ARITH_SUCCESS);
     EXPECT_EQ(r.condition32, UINT32_MAX);
     EXPECT_NE(r.d[wide ? 1 : 0][0], r.a[wide ? 1 : 0][0]);
   }

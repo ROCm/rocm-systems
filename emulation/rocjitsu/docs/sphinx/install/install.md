@@ -1,22 +1,28 @@
 ---
 myst:
     html_meta:
-        "description": "Install and build rocJITsu, the AMD ROCm Just-in-Time Suite for GPU emulation, binary translation, and instrumentation."
-        "keywords": "rocJITsu, ROCm, install, build, CMake, GPU emulation, binary translation"
+        "description": "Install and build rocjitsu, the AMD ROCm Just-in-Time Suite for GPU emulation, binary translation, and instrumentation."
+        "keywords": "rocjitsu, ROCm, install, build, CMake, GPU emulation, binary translation"
 ---
-# Install and build rocJITsu
+# Install and build rocjitsu
 
 ## Prerequisites
 
-rocJITsu requires:
+rocjitsu requires:
 
 -   **CMake** 3.22 or later (3.28 or later when
     `ROCJITSU_ENABLE_VFIO=ON`)
 -   **C++20 compiler**: GCC 13 or later, or Clang 16 or later
 -   **pthreads** (found automatically by CMake `find_package(Threads)`)
+-   **zlib development package** (for example, `zlib1g-dev` on Debian or
+    Ubuntu)
 
 Optional prerequisites:
 
+-   **zstd development package** (for example, `libzstd-dev` on Debian or
+    Ubuntu). If CMake cannot find the package, it downloads Zstandard 1.5.7
+    and links it statically. For an offline build, set
+    `-DFETCHCONTENT_SOURCE_DIR_RJ_ZSTD=/path/to/zstd-1.5.7`.
 -   **Python 3.10 or later** --- required for ISA code generation with the
     `amdisa` pipeline, the VFIO guest launcher, and the Python execution API. See
     [Regenerate ISA and DBT source files](../how-to/regenerate-isa-codegen.md)
@@ -33,8 +39,8 @@ download is needed.
 
 ### Source download
 
-rocJITsu lives in the `rocm-systems` super-repository. Use a sparse
-checkout to download only the rocJITsu project:
+rocjitsu lives in the `rocm-systems` super-repository. Use a sparse
+checkout to download only the rocjitsu project:
 
 ``` shell
 git clone --filter=blob:none --sparse \
@@ -74,7 +80,7 @@ error. An explicitly empty CMake value (`-DROCM_PATH=`) disables the
 environment and `/opt/rocm` fallbacks. Some test tools and libraries can
 still be found through normal system search paths.
 
-`ROCM_PATH` does not select the compiler used to build rocJITsu. Use
+`ROCM_PATH` does not select the compiler used to build rocjitsu. Use
 `CMAKE_C_COMPILER` and `CMAKE_CXX_COMPILER`, or the `CC` and `CXX`
 environment variables, to select those compilers.
 
@@ -95,9 +101,9 @@ cmake --install build
 This installs:
 
 -   Public headers to `<prefix>/include/rocjitsu/`
--   Shared libraries (`librocjitsu.so`, `librocjitsu_hooks.so`,
+-   Shared libraries (`librocjitsu.so`, `librocjitsu_waitcheck.so`, `librocjitsu_hooks.so`,
     `librocjitsu_kmd.so` on Linux) to `<prefix>/lib/`
--   The `rocjitsu` CLI binary to `<prefix>/bin/` (Linux only)
+-   The `rocjitsu` and `rj_waitcheck` CLI binaries to `<prefix>/bin/` (Linux only)
 -   GPU topology JSON configuration files to
     `<prefix>/share/rocjitsu/configs/`
 -   FlatBuffers schema files to `<prefix>/share/rocjitsu/schemas/`
@@ -121,26 +127,26 @@ from ordinary native installs and does not build or publish a wheel itself.
 
 #### Third-party dependencies
 
-Google Test and FlatBuffers are fetched into a `third_party/` directory
-inside the source tree by default. To relocate the download directory
-(useful in container builds or CI), pass
-`-DFETCHCONTENT_BASE_DIR=/path/to/deps`.
+Google Test and FlatBuffers use the `_deps/` directory in each CMake build
+tree by default. To relocate their sources and build files, pass
+`-DFETCHCONTENT_BASE_DIR=/path/to/deps`. Use a separate path for each
+build tree. To reset a previously cached path, reconfigure with
+`-UFETCHCONTENT_BASE_DIR`.
 
 ### CMake options
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `RJ_SANITIZER` | *(empty)* | Enable a sanitizer build. Accepted values: `asan`, `ubsan`, `tsan`, `msan`. |
-| `RJ_CLANG_TIDY` | `OFF` | Enable clang-tidy static analysis during the build. |
-| `RJ_RUNTIME_API_HEADERS_SOURCE_DIR` | `../../runtimes/api-headers` | Source directory of the shared runtime API headers. For detached rocJITsu checkouts, use a matching revision. |
+| `RJ_RUNTIME_API_HEADERS_SOURCE_DIR` | `../../runtimes/api-headers` | Source directory of the shared runtime API headers. For detached rocjitsu checkouts, use a matching revision. |
 | `LTO` | `OFF` | Enable link-time optimization (IPO) for `Release` and `RelWithDebInfo` configurations. Incompatible with `RJ_SANITIZER`; setting both causes a fatal error. |
-| `ROCJITSU_ENABLE_VFIO` | `OFF` | Build Linux VFIO-user support. Requires CMake 3.28 or later and Linux 6.1 or later UAPI headers. |
-| `RJ_ENABLE_EXPENSIVE_CHECKS` | `OFF` | Enable expensive exhaustive test suites such as MFMA and WMMA SIMD bit-exactness checks. |
+| `ROCJITSU_ENABLE_VFIO` | `OFF` | Build Linux VFIO-user support. Requires an x86-64 host, CMake 3.28 or later and Linux 6.1 or later UAPI headers. |
+| `RJ_ENABLE_EXPENSIVE_CHECKS` | `OFF` | Enable expensive tests of overlapping MFMA register tuples. |
 | `BUILD_TESTING` | `ON` | Standard CMake option. Set to `OFF` to skip building the test suite. |
 
 ### Sanitizer builds
 
-rocJITsu supports four sanitizer modes. Each is activated by passing the
+rocjitsu supports four sanitizer modes. Each is activated by passing the
 corresponding value to `RJ_SANITIZER`. Sanitizer builds are incompatible
 with `LTO`.
 
@@ -174,20 +180,15 @@ cmake --build build
 
 ### Clang-tidy setup
 
-Enable clang-tidy static analysis by setting `RJ_CLANG_TIDY=ON`. The
-build system locates `clang-tidy` on `PATH` and, if found, sets
-`CMAKE_CXX_CLANG_TIDY` so that every C++ compile invocation runs the
-checker. If `clang-tidy` is not found, the option is silently ignored
-with a warning.
+Configure a Clang build and generate the schema headers. From the rocjitsu
+source directory, point `run-clang-tidy` at the directory containing
+`compile_commands.json` and select the source paths to check. This example checks the simulator and its project headers.
 
-``` shell
-cmake -B build -G Ninja -DRJ_CLANG_TIDY=ON
-cmake --build build
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
+cmake --build build --target flatbuffers_schemas
+run-clang-tidy -p build -config-file .clang-tidy '/lib/rocjitsu/src/rocjitsu/vm/.*\.cpp$'
 ```
-
-The build also exports `compile_commands.json`
-(`CMAKE_EXPORT_COMPILE_COMMANDS` is always `ON`), which `clang-tidy` and
-other tooling can consume for standalone analysis.
 
 ### Pre-commit formatting hooks
 
@@ -204,7 +205,7 @@ pre-commit run --all-files
 
 ## Container setup for PyTorch workloads
 
-To run PyTorch workloads under rocJITsu, use a container with AMD ROCm
+To run PyTorch workloads under rocjitsu, use a container with AMD ROCm
 and PyTorch pre-installed:
 
 ``` shell
@@ -213,7 +214,7 @@ docker run -it --name rocjitsu-dev \
   rocm/pytorch:latest bash
 ```
 
-Inside the container, build rocJITsu and launch a workload in daemon
+Inside the container, build rocjitsu and launch a workload in daemon
 mode:
 
 ``` shell

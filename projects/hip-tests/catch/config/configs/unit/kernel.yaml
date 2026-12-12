@@ -34,10 +34,10 @@ kernel:
     <<: *level_default
     tags: [launch, P1]
   Unit_kernel_chkConstantViaKernel:
-    <<: *level_default
+    level: [*level_0, *level_default]
     tags: [memory, P0]
   Unit_kernel_chkGlobalArrAndGlobalVaribleViaKernelFn:
-    <<: *level_default
+    level: [*level_0, *level_default]
     tags: [memory, P0]
   Unit_kernel_MemoryOperationsViaKernels:
     <<: *level_default
@@ -50,6 +50,12 @@ kernel:
     tags: [language, P0]
   Unit_hipLaunchKernelExC_NegetiveTsts:
     <<: *level_default
+    tags: [launch]
+  Unit_hipLaunchKernelExC_Negative_ClusterSize:
+    <<: *level_default
+    unsupported:
+      targets: [nvidia]
+      reason: "AIRUNTIME-2744 - AMD cluster size limits; the test is compiled only for AMD."
     tags: [launch]
   Unit_hipLaunchKernelEx_NegetiveTsts:
     <<: *level_default
@@ -102,6 +108,12 @@ kernel:
   Unit_hipExtDynDataPrefetch_TemporalHints:
     <<: *level_default
     tags: [launch, P1]
+  Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor:
+    <<: *level_default
+    tags: [launch, graph, P1]
   Unit_KernelStackSize:
     <<: *level_default
     unsupported:
@@ -123,5 +135,5 @@ kernel:
     <<: *level_default
     tags: [launch]
   Unit_kernel_BlockDim3D_Validation_Functional:
-    <<: *level_default
+    level: [*level_0, *level_default]
     tags: [launch]

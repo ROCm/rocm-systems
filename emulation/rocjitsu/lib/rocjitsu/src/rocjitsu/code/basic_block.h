@@ -11,10 +11,12 @@
 #include "rocjitsu/code/instruction_list.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/decode_result.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "util/intrusive_list.h"
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -92,6 +94,21 @@ public:
     /// @details FullSection additionally preserves its historical implicit first external entry.
     /// Unlike these options, the legacy build() wrapper defaults to InferPredecessorless.
     ExternalEntryPolicy entry_policy = ExternalEntryPolicy::ExplicitOnly;
+
+    /// Width for wave-size-dependent destinations. Zero preserves the decoder's width.
+    uint8_t wave_size = 0;
+
+    /// In a candidate closed CFG, preserve a known-zero VGPR bank state through calls.
+    /// The caller must prove the image preserves zero and discard a CFG with unknown exits.
+    bool verify_closed_zero_bank_calls = false;
+
+    /// Keep trap-2 fallthrough when no terminating handler contract is known.
+    /// Existing callers retain the ROCr-oriented CFG behavior by default.
+    bool trap_two_may_resume = false;
+
+    /// Minimum ordinary register counts across descriptors sharing these entries.
+    /// Omit for structural CFG recovery without a dispatch allocation contract.
+    std::optional<IndirectRegisterBounds> register_bounds = std::nullopt;
   };
 
   /// @brief First missing successor, or control flow requiring indirect analysis.
@@ -239,7 +256,7 @@ public:
   /// @param[in] emit_error Destination for validation and offset-bearing decode diagnostics.
   /// @returns Ordered blocks, or failure on invalid inputs or exhausted discovery budgets.
   static FailureOr<std::vector<std::unique_ptr<BasicBlock>>>
-  build_cfg(const CodeObject &co, Decoder &decoder, rj_code_arch_t arch,
+  build_cfg(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamily arch,
             const BuildOptions &options, DecodeErrorEmitter emit_error = {});
 
   /// @brief Build basic blocks from a code object's .text sections.
@@ -267,7 +284,7 @@ public:
   /// target.
   /// @returns Ordered basic blocks with their decoded instructions, or failure.
   static FailureOr<std::vector<std::unique_ptr<BasicBlock>>>
-  build(const CodeObject &co, Decoder &decoder, rj_code_arch_t arch,
+  build(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamily arch,
         DecodeErrorEmitter emit_error = {}, std::span<const uint64_t> extra_leaders = {},
         ExternalEntryPolicy entry_policy = ExternalEntryPolicy::InferPredecessorless,
         std::span<const uint64_t> extra_split_points = {},
@@ -303,7 +320,7 @@ public:
   /// target.
   /// @returns Blocks ordered by text offset, or failure with a diagnostic.
   static FailureOr<std::vector<std::unique_ptr<BasicBlock>>>
-  build_reachable(const CodeObject &co, Decoder &decoder, rj_code_arch_t arch,
+  build_reachable(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamily arch,
                   std::span<const uint64_t> entry_offsets, DecodeErrorEmitter emit_error = {},
                   std::span<const CodeRange> permitted_ranges = {},
                   std::span<const uint64_t> decode_seeds = {},
@@ -315,18 +332,20 @@ private:
   /// Consume prepared instructions and discovery facts while retaining permitted_ranges
   /// for padding and missing-edge decisions.
   static FailureOr<std::vector<std::unique_ptr<BasicBlock>>>
-  build_impl(const CodeObject &co, Decoder &decoder, rj_code_arch_t arch,
+  build_impl(const CodeObject &co, Decoder &decoder, rocjitsu::IsaFamily arch,
              DecodeErrorEmitter emit_error, std::span<const uint64_t> extra_leaders,
              ExternalEntryPolicy entry_policy, std::span<const uint64_t> extra_split_points,
              DecodedSection *prepared, std::span<const CodeRange> permitted_ranges,
-             rj_code_target_id_t target);
+             rj_code_target_id_t target, uint8_t wave_size, bool trap_two_may_resume,
+             std::optional<IndirectRegisterBounds> register_bounds);
 
   void note_successor_issue(SuccessorIssue issue) {
-    if (successor_issue_ == SuccessorIssue::None)
+    if (successor_issue_ == SuccessorIssue::None) {
       successor_issue_ = issue;
+    }
   }
 
-  void add_instruction(std::unique_ptr<Instruction> inst);
+  void add_instruction(std::unique_ptr<Instruction> inst, bool terminates);
   void add_successor(BasicBlock &successor);
   /// Remove one proven-dead edge while preserving the inverse predecessor list.
   [[nodiscard]] bool remove_successor(BasicBlock &successor);

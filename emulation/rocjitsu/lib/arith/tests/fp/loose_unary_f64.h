@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Shared FP64 loose-only unary checks and unsupported-semantics expectations.
+// Shared FP64 unary checks and unsupported-semantics expectations.
 
 #pragma once
 
@@ -20,22 +20,27 @@
 
 namespace rocjitsu::arith::test {
 
-// Exercise the common loose-only FP64 unary contract, including rejected exact
-// modes, modifiers, EXEC, aliasing, and untouched FP status. The caller supplies
+// Exercise the common FP64 unary contract, including exact modes rejected on RDNA3,
+// modifiers, EXEC, aliasing, and untouched FP status. The caller supplies
 // the entry point and an independent scalar reference expression.
+// RDNA OMOD checks for models whose scaling stages are tested separately.
 template <int Lanes, typename Call, typename Reference>
-void check_loose_unary_f64(Call call, Reference reference, bool gfx12) {
+void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool check_omod = true,
+                           bool accepts_exact = true, bool reports_integral = false,
+                           bool frexp = false, bool reports_fract = false) {
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
   Registers input = make_fp_inputs<64, Lanes>();
   Registers witness;
   write_fp(witness.v, 0, 64, 0x3ff8000000000000ULL); // A positive, nonintegral finite input.
-  check_fp64_omod<Lanes>(
-      [&](uint64_t flags, uint64_t modifier, uint32_t *const *d) {
-        return call(flags, Mask(1), modifier, d, witness.v, nullptr);
-      },
-      reference(1.5), gfx12);
+  if (check_omod) {
+    check_fp64_omod<Lanes>(
+        [&](uint64_t flags, uint64_t modifier, uint32_t *const *d) {
+          return call(flags, Mask(1), modifier, d, witness.v, nullptr);
+        },
+        reference(1.5), gfx12);
+  }
 
   auto invalid_request = [&](uint64_t flags, uint64_t mode) {
     Registers r = input;
@@ -51,8 +56,8 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12) {
   };
   expect_invalid_fp_requests(invalid_request);
 
-  // This entry point is loose-only. Its reference is computed independently;
-  // strict numeric semantics and required reporting are checked as error contracts.
+  // Both architectures accept strict numeric semantics; only FP status is unsupported. The
+  // reference is computed independently; unsupported modes are checked as error contracts.
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -68,23 +73,35 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12) {
             uint32_t fp_status = 0x80000000U;
 
             int result = call(flags, exec_mask, mode, r.v + aliasing_offset, r.v, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (!reports_integral && !frexp && !reports_fract &&
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+            if (!accepts_exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(fp_status, 0x80000000U);
+            uint32_t expected_status = 0x80000000U;
             for (int lane = 0; lane < Lanes; ++lane) {
               if (!((exec_mask >> lane) & 1)) {
                 continue;
+              }
+              if ((reports_integral || frexp) && gfx12 && !(mode & RJ_ARITH_ALU_CLAMP) &&
+                  semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+                const uint64_t mag = read_fp(input.v, lane, 64) & 0x7fffffffffffffffULL;
+                if ((frexp && mag == 0x7ff0000000000000ULL) ||
+                    (mag > 0x7ff0000000000000ULL && !(mag & (1ULL << 51)))) {
+                  expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+                }
+                if (mag && mag < (1ULL << 52)) {
+                  expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                }
               }
               double x = modified_fp(fp_value(read_fp(input.v, lane, 64), 64), mode, 0);
               double value = reference(x);
@@ -94,6 +111,11 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12) {
               write_fp(expected_registers.v + aliasing_offset, lane, 64, fp_bits(value, 64));
             }
 
+            if (reports_fract && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              EXPECT_EQ(fp_status & ~0x7fU, 0x80000000U);
+            } else {
+              EXPECT_EQ(fp_status, expected_status);
+            }
             expect_fp_result<64>(input, r, expected_registers, exec_mask, aliasing_offset, mode,
                                  RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-14, /*rtol=*/1e-14);
           }

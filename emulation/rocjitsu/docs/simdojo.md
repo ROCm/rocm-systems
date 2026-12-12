@@ -13,8 +13,11 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `sim_types.h` | Tick, ComponentID, LinkID, PortID, PartitionID, ExitReason, ExitStatus |
 | `event_queue.h` | Event, EventQueueEntry, EventQueue, CrossPartitionQueue |
 | `message.h` | MessageHeader, Message (with uintptr_t payload), MessageQueue |
-| `component.h` | Node, Component, CompositeComponent, Link, Port, QueuedLink |
-| `component.cpp` | Implementation for Component, CompositeComponent, Link |
+| `node.h` | Node identity, parent and hierarchical path |
+| `component.h` | Component and CompositeComponent own ports and child components |
+| `port.h` | Port direction, built-in protocols, typed ports and protocol compatibility |
+| `link.h` | Link and QueuedLink carry messages between ports |
+| `component.cpp` | Component ownership, port construction and link delivery |
 | `clock_domain.h` | ClockDomain (frequency, period, phase offset) |
 | `clocked.h` | `Clocked<Base>` Curiously Recurring Template Pattern (CRTP) mixin for clock-driven components |
 | `topology.h` | Topology, Partition, AdjacencyGraph, Partitioner |
@@ -27,8 +30,9 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `components/memory_interface.h` | MemoryInterface - abstract byte-addressed memory controller |
 | `components/cache.h` | `Cache<NumSets, Assoc, LineSizeBits>` - set-associative cache template |
 | `components/sparse_memory.h` | SparseMemory - page-allocated flat address space |
+| `components/retained_memory_range.h` | RetainedMemoryRange - a bounded view that keeps existing storage alive |
 | `components/register_file.h` | RegisterFile - typed register storage with read/write interface |
-| `components/vector_reg.h` | `VectorReg<N, T>` - SIMD-width vector register type |
+| `components/vector_reg.h` | `VectorReg<N, T>` - Simulated vector register with one element per guest lane |
 | *(uses `util/debug_print.h`)* | Conditional debug output (`util::debug` namespace) |
 
 ---
@@ -95,6 +99,13 @@ callback that the engine invokes when a message arrives. Each port has a
 direction (`PortDirection::IN` or `PortDirection::OUT`) and an optional
 protocol tag (`PortProtocol`). `send()` is only valid on `OUT` ports.
 
+Include `simdojo/sim/port.h` to define a model endpoint. For a specialized
+protocol, derive a packet from `Message`, give it a static `protocol_name`,
+and use `TypedPort<Packet, PortDirection::OUT>` and
+`TypedPort<Packet, PortDirection::IN>` at the two ends. A specialized
+output feeds an input with the same protocol name and C++ packet type.
+An `UNTYPED` port can connect to the built-in protocol families.
+
 **Links** are **unidirectional** connections between two ports with a
 propagation latency. Links have an execution mode: `CLOCKED` (default)
 routes messages through the engine event queue with latency; `FUNCTIONAL`
@@ -128,10 +139,24 @@ phase offset. Derived domains can be created with a frequency divider,
 modeling clock hierarchies (e.g., a 1 GHz core clock deriving a 500 MHz
 memory clock).
 
+A frequency that does not divide `TICKS_PER_SECOND` has no whole-tick
+period: `period()` rounds it down (3 GHz gives 333 ticks for 333.33).
+Clock edges do not accumulate that rounding. Edge `n` is at
+`phase_offset + floor(n * TICKS_PER_SECOND / frequency)`
+(`ClockDomain::edge()`), so a 3 GHz clock's edges are 333 or 334 ticks
+apart and edge 3e9 is at exactly one second. `next_edge()` maps a tick
+to the first edge at or after it.
+
 The `Clocked<Base>` CRTP mixin adds clock-driven behavior to any component
 type. Subclasses override `advance(Tick now)`, which is called on each
 rising edge. Return true to continue clocking, false to halt. The mixin
-handles self-scheduling automatically.
+handles self-scheduling automatically, on the domain's edges.
+`clock_cycle()` is the index of the edge being processed, counted from the
+domain's phase offset, so it stays absolute across a halted clock that
+`resume_clock()` restarts. Outside `advance()` it can name an edge that was
+never processed: a shutdown discards the pending edge but `clock_cycle()`
+keeps its index, so a model that reports its last processed cycle records
+it in `advance()`.
 
 ```cpp
 class Pipeline : public Clocked<Component> {
@@ -201,13 +226,28 @@ controllers, scratchpad memories) implement this interface. Backing stores
 number of sets, associativity, and line size. Provides `lookup()`, `fill()`,
 and `flush()`. Used as a backing store inside cache controllers.
 
-**SparseMemory** (`sparse_memory.h`) is a page-allocated flat address space
-that allocates pages on first access. Used as backing storage for memory
-controllers.
+**SparseMemory** (`sparse_memory.h`) owns the pages of a simulated address
+space. An unwritten address reads as zero. Writes and explicit reservations
+allocate 4 KiB pages. AMDGPU `GpuMemory` and RISC-V `Memory` use it for their
+modeled physical memory.
+
+**RetainedMemoryRange** (`retained_memory_range.h`) keeps a bounded range of
+existing memory alive after address translation. KFD uses `from_mapping()`
+to retain bytes in a buffer object's file mapping. VFIO uses it to retain
+bytes in a peer GPU's VRAM mapping. Copies and subviews share ownership and
+access the original bytes. `backing_offset()` measures from the start of the
+underlying storage. `subview()` takes an offset from that same origin and
+requires the child to fit inside its parent. An owner can also supply byte
+operations through `BackingRangeAccess`, as the peer-fabric coherence tests
+do for an existing `GpuMemory`.
+
+Each KFD buffer backing and PCI VRAM store owns a `BackingStoreIdentity`.
+Construction assigns it a nonzero ID. A mapping or subview copies that
+number and its backing offset so cache maintenance can recognize aliases.
 
 **RegisterFile** (`register_file.h`) provides typed register storage with
 indexed read/write access. **VectorReg** (`vector_reg.h`) models a
-SIMD-width vector register with per-element access.
+guest vector register with one element per lane.
 
 ### Register-file storage
 
@@ -227,11 +267,12 @@ following dimensions:
 | Complete vector backing   | 1,280 MiB                                  |
 
 `RegisterFile` divides the physical VGPR index space into fixed 4 KiB chunks.
-An untouched chunk is represented by a null entry and reads as zero; its
-storage is allocated and zero-initialized on the first mutable access. Retiring
-a wave makes wholly covered chunks logically absent and clears any shared
-boundary chunk. Each lazy register file retains up to 64 KiB of retired chunks,
-which are zeroed when reused; excess chunks release their allocations.
+An untouched chunk is represented by a null entry and reads as zero. Its
+first mutable access takes a cleared spare or allocates a new, zeroed chunk.
+Retiring a wave makes wholly covered chunks logically absent and clears any
+shared boundary chunk. Each lazy register file clears and retains up to
+128 KiB of retired chunks, enough to initialize work-item IDs for 32 waves
+without allocating new storage. Excess chunks release their allocations.
 `materialized_chunk_count()` excludes these retained spares.
 The implementation uses only portable C++ allocation and does not require
 virtual-memory APIs. Mutable handles and handles into materialized registers
@@ -683,3 +724,28 @@ destructor if the engine is still built.
 [7] G. Karypis and V. Kumar, "A Fast and High Quality Multilevel Scheme for
     Partitioning Irregular Graphs," *SIAM Journal on Scientific Computing*,
     vol. 20, no. 1, pp. 359-392, 1998.
+
+## Peer memory transfers
+
+The rocjitsu `PeerMemoryFabric` component models a routed request and reply.
+Each router uses Simdojo's typed ports for `PeerMemoryMessage`. The fabric
+chooses the route, and each link determines when the message reaches the
+next router.
+
+KFD retains bytes in a buffer object's shared file mapping. VFIO resolves a
+peer BAR grant and retains a mapping of the owning GPU's VRAM file. Both put
+the resulting `RetainedMemoryRange` and the owner GPU ID on the request.
+
+For example, two GPU virtual addresses can map the same four bytes of an
+IPC-exported buffer. Both views carry the same numeric backing ID and file
+offset. When a cacheable KFD read samples those bytes, the requester GPU's
+`DeviceCacheCoherence` registers a `PendingCacheFill` for the reply. A write
+through either alias invalidates pending fills for the same backing line.
+The load still returns its sampled bytes. A write to a different line leaves
+the fill eligible. The CU can install the bytes once, after it revalidates the
+mapping and acquires the requester cache lock. Ordinary DMA and UC VFIO reads
+return their bytes directly.
+
+A queued write also retains its original mapping. If the requester unmaps
+and reuses the address before the target admits the write, the grant and VM
+checks reject the old request.

@@ -4,7 +4,7 @@
 //! HSA signals, IPC signal storage, waits, groups, and asynchronous handlers.
 //!
 //! The first 64 bytes of each native signal follow the public AMD signal layout
-//! used by queues and device-visible storage. HsaState-owned slabs keep ordinary
+//! used by queues and device-visible storage. HsaSession-owned slabs keep ordinary
 //! signal addresses stable, while dedicated rocddi allocations back interrupt
 //! and IPC-capable signals. Atomic operations preserve the ordering requested by
 //! each ABI entry point rather than strengthening all accesses indiscriminately.
@@ -30,16 +30,22 @@ use rocddi::memory::host::HostAllocation;
 #[cfg(test)]
 use rocddi::session::DriverContextLifetime;
 
+use crate::admission::InFlightToken;
 use crate::callback_arg::CallbackArg;
+use crate::events::CallbackScope;
 use crate::ffi::*;
+use crate::lifecycle::lock;
 use crate::memory::SignalBatchPool;
-use crate::runtime::{CallbackScope, HsaState, InFlightToken, lock, map_error};
+use crate::session::HsaSession;
+use crate::status::map_error;
 
 pub(crate) mod asynchronous;
 mod ipc;
 use asynchronous::AsyncDispatcher;
 #[cfg(test)]
 use asynchronous::*;
+mod value;
+pub(crate) use value::store;
 pub(crate) mod wait;
 #[cfg(test)]
 use crate::api::signal::wait::*;
@@ -48,6 +54,20 @@ use crate::api::signal::{atomic::*, core::*};
 use ipc::{ImportedIpcSignal, OwnedIpcSignal};
 #[cfg(test)]
 use wait::*;
+
+/// Destroys an HSA signal through its registry owner in an admitted generation.
+/// Native failures preserve the registered owner for retry.
+pub(crate) fn destroy(signal: HsaSignal) -> Result<(), Status> {
+    let mut guard = lock()?;
+    let runtime = crate::lifecycle::initialized_mut(&mut guard)?;
+    if signal.handle == 0 {
+        return Err(INVALID_ARGUMENT);
+    }
+    match runtime.signal_state.destroy_signal(signal) {
+        SUCCESS => Ok(()),
+        status => Err(status),
+    }
+}
 
 /// Signal size in bytes.
 const SIGNAL_BYTES: usize = 64;
@@ -143,8 +163,8 @@ pub(crate) fn batch_needs_flush(address: usize) -> bool {
 fn flush_device_write(value: &AtomicI64) {
     // KFD's public VRAM mapping can post PCIe writes through HDP. Read back
     // the existing store; repeating it could overwrite an agent's update.
-    fence(Ordering::SeqCst);
-    let _ = value.load(Ordering::Relaxed);
+    rocddi::device::gpu::queue::order_host_readback();
+    let _ = value.load(Ordering::Acquire);
 }
 
 /// Stores a signal value and flushes posted device writes.
@@ -335,7 +355,7 @@ enum SignalBacking {
     Host(HostAllocation),
     #[cfg(test)]
     /// In-memory signal records used to test batch ownership without KFD.
-    Test(Box<[AmdSignal]>),
+    Test(Vec<AmdSignal>),
 }
 
 impl SignalBacking {
@@ -374,10 +394,10 @@ impl Drop for SignalBatchStorage {
 
 impl SignalSlab {
     /// Allocates native backing for a device-visible signal batch.
-    fn create(runtime: &HsaState) -> Result<Self, Status> {
-        let bytes = (SIGNAL_BYTES * SIGNALS_PER_SLAB).max(runtime.host_page_size);
-        let Some((gpu, other_gpus)) = runtime.gpus.split_first() else {
-            let (backing, host) = SignalBacking::host(bytes, runtime.host_page_size)?;
+    fn create(runtime: &HsaSession) -> Result<Self, Status> {
+        let bytes = (SIGNAL_BYTES * SIGNALS_PER_SLAB).max(runtime.agents.host_page_size);
+        let Some((gpu, other_gpus)) = runtime.agents.gpus.split_first() else {
+            let (backing, host) = SignalBacking::host(bytes, runtime.agents.host_page_size)?;
             return Ok(Self {
                 _backing: backing,
                 host,
@@ -394,10 +414,10 @@ impl SignalSlab {
                 &peers,
                 MemoryKind::System,
                 bytes as u64,
-                runtime.host_page_size as u64,
+                runtime.agents.host_page_size as u64,
                 DeviceAccess::READ | DeviceAccess::WRITE,
             )
-            .map_err(crate::runtime::map_error)?;
+            .map_err(crate::status::map_error)?;
         let host = allocation.info().host_address.ok_or(OUT_OF_RESOURCES)?;
         Ok(Self {
             _backing: SignalBacking::Native(allocation),
@@ -476,14 +496,53 @@ impl SignalState {
             .contains_key(&(signal.handle as usize))
     }
 
-    /// Retains the members of a newly allocated public signal group.
-    pub(crate) fn insert_group(&mut self, handle: u64, signals: Vec<HsaSignal>) {
-        self.signal_groups.insert(handle, signals);
+    /// Retains each member's storage so that a recycled signal address can
+    /// never satisfy a wait on a group from the previous slot lifetime.
+    pub(crate) fn insert_group(
+        &mut self,
+        handle: u64,
+        signals: &[HsaSignal],
+    ) -> Result<(), Status> {
+        let mut seen = HashSet::new();
+        seen.try_reserve(signals.len())
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        for &signal in signals {
+            if !self.owns_signal(signal) {
+                return Err(INVALID_SIGNAL);
+            }
+            if !seen.insert(signal.handle) {
+                return Err(INVALID_ARGUMENT);
+            }
+        }
+        let mut members = Vec::new();
+        members
+            .try_reserve_exact(signals.len())
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        self.signal_groups
+            .try_reserve(1)
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        for &signal in signals {
+            if let Err(status) = self.retain_async_signal(signal) {
+                for member in members {
+                    self.release_async_signal(member);
+                }
+                return Err(status);
+            }
+            members.push(signal);
+        }
+        self.signal_groups.insert(handle, members);
+        Ok(())
     }
 
     /// Releases a public signal group by handle.
     pub(crate) fn remove_group(&mut self, handle: u64) -> bool {
-        self.signal_groups.remove(&handle).is_some()
+        let Some(members) = self.signal_groups.remove(&handle) else {
+            return false;
+        };
+        for member in members {
+            self.release_async_signal(member);
+        }
+        true
     }
 
     /// Destroys batch and releases its owned resources.
@@ -542,7 +601,7 @@ impl SignalState {
     }
 }
 
-impl HsaState {
+impl HsaSession {
     /// Ensures signal slab exists before use.
     fn ensure_signal_slab(&mut self) -> Result<(), Status> {
         if self
@@ -560,25 +619,35 @@ impl HsaState {
 
     /// Allocates signal for runtime use.
     fn allocate_signal(&mut self, signal: AmdSignal) -> Result<HsaSignal, Status> {
-        reserve_wait_signal_slots(1)?;
-        if let Some(address) = self.signal_state.recycled_signals.pop() {
+        if self.signal_state.recycled_signals.is_empty() {
+            self.ensure_signal_slab()?;
+        }
+        // Reserve and publish under one lock. Any slow slab allocation is
+        // complete before we exclude concurrent waiters.
+        let mut handles = WAIT_SIGNAL_HANDLES
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        handles.try_reserve(1).map_err(|_| OUT_OF_RESOURCES)?;
+        let handle = if let Some(address) = self.signal_state.recycled_signals.pop() {
             // SAFETY: The slot was invalidated after its final asynchronous
             // registration retired. Its slab remains mapped until shutdown.
             unsafe { (address as *mut AmdSignal).write(signal) };
-            publish_wait_signal(address);
-            return Ok(HsaSignal {
+            HsaSignal {
                 handle: address as u64,
-            });
-        }
-        self.ensure_signal_slab()?;
-        let slab = self
-            .signal_state
-            .signal_slabs
-            .last_mut()
-            .ok_or(OUT_OF_RESOURCES)?;
-        // SAFETY: The selected slab has one unused aligned slot.
-        let handle = unsafe { slab.allocate(signal) };
-        publish_wait_signal(handle.handle as usize);
+            }
+        } else {
+            let slab = self
+                .signal_state
+                .signal_slabs
+                .last_mut()
+                .ok_or(OUT_OF_RESOURCES)?;
+            // SAFETY: The selected slab has one unused aligned slot.
+            unsafe { slab.allocate(signal) }
+        };
+        handles.insert(
+            handle.handle as usize,
+            NEXT_WAIT_SIGNAL_GENERATION.fetch_add(1, Ordering::Relaxed),
+        );
         Ok(handle)
     }
 
@@ -589,82 +658,69 @@ impl HsaState {
         interrupt: bool,
         pool: SignalBatchPool,
         consumers: &[HsaAgent],
+        attributes: u64,
     ) -> Result<(HsaAmdSignalBatch, Vec<HsaSignal>), Status> {
         let bytes = values
             .len()
             .checked_mul(SIGNAL_BYTES)
             .ok_or(OUT_OF_RESOURCES)?;
-        let page = self.host_page_size;
+        let page = self.agents.host_page_size;
         let allocation_bytes = bytes
             .checked_add(page - 1)
             .map(|size| size & !(page - 1))
             .ok_or(OUT_OF_RESOURCES)?;
-        let (owner_index, kind, flush) = match pool {
-            SignalBatchPool::System => (0, MemoryKind::System, false),
-            SignalBatchPool::Device {
-                index,
-                extended,
-                flush,
-            } => (
-                index,
-                MemoryKind::DeviceLocal {
-                    host_visible: true,
-                    coherent: extended,
-                    extended_coherent: extended,
-                    uncached: false,
-                    contiguous: false,
-                },
-                flush,
-            ),
-        };
+        let (owner_index, kind, flush) = pool.allocation(attributes);
         if flush {
             flush_batches()
                 .try_reserve(1)
                 .map_err(|_| OUT_OF_RESOURCES)?;
         }
-        let (backing, host) = if self.gpus.is_empty() && matches!(pool, SignalBatchPool::System) {
-            SignalBacking::host(allocation_bytes, page)?
-        } else {
-            let owner = self
-                .gpus
-                .get(owner_index)
-                .ok_or(OUT_OF_RESOURCES)?
-                .device
-                .clone();
-            let peers = self
-                .gpus
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != owner_index)
-                .filter(|(index, _)| {
-                    matches!(pool, SignalBatchPool::System)
-                        || consumers.is_empty()
-                        || consumers
-                            .iter()
-                            .any(|agent| agent.handle == GPU_AGENT_BASE + *index as u64)
-                })
-                .map(|(_, gpu)| gpu.device.clone())
-                .collect::<Vec<_>>();
-            let peer_refs = peers.iter().collect::<Vec<_>>();
-            let allocation = owner
-                .allocate_with_peers(
-                    &peer_refs,
-                    kind,
-                    allocation_bytes as u64,
-                    page as u64,
-                    DeviceAccess::READ | DeviceAccess::WRITE,
-                )
-                .map_err(map_error)?;
-            let info = allocation.info();
-            let host = info.host_address.ok_or(OUT_OF_RESOURCES)?;
-            if info.device_address != host as u64
-                || info.size < bytes as u64
-                || host % SIGNAL_BYTES != 0
-            {
-                return Err(OUT_OF_RESOURCES);
-            }
-            (SignalBacking::Native(allocation), host)
-        };
+        let (backing, host) =
+            if self.agents.gpus.is_empty() && matches!(pool, SignalBatchPool::System) {
+                SignalBacking::host(allocation_bytes, page)?
+            } else {
+                let owner = self
+                    .agents
+                    .gpus
+                    .get(owner_index)
+                    .ok_or(OUT_OF_RESOURCES)?
+                    .device
+                    .clone();
+                let peers = self
+                    .agents
+                    .gpus
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| *index != owner_index)
+                    .filter(|(index, _)| {
+                        matches!(pool, SignalBatchPool::System)
+                            || consumers.is_empty()
+                            || consumers
+                                .iter()
+                                .any(|agent| agent.handle == GPU_AGENT_BASE + *index as u64)
+                    })
+                    .map(|(_, gpu)| gpu.device.clone())
+                    .collect::<Vec<_>>();
+                let peer_refs = peers.iter().collect::<Vec<_>>();
+                let allocation = owner
+                    .allocate_with_peers(
+                        &peer_refs,
+                        kind,
+                        allocation_bytes as u64,
+                        page as u64,
+                        DeviceAccess::READ | DeviceAccess::WRITE,
+                    )
+                    .map_err(map_error)?;
+                let info = allocation.info();
+                let host = info.host_address.ok_or(OUT_OF_RESOURCES)?;
+                if info.device_address != host as u64
+                    || info.size < bytes as u64
+                    || host % SIGNAL_BYTES != 0
+                {
+                    return Err(OUT_OF_RESOURCES);
+                }
+                (SignalBacking::Native(allocation), host)
+            };
         let end = host.checked_add(bytes).ok_or(OUT_OF_RESOURCES)?;
         self.signal_state
             .batches
@@ -743,7 +799,7 @@ impl HsaState {
     pub(crate) fn create_signal_event(
         &mut self,
     ) -> Option<(rocddi::device::gpu::event::SignalEvent, usize, u32)> {
-        let gpu = self.gpus.first()?;
+        let gpu = self.agents.gpus.first()?;
         let (event, mailbox) = self
             .signal_state
             .event_service
@@ -758,7 +814,7 @@ impl HsaState {
         // Reuse the KFD event after its previous signal has been destroyed.
         // The stable process event page supplies the same mailbox address.
         if let Some(event) = self.signal_state.signal_event_pool.last() {
-            let gpu = self.gpus.first()?;
+            let gpu = self.agents.gpus.first()?;
             let mailbox = self
                 .signal_state
                 .event_service
@@ -921,7 +977,15 @@ impl SignalState {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let status = self.destroy_signal_inner(signal);
-        if status == SUCCESS && !self.owns_signal(signal) {
+        // Only an imported IPC handle can have another public reference
+        // after successful destruction. Deferred storage is already retired
+        // from public use even when an asynchronous operation retains it.
+        if status == SUCCESS
+            && self
+                .imported_ipc_signals
+                .get(&(signal.handle as usize))
+                .is_none_or(|imported| imported.references == 0)
+        {
             wait_handles.remove(&(signal.handle as usize));
         }
         status
@@ -1163,10 +1227,9 @@ pub(crate) unsafe fn with_public_signal<R>(
     signal: HsaSignal,
     operation: impl for<'a> FnOnce(&'a AmdSignal) -> R,
 ) -> Option<R> {
-    let admission = crate::runtime::enter_public_raw_handle()?;
-    let _lease_scope = crate::runtime::ApiLeaseScope::enter(admission);
+    let admission = crate::admission::enter_public_raw_handle()?;
     // SAFETY: The caller supplies the same ownership guarantee as with_signal.
-    unsafe { with_signal(signal, operation) }
+    crate::admission::ApiLeaseScope::run(admission, || unsafe { with_signal(signal, operation) })
 }
 
 /// Evaluates an HSA signal wait condition against the observed value.
