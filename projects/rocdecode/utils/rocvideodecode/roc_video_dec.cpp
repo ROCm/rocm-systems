@@ -699,6 +699,12 @@ int RocVideoDecoder::HandlePictureDecode(RocdecPicParams *pPicParams) {
  * @return int 0:fail 1: success
  */
 int RocVideoDecoder::HandlePictureDisplay(RocdecParserDispInfo *pDispInfo) {
+    // DecodeFrame() passes the caller's packet flags to the parser. When this is the parser's display callback and
+    // those flags include ROCDEC_PKT_NOTIFY_EOS, the parser calls it once more at the end of the stream with a NULL
+    // pDispInfo. There is no picture to output for that call.
+    if (pDispInfo == nullptr) {
+        return 1;
+    }
     RocdecProcParams video_proc_params = {};
     video_proc_params.progressive_frame = pDispInfo->progressive_frame;
     video_proc_params.top_field_first = pDispInfo->top_field_first;
