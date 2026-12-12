@@ -1080,6 +1080,23 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
 
     std::vector<hsa_amd_memory_copy_op_t> finalOps;
 
+    // ROCr's num_entries is a uint16_t (indirect ops: at most 1024), so split larger ops instead of
+    // letting the count wrap.
+    auto pushMultiOp = [&finalOps](const hsa_amd_memory_copy_op_t& op, size_t total,
+                                   size_t maxEntries = std::numeric_limits<uint16_t>::max()) {
+      for (size_t first = 0; first < total; first += maxEntries) {
+        hsa_amd_memory_copy_op_t part = op;
+        part.num_entries = static_cast<uint16_t>(std::min(total - first, maxEntries));
+        part.dst_list += first;
+        part.dst_agent_list += first;
+        if (op.type != HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST) {  // src and size are scalars there
+          part.src_list += first;
+          part.size_list += first;
+        }
+        finalOps.push_back(part);
+      }
+    };
+
     // --- Emit SWAP batch ---
     if (!swapPending.srcs.empty()) {
       const bool has_asymmetric = swapPending.sizes != swapPending.dst_sizes;
@@ -1112,8 +1129,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         swap.dst_list = stored.dsts.data();
         swap.dst_agent_list = stored.dst_agents.data();
         swap.size_list = stored.sizes.data();
-        swap.num_entries = static_cast<uint16_t>(stored.srcs.size());
-        finalOps.push_back(swap);
+        pushMultiOp(swap, stored.srcs.size());
       }
     }
 
@@ -1127,9 +1143,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         bcast.src_agent = linear_src_agent;
         bcast.dst_list = broadcast_entry.dsts.data();
         bcast.dst_agent_list = broadcast_entry.dst_agents.data();
-        bcast.num_entries = static_cast<uint16_t>(broadcast_entry.dsts.size());
         bcast.size = broadcast_entry.tmpl.size;
-        finalOps.push_back(bcast);
+        pushMultiOp(bcast, broadcast_entry.dsts.size());
       } else {
         for (size_t i = 0; i < broadcast_entry.dsts.size(); ++i) {
           linear_pending.srcs.push_back(const_cast<void*>(broadcast_entry.tmpl.src));
@@ -1152,8 +1167,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       multi.dst_list = stored.dsts.data();
       multi.dst_agent_list = stored.dst_agents.data();
       multi.size_list = stored.sizes.data();
-      multi.num_entries = static_cast<uint16_t>(stored.srcs.size());
-      finalOps.push_back(multi);
+      pushMultiOp(multi, stored.srcs.size());
     } else if (linear_pending.srcs.size() == 1) {
       hsa_amd_memory_copy_op_t linear = {};
       linear.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
@@ -1183,8 +1197,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       indirect.dst_list = stored.dsts.data();
       indirect.dst_agent_list = stored.dst_agents.data();
       indirect.size_list = stored.sizes.data();
-      indirect.num_entries = static_cast<uint16_t>(stored.srcs.size());
-      finalOps.push_back(indirect);
+      constexpr size_t kMaxIndirectEntries = 1024;
+      pushMultiOp(indirect, stored.srcs.size(), kMaxIndirectEntries);
     }
 
     if (!finalOps.empty() && !submitOps(finalOps, engine)) {
