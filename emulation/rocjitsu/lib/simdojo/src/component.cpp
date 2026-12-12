@@ -14,6 +14,13 @@ Port::Port(std::string name, PortID port_id, Component *owner, PortDirection dir
   set_parent(owner);
 }
 
+Tick Component::current_tick() const { return engine_->context(partition_id()).current_tick(); }
+
+void Component::bring_forward(Event *timer, Tick timestamp) {
+  assert(timer->target() == this);
+  engine_->bring_forward(timer, timestamp);
+}
+
 void Component::schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message) {
   engine_->schedule_event(event, timestamp, std::move(message));
 }

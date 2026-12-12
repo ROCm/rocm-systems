@@ -136,6 +136,22 @@ public:
     std::ranges::push_heap(entries, std::greater<>{});
   }
 
+  /// @brief Bring forward a timer with exactly one local firing. It takes
+  /// the same tie priority as a new request at the earlier time.
+  /// @details Only preemption searches the heap. Keeping the original
+  /// entry would advance engine time even if the old callback did no work.
+  void bring_forward(Event *timer, Tick timestamp) {
+    const auto it = std::ranges::find(local_entries_, timer, &EventQueueEntry::event);
+    assert(it != local_entries_.end() && timer->type() == EventType::TIMER_CALLBACK);
+    assert(timestamp <= it->timestamp);
+    if (timestamp == it->timestamp)
+      return;
+    it->timestamp = timestamp;
+    it->sequence = next_sequence_++;
+    // Only the path toward the root can violate heap order after a decrease.
+    std::push_heap(local_entries_.begin(), it + 1, std::greater<>{});
+  }
+
   /// @brief Dequeue and return the earliest entry.
   /// @returns The EventQueueEntry with the smallest timestamp.
   EventQueueEntry pop() {
