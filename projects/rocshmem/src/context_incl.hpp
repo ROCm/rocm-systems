@@ -38,6 +38,11 @@
 #include "reverse_offload/context_ro_host.hpp"
 #include "reverse_offload/context_ro_tmpl_device.hpp"
 #endif
+#if defined(USE_RO_OFI)
+#include "reverse_offload_ofi/context_ro_ofi_device.hpp"
+#include "reverse_offload_ofi/context_ro_ofi_host.hpp"
+#include "reverse_offload_ofi/context_ro_ofi_tmpl_device.hpp"
+#endif
 #if defined(USE_IPC)
 #include "ipc/context_ipc_device.hpp"
 #include "ipc/context_ipc_host.hpp"

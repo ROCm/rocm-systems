@@ -24,7 +24,9 @@
 
 #include "queue.hpp"
 #include "envvar.hpp"
+#ifdef USE_RO
 #include "mpi_transport.hpp"
+#endif
 
 namespace rocshmem {
 
@@ -44,6 +46,7 @@ void Queue::increment_read_index(uint64_t queue_index) {
   descriptor(queue_index)->read_index++;
 }
 
+#ifdef USE_RO
 bool Queue::process(uint64_t queue_index, MPITransport* transport) {
   auto next_elem{next_element(queue_index)};
   if (next_elem->notify_cpu.valid) {
@@ -55,6 +58,7 @@ bool Queue::process(uint64_t queue_index, MPITransport* transport) {
   }
   return false;
 }
+#endif
 
 queue_element* Queue::next_element(uint64_t queue_index) {
   queue_element *next_elem{nullptr};

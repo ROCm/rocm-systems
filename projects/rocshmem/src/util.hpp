@@ -654,6 +654,7 @@ int rocm_init();
 
 void rocm_memory_lock_to_fine_grain(void* ptr, size_t size, void** gpu_ptr, int gpu_id);
 
+
 }  // namespace rocshmem
 
 #endif  // LIBRARY_SRC_UTIL_HPP_

@@ -45,6 +45,11 @@ endif()
 
 option(PROFILE "Enable statistics and timing support" OFF)
 option(USE_RO "Enable RO backend" OFF)
+option(USE_RO_OFI "Enable OFI-based reverse offload conduit" OFF)
+set(LIBFABRIC_DIR "" CACHE PATH "Root of a custom libfabric installation (sets PKG_CONFIG_PATH to <dir>/lib/pkgconfig)")
+if(USE_RO_OFI AND LIBFABRIC_DIR)
+  set(ENV{PKG_CONFIG_PATH} "${LIBFABRIC_DIR}/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+endif()
 option(USE_HOST_VERBS "Enable host-side verbs networking layer (src/net)" OFF)
 option(USE_IPC "Enable IPC support (using HIP)" ON)
 option(USE_GDA "Enable GDA backend" OFF)
@@ -566,6 +571,16 @@ if (NOT BUILD_TESTS_ONLY)
       $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
       $<INSTALL_INTERFACE:include>
   )
+
+  # ld.lld does not follow transitive NEEDED entries from absolute-path
+  # libraries. libmpi.so has NEEDED libopen_mpi.so.40 (defined there) which
+  # ld.lld won't pull in automatically. Add the dir to the search path AND
+  # link libopen_mpi explicitly so all ompi_mpi_* symbols resolve.
+  if (HAVE_EXTERNAL_MPI AND MPI_mpi_LIBRARY)
+    get_filename_component(_mpi_lib_dir "${MPI_mpi_LIBRARY}" DIRECTORY)
+    target_link_directories(${PROJECT_NAME} PUBLIC "${_mpi_lib_dir}")
+    target_link_libraries(${PROJECT_NAME} PUBLIC open_mpi)
+  endif()
 
   target_link_libraries(
     ${PROJECT_NAME}

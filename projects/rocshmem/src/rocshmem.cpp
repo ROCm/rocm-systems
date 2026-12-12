@@ -47,6 +47,10 @@
 #include "reverse_offload/backend_ro.hpp"
 #include "reverse_offload/context_ro_tmpl_host.hpp"
 #endif
+#if defined(USE_RO_OFI)
+#include "reverse_offload_ofi/backend_ro_ofi.hpp"
+#include "reverse_offload_ofi/context_ro_ofi_tmpl_host.hpp"
+#endif
 #if defined(USE_IPC)
 #include "ipc/backend_ipc.hpp"
 #include "ipc/context_ipc_tmpl_host.hpp"
@@ -237,6 +241,10 @@ static void setFilesLimit() {
 #elif defined(USE_RO)
   CHECK_HIP(hipHostMalloc(&backend, sizeof(ROBackend)));
   backend = new (backend) ROBackend(comm);
+#elif defined(USE_RO_OFI)
+  LOG_INFO("Initializing RO-OFI backend using MPI");
+  CHECK_HIP(hipHostMalloc(&backend, sizeof(ROOFIBackend)));
+  backend = new (backend) ROOFIBackend(comm);
 #elif defined(USE_IPC)
   CHECK_HIP(hipHostMalloc(&backend, sizeof(IPCBackend)));
   backend = new (backend) IPCBackend(comm);
@@ -362,6 +370,10 @@ static void setFilesLimit() {
   backend = new (backend) GDABackend(bootstrap);
 #elif defined(USE_RO)
   library_init_subcomm(bootstr, bootstr->getNranks(), bootstr->getRank());
+#elif defined(USE_RO_OFI)
+  LOG_INFO("Initializing RO-OFI backend with TCP bootstrapping");
+  CHECK_HIP(hipHostMalloc(&backend, sizeof(ROOFIBackend)));
+  backend = new (backend) ROOFIBackend(bootstrap);
 #elif defined(USE_IPC)
   CHECK_HIP(hipHostMalloc(&backend, sizeof(IPCBackend)));
   backend = new (backend) IPCBackend(bootstrap);

@@ -175,7 +175,7 @@ void set_internal_ctx(rocshmem_ctx_t *ctx);
  * Used internally to query the loaded backend
  */
 //TODO: this should remain internal?
-enum class BackendType { GDA_BACKEND, RO_BACKEND, IPC_BACKEND };
+enum class BackendType { GDA_BACKEND, RO_BACKEND, IPC_BACKEND, RO_OFI_BACKEND };
 BackendType rocshmem_query_backend_type();
 
 typedef uint64_t *rocshmem_team_t;

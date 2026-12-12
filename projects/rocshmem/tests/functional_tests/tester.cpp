@@ -1265,8 +1265,9 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
 
   if (rank == 0) {
     const char* backend_str =
-        (backend_type == BackendType::IPC_BACKEND) ? "ipc" :
-        (backend_type == BackendType::RO_BACKEND)  ? "ro"  : "gda";
+        (backend_type == BackendType::IPC_BACKEND)    ? "ipc"    :
+        (backend_type == BackendType::RO_BACKEND)     ? "ro"     :
+        (backend_type == BackendType::RO_OFI_BACKEND) ? "ro_ofi" : "gda";
     std::cout << "### Creating Test:\t" << test_name
               << "\tB=" << backend_str
               << " PE=" << args.numprocs
