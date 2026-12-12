@@ -26,6 +26,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Added Broadcom ``bng_en`` NICs to NIC discovery**.  
   - Broadcom NICs on the newer ``bng_en`` driver, such as the BCM57708, are now listed like ``bnxt_en`` NICs.
 
+- **Added `GO_gpu_dev_energy_count_get()` to the Go bindings**.  
+  - Returns the GPU's accumulated energy in micro Joules, so energy monitors can read a counter directly instead of integrating power samples.
+
 - **Added `amdsmi_get_gpu_enumeration_info()` to the Rust API**.  
   - Returns the DRM render node and card, HSA and HIP IDs, HIP UUID, OAM ID and physical accelerator ID; the HIP UUID is read with `hip_uuid()`.
   - IDs the library cannot determine are `0xFFFFFFFF`, as in the C API.
