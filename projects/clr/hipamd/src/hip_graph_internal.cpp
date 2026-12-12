@@ -3271,6 +3271,10 @@ amd::Command* GraphExecSegmented::EnqueueSegmentedGraph(hip::Stream* launch_stre
       int hw_slot = sync_plan_.seg_to_hw_event[seg_id];
       if (hw_slot < 0 || hw_slot >= static_cast<int>(segment_hw_events.size())) continue;
       graph_accumulate->addDepHwEvent(segment_hw_events[hw_slot]);
+      // Propogate the dirty fence if required
+      if (seg_stream->vdev()->isFenceDirty()) {
+        launch_stream->vdev()->setFenceDirty(true);
+      }
     }
   }
 
