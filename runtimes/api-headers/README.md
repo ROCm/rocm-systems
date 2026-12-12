@@ -66,3 +66,14 @@ support, so PCIe-backed batch members cannot serve as completions. Query
 require the `HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS` bit index in
 `HSA_AMD_AGENT_INFO_AQL_EXTENSIONS`. The provider probes CP with a completed
 AQL packet before reporting this capability.
+
+## Standalone public AMDF package
+
+`cmake -S runtimes/api-headers -B build/runtime-api-headers` configures a header-only installation without runtime binaries, Rust or a native compiler. Install it with `cmake --install build/runtime-api-headers --prefix <absolute-prefix>`.
+
+Native consumers use `find_package(ROCmRuntimeAPI CONFIG REQUIRED COMPONENTS AMDF)` and `ROCmRuntimeAPI::AMDF`. This target exposes only the installed AMDF headers and stays valid after relocation. The package includes this source-provenance document. HSA and private/UAPI targets are not published by this initial package; the existing `rocm_runtime::runtime_headers` source-tree umbrella is retained for implementation consumers.
+
+The [KFD contract test](../testing/drivers/kfd/uapi/README.md) uses the shared
+KFD/DRM declarations and records their hashes when built. Its expected
+GET_VERSION behavior remains explicit in the test and is retained by each
+completed CTS artifact independently of candidate runtime builds.
