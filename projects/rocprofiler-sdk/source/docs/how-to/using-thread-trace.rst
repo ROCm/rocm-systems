@@ -76,6 +76,67 @@ Thread trace profiling is performed in the following steps:
 
 Tracing and decoding is handled by ``rocprofv3`` while visualization is handled by the :doc:`ROCprof Compute Viewer <rocprof-compute-viewer:index>`.
 
+Continuous device markers in rocPD and Perfetto
+================================================
+
+On gfx94x, gfx95x and gfx12xx GPUs with multi-buffer thread trace support,
+``rocprofv3 --att-markers`` captures device-side SQTT markers across dispatches.
+CMake enables this mode when it finds rocprof-trace-decoder 0.3.0 or later. Set ``-DROCPROFILER_BUILD_ATT_MARKERS=OFF``
+to disable it. The converter uses the SDK's existing Perfetto library.
+
+Instrument the GPU code that emits markers using the ROCm LLVM SQTT marker pass.
+For example, compile a HIP source that calls ``sqtt_marker_enter``, ``sqtt_marker_exit``
+or ``sqtt_marker_data`` from ``<amd_sqtt_marker/sqtt_marker.h>``. Select the
+architecture of the target GPU.
+
+.. code-block:: bash
+
+   rocm=/opt/rocm
+   "$rocm/bin/hipcc" -O2 --offload-arch=gfx1201 \
+       -DAMD_SQTT_MARKER_ENABLE=1 -I"$rocm/llvm/include" \
+       -fpass-plugin="$rocm/llvm/lib/libsqtt-marker.so" \
+       -Xclang -mllvm -Xclang -sqtt-marker-scope-cu=-1 application.hip -o application
+
+Launch the instrumented application with its usual arguments. This example collects all
+shader engines, HIP runtime calls and kernel dispatches, then writes ``timeline_results.pftrace``.
+
+.. code-block:: bash
+
+   rocprofv3 --att-markers --att-shader-engine-mask 0 --hip-runtime-trace \
+       -d capture -o run -- ./application arg1 arg2
+   rocpd convert -i capture/run_results.db -f pftrace -d capture -o timeline
+
+Open the trace in Perfetto to see the number of waves inside each named scope.
+Add ``--sqtt-wave-tracks`` to the conversion command to include per-wave-slot scopes,
+points and payloads. In Perfetto, expand **Wave slots (SQTT)** below the API, counter
+and kernel tracks to inspect individual wave slots. The additional tracks can
+substantially increase the trace size.
+For large exports, adjust ``--perfetto-buffer-size`` (KiB).
+
+The default shader-engine mask is ``0x1``. Use ``--att-gpu-index`` to select GPUs
+and ``--att-buffer-size`` to set the total GPU trace buffer size in bytes per selected
+GPU (default 384 MiB). Marker collection implies ``--att-no-detail``. Passing it
+explicitly has the same effect as omitting it. To select a different build of the
+decoder, pass ``--att-library-path <directory>`` or set ``ROCPROF_ATT_LIBRARY_PATH``.
+The directory must contain the decoder SONAME that rocprofv3 was linked against
+(for example, ``librocprof-trace-decoder.so.0.3``). The command-line option takes
+precedence. rocprofv3 prepends the resolved directory to the application's
+``LD_LIBRARY_PATH``.
+
+Collection spans the launched process. Marker data is finalized at process exit.
+Attach/detach, ROCTx pause/resume with ``--selected-regions``, and timed collection
+with ``--collection-period`` are unsupported for ``--att-markers``. Kernel dispatch tracing
+is enabled by default. An uninstrumented application can still produce host and dispatch records.
+
+rocprofv3 keeps the raw streams and code objects in a private ``*_sqtt_<pid>/``
+directory alongside the database. At process shutdown it decodes these files and writes
+the optional ``rocpd_sqtt_marker`` and ``rocpd_sqtt_counter`` views. Marker rows
+include the wave coordinates, shader time, host-clock ``timestamp`` in nanoseconds,
+marker flags, code object, name and raw 32-bit payload words. A NULL timestamp
+indicates insufficient clock calibration. Join on ``guid`` and ``agent_id``
+to correlate with kernel dispatches. Decode time, temporary memory for scope changes
+and database size grow with the number of captured markers.
+
 .. _thread-trace-parameters:
 
 rocprofv3 parameters for thread tracing

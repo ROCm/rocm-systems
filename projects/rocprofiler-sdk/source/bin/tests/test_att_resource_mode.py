@@ -32,7 +32,7 @@ def launch(rocprofv3, monkeypatch):
     environments = []
     monkeypatch.delenv("ROCPROF_ATT_PARAM_RESOURCE_MODE", raising=False)
     monkeypatch.setattr(rocprofv3, "resolve_library_path", lambda path, args: path)
-    monkeypatch.setattr(rocprofv3, "check_att_capability", lambda args: True)
+    monkeypatch.setattr(rocprofv3, "find_att_library_dir", lambda args: "/decoder")
     monkeypatch.setattr(
         rocprofv3.os,
         "execvpe",
