@@ -622,6 +622,16 @@ set(BITCODE_LIBS "${COMMON_BITCODE_LIBS}")
 set(CL_FILE_LIST "${KERNELS_DIR}/trap_handler_test_kernels.cl")
 build_sample_for_devices("trap_handler_test")
 
+# Self-modifying code. Built only for the targets the test runs on (see
+# IsSupportedTarget in suites/functional/self_modifying_code.cc).
+set(BITCODE_LIBS "${COMMON_BITCODE_LIBS}")
+set(CL_FILE_LIST "${KERNELS_DIR}/self_modifying_code_kernels.cl")
+foreach(t ${TARGET_DEVICES})
+  if(t MATCHES "^gfx125")
+    build_kernel(self_modifying_code ${t})
+  endif()
+endforeach()
+
 # Configure RPATH settings before creating executable target
 set(CMAKE_BUILD_WITH_INSTALL_RPATH OFF)
 set(CMAKE_SKIP_BUILD_RPATH FALSE)
