@@ -157,11 +157,14 @@ template <typename T, ROCSHMEM_OP Op>
 __device__ void IPCContext::internal_direct_allreduce_wg(
     T *dst, const T *src, int nelems, IPCTeam *team_obj) {  // NOLINT(runtime/int)
 
-  int stride = team_obj->tinfo_wrt_world->stride;
-  int PE_start = team_obj->tinfo_wrt_world->pe_start;
-  int PE_size = team_obj->tinfo_wrt_world->size;
-  long *pSync = team_obj->reduce_pSync;
-  T *pWrk = reinterpret_cast<T *>(team_obj->pWrk);
+  // Uniform by API contract; reloading them through team_obj would make them
+  // divergent again for the compiler (see wave_uniform).
+  nelems = wave_uniform(nelems);
+  int stride = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int PE_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int PE_size = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long *pSync = wave_uniform(team_obj->reduce_pSync);
+  T *pWrk = wave_uniform(reinterpret_cast<T *>(team_obj->pWrk));
 
   int finish = PE_start + stride * PE_size;
   int pe = constmem.my_pe;
@@ -215,14 +218,17 @@ template <typename T, ROCSHMEM_OP Op>
 __device__ void IPCContext::internal_direct_allreduce_wave(
     T *dst, const T *src, int nelems, IPCTeam *team_obj) {  // NOLINT(runtime/int)
 
-  int stride = team_obj->tinfo_wrt_world->stride;
-  int PE_start = team_obj->tinfo_wrt_world->pe_start;
-  int PE_size = team_obj->tinfo_wrt_world->size;
-  long *pSync = team_obj->reduce_pSync;
-  T *pWrk = reinterpret_cast<T *>(team_obj->pWrk);
+  // Uniform by API contract; reloading them through team_obj would make them
+  // divergent again for the compiler (see wave_uniform).
+  nelems = wave_uniform(nelems);
+  int stride = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int PE_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int PE_size = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long *pSync = wave_uniform(team_obj->reduce_pSync);
+  T *pWrk = wave_uniform(reinterpret_cast<T *>(team_obj->pWrk));
 
   int finish = PE_start + stride * PE_size;
-  int pe = my_pe;
+  int pe = wave_uniform(my_pe);
   int wf_tid = get_flat_block_id() % WF_SIZE;
   int64_t flag_val = 1;
 
@@ -277,8 +283,10 @@ __device__ int IPCContext::reduce_wave(rocshmem_team_t team, T *dest,
   // pWrk is indexed by world rank in internal_direct_allreduce_wave, so its
   // required capacity is bounded by the largest world rank in the team, not
   // the team size.
+  // get_pe_in_world() reloads pe_start/stride through team_obj, so it needs
+  // the same hint or the direct-vs-ring choice stays divergent.
   size_t direct_pWrk =
-      (static_cast<size_t>(team_obj->get_pe_in_world(PE_size - 1)) + 1) * nreduce;
+      (static_cast<size_t>(wave_uniform(team_obj->get_pe_in_world(PE_size - 1))) + 1) * nreduce;
   size_t direct_pSync = PE_size;
   // See reduce_wg for why this is rescaled from double-sized units to
   // T-sized units.
@@ -394,15 +402,20 @@ __device__ void IPCContext::internal_ring_allreduce_wg(
     T *dst, const T *src, int nelems, IPCTeam *team_obj,  // NOLINT(runtime/int)
     int n_seg, int seg_size, int chunk_size) {
 
-  int PE_size = team_obj->tinfo_wrt_world->size;
-  long *pSync = team_obj->reduce_pSync;
-  T *pWrk = reinterpret_cast<T *>(team_obj->pWrk);
-  int my_pe_in_team = team_obj->my_pe;
+  // Uniform by API contract; see internal_direct_allreduce_wg.
+  nelems = wave_uniform(nelems);
+  n_seg = wave_uniform(n_seg);
+  seg_size = wave_uniform(seg_size);
+  chunk_size = wave_uniform(chunk_size);
+  int PE_size = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long *pSync = wave_uniform(team_obj->reduce_pSync);
+  T *pWrk = wave_uniform(reinterpret_cast<T *>(team_obj->pWrk));
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
 
   int off_seg, off_send, off_recv;
   int send_pe = (my_pe_in_team + 1) % PE_size;
   // send_pe is relative to team, convert it relative to team world
-  send_pe = team_obj->get_pe_in_world(send_pe);
+  send_pe = wave_uniform(team_obj->get_pe_in_world(send_pe));
   long wait_val;  // NOLINT(runtime/int)
 
   int wg_size = get_flat_block_size();
@@ -487,14 +500,19 @@ __device__ void IPCContext::internal_ring_allreduce_wave(
     T *dst, const T *src, int nelems, IPCTeam *team_obj,  // NOLINT(runtime/int)
     int n_seg, int seg_size, int chunk_size) {
 
-  int PE_size = team_obj->tinfo_wrt_world->size;
-  long *pSync = team_obj->reduce_pSync;
-  T *pWrk = reinterpret_cast<T *>(team_obj->pWrk);
-  int my_pe_in_team = team_obj->my_pe;
+  // Uniform by API contract; see internal_direct_allreduce_wg.
+  nelems = wave_uniform(nelems);
+  n_seg = wave_uniform(n_seg);
+  seg_size = wave_uniform(seg_size);
+  chunk_size = wave_uniform(chunk_size);
+  int PE_size = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long *pSync = wave_uniform(team_obj->reduce_pSync);
+  T *pWrk = wave_uniform(reinterpret_cast<T *>(team_obj->pWrk));
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
 
   int off_seg, off_send, off_recv;
   int send_pe = (my_pe_in_team + 1) % PE_size;
-  send_pe = team_obj->get_pe_in_world(send_pe);
+  send_pe = wave_uniform(team_obj->get_pe_in_world(send_pe));
   long wait_val;  // NOLINT(runtime/int)
   int wave_size = wave_SZ();
   int wf_tid = get_flat_block_id() % wave_size;
@@ -573,8 +591,10 @@ __device__ int IPCContext::reduce_wg(rocshmem_team_t team, T *dest,
   // pWrk is indexed by world rank in internal_direct_allreduce_wg, so its
   // required capacity is bounded by the largest world rank in the team, not
   // the team size.
+  // get_pe_in_world() reloads pe_start/stride through team_obj, so it needs
+  // the same hint or the direct-vs-ring choice stays divergent.
   size_t direct_pWrk =
-      (static_cast<size_t>(team_obj->get_pe_in_world(PE_size - 1)) + 1) * nreduce;
+      (static_cast<size_t>(wave_uniform(team_obj->get_pe_in_world(PE_size - 1))) + 1) * nreduce;
   size_t direct_pSync = PE_size;
   size_t ring_pSync = 2 * PE_size;
   size_t provided_pWrk = max(nreduce / 2 + 1,
@@ -644,13 +664,17 @@ __device__ int IPCContext::reduce_scatter_wg(rocshmem_team_t team, T *dest,
                                              const T *source, int nreduce) {
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
 
-  int PE_size   = team_obj->tinfo_wrt_world->size;
-  int PE_start  = team_obj->tinfo_wrt_world->pe_start;
-  int stride    = team_obj->tinfo_wrt_world->stride;
-  int team_rank = (my_pe - PE_start) / stride;
+  // Uniform by API contract; makes the chunk loop (which contains barriers)
+  // a scalar loop. See wave_uniform.
+  nreduce = wave_uniform(nreduce);
+  int PE_size   = wave_uniform(team_obj->tinfo_wrt_world->size);
+  int PE_start  = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int stride    = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int me        = wave_uniform(my_pe);
+  int team_rank = (me - PE_start) / stride;
 
-  long  *pSync = team_obj->reduce_pSync;
-  T     *pWrk  = reinterpret_cast<T *>(team_obj->pWrk);
+  long  *pSync = wave_uniform(team_obj->reduce_pSync);
+  T     *pWrk  = wave_uniform(reinterpret_cast<T *>(team_obj->pWrk));
 
   int wg_id   = get_flat_block_id();
   int wg_size = get_flat_block_size();
@@ -676,7 +700,7 @@ __device__ int IPCContext::reduce_scatter_wg(rocshmem_team_t team, T *dest,
 
       // Send my contribution for each remote PE's output block, then signal.
       for (int i = PE_start; i < finish; i += stride) {
-        if (i != my_pe) {
+        if (i != me) {
           int remote_rank = (i - PE_start) / stride;
           internal_putmem_wg(&pWrk[team_rank * chunk_size],
                              reinterpret_cast<const void *>(
@@ -693,7 +717,7 @@ __device__ int IPCContext::reduce_scatter_wg(rocshmem_team_t team, T *dest,
 
       // Wait for each remote PE s, then accumulate into dest.
       for (int i = PE_start; i < finish; i += stride) {
-        if (i != my_pe) {
+        if (i != me) {
           int remote_rank = (i - PE_start) / stride;
           if (is_thread_zero_in_block()) {
             wait_until(&pSync[remote_rank], ROCSHMEM_CMP_EQ, flag_val);
@@ -724,13 +748,17 @@ __device__ int IPCContext::reduce_scatter_wave(rocshmem_team_t team, T *dest,
                                                const T *source, int nreduce) {
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
 
-  int PE_size   = team_obj->tinfo_wrt_world->size;
-  int PE_start  = team_obj->tinfo_wrt_world->pe_start;
-  int stride    = team_obj->tinfo_wrt_world->stride;
-  int team_rank = (my_pe - PE_start) / stride;
+  // Uniform by API contract; makes the chunk loop (which contains barriers)
+  // a scalar loop. See wave_uniform.
+  nreduce = wave_uniform(nreduce);
+  int PE_size   = wave_uniform(team_obj->tinfo_wrt_world->size);
+  int PE_start  = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int stride    = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int me        = wave_uniform(my_pe);
+  int team_rank = (me - PE_start) / stride;
 
-  long  *pSync = team_obj->reduce_pSync;
-  T     *pWrk  = reinterpret_cast<T *>(team_obj->pWrk);
+  long  *pSync = wave_uniform(team_obj->reduce_pSync);
+  T     *pWrk  = wave_uniform(reinterpret_cast<T *>(team_obj->pWrk));
 
   int wave_tid  = get_flat_block_id() % WF_SIZE;
 
@@ -751,7 +779,7 @@ __device__ int IPCContext::reduce_scatter_wave(rocshmem_team_t team, T *dest,
 
     // Send my contribution to each remote PE's pWrk slot, then signal.
     for (int i = PE_start; i < finish; i += stride) {
-      if (i != my_pe) {
+      if (i != me) {
         int remote_rank = (i - PE_start) / stride;
         internal_putmem_wave(&pWrk[team_rank * chunk_size],
                               reinterpret_cast<const void *>(
@@ -768,7 +796,7 @@ __device__ int IPCContext::reduce_scatter_wave(rocshmem_team_t team, T *dest,
 
     // Wait for each remote PE's signal, then accumulate into dest.
     for (int i = PE_start; i < finish; i += stride) {
-      if (i != my_pe) {
+      if (i != me) {
         int remote_rank = (i - PE_start) / stride;
         if (is_thread_zero_in_wave()) {
           wait_until(&pSync[remote_rank], ROCSHMEM_CMP_EQ, flag_val);
@@ -1419,15 +1447,22 @@ __device__ inline bool ipc_tile_is_contiguous(const size_t* strides,
   return true;
 }
 
-template <typename T, ROCSHMEM_OP Op>
+// Uniform: _wave/_wg callers, where everything except worker_id is uniform
+// by API contract (see wave_uniform). tile_reduce_typed passes false.
+// worker_count is left alone: the callers pass WF_SIZE or the block size, and
+// a readfirstlane on it measured 32 more waterfalls per _wg entry point after
+// LTO. root_pe_world only feeds addresses.
+template <typename T, ROCSHMEM_OP Op, bool Uniform>
 __device__ inline int IPCContext::tile_reduce_typed_impl(
     rocshmem_team_t team, const void* src_data, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, int root,
     size_t segment_start, size_t segment_elems, size_t segment_capacity,
     int worker_id, int worker_count) {
+  ndim = wave_uniform_if<Uniform>(ndim);
+  root = wave_uniform_if<Uniform>(root);
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
-  const int team_size = team_obj->num_pes;
-  const int my_pe_in_team = team_obj->my_pe;
+  const int team_size = wave_uniform_if<Uniform>(team_obj->num_pes);
+  const int my_pe_in_team = wave_uniform_if<Uniform>(team_obj->my_pe);
   const int root_pe_world = team_obj->get_pe_in_world(root);
 
   if (root < 0 || root >= team_size || ndim < 1 || ndim > TileView::MAX_NDIM) {
@@ -1438,8 +1473,8 @@ __device__ inline int IPCContext::tile_reduce_typed_impl(
   T *pWrk = reinterpret_cast<T *>(team_obj->pWrk);
   T *my_pWrk = &pWrk[my_pe_in_team * segment_capacity];
 
-  const bool src_contiguous =
-      ipc_tile_is_contiguous(src_strides, start_coord, boundary, ndim);
+  const bool src_contiguous = wave_uniform_if<Uniform>(
+      ipc_tile_is_contiguous(src_strides, start_coord, boundary, ndim));
   const size_t first_src_offset = ipc_tile_src_offset(
       segment_start, src_strides, start_coord, boundary, ndim);
   const char *src_base = static_cast<const char *>(src_data) +
@@ -1600,15 +1635,19 @@ __device__ inline int IPCContext::tile_reduce_typed_wave(
     rocshmem_team_t team, void* dst_data, const void* src_data,
     const size_t* dst_strides, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, int root) {
+  // Uniform by API contract (see wave_uniform): the early returns and the
+  // segment loop below contain barriers.
+  ndim = wave_uniform(ndim);
   const int wave_id = get_flat_block_id() % WF_SIZE;
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
   long *pSync = team_obj->reduce_pSync;
   const int root_pe_world = team_obj->get_pe_in_world(root);
   const size_t tile_elements =
-      ipc_tile_num_elements(start_coord, boundary, ndim);
+      wave_uniform(ipc_tile_num_elements(start_coord, boundary, ndim));
+  const int team_size = wave_uniform(team_obj->num_pes);
   const size_t pwrk_capacity =
       (ROCSHMEM_REDUCE_MIN_WRKDATA_SIZE * sizeof(double)) / sizeof(T);
-  const size_t segment_capacity = pwrk_capacity / team_obj->num_pes;
+  const size_t segment_capacity = pwrk_capacity / team_size;
 
   if (tile_elements == 0) {
     LOGD_WARN("Tile reduce: invalid coordinate range (underflow or overflow)");
@@ -1620,7 +1659,7 @@ __device__ inline int IPCContext::tile_reduce_typed_wave(
     return ROCSHMEM_ERROR;
   }
 
-  if (team_obj->num_pes > static_cast<int>(ROCSHMEM_REDUCE_SYNC_SIZE)) {
+  if (team_size > static_cast<int>(ROCSHMEM_REDUCE_SYNC_SIZE)) {
     LOGD_WARN("Tile reduce team size exceeds IPC reduce_pSync capacity");
     return ROCSHMEM_ERROR;
   }
@@ -1630,10 +1669,10 @@ __device__ inline int IPCContext::tile_reduce_typed_wave(
        segment_start += segment_capacity, flag_val++) {
     const size_t segment_elems =
         min(segment_capacity, tile_elements - segment_start);
-    int result = tile_reduce_typed_impl<T, Op>(
+    int result = tile_reduce_typed_impl<T, Op, /*Uniform=*/true>(
         team, src_data, src_strides, start_coord, boundary, ndim, root,
         segment_start, segment_elems, segment_capacity, wave_id, WF_SIZE);
-    if (result != ROCSHMEM_SUCCESS) {
+    if (wave_uniform(result != ROCSHMEM_SUCCESS)) {
       return result;
     }
 
@@ -1669,16 +1708,20 @@ __device__ inline int IPCContext::tile_reduce_typed_wg(
     rocshmem_team_t team, void* dst_data, const void* src_data,
     const size_t* dst_strides, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, int root) {
+  // Uniform by API contract (see wave_uniform): the early returns and the
+  // segment loop below contain barriers.
+  ndim = wave_uniform(ndim);
   const int thread_id = get_flat_block_id();
   const int block_size = get_flat_block_size();
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
   long *pSync = team_obj->reduce_pSync;
   const int root_pe_world = team_obj->get_pe_in_world(root);
   const size_t tile_elements =
-      ipc_tile_num_elements(start_coord, boundary, ndim);
+      wave_uniform(ipc_tile_num_elements(start_coord, boundary, ndim));
+  const int team_size = wave_uniform(team_obj->num_pes);
   const size_t pwrk_capacity =
       (ROCSHMEM_REDUCE_MIN_WRKDATA_SIZE * sizeof(double)) / sizeof(T);
-  const size_t segment_capacity = pwrk_capacity / team_obj->num_pes;
+  const size_t segment_capacity = pwrk_capacity / team_size;
 
   if (tile_elements == 0) {
     LOGD_WARN("Tile reduce: invalid coordinate range (underflow or overflow)");
@@ -1690,7 +1733,7 @@ __device__ inline int IPCContext::tile_reduce_typed_wg(
     return ROCSHMEM_ERROR;
   }
 
-  if (team_obj->num_pes > static_cast<int>(ROCSHMEM_REDUCE_SYNC_SIZE)) {
+  if (team_size > static_cast<int>(ROCSHMEM_REDUCE_SYNC_SIZE)) {
     LOGD_WARN("Tile reduce team size exceeds IPC reduce_pSync capacity");
     return ROCSHMEM_ERROR;
   }
@@ -1700,10 +1743,10 @@ __device__ inline int IPCContext::tile_reduce_typed_wg(
        segment_start += segment_capacity, flag_val++) {
     const size_t segment_elems =
         min(segment_capacity, tile_elements - segment_start);
-    int result = tile_reduce_typed_impl<T, Op>(
+    int result = tile_reduce_typed_impl<T, Op, /*Uniform=*/true>(
         team, src_data, src_strides, start_coord, boundary, ndim, root,
         segment_start, segment_elems, segment_capacity, thread_id, block_size);
-    if (result != ROCSHMEM_SUCCESS) {
+    if (wave_uniform(result != ROCSHMEM_SUCCESS)) {
       return result;
     }
 
@@ -1836,7 +1879,7 @@ __device__ inline int ipc_tile_reduce_typed_wg(IPCContext* ctx,
     return TYPED_FN<double, Op>(ctx, team, dst_data, src_data, dst_strides,    \
                                 src_strides, start_coord, boundary, ndim, root)
 
-#define IPC_TILE_REDUCE_DISPATCH_DEF(DISPATCH_FN, TYPED_FN)                   \
+#define IPC_TILE_REDUCE_DISPATCH_DEF(DISPATCH_FN, TYPED_FN, UNIFORM)          \
   template <ROCSHMEM_OP Op>                                                   \
   __device__ inline int DISPATCH_FN(                                          \
       IPCContext* ctx, rocshmem_team_t team, void* dst_data,                  \
@@ -1844,6 +1887,8 @@ __device__ inline int ipc_tile_reduce_typed_wg(IPCContext* ctx,
       const size_t* src_strides, const size_t* start_coord,                   \
       const size_t* boundary, int ndim,                                       \
       [[maybe_unused]] size_t element_size, int root, uint64_t flags) {       \
+    /* _wave/_wg: uniform by API contract; every case contains barriers. */ \
+    flags = wave_uniform_if<UNIFORM>(flags);                                  \
     const auto element_type = static_cast<ROCSHMEM_TILE_ELEMENT_TYPE>(        \
         (flags & ROCSHMEM_TILE_ELEMENT_TYPE_MASK) >>                          \
         ROCSHMEM_TILE_ELEMENT_TYPE_SHIFT);                                    \
@@ -1856,11 +1901,11 @@ __device__ inline int ipc_tile_reduce_typed_wg(IPCContext* ctx,
     }                                                                         \
   }
 
-IPC_TILE_REDUCE_DISPATCH_DEF(ipc_tile_reduce_dispatch, ipc_tile_reduce_typed)
+IPC_TILE_REDUCE_DISPATCH_DEF(ipc_tile_reduce_dispatch, ipc_tile_reduce_typed, false)
 IPC_TILE_REDUCE_DISPATCH_DEF(ipc_tile_reduce_wave_dispatch,
-                             ipc_tile_reduce_typed_wave)
+                             ipc_tile_reduce_typed_wave, true)
 IPC_TILE_REDUCE_DISPATCH_DEF(ipc_tile_reduce_wg_dispatch,
-                             ipc_tile_reduce_typed_wg)
+                             ipc_tile_reduce_typed_wg, true)
 
 #undef IPC_TILE_REDUCE_DISPATCH_DEF
 #undef IPC_TILE_REDUCE_DISPATCH_CASES

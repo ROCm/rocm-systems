@@ -304,7 +304,7 @@ __device__ void ROContext::sync_wg(rocshmem_team_t team) {
 __device__ void ROContext::putmem_wg(void *dest, const void *source,
                                      size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset =
         reinterpret_cast<char *>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::PutBlocking>(ipcImpl_.ipc_bases[local_pe] + L_offset,
@@ -323,7 +323,7 @@ __device__ void ROContext::putmem_wg(void *dest, const void *source,
 __device__ void ROContext::getmem_wg(void *dest, const void *source,
                                      size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     const char *src_typed = reinterpret_cast<const char *>(source);
     uint64_t L_offset =
         const_cast<char *>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
@@ -342,7 +342,7 @@ __device__ void ROContext::getmem_wg(void *dest, const void *source,
 __device__ void ROContext::putmem_nbi_wg(void *dest, const void *source,
                                          size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset =
         reinterpret_cast<char *>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::Put>(ipcImpl_.ipc_bases[local_pe] + L_offset,
@@ -358,7 +358,7 @@ __device__ void ROContext::putmem_nbi_wg(void *dest, const void *source,
 __device__ void ROContext::getmem_nbi_wg(void *dest, const void *source,
                                          size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     const char *src_typed = reinterpret_cast<const char *>(source);
     uint64_t L_offset =
         const_cast<char *>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
@@ -374,7 +374,7 @@ __device__ void ROContext::getmem_nbi_wg(void *dest, const void *source,
 __device__ void ROContext::putmem_wave(void *dest, const void *source,
                                        size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset =
         reinterpret_cast<char *>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::PutBlocking>(ipcImpl_.ipc_bases[local_pe] + L_offset,
@@ -392,7 +392,7 @@ __device__ void ROContext::putmem_wave(void *dest, const void *source,
 __device__ void ROContext::getmem_wave(void *dest, const void *source,
                                        size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     const char *src_typed = reinterpret_cast<const char *>(source);
     uint64_t L_offset =
         const_cast<char *>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
@@ -411,7 +411,7 @@ __device__ void ROContext::getmem_wave(void *dest, const void *source,
 __device__ void ROContext::putmem_nbi_wave(void *dest, const void *source,
                                            size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset =
         reinterpret_cast<char *>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::Put>(ipcImpl_.ipc_bases[local_pe] + L_offset,
@@ -426,7 +426,7 @@ __device__ void ROContext::putmem_nbi_wave(void *dest, const void *source,
 __device__ void ROContext::getmem_nbi_wave(void *dest, const void *source,
                                            size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     const char *src_typed = reinterpret_cast<const char *>(source);
     uint64_t L_offset =
         const_cast<char *>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
