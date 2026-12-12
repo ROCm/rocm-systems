@@ -79,8 +79,11 @@ class _Args(types.SimpleNamespace):
 class _NullLogger:
     format = "human"
 
+    def __init__(self):
+        self.outputs = {}
+
     def store_output(self, device, key, value):
-        pass
+        self.outputs[device] = value
 
     def print_output(self, *args, **kwargs):
         pass
@@ -134,25 +137,33 @@ class TestResetGpuresetHiveGrouping(unittest.TestCase):
             "reset_gpureset_hive_under_test", RESET_PATH, sys_path_dir=_CLI_DIR
         )
 
-    def _reset_all(self, hive_ids, fabric_types):
+    def _reset_all(self, hive_ids, fabric_types, gpu=None, answer="yes"):
         # fabric_types[gpu] is None when the fabric query is unsupported.
         def _fabric(handle):
             if fabric_types.get(handle) is None:
                 raise _FakeLibraryException()
             return {"fabric_type": fabric_types[handle]}
 
-        reset_calls = []
+        def _confirm(message):
+            self.prompts.append(message)
+            if answer != "yes":
+                raise SystemExit(207)
+
+        reset_calls = self.reset_calls = []
+        self.prompts = []
         self.interface.amdsmi_get_xgmi_info = lambda h: {"xgmi_hive_id": hive_ids[h]}
         self.interface.amdsmi_get_gpu_fabric_info = _fabric
         self.interface.amdsmi_reset_gpu = reset_calls.append
 
         cmd = self.module.ResetCommands()
-        cmd.logger = _NullLogger()
+        cmd.logger = self.logger = _NullLogger()
         cmd.helpers = _StubHelpers()
         cmd.helpers.device_has_ualink = lambda h: fabric_types.get(h) in {"UALINK", "UALOE"}
+        cmd.helpers.get_gpu_id_from_device_handle = self.GPUS.index
+        cmd.helpers.confirm_gpu_reset_warning = _confirm
         cmd.group_check_printed = True
         cmd.device_handles = list(self.GPUS)
-        cmd.reset(_Args(gpureset=True))
+        cmd.reset(_Args(gpureset=True, gpu=gpu))
         return reset_calls
 
     def test_ualink_gpus_sharing_hive_id_are_each_reset(self):
@@ -177,3 +188,33 @@ class TestResetGpuresetHiveGrouping(unittest.TestCase):
     def test_gpus_without_hive_are_each_reset(self):
         hive_ids = {"gpu0": 7, "gpu1": 7, "gpu2": 0, "gpu3": 0}
         self.assertEqual(self._reset_all(hive_ids, {}), ["gpu0", "gpu2", "gpu3"])
+
+    def test_xgmi_hive_reset_asks_once_and_names_reset_gpus(self):
+        self._reset_all({"gpu0": 7, "gpu1": 7, "gpu2": 7, "gpu3": 0}, {})
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn(
+            "Resetting GPU 0 also resets GPUs 1, 2 in the same XGMI hive", self.prompts[0]
+        )
+        self.assertEqual(
+            self.logger.outputs["gpu0"], "Successfully reset GPU and GPUs 1, 2 in its XGMI hive"
+        )
+        self.assertEqual(self.logger.outputs["gpu3"], "Successfully reset GPU")
+
+    def test_single_gpu_reset_warns_about_hive_peers(self):
+        self._reset_all(dict.fromkeys(self.GPUS, 7), {}, gpu="gpu0")
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("Resetting GPU 0 also resets GPUs 1, 2, 3", self.prompts[0])
+
+    def test_declined_hive_reset_does_not_reset(self):
+        with self.assertRaises(SystemExit):
+            self._reset_all(dict.fromkeys(self.GPUS, 7), {}, gpu="gpu0", answer="no")
+        self.assertEqual(self.reset_calls, [])
+
+    def test_gpu_outside_hive_resets_without_prompt(self):
+        self._reset_all(dict.fromkeys(self.GPUS, 0), {}, gpu="gpu0")
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.reset_calls, ["gpu0"])
+
+    def test_hive_without_other_gpus_resets_without_prompt(self):
+        self._reset_all({"gpu0": 7, "gpu1": 0, "gpu2": 0, "gpu3": 0}, {})
+        self.assertEqual(self.prompts, [])

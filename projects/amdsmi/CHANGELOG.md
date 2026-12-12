@@ -190,6 +190,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi reset --gpureset` resetting only the first GPU on UALink systems**.  
   - Each UALink GPU is now reset individually; GPUs in an XGMI hive are still reset once per hive.
 
+- **Fixed `amd-smi reset --gpureset` reporting only the requested GPU on XGMI hives**.  
+  - amdgpu resets all GPUs in an XGMI hive together. When the requested GPU shares a hive with other GPUs, `--gpureset` now names those GPUs and asks for confirmation before resetting. If the user declines, or no input is available, no GPU is reset and the command exits with code 207.
+  - The output names every GPU that was reset, for example `Successfully reset GPU and GPUs 1, 2, 3 in its XGMI hive`.
+  - GPUs that are not in an XGMI hive are reset without a prompt, as before.
+
 - **Fixed `amd-smi ras --cper` crashing with `TypeError` when no GPU devices are available**.  
   - When the `amdgpu` driver is not loaded, the command now exits with a clear driver-not-loaded message and exit code 206 instead of an unhandled exception.
 

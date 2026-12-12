@@ -3380,7 +3380,10 @@ class AMDSMIParser(argparse.ArgumentParser):
         reset_optionals_title = "Reset Arguments"
 
         # Help text for Arguments only on Guest and BM platforms
-        gpureset_help = "Reset the specified GPU"
+        gpureset_help = (
+            "Reset the specified GPU. If it is in an XGMI hive with other GPUs, the whole"
+            " hive is reset, so you are asked to confirm before any GPU is reset."
+        )
         reset_clocks_help = "Reset clocks and overdrive to default"
         reset_fans_help = "Reset fans to automatic (driver) control"
         reset_profile_help = "Reset power profile back to default"
