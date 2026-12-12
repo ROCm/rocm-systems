@@ -75,6 +75,155 @@ __m256 add(__m256 x, __m256 y, unsigned rounding) {
   auto high = add_directed4(_mm256_extractf128_ps(x, 1), _mm256_extractf128_ps(y, 1), rounding);
   return _mm256_insertf128_ps(_mm256_castps128_ps256(low), high, 1);
 }
+
+// Narrow eight FP32 values directly to eight packed FP16 encodings with guest rounding and
+// saturation.
+__m128i narrow_packed8(__m256 value, unsigned rounding, bool saturate) {
+  __m128i half;
+  switch (rounding) {
+  case 1:
+    half = _mm256_cvtps_ph(value, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
+    break;
+  case 2:
+    half = _mm256_cvtps_ph(value, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+    break;
+  case 3:
+    half = _mm256_cvtps_ph(value, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+    break;
+  default:
+    half = _mm256_cvtps_ph(value, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    break;
+  }
+  if (saturate) {
+    auto magnitude = _mm256_and_si256(_mm256_castps_si256(value), _mm256_set1_epi32(0x7fffffff));
+    auto finite32 = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x7f800000), magnitude);
+    auto finite16 =
+        _mm_packs_epi32(_mm256_castsi256_si128(finite32), _mm256_extracti128_si256(finite32, 1));
+    auto infinity16 =
+        _mm_cmpeq_epi16(_mm_and_si128(half, _mm_set1_epi16(0x7fff)), _mm_set1_epi16(0x7c00));
+    half = _mm_add_epi16(half, _mm_and_si128(finite16, infinity16));
+  }
+  return half;
+}
+
+// Reorder eight packed FP16 halves within each 32-bit lane according to op_sel flags.
+// Each 32-bit lane holds the low half in the even word and the high half in the odd word,
+// so exchanging a lane's halves swaps each word pair and selecting one half broadcasts it.
+__m128i select_packed_halves8(__m128i value, bool lo_high, bool hi_low) {
+  constexpr int kSwapHalves = _MM_SHUFFLE(2, 3, 0, 1);
+  constexpr int kBothFromHigh = _MM_SHUFFLE(3, 3, 1, 1);
+  constexpr int kBothFromLow = _MM_SHUFFLE(2, 2, 0, 0);
+  if (!lo_high && !hi_low) {
+    return value;
+  }
+  if (lo_high && hi_low) {
+    return _mm_shufflelo_epi16(_mm_shufflehi_epi16(value, kSwapHalves), kSwapHalves);
+  }
+  if (lo_high) {
+    return _mm_shufflelo_epi16(_mm_shufflehi_epi16(value, kBothFromHigh), kBothFromHigh);
+  }
+  return _mm_shufflelo_epi16(_mm_shufflehi_epi16(value, kBothFromLow), kBothFromLow);
+}
+
+// General packed FP16 arithmetic for nonzero modifiers, directed rounding, FTZ, saturation, or
+// preserved signaling NaNs. Kept out of line so the common unmodified entry stays frameless.
+template <Binary Op>
+[[gnu::noinline]] void half_binary_packed_general_v3(uint64_t flags, uint32_t exec_mask,
+                                                     uint32_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
+                                                     bool exact, bool preserve_input_snan) {
+  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
+  const bool ftz_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  const bool ftz_out = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  const bool clamp = instruction_flags & RJ_ARITH_PK_CLAMP;
+  // Source negation is an XOR of the two FP16 sign bits held in one 32-bit lane.
+  const uint32_t neg_a = ((instruction_flags & RJ_ARITH_PK_NEG_LO_A) ? 0x00008000U : 0U) |
+                         ((instruction_flags & RJ_ARITH_PK_NEG_HI_A) ? 0x80000000U : 0U);
+  const uint32_t neg_b = ((instruction_flags & RJ_ARITH_PK_NEG_LO_B) ? 0x00008000U : 0U) |
+                         ((instruction_flags & RJ_ARITH_PK_NEG_HI_B) ? 0x80000000U : 0U);
+  const auto neg_a_vector = _mm_set1_epi32(int(neg_a));
+  const auto neg_b_vector = _mm_set1_epi32(int(neg_b));
+  const bool lo_a_high = instruction_flags & RJ_ARITH_PK_LO_A_HIGH;
+  const bool hi_a_low = instruction_flags & RJ_ARITH_PK_HI_A_LOW;
+  const bool lo_b_high = instruction_flags & RJ_ARITH_PK_LO_B_HIGH;
+  const bool hi_b_low = instruction_flags & RJ_ARITH_PK_HI_B_LOW;
+  const bool has_opsel = lo_a_high || hi_a_low || lo_b_high || hi_b_low;
+
+  __m128i out[8];
+  for (int chunk = 0; chunk < 8; ++chunk) {
+    auto raw_a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + 4 * chunk));
+    auto raw_b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(b + 4 * chunk));
+    if (has_opsel) {
+      raw_a = select_packed_halves8(raw_a, lo_a_high, hi_a_low);
+      raw_b = select_packed_halves8(raw_b, lo_b_high, hi_b_low);
+    }
+    if (neg_a) {
+      raw_a = _mm_xor_si128(raw_a, neg_a_vector);
+    }
+    if (neg_b) {
+      raw_b = _mm_xor_si128(raw_b, neg_b_vector);
+    }
+    auto x = _mm256_cvtph_ps(raw_a);
+    auto y = _mm256_cvtph_ps(raw_b);
+    if (ftz_in) {
+      auto flush_input = [](__m256 input) {
+        auto bits = _mm256_castps_si256(input);
+        auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
+        auto tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x38800000), magnitude);
+        auto sign = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MIN));
+        return _mm256_castsi256_ps(_mm256_blendv_epi8(bits, sign, tiny));
+      };
+      x = flush_input(x);
+      y = flush_input(y);
+    }
+    __m256 value;
+    if constexpr (Op == Binary::Mul) {
+      value = _mm256_mul_ps(x, y);
+    } else {
+      value = add(x, y, rounding);
+    }
+    int any_nan = 0;
+    if (exact) {
+      any_nan = _mm256_movemask_ps(_mm256_cmp_ps(value, value, _CMP_UNORD_Q));
+      if (any_nan) {
+        value = _mm256_blendv_ps(value, y, _mm256_cmp_ps(y, y, _CMP_UNORD_Q));
+        value = _mm256_blendv_ps(value, x, _mm256_cmp_ps(x, x, _CMP_UNORD_Q));
+      }
+    }
+    auto tiny = ftz_out ? rounds_below(value, 0x38800000, rounding) : _mm256_setzero_si256();
+    if (clamp) {
+      auto clamped = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(1.0f));
+      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+        clamped = _mm256_blendv_ps(clamped, value, _mm256_cmp_ps(value, value, _CMP_UNORD_Q));
+      }
+      value = clamped;
+    }
+    auto encoded = narrow_packed8(value, rounding, saturate);
+    if (preserve_input_snan && any_nan && (!clamp || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+      auto nan_x =
+          _mm_cmpgt_epi16(_mm_and_si128(raw_a, _mm_set1_epi16(0x7fff)), _mm_set1_epi16(0x7c00));
+      auto nan_y =
+          _mm_cmpgt_epi16(_mm_and_si128(raw_b, _mm_set1_epi16(0x7fff)), _mm_set1_epi16(0x7c00));
+      encoded = _mm_blendv_epi8(encoded, raw_b, nan_y);
+      encoded = _mm_blendv_epi8(encoded, raw_a, nan_x);
+    }
+    if (ftz_out) {
+      auto tiny16 =
+          _mm_packs_epi32(_mm256_castsi256_si128(tiny), _mm256_extracti128_si256(tiny, 1));
+      encoded =
+          _mm_blendv_epi8(encoded, _mm_and_si128(encoded, _mm_set1_epi16(short(0x8000))), tiny16);
+    }
+    out[chunk] = encoded;
+  }
+  for (int chunk = 0; chunk < 4; ++chunk) {
+    auto merged =
+        _mm256_inserti128_si256(_mm256_castsi128_si256(out[2 * chunk]), out[2 * chunk + 1], 1);
+    auto lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> (8 * chunk))),
+                                            _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
+    _mm256_maskstore_epi32(reinterpret_cast<int *>(d + 8 * chunk), lane_exec_mask, merged);
+  }
+}
 } // namespace
 
 // Evaluate FP16 binary arithmetic. Preserve destination lanes outside exec_mask.
@@ -83,8 +232,64 @@ template <Binary Op, bool Packed>
 void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                            uint32_t *d, const uint32_t *a, const uint32_t *b, bool exact,
                            bool preserve_input_snan) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   constexpr bool arithmetic = rocjitsu::arith::is_arithmetic(Op);
+  if constexpr (Packed && arithmetic) {
+    constexpr uint64_t kGeneralFlags = RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                       RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP16_OVFL;
+    if (instruction_flags || (flags & kGeneralFlags)) {
+      half_binary_packed_general_v3<Op>(flags, exec_mask, instruction_flags, d, a, b, exact,
+                                        preserve_input_snan);
+      return;
+    }
+    // Common unmodified RNE path: process eight contiguous FP16 values per YMM without setup
+    // overhead.
+    __m128i out[8];
+    for (int chunk = 0; chunk < 8; ++chunk) {
+      auto raw_a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + 4 * chunk));
+      auto raw_b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(b + 4 * chunk));
+      auto x = _mm256_cvtph_ps(raw_a);
+      auto y = _mm256_cvtph_ps(raw_b);
+      __m256 value;
+      if constexpr (Op == Binary::Mul) {
+        value = _mm256_mul_ps(x, y);
+      } else {
+        value = _mm256_add_ps(x, y);
+      }
+      int any_nan = 0;
+      if (exact) {
+        any_nan = _mm256_movemask_ps(_mm256_cmp_ps(value, value, _CMP_UNORD_Q));
+        if (__builtin_expect(any_nan != 0, 0)) {
+          value = _mm256_blendv_ps(value, y, _mm256_cmp_ps(y, y, _CMP_UNORD_Q));
+          value = _mm256_blendv_ps(value, x, _mm256_cmp_ps(x, x, _CMP_UNORD_Q));
+        }
+      }
+      auto encoded = _mm256_cvtps_ph(value, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+      if (__builtin_expect(preserve_input_snan && any_nan != 0, 0)) {
+        auto nan_x =
+            _mm_cmpgt_epi16(_mm_and_si128(raw_a, _mm_set1_epi16(0x7fff)), _mm_set1_epi16(0x7c00));
+        auto nan_y =
+            _mm_cmpgt_epi16(_mm_and_si128(raw_b, _mm_set1_epi16(0x7fff)), _mm_set1_epi16(0x7c00));
+        encoded = _mm_blendv_epi8(encoded, raw_b, nan_y);
+        encoded = _mm_blendv_epi8(encoded, raw_a, nan_x);
+      }
+      out[chunk] = encoded;
+    }
+    if (exec_mask == UINT32_MAX) {
+      for (int chunk = 0; chunk < 8; ++chunk) {
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(d + 4 * chunk), out[chunk]);
+      }
+    } else {
+      for (int chunk = 0; chunk < 4; ++chunk) {
+        auto merged =
+            _mm256_inserti128_si256(_mm256_castsi128_si256(out[2 * chunk]), out[2 * chunk + 1], 1);
+        auto lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> (8 * chunk))),
+                                                _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
+        _mm256_maskstore_epi32(reinterpret_cast<int *>(d + 8 * chunk), lane_exec_mask, merged);
+      }
+    }
+    return;
+  }
+  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   constexpr bool legacy = Op == Binary::MinLegacy || Op == Binary::MaxLegacy ||
                           Op == Binary::MinLegacyCdna || Op == Binary::MaxLegacyCdna;
   constexpr bool preserve_nan_inputs = legacy || Op == Binary::Minimum || Op == Binary::Maximum;
