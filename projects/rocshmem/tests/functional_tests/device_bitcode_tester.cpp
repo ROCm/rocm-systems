@@ -50,13 +50,27 @@ static std::string parent_dir(const std::string& path) {
   return (pos != std::string::npos && pos > 0) ? path.substr(0, pos) : ".";
 }
 
-std::string DeviceBitcodeTester::resolve_hsaco_path() {
+// Architectures the build produced an HSACO for (comma-separated), set by
+// CMakeDeviceBitcodeTester.cmake. Empty if the HSACO build was disabled.
+#ifndef DEVICE_BITCODE_TESTER_ARCHS
+#define DEVICE_BITCODE_TESTER_ARCHS ""
+#endif
+
+static bool hsaco_expected(const std::string& arch) {
+  std::string archs = "," + std::string(DEVICE_BITCODE_TESTER_ARCHS) + ",";
+  return archs.find("," + arch + ",") != std::string::npos;
+}
+
+std::string DeviceBitcodeTester::gpu_arch() {
   hipDeviceProp_t props;
   CHECK_HIP(hipGetDeviceProperties(&props, device_id));
   std::string arch(props.gcnArchName);
   auto colon = arch.find(':');
   if (colon != std::string::npos) arch.resize(colon);
+  return arch;
+}
 
+std::string DeviceBitcodeTester::resolve_hsaco_path(const std::string& arch) {
   std::string filename = "device_bitcode_tester_kernel_" + arch + ".hsaco";
   std::string exe_dir = parent_dir(args.executable_name);
 
@@ -74,10 +88,19 @@ DeviceBitcodeTester::DeviceBitcodeTester(TesterArguments args)
   my_pe = rocshmem_my_pe();
   n_pes = rocshmem_n_pes();
 
-  std::string hsaco_path = resolve_hsaco_path();
+  std::string arch = gpu_arch();
+  std::string hsaco_path = resolve_hsaco_path(arch);
   if (hsaco_path.empty()) {
+    if (hsaco_expected(arch)) {
+      fprintf(stderr,
+              "[PE %d] device_bitcode: HSACO for %s not found, but this build "
+              "targets it; build the device_bitcode_tester_hsacos target\n",
+              my_pe, arch.c_str());
+      rocshmem_global_exit(1);
+    }
     if (my_pe == 0)
-      printf("device_bitcode: HSACO not found for this GPU; test will skip\n");
+      printf("device_bitcode: no HSACO built for %s; test will skip\n",
+             arch.c_str());
     return;
   }
   if (my_pe == 0) printf("device_bitcode: loading %s\n", hsaco_path.c_str());

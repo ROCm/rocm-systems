@@ -23,15 +23,20 @@ if(NOT BITCODE_GPU_ARCHS)
   return()
 endif()
 
-# LLVM_CLANG and LLVM_LINK are already set by DeviceBitcode.cmake.
-# Search for additional tools needed for HSACO generation.
+# LLVM_CLANG is already set by DeviceBitcode.cmake. The HSACO link needs ld.lld.
 find_program(LLVM_LLD ld.lld PATHS ${ROCM_PATH}/llvm/bin ${THEROCK_TOOLCHAIN_ROOT}/lib/llvm/bin NO_DEFAULT_PATH QUIET)
-find_program(LLVM_OPT opt PATHS ${ROCM_PATH}/llvm/bin ${THEROCK_TOOLCHAIN_ROOT}/lib/llvm/bin NO_DEFAULT_PATH QUIET)
 
-if(NOT LLVM_LLD OR NOT LLVM_OPT)
-  message(WARNING "device_bitcode_tester: ld.lld/opt not found (ROCM_PATH=${ROCM_PATH}). "
+if(NOT LLVM_LLD)
+  message(WARNING "device_bitcode_tester: ld.lld not found (ROCM_PATH=${ROCM_PATH}). "
     "HSACOs will not be built; test will skip at runtime.")
   return()
+endif()
+
+# Same codegen partitioning as the in-tree executable device links (see
+# ROCSHMEM_DEVICE_LINK_PARTITIONS in the top-level CMakeLists.txt).
+set(_TESTER_LTO_PARTITIONS 1)
+if(ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE GREATER 1)
+  set(_TESTER_LTO_PARTITIONS ${ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE})
 endif()
 
 # --- HSACO build steps --------------------------------------------------------
@@ -40,8 +45,6 @@ set(ALL_TESTER_HSACOS "")
 
 foreach(GPU_ARCH ${BITCODE_GPU_ARCHS})
   set(KERNEL_BC  ${CMAKE_CURRENT_BINARY_DIR}/device_bitcode_tester_kernel_${GPU_ARCH}.bc)
-  set(LINKED_BC  ${CMAKE_CURRENT_BINARY_DIR}/device_bitcode_tester_kernel_${GPU_ARCH}_linked.bc)
-  set(OBJ_FILE   ${CMAKE_CURRENT_BINARY_DIR}/device_bitcode_tester_kernel_${GPU_ARCH}.o)
   set(HSACO_FILE ${CMAKE_CURRENT_BINARY_DIR}/device_bitcode_tester_kernel_${GPU_ARCH}.hsaco)
 
   # Find the full arch string (with feature suffixes) for this base arch and
@@ -76,8 +79,13 @@ foreach(GPU_ARCH ${BITCODE_GPU_ARCHS})
     VERBATIM
   )
 
-  set(_UNOPT_BC ${CMAKE_CURRENT_BINARY_DIR}/device_bitcode_tester_kernel_${GPU_ARCH}_unopt.bc)
-
+  # Link the kernel against BITCODE_OUTPUT_${GPU_ARCH} -- the exact
+  # librocshmem_device_${GPU_ARCH}.bc that ships -- the way a real consumer
+  # does: one full-LTO link at -O3 that internalizes everything except kernels
+  # and device globals (rocshmem_hipmodule_init still finds
+  # ROCSHMEM_CTX_DEFAULT/ROCSHMEM_TEAM_* via hipModuleGetGlobal), so only code
+  # reachable from a kernel is generated.
+  #
   # rocshmem_device_bitcode is listed explicitly (in addition to the file
   # itself) because the Unix Makefiles generator only resolves custom-command
   # OUTPUT dependencies within the directory that defines them; a bare file
@@ -87,49 +95,17 @@ foreach(GPU_ARCH ${BITCODE_GPU_ARCHS})
   # on the target instead gives a global build-order edge that works
   # regardless of generator.
   add_custom_command(
-    OUTPUT ${_UNOPT_BC}
-    COMMAND ${LLVM_LINK}
+    OUTPUT ${HSACO_FILE}
+    COMMAND ${LLVM_LLD}
+      -shared
+      --lto-O3
+      --lto-partitions=${_TESTER_LTO_PARTITIONS}
+      -plugin-opt=mcpu=${GPU_ARCH}
+      -plugin-opt=-amdgpu-internalize-symbols
       ${KERNEL_BC}
       ${BITCODE_OUTPUT_${GPU_ARCH}}
-      -o ${_UNOPT_BC}
+      -o ${HSACO_FILE}
     DEPENDS ${KERNEL_BC} ${BITCODE_OUTPUT_${GPU_ARCH}} rocshmem_device_bitcode
-    COMMENT "device_bitcode_tester: linking kernel against rocshmem device bitcode for ${GPU_ARCH}"
-    VERBATIM
-  )
-
-  # Optimize the merged BC at -O3 so the final HSACO has efficient code.
-  add_custom_command(
-    OUTPUT ${LINKED_BC}
-    COMMAND ${LLVM_OPT}
-      -O3
-      -mtriple=amdgcn-amd-amdhsa
-      -mcpu=${GPU_ARCH}
-      ${_UNOPT_BC}
-      -o ${LINKED_BC}
-    DEPENDS ${_UNOPT_BC}
-    COMMENT "device_bitcode_tester: optimizing merged BC for ${GPU_ARCH}"
-    VERBATIM
-  )
-
-  add_custom_command(
-    OUTPUT ${OBJ_FILE}
-    COMMAND ${LLVM_CLANG}
-      -target amdgcn-amd-amdhsa
-      -mcpu=${GPU_ARCH}
-      -mllvm -amdgpu-internalize-symbols=false
-      -x ir
-      -c ${LINKED_BC}
-      -o ${OBJ_FILE}
-
-    DEPENDS ${LINKED_BC}
-    COMMENT "device_bitcode_tester: compiling to object for ${GPU_ARCH}"
-    VERBATIM
-  )
-
-  add_custom_command(
-    OUTPUT ${HSACO_FILE}
-    COMMAND ${LLVM_LLD} -shared ${OBJ_FILE} -o ${HSACO_FILE}
-    DEPENDS ${OBJ_FILE}
     COMMENT "device_bitcode_tester: linking HSACO for ${GPU_ARCH}"
     VERBATIM
   )
@@ -145,6 +121,9 @@ add_custom_target(device_bitcode_tester_hsacos ALL
   DEPENDS ${ALL_TESTER_HSACOS}
 )
 
-add_dependencies(${PROJECT_NAME} device_bitcode_tester_hsacos)
+# Lets the test fail, instead of skip, when an HSACO built here is missing.
+string(REPLACE ";" "," _TESTER_ARCHS "${BITCODE_GPU_ARCHS}")
+set_property(SOURCE device_bitcode_tester.cpp APPEND PROPERTY
+  COMPILE_DEFINITIONS DEVICE_BITCODE_TESTER_ARCHS="${_TESTER_ARCHS}")
 
 message(STATUS "Device bitcode test (in rocshmem_functional_tests) enabled for: ${BITCODE_GPU_ARCHS}")
