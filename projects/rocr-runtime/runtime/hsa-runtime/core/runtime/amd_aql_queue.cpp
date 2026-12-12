@@ -1698,6 +1698,18 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   // pm4_ib_buf_ is a shared resource, so mutually exclude here.
   std::lock_guard<std::mutex> lock(pm4_ib_mutex_);
 
+  // Create the completion signal before reserving a slot, so a failure here
+  // cannot leave a reserved slot that is never published.
+  hsa_signal_t local_signal = {0};
+  hsa_status_t err = HSA_STATUS_SUCCESS;
+  if (!in_signal) {
+    err = hsa_signal_create(1, 0, NULL, &local_signal);
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "hsa_signal_create failed in ExecutePM4");
+      throw AMD::hsa_exception(err, "Failed to create signal for PM4 execution.");
+    }
+  }
+
   // Obtain reference to any container queue.
   core::Queue* queue = core::Queue::Convert(public_handle());
 
@@ -1730,8 +1742,6 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   // To respect multi-producer semantics, first buffer commands for the queue slot.
   constexpr uint32_t slot_size_dw = uint32_t(slot_size_b / sizeof(uint32_t));
   uint32_t slot_data[slot_size_dw];
-  hsa_signal_t local_signal = {0};
-  hsa_status_t err = HSA_STATUS_SUCCESS;
 
   // Construct an AQL packet to jump to the PM4 IB.
   struct amd_aql_pm4_ib {
@@ -1742,11 +1752,6 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
     uint32_t reserved[8];
     hsa_signal_t completion_signal;
   };
-
-  if (!in_signal) {
-    err = hsa_signal_create(1, 0, NULL, &local_signal);
-    assert(err == HSA_STATUS_SUCCESS);
-  }
 
   constexpr uint32_t AMD_AQL_FORMAT_PM4_IB = 0x1;
 
@@ -1781,12 +1786,18 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
 
   // Wait for the packet to be consumed.
   if (!in_signal) {
-    hsa_signal_value_t ret;
-    ret = hsa_signal_wait_scacquire(local_signal, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1,
-                                    HSA_WAIT_STATE_ACTIVE);
+    // hsa_signal_wait_scacquire may return spuriously, so loop until the value
+    // actually satisfies the wait condition: LT with compare value 1.
+    do {
+      hsa_signal_value_t ret = hsa_signal_wait_scacquire(
+          local_signal, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1, HSA_WAIT_STATE_ACTIVE);
+      if (ret < 1) break;
+    } while (true);
     err = hsa_signal_destroy(local_signal);
-    assert(ret == 0 && err == HSA_STATUS_SUCCESS);
-    (void)ret;
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "hsa_signal_destroy failed");
+      log_warning_n(1, "AqlQueue::ExecutePM4: hsa_signal_destroy failed, status %d.\n", err);
+    }
   }
   (void)err;
 }

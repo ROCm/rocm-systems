@@ -183,8 +183,11 @@ void PcsRuntime::PcSamplingSession::GetHsaKmtSamplingInfo(HsaPcSamplingInfo* sam
 }
 
 hsa_status_t PcSamplingDataCopyCallback(void* _session, size_t bytes_to_copy, void* destination) {
+  // assert() is compiled out under NDEBUG, so these were unchecked in a release
+  // build and a null destination reached memcpy() inside DataCopyCallback.
   assert(_session);
   assert(destination);
+  if (_session == nullptr || destination == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   PcsRuntime::PcSamplingSession* session =
       reinterpret_cast<PcsRuntime::PcSamplingSession*>(_session);
