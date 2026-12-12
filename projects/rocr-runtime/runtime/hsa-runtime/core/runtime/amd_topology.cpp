@@ -421,8 +421,10 @@ bool BuildTopology() {
         DiscoverCpu(node_id, node_props, driver->kernel_driver_type_);
       }
 
-      if (node_props.NumNeuralCores) {
-        // Node has AIE cores so instantiate an AIE agent.
+      if (driver->kernel_driver_type_ == core::DriverType::XDNA) {
+        // Every XDNA node is an AIE device, so instantiate an AIE agent. The node properties
+        // do not say how many neural cores it has: the driver leaves that for the agent to
+        // query when it is needed, because the query can resume a suspended device.
         DiscoverAie(node_id, node_props);
       }
 

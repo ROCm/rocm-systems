@@ -94,11 +94,35 @@ target_link_libraries(test_pointer_info
 )
 gtest_discover_tests(test_pointer_info)
 
+# test_discovery: what initializing the runtime may do to the NPU. Self-contained;
+# it does not require any AIE kernel artifacts (no aiecc / NPU toolchain needed).
+add_executable(test_discovery test_discovery.cc)
+set_target_properties(test_discovery
+  PROPERTIES
+    CXX_STANDARD                17
+    CXX_EXTENSIONS              OFF
+    CXX_VISIBILITY_PRESET       hidden
+    VISIBILITY_INLINES_HIDDEN   ON
+    POSITION_INDEPENDENT_CODE   ON
+)
+target_compile_options(test_discovery
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+target_link_libraries(test_discovery
+  PRIVATE
+    hsa-runtime64::hsa-runtime64
+    GTest::gtest_main
+)
+gtest_discover_tests(test_discovery)
+
 # ---------------------------------------------------------------------------
 # Everything below builds AIE kernel artifacts and the dispatch tests that need
 # them. It is all conditional on the kernel toolchain being present, because
-# test_error_callback, test_memory and test_pointer_info above need none of it and are expected to
-# configure and run on any machine -- a missing NPU or IRON environment must not
+# test_error_callback, test_memory, test_pointer_info and test_discovery above need none of it and
+# are expected to configure and run on any machine -- a missing NPU or IRON environment must not
 # fail the configure and take those targets down with it.
 #
 # AIE_KERNEL_TOOLCHAIN is set to FALSE by the first missing piece; each probe
@@ -236,8 +260,8 @@ if(AIE_KERNEL_TOOLCHAIN)
 endif()
 
 if(NOT AIE_KERNEL_TOOLCHAIN)
-  message(STATUS "AIE kernel toolchain incomplete: building test_error_callback, test_memory and "
-                 "test_pointer_info only.")
+  message(STATUS "AIE kernel toolchain incomplete: building test_error_callback, test_memory, "
+                 "test_pointer_info and test_discovery only.")
   return()
 endif()
 

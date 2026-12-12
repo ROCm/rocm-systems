@@ -78,9 +78,14 @@ AieUmqQueue::AieUmqQueue(core::SharedQueue* shared_queue, AieAgent* agent, size_
 
   auto& driver = static_cast<XdnaDriver&>(agent->driver());
   // The hardware context spans every column.
-  hsa_status_t err =
-      driver.CreateUserModeQueue(ring_buf_, *agent, agent->num_cols(), agent->num_core_rows(),
-                                 &umq_metadata_, &doorbell_);
+  uint32_t num_cols = 0;
+  uint32_t num_core_rows = 0;
+  hsa_status_t err = agent->GetGeometry(&num_cols, &num_core_rows);
+  if (err != HSA_STATUS_SUCCESS) {
+    throw hsa_exception(err, "Failed to query the AIE array geometry for the AIE queue.");
+  }
+  err = driver.CreateUserModeQueue(ring_buf_, *agent, num_cols, num_core_rows, &umq_metadata_,
+                                   &doorbell_);
   if (err != HSA_STATUS_SUCCESS) {
     throw hsa_exception(err, "Failed to create UMQ metadata for the AIE queue.");
   }

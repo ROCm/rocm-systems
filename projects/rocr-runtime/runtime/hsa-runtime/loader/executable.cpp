@@ -1784,6 +1784,18 @@ hsa_status_t ExecutableImpl::LoadAieCodeObject(hsa_agent_t agent, const void* da
   // placed, so a failure part way leaves no dangling handles behind.
   std::vector<std::shared_ptr<AieKernelSymbol>> staged_symbols;
   staged_symbols.reserve(kernel_names.size());
+
+  // Kernels are checked against the agent's geometry. Asking for it can resume the device, so
+  // it is asked for only when there is a kernel to check.
+  uint32_t agent_num_cols = 0;
+  if (!kernel_names.empty()) {
+    const hsa_status_t geometry_status = aie_agent->GetGeometry(&agent_num_cols, nullptr);
+    if (geometry_status != HSA_STATUS_SUCCESS) {
+      log_warning_n(10, "AIE: could not query the agent's array geometry.\n");
+      return geometry_status;
+    }
+  }
+
   for (const auto& kernel_name : kernel_names) {
     const auto* ki = aie_code->GetKernel(kernel_name);
     if (ki->kind >= AMD::AieKernelKind::Count) {
@@ -1793,9 +1805,9 @@ hsa_status_t ExecutableImpl::LoadAieCodeObject(hsa_agent_t agent, const void* da
 
     // Every kernel runs on at least one column, and a hardware context cannot be given more
     // columns than the agent has, so a kernel declaring either could never be dispatched.
-    if (ki->num_cols == 0 || ki->num_cols > aie_agent->num_cols()) {
+    if (ki->num_cols == 0 || ki->num_cols > agent_num_cols) {
       log_warning_n(10, "AIE: kernel '%s' declares %u columns; the agent has %u.\n",
-                    kernel_name.c_str(), ki->num_cols, aie_agent->num_cols());
+                    kernel_name.c_str(), ki->num_cols, agent_num_cols);
       return HSA_STATUS_ERROR_INVALID_CODE_OBJECT;
     }
 
