@@ -374,6 +374,7 @@ TEST(GpuUnit, SetNpmLimitDirectoryInPlaceOfLimitFileIsNotSupported) {
 // ---------------------------------------------------------------------
 
 TEST(GpuUnit, GetNpmInfoReportsCurrentNodePower) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -389,6 +390,7 @@ TEST(GpuUnit, GetNpmInfoReportsCurrentNodePower) {
 }
 
 TEST(GpuUnit, GetNpmInfoMissingNodePowerReportsSentinel) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -403,6 +405,7 @@ TEST(GpuUnit, GetNpmInfoMissingNodePowerReportsSentinel) {
 }
 
 TEST(GpuUnit, GetNpmInfoNonNumericNodePowerReportsSentinel) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -418,6 +421,7 @@ TEST(GpuUnit, GetNpmInfoNonNumericNodePowerReportsSentinel) {
 }
 
 TEST(GpuUnit, GetNpmInfoMissingBoardDirIsNotSupported) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;  // the board directory below is never created
@@ -453,6 +457,7 @@ TEST(GpuUnit, GetNpmInfoMissingBoardDirIsNotSupported) {
 // ---------------------------------------------------------------------
 
 TEST(GpuUnit, GetNpmInfoRejectsUnregisteredHandle) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   // Heap-allocated (not stack-allocated) so this address cannot alias a

@@ -75,6 +75,7 @@ TEST(SystemUnit, KFD_TOPOLOGY__KfdNodeInitializeSentinelsWhenNoCpuIoLink) {
   WriteGpuNode(tree, kNodeA, kCardA, kGpuIdA);
   WriteIoLink(tree, kNodeA, kLinkIndex, kNodeB, amd::smi::IOLINK_TYPE_XGMI, kXgmiWeight);
   WriteGpuNode(tree, kNodeB, kCardB, kGpuIdB);
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   FakeKfdTopology topology(tree);
 
   uint32_t numa_node = 0;
@@ -107,6 +108,7 @@ TEST(SystemUnit, KFD_TOPOLOGY__KfdNodeInitializeFindsCpuIoLink) {
   WriteGpuNode(tree, kNodeB, kCardB, kGpuIdB);
   WriteIoLink(tree, kNodeB, kLinkIndex, kCpuNode, amd::smi::IOLINK_TYPE_PCIEXPRESS, kPcieWeightB);
   WriteCpuNode(tree, kCpuNode);
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   FakeKfdTopology topology(tree);
 
   uint32_t numa_node = 0;
@@ -128,6 +130,7 @@ TEST(SystemUnit, KFD_TOPOLOGY__KfdInfoUsesOverride) {
 
   FakeSysfsTree tree;
   WriteGpuNode(tree, kNodeIndex, kCardIndex, kGpuId);
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   FakeKfdTopology topology(tree);
 
   amdsmi_kfd_info_t info{};

@@ -5,6 +5,7 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <array>
 #include <cstddef>
@@ -281,3 +282,18 @@ class FakeKfdTopology {
   amd::smi::testing::ScopedOverride<std::string> tmp_dir_guard_;
   std::map<uint32_t, amdsmi_processor_handle> handles_;
 };
+
+// The WSL backend ignores the fake KFD and DRM trees, so tests built on FakeKfdTopology cannot run
+// there: amdsmi_init() picks that backend whenever /dev/dxg exists.
+#ifdef ENABLE_WSL_BACKEND
+#define SKIP_IF_FAKE_KFD_UNSUPPORTED()                                             \
+  do {                                                                             \
+    if (access("/dev/dxg", F_OK) == 0) {                                           \
+      GTEST_SKIP() << "Skipped on WSL: the WSL backend ignores the fake KFD tree"; \
+    }                                                                              \
+  } while (0)
+#else
+#define SKIP_IF_FAKE_KFD_UNSUPPORTED() \
+  do {                                 \
+  } while (0)
+#endif
