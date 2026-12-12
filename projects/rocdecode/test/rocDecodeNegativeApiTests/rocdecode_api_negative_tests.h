@@ -22,6 +22,7 @@ THE SOFTWARE.
 #ifndef ROCDECODE_API_NEGATIVE_TESTS_H
 #define ROCDECODE_API_NEGATIVE_TESTS_H
 
+#include <cstring>
 #include <iostream>
 #include <rocdecode/rocdecode.h>
 #include <rocdecode/rocparser.h>
@@ -46,6 +47,7 @@ class RocDecodeApiNegativeTests {
         int TestInvalidDestroyDecoder();
         int TestInvalidGetDecoderCaps();
         int TestInvalidDecodeFrame();
+        int TestDecodeFrameKeepsPicParams();
         int TestInvalidGetDecodeStatus();
         int TestInvalidReconfigureDecoder();
         int TestFailedReconfigureDecoder();

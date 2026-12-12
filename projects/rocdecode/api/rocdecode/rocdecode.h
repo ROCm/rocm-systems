@@ -1734,8 +1734,10 @@ extern rocDecStatus ROCDECAPI rocDecGetDecoderCaps(RocdecDecodeCaps *decode_caps
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecDecodeFrame(rocDecDecoderHandle decoder_handle, RocdecPicParams *pic_params)
 //! \ingroup group_amd_rocdecode
-//! Decodes a single picture
-//! Submits the frame for HW decoding
+//! Decodes a single picture.
+//! Submits the frame for HW decoding.
+//! The call doesn't modify pic_params or the data it points to, whether it succeeds or fails, so the same
+//! RocdecPicParams can be submitted again, for example to another decoder.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecDecodeFrame(rocDecDecoderHandle decoder_handle, RocdecPicParams *pic_params);
 

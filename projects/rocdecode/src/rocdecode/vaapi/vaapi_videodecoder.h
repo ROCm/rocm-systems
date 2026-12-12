@@ -150,7 +150,7 @@ public:
     VaapiVideoDecoder(RocDecoderCreateInfo &decoder_create_info);
     ~VaapiVideoDecoder();
     rocDecStatus InitializeDecoder();
-    rocDecStatus SubmitDecode(RocdecPicParams *pPicParams);
+    rocDecStatus SubmitDecode(const RocdecPicParams *pPicParams);
     rocDecStatus GetDecodeStatus(int pic_idx, RocdecDecodeStatus* decode_status);
 #ifndef _WIN32
     rocDecStatus ExportSurface(int pic_idx, VADRMPRIMESurfaceDescriptor &va_drm_prime_surface_desc);
