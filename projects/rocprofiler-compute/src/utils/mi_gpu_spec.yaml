@@ -42,6 +42,7 @@ mi_gpu_spec:
   - gpu_series: mi100
     gpu_archs:
       - gpu_arch: gfx908
+        l2_banks: 32
         perfmon_config:
           SQ: 8
           TA: 2
@@ -61,6 +62,7 @@ mi_gpu_spec:
   - gpu_series: mi200
     gpu_archs:
       - gpu_arch: gfx90a
+        l2_banks: 32
         perfmon_config:
           SQ: 8
           TA: 2
@@ -96,6 +98,7 @@ mi_gpu_spec:
   - gpu_series: mi300
     gpu_archs:
       - gpu_arch: gfx942
+        l2_banks: 16
         perfmon_config:
           SQ: 8
           TA: 2
@@ -259,6 +262,7 @@ mi_gpu_spec:
   - gpu_series: mi350
     gpu_archs:
       - gpu_arch: gfx950
+        l2_banks: 16
         perfmon_config:
           SQ: 8
           TA: 2
@@ -496,6 +500,7 @@ mi_gpu_spec:
       # Phoenix / Hawk Point iGPU (Radeon 780M). Unified memory; no MALL/VRAM.
       - gpu_arch: gfx1103
         experimental: true
+        l2_banks: 8
         perfmon_config:
           SQ: 8
           TA: 2
@@ -523,6 +528,7 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx1150
         sdk_counter_definitions: true
+        l2_banks: 8
         perfmon_config:
           SQ: 8
           TA: 2
@@ -548,6 +554,7 @@ mi_gpu_spec:
 
       - gpu_arch: gfx1151
         sdk_counter_definitions: true
+        l2_banks: 8
         perfmon_config:
           SQ: 8
           TA: 2
@@ -573,6 +580,7 @@ mi_gpu_spec:
 
       - gpu_arch: gfx1152
         sdk_counter_definitions: true
+        l2_banks: 4
         perfmon_config:
           SQ: 8
           TA: 2
@@ -598,6 +606,7 @@ mi_gpu_spec:
 
       - gpu_arch: gfx1153
         sdk_counter_definitions: true
+        l2_banks: 4
         perfmon_config:
           SQ: 8
           TA: 2
@@ -626,6 +635,7 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx1200
         experimental: true
+        l2_banks: 16
         perfmon_config:
           SQ: 8
           SQG: 8
@@ -660,6 +670,7 @@ mi_gpu_spec:
               physical: 29839  # 0x748F
       - gpu_arch: gfx1201
         experimental: true
+        l2_banks: 32
         perfmon_config:
           SQ: 8
           SQG: 8
@@ -698,6 +709,7 @@ mi_gpu_spec:
   - gpu_series: gfx1250_series
     gpu_archs:
       - gpu_arch: gfx1250
+        l2_banks: 24
         perfmon_config:
           CHA: 4
           CHC: 4
