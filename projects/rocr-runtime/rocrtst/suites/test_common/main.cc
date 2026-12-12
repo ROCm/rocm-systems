@@ -108,6 +108,7 @@
 #include "suites/functional/counted_queues.h"
 #include "suites/functional/queue_create.h"
 #include "suites/functional/cuid.h"
+#include "suites/functional/pc_sampling_test.h"
 #include "suites/functional/trap_handler_test.h"
 #include "common/os.h"
 #include "common/platform_filter.h"
@@ -889,6 +890,31 @@ TEST(rocrtstFunc, DISABLED_TrapHandler_ApertureViolation) {
     if (!RunCustomTestProlog(&th)) return;
     th.TestTrapApertureViolation();
     RunCustomTestEpilog(&th);
+}
+
+// PC Sampling Tests (AILIROCR-176)
+// Coverage for the hsa_ven_amd_pcs_* extension. Skips cleanly on agents that
+// do not advertise PC sampling support rather than failing.
+
+TEST(rocrtstFunc, PcSampling_IterateConfigurations) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestIterateConfigurations();
+    RunCustomTestEpilog(&pcs);
+}
+
+TEST(rocrtstFunc, PcSampling_HostTrapSessionLifecycle) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestHostTrapSessionLifecycle();
+    RunCustomTestEpilog(&pcs);
+}
+
+TEST(rocrtstFunc, PcSampling_StochasticSessionLifecycle) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestStochasticSessionLifecycle();
+    RunCustomTestEpilog(&pcs);
 }
 
 TEST(rocrtstFunc, Memory_Alignment_Test) {
