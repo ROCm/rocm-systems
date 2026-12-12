@@ -127,11 +127,28 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
   const size_t phys_occ = phys_simds * std::min(MaxWavesPerSimd, GprWaves);
   int wave_slot_limit_per_cu = waves_per_block > 0
       ? static_cast<int>(phys_occ / waves_per_block) : INT_MAX;
+  int named_barriers_limit_per_cu;
+
+  if (wrkGrpInfo->namedBarGroups_ == 0)
+    named_barriers_limit_per_cu = INT_MAX;
+  else if (wrkGrpInfo->namedBarGroups_ > 4) {
+    named_barriers_limit_per_cu = 0;
+  } else {
+    named_barriers_limit_per_cu = static_cast<int>(16u / wrkGrpInfo->namedBarGroups_);
+  }
+
   // Scale to WGP if the kernel uses WGP mode (2 physical CUs per scheduling unit)
   if (wrkGrpInfo->isWGPMode_) {
     wave_slot_limit_per_cu *= 2;
   }
+
+  if (wrkGrpInfo->namedBarGroups_ > 0) {
+    // named barriers do constraint occupancy
+    *maxBlocksPerCU = std::min(*maxBlocksPerCU, named_barriers_limit_per_cu);
+  }
+
   *maxBlocksPerCU = std::min(*maxBlocksPerCU, wave_slot_limit_per_cu);
+
   // Unless those blocks are further constrained by LDS size.
   *maxBlocksPerCU = std::min(*maxBlocksPerCU, lds_occupancy_wgs);
 
@@ -144,6 +161,7 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
 
   // Return optimal block size: min of ALU limit and requested size
   *bestBlockSize = std::min(alu_limited_threads, aligned_input_size);
+
   // Calculate blocks per CU for full occupancy, capped by wavefront-slot and LDS limits.
   // Use waves derived from bestBlockSize (not aligned_input_size) so the cap
   // matches the block size that numBlocksPerGrid is computed for.
@@ -158,6 +176,11 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
       bestBlocksPerCU = std::min(bestBlocksPerCU, best_wave_limit);
     }
   }
+
+  if (named_barriers_limit_per_cu == 0) {
+    bestBlocksPerCU = 0;
+  }
+
   const uint32_t maxCUs = (wrkGrpInfo->isWGPMode_ != device.settings().enableWgpMode_)
       ? (wrkGrpInfo->isWGPMode_
           ? device.info().maxComputeUnits_ / 2
