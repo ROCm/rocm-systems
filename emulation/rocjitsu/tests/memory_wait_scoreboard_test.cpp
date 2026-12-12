@@ -529,6 +529,30 @@ TEST_F(MemoryWaitScoreboardTest, CounterOnlyOperationsContributeToPartialWaits) 
   EXPECT_TRUE(hazards.empty());
 }
 
+TEST_F(MemoryWaitScoreboardTest, InvalidationAdvancesTheOlderLoad) {
+  using namespace waitcheck_detail;
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    for (unsigned threshold : {1u, 2u}) {
+      state.clear();
+      hazards.clear();
+      const auto sequence =
+          state.issue({WaitCounterKind::Load, WaitEventKind::VmemNoSamplerLoad}, arch);
+      state.add({sequence, 0x100, 1, {RegClass::VGPR, 5, 1}, WaitCounterKind::Load, 0xf});
+      state.issue({WaitCounterKind::Load, WaitEventKind::GlobalInv}, arch);
+      state.wait(WaitCounterKind::Load, threshold);
+      read(5);
+      if (threshold == 1) {
+        EXPECT_TRUE(hazards.empty());
+      } else {
+        ASSERT_EQ(hazards.size(), 1u);
+        EXPECT_EQ(hazards.front().required_wait, 1u);
+      }
+    }
+  }
+}
+
 TEST_F(MemoryWaitScoreboardTest, UnorderedProducerResultsRequireZeroWait) {
   using namespace waitcheck_detail;
   // Synthetic destinations isolate retirement policy for each unordered class.
@@ -536,7 +560,6 @@ TEST_F(MemoryWaitScoreboardTest, UnorderedProducerResultsRequireZeroWait) {
                                       {WaitCounterKind::Km, WaitEventKind::SqMessage},
                                       {WaitCounterKind::Km, WaitEventKind::SccWrite},
                                       {WaitCounterKind::Exp, WaitEventKind::Export},
-                                      {WaitCounterKind::Load, WaitEventKind::GlobalInv},
                                       {WaitCounterKind::Ds, WaitEventKind::Unknown}}) {
     SCOPED_TRACE(static_cast<unsigned>(kind));
     state.clear();
