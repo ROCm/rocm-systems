@@ -1323,6 +1323,28 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_GrowCommAgreesOnTheSmallestCount) 
   EXPECT_EQ(ncclSystemError, ncclTopoComputeP2pChannels(comm_.get()));
 }
 
+// Gather and send/recv place Base parts, so the grow reconcile has to bring Base under the
+// reconciled pool the way it does the stride, or the parts past the pool alias.
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_GrowCommClampsTheUnhalvedCountToTheReconciledPool) {
+  Setup(BuildWithPaths(System(Cpu(0, PartitionedSwitch("mlopart=\"0\"", "mlopart=\"1\"")))), 2, 1, 64);
+  ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+  comm_->config.maxP2pPeers = 2 * NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+  comm_->hasMloPart = true;
+  comm_->isGrow = true;
+  ScopedHook bootstrapAllGather(g_bootstrapAllGather, [](void*, void* data, int) {
+    int* v = static_cast<int*>(data);
+    v[1] = 8;  // another rank reached a pool of 8
+    return ncclSuccess;
+  });
+
+  Compute();
+
+  EXPECT_EQ(8, comm_->p2pnChannels);
+  EXPECT_LE(comm_->p2pnChannelsPerPeer, comm_->p2pnChannels);
+  EXPECT_LE(comm_->p2pnChannelsPerPeerBase, comm_->p2pnChannels);
+  EXPECT_GE(comm_->p2pnChannelsPerPeerBase, comm_->p2pnChannelsPerPeer);
+}
+
 TEST_F(PathsP2pChannelsMicrotest, PerPeer_MloPartSiblingsUseTheStatedCount) {
   Setup(BuildWithPaths(System(Cpu(0, PartitionedSwitch("mlopart=\"0\"", "mlopart=\"1\"")))), 2, 1, 64);
 
@@ -1342,7 +1364,9 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_MloPartSingleNodeFitsThePeersInOne
     Compute();
 
     EXPECT_EQ(64, comm_->p2pnChannels) << mloPart;
-    EXPECT_EQ(mloPart ? 32 : 64, comm_->p2pnChannelsPerPeer) << mloPart;  // 32 doubled; 2 rounds fit 32 each
+    // 32 doubled; 2 rounds of 32 exactly fill the pool, which >= halves once more.
+    EXPECT_EQ(mloPart ? 16 : 64, comm_->p2pnChannelsPerPeer) << mloPart;
+    EXPECT_EQ(64, comm_->p2pnChannelsPerPeerBase) << mloPart;
   }
 }
 
