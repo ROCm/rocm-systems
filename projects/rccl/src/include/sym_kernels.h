@@ -296,6 +296,44 @@ constexpr __host__ __device__ int ncclSymkHierFlagsPerBlock(int nGroups) {
   return 3 * nGroups;
 }
 
+// Where the three-level AllReduce keeps its flags in a block's row, for nGroups packages of which nNodeGroups share
+// each node. Each field is the first of a run with one flag per node peer (other packages of the node) or
+// rail peer (other nodes). Runs skip word nGroups - 1, the round count all the hierarchical kernels share. Over two
+// or more nodes they take at most 4 * nNodeGroups + 3 * nNodes - 6 words, within ncclSymkHierFlagsPerBlock.
+struct ncclSymkHierThreeLevelFlagLayout {
+  int nodeReady; // Node peers' partial sums landed in our node slots.
+  int nodeCredit; // Node peers summed what we stored to their node slots.
+  int railReady; // Rail peers' node sums landed in our rail slots.
+  int railCredit; // Rail peers read our node sums from their rail slots.
+  int railAgReady; // Rail peers' finished pieces landed in our output.
+  int nodeAgOwn; // Node peers' finished pieces landed in our output.
+  int nodeAgRail; // The pieces node peers got from their rail peers landed in our output.
+  int end; // One past the last flag used.
+};
+// Places a run of n flags at or after *at, past the shared round count, and returns its first flag.
+constexpr __host__ __device__ int ncclSymkHierThreeLevelFlagRun(int nGroups, int* at, int n) {
+  if (*at <= nGroups - 1 && nGroups - 1 < *at + n) *at = nGroups;
+  int first = *at;
+  *at += n;
+  return first;
+}
+constexpr __host__ __device__ ncclSymkHierThreeLevelFlagLayout ncclSymkHierThreeLevelFlags(int nGroups,
+                                                                                           int nNodeGroups) {
+  int nodePeers = nNodeGroups - 1;
+  int railPeers = nGroups / nNodeGroups - 1;
+  int at = 0;
+  ncclSymkHierThreeLevelFlagLayout l{};
+  l.nodeReady = ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers);
+  l.nodeCredit = ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers);
+  l.railReady = ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers);
+  l.railCredit = ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers);
+  l.railAgReady = ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers);
+  l.nodeAgOwn = ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers);
+  l.nodeAgRail = ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers);
+  l.end = at;
+  return l;
+}
+
 // One block's row of hierPushFlags. Words [0, nGroups) are the push flags; group 0 raises none, so its
 // word keeps the block's chunk count across launches. The rest count launches: the close word those
 // whose local copy and forwards this block has finished, the arrive word those this rank has entered,
@@ -475,6 +513,9 @@ struct ncclSymkDevComm {
   // Ranks sharing one physical device, so a hierarchical kernel can tell the on-package half of the
   // LSA team from the cross-package half. 0 when the comm does not decompose that way.
   int hierScaleInSize;
+  // Ranks sharing one host, a whole number of packages, so the three-level AllReduce can tell the in-node half of
+  // the cross-package traffic from the rails between nodes. 0 when the comm does not decompose that way.
+  int hierNodeSize;
   // Per block of the hierarchical AllGather, a row of flags, one per package group, that the pushing
   // block on another rank raises after each chunk.
   ncclDevResourceHandle hierPushFlags;
@@ -491,6 +532,9 @@ struct ncclSymkDevComm {
   // Whether the hierarchical kernels split their warps into concurrent roles, or run every role on all
   // warps in turn.
   bool hierPipeline;
+  // Levels of the hierarchical AllReduce: 2 exchanges with every other package at once; 3 reduce-scatters
+  // within each node, all-reduces each rail across the nodes, then all-gathers within each node.
+  int hierLevels;
   // Profiler counters (host-pinned), indexed by channel id and per-channel entry.
   // workPhases holds per-phase timestamps published behind a fence.
   struct ncclDevProfiler* workStarted;
@@ -643,6 +687,7 @@ int ncclSymkHierCtas();
 // NCCL_SYM_HIER_CHUNK_BYTES clamped to 1 GiB, or 0 where unset.
 size_t ncclSymkHierChunkBytes();
 int64_t ncclParamSymHierPipeline();
+int64_t ncclParamSymHierArLevels();
 // The most blocks a launch of a hierarchical kernel may use: NCCL_SYM_HIER_CTAS where set, else the kernel's own
 // cap. The TDM AllGather never exceeds its cap. 0 for kernels that are not hierarchical.
 inline int ncclSymkHierMaxBlocksLimit(enum ncclSymkKernelId kernelId) {
@@ -673,6 +718,7 @@ struct ncclSymkHierTuning {
   int threads; // 0 = keep the default width.
   bool pipeline;
   uint32_t chunkBytes; // Capped by what the communicator's slots hold.
+  int levels; // AllReduce only: 2, or 3 to reduce within nodes, then across them on each rail.
 };
 bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kernelId, size_t nBytes, int nBlocks,
                               struct ncclSymkHierTuning* tuning);
