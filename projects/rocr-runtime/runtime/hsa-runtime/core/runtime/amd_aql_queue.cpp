@@ -329,11 +329,11 @@ AqlQueue::AqlQueue(core::SharedQueue* shared_queue, GpuAgent* agent, size_t req_
       throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
                                "Queue event handler failed registration.\n");
     exceptionState = ERROR_HANDLER_DONE;
-
-    // This agent has no second-level trap handler, so report it on the first
-    // queue built on it rather than on every hsa_init.
-    agent_->WarnIfNoSecondLevelTrapHandler();
   }
+
+  // Either branch can lack a second-level trap handler: no driver support, or
+  // none built for this ISA.  Report it on the first queue built on this agent.
+  agent_->WarnIfNoSecondLevelTrapHandler();
 
   // Allocate IB for icache flushes.
   // NonPaged: the CP executes this IB, so it has to stay BO-backed.

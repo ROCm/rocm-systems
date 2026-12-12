@@ -808,8 +808,8 @@ class GpuAgent : public GpuAgentInt {
 
   size_t trap_code_buf_size_;
 
-  // @brief Set by BindTrapHandler when no trap handler could be bound because the
-  // driver does not report support for exception debugging.
+  // @brief Set by BindTrapHandler when no second-level trap handler is bound,
+  // because the driver lacks exception debugging or none was built for this ISA.
   bool trap_handler_unavailable_ = false;
 
   // @brief Limits WarnIfNoSecondLevelTrapHandler to one message per agent.

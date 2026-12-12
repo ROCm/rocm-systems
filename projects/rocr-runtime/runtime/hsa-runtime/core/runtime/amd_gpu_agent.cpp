@@ -373,83 +373,88 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
     ASICShader compute_11;
     ASICShader compute_12;
     ASICShader compute_1250;
-    // Only populated where a gfx1250 revision 0 part needs a different blob.
-    // Left zeroed elsewhere, in which case compute_1250 is used for every
-    // revision.  Note that compute_1250 is the blob WITHOUT the revision 0
-    // instruction fixup, so any entry that supplies a gfx1250 trap handler
-    // must fill this slot as well; leaving it zeroed hands a revision 0 part
-    // a handler that is missing the fixup it requires.
+    // Only the trap handler varies by revision, and only it populates this
+    // slot.  Every other shader leaves it zeroed and uses compute_1250 for
+    // every revision.  Note that compute_1250 is the blob WITHOUT the
+    // revision 0 instruction fixup, so a trap handler entry that supplies a
+    // gfx1250 blob must fill this slot as well; leaving it zeroed hands a
+    // revision 0 part a handler that is missing the fixup it requires.
     ASICShader compute_1250_rev0;
     ASICShader compute_13;
+    // Set on an entry whose gfx1250 blob differs by revision; such an entry
+    // never falls back from compute_1250_rev0 to compute_1250.
+    bool revision_specific = false;
   };
 
   std::map<std::string, CompiledShader> compiled_shaders = {
       {"TrapHandler",
        {
-           {kCodeTrapHandler9, sizeof(kCodeTrapHandler9), 2, 4},            // gfx9
-           {kCodeTrapHandler90a, sizeof(kCodeTrapHandler90a), 2, 4},        // gfx90a
-           {NULL, 0, 0, 0},                                                 // gfx942
-           {kCodeTrapHandler1010, sizeof(kCodeTrapHandler1010), 2, 4},      // gfx1010
-           {kCodeTrapHandler10, sizeof(kCodeTrapHandler10), 2, 4},          // gfx10
-           {NULL, 0, 0, 0},                                                 // gfx11
+           {kCodeTrapHandler9, sizeof(kCodeTrapHandler9), 2, 4},         // gfx9
+           {kCodeTrapHandler90a, sizeof(kCodeTrapHandler90a), 2, 4},     // gfx90a
+           {NULL, 0, 0, 0},                                              // gfx942
+           {kCodeTrapHandler1010, sizeof(kCodeTrapHandler1010), 2, 4},   // gfx1010
+           {kCodeTrapHandler10, sizeof(kCodeTrapHandler10), 2, 4},       // gfx10
+           {NULL, 0, 0, 0},                                              // gfx11
            // GFX12_TODO: Using one for GFX10 for now.
            //             If NULL is used (like GFX11), get an assert.
-           {kCodeTrapHandler10, sizeof(kCodeTrapHandler10), 2, 4},          // gfx12
-           {NULL, 0, 0, 0},                                                 // gfx1250
-           {NULL, 0, 0, 0},                                                 // gfx1250_rev0
-           {NULL, 0, 0, 0},                                                 // gfx13
+           {kCodeTrapHandler10, sizeof(kCodeTrapHandler10), 2, 4},       // gfx12
+           {NULL, 0, 0, 0},                                              // gfx1250
+           {NULL, 0, 0, 0},                                              // gfx1250_rev0
+           {NULL, 0, 0, 0},                                              // gfx13
+           true,                                                         // revision_specific
        }},
       {"TrapHandlerKfdExceptions",
        {
-           {kCodeTrapHandlerV2_9, sizeof(kCodeTrapHandlerV2_9), 2, 4},      // gfx9
-           {kCodeTrapHandlerV2_9, sizeof(kCodeTrapHandlerV2_9), 2, 4},      // gfx90a
-           {kCodeTrapHandlerV2_942, sizeof(kCodeTrapHandlerV2_942), 2, 4},  // gfx942
-           {kCodeTrapHandlerV2_1010, sizeof(kCodeTrapHandlerV2_1010), 2, 4},// gfx1010
-           {kCodeTrapHandlerV2_10, sizeof(kCodeTrapHandlerV2_10), 2, 4},    // gfx10
-           {kCodeTrapHandlerV2_11, sizeof(kCodeTrapHandlerV2_11), 2, 4},    // gfx11
-           {kCodeTrapHandlerV2_12, sizeof(kCodeTrapHandlerV2_12), 2, 4},    // gfx12
-           {kCodeTrapHandlerV2_1250, sizeof(kCodeTrapHandlerV2_1250), 2, 4},  // gfx1250 rev 1+
-           {kCodeTrapHandlerV2_1250_rev0, sizeof(kCodeTrapHandlerV2_1250_rev0), 2, 4},  // gfx1250 rev 0
-           {kCodeTrapHandlerV2_13, sizeof(kCodeTrapHandlerV2_13), 2, 4},    // gfx13
+           {kCodeTrapHandlerV2_9_BLOB, 2, 4},                            // gfx9
+           {kCodeTrapHandlerV2_9_BLOB, 2, 4},                            // gfx90a
+           {kCodeTrapHandlerV2_942_BLOB, 2, 4},                          // gfx942
+           {kCodeTrapHandlerV2_1010_BLOB, 2, 4},                         // gfx1010
+           {kCodeTrapHandlerV2_10_BLOB, 2, 4},                           // gfx10
+           {kCodeTrapHandlerV2_11_BLOB, 2, 4},                           // gfx11
+           {kCodeTrapHandlerV2_12_BLOB, 2, 4},                           // gfx12
+           {kCodeTrapHandlerV2_1250_BLOB, 2, 4},                         // gfx1250 rev 1+
+           {kCodeTrapHandlerV2_1250_rev0_BLOB, 2, 4},                    // gfx1250 rev 0
+           {kCodeTrapHandlerV2_13_BLOB, 2, 4},                           // gfx13
+           true,                                                         // revision_specific
        }},
       {"CopyAligned",
        {
-           {kCodeCopyAligned9, sizeof(kCodeCopyAligned9), 32, 12},          // gfx9
-           {kCodeCopyAligned9, sizeof(kCodeCopyAligned9), 32, 12},          // gfx90a
-           {kCodeCopyAligned9, sizeof(kCodeCopyAligned9), 32, 12},          // gfx942
-           {kCodeCopyAligned10, sizeof(kCodeCopyAligned10), 32, 12},        // gfx1010
-           {kCodeCopyAligned10, sizeof(kCodeCopyAligned10), 32, 12},        // gfx10
-           {kCodeCopyAligned11, sizeof(kCodeCopyAligned11), 32, 12},        // gfx11
-           {kCodeCopyAligned12, sizeof(kCodeCopyAligned12), 32, 12},        // gfx12
-           {kCodeCopyAligned1250, sizeof(kCodeCopyAligned1250), 32, 12},    // gfx1250
-           {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
-           {kCodeCopyAligned13, sizeof(kCodeCopyAligned13), 32, 12},        // gfx13
+           {kCodeCopyAligned9_BLOB, 32, 12},                             // gfx9
+           {kCodeCopyAligned9_BLOB, 32, 12},                             // gfx90a
+           {kCodeCopyAligned9_BLOB, 32, 12},                             // gfx942
+           {kCodeCopyAligned10_BLOB, 32, 12},                            // gfx1010
+           {kCodeCopyAligned10_BLOB, 32, 12},                            // gfx10
+           {kCodeCopyAligned11_BLOB, 32, 12},                            // gfx11
+           {kCodeCopyAligned12_BLOB, 32, 12},                            // gfx12
+           {kCodeCopyAligned1250_BLOB, 32, 12},                          // gfx1250
+           {NULL, 0, 0, 0},                                              // gfx1250_rev0 (no revision-specific blob)
+           {kCodeCopyAligned13_BLOB, 32, 12},                            // gfx13
        }},
       {"CopyMisaligned",
        {
-           {kCodeCopyMisaligned9, sizeof(kCodeCopyMisaligned9), 23, 10},    // gfx9
-           {kCodeCopyMisaligned9, sizeof(kCodeCopyMisaligned9), 23, 10},    // gfx90a
-           {kCodeCopyMisaligned9, sizeof(kCodeCopyMisaligned9), 23, 10},    // gfx942
-           {kCodeCopyMisaligned10, sizeof(kCodeCopyMisaligned10), 23, 10},  // gfx1010
-           {kCodeCopyMisaligned10, sizeof(kCodeCopyMisaligned10), 23, 10},  // gfx10
-           {kCodeCopyMisaligned11, sizeof(kCodeCopyMisaligned11), 23, 10},  // gfx11
-           {kCodeCopyMisaligned12, sizeof(kCodeCopyMisaligned12), 23, 10},  // gfx12
-           {kCodeCopyMisaligned1250, sizeof(kCodeCopyMisaligned1250), 23, 10},  // gfx1250
-           {NULL, 0, 0, 0},                                                     // gfx1250_rev0 (no revision-specific blob)
-           {kCodeCopyMisaligned13, sizeof(kCodeCopyMisaligned13), 23, 10},  // gfx13
+           {kCodeCopyMisaligned9_BLOB, 23, 10},                          // gfx9
+           {kCodeCopyMisaligned9_BLOB, 23, 10},                          // gfx90a
+           {kCodeCopyMisaligned9_BLOB, 23, 10},                          // gfx942
+           {kCodeCopyMisaligned10_BLOB, 23, 10},                         // gfx1010
+           {kCodeCopyMisaligned10_BLOB, 23, 10},                         // gfx10
+           {kCodeCopyMisaligned11_BLOB, 23, 10},                         // gfx11
+           {kCodeCopyMisaligned12_BLOB, 23, 10},                         // gfx12
+           {kCodeCopyMisaligned1250_BLOB, 23, 10},                       // gfx1250
+           {NULL, 0, 0, 0},                                              // gfx1250_rev0 (no revision-specific blob)
+           {kCodeCopyMisaligned13_BLOB, 23, 10},                         // gfx13
        }},
       {"Fill",
        {
-           {kCodeFill9, sizeof(kCodeFill9), 19, 8},                         // gfx9
-           {kCodeFill9, sizeof(kCodeFill9), 19, 8},                         // gfx90a
-           {kCodeFill9, sizeof(kCodeFill9), 19, 8},                         // gfx942
-           {kCodeFill10, sizeof(kCodeFill10), 19, 8},                       // gfx1010
-           {kCodeFill10, sizeof(kCodeFill10), 19, 8},                       // gfx10
-           {kCodeFill11, sizeof(kCodeFill11), 19, 8},                       // gfx11
-           {kCodeFill12, sizeof(kCodeFill12), 19, 8},                       // gfx12
-           {kCodeFill1250, sizeof(kCodeFill1250), 19, 8},                   // gfx1250
-           {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
-           {kCodeFill13, sizeof(kCodeFill13), 19, 8},                       // gfx13
+           {kCodeFill9_BLOB, 19, 8},                                     // gfx9
+           {kCodeFill9_BLOB, 19, 8},                                     // gfx90a
+           {kCodeFill9_BLOB, 19, 8},                                     // gfx942
+           {kCodeFill10_BLOB, 19, 8},                                    // gfx1010
+           {kCodeFill10_BLOB, 19, 8},                                    // gfx10
+           {kCodeFill11_BLOB, 19, 8},                                    // gfx11
+           {kCodeFill12_BLOB, 19, 8},                                    // gfx12
+           {kCodeFill1250_BLOB, 19, 8},                                  // gfx1250
+           {NULL, 0, 0, 0},                                              // gfx1250_rev0 (no revision-specific blob)
+           {kCodeFill13_BLOB, 19, 8},                                    // gfx13
        }}};
 
   auto compiled_shader_it = compiled_shaders.find(func_name);
@@ -488,15 +493,19 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
           // assembled without the fixup.  Shaders that do not vary by
           // revision leave this slot zeroed.
           ASICShader& rev0 = compiled_shader_it->second.compute_1250_rev0;
-          // An entry that supplies the later-revision blob must supply the
-          // revision 0 blob too.  Falling back would hand a revision 0 part
-          // the blob assembled without the fixup, and the check below cannot
-          // catch it because the fallback pointer is valid.
-          assert((rev0.code != NULL ||
-                  compiled_shader_it->second.compute_1250.code == NULL) &&
-                 "Incomplete shader table entry for this revision");
-          asic_shader =
-              (rev0.code != NULL) ? &rev0 : &compiled_shader_it->second.compute_1250;
+          // Only the trap handler varies by revision, so only it may not fall
+          // back: the later-revision blob has no PC fixup, and binding it on a
+          // revision 0 part resumes a trapped wave in the middle of a VOP3PX
+          // instruction.  Selecting the empty rev0 blob instead routes this
+          // through the check below, which an assert here would miss twice
+          // over - the fallback pointer is valid, and NDEBUG drops the assert.
+          // Any ISA-target (trap handler) blob is revision-specific even if its
+          // table entry omits the flag, so it can never fall back on revision 0.
+          const bool revision_specific = compiled_shader_it->second.revision_specific ||
+                                         assemble_target == AssembleTarget::ISA;
+          asic_shader = (rev0.code != NULL || revision_specific)
+              ? &rev0
+              : &compiled_shader_it->second.compute_1250;
         } else if (supported_isas()[0]->GetMinorVersion() >= 5) {
           asic_shader = &compiled_shader_it->second.compute_1250;
         } else {
@@ -510,8 +519,20 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
       assert(false && "Precompiled shader unavailable for target");
   }
 
-  assert((asic_shader->code && asic_shader->size && asic_shader->num_sgprs && asic_shader->num_vgprs)
-          && "Invalid shader");
+  // A blob is absent either because the table has no entry for this ISA, or
+  // because the toolchain that built the runtime could not build that target
+  // and the generated header declared the blob empty.  Neither case may fall
+  // through to executing the empty buffer on a release build.
+  if (asic_shader == NULL || asic_shader->code == NULL || asic_shader->size == 0) {
+    std::string msg_str("No ");
+    msg_str += func_name;
+    msg_str += " shader was built for ";
+    msg_str += supported_isas()[0]->GetIsaName();
+    msg_str += ".\n";
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ISA, msg_str.c_str());
+  }
+
+  assert((asic_shader->num_sgprs && asic_shader->num_vgprs) && "Invalid shader");
 
   // Allocate a GPU-visible buffer for the shader.
   size_t header_size =
@@ -1047,15 +1068,15 @@ uint32_t GpuAgent::NextSdmaUserQueueEngineId() {
 }
 
 core::Blit* GpuAgent::CreateBlitKernel(core::Queue* queue) {
-  AMD::BlitKernel* kernl = new AMD::BlitKernel(queue);
+  std::unique_ptr<AMD::BlitKernel> kernl(new AMD::BlitKernel(queue));
 
-  if (kernl->Initialize(*this) != HSA_STATUS_SUCCESS) {
-    kernl->Destroy();
-    delete kernl;
-    kernl = NULL;
-  }
+  // Initialize can fail by status or by exception after allocating; free both ways.
+  MAKE_NAMED_SCOPE_GUARD(InitGuard, [&]() { kernl->Destroy(); });
 
-  return kernl;
+  if (kernl->Initialize(*this) != HSA_STATUS_SUCCESS) return nullptr;
+
+  InitGuard.Dismiss();
+  return kernl.release();
 }
 
 void GpuAgent::InitDma() {
@@ -3891,9 +3912,10 @@ void GpuAgent::WarnIfNoSecondLevelTrapHandler() {
   // call-site cap would hide the second affected agent.
   log_warning_n(0,
                 "No second-level trap handler bound for GPU node %u (%s): exception "
-                "debugging is not available to the runtime. A device-side abort will not "
-                "be reported, and on gfx11 the dispatch never retires, so the host may "
-                "wait indefinitely. PC sampling is unavailable.\n",
+                "debugging is not available to the runtime, and PC sampling is "
+                "unavailable. A device-side abort is ignored and the wave continues. "
+                "A memory fault is still reported by the driver, and the first-level "
+                "handler halts the wave.\n",
                 node_id(), supported_isas()[0]->GetIsaName().c_str());
 }
 
@@ -3903,8 +3925,18 @@ void GpuAgent::BindTrapHandler() {
   uint64_t tma_size = 0;
 
   if (core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging) {
-    AssembleShader("TrapHandlerKfdExceptions", AssembleTarget::ISA, trap_code_buf_,
-                   trap_code_buf_size_);
+    try {
+      AssembleShader("TrapHandlerKfdExceptions", AssembleTarget::ISA, trap_code_buf_,
+                     trap_code_buf_size_);
+    } catch (const AMD::hsa_exception& e) {
+      if (e.error_code() != HSA_STATUS_ERROR_INVALID_ISA) throw;
+      // The toolchain that built this runtime had no trap handler for this ISA.
+      // The same soft error as below: the driver still reports memory faults,
+      // so losing exception debugging on this agent must not take the whole
+      // runtime down with it.
+      trap_handler_unavailable_ = true;
+      return;
+    }
   } else {
     if (supported_isas()[0]->GetMajorVersion() >= 11 ||
        (supported_isas()[0]->GetMajorVersion() == 9 &&
@@ -3917,7 +3949,13 @@ void GpuAgent::BindTrapHandler() {
       return;
     }
 
-    AssembleShader("TrapHandler", AssembleTarget::ISA, trap_code_buf_, trap_code_buf_size_);
+    try {
+      AssembleShader("TrapHandler", AssembleTarget::ISA, trap_code_buf_, trap_code_buf_size_);
+    } catch (const AMD::hsa_exception& e) {
+      if (e.error_code() != HSA_STATUS_ERROR_INVALID_ISA) throw;
+      trap_handler_unavailable_ = true;
+      return;
+    }
 
     // Make an empty map from doorbell index to queue.
     // The trap handler uses this to retrieve a wave's amd_queue_v2_t*.
@@ -4200,6 +4238,11 @@ hsa_status_t GpuAgent::PcSamplingIterateConfig(hsa_ven_amd_pcs_iterate_configura
   if (!core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging)
     return HSA_STATUS_ERROR;
 
+  // Every sampling method here is driven by the second-level trap handler, so
+  // advertising a configuration this agent never bound one for would hand the
+  // caller a session that can only fail at start.
+  if (trap_handler_unavailable_) return HSA_STATUS_ERROR;
+
   // First query to get size of list needed
   HSAKMT_STATUS ret = HSAKMT_CALL(hsaKmtPcSamplingQueryCapabilities(node_id(), NULL, 0, &size));
   if (ret != HSAKMT_STATUS_SUCCESS || size == 0) return HSA_STATUS_ERROR;
@@ -4249,6 +4292,12 @@ hsa_status_t GpuAgent::PcSamplingCreate(pcs::PcsRuntime::PcSamplingSession& sess
 
 hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
                                               pcs::PcsRuntime::PcSamplingSession& session) {
+  // Both sampling methods are drained by the second-level trap handler, so a
+  // create here can only fail later.  Refusing up front also keeps the
+  // AssembleShader call below from throwing out through a caller that reached
+  // this entry point without iterating the configurations first.
+  if (trap_handler_unavailable_) return HSA_STATUS_ERROR;
+
   // Determine the sampling method from the session
   hsa_ven_amd_pcs_method_kind_t sampling_method = session.method();
 
@@ -4685,8 +4734,6 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
     }
   }
 
-  pcs_data->session = &session;
-
   // Trap handler adds XCC_ID * per_xcc_size to base address.
   // Preserve the other method's buffer pointer only if it has an active session.
   // Note: Create/Destroy are not thread-safe across methods - caller must serialize.
@@ -4707,6 +4754,12 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
   if (UpdateTrapHandlerWithPCS(hosttrap_buffers, stochastic_buffers, per_xcc_size) !=
       HSA_STATUS_SUCCESS)
     return HSA_STATUS_ERROR;
+
+  // Claim the single session slot only once nothing above can still fail.  The
+  // slot is released by PcSamplingDestroy, which never runs for a create that
+  // returned an error, so claiming it earlier would refuse every later create
+  // for the lifetime of the process.
+  pcs_data->session = &session;
 
   session.SetThunkId(ioctlId);
 
