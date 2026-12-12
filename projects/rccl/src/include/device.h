@@ -816,12 +816,13 @@ __device__ __forceinline__ int ncclChannelMaskNthChannelId(struct channelMasks c
     if ((word & (1ull << bit)) && total + __popcll(word & ((1ull << bit) - 1)) == channelOrdinal) {
       return bit + i * CHANNELS_PER_MASK_WORD;
     }
-    if (WARP_SIZE < 64) {
-      bit = WARP_SIZE + lane;
-      if ((word & (1ull << bit)) && total + __popcll(word & ((1ull << bit) - 1)) == channelOrdinal) {
-        return bit + i * CHANNELS_PER_MASK_WORD;
-      }
+    // RCCL: preprocessor check so wave64 device passes (gfx9) compile out the second-half lanes.
+#if WARP_SIZE < 64
+    bit = WARP_SIZE + lane;
+    if ((word & (1ull << bit)) && total + __popcll(word & ((1ull << bit) - 1)) == channelOrdinal) {
+      return bit + i * CHANNELS_PER_MASK_WORD;
     }
+#endif
     total += __popcll(word);
   }
   return -1;
@@ -874,12 +875,13 @@ static_assert(ncclMaxKernelArgsSize() / sizeof(struct ncclDevWorkBatch) <= (1 <<
               "ncclDevWorkBatch::nextJump must span every batch that fits in the kernel args");
 static_assert(sizeof(struct ncclDevWorkBatch) == 16, "ncclDevWorkBatch must stay 16 bytes");
 
+// RCCL: host-only; its one caller, ncclDevMaxChannelsForArgsBytes, never runs on device.
 template <typename T>
-__host__ __device__ constexpr T min_constexpr(T a) {
+__host__ constexpr T min_constexpr(T a) {
   return a;
 }
 template <typename T, typename... Ts>
-__host__ __device__ constexpr T min_constexpr(T a, T b, Ts... c) {
+__host__ constexpr T min_constexpr(T a, T b, Ts... c) {
   return min_constexpr<T>((a < b ? a : b), c...);
 }
 
@@ -897,13 +899,7 @@ constexpr int ncclDevMaxChannelsForArgsBytes(size_t argsBytes) {
                                     (argsBytes - sizeof(struct ncclDevKernelArgs)) / sizeof(struct ncclDevWorkBatch));
 }
 
-// Calculate the unroll factor given:
-// * bytePerPack: number of bytes accessed per instruction
-// * insns: max permissible unroll value
-// * bytes: desired number of in-flight bytes per iteration ( = unroll*bytePerPack)
-__host__ __device__ constexpr int ncclCalcUnroll(int bytePerPack, int insns, int bytes) {
-  return min_constexpr(insns, (bytes + bytePerPack - 1) / bytePerPack);
-}
+// RCCL: upstream ncclCalcUnroll, ncclNvlsUnrollInsns and ncclNvlsUnroll removed; nothing in RCCL calls them.
 
 // Note that all unroll value logic should depend on a given cudaArch argument
 // and not __CUDA_ARCH__ since these need to be host-side executable where the
@@ -917,13 +913,6 @@ __host__ __device__ constexpr int ncclCollUnroll(int cudaArch = NCCL_CUDA_ARCH) 
 
 __host__ __device__ constexpr int ncclNvlsUnrollBytes(int cudaArch = NCCL_CUDA_ARCH) {
   return 4 * 16;
-}
-__host__ __device__ constexpr int ncclNvlsUnrollInsns(int cudaArch = NCCL_CUDA_ARCH) {
-  return 16;
-}
-
-__host__ __device__ constexpr int ncclNvlsUnroll(int bytePerPack, int cudaArch = NCCL_CUDA_ARCH) {
-  return ncclCalcUnroll(bytePerPack, ncclNvlsUnrollInsns(cudaArch), ncclNvlsUnrollBytes(cudaArch));
 }
 
 // The amount of dynamic shmem per warp
