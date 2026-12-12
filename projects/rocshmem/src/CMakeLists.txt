@@ -25,27 +25,35 @@
 ###############################################################################
 # ADD ROCSHMEM TARGET FOR FILES IN CURRENT DIRECTORY
 ###############################################################################
+
+# Host-only sources: compiled without -fgpu-rdc into the shared host library
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem
   PRIVATE
     api_trace.cc
     backend_bc.cpp
-    backend_bc_device.cpp
     build_info.cpp
     constmem.cpp
     envvar.cpp
     context_host.cpp
-    context_device.cpp
     mpi_instance.cpp
-    rocshmem_gpu.cpp
-    rocshmem_tile_gpu.cpp
     rocshmem.cpp
     team.cpp
     team_tracker.cpp
     util.cpp
-    wf_coal_policy.cpp
     ipc_policy.cpp
     sdma_policy.cpp
+)
+
+# Device-capable sources: compiled with -fgpu-rdc into the static device library
+target_sources(
+  rocshmem_device
+  PRIVATE
+    backend_bc_device.cpp
+    context_device.cpp
+    rocshmem_gpu.cpp
+    rocshmem_tile_gpu.cpp
+    wf_coal_policy.cpp
 )
 
 set(
@@ -57,11 +65,11 @@ set(
 )
 if (BUILD_CODE_COVERAGE)
   set(ROCSHMEM_COMPILE_FLAGS ${ROCSHMEM_COMPILE_FLAGS} -fprofile-instr-generate -fcoverage-mapping)
-  target_link_options(${PROJECT_NAME} PUBLIC -fprofile-instr-generate)
+  target_link_options(rocshmem_device PUBLIC -fprofile-instr-generate)
 endif()
-target_compile_options(${PROJECT_NAME} PUBLIC ${ROCSHMEM_COMPILE_FLAGS})
+target_compile_options(rocshmem_device PUBLIC ${ROCSHMEM_COMPILE_FLAGS})
 #target_link_options(
-  #${PROJECT_NAME}
+  #rocshmem_device
   #PUBLIC
     #--hip-link
 #)
@@ -87,8 +95,8 @@ target_compile_options(${PROJECT_NAME} PUBLIC ${ROCSHMEM_COMPILE_FLAGS})
 # Fixed in ROCm 7.13 — guard removed for newer compilers.
 if(ROCM_MAJOR_VERSION LESS 7 OR (ROCM_MAJOR_VERSION EQUAL 7 AND ROCM_MINOR_VERSION LESS 13))
   set_property(
-    SOURCE rocshmem_gpu.cpp rocshmem_tile_gpu.cpp team.cpp
-    TARGET_DIRECTORY ${PROJECT_NAME}
+    SOURCE rocshmem_gpu.cpp rocshmem_tile_gpu.cpp
+    TARGET_DIRECTORY rocshmem_device
     APPEND PROPERTY COMPILE_OPTIONS
       "$<$<CONFIG:Debug,RelWithDebInfo>:-Xarch_device>"
       "$<$<CONFIG:Debug,RelWithDebInfo>:-gno-heterogeneous-dwarf>"

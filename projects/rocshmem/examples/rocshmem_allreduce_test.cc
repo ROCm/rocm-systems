@@ -45,7 +45,8 @@
  * To link:
    hipcc -fgpu-rdc --hip-link rocshmem_allreduce_test.o -o rocshmem_allreduce_test  \
           --offload-arch=<target>:<xnack>                                           \
-          $ROCSHMEM_INSTALL_DIR/lib/librocshmem.a                                   \
+          $ROCSHMEM_INSTALL_DIR/lib/librocshmem_device.a                            \
+          -L$ROCSHMEM_INSTALL_DIR/lib -lrocshmem                                    \
           $OPENMPI_UCX_INSTALL_DIR/lib/libmpi.so                                    \
           -L/opt/rocm/lib -lamdhip64 -lhsa-runtime64
 
