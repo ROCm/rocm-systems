@@ -678,11 +678,13 @@ MemoryAccessCompletion complete_lds_dst_load(VectorMemState &d, Wavefront &wf, C
 /// register observation.
 bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUnitCore &cu,
                          uint32_t dst_reg_base, uint32_t vgpr_count,
-                         const std::vector<uint8_t> &response, uint64_t result_lanes,
-                         std::optional<vgpr_writeback::DstFormat> format) {
+                         const std::vector<uint8_t> &response, uint64_t result_lanes) {
   // Dispatch admits only Wave32 and Wave64, no wider than Isa::WF_SIZE_MAX,
   // which is also the VGPR storage's lane count (ComputeUnitCore::dispatch_wf_at).
   assert((d.wf_size == 32 || d.wf_size == 64) && d.wf_size <= cu.vgpr_storage_lane_count());
+  const uint32_t result_elems = d.atomic_op == AtomicOp::NONE ? d.num_elems : 1;
+  const auto format =
+      vgpr_writeback::format_of(d.elem_size, result_elems, d.sign_extend, d.d16_hi, d.d16_lo);
   if (!format || d.is_block_transfer)
     return false;
   const uint32_t reg_count = vgpr_writeback::regs(*format);
@@ -806,10 +808,9 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
            (!d.is_block_transfer || cu.owns_vgpr_range(wf, d.dst_reg_base + word, 1));
   };
   const uint32_t size = d.wf_size;
-  const auto raw_dwords = [&] {
-    return !is_atomic && !d.sign_extend && size <= cu.vgpr_storage_lane_count() &&
-           !wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) &&
-           d.elem_size == sizeof(uint32_t) && !d.d16_hi && !d.d16_lo;
+  const auto raw_storage = [&] {
+    return size <= cu.vgpr_storage_lane_count() &&
+           !wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count);
   };
 
   // Zero destination VGPRs for OOB lanes. Per AMD ISA spec, out-of-bounds
@@ -827,7 +828,10 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
          << "] OOB zeroing: exec=" << std::hex << d.exec_mask << " lane=" << d.lane_mask
          << " oob=" << oob_mask << std::dec << " dst=" << d.dst_reg_base << " vgprs=" << vgpr_count;
     });
-    if (raw_dwords()) {
+    // Missing subword values also clear the entire destination dword, except
+    // for D16 without ECC, which merges the zero with the untouched half.
+    const bool preserve_half = !cu.sram_ecc() && d.elem_size <= 2 && (d.d16_hi || d.d16_lo);
+    if (!preserve_half && raw_storage()) {
       const uint64_t wave_mask = size >= 64 ? UINT64_MAX : (uint64_t{1} << size) - 1;
       const uint64_t zero_lanes = oob_mask & wave_mask;
       if (zero_lanes) {
@@ -855,7 +859,7 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
             continue;
           }
           uint32_t val = 0;
-          if (!cu.sram_ecc() && d.elem_size <= 2 && (d.d16_hi || d.d16_lo)) {
+          if (preserve_half) {
             const uint32_t old = cu.read_vgpr_storage(d.dst_reg_base + i, lane);
             val = d.d16_hi ? (old & 0x0000FFFFu) : (old & 0xFFFF0000u);
           }
@@ -863,17 +867,18 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
         }
       }
     }
+    if (!result_lanes) {
+      return MemoryAccessCompletion::Complete;
+    }
   }
   // Formats format_of() accepts. The loop below stays for what it declines.
-  const uint32_t result_elems = is_atomic ? 1 : d.num_elems;
-  if (write_back_response(
-          d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes,
-          vgpr_writeback::format_of(d.elem_size, result_elems, d.sign_extend, d.d16_hi, d.d16_lo)))
+  if (write_back_response(d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes))
     return MemoryAccessCompletion::Complete;
   // Whole dwords format_of() or write_back_response() declined, such as block
   // transfers, compact wave64 transposes, or >16-byte loads. Ownership is
   // already checked, and completion sends no register observation.
-  if (raw_dwords()) {
+  if (!is_atomic && !d.sign_extend && d.elem_size == sizeof(uint32_t) && !d.d16_hi && !d.d16_lo &&
+      raw_storage()) {
     const bool full_wave =
         (size == 32 && result_lanes == UINT32_MAX) || (size == 64 && result_lanes == UINT64_MAX);
     for (uint32_t i = 0; i < vgpr_count; ++i) {
@@ -2052,23 +2057,30 @@ DsAddressWindow ds_address_window(const VectorMemState &data, const Wavefront &w
   return {base, std::min(end, backing_size), alignment};
 }
 
+constexpr unsigned kMinimumDsRun = 8;
+
+// Quickly reject scattered lanes before checking every address in the run.
+bool may_start_ds_run(const uint64_t *addresses, uint32_t stride) {
+  constexpr uint64_t last = kMinimumDsRun - 1;
+  return addresses[1] == addresses[0] + stride && addresses[last] == addresses[0] + last * stride;
+}
+
 // Find a lane-ordered transfer that fits in the current workgroup window.
 unsigned contiguous_ds_lanes(uint64_t cpu_flags, const uint64_t *addresses, uint64_t active,
                              uint32_t stride, uint64_t available) {
-  constexpr unsigned minimum = 8;
-  if (stride == 0 || (active & 0xff) != 0xff || addresses[1] != addresses[0] + stride ||
-      addresses[minimum - 1] != addresses[0] + uint64_t{minimum - 1} * stride) {
+  constexpr uint64_t mask = (uint64_t{1} << kMinimumDsRun) - 1;
+  if (stride == 0 || (active & mask) != mask || !may_start_ds_run(addresses, stride)) {
     return 1;
   }
   unsigned count = std::countr_one(active);
   if (uint64_t{count} * stride > available) {
     count = static_cast<unsigned>(available / stride);
   }
-  if (count < minimum) {
+  if (count < kMinimumDsRun) {
     return 1;
   }
   const unsigned prefix = rj_array_strided_prefix_u64(cpu_flags, addresses, count, stride);
-  return prefix < minimum ? 1 : std::bit_floor(prefix);
+  return prefix < kMinimumDsRun ? 1 : std::bit_floor(prefix);
 }
 
 } // namespace
@@ -2085,11 +2097,12 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
 
   const uint64_t first = addresses.front();
   const uint64_t bytes = uint64_t{addresses.size()} * bytes_per_lane;
-  const uint64_t active = addresses.size() == 32 ? UINT32_MAX : UINT64_MAX;
+  // All lanes are active. A prefix shorter than the whole wave cannot use
+  // the single memcpy, so no partial-run rounding or clipping is needed.
+  const int count = static_cast<int>(addresses.size());
   if (addresses.back() == first + bytes - bytes_per_lane && first >= base && first < end &&
-      bytes <= end - first &&
-      contiguous_ds_lanes(cpu_flags, addresses.data(), active, bytes_per_lane, bytes) ==
-          addresses.size()) {
+      bytes <= end - first && may_start_ds_run(addresses.data(), bytes_per_lane) &&
+      rj_array_strided_prefix_u64(cpu_flags, addresses.data(), count, bytes_per_lane) == count) {
     if (dst) {
       std::memcpy(dst, data_.get() + first, bytes);
     } else {
@@ -2101,11 +2114,13 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
   // Check all complete payloads before any writes. The general path handles
   // partial granules and grows the backing if a store needs it.
   const uint64_t limit = end - base - bytes_per_lane;
-  bool valid = true;
+  // Match the address width so the compiler can reduce comparisons without
+  // packing each vector of results down to bytes.
+  uint64_t invalid = 0;
   for (uint64_t address : addresses) {
-    valid &= address - base <= limit;
+    invalid |= address - base > limit;
   }
-  if (!valid) {
+  if (invalid) {
     return false;
   }
 
@@ -2151,12 +2166,24 @@ void execute_lds_access(VectorMemState &d, Wavefront &wf, Lds &lds,
                         const std::array<uint64_t, 64> &addresses, uint64_t lane_mask,
                         const std::vector<uint8_t> &store_data,
                         std::vector<uint8_t> &response_data) {
-  const bool rdna2 = wf.cu().arch() == rocjitsu::IsaFamily::Rdna2;
   const auto window = ds_address_window(d, wf, lds.size_bytes());
   const bool native_ds = d.flat_local_lane_mask == 0 && !d.gds_m0 && !d.gds;
-  const auto arch = wf.cu().arch();
-  const bool full_tuple = native_ds && checks_entire_native_ds_address(arch);
   const uint32_t bytes_per_lane = d.num_elems * d.elem_size;
+  uint64_t rejected = lane_mask & d.flat_local_oob_lane_mask;
+  // A dense transfer requires complete, materialized lane payloads. Only
+  // the fallback needs the target's clipping and violation rules.
+  if (native_ds && d.atomic_op == AtomicOp::NONE && !rejected && bytes_per_lane &&
+      (lane_mask == UINT32_MAX || lane_mask == UINT64_MAX) && window.end <= UINT32_MAX &&
+      lds.try_dense_transfer(wf.cu().host_cpu_flags(),
+                             std::span(addresses).first(std::popcount(lane_mask)), bytes_per_lane,
+                             window.base, window.end, d.is_load ? response_data.data() : nullptr,
+                             d.is_load ? nullptr : store_data.data())) {
+    return;
+  }
+
+  const auto arch = wf.cu().arch();
+  const bool rdna2 = arch == rocjitsu::IsaFamily::Rdna2;
+  const bool full_tuple = native_ds && checks_entire_native_ds_address(arch);
   const bool gfx12_native =
       native_ds && (arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5);
   const uint32_t granule = gfx12_native && d.atomic_op == AtomicOp::NONE
@@ -2164,16 +2191,7 @@ void execute_lds_access(VectorMemState &d, Wavefront &wf, Lds &lds,
                                : d.elem_size;
   const uint64_t reporting_lanes = rdna2 ? (d.gds_m0 ? lane_mask : d.flat_local_lane_mask) : 0;
   const uint32_t minimum = full_tuple || d.atomic_op != AtomicOp::NONE ? bytes_per_lane : granule;
-  uint64_t rejected = lane_mask & d.flat_local_oob_lane_mask;
   const bool ordinary = d.atomic_op == AtomicOp::NONE && granule != 0;
-  if (ordinary && native_ds && !rejected && (lane_mask == UINT32_MAX || lane_mask == UINT64_MAX) &&
-      window.end <= UINT32_MAX && bytes_per_lane &&
-      lds.try_dense_transfer(wf.cu().host_cpu_flags(),
-                             std::span(addresses).first(std::popcount(lane_mask)), bytes_per_lane,
-                             window.base, window.end, d.is_load ? response_data.data() : nullptr,
-                             d.is_load ? nullptr : store_data.data())) {
-    return;
-  }
   uint64_t lanes = lane_mask & ~rejected;
   while (lanes) {
     const uint32_t lane = std::countr_zero(lanes);
@@ -3067,9 +3085,8 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     // inputs return one register whatever their element count.
     const bool shared = !d.lds_stack_inputs && d.num_elems == 1 && d.elem_size >= 4 &&
                         vgpr_count == d.elem_size / 4;
-    if (!shared || !write_back_response(
-                       d, wf, cu, d.ds2_dst_reg_base, vgpr_count, d.ds2_response_data, d.lane_mask,
-                       vgpr_writeback::format_of(d.elem_size, 1, false, false, false))) {
+    if (!shared || !write_back_response(d, wf, cu, d.ds2_dst_reg_base, vgpr_count,
+                                        d.ds2_response_data, d.lane_mask)) {
       for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
         if (!(d.lane_mask & (1ULL << lane))) {
           continue;

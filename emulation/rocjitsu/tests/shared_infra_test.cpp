@@ -616,8 +616,10 @@ TEST(TransposeLoadTest, Cdna4B64TrB8MatchesMfmaLaneLayout) {
   }
 
   const auto input = state.response_data;
+  const auto *storage = state.response_data.data();
   amdgpu::transpose_response(state);
 
+  EXPECT_EQ(storage, state.response_data.data());
   ASSERT_EQ(state.num_elems, 2u);
   for (uint32_t dest_lane = 0; dest_lane < 64; ++dest_lane) {
     const uint32_t source_byte = dest_lane & 7u;
@@ -626,6 +628,58 @@ TEST(TransposeLoadTest, Cdna4B64TrB8MatchesMfmaLaneLayout) {
       EXPECT_EQ(state.response_data[dest_lane * 8 + dest_byte],
                 input[(source_base + 2 * dest_byte) * 8 + source_byte]);
     }
+  }
+}
+
+TEST(TransposeLoadTest, Cdna4B64TrB16MatchesMfmaLaneLayout) {
+  for (unsigned lanes : {32u, 64u}) {
+    amdgpu::VectorMemState state(amdgpu::LOCAL_MEM);
+    state.wf_size = lanes;
+    state.num_elems = 2;
+    state.transpose = static_cast<uint8_t>(amdgpu::TransposeKind::B64_TR_B16);
+    state.response_data.resize(lanes * 8);
+    for (unsigned i = 0; i < lanes * 4; ++i) {
+      state.response_data[2 * i] = static_cast<uint8_t>(i);
+      state.response_data[2 * i + 1] = static_cast<uint8_t>(i ^ 0xa5);
+    }
+    const auto input = state.response_data;
+    const auto *storage = state.response_data.data();
+    amdgpu::transpose_response(state);
+    EXPECT_EQ(storage, state.response_data.data());
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      for (unsigned n = 0; n < 4; ++n) {
+        const unsigned src_lane = (lane & ~15u) | (n << 2) | ((lane >> 2) & 3);
+        const unsigned src = src_lane * 8 + (lane & 3) * 2;
+        const unsigned dst = lane * 8 + n * 2;
+        EXPECT_EQ(state.response_data[dst], input[src]);
+        EXPECT_EQ(state.response_data[dst + 1], input[src + 1]);
+      }
+    }
+  }
+}
+
+TEST(TransposeLoadTest, Cdna4ShortB64ResponsesZeroMissingElements) {
+  amdgpu::VectorMemState state(amdgpu::LOCAL_MEM);
+  state.wf_size = 64;
+  state.num_elems = 2;
+  for (auto kind : {amdgpu::TransposeKind::B64_TR_B8, amdgpu::TransposeKind::B64_TR_B16}) {
+    state.transpose = static_cast<uint8_t>(kind);
+    // One full group followed by two byte rows (one halfword row) and a byte.
+    state.response_data.assign(161, 0xaa);
+    amdgpu::transpose_response(state);
+    std::vector<uint8_t> expected(128, 0xaa);
+    expected.resize(161, 0);
+    for (unsigned lane = 0; lane < 4; ++lane) {
+      expected[128 + 8 * lane] = 0xaa;
+      expected[129 + 8 * lane] = 0xaa;
+    }
+    if (kind == amdgpu::TransposeKind::B64_TR_B8) {
+      expected[130] = 0xaa; // Source byte 160 is present.
+      expected[160] = 0xaa; // The final destination is a complete byte.
+    }
+    // For B16, bytes 130-131 need the incomplete source at 160. Byte 160
+    // itself also lacks a complete destination halfword.
+    EXPECT_EQ(state.response_data, expected);
   }
 }
 
@@ -6806,6 +6860,31 @@ TEST(RdnaAddrCalcTest, Rdna3MubufCompleteBoundsIncludesSoffsetAndPayload) {
   for (uint32_t lane = 2; lane < 6; ++lane) {
     EXPECT_EQ(d.per_lane_addr[lane], 0ULL) << lane;
   }
+
+  // SWIZZLE_ENABLE without an index source is linear. VOFFSET + OFFSET
+  // wraps in 32 bits before SOFFSET participates in the COMPLETE bound.
+  cu->write_sgpr(sbase + 9, static_cast<uint32_t>(kBase >> 32) | (1u << 30));
+  wf->set_exec(UINT32_MAX);
+  inst.offset = 4;
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    cu->write_vgpr(vbase + 37, lane, 4u * (lane % 4) - 4u);
+  }
+  for (uint32_t count : {1u, 2u}) {
+    d.num_elems = count;
+    rdna3::mubuf_calculate_addresses(inst, *wf, d);
+    EXPECT_EQ(d.lane_mask, 0x77777777u);
+    if (count == 1) {
+      EXPECT_TRUE(d.element_lane_masks.empty());
+    } else {
+      ASSERT_EQ(d.element_lane_masks.size(), 2u);
+      EXPECT_EQ(d.element_lane_masks[0], 0x77777777u);
+      EXPECT_EQ(d.element_lane_masks[1], 0x33333333u);
+    }
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint32_t offset = 4 * (lane % 4);
+      EXPECT_EQ(d.per_lane_addr[lane], offset < 12 ? kBase + kSoffset + offset : 0u);
+    }
+  }
 }
 
 TEST(RdnaAddrCalcTest, Rdna4Saddr7cCoversGlobalFlatAndScratch) {
@@ -7799,6 +7878,35 @@ TEST(Gfx1250AddrCalcTest, VbufferRawVectorCrossingsClampDwordsBeforeTheBound) {
   cdna5::mubuf_calculate_addresses(inst, *wf, b128);
   EXPECT_EQ(b128.lane_mask, 1ULL);
   expect_element_lane_masks(b128.element_lane_masks, {1ULL, 0ULL, 0ULL, 0ULL});
+
+  // Dense OFFEN mixes exact fits with 12, 8 and 4 bytes remaining.
+  // A crossing of NUM_RECORDS has a different rule from a STRIDE crossing.
+  wf->set_exec(UINT32_MAX);
+  inst.offen = 1;
+  inst.vaddr = 4;
+  inst.ioffset = 4;
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    cu->write_vgpr(wf->vgpr_alloc().base + 4, lane, 44 + 4 * (lane % 4));
+  }
+  for (const bool structured : {false, true}) {
+    write_gfx1250_buffer_resource(
+        *cu, *wf, 40,
+        encode_gfx1250_buffer_resource(kBase, structured ? 128 : 64, 64, 0, false, structured));
+    cdna5::mubuf_calculate_addresses(inst, *wf, b128);
+    if (structured) {
+      EXPECT_EQ(b128.lane_mask, UINT32_MAX);
+      expect_element_lane_masks(b128.element_lane_masks,
+                                {UINT32_MAX, 0x77777777u, 0x33333333u, 0x11111111u});
+    } else {
+      EXPECT_EQ(b128.lane_mask, 0x77777777u);
+      expect_element_lane_masks(b128.element_lane_masks,
+                                {0x77777777u, 0x33333333u, 0x11111111u, 0x11111111u});
+    }
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const bool valid = structured || lane % 4 != 3;
+      EXPECT_EQ(b128.per_lane_addr[lane], valid ? kBase + 48 + 4 * (lane % 4) : 0u);
+    }
+  }
 }
 
 TEST(Gfx1250AddrCalcTest, VbufferNegativeIoffsetCannotReachL1) {
@@ -8434,6 +8542,36 @@ TEST(CdnaAddrCalcTest, MubufRangeCheckCountsSoffsetAndInstOffset) {
     auto with_inst_offset = cdna_mubuf_addresses(inst, *wave.wf, 4, 1);
     EXPECT_EQ(with_inst_offset.lane_mask, 0x1ULL) << arch;
     EXPECT_EQ(with_inst_offset.per_lane_addr[0], kCdnaBufferBase + 116) << arch;
+  }
+}
+
+TEST(CdnaAddrCalcTest, DenseMubufPreservesWrappedOffsetsAndPartialLanes) {
+  constexpr uint64_t kBase = (uint64_t{1} << 48) - 32;
+  constexpr std::array<uint32_t, 4> kOffsets{0xFFFF'FFFCu, 44, 52, 60};
+  for (const auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna4}) {
+    SCOPED_TRACE(arch);
+    CdnaBufferWave wave(arch);
+    ASSERT_NE(wave.wf, nullptr);
+    wave.set_resource(encode_gfx9_buffer_resource(kBase, 64));
+    wave.set_soffset(8);
+    wave.wf->set_exec(UINT64_MAX);
+    auto inst = cdna_mubuf_offen_inst(cdna4::kBufferLoadDwordx4Mubuf);
+    inst.offset = 4;
+    inst.soffset = CdnaBufferWave::kSoffset;
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      wave.cu->write_vgpr(wave.wf->vgpr_alloc().base + 4, lane, kOffsets[lane % 4]);
+    }
+    const auto data = cdna_mubuf_addresses(inst, *wave.wf, 4, 4);
+    // The checked offsets exclude SOFFSET on MI100. Addresses include it on both.
+    const bool mi100 = arch == rocjitsu::IsaFamily::Cdna1;
+    const uint64_t first = mi100 ? 0x7777777777777777ULL : 0x3333333333333333ULL;
+    const uint64_t last = mi100 ? 0x3333333333333333ULL : 0x1111111111111111ULL;
+    EXPECT_EQ(data.lane_mask, first);
+    expect_element_lane_masks(data.element_lane_masks, {first, first, last, last});
+    const std::array<uint64_t, 4> addresses{UINT64_MAX - 23, 24, mi100 ? 32u : 0u, 0};
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      EXPECT_EQ(data.per_lane_addr[lane], addresses[lane % 4]) << lane;
+    }
   }
 }
 

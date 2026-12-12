@@ -60,8 +60,10 @@ bool LegacyAddressSpace::local_ingress_mapped(
   // A replacement registration can share the request mutex but provide
   // different copied-policy state. Only publish coverage under its actual epoch.
   if (request.policies_ == policies.get()) {
-    constexpr uint64_t max_pages = 128;
     const uint64_t first = begin >> PAGE_SHIFT;
+    // Keep nearby pages for sequential probes without a long speculative
+    // PTE walk on every miss. Wide spans still get the full coverage budget.
+    const uint64_t max_pages = first == ((end - 1) >> PAGE_SHIFT) ? 8 : 128;
     uint64_t page = first;
     bool driver_owned = true;
     uintptr_t host_begin = 0;
@@ -84,8 +86,16 @@ bool LegacyAddressSpace::local_ingress_mapped(
     }
     if (page != first) {
       auto &run = runs[cache.next_coverage++ % runs.size()];
-      run = {instance_id_, policies->generation(), first << PAGE_SHIFT, page << PAGE_SHIFT, vmid,
-             policies,     driver_owned,           host_begin};
+      // Assign in place so shared_ptr can reuse its existing policy owner
+      // without contending with other workers on the reference count.
+      run.memory = instance_id_;
+      run.generation = policies->generation();
+      run.begin = first << PAGE_SHIFT;
+      run.end = page << PAGE_SHIFT;
+      run.vmid = vmid;
+      run.policies = policies;
+      run.driver_owned = driver_owned;
+      run.host_begin = host_begin;
       if (end <= run.end && admitted(run)) {
         return true;
       }

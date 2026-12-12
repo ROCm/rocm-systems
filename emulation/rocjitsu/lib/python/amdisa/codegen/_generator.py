@@ -10744,6 +10744,14 @@ class CodeGenerator:
             base = self._ds_source_word(base)
         L.append(f'  uint32_t data_base = {base};')
         L.append(f'  d->store_data.resize(wf.wf_size() * {stride});')
+        if esz in (1, 2):
+            assert ne == 1, 'Subword DS stores require a single element'
+            byte_mask = ((1 << esz) - 1) << (2 if sem.d16_hi else 0)
+            L.append(
+                f'  amdgpu::snapshot_ds_subword<{byte_mask:#x}>(cu, data_base, exec, d->store_data);'
+            )
+            L.append('  set_data(std::move(d));')
+            return '\n'.join(L)
         if esz in (4, 8):
             # Snapshot full-word payloads once per register. Keep the scalar
             # path for a range that crosses the wave's physical storage block.
@@ -10793,24 +10801,6 @@ class CodeGenerator:
                 )
                 L.append(
                     f'    std::memcpy(&d->store_data[lane * {stride} + {off}], &val{i}, 4);'
-                )
-            elif esz == 2:
-                L.append(
-                    f'    uint32_t val{i} = amdgpu::RegisterAccess(cu).read_vgpr(data_base, lane, {((1 << esz) - 1) << (2 if sem.d16_hi else 0):#x});'
-                )
-                if sem.d16_hi:
-                    L.append(f'    val{i} >>= 16;')
-                L.append(
-                    f'    std::memcpy(&d->store_data[lane * {stride} + {off}], &val{i}, 2);'
-                )
-            elif esz == 1:
-                L.append(
-                    f'    uint32_t val{i} = amdgpu::RegisterAccess(cu).read_vgpr(data_base, lane, {((1 << esz) - 1) << (2 if sem.d16_hi else 0):#x});'
-                )
-                if sem.d16_hi:
-                    L.append(f'    val{i} >>= 16;')
-                L.append(
-                    f'    d->store_data[lane * {stride} + {off}] = static_cast<uint8_t>(val{i});'
                 )
         L.append('  }')
         # Counter increment handled by MemoryPipeline::issue().
@@ -16807,6 +16797,10 @@ class CodeGenerator:
                 ):
                     cpp_includes.append(
                         ('rocjitsu/vm/amdgpu/cu/buffer_format.h', False)
+                    )
+                if enc.enc_name.upper() in ('ENC_DS', 'ENC_VDS'):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/ds_store.h', False)
                     )
                 if any(i.name.upper().startswith('DS_BVH_STACK') for i in all_insts):
                     cpp_includes.append(('rocjitsu/vm/amdgpu/cu/lds_stack.h', False))

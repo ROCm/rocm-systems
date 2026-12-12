@@ -110,6 +110,29 @@ constexpr uint32_t buffer_offset_part(uint32_t voffset, int64_t inst_offset) {
   return voffset + static_cast<uint32_t>(inst_offset);
 }
 
+/// Compute dense linear buffer addresses and return the mask of whole payloads.
+/// The caller folds the uniform terms into the address and inclusive limit.
+/// Only the immediate passed here wraps with the VGPR offset in 32 bits.
+template <typename Address>
+inline uint64_t dense_buffer_addresses(VectorMemState &d, std::span<const uint32_t> offsets,
+                                       unsigned lanes, uint32_t immediate, uint32_t limit,
+                                       Address address) {
+  assert((lanes == 32 || lanes == 64) && offsets.size() >= lanes);
+  uint64_t whole = 0;
+  // Reduce one 32-lane EXEC word at a time.
+  for (unsigned first = 0; first < lanes; first += 32) {
+    uint32_t mask = 0;
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      const uint32_t offset = buffer_offset_part(offsets[first + lane], immediate);
+      const bool valid = offset <= limit;
+      mask |= uint32_t{valid} << lane;
+      d.per_lane_addr[first + lane] = valid ? address(offset) : 0;
+    }
+    whole |= uint64_t{mask} << first;
+  }
+  return whole;
+}
+
 constexpr uint64_t buffer_total_offset(uint32_t index, uint32_t stride, uint32_t offset_part,
                                        uint32_t soffset) {
   return static_cast<uint64_t>(index) * stride + offset_part + soffset;
@@ -536,10 +559,35 @@ void mubuf_calculate_addresses(const MubufInst &inst, amdgpu::Wavefront &wf, Vec
   uint32_t vgpr_base = wf.vgpr_alloc().base + inst.vaddr;
   const auto address_regs =
       read_buffer_address_registers(regs, vgpr_base, inst.idxen, inst.offen, exec);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
+  // GFX9 and GFX11+ COMPLETE share a linear byte limit without an index.
+  // On GFX11+ swizzling requires IDXEN or ADD_TID (word 3 bit 23).
+  // MI100 includes SOFFSET in the address but excludes it from the bound.
+  const bool linear_bound =
+      gfx9 ? !gfx9_srd.add_tid_enable && !gfx9_srd.swizzle_enable
+           : !gfx10 && mode == RdnaBufferOobSelect::Complete && !(srd3 & (1u << 23));
+  uint64_t remaining = exec;
+  if (linear_bound && inst.offen && !inst.idxen && (exec == UINT32_MAX || exec == UINT64_MAX)) {
+    const uint64_t bytes = uint64_t{d.elem_size} * d.num_elems;
+    const uint32_t bias = arch == rocjitsu::IsaFamily::Cdna1 ? 0 : soffset_val;
+    const unsigned lanes = exec == UINT32_MAX ? 32 : 64;
+    if (bytes != 0 && bytes + bias <= num_records) {
+      const uint32_t limit = static_cast<uint32_t>(num_records - bytes - bias);
+      const uint64_t base = base_addr + soffset_val;
+      const uint64_t whole = dense_buffer_addresses(
+          d, address_regs.offsets, lanes, inst.offset, limit,
+          [base](uint32_t offset) { return buffer_virtual_address(base + offset); });
+      if (per_element) {
+        // The initialized component masks retain every whole lane. Resolve
+        // only the others to distinguish partial payloads from wholly OOB ones.
+        remaining &= ~whole;
+      } else {
+        d.lane_mask = whole;
+        remaining = 0;
+      }
     }
+  }
+  for (; remaining; remaining &= remaining - 1) {
+    const uint32_t lane = std::countr_zero(remaining);
     const uint32_t index = inst.idxen ? address_regs.indices[lane] : 0;
     const uint32_t voffset = inst.offen ? address_regs.offsets[lane] : 0;
     uint32_t offset_part = buffer_offset_part(voffset, inst.offset);

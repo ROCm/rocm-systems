@@ -2034,6 +2034,21 @@ void ComputeUnitCore::qualify_gfx11_memory(Instruction &inst, const Wavefront &w
   // so a suppressed read writes zeros even for the second destination of a dual load.
   if (d.tag() == LOCAL_MEM && !d.lds_stack_inputs) {
     const uint32_t bytes = d.elem_size * d.num_elems;
+    // Dense non-atomic requests can validate a whole address array without
+    // iterating set bits. Keep lane-specific suppression for any failed check.
+    if (d.atomic_op == AtomicOp::NONE && (d.lane_mask == UINT32_MAX || d.lane_mask == UINT64_MAX)) {
+      const unsigned count = d.lane_mask == UINT32_MAX ? 32 : 64;
+      const auto all_in_bounds = [&](const auto &addresses) {
+        bool valid = true;
+        for (unsigned lane = 0; lane < count; ++lane) {
+          valid &= wf.contains_lds_range(addresses[lane], bytes);
+        }
+        return valid;
+      };
+      if (all_in_bounds(d.per_lane_addr) && (!d.ds2_active || all_in_bounds(d.ds2_per_lane_addr))) {
+        return;
+      }
+    }
     for (uint64_t lanes = d.lane_mask; lanes; lanes &= lanes - 1) {
       const unsigned lane = std::countr_zero(lanes);
       if (d.atomic_op != AtomicOp::NONE && d.elem_size != 0 &&

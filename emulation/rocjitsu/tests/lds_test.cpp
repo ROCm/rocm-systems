@@ -125,6 +125,33 @@ TEST(LdsTest, DenseTransfersRejectAnyLaneOutsideTheWindowOrMaterializedPrefix) {
   }
 }
 
+TEST(LdsTest, DenseWave64StoresRespectAnInteriorByteOverlap) {
+  constexpr uint32_t base = 64;
+  std::array<uint64_t, 64> addresses;
+  std::array<uint8_t, 128> payload;
+  for (size_t lane = 0; lane < addresses.size(); ++lane) {
+    addresses[lane] = base + 2 * lane;
+    payload[2 * lane] = static_cast<uint8_t>(2 * lane + 1);
+    payload[2 * lane + 1] = static_cast<uint8_t>(2 * lane + 2);
+  }
+  // The endpoints still match a contiguous transfer. Lane 32 overwrites the
+  // last byte of lane 31 and leaves a hole immediately before lane 33.
+  --addresses[32];
+  auto expected = payload;
+  expected[63] = payload[64];
+  expected[64] = payload[65];
+  expected[65] = 0;
+  for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
+    Lds lds(64);
+    lds.materialize_range(base, payload.size());
+    ASSERT_TRUE(lds.try_dense_transfer(cpu, addresses, 2, base, base + payload.size(), nullptr,
+                                       payload.data()));
+    std::array<uint8_t, 128> actual;
+    static_cast<const Lds &>(lds).read(base, actual.data(), actual.size());
+    EXPECT_EQ(actual, expected);
+  }
+}
+
 TEST(LdsTest, VectorAccessesCrossBackingBoundaryLazily) {
   Lds lds(64);
   lds.zero_range(0, 256);
