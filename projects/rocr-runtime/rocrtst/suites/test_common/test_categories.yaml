@@ -166,6 +166,7 @@ test_categories:
       - "rocrtstFunc.TrapHandler_NoTrap"
       - "rocrtstFunc.TrapHandler_Abort"
       - "rocrtstFunc.TrapHandler_Generic"
+      - "rocrtstFunc.MemoryBatchCopy_SwapWaitGatesUngatedSwap"
     labels:
       - "standard"
       - "pr"
@@ -181,8 +182,52 @@ test_categories:
       - "rocrtstFunc.TrapHandler_NoTrap"
       - "rocrtstFunc.TrapHandler_Abort"
       - "rocrtstFunc.TrapHandler_Generic"
+      - "rocrtstFunc.MemoryBatchCopy_SwapWaitGatesUngatedSwap"
     labels:
       - "standard"
+      - "pr"
+      - "isolated"
+
+  device_signal_race_regression_sdma_off:
+    description: >-
+      Shader-blit device-memory-signal race regressions that only exercise the
+      path they target when SDMA is disabled; an SDMA swap or broadcast packet
+      bypasses BlitKernel entirely and decrements its own engine-local counter.
+      SwapDeviceSignalRaceRegression.* and BroadcastDeviceSignalRaceRegression.*
+      are kept out of every other category's gtest_filter so a normal run
+      (which does not set this variable) cannot silently take the SDMA path
+      and report a false pass. This category is still the only place
+      HSA_ENABLE_SDMA=0 is set. Stress loop lengths are overridable with
+      ROCRTST_SWAP_NONOWNER_ITERS, ROCRTST_SWAP_PEER_WAITER_ITERS and
+      ROCRTST_SWAP_COMPETING_ITERS. MemoryBatchCopy_Broadcast_ShaderBlit is
+      listed here because it only runs with SDMA disabled.
+    test_patterns:
+      - "SwapDeviceSignalRaceRegression.*"
+      - "BroadcastDeviceSignalRaceRegression.*"
+      - "KernargClaimRaceRegression.*"
+      - "rocrtstFunc.MemoryBatchCopy_Broadcast_ShaderBlit"
+    env_variables:
+      - "HSA_ENABLE_SDMA=0"
+    labels:
+      - "standard"
+      - "comprehensive"
+      - "full"
+      - "pr"
+      - "isolated"
+
+  batch_copy_peer_sdma_off:
+    description: >-
+      A gated batch copy whose peer LINEAR op runs on the shader blit because
+      peer SDMA is off. Skips unless two GPUs are present and the first has a
+      shader swap.
+    test_patterns:
+      - "SwapDeviceSignalRaceRegression.GatedSwapAndPeerLinearOnShaderBlitBothComplete"
+    env_variables:
+      - "HSA_ENABLE_PEER_SDMA=0"
+    labels:
+      - "standard"
+      - "comprehensive"
+      - "full"
       - "pr"
       - "isolated"
 
@@ -469,6 +514,8 @@ exclude_gpu:
       - "quick"
       - "standard"
       - "isolated"
+      - "device_signal_race_regression_sdma_off"
+      - "batch_copy_peer_sdma_off"
       - "comprehensive"
       - "full"
       - "ex_gpu_gfx950"
@@ -482,3 +529,5 @@ execution_settings:
     isolated: 600
     comprehensive: 7200
     full: 14400
+    device_signal_race_regression_sdma_off: 600
+    batch_copy_peer_sdma_off: 600
