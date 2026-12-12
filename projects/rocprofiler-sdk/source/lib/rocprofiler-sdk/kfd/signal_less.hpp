@@ -99,7 +99,8 @@ void
 signal_less_disable_permanently();
 
 // The per-close hardware-drain budget (ROCPROFILER_KFD_DISPATCH_LOG_CLOSE_DRAIN_MS,
-// 250 ms). Doubles as the closed-window GC grace. The only close knob.
+// 250 ms); only a logging threshold for the finalization drain. Doubles as the
+// closed-window GC grace. The only close knob.
 uint64_t
 close_drain_budget_ns();
 
@@ -122,8 +123,9 @@ finalize_complete_signal_less_dispatch(signal_less_hub_t::proven&& p);
 void
 drain_signal_less_interceptor();
 
-// F1: HW-drain every live queue against one absolute deadline, race-free vs a
-// concurrent hsa_queue_destroy. Caller holds no other lock.
+// F1: HW-drain every live queue until its submitted packets retire, logging past
+// the soft absolute deadline; race-free vs a concurrent hsa_queue_destroy. Caller
+// holds no other lock.
 void
 drain_signal_less_queues_hw(uint64_t deadline_ns);
 
