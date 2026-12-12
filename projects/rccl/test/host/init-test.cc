@@ -3351,13 +3351,13 @@ TEST_F(InitMicrotest, InitNvlDomainInfo_SingleNodeUniform_MinEqualsMax) {
 }
 
 // --- rcclComputeCheapPostSendFenceOff (rccl_common.h:261), reached at init.cc:1804 ---
-// Returns 1 = full __threadfence_system(), 0 = cheap fence. Each test picks an arch whose
-// AUTO verdict is the opposite of the expected answer, so an arm cannot pass by coincidence.
+// Returns 1 = full __threadfence_system(), 0 = cheap fence, 2 = the kernel decides per block. Each test picks an
+// arch whose AUTO verdict is the opposite of the expected answer, so an arm cannot pass by coincidence.
 TEST_F(InitMicrotest, CheapPostSendFenceOff_NoUncachedSupport_ForcesFullFence) {
   EXPECT_EQ(1, rcclComputeCheapPostSendFenceOff(940, /*param=*/2, /*uncachedMemSupported=*/false));
 }
 TEST_F(InitMicrotest, CheapPostSendFenceOff_ParamTwo_ForcesCheapFenceOnAnyArch) {
-  EXPECT_EQ(0, rcclComputeCheapPostSendFenceOff(950, /*param=*/2, true));  // 950 auto would be 1
+  EXPECT_EQ(0, rcclComputeCheapPostSendFenceOff(950, /*param=*/2, true));  // 950 auto would be 2
 }
 TEST_F(InitMicrotest, CheapPostSendFenceOff_ParamOne_ForcesFullFenceOnAnyArch) {
   EXPECT_EQ(1, rcclComputeCheapPostSendFenceOff(940, /*param=*/1, true));  // 940 auto would be 0
@@ -3368,8 +3368,11 @@ TEST_F(InitMicrotest, CheapPostSendFenceOff_AutoGfx942_EnablesCheapFence) {
 TEST_F(InitMicrotest, CheapPostSendFenceOff_AutoGfx1250_EnablesCheapFence) {
   EXPECT_EQ(0, rcclComputeCheapPostSendFenceOff(1250, /*param=*/0, true));
 }
-TEST_F(InitMicrotest, CheapPostSendFenceOff_AutoGfx950_KeepsFullFence) {
-  EXPECT_EQ(1, rcclComputeCheapPostSendFenceOff(950, /*param=*/0, true));
+TEST_F(InitMicrotest, CheapPostSendFenceOff_AutoGfx950_LeavesTheChoiceToTheKernel) {
+  EXPECT_EQ(RCCL_POST_SEND_FENCE_GPU_SENDS, rcclComputeCheapPostSendFenceOff(950, /*param=*/0, true));
+}
+TEST_F(InitMicrotest, CheapPostSendFenceOff_ParamOne_ForcesFullFenceOnGfx950) {
+  EXPECT_EQ(1, rcclComputeCheapPostSendFenceOff(950, /*param=*/1, true));
 }
 TEST_F(InitMicrotest, CheapPostSendFenceOff_AutoUnknownArch_KeepsFullFence) {
   EXPECT_EQ(1, rcclComputeCheapPostSendFenceOff(0, /*param=*/0, true));
