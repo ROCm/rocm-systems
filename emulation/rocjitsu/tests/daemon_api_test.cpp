@@ -706,6 +706,109 @@ TEST(DaemonApi, LegacyOneGpuHandshakeKeepsRenderMinorCompatibility) {
   close(kfd_fd);
 }
 
+TEST(DaemonApi, DmabufImportRetainsBackingAtDistinctGpuVa) {
+  ScopedTempDirectory directory;
+  ASSERT_TRUE(initialize_runtime_directory(directory, "rj-da-"));
+  const auto socket_path = std::filesystem::path(directory.path()) / "daemon.sock";
+  TestDaemon daemon(socket_path);
+  ASSERT_EQ(daemon.start_status(), ROCJITSU_STATUS_SUCCESS);
+  const int connection = connect_to(socket_path);
+  ASSERT_GE(connection, 0);
+  RemoteDriver client(connection);
+  const int kfd_fd = client.open();
+  ASSERT_GE(kfd_fd, 0);
+  const auto *gpu = client.gpu_info_for_render_minor(128);
+  ASSERT_NE(gpu, nullptr);
+
+  kfd_ioctl_alloc_memory_of_gpu_args alloc{};
+  alloc.size = KfdProcess::kPageSize;
+  alloc.gpu_id = gpu->gpu_id;
+  alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc), 0);
+  kfd_ioctl_export_dmabuf_args exported{};
+  exported.handle = alloc.handle;
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_EXPORT_DMABUF, &exported), 0);
+  struct stat source {};
+  ASSERT_EQ(fstat(exported.dmabuf_fd, &source), 0);
+
+  // libhsakmt supplies capacity even when the backing has no graphics metadata.
+  kfd_ioctl_get_dmabuf_info_args info{};
+  info.dmabuf_fd = exported.dmabuf_fd;
+  info.metadata_ptr = 1;
+  info.metadata_size = 64;
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_GET_DMABUF_INFO, &info), 0);
+  EXPECT_EQ(info.dmabuf_fd, exported.dmabuf_fd);
+  EXPECT_EQ(info.size, alloc.size);
+  EXPECT_EQ(info.metadata_size, 0u);
+  EXPECT_EQ(info.metadata_ptr, 1u);
+
+  kfd_ioctl_import_dmabuf_args imported{};
+  imported.gpu_id = info.gpu_id;
+  imported.va_addr = 0x500000000ULL;
+  const int unsealed = memfd_create("unsealed", MFD_CLOEXEC);
+  ASSERT_GE(unsealed, 0);
+  ASSERT_EQ(ftruncate(unsealed, alloc.size), 0);
+  imported.dmabuf_fd = unsealed;
+  EXPECT_EQ(client.ioctl(AMDKFD_IOC_IMPORT_DMABUF, &imported), -EINVAL);
+  EXPECT_EQ(close(unsealed), 0);
+  imported.dmabuf_fd = exported.dmabuf_fd;
+  auto misaligned = imported;
+  misaligned.va_addr += 1;
+  EXPECT_EQ(client.ioctl(AMDKFD_IOC_IMPORT_DMABUF, &misaligned), -EINVAL);
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_IMPORT_DMABUF, &imported), 0);
+  EXPECT_EQ(imported.dmabuf_fd, exported.dmabuf_fd);
+  auto duplicate = imported;
+  EXPECT_EQ(client.ioctl(AMDKFD_IOC_IMPORT_DMABUF, &duplicate), -EINVAL);
+  EXPECT_EQ(close(exported.dmabuf_fd), 0);
+  kfd_ioctl_free_memory_of_gpu_args freed{};
+  freed.handle = alloc.handle;
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), 0);
+
+  kfd_ioctl_map_memory_to_gpu_args map{};
+  map.handle = imported.handle;
+  map.device_ids_array_ptr = reinterpret_cast<uint64_t>(&imported.gpu_id);
+  map.n_devices = 1;
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+  EXPECT_EQ(map.n_success, 1u);
+  EXPECT_EQ(client.query_mtype_for_testing(imported.va_addr), static_cast<int>(amdgpu::Mtype::UC));
+  // Sharing this import through legacy IPC must not snapshot the live
+  // external backing into a different file or change its UC policy.
+  kfd_ioctl_ipc_export_handle_args ipc{};
+  ipc.handle = imported.handle;
+  ipc.gpu_id = imported.gpu_id;
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_IPC_EXPORT_HANDLE, &ipc), 0);
+  EXPECT_EQ(client.query_mtype_for_testing(imported.va_addr), static_cast<int>(amdgpu::Mtype::UC));
+  exported.handle = imported.handle;
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_EXPORT_DMABUF, &exported), 0);
+  struct stat retained {};
+  ASSERT_EQ(fstat(exported.dmabuf_fd, &retained), 0);
+  EXPECT_EQ(retained.st_dev, source.st_dev);
+  EXPECT_EQ(retained.st_ino, source.st_ino);
+  EXPECT_EQ(close(exported.dmabuf_fd), 0);
+  freed.handle = imported.handle;
+  EXPECT_EQ(client.ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), 0);
+  EXPECT_EQ(client.close(), 0);
+  close(kfd_fd);
+}
+
+TEST(DaemonApi, RejectsDmabufNumberWithoutTransferredDescriptor) {
+  ScopedTempDirectory directory;
+  ASSERT_TRUE(initialize_runtime_directory(directory, "rj-da-"));
+  const auto socket_path = std::filesystem::path(directory.path()) / "daemon.sock";
+  TestDaemon daemon(socket_path);
+  ASSERT_EQ(daemon.start_status(), ROCJITSU_STATUS_SUCCESS);
+  const int client = connect_to(socket_path);
+  ASSERT_GE(client, 0);
+  ASSERT_EQ(handshake(client).version, kRpcProtocolVersion);
+  kfd_ioctl_get_dmabuf_info_args info{};
+  info.dmabuf_fd = client;
+  ASSERT_TRUE(send_ioctl_request(client, 2, AMDKFD_IOC_GET_DMABUF_INFO, &info, sizeof(info)));
+  RpcHeader response{};
+  EXPECT_FALSE(rpc_recv_exact(client, &response, sizeof(response)));
+  EXPECT_EQ(daemon.status(), RJ_DAEMON_STATUS_RUNNING);
+  close(client);
+}
+
 TEST(DaemonApi, RemoteUserptrUsesCpuAddressIndependentOfGpuVa) {
   ScopedTempDirectory directory;
   ASSERT_TRUE(initialize_runtime_directory(directory, "rj-da-"));

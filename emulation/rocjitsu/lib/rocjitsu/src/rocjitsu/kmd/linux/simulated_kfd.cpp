@@ -8945,8 +8945,22 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
     return -EINVAL;
   }
 
+  UniqueDriverFd backing(safe_fcntl(args->dmabuf_fd, F_DUPFD_CLOEXEC, 0));
+  if (!backing) {
+    return -errno;
+  }
+  // An external descriptor must not be able to shrink a driver-owned view
+  // after its extent has been published to the GPU.
+  if (daemon_mode_) {
+    const int seals = safe_fcntl(backing.get(), F_GET_SEALS);
+    // The host view starts at file offset zero. Preserve natural alignment
+    // of GPU atomics when translating to this page-aligned daemon mapping.
+    if (seals < 0 || !(seals & F_SEAL_SHRINK) || args->va_addr % sizeof(uint64_t) != 0) {
+      return -EINVAL;
+    }
+  }
   struct stat st {};
-  if (safe_fstat(args->dmabuf_fd, &st) != 0) {
+  if (safe_fstat(backing.get(), &st) != 0) {
     return -errno;
   }
   if (st.st_size <= 0 || args->va_addr > UINT64_MAX - static_cast<uint64_t>(st.st_size)) {
@@ -8955,13 +8969,19 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
   uint64_t size = static_cast<uint64_t>(st.st_size);
 
   uint32_t backing_flags = 0;
-  if (get_memory_backing_alloc_flags(args->dmabuf_fd, &backing_flags) < 0) {
+  if (get_memory_backing_alloc_flags(backing.get(), &backing_flags) < 0) {
     return -errno;
   }
 
-  int dupfd = safe_fcntl(args->dmabuf_fd, F_DUPFD_CLOEXEC, 0);
-  if (dupfd < 0) {
-    return -errno;
+  // The GPU VA belongs to the importing client. Install a separate host view
+  // of the same backing in the daemon without replacing any host mapping.
+  UniqueMapping mapping;
+  if (daemon_mode_ && args->va_addr) {
+    mapping.reset(safe_mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, backing.get(), 0),
+                  size);
+    if (!mapping) {
+      return -errno;
+    }
   }
 
   uint64_t handle;
@@ -8971,7 +8991,16 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
     if (args->va_addr && proc.has_foreign_resident_overlap(va_transaction, args->va_addr, size,
                                                            {KfdProcess::VaOwnerKind::Kfd, 0}) !=
                              KfdProcess::PageTableMutationResult::Applied) {
-      libc_passthrough().close(dupfd);
+      return -EINVAL;
+    }
+    // A driver-owned import cannot replace another allocation's backing,
+    // even before its MAP_MEMORY_TO_GPU call publishes a device grant.
+    if (mapping && std::ranges::any_of(proc.allocations_, [&](const auto &entry) {
+          const auto &existing = entry.second;
+          return existing.gpu_va &&
+                 ranges_overlap(reinterpret_cast<void *>(args->va_addr), size,
+                                reinterpret_cast<void *>(existing.gpu_va), existing.size);
+        })) {
       return -EINVAL;
     }
     handle = proc.next_handle_++;
@@ -8984,13 +9013,13 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
     alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
                   KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
     alloc.handle = handle;
-    alloc.gpu_id = args->gpu_id;
     alloc.user_va = true;
     alloc.imported = true;
     alloc.shared = true;
-    alloc.dmabuf_fd = dupfd;
-    alloc.host_ptr = reinterpret_cast<void *>(args->va_addr);
-    alloc.host_mapping_kind = KfdProcess::GpuAllocation::HostMappingKind::Caller;
+    alloc.dmabuf_fd = backing.get();
+    alloc.host_ptr = mapping ? mapping.get() : reinterpret_cast<void *>(args->va_addr);
+    alloc.host_mapping_kind = mapping ? KfdProcess::GpuAllocation::HostMappingKind::InternalBacking
+                                      : KfdProcess::GpuAllocation::HostMappingKind::Caller;
     alloc.host_mapping_size = size;
     auto previous_svm_denials = proc.svm_denied_ranges_;
     auto previous_svm_access = proc.svm_access_ranges_;
@@ -8998,29 +9027,29 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
     proc.claim_gpu_range_locked(alloc.gpu_va, alloc.size);
     proc.publish_gpu_grants_locked(va_transaction);
     if (args->va_addr) {
-      if (map_to_gpu(proc, args->va_addr, alloc.host_ptr, size, amdgpu::Mtype::UC,
-                     KfdProcess::HostExtentOwner::Application,
+      const auto owner =
+          mapping ? KfdProcess::HostExtentOwner::Driver : KfdProcess::HostExtentOwner::Application;
+      if (map_to_gpu(proc, args->va_addr, alloc.host_ptr, size, amdgpu::Mtype::UC, owner,
                      &va_transaction) != KfdProcess::PageTableMutationResult::Applied) {
         proc.allocations_.erase(handle);
         proc.retire_gpu_range_locked(alloc.gpu_va, alloc.size);
         proc.svm_denied_ranges_.swap(previous_svm_denials);
         proc.svm_access_ranges_.swap(previous_svm_access);
         proc.publish_gpu_grants_locked(va_transaction);
-        libc_passthrough().close(dupfd);
         return -EINVAL;
       }
-      alloc.page_table_mapped_bytes = size;
+      proc.allocations_.at(handle).page_table_mapped_bytes = size;
     }
-    proc.allocations_[handle] = alloc;
+    (void)mapping.release();
 
     KfdProcess::ImportedDmabuf info{};
     info.handle = handle;
-    info.fd = dupfd;
+    info.fd = backing.release();
     info.size = size;
     info.va = args->va_addr;
     info.gpu_id = args->gpu_id;
     proc.imported_dmabufs_[handle] = info;
-    proc.fd_to_import_handle_[dupfd] = handle;
+    proc.fd_to_import_handle_[info.fd] = handle;
   }
 
   args->handle = handle;
@@ -9408,7 +9437,10 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
     }
     const bool had_memfd = alloc.backing_fd >= 0;
 
-    if (alloc.backing_fd < 0 && alloc.host_ptr) {
+    // DMA-BUF imports already retain a shareable descriptor. Snapshotting
+    // their host view here would disconnect the import from its exporter.
+    const bool imported_dmabuf = alloc.imported && alloc.dmabuf_fd >= 0;
+    if (!had_memfd && !imported_dmabuf && alloc.host_ptr) {
       int promoted_fd = memfd_create("rocjitsu_ipc_promote", MFD_CLOEXEC | MFD_ALLOW_SEALING);
       if (promoted_fd < 0) {
         return -errno;
@@ -9523,8 +9555,9 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
       return -EOPNOTSUPP;
     }
 
-    if (!previous_promotion_attempted && alloc.domain == KfdProcess::GpuGrantDomain::Vram &&
-        !alloc.backing_owner && alloc.ever_gpu_admitted) {
+    if (imported_dmabuf ||
+        (!previous_promotion_attempted && alloc.domain == KfdProcess::GpuGrantDomain::Vram &&
+         !alloc.backing_owner && alloc.ever_gpu_admitted)) {
       alloc.ipc_export_retains_local_policy = true;
     }
 
@@ -9925,16 +9958,8 @@ int SimulatedKfd::get_dmabuf_info_ioctl(KfdProcess &proc, void *arg) {
   args->size = size;
   args->gpu_id = gpu_id;
   args->flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT;
-  // metadata_ptr is a client-process address that cannot be dereferenced in
-  // daemon mode. ROCR currently queries with metadata_size == 0; reject
-  // metadata-bearing calls rather than risk a cross-process pointer deref.
-  if (args->metadata_size > 0 && daemon_mode_) {
-    return -EINVAL;
-  }
-  if (args->metadata_ptr && args->metadata_size && !daemon_mode_) {
-    std::memset(reinterpret_cast<void *>(args->metadata_ptr), 0,
-                static_cast<size_t>(args->metadata_size));
-  }
+  // metadata_size is the caller's capacity on input. These buffers carry no
+  // graphics metadata, so leave metadata_ptr and its storage untouched.
   args->metadata_size = 0;
   return 0;
 }

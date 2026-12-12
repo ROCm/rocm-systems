@@ -362,7 +362,7 @@ Backing descriptors (memfds or fallback socket tokens) are passed via
 This is the standard Unix mechanism for cross-process file descriptor
 sharing (same pattern as QEMU vhost-user and CRIU).
 
-Two RPC response forms carry backing descriptors with different lifetimes:
+Backing descriptor lifetimes depend on the RPC operation.
 
 - `RPC_IOCTL` (`ALLOC_MEMORY` and `IPC_IMPORT_HANDLE` responses): the client
   stores the allocation or import descriptor until free or driver cleanup.
@@ -376,6 +376,12 @@ Two RPC response forms carry backing descriptors with different lifetimes:
 - Successful KFD dma-buf export replies include the allocation's mapping flags
   after the ioctl arguments, so a later PRIME import preserves the GPU cache
   policy even if the KFD allocation is freed first.
+- KFD `GET_DMABUF_INFO` and `IMPORT_DMABUF` requests each carry one backing
+  descriptor. The query returns zero bytes of graphics metadata. An import
+  requires backing sealed against shrink and an eight-byte aligned GPU VA.
+  For a nonzero GPU VA the daemon maps a shared host view as uncached GTT. The imported
+  allocation retains the backing independently of the client's descriptor
+  until free or process close.
 
 ### Thread Safety
 
