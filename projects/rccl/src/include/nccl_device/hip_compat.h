@@ -166,7 +166,6 @@ NCCL_DEVICE_INLINE constexpr int toMemoryScope(thread_scope scope) {
   case thread_scope_device:
     return __MEMORY_SCOPE_DEVICE;
   case thread_scope_system:
-    return __MEMORY_SCOPE_SYSTEM;
   default:
     return __MEMORY_SCOPE_SYSTEM;
   }
@@ -363,40 +362,6 @@ NCCL_DEVICE_INLINE unsigned int nccl_lanemask_lt() {
 #endif
 }
 
-// Warp sync - AMD CDNA waves execute in lockstep (no divergence-convergence
-// like post-Volta NVIDIA), so explicit sync is unnecessary.  Matches the
-// RCCL convention in common.h (#define __syncwarp()).
-NCCL_DEVICE_INLINE void nccl_syncwarp(unsigned int mask = 0xffffffff) {
-  (void)mask;
-}
-
-// Active mask - get mask of active lanes
-NCCL_DEVICE_INLINE unsigned int nccl_activemask() {
-  // __ballot(1) returns mask of lanes where predicate is true
-  // Since we pass 1 (true), returns mask of all active lanes
-  return __ballot(1);
-}
-
-// Named barrier with count.  CUDA has __barrier_sync_count(id, count) for
-// sub-block synchronization.  AMD GCN only has s_barrier (full-block).
-// __syncthreads() is an overly-conservative but safe fallback.  For a
-// software multi-warp barrier, see barrier_generic in primitives.h.
-NCCL_DEVICE_INLINE void nccl_barrier_sync_count(int id, int count) {
-  (void)id;
-  (void)count;
-  __syncthreads();
-}
-
-// Population count - count set bits
-NCCL_DEVICE_INLINE int nccl_popc(unsigned int x) {
-  return __popc(x);
-}
-
-// Population count - 64-bit version
-NCCL_DEVICE_INLINE int nccl_popcll(unsigned long long x) {
-  return __popcll(x);
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 // Wave64-compatible warp intrinsic wrappers
 //
@@ -453,26 +418,6 @@ NCCL_DEVICE_INLINE unsigned int nccl_lanemask_lt() {
   unsigned int ret;
   asm("mov.u32 %0, %%lanemask_lt;" : "=r"(ret));
   return ret;
-}
-
-NCCL_DEVICE_INLINE void nccl_syncwarp(unsigned int mask = 0xffffffff) {
-  __syncwarp(mask);
-}
-
-NCCL_DEVICE_INLINE unsigned int nccl_activemask() {
-  return __activemask();
-}
-
-NCCL_DEVICE_INLINE void nccl_barrier_sync_count(int id, int count) {
-  __barrier_sync_count(id, count);
-}
-
-NCCL_DEVICE_INLINE int nccl_popc(unsigned int x) {
-  return __popc(x);
-}
-
-NCCL_DEVICE_INLINE int nccl_popcll(unsigned long long x) {
-  return __popcll(x);
 }
 
 #endif // NCCL_HIP_PLATFORM
@@ -534,88 +479,10 @@ NCCL_DEVICE_INLINE T nccl_ldg(const T* ptr) {
   return *ptr;
 }
 
-// 128-bit volatile vector loads/stores for LL protocol.
-//
-// DWORDX4 detection replicated from rccl_ptr.h (hip_compat.h must be
-// self-contained and cannot include rccl_ptr.h).
-// Prefers the av builtins, which upstream LLVM also has, over the AMD-LLVM-only global ones, as rccl_ptr.h's
-// RCCL_STORE_B128_SYS does (see there for why).
-#if defined(__HIP_DEVICE_COMPILE__)
-#if (defined(__gfx942__) || defined(__gfx950__)) && __has_builtin(__builtin_amdgcn_av_load_b128) && \
-  __has_builtin(__builtin_amdgcn_av_store_b128) && !defined(DWORDX4_INTRINSICS_FORCE_OFF)
-#define NCCL_COMPAT_HAVE_DWORDX4 1
-#define NCCL_COMPAT_USE_AV_B128 1
-#elif (defined(__gfx942__) || defined(__gfx950__)) && __has_builtin(__builtin_amdgcn_global_load_b128) && \
-  __has_builtin(__builtin_amdgcn_global_store_b128) && !defined(DWORDX4_INTRINSICS_FORCE_OFF)
-#define NCCL_COMPAT_HAVE_DWORDX4 1
-#define NCCL_COMPAT_USE_AV_B128 0
-#else
-#define NCCL_COMPAT_HAVE_DWORDX4 0
-#define NCCL_COMPAT_USE_AV_B128 0
-#endif
-#else
-#define NCCL_COMPAT_HAVE_DWORDX4 0
-#define NCCL_COMPAT_USE_AV_B128 0
-#endif
-
-typedef __attribute__((__vector_size__(4 * sizeof(unsigned int)))) unsigned int nccl_compat_v4u;
-typedef __attribute__((address_space(1))) nccl_compat_v4u* nccl_compat_v4u_gptr;
-
-NCCL_DEVICE_INLINE void nccl_st_volatile_v4_u32(void* ptr, uint32_t v0, uint32_t v1, uint32_t v2, uint32_t v3) {
-  union {
-    nccl_compat_v4u vec;
-    uint32_t u32[4];
-  } u;
-  u.u32[0] = v0;
-  u.u32[1] = v1;
-  u.u32[2] = v2;
-  u.u32[3] = v3;
-#if NCCL_COMPAT_USE_AV_B128
-  __builtin_amdgcn_av_store_b128((nccl_compat_v4u_gptr)ptr, u.vec, __MEMORY_SCOPE_SYSTEM);
-#elif NCCL_COMPAT_HAVE_DWORDX4
-  __builtin_amdgcn_global_store_b128((nccl_compat_v4u_gptr)ptr, u.vec, "");
-#else
-  typedef __attribute__((address_space(1))) uint64_t* u64_gptr_t;
-  uint64_t* p64 = reinterpret_cast<uint64_t*>(ptr);
-  __builtin_nontemporal_store(*reinterpret_cast<uint64_t*>(&u.u32[0]), (u64_gptr_t)p64);
-  __builtin_nontemporal_store(*reinterpret_cast<uint64_t*>(&u.u32[2]), (u64_gptr_t)(p64 + 1));
-#endif
-}
-
-NCCL_DEVICE_INLINE void nccl_ld_volatile_v4_u32(const void* ptr, uint32_t& v0, uint32_t& v1, uint32_t& v2,
-                                                uint32_t& v3) {
-  union {
-    nccl_compat_v4u vec;
-    uint32_t u32[4];
-  } u;
-#if NCCL_COMPAT_USE_AV_B128
-  u.vec = __builtin_amdgcn_av_load_b128((nccl_compat_v4u_gptr)ptr, __MEMORY_SCOPE_SYSTEM);
-#elif NCCL_COMPAT_HAVE_DWORDX4
-  u.vec = __builtin_amdgcn_global_load_b128((nccl_compat_v4u_gptr)ptr, "");
-#else
-  typedef __attribute__((address_space(1))) uint64_t* u64_gptr_t;
-  const uint64_t* p64 = reinterpret_cast<const uint64_t*>(ptr);
-  *reinterpret_cast<uint64_t*>(&u.u32[0]) = __builtin_nontemporal_load((u64_gptr_t)p64);
-  *reinterpret_cast<uint64_t*>(&u.u32[2]) = __builtin_nontemporal_load((u64_gptr_t)(p64 + 1));
-#endif
-  v0 = u.u32[0];
-  v1 = u.u32[1];
-  v2 = u.u32[2];
-  v3 = u.u32[3];
-}
-
-// GPU-scope (agent) acquire fence
-NCCL_DEVICE_INLINE void nccl_fence_acq_gpu() {
-  __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
-}
-
-// GPU-scope (agent) release fence
-NCCL_DEVICE_INLINE void nccl_fence_rel_gpu() {
-  __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-}
-
-// Multimem reduction - NVLINK multicast, NO HIP EQUIVALENT
-// These are stubs that will compile but do nothing
+// Multimem reduction - NVLINK multicast, NO HIP EQUIVALENT.
+// No-op stubs under the guard of their only caller (impl/lsa_barrier__funcs.h);
+// NCCL_ARCH_HAS_MULTIMEM is 0 on every AMD target.
+#if NCCL_ARCH_HAS_MULTIMEM
 NCCL_DEVICE_INLINE void nccl_multimem_red_release_add_u32(void* ptr) {
   // NO HIP EQUIVALENT: Requires NVLINK multicast hardware
   (void)ptr;
@@ -625,32 +492,13 @@ NCCL_DEVICE_INLINE void nccl_multimem_red_relaxed_add_u32(void* ptr) {
   // NO HIP EQUIVALENT: Requires NVLINK multicast hardware
   (void)ptr;
 }
+#endif // NCCL_ARCH_HAS_MULTIMEM
 
 #else // CUDA platform
 
 template <typename T>
 NCCL_DEVICE_INLINE T nccl_ldg(const T* ptr) {
   return __ldg(ptr);
-}
-
-NCCL_DEVICE_INLINE void nccl_st_volatile_v4_u32(void* ptr, uint32_t v0, uint32_t v1, uint32_t v2, uint32_t v3) {
-  asm volatile("st.volatile.v4.u32 [%0],{%1,%2,%3,%4};" ::"l"(ptr), "r"(v0), "r"(v1), "r"(v2), "r"(v3));
-}
-
-NCCL_DEVICE_INLINE void nccl_ld_volatile_v4_u32(const void* ptr, uint32_t& v0, uint32_t& v1, uint32_t& v2,
-                                                uint32_t& v3) {
-  asm volatile("ld.volatile.v4.u32 {%0,%1,%2,%3},[%4];" : "=r"(v0), "=r"(v1), "=r"(v2), "=r"(v3) : "l"(ptr));
-}
-
-NCCL_DEVICE_INLINE void nccl_fence_acq_gpu() {
-  static __device__ int dummy;
-  int tmp;
-  asm volatile("ld.acquire.gpu.s32 %0,[%1];" : "=r"(tmp) : "l"(&dummy) : "memory");
-  dummy = tmp;
-}
-
-NCCL_DEVICE_INLINE void nccl_fence_rel_gpu() {
-  cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_device);
 }
 
 NCCL_DEVICE_INLINE void nccl_multimem_red_release_add_u32(void* ptr) {
