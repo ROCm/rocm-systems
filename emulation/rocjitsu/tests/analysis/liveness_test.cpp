@@ -8937,15 +8937,17 @@ TEST(GeneratedInstDefUse, DppPartialRowMaskReadsDestination) {
 }
 
 TEST(GeneratedInstDefUse, DppFullRowMaskDoesNotReadDestination) {
-  // On CDNA3 (dpp_fi=1 / inactive_uses_bound_ctrl=false), full masks + quad_perm
-  // writes every active lane even with bound_ctrl=0. On CDNA4 (MI350X), DPP16
-  // bound_ctrl=0 suppresses writes from inactive EXEC lanes (reading vdst),
-  // whereas bound_ctrl=1 writes all lanes.
-  auto cdna3_inst = decode_cdna3({kVop1MovWord0Dpp, (0xFu << 28) | (0xFu << 24) | 2u});
-  ASSERT_NE(cdna3_inst, nullptr);
-  InstDefUse cdna3_idu(*cdna3_inst, 64);
+  // On CDNA3 and CDNA4 (MI300A, MI350X), DPP16 bound_ctrl=0 suppresses writes
+  // from inactive EXEC lanes (reading vdst), whereas bound_ctrl=1 writes all lanes.
+  auto cdna3_bc0 = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | 2u});
+  ASSERT_NE(cdna3_bc0, nullptr);
+  InstDefUse cdna3_idu(*cdna3_bc0, 64);
   EXPECT_TRUE(cdna3_idu.defs.contains({RegClass::VGPR, 5, 1}));
-  EXPECT_FALSE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
+  EXPECT_TRUE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
+
+  auto cdna3_bc1 = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
+  ASSERT_NE(cdna3_bc1, nullptr);
+  EXPECT_FALSE(InstDefUse(*cdna3_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
 
   auto cdna4_bc0 = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | 2u});
   ASSERT_NE(cdna4_bc0, nullptr);
@@ -8998,28 +9000,28 @@ TEST(GeneratedInstDefUse, DppBoundCtrlOneEdgeCrossingDoesNotReadDestination) {
   EXPECT_FALSE(idu.uses.contains({RegClass::VGPR, 5, 1}));
 }
 
-TEST(GeneratedInstDefUse, DppBoundCtrlZeroRotateDoesNotReadDestination) {
-  // On CDNA3, row_ror:1 never goes OOB so vdst is not read; on CDNA4, bound_ctrl=0
-  // with dpp_fi=0 preserves vdst when reading inactive EXEC source lanes.
+TEST(GeneratedInstDefUse, DppBoundCtrlZeroRotateReadsDestination) {
+  // row_ror:1 never goes OOB, but on CDNA3 and CDNA4 bound_ctrl=0 with dpp_fi=0
+  // preserves vdst when reading inactive EXEC source lanes.
   auto cdna3_inst = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | kDppCtrlRowRor1 | 2u});
   ASSERT_NE(cdna3_inst, nullptr);
   InstDefUse cdna3_idu(*cdna3_inst, 64);
   EXPECT_TRUE(cdna3_idu.defs.contains({RegClass::VGPR, 5, 1}));
-  EXPECT_FALSE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
+  EXPECT_TRUE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
 
   auto cdna4_inst = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | kDppCtrlRowRor1 | 2u});
   ASSERT_NE(cdna4_inst, nullptr);
   EXPECT_TRUE(InstDefUse(*cdna4_inst, 64).uses.contains({RegClass::VGPR, 5, 1}));
 }
 
-TEST(GeneratedInstDefUse, DppBoundCtrlZeroBroadcastDoesNotReadDestination) {
+TEST(GeneratedInstDefUse, DppBoundCtrlZeroBroadcastReadsDestination) {
   for (uint32_t control : {0x142u, 0x143u}) {
     SCOPED_TRACE(control);
     auto cdna3_inst = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | (control << 8) | 2u});
     ASSERT_NE(cdna3_inst, nullptr);
     InstDefUse cdna3_idu(*cdna3_inst, 64);
     EXPECT_TRUE(cdna3_idu.defs.contains({RegClass::VGPR, 5, 1}));
-    EXPECT_FALSE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
+    EXPECT_TRUE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
 
     auto cdna4_inst = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | (control << 8) | 2u});
     ASSERT_NE(cdna4_inst, nullptr);
@@ -9070,11 +9072,15 @@ TEST(GeneratedInstDefUse, Vop2DppPartialRowMaskReadsDestination) {
 }
 
 TEST(GeneratedInstDefUse, Vop2DppFullRowMaskDoesNotReadDestination) {
-  auto cdna3_inst = decode_cdna3({kVop2AddWord0Dpp, (0xFu << 28) | (0xFu << 24) | 2u});
-  ASSERT_NE(cdna3_inst, nullptr);
-  InstDefUse cdna3_idu(*cdna3_inst, 64);
+  auto cdna3_bc0 = decode_cdna3({kVop2AddWord0Dpp, kDppFullMasks | 2u});
+  ASSERT_NE(cdna3_bc0, nullptr);
+  InstDefUse cdna3_idu(*cdna3_bc0, 64);
   EXPECT_TRUE(cdna3_idu.defs.contains({RegClass::VGPR, 5, 1}));
-  EXPECT_FALSE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
+  EXPECT_TRUE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
+
+  auto cdna3_bc1 = decode_cdna3({kVop2AddWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
+  ASSERT_NE(cdna3_bc1, nullptr);
+  EXPECT_FALSE(InstDefUse(*cdna3_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
 
   auto cdna4_bc0 = decode_cdna4({kVop2AddWord0Dpp, kDppFullMasks | 2u});
   ASSERT_NE(cdna4_bc0, nullptr);

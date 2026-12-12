@@ -1985,6 +1985,15 @@ class CdnaProfile(_AmdgpuProfileBase):
         return True
 
     @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # MI210 (gfx90a), MI300A (gfx942) and MI350X (gfx950) DPP16 captures
+        # (quad_perm, row_shl/shr, row_bcast) suppress the write for a source
+        # lane outside EXEC when BOUND_CTRL=0 and read +0 when BOUND_CTRL=1.
+        # MI210 and MI300A apply the same rule to row_newbcast (ROW_SHARE).
+        # dpp_masks_carry also clears the VCC bit of these suppressed lanes.
+        return True
+
+    @property
     def image_dimensions_in_resource(self) -> bool:
         return True
 
@@ -2200,14 +2209,6 @@ class Cdna4Profile(CdnaProfile):
         return False
 
     @property
-    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
-        # MI350X (gfx950) Wave 3B DPP16 captures (quad_perm, row_shl/shr, row_bcast)
-        # suppress writes on inactive EXEC sources when BOUND_CTRL=0 and substitute +0
-        # when BOUND_CTRL=1; row_newbcast (ROW_SHARE) is unmeasured in that capture
-        # and gated in strict exact modes on the calibrated float routes.
-        return True
-
-    @property
     def mfma_scale_vop3px2_specs(self) -> tuple[MfmaScaleVop3px2Spec, ...]:
         return (
             MfmaScaleVop3px2Spec(
@@ -2276,6 +2277,11 @@ class Cdna1Profile(CdnaProfile):
     @property
     def dpp_masks_carry(self) -> bool:
         # No MI100 capture; keep the pre-gfx11 model.
+        return False
+
+    @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # No MI100 capture; keep reading inactive DPP sources.
         return False
 
     @property
