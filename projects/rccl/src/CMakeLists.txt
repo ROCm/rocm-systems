@@ -1538,8 +1538,8 @@ if(HIP_MEM_LOCATION_TYPE_HOST)
 endif()
 
 ## Set RCCL compile options
-if (HAVE_PARALLEL_JOBS)
-  target_compile_options(rccl PRIVATE -parallel-jobs=12)
+if (RCCL_PARALLEL_JOBS_OPT)
+  target_compile_options(rccl PRIVATE ${RCCL_PARALLEL_JOBS_OPT}12)
 endif()
 
 if (ROCM_VERSION VERSION_GREATER_EQUAL "60200")
@@ -1917,7 +1917,7 @@ else()
 endif()
 
 ## Reserve 16GB for each linker job. Limit max number of linker jobs to 16
-if (HAVE_PARALLEL_JOBS)
+if (RCCL_PARALLEL_JOBS_OPT)
   math(EXPR num_linker_jobs "(${memory_in_gb} + ${RCCL_MEMORY_PER_LINK_JOB} - 1) / ${RCCL_MEMORY_PER_LINK_JOB}")
   if (${num_linker_jobs} GREATER_EQUAL "16")
     set(num_linker_jobs "16")
@@ -1925,7 +1925,7 @@ if (HAVE_PARALLEL_JOBS)
     set(num_linker_jobs "1")
   endif()
   message(STATUS "Use ${num_linker_jobs} jobs for linking")
-  target_link_options(rccl PRIVATE -parallel-jobs=${num_linker_jobs})       # Use multiple threads to link
+  target_link_options(rccl PRIVATE ${RCCL_PARALLEL_JOBS_OPT}${num_linker_jobs})       # Use multiple threads to link
 endif()
 if(BUILD_ADDRESS_SANITIZER)
   target_link_options(rccl PRIVATE -fuse-ld=lld)
