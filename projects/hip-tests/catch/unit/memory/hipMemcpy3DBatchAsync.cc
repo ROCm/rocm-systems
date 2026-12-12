@@ -13,6 +13,8 @@
 #include <hip_test_defgroups.hh>
 #include <resource_guards.hh>
 
+#include "memcpyBatchAsync_common.hh"
+
 namespace {
 hipMemcpy3DBatchOp MakePointerToPointerOp(void* source, void* destination, hipExtent extent) {
   hipMemcpy3DBatchOp op{};
@@ -414,6 +416,67 @@ HIP_TEST_CASE(Unit_hipMemcpy3DBatchAsync_PeerDeviceCopy_MatchesSourceAfterSync) 
   }
   HIP_CHECK(hipSetDevice(original_device));
   REQUIRE(copied == pattern);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - With peer access disabled between devices 0 and 1, copy a batch of tight volumes from device 0
+ *   to device 1 on a stream of either device. For a 7-byte width and a DWORD-aligned 16-byte width,
+ *   each destination matches its source after stream synchronization.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpy3DBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ * - Two devices with peer access support
+ */
+HIP_TEST_CASE(Unit_hipMemcpy3DBatchAsync_P2P_NoPeerAccess_Copy) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  constexpr int kSrcDevice = 0;
+  constexpr int kDstDevice = 1;
+  const int stream_device = GENERATE_COPY(kSrcDevice, kDstDevice);
+  constexpr size_t kCount = 2;
+  constexpr size_t kHeight = 5;
+  constexpr size_t kDepth = 3;
+  const size_t width = GENERATE(7, 16);
+  CAPTURE(stream_device, width);
+
+  int src_can_access_dst = 0;
+  int dst_can_access_src = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&src_can_access_dst, kSrcDevice, kDstDevice));
+  HIP_CHECK(hipDeviceCanAccessPeer(&dst_can_access_src, kDstDevice, kSrcDevice));
+  if (src_can_access_dst == 0 && dst_can_access_src == 0) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kPeerAccessUnavailable);
+  }
+  if (src_can_access_dst != 0) {
+    DisablePeerAccess({{kSrcDevice, kDstDevice}});
+  }
+  if (dst_can_access_src != 0) {
+    DisablePeerAccess({{kDstDevice, kSrcDevice}});
+  }
+
+  IndirectCopyBuffers buffers =
+      makeIndirectCopyBuffers(kCount, width * kHeight * kDepth, LinearAllocs::hipMalloc,
+                              LinearAllocs::hipMalloc, kSrcDevice, kDstDevice);
+  std::vector<hipMemcpy3DBatchOp> ops;
+  for (size_t i = 0; i < kCount; ++i) {
+    ops.push_back(MakePointerToPointerOp(buffers.src_ptrs[i], buffers.dst_ptrs[i],
+                                         make_hipExtent(width, kHeight, kDepth)));
+  }
+
+  HIP_CHECK(hipSetDevice(stream_device));
+  StreamGuard stream_guard(Streams::created);
+  size_t fail_idx = 0;
+  HIP_CHECK(hipMemcpy3DBatchAsync(ops.size(), ops.data(), &fail_idx, 0, stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  HIP_CHECK(hipSetDevice(kDstDevice));
+  for (size_t i = 0; i < kCount; ++i) {
+    requireBufferEquals(buffers.dst_ptrs[i], buffers.initial_values[i], LinearAllocs::hipMalloc);
+  }
 }
 
 /**

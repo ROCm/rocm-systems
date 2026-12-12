@@ -457,6 +457,10 @@ class Memory : public amd::RuntimeObject {
   //! Validate memory access for vmm memory
   bool ValidateMemAccess(const Device& dev, bool read_write);
 
+  //! Maps the memory of a single owner device for all peers of that device, once per allocation.
+  //! Returns false if the mapping fails. A later call then retries the mapping.
+  bool AllowPeerAccess();
+
   //! Get alignment_
   size_t getAlignment() const { return alignment_; }
 };

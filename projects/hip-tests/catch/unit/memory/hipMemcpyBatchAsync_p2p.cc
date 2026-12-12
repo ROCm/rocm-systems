@@ -466,4 +466,53 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_P2P_Allgather_BackToBack_AllDevices) {
   }
   RunAllgatherBackToBack(std::numeric_limits<size_t>::max(), GENERATE(false, true));
 }
+
+/**
+ * Copies a batch from device 0 to device 1 on a stream of either device, with peer access disabled
+ * between them.
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_P2P_NoPeerAccess_Copy) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  constexpr int kSrcDevice = 0;
+  constexpr int kDstDevice = 1;
+  const int stream_device = GENERATE_COPY(kSrcDevice, kDstDevice);
+  constexpr size_t kCount = 3;
+  const size_t size_in_bytes = GENERATE(as<size_t>{}, 63, 4096, kBackToBackCopySize);
+  CAPTURE(stream_device, size_in_bytes);
+
+  int src_can_access_dst = 0;
+  int dst_can_access_src = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&src_can_access_dst, kSrcDevice, kDstDevice));
+  HIP_CHECK(hipDeviceCanAccessPeer(&dst_can_access_src, kDstDevice, kSrcDevice));
+  if (src_can_access_dst == 0 && dst_can_access_src == 0) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kPeerAccessUnavailable);
+  }
+  if (src_can_access_dst != 0) {
+    DisablePeerAccess({{kSrcDevice, kDstDevice}});
+  }
+  if (dst_can_access_src != 0) {
+    DisablePeerAccess({{kDstDevice, kSrcDevice}});
+  }
+
+  IndirectCopyBuffers buffers = makeIndirectCopyBuffers(
+      kCount, size_in_bytes, LinearAllocs::hipMalloc, LinearAllocs::hipMalloc, kSrcDevice,
+      kDstDevice);
+
+  HIP_CHECK(hipSetDevice(stream_device));
+  StreamGuard stream_guard(Streams::created);
+  std::vector<size_t> sizes(kCount, size_in_bytes);
+  hipMemcpyAttributes attr{hipMemcpySrcAccessOrderStream, {}, {}, hipMemcpyFlagDefault};
+  size_t attrs_idxs[1] = {0};
+  size_t fail_index = 0;
+  HIP_CHECK(hipMemcpyBatchAsync(buffers.dst_ptrs.data(), buffers.src_ptrs.data(), sizes.data(),
+                                kCount, &attr, attrs_idxs, 1, &fail_index, stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  HIP_CHECK(hipSetDevice(kDstDevice));
+  for (size_t i = 0; i < kCount; ++i) {
+    requireBufferEquals(buffers.dst_ptrs[i], buffers.initial_values[i], LinearAllocs::hipMalloc);
+  }
+}
 #endif
