@@ -7,11 +7,14 @@
 #include "concurrent_dispatch_fuzz_core.h"
 #include "decode_fuzz_core.h"
 #include "execution_fuzz_core.h"
+#include "waitcheck_fuzz_core.h"
 
+#include "rocjitsu/code/analysis/waitcheck.h"
 #include "rocjitsu/isa/decoder.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -68,13 +71,23 @@ util::FailureOr<uint64_t> focused_work_units(FuzzTarget target, std::span<const 
   }
   case FuzzTarget::ConcurrentDispatch:
     return concurrent_dispatch_fuzz::run_input(payload).value().instructions;
+  case FuzzTarget::Waitcheck: {
+    const auto result = waitcheck_fuzz::run_input(payload);
+    if (result.failed()) {
+      return util::Result::failure();
+    }
+    const auto &report = result.value();
+    EXPECT_TRUE(report.supported && report.complete) << report.analysis_error;
+    EXPECT_EQ(report.kernels_analyzed, 1u);
+    return report.instructions_analyzed;
+  }
   }
   return util::Result::failure();
 }
 
 TEST(MultiplexerFuzzTest, RegistryHasEveryFocusedHarnessInStableOrder) {
   const std::span<const TargetDescriptor> registered = targets();
-  ASSERT_EQ(registered.size(), 4u);
+  ASSERT_EQ(registered.size(), 5u);
   EXPECT_EQ(registered[0].id, FuzzTarget::Decode);
   EXPECT_EQ(registered[0].name, "decode");
   EXPECT_EQ(registered[1].id, FuzzTarget::Execution);
@@ -83,6 +96,8 @@ TEST(MultiplexerFuzzTest, RegistryHasEveryFocusedHarnessInStableOrder) {
   EXPECT_EQ(registered[2].name, "code-object");
   EXPECT_EQ(registered[3].id, FuzzTarget::ConcurrentDispatch);
   EXPECT_EQ(registered[3].name, "concurrent-dispatch");
+  EXPECT_EQ(registered[4].id, FuzzTarget::Waitcheck);
+  EXPECT_EQ(registered[4].name, "waitcheck");
 }
 
 TEST(MultiplexerFuzzTest, SelectorIdsRemainStableAsTargetsAreAdded) {
@@ -90,32 +105,19 @@ TEST(MultiplexerFuzzTest, SelectorIdsRemainStableAsTargetsAreAdded) {
   EXPECT_EQ(selected_target(1), FuzzTarget::Execution);
   EXPECT_EQ(selected_target(2), FuzzTarget::CodeObject);
   EXPECT_EQ(selected_target(3), FuzzTarget::ConcurrentDispatch);
-
-  std::array<uint64_t, 4> selections{};
-  uint64_t unassigned = 0;
-  for (unsigned selector = 0; selector <= std::numeric_limits<uint8_t>::max(); ++selector) {
-    const std::optional<FuzzTarget> target = selected_target(static_cast<uint8_t>(selector));
-    if (target) {
-      ++selections[static_cast<std::size_t>(*target)];
-    } else {
-      ++unassigned;
-    }
+  EXPECT_EQ(selected_target(4), FuzzTarget::Waitcheck);
+  for (unsigned selector = 5; selector <= std::numeric_limits<uint8_t>::max(); ++selector) {
+    EXPECT_FALSE(selected_target(static_cast<uint8_t>(selector)));
   }
-
-  EXPECT_EQ(selections[0], 1u);
-  EXPECT_EQ(selections[1], 1u);
-  EXPECT_EQ(selections[2], 1u);
-  EXPECT_EQ(selections[3], 1u);
-  EXPECT_EQ(unassigned, 252u);
 }
 
 TEST(MultiplexerFuzzTest, StructuredSeedsReachEveryHarness) {
   const util::FailureOr<std::vector<std::vector<uint8_t>>> maybe_seeds = seed_corpus();
   ASSERT_TRUE(maybe_seeds.succeeded());
   const std::vector<std::vector<uint8_t>> seeds = maybe_seeds.value();
-  ASSERT_EQ(seeds.size(), 8u);
-  std::array<uint64_t, 4> seeds_per_target{};
-  std::array<bool, 4> target_did_work{};
+  ASSERT_EQ(seeds.size(), 15u);
+  std::array<uint64_t, 5> seeds_per_target{};
+  std::array<bool, 5> target_did_work{};
   for (std::size_t index = 0; index < seeds.size(); ++index) {
     SCOPED_TRACE(index);
     const util::FailureOr<std::optional<DispatchResult>> maybe_result = run_input(seeds[index]);
@@ -130,8 +132,8 @@ TEST(MultiplexerFuzzTest, StructuredSeedsReachEveryHarness) {
     ++seeds_per_target[target_index];
     target_did_work[target_index] |= result->work_units != 0;
   }
-  EXPECT_EQ(seeds_per_target, (std::array<uint64_t, 4>{1, 2, 4, 1}));
-  EXPECT_EQ(target_did_work, (std::array<bool, 4>{true, true, true, true}));
+  EXPECT_EQ(seeds_per_target, (std::array<uint64_t, 5>{1, 2, 4, 1, 7}));
+  EXPECT_EQ(target_did_work, (std::array<bool, 5>{true, true, true, true, true}));
 }
 
 TEST(MultiplexerFuzzTest, ExecutionWorkUnitsCountMigratedInstructionsOnce) {
@@ -161,8 +163,12 @@ TEST(MultiplexerFuzzTest, ExecutionWorkUnitsCountMigratedInstructionsOnce) {
 TEST(MultiplexerFuzzTest, ConcurrentDispatchWorkUnitsCountExecutedInstructions) {
   const util::FailureOr<std::vector<std::vector<uint8_t>>> maybe_seeds = seed_corpus();
   ASSERT_TRUE(maybe_seeds.succeeded());
-  const std::vector<uint8_t> input = maybe_seeds.value().back();
-  ASSERT_EQ(input.front(), static_cast<uint8_t>(FuzzTarget::ConcurrentDispatch));
+  const auto &seeds = maybe_seeds.value();
+  const auto seed = std::ranges::find_if(seeds, [](const auto &input) {
+    return !input.empty() && input.front() == static_cast<uint8_t>(FuzzTarget::ConcurrentDispatch);
+  });
+  ASSERT_NE(seed, seeds.end());
+  const auto &input = *seed;
   const std::span<const uint8_t> payload(input.data() + 1, input.size() - 1);
   const concurrent_dispatch_fuzz::RunStats focused =
       concurrent_dispatch_fuzz::run_input(payload).value();
@@ -172,6 +178,186 @@ TEST(MultiplexerFuzzTest, ConcurrentDispatchWorkUnitsCountExecutedInstructions) 
   ASSERT_TRUE(dispatched);
   EXPECT_GT(focused.instructions, 0u);
   EXPECT_EQ(dispatched->work_units, focused.instructions);
+}
+
+TEST(MultiplexerFuzzTest, WaitcheckDistinguishesMissingWeakAndSufficientWaits) {
+  const auto seeds = waitcheck_fuzz::seed_corpus();
+  ASSERT_GE(seeds.size(), 3u);
+  for (std::size_t i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    const auto result = waitcheck_fuzz::run_input(seeds[i]);
+    ASSERT_TRUE(result.succeeded());
+    const auto &report = result.value();
+    EXPECT_EQ(report.diagnostics_observed, i == 2 ? 0u : 1u);
+    EXPECT_EQ(report.counter_parity_wait_groups, i == 0 ? 0u : 1u);
+    EXPECT_EQ(report.counter_parity_exact, i == 2 ? 1u : 0u);
+  }
+}
+
+TEST(MultiplexerFuzzTest, WaitcheckTracksHazardsAcrossJoinsAndBackedges) {
+  auto seeds = waitcheck_fuzz::seed_corpus();
+  ASSERT_GE(seeds.size(), 5u);
+  for (const auto index : {3u, 4u}) {
+    SCOPED_TRACE(index);
+    auto &payload = seeds[index];
+    const auto result = waitcheck_fuzz::run_input(payload);
+    ASSERT_TRUE(result.succeeded());
+    const auto &report = result.value();
+    ASSERT_TRUE(report.complete && report.supported) << report.analysis_error;
+    EXPECT_EQ(report.instructions_analyzed, 5u);
+    ASSERT_EQ(report.diagnostics.size(), 1u);
+    const auto &hazard = report.diagnostics.front();
+    EXPECT_EQ(hazard.counter, WaitCounterKind::Load);
+    EXPECT_EQ(hazard.producer_section_offset, index == 3 ? 0u : 4u);
+    EXPECT_EQ(hazard.section_offset, index == 3 ? 20u : 0u);
+
+    // Both branches are at word 3. Target their fallthrough wait to
+    // remove the unguarded path to the join or the loop-carried hazard.
+    constexpr auto branch = execution_fuzz::kHeaderSize + 3 * sizeof(uint32_t);
+    payload[branch] = payload[branch + 1] = 0;
+    const auto guarded = waitcheck_fuzz::run_input(payload);
+    ASSERT_TRUE(guarded.succeeded());
+    EXPECT_TRUE(guarded.value().passed()) << guarded.value().analysis_error;
+    EXPECT_EQ(guarded.value().instructions_analyzed, 5u);
+  }
+}
+
+TEST(MultiplexerFuzzTest, WaitcheckPropagatesCalleeWaitBackToCaller) {
+  auto seeds = waitcheck_fuzz::seed_corpus();
+  ASSERT_GE(seeds.size(), 6u);
+  auto &payload = seeds[5];
+  const auto guarded = waitcheck_fuzz::run_input(payload);
+  ASSERT_TRUE(guarded.succeeded());
+  EXPECT_TRUE(guarded.value().passed()) << guarded.value().analysis_error;
+  EXPECT_EQ(guarded.value().instructions_analyzed, 6u);
+
+  // Change the helper's vmcnt(0) to vmcnt(1). The caller reads the
+  // outstanding load immediately after returning from s_call_b64.
+  payload[execution_fuzz::kHeaderSize + 5 * sizeof(uint32_t) + 1] |= 4;
+  const auto weak = waitcheck_fuzz::run_input(payload);
+  ASSERT_TRUE(weak.succeeded());
+  ASSERT_TRUE(weak.value().supported && weak.value().complete);
+  ASSERT_EQ(weak.value().diagnostics.size(), 1u);
+  EXPECT_EQ(weak.value().diagnostics.front().producer_section_offset, 0u);
+  EXPECT_EQ(weak.value().diagnostics.front().section_offset, 12u);
+}
+
+TEST(MultiplexerFuzzTest, RuntimeWaitOnlyOnTheUnguardedPath) {
+  const auto seeds = waitcheck_fuzz::seed_corpus();
+  ASSERT_GE(seeds.size(), 4u);
+  const auto code = std::span(seeds[3]).subspan(execution_fuzz::kHeaderSize);
+  for (const bool scc : {false, true}) {
+    const auto observed =
+        execution_fuzz::observe_waits(execution_fuzz::FuzzTarget::Gfx1250, code, 32, scc);
+    ASSERT_TRUE(observed.succeeded());
+    EXPECT_EQ(observed.value().empty(), scc);
+    auto payload = seeds[3];
+    payload[1] = scc ? 2 : 0;
+    const auto result = waitcheck_fuzz::run_input(payload);
+    ASSERT_TRUE(result.succeeded());
+    EXPECT_EQ(result.value().diagnostics_observed, 1u);
+  }
+}
+
+TEST(MultiplexerFuzzTest, StaticThresholdMustCoverTheObservedCounterAtTheConsumer) {
+  const auto seeds = waitcheck_fuzz::seed_corpus();
+  ASSERT_GE(seeds.size(), 7u);
+  const auto code = std::span(seeds[6]).subspan(execution_fuzz::kHeaderSize);
+  const auto observed =
+      execution_fuzz::observe_waits(execution_fuzz::FuzzTarget::Gfx1100, code, 64, false);
+  ASSERT_TRUE(observed.succeeded());
+  const auto &waits = observed.value();
+  ASSERT_FALSE(waits.empty());
+  EXPECT_EQ(waits.front().producer_offset, 0u);
+  EXPECT_EQ(waits.front().consumer_offset, 16u);
+  EXPECT_EQ(waits.front().counter, WaitCounterKind::Load);
+  EXPECT_EQ(waits.front().required_count, 1u);
+
+  auto result = waitcheck_fuzz::run_input(seeds[6]);
+  ASSERT_TRUE(result.succeeded());
+  auto &hazards = result.value().diagnostics;
+  constexpr auto model = amdgpu::WaitcntModel::LegacyVscnt;
+  ASSERT_EQ(hazards.size(), 1u);
+  EXPECT_EQ(hazards[0].required_count, 1u);
+  EXPECT_TRUE(waitcheck_fuzz::check_waits(model, hazards, waits).succeeded());
+  hazards[0].required_count = 2;
+  EXPECT_TRUE(waitcheck_fuzz::check_waits(model, hazards, waits).failed());
+  hazards.push_back(hazards.front());
+  hazards[1].required_count = 0;
+  EXPECT_TRUE(waitcheck_fuzz::check_waits(model, hazards, waits).succeeded());
+  hazards[1].section_offset = 8;
+  EXPECT_TRUE(waitcheck_fuzz::check_waits(model, hazards, waits).failed());
+  hazards[1].section_offset = 16;
+  hazards[1].counter = WaitCounterKind::Ds;
+  EXPECT_TRUE(waitcheck_fuzz::check_waits(model, hazards, waits).failed());
+  EXPECT_TRUE(waitcheck_fuzz::check_waits(model, {}, waits).failed());
+}
+
+TEST(MultiplexerFuzzTest, WaitcheckSelectorRejectsAWeakerStaticThreshold) {
+  auto input = waitcheck_fuzz::seed_corpus().front();
+  input.insert(input.begin(), static_cast<uint8_t>(FuzzTarget::Waitcheck));
+  ASSERT_TRUE(run_input(input).succeeded());
+  // Keep the instructions and the runtime scoreboard unchanged. Weaken the
+  // analyzer's answer so this check does not depend on an unfixed defect.
+  util::StringDiagnostic diagnostic;
+  const auto result = run_input(input, diagnostic.emitter(),
+                                [](const WaitcheckImage &image, const WaitcheckOptions &options) {
+                                  auto report = image.analyze(options);
+                                  for (auto &hazard : report.diagnostics) {
+                                    ++hazard.required_count;
+                                  }
+                                  return report;
+                                });
+  EXPECT_TRUE(result.failed());
+  EXPECT_NE(diagnostic.message().find("runtime requires vmcnt <= 0 at .text+8"), std::string::npos);
+  EXPECT_NE(diagnostic.message().find("static threshold 1"), std::string::npos);
+}
+
+TEST(MultiplexerFuzzTest, WaitcheckRejectsAtomicWritesToAnalyzedInstructions) {
+  // gfx942: s_mov_b32 s0, 0x10010; s_atomic_inc_x2 s[0:1], s[0:1], 0 glc.
+  // A successful atomic would zero the s_nop and s_endpgm, introducing a
+  // read of the atomic's pending s0 result that is absent from the program.
+  const std::vector<uint8_t> payload{2, 0, 0xff, 0,    0x80, 0xbe, 0x10, 0,   1,
+                                     0, 0, 0,    0xaf, 0xc2, 0,    0,    0,   0,
+                                     0, 0, 0x80, 0xbf, 0,    0,    0x81, 0xbf};
+  const auto report = waitcheck_fuzz::run_input(payload);
+  ASSERT_TRUE(report.succeeded());
+  EXPECT_TRUE(report.value().passed());
+  EXPECT_EQ(report.value().instructions_analyzed, 4u);
+}
+
+TEST(MultiplexerFuzzTest, WaitcheckDecodesOnlyReachableInstructions) {
+  const auto check = [](std::span<const uint8_t> input, uint64_t expected) {
+    const auto result = run_input(input);
+    ASSERT_TRUE(result.succeeded());
+    ASSERT_TRUE(result.value());
+    EXPECT_EQ(result.value()->target, FuzzTarget::Waitcheck);
+    EXPECT_EQ(result.value()->work_units, expected);
+  };
+  // gfx942: s_nop 0 followed by a truncated two-word buffer load.
+  std::vector<uint8_t> input{4, 2, 0, 0, 0, 0x80, 0xbf, 0, 0x10, 0x50, 0xe0};
+  for (std::size_t size = 1; size <= input.size(); ++size) {
+    check(std::span(input).first(size), size < 7 || size == input.size() ? 0u : 1u);
+  }
+  input.resize(7);
+  input[1] = 0xf2; // High bits do not affect target selection.
+  check(input, 1);
+  input[1] = 0xff; // Unassigned GPU.
+  check(input, 0);
+  input[1] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx908);
+  check(input, 0);
+
+  // gfx1100 wave64: s_branch skips an invalid encoding and reaches s_endpgm.
+  input = {4, 6, 1, 1, 0, 0xa0, 0xbf, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xb0, 0xbf};
+  input.resize(1 + execution_fuzz::kHeaderSize + waitcheck_fuzz::kMaxProgramSize);
+  check(input, 2);
+  input.push_back(0);
+  check(input, 0);
+  input.pop_back();
+  input[3] = 0x7f; // A branch outside .text must not be certified.
+  const auto outside = waitcheck_fuzz::run_input(std::span(input).subspan(1));
+  ASSERT_TRUE(outside.succeeded());
+  EXPECT_FALSE(outside.value().passed());
 }
 
 TEST(MultiplexerFuzzTest, PreservesFocusedPayloadSizeContracts) {

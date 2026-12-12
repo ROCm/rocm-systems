@@ -10,6 +10,10 @@
 #include <span>
 #include <vector>
 
+namespace rocjitsu::amdhsa {
+struct kernel_descriptor_t;
+}
+
 namespace rocjitsu::code_object_fuzz {
 
 /// @brief Maximum byte length accepted by the loader fuzz entry point.
@@ -42,6 +46,11 @@ RunStats &operator+=(RunStats &left, const RunStats &right);
 /// violations terminate the process, including in builds with NDEBUG.
 util::FailureOr<RunStats> run_input(std::span<const uint8_t> bytes,
                                     util::DiagnosticEmitter diagnostic = {});
+/// @brief Wrap a short program in a device ELF with an entry at the start of .text.
+/// A null descriptor selects the original loader seed layout.
+[[nodiscard]] std::vector<uint8_t> make_device_elf(uint32_t machine_flag,
+                                                   std::span<const uint8_t> text,
+                                                   const amdhsa::kernel_descriptor_t *kernel);
 /// @brief Return the deterministic structured corpus used by the generator.
 [[nodiscard]] std::vector<std::vector<uint8_t>> seed_corpus();
 /// @brief Generate one bounded input deterministically from @p seed.
