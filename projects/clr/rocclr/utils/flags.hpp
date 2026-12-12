@@ -217,6 +217,9 @@ release(bool, DEBUG_CLR_ENABLE_ABCE, false,                                   \
         "Use ABCE Blit Manager for copy path")                                \
 release(bool, DEBUG_CLR_ABCE_DEVICE_RING, true,                               \
         "Place ABCE SDMA rings in device memory on PCIe-attached GPUs")       \
+release(bool, DEBUG_CLR_BATCH_SHARED_SIGNAL, true,                            \
+        "Give the ops of a ROCr batch copy chunk one shared counting completion "  \
+        "signal instead of one signal per op, when the SDMA link has atomics")     \
 release(uint, ROC_P2P_SDMA_SIZE, 1024,                                        \
         "The minimum size in KB for P2P transfer with SDMA")                  \
 release(uint, ROC_AQL_QUEUE_SIZE, 16384,                                      \
