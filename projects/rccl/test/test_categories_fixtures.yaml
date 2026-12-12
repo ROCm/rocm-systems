@@ -108,6 +108,7 @@ test_categories:
       - "NetIbMultiSeg.*"
       - "NetIbCtsLayout.*"
       - "NetIbLayoutBlob.*"
+      - "FlowCreditTest.*"
     exclude_windows:
       - "*"
     labels:
