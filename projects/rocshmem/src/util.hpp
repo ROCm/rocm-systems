@@ -189,6 +189,12 @@ extern std::vector<device_prop_t> device_properties;
  * size_t) are read as two 32-bit halves. A bool is read as an int; use it to
  * make a path selection uniform when the values it is computed from must keep
  * their provenance (pointers used for memory access).
+ *
+ * A pointer rebuilt from integers has lost its provenance, so every access
+ * through it would be a flat_* instruction. The result is therefore returned
+ * through the global address space, which turns those accesses into global_*.
+ * Only pass pointers to global memory (symmetric heap, peer-mapped heap,
+ * device buffers), never LDS or scratch.
  */
 template <typename T>
 [[maybe_unused]] __device__ __forceinline__ T wave_uniform(T v) {
@@ -203,7 +209,13 @@ template <typename T>
     uint64_t u = __builtin_bit_cast(uint64_t, v);
     uint32_t lo = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int>(u)));
     uint32_t hi = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int>(u >> 32)));
-    return __builtin_bit_cast(T, (static_cast<uint64_t>(hi) << 32) | lo);
+    const uint64_t r = (static_cast<uint64_t>(hi) << 32) | lo;
+    if constexpr (std::is_pointer_v<T>) {
+      using Pointee = std::remove_pointer_t<T>;
+      return (T)(__attribute__((address_space(1))) Pointee*)r;
+    } else {
+      return __builtin_bit_cast(T, r);
+    }
   }
 }
 

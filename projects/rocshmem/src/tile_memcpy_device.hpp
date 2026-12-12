@@ -260,7 +260,8 @@ __device__ inline bool tile_make_runs(const TileView& view, TileRuns* r) {
 }
 
 // Widest access size that keeps every vector of every run naturally aligned.
-// Uniform: see tile_make_view; the runs already are, the bases are not.
+// Uniform: _wave/_wg callers, whose copy bases are uniform by API contract
+// (see wave_uniform); they select the vector width.
 template <bool Uniform>
 __device__ __forceinline__ int tile_runs_vec_width(const TileRuns& r,
                                                    const char* dst,
@@ -378,11 +379,11 @@ __device__ inline void tile_memcpy_rma(
     void* dst_data, const void* src_data, const size_t* dst_strides,
     const size_t* src_strides, const size_t* start_coord,
     const size_t* boundary, int ndim, size_t element_size) {
-  // _wave/_wg: the shape is uniform by API contract (see tile_make_view).
+  const TileView view =
+      tile_make_view(dst_data, src_data, dst_strides, src_strides, start_coord,
+                     boundary, ndim, element_size);
+  // _wave/_wg: the copy bases are uniform by API contract (see wave_uniform).
   constexpr bool kUniform = Scope != TileScope::Lane;
-  const TileView view = tile_make_view<kUniform>(
-      dst_data, src_data, dst_strides, src_strides, start_coord, boundary,
-      ndim, element_size);
 
   int worker_id{0};
   int worker_count{1};

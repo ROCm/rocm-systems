@@ -537,7 +537,6 @@ class GDAContext : public Context {
                                           int qp_index, int worker_id,
                                           int worker_count);
 
-  template <bool Uniform>
   __device__ void tile_put_gda_workers(void *dst_data, const void *src_data,
                                        const size_t *dst_strides,
                                        const size_t *src_strides,
@@ -545,7 +544,6 @@ class GDAContext : public Context {
                                        const size_t *boundary, int ndim,
                                        size_t element_size, int pe,
                                        int worker_id, int worker_count);
-  template <bool Uniform>
   __device__ void tile_get_gda_workers(void *dst_data, const void *src_data,
                                        const size_t *dst_strides,
                                        const size_t *src_strides,
@@ -723,7 +721,7 @@ class GDAContext : public Context {
                                     const size_t* start_coord, const size_t* boundary,
                                     int ndim, size_t element_size, int root, uint64_t flags);
 
-  template <typename T, ROCSHMEM_OP Op, bool Uniform = false>
+  template <typename T, ROCSHMEM_OP Op>
   __device__ int tile_reduce_typed_impl(rocshmem_team_t team,
                                         const void* src_data,
                                         const size_t* src_strides,
