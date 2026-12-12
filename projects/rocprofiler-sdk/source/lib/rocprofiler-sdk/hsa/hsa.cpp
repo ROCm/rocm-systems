@@ -30,6 +30,7 @@
 #include "lib/rocprofiler-sdk/hsa/async_copy.hpp"
 #include "lib/rocprofiler-sdk/hsa/details/ostream.hpp"
 #include "lib/rocprofiler-sdk/hsa/pc_sampling.hpp"
+#include "lib/rocprofiler-sdk/hsa/queue.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
 #include "lib/rocprofiler-sdk/hsa/scratch_memory.hpp"
 #include "lib/rocprofiler-sdk/hsa/utils.hpp"
@@ -590,6 +591,7 @@ hsa_shut_down_refcnt_impl()
             // hsa_shut_down_fn tears down below. Stop and join it here, while those
             // signals are still valid.
             ::rocprofiler::hsa::queue_interposition::stop_completion_monitor();
+            dispatch_time_reset();
             async_copy_reset();
         }
         return get_core_table()->hsa_shut_down_fn();
