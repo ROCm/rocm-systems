@@ -205,7 +205,7 @@ TEST(GatherPolicyArchTable, EveryThresholdRowIsReachable) {
 }
 
 static int gatherCtasFor(const char* gcnArchName, size_t chunk) {
-  return gatherLsaCtas(gatherLsaCtaLadder(gcnArchName), chunk);
+  return archLsaCtas(gatherLsaCtaLadder(gcnArchName), chunk);
 }
 
 TEST(GatherPolicyArchTable, LadderGfx942) {
@@ -262,6 +262,104 @@ TEST(GatherPolicyArchTable, EveryLadderIsReachableAndFitsThePool) {
       }
     }
   }
+}
+
+TEST(AllGatherPolicyArchTable, ThresholdPerArch) {
+  EXPECT_EQ(allGatherArchSdmaThreshold("gfx950:sramecc+:xnack-"), 16u << 20);  // MI355X
+  EXPECT_EQ(allGatherArchSdmaThreshold("gfx950"), 16u << 20);
+}
+
+TEST(AllGatherPolicyArchTable, ThresholdFallsBackOffTable) {
+  EXPECT_EQ(allGatherArchSdmaThreshold("gfx942:sramecc+:xnack-"), kAllGatherSdmaThresholdDefault);
+  EXPECT_EQ(allGatherArchSdmaThreshold("gfx1250-strict"), kAllGatherSdmaThresholdDefault);
+  EXPECT_EQ(allGatherArchSdmaThreshold("gfx95"), kAllGatherSdmaThresholdDefault);
+  EXPECT_EQ(allGatherArchSdmaThreshold(nullptr), kAllGatherSdmaThresholdDefault);
+}
+
+TEST(AllGatherPolicyArchTable, EveryThresholdRowIsReachable) {
+  for (const ArchSdmaThreshold& row : kAllGatherSdmaThresholdByArch) {
+    EXPECT_EQ(allGatherArchSdmaThreshold(row.arch), row.threshold) << row.arch;
+  }
+}
+
+static int allGatherLsaCtasFor(const char* gcnArchName, size_t chunk) {
+  return archLsaCtas(allGatherLsaCtaLadder(gcnArchName), chunk);
+}
+
+TEST(AllGatherPolicyArchTable, LadderGfx950) {
+  const char* a = "gfx950:sramecc+:xnack-";
+  EXPECT_EQ(allGatherLsaCtasFor(a, 0), 16);
+  EXPECT_EQ(allGatherLsaCtasFor(a, 32u << 10), 16);
+  EXPECT_EQ(allGatherLsaCtasFor(a, (32u << 10) + 1), 32);
+  EXPECT_EQ(allGatherLsaCtasFor(a, 256u << 10), 32);
+  EXPECT_EQ(allGatherLsaCtasFor(a, (256u << 10) + 1), 48);
+  EXPECT_EQ(allGatherLsaCtasFor(a, 16u << 20), 48);
+}
+
+TEST(AllGatherPolicyArchTable, NoLadderUsesFixedGrid) {
+  EXPECT_EQ(allGatherLsaCtaLadder("gfx942:sramecc+:xnack-"), nullptr);
+  EXPECT_EQ(allGatherLsaCtaLadder("gfx1250"), nullptr);
+  EXPECT_EQ(allGatherLsaCtaLadder(nullptr), nullptr);
+  EXPECT_EQ(allGatherLsaCtasFor("gfx1250-strict", 1u << 20), kAllGatherCtasLsa);
+  EXPECT_EQ(allGatherLsaCtasFor(nullptr, 1024), kAllGatherCtasLsa);
+}
+
+TEST(AllGatherPolicyArchTable, LadderPeak) {
+  EXPECT_EQ(lsaCtaLadderPeak(allGatherLsaCtaLadder("gfx950")), 48);
+  EXPECT_EQ(lsaCtaLadderPeak(gatherLsaCtaLadder("gfx942")), 16);
+  EXPECT_EQ(lsaCtaLadderPeak(nullptr), 0);
+}
+
+TEST(AllGatherPolicyArchTable, ArchLsaCtaPeak) {
+  EXPECT_EQ(archLsaCtaPeak("gfx950:sramecc+:xnack-"), 48);  // AllGather's ladder
+  EXPECT_EQ(archLsaCtaPeak("gfx942"), 16);                  // Gather's ladder only
+  EXPECT_EQ(archLsaCtaPeak("gfx1250"), 8);
+  EXPECT_EQ(archLsaCtaPeak("gfx90a:sramecc+:xnack-"), 0);
+  EXPECT_EQ(archLsaCtaPeak(nullptr), 0);
+}
+
+TEST(AllGatherPolicyArchTable, EveryLadderIsReachableAndFitsTheArchPool) {
+  // The requirements size the pool with allGatherPoolCtas(-V, archLsaCtaPeak()); a step
+  // above it would be clamped by allGatherCtas(). -V 1 leaves the pool to the peak.
+  auto expectFitsPool = [](const ArchLsaCtaLadder& row) {
+    const int pool = allGatherPoolCtas(1, archLsaCtaPeak(row.arch));
+    EXPECT_LE(row.above, pool) << row.arch;
+    for (size_t i = 0; i < row.nSteps; i++) {
+      EXPECT_LE(row.steps[i].ctas, pool) << row.arch;
+    }
+  };
+  for (const ArchLsaCtaLadder& row : kAllGatherLsaCtasByArch) {
+    EXPECT_EQ(allGatherLsaCtaLadder(row.arch), &row) << row.arch;
+    EXPECT_GE(row.above, 1) << row.arch;
+    for (size_t i = 0; i < row.nSteps; i++) {
+      EXPECT_GE(row.steps[i].ctas, 1) << row.arch;
+      if (i > 0) {
+        EXPECT_GT(row.steps[i].maxChunkBytes, row.steps[i - 1].maxChunkBytes) << row.arch;
+      }
+    }
+    expectFitsPool(row);
+  }
+  for (const ArchLsaCtaLadder& row : kGatherLsaCtasByArch) {
+    expectFitsPool(row);
+  }
+}
+
+TEST(AllGatherPolicyArchTable, LadderStepsEndBelowThreshold) {
+  // Every step must cover chunks the LSA tier actually runs, or it is dead.
+  for (const ArchLsaCtaLadder& row : kAllGatherLsaCtasByArch) {
+    const size_t threshold = allGatherArchSdmaThreshold(row.arch);
+    for (size_t i = 0; i < row.nSteps; i++) {
+      EXPECT_LT(row.steps[i].maxChunkBytes, threshold) << row.arch;
+    }
+  }
+}
+
+TEST(AllGatherPolicyCtas, PoolCoversLadderPeak) {
+  EXPECT_EQ(allGatherPoolCtas(16, 0), allGatherMaxCtas());
+  EXPECT_EQ(allGatherPoolCtas(16, 48), 48);
+  EXPECT_EQ(allGatherPoolCtas(64, 48), 64);  // -V above the peak still wins
+  EXPECT_EQ(allGatherCtas(1u << 20, 16u << 20, kAllGatherCtasUnset, allGatherPoolCtas(16, 48),
+                          kAllGatherCtasSdma, 48), 48);
 }
 
 // ---- allGatherCtas: size-adaptive ladder, clamped to the launched pool --------
