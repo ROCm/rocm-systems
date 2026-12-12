@@ -255,7 +255,20 @@ hipError_t ihipGraphAddMemsetNode(hip::GraphNode** pGraphNode, hip::Graph* graph
   if (depth == 0) {
     return hipErrorInvalidValue;
   }
-  if (pMemsetParams->height == 1) {
+  if (depth > 1) {
+    // Captured 3D fills have a byte pattern and retain the allocation's slice
+    // height even when the fill covers a single row in each slice.
+    const hipExtent extent = {pMemsetParams->width, pMemsetParams->height, depth};
+    if (extent.width > SIZE_MAX / extent.height ||
+        extent.width * extent.height > SIZE_MAX / depth) {
+      return hipErrorInvalidValue;
+    }
+    size_t offset = 0;
+    amd::Memory* memObj = getMemoryObjectForCurrentDevice(pMemsetParams->dst, offset);
+    status = ihipMemset3D_validate({pMemsetParams->dst, pMemsetParams->pitch, arrWidth, arrHeight},
+                                   memObj, offset, pMemsetParams->value, extent,
+                                   extent.width * extent.height * depth);
+  } else if (pMemsetParams->height == 1) {
     size_t offset = 0;
     amd::Memory* memObj = getMemoryObjectForCurrentDevice(pMemsetParams->dst, offset);
     if (memObj == nullptr) {
