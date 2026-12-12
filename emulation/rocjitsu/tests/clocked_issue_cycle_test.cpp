@@ -922,7 +922,7 @@ TEST(ClockedIssueChargesTest, AFirstSignalHoldsAKmcntWaitUntilItsResponse) {
   wait.kmcnt = 0;
   slot.waiting = wait;
   EXPECT_TRUE(slot.waiting_on_counters());
-  slot.memory_returned(1, charged, 20);
+  slot.memory_returned(1, charged);
   EXPECT_FALSE(slot.waiting_on_counters());
   EXPECT_EQ(slot.memory_tokens, 0u);
   for (Wavefront *member : {wave, peer}) {
