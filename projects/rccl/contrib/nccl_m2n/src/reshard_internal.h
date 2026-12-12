@@ -200,6 +200,8 @@ inline int gReshardGinContextCount = DEFAULT_GIN_CONTEXT_COUNT;
  * Local LSA fanout uses staging-buffer cursors and does not consume GIN space. */
 inline int gReshardPipeGinPeersPerSlot = STAGING_PIPE_GIN_PEERS_PER_SLOT;
 inline int gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
+/* NCCL_RESHARD_PIPE_CONTROL_SLOTS: one never-released slot per PIPE signature; rank-uniform. */
+inline int gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
 inline bool gReshardPipeLaunchOrder = true;
 /* Stream execution mode populated at first ncclM2nInit from
  * NCCL_RESHARD_USE_INTERNAL_STREAMS. Internal streams are the default; false
@@ -320,6 +322,9 @@ inline const ReshardStagingRuntimeConfig& reshardGetStagingRuntimeConfig() {
 }
 inline int reshardGetGinContextCount() {
   return gReshardGinContextCount;
+}
+inline int reshardGetPipeControlSlots() {
+  return gReshardPipeControlSlots;
 }
 inline int reshardGetPipeGinPeersPerSlot() {
   return gReshardPipeGinPeersPerSlot;
@@ -886,8 +891,13 @@ ncclResult_t buildStagingDirectTransferDescriptor(ncclComm_t globalComm, void* s
 
 struct StagingBufferState;
 
+/* With checkControlSlotsAgree, a new allocation is collective over comm and every rank must pass the same
+ * controlSlotCount. */
 ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStream_t stream, int activeChannels,
-                                     int capacityChannels, int controlSlotCount, StagingBufferState** outState);
+                                     int capacityChannels, int controlSlotCount, bool checkControlSlotsAgree,
+                                     StagingBufferState** outState);
+/* Collective over comm; fails on every rank unless all ranks pass the same value. */
+ncclResult_t reshardCheckRankUniformInt(ncclComm_t comm, cudaStream_t stream, int value, int rank, const char* what);
 
 ncclResult_t stagingBufferPoolRecordEvent(ncclComm_t comm, uint64_t poolKey, cudaStream_t stream);
 void stagingPipeControlSlotCacheReset();

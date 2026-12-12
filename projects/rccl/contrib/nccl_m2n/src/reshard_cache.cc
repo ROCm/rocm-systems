@@ -417,7 +417,7 @@ static StagingBufferPoolEntry* findStagingPoolEntry(ncclComm_t comm, uint64_t po
 }
 
 ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStream_t stream, int activeChannels,
-                                     int capacityChannels, int controlSlotCount,
+                                     int capacityChannels, int controlSlotCount, bool checkControlSlotsAgree,
                                      StagingBufferState** outState) {
   NCCL_M2N_CHECK_ARG(outState != nullptr, -1, "ensureStagingBufferPool called with null outState");
   *outState = nullptr;
@@ -447,6 +447,11 @@ ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStre
     }
     *outState = entry->state;
     return ncclSuccess;
+  }
+  /* The agreement check drops the API lock, so it must finish before the capacity checks that guard the insert. */
+  if (checkControlSlotsAgree) {
+    NCCL_M2N_CHECK(
+      reshardCheckRankUniformInt(comm, stream, controlSlotCount, -1, "NCCL_RESHARD_PIPE_CONTROL_SLOTS"));
   }
   int cudaDev = -1;
   NCCL_M2N_CHECK(ncclCommCuDevice(comm, &cudaDev));
