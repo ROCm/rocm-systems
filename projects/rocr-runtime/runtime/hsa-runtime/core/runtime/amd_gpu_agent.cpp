@@ -1336,11 +1336,14 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
     out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
   }
 
-  // Calculate the number of gang items
+  // Calculate the number of gang items, keyed on the remote GPU.
+  const core::Agent& gang_peer = PeerForCopy(dst_agent, src_agent);
   unsigned int gang_factor = 1;
   if (core::Runtime::runtime_singleton_->flag().enable_sdma_gang() != Flag::SDMA_DISABLE &&
-      size >= 4096 && dst_agent.device_type() == core::Agent::kAmdGpuDevice)
-    gang_factor = gang_peers_info_[dst_agent.public_handle().handle];
+      size >= 4096 && gang_peer.device_type() == core::Agent::kAmdGpuDevice) {
+    auto it = gang_peers_info_.find(gang_peer.public_handle().handle);
+    if (it != gang_peers_info_.end() && it->second > 1) gang_factor = it->second;
+  }
   // Use non-D2D (auxillary) SDMA engines in the event of xGMI D2D support
   // when xGMI SDMA context is not available.
   // We only gang on platforms with XGMI engines. No need to gang on platforms that use
@@ -1622,7 +1625,8 @@ hsa_status_t GpuAgent::DmaPreferredEngine(core::Agent& dst_agent, core::Agent& s
       }
     }
   } else {
-    *recommended_ids_mask = rec_sdma_eng_id_peers_info_[dst_agent.public_handle().handle];
+    auto it = rec_sdma_eng_id_peers_info_.find(PeerForCopy(dst_agent, src_agent).public_handle().handle);
+    *recommended_ids_mask = (it != rec_sdma_eng_id_peers_info_.end()) ? it->second : 0;
   }
   return HSA_STATUS_SUCCESS;
 }
