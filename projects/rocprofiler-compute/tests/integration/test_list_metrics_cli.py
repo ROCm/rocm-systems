@@ -5,22 +5,42 @@
 
 import re
 from pathlib import Path
+from typing import Dict, List, Tuple
 
 import pytest
-import yaml
-from common import ROOT, SRC
+from common import ROOT
 
-import utils.utils_common as utils_common
+from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
+from rocprof_compute_soc.metric_views.loader import (
+    MetricIdMap,
+    get_arch_panel_id_to_alias,
+)
 from utils.mi_gpu_spec import mi_gpu_specs
 
-ANALYSIS_CONFIGS = Path(SRC) / "rocprof_compute_soc" / "analysis_configs"
 # Profiled with filter_blocks cu_ins and cu_pipe (blocks 10 and 11) on gfx90a
 FILTERED_WORKLOAD = Path(ROOT) / "tests" / "workloads" / "ipblocks_SQ" / "MI200"
 
 
-def first_column_ids(output: str) -> list[str]:
-    """Return the ids in the first column of the table rows of output."""
+def first_column_ids(output: str) -> List[str]:
+    """Return the block ids in the first column of the block table of output."""
     return re.findall(r"^\| ([0-9.]+) +\|", output, flags=re.MULTILINE)
+
+
+def metric_rows(output: str) -> List[Tuple[str, str]]:
+    """Return the (metric library id, metric view id) of each metric in output."""
+    return re.findall(
+        r"^\| ([a-z][a-z0-9_.]*) +\| ([0-9.]+) +\|",
+        output,
+        flags=re.MULTILINE,
+    )
+
+
+def arch_panels_from_views(arch: str) -> Dict[str, str]:
+    """Return {panel_id_str: title} of arch's views."""
+    return {
+        str(panel_id // 100): panel["title"]
+        for panel_id, panel in arch_panel_configs(arch).items()
+    }
 
 
 # =============================================================================
@@ -39,43 +59,18 @@ def test_list_metrics(binary_handler_analyze_rocprof_compute, capsys):
     # Test output
     output = capsys.readouterr().out
     assert "Platform: gfx90a (MI200)" in output
-    assert first_column_ids(output) == list(arch_panels_from_disk("gfx90a"))
+    assert first_column_ids(output) == list(arch_panels_from_views("gfx90a"))
     assert re.search(r"\| 6 +\| spi +\| Workgroup Manager \(SPI\) +\|", output)
 
 
 def list_blocks_supported_archs() -> list[str]:
-    """Return sorted arch names from analysis_configs/gfx* directories."""
+    """Return the GPU archs in mi_gpu_spec.yaml."""
     return list(mi_gpu_specs.get_gpu_series_dict().keys())
-
-
-def arch_panels_from_disk(arch: str) -> dict[str, str]:
-    """Return {panel_id_str: title} from per-arch yaml Panel Configs."""
-    panels: dict[str, str] = {}
-    for yaml_path in sorted((ANALYSIS_CONFIGS / arch).glob("*.yaml")):
-        data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
-        if not data or "Panel Config" not in data:
-            continue
-        panel_config = data["Panel Config"]
-        panels[str(panel_config["id"] // 100)] = panel_config["title"]
-    return panels
-
-
-def all_template_aliases_by_panel_id() -> dict[str, set[str]]:
-    """Return {panel_id_str: {alias, ...}} from all *_config_template.yaml."""
-    aliases: dict[str, set[str]] = {}
-    for tpl in sorted(ANALYSIS_CONFIGS.glob("*_config_template.yaml")):
-        data = yaml.safe_load(tpl.read_text(encoding="utf-8")) or {}
-        for panel in data.get("panels") or []:
-            alias = panel.get("panel_alias")
-            if alias:
-                pid = str(panel.get("panel_id"))
-                aliases.setdefault(pid, set()).add(alias)
-    return aliases
 
 
 @pytest.mark.parametrize("arch", list_blocks_supported_archs())
 def test_list_blocks_all_archs(binary_handler_analyze_rocprof_compute, capsys, arch):
-    """Verify --list-blocks output matches on-disk panels and template aliases."""
+    """Verify --list-blocks output matches the views' panels and aliases."""
     args = ["--list-blocks", arch]
     if arch in mi_gpu_specs.get_experimental_archs():
         args.append("--experimental")
@@ -104,28 +99,15 @@ def test_list_blocks_all_archs(binary_handler_analyze_rocprof_compute, capsys, a
         name = line[name_col:].strip()
         block_entries[block_id] = (alias, name)
 
-    expected_panels = arch_panels_from_disk(
-        utils_common.canonical_config_arch(arch) or arch
-    )
+    expected_panels = arch_panels_from_views(arch)
     assert set(block_entries) == set(expected_panels), (
         f"--list-blocks {arch}: rows {sorted(block_entries)} != "
-        f"on-disk panels {sorted(expected_panels)}"
+        f"view panels {sorted(expected_panels)}"
     )
 
-    valid_aliases = all_template_aliases_by_panel_id()
+    expected_aliases = get_arch_panel_id_to_alias(arch)
     for panel_id, expected_name in expected_panels.items():
-        actual_alias, actual_name = block_entries[panel_id]
-        assert actual_name == expected_name, (
-            f"--list-blocks {arch} panel {panel_id}: name "
-            f"{actual_name!r} != on-disk title {expected_name!r}"
-        )
-        if actual_alias:
-            allowed = valid_aliases.get(panel_id, set())
-            assert actual_alias in allowed, (
-                f"--list-blocks {arch} panel {panel_id}: alias "
-                f"{actual_alias!r} not declared in any template "
-                f"(declared: {sorted(allowed)})"
-            )
+        assert block_entries[panel_id] == (expected_aliases[panel_id], expected_name)
 
 
 def test_list_metrics_selected_blocks(binary_handler_analyze_rocprof_compute, capsys):
@@ -141,18 +123,58 @@ def test_list_metrics_selected_blocks(binary_handler_analyze_rocprof_compute, ca
     assert return_code == 0
 
     output = capsys.readouterr().out
-    assert (
-        "\n2. System Speed-of-Light (alias: sol)\n2.1 System Speed-of-Light\n" in output
-    )
+    assert "\n2. System Speed-of-Light (alias: sol)\n2.1 GPU Speed-of-Light\n" in output
+    (sol_view_id,) = [
+        view_id
+        for view_id in MetricIdMap.for_arch("gfx950").view_ids("compute.valu_flops")
+        if view_id.startswith("2.")
+    ]
     assert re.search(
-        r"\| 2\.1\.0 +\| VALU FLOPs +\| GFLOP/s +\| The total floating", output
+        rf"\| compute\.valu_flops +\| {re.escape(sol_view_id)} +\| VALU FLOPs +\| "
+        r"GFLOP/s +\| The total floating",
+        output,
     )
     assert "\n18.1 Aggregate Stats (All channels)\n" in output
     assert "\n18.2 " not in output
-    assert {metric_id.split(".")[0] for metric_id in first_column_ids(output)} == {
+    assert {view_id.split(".")[0] for _, view_id in metric_rows(output)} == {
         "2",
         "18",
     }
+
+
+def test_list_metrics_selects_a_metric_id_in_every_table(
+    binary_handler_analyze_rocprof_compute, capsys
+):
+    """A metric id lists each metric that shows it on gfx950."""
+    return_code = binary_handler_analyze_rocprof_compute([
+        "--list-metrics",
+        "compute.salu_util",
+        "--debug-list-metrics-gfx-id",
+        "gfx950",
+    ])
+    assert return_code == 0
+
+    view_ids = MetricIdMap.for_arch("gfx950").view_ids("compute.salu_util")
+    assert len(view_ids) > 1
+    assert metric_rows(capsys.readouterr().out) == [
+        ("compute.salu_util", view_id) for view_id in view_ids
+    ]
+
+
+def test_list_metrics_lists_a_per_channel_metric_id_as_its_block(
+    binary_handler_analyze_rocprof_compute, capsys
+):
+    """A metric id shown only in a per-channel table lists that table, whose channels
+    exist only with a workload."""
+    return_code = binary_handler_analyze_rocprof_compute([
+        "--list-metrics",
+        "l2.chan_atomic",
+        "--debug-list-metrics-gfx-id",
+        "gfx950",
+    ])
+    assert return_code == 0
+
+    assert "18. L2 Cache (per Channel)" in capsys.readouterr().out
 
 
 def test_list_metrics_defaults_to_current_gpu(

@@ -11,6 +11,8 @@ __pycache__
 /.cache
 /.venv
 /workloads
+/models
+/rocprofiler-compute-src
 .coverage
 saved_analysis
 pmc_kernel_top.csv

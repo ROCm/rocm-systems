@@ -15,18 +15,20 @@ connects to the existing pipeline, how the Phase B compatibility adapter transla
 between old and new formats, and what each self-contained PR delivers.
 
 **Scope:** Layers 2 and 3 -- metric library, display/view, and the compatibility adapter.
-Layer 1.5 (collectables) is a separate epic
-([single-pass metrics plan](../single-pass-and-multi-pass-metrics/hld-plan.md#terms)).
+Layer 1.5 (collectables) is designed in the
+[single-pass metrics plan](../single-pass-and-multi-pass-metrics/hld-plan.md#terms); the
+metric library holds each arch's collectables in `collectables.yaml`.
 Layer 1 (`sdk_config.yaml`) is out of scope. The metric formula evaluation engine (`eval_metric`, `build_eval_string`, `MetricEvaluator`) is unchanged --
 only where formulas are defined and how they reach the engine changes.
 
-Built-in variables (`$GRBM_GUI_ACTIVE_PER_XCD`, `$numActiveCUs`, ...) move into Layer 2
-too ([Built-in variable migration](lld-phase-a-metric-library.md#built-in-variable-migration)).
+Built-in variables (`$GRBM_GUI_ACTIVE_PER_XCD`, `$numActiveCUs`, ...) are collectables
+in the metric library
+([Built-in variable migration](lld-phase-a-metric-library.md#built-in-variable-migration)).
 
 **Phases.** The design docs use these two names:
 
 - **Phase A** is Stages 1-4: the metric library, its equivalence validator, sets and
-  built-in variables. Production does not change.
+  collectables. Production does not change.
   Detail: [Phase A -- Metric Library](lld-phase-a-metric-library.md).
 - **Phase B** is Stages 5-8: the views, `views_to_panel_configs()`, the cutover, and
   string ids in `-b`.
@@ -34,7 +36,7 @@ too ([Built-in variable migration](lld-phase-a-metric-library.md#built-in-variab
   the view consolidation after Stage 7.
 
 
-## Current pipeline
+## Pipeline before the cutover
 
 ### Analyze mode
 
@@ -85,93 +87,87 @@ per-pass files respecting IP-block limits. Comments, descriptions and labels add
 counters.
 
 
-## Target pipeline
+## Pipeline after the cutover
 
 ### Analyze mode
 
 ```mermaid
 flowchart LR
     L2["Layer 2 YAML<br/>(base arch + {arch}/ overrides)"]
-    L3["Layer 3 YAML<br/>(views/)"]
+    L3["Layer 3 YAML<br/>(metric_views/)"]
     LML["MetricLibrary.load()<br/>(metric_library/loader.py)"]
-    LV["load_views()<br/>(layer3_reader.py)"]
+    LV["load_views()<br/>(metric_views/loader.py)"]
     V2P["views_to_panel_configs()"]
     BD["build_dfs()<br/>(parser.py, unchanged)"]
     AC["ArchConfig"]
     EM["eval_metric()<br/>(unchanged)"]
-    SA["show_all()<br/>(unchanged)"]
+    SA["show_all()<br/>(tty.py)"]
 
     L2 --> LML
-    LML -->|MetricLibrary| LV
     L3 --> LV
-    LV -->|"list[ViewDefinition]"| V2P
+    LV -->|views| V2P
+    LML -->|metrics, collectables| V2P
     V2P -->|"OrderedDict[int, dict]"| BD
     BD --> AC
     AC --> EM
     EM --> SA
 ```
 
-Everything below `OrderedDict[int, dict]` is unchanged. `build_dfs()`, `eval_metric()`,
-and `show_all()` require zero modifications during the entire migration. The interface
-contract is the `OrderedDict[int, dict]` shape that `build_dfs()` expects.
+The interface contract is the `OrderedDict[int, dict]` shape that `build_dfs()` expects.
+`build_dfs()`, `eval_metric()` and `show_all()` keep that structure. `build_dfs()`
+filters metrics by the metric ids in `-b` or in the saved selection. `show_all()` also
+scales the GB/s metrics of the library. The panel files showed these metrics in
+Bytes/s. `show_all()` reads the memory chart values by metric library id.
 
 ### Profile mode
 
 ```mermaid
 flowchart LR
     L2["Layer 2 YAML<br/>(base arch + {arch}/ overrides)"]
+    L3["Layer 3 YAML<br/>(metric_views/)"]
     LML["MetricLibrary.load()<br/>(metric_library/loader.py)"]
+    LV["load_views()<br/>(metric_views/loader.py)"]
     GCM["get_counters_for_metrics()"]
     PC["perfmon_coalesce()<br/>(soc_base.py, unchanged)"]
     PMC["pmc_perf_*.yaml<br/>(one per hardware pass)"]
 
     L2 --> LML
+    L3 --> LV
+    LV -->|selected metric ids| GCM
     LML -->|MetricLibrary| GCM
     GCM -->|counter set| PC
     PC --> PMC
 ```
 
-`detect_counters()` calls `MetricLibrary.get_counters_for_metrics()` instead of reading
-the panel YAMLs' expressions. The counter set reaches the same `perfmon_coalesce()`
+`detect_counters()` takes the metric ids that the selection shows
+(`load_views()`, `view_metric_ids()`) and calls `MetricLibrary.get_counters_for_metrics()`
+on them, instead of reading the panel YAMLs' expressions. The counter set reaches the same `perfmon_coalesce()`
 path.
 
 
-## Transition mechanism: legacy_id
+## Transition mechanism: positional ids
 
 The current pipeline -- `build_dfs()`, the `-b` filter, profiling sets -- is built
 around numeric positional IDs (e.g., `11.2.3` = panel 1100, table 1102, metric index
 3). The new design replaces these with stable string IDs (`compute.salu_util`). During
 the transition, both systems must coexist.
 
-`legacy_id` is the numeric positional ID from the current system. It is not a metric
-field, because one metric appears in several tables at a different position in each. In
-Phase A it stays what it is today, a position in the analysis configs, and the metric
-library does not link rows to metric ids: the analysis configs remain the display source
-until the Phase B views. A view row stores the `legacy_id` together with the metric id:
+The views store no numeric IDs. Each one is computed at run time from the view's
+position: the panel ID from the view file name (`1100_compute_units_compute_pipeline.yaml`
+is panel 1100), a table's ID from its position in the view (1102 is the second table),
+and a row's ID from its position in the table (`11.2.2` is the third row). The
+built-in views (top stats, system info) have fixed panel IDs.
 
-```yaml
-# view row, table 1102: the third row is 11.2.2
-- metric: compute.salu_util      # new stable string ID
-  legacy_id: "11.2.2"            # old positional ID, transition only
-```
+`views_to_panel_configs()` uses these IDs to build the numeric `OrderedDict[int, dict]`
+that `build_dfs()` expects, and analyze `-b`, `profile -b`, `--list-metrics` and the
+deprecated database `metric_id` all read the same run-time positions, so profile and
+analyze agree by construction. A metric view id typed in `-b` means the id analyze
+shows, and prints a deprecation warning naming the metric library id. The memory chart
+layouts name each metric by its metric library id, and the database gives each metric
+definition its metric library id (`metric_library_id` of `metric_definition`).
 
-Similarly, `legacy_panel_id` on Layer 3 views carries the old numeric panel ID:
-
-```yaml
-view: "Compute Units - Compute Pipeline"
-legacy_panel_id: 1100            # old panel ID, transition only
-```
-
-The views store `legacy_id` instead of using row positions because one view serves
-several archs and skips refs by `archs`, so a row's position is not the same on every
-arch.
-
-The Phase B adapter (`views_to_panel_configs()`) uses these fields to reconstruct the
-numeric `OrderedDict[int, dict]` that `build_dfs()` expects, and the `-b` filter resolves
-numeric IDs through them.
-
-`legacy_id` and `legacy_panel_id` are removed after Stage 8, when string IDs are the
-primary format. They are transition artifacts, not part of the target design.
+A numeric ID changes when a view moves its row; string IDs do not. Numeric IDs are
+removed in a later release, so no positions lock keeps them stable.
 
 
 ## Stage dependencies and parallelism
@@ -224,9 +220,9 @@ breakages through typos or missed propagation.
    mega-kernel validation test on at least one architecture (preferably gfx942 as
    the most widely deployed). Output must match expected values within tolerance.
 
-3. **Golden-file comparison:** Capture the full `analyze` text output for all
-   architectures before the migration begins. After each stage, compare the new
-   output to the golden file. Any difference must be explained and approved.
+3. **Output comparison:** For every architecture, capture `analyze` text output, the
+   listings and `detect_counters()` output at each PR's base and at its branch, and
+   compare them. Any difference must be explained and approved. The captures stay local.
 
 
 ## Cutover timeline
@@ -240,6 +236,7 @@ flowchart LR
 ```
 
 Until the Phase B views, numeric ids are positions in the analysis configs, as today;
-string ids need the row links that the views add. After Stage 8, a hardcoded final
-mapping handles the numeric-id deprecation window. The cutover is specified in
-[Stage 8](lld-phase-b-display-view.md#stage-8----cutover).
+string ids need the row links that the views add. During the deprecation window, a
+numeric id selects the row at its position in the views
+([Transition mechanism](#transition-mechanism-positional-ids)). The cutover is specified
+in [Stage 8](lld-phase-b-display-view.md#stage-8----cutover).

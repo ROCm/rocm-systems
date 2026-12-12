@@ -1,0 +1,33 @@
+services:
+  rocprofiler-compute-therock-wheel-sglang:
+    build:
+      # Context is the rocm-systems root so COPY projects/rocprofiler-compute/docker/... resolves.
+      context: ../../../
+      dockerfile: projects/rocprofiler-compute/docker/Dockerfile.therock.wheel.sglang
+      args:
+        GFX_ARCH: ${GFX_ARCH:-gfx950}
+        ROCM_VERSION: ${ROCM_VERSION:-10.3.0a20261202}
+        ROCM_DIST_NAME: ${ROCM_DIST_NAME:-therock-dist-linux-gfx950-dcgpu-10.3.0a20261202.tar.gz}
+        SGLANG_GIT_REF: ${SGLANG_GIT_REF:-main}
+        AITER_COMMIT: ${AITER_COMMIT:-581579ab51ca26ddd4a08a6aa6aa983a78aaf276}
+    image: rocprofiler-compute-therock-wheel-sglang
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    security_opt:
+      - seccomp:unconfined
+    ipc: host
+    volumes:
+      - ${BENCHMARK_RESULTS:-../benchmark-results}:/results
+      - ${MODELS:-../models}:/models
+      - ${SGLANG_CACHE:-../sglang-cache}:/root/.cache
+      - sglang-aiter-jit:/opt/aiter/aiter/jit
+      - ${ROCPROFILER_COMPUTE_INSTALL:-../rocprofiler-compute-install-sglang}:/opt/rocprofiler-compute
+      - ${ROCPROFILER_COMPUTE_SRC:-../rocprofiler-compute-src}:/src/rocm-systems
+    tty: true
+    stdin_open: true
+    cap_add:
+      - SYS_PTRACE
+
+volumes:
+  sglang-aiter-jit:

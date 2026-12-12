@@ -24,6 +24,11 @@ from membw_analysis.summary import (
 from memory_chart.loader import Layouts
 from memory_chart.render import format_mem_chart_heading, plot_mem_chart
 from memory_chart.units import panel_units
+from rocprof_compute_soc.metric_views.loader import (
+    MetricIdMap,
+    selected_panel_ids,
+    selects_roofline,
+)
 from utils import parser, schema
 from utils.logger import console_log, console_warning
 from utils.metrics.aggregation import calc_pct_of_peak
@@ -33,9 +38,7 @@ from utils.utils_analysis import (
 from utils.utils_common import (
     MEMORY_CHART_PANEL_ID,
     ROOFLINE_PANEL_ID,
-    convert_filter_blocks_to_panel_ids,
     format_table_id,
-    selects_roofline,
     strip_ansi,
 )
 
@@ -43,7 +46,8 @@ _GUIDANCE_PANEL_MIN_WIDTH = 100
 
 KERNEL_NAME_WRAP_WIDTH = 40
 
-PC_SAMPLING_TABLE_ID = "21.1"
+# Columns whose GB/s values show in readable units
+BANDWIDTH_VALUE_COLUMNS = ["Value", "Avg", "Min", "Max", "Peak", "Peak (Empirical)"]
 
 PC_SAMPLING_STALL_REASON_REFERENCE = (
     "Stall reason definitions: https://rocm.docs.amd.com/projects/"
@@ -59,13 +63,13 @@ def wrap_kernel_name(name: str) -> str:
 def scale_bw_columns(
     df: pd.DataFrame, value_columns: list[str], decimal: int = 2
 ) -> pd.DataFrame:
-    """Scale Bytes/s rows to human-readable units; recalculate Percent of Peak."""
+    """Scale GB/s metrics to readable units and recalculate Percent of Peak."""
     if "Unit" not in df.columns:
         return df
 
     df_copy = df.copy()
 
-    bw_rows = df_copy["Unit"].str.lower().str.contains("bytes/s", na=False)
+    bw_rows = df_copy["Unit"].str.lower().eq("gb/s")
     if not bw_rows.any():
         return df_copy
 
@@ -196,11 +200,12 @@ def show_roofline(
     args: argparse.Namespace,
     runs: dict[str, Any],
     output: Optional[TextIO],
+    gpu_arch: Optional[str],
 ) -> None:
     """Print the roofline section: its heading, the HTML path, and the per-kernel
     4.1 and 4.2 tables. Print nothing if the filter skips roofline or no run has
     roofline data."""
-    if not selects_roofline(args.filter_metrics):
+    if not selects_roofline(args.filter_metrics, gpu_arch):
         return
 
     # Check if any run has valid roofline data (already validated in analysis_base.py)
@@ -297,13 +302,20 @@ def process_table_data(
     table_config: dict[str, Any],
     table_type: str,
     comparable_columns: list[str],
+    scale_bandwidth: bool = False,
 ) -> pd.DataFrame:
+    """Return a table's values for every run, rounded. With scale_bandwidth, GB/s
+    metrics show in readable units, such as MB/s or TB/s."""
     # take the 1st run as baseline
     base_run, base_data = next(iter(runs.items()))
     base_df = base_data.dfs[table_config["id"]]
 
     if args.time_unit and has_time_data(base_df):
         base_df = convert_time_columns(base_df, args.time_unit)
+    if scale_bandwidth:
+        base_df = scale_bw_columns(
+            base_df, BANDWIDTH_VALUE_COLUMNS, args.debug_table_decimal
+        )
 
     result_df = pd.DataFrame(index=base_df.index)
 
@@ -396,16 +408,13 @@ def format_table_output(
     )
 
     # Do not print the table if any column is empty.
-    if is_empty_columns_exist and table_id_str != PC_SAMPLING_TABLE_ID:
+    if is_empty_columns_exist:
         title = table_config.get("title", "")
         console_log(f"Not showing table with empty column(s): {table_id_str} {title}")
         return content
 
     if table_config.get("title"):
         content += f"{table_id_str} {table_config['title']}\n"
-
-    if table_id_str == PC_SAMPLING_TABLE_ID:
-        content += f"{PC_SAMPLING_STALL_REASON_REFERENCE}\n"
 
     # Only show top N kernels (as specified in --max-kernel-num)
     # in "Top Stats" section
@@ -422,15 +431,6 @@ def format_table_output(
     # For metric_table, we only need to show the data in column
     # fash for now.
     transpose = table_type != "raw_csv_table" and table_config.get("columnwise", False)
-
-    # For a single run, format Bytes/s metrics with human-readable units.
-    # For multiple runs (baseline comparison), keep Bytes for accurate comparison
-    is_single_run = len(runs) == 1
-
-    if is_single_run and "Unit" in df.columns:
-        # Identify value columns to format
-        value_cols = ["Value", "Avg", "Min", "Max", "Peak", "Peak (Empirical)"]
-        df = scale_bw_columns(df, value_cols, args.debug_table_decimal)
 
     content += (
         get_table_string(df, transpose=transpose, decimal=args.debug_table_decimal)
@@ -543,7 +543,7 @@ def show_all(
         if hasattr(first_run, "sys_info") and not first_run.sys_info.empty
         else None
     )
-    filter_panel_ids = convert_filter_blocks_to_panel_ids(
+    filter_panel_ids = selected_panel_ids(
         profiling_config.get("filter_blocks", []), gpu_arch
     )
 
@@ -557,7 +557,7 @@ def show_all(
     # True if roofline (block 4) is in the active filter
     # or no filter is applied
     roofline_in_filter = (
-        selects_roofline(args.filter_metrics)
+        selects_roofline(args.filter_metrics, gpu_arch)
         if args.filter_metrics
         else (not filter_panel_ids or ROOFLINE_PANEL_ID in filter_panel_ids)
     )
@@ -566,7 +566,7 @@ def show_all(
         # The roofline panel has its own per-kernel layout.
         # With --debug-table-view, tables 401/402 render as normal tables.
         if panel_id == ROOFLINE_PANEL_ID and not args.debug_table_view:
-            show_roofline(args, runs, output)
+            show_roofline(args, runs, output, gpu_arch)
 
         panel_content = ""  # store content of all data_source from one panel
         # Metric id -> value from every table in this panel, drawn as one chart
@@ -651,23 +651,30 @@ def show_all(
 
                 if is_mem_chart and len(runs) == 1:
                     # The chart rounds each value when it draws it.
-                    # Metric tables are indexed by Metric_ID.
+                    # The chart finds each value by its metric library id.
                     table_df = first_run.dfs[table_config["id"]]
                     if (
                         not table_df.empty
-                        and table_df.index.name == "Metric_ID"
+                        and "Metric_ID" in table_df.columns
                         and "Value" in table_df.columns
                     ):
-                        mem_chart_data.update(zip(table_df.index, table_df["Value"]))
+                        mem_chart_data.update(
+                            zip(table_df["Metric_ID"], table_df["Value"])
+                        )
                     # Skip individual table output; merged chart emitted below
                     continue
 
+                # One run shows bandwidth in readable units such as MB/s. A
+                # comparison of runs keeps GB/s so that every run shows the same
+                # unit and the values compare directly.
+                scale_bandwidth = len(runs) == 1
                 processed_df = process_table_data(
                     args,
                     runs,
                     table_config,
                     table_type,
                     comparable_columns,
+                    scale_bandwidth=scale_bandwidth,
                 )
 
                 if processed_df.empty:
@@ -689,7 +696,7 @@ def show_all(
                 mem_chart_data,
                 chart_title=heading,
                 gpu_arch=gpu_arch,
-                units=panel_units(panel),
+                units=panel_units(panel, MetricIdMap.for_arch(gpu_arch)),
                 membw=membw_result,
             )
             panel_content += chart_output + "\n"
@@ -715,6 +722,26 @@ def show_all(
                 if panel_id == ROOFLINE_PANEL_ID:
                     _print_roofline_html_path(runs, output)
                 print(panel_content, file=output)
+
+    show_pc_sampling(args, first_run, output)
+
+
+def show_pc_sampling(
+    args: argparse.Namespace, workload: schema.Workload, output: Optional[TextIO]
+) -> None:
+    """Show the PC sampling table of a workload profiled with --pc-sampling."""
+    if workload.pc_sampling.empty:
+        return
+    content = (
+        f"{PC_SAMPLING_STALL_REASON_REFERENCE}\n"
+        + get_table_string(workload.pc_sampling, decimal=args.debug_table_decimal)
+        + "\n"
+    )
+    if not hasattr(output, "isatty") or not output.isatty():
+        content = strip_ansi(content)
+    print(f"\n{'-' * 80}", file=output)
+    print("PC Sampling", file=output)
+    print(content, file=output)
 
 
 def show_kernel_stats(

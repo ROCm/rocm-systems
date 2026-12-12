@@ -1,0 +1,53 @@
+# ROCm 10.3 vLLM image from the portable nightly tarball.
+# Tarball index: https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/
+# Build from the rocm-systems root. COPY paths are relative to that context:
+#   docker build -f projects/rocprofiler-compute/docker/Dockerfile.therock.tarball.vllm .
+FROM ubuntu:24.04
+
+RUN apt-get update && apt-get install -y \
+    curl ca-certificates git locales libnuma1 libsqlite3-dev \
+    python3 python3-venv python3-pip python3-dev \
+    cmake ninja-build build-essential \
+    pkg-config libdw-dev zlib1g-dev \
+    && locale-gen en_US.UTF-8 \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG TARBALL_URL=https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball
+# Set TARBALL_NAME to a dated file from that index.
+# ...-py314-latest.tar.gz is not reproducible: another day's rebuild can change the git, date, and ROCm.
+ARG TARBALL_NAME=vllm-portable-rocm-device-all-0.34.1.dev0_g62d4bc3c7.d20261202.rocm103-py314-x64.tar.gz
+
+RUN python3 -m venv /opt/uv-tool && \
+    /opt/uv-tool/bin/pip install --no-cache-dir uv && \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python /opt/uv-tool/bin/uv venv --seed --python 3.14 /rocm-venv
+
+RUN curl -fL "${TARBALL_URL}/${TARBALL_NAME}" | tar -xz -C /rocm-venv
+
+# vLLM detects ROCm by importing amdsmi; the SDK ships it under share/amd_smi.
+RUN echo "/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core/share/amd_smi" \
+        > /rocm-venv/lib/python3.14/site-packages/amdsmi.pth
+
+# rocprofv3 and the ROCm libraries come from the vLLM tarball above.
+# Matching 10.3 dist: cmake packages and headers for the native tool. Not on PATH.
+ARG ROCM_DIST_URL=https://nightly.repo.amd.com/rocm/core/tarball
+ARG ROCM_DIST_NAME=therock-dist-linux-gfx950-dcgpu-10.3.0a20261202.tar.gz
+RUN mkdir -p /opt/rocm && \
+    curl -fL "${ROCM_DIST_URL}/${ROCM_DIST_NAME}" | tar -xz -C /opt/rocm
+
+ENV VIRTUAL_ENV=/rocm-venv \
+    PATH="/opt/vllm-benchmarks:/opt/rocprofiler-compute/bin:/rocm-venv/bin:${PATH}" \
+    LD_LIBRARY_PATH="/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core/lib:/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_libraries/lib" \
+    ROCM_PATH=/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core \
+    BENCHMARK_RESULTS=/results \
+    HF_HOME=/models \
+    TRITON_CACHE_DIR=/root/.cache/triton \
+    FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
+
+COPY projects/rocprofiler-compute/docker/setup-rocprofiler-compute-develop.sh /usr/local/bin/setup-rocprofiler-compute-develop.sh
+COPY projects/rocprofiler-compute/docker/vllm-benchmarks /opt/vllm-benchmarks
+RUN mkdir -p /results /models && \
+    chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh /opt/vllm-benchmarks/profile-vllm.sh
+
+WORKDIR /opt/vllm-benchmarks
+ENTRYPOINT ["/usr/local/bin/setup-rocprofiler-compute-develop.sh"]
+CMD ["/bin/bash"]
