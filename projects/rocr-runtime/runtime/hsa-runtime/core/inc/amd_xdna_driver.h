@@ -92,8 +92,8 @@ public:
   /// @param[in] device_id PCI device ID of the node
   /// @param[out] num_arrays number of array columns a hardware context can be given
   /// @param[out] num_cus_per_array number of core tiles in each column
-  hsa_status_t GetAieGeometry(uint16_t device_id, uint32_t* num_arrays,
-                              uint32_t* num_cus_per_array) const;
+  [[nodiscard]] hsa_status_t GetAieGeometry(uint16_t device_id, uint32_t* num_arrays,
+                                            uint32_t* num_cus_per_array) const;
 
   /// @brief Matches aie4_host_queue.h's CTX_MAX_CMDS: the fixed slot count CERT validates
   /// write_index/read_index against (get_read_index()/valid_queue_index() in the kernel driver),
@@ -147,7 +147,7 @@ public:
   /// dispatch does not look the device type up per batch
   /// @param[out] queue_metadata KMQ metadata created for the dispatch queue
   hsa_status_t CreateKernelModeQueue(size_t queue_size, uint32_t num_cols, uint32_t num_core_rows,
-                                     uint16_t device_id, void** queue_metadata) const;
+                                     uint16_t device_id, void** queue_metadata);
 
   /// @brief Destroy the Kernel Mode Queue (KMQ) metadata.
   ///
@@ -300,31 +300,31 @@ public:
   /// The heap is a 64 MB BO that only AIE work needs, so it is created the first time a BO_DEV
   /// allocation or a kernel mode queue asks for it rather than in every process that
   /// initializes the runtime.
-  hsa_status_t EnsureDeviceHeap() const;
+  [[nodiscard]] hsa_status_t EnsureDeviceHeap();
 
   /// @brief Allocate device accessible heap (dev heap) space. Call through EnsureDeviceHeap().
-  hsa_status_t InitDeviceHeap() const;
+  hsa_status_t InitDeviceHeap();
 
   /// @brief Free device accessible heap (dev heap) space. The caller holds @ref dev_heap_lock_.
-  hsa_status_t FreeDeviceHeap() const;
+  hsa_status_t FreeDeviceHeap();
 
   /// @brief Guards creation and release of the dev heap.
-  mutable std::mutex dev_heap_lock_;
+  std::mutex dev_heap_lock_;
 
   /// @brief Whether EnsureDeviceHeap() has completed.
-  mutable bool dev_heap_ready_ = false;
+  bool dev_heap_ready_ = false;
 
   /// @brief Device heap BO.
   ///
   /// Its mapping is @ref dev_heap_vaddr, which BO_DEV allocations carve their VA out of.
-  mutable uint32_t dev_heap_bo = 0;
+  uint32_t dev_heap_bo = 0;
 
   /// @brief The aligned device heap mapping, of size @ref dev_heap_size and alignment
   /// @ref dev_heap_alignment. Null until EnsureDeviceHeap() has run.
   ///
   /// Atomic because it is read without @ref dev_heap_lock_, to tell dev heap addresses from
   /// others when memory is freed, while another thread may be creating the heap.
-  mutable std::atomic<void*> dev_heap_vaddr{nullptr};
+  std::atomic<void*> dev_heap_vaddr{nullptr};
 
   /// @brief Whether this device uses a dev heap. Set by Init(); see @ref HasDevHeap.
   bool has_dev_heap_ = false;

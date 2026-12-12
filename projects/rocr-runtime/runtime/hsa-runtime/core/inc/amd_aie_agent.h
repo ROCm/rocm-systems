@@ -121,7 +121,7 @@ public:
  /// @param[out] num_cols number of array columns a hardware context on this agent can be given;
  /// may be null
  /// @param[out] num_core_rows number of core tiles in each column; may be null
- hsa_status_t GetGeometry(uint32_t* num_cols, uint32_t* num_core_rows);
+ [[nodiscard]] hsa_status_t GetGeometry(uint32_t* num_cols, uint32_t* num_core_rows);
 
  /// @brief Epoch incremented when a code object with PdiInsts PDIs is destroyed.
  /// Queues clear their PDI caches when this changes, because freed BO handles may be reused.
@@ -158,6 +158,8 @@ private:
   std::mutex geometry_lock_;
   /// @brief Whether the geometry has been queried successfully.
   bool geometry_known_ = false;
+  /// @brief Whether a failed geometry query has been reported, so that it is reported once.
+  bool geometry_failure_reported_ = false;
   /// @brief node_props_.AMDName for use as the agent's hsaco arch name.
   std::string_view arch_name_;
   /// @brief Number of code objects destroyed on this agent.

@@ -294,8 +294,7 @@ typedef struct _HsaNodeProperties
                                        // This value is 0 if no FCompute cores are present (e.g. pure "CPU node").
     HSAuint32       NumNeuralCores;    // # of HSA neural processing units (= AIE) present in a
                                        // node. This value is 0 if there are no NeuralCores, or if
-                                       // the driver has not counted them: ROCr's XDNA driver
-                                       // leaves that to AieAgent::GetGeometry.
+                                       // the driver does not report them at discovery time.
     HSAuint32       NumMemoryBanks;    // # of discoverable memory bank affinity properties on this "H-NUMA" node.
     HSAuint32       NumCaches;         // # of discoverable cache affinity properties on this "H-NUMA"  node.
 

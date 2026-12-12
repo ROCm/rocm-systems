@@ -1712,7 +1712,7 @@ hsa_status_t XdnaDriver::DestroyQueue(HSA_QUEUEID queue_id) const {
 
 hsa_status_t XdnaDriver::CreateKernelModeQueue(size_t queue_size, uint32_t num_cols,
                                                uint32_t num_core_rows, uint16_t device_id,
-                                               void** queue_metadata) const {
+                                               void** queue_metadata) {
   // A queue with no packet slots would give the pool no entries, and an empty pool cannot hand
   // one out.
   if (queue_size == 0) {
@@ -2277,7 +2277,7 @@ hsa_status_t XdnaDriver::QueryDriverVersion() {
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t XdnaDriver::EnsureDeviceHeap() const {
+hsa_status_t XdnaDriver::EnsureDeviceHeap() {
   std::lock_guard<std::mutex> guard(dev_heap_lock_);
   if (dev_heap_ready_) {
     return HSA_STATUS_SUCCESS;
@@ -2289,7 +2289,7 @@ hsa_status_t XdnaDriver::EnsureDeviceHeap() const {
   return err;
 }
 
-hsa_status_t XdnaDriver::InitDeviceHeap() const {
+hsa_status_t XdnaDriver::InitDeviceHeap() {
   // UMQ (AIE4) devices have no dev heap (see HasDevHeap); leave dev_heap_bo/dev_heap_vaddr unset.
   if (!has_dev_heap_) {
     return HSA_STATUS_SUCCESS;
@@ -2331,7 +2331,7 @@ hsa_status_t XdnaDriver::InitDeviceHeap() const {
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t XdnaDriver::FreeDeviceHeap() const {
+hsa_status_t XdnaDriver::FreeDeviceHeap() {
   dev_heap_ready_ = false;
   if (dev_heap_bo == AMDXDNA_INVALID_BO_HANDLE) {
     return HSA_STATUS_SUCCESS;
