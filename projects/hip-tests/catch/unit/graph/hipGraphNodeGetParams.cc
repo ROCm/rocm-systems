@@ -149,7 +149,25 @@ HIP_TEST_CASE(Unit_hipGraphNodeGetParams_Positive_NodeTypes) {
     const hipGraphNodeParams params = GetParams(node);
     REQUIRE(params.type == hipGraphNodeTypeGraph);
     REQUIRE(params.graph.graph == embedded);
+    // A query reports Invalid rather than the creation-time ownership, so the params can't be
+    // fed straight back into a create call with the node's own graph.
+    REQUIRE(params.graph.ownership == hipGraphChildGraphOwnershipInvalid);
     HIP_CHECK(hipGraphDestroy(child));
+  }
+
+  SECTION("Moved child graph") {
+    hipGraph_t child = nullptr;
+    HIP_CHECK(hipGraphCreate(&child, 0));
+    hipGraphNodeParams add_params{};
+    add_params.type = hipGraphNodeTypeGraph;
+    add_params.graph.graph = child;
+    add_params.graph.ownership = hipGraphChildGraphOwnershipMove;
+    // The parent owns and destroys the moved graph, so `child` is not destroyed here.
+    HIP_CHECK(hipGraphAddNode(&node, graph, nullptr, 0, &add_params));
+    const hipGraphNodeParams params = GetParams(node);
+    REQUIRE(params.type == hipGraphNodeTypeGraph);
+    REQUIRE(params.graph.graph == child);
+    REQUIRE(params.graph.ownership == hipGraphChildGraphOwnershipInvalid);
   }
 
   SECTION("Event record and wait") {

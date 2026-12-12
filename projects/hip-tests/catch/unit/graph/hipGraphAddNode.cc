@@ -269,6 +269,62 @@ HIP_TEST_CASE(Unit_hipGraphAddNodeTypeChildGraph_Positive_Basic) {
   HIP_CHECK(hipStreamDestroy(streamForGraph));
 }
 
+#if HT_AMD  // CUDA has no check for a graph added to itself and crashes on it.
+static void CountHostNodeRuns(void* user_data) { ++*static_cast<int*>(user_data); }
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Verify that a graph can be cloned into a child graph node of itself, through both
+ * hipGraphAddChildGraphNode and hipGraphAddNode with the default clone ownership. The clone is
+ * taken before the node is inserted, so the child graph is a snapshot of the graph's earlier
+ * contents and launching the graph runs them twice.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphAddNode.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 6.0
+ */
+HIP_TEST_CASE(Unit_hipGraphAddNodeTypeChildGraph_Positive_CloneIntoSelf) {
+  const bool use_add_node = GENERATE(false, true);
+  int runs = 0;
+  hipGraph_t graph;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipHostNodeParams host_params{CountHostNodeRuns, &runs};
+  hipGraphNode_t host_node, child_node;
+  HIP_CHECK(hipGraphAddHostNode(&host_node, graph, nullptr, 0, &host_params));
+
+  if (use_add_node) {
+    hipGraphNodeParams node_params{};
+    node_params.type = hipGraphNodeTypeGraph;
+    node_params.graph.graph = graph;
+    node_params.graph.ownership = hipGraphChildGraphOwnershipClone;
+    HIP_CHECK(hipGraphAddNode(&child_node, graph, nullptr, 0, &node_params));
+  } else {
+    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, graph, nullptr, 0, graph));
+  }
+
+  size_t num_nodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 2);
+  hipGraph_t embedded = nullptr;
+  HIP_CHECK(hipGraphChildGraphNodeGetGraph(child_node, &embedded));
+  REQUIRE(embedded != graph);
+  HIP_CHECK(hipGraphGetNodes(embedded, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 1);
+
+  hipGraphExec_t graph_exec;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, nullptr));
+  HIP_CHECK(hipStreamSynchronize(nullptr));
+  REQUIRE(runs == 2);
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+#endif  // HT_AMD
+
 
 static hipError_t MemcpyType3DWrapper(PtrVariant dst_ptr, hipPos dst_pos, PtrVariant src_ptr,
                                       hipPos src_pos, hipExtent extent, hipMemcpyKind kind,

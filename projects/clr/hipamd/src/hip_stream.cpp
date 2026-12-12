@@ -140,11 +140,17 @@ hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
   }
 
   // Only the origin holds the graph, so only the origin disposes of it. An invalidated capture
-  // can no longer produce a graph, so it is destroyed instead of handed back.
+  // can no longer produce a graph, so it is destroyed instead of handed back, unless a child
+  // graph node owns it: one it was moved into, before or during the capture, or one whose
+  // embedded graph was captured into. That node destroys it, keeping the captured nodes.
   hip::Graph* graph = nullptr;
   if (originStream_) {
     if (GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
-      captureGraph_.reset();
+      if (captureGraph_ != nullptr && captureGraph_->IsOwnedByNode()) {
+        (void)captureGraph_.release();
+      } else {
+        captureGraph_.reset();
+      }
     } else {
       graph = captureGraph_.release();
     }

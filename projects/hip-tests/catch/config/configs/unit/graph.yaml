@@ -1092,6 +1092,12 @@ graph:
   Unit_hipStreamBeginCaptureToGraph_BasicFunctional:
     <<: *level_default
     tags: [capture]
+  Unit_hipStreamBeginCaptureToGraph_ChildGraphOwnedCaptureGraph:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCaptureToGraph_DestroyCaptureGraphOwner:
+    <<: *level_default
+    tags: [capture]
   Unit_hipStreamBeginCaptureToGraph_CaptureIndepGraph:
     <<: *level_default
     tags: [capture]
@@ -2019,6 +2025,9 @@ graph:
   Unit_hipGraphAddNodeTypeChildGraph_Positive_Basic:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddNodeTypeChildGraph_Positive_CloneIntoSelf:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddNodeTypeMemcpy_Positive_Basic:
     <<: *level_default
     tags: [node, image]
@@ -2314,3 +2323,12 @@ graph:
   Unit_hipGraphExecChildGraphNodeSetParams_NodeFromUnrelatedGraphRejected:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphOwnership:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphOwnershipNegative:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphNested:
+    <<: *level_default
+    tags: [node, child]
