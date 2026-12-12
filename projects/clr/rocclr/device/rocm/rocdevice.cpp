@@ -58,6 +58,7 @@
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #define OPENCL_VERSION_STR XSTR(OPENCL_MAJOR) "." XSTR(OPENCL_MINOR)
@@ -3692,14 +3693,15 @@ void Device::getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* 
 // ================================================================================================
 hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
                                       hsa_queue_t* preferred,
-                                      const std::unordered_set<uint64_t>* excluded_ids) {
-  // Only reuse queues when we've reached the maximum limit, unless forced
-  // Below the limit, return nullptr to allow creating new queues
-  if (!force_reuse && queuePool_[qIndex].size() < settings().max_hw_queues_) {
+                                      const std::unordered_set<uint64_t>* excluded_ids, bool idle_only) {
+  // Initial allocation grows the pool to its limit. Managed reacquisition may
+  // request an unshared regular queue below that limit through idle_only.
+  if (!force_reuse && !idle_only &&
+      queuePool_[qIndex].size() < settings().max_hw_queues_) {
     return nullptr;
   }
 
-  // We've hit the limit, must reuse - find the queue with lowest load metric
+  // Select a queue using the existing priority-pool and load constraints.
   if (qIndex < QueuePriority::Total && queuePool_[qIndex].size() > 0) {
     // Best-effort preferred queue hint: for graph stream stability
     // Skip preferred if it's in the excluded set
@@ -3707,7 +3709,8 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
       bool preferred_excluded = excluded_ids && excluded_ids->count(preferred->id) > 0;
       if (!preferred_excluded) {
         auto it = queuePool_[qIndex].find(preferred);
-        if (it != queuePool_[qIndex].end()) {
+        if (it != queuePool_[qIndex].end() &&
+            (!idle_only || (it->second.refCount == 0 && !it->second.hasDedicatedQueue_))) {
           it->second.refCount++;
           ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
                   "Reusing preferred queue: %p refCount: %d",
@@ -3724,13 +3727,39 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
     uint32_t mode = settings().dynamic_queues_;
 
     // gfx9XX pipe distribution: queues map to pipes via queue_id % num_pipes
-    const bool pipe_dist = settings().queue_pipe_dist_;
+    const bool pipe_dist = settings().queue_pipe_dist_ && numHwPipes_ > 0;
     const uint32_t num_pipes = numHwPipes_;
+
+    // A pipe dispatches from one of its queues at a time, so work on an idle queue still waits
+    // while another queue on the same pipe is dispatching a long kernel. Count the busy queues of
+    // every pipe across all priority pools: a queue is busy if a stream holds it (dynamic queues
+    // release a queue only once it is idle) or if it has packets left to process.
+    const bool pipe_aware = pipe_dist && DEBUG_HIP_QUEUE_PIPE_AWARE;
+    std::vector<uint32_t> pipe_busy(pipe_aware ? num_pipes : 0, 0);
+    std::unordered_set<hsa_queue_t*> busy_queues;
+    auto is_busy = [](PoolRef candidate) {
+      return candidate.second.refCount > 0 || QueueInfo::GetHwQueueDepth(candidate.first) > 0;
+    };
+    if (pipe_aware) {
+      for (const auto& pool : queuePool_) {
+        for (const auto& entry : pool) {
+          if (is_busy(entry)) {
+            pipe_busy[entry.first->id % num_pipes]++;
+            busy_queues.insert(entry.first);
+          }
+        }
+      }
+    }
+    // Busy queues on the candidate's pipe, not counting the candidate itself
+    auto other_busy_on_pipe = [&pipe_busy, &busy_queues, num_pipes](PoolRef candidate) {
+      uint32_t count = pipe_busy[candidate.first->id % num_pipes];
+      return count - (count > 0 && busy_queues.count(candidate.first) != 0 ? 1 : 0);
+    };
 
     lowest = std::min_element(
         queuePool_[qIndex].begin(), queuePool_[qIndex].end(),
-        [mode, pipe_dist, num_pipes, excluded_ids](PoolRef first_candidate,
-                                                   PoolRef second_candidate) {
+        [mode, pipe_dist, pipe_aware, num_pipes, excluded_ids, &other_busy_on_pipe](
+            PoolRef first_candidate, PoolRef second_candidate) {
           // Exclusion filtering: prefer non-excluded queues over excluded ones
           bool first_is_excluded =
               excluded_ids && excluded_ids->count(first_candidate.first->id) > 0;
@@ -3748,6 +3777,14 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
               second_candidate.second.refCount == 0 &&
               !second_candidate.second.hasDedicatedQueue_;
           if (first_is_unshared != second_is_unshared) return first_is_unshared;
+
+          // Among unshared queues, prefer the pipe with fewer other busy queues.
+          // When queues are shared, keep the load metric and dedicated queue penalty primary.
+          if (pipe_aware && first_is_unshared && second_is_unshared) {
+            uint32_t first_pipe_busy = other_busy_on_pipe(first_candidate);
+            uint32_t second_pipe_busy = other_busy_on_pipe(second_candidate);
+            if (first_pipe_busy != second_pipe_busy) return first_pipe_busy < second_pipe_busy;
+          }
 
           if (mode >= 1) {
             // Mode 1+: Advanced weighted metric with dedicated queue penalty
@@ -3770,14 +3807,23 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
           }
         });
 
+    // Below the pool limit, never share a queue or ignore an exclusion just to avoid
+    // allocating one. The comparator ranks an eligible unshared queue first.
+    if (idle_only && (lowest->second.refCount != 0 || lowest->second.hasDedicatedQueue_ ||
+                      (excluded_ids && excluded_ids->count(lowest->first->id) != 0))) {
+      return nullptr;
+    }
+
+    const int selected_pipe_busy = pipe_aware ? static_cast<int>(other_busy_on_pipe(*lowest)) : -1;
     lowest->second.refCount++;
     ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
-            "Selected queue (mode=%u): %p refCount: %d, depth: %lu, metric: %lu, pipe: %d%s%s",
-            mode, lowest->first->base_address, lowest->second.refCount,
+            "Selected queue (mode=%u): %p id: %lu refCount: %d, depth: %lu, metric: %lu,"
+            " pipe: %d, other busy queues on pipe: %d%s%s",
+            mode, lowest->first->base_address, lowest->first->id, lowest->second.refCount,
             QueueInfo::GetHwQueueDepth(lowest->first),
             lowest->second.GetLoadMetric(lowest->first, mode),
-            pipe_dist ? (lowest->first->id % num_pipes) : -1,
-            force_reuse ? " (forced)" : "",
+            pipe_dist ? static_cast<int>(lowest->first->id % num_pipes) : -1,
+            selected_pipe_busy, force_reuse ? " (forced)" : "",
             (excluded_ids && excluded_ids->count(lowest->first->id) > 0)
                 ? " (excluded-fallback)" : "");
     return lowest->first;
@@ -3857,9 +3903,14 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
     // queues. 'managed' streams do not increment num_queues_, allowing them to use the
     // pool without permanently consuming slots. ReleaseActiveQueue() uses this counter to
     // decide when to start reclaiming queues.
-    if (!coop_queue && (cuMask.size() == 0) &&
-        (queuePool_[qIndex].size() >= settings().max_hw_queues_)) {
-      hsa_queue_t* queue = getQueueFromPool(qIndex, false, preferred, excluded_ids);
+    const bool pool_full = queuePool_[qIndex].size() >= settings().max_hw_queues_;
+    const bool reuse_idle = managed && settings().queue_pipe_dist_ &&
+                            numHwPipes_ > 0 && DEBUG_HIP_QUEUE_PIPE_AWARE;
+    // Initial stream allocation still grows the pool. A managed reacquisition can
+    // use an unshared queue below the limit after idle streams returned their queues.
+    if (!coop_queue && cuMask.empty() && (pool_full || reuse_idle)) {
+      hsa_queue_t* queue = getQueueFromPool(qIndex, false, preferred, excluded_ids,
+                                           !pool_full);
       if (queue != nullptr) {
         if (!managed) {
           num_queues_[qIndex]++;
@@ -4072,8 +4123,15 @@ bool Device::ReleaseActiveQueue(hsa_queue_t* queue, amd::CommandQueue::Priority 
       qIndex = QueuePriority::Normal;
       break;
   }
-  // Release a queue if the total number of allocated queues exceeds the max possible
-  if (num_queues_[qIndex].load() > settings().max_hw_queues_) {
+  // Use the same effective priority as acquireQueue() for pressure accounting.
+  if (DEBUG_HIP_IGNORE_STREAM_PRIORITY) {
+    qIndex = QueuePriority::Normal;
+  }
+  // Eligible idle streams also return queues below the limit so their next
+  // submission can avoid a pipe that has become busy in another priority pool.
+  const bool reuse_idle = settings().queue_pipe_dist_ && numHwPipes_ > 0 &&
+                          DEBUG_HIP_QUEUE_PIPE_AWARE;
+  if (reuse_idle || num_queues_[qIndex].load() > settings().max_hw_queues_) {
     releaseQueue(queue, std::vector<uint32_t>{}, false, true);
     return true;
   } else {

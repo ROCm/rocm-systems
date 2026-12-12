@@ -983,10 +983,11 @@ class Device : public NullDevice {
   amd::Monitor active_queue_access_;            //!< Lock to serialise virtual gpu list access
   std::atomic<uint32_t> num_queues_[QueuePriority::Total] = {};  //!< Per-priority queue counters
 
-  //! Use dynamic queues mode to get a queue from pool
+  //! Select from the pool; idle_only permits unshared regular reuse below the limit.
   hsa_queue_t* getQueueFromPool(const uint qIndex, bool force_reuse = false,
                                 hsa_queue_t* preferred = nullptr,
-                                const std::unordered_set<uint64_t>* excluded_ids = nullptr);
+                                const std::unordered_set<uint64_t>* excluded_ids = nullptr,
+                                bool idle_only = false);
 
   //! Per-queue extras (metadata ring buffer and placement), keyed by queue pointer.
   //! Populated at queue creation, erased when non-pooled queues are destroyed.

@@ -2202,8 +2202,14 @@ void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
 // ================================================================================================
 void VirtualGPU::AcquireHwQueueIfNeeded() {
   if (!dedicated_queue_ && gpu_queue_ == nullptr) {
-    SetGpuQueue(roc_device_.AcquireActiveQueue(priority_, last_hwq_));
+    // Ordinary idle-stream affinity must not bypass pipe-aware selection. Graph
+    // launch explicitly requests affinity through SetPreferredQueue().
+    const bool pipe_aware = roc_device_.settings().queue_pipe_dist_ &&
+                            DEBUG_HIP_QUEUE_PIPE_AWARE;
+    auto* preferred = (!pipe_aware || graph_queue_preference_) ? last_hwq_ : nullptr;
+    SetGpuQueue(roc_device_.AcquireActiveQueue(priority_, preferred));
     last_hwq_ = nullptr;
+    graph_queue_preference_ = false;
     if (gpu_queue_ == nullptr) {
       LogError("Runtime failed to acquire a HW queue!");
     }
@@ -2217,6 +2223,7 @@ void VirtualGPU::AcquireQueueWithPreference() {
   if (last_hwq_ != nullptr) {
     AcquireHwQueueIfNeeded();
   }
+  graph_queue_preference_ = false;
 }
 
 // ================================================================================================
