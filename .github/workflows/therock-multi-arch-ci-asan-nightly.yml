@@ -3,7 +3,18 @@
 
 # Multi-Arch CI ASAN Nightly for rocm-systems
 #
-# Scheduled nightly ASAN builds with full device-side instrumentation.
+# Scheduled nightly full-ASAN builds (device-side instrumentation) with debug
+# info: the `asan-debug` variant, a full ROCm build including math-libs. This
+# is the rocm-systems "Nightly" row of the sanitizer enablement plan in
+# https://github.com/ROCm/TheRock/issues/9366.
+#
+# Tests run on the dedicated ASAN sandbox runners (MI325 for gfx94X). The
+# sandbox runners are available to every caller since ROCm/TheRock#10650, so
+# the TheRock pin below must include that change. gfx950 (MI35x) is built but
+# its GPU tests only run on submodule bumps in TheRock's family matrix
+# (`tests_on_trigger`), so no gfx950 GPU tests run nightly until that is
+# widened in TheRock.
+#
 # For on-demand ASAN runs, use therock-multi-arch-ci-asan.yml.
 #
 # This workflow is split from therock-multi-arch-ci-asan.yml (rather than using
@@ -30,12 +41,15 @@ jobs:
   setup:
     uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
     with:
-      build_variant: "asan"
+      build_variant: "asan-debug"
       # Python/PyTorch/JAX builds are not supported with ASAN yet
       build_python_packages: false
       build_pytorch: false
       build_jax: false
-      linux_amdgpu_families: "gfx94X,gfx950,gfx125X"
+      # Families with an asan-debug variant and an ASAN sandbox runner
+      # (MI325 = gfx94X, MI35x = gfx950). gfx125X has no asan or asan-debug
+      # variant in TheRock, so listing it built nothing.
+      linux_amdgpu_families: "gfx94X,gfx950"
       repository: ROCm/TheRock
       ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
       # event_name tells TheRock's skip filter this is a scheduled run with no
