@@ -2903,6 +2903,12 @@
       "num_ranks": 3,
       "description": "Forced PAT at 3 ranks on 2 nodes (two plus one), the smallest PAT node count and not a power of two."
     },
+    "pat_forced_mpi_tests_8rank": {
+      "extends": "pat_forced_mpi_tests",
+      "num_ranks": 8,
+      "num_gpus": 4,
+      "description": "Forced PAT at 8 ranks on 2 nodes (4 GPUs each), so RCCL counts 8 nodes. From 6 nodes up the PAT AllGather schedule aggregates 4 steps and phase 2 takes its receive arm (PatAGAlgorithm::getNextOp, recvDim != -1), which 3 and 4 ranks never reach."
+    },
     "pat_forced_mpi_tests_separate_qps": {
       "extends": "pat_forced_mpi_tests",
       "env_variables": {
@@ -7755,6 +7761,12 @@
       "name": "PAT Forced MPI Tests - 3-Rank",
       "description": "The same rows on 3 ranks over 2 nodes",
       "config": "pat_forced_mpi_tests_3rank",
+      "enabled": true
+    },
+    {
+      "name": "PAT Forced MPI Tests - 8-Rank",
+      "description": "The same rows on 8 ranks over 2 nodes, which reaches the phase-2 receive step of the PAT AllGather schedule",
+      "config": "pat_forced_mpi_tests_8rank",
       "enabled": true
     },
     {
