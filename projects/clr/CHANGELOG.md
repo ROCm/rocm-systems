@@ -8,6 +8,8 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
+* `hipHostUnregister` and `hipFree` no longer abort the process with `Memobj map does not have ptr` when given an address inside registered host memory, or on Windows its device address from `hipHostGetDevicePointer`. `hipHostUnregister` returns `hipErrorHostMemoryNotRegistered` and `hipFree` returns `hipErrorInvalidValue`, and the registration is left in place.
+* On Linux, `hipHostUnregister` and `hipFree` given the device address of registered host memory (from `hipHostGetDevicePointer`, when it differs from the host address) return `hipErrorHostMemoryNotRegistered` and `hipErrorInvalidValue` (was `hipSuccess`, which released the registration and left its host address pointing at the freed object).
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
