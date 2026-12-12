@@ -749,6 +749,8 @@ class Device : public NullDevice {
     bool deviceMemRingBuf = false;
     //! Largest barrier-bit slot shared by every VirtualGPU using this physical queue.
     std::shared_ptr<std::atomic<uint64_t>> largestAqlBarrierBitSlot;
+    //! Start slot of the reservation cleared to write its AQL header next.
+    std::shared_ptr<std::atomic<uint64_t>> serializeAqlHeaderPublish;
   };
 
   //! Acquire HSA queue. This method can create a new HSA queue or

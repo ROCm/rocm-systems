@@ -1129,9 +1129,12 @@ class VirtualGPU : public device::VirtualDevice {
   //! Write an AQL packet to the ring buffer with metadata prefetch.
   //! Selects MOVDIR64B only for device-memory queues with CPU support;
   //! otherwise uses the legacy NT-store path.
+  //! Brackets the serialized publish, so a reservation's packets must arrive in slot order and
+  //! this must be the last ring store for the slot.
   template <typename AqlPacket>
-  void writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
-                               uint16_t header, uint16_t rest, uint64_t slot_index);
+  void writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet, uint16_t header,
+                               uint16_t rest, uint32_t queue_mask, uint64_t index,
+                               const AqlSlotReservation& reservation);
 
   //! Ring the queue doorbell via direct UC store or ROCr signal.
   void ringQueueDoorbell(uint64_t index);
@@ -1140,6 +1143,10 @@ class VirtualGPU : public device::VirtualDevice {
   //! the ring has room for all \p packet_count slots, so the write index never leads the read
   //! index by a full ring and the reserved slots are free to write on return.
   AqlSlotReservation ReserveAqlSlots(size_t packet_count);
+  //! Debug option: blocks until every earlier reservation on this physical queue has ended.
+  void SerializeAqlHeaderPublishBegin(const AqlSlotReservation& reservation);
+  //! Debug option: drains this reservation's header writes, then releases the next reservation.
+  void SerializeAqlHeaderPublishEnd(const AqlSlotReservation& reservation);
 
   //! Clear a caller-requested barrier when prior queue state already preserves stream ordering.
   void OptimizeStreamOrderingBarrier(uint16_t& header,
@@ -1287,6 +1294,8 @@ class VirtualGPU : public device::VirtualDevice {
   volatile uint64_t* doorbell_ptr_ = nullptr;
   //! Largest barrier-bit slot shared by every VirtualGPU using the physical HW queue.
   std::shared_ptr<std::atomic<uint64_t>> largest_aql_barrier_bit_slot_;
+  //! Serialized-publish state shared by every VirtualGPU using the physical HW queue.
+  std::shared_ptr<std::atomic<uint64_t>> serialize_aql_header_publish_;
   //! Final AQL slot submitted by this stream, or kInvalidAqlSlot before its first packet.
   uint64_t last_aql_packet_slot_ = kInvalidAqlSlot;
   alignas(64) hsa_barrier_and_packet_t barrier_packet_ {};
