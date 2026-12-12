@@ -19,11 +19,11 @@ foreach(GPU_ARCH ${BITCODE_GPU_ARCHS})
     COMMAND ${LLVM_CLANG} -x hip --cuda-device-only --no-gpu-bundle-output
             -std=c++17 -O1 -fvisibility=default --offload-arch=${GPU_ARCH}
             ${BITCODE_INCLUDE_FLAGS}
+            -Xclang -dependency-file -Xclang ${HSACO_FILE}.d -Xclang -MT -Xclang ${HSACO_FILE}
             ${CMAKE_CURRENT_SOURCE_DIR}/constmem_mock_kernel.hip
             -o ${HSACO_FILE}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/constmem_mock_kernel.hip
-            ${CMAKE_SOURCE_DIR}/src/constmem.hpp
-            ${CMAKE_SOURCE_DIR}/src/log.hpp
+    DEPFILE ${HSACO_FILE}.d
     COMMENT "constmem mock: building HSACO for ${GPU_ARCH}"
     VERBATIM
   )
