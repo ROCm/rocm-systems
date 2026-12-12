@@ -8519,6 +8519,133 @@ TEST_F(InitMicrotest, CommFree_BothTempBuffers_ReleasesTempBuffBeforeTheHierarch
   ::free(comm);
 }
 
+// commFree releases the fp8 widened ReduceScatter scratch: the current buffer and every outgrown one, oldest first.
+TEST_F(InitMicrotest, CommFree_Fp8RsWidenScratch_ReleasesEveryBufferAndClearsTheList) {
+  ncclComm* comm = nullptr;
+  uint32_t abortFlag = 0;
+  int abortRef = 2;
+  ASSERT_NO_FATAL_FAILURE(Teardown_MakeFreeableComm(&comm, &abortFlag, &abortRef));
+  int untracked = 0;
+  Dtor_ReleasedManager mgr(&untracked);
+  comm->memManager = mgr.get();
+  int first = 0;
+  int second = 0;
+  comm->fp8RsWidenScratch[0] = &first;
+  comm->fp8RsWidenScratch[1] = &second;
+  comm->fp8RsWidenNScratch = 2;
+  comm->fp8RsWidenScratchBytes = size_t(2) << 20;
+
+  Teardown_DeviceFreeSpy spy(comm);
+  EXPECT_EQ(ncclSuccess, commFree(comm));
+  EXPECT_EQ(std::vector<void*>({&first, &second}), spy.freed());
+  EXPECT_EQ(0, comm->fp8RsWidenNScratch);
+  EXPECT_EQ(0u, comm->fp8RsWidenScratchBytes);
+  EXPECT_EQ(nullptr, comm->fp8RsWidenScratch[0]);
+  EXPECT_EQ(nullptr, comm->fp8RsWidenScratch[1]);
+  ::free(comm);
+}
+
+// rcclFp8RsWidenScratch, the production function: the first call allocates at least 1 MiB, a call that fits reuses the
+// buffer, and a larger one doubles the size and keeps the outgrown buffer, since enqueued or captured work may still
+// use it. Each allocation runs in relaxed capture mode, so it is legal while the caller's stream is capturing.
+TEST_F(InitMicrotest, Fp8RsWidenScratch_GrowsByDoublingReusesAndKeepsOutgrownBuffers) {
+  auto comm = std::make_unique<ncclComm>();
+  comm->fp8RsWidenScratchMax = size_t(256) << 20;
+  std::vector<std::pair<void*, size_t>> allocs;
+  ScopedHook allocation(g_hipExtMallocWithFlags, [&](void** ptr, size_t bytes, unsigned) {
+    *ptr = std::malloc(bytes);
+    allocs.push_back({*ptr, bytes});
+    return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
+  });
+  std::vector<hipStreamCaptureMode> modes;
+  ScopedHook captureMode(g_hipThreadExchangeStreamCaptureMode, [&](hipStreamCaptureMode* mode) {
+    modes.push_back(*mode);
+    return hipSuccess;
+  });
+
+  float* scratch = nullptr;
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), 1000, &scratch));
+  ASSERT_EQ(1u, allocs.size());
+  EXPECT_EQ(size_t(1) << 20, allocs[0].second);
+  EXPECT_EQ(allocs[0].first, static_cast<void*>(scratch));
+  // ncclCudaMalloc swaps in relaxed capture mode around the allocation and swaps the caller's mode back.
+  ASSERT_EQ(2u, modes.size());
+  EXPECT_EQ(hipStreamCaptureModeRelaxed, modes[0]);
+
+  float* again = nullptr;
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), size_t(1) << 20, &again));
+  EXPECT_EQ(1u, allocs.size());
+  EXPECT_EQ(scratch, again);
+
+  float* grown = nullptr;
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), size_t(3) << 20, &grown));
+  ASSERT_EQ(2u, allocs.size());
+  EXPECT_EQ(size_t(4) << 20, allocs[1].second);
+  EXPECT_EQ(allocs[1].first, static_cast<void*>(grown));
+  EXPECT_EQ(2, comm->fp8RsWidenNScratch);
+  EXPECT_EQ(allocs[0].first, comm->fp8RsWidenScratch[0]);  // the outgrown buffer is still owned by the comm
+  EXPECT_EQ(size_t(4) << 20, comm->fp8RsWidenScratchBytes);
+  for (auto& a : allocs) std::free(a.first);
+}
+
+// The size stops at the agreed maximum, but a single request above it (one chunk of a very wide communicator) still
+// gets its full size.
+TEST_F(InitMicrotest, Fp8RsWidenScratch_StopsAtTheAgreedMaximumButCoversTheRequest) {
+  auto comm = std::make_unique<ncclComm>();
+  comm->fp8RsWidenScratchMax = size_t(2) << 20;
+  std::vector<size_t> sizes;
+  std::vector<void*> ptrs;
+  ScopedHook allocation(g_hipExtMallocWithFlags, [&](void** ptr, size_t bytes, unsigned) {
+    *ptr = std::malloc(bytes);
+    ptrs.push_back(*ptr);
+    sizes.push_back(bytes);
+    return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
+  });
+  ScopedHook captureMode(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode*) { return hipSuccess; });
+  float* scratch = nullptr;
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), (size_t(3) << 20) / 2, &scratch));
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), size_t(5) << 20, &scratch));
+  EXPECT_EQ((std::vector<size_t>{size_t(2) << 20, size_t(5) << 20}), sizes);
+  for (void* p : ptrs) std::free(p);
+}
+
+// A failed allocation is reported and leaves the comm without scratch; the next call tries again.
+TEST_F(InitMicrotest, Fp8RsWidenScratch_FailedAllocationIsReportedAndRetried) {
+  auto comm = std::make_unique<ncclComm>();
+  comm->fp8RsWidenScratchMax = size_t(256) << 20;
+  bool fail = true;
+  void* got = nullptr;
+  ScopedHook allocation(g_hipExtMallocWithFlags, [&](void** ptr, size_t bytes, unsigned) {
+    *ptr = fail ? nullptr : std::malloc(bytes);
+    got = *ptr;
+    return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
+  });
+  ScopedHook captureMode(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode*) { return hipSuccess; });
+  float* scratch = nullptr;
+  EXPECT_NE(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), 1000, &scratch));
+  EXPECT_EQ(0, comm->fp8RsWidenNScratch);
+  EXPECT_EQ(0u, comm->fp8RsWidenScratchBytes);
+  fail = false;
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), 1000, &scratch));
+  EXPECT_EQ(got, static_cast<void*>(scratch));
+  EXPECT_EQ(1, comm->fp8RsWidenNScratch);
+  std::free(got);
+}
+
+// The outgrown-buffer list is bounded. Doubling from 1 MiB up to the 1 TiB cap cannot fill it, so this guard only
+// protects against a future change to the growth policy.
+TEST_F(InitMicrotest, Fp8RsWidenScratch_AFullBufferListIsAnErrorNotAnOverflow) {
+  auto comm = std::make_unique<ncclComm>();
+  comm->fp8RsWidenScratchMax = size_t(256) << 20;
+  comm->fp8RsWidenNScratch = RCCL_FP8_RS_WIDEN_MAX_SCRATCH_BUFS;
+  comm->fp8RsWidenScratchBytes = 1;
+  ScopedHook allocation(g_hipExtMallocWithFlags, [](void**, size_t, unsigned) { return hipErrorOutOfMemory; });
+  float* scratch = nullptr;
+  EXPECT_EQ(ncclInternalError, rcclFp8RsWidenScratch(comm.get(), 1000, &scratch));
+  EXPECT_EQ(0, allocation.calls);
+  EXPECT_EQ(RCCL_FP8_RS_WIDEN_MAX_SCRATCH_BUFS, comm->fp8RsWidenNScratch);
+}
+
 TEST_F(InitMicrotest, CommFree_HierarchicalSubComms_DestroysIntraThenInter) {
   ncclComm* comm = nullptr;
   uint32_t abortFlag = 0;
@@ -12028,6 +12155,9 @@ struct Tr_AllGatherInfo {
   int ceReducePerChunk;
   int ceReduceNumStagingSlots;
   bool blocking;
+  // fp8 widened ReduceScatter limits, agreed across ranks (rcclAgreeFp8RsWiden).
+  int64_t fp8RsWidenMinRanks;
+  int64_t fp8RsWidenScratchMb;
   bool pivotA2AEnabled;
   bool ll128Enabled;
   char hostname[128];
@@ -12148,6 +12278,35 @@ TEST_F(InitMicrotest, InitTransportsRank_PeerAccessDenied_ProbesNoLinkTypes) {
   EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
   EXPECT_EQ(1, g_ncclTopoPostsetCalls);
   EXPECT_EQ(0, g_ncclTopoGetLinkTypeCalls);  // g_hipDeviceCanAccessPeer defaults to a hip error
+}
+
+// --- fp8 widened ReduceScatter limits, agreed across ranks after AllGather3 ---
+
+// Ranks that disagree end up with the same, safest values: the highest threshold and the smallest scratch.
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenLimitsAreAgreedAcrossRanks) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r == 1) row.fp8RsWidenMinRanks = 32;
+    if (r == 2) row.fp8RsWidenScratchMb = 16;
+    if (r == 3) row.fp8RsWidenScratchMb = 512;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(32, c.get()->fp8RsWidenMinRanks);
+  EXPECT_EQ(size_t(16) << 20, c.get()->fp8RsWidenScratchMax);
+}
+
+// One rank turning widening off turns it off everywhere; this rank's own value (the default) does not win.
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenIsOffWhenAnyRankTurnsItOff) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  const auto gathers =
+      Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) { if (r == 2) row.fp8RsWidenMinRanks = 0; });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, c.get()->fp8RsWidenMinRanks);
+  EXPECT_EQ(size_t(64) << 20, c.get()->fp8RsWidenScratchMax);  // the default
 }
 
 // The positive anchor for the two above: every ordered pair i != j is probed exactly once.

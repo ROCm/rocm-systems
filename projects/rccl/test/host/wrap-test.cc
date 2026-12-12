@@ -9347,6 +9347,164 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymmetricAcceptsSumOrAvg) {
       });
 }
 
+// fp8 Sum/Avg widening (RCCL_FP8_WIDEN_REDUCESCATTER) replaces only the ring fallback, and only on an ungrouped call
+// when every rank is blocking and the comm has at least comm->fp8RsWidenMinRanks ranks (RCCL_FP8_RS_WIDEN_MIN_RANKS,
+// default 16, agreed across ranks at init).
+namespace {
+int SelectRsAlgo(ncclComm* comm, ncclDataType_t type, ncclRedOp_t op, size_t recvcount = 8) {
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, recvcount, type, op, /*query=*/false,
+                                                  &decision));
+  return decision.algo;
+}
+ncclComm* MakeFp8WidenComm(const char* arch = "gfx942", int nRanks = 4) {
+  ncclComm* comm = MakeCommWithArch(arch);
+  comm->nRanks = nRanks;
+  comm->nNodes = 1;
+  comm->config.blocking = 1;
+  comm->allRanksBlocking = true;
+  comm->fp8RsWidenMinRanks = 3;  // a low agreed threshold, so a 4-rank comm widens
+  return comm;
+}
+constexpr int kFp8Wide = (int)rcclAddonAlgos_t::RCCL_FP8_WIDEN_REDUCESCATTER;
+}  // namespace
+
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Fp8SumAvgWidenInsteadOfTheRing) {
+  RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_Fp8SumAvgWidenInsteadOfTheRing", []() {
+    ncclComm* comm = MakeFp8WidenComm();
+    EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, ncclFloat32, ncclSum));
+    for (ncclDataType_t type : {ncclFloat8e4m3, ncclFloat8e5m2}) {
+      EXPECT_EQ(kFp8Wide, SelectRsAlgo(comm, type, ncclSum)) << type;
+      EXPECT_EQ(kFp8Wide, SelectRsAlgo(comm, type, ncclAvg)) << type;
+      EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, type, ncclMax)) << type;
+      EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, type, ncclProd)) << type;
+    }
+    EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum, /*recvcount=*/0));
+    DeleteCommWithArch(comm);
+  });
+}
+
+// The selector reads the threshold agreed at init, not this rank's env value.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Fp8WidenFollowsTheAgreedRankThreshold) {
+  RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_Fp8WidenFollowsTheAgreedRankThreshold", []() {
+    // This rank's env says off; the agreed value is what counts.
+    g_loadParam = ForceParam("RCCL_FP8_RS_WIDEN_MIN_RANKS", int64_t(0));
+    ncclComm* comm = MakeFp8WidenComm();
+    comm->nRanks = 2;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    comm->nRanks = 3;
+    EXPECT_EQ(kFp8Wide, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    comm->fp8RsWidenMinRanks = 8;
+    comm->nRanks = 4;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    comm->nRanks = 8;
+    EXPECT_EQ(kFp8Wide, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    comm->fp8RsWidenMinRanks = 0;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    DeleteCommWithArch(comm);
+  });
+}
+
+// rcclAgreeFp8RsWiden: off if any rank is off, else the highest threshold and the smallest scratch.
+TEST(WrapMicrotest, AgreeFp8RsWidenTakesTheSafestValues) {
+  auto agree = [](std::vector<int64_t> minRanks, std::vector<int64_t> scratchMb, int64_t* mr, size_t* sm) {
+    return rcclAgreeFp8RsWiden(
+        (int)minRanks.size(), [&](int r) { return minRanks[r]; }, [&](int r) { return scratchMb[r]; }, mr, sm);
+  };
+  int64_t mr = -1;
+  size_t sm = 0;
+  EXPECT_TRUE(agree({3, 3, 3}, {256, 256, 256}, &mr, &sm));
+  EXPECT_EQ(3, mr);
+  EXPECT_EQ(size_t(256) << 20, sm);
+  EXPECT_FALSE(agree({3, 16, 3}, {256, 64, 512}, &mr, &sm));
+  EXPECT_EQ(16, mr);
+  EXPECT_EQ(size_t(64) << 20, sm);
+  EXPECT_FALSE(agree({3, 0, 16}, {256, 256, 256}, &mr, &sm));
+  EXPECT_EQ(0, mr);  // one rank off: all off
+  EXPECT_FALSE(agree({0, -2, 0}, {0, 256, 256}, &mr, &sm));
+  EXPECT_EQ(0, mr);
+  EXPECT_EQ(size_t(1) << 20, sm);  // at least 1 MiB
+  EXPECT_TRUE(agree({4}, {int64_t(1) << 40}, &mr, &sm));
+  EXPECT_EQ(size_t(1) << 40, sm);  // capped at 1 TiB so the shift cannot overflow
+}
+
+// rcclFp8RsWidenScratchSize: double from at least 1 MiB until the request fits, cap at the agreed maximum, but never
+// below the request.
+TEST(WrapMicrotest, Fp8RsWidenScratchGrowsByDoublingUpToTheCap) {
+  constexpr size_t MiB = size_t(1) << 20;
+  EXPECT_EQ(MiB, rcclFp8RsWidenScratchSize(0, 100, 256 * MiB));
+  EXPECT_EQ(4 * MiB, rcclFp8RsWidenScratchSize(MiB, 3 * MiB, 256 * MiB));
+  EXPECT_EQ(2 * MiB, rcclFp8RsWidenScratchSize(MiB, MiB + 1, 256 * MiB));
+  EXPECT_EQ(256 * MiB, rcclFp8RsWidenScratchSize(128 * MiB, 200 * MiB, 256 * MiB));
+  EXPECT_EQ(256 * MiB, rcclFp8RsWidenScratchSize(0, 129 * MiB, 256 * MiB));  // capped
+  // A request above the cap (one chunk of a very wide communicator) still gets its full size.
+  EXPECT_EQ(300 * MiB, rcclFp8RsWidenScratchSize(0, 300 * MiB, 256 * MiB));
+}
+
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Fp8WidenNeedsAnUngroupedCall) {
+  RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_Fp8WidenNeedsAnUngroupedCall", []() {
+    ncclComm* comm = MakeFp8WidenComm();
+    ncclGroupDepth = 1;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    ncclGroupDepth = 0;
+    EXPECT_EQ(kFp8Wide, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    DeleteCommWithArch(comm);
+  });
+}
+
+// Whether to widen is a per-communicator choice agreed at init. A rank's own blocking setting would send ranks with a
+// non-blocking config down the fp8 ring while the others run the float collective, which hangs the communicator.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Fp8WidenNeedsEveryRankBlocking) {
+  RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_Fp8WidenNeedsEveryRankBlocking", []() {
+    ncclComm* comm = MakeFp8WidenComm();
+    // This rank is blocking but another rank is not: every rank must agree on the fp8 ring.
+    comm->config.blocking = 1;
+    comm->allRanksBlocking = false;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    // The local setting alone must not turn widening on or off.
+    comm->config.blocking = 0;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    comm->allRanksBlocking = true;
+    comm->config.blocking = 1;
+    EXPECT_EQ(kFp8Wide, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    DeleteCommWithArch(comm);
+  });
+}
+
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Fp8SymmetricKeepsPriorityOverWidening) {
+  RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_Fp8SymmetricKeepsPriorityOverWidening", []() {
+    ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                              size_t, const void*, void*, bool) { return true; });
+    ncclComm* comm = MakeFp8WidenComm();
+    EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    DeleteCommWithArch(comm);
+  });
+}
+
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Fp8DdaKeepsPriorityOverWidening) {
+  RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_Fp8DdaKeepsPriorityOverWidening", []() {
+    g_loadParam = ForceParam("RCCL_DDA_LL", int64_t(1));
+    ScopedHook llEligible(g_reduceScatterDdaFabricLLEligible,
+                          [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+    ScopedHook llBlocks(g_reduceScatterDdaFabricLLBlocks,
+                        [](ncclComm*, size_t, ncclDataType_t) -> uint32_t { return 1; });
+    ncclComm* comm = MakeFp8WidenComm("gfx1250");
+    EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    DeleteCommWithArch(comm);
+  });
+}
+
+// With NCCL_ALGO set the backends are skipped, and widening still replaces the forced fp8 kernel; the inner float
+// call honors NCCL_ALGO.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Fp8WidensWithNcclAlgoSet) {
+  RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_Fp8WidensWithNcclAlgoSet", []() {
+    SetMicroEnv("NCCL_ALGO", "Ring");
+    ncclComm* comm = MakeFp8WidenComm();
+    EXPECT_EQ(kFp8Wide, SelectRsAlgo(comm, ncclFloat8e4m3, ncclSum));
+    DeleteCommWithArch(comm);
+  });
+}
+
 namespace real_arch_thresholds {
 // The real tables, namespaced so they do not collide with fakes/rccl_arch_thresholds_fakes.cc.
 #include "rccl_arch_thresholds.cc"

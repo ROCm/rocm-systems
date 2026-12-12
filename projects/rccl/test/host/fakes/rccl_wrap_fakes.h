@@ -156,6 +156,9 @@ extern std::function<bool(struct ncclComm*, size_t&)> g_rcclUseReduceScatterDire
 extern std::function<void(struct ncclComm*)> g_rcclSetCeAllReduceFastPath;
 // RCCL_PARAM(DdaEnable, "DDA_ENABLE", 1).
 extern int64_t g_rcclParamDdaEnable;
+// RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 16) and RCCL_PARAM(Fp8RsWidenScratchMb, ..., 64).
+extern int64_t g_rcclParamFp8RsWidenMinRanks;
+extern int64_t g_rcclParamFp8RsWidenScratchMb;
 
 // NET user-buffer registration (net.cc's ncclNet{Local,Graph}RegisterBuffer). Both segment
 // counts default to keeping the caller's *numSegments; rcclNetRegCommit records its calls.

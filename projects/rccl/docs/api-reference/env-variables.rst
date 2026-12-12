@@ -543,6 +543,45 @@ collected in the following table.
         | ``0``: Disabled.
         | ``1``: Enabled for every eligible AllReduce.
 
+    * - | ``RCCL_FP8_RS_WIDEN_MIN_RANKS``
+        | fp8 (``ncclFloat8e4m3``, ``ncclFloat8e5m2``) ``ncclReduceScatter`` with
+          ``ncclSum`` or ``ncclAvg`` that would run on the fp8 ring runs in float
+          instead when the communicator has at least this many ranks: the fp8 data
+          is widened to float, reduced by a float ReduceScatter, and rounded to fp8
+          once. This avoids the precision loss of rounding every ring partial to
+          fp8. The float collective moves 4x the bytes of the fp8 ring.
+          It applies only to calls outside ``ncclGroupStart``/``ncclGroupEnd``
+          (every rank must group the call the same way), on communicators whose
+          ranks are all blocking, and when no other backend (symmetric kernel,
+          DDA, Copy Engine, Direct, hierarchical) is selected. It also applies with
+          ``NCCL_ALGO`` set; the float collective then uses that algorithm. Grouped
+          calls, ``ncclReduceScatterConfig`` and the other backends keep their fp8
+          behaviour, and with the default threshold so do communicators of fewer
+          than 16 ranks.
+          Each call logs one fp8 ReduceScatter and, per scratch chunk, one float
+          ReduceScatter on the same communicator; the communicator's operation
+          count advances by one plus the number of chunks, and profilers see the
+          float ReduceScatters. The value is read at init and
+          agreed across ranks: if any rank sets ``0`` widening is off, otherwise
+          the highest value wins, with a warning when ranks differ.
+      - | ``16``: Widen at 16 or more ranks (default), where the fp8 ring was
+          measured to lose precision.
+        | ``N``: Widen at ``N`` or more ranks.
+        | ``0``: Disable; fp8 ReduceScatter uses the fp8 ring.
+
+    * - | ``RCCL_FP8_RS_WIDEN_SCRATCH_MB``
+        | Upper bound, in MiB, on the float scratch of the widened fp8
+          ReduceScatter (see ``RCCL_FP8_RS_WIDEN_MIN_RANKS``). The scratch is a
+          device buffer owned by the communicator: it is allocated on first use,
+          doubles as larger calls need it, and is freed when the communicator is
+          destroyed. An outgrown buffer is kept until then, so a communicator holds
+          up to about twice this value. Calls that need more
+          run as several float ReduceScatters on chunks that fit. The value is read
+          at init and agreed across ranks: the smallest value wins, with a warning
+          when ranks differ.
+      - | ``64``: 64 MiB (default).
+        | ``N``: ``N`` MiB (minimum 1).
+
     * - | ``NCCL_TREE_COMPACT``
         | Builds the inter-node trees with a half-interleave node remapping.
           Intended for jobs whose nodes are ordered by network domain. Both
