@@ -296,7 +296,8 @@ class FileHandle:
         recorded ``Event`` the consumer waits on), then read
         ``handle.bytes_done``.
 
-        The stream must have been registered first (see :class:`Stream`).
+        Registering the stream first (see :class:`Stream`) is optional and
+        only improves performance.
 
         Parameters
         ----------
@@ -321,8 +322,6 @@ class FileHandle:
         ------
         RuntimeError
             If the file handle is not open.
-        OSError
-            On a system-level I/O error (wraps ``errno``).
         HipFileException
             On a hipFile or HIP driver error at submit time.
         """
@@ -330,9 +329,6 @@ class FileHandle:
             raise RuntimeError("The FileHandle is not open.")
         io = AsyncIOHandle(size, file_offset, buffer_offset)
         err, extra_err = hipFileReadAsync(self._handle, buffer.ptr, io, stream)
-        if err == -1:
-            # POSIX/C error: extra_err is errno (matches read()).
-            raise OSError(extra_err, os.strerror(extra_err))
         if err != 0:
             # err is hipFileOpError_t; extra_err is hipError_t when err ==
             # hipFileHipDriverError.
@@ -356,9 +352,6 @@ class FileHandle:
             raise RuntimeError("The FileHandle is not open.")
         io = AsyncIOHandle(size, file_offset, buffer_offset)
         err, extra_err = hipFileWriteAsync(self._handle, buffer.ptr, io, stream)
-        if err == -1:
-            # POSIX/C error: extra_err is errno (matches write()).
-            raise OSError(extra_err, os.strerror(extra_err))
         if err != 0:
             raise HipFileException(err, extra_err)
         return io
@@ -367,8 +360,9 @@ class FileHandle:
 class Stream:
     """Register a CUDA/HIP stream with hipFile for asynchronous I/O.
 
-    A stream must be registered before any ``read_async`` / ``write_async``
-    targets it, and deregistered at shutdown. Supports the context-manager
+    Registering a stream is optional and only improves the performance of
+    ``read_async`` / ``write_async`` on it. A registered stream must be
+    deregistered before it is destroyed. Supports the context-manager
     protocol::
 
         with Stream(torch_stream.cuda_stream) as st:

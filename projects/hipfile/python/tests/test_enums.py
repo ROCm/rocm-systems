@@ -5,7 +5,6 @@
 """Tests for hipfile.enums"""
 
 # pylint: disable=missing-function-docstring
-# pylint: disable=import-error  # hipfile not installed in lint env; extension faked
 
 from hipfile.enums import OpError
 
