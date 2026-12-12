@@ -3196,7 +3196,7 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
         '  const unsigned narrow_sources = ' + ' | '.join(narrow) + ';',
         f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(older_radeon or arch == "cdna5").lower()}{", true" if arch == "cdna1" else ""});',
+        f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(older_radeon).lower()}{", true" if arch == "cdna1" else ""});',
     ]
     if older_radeon:
         lines = inherited_half_qualification_guard(arch) + lines

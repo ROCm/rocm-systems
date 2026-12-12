@@ -270,7 +270,8 @@ public:
 // Widening retains inherited format/NaN rules, selectors, aliases and masked stores.
 
 // FP8/BF8-to-half bindings retain selectors, NaN signs, finite saturation and inactive lanes.
-// Mixed gfx1250 forms preserve narrow denormals, inline conversion, aliases and partial writes.
+// Mixed gfx1250 forms follow guest denormal modes, inline conversion, aliases and partial
+// writes.
 // PACK retains half bits/NaN policy; byte conversions distinguish MODE rounding from legacy
 // truncation.
 
@@ -15645,10 +15646,13 @@ TEST(ArithBridgeTest, CdnaMixedFma) {
           ASSERT_TRUE(instruction.succeeded());
           ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                           .succeeded());
-          const uint32_t expected =
-              operation == 0   ? (!sample.half_a && mode == 0 ? 0 : sample.result32)
-              : operation == 1 ? (sample.a & 0xffff0000) | sample.result16
-                               : (sample.a & 0xffff) | (uint32_t(sample.result16) << 16);
+          // MODE 0 flushes the FP32 and FP16 denormal inputs of the first two samples.
+          const bool flushed = mode == 0 && !sample.inline_a;
+          const uint32_t result32 = flushed ? 0 : sample.result32;
+          const uint32_t result16 = flushed ? 0 : sample.result16;
+          const uint32_t expected = operation == 0   ? result32
+                                    : operation == 1 ? (sample.a & 0xffff0000) | result16
+                                                     : (sample.a & 0xffff) | (result16 << 16);
           for (unsigned lane = 0; lane < lanes; ++lane) {
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane),
                       lane == 0 || lane == lanes - 1 ? expected : sample.a)
@@ -15656,6 +15660,104 @@ TEST(ArithBridgeTest, CdnaMixedFma) {
           }
         }
       }
+    }
+  }
+}
+
+// MI455X captures: gfx1250 v_fma_mix{lo,hi}_f16 flush FP32 inputs by the FP32 MODE
+// field and FP16 results by the FP16 field, like RDNA4.
+TEST(ArithBridgeTest, Cdna5MixedHalfFollowsGuestDenormModes) {
+  struct Witness {
+    bool high;
+    uint32_t a, b, mode, expected;
+  };
+  const Witness witnesses[] = {
+      {false, 0x00000001U, 0x7f800000U, 0x00, 0x0000fe00U}, // d00: 0 * inf
+      {false, 0x00000001U, 0x7f800000U, 0xc0, 0x0000fe00U}, // FP32 flush, FP16 preserve
+      {false, 0x00000001U, 0x7f800000U, 0xf0, 0x00007c00U},
+      {false, 0x3f800000U, 0x33800000U, 0x50, 0x00000000U}, // FP16 output flush
+      {false, 0x3f800000U, 0x33800000U, 0xf0, 0x00000001U},
+      {false, 0x38000000U, 0x3f800000U, 0x30, 0x00000000U}, // FP32 preserve, FP16 flush
+      {false, 0x7f7fffffU, 0x00000001U, 0xa0, 0x00000000U},
+      {true, 0x00007c00U, 0x7c000000U, 0x00, 0x00000000U},
+      {true, 0x00007c00U, 0x7c000000U, 0xa0, 0x00000000U},
+      {true, 0x00007c00U, 0x7c000000U, 0xf0, 0x07c00000U},
+  };
+  ArithmeticPolicy policy{};
+  policy.semantics = ArithmeticSemantics::BitExactStrict;
+  BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, policy);
+  ASSERT_NE(fixture.wave, nullptr);
+  const uint64_t exec_mask = 1ULL | (1ULL << 31);
+  for (const auto &witness : witnesses) {
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      // The capture kernels start D at C = 0; inactive lanes keep a canary.
+      const bool active = (exec_mask >> lane) & 1;
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, witness.a);
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, witness.b);
+      fixture.cu->write_vgpr(fixture.base() + 3, lane, 0);
+      fixture.cu->write_vgpr(fixture.base() + 4, lane, active ? 0 : 0xa5a55a5aU);
+    }
+    fixture.wave->set_mode_raw(witness.mode);
+    fixture.wave->set_exec(exec_mask);
+    const auto words =
+        cdna5::build_vop3p(witness.high ? cdna5::kVFmaMixhiF16Vop3p : cdna5::kVFmaMixloF16Vop3p,
+                           {.vdst = 4, .src0 = 257, .src1 = 258, .src2 = 259});
+    auto instruction = fixture.decoder->decode_window(words);
+    ASSERT_TRUE(instruction.succeeded());
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, lane),
+                ((exec_mask >> lane) & 1) ? witness.expected : 0xa5a55a5aU)
+          << "high=" << witness.high << " a=" << std::hex << witness.a << " b=" << witness.b
+          << " mode=" << witness.mode << " lane=" << std::dec << lane;
+    }
+  }
+}
+
+// FP16 mix sources follow the FP16 MODE field, not the FP32 one. No MI455X capture
+// selects an FP16 mix source, so these are not MI455X witnesses. The rule is measured
+// on gfx1201 v_fma_mix* FP16-source rows (MODE 0x30 flushes a denormal source, 0xc0
+// keeps it) and on MI455X v_fma_f16 (0x0001 * inf is NaN at 0x30, inf at 0xc0).
+TEST(ArithBridgeTest, Cdna5MixedFmaHalfSourcesFollowHalfDenormMode) {
+  struct Case {
+    uint16_t opcode;
+    uint32_t mode, expected;
+  };
+  // A = FP16 0x0001 (2^-24), B = FP32 2^24, C = 0; D starts at a canary.
+  const Case cases[] = {
+      {cdna5::kVFmaMixF32Vop3p, 0x30, 0x00000000U},
+      {cdna5::kVFmaMixF32Vop3p, 0xc0, 0x3f800000U},
+      {cdna5::kVFmaMixloF16Vop3p, 0x30, 0x5a5a0000U},
+      {cdna5::kVFmaMixloF16Vop3p, 0xc0, 0x5a5a3c00U},
+      {cdna5::kVFmaMixhiF16Vop3p, 0x30, 0x00005a5aU},
+      {cdna5::kVFmaMixhiF16Vop3p, 0xc0, 0x3c005a5aU},
+  };
+  ArithmeticPolicy policy{};
+  policy.semantics = ArithmeticSemantics::BitExactStrict;
+  BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, policy);
+  ASSERT_NE(fixture.wave, nullptr);
+  const uint64_t exec_mask = 1ULL | (1ULL << 31);
+  for (const auto &c : cases) {
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x00000001U);
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x4b800000U);
+      fixture.cu->write_vgpr(fixture.base() + 3, lane, 0);
+      fixture.cu->write_vgpr(fixture.base() + 4, lane, 0x5a5a5a5aU);
+    }
+    fixture.wave->set_mode_raw(c.mode);
+    fixture.wave->set_exec(exec_mask);
+    const auto words = cdna5::build_vop3p(
+        c.opcode, {.vdst = 4, .src0 = 257, .src1 = 258, .src2 = 259, .opsel_hi = 1});
+    auto instruction = fixture.decoder->decode_window(words);
+    ASSERT_TRUE(instruction.succeeded());
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, lane),
+                ((exec_mask >> lane) & 1) ? c.expected : 0x5a5a5a5aU)
+          << "opcode=" << c.opcode << " mode=" << std::hex << c.mode << " lane=" << std::dec
+          << lane;
     }
   }
 }

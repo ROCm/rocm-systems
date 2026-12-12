@@ -3145,6 +3145,31 @@ def test_older_radeon_mixed_uses_preserved_half_policy(arch, name):
     assert 'is_inline_float_src(inst_.src2)' in body
 
 
+@pytest.mark.parametrize('arch', ['rdna4', 'cdna5'])
+@pytest.mark.parametrize(
+    'name', ['V_FMA_MIX_F32', 'V_FMA_MIXLO_F16', 'V_FMA_MIXHI_F16']
+)
+def test_gfx12_mixed_follows_guest_half_denormals(arch, name):
+    # MI455X flushes mixed FP32 inputs and FP16 results by MODE, like RDNA4.
+    from amdisa.codegen.execute.rj_arith_float import gen_mixed_fma
+
+    body = gen_mixed_fma(
+        context(
+            arch,
+            name,
+            ['d'],
+            ['a', 'b', 'c'],
+            enc_name='ENC_VOP3P',
+            opsel_exprs=('lo', 'hi'),
+            op_sel_hi_2_expr='hi_c',
+        )
+    )
+    suffix = {'rdna4': '_gfx12', 'cdna5': '_gfx1250'}[arch]
+    assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
+    assert body.endswith(', false, false);')
+    assert 'UnsupportedOperandValue' not in body
+
+
 @pytest.mark.parametrize(
     'name', ['V_MAD_MIX_F32', 'V_MAD_MIXLO_F16', 'V_MAD_MIXHI_F16']
 )
