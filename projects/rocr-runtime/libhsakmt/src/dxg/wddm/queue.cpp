@@ -441,6 +441,8 @@ ComputeQueue::~ComputeQueue() {
     fault_monitor_thread_.join();
   }
 
+  ReclaimRetiredScratch(true);
+
   device->DestroyQueue(this);
 
   if (scratch_base_) {
@@ -594,7 +596,29 @@ void ComputeQueue::InitScratchSRD() {
   return;
 }
 
+// Free scratch buffers the GPU has finished with. force=true skips the fence
+// check, for teardown where the fence will never advance again.
+void ComputeQueue::ReclaimRetiredScratch(bool force) {
+  if (retired_scratch_.empty()) return;
+
+  // A poisoned fence reads as ~0 and so releases everything: the context has
+  // been reset, nothing can still be reading these buffers.
+  const uint64_t completed = sync_addr ? LoadSyncValue(sync_addr) : 0;
+
+  size_t keep = 0;
+  for (size_t i = 0; i < retired_scratch_.size(); ++i) {
+    if (!force && completed < retired_scratch_[i].second) {
+      retired_scratch_[keep++] = retired_scratch_[i];
+      continue;
+    }
+    if (auto *mem = GpuMemory::Convert(retired_scratch_[i].first)) delete mem;
+  }
+  retired_scratch_.resize(keep);
+}
+
 bool ComputeQueue::UpdateScratch(uint32_t private_segment_size, bool wave32) {
+  ReclaimRetiredScratch();
+
   const uint32_t wavefront = wave32 ? 32 : 64;
   const uint32_t alignment = 1024 / wavefront;
   private_segment_size = rocr::AlignUp(private_segment_size, alignment);
@@ -623,8 +647,12 @@ bool ComputeQueue::UpdateScratch(uint32_t private_segment_size, bool wave32) {
     return false;
 
   if (scratch_base_) {
-    auto scratch_gpu_mem = GpuMemory::Convert(scratch_mem_);
-    delete scratch_gpu_mem;
+    // Do not free here: this runs on the translation path, ahead of execution,
+    // and frames already submitted still carry this base in their PM4. Freeing
+    // it now unmaps that VA underneath them (aperture violation). Release it
+    // once *sync_addr reaches sync_point. Packets still being translated are
+    // safe - RelocateCmdbufScratchBase() gives them the new base at submit.
+    retired_scratch_.emplace_back(scratch_mem_, sync_point);
   }
 
   scratch_size_per_wave_ = scratch_size_per_wave;
@@ -1262,6 +1290,9 @@ hsa_status_t ComputeQueue::SwitchAql2PM4(void) {
 
 hsa_status_t ComputeQueue::Process(void) {
   const uint32_t frame_num = device->GetAqlFrameNum();
+
+  // Also here, so buffers are released even if scratch never grows again.
+  ReclaimRetiredScratch();
 
   while (cmdbuf_aql_frame_write_index < ring_wptr->load() && !IsInvalidPacket()) {
     pr_debug("process %p wptr=%" PRIx64 " rptr=%" PRIx64 "\n", ring, ring_wptr->load(),
