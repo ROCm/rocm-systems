@@ -583,6 +583,24 @@ struct timeline_event_t
 
 using timeline_event_list_t = std::vector<timeline_event_t>;
 
+/** One row that shares a non-zero group id (the rocpd stack id) with another row. */
+struct event_group_key_t
+{
+    size_t                     group_id{};
+    unique_timeline_event_id_t event{};
+};
+
+using event_group_key_list_t = std::vector<event_group_key_t>;
+
+/** A timeline event with its group id. */
+struct grouped_event_t
+{
+    size_t           group_id{};
+    timeline_event_t event{};
+};
+
+using grouped_event_list_t = std::vector<grouped_event_t>;
+
 struct counter_timeline_event_t
 {
     unique_timeline_event_id_t unique_identifier;
