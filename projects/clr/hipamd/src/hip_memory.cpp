@@ -3998,6 +3998,22 @@ hipError_t ihipMemset_validate(amd::Memory* dstMemory, int64_t value, size_t val
   return hipSuccess;
 }
 
+// Rows before the last occupy a full pitch. Only the written bytes of the
+// final row have to fit, including when dst is an interior pointer.
+static bool fitsMemset2D(void* dst, amd::Memory* memory, size_t offset, size_t pitch,
+                         size_t widthBytes, size_t height) {
+  if (height == 0 || offset > memory->getSize() || widthBytes > memory->getSize() - offset) {
+    return false;
+  }
+  const size_t remaining = memory->getSize() - offset - widthBytes;
+  if (height > 1 && (pitch < widthBytes || pitch > remaining / (height - 1))) return false;
+  if (memory->isArena()) {
+    const size_t span = widthBytes + (height - 1) * pitch;
+    return getMemoryObject(hip::getCurrentDevice(), dst, offset, span) != nullptr;
+  }
+  return true;
+}
+
 hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
   if (pNodeParams == nullptr) {
     return hipErrorInvalidValue;
@@ -4012,7 +4028,7 @@ hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
     return hipErrorInvalidValue;
   }
 
-  if (pNodeParams->height <= 0) {
+  if (pNodeParams->height == 0 || pNodeParams->width > SIZE_MAX / pNodeParams->elementSize) {
     return hipErrorInvalidValue;
   }
 
@@ -4024,7 +4040,8 @@ hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
       return hipErrorUnknown;
     }
 
-    if ((pNodeParams->pitch * pNodeParams->height) > memObj->getSize()) {
+    if (!fitsMemset2D(pNodeParams->dst, memObj, discardOffset, pNodeParams->pitch,
+                      pNodeParams->width * pNodeParams->elementSize, pNodeParams->height)) {
       return hipErrorInvalidValue;
     }
   }
@@ -4212,6 +4229,10 @@ hipError_t ihipMemset3D_validate(hipPitchedPtr pitchedDevPtr, amd::Memory* memor
       return hipErrorInvalidValue;
     }
   }
+  if (extent.depth == 1 && !fitsMemset2D(pitchedDevPtr.ptr, memory, offset, pitchedDevPtr.pitch,
+                                         extent.width, extent.height)) {
+    return hipErrorInvalidValue;
+  }
   return hipSuccess;
 }
 
@@ -4290,11 +4311,33 @@ hipError_t ihipMemset3D(hipPitchedPtr pitchedDevPtr, int value, hipExtent extent
   return hipSuccess;
 }
 
+hipError_t ihipMemset2D_validate(void* dst, size_t pitch, size_t width, size_t height,
+                                 size_t elementSize, size_t& widthBytes) {
+  if (elementSize == 0 || width > SIZE_MAX / elementSize) {
+    return hipErrorInvalidValue;
+  }
+  widthBytes = width * elementSize;
+  if ((height != 0 && widthBytes > SIZE_MAX / height) || widthBytes > pitch ||
+      (height > 1 &&
+       (pitch % elementSize != 0 || reinterpret_cast<uintptr_t>(dst) % elementSize != 0))) {
+    return hipErrorInvalidValue;
+  }
+  return hipSuccess;
+}
+
 hipError_t hipMemset2D_common(void* dst, size_t pitch, int value, size_t width, size_t height,
                               hipStream_t stream = nullptr, size_t elementSize = 1) {
   CHECK_STREAM_CAPTURING();
-  return ihipMemset3D({dst, pitch, width, height}, value, {width, height, 1}, stream, false,
-                      elementSize);
+  if (width == 0 || height == 0) {
+    return hipSuccess;
+  }
+  size_t widthBytes = 0;
+  hipError_t status = ihipMemset2D_validate(dst, pitch, width, height, elementSize, widthBytes);
+  if (status != hipSuccess) {
+    return status;
+  }
+  return ihipMemset3D({dst, pitch, widthBytes, height}, value, {widthBytes, height, 1}, stream,
+                      false, elementSize);
 }
 
 hipError_t hipMemset2D_spt(void* dst, size_t pitch, int value, size_t width, size_t height) {
@@ -4311,9 +4354,17 @@ hipError_t hipMemset2D(void* dst, size_t pitch, int value, size_t width, size_t 
 hipError_t hipMemset2DAsync_common(void* dst, size_t pitch, int value, size_t width, size_t height,
                                    hipStream_t stream, size_t elementSize = 1) {
   CHECK_STREAM_DETACHED(stream);
-  STREAM_CAPTURE(hipMemset2DAsync, stream, dst, pitch, value, width, height);
-  return ihipMemset3D({dst, pitch, width, height}, value, {width, height, 1}, stream, true,
-                      elementSize);
+  STREAM_CAPTURE(hipMemset2DAsync, stream, dst, pitch, value, elementSize, width, height);
+  if (width == 0 || height == 0) {
+    return hipSuccess;
+  }
+  size_t widthBytes = 0;
+  hipError_t status = ihipMemset2D_validate(dst, pitch, width, height, elementSize, widthBytes);
+  if (status != hipSuccess) {
+    return status;
+  }
+  return ihipMemset3D({dst, pitch, widthBytes, height}, value, {widthBytes, height, 1}, stream,
+                      true, elementSize);
 }
 
 hipError_t hipMemset2DAsync(void* dst, size_t pitch, int value, size_t width, size_t height,
