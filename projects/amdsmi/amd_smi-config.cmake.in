@@ -34,18 +34,24 @@ if(@AMDSMI_PACKAGE_HAS_STATIC@)
                 "The static amd_smi library links Threads::Threads, but no thread library was found."
             )
         elseif(@AMDSMI_CUID_NEEDS_FIND_DEPENDENCY@)
+            # No build-time @AMDCUID_HINT_DIR@ here: it is baked into the
+            # installed config, so with ROCm under another prefix and a
+            # different ROCm at /opt/rocm, find_package(amd_smi) could pick up
+            # that other install's amdcuid. libamdcuid installs under the same
+            # ROCm prefix as amd_smi, so the package's own prefix covers it; a
+            # separate install is found through CMAKE_PREFIX_PATH or amdcuid_DIR.
             find_package(
                 amdcuid
                 @AMDSMI_AMDCUID_MIN_VERSION@
                 CONFIG
                 QUIET
-                HINTS "${_amd_smi_package_prefix_dir}/core" "@AMDCUID_HINT_DIR@"
+                HINTS "${_amd_smi_package_prefix_dir}/core"
             )
             if(NOT amdcuid_FOUND)
                 set(_amd_smi_static_usable FALSE)
                 set(_amd_smi_static_message
                     "The static amd_smi library links amdcuid::amdcuid, but no amdcuid @AMDSMI_AMDCUID_MIN_VERSION@ CMake package "
-                    "was found on CMAKE_PREFIX_PATH, in ${_amd_smi_package_prefix_dir}/core or in @AMDCUID_HINT_DIR@. "
+                    "was found on CMAKE_PREFIX_PATH or in ${_amd_smi_package_prefix_dir}/core. "
                     "Add the amdcuid install prefix to CMAKE_PREFIX_PATH or set amdcuid_DIR."
                 )
             endif()
