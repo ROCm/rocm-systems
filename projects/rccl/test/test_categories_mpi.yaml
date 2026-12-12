@@ -511,6 +511,7 @@ test_categories:
       - "DdaAlltoAllPeerColumnsMPI.*"
       - "DdaAlltoAllLLBankMPI.*"
       - "DdaFabricBlockCap.*"
+      - "DdaFabricAllPeerBlockCap.AllToAllTdmPush"
       - "DdaFabricBarrierStress.*"
       - "DdaMPI_AllGather.*"
       - "DdaIpcMPI_IndexData.*"
@@ -691,6 +692,7 @@ test_categories:
     description: "DDA fabric AllToAll peer-major vector push (RCCL_DDA_A2A_TDM=0)."
     test_patterns:
       - "DdaFabricSimple.AllToAllPeerVectorPush"
+      - "DdaFabricAllPeerBlockCap.AllToAllVectorPush"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_standard_labels
     env_variables:

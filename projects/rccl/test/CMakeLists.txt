@@ -505,6 +505,7 @@ if(BUILD_TESTS)
       device/DdaIpcGpuBarrierOrderingTests.cpp
       device/DdaReduceScatterFabricLLTests.cpp
       device/DdaAllReduceFabricLLTests.cpp
+      device/DdaAllToAllFabricAbortTests.cpp
       device/DdaAllReduceFabricLL128TwoShotTests.cpp
       device/DdaAllReduceFabricLL128PeerParTests.cpp
       device/DdaVecElementAddTests.cpp

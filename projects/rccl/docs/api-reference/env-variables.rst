@@ -1848,6 +1848,18 @@ threshold table introduced for gfx1250.
       - | ``1``: Peer-parallel kernels (default).
         | ``0``: One warp per slice, and the fixed one-shot cap.
 
+    * - | ``RCCL_DDA_FABRIC_MAXBLOCKS``
+        | Lowers the block budget used by DDA fabric kernels and their scratch
+          allocation. The default is the device CU count, capped at 256. Valid
+          integer overrides are clamped to at least one and cannot raise that
+          default. Initialization uses the smallest resulting budget across the
+          communicator's fabric clique, so all ranks agree.
+          When this budget is smaller than the rank count, out-of-place
+          AllToAll push uses its all-peer kernel rather than its peer-major
+          kernel. This applies to both vector and TDM pushes.
+      - | Unset or invalid: Keep the CU-derived budget (default).
+        | ``N``: Lower the budget to ``N`` blocks, clamped as described above.
+
     * - | ``RCCL_DDA_A2A_PUSH``
         | Selects the ``ncclAllToAll`` kernel on the DDA fabric (VMM) tier. The push
           kernels write each rank's chunks straight into its peers' DDA scratch
