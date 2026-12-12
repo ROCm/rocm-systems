@@ -25,6 +25,7 @@ public:
     VmRetry,
     Ending,
     MemoryTrap,
+    PreLaunch,
     DebugPaused,
     RuntimePaused,
     StatusHalted,
@@ -42,10 +43,10 @@ public:
     active_ = scope->value.counter(
         "scheduler.active_wave_steps", "wave_steps",
         "Active waves observed after state updates, including paused waves", "scheduler_steps");
-    constexpr std::array names{"waitcnt",      "barrier",        "gws_wait",      "export_wait",
-                               "param_wait",   "vm_retry",       "ending",        "memory_trap",
-                               "debug_paused", "runtime_paused", "status_halted", "sleep",
-                               "not_ready"};
+    constexpr std::array names{"waitcnt",    "barrier",      "gws_wait",       "export_wait",
+                               "param_wait", "vm_retry",     "ending",         "memory_trap",
+                               "pre_launch", "debug_paused", "runtime_paused", "status_halted",
+                               "sleep",      "not_ready"};
     constexpr std::array descriptions{
         "Wave observations still waiting on wait counters after state updates",
         "Wave observations still waiting at a barrier after state updates",
@@ -55,6 +56,7 @@ public:
         "Wave observations still waiting for unavailable memory backing after state updates",
         "Wave observations still draining memory at program end after state updates",
         "Wave observations still awaiting memory trap delivery after state updates",
+        "Wave observations placed but not yet launched by their compute unit",
         "Wave observations prevented from issuing by a debugger pause",
         "Wave observations prevented from issuing by runtime suspension",
         "Wave observations prevented from issuing by architectural STATUS halt",

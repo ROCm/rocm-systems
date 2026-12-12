@@ -8,6 +8,7 @@
 #include "config_test_util.h"
 #include "decode_test_util.h"
 #include "gws_test_encoding.h"
+#include "instruction_failure_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "test_paths.h"
 
@@ -15,6 +16,7 @@
 #include "rocjitsu/code/kernel_descriptor_abi.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
@@ -24,8 +26,11 @@
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
+#include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
+#include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
@@ -50,6 +55,7 @@ RJ_DIAGNOSTIC_POP
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -2457,3 +2463,622 @@ TEST(XcdDistributionTest, CrossXcdGwsPWaitsForLaterProducerDispatch) {
     consumer->halt();
   }
 }
+
+namespace {
+
+/// What the RecordingComputeUnits of one SoC are told, from any engine thread.
+struct NoticeLog {
+  /// One workgroup_placed() notice.
+  struct Placement {
+    uint32_t dispatch_id = 0;
+    uint32_t workgroup_id = 0;
+    bool wait_for_predecessors = false;
+    uint32_t xcds = 0;
+    uint32_t shard_workgroups = 0;
+    size_t waves = 0;
+    /// Every wave was in PRE_LAUNCH if the CU holds placed waves, else RUNNING.
+    bool waves_in_placed_state = false;
+    /// The CU had a runnable wave once the workgroup was placed.
+    bool runnable = false;
+    simdojo::Tick tick = 0;
+  };
+
+  /// One wave launch, or one workgroup_withdrawn() or workgroup_completed() notice.
+  struct Notice {
+    uint32_t dispatch_id = 0;
+    uint32_t workgroup_id = 0;
+    simdojo::Tick tick = 0;
+    const amdgpu::ComputeUnitCore *cu = nullptr;
+  };
+
+  std::mutex mutex;
+  std::vector<Placement> placements;
+  std::vector<Notice> launches;
+  std::vector<Notice> withdrawals;
+  std::vector<Notice> completions;
+  /// Launches refused for the waves of withdrawn workgroups.
+  uint32_t refused_launches = 0;
+  /// Ticks at which a clocked driver woke to a runnable wave.
+  std::vector<simdojo::Tick> driver_wakes;
+};
+
+/// A gfx1250 compute unit that records what the command processor tells it.
+/// When it holds placed waves, an event of its own launches each wave kHold
+/// ticks after its placement. drive_by_clock() replaces its driver with one
+/// that runs one issue cycle per tick, as a clocked timing model does.
+class RecordingComputeUnit final
+    : public amdgpu::IsaExecComputeUnit<simdojo::ExecMode::FUNCTIONAL, cdna5::Isa> {
+public:
+  using Base = amdgpu::IsaExecComputeUnit<simdojo::ExecMode::FUNCTIONAL, cdna5::Isa>;
+  static constexpr simdojo::Tick kHold = 1000;
+
+  RecordingComputeUnit(std::string name, const Config &config, amdgpu::GpuMemory *memory,
+                       amdgpu::L2Cache *l2, bool hold, NoticeLog &log)
+      : Base(std::move(name), config, memory, l2), hold_(hold), log_(log) {
+    set_memory(memory);
+    set_l2(l2);
+  }
+
+  bool holds_placed_waves() const override { return hold_; }
+
+  /// Launch only the waves of workgroup @p workgroup_id, holding every other
+  /// placed wave until its workgroup is withdrawn.
+  void launch_only(uint32_t workgroup_id) { launch_only_ = workgroup_id; }
+
+  /// Run this CU one issue cycle per tick while it has a runnable wave. Call
+  /// once the command processor has attached it, with one dispatch thread.
+  void drive_by_clock() {
+    set_pool_driven(true);
+    set_on_pool_ready([this] {
+      if (driving_ || !has_runnable_wfs()) {
+        return;
+      }
+      driving_ = true;
+      const simdojo::Tick now = current_tick();
+      {
+        const std::lock_guard lock(log_.mutex);
+        log_.driver_wakes.push_back(now);
+      }
+      schedule_event(&cycle_event_, now + 1);
+    });
+  }
+
+  void workgroup_placed(const PlacedWorkgroup &workgroup) override {
+    const simdojo::Tick now = current_tick();
+    const amdgpu::WfState placed_state =
+        hold_ ? amdgpu::WfState::PRE_LAUNCH : amdgpu::WfState::RUNNING;
+    {
+      const std::lock_guard lock(log_.mutex);
+      log_.placements.push_back(
+          {.dispatch_id = workgroup.dispatch_id,
+           .workgroup_id = workgroup.workgroup_id,
+           .wait_for_predecessors = workgroup.wait_for_predecessors,
+           .xcds = workgroup.xcds,
+           .shard_workgroups = workgroup.shard_workgroups,
+           .waves = workgroup.waves.size(),
+           .waves_in_placed_state = std::ranges::all_of(
+               workgroup.waves,
+               [&](const amdgpu::Wavefront *wf) { return wf->state() == placed_state; }),
+           .runnable = has_runnable_wfs(),
+           .tick = now});
+    }
+    if (!hold_) {
+      return;
+    }
+    for (amdgpu::Wavefront *wf : workgroup.waves) {
+      held_.push_back({.due = now + kHold,
+                       .wave = wf,
+                       .generation = wf->dispatch_generation(),
+                       .dispatch_id = workgroup.dispatch_id,
+                       .workgroup_id = workgroup.workgroup_id});
+    }
+    schedule_event(&launch_event_, now + kHold);
+  }
+
+  void workgroup_withdrawn(uint32_t dispatch_id, uint32_t workgroup_id) override {
+    uint32_t refused = 0;
+    const auto refuse = [&](const HeldWave &held) {
+      if (held.dispatch_id != dispatch_id || held.workgroup_id != workgroup_id) {
+        return false;
+      }
+      EXPECT_EQ(held.wave->dispatch_generation(), held.generation);
+      EXPECT_FALSE(launch_wave(*held.wave)) << "a withdrawn wave launched";
+      ++refused;
+      return true;
+    };
+    std::erase_if(held_, refuse);
+    std::erase_if(parked_, refuse);
+    const std::lock_guard lock(log_.mutex);
+    log_.withdrawals.push_back({dispatch_id, workgroup_id, current_tick(), this});
+    log_.refused_launches += refused;
+  }
+
+  void workgroup_completed(uint32_t dispatch_id, uint32_t workgroup_id) override {
+    const std::lock_guard lock(log_.mutex);
+    log_.completions.push_back({dispatch_id, workgroup_id, current_tick(), this});
+  }
+
+private:
+  struct HeldWave {
+    simdojo::Tick due;
+    amdgpu::Wavefront *wave;
+    uint64_t generation;
+    uint32_t dispatch_id;
+    uint32_t workgroup_id;
+  };
+
+  simdojo::Tick current_tick() const { return engine()->context(partition_id()).current_tick(); }
+
+  void launch_due_waves(simdojo::Tick now) {
+    while (!held_.empty() && held_.front().due <= now) {
+      const HeldWave held = held_.front();
+      held_.pop_front();
+      if (launch_only_ && held.workgroup_id != *launch_only_) {
+        parked_.push_back(held);
+        continue;
+      }
+      EXPECT_EQ(held.wave->dispatch_generation(), held.generation);
+      EXPECT_EQ(held.wave->state(), amdgpu::WfState::PRE_LAUNCH);
+      EXPECT_TRUE(launch_wave(*held.wave));
+      const std::lock_guard lock(log_.mutex);
+      log_.launches.push_back({held.dispatch_id, held.workgroup_id, now, this});
+    }
+  }
+
+  void run_cycle(simdojo::Tick now) {
+    (void)run_issue_cycle(~uint64_t{0});
+    if (has_runnable_wfs()) {
+      schedule_event(&cycle_event_, now + 1);
+      return;
+    }
+    driving_ = false;
+    notify_idle();
+  }
+
+  const bool hold_;
+  NoticeLog &log_;
+  std::deque<HeldWave> held_;
+  /// Waves launch_only() keeps held.
+  std::vector<HeldWave> parked_;
+  std::optional<uint32_t> launch_only_;
+  bool driving_ = false;
+  simdojo::Event launch_event_{
+      this, simdojo::EventType::TIMER_CALLBACK,
+      [this](simdojo::Tick now, simdojo::Message *) { launch_due_waves(now); }};
+  simdojo::Event cycle_event_{this, simdojo::EventType::TIMER_CALLBACK,
+                              [this](simdojo::Tick now, simdojo::Message *) { run_cycle(now); }};
+};
+
+/// A gfx1250 SoC whose XCDs each have one shader engine of RecordingComputeUnits,
+/// with a kernel that only ends.
+struct RecordingSocFixture {
+  struct Options {
+    uint32_t xcds = 1;
+    uint32_t cus_per_xcd = 2;
+    bool hold = true;
+    uint32_t wf_slots = 4;
+    uint32_t lds_size_kb = 64;
+    Threading threading = Threading::Single;
+    uint32_t dispatch_threads = 1;
+  };
+
+  static constexpr uint64_t kKernel = kCdna5PlainKdAddr;
+  static constexpr uint64_t kSignal = 0x50000;
+
+  NoticeLog log;
+  config::LoadedConfig loaded;
+  std::unique_ptr<simdojo::SimulationEngine> engine;
+  SoC *soc = nullptr;
+  amdgpu::GpuMemory *memory = nullptr;
+  std::vector<RecordingComputeUnit *> cus;
+
+  void initialize(const Options &options) {
+    std::string xcds;
+    for (uint32_t x = 0; x < options.xcds; ++x) {
+      xcds += (x == 0 ? R"({"name":"xcd)" : R"(,{"name":"xcd)") + std::to_string(x) +
+              R"(","type":"xcd","children":[{"name":"l2","type":"l2_cache"},)"
+              R"({"name":"cp","type":"command_processor"}]})";
+    }
+    const std::string json =
+        R"({"max_ticks":10000000,"num_threads":1,"vm":{"arch":"cdna5","target":"gfx1250"},)"
+        R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
+        R"({"name":"vram","type":"gpu_memory"},)" +
+        xcds + R"(]},"links":[]}})";
+    ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+    soc = loaded.soc();
+    memory = loaded.memory();
+    ASSERT_EQ(soc->num_xcds(), options.xcds);
+
+    // The config declares no shader engines, so these are the only compute units.
+    const amdgpu::ComputeUnitCore::Config config{.arch = rocjitsu::IsaFamily::Cdna5,
+                                                 .target = ROCJITSU_CODE_TARGET_GFX1250,
+                                                 .num_wf_slots = options.wf_slots,
+                                                 .sgprs_per_wf = 128,
+                                                 .vgprs_per_wf = 256,
+                                                 .lds_size_kb = options.lds_size_kb};
+    for (uint32_t x = 0; x < options.xcds; ++x) {
+      amdgpu::Xcd *xcd = soc->xcd(x);
+      auto se = std::make_unique<amdgpu::ShaderEngine>("se0");
+      for (uint32_t c = 0; c < options.cus_per_xcd; ++c) {
+        auto cu = std::make_unique<RecordingComputeUnit>("cu" + std::to_string(c), config, memory,
+                                                         xcd->l2_cache(), options.hold, log);
+        cu->set_shader_engine_location(0, c, 0, 0);
+        se->add_compute_unit(cu.get());
+        xcd->command_processor()->add_compute_unit(cu.get());
+        cus.push_back(cu.get());
+        se->add_child(std::move(cu));
+      }
+      xcd->add_shader_engine(se.get());
+      xcd->command_processor()->add_spi(&se->spi());
+      xcd->add_child(std::move(se));
+    }
+    soc->set_dispatch_threads(options.dispatch_threads);
+
+    util::StringDiagnostic diagnostic;
+    loaded.engine_config.num_threads =
+        options.threading == Threading::ThreadPerXcd
+            ? amdgpu::clamp_xcd_partition_count(soc, static_cast<uint32_t>(soc->num_xcds()))
+            : 1u;
+    engine = std::make_unique<simdojo::SimulationEngine>(loaded.engine_config);
+    engine->topology().set_root(loaded.take_root());
+    ASSERT_TRUE(loaded.wire_links(engine->topology(), diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+    if (loaded.engine_config.num_threads > 1) {
+      ASSERT_TRUE(amdgpu::partition_topology_by_xcds(engine->topology(), soc,
+                                                     loaded.engine_config.num_threads));
+    }
+    ASSERT_TRUE(engine->create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+
+    using namespace rocjitsu::amdhsa;
+    util::FailureOr<uint32_t> s_endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_TRUE(s_endpgm.succeeded());
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
+    memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernel);
+    memory->write32(kKernel + sizeof(kernel_descriptor_t), s_endpgm.value());
+  }
+
+  /// Submit a one-dimensional dispatch of the kernel that decrements kSignal.
+  void dispatch(test::AqlQueue &queue, uint32_t workgroups, uint16_t workgroup_size,
+                bool barrier = false) {
+    hsa_kernel_dispatch_packet_t packet{};
+    packet.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+    if (barrier) {
+      packet.header |= 1u << HSA_PACKET_HEADER_BARRIER;
+    }
+    packet.setup = 1;
+    packet.workgroup_size_x = workgroup_size;
+    packet.workgroup_size_y = packet.workgroup_size_z = 1;
+    packet.grid_size_x = workgroups * workgroup_size;
+    packet.grid_size_y = packet.grid_size_z = 1;
+    packet.kernel_object = kKernel;
+    packet.completion_signal.handle = kSignal;
+    queue.submit(packet);
+  }
+
+  /// Value of kSignal, which counts down once per completed dispatch.
+  int64_t signal_value() const { return static_cast<int64_t>(memory->read64(kSignal + 8)); }
+  void set_signal_value(int64_t value) { memory->write64(kSignal + 8, value); }
+};
+
+using WorkgroupKey = std::pair<uint32_t, uint32_t>;
+
+/// Placement tick of each placed workgroup, failing on one placed twice.
+std::map<WorkgroupKey, simdojo::Tick> placement_ticks(const NoticeLog &log) {
+  std::map<WorkgroupKey, simdojo::Tick> placed;
+  for (const auto &placement : log.placements) {
+    EXPECT_TRUE(
+        placed.emplace(WorkgroupKey{placement.dispatch_id, placement.workgroup_id}, placement.tick)
+            .second)
+        << "workgroup " << placement.workgroup_id << " placed twice";
+  }
+  return placed;
+}
+
+/// Checks that each workgroup in @p placed completed once, after its waves
+/// were launched kHold ticks after its placement.
+void expect_held_then_completed(const NoticeLog &log,
+                                const std::map<WorkgroupKey, simdojo::Tick> &placed) {
+  for (const auto &launch : log.launches) {
+    const auto found = placed.find({launch.dispatch_id, launch.workgroup_id});
+    ASSERT_NE(found, placed.end()) << "launch of a workgroup never placed";
+    EXPECT_EQ(launch.tick, found->second + RecordingComputeUnit::kHold);
+  }
+  ASSERT_EQ(log.completions.size(), placed.size());
+  std::set<WorkgroupKey> completed;
+  for (const auto &completion : log.completions) {
+    const WorkgroupKey key{completion.dispatch_id, completion.workgroup_id};
+    const auto found = placed.find(key);
+    ASSERT_NE(found, placed.end()) << "completion of a workgroup never placed";
+    EXPECT_GT(completion.tick, found->second + RecordingComputeUnit::kHold)
+        << "workgroup " << completion.workgroup_id << " ran before its launch";
+    EXPECT_TRUE(completed.insert(key).second) << "workgroup completed twice";
+  }
+}
+
+// A CU that holds placed waves hears of every workgroup of a fanned-out
+// dispatch once, with its barrier bit, XCD count and XCD share. Its waves stay
+// in PRE_LAUNCH, holding their slots, until its own event launches them, and
+// each workgroup then runs and completes once.
+void check_held_waves(Threading threading, uint32_t dispatch_threads = 1) {
+  constexpr uint32_t kXcds = 4;
+  constexpr uint32_t kCusPerXcd = 2;
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.xcds = kXcds,
+                                         .cus_per_xcd = kCusPerXcd,
+                                         .threading = threading,
+                                         .dispatch_threads = dispatch_threads}));
+  if (threading == Threading::ThreadPerXcd) {
+    ASSERT_GT(fx.loaded.engine_config.num_threads, 1u);
+  }
+  auto *cp = fx.soc->assign_queue_owner_cp(/*queue_ordinal=*/0);
+  ASSERT_NE(cp, nullptr);
+  auto queue = test::make_fanout_queue(fx.memory, cp, /*queue_id=*/7);
+  // Twice as many two-wave workgroups as the CUs' four wave slots hold at
+  // once, then one-wave workgroups behind the barrier bit.
+  constexpr uint32_t kWorkgroups = 4 * kXcds * kCusPerXcd;
+  fx.set_signal_value(2);
+  fx.dispatch(*queue, kWorkgroups, 2 * kCdna5WavefrontSize);
+  fx.dispatch(*queue, kWorkgroups, kCdna5WavefrontSize, /*barrier=*/true);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  ASSERT_EQ(log.placements.size(), 2 * kWorkgroups);
+  size_t waves = 0;
+  for (const auto &placement : log.placements) {
+    EXPECT_EQ(placement.xcds, kXcds);
+    EXPECT_EQ(placement.shard_workgroups, kWorkgroups / kXcds);
+    ASSERT_TRUE(placement.waves == 1 || placement.waves == 2) << placement.waves;
+    EXPECT_EQ(placement.wait_for_predecessors, placement.waves == 1);
+    EXPECT_TRUE(placement.waves_in_placed_state);
+    waves += placement.waves;
+  }
+  const auto placed = placement_ticks(log);
+  EXPECT_EQ(log.launches.size(), waves);
+  expect_held_then_completed(log, placed);
+  EXPECT_TRUE(log.withdrawals.empty());
+  EXPECT_EQ(fx.signal_value(), 0);
+}
+
+TEST(HeldWaveLaunchTest, HoldsEveryWorkgroupUntilLaunched) { check_held_waves(Threading::Single); }
+
+TEST(HeldWaveLaunchTest, HoldsEveryWorkgroupUntilLaunchedThreaded) {
+  check_held_waves(Threading::ThreadPerXcd);
+}
+
+// The dispatch pool steps a CU only once the CU reports a runnable wave, which
+// a held wave becomes when it is launched.
+TEST(HeldWaveLaunchTest, HoldsEveryWorkgroupUntilLaunchedOnSharedPool) {
+  check_held_waves(Threading::ThreadPerXcd, /*dispatch_threads=*/4);
+}
+
+// A CU that does not hold placed waves still hears of each workgroup, whose
+// waves are RUNNING by then.
+TEST(HeldWaveLaunchTest, NonHoldingComputeUnitPlacesRunningWaves) {
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.hold = false}));
+  test::AqlQueue queue(fx.memory, fx.soc->xcd(0)->command_processor());
+  constexpr uint32_t kWorkgroups = 8;
+  fx.set_signal_value(1);
+  fx.dispatch(queue, kWorkgroups, 2 * kCdna5WavefrontSize);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  ASSERT_EQ(log.placements.size(), kWorkgroups);
+  for (const auto &placement : log.placements) {
+    EXPECT_TRUE(placement.waves_in_placed_state);
+    EXPECT_TRUE(placement.runnable);
+  }
+  const auto placed = placement_ticks(log);
+  std::set<WorkgroupKey> completed;
+  for (const auto &completion : log.completions) {
+    completed.insert({completion.dispatch_id, completion.workgroup_id});
+  }
+  EXPECT_EQ(completed.size(), log.completions.size()) << "a workgroup completed twice";
+  EXPECT_EQ(completed.size(), placed.size());
+  EXPECT_TRUE(log.launches.empty());
+  EXPECT_EQ(fx.signal_value(), 0);
+}
+
+// Each workgroup of a cluster is placed, launched and completed once.
+TEST(HeldWaveLaunchTest, HoldsClusterWorkgroups) {
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.cus_per_xcd = 4}));
+  constexpr uint8_t kClusterSize = 2;
+  constexpr uint32_t kClusters = 4;
+  test::AqlQueue queue(fx.memory, fx.soc->xcd(0)->command_processor());
+  queue.dispatch_clustered(RecordingSocFixture::kKernel, kClusters, kClusterSize,
+                           kCdna5WavefrontSize);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  ASSERT_EQ(log.placements.size(), kClusters * kClusterSize);
+  for (const auto &placement : log.placements) {
+    EXPECT_TRUE(placement.waves_in_placed_state);
+  }
+  const auto placed = placement_ticks(log);
+  EXPECT_EQ(log.launches.size(), placed.size());
+  expect_held_then_completed(log, placed);
+  EXPECT_TRUE(log.withdrawals.empty());
+}
+
+/// Calls a function as each wave is dispatched.
+class WaveDispatchedPlugin final : public ExecutionPlugin {
+public:
+  explicit WaveDispatchedPlugin(std::function<void()> on_dispatched)
+      : ExecutionPlugin("held-wave-dispatched"), on_dispatched_(std::move(on_dispatched)) {}
+
+  void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &) override { on_dispatched_(); }
+
+private:
+  std::function<void()> on_dispatched_;
+};
+
+// A cluster workgroup withdrawn because its later peer cannot be set up is
+// reported withdrawn, and its held wave can no longer be launched. Placed
+// again, it then completes with its peer.
+TEST(HeldWaveLaunchTest, WithdrawnClusterWorkgroupCannotLaunch) {
+  using namespace rocjitsu::amdhsa;
+  // Each CU fits one workgroup, so the two peers land on different CUs.
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.wf_slots = 1}));
+  constexpr uint32_t kProcessId = 77;
+  auto physical = std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fx.memory);
+  auto address_space = fx.soc->gpu_vm().register_translated(
+      kProcessId, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(), physical);
+  ASSERT_TRUE(address_space);
+  // Revoking the address space once the first peer is placed makes the second
+  // peer's kernarg preload fail, which withdraws the first for a retry.
+  bool invalidated = false;
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  ASSERT_TRUE(group->add(std::make_unique<WaveDispatchedPlugin>([&] {
+    if (!invalidated) {
+      EXPECT_TRUE(fx.soc->gpu_vm().invalidate(address_space));
+      invalidated = true;
+    }
+  })));
+  fx.soc->set_plugin_group(group);
+
+  constexpr uint64_t kKernel = 0x60000;
+  constexpr uint64_t kKernarg = 0x2000;
+  util::FailureOr<uint32_t> s_endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_TRUE(s_endpgm.succeeded());
+  kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
+  RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 1);
+  RJ_AMDHSA_BITS_SET(kd.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH, 1);
+  fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernel);
+  fx.memory->write32(kKernel + sizeof(kernel_descriptor_t), s_endpgm.value());
+  fx.memory->write32(kKernarg, 0x12345678u);
+  fx.set_signal_value(1);
+
+  test::AqlQueue queue(fx.memory, fx.soc->xcd(0)->command_processor(),
+                       test::AqlQueue::DEFAULT_RING_ADDR, test::AqlQueue::DEFAULT_RING_SIZE,
+                       test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_DOORBELL_ADDR, false, 1, address_space, kProcessId);
+  amdgpu::AmdExtKernelDispatchPacket packet{};
+  packet.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC;
+  packet.amd_format = amdgpu::kHsaAmdPacketTypeExtKernelDispatch;
+  packet.setup = 1;
+  packet.workgroup_size_x = kCdna5WavefrontSize;
+  packet.workgroup_size_y = packet.workgroup_size_z = 1;
+  packet.cluster_count_x = packet.cluster_count_y = packet.cluster_count_z = 1;
+  packet.cluster_size_x = 2;
+  packet.cluster_size_y = packet.cluster_size_z = 1;
+  packet.group_segment_size = 64 * 1024;
+  packet.kernel_object = kKernel;
+  packet.kernarg_address = reinterpret_cast<void *>(kKernarg);
+  packet.completion_signal.handle = RecordingSocFixture::kSignal;
+  queue.submit(packet);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  EXPECT_TRUE(invalidated);
+  ASSERT_EQ(log.withdrawals.size(), 1u) << "the first peer was not withdrawn";
+  EXPECT_EQ(log.refused_launches, 1u);
+  std::vector<uint32_t> placed;
+  for (const auto &placement : log.placements) {
+    EXPECT_TRUE(placement.waves_in_placed_state);
+    placed.push_back(placement.workgroup_id);
+  }
+  std::vector<uint32_t> ended{log.withdrawals.front().workgroup_id};
+  for (const auto &completion : log.completions) {
+    ended.push_back(completion.workgroup_id);
+  }
+  std::ranges::sort(placed);
+  std::ranges::sort(ended);
+  EXPECT_EQ(placed, ended);
+  EXPECT_EQ(log.completions.size(), 2u);
+  EXPECT_EQ(log.launches.size(), 2u);
+  EXPECT_EQ(fx.signal_value(), 0);
+}
+
+// When a wave fails, its dispatch is aborted on every CU: by the failing CU
+// itself, and by the command processor on the others. Every placed workgroup
+// that had not finished is withdrawn once, the launched one included, its held
+// waves can no longer be launched, and no workgroup completes.
+TEST(HeldWaveLaunchTest, AbortedDispatchWithdrawsUnfinishedWorkgroups) {
+  using namespace rocjitsu::amdhsa;
+  constexpr uint32_t kCus = 2;
+  constexpr uint32_t kSlots = 4;
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.cus_per_xcd = kCus, .wf_slots = kSlots}));
+  constexpr uint64_t kKernel = 0x60000;
+  kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
+  fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernel);
+  fx.memory->write32(kKernel + sizeof(kernel_descriptor_t), test::kUndecodableInstruction);
+  constexpr uint32_t kFailing = 0;
+  for (RecordingComputeUnit *cu : fx.cus) {
+    cu->launch_only(kFailing);
+  }
+  fx.set_signal_value(1);
+
+  // One-wave workgroups fill every slot of both CUs, so all are placed at once.
+  constexpr uint32_t kWorkgroups = kCus * kSlots;
+  test::AqlQueue queue(fx.memory, fx.soc->xcd(0)->command_processor());
+  hsa_kernel_dispatch_packet_t packet{};
+  packet.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  packet.setup = 1;
+  packet.workgroup_size_x = kCdna5WavefrontSize;
+  packet.workgroup_size_y = packet.workgroup_size_z = 1;
+  packet.grid_size_x = kWorkgroups * kCdna5WavefrontSize;
+  packet.grid_size_y = packet.grid_size_z = 1;
+  packet.kernel_object = kKernel;
+  packet.completion_signal.handle = RecordingSocFixture::kSignal;
+  queue.submit(packet);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  ASSERT_EQ(log.placements.size(), kWorkgroups);
+  const auto placed = placement_ticks(log);
+  ASSERT_EQ(log.launches.size(), 1u);
+  EXPECT_EQ(log.launches.front().workgroup_id, kFailing);
+  std::set<WorkgroupKey> withdrawn;
+  std::set<const amdgpu::ComputeUnitCore *> withdrawing_cus;
+  for (const auto &withdrawal : log.withdrawals) {
+    EXPECT_TRUE(placed.contains({withdrawal.dispatch_id, withdrawal.workgroup_id}))
+        << "withdrawal of a workgroup never placed";
+    EXPECT_TRUE(withdrawn.insert({withdrawal.dispatch_id, withdrawal.workgroup_id}).second)
+        << "workgroup " << withdrawal.workgroup_id << " withdrawn twice";
+    withdrawing_cus.insert(withdrawal.cu);
+  }
+  EXPECT_EQ(withdrawn.size(), placed.size()) << "a placed workgroup was never withdrawn";
+  EXPECT_EQ(withdrawing_cus.size(), kCus);
+  EXPECT_EQ(log.refused_launches, kWorkgroups - 1);
+  EXPECT_TRUE(log.completions.empty());
+  EXPECT_EQ(fx.signal_value(), 1);
+}
+
+// A clocked driver that runs its CU only while the CU has a runnable wave is
+// not woken by a held wave's placement, but is woken by its launch.
+TEST(HeldWaveLaunchTest, LaunchWakesClockedDriver) {
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({}));
+  for (RecordingComputeUnit *cu : fx.cus) {
+    cu->drive_by_clock();
+  }
+  test::AqlQueue queue(fx.memory, fx.soc->xcd(0)->command_processor());
+  constexpr uint32_t kWorkgroups = 2;
+  fx.set_signal_value(1);
+  fx.dispatch(queue, kWorkgroups, kCdna5WavefrontSize);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  ASSERT_EQ(log.placements.size(), kWorkgroups);
+  simdojo::Tick first_launch = simdojo::TICK_MAX;
+  for (const auto &placement : log.placements) {
+    EXPECT_FALSE(placement.runnable) << "a held wave counts as runnable";
+    first_launch = std::min(first_launch, placement.tick + RecordingComputeUnit::kHold);
+  }
+  ASSERT_FALSE(log.driver_wakes.empty()) << "launching the waves did not wake the driver";
+  for (simdojo::Tick wake : log.driver_wakes) {
+    EXPECT_GE(wake, first_launch) << "the driver woke before any wave was launched";
+  }
+  expect_held_then_completed(log, placement_ticks(log));
+  EXPECT_EQ(fx.signal_value(), 0);
+}
+
+} // namespace

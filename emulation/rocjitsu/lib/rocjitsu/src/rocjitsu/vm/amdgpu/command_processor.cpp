@@ -3016,6 +3016,12 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     for (auto *wf : wg_wavefronts) {
       plugin_group_->onAmdgpuWavefrontDispatched(*wf);
     }
+    cu->workgroup_placed({.dispatch_id = entry.dispatch_id,
+                          .workgroup_id = global_wg_id,
+                          .wait_for_predecessors = entry.wait_for_predecessors,
+                          .xcds = entry.shard.stride(),
+                          .shard_workgroups = entry.total_wgs,
+                          .waves = wg_wavefronts});
 
     ++entry.dispatched_wgs;
     if (entry.dispatched_wgs == entry.total_wgs) {

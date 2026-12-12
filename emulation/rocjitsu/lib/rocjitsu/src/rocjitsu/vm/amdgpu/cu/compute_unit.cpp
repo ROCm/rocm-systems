@@ -919,7 +919,7 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
   if (wf->dispatch_generation_ == 0) {
     ++wf->dispatch_generation_;
   }
-  wf->set_state(WfState::RUNNING);
+  wf->set_state(holds_placed_waves() ? WfState::PRE_LAUNCH : WfState::RUNNING);
   wf->set_ready_cycle(cycle_counter_);
   wf->trace_inst_count_ = 0;
 
@@ -937,6 +937,21 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
   }
   schedule_work();
   return wf;
+}
+
+bool ComputeUnitCore::launch_wave(Wavefront &wf) {
+  {
+    std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+    if (wf.state() != WfState::PRE_LAUNCH) {
+      return false;
+    }
+    wf.set_state(WfState::RUNNING);
+    wf.set_ready_cycle(cycle_counter_);
+  }
+  // Released first: a pool-driven CU's wakeup takes the command processor's
+  // queue lock, which is acquired before the wave-state lock elsewhere.
+  schedule_work();
+  return true;
 }
 
 size_t ComputeUnitCore::num_wfs() const {
@@ -982,6 +997,7 @@ void ComputeUnitCore::flush_execution_notifications() {
     std::vector<PendingDispatchFailure> failures;
     std::vector<PendingQueueException> exceptions;
     std::vector<RetiredWorkgroup> ready;
+    std::vector<RetiredWorkgroup> withdrawn;
     {
       std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
       if (!has_pending_execution_notifications()) {
@@ -991,10 +1007,13 @@ void ComputeUnitCore::flush_execution_notifications() {
       execution_failures.swap(pending_execution_failures_);
       exceptions.swap(pending_queue_exceptions_);
       ready.swap(pending_wg_completions_);
+      withdrawn.swap(pending_wg_withdrawals_);
       capacity_changed = std::exchange(pending_capacity_change_, false);
     }
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
+    for (const auto &workgroup : withdrawn)
+      workgroup_withdrawn(workgroup.dispatch_id, workgroup.workgroup_id);
     if (queue_fault_sink_) {
       for (const auto &failure : execution_failures)
         queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
@@ -1035,6 +1054,8 @@ void ComputeUnitCore::flush_execution_notifications() {
         }
       }
     }
+    for (const auto &workgroup : ready)
+      workgroup_completed(workgroup.dispatch_id, workgroup.workgroup_id);
     if (!ready.empty() && retire_)
       retire_(ready);
     if (capacity_changed && capacity_event_ && engine())
@@ -1780,7 +1801,7 @@ void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
 }
 
 void ComputeUnitCore::abort_workgroup(uint32_t dispatch_id, uint32_t wg_id) {
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+  std::unique_lock<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
   // Roll back a workgroup that was committed via begin_workgroup() but whose peers
   // in the same clustered dispatch failed to fully dispatch. Unlike release_wf(),
   // this fires cancellation hooks but no CP completion notify. Free any
@@ -1794,9 +1815,13 @@ void ComputeUnitCore::abort_workgroup(uint32_t dispatch_id, uint32_t wg_id) {
       free_wavefront_resources(*wavefront);
     }
   }
-  active_wgs_.erase(wg_key(dispatch_id, wg_id));
+  const bool placed = active_wgs_.erase(wg_key(dispatch_id, wg_id)) != 0;
   barrier_wgs_.erase(wg_key(dispatch_id, wg_id));
   maybe_reset_lds_alloc();
+  wave_state_lock.unlock();
+  if (placed) {
+    workgroup_withdrawn(dispatch_id, wg_id);
+  }
 }
 
 void ComputeUnitCore::handle_instruction_failure(Wavefront &wf, const std::string &failure,
@@ -1823,7 +1848,9 @@ void ComputeUnitCore::handle_instruction_failure(Wavefront &wf, const std::strin
 }
 
 void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+  // The outermost guard sends the withdrawals once the lock is released: the
+  // caller's own when a wave of this CU faulted mid-step, else this one.
+  WaveStateGuard wave_state_lock(*this);
   for (const auto &wavefront : wfs_) {
     if (wavefront && !wavefront->is_halted() && wavefront->dispatch_id() == dispatch_id) {
       plugin_group().onAmdgpuWavefrontCancelled(*wavefront);
@@ -1831,14 +1858,24 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
     }
   }
 
-  std::erase_if(active_wgs_, [dispatch_id](const auto &entry) {
-    return wg_key_dispatch_id(entry.first) == dispatch_id;
+  // Every workgroup freed here was placed and has not been reported complete:
+  // those still resident, and those whose completion is queued but not yet sent.
+  std::erase_if(active_wgs_, [&](const auto &entry) {
+    if (wg_key_dispatch_id(entry.first) != dispatch_id) {
+      return false;
+    }
+    pending_wg_withdrawals_.push_back({dispatch_id, static_cast<uint32_t>(entry.first)});
+    return true;
   });
   std::erase_if(barrier_wgs_, [dispatch_id](const auto &entry) {
     return wg_key_dispatch_id(entry.first) == dispatch_id;
   });
-  std::erase_if(pending_wg_completions_, [dispatch_id](const auto &completion) {
-    return completion.dispatch_id == dispatch_id;
+  std::erase_if(pending_wg_completions_, [&](const auto &completion) {
+    if (completion.dispatch_id != dispatch_id) {
+      return false;
+    }
+    pending_wg_withdrawals_.push_back(completion);
+    return true;
   });
   maybe_reset_lds_alloc();
 }
@@ -4700,6 +4737,9 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
         case WfState::MEMORY_TRAP:
           statistics_.blocked_wave(Reason::MemoryTrap);
           break;
+        case WfState::PRE_LAUNCH:
+          statistics_.blocked_wave(Reason::PreLaunch);
+          break;
         case WfState::RUNNING:
           if (!wf->debug_single_step()) {
             if (wf->nop_ready_cycle_ > cycle_counter_)
@@ -4789,12 +4829,13 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
           // Include GWS_WAIT: a CU keeps stepping with parked GWS waves, so omitting
           // them hides their PCs exactly when a stalled rendezvous is being probed.
           if (st == WfState::RUNNING || st == WfState::WAITCNT || st == WfState::BARRIER ||
-              st == WfState::GWS_WAIT) {
+              st == WfState::GWS_WAIT || st == WfState::PRE_LAUNCH) {
             os << std::format(" wf{}:pc={:#x}:{}", wf->wf_id(), wf->pc,
-                              st == WfState::RUNNING    ? "R"
-                              : st == WfState::WAITCNT  ? "W"
-                              : st == WfState::GWS_WAIT ? "G"
-                                                        : "B");
+                              st == WfState::RUNNING      ? "R"
+                              : st == WfState::WAITCNT    ? "W"
+                              : st == WfState::GWS_WAIT   ? "G"
+                              : st == WfState::PRE_LAUNCH ? "P"
+                                                          : "B");
           }
         }
       });
