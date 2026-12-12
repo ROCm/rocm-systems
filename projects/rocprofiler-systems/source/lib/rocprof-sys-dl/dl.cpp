@@ -30,6 +30,7 @@
 #include <fmt/format.h>
 
 #include <cassert>
+#include <dlfcn.h>
 #include <gnu/libc-version.h>
 #include <link.h>
 #include <linux/limits.h>
@@ -494,6 +495,11 @@ private:
     std::string m_causal_api_lib;
 };
 
+// Thread-local flag: set to true inside get_indirect() just before its
+// static-init guard for s_instance locks, so rocprofsys_preload() can detect
+// and skip a re-entrant call on the same thread.
+thread_local bool g_get_indirect_in_progress = false;
+
 inline indirect&
 get_indirect() ROCPROFSYS_INTERNAL_API;
 
@@ -502,12 +508,14 @@ get_indirect()
 {
     rocprofsys_preinit_library();
 
-    static auto const _libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
-    static auto const _libcausal =
+    static auto const k_libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
+    static auto const k_libcausal =
         get_env(env_vars::CAUSAL_API_LIBRARY, "librocprof-sys-causal-api.so");
-    static auto const _libdlib  = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
-    static auto*      _instance = new indirect{ _libomni, _libcausal, _libdlib };
-    return *_instance;
+    static auto const k_libdlib = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
+    g_get_indirect_in_progress  = true;
+    static auto* s_instance     = new indirect{ k_libomni, k_libcausal, k_libdlib };
+    g_get_indirect_in_progress  = false;
+    return *s_instance;
 }
 
 auto&
@@ -1173,6 +1181,36 @@ extern "C"
     ompt_start_tool_result_t* ompt_start_tool(unsigned int omp_version,
                                               const char*  runtime_version)
     {
+        // ompt_start_tool() is called from the binary's DT_INIT_ARRAY before any
+        // HSA API call triggers rocprofiler_configure(), so the SDK is unconfigured
+        // and rocprofiler_ompt_start_tool() would return NULL, permanently losing
+        // all target_emi/target_submit_emi callbacks.  Force configuration now.
+        //
+        // librocprofiler-sdk.so is a dep of librocprof-sys.so (opened RTLD_LOCAL),
+        // so its symbols are not in RTLD_DEFAULT.  Use RTLD_NOLOAD to get the
+        // already-loaded handle and reach rocprofiler_force_configure through it.
+        {
+            const auto& omnilib = get_indirect().get_omni_library();
+            if(!omnilib.empty())
+            {
+                void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
+                if(handle)
+                {
+                    using configure_func_t =
+                        void* (*) (unsigned int, void*, unsigned int, void*, void*);
+                    using force_configure_t = int (*)(configure_func_t);
+                    auto* configure         = reinterpret_cast<configure_func_t>(
+                        dlsym(handle, "rocprofiler_configure"));
+                    auto* force_config = reinterpret_cast<force_configure_t>(
+                        dlsym(handle, "rocprofiler_force_configure"));
+                    if(force_config && configure)
+                    {
+                        force_config(configure);
+                    }
+                    dlclose(handle);
+                }
+            }
+        }
         return ROCPROFSYS_DL_INVOKE(get_indirect().ompt_start_tool_f, omp_version,
                                     runtime_version);
     }
@@ -1356,9 +1394,10 @@ rocprofsys_preload()
         rocprofsys_preinit_library();
 
 #if defined(ROCPROFSYS_USE_OMPT) && ROCPROFSYS_USE_OMPT > 0
-        // Resolves ompt_start_tool_f, the target of dl's exported ompt_start_tool,
-        // before the OpenMP runtime searches for an OMPT tool.
-        if(get_env(env_vars::USE_OMPT, false))
+        // Resolves ompt_start_tool_f before the OpenMP runtime searches for an OMPT tool.
+        // Skip if get_indirect() is already in progress on this thread to avoid
+        // re-entering its static-init guard (recursive_init_error).
+        if(get_env(env_vars::USE_OMPT, false) && !g_get_indirect_in_progress)
         {
             (void) get_indirect();
         }
