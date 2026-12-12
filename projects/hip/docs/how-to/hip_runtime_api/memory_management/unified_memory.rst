@@ -109,6 +109,16 @@ allocators (e.g., ``new``, ``malloc()``) can be used.
     configuration, access-driven memory migration will be disabled, and the
     behavior will be similar to that of systems without HMM support.
 
+    Additionally, all GPUs visible to KFD in the process (typically all AMD GPUs
+    installed in the system) must support the same XNACK mode. On mixed-GPU
+    systems that combine XNACK-capable GPUs with GPUs that do not support
+    XNACK (for example, an XNACK-capable Instinct accelerator alongside a
+    Radeon PRO W6800), ``HSA_XNACK=1`` cannot be enabled—even for the
+    XNACK-capable GPUs. Hiding devices with ``ROCR_VISIBLE_DEVICES`` or
+    ``HIP_VISIBLE_DEVICES`` is not sufficient because XNACK mode is negotiated
+    before those filters are applied; the non-XNACK GPUs must be removed or
+    excluded from the host or container device topology.
+
 .. list-table:: Managed Memory Support by GPU Architecture
     :widths: 40, 25, 25
     :header-rows: 1
