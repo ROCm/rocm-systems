@@ -44,6 +44,17 @@ print(info.contents.num_gpus, info.contents.summary.gpu_id)
 assert rdc.rdc_disconnect(handle) == ok
 """
 
+# As _JOB_INFO, but prints the summary's PCIe recovery, NAK sent and NAK received counts,
+# which rdci does not show. It reads them right after pcie_total, where rdc.h has them, so
+# rdc_bootstrap.py's structure need not list them.
+_PCIE_COUNTS = _JOB_INFO.replace(
+    "print(info.contents.num_gpus, info.contents.summary.gpu_id)",
+    """from rdc_bootstrap import rdc_gpu_usage_info_t, rdc_stats_summary_t
+at = (rdc_job_info_t.summary.offset + rdc_gpu_usage_info_t.pcie_total.offset
+      + ctypes.sizeof(rdc_stats_summary_t))
+print(*(ctypes.c_uint32.from_buffer(buffer, at + 4 * i).value for i in range(3)))""",
+)
+
 
 def _memory_utilization(gpu):
     # RDC divides the memory used by 1% of the total memory, in integers.
@@ -124,13 +135,13 @@ def _run_job(d, entities, rows, job="job_all_gpus"):
     return running, stopped, data
 
 
-def _job_info(d, job):
-    """(num_gpus, summary gpu_id) of rdc_job_get_stats() for `job`."""
+def _job_info(d, job, script=_JOB_INFO):
+    """(num_gpus, summary gpu_id) of rdc_job_get_stats() for `job`, or what `script` prints."""
     binding = os.path.join(PREFIX, "libexec", "rdc", "python_binding")
     if not os.path.isfile(os.path.join(binding, "rdc_bootstrap.py")):
         _not_installed("python_binding/rdc_bootstrap.py")
     r = subprocess.run(
-        [sys.executable, "-c", _JOB_INFO, binding, f"127.0.0.1:{d.port}", job],
+        [sys.executable, "-c", script, binding, f"127.0.0.1:{d.port}", job],
         env=d.rdci_env,
         capture_output=True,
         text=True,
@@ -199,6 +210,30 @@ def test_job_stats_summary_is_not_a_gpu(make_rdcd):
     d.ok("stats", "-s", "job_summary", "-g", gid)
     assert _job_info(d, "job_summary") == (2, GPU_ID_INVALID)
     d.ok("stats", "-r", "job_summary")
+
+
+def test_job_stats_count_the_pcie_errors_of_the_job(make_rdcd):
+    # The fake GPUs count PCIe NAKs and link recoveries all the time: every 10 ms, GPUs 0
+    # and 1 together count 3 NAKs sent, twice as many received and three times as many
+    # recoveries. A job reports how many they counted while it ran, which RDC can only
+    # tell from their counts at its start.
+    d = make_rdcd(gpus=2)
+    gid = _created_id(d.ok("group", "-c", "job_pcie"))
+    d.ok("group", "-g", gid, "-a", "0,1")
+    time.sleep(1)  # the GPUs' counts at the start then exceed what the job counts
+    began = time.monotonic()
+    d.ok("stats", "-s", "job_pcie", "-g", gid)
+    time.sleep(0.1)
+    running = _job_info(d, "job_pcie", _PCIE_COUNTS)
+    assert len(running) == 3 and min(running) > 0, running
+    d.ok("stats", "-x", "job_pcie")
+    seconds = time.monotonic() - began
+    stopped = _job_info(d, "job_pcie", _PCIE_COUNTS)
+    for count, at_first, times in zip(stopped, running, (3, 1, 2)):
+        assert at_first <= count <= times * (300 * seconds + 3), (running, stopped, seconds)
+    time.sleep(0.1)
+    assert _job_info(d, "job_pcie", _PCIE_COUNTS) == stopped  # a stopped job counts no more
+    d.ok("stats", "-r", "job_pcie")
 
 
 def test_job_stats_for_sixteen_gpus_past_the_per_job_array(make_rdcd):
