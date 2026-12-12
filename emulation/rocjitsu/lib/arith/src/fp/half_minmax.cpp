@@ -10,6 +10,7 @@
 #include "common/packed_alu.h"
 #include "common/validation.h"
 #include "fp/float_output.h"
+#include "fp/half_binary.h"
 #include "fp/minmax_impl.h"
 #include "fp/ternary_status.h"
 #include "register/dpp.h"
@@ -182,8 +183,9 @@ int rdna_minmax3(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const 
   }
 }
 
-// Packed selection stages both halves before writing D. Gfx950 preserves quieted first-NaN payloads
-// and selected denormals per MI350X captures.
+// The SIMD backends select both halves in one pass over the 16-bit encodings; the portable
+// fallback evaluates one half at a time and stages them before writing D. Gfx950 preserves
+// quieted first-NaN payloads and selected denormals per MI350X captures.
 template <int Lanes, bool Maximum, bool Propagate, bool Gfx950 = false>
 int packed_selection(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                      const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
@@ -205,11 +207,48 @@ int packed_selection(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t
   }
   if constexpr (Propagate && !Gfx950) {
     // Exact NaN payloads await qualification.
-    const uint32_t *const *const inputs[] = {a, b, c};
-    if (strict_numeric && rocjitsu::arith::packed_f16_has_nan(exec_mask, uint32_t(mode), inputs)) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+    if (strict_numeric) {
+      const uint32_t *const *const inputs[] = {a, b, c};
+      bool has_nan = false;
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+        has_nan = rocjitsu::arith::packed_f16_has_nan_x86_64_v4(exec_mask, Lanes, uint32_t(mode),
+                                                                inputs, 3);
+      } else
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+          if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+        has_nan = rocjitsu::arith::packed_f16_has_nan_x86_64_v3(exec_mask, Lanes, uint32_t(mode),
+                                                                inputs, 3);
+      } else
+#endif
+      {
+        has_nan =
+            Lanes == 32
+                ? rocjitsu::arith::packed_f16_has_nan(uint32_t(exec_mask), uint32_t(mode), inputs)
+                : rocjitsu::arith::packed_f16_has_nan(exec_mask, uint32_t(mode), inputs);
+      }
+      if (has_nan) {
+        return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      }
     }
   }
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    rocjitsu::arith::packed_minmax3_f16_x86_64_v4(Maximum, Propagate, Propagate && !Gfx950, Lanes,
+                                                  flags, exec_mask, uint32_t(mode), d[0], a[0],
+                                                  b[0], c[0]);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    rocjitsu::arith::packed_minmax3_f16_x86_64_v3(Maximum, Propagate, Propagate && !Gfx950, Lanes,
+                                                  flags, exec_mask, uint32_t(mode), d[0], a[0],
+                                                  b[0], c[0]);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
   constexpr auto op =
       Propagate
           ? (Maximum ? rocjitsu::arith::Minmax3::Maximum3 : rocjitsu::arith::Minmax3::Minimum3)

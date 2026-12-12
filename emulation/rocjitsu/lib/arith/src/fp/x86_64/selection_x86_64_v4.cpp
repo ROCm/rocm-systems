@@ -10,6 +10,7 @@
 #include "fp/float_output.h"
 #include "fp/fp64.h"
 #include "fp/half_binary.h"
+#include "fp/half_minmax.h"
 #include "fp/minmax.h"
 #include "rj_arith/detail/rj_arith_common.h"
 
@@ -656,6 +657,106 @@ void minmax3_x86_64_v4(Minmax3 op, bool half, uint64_t flags, uint32_t exec_mask
     ternary_dispatch<16>(op, flags, exec_mask, mode, d, a, b, c);
   } else {
     ternary_dispatch<32>(op, flags, exec_mask, mode, d, a, b, c);
+  }
+}
+
+// Check whether any active selected FP16 operand half is NaN without reading inactive lanes.
+// A NaN here forces an unsupported-semantics error, so an inactive lane holding guest
+// garbage must not contribute; masked loads zero those lanes instead of reading them.
+// Magnitudes reduce through an unsigned maximum because NaN is the largest magnitude.
+bool packed_f16_has_nan_x86_64_v4(uint64_t exec_mask, int lanes, uint32_t mode,
+                                  const uint32_t *const *const *inputs, int count) {
+  // A zero-EXEC call carries no operands: callers validate that way, so read none.
+  if (!exec_mask) {
+    return false;
+  }
+  const auto inf16 = _mm512_set1_epi16(0x7c00);
+  const auto mag16 = _mm512_set1_epi16(0x7fff);
+  // Without half selectors every operand contributes both halves. The loop below would derive
+  // the same magnitude mask for each of them; hoisting it lets one pass cover all operands.
+  if (!(mode & (RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_LO_C_HIGH |
+                RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_HI_B_LOW | RJ_ARITH_PK_HI_C_LOW))) {
+    auto peak = _mm512_setzero_si512();
+    for (int lane = 0; lane < lanes; lane += 16) {
+      const __mmask16 active = __mmask16(exec_mask >> lane);
+      if (!active) {
+        continue;
+      }
+      for (int op = 0; op < count; ++op) {
+        auto v = active == 0xffffu ? _mm512_loadu_si512(inputs[op][0] + lane)
+                                   : _mm512_maskz_loadu_epi32(active, inputs[op][0] + lane);
+        peak = _mm512_max_epu16(peak, _mm512_and_si512(v, mag16));
+      }
+    }
+    return _mm512_cmpgt_epu16_mask(peak, inf16) != 0;
+  }
+  // Selector bit set means that result half reads the operand's high halfword.
+  const uint32_t sel0 = packed_half_instruction_flags(mode, false) >> 9;
+  const uint32_t sel1 = packed_half_instruction_flags(mode, true) >> 9;
+  auto peak = _mm512_setzero_si512();
+  for (int op = 0; op < count; ++op) {
+    const bool uses_lo = !((sel0 >> op) & 1) || !((sel1 >> op) & 1);
+    const bool uses_hi = ((sel0 >> op) & 1) || ((sel1 >> op) & 1);
+    // Keep only the magnitudes of the halves this operand actually contributes.
+    const auto mask =
+        _mm512_set1_epi32(int((uses_lo ? 0x00007fffU : 0U) | (uses_hi ? 0x7fff0000U : 0U)));
+    const uint32_t *src = inputs[op][0];
+    for (int lane = 0; lane < lanes; lane += 16) {
+      const __mmask16 active = __mmask16(exec_mask >> lane);
+      if (!active) {
+        continue;
+      }
+      auto v = active == 0xffffu ? _mm512_loadu_si512(src + lane)
+                                 : _mm512_maskz_loadu_epi32(active, src + lane);
+      peak = _mm512_max_epu16(peak, _mm512_and_si512(v, mask));
+    }
+  }
+  return _mm512_cmpgt_epu16_mask(peak, inf16) != 0;
+}
+
+// Evaluate packed FP16 ternary min/max directly on 16-bit halfwords.
+// Two binary selections reproduce the ternary order the scalar route uses, with the
+// same per-half source and sign modifiers packed binary selection applies.
+// Results stage in registers so D may alias a source; the stores drop inactive lanes.
+void packed_minmax3_f16_x86_64_v4(bool maximum, bool propagate, bool canonical_nan, int lanes,
+                                  uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *d,
+                                  const uint32_t *a, const uint32_t *b, const uint32_t *c) {
+  const uint32_t lo = packed_half_instruction_flags(mode, false);
+  const uint32_t hi = packed_half_instruction_flags(mode, true);
+  const Binary op = propagate ? (maximum ? Binary::Maximum : Binary::Minimum)
+                              : (maximum ? Binary::MaxNum : Binary::MinNum);
+  const bool clamp = (mode & RJ_ARITH_PK_CLAMP) != 0;
+  const auto zero = _mm512_setzero_si512();
+  const auto mag = _mm512_set1_epi16(0x7fff);
+  const auto inf = _mm512_set1_epi16(0x7c00);
+  __m512i results[4];
+  const int parts = lanes / 16;
+  for (int part = 0; part < parts; ++part) {
+    auto x = prepare_packed(_mm512_loadu_si512(a + 16 * part), lo, hi);
+    auto y = prepare_packed(_mm512_loadu_si512(b + 16 * part), lo >> 1, hi >> 1);
+    auto z = prepare_packed(_mm512_loadu_si512(c + 16 * part), lo >> 2, hi >> 2);
+    // Clamp only after the canonical NaN substitution below, so the selections run unclamped.
+    auto chosen = pick_halfword<false>(x, y, op, flags, false);
+    chosen = pick_halfword<false>(chosen, z, op, flags, false);
+    if (canonical_nan) {
+      const auto canonical_quiet_nan = _mm512_set1_epi16(0x7e00);
+      auto n = _mm512_cmpgt_epu16_mask(_mm512_and_si512(chosen, mag), inf);
+      if (n) {
+        chosen = _mm512_mask_mov_epi16(chosen, n, canonical_quiet_nan);
+      }
+    }
+    if (clamp) {
+      // Signed saturation to [+0, 1.0] also maps every negative encoding, -0 included, to +0.
+      const auto one = _mm512_set1_epi16(0x3c00);
+      auto n = _mm512_cmpgt_epu16_mask(_mm512_and_si512(chosen, mag), inf);
+      auto bounded = _mm512_max_epi16(zero, _mm512_min_epi16(chosen, one));
+      chosen =
+          _mm512_mask_mov_epi16(bounded, n, (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? chosen : zero);
+    }
+    results[part] = chosen;
+  }
+  for (int part = 0; part < parts; ++part) {
+    _mm512_mask_storeu_epi32(d + 16 * part, __mmask16(exec_mask >> (16 * part)), results[part]);
   }
 }
 

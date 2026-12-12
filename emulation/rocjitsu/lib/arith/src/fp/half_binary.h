@@ -36,6 +36,16 @@ HalfBinaryNumeric64 gfx12_pk_mul_f16_w64_numeric;
 // Select FP16 operands with validated controls, preserving inactive lanes and unselected halves.
 void selection_f16_x86_64_v4(Binary op, bool packed, uint64_t flags, uint32_t exec_mask,
                              uint32_t mode, uint32_t *d, const uint32_t *a, const uint32_t *b);
+
+// Return whether any active selected FP16 operand half is NaN without reading inactive lanes.
+bool packed_f16_has_nan_x86_64_v4(uint64_t exec_mask, int lanes, uint32_t mode,
+                                  const uint32_t *const *const *inputs, int count);
+#endif
+
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+// Return whether any active selected FP16 operand half is NaN without reading inactive lanes.
+bool packed_f16_has_nan_x86_64_v3(uint64_t exec_mask, int lanes, uint32_t mode,
+                                  const uint32_t *const *const *inputs, int count);
 #endif
 
 // Evaluate FP16 binary arithmetic. Preserve destination lanes outside exec_mask.
