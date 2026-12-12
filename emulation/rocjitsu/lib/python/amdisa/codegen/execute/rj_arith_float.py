@@ -1911,7 +1911,10 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
         return None
     # MI455X BF16 widening and packed RNE narrowing match the MI350X models;
     # packed SR differs only in keeping infinities under FP16_OVFL.
-    if arch == 'cdna4' or name in ('V_CVT_F32_BF16', 'V_CVT_PK_BF16_F32'):
+    # Single SR BF16 exists only on CDNA4, so its one model is unsuffixed.
+    if name == 'V_CVT_SR_BF16_F32':
+        suffix = ''
+    elif arch == 'cdna4' or name in ('V_CVT_F32_BF16', 'V_CVT_PK_BF16_F32'):
         suffix = '_gfx950'
     elif name == 'V_CVT_SR_PK_BF16_F32':
         suffix = '_gfx1250'

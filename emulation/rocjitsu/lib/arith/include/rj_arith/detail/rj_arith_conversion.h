@@ -1884,16 +1884,15 @@ int rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              const uint32_t *const *c, uint32_t *trapsts);
 
 // BF16 conversions inherited from gfx950/gfx1250 rocjitsu models. Each operand occupies one VGPR.
-// Widening selects HIGH_A; single SR writes HIGH_D or low half. Packed forms replace the whole
-// word. SR uses B as seed, or C for packed SR; packed SR uses C's low/high half as independent
-// addends. FP16_OVFL saturates finite overflow. Packed RNE supports ABS/NEG on A/B; single-result
-// SR supports ABS/NEG on A. Packed SR consumes the low/high 16-bit addends of C independently and
-// ignores source sign modifiers. Other arithmetic modifiers are ignored; inactive lanes remain
-// unchanged. Widening with CVT_SDWA enables inherited floating output controls and their guest FP32
-// policies. Widening, packed RNE and packed SR keep inherited NaN and denormal rules that MI350X
-// and MI455X contradict, so they return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS for bit_exact_strict
-// and bit_exact_strict_with_fp_status; use the _gfx950/_gfx1250 entries below. Single-result SR
-// retains its existing qualification.
+// Widening selects HIGH_A. Packed forms replace the whole word. Packed SR uses C's low/high half as
+// independent addends. FP16_OVFL saturates finite overflow. Packed RNE supports ABS/NEG on A/B.
+// Packed SR consumes the low/high 16-bit addends of C independently and ignores source sign
+// modifiers. Other arithmetic modifiers are ignored; inactive lanes remain unchanged. Widening with
+// CVT_SDWA enables inherited floating output controls and their guest FP32 policies. These entries
+// keep inherited NaN and denormal rules that MI350X and MI455X contradict, so they return
+// RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS for bit_exact_strict and bit_exact_strict_with_fp_status;
+// use the _gfx950/_gfx1250 entries below. Single-result SR BF16 exists only on gfx950 and has one
+// model, v_cvt_sr_bf16_f32 below.
 int rj_arith_v_cvt_f32_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                 uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_f32_bf16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
@@ -1904,12 +1903,6 @@ int rj_arith_v_cvt_pk_bf16_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_cvt_pk_bf16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b);
-int rj_arith_v_cvt_sr_bf16_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b);
-int rj_arith_v_cvt_sr_bf16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b);
 int rj_arith_v_cvt_sr_pk_bf16_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                       uint32_t *const *d, const uint32_t *const *a,
                                       const uint32_t *const *b, const uint32_t *const *c);
@@ -1917,10 +1910,11 @@ int rj_arith_v_cvt_sr_pk_bf16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64
                                       uint32_t *const *d, const uint32_t *const *a,
                                       const uint32_t *const *b, const uint32_t *const *c);
 
-// FP16 narrowing uses the same operand, seed, selector, overflow and preservation contracts as the
-// BF16 forms above. Packed SR uses the high 13 bits of each half-seed at the discarded precision.
-// Packed RNE honors FLUSH_OUTPUT_DENORMALS on each rounded half and preserves truncated NaN
-// payloads; stochastic rounding produces a signed all-ones NaN.
+// FP16 narrowing uses the same operand, overflow and preservation contracts as the BF16 forms
+// above. Single-result SR writes HIGH_D or the low half, preserves the other half, uses B as seed
+// and supports ABS/NEG on A. Packed SR uses the high 13 bits of each half-seed at the discarded
+// precision. Packed RNE honors FLUSH_OUTPUT_DENORMALS on each rounded half and preserves truncated
+// NaN payloads; stochastic rounding produces a signed all-ones NaN.
 int rj_arith_v_cvt_pk_f16_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b);
@@ -1945,8 +1939,11 @@ int rj_arith_v_cvt_sr_pk_f16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 //   ignores OMOD across all guest MODE presets), CLAMP to [0, 1] (with MODE.DX10_CLAMP NaN
 //   handling), output (not input) denormal flushing, and unconditional sNaN quieting, raising no
 //   architectural TRAPSTS and accepting bit_exact_strict and bit_exact_strict_with_fp_status.
-// - v_cvt_{pk,sr}_bf16_f32_gfx950 honor FLUSH_INPUT_DENORMALS and quiet sNaNs while preserving
-//   upper payload bits; SR saturates +-infinity to +-max finite under FP16_OVFL.
+// - v_cvt_pk_bf16_f32_gfx950 and v_cvt_sr_bf16_f32 honor FLUSH_INPUT_DENORMALS and quiet sNaNs
+//   while preserving upper payload bits; SR saturates +-infinity to +-max finite under FP16_OVFL.
+//   v_cvt_sr_bf16_f32 is unsuffixed because gfx950 is the only target with the instruction; it
+//   writes HIGH_D or the low half, preserves the other half, uses B as seed and supports ABS/NEG
+//   on A.
 // - v_cvt_pk_f16_f32_gfx950 honors guest FP16 rounding, FLUSH_OUTPUT_DENORMALS, FP16_OVFL finite
 //   saturation, and quieted NaN payloads; v_cvt_sr_f16_f32_gfx950 quiets NaN payloads and
 //   saturates +-infinity under FP16_OVFL.
@@ -1963,12 +1960,12 @@ int rj_arith_v_cvt_pk_bf16_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, ui
 int rj_arith_v_cvt_pk_bf16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                           uint32_t *const *d, const uint32_t *const *a,
                                           const uint32_t *const *b);
-int rj_arith_v_cvt_sr_bf16_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
-                                          const uint32_t *const *b);
-int rj_arith_v_cvt_sr_bf16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
-                                          const uint32_t *const *b);
+int rj_arith_v_cvt_sr_bf16_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b);
+int rj_arith_v_cvt_sr_bf16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b);
 int rj_arith_v_cvt_pk_f16_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b);
@@ -1983,7 +1980,7 @@ int rj_arith_v_cvt_sr_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uin
                                          const uint32_t *const *b);
 
 // MI455X (gfx1250) packed stochastic BF16 narrowing: the low/high 16-bit addends of C round A and B
-// as in v_cvt_sr_bf16_f32_gfx950 (FLUSH_INPUT_DENORMALS, quieted NaNs keeping the upper payload
+// as in v_cvt_sr_bf16_f32 (FLUSH_INPUT_DENORMALS, quieted NaNs keeping the upper payload
 // bits, FP16_OVFL finite saturation), except that +-infinity stays infinite under FP16_OVFL. Source
 // sign modifiers are not modeled (no MI455X capture sets them): ABS/NEG on A or B returns
 // RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS in both strict modes without writing D and is ignored in
