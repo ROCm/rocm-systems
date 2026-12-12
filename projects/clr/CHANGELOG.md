@@ -8,6 +8,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
+* 2D and 3D copies and memsets (`hipMemcpy2D`, `hipMemcpy2DAsync`, `hipMemcpyParam2D`, `hipMemcpy3D`, `hipDrvMemcpy3D`, `hipMemset2D`, `hipMemset3D` and their async variants, also when captured in a graph) no longer return `hipErrorInvalidValue` for a virtual memory region that spans several mappings placed back to back in one range reserved with `hipMemAddressReserve`. The region was checked against the single mapping that holds its first byte. A region that runs into unmapped virtual memory is still rejected; for a pitched memset or 3D copy of such a region this is checked over the rows and slices it touches, from the pointer's position in its mapping, rather than its total byte count.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
