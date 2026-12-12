@@ -83,10 +83,17 @@ void TestProcInfoRead::Close() {
   TestBase::Close();
 }
 
+static const int kUnwrittenByte = 0xA5;
+static const uint32_t kUnwritten32 = 0xA5A5A5A5;
+static const uint64_t kUnwritten64 = 0xA5A5A5A5A5A5A5A5;
+
 static void dumpProcess(rsmi_process_info_t* p) {
   assert(p != nullptr);
   std::cout << "\t** ProcessID: " << p->process_id << " ";
   std::cout << "PASID: " << p->pasid << " ";
+  std::cout << "VRAM Usage: " << p->vram_usage << " ";
+  std::cout << "SDMA Usage: " << p->sdma_usage << " ";
+  std::cout << "Compute Unit Usage: " << p->cu_occupancy << " ";
   std::cout << std::endl;
 }
 void TestProcInfoRead::Run(void) {
@@ -122,13 +129,24 @@ void TestProcInfoRead::Run(void) {
   }
 
   if (num_proc_found == 0) {
+    std::cout << "\t** No compute process is running. Skipping the process usage checks."
+              << std::endl;
     return;
   }
 
   procs = new rsmi_process_info_t[num_proc_found];
+  // Poison the buffer so a field the library leaves unwritten is detectable.
+  memset(procs, kUnwrittenByte, num_proc_found * sizeof(rsmi_process_info_t));
 
   val_ui32 = num_proc_found;
   err = rsmi_compute_process_info_get(procs, &val_ui32);
+  if (err == RSMI_STATUS_SUCCESS || err == RSMI_STATUS_INSUFFICIENT_SIZE) {
+    for (uint32_t i = 0; i < val_ui32; ++i) {
+      ASSERT_NE(procs[i].vram_usage, kUnwritten64) << "process " << procs[i].process_id;
+      ASSERT_NE(procs[i].sdma_usage, kUnwritten64) << "process " << procs[i].process_id;
+      ASSERT_NE(procs[i].cu_occupancy, kUnwritten32) << "process " << procs[i].process_id;
+    }
+  }
   if (err != RSMI_STATUS_SUCCESS) {
     if (err == RSMI_STATUS_INSUFFICIENT_SIZE) {
       IF_VERB(STANDARD) {
@@ -222,8 +240,16 @@ void TestProcInfoRead::Run(void) {
   }
   if (num_proc_found > 1) {
     rsmi_process_info_t tmp_proc;
+    memset(&tmp_proc, kUnwrittenByte, sizeof(tmp_proc));
     val_ui32 = 1;
     err = rsmi_compute_process_info_get(&tmp_proc, &val_ui32);
+
+    // The entry that fits is filled even when the buffer is too small.
+    if ((err == RSMI_STATUS_SUCCESS || err == RSMI_STATUS_INSUFFICIENT_SIZE) && val_ui32 == 1) {
+      ASSERT_NE(tmp_proc.vram_usage, kUnwritten64) << "process " << tmp_proc.process_id;
+      ASSERT_NE(tmp_proc.sdma_usage, kUnwritten64) << "process " << tmp_proc.process_id;
+      ASSERT_NE(tmp_proc.cu_occupancy, kUnwritten32) << "process " << tmp_proc.process_id;
+    }
 
     if (err != RSMI_STATUS_INSUFFICIENT_SIZE) {
       std::cout << "Expected rsmi_compute_process_info_get() to tell us"
