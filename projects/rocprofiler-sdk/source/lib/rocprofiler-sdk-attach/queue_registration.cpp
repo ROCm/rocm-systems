@@ -212,8 +212,12 @@ create_queue(hsa_agent_t        agent,
 // Descriptor-created queues cannot accept a ROCr packet interceptor after creation. Build the
 // InterceptQueue now so a later attachment client can profile queues that already exist.
 //
-// Full descriptor validation and requested device-memory placement remain unsupported because
-// hsa_amd_queue_intercept_create does not expose those descriptor controls.
+// Compute descriptors bypass the real hsa_amd_queue_create, so full runtime descriptor validation
+// is unavailable. The InterceptQueue is created through the classic queue API, so a requested
+// device-memory ring buffer is not honored and the queue uses a system-memory ring.
+//
+// Descriptors are processed independently: successful outputs are retained, failed outputs remain
+// null, and the function returns the first error.
 hsa_status_t
 create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t num_descs)
 {
@@ -332,21 +336,18 @@ destroy_queue(hsa_queue_t* hsa_queue)
             {
                 snapshot = std::vector<queue_cb_entry_t>{registration->cb_list};
             }
-            else
-            {
-                // A queue transferred from earlier SDK ownership may not be in the helper map.
-                // Still notify subscribers so SDK queue state is retired before ROCr frees it.
-                snapshot = std::vector<queue_cb_entry_t>{registration->cb_list};
-            }
         }
-        for(auto& cb_entry : snapshot)
+        if(!node.empty())
         {
-            if(cb_entry.cb)
+            for(auto& cb_entry : snapshot)
             {
-                cb_entry.cb(hsa_queue,
-                            !node.empty() ? node.mapped().agent : hsa_agent_t{},
-                            ROCPROFILER_ATTACH_QUEUE_DESTROYED,
-                            cb_entry.data);
+                if(cb_entry.cb)
+                {
+                    cb_entry.cb(hsa_queue,
+                                node.mapped().agent,
+                                ROCPROFILER_ATTACH_QUEUE_DESTROYED,
+                                cb_entry.data);
+                }
             }
         }
         // node goes out of scope here: queue_entry_t is destroyed after callbacks (and
