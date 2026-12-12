@@ -47,6 +47,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
 #include <core/util/utils.h>
 
 #include "core/inc/amd_gpu_agent.h"
@@ -71,6 +73,27 @@ inline uint32_t ptrhigh32(const void* p) {
   return 0;
 #endif
 }
+
+// Per-call cache of dependency-signal values: inline up to HSA_MAX_DEP_SIGNALS,
+// nothrow heap above it. Check alloc_failed() before use.
+class DepSignalValueCache {
+ public:
+  explicit DepSignalValueCache(size_t count) : ptr_(inline_) {
+    if (count > HSA_MAX_DEP_SIGNALS) {
+      heap_.reset(new (std::nothrow) uint64_t[count]);
+      ptr_ = heap_.get();
+    }
+  }
+  DepSignalValueCache(const DepSignalValueCache&) = delete;
+  DepSignalValueCache& operator=(const DepSignalValueCache&) = delete;
+  bool alloc_failed() const { return ptr_ == nullptr; }
+  uint64_t& operator[](size_t i) { return ptr_[i]; }
+
+ private:
+  uint64_t inline_[HSA_MAX_DEP_SIGNALS];
+  std::unique_ptr<uint64_t[]> heap_;
+  uint64_t* ptr_;
+};
 
 const size_t BlitSdmaBase::kQueueSize = 1024 * 1024 * 8;
 const size_t BlitSdmaBase::kCopyPacketSize = sizeof(SDMA_PKT_COPY_LINEAR);
@@ -342,7 +365,7 @@ class CommandCallBackData {
                         out_signal_(&out_signal),
                         owner_(owner) {
       cmd_ = malloc(cmd_size);
-      if (cmd == nullptr)
+      if (cmd_ == nullptr)
         throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
                               "Failed to allocate data for copy callback.");
 
@@ -424,7 +447,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   uint32_t num_poll_signals = 0;
 
   // Cached copy of dep_signals[i]->LoadRelaxed
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   for (size_t i = 0; i < dep_signals.size(); ++i) {
     // The signal is 64 bit value, and poll checks for 32 bit value.
@@ -850,7 +874,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const bool emit_deps = !fused_bodies || profiling_enabled;
 
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   if (emit_deps) {
     for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -1141,7 +1166,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // --- Prologue size computation ---
   uint32_t prologue_size = 0;
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   if (need_prologue) {
     const bool emit_deps = profiling_enabled;
