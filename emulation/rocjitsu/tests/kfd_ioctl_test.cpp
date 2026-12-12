@@ -38,6 +38,7 @@
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
+#include "rocjitsu/vm/amdgpu/sdma_packet_processor.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -3269,6 +3270,28 @@ protected:
   static constexpr size_t kAqlSignalOffset = 3 * kAqlPage;
   static constexpr uint32_t kAqlSignalValueIndex = 1;
 
+  void expect_peer_sdma_add(const rocjitsu::amdgpu::GpuVmAccess &peer, uint64_t address,
+                            rocjitsu::amdgpu::PacketProcessStatus expected) {
+    using namespace rocjitsu::amdgpu;
+    SdmaPacketCallbacks callbacks;
+    callbacks.admit_memory_ingress = [&](const GpuVmAccess &access,
+                                         std::span<const MemoryIngressSpan> spans) {
+      return driver_->admit_gpu_alias_ingress(access.info().vmid, kRequester, access, spans);
+    };
+    SdmaPacketProcessor processor(SdmaPacketDialect::LegacyExtendedCount, std::move(callbacks));
+    SdmaPacketContinuation continuation;
+    const std::array<uint32_t, 8> packet{10u | (15u << 25), static_cast<uint32_t>(address),
+                                         static_cast<uint32_t>(address >> 32), 1};
+    const auto result = processor.process(
+        {.available_dwords = packet, .access = peer, .continuation = continuation});
+    EXPECT_EQ(result.packet.status, expected);
+    const bool complete = expected == PacketProcessStatus::Complete;
+    EXPECT_EQ(result.packet.retirement,
+              complete ? PacketRetirement::Retire : PacketRetirement::Hold);
+    EXPECT_EQ(result.operation_committed, complete);
+    EXPECT_FALSE(continuation.pending());
+  }
+
   bool prepare_aql_queue(uint32_t process_id, const std::shared_ptr<rocjitsu::KfdProcess> &process,
                          KfdPeerAqlArena &arena, kfd_ioctl_create_queue_args &queue,
                          void *&doorbell_page) {
@@ -3539,6 +3562,9 @@ protected:
   virtual const std::string &soc_config_path() const { return CONFIG_PATH; }
   virtual bool daemon_mode() const { return true; }
   virtual bool install_peer_route() const { return true; }
+  virtual rocjitsu::config::SystemLinkClass peer_link_class() const {
+    return rocjitsu::config::SystemLinkClass::ScaleUp;
+  }
 
   void SetUp() override {
     auto requester = load_standalone_soc(soc_config_path());
@@ -3565,8 +3591,7 @@ protected:
       graph.endpoints = {{"e0", rocjitsu::config::SystemEndpointKind::Gpu, "requester", ""},
                          {"sw", rocjitsu::config::SystemEndpointKind::Switch, "", ""},
                          {"e1", rocjitsu::config::SystemEndpointKind::Gpu, "owner", ""}};
-      graph.links = {{"e0", "sw", rocjitsu::config::SystemLinkClass::ScaleUp},
-                     {"e1", "sw", rocjitsu::config::SystemLinkClass::ScaleUp}};
+      graph.links = {{"e0", "sw", peer_link_class()}, {"e1", "sw", peer_link_class()}};
     }
     auto routes = project_test_routes(graph, "local");
     ASSERT_EQ(routes.routes().size(), install_peer_route() ? 1u : 0u);
@@ -3608,6 +3633,98 @@ protected:
   std::unique_ptr<KfdPeerCuCodePage> controlled_code_page_;
   bool started_ = false;
 };
+
+class KfdFabricAtomicTest : public KfdPeerBindingTest {
+protected:
+  void check_ipc_atomics(bool writable, uint32_t alias_offset);
+
+  rocjitsu::config::SystemLinkClass peer_link_class() const override {
+    return rocjitsu::config::SystemLinkClass::InfinityFabric;
+  }
+};
+
+void KfdFabricAtomicTest::check_ipc_atomics(bool writable, uint32_t alias_offset) {
+  using rocjitsu::amdgpu::VmAccessKind;
+  using rocjitsu::amdgpu::VmAccessOutcome;
+  using rocjitsu::amdgpu::VmDataRoute;
+  kfd_ioctl_alloc_memory_of_gpu_args allocation{};
+  allocation.size = 4096;
+  allocation.gpu_id = kOwner;
+  allocation.flags =
+      KFD_IOC_ALLOC_MEM_FLAGS_VRAM | (writable ? KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE : 0);
+  ASSERT_EQ(driver_->ioctl(process_id_, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocation), 0);
+  uint32_t gpu_id = kOwner;
+  kfd_ioctl_map_memory_to_gpu_args map{};
+  map.handle = allocation.handle;
+  map.n_devices = 1;
+  map.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
+  ASSERT_EQ(driver_->ioctl(process_id_, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+  kfd_ioctl_ipc_export_handle_args exported{};
+  exported.handle = allocation.handle;
+  exported.gpu_id = kOwner;
+  ASSERT_EQ(driver_->ioctl(process_id_, AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported), 0);
+
+  const uint32_t importer = driver_->open_process(4243);
+  ASSERT_NE(importer, 0u);
+  additional_process_ids_.push_back(importer);
+  kfd_ioctl_ipc_import_handle_args imported{};
+  std::ranges::copy(exported.share_handle, imported.share_handle);
+  imported.gpu_id = kOwner;
+  imported.va_addr = allocation.va_addr + 8192 + alias_offset;
+  ASSERT_EQ(driver_->ioctl(importer, AMDKFD_IOC_IPC_IMPORT_HANDLE, &imported), 0);
+  auto &vm = machine_->soc(0)->gpu_vm();
+  const auto handle = vm.find_vmid(importer);
+  ASSERT_TRUE(handle);
+  const auto peer = vm.snapshot_pinned(*handle);
+  ASSERT_TRUE(peer);
+  const uint64_t addr = allocation.va_addr + 8192 + (alias_offset ? 8 : 0);
+  EXPECT_EQ(peer->classify_data_route(addr, 8, VmAccessKind::Atomic), VmDataRoute::Faulted);
+  gpu_id = kRequester;
+  map.handle = imported.handle;
+  map.n_success = 0;
+  ASSERT_EQ(driver_->ioctl(importer, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+  ASSERT_EQ(map.n_success, 1u);
+  EXPECT_EQ(peer->classify_data_route(addr, 8, VmAccessKind::Read), VmDataRoute::Deferred);
+  EXPECT_EQ(peer->classify_data_route(addr, 8, VmAccessKind::Write), VmDataRoute::Deferred);
+  EXPECT_EQ(peer->resolve_host_pointer(addr, 8), nullptr);
+  if (!writable || alias_offset) {
+    // The GPU operand is aligned even when the offset in the file is not.
+    ASSERT_EQ(peer->classify_data_route(addr, 8, VmAccessKind::Atomic), VmDataRoute::Faulted);
+    EXPECT_EQ(peer->atomic_store(addr, 8, 42), VmAccessOutcome::Faulted);
+    return;
+  }
+  EXPECT_EQ(peer->classify_data_route(addr + 2, 4, VmAccessKind::Atomic), VmDataRoute::Faulted);
+  expect_peer_sdma_add(*peer, addr + 2, rocjitsu::amdgpu::PacketProcessStatus::Malformed);
+  ASSERT_EQ(peer->atomic_store(addr, 8, 0x1234567800000001ull), VmAccessOutcome::Complete);
+  expect_peer_sdma_add(*peer, addr, rocjitsu::amdgpu::PacketProcessStatus::Complete);
+  ASSERT_TRUE(peer->compare_exchange(addr, 4, 2, 42).exchanged);
+  auto &owner_vm = machine_->soc(1)->gpu_vm();
+  const auto owner_handle = owner_vm.find_vmid(process_id_);
+  ASSERT_TRUE(owner_handle);
+  const auto owner = owner_vm.snapshot_pinned(*owner_handle);
+  ASSERT_TRUE(owner);
+  EXPECT_EQ(owner->atomic_load(allocation.va_addr, 8).value, 0x123456780000002aull);
+
+  kfd_ioctl_unmap_memory_from_gpu_args unmap{};
+  unmap.handle = imported.handle;
+  unmap.n_devices = 1;
+  unmap.device_ids_array_ptr = map.device_ids_array_ptr;
+  ASSERT_EQ(driver_->ioctl(importer, AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU, &unmap), 0);
+  EXPECT_NE(peer->atomic_store(addr, 4, 0), VmAccessOutcome::Complete);
+  EXPECT_EQ(owner->atomic_load(allocation.va_addr, 4).value, 42u);
+}
+
+TEST_F(KfdFabricAtomicTest, MappedIpcAtomicsUpdateOwnerWithoutGrantingRawPeerAccess) {
+  check_ipc_atomics(/*writable=*/true, /*alias_offset=*/0);
+}
+
+TEST_F(KfdFabricAtomicTest, RejectsReadOnlyPeerAtomic) {
+  check_ipc_atomics(/*writable=*/false, /*alias_offset=*/0);
+}
+
+TEST_F(KfdFabricAtomicTest, RejectsMisalignedBackingForAlignedPeerAtomic) {
+  check_ipc_atomics(/*writable=*/true, /*alias_offset=*/1);
+}
 
 class KfdCdna5PeerBindingTest : public KfdPeerBindingTest {
 protected:
@@ -8452,6 +8569,11 @@ TEST_F(KfdPeerBindingTest, PublicPeerMapAdmitsImportedAliasAndUnmapRejectsQueued
       exporter->gpu_peer_backing_grant(kOwner, allocation.va_addr + kReadOffset, 4).backing;
   ASSERT_TRUE(exported_backing);
   EXPECT_TRUE(imported_backing.same_backing(exported_backing));
+  EXPECT_EQ(requester_access->classify_data_route(imported.va_addr + kReadOffset, 4,
+                                                  rocjitsu::amdgpu::VmAccessKind::Atomic),
+            VmDataRoute::Faulted);
+  expect_peer_sdma_add(*requester_access, imported.va_addr + kReadOffset,
+                       rocjitsu::amdgpu::PacketProcessStatus::Faulted);
   EXPECT_EQ(requester_access->classify_data_route(imported.va_addr + kReadOffset, 4,
                                                   rocjitsu::amdgpu::VmAccessKind::Read),
             VmDataRoute::Deferred);

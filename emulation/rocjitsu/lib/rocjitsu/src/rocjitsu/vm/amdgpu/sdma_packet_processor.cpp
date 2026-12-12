@@ -754,6 +754,18 @@ private:
     if (!callbacks_.admit_memory_ingress) {
       return {};
     }
+    // KFD alias ingress can return Unavailable for both a closed gate and
+    // an unsupported peer route. Check the atomic operand before entering
+    // that gate so a permanent denial cannot stall the ring indefinitely.
+    if (access == VmAccessKind::Atomic && access_->info().legacy_cache_compatible) {
+      if ((address & (size - 1)) != 0) {
+        return {.outcome = VmAccessOutcome::Malformed, .permit = {}};
+      }
+      const VmAccessOutcome outcome = access_->probe(address, size, access);
+      if (outcome != VmAccessOutcome::Complete) {
+        return {.outcome = outcome, .permit = {}};
+      }
+    }
     const std::array spans{MemoryIngressSpan{address, size, access}};
     return callbacks_.admit_memory_ingress(*access_, spans);
   }
