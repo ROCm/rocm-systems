@@ -229,7 +229,7 @@ public:
     decoder = Decoder::create(config.arch);
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
-    config.vgprs_per_wf = 256;
+    config.vgprs_per_wf = std::max(256u, vgprs);
     config.lds_size_kb = 64;
     rocjitsu::test::initialize_compute_unit(cu, "rj_arith_bridge", config, &memory, &l2);
     if (!cu) {
@@ -926,6 +926,86 @@ TEST(ArithBridgeTest, DecodedFmaFormsPreserveAccumulatorLiteralOrderAndMasks) {
         }
       }
     }
+  }
+}
+
+// The two sources and the accumulator all alias. The ordinary RDNA3 VOP3
+// entry rejects status reporting, while RDNA4 commits just the selected lanes.
+TEST(ArithBridgeTest, UnobservedFmacRetainsAliasedInputsOnMaskingAndRejection) {
+  for (bool rdna3 : {false, true}) {
+    for (uint32_t lanes : {32u, 64u}) {
+      BridgeFixture fixture(rdna3, lanes, {ArithmeticSemantics::BitExactStrictWithFpStatus});
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      ASSERT_NE(fixture.wave, nullptr);
+      fixture.cu->set_plugin_group(nullptr);
+      fixture.recorder = nullptr;
+      const uint64_t last = uint64_t{1} << (lanes - 1);
+      fixture.wave->set_exec(last | 5);
+      fixture.wave->set_vgpr_write_mask(last | 3);
+      fixture.wave->set_trapsts(0x100);
+      const auto initial = [](uint32_t lane) {
+        // Squaring -infinity and then adding it would raise invalid.
+        return lane == 1 || lane == 2 ? 0xff800000u : std::bit_cast<uint32_t>(float(lane + 1));
+      };
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        fixture.cu->write_vgpr(fixture.base(), lane, initial(lane));
+      }
+
+      const auto words = rdna3
+                             ? rdna3::build_vop3(rdna3::kVFmacF32Vop3, {.src0 = 256, .src1 = 256})
+                             : rdna4::build_vop3(rdna4::kVFmacF32Vop3, {.src0 = 256, .src1 = 256});
+      auto instruction = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      const auto result = fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave);
+      EXPECT_EQ(result.succeeded(), !rdna3);
+      EXPECT_EQ(fixture.wave->trapsts(), 0x100u);
+      EXPECT_EQ(fixture.wave->pending_alu_causes(), 0u);
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        const bool written = !rdna3 && (lane == 0 || lane == lanes - 1);
+        const auto product = std::bit_cast<uint32_t>(float((lane + 1) * (lane + 2)));
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), written ? product : initial(lane))
+            << "rdna3=" << rdna3 << " lanes=" << lanes << " lane=" << lane;
+      }
+      if (!rdna3) {
+        // Lane 2 still holds -infinity. The newly active invalid operation
+        // raises its per-instruction cause and preserves the old sticky bit.
+        fixture.wave->set_exec(4);
+        fixture.wave->set_vgpr_write_mask(4);
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        EXPECT_EQ(fixture.wave->trapsts(), 0x101u);
+        EXPECT_EQ(fixture.wave->pending_alu_causes(), 1u);
+      }
+    }
+  }
+}
+
+TEST(ArithBridgeTest, UnobservedFmacHonorsDistinctVgprBanks) {
+  BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {ArithmeticSemantics::BitExactBestEffort},
+                        1024);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  ASSERT_NE(fixture.wave, nullptr);
+  fixture.cu->set_plugin_group(nullptr);
+  fixture.recorder = nullptr;
+  fixture.wave->set_exec(1);
+  const auto base = fixture.base();
+  for (uint32_t reg = 0; reg < 3; ++reg) {
+    fixture.cu->write_vgpr(base + reg, 0, 0xfeed0000u + reg);
+  }
+  fixture.cu->write_vgpr(base + 256, 0, std::bit_cast<uint32_t>(2.0f));
+  fixture.cu->write_vgpr(base + 513, 0, std::bit_cast<uint32_t>(3.0f));
+  fixture.cu->write_vgpr(base + 770, 0, std::bit_cast<uint32_t>(4.0f));
+  // SRC0, SRC1 and the read/write destination use banks 1, 2 and 3.
+  const auto select = cdna5::build_sopp(cdna5::kSSetVgprMsbSopp, {.simm16 = 0xc9});
+  const auto fmac = cdna5::build_vop2(cdna5::kVFmacF32Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2});
+  for (const auto &words : {select, fmac}) {
+    auto inst = fixture.decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded());
+  }
+  EXPECT_EQ(fixture.cu->read_vgpr(base + 770, 0), std::bit_cast<uint32_t>(10.0f));
+  for (uint32_t reg = 0; reg < 3; ++reg) {
+    EXPECT_EQ(fixture.cu->read_vgpr(base + reg, 0), 0xfeed0000u + reg);
   }
 }
 
