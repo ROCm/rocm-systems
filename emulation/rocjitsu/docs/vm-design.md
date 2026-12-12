@@ -161,12 +161,23 @@ translated store into a dirty cache line that could write back to a replacement
 backing. Unsupported or uncacheable translations continue through
 `GpuVmAccess` without a translated-local fill.
 
-Each CU also has a bounded cache of decoded instructions. It checks the complete
-freshly fetched word window and VMID before reuse; it does not bypass instruction
-fetch or code-coherence checks. Ordinary memory instructions return to this cache
-only after synchronous writeback and wait-counter release. Retry and deferred
+A functional worker can reuse completed decodes across CUs with the same
+built-in decoder. The dispatch worker or enclosing `rj_vm_run` call owns
+the cache. Only a borrowed pointer is thread-local, so an embedding host can
+unload the library while the calling thread is alive. A worker lends its
+bounded cache to one quantum at a time and clears it before switching ISA
+family or concrete target. The most recent wave entry PC on each CU is a
+locality hint. When different kernels alternate, the worker keeps one warm
+and the other CUs use their own caches. Clocked issue, direct steps, nested
+quanta while the cache is borrowed and replacement decoders also use the
+CU-local cache.
+
+Every lookup checks the complete freshly fetched word window and VMID. A decode
+can outlive the issuing CU and its decoder. It holds no wave or CU references
+between issues. Ordinary memory instructions return to the lending cache only
+after synchronous writeback and wait-counter release. Retry and deferred
 completion retain exclusive ownership in the pipeline. Tensor DMA continuations
-and debugger execution do not use decoded reuse.
+and debugger execution bypass reuse.
 
 Each CU keeps one slot for retired scalar memory state and one for retired
 vector memory state. Synchronous memory instructions can reuse these slots

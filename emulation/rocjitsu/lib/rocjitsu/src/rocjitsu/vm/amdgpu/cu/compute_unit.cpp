@@ -878,6 +878,7 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
   wf->wf_size_ = dispatched_wave_size;
   wf->wg_id_ = wg_id;
   wf->pc = pc;
+  last_entry_pc_.store(pc, std::memory_order_relaxed);
   wf->sgpr_alloc_ = {static_cast<uint32_t>(sgpr_base), num_sgprs};
   wf->vgpr_alloc_ = {static_cast<uint32_t>(vgpr_base), num_vgprs};
   const uint32_t backed_sgprs = arch_is_cdna_4_or_lower(arch())
@@ -3485,6 +3486,23 @@ void ComputeUnitCore::issue_async_instruction(Wavefront *active, MmaAdmissionCac
   }
 }
 
+constinit thread_local WorkerDecodeCacheScope *WorkerDecodeCacheScope::current_ = nullptr;
+
+void ComputeUnitCore::InstructionFetchScope::borrow_worker_cache() {
+  const auto &cu = *snapshot_.compute_unit;
+  auto *scope = WorkerDecodeCacheScope::current_;
+  if (scope && cu.uses_registry_decoder_ && cu.arch() != IsaFamily::Invalid) {
+    snapshot_.worker_cache = scope->borrow(
+        {cu.arch(), cu.config_.target, cu.last_entry_pc_.load(std::memory_order_relaxed)});
+  }
+}
+
+ComputeUnitCore::InstructionFetchScope::~InstructionFetchScope() {
+  if (snapshot_.worker_cache) {
+    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache;
+  }
+}
+
 constinit thread_local ComputeUnitCore::InstructionVmSnapshot
     *ComputeUnitCore::instruction_vm_snapshot_ = nullptr;
 
@@ -3735,8 +3753,12 @@ template <bool EnableAsync, bool RetainedSync>
   }
 
   const bool reuse_decoded = !debugger_active;
-  DecodeResult decoded = decoded_inst_cache_.decode(*decoder_, active->pc, vmid, words,
-                                                    decode_error_.emitter(), reuse_decoded);
+  auto &cache =
+      snapshot && snapshot->compute_unit == this && snapshot->worker_cache && uses_registry_decoder_
+          ? snapshot->worker_cache->cache_
+          : decoded_inst_cache_;
+  DecodeResult decoded =
+      cache.decode(*decoder_, active->pc, vmid, words, decode_error_.emitter(), reuse_decoded);
   if (decoded.failed()) [[unlikely]] {
     ++active->trace_inst_count_;
     drain_async_window();
@@ -3771,7 +3793,7 @@ template <bool EnableAsync, bool RetainedSync>
   // Avoid building a closure of references to the decode key on every issue.
   const auto finish_issue = [&](IssueOutcome outcome) __attribute__((always_inline)) {
     if (reuse_decoded) {
-      decoded_inst_cache_.return_completed(instruction_pc, vmid, words, decoded);
+      cache.return_completed(instruction_pc, vmid, words, decoded);
     }
     return outcome;
   };

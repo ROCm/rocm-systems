@@ -14,10 +14,11 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>
 
 namespace rocjitsu::amdgpu {
 
-/// @brief Reuse completed instructions on one CU's issue path.
+/// @brief Reuse completed instructions within a single decoder configuration.
 ///
 /// @details Fetchability and the byte I$ remain authoritative: lookups compare
 /// all fetched words, including literals, so code maintenance and debugger
@@ -36,7 +37,7 @@ namespace rocjitsu::amdgpu {
 /// both lookups validate the full fetched window and address-space namespace.
 class DecodedInstructionCache {
 public:
-  // Limit the number of decoded instructions retained by each CU.
+  // Maximum number of decoded instructions retained by one cache.
   static constexpr size_t kMaxEntries = 2048;
   static_assert(std::has_single_bit(kMaxEntries));
   // The CU fetches four words plus a fifth for GFX10 MIMG with NSA=3.
@@ -89,7 +90,7 @@ public:
     }
   }
 
-  /// @brief Drop entries before replacing the decoder/target, or destroying this CU.
+  /// @brief Drop entries before changing decoder configuration.
   void clear() {
     Instruction::ScopedHeapAllocation heap_allocation;
     primary_hit_ = 0;
@@ -120,7 +121,7 @@ private:
   static_assert(std::has_single_bit(kInitialEntries) && kInitialEntries < kMaxEntries);
 
   // Wait for a full table's worth of replacements so short kernels can
-  // finish without allocating the larger table on every active CU.
+  // finish without allocating the larger table.
   static constexpr size_t kGrowAfter = kMaxEntries;
 
   // Keep the relocation index small even when the primary table grows.
@@ -214,6 +215,51 @@ private:
   /// Identity only. A caller can destroy a borrowed instruction without returning it.
   uintptr_t primary_hit_ = 0;
   std::array<uint16_t, kNumHints> content_slots_{};
+};
+
+/// Lend one cache to functional quanta on the current thread. A worker or
+/// VM run owns the instructions, so a host can unload the library after
+/// the run without waiting for its thread to exit.
+class WorkerDecodeCacheScope {
+public:
+  WorkerDecodeCacheScope() : enclosing_(std::exchange(current_, this)) {}
+  ~WorkerDecodeCacheScope() { current_ = enclosing_; }
+  WorkerDecodeCacheScope(const WorkerDecodeCacheScope &) = delete;
+  WorkerDecodeCacheScope &operator=(const WorkerDecodeCacheScope &) = delete;
+
+private:
+  friend class ComputeUnitCore;
+  struct Kernel {
+    IsaFamily arch = IsaFamily::Invalid;
+    rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID;
+    uint64_t entry_pc = 0;
+    bool operator==(const Kernel &) const = default;
+  };
+
+  WorkerDecodeCacheScope *borrow(Kernel kernel) {
+    // Alternating kernels can alias throughout the PC window. Let a new
+    // kernel use the CU cache until it runs twice in a row on this worker.
+    const auto previous = std::exchange(previous_, kernel);
+    if (kernel != resident_) {
+      if (resident_.arch != IsaFamily::Invalid && kernel != previous) {
+        return nullptr;
+      }
+      // Entry PC predicts locality only. Decoder legality depends on both
+      // ISA family and concrete target, even for identical fetched words.
+      if (kernel.arch != resident_.arch || kernel.target != resident_.target) {
+        cache_.clear();
+      }
+      resident_ = kernel;
+    }
+    // Hide the loan from nested callbacks until this quantum returns.
+    return std::exchange(current_, nullptr);
+  }
+
+  static constinit thread_local WorkerDecodeCacheScope *current_;
+  DecodedInstructionCache cache_;
+  Kernel resident_;
+  Kernel previous_;
+  WorkerDecodeCacheScope *enclosing_;
 };
 
 } // namespace rocjitsu::amdgpu
