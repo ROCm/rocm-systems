@@ -600,6 +600,17 @@ refetching from L2, matching real SC0/GLC hardware behavior. This
 ensures that stores from other CUs (which write through L1 to L2)
 are visible to polling loops.
 
+An in-place KFD SVM registration can refer to host memory with no GPU
+allocation. Another process can refill a shared buffer through a different
+address. For the registered GPU, accesses to those host bytes bypass the
+simulated data caches, including non-temporal loads. This also applies to
+host bytes reclaimed after freeing a USERPTR allocation. When `ACCESS`
+restores caching, the affected bytes get a fresh admission generation on
+that GPU. A load then refetches host data even if the GPU never touched the
+buffer during `ACCESS_IN_PLACE`. Ordinary host bytes that remain cacheable
+keep their generations. Existing GPU allocations keep their own cache
+policy. The registration grants no access to a denied range on another GPU.
+
 **Atomic operations** (`flat_atomic_*`) bypass L1 entirely and perform
 read-modify-write at L2. The old value is returned to vdst when
 SC0/GLC is set. The L1 line is invalidated after the atomic to prevent
