@@ -213,119 +213,181 @@ The ``rocprof-sys-causal`` executable is designed to simplify this procedure.
 The experimental command ``rocsys causal`` forwards to this executable.
 See :doc:`using-rocsys`.
 
-.. code-block:: shell
+View the options of ``rocprof-sys-causal`` with ``--help``. The output is long, so it is
+collapsed here:
 
-   $ rocprof-sys-causal --help
-   [rocprof-sys-causal] Usage: ./bin/rocprof-sys-causal [ --help (count: 0, dtype: bool)
-                                                      --version (count: 0, dtype: bool)
-                                                      --monochrome (max: 1, dtype: bool)
-                                                      --debug (max: 1, dtype: bool)
-                                                      --verbose (count: 1)
-                                                      --config (min: 0, dtype: filepath)
-                                                      --launcher (count: 1, dtype: executable)
-                                                      --generate-configs (min: 0, dtype: folder)
-                                                      --no-defaults (min: 0, dtype: bool)
-                                                      --mode (count: 1, dtype: string)
-                                                      --output-name (min: 1, dtype: filename)
-                                                      --reset (max: 1, dtype: bool)
-                                                      --end-to-end (max: 1, dtype: bool)
-                                                      --wait (count: 1, dtype: seconds)
-                                                      --duration (count: 1, dtype: seconds)
-                                                      --iterations (count: 1, dtype: int)
-                                                      --speedups (min: 0, dtype: integers)
-                                                      --binary-scope (min: 0, dtype: integers)
-                                                      --source-scope (min: 0, dtype: integers)
-                                                      --function-scope (min: 0, dtype: regex-list)
-                                                      --binary-exclude (min: 0, dtype: integers)
-                                                      --source-exclude (min: 0, dtype: integers)
-                                                      --function-exclude (min: 0, dtype: regex-list)
-                                                   ]
+.. dropdown:: ``rocprof-sys-causal --help``
 
-      Causal profiling usually requires multiple runs to reliably resolve the speedup estimates.
-      This executable is designed to streamline that process.
-      For example (assume all commands end with \'-- <exe> <args>\'):
+   .. code-block:: shell-session
 
-         rocprof-sys-causal -n 5 -- <exe>                  # runs <exe> 5x with causal profiling enabled
+      $ rocprof-sys-causal --help
+      [rocprof-sys-causal] Usage: rocprof-sys-causal [ --help (count: 0, dtype: bool)
+                                                       --version (count: 0, dtype: bool)
+                                                       --log-level (max: 1, dtype: string)
+                                                       --monochrome (max: 1, dtype: bool)
+                                                       --debug (max: 1, dtype: bool)
+                                                       --verbose (count: 1)
+                                                       --config (min: 0, dtype: filepath)
+                                                       --launcher (count: 1, dtype: executable)
+                                                       --generate-configs (min: 0, dtype: folder)
+                                                       --no-defaults (min: 0, dtype: bool)
+                                                       --mode (count: 1, dtype: string)
+                                                       --backend (count: 1, dtype: string)
+                                                       --output-name (min: 1, dtype: filename)
+                                                       --reset (max: 1, dtype: bool)
+                                                       --end-to-end (max: 1, dtype: bool)
+                                                       --wait (count: 1, dtype: seconds)
+                                                       --duration (count: 1, dtype: seconds)
+                                                       --iterations (count: 1, dtype: int)
+                                                       --speedups (min: 1, dtype: integer | range | range:increment)
+                                                       --binary-scope (min: 0, dtype: integers)
+                                                       --source-scope (min: 0, dtype: integers)
+                                                       --function-scope (min: 0, dtype: regex-list)
+                                                       --binary-exclude (min: 0, dtype: integers)
+                                                       --source-exclude (min: 0, dtype: integers)
+                                                       --function-exclude (min: 0, dtype: regex-list)
+                                                     ]
 
-         rocprof-sys-causal -s 0 5,10,15,20                # runs <exe> 2x with virtual speedups:
-                                                         #   - 0
-                                                         #   - randomly selected from 5, 10, 15, and 20
+          Causal profiling usually requires multiple runs to reliably resolve the speedup estimates.
+          This executable is designed to streamline that process.
+          For example (assume all commands end with '-- <exe> <args>'):
 
-         rocprof-sys-causal -F func_A func_B func_(A|B)    # runs <exe> 3x with the function scope limited to:
-                                                         #   1. func_A
-                                                         #   2. func_B
-                                                         #   3. func_A or func_B
-      General tips:
-      - Insert progress points at hotspots in your code or use rocprof-sys\'s runtime instrumentation
-         - Note: binary rewrite will produce a incompatible new binary
-      - Run rocprof-sys-causal in "function" mode first (does not require debug info)
-      - Run rocprof-sys-causal in "line" mode when you are targeting one function (requires debug info)
-         - Preferably, use predictions from the "function" mode to determine which function to target
-      - Limit the virtual speedups to a smaller pool, e.g., 0,5,10,25,50, to get reliable predictions quicker
-      - Make use of the binary, source, and function scope to limit the functions/lines selected for experiments
-         - Note: source scope requires debug info
+              rocprof-sys-causal -n 5 -- <exe>                  # runs <exe> 5x with causal profiling enabled
+
+              rocprof-sys-causal -s 0 5,10,15,20                # runs <exe> 2x with virtual speedups:
+                                                              #   - 0
+                                                              #   - randomly selected from 5, 10, 15, and 20
+
+              rocprof-sys-causal -F func_A func_B func_(A|B)    # runs <exe> 3x with the function scope limited to:
+                                                              #   1. func_A
+                                                              #   2. func_B
+                                                              #   3. func_A or func_B
+          General tips:
+          - Insert progress points at hotspots in your code or use rocprof-sys's runtime instrumentation
+              - Note: binary rewrite will produce a incompatible new binary
+          - Collect a flat profile via sampling
+              - E.g., rocprof-sys-sample -F -- <exe> <args>
+              - Inspect sampling_wall_clock.txt and sampling_cpu_clock.txt for functions to target
+          - Run rocprof-sys-causal in "function" mode first (does not require debug info)
+          - Run rocprof-sys-causal in "line" mode when you are targeting one function (requires debug info)
+              - Preferably, use predictions from the "function" mode to determine which function to target
+          - Limit the virtual speedups to a smaller pool, e.g., 0,5,10,25,50, to get reliable predictions quicker
+          - Make use of the binary, source, and function scope to limit the functions/lines selected for experiments
+              - Note: source scope requires debug info
 
 
-   Options:
-      -h, -?, --help                 Shows this page
-      --version                      Prints the version and exit
+      Options:
+          -h, -?, --help                 Shows this page (count: 0, dtype: bool)
+          --version                      Prints the version and exit (count: 0, dtype: bool)
 
-      [DEBUG OPTIONS]
+          [DEBUG OPTIONS]
 
-      --monochrome                   Disable colorized output
-      --debug                        Debug output
-      -v, --verbose                  Verbose output
+          --log-level [ critical | debug | error | info | off | trace | warn ]
+                                         Log level (max: 1, dtype: string)
+          --monochrome                   Disable colorized output (max: 1, dtype: bool)
+          --debug                        [DEPRECATED Use --log-level=debug] Debug output (max: 1,
+                                         dtype: bool)
+          -v, --verbose                  [DEPRECATED Use --log-level=trace] Verbose output (count: 1)
 
-      [GENERAL OPTIONS]
+          [GENERAL OPTIONS]
 
-      -c, --config                   Base configuration file
-      -l, --launcher                 When running MPI jobs, rocprof-sys-causal needs to be *before* the executable which launches the MPI processes (i.e.
-                                    before `mpirun`, `srun`, etc.). Pass the name of the target executable (or a regex for matching to the name of the
-                                    target) for causal profiling, e.g., `rocprof-sys-causal -l foo -- mpirun -n 4 foo`. This ensures that the rocprof-sys
-                                    library is LD_PRELOADed on the proper target
-      -g, --generate-configs         Generate config files instead of passing environment variables directly. If no arguments are provided, the config files
-                                    will be placed in ${PWD}/rocprof-sys-causal-config folder
-      --no-defaults                  Do not activate default features which are recommended for causal profiling. For example: PID-tagging of output files
-                                    and timestamped subdirectories are disabled by default. Kokkos tools support is added by default
-                                    (ROCPROFSYS_USE_KOKKOSP=ON) because, for Kokkos applications, the Kokkos-Tools callbacks are used for progress points.
-                                    Activation of OpenMP tools support is similar
+          -c, --config                   Base configuration file (min: 0, dtype: filepath)
+          -l, --launcher                 When running MPI jobs, rocprof-sys-causal needs to be
+                                         *before* the executable which launches the MPI processes
+                                         (i.e. before `mpirun`, `srun`, etc.). Pass the name of the
+                                         target executable (or a regex for matching to the name of
+                                         the target) for causal profiling, e.g., `rocprof-sys-causal
+                                         -l foo -- mpirun -n 4 foo`. This ensures that the
+                                         rocprof-sys library is LD_PRELOADed on the proper target
+                                         (count: 1, dtype: executable)
+          -g, --generate-configs         Generate config files instead of passing environment
+                                         variables directly. If no arguments are provided, the config
+                                         files will be placed in ${PWD}/rocprof-sys-causal-config
+                                         folder (min: 0, dtype: folder)
+          --no-defaults                  Do not activate default features which are recommended for
+                                         causal profiling. For example: PID-tagging of output files
+                                         and timestamped subdirectories are disabled by default.
+                                         Kokkos tools support is added by default
+                                         (ROCPROFSYS_USE_KOKKOSP=ON) because, for Kokkos
+                                         applications, the Kokkos-Tools callbacks are used for
+                                         progress points. Activation of OpenMP tools support is
+                                         similar (min: 0, dtype: bool)
 
-      [CAUSAL PROFILING OPTIONS (General)]
-                                    (These settings will be applied to all causal profiling runs)
+          [CAUSAL PROFILING OPTIONS (GENERAL)]
+                                         These settings will be applied to all causal profiling runs
 
-      -m, --mode [ function (func) | line ]
-                                    Causal profiling mode
-      -o, --output-name              Output filename of causal profiling data w/o extension
-      -r, --reset                    Overwrite any existing experiment results during the first run
-      -e, --end-to-end               Single causal experiment for the entire application runtime
-      -w, --wait                     Set the wait time (i.e. delay) before starting the first causal experiment (in seconds)
-      -d, --duration                 Set the length of time (in seconds) to perform causal experimentationafter the first experiment is started. Once this
-                                    amount of time has elapsed, no more causal experiments will be started but any currently running experiment will be
-                                    allowed to finish.
-      -n, --iterations               Number of times to repeat the combination of run configurations
+          -m, --mode [ function (func) | line ]
+                                         Causal profiling mode. Function mode tends to resolve
+                                         statistics faster than line mode (due to smaller sampling
+                                         space). Ideally, use function mode first to identify a
+                                         function to target and then switch to line mode + function
+                                         scope setting (count: 1, dtype: string)
+          -b, --backend [ auto | perf | timer ]
+                                         Causal profiling sampling backend. (count: 1, dtype: string)
+          -o, --output-name              Output filename of causal profiling data w/o extension (min:
+                                         1, dtype: filename)
+          -r, --reset                    Overwrite any existing experiment results during the first
+                                         run (max: 1, dtype: bool)
+          -e, --end-to-end               Single causal experiment for the entire application runtime
+                                         (max: 1, dtype: bool)
+          -w, --wait                     Set the wait time (i.e. delay) before starting the first
+                                         causal experiment (in seconds) (count: 1, dtype: seconds)
+          -d, --duration                 Set the length of time (in seconds) to perform causal
+                                         experimentationafter the first experiment is started. Once
+                                         this amount of time has elapsed, no more causal experiments
+                                         will be started but any currently running experiment will be
+                                         allowed to finish. (count: 1, dtype: seconds)
+          -n, --iterations               Number of times to repeat the combination of run
+                                         configurations (count: 1, dtype: int)
 
-      [CAUSAL PROFILING OPTIONS (Combinatorial)]
-                                    (Each individual argument to these options will multiply the number runs by the number of arguments and the number of
-                                    iterations. E.g. -n 2 -B "MAIN" -F "foo" "bar" will produce 4 runs: 2 iterations x 1 binary scope x 2 function scopes
-                                    (MAIN+foo, MAIN+bar, MAIN+foo, MAIN+bar))
+          [CAUSAL PROFILING OPTIONS (COMBINATORIAL)]
+                                         Each individual argument to these options will multiply the
+                                         number runs by the number of arguments and the number of
+                                         iterations. E.g. -n 2 -B "MAIN" -F "foo" "bar" will produce
+                                         4 runs: 2 iterations x 1 binary scope x 2 function scopes
+                                         (MAIN+foo, MAIN+bar, MAIN+foo, MAIN+bar)
 
-      -s, --speedups                 Pool of virtual speedups to sample from during experimentation. Each space designates a group and multiple speedups can
-                                    be grouped together by commas, e.g. -s 0 0,10,20-50 is two groups: group #1 is \'0\' and group #2 is \'0 10 20 25 30 35 40
-                                    45 50\'
-      -B, --binary-scope             Restricts causal experiments to the binaries matching the list of regular expressions. Each space designates a group
-                                    and multiple scopes can be grouped together with a semi-colon
-      -S, --source-scope             Restricts causal experiments to the source files or source file + lineno pairs (i.e. <file> or <file>:<line>) matching
-                                    the list of regular expressions. Each space designates a group and multiple scopes can be grouped together with a
-                                    semi-colon
-      -F, --function-scope           Restricts causal experiments to the functions matching the list of regular expressions. Each space designates a group
-                                    and multiple scopes can be grouped together with a semi-colon
-      -BE, --binary-exclude          Excludes causal experiments from being performed on the binaries matching the list of regular expressions. Each space
-                                    designates a group and multiple excludes can be grouped together with a semi-colon
-      -SE, --source-exclude          Excludes causal experiments from being performed on the code from the source files or source file + lineno pair (i.e.
-                                    <file> or <file>:<line>) matching the list of regular expressions. Each space designates a group and multiple excludes
-                                    can be grouped together with a semi-colon
-      -FE, --function-exclude        Excludes causal experiments from being performed on the functions matching the list of regular expressions. Each space
-                                    designates a group and multiple excludes can be grouped together with a semi-colon
+          -s, --speedups                 Pool of virtual speedups to sample from during
+                                         experimentation. Each space designates a group and multiple
+                                         speedups can be grouped together by commas, e.g. '-s 0
+                                         0,10,20-50' is two groups: group #1 is '0' and group #2 is
+                                         '0 10 20 25 30 35 40 45 50' -- unless end-to-end mode is
+                                         activated: in end-to-end mode, only one speedup is selected
+                                         for the entire run so all groups are expanded. If a range is
+                                         specified, the default increment is 5, however, this can be
+                                         overridden by suffixing the range with a colon and the
+                                         desired increment, e.g., '0-40:10' would expand to '0 10 20
+                                         30 40' (min: 1, dtype: integer | range | range:increment)
+          -B, --binary-scope             Restricts causal experiments to the binaries matching the
+                                         list of regular expressions. Each space designates a group
+                                         and multiple scopes can be grouped together with a
+                                         semi-colon (min: 0, dtype: integers)
+          -S, --source-scope             Restricts causal experiments to the source files or source
+                                         file + lineno pairs (i.e. <file> or <file>:<line>) matching
+                                         the list of regular expressions. Each space designates a
+                                         group and multiple scopes can be grouped together with a
+                                         semi-colon (min: 0, dtype: integers)
+          -F, --function-scope           Restricts causal experiments to the functions matching the
+                                         list of regular expressions. Each space designates a group
+                                         and multiple scopes can be grouped together with a
+                                         semi-colon (min: 0, dtype: regex-list)
+          -BE, --binary-exclude          Excludes causal experiments from being performed on the
+                                         binaries matching the list of regular expressions. Each
+                                         space designates a group and multiple excludes can be
+                                         grouped together with a semi-colon (min: 0, dtype: integers)
+          -SE, --source-exclude          Excludes causal experiments from being performed on the code
+                                         from the source files or source file + lineno pair (i.e.
+                                         <file> or <file>:<line>) matching the list of regular
+                                         expressions. Each space designates a group and multiple
+                                         excludes can be grouped together with a semi-colon (min: 0,
+                                         dtype: integers)
+          -FE, --function-exclude        Excludes causal experiments from being performed on the
+                                         functions matching the list of regular expressions. Each
+                                         space designates a group and multiple excludes can be
+                                         grouped together with a semi-colon (min: 0, dtype:
+                                         regex-list)
+
+
 
 Examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -350,7 +412,7 @@ Examples
    # rocprof-sys to only use 10 as the speedup.
    SPEEDUPS="0,0,0,10,20,30,40,50,50,75,75,75,90,90,90"
    # thus, -s ${SPEEDUPS} only multiplies the number
-   # of runs by 1 whereas -S ${SPEEDUPS_E2E} multiplies
+   # of runs by 1 whereas -s ${SPEEDUPS_E2E} multiplies
    # the number of runs by 15:
    #   - 3 runs with speedup of 0
    #   - 1 run for each of the speedups 10, 20, 30, and 40
@@ -554,7 +616,7 @@ it is listed as an argument rather than as the main application. For example,
 ``mpirun -n 2 foo``. Running the command ``rocprof-sys-causal -- mpirun -n 2 foo``
 applies the causal profiling to ``mpirun`` instead of ``foo``.
 
-``rocprof-sys-causal`` remedies this by providing a command-line option ``-l` / `--launcher``
+``rocprof-sys-causal`` remedies this by providing a command-line option ``-l`` / ``--launcher``
 to indicate the target application is using a launcher script/executable. The
 argument to the command-line option is the name of, or regular expression for, the target application
 on the command line. When ``--launcher`` is used, ``rocprof-sys-causal`` generates
@@ -569,7 +631,7 @@ In other words, the following command:
 
 .. code-block:: shell
 
-   rocprof-sys-causal -l foo -n 3 -- mpirun -n 2 foo`
+   rocprof-sys-causal -l foo -n 3 -- mpirun -n 2 foo
 
 Effectively results in:
 

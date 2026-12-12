@@ -31,26 +31,26 @@ For example, if the name of system's NIC is ``enp7s0``, the output is:
 
 .. code-block:: shell
 
-  |-------------------------------|---------|-----------|-------------------------------|
-  |       HARDWARE COUNTER        | DEVICE  | AVAILABLE |            SUMMARY            |
-  |-------------------------------|---------|-----------|-------------------------------|
-  | net:::enp7s0:rx:byte          |   CPU   |   true    | enp7s0 receive byte           |
-  | net:::enp7s0:rx:packet        |   CPU   |   true    | enp7s0 receive packet         |
-  | net:::enp7s0:rx:error         |   CPU   |   true    | enp7s0 receive error          |
-  | net:::enp7s0:rx:droppe        |   CPU   |   true    | enp7s0 receive droppe         |
-  | net:::enp7s0:rx:fif           |   CPU   |   true    | enp7s0 receive fif            |
-  | net:::enp7s0:rx:fram          |   CPU   |   true    | enp7s0 receive fram           |
-  | net:::enp7s0:rx:compresse     |   CPU   |   true    | enp7s0 receive compresse      |
-  | net:::enp7s0:rx:multicas      |   CPU   |   true    | enp7s0 receive multicas       |
-  | net:::enp7s0:tx:byte          |   CPU   |   true    | enp7s0 transmit byte          |
-  | net:::enp7s0:tx:packet        |   CPU   |   true    | enp7s0 transmit packet        |
-  | net:::enp7s0:tx:error         |   CPU   |   true    | enp7s0 transmit error         |
-  | net:::enp7s0:tx:droppe        |   CPU   |   true    | enp7s0 transmit droppe        |
-  | net:::enp7s0:tx:fif           |   CPU   |   true    | enp7s0 transmit fif           |
-  | net:::enp7s0:tx:coll          |   CPU   |   true    | enp7s0 transmit coll          |
-  | net:::enp7s0:tx:carrie        |   CPU   |   true    | enp7s0 transmit carrie        |
-  | net:::enp7s0:tx:compresse     |   CPU   |   true    | enp7s0 transmit compresse     |
-  |-------------------------------|---------|-----------|-------------------------------|
+  |-----------------------------------|---------|-----------|-----------------------------------|
+  |         HARDWARE COUNTER          | DEVICE  | AVAILABLE |              SUMMARY              |
+  |-----------------------------------|---------|-----------|-----------------------------------|
+  | net:::enp7s0:rx:byte              |   CPU   |   true    | enp7s0 receive byte               |
+  | net:::enp7s0:rx:compresse         |   CPU   |   true    | enp7s0 receive compresse          |
+  | net:::enp7s0:rx:droppe            |   CPU   |   true    | enp7s0 receive droppe             |
+  | net:::enp7s0:rx:error             |   CPU   |   true    | enp7s0 receive error              |
+  | net:::enp7s0:rx:fif               |   CPU   |   true    | enp7s0 receive fif                |
+  | net:::enp7s0:rx:fram              |   CPU   |   true    | enp7s0 receive fram               |
+  | net:::enp7s0:rx:multicas          |   CPU   |   true    | enp7s0 receive multicas           |
+  | net:::enp7s0:rx:packet            |   CPU   |   true    | enp7s0 receive packet             |
+  | net:::enp7s0:tx:byte              |   CPU   |   true    | enp7s0 transmit byte              |
+  | net:::enp7s0:tx:carrie            |   CPU   |   true    | enp7s0 transmit carrie            |
+  | net:::enp7s0:tx:coll              |   CPU   |   true    | enp7s0 transmit coll              |
+  | net:::enp7s0:tx:compresse         |   CPU   |   true    | enp7s0 transmit compresse         |
+  | net:::enp7s0:tx:droppe            |   CPU   |   true    | enp7s0 transmit droppe            |
+  | net:::enp7s0:tx:error             |   CPU   |   true    | enp7s0 transmit error             |
+  | net:::enp7s0:tx:fif               |   CPU   |   true    | enp7s0 transmit fif               |
+  | net:::enp7s0:tx:packet            |   CPU   |   true    | enp7s0 transmit packet            |
+  |-----------------------------------|---------|-----------|-----------------------------------|
 
 
 Configure the parameters
@@ -85,11 +85,10 @@ You can save the configuration parameter settings in a configuration file. For e
 
 .. code-block:: shell
 
-  ROCPROFSYS_VERBOSE=1
+  ROCPROFSYS_LOG_LEVEL=info
   ROCPROFSYS_DL_VERBOSE=1
   ROCPROFSYS_SAMPLING_FREQ=10
   ROCPROFSYS_SAMPLING_DELAY=0.05
-  ROCPROFSYS_SAMPLING_CPUS=0-9
   ROCPROFSYS_SAMPLING_GPUS=all
   ROCPROFSYS_TRACE=ON
   ROCPROFSYS_PROFILE=ON
@@ -178,12 +177,17 @@ enables one computer to access another computer’s memory directly, without
 operating-system involvement. This capability provides high-throughput, low‑latency
 data transfer, which is needed for large-scale clusters and high-performance
 networking. You can measure AI NIC network performance by using ``amd-smi``.
-By default, AI NIC support is enabled in ROCm Systems Profiler. However, you
-can disable it by setting:
+AI NIC support is compiled into ROCm Systems Profiler by default. To build
+without it, configure CMake with:
 
 .. code-block:: shell
 
    -D ROCPROFSYS_USE_AINIC=OFF
+
+.. note::
+
+   ``ROCPROFSYS_USE_AINIC`` is also a runtime setting, and it defaults to ``false``.
+   Select the NICs to sample with ``--ai-nics`` or ``ROCPROFSYS_SAMPLING_AINICS``.
 
 Verifying AI NIC compile-time support
 ---------------------------------------
@@ -284,13 +288,13 @@ there are multiple options to track its performance:
 
     .. code-block:: shell
 
-       rocprof-sys-sample --ai-nics=enp229s0 --device -- \ wget -O /dev/null --no-check-certificate https://example.com
+       rocprof-sys-sample --ai-nics=enp229s0 --device -- wget -O /dev/null --no-check-certificate https://example.com
 
   * If you want to track multiple NICs on the host, provide them as a comma-separated list:
 
     .. code-block:: shell
 
-       rocprof-sys-sample --ai-nics=enp229s0,enp229s1 --device -- \ wget -O /dev/null --no-check-certificate https://example.com
+       rocprof-sys-sample --ai-nics=enp229s0,enp229s1 --device -- wget -O /dev/null --no-check-certificate https://example.com
 
 
   The value of the ``--ai-nics`` parameter can also be:

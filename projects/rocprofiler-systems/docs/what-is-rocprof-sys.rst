@@ -200,7 +200,7 @@ workflows are subject to change. See :doc:`how-to/using-rocsys`.
      - :doc:`how-to/attaching-to-running-process`
    * - ``rocprof-sys-causal``
      - Performs causal profiling to estimate optimization impact.
-     - ``rocprof-sys-causal -l foo -- ./app``
+     - ``rocprof-sys-causal -F foo -- ./app``
      - :doc:`how-to/performing-causal-profiling`
    * - ``rocprof-sys-python``
      - Profiles Python scripts through a helper that selects the matching Python interpreter.

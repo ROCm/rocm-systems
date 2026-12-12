@@ -14,45 +14,56 @@ For example, starting with the following base configuration:
 .. code-block:: shell
 
    export ROCPROFSYS_OUTPUT_PATH=rocprof-sys-example-output
-   export ROCPROFSYS_TIME_OUTPUT=ON
+   export ROCPROFSYS_TIME_OUTPUT=OFF
    export ROCPROFSYS_USE_PID=OFF
    export ROCPROFSYS_PROFILE=ON
    export ROCPROFSYS_TRACE=ON
 
+running ``rocprof-sys-instrument -- ./foo`` writes the following files:
+
 .. code-block:: shell
 
-   $ rocprof-sys-instrument -- ./foo
-   ...
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/perfetto-trace.pftrace'...
+   $ find rocprof-sys-example-output -type f
+   rocprof-sys-example-output/functions.json
+   rocprof-sys-example-output/metadata.json
+   rocprof-sys-example-output/perfetto-trace.pftrace
+   rocprof-sys-example-output/rocpd.db
+   rocprof-sys-example-output/wall_clock.json
+   rocprof-sys-example-output/wall_clock.txt
 
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/wall-clock.txt'...
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/wall-clock.json'...
+At the end of the run, an ``Output Summary`` lists the generated files. The ``rocpd.db`` file is
+written because ``ROCPROFSYS_USE_ROCPD`` is enabled by default.
 
 If the ``ROCPROFSYS_USE_PID`` option is enabled, then running a non-MPI executable
-with a PID of ``63453`` results in the following output:
+with a PID of ``63453`` appends the PID to each file name. (The ``rocpd`` database also
+gets a ``-0`` suffix):
 
 .. code-block:: shell
 
    $ export ROCPROFSYS_USE_PID=ON
    $ rocprof-sys-instrument -- ./foo
-   ...
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/perfetto-trace-63453.pftrace'...
-
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/wall-clock-63453.txt'...
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/wall-clock-63453.json'...
+   $ find rocprof-sys-example-output -type f
+   rocprof-sys-example-output/functions-63453.json
+   rocprof-sys-example-output/metadata-63453.json
+   rocprof-sys-example-output/perfetto-trace-63453.pftrace
+   rocprof-sys-example-output/rocpd-63453-0.db
+   rocprof-sys-example-output/wall_clock-63453.json
+   rocprof-sys-example-output/wall_clock-63453.txt
 
 If ``ROCPROFSYS_TIME_OUTPUT`` is enabled, then a job that started on January 31, 2022 at 12:30 PM
-generates the following:
+writes the files to a timestamped subdirectory:
 
 .. code-block:: shell
 
    $ export ROCPROFSYS_TIME_OUTPUT=ON
    $ rocprof-sys-instrument -- ./foo
-   ...
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/2022-01-31_12.30_PM/perfetto-trace-63453.pftrace'...
-
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/2022-01-31_12.30_PM/wall-clock-63453.txt'...
-   [rocprof-sys] Outputting 'rocprof-sys-example-output/2022-01-31_12.30_PM/wall-clock-63453.json'...
+   $ find rocprof-sys-example-output -type f
+   rocprof-sys-example-output/2022-01-31_12.30/functions-63453.json
+   rocprof-sys-example-output/2022-01-31_12.30/metadata-63453.json
+   rocprof-sys-example-output/2022-01-31_12.30/perfetto-trace-63453.pftrace
+   rocprof-sys-example-output/2022-01-31_12.30/rocpd-63453-0.db
+   rocprof-sys-example-output/2022-01-31_12.30/wall_clock-63453.json
+   rocprof-sys-example-output/2022-01-31_12.30/wall_clock-63453.txt
 
 Incomplete regions
 ========================================
@@ -434,12 +445,11 @@ Use ``rocprof-sys-avail --components --filename`` to view the base filename for 
 .. code-block:: shell
 
    $ rocprof-sys-avail wall_clock -C -f
-   |---------------------------------|---------------|------------------------|
-   |            COMPONENT            |   AVAILABLE   |        FILENAME        |
-   |---------------------------------|---------------|------------------------|
-   | wall_clock                      |     true      | wall_clock             |
-   | sampling_wall_clock             |     true      | sampling_wall_clock    |
-   |---------------------------------|---------------|------------------------|
+   |---------------------------------|---------------|-----------------------|
+   |            COMPONENT            |   AVAILABLE   |       FILENAME        |
+   |---------------------------------|---------------|-----------------------|
+   | wall_clock                      |     true      | wall_clock            |
+   |---------------------------------|---------------|-----------------------|
 
 The ``ROCPROFSYS_COLLAPSE_THREADS`` and ``ROCPROFSYS_COLLAPSE_PROCESSES`` settings are
 only valid when full `MPI support is enabled <../install/install.html#mpi-support-within-rocprof-sys>`_.

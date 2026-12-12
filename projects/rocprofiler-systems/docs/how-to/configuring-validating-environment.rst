@@ -56,7 +56,6 @@ then you are ready to use ROCm Systems Profiler:
 
 .. code-block:: shell
 
-   which rocprof-sys
    which rocprof-sys-avail
    which rocprof-sys-sample
    rocprof-sys-instrument --help
