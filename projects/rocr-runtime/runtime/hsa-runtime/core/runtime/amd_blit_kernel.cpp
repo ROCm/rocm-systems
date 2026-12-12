@@ -677,58 +677,9 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
 
   uint64_t write_index_temp = write_index;
 
-  // Insert barrier packets to handle dependent signals.
-  // Barrier bit keeps signal checking traffic from competing with a copy.
-  const uint16_t kBarrierPacketHeader = (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
-      (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
-      (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-
-  hsa_barrier_and_packet_t barrier_packet = {0};
-  barrier_packet.header = HSA_PACKET_TYPE_INVALID;
-
-  hsa_barrier_and_packet_t* queue_buffer =
-      reinterpret_cast<hsa_barrier_and_packet_t*>(
-          queue_->public_handle()->base_address);
-
-  const size_t dep_signal_count = dep_signals.size();
-  for (size_t i = 0; i < dep_signal_count; ++i) {
-    const size_t idx = i % 5;
-    barrier_packet.dep_signal[idx] = core::Signal::Convert(dep_signals[i]);
-    if (i == (dep_signal_count - 1) || idx == 4) {
-      std::atomic_thread_fence(std::memory_order_acquire);
-      queue_buffer[(write_index)&queue_bitmask_] = barrier_packet;
-      std::atomic_thread_fence(std::memory_order_release);
-      queue_buffer[(write_index)&queue_bitmask_].header = kBarrierPacketHeader;
-
-      LogPrint(HSA_AMD_LOG_FLAG_AQL,
-      "HWq=%p, id=%lu, Barrier Header = "
-      "0x%x (type=%d, barrier=%d, acquire=%d, release=%d), "
-      "dep_signal=[0x%zx 0x%zx 0x%zx 0x%zx 0x%zx], completion_signal=0x%zx "
-      "rptr=%lu, wptr=%lu",
-      queue_->public_handle()->base_address, queue_->public_handle()->id,
-      kBarrierPacketHeader,
-      extractAqlBits(kBarrierPacketHeader,
-                    HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE),
-      extractAqlBits(kBarrierPacketHeader,
-                    HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
-      extractAqlBits(kBarrierPacketHeader, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
-                    HSA_PACKET_HEADER_WIDTH_SCACQUIRE_FENCE_SCOPE),
-      extractAqlBits(kBarrierPacketHeader, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
-                    HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
-      barrier_packet.dep_signal[0].handle,
-      barrier_packet.dep_signal[1].handle,
-      barrier_packet.dep_signal[2].handle,
-      barrier_packet.dep_signal[3].handle,
-      barrier_packet.dep_signal[4].handle,
-      barrier_packet.completion_signal.handle,
-      queue_->LoadReadIndexRelaxed(), write_index);
-
-      ++write_index;
-
-      memset(&barrier_packet, 0, sizeof(hsa_barrier_and_packet_t));
-      barrier_packet.header = HSA_PACKET_TYPE_INVALID;
-    }
-  }
+  // Insert barrier packets to handle dependent signals. The dispatch packet
+  // below carries the completion signal, so none is attached here.
+  write_index += EmitDependencyBarriers(write_index, dep_signals, hsa_signal_t{0});
 
   // Insert dispatch packet for copy kernel.
   KernelArgs* args = ObtainAsyncKernelCopyArg();
@@ -802,6 +753,110 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
 
   // Submit barrier(s) and dispatch packets.
   ReleaseWriteIndex(write_index_temp, total_num_packet);
+
+  return HSA_STATUS_SUCCESS;
+}
+
+uint32_t BlitKernel::EmitDependencyBarriers(uint64_t write_index,
+                                            std::vector<core::Signal*>& dep_signals,
+                                            hsa_signal_t completion_signal,
+                                            bool barrier_bit) {
+  // BARRIER_AND packet type: launches once every dep_signal reaches zero.
+  // The header's barrier bit (set only when barrier_bit is true) is a
+  // separate, stronger guarantee: it also waits for every preceding packet
+  // on this queue to complete, regardless of dep_signals.
+  const uint16_t kBarrierPacketHeader = (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
+      (barrier_bit ? (1 << HSA_PACKET_HEADER_BARRIER) : 0) |
+      (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+      (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+
+  hsa_barrier_and_packet_t barrier_packet = {0};
+  barrier_packet.header = HSA_PACKET_TYPE_INVALID;
+
+  hsa_barrier_and_packet_t* queue_buffer =
+      reinterpret_cast<hsa_barrier_and_packet_t*>(
+          queue_->public_handle()->base_address);
+
+  const size_t dep_signal_count = dep_signals.size();
+  uint32_t num_packets_written = 0;
+
+  // No dependent signals: still emit one barrier so completion_signal, when
+  // given, is decremented on the GPU rather than skipped entirely.
+  if (dep_signal_count == 0) {
+    if (completion_signal.handle == 0) return 0;
+    barrier_packet.completion_signal = completion_signal;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    queue_buffer[write_index & queue_bitmask_] = barrier_packet;
+    std::atomic_thread_fence(std::memory_order_release);
+    queue_buffer[write_index & queue_bitmask_].header = kBarrierPacketHeader;
+    return 1;
+  }
+
+  for (size_t i = 0; i < dep_signal_count; ++i) {
+    const size_t idx = i % 5;
+    barrier_packet.dep_signal[idx] = core::Signal::Convert(dep_signals[i]);
+    if (i == (dep_signal_count - 1) || idx == 4) {
+      // Only the last packet of the chain carries completion_signal.
+      if (i == (dep_signal_count - 1)) barrier_packet.completion_signal = completion_signal;
+
+      std::atomic_thread_fence(std::memory_order_acquire);
+      queue_buffer[(write_index)&queue_bitmask_] = barrier_packet;
+      std::atomic_thread_fence(std::memory_order_release);
+      queue_buffer[(write_index)&queue_bitmask_].header = kBarrierPacketHeader;
+
+      LogPrint(HSA_AMD_LOG_FLAG_AQL,
+      "HWq=%p, id=%lu, Barrier Header = "
+      "0x%x (type=%d, barrier=%d, acquire=%d, release=%d), "
+      "dep_signal=[0x%zx 0x%zx 0x%zx 0x%zx 0x%zx], completion_signal=0x%zx "
+      "rptr=%lu, wptr=%lu",
+      queue_->public_handle()->base_address, queue_->public_handle()->id,
+      kBarrierPacketHeader,
+      extractAqlBits(kBarrierPacketHeader,
+                    HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE),
+      extractAqlBits(kBarrierPacketHeader,
+                    HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
+      extractAqlBits(kBarrierPacketHeader, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
+                    HSA_PACKET_HEADER_WIDTH_SCACQUIRE_FENCE_SCOPE),
+      extractAqlBits(kBarrierPacketHeader, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
+                    HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
+      barrier_packet.dep_signal[0].handle,
+      barrier_packet.dep_signal[1].handle,
+      barrier_packet.dep_signal[2].handle,
+      barrier_packet.dep_signal[3].handle,
+      barrier_packet.dep_signal[4].handle,
+      barrier_packet.completion_signal.handle,
+      queue_->LoadReadIndexRelaxed(), write_index);
+
+      ++write_index;
+      ++num_packets_written;
+
+      memset(&barrier_packet, 0, sizeof(hsa_barrier_and_packet_t));
+      barrier_packet.header = HSA_PACKET_TYPE_INVALID;
+    }
+  }
+  return num_packets_written;
+}
+
+hsa_status_t BlitKernel::SubmitDependencyBarrier(std::vector<core::Signal*>& dep_signals,
+                                                  core::Signal& out_signal,
+                                                  bool barrier_bit) {
+  // Reserve write index for the barrier packet(s) releasing out_signal.
+  const uint32_t total_num_packet =
+      std::max(uint32_t((dep_signals.size() + 4) / 5), uint32_t(1));
+
+  uint64_t write_index;
+  {
+    std::lock_guard<std::mutex> lock(reservation_lock_);
+    write_index = AcquireWriteIndex(total_num_packet);
+  }
+
+  hsa_signal_t signal = {(core::Signal::Convert(&out_signal)).handle};
+  const uint32_t written = EmitDependencyBarriers(write_index, dep_signals, signal, barrier_bit);
+  (void)written;
+  assert(written == total_num_packet && "dependency barrier packet count mismatch");
+
+  // Submit barrier packet(s).
+  ReleaseWriteIndex(write_index, total_num_packet);
 
   return HSA_STATUS_SUCCESS;
 }

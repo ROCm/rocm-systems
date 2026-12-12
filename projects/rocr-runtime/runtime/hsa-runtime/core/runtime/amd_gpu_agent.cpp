@@ -1220,6 +1220,7 @@ void GpuAgent::ReleaseResources() {
     }
     // SDMA queues are gone; free wait/signal chains while the signal pool is alive.
     RetireWaitSignalChains(true);
+    RetireBatchFallbackCounters(true);
 
     for (int i = 0; i < QueueCount; i++)
       queues_[i].reset();
@@ -2296,36 +2297,76 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
     std::vector<core::Signal*>& dep_signals) {
   core::Signal& out_signal = *core::Signal::Convert(op.completion_signal);
 
+  // Opportunistically free counters left behind by earlier multi-entry LINEAR
+  // fallback calls (see batch_fallback_retire_ comment in the header).
+  RetireBatchFallbackCounters(false);
+
   switch (op.type) {
   case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
-    // BlitDevToDev linear copy shader, one entry at a time. Covers both the
-    // multi-entry batch (hipMemcpyBatchAsync H2D/D2H) and the single scalar op.
-    // The 3-arg DmaCopy issues blits_[BlitDevToDev] synchronously; under SDMA=0
-    // this is the same shader the single-entry LINEAR path lands on, since
-    // DmaCopyOnEngine forces engine_offset = BlitDevToDev when SDMA is disabled
-    // (covering local H2D/D2H as well as peer entries the copy agent can map).
-    for (core::Signal* sig : dep_signals)
-      sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
-                       HSA_WAIT_STATE_BLOCKED);
-    if (op.num_entries > 0) {
-      for (uint16_t d = 0; d < op.num_entries; ++d) {
-        hsa_status_t status =
-            DmaCopy(op.dst_list[d], op.src_list[d], op.size_list[d]);
-        // On error, leave the completion signal untouched and return, matching
-        // the normal DmaCopyBatch switch (callee resolves the signal only on
-        // success; the caller propagates the error). Decrementing here would
-        // signal completion for a copy that did not happen.
-        if (status != HSA_STATUS_SUCCESS) return status;
-      }
-    } else {
-      hsa_status_t status = DmaCopy(op.dst, op.src, op.size);
-      if (status != HSA_STATUS_SUCCESS) return status;
+    // blits_[BlitDevToDev], the blit develop's fallback used for every entry; dep_signals
+    // gate each dispatch as a GPU BARRIER_AND instead of a host wait.
+    lazy_ptr<core::Blit>& blit_dev = blits_[BlitDevToDev];
+    std::vector<core::Signal*> no_gang;
+
+    if (op.num_entries == 0) {
+      if (profiling_enabled())
+        out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
+      return blit_dev->SubmitLinearCopyCommand(op.dst, op.src, op.size, dep_signals,
+                                               out_signal, no_gang);
     }
-    // Release edge so a consumer waiting on the completion signal with
-    // scacquire is guaranteed to observe the copied bytes (mirrors the
-    // synchronous copy-then-signal pattern in CpuAgent::DmaCopy).
-    out_signal.SubRelease(1);
-    return HSA_STATUS_SUCCESS;
+
+    // Multi-entry: each entry dispatches into a shared internal counter signal
+    // instead of out_signal directly, since a direct per-entry decrement would
+    // race an unsafe host-visible RMW if out_signal is HDP/device-pool-backed.
+    // A trailing GPU-only barrier then gates the real out_signal release on
+    // every entry's completion, with no host wait anywhere in the path.
+    core::Signal* counter = new core::DefaultSignal(op.num_entries);
+    if (!counter->IsValid()) {
+      counter->DestroySignal();
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+    core::Signal* fence = new core::DefaultSignal(1);
+    if (!fence->IsValid()) {
+      fence->DestroySignal();
+      counter->DestroySignal();
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+
+    uint16_t submitted = 0;
+    hsa_status_t status = HSA_STATUS_SUCCESS;
+    for (uint16_t d = 0; d < op.num_entries; ++d) {
+      // Every entry carries dep_signals: an entry with none may take a host-copy path.
+      status = blit_dev->SubmitLinearCopyCommand(op.dst_list[d], op.src_list[d], op.size_list[d],
+                                                 dep_signals, *counter, no_gang);
+      if (status != HSA_STATUS_SUCCESS) break;
+      ++submitted;
+    }
+
+    if (submitted == 0) {
+      // Nothing references counter or fence yet.
+      fence->DestroySignal();
+      counter->DestroySignal();
+      return status;
+    }
+
+    std::vector<core::Signal*> counter_dep{counter};
+    if (status == HSA_STATUS_SUCCESS) {
+      status = blit_dev->SubmitDependencyBarrier(counter_dep, out_signal);
+    } else {
+      // Entries never queued cannot decrement counter; drop their share.
+      counter->SubRelaxed(op.num_entries - submitted);
+    }
+    // fence is released after every packet above, including any barrier reading counter.
+    // The barrier bit (hsa.h HSA_PACKET_HEADER_BARRIER) makes that a spec
+    // guarantee instead of an assumption about in-order completion on this
+    // queue: RetireBatchFallbackCounters relies on fence == 0 to mean the
+    // out_signal barrier above has also retired.
+    hsa_status_t fence_status = blit_dev->SubmitDependencyBarrier(counter_dep, *fence, true);
+    if (status == HSA_STATUS_SUCCESS) status = fence_status;
+
+    std::lock_guard<std::mutex> lock(batch_fallback_retire_lock_);
+    batch_fallback_retire_.push_back({counter, fence});
+    return status;
   }
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP:
@@ -2364,6 +2405,19 @@ void GpuAgent::RetireWaitSignalChains(bool all) {
   }
 }
 
+void GpuAgent::RetireBatchFallbackCounters(bool all) {
+  std::lock_guard<std::mutex> lock(batch_fallback_retire_lock_);
+  for (auto it = batch_fallback_retire_.begin(); it != batch_fallback_retire_.end();) {
+    // fence == 0 means the CP has passed every barrier that reads counter.
+    if (!all && (*it)[1]->LoadRelaxed() != 0) {
+      ++it;
+      continue;
+    }
+    for (core::Signal* s : *it) s->DestroySignal();
+    it = batch_fallback_retire_.erase(it);
+  }
+}
+
 hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
                                     uint32_t num_ops,
                                     std::vector<core::Signal*>& dep_signals) {
@@ -2387,6 +2441,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
     // that SDMA is enabled/disabled globally (the HSA_ENABLE_SDMA=0 case this
     // fallback targets). If per-direction SDMA availability ever diverges this
     // probe would need to move per-entry, but today all blits share one state.
+    // PrefersSdmaBlit() is checked first so an SDMA-off agent never constructs the H2D blit.
     //
     // RECT ops read the flag instead: the probe creates an H2D SDMA queue on the copy agent, and
     // those queues are few and shared by every process (8 per host-facing engine). A process
@@ -2395,7 +2450,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
     const bool sdma_off =
         (ops[i].type == HSA_AMD_MEMORY_COPY_OP_RECT)
             ? core::Runtime::runtime_singleton_->flag().enable_sdma() == Flag::SDMA_DISABLE
-            : !GetBlitObject(BlitHostToDev)->isSDMA();
+            : (!PrefersSdmaBlit() || !GetBlitObject(BlitHostToDev)->isSDMA());
     if (sdma_off) {
       // Shader blits cannot poll or signal user memory.
       if (has_wait || has_signal) return HSA_STATUS_ERROR_INVALID_ARGUMENT;

@@ -99,6 +99,12 @@ class BlitKernel : public core::Blit {
       std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal, std::vector<core::Signal*>& gang_signals) override;
 
+  /// @brief Submit a dependency-gated barrier with no dispatch of its own.
+  /// See core::Blit::SubmitDependencyBarrier.
+  virtual hsa_status_t SubmitDependencyBarrier(std::vector<core::Signal*>& dep_signals,
+                                               core::Signal& out_signal,
+                                               bool barrier_bit = false) override;
+
   /// @brief Submit an AQL packet to perform memory fill. The call is blocking
   /// until the command execution is finished.
   ///
@@ -169,6 +175,21 @@ class BlitKernel : public core::Blit {
 
   void PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
                      uint32_t grid_size_x, hsa_signal_t completion_signal);
+
+  /// Emit BARRIER_AND packet(s) gating on @p dep_signals, starting at
+  /// @p barrier_start_index (one packet per up to five dependent signals).
+  /// @p completion_signal is attached to the last barrier packet; pass a zero
+  /// handle when a following dispatch carries the signal instead. When
+  /// @p dep_signals is empty and @p completion_signal is non-zero, still
+  /// writes one dependency-free barrier packet so the signal is decremented
+  /// on the GPU. Returns the number of packets written.
+  /// @param barrier_bit When true, sets HSA_PACKET_HEADER_BARRIER on every
+  /// packet written, so each one only launches once every preceding packet
+  /// on this queue has completed (hsa.h HSA_PACKET_HEADER_BARRIER).
+  uint32_t EmitDependencyBarriers(uint64_t barrier_start_index,
+                                  std::vector<core::Signal*>& dep_signals,
+                                  hsa_signal_t completion_signal,
+                                  bool barrier_bit = false);
 
   KernelArgs* ObtainAsyncKernelCopyArg();
 

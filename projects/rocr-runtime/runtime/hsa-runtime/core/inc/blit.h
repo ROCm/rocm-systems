@@ -91,6 +91,22 @@ class Blit {
       std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
       std::vector<core::Signal*>& gang_signals) = 0;
 
+  /// @brief Submit a dependency-gated barrier with no dispatch of its own:
+  /// @p out_signal is decremented on the GPU once every signal in
+  /// @p dep_signals reaches zero. Lets a caller chain a GPU-side release onto
+  /// work it queued itself without a host wait on either side.
+  ///
+  /// @param dep_signals Arrays of dependent signals.
+  /// @param out_signal Output signal.
+  /// @param barrier_bit When true, sets the AQL barrier bit (hsa.h
+  /// HSA_PACKET_HEADER_BARRIER) on the packet, so per spec it only launches
+  /// once every preceding packet on this queue has completed.
+  virtual hsa_status_t SubmitDependencyBarrier(std::vector<core::Signal*>& dep_signals,
+                                               core::Signal& out_signal,
+                                               bool barrier_bit = false) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
   /// @brief Submit a linear fill command to the the underlying compute device's
   /// control block. The call is blocking until the command execution is
   /// finished.
