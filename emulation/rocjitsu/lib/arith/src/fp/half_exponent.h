@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "fp/ldexp.h"
+
 #include <stdint.h>
 
 namespace rocjitsu::arith {
@@ -29,11 +31,11 @@ void half_ldexp_guest_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t ins
 // Scale FP16 with guest rounding and modifiers; preserve inactive and unselected halves.
 // Requires the named ISA level and validated controls.
 void half_ldexp_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
-                                uint32_t *d, const uint32_t *a, const uint32_t *b, bool quiet_snan);
+                                uint32_t *d, const uint32_t *a, const uint32_t *b);
 
 // Scale FP16 with guest rounding and modifiers; preserve inactive and unselected halves.
 // Requires the named ISA level and validated controls.
 void half_ldexp_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
-                                uint32_t *d, const uint32_t *a, const uint32_t *b, bool quiet_snan);
+                                uint32_t *d, const uint32_t *a, const uint32_t *b);
 
 } // namespace rocjitsu::arith

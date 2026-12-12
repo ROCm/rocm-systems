@@ -109,18 +109,82 @@ void run64(uint64_t flags, uint32_t instruction_flags, uint32_t result[2][32],
   }
 }
 
+// Unsigned range test 1 <= x <= MaxNorm using a single signed AVX2 compare.
+[[gnu::always_inline]] inline __m256i in_normal_range(__m256i x, int max_norm) {
+  return _mm256_cmpgt_epi32(_mm256_set1_epi32(INT32_MIN + max_norm),
+                            _mm256_sub_epi32(x, _mm256_set1_epi32(INT32_MIN + 1)));
+}
+
+[[gnu::noinline]] __m256i repair_f32_cold(__m256i a_orig, __m256i b_orig, __m256i value,
+                                          uint32_t repairs, uint64_t flags,
+                                          uint32_t instruction_flags, bool quiet_snan) {
+  alignas(32) uint32_t a_arr[8], b_arr[8], v_arr[8];
+  _mm256_store_si256(reinterpret_cast<__m256i *>(a_arr), a_orig);
+  _mm256_store_si256(reinterpret_cast<__m256i *>(b_arr), b_orig);
+  _mm256_store_si256(reinterpret_cast<__m256i *>(v_arr), value);
+  while (repairs) {
+    const int lane = int(bit_count_zero<true>(repairs));
+    repairs &= repairs - 1;
+    v_arr[lane] = ldexp_f32_value_baseline(a_arr[lane], bit_cast<int32_t>(b_arr[lane]), flags,
+                                           instruction_flags, quiet_snan);
+  }
+  return _mm256_load_si256(reinterpret_cast<const __m256i *>(v_arr));
+}
+
+[[gnu::noinline]] void repair_f64_cold(__m256i a_lo, __m256i a_hi, __m256i b_orig, __m256i &v_lo,
+                                       __m256i &v_hi, uint32_t repairs, uint64_t flags,
+                                       uint32_t instruction_flags, bool quiet_snan) {
+  alignas(32) uint32_t alo[8], ahi[8], barr[8], vlo[8], vhi[8];
+  _mm256_store_si256(reinterpret_cast<__m256i *>(alo), a_lo);
+  _mm256_store_si256(reinterpret_cast<__m256i *>(ahi), a_hi);
+  _mm256_store_si256(reinterpret_cast<__m256i *>(barr), b_orig);
+  _mm256_store_si256(reinterpret_cast<__m256i *>(vlo), v_lo);
+  _mm256_store_si256(reinterpret_cast<__m256i *>(vhi), v_hi);
+  while (repairs) {
+    const int lane = int(bit_count_zero<true>(repairs));
+    repairs &= repairs - 1;
+    const uint64_t input = uint64_t(alo[lane]) | (uint64_t(ahi[lane]) << 32);
+    const uint64_t out = ldexp_f64_value_baseline(input, bit_cast<int32_t>(barr[lane]), flags,
+                                                  instruction_flags, quiet_snan);
+    vlo[lane] = uint32_t(out);
+    vhi[lane] = uint32_t(out >> 32);
+  }
+  v_lo = _mm256_load_si256(reinterpret_cast<const __m256i *>(vlo));
+  v_hi = _mm256_load_si256(reinterpret_cast<const __m256i *>(vhi));
+}
+
+[[gnu::noinline]] void clamp_f64_cold(__m256i &lo, __m256i &hi, uint64_t flags) {
+  const auto zero = _mm256_setzero_si256();
+  const auto mag_hi = _mm256_and_si256(hi, _mm256_set1_epi32(INT32_MAX));
+  const auto exp = _mm256_srli_epi32(mag_hi, 20);
+  const auto frac_nz = _mm256_xor_si256(
+      _mm256_cmpeq_epi32(_mm256_or_si256(_mm256_and_si256(mag_hi, _mm256_set1_epi32(0xfffff)), lo),
+                         zero),
+      _mm256_set1_epi32(-1));
+  const auto is_nan = _mm256_and_si256(_mm256_cmpeq_epi32(exp, _mm256_set1_epi32(2047)), frac_nz);
+  const auto is_neg = _mm256_cmpgt_epi32(zero, hi);
+  const auto gt_one = _mm256_cmpgt_epi32(mag_hi, _mm256_set1_epi32(0x3fefffff));
+  auto clo = _mm256_andnot_si256(gt_one, lo);
+  auto chi = _mm256_blendv_epi8(hi, _mm256_set1_epi32(0x3ff00000), gt_one);
+  const auto to_zero = _mm256_or_si256(is_neg, is_nan);
+  clo = _mm256_andnot_si256(to_zero, clo);
+  chi = _mm256_andnot_si256(to_zero, chi);
+  if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    lo = _mm256_blendv_epi8(clo, lo, is_nan);
+    hi = _mm256_blendv_epi8(chi, hi, is_nan);
+  } else {
+    lo = clo;
+    hi = chi;
+  }
+}
+
 // Scale FP64 by powers of two for the selected lanes. Requires validated controls; preserve
 // inactive destination lanes.
 template <bool GuestDenormals>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t *const *d,
          const uint32_t *const *a, const uint32_t *b) {
   uint32_t result[2][32];
-  // NaNs qualify for exponent-only scaling; range/subnormal cases retain general SIMD.
-  const bool general = (instruction_flags & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) ||
-                       ldexp_f64_normal_x86_64_v3(flags, instruction_flags, true, result, a, b);
-  if (general) {
-    run64<GuestDenormals>(flags, instruction_flags, result, a, b);
-  }
+  run64<GuestDenormals>(flags, instruction_flags, result, a, b);
   for (int reg = 0; reg < 2; ++reg) {
     for (int lane = 0; lane < 32; lane += 8) {
       auto lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
@@ -132,103 +196,105 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
   }
 }
 
-} // namespace
-
-// Stage exact normal scales and preserved/quieted NaNs. Return only the lanes
-// whose subnormal input or rounded result needs the baseline integer helper.
-uint32_t ldexp_f64_normal_x86_64_v3(uint64_t flags, uint32_t instruction_flags, bool quiet_snan,
-                                    uint32_t result[2][32], const uint32_t *const *a,
-                                    const uint32_t *b) {
-  uint32_t scalar_lanes = 0;
-  const auto zero = _mm256_setzero_si256(), maximum = _mm256_set1_epi64x(2047);
-  RJ_ARITH_UNROLL(8)
-  for (int lane = 0; lane < 32; lane += 4) {
-    auto low =
-        _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(a[0] + lane)));
-    auto high =
-        _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(a[1] + lane)));
-    auto raw = _mm256_or_si256(low, _mm256_slli_epi64(high, 32));
+// Cold full-featured AVX2 FP64 exact path (modifiers, input flush, or repairs).
+// Encodes start_lane in flags[61:56] and quiet_snan in flags[63] for a 6-reg-arg jmp tail call.
+[[gnu::noinline]] void ldexp_f64_exact_cold_v3(uint64_t flags, uint32_t exec_mask,
+                                               uint32_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *b) {
+  const bool quiet_snan = ldexp_quiet_snan(flags);
+  const int start_lane = ldexp_start_lane(flags);
+  flags = ldexp_guest_flags(flags);
+  const unsigned omod = (instruction_flags >> 6) & 3;
+  const auto delta = _mm256_set1_epi32(omod == 3 ? -1 : int(omod));
+  const auto zero = _mm256_setzero_si256();
+  const auto inf_exp = _mm256_set1_epi32(2047);
+  const auto bit_shifts = _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24);
+  for (int lane = start_lane; lane < 32; lane += 8) {
+    const auto a_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[0] + lane));
+    const auto a_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[1] + lane));
+    const auto b_orig = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
+    auto hi = a_hi;
     if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
-      raw = _mm256_and_si256(raw, _mm256_set1_epi64x(INT64_MAX));
+      hi = _mm256_and_si256(hi, _mm256_set1_epi32(INT32_MAX));
     }
     if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
-      raw = _mm256_xor_si256(raw, _mm256_set1_epi64x(INT64_MIN));
+      hi = _mm256_xor_si256(hi, _mm256_set1_epi32(INT32_MIN));
     }
-    auto magnitude = _mm256_and_si256(raw, _mm256_set1_epi64x(INT64_MAX));
-    auto exponent = _mm256_srli_epi64(magnitude, 52);
-    auto adjustment =
-        _mm256_cvtepi32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b + lane)));
-    auto scaled_exponent = _mm256_add_epi64(exponent, clamp64(adjustment, -4096, 4096));
-    auto normal =
-        _mm256_and_si256(_mm256_cmpgt_epi64(exponent, zero), _mm256_cmpgt_epi64(maximum, exponent));
-    normal =
-        _mm256_and_si256(normal, _mm256_and_si256(_mm256_cmpgt_epi64(scaled_exponent, zero),
-                                                  _mm256_cmpgt_epi64(maximum, scaled_exponent)));
-    auto bits =
-        _mm256_or_si256(_mm256_and_si256(raw, _mm256_set1_epi64x(INT64_MIN | 0x000fffffffffffffLL)),
-                        _mm256_slli_epi64(scaled_exponent, 52));
-    bits = _mm256_blendv_epi8(raw, bits, normal);
-    if (quiet_snan) {
-      bits = _mm256_or_si256(
-          bits,
-          _mm256_and_si256(_mm256_cmpgt_epi64(magnitude, _mm256_set1_epi64x(0x7ff0000000000000LL)),
-                           _mm256_set1_epi64x(0x0008000000000000LL)));
+    const auto mag_hi = _mm256_and_si256(hi, _mm256_set1_epi32(INT32_MAX));
+    const auto exp = _mm256_srli_epi32(mag_hi, 20);
+    const auto adj = _mm256_min_epi32(_mm256_max_epi32(b_orig, _mm256_set1_epi32(-4096)),
+                                      _mm256_set1_epi32(4096));
+    const auto scaled = _mm256_add_epi32(exp, adj);
+    auto normal = _mm256_and_si256(in_normal_range(exp, 2046), in_normal_range(scaled, 2046));
+    auto total_adj = adj;
+    if (omod) {
+      const auto final_exp = _mm256_add_epi32(scaled, delta);
+      normal = _mm256_and_si256(normal, in_normal_range(final_exp, 2046));
+      total_adj = _mm256_add_epi32(adj, delta);
     }
-    auto resolved = _mm256_or_si256(normal, _mm256_or_si256(_mm256_cmpeq_epi64(magnitude, zero),
-                                                            _mm256_cmpeq_epi64(exponent, maximum)));
+
+    auto out_lo = a_lo;
+    auto out_hi = _mm256_add_epi32(hi, _mm256_slli_epi32(total_adj, 20));
+    auto is_zero =
+        _mm256_and_si256(_mm256_cmpeq_epi32(mag_hi, zero), _mm256_cmpeq_epi32(a_lo, zero));
     if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
-      auto tiny = _mm256_cmpeq_epi64(exponent, zero);
-      bits = _mm256_blendv_epi8(bits, _mm256_and_si256(raw, _mm256_set1_epi64x(INT64_MIN)), tiny);
-      resolved = _mm256_or_si256(resolved, tiny);
+      const auto tiny = _mm256_cmpeq_epi32(exp, zero);
+      out_lo = _mm256_andnot_si256(tiny, out_lo);
+      is_zero = _mm256_or_si256(is_zero, tiny);
     }
-    scalar_lanes |= uint32_t(~_mm256_movemask_pd(_mm256_castsi256_pd(resolved)) & 15) << lane;
-    auto packed = _mm256_permutevar8x32_epi32(bits, _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7));
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(result[0] + lane), _mm256_castsi256_si128(packed));
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(result[1] + lane),
-                     _mm256_extracti128_si256(packed, 1));
-  }
-  return scalar_lanes;
-}
-
-// Publish staged words only after every source and scalar repair has been read.
-void ldexp_f64_store_x86_64_v3(uint32_t exec_mask, uint32_t *const *d,
-                               const uint32_t result[2][32]) {
-  RJ_ARITH_UNROLL(2)
-  for (int reg = 0; reg < 2; ++reg) {
-    RJ_ARITH_UNROLL(4)
-    for (int lane = 0; lane < 32; lane += 8) {
-      auto lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
-                                              _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
-      _mm256_maskstore_epi32(
-          reinterpret_cast<int *>(d[reg] + lane), lane_exec_mask,
-          _mm256_loadu_si256(reinterpret_cast<const __m256i *>(result[reg] + lane)));
+    const auto is_inf_nan = _mm256_cmpeq_epi32(exp, inf_exp);
+    const auto special = _mm256_or_si256(is_zero, is_inf_nan);
+    if (_mm256_movemask_ps(_mm256_castsi256_ps(special))) {
+      auto spec_hi = hi;
+      if (quiet_snan) {
+        const auto frac_nz = _mm256_xor_si256(
+            _mm256_cmpeq_epi32(
+                _mm256_or_si256(_mm256_and_si256(mag_hi, _mm256_set1_epi32(0xfffff)), a_lo), zero),
+            _mm256_set1_epi32(-1));
+        const auto is_nan = _mm256_and_si256(is_inf_nan, frac_nz);
+        spec_hi = _mm256_or_si256(spec_hi, _mm256_and_si256(is_nan, _mm256_set1_epi32(0x00080000)));
+      }
+      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+        spec_hi = _mm256_blendv_epi8(
+            spec_hi, _mm256_and_si256(spec_hi, _mm256_set1_epi32(INT32_MIN)), is_zero);
+      }
+      if (omod) {
+        spec_hi = _mm256_andnot_si256(is_zero, spec_hi);
+      }
+      out_hi = _mm256_blendv_epi8(out_hi, spec_hi, special);
     }
+    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+      clamp_f64_cold(out_lo, out_hi, flags);
+    }
+    const uint32_t repairs =
+        (~unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(normal, special))))) &
+        0xffU;
+    if (repairs) {
+      repair_f64_cold(a_lo, a_hi, b_orig, out_lo, out_hi, repairs, flags, instruction_flags,
+                      quiet_snan);
+    }
+    const auto active = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)), bit_shifts);
+    _mm256_maskstore_epi32(reinterpret_cast<int *>(d[0] + lane), active, out_lo);
+    _mm256_maskstore_epi32(reinterpret_cast<int *>(d[1] + lane), active, out_hi);
   }
 }
 
-// Scale FP64 with nearest rounding, preserving complete VGPR aliases and inactive lanes.
-void ldexp_f64_loose_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a, const uint32_t *b) {
-  if (flags & (RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-               RJ_ARITH_FP_DX10_CLAMP_OFF)) {
-    run<true>(flags, exec_mask, instruction_flags, d, a, b);
-  } else {
-    run<false>(0, exec_mask, instruction_flags, d, a, b);
-  }
-}
-
-// Exact normal scales change only the exponent. Boundary and subnormal lanes
-// retain the baseline rounding model; no lane forces a whole-wave fallback.
-void ldexp_f32_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
-                               uint32_t *d, const uint32_t *a, const uint32_t *b, bool quiet_snan) {
-  uint32_t result[32];
-  uint32_t repairs = 0;
+// Cold full-featured AVX2 FP32 exact path (modifiers, input flush, or repairs).
+// Encodes start_lane in flags[61:56] and quiet_snan in flags[63] for a 6-reg-arg jmp tail call.
+[[gnu::noinline]] void ldexp_f32_exact_cold_v3(uint64_t flags, uint32_t exec_mask,
+                                               uint32_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b) {
+  const bool quiet_snan = ldexp_quiet_snan(flags);
+  const int start_lane = ldexp_start_lane(flags);
+  flags = ldexp_guest_flags(flags);
   const unsigned omod = (instruction_flags >> 6) & 3;
   const auto delta = _mm256_set1_epi32(omod == 3 ? -1 : int(omod));
   const auto zero = _mm256_setzero_si256(), infinity = _mm256_set1_epi32(0x7f800000);
-  RJ_ARITH_UNROLL(4)
-  for (int lane = 0; lane < 32; lane += 8) {
-    auto raw = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
+  const auto bit_shifts = _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24);
+  for (int lane = start_lane; lane < 32; lane += 8) {
+    const auto a_orig = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
+    const auto b_orig = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
+    auto raw = a_orig;
     if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
       raw = _mm256_and_si256(raw, _mm256_set1_epi32(INT32_MAX));
     }
@@ -240,54 +306,135 @@ void ldexp_f32_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t inst
     }
     const auto magnitude = _mm256_and_si256(raw, _mm256_set1_epi32(INT32_MAX));
     const auto exponent = _mm256_srli_epi32(magnitude, 23);
-    auto adjustment = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
-    adjustment = _mm256_min_epi32(_mm256_max_epi32(adjustment, _mm256_set1_epi32(-4096)),
-                                  _mm256_set1_epi32(4096));
+    const auto adjustment = _mm256_min_epi32(_mm256_max_epi32(b_orig, _mm256_set1_epi32(-4096)),
+                                             _mm256_set1_epi32(4096));
     const auto scaled = _mm256_add_epi32(exponent, adjustment);
-    const auto final_exponent = _mm256_add_epi32(scaled, delta);
-    // Check pre-OMOD and final ranges independently: OMOD cannot rescue a tiny
-    // or overflowing intermediate. All admitted normal operations are exact.
-    auto normal = _mm256_and_si256(_mm256_cmpgt_epi32(exponent, zero),
-                                   _mm256_cmpgt_epi32(_mm256_set1_epi32(255), exponent));
-    normal = _mm256_and_si256(normal,
-                              _mm256_and_si256(_mm256_cmpgt_epi32(scaled, zero),
-                                               _mm256_cmpgt_epi32(_mm256_set1_epi32(255), scaled)));
-    normal = _mm256_and_si256(
-        normal, _mm256_and_si256(_mm256_cmpgt_epi32(final_exponent, zero),
-                                 _mm256_cmpgt_epi32(_mm256_set1_epi32(255), final_exponent)));
+    auto normal = _mm256_and_si256(in_normal_range(exponent, 254), in_normal_range(scaled, 254));
+    auto total_adj = adjustment;
+    if (omod) {
+      const auto final_exponent = _mm256_add_epi32(scaled, delta);
+      normal = _mm256_and_si256(normal, in_normal_range(final_exponent, 254));
+      total_adj = _mm256_add_epi32(adjustment, delta);
+    }
+    auto value = _mm256_add_epi32(raw, _mm256_slli_epi32(total_adj, 23));
     const auto zeros = _mm256_cmpeq_epi32(magnitude, zero);
     const auto special =
         _mm256_or_si256(zeros, _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7f7fffff)));
-    const auto quiet = _mm256_and_si256(_mm256_cmpgt_epi32(magnitude, infinity),
-                                        _mm256_set1_epi32(quiet_snan ? 0x00400000 : 0));
-    auto special_value = _mm256_or_si256(raw, quiet);
-    if (omod) {
-      special_value = _mm256_andnot_si256(zeros, special_value);
+    if (_mm256_movemask_ps(_mm256_castsi256_ps(special))) {
+      const auto quiet = _mm256_and_si256(_mm256_cmpgt_epi32(magnitude, infinity),
+                                          _mm256_set1_epi32(quiet_snan ? 0x00400000 : 0));
+      auto special_value = _mm256_or_si256(raw, quiet);
+      if (omod) {
+        special_value = _mm256_andnot_si256(zeros, special_value);
+      }
+      value = _mm256_blendv_epi8(value, special_value, special);
     }
-    auto value = _mm256_or_si256(_mm256_and_si256(raw, _mm256_set1_epi32(INT32_MIN | 0x7fffff)),
-                                 _mm256_slli_epi32(final_exponent, 23));
-    value = _mm256_blendv_epi8(value, special_value, special);
     if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
       value = _mm256_castps_si256(
           clamp_f32(_mm256_castsi256_ps(value), flags & RJ_ARITH_FP_DX10_CLAMP_OFF));
     }
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(result + lane), value);
-    repairs |=
-        (~unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(normal, special)))) &
-         0xffU)
-        << lane;
+    const uint32_t repairs =
+        (~unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(normal, special))))) &
+        0xffU;
+    if (repairs) {
+      value = repair_f32_cold(a_orig, b_orig, value, repairs, flags, instruction_flags, quiet_snan);
+    }
+    const auto active = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)), bit_shifts);
+    _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), active, value);
   }
-  while (repairs) {
-    const int lane = int(bit_count_zero<true>(repairs));
-    repairs &= repairs - 1;
-    result[lane] = ldexp_f32_value_baseline(a[lane], bit_cast<int32_t>(b[lane]), flags,
-                                            instruction_flags, quiet_snan);
+}
+
+} // namespace
+
+// Frameless AVX2 exact FP64 scaling in native 32-bit word lanes (8 lanes/iter).
+void ldexp_f64_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
+                               uint32_t *const *d, const uint32_t *const *a, const uint32_t *b) {
+  if (instruction_flags || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
+    return ldexp_f64_exact_cold_v3(flags, exec_mask, instruction_flags, d, a, b);
   }
+  const auto zero = _mm256_setzero_si256();
+  const auto inf_exp = _mm256_set1_epi32(2047);
+  const auto bit_shifts = _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24);
+  const auto qbit = _mm256_set1_epi32(ldexp_quiet_snan(flags) ? 0x00080000 : 0);
+  RJ_ARITH_UNROLL(4)
   for (int lane = 0; lane < 32; lane += 8) {
-    const auto active = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
-                                          _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
-    _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), active,
-                           _mm256_loadu_si256(reinterpret_cast<const __m256i *>(result + lane)));
+    const auto a_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[0] + lane));
+    const auto a_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[1] + lane));
+    const auto b_orig = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
+    const auto mag_hi = _mm256_and_si256(a_hi, _mm256_set1_epi32(INT32_MAX));
+    const auto exp = _mm256_srli_epi32(mag_hi, 20);
+    const auto adj = _mm256_min_epi32(_mm256_max_epi32(b_orig, _mm256_set1_epi32(-4096)),
+                                      _mm256_set1_epi32(4096));
+    const auto scaled = _mm256_add_epi32(exp, adj);
+    const auto normal = _mm256_and_si256(in_normal_range(exp, 2046), in_normal_range(scaled, 2046));
+    const auto is_zero = _mm256_cmpeq_epi32(_mm256_or_si256(mag_hi, a_lo), zero);
+    const auto is_inf_nan = _mm256_cmpeq_epi32(exp, inf_exp);
+    const auto special = _mm256_or_si256(is_zero, is_inf_nan);
+    if ((~unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(normal, special))))) &
+        0xffU) [[unlikely]] {
+      return ldexp_f64_exact_cold_v3(pack_ldexp_start_lane(flags, lane), exec_mask,
+                                     instruction_flags, d, a, b);
+    }
+    auto out_hi = _mm256_add_epi32(a_hi, _mm256_slli_epi32(adj, 20));
+    if (_mm256_movemask_ps(_mm256_castsi256_ps(special))) [[unlikely]] {
+      const auto frac_nz = _mm256_xor_si256(
+          _mm256_cmpeq_epi32(
+              _mm256_or_si256(_mm256_and_si256(mag_hi, _mm256_set1_epi32(0xfffff)), a_lo), zero),
+          _mm256_set1_epi32(-1));
+      const auto spec_hi =
+          _mm256_or_si256(a_hi, _mm256_and_si256(_mm256_and_si256(is_inf_nan, frac_nz), qbit));
+      out_hi = _mm256_blendv_epi8(out_hi, spec_hi, special);
+    }
+    const auto active = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)), bit_shifts);
+    _mm256_maskstore_epi32(reinterpret_cast<int *>(d[0] + lane), active, a_lo);
+    _mm256_maskstore_epi32(reinterpret_cast<int *>(d[1] + lane), active, out_hi);
+  }
+}
+
+// Scale FP64 with nearest rounding and guest denormal/output controls.
+void ldexp_f64_loose_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
+                               uint32_t *const *d, const uint32_t *const *a, const uint32_t *b) {
+  (void)run<false>;
+  (void)run<true>;
+  return ldexp_f64_exact_x86_64_v3(pack_ldexp_flags(flags, true), exec_mask, instruction_flags, d,
+                                   a, b);
+}
+
+// Frameless AVX2 exact FP32 scaling: zero pushes, zero stack spills, true jmp tail call.
+void ldexp_f32_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
+                               uint32_t *d, const uint32_t *a, const uint32_t *b) {
+  if (instruction_flags || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
+    return ldexp_f32_exact_cold_v3(flags, exec_mask, instruction_flags, d, a, b);
+  }
+  const auto zero = _mm256_setzero_si256(), infinity = _mm256_set1_epi32(0x7f800000);
+  const auto bit_shifts = _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24);
+  const auto qbit = _mm256_set1_epi32(ldexp_quiet_snan(flags) ? 0x00400000 : 0);
+  RJ_ARITH_UNROLL(4)
+  for (int lane = 0; lane < 32; lane += 8) {
+    const auto raw = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
+    const auto b_orig = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
+    const auto magnitude = _mm256_and_si256(raw, _mm256_set1_epi32(INT32_MAX));
+    const auto exponent = _mm256_srli_epi32(magnitude, 23);
+    const auto adjustment = _mm256_min_epi32(_mm256_max_epi32(b_orig, _mm256_set1_epi32(-4096)),
+                                             _mm256_set1_epi32(4096));
+    const auto scaled = _mm256_add_epi32(exponent, adjustment);
+    const auto normal =
+        _mm256_and_si256(in_normal_range(exponent, 254), in_normal_range(scaled, 254));
+    const auto special =
+        _mm256_or_si256(_mm256_cmpeq_epi32(magnitude, zero),
+                        _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7f7fffff)));
+    if ((~unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(normal, special))))) &
+        0xffU) [[unlikely]] {
+      return ldexp_f32_exact_cold_v3(pack_ldexp_start_lane(flags, lane), exec_mask,
+                                     instruction_flags, d, a, b);
+    }
+    auto value = _mm256_add_epi32(raw, _mm256_slli_epi32(adjustment, 23));
+    if (_mm256_movemask_ps(_mm256_castsi256_ps(special))) [[unlikely]] {
+      const auto quiet = _mm256_and_si256(_mm256_cmpgt_epi32(magnitude, infinity), qbit);
+      value = _mm256_blendv_epi8(value, _mm256_or_si256(raw, quiet), special);
+    }
+    const auto active = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)), bit_shifts);
+    _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), active, value);
   }
 }
 

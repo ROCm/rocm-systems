@@ -145,65 +145,6 @@ int ldexp_rounded(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags
   return RJ_ARITH_SUCCESS;
 }
 
-#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
-// Stage ordinary scales in SIMD, repair only exceptional lanes with the same
-// integer model, then publish both destination registers with masked stores.
-int ldexp_f64_simd(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
-                   uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                   bool quiet_snan) {
-  uint32_t result[2][32];
-  uint32_t scalar_lanes = ~0U;
-#if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-    scalar_lanes = rocjitsu::arith::ldexp_f64_normal_x86_64_v4(flags, instruction_flags, quiet_snan,
-                                                               result, a, b[0]);
-  } else
-#endif
-  {
-#if defined(RJ_ARITH_HAVE_X86_64_V3)
-    scalar_lanes = rocjitsu::arith::ldexp_f64_normal_x86_64_v3(flags, instruction_flags, quiet_snan,
-                                                               result, a, b[0]);
-#endif
-  }
-  if (scalar_lanes) {
-    for (int lane = 0; lane < 32; ++lane) {
-      if ((scalar_lanes >> lane) & 1) {
-        // The SIMD stage retained the modified input for unresolved lanes.
-        const uint64_t input = result[0][lane] | (uint64_t(result[1][lane]) << 32);
-        const uint64_t value = ldexp_bits<64>(input, rocjitsu::arith::bit_cast<int32_t>(b[0][lane]),
-                                              flags | ((instruction_flags & RJ_ARITH_ALU_OMOD_MASK)
-                                                           ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
-                                                           : 0),
-                                              quiet_snan);
-        const uint64_t output = ldexp_output<64>(value, flags, instruction_flags);
-        result[0][lane] = uint32_t(output);
-        result[1][lane] = uint32_t(output >> 32);
-      }
-    }
-  }
-  if (instruction_flags & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) {
-    for (int lane = 0; lane < 32; ++lane) {
-      if (!((scalar_lanes >> lane) & 1)) {
-        const uint64_t bits = result[0][lane] | (uint64_t(result[1][lane]) << 32);
-        const uint64_t value = ldexp_output<64>(bits, flags, instruction_flags);
-        result[0][lane] = uint32_t(value);
-        result[1][lane] = uint32_t(value >> 32);
-      }
-    }
-  }
-#if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-    rocjitsu::arith::ldexp_f64_store_x86_64_v4(exec_mask, d, result);
-    return RJ_ARITH_SUCCESS;
-  }
-#endif
-#if defined(RJ_ARITH_HAVE_X86_64_V3)
-  rocjitsu::arith::ldexp_f64_store_x86_64_v3(exec_mask, d, result);
-#endif
-  return RJ_ARITH_SUCCESS;
-}
-#endif
-
 // Scale FP32/FP64 with guest controls, preserving inactive destinations and aliases.
 // Reuse integer scaling for scalar/AVX2 FP32; native AVX-512 remains the fast Loose route.
 template <bool Fp64, bool Rdna3 = false, bool Cdna = false>
@@ -239,26 +180,32 @@ int ldexp(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32
       } else {
         rocjitsu::arith::ldexp_x86_64_v4(Fp64, exec_mask, instruction_flags, d, a, b[0]);
       }
-    } else if constexpr (Fp64) {
-      return ldexp_f64_simd(flags, exec_mask, instruction_flags, d, a, b, quiet_snan);
     } else {
-      rocjitsu::arith::ldexp_f32_exact_x86_64_v4(flags, exec_mask, instruction_flags, d[0], a[0],
-                                                 b[0], quiet_snan);
+      const uint64_t packed_flags = rocjitsu::arith::pack_ldexp_flags(flags, quiet_snan);
+      if constexpr (Fp64) {
+        rocjitsu::arith::ldexp_f64_exact_x86_64_v4(packed_flags, exec_mask, instruction_flags, d, a,
+                                                   b[0]);
+      } else {
+        rocjitsu::arith::ldexp_f32_exact_x86_64_v4(packed_flags, exec_mask, instruction_flags, d[0],
+                                                   a[0], b[0]);
+      }
     }
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    const uint64_t packed_flags = rocjitsu::arith::pack_ldexp_flags(flags, quiet_snan);
     if constexpr (Fp64) {
       if (!loose) {
-        return ldexp_f64_simd(flags, exec_mask, instruction_flags, d, a, b, quiet_snan);
+        rocjitsu::arith::ldexp_f64_exact_x86_64_v3(packed_flags, exec_mask, instruction_flags, d, a,
+                                                   b[0]);
+      } else {
+        rocjitsu::arith::ldexp_f64_loose_x86_64_v3(flags, exec_mask, instruction_flags, d, a, b[0]);
       }
-      // Keep unusual Loose FP64 scales in the general SIMD kernel instead of lane repairs.
-      rocjitsu::arith::ldexp_f64_loose_x86_64_v3(flags, exec_mask, instruction_flags, d, a, b[0]);
     } else {
-      rocjitsu::arith::ldexp_f32_exact_x86_64_v3(flags, exec_mask, instruction_flags, d[0], a[0],
-                                                 b[0], quiet_snan);
+      rocjitsu::arith::ldexp_f32_exact_x86_64_v3(packed_flags, exec_mask, instruction_flags, d[0],
+                                                 a[0], b[0]);
     }
     return RJ_ARITH_SUCCESS;
   }
@@ -314,11 +261,17 @@ int ldexp_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
 }
 } // namespace
 
-// The inherited scalar model is shared without compiling its definition for SIMD ISAs.
+// The inherited scalar models are shared without compiling their definitions for SIMD ISAs.
 [[gnu::noinline]] uint32_t
 rocjitsu::arith::ldexp_f32_value_baseline(uint32_t input, int32_t adjustment, uint64_t flags,
                                           uint32_t instruction_flags, bool quiet_snan) {
   return ldexp_value<32>(input, adjustment, flags, instruction_flags, quiet_snan);
+}
+
+[[gnu::noinline]] uint64_t
+rocjitsu::arith::ldexp_f64_value_baseline(uint64_t input, int32_t adjustment, uint64_t flags,
+                                          uint32_t instruction_flags, bool quiet_snan) {
+  return ldexp_value<64>(input, adjustment, flags, instruction_flags, quiet_snan);
 }
 
 // Scale A by a power of two specified by B for selected lanes.
