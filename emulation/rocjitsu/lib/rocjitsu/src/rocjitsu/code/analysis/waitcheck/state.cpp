@@ -161,6 +161,11 @@ bool WaitcheckStateOps::ordered_waw(const PendingEvent &event,
                                     std::span<const ClassifiedEvent> incoming,
                                     rocjitsu::IsaFamily arch) {
   WaitEventKind ordered = event.kind;
+  // A gfx115x point sample can use either writeback path, even when
+  // another point sample writes the same VGPR. VMcnt still retires in order.
+  if (event.point_sample_accel) {
+    return false;
+  }
   if (event.counter == WaitCounterKind::Load && amdgpu::has_ordered_vmem_writeback(arch)) {
     // Only the VMEM facet of an older FLAT result can be superseded by a
     // native VMEM write. The incoming generic FLAT route remains unknown.
@@ -177,7 +182,7 @@ bool WaitcheckStateOps::ordered_waw(const PendingEvent &event,
     return false;
   }
   return std::ranges::any_of(incoming, [&](const ClassifiedEvent &other) {
-    return other.counter == event.counter && other.kind == ordered &&
+    return other.counter == event.counter && other.kind == ordered && !other.point_sample_accel &&
            other.registers == TrackedRegisterSource::Defs;
   });
 }

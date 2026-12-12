@@ -3293,6 +3293,16 @@ std::optional<RegisterRef> Analyzer::scalar_source(RegisterRef ref) const {
 void Analyzer::add_source_use(RegisterSet &uses, RegisterRef ref, const Operand &op,
                               const Instruction &inst, const VgprMsbState &banks,
                               rocjitsu::IsaFamily arch, bool guaranteed_vmem_sources) const {
+  // A malformed wide memory or matrix source can span the boundary between
+  // v255 and acc0. Keep the simulator's contiguous read possible alongside
+  // the out-of-allocation fallback, without using it to prove a wait exact.
+  if (!guaranteed_vmem_sources && ref.cls == RegClass::VGPR &&
+      (inst.is_memory_op() || (inst.flags() & MATRIX_REGISTER_ACCESSES)) &&
+      (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) &&
+      ref.index < amdgpu::ACC_VGPR_OFFSET && ref.index + ref.width > amdgpu::ACC_VGPR_OFFSET) {
+    uses.expand({RegClass::ACC_VGPR, 0,
+                 static_cast<uint8_t>(ref.index + ref.width - amdgpu::ACC_VGPR_OFFSET)});
+  }
   if (ref.cls == RegClass::SGPR && !inst.is_memory_op()) {
     if (const auto physical = scalar_source(ref)) {
       uses.expand(*physical);
@@ -4025,12 +4035,24 @@ InstDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const V
     if (add_adjusted_source_use(du, inst, *op, i, wavefront_size)) {
       continue;
     }
-    if (auto ref = register_operand(*op, arch)) {
+    if (auto ref = source_register(inst, i, arch)) {
       add_operand(*op, *ref, false);
     }
   }
   RegisterSet implicit_uses;
   inst.implicit_uses(implicit_uses);
+  if (arch == IsaFamily::Rdna3_5 && current_kernel_ &&
+      inst.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Image) {
+    // Non-sequential image coordinates are implicit VGPR reads. Apply the
+    // same per-word allocation fallback used by the explicit address.
+    implicit_uses.for_each_ordinary([&](RegisterRef ref) {
+      if (ref.cls == RegClass::VGPR) {
+        add_source_use(du.uses, ref, *inst.src_operand(0), inst, state, arch,
+                       guaranteed_vmem_sources);
+      }
+    });
+    implicit_uses.clear_class(RegClass::VGPR);
+  }
   if (arch == rocjitsu::IsaFamily::Cdna5) {
     // The flat hook loses each operand's VGPR-MSB role. Keep its non-VGPR
     // reads (including encoded-field SGPRs), and resolve implicit VGPR reads
@@ -7706,6 +7728,7 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
   }
   event.check_exec_defs = classification.check_exec_defs;
   event.vmem_atomic = is_vmem_atomic(inst);
+  event.point_sample_accel = classification.point_sample_accel;
   event.section_name = std::move(section_name);
   event.section_offset = section_offset;
   event.file_offset = file_offset;

@@ -74,7 +74,7 @@ RegisterEffects register_effects(const Instruction &inst, rocjitsu::IsaFamily ar
     if (!op) {
       continue;
     }
-    auto ref = WaitcheckTarget::register_operand(*op, arch);
+    auto ref = WaitcheckTarget::source_register(inst, i, arch);
     if (!ref) {
       continue;
     }
@@ -339,6 +339,7 @@ private:
     PendingEvent event;
     event.counter = classification.counter;
     event.kind = classification.kind;
+    event.point_sample_accel = classification.point_sample_accel;
     if (event.kind == WaitEventKind::ValuMatrix) {
       event.wmma_wait_states = WaitcheckTarget::wmma_valu_wait_states(inst, arch_, target_);
     }

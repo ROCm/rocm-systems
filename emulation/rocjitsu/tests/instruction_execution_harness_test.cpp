@@ -4809,8 +4809,8 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
       // or indexes a later one.
       {rocjitsu::IsaFamily::Cdna4, "cdna4", 3},
       {rocjitsu::IsaFamily::Cdna5, "gfx1250", 1024},
-      // Bank 1 is partly allocated, and banks 2 and 3 are not allocated. Their
-      // registers remain backed by the wave's storage block and still swap.
+      // Bank 1 is partly allocated. CDNA5 3.3.2.2 discards the instruction
+      // if either destination lies outside the allocation.
       {rocjitsu::IsaFamily::Cdna5, "gfx1250", 300},
   };
   constexpr uint32_t kDstReg = 2;
@@ -4823,8 +4823,8 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
     // gfx1250 selects a bank per role with S_SET_VGPR_MSB bits: source 0 in
     // bits 1:0 and the destination in bits 7:6. CDNA4 offsets the roles in
     // M0's GPR_IDX mask: source 0 is bit 0 and the destination is bit 3.
-    const std::array<uint32_t, 4> modes = cdna5 ? std::array<uint32_t, 4>{0x00, 0x01, 0x40, 0x81}
-                                                : std::array<uint32_t, 4>{0, 1, 8, 9};
+    const auto modes = cdna5 ? std::vector<uint32_t>{0x00, 0x01, 0x40, 0x81, 0x42}
+                             : std::vector<uint32_t>{0, 1, 8, 9};
     std::vector<uint32_t> regs;
     for (uint32_t bank = 0; bank < (cdna5 ? 4u : 1u); ++bank) {
       for (uint32_t reg = 0; reg < 6; ++reg) {
@@ -4906,9 +4906,10 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
                 // Each role's MSBs select its bank, including one selector in two banks.
                 const uint32_t d = kDstReg + 256 * ((mode >> 6) & 3);
                 const uint32_t a = src_reg + 256 * (mode & 3);
+                const bool fits = d < test_case.allocated && a < test_case.allocated;
                 for (size_t i = 0; i < regs.size(); ++i) {
                   for (uint32_t lane = 0; lane < wave_size; ++lane) {
-                    const bool active = ((exec & write_mask) >> lane) & 1;
+                    const bool active = fits && (((exec & write_mask) >> lane) & 1);
                     const bool upper = (lane & stride) != 0;
                     uint32_t expected = initial(regs[i], lane);
                     if (active && upper && regs[i] == d) {

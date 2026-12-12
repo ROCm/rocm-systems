@@ -1154,6 +1154,31 @@ TEST(WaitcheckTest, Gfx1250AcquireInvalidateWaitOrdersFollowingGlobalRead) {
   run(rocjitsu::IsaFamily::Rdna4, 3, false, false, false, 1);
 }
 
+TEST(WaitcheckTest, Gfx1250ClusterLoadsShareGlobalLoadOrderingAcrossAJoin) {
+  for (const auto opcode : {cdna5::kClusterLoadB32Vglobal, cdna5::kClusterLoadB64Vglobal,
+                            cdna5::kClusterLoadB128Vglobal}) {
+    SCOPED_TRACE(opcode);
+    std::vector<uint32_t> program;
+    append_inst(program,
+                cdna5::build_vglobal(
+                    opcode, {.saddr = amdgpu::kModernNullSelector, .vdst = 0, .vaddr = 8}));
+    append_inst(program, global_load_b32(4));
+    const auto branch = program.size();
+    program.push_back(0xbfa10001u); // s_cbranch_scc0 skips the wait.
+    append_inst(program, waitcheck_test::s_wait_loadcnt(1));
+    append_inst(program, v_mov_b32(5, 0));
+    append_inst(program, s_endpgm());
+    const auto report = analyze_gfx1250_normal(program);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+    EXPECT_EQ(report.diagnostics[0].counter, WaitCounterKind::Load);
+    EXPECT_EQ(report.diagnostics[0].required_count, 1u);
+    program[branch] = 0xbfa10000u; // Both paths wait.
+    const auto guarded = analyze_gfx1250_normal(program);
+    EXPECT_TRUE(guarded.passed()) << diagnostic_summary(guarded);
+  }
+}
+
 TEST(WaitcheckTest, Gfx1250GlobalLoadWithSaddrUsesSingleVaddrRegister) {
   std::vector<uint32_t> program;
   append_global_load_b64_v8_v7_s0_offset16(program);

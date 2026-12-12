@@ -175,6 +175,8 @@ struct WaitcheckTarget : WaitCounterPolicy {
 
   [[nodiscard]] static std::optional<RegisterRef> register_operand(const Operand &operand,
                                                                    rocjitsu::IsaFamily arch);
+  [[nodiscard]] static std::optional<RegisterRef>
+  source_register(const Instruction &inst, int index, rocjitsu::IsaFamily arch);
 
   [[nodiscard]] static util::FailureOr<std::optional<WaitFields>>
   embedded_wait_fields(const Instruction &inst, rocjitsu::IsaFamily arch);

@@ -68,6 +68,58 @@ TEST(WaitcheckTest, Gfx1100ReportsMissingVmcntBeforeGlobalLoadUse) {
   EXPECT_NE(report.diagnostics[0].message.find("s_waitcnt vmcnt(0)"), std::string::npos);
 }
 
+TEST(WaitcheckTest, Rdna35NsaBvhPointerUsesVgprZeroOutsideTheAllocation) {
+  for (uint32_t address : {254u, 255u}) {
+    // lds_direct_load v0 followed by image_bvh64_intersect_ray with a
+    // two-word node pointer and separately encoded ray coordinates.
+    const std::vector<uint32_t> code{0xce150100u, 0xf06bf0cfu, 0x7f00u | address, 0x006c7e02u};
+    WaitcheckKernelInfo kernel;
+    kernel.code_size = code.size() * sizeof(uint32_t);
+    kernel.wavefront_size = 32;
+    kernel.min_vgprs = kernel.max_vgprs = kernel.max_memory_vgprs = 256;
+    const auto report =
+        analyze_waitcnts_for_kernel(TestCodeObject(code), rocjitsu::IsaFamily::Rdna3_5, kernel);
+    ASSERT_TRUE(report.complete && report.supported) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), address == 255 ? 1u : 0u) << diagnostic_summary(report);
+    if (address == 255) {
+      EXPECT_EQ(report.diagnostics.front().counter, WaitCounterKind::Exp);
+      EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 0, 1}));
+    }
+  }
+}
+
+TEST(WaitcheckTest, Rdna35PointSamplesCanUseDifferentWritebackPaths) {
+  // image_sample_lz v3, v8, s[0:7], s[0:3] dmask:1 dim:1D.
+  std::vector<uint32_t> program{0xf07c0100u, 0x308u, 0xf07c0100u, 0x308u};
+  const auto report = analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3_5);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics[0].counter, WaitCounterKind::Load);
+  EXPECT_EQ(report.diagnostics[0].access, WaitcheckAccessKind::Def);
+  EXPECT_EQ(report.diagnostics[0].required_count, 0u);
+  EXPECT_TRUE(analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3).passed());
+  program.insert(program.begin() + 2, 0xbf8903f7u); // s_waitcnt vmcnt(0).
+  EXPECT_TRUE(analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3_5).passed());
+}
+
+TEST(WaitcheckTest, Rdna35SampleOverwriteCanRequireAStrongerWaitThanItsSource) {
+  constexpr uint32_t sample = 0xf0800100u; // image_sample_c
+  constexpr uint32_t point = 0xf07c0100u;  // image_sample_lz
+  for (bool incoming_point : {false, true}) {
+    // Produce v128, v3 and v5. The last sample reads v128 and writes
+    // v3. Only one younger request separates the two writes to v3.
+    const std::vector<uint32_t> code{sample, 0x8040u, incoming_point ? sample : point, 0x340u,
+                                     sample, 0x540u,  incoming_point ? point : sample, 0x380u};
+    const auto report = analyze_waitcnts(code, rocjitsu::IsaFamily::Rdna3_5);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+    for (const auto &d : report.diagnostics) {
+      EXPECT_EQ(d.section_offset, 24u);
+      EXPECT_EQ(d.required_count, d.access == WaitcheckAccessKind::Def ? 1u : 2u);
+    }
+  }
+}
+
 TEST(WaitcheckTest, Rdna35ReportsMissingVmcntBeforeGlobalLoadUse) {
   std::vector<uint32_t> program;
   append_gfx1100_global_load_b32_v0_v8_s0(program);
