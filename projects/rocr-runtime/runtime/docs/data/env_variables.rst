@@ -12,9 +12,19 @@
       - Value
 
     * - | ``ROCR_VISIBLE_DEVICES``
-        | Specifies a list of device indices or UUIDs to be exposed to the applications.
-      - None
-      - ``0,GPU-DEADBEEFDEADBEEF``
+        | Specifies which GPUs are exposed to applications, and in what order, as a list of device indices or UUIDs.
+        | Devices are exposed in the order listed. When the variable is unset, all GPUs are exposed.
+      - Unset (all GPUs are exposed)
+      - | Comma-separated list of tokens, parsed left to right. UUID matching is case-insensitive. Each token is one of:
+
+        - **Device index:** the 0-based position of the GPU in ROCr enumeration order. Indices can be decimal (``3``), hexadecimal (``0x3``), or octal when written with a leading zero. ``010`` is index 8, so do not zero-pad indices.
+        - **Device UUID or unique UUID prefix:** a string that begins with ``GPU-``, followed by up to 16 hexadecimal digits, for example ``GPU-DEADBEEF``. The whole token, including ``GPU-``, must be 5 to 20 characters and must match exactly one GPU. ``GPU-`` alone, a prefix that matches more than one GPU, and a prefix that matches no GPU are all rejected.
+
+        | Parsing stops at the first token that is an out-of-range or invalid index.
+        |
+        | An empty value (``ROCR_VISIBLE_DEVICES=``) exposes no GPUs. CPU agents are still reported.
+        |
+        | Examples: ``1,0`` exposes GPU 1 and then GPU 0. ``GPU-DEADBEEF,0`` exposes the GPU whose UUID starts with ``GPU-DEADBEEF``, followed by GPU 0. On an 8-GPU system, ``0,8,1`` exposes only GPU 0, because index 8 is out of range.
 
     * - | ``HSA_NO_SCRATCH_RECLAIM``
         | Controls whether scratch memory allocations are permanently assigned to queues or can be reclaimed based on usage thresholds.
