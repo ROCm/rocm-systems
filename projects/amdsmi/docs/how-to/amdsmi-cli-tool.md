@@ -1736,7 +1736,7 @@ GPU: 0
             GTT_MEM: 128.0 MB
             CPU_MEM: 0.0 B
             VRAM_MEM: 4.0 GB
-        MEM: 4.13 GB
+        MEM_USAGE: 4.13 GB
         USAGE:
             GFX: 52345678 ns
             ENC: 0 ns
@@ -1756,6 +1756,30 @@ amd-smi process --gpu 0
 amd-smi process --pid 12345
 amd-smi process --name python3
 ```
+
+In a container that does not share the host's PID namespace (for example, one
+started without `docker run --pid=host`), `amd-smi process` lists only the
+container's processes, by their PIDs in the container, and `--pid` takes such a
+PID. The driver reports `CU_OCCUPANCY`, `EVICTED_TIME` and `SDMA_USAGE` by host
+PID only, so they show `N/A` there. Other users' processes are listed only when
+`amd-smi` has the `CAP_SYS_PTRACE` capability, as in a privileged container.
+Share the host's PID namespace to see host processes and these values.
+
+If the processes of a GPU cannot be read, `amd-smi process` shows
+`[<status>] Unable to get the process list` for that GPU, where `<status>` names
+the library status, such as `AMDSMI_STATUS_RETRY`. It still lists the other
+GPUs' processes and exits with that status's code, or with 204 when GPUs fail
+with different statuses. Without `--sort-by-pid`, the command instead stops
+with an error and lists no processes when only one GPU is queried (with
+`--gpu`, or because it is the only one) or when the status is
+`AMDSMI_STATUS_NO_PERM`. With `--sort-by-pid`, a GPU whose list cannot be read
+is left out of the output, with no message on the terminal, and the command
+fails with the first such GPU's status only when no GPU's list can be read.
+`amd-smi` with no subcommand prints
+`[<status>] Unable to get the process list for GPU <n>` to standard error and
+still shows the GPU table and the other GPUs' processes, on
+`AMDSMI_STATUS_NO_PERM` too. Its exit code is set as for `amd-smi process`,
+except that `AMDSMI_STATUS_NOT_SUPPORTED` leaves it unchanged.
 
 Use the `--general` flag to display only pid, process name, and memory usage, or
 `--engine` flag to display engine usage:

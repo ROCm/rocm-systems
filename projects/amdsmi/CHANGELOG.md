@@ -161,6 +161,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Hardened the `@<path>` file loader shared by `--ampp-configure` and `--power-stabilization-configure`**.  
   - The loader now requires a regular file (rejecting symlinks, so not `/dev/stdin`), enforces a 1 MiB cap against bytes actually read, and guards against `UnicodeDecodeError`/`RecursionError`.
 
+- **`amd-smi process` and the process APIs now need `/proc`** (breaking).  
+  - A program without `/proc`, as in a chroot that does not mount it, now gets an error from them instead of the process list, even outside a container.
+
 - **`amdsmi_get_ampp_profiles()` and `amd-smi static --ampp` now show the driver's readable profile name instead of `profile_N`**.  
   - `amdsmi_activate_ampp_profile()`/`amdsmi_configure_ampp_profile()` (and `--ampp-activate`/`--ampp-configure`) accept either name. A missing, duplicate, or unsafe driver name falls back to `profile_N`.
 
@@ -247,6 +250,21 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi set --ampp-configure=@<path>` lowercasing its file path**.  
   - The `=` form of `--ampp-configure` incorrectly lowercased its `@<path>` value, breaking case-sensitive paths. It now preserves case, matching the space-separated form.
+
+- **Fixed crashes and mixed-up usage in GPU process lists read from several threads**.  
+  - Concurrent process-list calls could crash or leave processes out, and a process that uses several GPUs could show another GPU's memory and engine usage.
+
+- **Fixed GPU process lists coming back empty or incomplete while processes start or exit**.  
+  - `amd-smi process`, `amd-smi monitor -q`, `amd-smi` with no subcommand and `amdsmi_get_gpu_process_list()` now report an error for a GPU whose processes cannot be read instead of an empty or short list (`--sort-by-pid` leaves that GPU out), and list a running process whose statistics cannot be read, with those statistics as N/A. `amd-smi` with no subcommand now exits non-zero for that error too, unless listing processes is not supported.
+
+- **Fixed per-process memory and engine usage in `amd-smi process` and the process APIs**.  
+  - VRAM, GTT and CPU memory no longer read 2.3% low or count an allocation twice, engine usage adds up all of the process's DRM clients on that GPU, VRAM (GTT on an APU) is at least what the process has allocated for compute outside a container, and `MEM_USAGE` is the sum of the three memories.
+
+- **Fixed process APIs failing or returning invalid entries**.  
+  - Counting a process's GPUs with a NULL list in `amdsmi_get_gpu_compute_process_gpus()` no longer fails, the Python `amdsmi_get_gpu_compute_process_info()` no longer ends with entries of PID 0, and the Rust process lists no longer end with undefined entries when processes start or exit.
+
+- **Fixed process information in containers showing host PIDs or other processes' data**.  
+  - In a container with its own PID namespace, `amd-smi process` and the process APIs now show only the container's processes, by their container PIDs (other users' only with `CAP_SYS_PTRACE`); driver statistics such as CU occupancy are N/A unless the container uses `--pid=host`.
 
 - **Fixed `amdsmi_configure_ampp_profile()` and `amd-smi set --ampp-configure` always failing as not supported**.  
   - Every AMPP profile was reported as not writable, so none could be configured. Writable profiles are now detected, and one with no recipe committed yet reports `is_configured` as false.

@@ -4,6 +4,7 @@
 
 import logging
 import os
+import sys
 
 from _version import __version__
 from amdsmi_cli_exceptions import AmdSmiDriverNotLoadedException
@@ -286,6 +287,22 @@ class DefaultCommands:
                 logging.debug(
                     "Failed to get process list for gpu %s | %s", gpu_id, e.get_error_info()
                 )
+                # Unlike an empty list, the status shows that this GPU's processes
+                # were not read.
+                print(
+                    f"[{e.get_error_info(detailed=False)}] Unable to get the process list"
+                    f" for GPU {gpu_id}",
+                    file=sys.stderr,
+                )
+                # NOT_SUPPORTED is not recorded, so the exit code stays 0 where
+                # listing processes is not supported; other statuses are. Not
+                # record_or_raise(): it raises PermissionError on NO_PERM, which
+                # would lose the GPU table.
+                if (
+                    e.get_error_code()
+                    != amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+                ):
+                    self.helpers.error_collector.record_library_error(e.get_error_code())
 
         default_table_info_dict.update({"gpu_info_list": gpu_info_list})
         default_table_info_dict.update({"processes": all_process_list})

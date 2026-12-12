@@ -84,6 +84,7 @@ set(tstSources
     ${CMAKE_CURRENT_SOURCE_DIR}/test_common.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/test_utils.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/test_fixture_utils.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_seccomp_utils.cc
 )
 
 # Build rules

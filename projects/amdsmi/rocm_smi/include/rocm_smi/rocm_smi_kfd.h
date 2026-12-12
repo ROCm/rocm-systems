@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -89,6 +91,59 @@ int GetProcessInfo(rsmi_process_info_t* procs, uint32_t num_allocated, uint32_t*
 int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
                          std::unordered_set<uint64_t>* gpu_set);
 
+// Whether process pid still runs as a KFD process: KFD has a directory named
+// pid or, in a PID namespace other than the initial one, this namespace's
+// process pid has /dev/kfd open; there, a read of it that fails other than with
+// ENOENT or ESRCH counts as still running.
+bool KfdProcessExists(uint32_t pid);
+
+// Whether GetProcessInfoForPID()'s error `err` means that the process exited
+// during the read: ENODEV, ESRCH, or any error once KfdProcessExists() is false
+// for it (KFD's directory for pid is gone or, in another PID namespace, no
+// process pid there has /dev/kfd open).
+bool KfdProcessExitedDuringRead(uint32_t pid, int err);
+
+// pid with every KFD statistic not available: all-ones in each field.
+rsmi_process_info_t MakeUnavailableProcessInfo(uint32_t pid);
+
+// Sets `is_in_gtt` to whether amdgpu places what KFD allocates as VRAM on
+// rocm_smi device `dv_ind` in GTT, taken to be so where KFD offers more local
+// memory than the VRAM total, as on an APU. A partition without a VRAM total
+// uses that of its GPU's first partition with one; with none, the total is 0
+// (an MI300A in native mode). Returns 0, or errno when a size cannot be read,
+// leaving it false.
+int KfdVramIsInGtt(uint32_t dv_ind, bool* is_in_gtt);
+
+// The directory of KFD's per-process directories, /sys/class/kfd/kfd/proc.
+const char* KFDProcPathRoot();
+
+// Test-only: points KFDProcPathRoot() at a mock tree, read by this process's
+// PIDs where SetProcPathRootForTesting()'s tree names the initial PID namespace;
+// nullptr restores it. `path` and the tree must outlive the hook. Hidden, as
+// amd_smi's AMDSMI_TEST_HOOK hides its hooks, so no shared library exports it.
+__attribute__((visibility("hidden"))) void SetKFDProcPathRootForTesting(const char* path);
+
+// Test-only: reads processes from a mock /proc tree (devices, self/ns/pid, and
+// each <pid>/fd, maps and stat), as from another PID namespace unless its
+// self/ns/pid names the initial one; nullptr restores /proc. amd_smi's own hook,
+// test_hooks::SetProcRoot(), must name the same tree. `path` and the tree must
+// outlive the hook. Hidden, like SetKFDProcPathRootForTesting().
+__attribute__((visibility("hidden"))) void SetProcPathRootForTesting(const char* path);
+
+// Test-only: sets for how many milliseconds a read for a process of another PID
+// namespace is reused (its GPUs, the GPUs whose render node it holds open, and
+// a lookup's /proc/devices majors); a negative `ms` restores the default reuse
+// period (kLocalReadsReuse in rocm_smi_kfd.cc). Hidden, like
+// SetKFDProcPathRootForTesting().
+__attribute__((visibility("hidden"))) void SetLocalReadsReuseMsForTesting(int64_t ms);
+
+// Whether this process runs in a PID namespace other than the initial one. KFD
+// names its process directories by PIDs of the initial namespace, so in another
+// namespace processes are read from its /proc instead. Read from
+// <proc root>/self/ns/pid once per process; a link that cannot be read counts
+// as another namespace.
+bool IsKfdPidNamespaced();
+
 int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_count);
 int ReadKFDDeviceProperties(uint32_t dev_id, std::vector<std::string>* retVec);
 
@@ -102,6 +157,22 @@ int ReadKFDGpuId(uint32_t kfd_node_id, uint64_t* gpu_id);
 
 // Replaces the contents of *out with the KFD GPU ids for pid (clears first).
 int GetKfdGpuIdsForPid(long pid, std::unordered_set<uint64_t>* out);
+
+// A /proc/<pid>/maps line: the file offset it maps, and the device and inode
+// number of the file.
+struct MapsLine {
+  uint64_t offset = 0;
+  uint32_t dev_major = 0;
+  uint32_t dev_minor = 0;
+  uint64_t inode = 0;
+};
+
+// Parses a /proc/<pid>/maps line; nullopt if it is not one.
+std::optional<MapsLine> ParseMapsLine(std::string_view line);
+
+// The KFD id of the GPU whose queue doorbells KFD maps at mmap offset `offset`,
+// or 0 if the offset maps something else.
+uint64_t KfdDoorbellGpuId(uint64_t offset);
 
 }  // namespace amd::smi
 
