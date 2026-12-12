@@ -57,8 +57,9 @@ void check_packed(Call call, PackedConversion operation, bool sdwa = false,
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      sdwa ? RJ_ARITH_CVT_SDWA : 0, /*status_free=*/true, StatusNoopExact,
-      /*reports_status=*/false, /*reports_silent=*/preserves_status);
+      sdwa ? RJ_ARITH_CVT_SDWA : 0, /*status_free=*/true,
+      /*status_noop_exact=*/StatusNoopExact, /*reports_status=*/false,
+      /*reports_silent=*/preserves_status, /*sample_dpp=*/true);
 }
 
 } // namespace
@@ -77,22 +78,22 @@ TEST(ConversionCvtPkRtzF16F32W32Gfx12, Arithmetic) {
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkI16F32W32Gfx11, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_i16_f32_w32, PackedConversion::Signed);
+  check_packed<32>(rj_arith_v_cvt_pk_i16_f32_w32, PackedConversion::Signed, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkI16F32W32Gfx12, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_i16_f32_w32_gfx12, PackedConversion::Signed);
+  check_packed<32>(rj_arith_v_cvt_pk_i16_f32_w32_gfx12, PackedConversion::Signed, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkU16F32W32Gfx11, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_u16_f32_w32, PackedConversion::Unsigned);
+  check_packed<32>(rj_arith_v_cvt_pk_u16_f32_w32, PackedConversion::Unsigned, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkU16F32W32Gfx12, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_u16_f32_w32_gfx12, PackedConversion::Unsigned);
+  check_packed<32>(rj_arith_v_cvt_pk_u16_f32_w32_gfx12, PackedConversion::Unsigned, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
@@ -109,22 +110,22 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx12, Arithmetic) {
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkI16F32W64Gfx11, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_i16_f32_w64, PackedConversion::Signed);
+  check_packed<64>(rj_arith_v_cvt_pk_i16_f32_w64, PackedConversion::Signed, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkI16F32W64Gfx12, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_i16_f32_w64_gfx12, PackedConversion::Signed);
+  check_packed<64>(rj_arith_v_cvt_pk_i16_f32_w64_gfx12, PackedConversion::Signed, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkU16F32W64Gfx11, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_u16_f32_w64, PackedConversion::Unsigned);
+  check_packed<64>(rj_arith_v_cvt_pk_u16_f32_w64, PackedConversion::Unsigned, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkU16F32W64Gfx12, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_u16_f32_w64_gfx12, PackedConversion::Unsigned);
+  check_packed<64>(rj_arith_v_cvt_pk_u16_f32_w64_gfx12, PackedConversion::Unsigned, false, true);
 }
 
 // gfx1201 capture: RTZ packing quiets a signaling NaN.
@@ -183,18 +184,19 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx950, Arithmetic) {
 }
 
 // RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 numeric model, including SDWA mode 2.
+// RTZ preserves all sticky flags in mode 3.
 TEST(ConversionCvtPkRtzF16F32W32Gfx10, Arithmetic) {
   check_packed<32, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10, PackedConversion::HalfRtz,
-                         /*sdwa=*/true);
+                         /*sdwa=*/true, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtPkRtzF16F32W64Gfx10, Arithmetic) {
   check_packed<64, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10, PackedConversion::HalfRtz,
-                         /*sdwa=*/true);
+                         /*sdwa=*/true, /*preserves_status=*/true);
 }
 
 // RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030):
-// non-SDWA mode 2 acceptance and mode 3 rejection across CPU backends.
+// non-SDWA mode 2 and status-preserving mode 3 acceptance across CPU backends.
 // SDWA OMOD/CLAMP independence was measured separately by Probe 1B/6D,
 // 2026-12-03, out1_gfx1010.txt and out1_gfx1030.txt: (1.0,2.0) -> 0x40003c00.
 TEST(ConversionPackedGfx10, ExactMatchesHardwareAndSdwa) {
@@ -223,10 +225,16 @@ TEST(ConversionPackedGfx10, ExactMatchesHardwareAndSdwa) {
         EXPECT_EQ(regs.v[2][lane], golden[lane % 4]);
       }
       EXPECT_EQ(status, 0x100U);
-      EXPECT_EQ(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(
-                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~0ULL,
-                    RJ_ARITH_CVT_SDWA, regs.v + 2, regs.v, regs.v + 1, &status),
-                RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      // RTZ raises no causes: mode 3 accepts the same encoding and preserves sticky status.
+      ASSERT_EQ(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                        RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_DX10_CLAMP_OFF,
+                    ~0ULL, RJ_ARITH_CVT_SDWA | modifiers, regs.v + 2, regs.v, regs.v + 1, &status),
+                RJ_ARITH_SUCCESS);
+      for (int lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(regs.v[2][lane], golden[lane % 4]);
+      }
+      EXPECT_EQ(status, 0x100U);
     }
   }
 }

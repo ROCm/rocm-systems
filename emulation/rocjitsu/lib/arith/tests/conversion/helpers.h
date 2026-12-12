@@ -204,7 +204,7 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                       Compare compare, uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
                       uint64_t separately_tested_modifiers = 0, bool status_free = true,
                       bool status_noop_exact = false, bool reports_status = false,
-                      bool reports_silent = false) {
+                      bool reports_silent = false, bool sample_dpp = Dpp) {
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
@@ -236,7 +236,7 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
         return error;
       },
       modifiers | separately_tested_modifiers);
-  auto modes = conversion_modes(modifiers, Dpp);
+  auto modes = conversion_modes(modifiers, sample_dpp);
   auto cpu_levels = supported_cpu_levels();
   // Independent samples of guest policies and modifiers, plus a full-mask
   // scaling witness under every guest policy (RDNA3 gates OMOD on these bits).
@@ -287,7 +287,8 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
           const bool reporting =
               reports_status && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
           uint32_t *status_ptr =
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+              reporting || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                      scenario % 2
                   ? &status
                   : nullptr;
           ASSERT_EQ(invoke(flags, exec_mask, mode, exec_mask ? d : nullptr,

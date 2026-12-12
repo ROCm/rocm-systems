@@ -570,3 +570,31 @@ TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
     EXPECT_EQ(status, 0x80U);
   }
 }
+
+// PK classifies A and B independently: one exceptional input in either half sets its cause.
+TEST(ConversionCvtFp8NarrowGfx12, PackedStatusReadsEachHalf) {
+  using namespace rocjitsu::arith::test;
+  const struct {
+    uint32_t a, b, causes;
+  } cases[] = {
+      {0x7f800001U, 0x3f800000U, 0x01U},
+      {0x3f800000U, 0x7f800001U, 0x01U},
+      {0x00000001U, 0x3f800000U, 0x02U},
+      {0x3f800000U, 0x00000001U, 0x02U},
+  };
+  for (auto call : {rj_arith_v_cvt_pk_fp8_f32_w32, rj_arith_v_cvt_pk_bf8_f32_w32}) {
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (const auto &sample : cases) {
+        SCOPED_TRACE(::testing::Message() << std::hex << cpu << ' ' << sample.a << ' ' << sample.b);
+        Registers<3, 32> r;
+        r.v[0][5] = sample.a;
+        r.v[1][5] = sample.b;
+        uint32_t status = 0x80U;
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U << 5, 0,
+                       r.v + 2, r.v, r.v + 1, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x80U | sample.causes);
+      }
+    }
+  }
+}

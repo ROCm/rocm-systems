@@ -97,7 +97,8 @@ NORMALIZED_NAMES = {
 # Architecture suffix of conversion entry points. RDNA3/3.5 use the qualified
 # unsuffixed entries, RDNA4 _gfx12, CDNA3 _gfx942 and CDNA4 _gfx950.
 # CDNA1/2 retain isolated loose-only _gfx9 entries; RDNA1/2 use _gfx10
-# with numeric mode 2 qualified by captures; gfx1250 remains unqualified.
+# with numeric mode 2 qualified by captures and measured mode-3 status;
+# gfx1250 remains unqualified.
 CONVERSION_ARCH_SUFFIX = {
     'rdna3': '',
     'rdna3_5': '',
@@ -240,6 +241,45 @@ BYTE_NIBBLE_CONVERSION_NAMES = {f'V_CVT_F32_UBYTE{byte}' for byte in range(4)} |
 }
 
 BIT_PACK_NAMES = {'V_PACK_B32_F16', 'V_CVT_PK_U8_F32'}
+
+# GFX10 VOP1 conversions that read only the low half of SRC0.
+GFX10_LOW_HALF_SOURCE_NAMES = {
+    'V_CVT_F32_F16',
+    'V_CVT_F16_I16',
+    'V_CVT_F16_U16',
+    'V_CVT_I16_F16',
+    'V_CVT_U16_F16',
+    'V_CVT_NORM_I16_F16',
+    'V_CVT_NORM_U16_F16',
+}
+
+
+def byte_conversion_native_dpp(arch: str, is_vop3: bool) -> bool:
+    return arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2'))
+
+
+def conversion_source_byte_mask(
+    arch: str, mnemonic: str, enc_name: str
+) -> tuple[int, bool] | None:
+    """SRC0 bytes read by the non-SDWA rj-arith conversion, for wait prediction.
+
+    The flag tells whether DPP encodings use the native route and read the same bytes.
+    """
+    if mnemonic in BYTE_NIBBLE_CONVERSION_NAMES:
+        native = byte_conversion_native_dpp(arch, enc_name.upper() != 'ENC_VOP1')
+        return 1 << conversion_source_byte(mnemonic), native
+    if (
+        arch in ('rdna1', 'rdna2')
+        and enc_name.upper() == 'ENC_VOP1'
+        and mnemonic in GFX10_LOW_HALF_SOURCE_NAMES
+    ):
+        return 0x3, True
+    return None
+
+
+def conversion_source_byte(mnemonic: str) -> int:
+    return 0 if mnemonic == 'V_CVT_OFF_F32_I4' else int(mnemonic[-1])
+
 
 SELECTION_F64 = {
     'rdna3': {'V_MIN_F64', 'V_MAX_F64'},
@@ -580,6 +620,7 @@ class RjArithBody(str):
 
     native_sdwa: str = ''
     native_dpp: str = ''
+    native_dpp_complete: bool = False
     native_sdwa: str = ''
 
     # Optional routing tried before generic DPP staging; it falls through.
@@ -1497,6 +1538,7 @@ def gen_packed_conversion(ctx: ExecuteContext) -> str | None:
             terms += ['(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)']
         lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
         modifiers = 'modifiers'
+    route_setup = lines.copy()
     if arch in ('rdna1', 'rdna2') and not is_vop3:
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
@@ -1510,7 +1552,27 @@ def gen_packed_conversion(ctx: ExecuteContext) -> str | None:
         f'      flags, {modifiers},',
         f'      {dst[0]}, {src[0]}, {src[1]}, /*half_sources=*/false);',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
+        if not is_vop3:
+            route_setup += [
+                '  const uint64_t compact_signs = (uint64_t{dpp_modifiers_.absolute & 3u} * RJ_ARITH_ALU_ABS_A) |',
+                '      (uint64_t{dpp_modifiers_.negate & 3u} * RJ_ARITH_ALU_NEG_A);',
+            ]
+            modifiers = 'compact_signs'
+        body.native_dpp_complete = True
+        body.native_dpp = (
+            '\n'.join(
+                route_setup
+                + [
+                    '  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',
+                    f'  amdgpu::arith::execute_float_pack<true>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                    f'      flags, {modifiers}, {dst[0]}, {src[0]}, {src[1]}, false, 0xf, route);',
+                ]
+            )
+            + '\n'
+        )
+    return body
 
 
 def gen_normalized(ctx: ExecuteContext) -> str | None:
@@ -1544,7 +1606,7 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
     zero_extend_low = arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4')
     legacy_e32 = zero_extend_low or arch in ('rdna1', 'rdna2')
     api = 'rj_arith_' + mnemonic.lower()
-    if packed and half and arch == 'rdna4':
+    if half and arch == 'rdna4':
         api += '_gfx12'
     if arch != 'rdna3' and arch != 'rdna4':
         api += CONVERSION_ARCH_SUFFIX[arch]
@@ -1553,6 +1615,9 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
         lines += [
             '  if (!(wf.fp_denorm_mode_f16_f64() & 1)) flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;'
         ]
+    if not packed and arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5'):
+        lines.append('  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;')
+    flags_end = len(lines)
     if not packed and not is_vop3 and legacy_e32:
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
@@ -1561,12 +1626,16 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
             '    return;',
             '  }',
         ]
+    source_setup = len(lines)
     terms = []
     if is_vop3:
         if half:
             lines += ['  const uint32_t opsel = amdgpu::vop3_opsel(inst_);']
-        if packed:
+        if packed or arch.startswith('rdna'):
             terms += ['(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)']
+        if not packed and arch.startswith('rdna'):
+            # OMOD has no numeric effect, but suppresses unary FP status before gfx12.
+            terms += ['(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)']
         for i, operand in enumerate('AB' if packed else 'A'):
             terms += [
                 f'((inst_.abs & {1 << i}) ? RJ_ARITH_ALU_ABS_{operand} : 0u)',
@@ -1592,16 +1661,26 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
     lines += [
         '  const uint64_t modifiers = ' + (' | '.join(terms) if terms else '0u') + ';'
     ]
+    route_lines = lines[:flags_end] + lines[source_setup:]
     if not packed:
         destination_bytes = '(modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : ' + (
             '0xF' if zero_extend_low else '0x3'
         )
-        lines += [
+        byte_masks = [
             '  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;',
             f'  const uint8_t destination_bytes = {destination_bytes};',
-            f'  amdgpu::arith::execute_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-            f'      {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
         ]
+        lines += byte_masks
+        if arch.startswith('rdna'):
+            lines += [
+                f'  amdgpu::arith::execute_float_conversion(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                f'      {destination_operand}, {source_operand}, false, false, source_bytes, destination_bytes);',
+            ]
+        else:
+            lines += [
+                f'  amdgpu::arith::execute_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                f'      {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
+            ]
     elif half:
         lines += [
             f'  amdgpu::arith::execute_float_pack(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
@@ -1612,7 +1691,22 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
             f'  amdgpu::arith::execute_binary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
             f'      {dst[0]}, {src[0]}, {src[1]});',
         ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
+        body.native_dpp_complete = True
+        if packed:
+            route_lines += [
+                '  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',
+                f'  amdgpu::arith::execute_float_pack<true>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                f'      flags, modifiers, {dst[0]}, {src[0]}, {src[1]}, {str(half).lower()}, 0xf, route);',
+            ]
+        else:
+            route_lines += byte_masks + [
+                f'  amdgpu::arith::execute_dpp_conversion<true>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                f'      flags, modifiers, {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
+            ]
+        body.native_dpp = '\n'.join(route_lines) + '\n'
+    return body
 
 
 def gen_conversion16(ctx: ExecuteContext) -> str | None:
@@ -1661,7 +1755,9 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
             '    }',
             '  }',
         ] + lines
-    if arch not in ('rdna4', 'cdna5') and output.startswith('F'):
+    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') or (
+        arch not in ('rdna4', 'cdna5') and output.startswith('F')
+    ):
         lines += ['  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;']
     if output == 'F16':
         lines += ['  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;']
@@ -1674,10 +1770,14 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
     if output.startswith('F'):
         rounding = 'fp_round_mode_f32' if output == 'F32' else 'fp_round_mode_f16_f64'
         lines += [f'  flags |= uint64_t(wf.{rounding}()) << 24;']
+    flags_end = len(lines)
     if legacy_e32 and not is_vop3:
         result_format = (
             'F16' if output == 'F16' else 'F32' if output == 'F32' else 'NONE'
         )
+        # gfx1010 captures: SDWA CLAMP adds truncation INEXACT exactly as in VOP3.
+        if result_format == 'NONE' and arch in ('rdna1', 'rdna2'):
+            result_format += ', true'
         # SDWA owns placement after conversion, so use the whole-result variant.
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
@@ -1686,6 +1786,7 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
             '    return;',
             '  }',
         ]
+    operands_begin = len(lines)
     terms = []
     source_operand, destination_operand = src[0], dst[0]
     if is_vop3:
@@ -1737,11 +1838,28 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
     lines += [
         f'  const uint8_t source_bytes = {source_bytes};',
         f'  const uint8_t destination_bytes = {destination_bytes};',
+    ]
+    route_setup = lines[:flags_end] + lines[operands_begin:]
+    lines += [
         f'  amdgpu::arith::execute_float_conversion(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         f'      flags, modifiers, {destination_operand}, {source_operand}, /*from_double=*/false, /*to_double=*/false,',
         '      source_bytes, destination_bytes);',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
+        body.native_dpp_complete = True
+        body.native_dpp = (
+            '\n'.join(
+                route_setup
+                + [
+                    f'  amdgpu::arith::execute_dpp_conversion<{str(source.startswith("F")).lower()}>(*this, wf,',
+                    f'      {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                    f'      {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
+                ]
+            )
+            + '\n'
+        )
+    return body
 
 
 def gen_conversion32(ctx: ExecuteContext) -> str | None:
@@ -1774,18 +1892,24 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
         return None
     to_float = mnemonic in ('V_CVT_F32_I32', 'V_CVT_F32_U32')
     fixed_round = mnemonic in ('V_CVT_NEAREST_I32_F32', 'V_CVT_FLOOR_I32_F32')
-    reports = (arch == 'rdna4' and to_float) or (not to_float and not fixed_round)
+    pre_gfx12 = arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
+    reports = not fixed_round and (not to_float or pre_gfx12 or arch == 'rdna4')
     # Fixed-rounding forms share one RDNA entry.
     api = 'rj_arith_' + mnemonic.lower()
     if not (fixed_round and arch == 'rdna4'):
         api += CONVERSION_ARCH_SUFFIX[arch]
-    # Conversion does not use DX10 clamp; only integer-to-float uses MODE rounding.
+    # Before gfx12, DX10_CLAMP suppresses integer-to-float conversion causes.
+    status_controls = pre_gfx12 and not fixed_round
+    rdna_flags = status_controls or arch in ('cdna2', 'rdna3', 'cdna3', 'cdna4')
     ignored = 'RJ_ARITH_FP_DX10_CLAMP_OFF'
     if not to_float:
         ignored += ' | RJ_ARITH_FP_ROUND_MASK'
+    mask = '' if status_controls else f' & ~({ignored})'
+    if status_controls and not to_float:
+        mask = ' & ~RJ_ARITH_FP_ROUND_MASK'
     lines = [
         '  const uint64_t flags = amdgpu::arith::float32_flags(',
-        f'      wf, wf.cu().arithmetic_flags(), {str(arch in ("cdna2", "rdna3", "cdna3", "cdna4")).lower()}) & ~({ignored});',
+        f'      wf, wf.cu().arithmetic_flags(), {str(rdna_flags).lower()}){mask};',
     ]
     modifiers = []
     if is_vop3:
@@ -1802,8 +1926,12 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
         + (' | '.join(modifiers) if modifiers else '0u')
         + ';'
     ]
+    route_setup = lines.copy()
     if arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4') and not is_vop3:
         result_format = 'F32' if to_float else 'NONE'
+        # gfx1010 captures: SDWA CLAMP adds truncation INEXACT exactly as in VOP3.
+        if reports and not to_float and arch in ('rdna1', 'rdna2'):
+            result_format += ', true'
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
             f'    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::{result_format}>(*this, wf,',
@@ -1821,7 +1949,20 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
             f'  amdgpu::arith::execute_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
             f'      flags, modifiers, {dst[0]}, {src[0]});',
         ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
+        body.native_dpp_complete = True
+        body.native_dpp = (
+            '\n'.join(
+                route_setup
+                + [
+                    f'  amdgpu::arith::execute_dpp_conversion<{str(not to_float).lower()}>(*this, wf,',
+                    f'      {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers, {dst[0]}, {src[0]});',
+                ]
+            )
+            + '\n'
+        )
+    return body
 
 
 def gen_conversion64(ctx: ExecuteContext) -> str | None:
@@ -1870,7 +2011,9 @@ def gen_conversion64(ctx: ExecuteContext) -> str | None:
     if output.startswith('F'):
         rounding = 'fp_round_mode_f32' if output == 'F32' else 'fp_round_mode_f16_f64'
         lines += [f'  flags |= uint64_t(wf.{rounding}()) << 24;']
-    if arch not in ('rdna4', 'cdna5') and output.startswith('F'):
+    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') or (
+        arch not in ('rdna4', 'cdna5') and output.startswith('F')
+    ):
         lines += ['  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;']
     modifiers = '0u'
     if is_vop3:
@@ -2310,10 +2453,24 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         ]
     if arch == 'rdna4':
         operands = ', '.join(dst + src)
-        lines += [
-            f'  amdgpu::arith::execute_float_pack(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-            f'      {operands}, /*half_sources=*/false, destination_bytes);',
-        ]
+
+        def emit(routed: bool) -> str:
+            route = '<true>' if routed else ''
+            descriptor = (
+                ', amdgpu::arith::decode_native_dpp(*this, wf)' if routed else ''
+            )
+            return '\n'.join(
+                lines
+                + [
+                    f'  amdgpu::arith::execute_float_pack{route}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                    f'      {operands}, /*half_sources=*/false, destination_bytes{descriptor});',
+                ]
+            )
+
+        body = RjArithBody(emit(False))
+        body.native_dpp_complete = True
+        body.native_dpp = emit(True) + '\n'
+        return body
     else:
         adapter = 'execute_unary32' if half and not stochastic else 'execute_binary32'
         operands = ', '.join(dst + src)
@@ -2373,7 +2530,6 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
     if packed:
         lines += [
             '  const uint64_t modifiers = (selector & 1) ? RJ_ARITH_ALU_HIGH_A : 0u;',
-            '  const uint8_t source_bytes = (selector & 1) ? 0xC : 0x3;',
         ]
     else:
         lines += [
@@ -2388,8 +2544,10 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
             )
             + (' | ((selector & 8) ? RJ_ARITH_ALU_HIGH_D : 0u)' if half else '')
             + ';',
-            '  const uint8_t source_bytes = uint8_t(1u << byte);',
         ]
+    source_bytes = '(selector & 1) ? 0xC : 0x3' if packed else 'uint8_t(1u << byte)'
+    route_setup = list(lines)
+    lines += [f'  const uint8_t source_bytes = {source_bytes};']
     if not packed and not is_vop3 and arch in ('cdna3', 'cdna4'):
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
@@ -2400,12 +2558,32 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
         ]
     adapter = 'execute_widen32_to_pair' if packed and not half else 'execute_unary32'
     destination = ', (selector & 8) ? 0xC : 0x3' if half and not packed else ''
-    lines += [
-        f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        f'      {flags}, modifiers,',
-        f'      {destination_operand}, {source_operand}, source_bytes{destination});',
-    ]
-    return '\n'.join(lines)
+    operands = f'{destination_operand}, {source_operand}, source_bytes{destination}'
+    body = RjArithBody(
+        '\n'.join(
+            lines
+            + [
+                f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                f'      {flags}, modifiers,',
+                f'      {operands});',
+            ]
+        )
+    )
+    if arch == 'rdna4' and not packed:
+        # The physical DPP read observes the whole word. The byte selection
+        # occurs inside the conversion ABI after routing.
+        body.native_dpp_complete = True
+        body.native_dpp = (
+            '\n'.join(
+                route_setup
+                + [
+                    '  amdgpu::arith::execute_dpp_conversion<false>(*this, wf,',
+                    f'      {wave_api(api, 32)}, {wave_api(api, 64)}, {flags}, modifiers, {destination_operand}, {source_operand});',
+                ]
+            )
+            + '\n'
+        )
+    return body
 
 
 def gen_byte_nibble_conversion(ctx: ExecuteContext) -> str | None:
@@ -2433,7 +2611,7 @@ def gen_byte_nibble_conversion(ctx: ExecuteContext) -> str | None:
         return None
     if len(dst) != 1 or len(src) != 1:
         return None
-    byte = 0 if mnemonic == 'V_CVT_OFF_F32_I4' else int(mnemonic[-1])
+    byte = conversion_source_byte(mnemonic)
     api = (
         'rj_arith_'
         + mnemonic.lower()
@@ -2453,17 +2631,35 @@ def gen_byte_nibble_conversion(ctx: ExecuteContext) -> str | None:
             '    return;',
             '  }',
         ]
-    return '\n'.join(
-        [
-            '  uint64_t flags = wf.cu().arithmetic_flags();',
-            '  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;',
-            '  if (!(wf.fp_denorm_mode_f32() & 2)) flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;',
-            f'  const uint64_t modifiers = {modifiers};',
-            *sdwa,
-            f'  amdgpu::arith::execute_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-            f'      {dst[0]}, {src[0]}, {1 << byte});',
-        ]
+    setup = [
+        '  uint64_t flags = wf.cu().arithmetic_flags();',
+        '  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;',
+        '  if (!(wf.fp_denorm_mode_f32() & 2)) flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;',
+        f'  const uint64_t modifiers = {modifiers};',
+    ]
+    body = RjArithBody(
+        '\n'.join(
+            setup
+            + sdwa
+            + [
+                f'  amdgpu::arith::execute_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                f'      {dst[0]}, {src[0]}, {1 << byte});',
+            ]
+        )
     )
+    if byte_conversion_native_dpp(arch, is_vop3):
+        body.native_dpp_complete = True
+        body.native_dpp = (
+            '\n'.join(
+                setup
+                + [
+                    f'  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                    f'      flags, modifiers, {dst[0]}, {src[0]}, {1 << byte});',
+                ]
+            )
+            + '\n'
+        )
+    return body
 
 
 def gen_bit_pack(ctx: ExecuteContext) -> str | None:
@@ -2532,6 +2728,8 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     ]
     if half:
         lines += ['  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;']
+        if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5'):
+            lines += ['  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;']
     if not half:
         lines += ['  flags |= uint64_t(wf.fp_round_mode_f32()) << 24;']
     terms = []
@@ -2544,17 +2742,35 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
         ]
         if half:
             terms += [f'((opsel & {1 << i}) ? RJ_ARITH_ALU_HIGH_{operand} : 0u)']
-    if not half:
+    if not half or arch.startswith('rdna'):
         terms += ['(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)']
     lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
     helper = 'execute_float_pack' if half else 'execute_byte_pack'
     operands = ', '.join(dst + src) + (', /*half_sources=*/true' if half else '')
-    lines += [
-        f'  amdgpu::arith::{helper}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        f'      flags, modifiers,',
-        f'      {operands});',
-    ]
-    return '\n'.join(lines)
+
+    def emit(call: str, arguments: str, setup: tuple[str, ...] = ()) -> str:
+        return '\n'.join(
+            [
+                *lines,
+                *setup,
+                f'  amdgpu::arith::{call}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                '      flags, modifiers,',
+                f'      {arguments});',
+            ]
+        )
+
+    body = RjArithBody(emit(helper, operands))
+    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp_complete = True
+        body.native_dpp = (
+            emit(
+                'execute_float_pack<true>' if half else helper,
+                operands + (', 0xf, route' if half else ', &route'),
+                ('  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',),
+            )
+            + '\n'
+        )
+    return body
 
 
 def gen_float_binary64(ctx: ExecuteContext) -> str | None:
@@ -3194,13 +3410,40 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
     lines = [
         '  const uint64_t modifiers = ' + ' |\n      '.join(terms) + ';',
         '  const unsigned narrow_sources = ' + ' | '.join(narrow) + ';',
-        f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(older_radeon or arch == "cdna5").lower()}{", true" if arch == "cdna1" else ""});',
     ]
-    if older_radeon:
-        lines = inherited_half_qualification_guard(arch) + lines
-    return '\n'.join(lines)
+    operands = ', '.join(dst + src)
+    pre12 = older_radeon or arch in (
+        'rdna3',
+        'rdna3_5',
+        'cdna1',
+        'cdna2',
+        'cdna3',
+        'cdna4',
+    )
+    profile = f'{str(pre12).lower()}, {str(arch == "cdna5").lower()}'
+
+    def emit(native: bool) -> str:
+        extra = ', false, &route' if native else (', true' if arch == 'cdna1' else '')
+        setup = (
+            ['  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);']
+            if native
+            else []
+        )
+        return '\n'.join(
+            lines
+            + setup
+            + [
+                f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                '      wf.cu().arithmetic_flags(), modifiers,',
+                f'      {operands}, narrow_sources, {byte_mask}, {profile}{extra});',
+            ]
+        )
+
+    body = RjArithBody(emit(False))
+    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp_complete = True
+        body.native_dpp = emit(True) + '\n'
+    return body
 
 
 def inherited_half_qualification_guard(arch: str) -> list[str]:

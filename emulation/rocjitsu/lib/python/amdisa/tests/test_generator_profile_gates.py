@@ -4436,7 +4436,10 @@ def test_generated_rdna4_local_vop3_pack_paths_use_selected_halves(
             assert '((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u)' in pknorm
             assert 'RJ_ARITH_ALU_HIGH_D' not in pknorm
             assert 'execute_float_pack' in pknorm
-            assert '/*half_sources=*/true' in pknorm
+            if method == 'execute_modifier_impl':
+                assert 'vdst, src0, src1, true, 0xf, route' in pknorm
+            else:
+                assert '/*half_sources=*/true' in pknorm
             assert_routes_symbol(
                 pknorm, f'rj_arith_v_cvt_pk_norm_{kind.lower()}_f16_w64_gfx12'
             )
@@ -5526,6 +5529,30 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
     }
     if arch == 'rdna1':
         arithmetic.add('VMacF32Vop2')
+    conversions = {
+        f'VCvt{name}Vop1'
+        for name in (
+            'F16F32',
+            'F16I16',
+            'F16U16',
+            'F32F16',
+            'F32I32',
+            'F32U32',
+            'F32Ubyte0',
+            'F32Ubyte1',
+            'F32Ubyte2',
+            'F32Ubyte3',
+            'FlrI32F32',
+            'I16F16',
+            'I32F32',
+            'NormI16F16',
+            'NormU16F16',
+            'OffF32I4',
+            'RpiI32F32',
+            'U16F16',
+            'U32F32',
+        )
+    }
     selection = {
         f'V{op}F{bits}Vop{2 if op in ("Min", "Max") else 1}'
         for op in ('Ceil', 'Floor', 'Rndne', 'Trunc', 'FrexpMant', 'Min', 'Max')
@@ -5538,6 +5565,7 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
         == sfu
         | {'VRcpIflagF32Vop1', 'VMovB32Vop1', 'VLdexpF16Vop2'}
         | arithmetic
+        | conversions
         | selection
     )
     assert all(name in opcodes for name in native_names)
@@ -6930,6 +6958,13 @@ def test_generated_modern_dpp_source_policy_covers_non_vop1_families(
             rdna4 / filename, _profile_for_arch('rdna4')
         ).read_text()
         body = _generated_method_body(source, class_name, next_class_name)
+        if class_name == 'VFmaMixF32Vop3p':
+            # Mixed FMA routes DPP through the arithmetic library's native descriptor.
+            assert 'decode_native_dpp(*this, wf)' in body
+            assert 'arith::execute_mixed_fma' in body
+            assert_routes_symbol(body, 'rj_arith_v_fma_mix_f32_w64_gfx12')
+            assert 'amdgpu::dpp::make_dpp_plan(' not in body
+            continue
         if class_name in ('VAddF32Vop2', 'VAddF32Vop3'):
             assert 'execute_dpp_binary_f32' in body, class_name
             assert_routes_symbol(body, 'rj_arith_v_add_f32_w32_gfx12')
@@ -7443,7 +7478,12 @@ def test_generated_rdna4_vop3_cvt_f32_f16_applies_true16_source_modifiers(
         )
         assert 'const uint8_t destination_bytes = 0xF;' in body
         assert_routes_to(body, 'rj_arith_v_cvt_f32_f16', '_gfx12')
-        assert 'execute_float_conversion' in body
+        helper = (
+            'execute_dpp_conversion'
+            if method == 'execute_modifier_impl'
+            else 'execute_float_conversion'
+        )
+        assert helper in body
         assert 'wf.fp_denorm_mode_f16_f64() & 1' in body
         assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
         assert 'wf.ieee_mode()' in body and 'RJ_ARITH_FP_IEEE_MODE' in body
@@ -10186,8 +10226,11 @@ def test_vop3_integer_results_ignore_output_modifiers(
         source = execute_shared_path.read_text()
         start = source.index(f'inline void {shared}')
         body = source[start : source.index('\n}\n', start)]
-    # FREXP returns an integer exponent but still gates reporting with both controls.
-    gates_status = arch_name == 'rdna4' and name.startswith('V_FREXP_EXP_')
+    # RDNA4 CVT_NORM and FREXP_EXP return integers but forward encoded CLAMP and OMOD, which
+    # gate their exception causes.
+    gates_status = arch_name == 'rdna4' and name.startswith(
+        ('V_CVT_NORM_', 'V_FREXP_EXP_')
+    )
     assert ('inst_.omod' in body) == gates_status
     assert ('inst_.clamp' in body) == gates_status
     assert 'output_modifier' not in body

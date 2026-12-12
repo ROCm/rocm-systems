@@ -34,8 +34,8 @@ template <int Lanes, int Byte, bool Gfx12, typename Call> void check_byte(Call c
 // Check selected-byte packing and preservation of untouched bytes for the supplied entry point.
 // Exact is false for PKACCUM and for entry points that stay loose-only until their captures
 // are reviewed.
-template <int Lanes, bool Accumulate = false, bool Exact = !Accumulate, bool Gfx950Mode3 = false,
-          typename Call>
+template <int Lanes, bool Accumulate = false, bool Exact = !Accumulate, bool Rdna = false,
+          bool DppEncoding = true, bool Gfx950Mode3 = false, typename Call>
 void check_byte_pack(Call call) {
   auto input = conversion_inputs<Lanes>(32);
   // Ties, saturation around 255, and all four insertion positions.
@@ -65,7 +65,8 @@ void check_byte_pack(Call call) {
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       /*separately_tested_modifiers=*/0, /*status_free=*/true,
-      /*status_noop_exact=*/Gfx950Mode3);
+      /*status_noop_exact=*/Gfx950Mode3, /*reports_status=*/false, /*reports_silent=*/Rdna,
+      /*sample_dpp=*/!Accumulate && DppEncoding);
   if constexpr (Gfx950Mode3) {
     using Mask = WaveMask<Lanes>;
     for (uint64_t cpu : supported_cpu_levels()) {
@@ -113,12 +114,12 @@ TEST(ConversionCvtOffF32I4W32Gfx12, Arithmetic) {
 
 // Check selected-byte packing and preservation of untouched bytes.
 TEST(ConversionCvtPkU8F32W32Gfx11, Arithmetic) {
-  check_byte_pack<32>(rj_arith_v_cvt_pk_u8_f32_w32);
+  check_byte_pack<32, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32);
 }
 
 // Check selected-byte packing and preservation of untouched bytes.
 TEST(ConversionCvtPkU8F32W32Gfx12, Arithmetic) {
-  check_byte_pack<32>(rj_arith_v_cvt_pk_u8_f32_w32_gfx12);
+  check_byte_pack<32, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx12);
 }
 
 // Check selected-byte conversion and its gfx-specific modifiers.
@@ -213,12 +214,12 @@ TEST(ConversionCvtOffF32I4W64Gfx12, Arithmetic) {
 
 // Check selected-byte packing and preservation of untouched bytes.
 TEST(ConversionCvtPkU8F32W64Gfx11, Arithmetic) {
-  check_byte_pack<64>(rj_arith_v_cvt_pk_u8_f32_w64);
+  check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64);
 }
 
 // Check selected-byte packing and preservation of untouched bytes.
 TEST(ConversionCvtPkU8F32W64Gfx12, Arithmetic) {
-  check_byte_pack<64>(rj_arith_v_cvt_pk_u8_f32_w64_gfx12);
+  check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx12);
 }
 
 TEST(ConversionCvtPkaccumU8F32W32, Arithmetic) {
@@ -259,20 +260,20 @@ TEST(ConversionCvtPkU8F32W64Gfx942, Arithmetic) {
 // gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0
 // across all 8 Wave 4A MODE presets in mode 3).
 TEST(ConversionCvtPkU8F32W32Gfx950, Arithmetic) {
-  check_byte_pack<32, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx950);
+  check_byte_pack<32, false, true, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx950);
 }
 
 TEST(ConversionCvtPkU8F32W64Gfx950, Arithmetic) {
-  check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx950);
+  check_byte_pack<64, false, true, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx950);
 }
 
 // RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 numeric model across all 84 MODEs.
 TEST(ConversionCvtPkU8F32W32Gfx10, Arithmetic) {
-  check_byte_pack<32, false, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10);
+  check_byte_pack<32, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10);
 }
 
 TEST(ConversionCvtPkU8F32W64Gfx10, Arithmetic) {
-  check_byte_pack<64, false, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx10);
+  check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx10);
 }
 
 // RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030).
