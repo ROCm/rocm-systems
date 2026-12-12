@@ -770,14 +770,18 @@ VirtualGPU::HwQueueTracker::~HwQueueTracker() {
   for (auto& signal : signal_list_) {
     signal->release();
   }
-  // Destroy all extra signals. Note: these signals must be idle already
-  while (signal_pool_.size() != 0) {
-    signal_pool_.top()->release();
-    signal_pool_.pop();
+}
+
+// ================================================================================================
+VirtualGPU::LegacySignalTracker::~LegacySignalTracker() {
+  // Idle signals have no use in flight
+  while (!idle_signals_.empty()) {
+    idle_signals_.top()->release();
+    idle_signals_.pop();
   }
-  while (signal_pool_irq_.size() != 0) {
-    signal_pool_irq_.top()->release();
-    signal_pool_irq_.pop();
+  while (!idle_irq_signals_.empty()) {
+    idle_irq_signals_.top()->release();
+    idle_irq_signals_.pop();
   }
 }
 
@@ -797,27 +801,21 @@ VirtualGPU::RetiringSignalTracker::~RetiringSignalTracker() {
   }
   ReleasePins(/*release_all=*/true);
   ReleaseHeldSignals();
-  for (ProfilingSignal* signal : spare_signals_) {
+  for (ProfilingSignal* signal : idle_device_signals_) {
     disarm(signal);
     signal->release();
   }
-  for (ProfilingSignal* signal : host_signals_) {
+  for (ProfilingSignal* signal : idle_host_signals_) {
+    disarm(signal);
+    signal->release();
+  }
+  for (ProfilingSignal* signal : idle_irq_signals_) {
     disarm(signal);
     signal->release();
   }
   for (ProfilingSignal* signal : parked_signals_) {
     ProcessSignalTiming(signal);
     signal->release();
-  }
-  while (signal_pool_.size() != 0) {
-    disarm(signal_pool_.top());
-    signal_pool_.top()->release();
-    signal_pool_.pop();
-  }
-  while (signal_pool_irq_.size() != 0) {
-    disarm(signal_pool_irq_.top());
-    signal_pool_irq_.top()->release();
-    signal_pool_irq_.pop();
   }
 }
 
@@ -881,7 +879,7 @@ bool VirtualGPU::HwQueueTracker::Create() {
     // Arms and fences them: another thread may submit their first use
     PreparePooledSignals(irq_signals);
     for (ProfilingSignal* signal : irq_signals) {
-      signal_pool_irq_.push(signal);
+      KeepIdleSignal(signal);
     }
   }
   return true;
@@ -994,28 +992,16 @@ void VirtualGPU::RetiringSignalTracker::ProbeFence(size_t first_offset) {
 }
 
 // ================================================================================================
-ProfilingSignal* VirtualGPU::RetiringSignalTracker::TakeSpare() {
-  if (spare_signals_.empty()) {
-    if (!CreateSignals(kSpareBatch, /*interrupt=*/false, spare_signals_)) {
-      return nullptr;
-    }
-    PreparePooledSignals(spare_signals_);
-  }
-  ProfilingSignal* spare = spare_signals_.back();
-  spare_signals_.pop_back();
-  return spare;
-}
-
-// ================================================================================================
 ProfilingSignal* VirtualGPU::RetiringSignalTracker::TakeHostSignal() {
-  if (host_signals_.empty()) {
-    if (!CreateSignals(kSpareBatch, /*interrupt=*/false, host_signals_, /*device_memory=*/false)) {
+  if (idle_host_signals_.empty()) {
+    if (!CreateSignals(kIdleBatch, /*interrupt=*/false, idle_host_signals_,
+                       /*device_memory=*/false)) {
       return nullptr;
     }
-    PreparePooledSignals(host_signals_);
+    PreparePooledSignals(idle_host_signals_);
   }
-  ProfilingSignal* host_signal = host_signals_.back();
-  host_signals_.pop_back();
+  ProfilingSignal* host_signal = idle_host_signals_.back();
+  idle_host_signals_.pop_back();
   return host_signal;
 }
 
@@ -1025,27 +1011,33 @@ void VirtualGPU::RetiringSignalTracker::PlaceForUse(bool host_memory) {
   if (current->in_device_memory_ != host_memory) {
     return;
   }
-  ProfilingSignal* replacement = host_memory ? TakeHostSignal() : TakeSpare();
+  // Device memory ran out and no idle device signal is left: the host signal in the slot is the
+  // best there is, so keep it rather than swap it for another host signal
+  if (!host_memory && plain_batch_in_host_memory_ && idle_device_signals_.empty()) {
+    return;
+  }
+  ProfilingSignal* replacement =
+      host_memory ? TakeHostSignal() : TakeIdleSignal(/*interrupt=*/false);
   if (replacement == nullptr) {
     return;
   }
   // A device allocation that fell back to host memory leaves nothing better to swap in
   if (replacement->in_device_memory_ == current->in_device_memory_) {
-    spare_signals_.push_back(replacement);
+    KeepIdleSignal(replacement);
     return;
   }
-  (host_memory ? spare_signals_ : host_signals_).push_back(current);
+  KeepIdleSignal(current);
   signal_list_[current_id_] = replacement;
 }
 
 // ================================================================================================
-bool VirtualGPU::RetiringSignalTracker::ReplaceWithSpare(size_t slot) {
-  ProfilingSignal* spare = TakeSpare();
-  if (spare == nullptr) {
+bool VirtualGPU::RetiringSignalTracker::ReplaceHeldSignal(size_t slot) {
+  ProfilingSignal* idle = TakeIdleSignal(/*interrupt=*/false);
+  if (idle == nullptr) {
     return false;
   }
   parked_signals_.push_back(signal_list_[slot]);
-  signal_list_[slot] = spare;
+  signal_list_[slot] = idle;
   return true;
 }
 
@@ -1072,14 +1064,67 @@ void VirtualGPU::RetiringSignalTracker::RecycleParked() {
     ProfilingSignal* signal = free_signals[free_idx];
     StoreValue(signal, kInitSignalValueOne);
     signal->armed_ = true;
-    // ActiveSignal swaps interrupt and host-memory signals in from their own pools
-    if (signal->flags_.interrupt_ && gpu_.dev().ActiveWait()) {
-      signal_pool_irq_.push(signal);
-    } else if (!signal->in_device_memory_) {
-      host_signals_.push_back(signal);
-    } else {
-      spare_signals_.push_back(signal);
+    KeepIdleSignal(signal);
+  }
+}
+
+// ================================================================================================
+ProfilingSignal* VirtualGPU::RetiringSignalTracker::TakeIdleSignal(bool interrupt) {
+  if (interrupt) {
+    if (idle_irq_signals_.empty()) {
+      std::unique_ptr<ProfilingSignal> signal(new ProfilingSignal(gpu_.dev().SignalHints()));
+      if (!CreateSignal(signal.get(), /*interrupt=*/true)) {
+        return nullptr;
+      }
+      PreparePooledSignals({signal.get()});
+      return signal.release();
     }
+    ProfilingSignal* signal = idle_irq_signals_.back();
+    idle_irq_signals_.pop_back();
+    return signal;
+  }
+  // Plain: an idle device-memory signal, else one of a new batch. A plain swap-in from ActiveSignal
+  // gets one too; PlaceForUse then puts the memory kind the use needs in the slot.
+  if (idle_device_signals_.empty()) {
+    // Device memory ran out (the last batch fell back to host memory): reuse idle host signals and
+    // allocate only when no idle signal is left, which also tries device memory again. New
+    // signals then come only from real demand, so a long shortage doesn't keep adding batches.
+    if (plain_batch_in_host_memory_ && !idle_host_signals_.empty()) {
+      ProfilingSignal* signal = idle_host_signals_.back();
+      idle_host_signals_.pop_back();
+      return signal;
+    }
+    std::vector<ProfilingSignal*> batch;
+    if (!CreateSignals(kIdleBatch, /*interrupt=*/false, batch)) {
+      return nullptr;
+    }
+    PreparePooledSignals(batch);
+    // A batch is all device memory or, after a failed device allocation, all host memory
+    plain_batch_in_host_memory_ = !batch.front()->in_device_memory_;
+    for (ProfilingSignal* signal : batch) {
+      KeepIdleSignal(signal);
+    }
+    if (plain_batch_in_host_memory_) {
+      ProfilingSignal* signal = idle_host_signals_.back();
+      idle_host_signals_.pop_back();
+      return signal;
+    }
+  }
+  ProfilingSignal* signal = idle_device_signals_.back();
+  idle_device_signals_.pop_back();
+  return signal;
+}
+
+// ================================================================================================
+void VirtualGPU::RetiringSignalTracker::KeepIdleSignal(ProfilingSignal* signal) {
+  // Without active wait every queue signal has an interrupt and ActiveSignal never swaps by
+  // interrupt kind, so those signals serve the ring like plain ones
+  if (signal->flags_.interrupt_ && gpu_.dev().ActiveWait()) {
+    idle_irq_signals_.push_back(signal);
+  } else if (!signal->in_device_memory_) {
+    idle_host_signals_.push_back(signal);
+  } else {
+    idle_device_signals_.push_back(signal);
   }
 }
 
@@ -1130,7 +1175,7 @@ void VirtualGPU::RetiringSignalTracker::Reclaim() {
     // Another holder, such as an event, a pinned GPU wait or a pending async handler, may still
     // read the old use
     if (signal->referenceCount() > 1) {
-      if (!ReplaceWithSpare(slot)) {
+      if (!ReplaceHeldSignal(slot)) {
         oldest_unretired_seq_ = std::min(oldest_unretired_seq_, signal->use_seq_);
         num_armed = retired[retired_idx].num_armed_before;
         break;
@@ -1186,18 +1231,19 @@ void VirtualGPU::RetiringSignalTracker::AcquireSlot() {
     Reclaim();
   }
   if (!signal_list_[next]->armed_) {
-    ProfilingSignal* spare = (signal_list_.size() < max_signals_) ? TakeSpare() : nullptr;
-    if (spare != nullptr) {
+    ProfilingSignal* idle =
+        (signal_list_.size() < max_signals_) ? TakeIdleSignal(/*interrupt=*/false) : nullptr;
+    if (idle != nullptr) {
       // The GPU is about a full ring behind, so grow instead of stalling
-      signal_list_.insert(signal_list_.begin() + next, spare);
+      signal_list_.insert(signal_list_.begin() + next, idle);
     } else {
       ProfilingSignal* oldest = signal_list_[next];
       CpuWaitForSignal(oldest);
       MarkCompleted(oldest);
-      const bool replaced = oldest->referenceCount() > 1 && ReplaceWithSpare(next);
+      const bool replaced = oldest->referenceCount() > 1 && ReplaceHeldSignal(next);
       if (!replaced) {
         if (oldest->referenceCount() > 1) {
-          LogError("No spare signal: reusing a signal that another holder may still wait on");
+          LogError("No idle signal: reusing a signal that another holder may still wait on");
         }
         assert(oldest->referenceCount() == 1 && "Signal reuse conflicts with another holder!");
         StoreValue(oldest, kInitSignalValueOne);
@@ -1318,25 +1364,13 @@ hsa_signal_t VirtualGPU::HwQueueTracker::ActiveSignal(hsa_signal_value_t init_va
   // Note: runtime needs the interrupts for the callbacks and the marker events, but it can reuse
   // the non-interrupt signals for the regular dispatches
   if ((signal_list_[current_id_]->flags_.interrupt_ != use_irq) && gpu_.dev().ActiveWait()) {
-    // Use different stacks if an interrupt is required or not.
-    // @note: if runtime needs an interrupt, then the tracking list replaces the original signal
-    // with the interrupt signal and saves the signal without interrupt, or vise versa
-    auto& pool_get = (use_irq) ? signal_pool_irq_ : signal_pool_;
-    auto& pool_save = (use_irq) ? signal_pool_ : signal_pool_irq_;
-
-    // Check if a free signal in the pop stack isn't available
-    if (pool_get.empty()) {
-      std::unique_ptr<ProfilingSignal> signal(new ProfilingSignal(gpu_.dev().SignalHints()));
-      if ((signal != nullptr) && CreateSignal(signal.get(), use_irq)) {
-        PreparePooledSignals({signal.get()});
-        pool_get.push(signal.release());
-      }
-    }
-    // Make sure a free signal exists and replace it in the current slot
-    if (!pool_get.empty()) {
-      pool_save.push(signal_list_[current_id_]);
-      signal_list_[current_id_] = pool_get.top();
-      pool_get.pop();
+    // The slot holds the other kind: swap in an idle signal of the requested kind and keep the
+    // slot's signal idle for a later swap. Example: a launch whose start event needs a callback
+    // finds a plain signal in the slot, takes an interrupt signal, and the plain one goes idle.
+    ProfilingSignal* idle = TakeIdleSignal(use_irq);
+    if (idle != nullptr) {
+      KeepIdleSignal(signal_list_[current_id_]);
+      signal_list_[current_id_] = idle;
     }
   }
   if (!use_irq) {
@@ -1761,6 +1795,29 @@ void VirtualGPU::LegacySignalTracker::ReleaseCompletedPins() {
     pins_.front().signal->release();
     pins_.pop_front();
   }
+}
+
+// ================================================================================================
+ProfilingSignal* VirtualGPU::LegacySignalTracker::TakeIdleSignal(bool interrupt) {
+  // LIFO: the most recently idled signal of the requested kind first. A new signal needs no
+  // preparation, since this tracker resets each signal when it hands it out (ArmForUse).
+  auto& idle = interrupt ? idle_irq_signals_ : idle_signals_;
+  if (idle.empty()) {
+    std::unique_ptr<ProfilingSignal> signal(new ProfilingSignal(gpu_.dev().SignalHints()));
+    if (!CreateSignal(signal.get(), interrupt)) {
+      return nullptr;
+    }
+    return signal.release();
+  }
+  ProfilingSignal* signal = idle.top();
+  idle.pop();
+  return signal;
+}
+
+// ================================================================================================
+void VirtualGPU::LegacySignalTracker::KeepIdleSignal(ProfilingSignal* signal) {
+  // A later swap to this kind takes it from the stack
+  (signal->flags_.interrupt_ ? idle_irq_signals_ : idle_signals_).push(signal);
 }
 
 // ================================================================================================

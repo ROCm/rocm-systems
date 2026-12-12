@@ -373,8 +373,18 @@ class VirtualGPU : public device::VirtualDevice {
     //! Wait for the provided signal
     bool CpuWaitForSignal(ProfilingSignal* signal);
 
-    //! Readies signals entering the pools ActiveSignal swaps interrupt signals in from
+    //! Readies newly created signals (armed, stores flushed) before the ring or an idle list
+    //! hands them out
     virtual void PreparePooledSignals(const std::vector<ProfilingSignal*>& /*signals*/) {}
+
+    //! Returns an idle signal with or without interrupt for ActiveSignal to put in the current
+    //! slot, creating one when none is idle. nullptr if creation failed.
+    virtual ProfilingSignal* TakeIdleSignal(bool interrupt) = 0;
+
+    //! Keeps a signal the ring no longer holds, a new one, or a taken one that went unused, until a
+    //! swap or the ring needs it. Each tracker owns its idle signals and releases them when
+    //! destroyed.
+    virtual void KeepIdleSignal(ProfilingSignal* signal) = 0;
 
     //! Puts a signal in the current slot whose memory suits the use
     virtual void PlaceForUse(bool /*host_memory*/) {}
@@ -430,9 +440,10 @@ class VirtualGPU : public device::VirtualDevice {
 
     HwQueueEngine engine_ = HwQueueEngine::Unknown;  //!< Engine used in the current operations
     uint32_t abce_ring_ = kInvalidAbceRing;  //!< Exact coordinator ring for the last ABCE copy
-    std::stack<ProfilingSignal*> signal_pool_irq_;   //!< The pool of free signals with interrupts
-    std::stack<ProfilingSignal*> signal_pool_;       //!< The pool of free signals without interrupt
-    std::vector<ProfilingSignal*> signal_list_;      //!< The pool of all signals for processing
+    //! The ring: one signal per use, handed out in submission order. A slot's signal may be
+    //! swapped for another kind (TakeIdleSignal / KeepIdleSignal) or, in RetiringSignalTracker,
+    //! for an idle one while another holder keeps it (ReplaceHeldSignal).
+    std::vector<ProfilingSignal*> signal_list_;
     size_t current_id_ = 0;                          //!< Last submitted signal
     const VirtualGPU& gpu_;                          //!< VirtualGPU, associated with this tracker
     std::vector<ProfilingSignal*> external_signals_;  //!< External signals for a wait in this queue
@@ -458,6 +469,8 @@ class VirtualGPU : public device::VirtualDevice {
    public:
     LegacySignalTracker(const VirtualGPU& gpu) : HwQueueTracker(gpu) {}
 
+    ~LegacySignalTracker() override;
+
     void ResetCurrentSignal() override;
 
     //! Pins of AQL waiters wait for a fence use. The AQL barrier optimization may clear the
@@ -482,6 +495,8 @@ class VirtualGPU : public device::VirtualDevice {
     hsa_status_t SetAsyncHandler(ProfilingSignal* signal, Timestamp* ts,
                                  hsa_signal_value_t init_value) override;
     bool IsBusy(const ProfilingSignal* signal) const override;
+    ProfilingSignal* TakeIdleSignal(bool interrupt) override;
+    void KeepIdleSignal(ProfilingSignal* signal) override;
     //! Closes the open pins. A pin of AQL waiters closes at the first fence use after it, since
     //! its consumers may own no use; until then it waits in unfenced_pins_.
     void NoteWaitsSubmitted() override;
@@ -506,6 +521,8 @@ class VirtualGPU : public device::VirtualDevice {
     void ReleaseCompletedPins();
 
     uint64_t completed_below_seq_ = 1;  //!< Every use below this sequence completed
+    std::stack<ProfilingSignal*> idle_irq_signals_;  //!< Idle signals with interrupt
+    std::stack<ProfilingSignal*> idle_signals_;      //!< Idle signals without interrupt
   };
 
   //! Proves reuse from host memory instead of reading every signal, and rearms signals ahead of
@@ -538,6 +555,15 @@ class VirtualGPU : public device::VirtualDevice {
     //! and the synchronize. Any other use, which a GPU waiter or a sync may read, gets a
     //! device-memory signal.
     void PlaceForUse(bool host_memory) override;
+    //! Returns an armed signal of the requested kind, for ActiveSignal's swaps and, plain, for
+    //! ring growth, ReplaceHeldSignal and PlaceForUse. Interrupt: an idle one, else a new one.
+    //! Plain: an idle device-memory one, else one of a new batch; if a batch fell back to host
+    //! memory, idle host-memory signals are reused first. Device-memory plain signals swapped out
+    //! of the ring are reused by the next plain request, host-memory ones by TakeHostSignal.
+    ProfilingSignal* TakeIdleSignal(bool interrupt) override;
+    //! Files an armed signal under its kind: interrupt, plain in host memory, or plain in device
+    //! memory
+    void KeepIdleSignal(ProfilingSignal* signal) override;
     //! Advances current_id_ to an armed slot
     void AcquireSlot() override;
     void ArmForUse(ProfilingSignal* signal, hsa_signal_value_t init_val, uint64_t aql_slot,
@@ -588,16 +614,14 @@ class VirtualGPU : public device::VirtualDevice {
     //! Reads the newest unretired fence within kArmBatch uses of the slot
     void ProbeFence(size_t first_offset);
 
-    //! Puts an armed spare into the slot and parks the shared signal
-    bool ReplaceWithSpare(size_t slot);
-
-    //! Returns an armed signal from the spare pool, refilled with one batched allocation
-    ProfilingSignal* TakeSpare();
+    //! Parks the slot's signal, which another holder still keeps, and puts an idle plain signal in
+    //! the slot. False if no idle signal can be had.
+    bool ReplaceHeldSignal(size_t slot);
 
     //! Returns an armed host-memory signal, refilled with one batched allocation
     ProfilingSignal* TakeHostSignal();
 
-    //! Arms parked signals the tracker holds the last reference to and returns them to the pools
+    //! Arms parked signals the tracker holds the last reference to and files them as idle
     void RecycleParked();
 
     //! Closes the pins captured by the last WaitingSignal call
@@ -617,7 +641,7 @@ class VirtualGPU : public device::VirtualDevice {
 
     static constexpr size_t kArmBatch = 32;       //!< Slots rearmed per flush
     static constexpr size_t kLowWatermark = 16;   //!< Armed slots left before reclaiming
-    static constexpr uint32_t kSpareBatch = 64;   //!< Signals per spare pool allocation
+    static constexpr uint32_t kIdleBatch = 64;    //!< Signals per batch of new idle signals
     static constexpr size_t kMaxFences = 256;     //!< Fence uses tracked per queue
 
     uint64_t oldest_unretired_seq_ = 1;  //!< Every use below this sequence completed
@@ -626,9 +650,16 @@ class VirtualGPU : public device::VirtualDevice {
     std::deque<FenceUse> fences_;     //!< Fence uses not yet proven complete, in slot order
     size_t num_armed_ahead_ = 0;      //!< Armed slots following current_id_
     bool reclaim_stalled_ = false;    //!< The last reclaim stopped at a busy signal
+    //! The last batch of new plain signals fell back to host memory (device memory ran out).
+    //! Until a batch lands in device memory again, plain requests reuse idle host signals.
+    bool plain_batch_in_host_memory_ = false;
     const size_t max_signals_;        //!< Ring size beyond which reuse waits on a signal
-    std::vector<ProfilingSignal*> spare_signals_;  //!< Armed signals for growth and swaps
-    std::vector<ProfilingSignal*> host_signals_;   //!< Armed host-memory signals for timing
+    //! Idle armed plain signals in device memory, for ring growth, ReplaceHeldSignal and swaps,
+    //! including the ones swapped out of the ring. KeepIdleSignal files host-memory ones,
+    //! including those of a batch that fell back, in idle_host_signals_.
+    std::vector<ProfilingSignal*> idle_device_signals_;
+    std::vector<ProfilingSignal*> idle_host_signals_;  //!< Idle armed plain host-memory signals
+    std::vector<ProfilingSignal*> idle_irq_signals_;   //!< Idle armed signals with interrupt
     //! Retired signals swapped out while shared, oldest first. Reusing them avoids destroying and
     //! recreating device-memory signals.
     std::deque<ProfilingSignal*> parked_signals_;
