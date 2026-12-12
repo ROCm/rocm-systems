@@ -35,6 +35,10 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 - rocpd schema bumped to 3.1.1 with a `pipe_id` column on `rocpd_kernel_dispatch` and the `kernels` data view (-1 if unknown). The rocpd CSV, Perfetto, and OTF2 conversions report it for databases of schema 3.1.1 or later; Perfetto and OTF2 leave it out when the pipe is unknown.
 
+**Out-of-process collector (experimental, off by default):**
+
+  - New `librocprofiler-sdk-collector` library (`rocprofiler-sdk-collector/collector.h`, built with `-DROCPROFILER_BUILD_COLLECTOR=ON`, requires liblttng-ctl 2.13). It records the runtimes' LTTng trace events for a process it launches, with no profiler code in that process: a private LTTng session daemon, one capture session (per-process buffers of 4 sub-buffers per CPU, sized by default to keep one traced process within 256 MiB and to fit the free space in /dev/shm, where they are allocated: `create` fails with `ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY` when they cannot fit, since a process whose buffers do not fit would not be traced; lossless by default, so a thread waits up to 1 s for buffer space, as with `ROCPROFILER_BUFFER_POLICY_LOSSLESS`, or discard mode; vpid and vtid contexts), and a C API to create, start, launch, wait, stop and destroy. Reading and joining the trace follow in later releases.
+
 ### Changed
 
 - Profiling a child that continues after `fork()` without `exec()` is unsupported. Use
