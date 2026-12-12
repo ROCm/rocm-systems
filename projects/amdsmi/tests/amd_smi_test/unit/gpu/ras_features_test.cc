@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
 #include <string>
 
@@ -453,6 +454,62 @@ TEST(GpuUnit, RAS_FEATURES__EmptyBlockCountFileReturnsUnexpectedData) {
   amdsmi_error_count_t ec = {};
   EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_UNEXPECTED_DATA),
             AMDSMI_STATUS_UNEXPECTED_DATA);
+}
+
+// During a reset the kernel writes this line instead of the counts.
+TEST(GpuUnit, RAS_FEATURES__BlockQueryInaccessibleDuringResetReturnsBusy) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kUmcSdmaMaskLine);
+  tree.WriteFile("card0/device/ras/umc_err_count", "Query currently inaccessible\n");
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  amdsmi_error_count_t ec = {};
+  EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_BUSY), AMDSMI_STATUS_BUSY);
+}
+
+// The read fails after a successful open. /proc/self/mem opens, then read() fails with EIO.
+TEST(GpuUnit, RAS_FEATURES__BlockReadFailureDuringResetReturnsBusy) {
+  if (!std::filesystem::exists("/proc/self/mem")) {
+    GTEST_SKIP() << "/proc/self/mem unavailable";
+  }
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kUmcSdmaMaskLine);
+  std::filesystem::create_symlink("/proc/self/mem",
+                                  tree.root() + "/card0/device/ras/umc_err_count");
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  amdsmi_error_count_t ec = {};
+  EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_BUSY), AMDSMI_STATUS_BUSY);
+}
+
+// ras/features reads 0 during a reset while the count files still report it.
+TEST(GpuUnit, RAS_FEATURES__ZeroMaskWithBlockInResetReturnsBusy) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kZeroFeatureMaskLine);
+  tree.WriteFile("card0/device/ras/umc_err_count", "Query currently inaccessible\n");
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  amdsmi_error_count_t ec = {};
+  EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_BUSY), AMDSMI_STATUS_BUSY);
+}
+
+// A block not in the mask is not read, so its unreadable count file doesn't fail the call.
+TEST(GpuUnit, RAS_FEATURES__BlockNotInMaskIsSkipped) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", "feature mask: 0x1\n");
+  tree.WriteFile("card0/device/ras/sdma_err_count", "");
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  amdsmi_error_count_t ec = {};
+  EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_SUCCESS), AMDSMI_STATUS_SUCCESS);
 }
 
 }  // namespace

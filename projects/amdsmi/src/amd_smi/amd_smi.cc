@@ -6145,6 +6145,21 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
   // The loop below only adds to *ec; without this it returns garbage for any
   // caller whose struct wasn't already zeroed (or is being reused).
   *ec = {};
+
+  // amdgpu clears ras/features during a GPU reset but keeps the <block>_err_count files, which
+  // then report the reset. Without this check the total would be SUCCESS with zeros. A GPU with
+  // RAS genuinely disabled has no such files, so it still reports SUCCESS with zeros.
+  if (features_mask == 0) {
+    for (auto block = AMDSMI_GPU_BLOCK_FIRST; block <= AMDSMI_GPU_BLOCK_LAST;
+         block = (amdsmi_gpu_block_t)(block * 2)) {
+      amdsmi_error_count_t block_ec = {};
+      if (amdsmi_get_gpu_ecc_count(processor_handle, block, &block_ec) == AMDSMI_STATUS_BUSY) {
+        return AMDSMI_STATUS_BUSY;
+      }
+    }
+    return AMDSMI_STATUS_SUCCESS;
+  }
+
   amdsmi_status_t first_failure = AMDSMI_STATUS_SUCCESS;
   // Iterate through the ecc blocks
   for (auto block = AMDSMI_GPU_BLOCK_FIRST; block <= AMDSMI_GPU_BLOCK_LAST;
@@ -6161,9 +6176,9 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
       ec->uncorrectable_count += block_ec.uncorrectable_count;
       ec->deferred_count += block_ec.deferred_count;
     } else {
-      // AMDSMI_STATUS_NOT_SUPPORTED is skipped: it covers both "block genuinely
-      // unsupported" and "GPU mid-reset," both benign. Any other status means
-      // *ec is an undercount, so the first such status is returned.
+      // AMDSMI_STATUS_NOT_SUPPORTED (block not supported) is skipped. Any other status,
+      // including AMDSMI_STATUS_BUSY during a GPU reset, means *ec is an undercount, so the
+      // first such status is returned.
       std::ostringstream ss;
       ss << __PRETTY_FUNCTION__ << " | block 0x" << std::hex << block << std::dec << " ("
          << get_gpu_block_name(block) << ")"

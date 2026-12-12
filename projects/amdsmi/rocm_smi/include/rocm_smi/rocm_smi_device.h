@@ -209,7 +209,8 @@ class Device {
   int readDevInfo(DevInfoTypes type, uint64_t* val);
   int readDevInfoLine(DevInfoTypes type, std::string* line);
   int readDevInfo(DevInfoTypes type, std::string* val);
-  int readDevInfo(DevInfoTypes type, std::vector<std::string>* retVec);
+  int readDevInfo(DevInfoTypes type, std::vector<std::string>* retVec,
+                  bool report_read_error = false);
   int readDevInfo(DevInfoTypes type, std::size_t b_size, void* p_binary_data);
   std::string get_sys_file_path_by_type(DevInfoTypes type, bool getPathOnly = false) const;
   // Get the property from a file which may contain multiple properties.
@@ -290,7 +291,8 @@ class Device {
   int openSysfsFileStream(DevInfoTypes type, T* fs, const char* str = nullptr);
   int readDebugInfoStr(DevInfoTypes type, std::string* retStr);
   int readDevInfoStr(DevInfoTypes type, std::string* retStr);
-  int readDevInfoMultiLineStr(DevInfoTypes type, std::vector<std::string>* retVec);
+  int readDevInfoMultiLineStr(DevInfoTypes type, std::vector<std::string>* retVec,
+                              bool report_read_error = false);
   int readDevInfoBinary(DevInfoTypes type, std::size_t b_size, void* p_binary_data);
   int writeDevInfoStr(DevInfoTypes type, std::string valStr, bool returnWriteErr = false);
 

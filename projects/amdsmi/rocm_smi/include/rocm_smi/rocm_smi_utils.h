@@ -59,7 +59,7 @@ std::string debugVectorContent(std::vector<std::string> v);
 std::string displayAllDevicePaths(std::vector<std::shared_ptr<Device>> v);
 rsmi_status_t handleException();
 rsmi_status_t GetDevValueVec(amd::smi::DevInfoTypes type, uint32_t dv_ind,
-                             std::vector<std::string>* val_vec);
+                             std::vector<std::string>* val_vec, bool report_read_error = false);
 rsmi_status_t GetDevBinaryBlob(amd::smi::DevInfoTypes type, uint32_t dv_ind, std::size_t b_size,
                                void* p_binary_data);
 rsmi_status_t ErrnoToRsmiStatus(int err);
