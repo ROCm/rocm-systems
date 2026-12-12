@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include "../query_builder_base.hpp"
-#include "../query_common.hpp"
+#include "queries/query_builder_base.hpp"
+#include "queries/query_common.hpp"
 #include "traits.hpp"
 
 #include <cstddef>

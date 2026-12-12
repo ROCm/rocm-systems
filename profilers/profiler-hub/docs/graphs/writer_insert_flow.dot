@@ -9,10 +9,7 @@ digraph writer_insert_flow {
     fontsize=14;
 
     start [label="writer_t::insert_region_data()", fillcolor="#c8ddf0"];
-    impl [label="m_impl->insert_region_data()", fillcolor="#c8ddf0"];
-    dispatch [label="m_region_writer->insert()", fillcolor="#c0e0c0"];
-    crtp [label="region_writer_interface::insert()\n→ self().insert_impl()", fillcolor="#ddd0f0"];
-    insert_impl [label="region_writer<schema_v3_tag>::insert_impl()", fillcolor="#f0dcc0"];
+    insert_impl [label="writers().region.insert()\n(writers::v1::region_writer)", fillcolor="#f0dcc0"];
 
     begin_tx [label="1. backend->begin_transaction()", fillcolor="#ffffc0"];
     validate [label="2. validator->require_node()\n   .require_process()\n   .require_thread()", fillcolor="#ffffc0"];
@@ -24,10 +21,7 @@ digraph writer_insert_flow {
     sample [label="8. common_ops->maybe_insert_sample()\n   (timeline correlation)", fillcolor="#ffffc0"];
     commit [label="9. transaction_guard destructor\n   → COMMIT", fillcolor="#ffffc0"];
 
-    start -> impl;
-    impl -> dispatch;
-    dispatch -> crtp;
-    crtp -> insert_impl;
+    start -> insert_impl;
 
     insert_impl -> begin_tx;
     begin_tx -> validate;

@@ -7,10 +7,11 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace profiler_hub
 {
-struct writer_t;
+struct writer_context_factory;
 struct reader_t;
 
 class storage_t
@@ -18,8 +19,8 @@ class storage_t
 public:
     /**
      * @brief Construct a storage handle backed by a database on disk.
-     * Writes schema 3.0.1. That version is ignored when only reading an existing
-     * database. A writer opened on a file that already exists throws
+     * Writes the schema of API v1, which is 3.0.4. That version is ignored when only
+     * reading an existing database. A writer opened on a file that already exists throws
      * std::runtime_error and leaves the file unchanged. This overload is a separate
      * exported symbol. A defaulted third argument
      * would not keep the two-argument symbol in the shared library.
@@ -29,21 +30,19 @@ public:
     explicit storage_t(const std::string& database_path, const std::string& uuid);
 
     /**
-     * @brief Construct a storage handle that writes `schema_version`.
-     * Ignored when only reading an existing database. A writer opened on a file that
-     * already exists throws std::runtime_error and does not apply `schema_version`.
-     * version_t{} selects the newest schema the writer supports. Any other version
-     * must be one the writer can populate. Currently those are 3.0.0 and 3.0.1.
-     * version_t{} selects 3.0.1.
+     * @brief Construct a storage handle that writes the schema of `api`.
+     * API v1 writes schema 3.0.4. API v2 writes schema 3.1.1. Ignored when only
+     * reading an existing database. A writer opened on a file that already exists
+     * throws std::runtime_error.
      * @param database_path Path to the on-disk rocpd database
      * @param uuid Unique identifier embedded into this storage's table names
-     * @param schema_version rocpd schema version to initialize when writing
-     * @throws std::runtime_error when the writer cannot create `schema_version`,
-     *         or when a writer is opened on a database file that already exists
+     * @param api API version whose schema is created when writing
+     * @throws std::invalid_argument when `api` has no schema
+     * @throws std::runtime_error when a writer is opened on a file that already exists
      */
-    explicit storage_t(const std::string&      database_path,
-                       const std::string&      uuid,
-                       profiler_hub::version_t schema_version);
+    explicit storage_t(const std::string& database_path,
+                       const std::string& uuid,
+                       api_version        api);
     ~storage_t();
 
     storage_t(const storage_t&)            = delete;
@@ -60,8 +59,8 @@ public:
 
     /**
      * @brief Schema version the writer creates for this storage
-     * @return The resolved writable version. version_t{} is returned as 3.0.1.
-     *         An explicit 3.0.0 or 3.0.1 is returned unchanged.
+     * @return Schema 3.0.4 for API v1 and schema 3.1.1 for API v2.
+     *         The two-argument constructor is API v1.
      */
     [[nodiscard]] profiler_hub::version_t get_writer_schema_version() const;
 
@@ -74,7 +73,7 @@ public:
     [[nodiscard]] profiler_hub::version_t get_trace_schema_version() const;
 
 private:
-    friend struct writer_t;
+    friend struct writer_context_factory;
     friend struct reader_t;
 
     struct impl;

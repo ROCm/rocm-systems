@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "connection.hpp"
+#include "common/connection.hpp"
 
 #include "profiler-hub/cpp/storage.hpp"
 

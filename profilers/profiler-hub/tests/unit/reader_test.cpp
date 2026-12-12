@@ -3,8 +3,8 @@
 
 #include "profiler-hub/cpp/reader.hpp"
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer/api_v1.hpp"
+#include "profiler-hub/cpp/writer/writer_v1.hpp"
 
 #include <gtest/gtest.h>
 
@@ -34,9 +34,10 @@ protected:
 
     void TearDown() override { std::filesystem::remove(m_db_path); }
 
-    [[nodiscard]] std::unique_ptr<writer_t> make_writer() const
+    [[nodiscard]] std::unique_ptr<writer_t<api_version::v1>> make_writer() const
     {
-        return std::make_unique<writer_t>(std::make_unique<storage_t>(m_db_path, m_uuid));
+        return std::make_unique<writer_t<api_version::v1>>(
+            std::make_unique<storage_t>(m_db_path, m_uuid));
     }
 
     [[nodiscard]] std::unique_ptr<reader_t> make_reader() const
@@ -54,19 +55,19 @@ protected:
         return it == tracks.end() ? nullptr : *it;
     }
 
-    static void seed_pmc_samples(writer_t&                  writer,
+    static void seed_pmc_samples(writer_t<api_version::v1>& writer,
                                  std::string_view           counter_name,
                                  const std::vector<double>& values)
     {
-        const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+        const api::v1::node_info_t node_info{ 1, 42, "machine-1" };
         writer.register_node_info(node_info);
 
-        writer_types::process_info_t process_info;
+        api::v1::process_info_t process_info;
         process_info.pid     = 100;
         process_info.node_id = 1;
         writer.register_process_info(process_info);
 
-        writer_types::agent_info_t agent_info;
+        api::v1::agent_info_t agent_info;
         agent_info.unique_id.agent_type = "GPU";
         agent_info.unique_id.type_index = 0;
         agent_info.uuid                 = 456;
@@ -74,7 +75,7 @@ protected:
         agent_info.process_id           = 100;
         writer.register_agent_info(agent_info);
 
-        writer_types::pmc_info_t pmc_info;
+        api::v1::pmc_info_t pmc_info;
         pmc_info.unique_id.name     = counter_name;
         pmc_info.unique_id.agent_id = agent_info.unique_id;
         pmc_info.symbol             = counter_name;
@@ -82,7 +83,7 @@ protected:
         pmc_info.process_id         = 100;
         writer.register_pmc_info(pmc_info);
 
-        writer_types::track_info_t track_info;
+        api::v1::track_info_t track_info;
         track_info.name       = "counter-track";
         track_info.node_id    = 1;
         track_info.process_id = 100;
@@ -91,7 +92,7 @@ protected:
         size_t timestamp = 1000;
         for(const double value : values)
         {
-            writer_types::pmc_event_data_t pmc_event_data;
+            api::v1::pmc_event_data_t pmc_event_data;
             pmc_event_data.event.emplace();
             pmc_event_data.value            = value;
             pmc_event_data.sample.timestamp = timestamp;
@@ -104,37 +105,37 @@ protected:
     // Registers node/process/thread and inserts one region event with a call stack,
     // one arg, and a correlation stack_id, so the detail/property getters below have
     // real data to resolve.
-    void seed_region_with_full_event(writer_t& writer) const
+    void seed_region_with_full_event(writer_t<api_version::v1>& writer) const
     {
-        const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+        const api::v1::node_info_t node_info{ 1, 42, "machine-1" };
         writer.register_node_info(node_info);
 
-        writer_types::process_info_t process_info;
+        api::v1::process_info_t process_info;
         process_info.pid     = 100;
         process_info.node_id = 1;
         writer.register_process_info(process_info);
 
-        writer_types::thread_info_t thread_info;
+        api::v1::thread_info_t thread_info;
         thread_info.thread_id  = 200;
         thread_info.node_id    = 1;
         thread_info.process_id = 100;
         writer.register_thread_info(thread_info);
 
-        writer_types::trace_environment_t trace_environment;
+        api::v1::trace_environment_t trace_environment;
         trace_environment.node_id    = 1;
         trace_environment.process_id = 100;
         trace_environment.thread_id  = 200;
 
-        writer_types::event_data_t event_data;
+        api::v1::event_data_t event_data;
         event_data.stack_id = 1;
 
-        writer_types::arg_data_t arg;
+        api::v1::arg_data_t arg;
         arg.position = 0;
         arg.type     = "int";
         arg.name     = "x";
         arg.value    = "5";
 
-        writer_types::region_data_t region_data;
+        api::v1::region_data_t region_data;
         region_data.name            = "test-region";
         region_data.start_timestamp = 1000;
         region_data.end_timestamp   = 2000;
@@ -147,51 +148,51 @@ protected:
     // and inserts two region events for that thread: one untagged (main), one
     // registered against a named track (sample) -- so get_all_tracks() should
     // split them into a "thread" track and a "thread_sample" track.
-    void seed_region_with_main_and_sample_events(writer_t& writer) const
+    void seed_region_with_main_and_sample_events(writer_t<api_version::v1>& writer) const
     {
-        const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+        const api::v1::node_info_t node_info{ 1, 42, "machine-1" };
         writer.register_node_info(node_info);
 
-        writer_types::process_info_t process_info;
+        api::v1::process_info_t process_info;
         process_info.pid     = 100;
         process_info.node_id = 1;
         writer.register_process_info(process_info);
 
-        writer_types::thread_info_t thread_info;
+        api::v1::thread_info_t thread_info;
         thread_info.thread_id  = 200;
         thread_info.node_id    = 1;
         thread_info.process_id = 100;
         writer.register_thread_info(thread_info);
 
-        writer_types::trace_environment_t trace_environment;
+        api::v1::trace_environment_t trace_environment;
         trace_environment.node_id    = 1;
         trace_environment.process_id = 100;
         trace_environment.thread_id  = 200;
 
-        writer_types::event_data_t main_event_data;
+        api::v1::event_data_t main_event_data;
         main_event_data.stack_id = 1;
 
-        writer_types::region_data_t main_region;
+        api::v1::region_data_t main_region;
         main_region.name            = "main-region";
         main_region.start_timestamp = 1000;
         main_region.end_timestamp   = 2000;
         main_region.event           = main_event_data;
         writer.insert_region_data(main_region, trace_environment);
 
-        writer_types::track_info_t track_info;
+        api::v1::track_info_t track_info;
         track_info.name       = "my-track";
         track_info.node_id    = 1;
         track_info.process_id = 100;
         track_info.thread_id  = 200;
         writer.register_track_info(track_info);
 
-        writer_types::trace_environment_t sample_environment = trace_environment;
-        sample_environment.track_name                        = "my-track";
+        api::v1::trace_environment_t sample_environment = trace_environment;
+        sample_environment.track_name                   = "my-track";
 
-        writer_types::event_data_t sample_event_data;
+        api::v1::event_data_t sample_event_data;
         sample_event_data.stack_id = 2;
 
-        writer_types::region_data_t sample_region;
+        api::v1::region_data_t sample_region;
         sample_region.name            = "sample-region";
         sample_region.start_timestamp = 3000;
         sample_region.end_timestamp   = 4000;
@@ -200,7 +201,7 @@ protected:
     }
 
     std::string m_db_path;
-    // Embedded verbatim into unquoted SQL table names by insert_statements, so it
+    // Embedded verbatim into unquoted SQL table names by the statement structs, so it
     // must be a valid identifier fragment - no hyphens.
     std::string m_uuid = "testuuid0000";
 };
@@ -209,15 +210,15 @@ TEST_F(reader_test, get_all_threads_is_readable_after_flush)
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const api::v1::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
 
-    writer_types::process_info_t process_info;
+    api::v1::process_info_t process_info;
     process_info.pid     = 100;
     process_info.node_id = 1;
     writer->register_process_info(process_info);
 
-    writer_types::thread_info_t thread_info;
+    api::v1::thread_info_t thread_info;
     thread_info.thread_id  = 200;
     thread_info.node_id    = 1;
     thread_info.process_id = 100;

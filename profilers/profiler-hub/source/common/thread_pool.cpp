@@ -1,9 +1,9 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "thread_pool.hpp"
+#include "common/thread_pool.hpp"
 
-#include "debug.hpp"
+#include "common/debug.hpp"
 
 #include <exception>
 #include <stdexcept>

@@ -112,12 +112,12 @@ protected:
     }
 
     /** Writes two events of every type with @p stack_id, or no stack id if empty. */
-    void write_group(writer_t&                                writer,
-                     const writer_types::trace_environment_t& environment,
-                     stack_group_t                            group,
-                     std::optional<size_t>                    stack_id) const
+    void write_group(writer_t<api_version::v1>&          writer,
+                     const api::v1::trace_environment_t& environment,
+                     stack_group_t                       group,
+                     std::optional<size_t>               stack_id) const
     {
-        writer_types::event_data_t event;
+        api::v1::event_data_t event;
         event.stack_id = stack_id;
 
         for(size_t index = 0; index < 2; ++index)
@@ -131,7 +131,7 @@ protected:
             const std::string copy_name   = "copy-" + suffix;
 
             const uint64_t region_start = start_of(group, event_type_t::region, index);
-            writer_types::region_data_t region;
+            api::v1::region_data_t region;
             region.name            = region_name;
             region.start_timestamp = region_start;
             region.end_timestamp   = region_start + 5;
@@ -140,7 +140,7 @@ protected:
 
             const uint64_t kernel_start =
                 start_of(group, event_type_t::kernel_dispatch, index);
-            writer_types::kernel_dispatch_data_t kernel;
+            api::v1::kernel_dispatch_data_t kernel;
             kernel.kernel_symbol_id = 20;
             kernel.start_timestamp  = kernel_start;
             kernel.end_timestamp    = kernel_start + 5;
@@ -149,7 +149,7 @@ protected:
             writer.insert_kernel_dispatch_data(kernel, environment);
 
             const uint64_t copy_start = start_of(group, event_type_t::memory_copy, index);
-            writer_types::memory_copy_data_t copy;
+            api::v1::memory_copy_data_t copy;
             copy.name            = copy_name;
             copy.region_name     = copy_name;
             copy.start_timestamp = copy_start;
@@ -160,7 +160,7 @@ protected:
 
             const uint64_t alloc_start =
                 start_of(group, event_type_t::memory_allocate, index);
-            writer_types::memory_alloc_data_t alloc;
+            api::v1::memory_alloc_data_t alloc;
             alloc.type            = "ALLOC";
             alloc.level           = "REAL";
             alloc.start_timestamp = alloc_start;
@@ -176,39 +176,39 @@ protected:
         auto writer = test::make_trace_writer(m_path.string());
         test::register_thread_track(*writer);
 
-        writer_types::agent_info_t agent;
+        api::v1::agent_info_t agent;
         agent.unique_id.agent_type = "GPU";
         agent.unique_id.type_index = 0;
         agent.node_id              = 1;
         agent.process_id           = 100;
         writer->register_agent_info(agent);
 
-        writer_types::queue_info_t queue;
+        api::v1::queue_info_t queue;
         queue.queue_id   = 30;
         queue.node_id    = 1;
         queue.process_id = 100;
         writer->register_queue_info(queue);
 
-        writer_types::stream_info_t stream;
+        api::v1::stream_info_t stream;
         stream.stream_id  = 40;
         stream.node_id    = 1;
         stream.process_id = 100;
         writer->register_stream_info(stream);
 
-        writer_types::code_object_info_t code_object;
+        api::v1::code_object_info_t code_object;
         code_object.id         = 10;
         code_object.node_id    = 1;
         code_object.process_id = 100;
         writer->register_code_object_info(code_object);
 
-        writer_types::kernel_symbol_info_t symbol;
+        api::v1::kernel_symbol_info_t symbol;
         symbol.id          = 20;
         symbol.node_id     = 1;
         symbol.process_id  = 100;
         symbol.code_obj_id = code_object.id;
         writer->register_kernel_symbol_info(symbol);
 
-        writer_types::trace_environment_t environment;
+        api::v1::trace_environment_t environment;
         environment.node_id    = 1;
         environment.process_id = 100;
         environment.thread_id  = 200;

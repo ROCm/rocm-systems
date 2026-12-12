@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "query_builder_base.hpp"
+#include "queries/query_builder_base.hpp"
 
 namespace profiler_hub::queries
 {

@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocpd_v2_reader.hpp"
+#include "formats/rocpd_v2/rocpd_v2_reader.hpp"
 
 #include "common/debug.hpp"
 #include "histogram_grid.hpp"

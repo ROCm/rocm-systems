@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "histogram_grid.hpp"
-#include "rocpd_v3_reader.hpp"
+#include "formats/rocpd_v3/rocpd_v3_reader.hpp"
 
 #include <fmt/format.h>
 

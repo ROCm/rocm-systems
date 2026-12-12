@@ -47,7 +47,7 @@ digraph public_api_ownership {
         fillcolor="#fff0f0";
 
         storage_impl [label="storage_t::impl", shape=box, fillcolor="#f0d0d0"];
-        writer_impl [label="writer_t::impl", shape=box, fillcolor="#f0d0d0"];
+        writer_impl [label="writers::vN::version_writers", shape=box, fillcolor="#f0d0d0"];
         reader_impl [label="reader_t::impl", shape=box, fillcolor="#f0d0d0"];
     }
 
@@ -56,7 +56,7 @@ digraph public_api_ownership {
     user_code -> reader [label="  unique_ptr<storage_t>  ", style=bold, color="#2060a0", fontcolor="#2060a0"];
 
     storage -> storage_impl [label="  m_impl  ", style=dashed, color=gray50];
-    writer -> writer_impl [label="  m_impl  ", style=dashed, color=gray50];
+    writer -> writer_impl [label="  m_writers  ", style=dashed, color=gray50];
     reader -> reader_impl [label="  m_impl  ", style=dashed, color=gray50];
 
     writer -> writer_types [style=dotted, color=gray50, arrowhead=none];

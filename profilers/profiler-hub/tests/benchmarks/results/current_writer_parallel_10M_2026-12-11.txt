@@ -1,0 +1,17 @@
+2026-12-11T03:53:08-05:00
+Running /home/rocm/AnujWork/profiler-hub_aug/rocm-systems/profilers/profiler-hub/build2411/bin/profiler-hub_benchmarks
+Run on (16 X 3800 MHz CPU s)
+CPU Caches:
+  L1 Data 32 KiB (x8)
+  L1 Instruction 32 KiB (x8)
+  L2 Unified 512 KiB (x8)
+  L3 Unified 16384 KiB (x1)
+Load Average: 2.15, 0.75, 0.46
+***WARNING*** CPU scaling is enabled, the benchmark real time measurements may be noisy and will incur extra overhead.
+-----------------------------------------------------------------------------------------------------------------------------------
+Benchmark                                                                         Time             CPU   Iterations UserCounters...
+-----------------------------------------------------------------------------------------------------------------------------------
+parallel_writer_fixture/scaling_test/1/10000000/iterations:1/manual_time       26.4 s         0.108 s             1 events_per_sec=379.133k items_per_second=379.133k/s total_db_size_mb=308.484 total_events=10M
+parallel_writer_fixture/scaling_test/2/10000000/iterations:1/manual_time       69.6 s         0.204 s             1 events_per_sec=143.649k items_per_second=143.649k/s total_db_size_mb=616.969 total_events=10M
+parallel_writer_fixture/scaling_test/4/10000000/iterations:1/manual_time        137 s         0.416 s             1 events_per_sec=72.8528k items_per_second=72.8528k/s total_db_size_mb=1.23394k total_events=10M
+parallel_writer_fixture/scaling_test/8/10000000/iterations:1/manual_time        314 s         0.755 s             1 events_per_sec=31.8972k items_per_second=31.8972k/s total_db_size_mb=2.46787k total_events=10M
