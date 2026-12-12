@@ -202,15 +202,20 @@ struct RunWorkColl<ncclFuncReduceScatter, T, RedOp, NCCL_ALGO_PAT, NCCL_PROTO_SI
     using Proto = ProtoSimple<1, 1>;
     const int nranks = ncclShmem.comm.nRanks;
     const int rank = ncclShmem.comm.rank;
-    const int nNodes = ncclShmem.comm.nNodes;
-    const int node = ncclShmem.comm.node;
-    const int localRanks = nranks / nNodes;
     size_t count, channelOffset, channelCount, chunkCount;
     ncclCollCbdPart(work, ncclShmem.channelId, Proto::Id, sizeof(T), &count, &channelOffset, &channelCount,
                     &chunkCount);
 
+#if RCCL_DEVICE_NVLS
+    const int nNodes = ncclShmem.comm.nNodes;
+    const int node = ncclShmem.comm.node;
+    const int localRanks = nranks / nNodes;
     const int nworkers = work->isOneRPN ? NCCL_PAT_NWORKERS : NCCL_PAT_MULTI_RPN_NWORKERS;
     const int nScatterWorkers = NCCL_MAX_NTHREADS - nworkers - WARP_SIZE;
+#else
+    // [RCCL] Only one-rank-per-node PAT reaches the device; see RCCL_DEVICE_NVLS.
+    constexpr int nworkers = NCCL_PAT_NWORKERS;
+#endif
     struct ncclPatShmem* shmem = (struct ncclPatShmem*)ncclScratchForWarp(0);
     // uint64_t pollCount = 0; unused variable - compiler warning
     __syncthreads(); // Don't start using shared mem until everyone arrives
@@ -271,7 +276,9 @@ struct RunWorkColl<ncclFuncReduceScatter, T, RedOp, NCCL_ALGO_PAT, NCCL_PROTO_SI
           step += nGroups;
         }
       }
-    } else {
+    }
+#if RCCL_DEVICE_NVLS
+    else {
       // Multi-rank-per-node PAT: the local reduce-scatter is done through NVLS and
       // feeds the inter-node PAT rings driven by one rank per node.
       if (tid == NCCL_MAX_NTHREADS - 1) {
@@ -351,6 +358,7 @@ struct RunWorkColl<ncclFuncReduceScatter, T, RedOp, NCCL_ALGO_PAT, NCCL_PROTO_SI
         }
       }
     }
+#endif
   }
 };
 
