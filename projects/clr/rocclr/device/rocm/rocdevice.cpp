@@ -717,6 +717,18 @@ bool Device::create() {
     return false;
   }
 
+  // On the gfx1036 iGPU, power gating throws away dirty L2 lines once the GPU has been idle
+  // for a few hundred microseconds. With agent-scope fences a kernel's results sit in L2
+  // until something flushes them, so they can silently disappear. Flushing at the end of
+  // every kernel avoids that.
+  // Check the PCI IDs too (Raphael, Granite Ridge): HSA_OVERRIDE_GFX_VERSION hides the ISA.
+  const bool isGfx1036 =
+      (isa->versionMajor() == 10) && (isa->versionMinor() == 3) && (isa->versionStepping() == 6);
+  if (const bool isGfx1036PciId = (pciDeviceId_ == 0x164e) || (pciDeviceId_ == 0x13c0);
+      (isGfx1036 || isGfx1036PciId) && flagIsDefault(AMD_OPT_FLUSH)) {
+    hsaSettings->fenceScopeAgent_ = false;
+  }
+
   if (!ValidateComgr()) {
     LogPrintfError("Code object manager initialization failed for HSA device %s (PCI ID %x)",
                    agent_name, pciDeviceId_);

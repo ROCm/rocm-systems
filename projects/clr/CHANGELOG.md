@@ -64,6 +64,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * On Windows, `hipMalloc3DArray`, `hipArray3DCreate` and `hipMallocMipmappedArray` no longer reject 3D extents above 2048 or layered arrays with more than 2048 layers. `maxTexture3D`, `maxSurface3D` and the layered limits (`maxTexture1DLayered`, `maxTexture2DLayered` and their surface equivalents) now report the device's limits, matching Linux.
 * `hipCtxDestroy` no longer releases the device context for a context the caller did not create with `hipCtxCreate`, which could free the context while the runtime still referenced it.
 * Fixed an out-of-bounds write in 2D fill operations (`hipMemset2D`, `hipMemset3D`) that could occur for certain pattern sizes.
+* On the gfx1036 iGPU (Ryzen 7000 and 9000 desktop graphics), kernel results are no longer lost when the GPU idles for a few hundred microseconds before they are read. GFX power gating dropped results still held in L2, so readbacks returned stale data without any error. Kernels on this GPU now end with a system-scope release, as with `AMD_OPT_FLUSH=0`; setting `AMD_OPT_FLUSH` explicitly still takes precedence.
 
 ### Optimized
 
