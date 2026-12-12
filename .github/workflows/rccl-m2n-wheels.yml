@@ -1,0 +1,222 @@
+# ---------------------------------------------------------------------------
+# RCCL M2N Python wheels.
+#
+# Builds the pair of wheels that M2N is consumed through from Python, and uploads them
+# as run artifacts:
+#
+#   nccl-extensions  bindings/nccl_m2n, the `nccl.m2n` package. It vendors its own
+#                    libnccl_m2n.so, built in the manylinux image by
+#                    contrib/nccl_m2n/scripts/manylinux_lib.sh, so it does not need the
+#                    ROCm RCCL package to carry the library.
+#   nccl4py          bindings/nccl4py, the RCCL port of NVIDIA's nccl4py, built as
+#                    0.2.0+rocm. nccl-extensions requires exactly that local version,
+#                    and PyPI never serves local versions, so the two are only ever
+#                    usable as a pair and have to be published together.
+#
+# No GPU is needed. The GPU architectures are a compile-time list (M2N_GPU_ARCHS), and
+# the wheels are only built and imported here, never run.
+#
+# M2N is NOT built against this tree's RCCL. It links the pinned published ROCm below,
+# because building RCCL from source costs hours a PR job cannot carry. Two consequences,
+# both deliberate: this workflow does not trigger on projects/rccl/src/**, and a change
+# to RCCL's device API here is not compiled against M2N by any job in this repository.
+# Catching that needs a lane that builds RCCL from the tree, which is its own change.
+#
+# This workflow does NOT publish to a Python package index: the ROCm wheel indexes are
+# written by ROCm/TheRock's release workflows, which hold the credentials. Until they
+# carry these wheels, the uploaded artifacts are how a build reaches someone.
+# ---------------------------------------------------------------------------
+
+name: RCCL M2N wheels
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'projects/rccl/bindings/nccl4py/**'
+      - 'projects/rccl/bindings/nccl_m2n/**'
+      - 'projects/rccl/contrib/nccl_m2n/**'
+      - '.github/workflows/rccl-m2n-wheels.yml'
+      - 'projects/rccl/ci/scripts/make_rccl_home.sh'
+      - 'projects/rccl/ci/scripts/check_m2n_wheels.py'
+  workflow_dispatch:
+    inputs:
+      # No defaults on these two: the pin lives once, in ROCM_VERSION and ROCM_INDEX
+      # below, so bumping it is one line. Left blank, a dispatch takes that pin.
+      rocm_version:
+        description: 'Published ROCm whose RCCL and hipcc the wheels are built against. Blank uses the pin in the workflow'
+        type: string
+      rocm_index:
+        description: 'pip index serving that ROCm. Blank uses the pin in the workflow'
+        type: string
+      gpu_archs:
+        description: 'GPU architectures compiled into libnccl_m2n.so (wave64 only)'
+        type: string
+        default: 'gfx90a;gfx942;gfx950'
+      python_builds:
+        description: 'cibuildwheel build selector'
+        type: string
+        default: 'cp310-* cp311-* cp312-* cp313-* cp314-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  # A dispatch is keyed by run, not by commit: the inputs are the point of dispatching,
+  # so two builds of one commit for different ROCm versions or architectures must not
+  # cancel each other. A new PR revision still supersedes the one before it.
+  group: ${{ github.workflow }}-${{ github.event.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Pinned rather than floating, so a rebuild of a given commit produces the same wheels
+  # and so the hipcc that compiles M2N and the RCCL headers it compiles against are one
+  # ROCm (see make_rccl_home.sh). Bump it deliberately; a nightly eventually ages out of
+  # the index, which fails the download step rather than silently building something else.
+  ROCM_VERSION: ${{ inputs.rocm_version || '10.3.0a20261203' }}
+  ROCM_INDEX: ${{ inputs.rocm_index || 'https://nightly.repo.amd.com/rocm/core/whl-next/' }}
+  # M2N's staging kernels are wave64-only, so this list is GFX9 and stays that way.
+  M2N_GPU_ARCHS: ${{ inputs.gpu_archs || 'gfx90a;gfx942;gfx950' }}
+  CIBW_BUILD: ${{ inputs.python_builds || 'cp310-* cp311-* cp312-* cp313-* cp314-*' }}
+  RCCL_HOME_DIR: /tmp/m2n-rccl-home
+  WHEELHOUSE: /tmp/m2n-wheelhouse
+
+jobs:
+  build-wheels:
+    name: Build nccl-extensions + nccl4py wheels
+    # A plain runner, not a container job: cibuildwheel drives the manylinux_2_28 image
+    # through the runner's own Docker, which a container job cannot reach.
+    runs-on: ubuntu-24.04
+    steps:
+      # rocm-systems is a large monorepo; the wheel build needs the two bindings, the
+      # M2N sources and scripts, and nothing else. manylinux_wheel.sh stages exactly
+      # these three trees into the container, so anything beyond them never reaches it.
+      - name: Checkout RCCL
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            projects/rccl/bindings/nccl4py
+            projects/rccl/bindings/nccl_m2n
+            projects/rccl/contrib/nccl_m2n
+            projects/rccl/ci/scripts
+
+      - name: Set up Python for cibuildwheel
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+
+      - name: Install cibuildwheel
+        run: python3 -m pip install --disable-pip-version-check 'cibuildwheel==4.3.5'
+
+      # The two ROCm wheels this unpacks are 1.3 GB downloaded for the 9 MB that is kept,
+      # so cache the result rather than the wheels: one pinned ROCm always unpacks to the
+      # same tree, and 9 MB restores in seconds. The script's own hash is in the key, so
+      # a change to what it extracts rebuilds instead of restoring a stale tree.
+      - name: Key the RCCL install by its inputs
+        id: rccl-home-key
+        run: |
+          pin=$(printf '%s|%s' "$ROCM_VERSION" "$ROCM_INDEX" | sha256sum | cut -c1-16)
+          echo "key=m2n-rccl-home-$pin-${{ hashFiles('projects/rccl/ci/scripts/make_rccl_home.sh') }}" \
+            >> "$GITHUB_OUTPUT"
+
+      - name: Restore the RCCL install
+        id: rccl-home-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.RCCL_HOME_DIR }}
+          key: ${{ steps.rccl-home-key.outputs.key }}
+
+      # Headers and librccl.so only, about 9 MB, taken from the published ROCm wheels.
+      # manylinux_wheel.sh mounts this into the build container read-only.
+      - name: Lay out the RCCL install to build against
+        if: steps.rccl-home-cache.outputs.cache-hit != 'true'
+        run: |
+          bash projects/rccl/ci/scripts/make_rccl_home.sh \
+            "$RCCL_HOME_DIR" "$ROCM_VERSION" "$ROCM_INDEX"
+
+      # A restored tree is the build's only RCCL, so fail here rather than inside the
+      # container if the cache ever hands back something incomplete.
+      - name: Check the RCCL install
+        run: |
+          for required in include/nccl_device.h include/nccl.h lib/librccl.so lib/librccl.so.1; do
+            if [ ! -e "$RCCL_HOME_DIR/$required" ]; then
+              echo "::error::$RCCL_HOME_DIR is missing $required"
+              exit 1
+            fi
+          done
+          du -sh "$RCCL_HOME_DIR"
+
+      - name: Build wheels
+        env:
+          M2N_RCCL_HOME: ${{ env.RCCL_HOME_DIR }}
+          # The same ROCm for the in-container toolchain that manylinux_lib.sh installs.
+          M2N_ROCM_INDEX: ${{ env.ROCM_INDEX }}
+          M2N_ROCM_DEVEL_VERSION: ${{ env.ROCM_VERSION }}
+        run: |
+          bash projects/rccl/contrib/nccl_m2n/scripts/manylinux_wheel.sh "$WHEELHOUSE"
+
+      # Each failure here is one a wheel would carry silently to whoever installs it.
+      - name: Check the wheels
+        run: |
+          python3 projects/rccl/ci/scripts/check_m2n_wheels.py \
+            --wheelhouse "$WHEELHOUSE" --gpu-archs "$M2N_GPU_ARCHS"
+
+      # CIBW_BUILD decides which interpreters the wheelhouse holds, so the smoke test
+      # takes its interpreter from what was built. Hardcoding one would fail the run,
+      # and upload nothing, for any selector that excludes it even though its wheels
+      # are fine.
+      - name: Pick an interpreter the wheels were built for
+        id: smoke
+        run: |
+          # name-version-pythontag-abitag-platformtag.whl, lowest interpreter first.
+          wheel=$(basename -a "$WHEELHOUSE"/nccl_extensions-*.whl | sort -t- -k3,4 | head -n 1)
+          # Counted from the end, like wheel_tags() in check_m2n_wheels.py, so an
+          # optional build tag between version and Python tag cannot shift them.
+          tags=${wheel%.whl} ; tags=${tags%-*}
+          abi_tag=${tags##*-} ; python_tag=${tags%-*} ; python_tag=${python_tag##*-}
+          case "$python_tag" in
+            cp3[0-9]*) version="3.${python_tag#cp3}" ;;
+            *) echo "::error::no CPython nccl_extensions wheel in $WHEELHOUSE" ; exit 1 ;;
+          esac
+          # A cp3NNt ABI runs only on the free-threaded build, which setup-python
+          # spells 3.NNt; ordinary 3.NN refuses the wheel.
+          if [ "$abi_tag" = "${python_tag}t" ]; then
+            version="${version}t"
+          fi
+          {
+            echo "python-tag=$python_tag"
+            echo "abi-tag=$abi_tag"
+            echo "python-version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up the smoke-test interpreter
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: ${{ steps.smoke.outputs.python-version }}
+
+      # A clean interpreter, so this imports the wheels rather than the source tree.
+      - name: Install and import the wheels
+        env:
+          PYTHON_TAG: ${{ steps.smoke.outputs.python-tag }}
+          ABI_TAG: ${{ steps.smoke.outputs.abi-tag }}
+        run: |
+          python3 -m venv /tmp/m2n-smoke
+          /tmp/m2n-smoke/bin/pip install --disable-pip-version-check \
+            "$WHEELHOUSE"/nccl4py-*-"$PYTHON_TAG"-"$ABI_TAG"-*.whl \
+            "$WHEELHOUSE"/nccl_extensions-*-"$PYTHON_TAG"-"$ABI_TAG"-*.whl
+          cd /tmp
+          /tmp/m2n-smoke/bin/python -c '
+          import importlib.metadata as metadata
+          import nccl.m2n
+          print("nccl4py", metadata.version("nccl4py"))
+          print("nccl-extensions", metadata.version("nccl-extensions"))
+          print("nccl.m2n", nccl.m2n.__file__)
+          '
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rccl-m2n-wheels-rocm-${{ env.ROCM_VERSION }}
+          path: ${{ env.WHEELHOUSE }}/*.whl
+          if-no-files-found: error
+          retention-days: 30
