@@ -141,6 +141,17 @@ public:
     return cycle_at_or_after(add_ticks(at, delay));
   }
 
+  /// @brief Quantize a latency to the nearest cycle, independent of phase.
+  /// A positive latency takes at least one cycle. Exact half cycles round up.
+  /// Use cycle_at_or_after() for an absolute arrival deadline.
+  uint64_t latency_cycles(Tick duration) const {
+    if (duration == 0)
+      return 0;
+    const util::uint128_t scaled = util::uint128_t{duration} * frequency_;
+    const auto n = static_cast<uint64_t>((scaled + TICKS_PER_SECOND / 2) / TICKS_PER_SECOND);
+    return n == 0 ? 1 : n;
+  }
+
 private:
   // Only create() calls this constructor, after validating a usable frequency.
   ClockDomain(std::string name, uint64_t frequency_hz, Tick phase_offset)
