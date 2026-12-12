@@ -205,9 +205,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     min_submission_size_ = 256;
   }
 
+  // Use the CPU node this GPU is linked to, not just the first CPU agent.
   const core::Runtime::LinkInfo& link =
             core::Runtime::runtime_singleton_->GetLinkInfo( agent_->node_id(),
-                core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
+                agent_->GetNearestCpuAgent()->node_id());
   platform_atomic_support_ = link.info.atomic_support_64bit;
 
   // HDP flush supported on gfx900 and forward.
@@ -221,7 +222,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   is_gfx125plus_ = (major == 12 && minor >= 5);
 
   // The linear wait/signal-indirect copy packet is available on gfx125+.
-  indirect_copy_supported_ = is_gfx125plus_;
+  indirect_copy_supported_ = IsaSupportsIndirectCopy(major, minor);
+
+  // The linear swap copy packet is available on gfx94x and gfx125+.
+  swap_supported_ = IsaSupportsSwap(major, minor);
 
   // Multicast (one src -> N dst) linear copy packet is gfx125+.
   multicast_supported_ = is_gfx125plus_;
@@ -231,7 +235,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     broadcast_supported_ = true;
   } else if (major == 9) {
     broadcast_supported_ = (minor >= 4) || (minor == 0 && stepping >= 10);
-    swap_supported_ = (minor >= 4);
   }
 
   // Allocate queue buffer.
@@ -1404,7 +1407,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
   if (is_indirect && !indirect_copy_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-  if (is_swap && !swap_supported_ && !is_gfx125plus_)
+  if (is_swap && !swap_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const size_t max_copy_size = is_swap
