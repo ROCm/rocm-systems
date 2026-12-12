@@ -19,7 +19,7 @@ on:
         type: string
         default: ''
       test_scope:
-        description: 'Test scope: smoke (22 curated tests) or all'
+        description: 'Test scope: smoke (the nightly subset) or all (the weekly full run)'
         type: string
         default: 'smoke'
       test_suites:

@@ -1,0 +1,9 @@
+{
+  "_comment": "Known failures for the PyTorch c10d_nccl2 suite (SUITES in test_pytorch_c10d.py), keyed Class.test; same rules as known_failures.json. Baselined on torch 2.17 nightly 20261211, 8x MI300X, with PyTorch's default TORCH_NCCL_* settings.",
+  "tests": {
+    "ProcessGroupNCCL2UninitializedCudaTest.test_watchdog_uses_group_device": "watchdog_context_on_gpu0"
+  },
+  "categories": {
+    "watchdog_context_on_gpu0": "The test builds a process group on cuda:1 in a child process and asserts that GPU 0 has no primary context; on ROCm it has one ('watchdog created a CUDA context on GPU 0'). Fails in every run on torch 20261209/11 (6/6, MI300X, with and without TORCH_NCCL_BLOCKING_WAIT=1); the test is newer than the November baseline. Cause not yet determined (AICOMRCCL-4290)."
+  }
+}

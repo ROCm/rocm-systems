@@ -1,0 +1,9 @@
+{
+  "_comment": "Known failures for the PyTorch symmetric_memory suite (SUITES in test_pytorch_c10d.py), keyed Class.test; same rules as known_failures.json. Baselined on torch 2.16 nightlies 20261113/15 (MI300X, MI350X) and 2.17 nightlies 20261209/11 (MI300X).",
+  "tests": {
+    "AsyncTPTest.test_fused_matmul_reduce_scatter_bfloat16_custom_reduce": "async_tp_timeout_mi300x"
+  },
+  "categories": {
+    "async_tp_timeout_mi300x": "Intermittent, MI300X only: test_fused_matmul_reduce_scatter_bfloat16_custom_reduce hits the 600 s pytest-timeout. Failed in 5 of 6 MI300X runs (develop 3/3, sync 2/3) and 0 of 4 on MI350X; same on RCCL 2.32.3 and 2.32.6. 3 of 5 MI300X runs on torch 20261209/11, including the run without TORCH_NCCL_BLOCKING_WAIT=1, so the setting is not the cause. When it fails, PyTorch skips the 10 AsyncTPTest tests after it (reported as NOT RUN), and the last, test_optimal_layout_dim_2, also gets the class teardown's error ('ranks [...] did not exit within 300s'). Cause not yet determined (AICOMRCCL-3666)."
+  }
+}
