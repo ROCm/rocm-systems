@@ -56,6 +56,61 @@ class DeviceCoverageCMakeTest(unittest.TestCase):
             argv = argv_file.read_text() if argv_file.exists() else ""
             return root, result, argv, completed
 
+    def test_coverage_objects_are_relative_and_exclude_only_standalone_bundle(self):
+        probe_call = (
+            'get_filename_component(root "${RESULT_FILE}" DIRECTORY)\n'
+            'set(build_dir "${root}/build tree")\n'
+            'rccl_get_device_coverage_objects("${build_dir}"\n'
+            '  "${build_dir}/device_build/common.o" objects\n'
+            '  "${build_dir}/device_build/common.o"\n'
+            '  "${build_dir}/device_build/collectives.o"\n'
+            '  "${build_dir}/device_build/nested/common.o"\n'
+            '  "${build_dir}/device_build/diagnostic helper.o")\n'
+            'string(REPLACE ";" "\\n" contents "${objects}")\n'
+            'file(WRITE "${RESULT_FILE}" "${contents}\\n")\n'
+        )
+        _root, result, _argv, _completed = self._run_cmake_probe(
+            "true\n", probe_call
+        )
+
+        self.assertEqual(
+            result,
+            "device_build/collectives.o\n"
+            "device_build/nested/common.o\n"
+            "device_build/diagnostic helper.o\n",
+        )
+
+    def test_coverage_objects_replace_previous_list(self):
+        probe_call = (
+            'get_filename_component(root "${RESULT_FILE}" DIRECTORY)\n'
+            'set(common "${root}/device_build/common.o")\n'
+            'rccl_get_device_coverage_objects("${root}" "${common}" objects\n'
+            '  "${common}" "${root}/device_build/old.o")\n'
+            'rccl_get_device_coverage_objects("${root}" "${common}" objects\n'
+            '  "${common}" "${root}/device_build/new.o")\n'
+            'file(WRITE "${RESULT_FILE}" "${objects}")\n'
+        )
+        _root, result, _argv, _completed = self._run_cmake_probe(
+            "true\n", probe_call
+        )
+
+        self.assertEqual(result, "device_build/new.o")
+
+    def test_coverage_objects_empty_without_library_objects(self):
+        probe_call = (
+            'get_filename_component(root "${RESULT_FILE}" DIRECTORY)\n'
+            'set(common "${root}/device_build/common.o")\n'
+            'set(objects stale)\n'
+            'rccl_get_device_coverage_objects("${root}" "${common}" objects\n'
+            '  "${common}")\n'
+            'file(WRITE "${RESULT_FILE}" "${objects}")\n'
+        )
+        _root, result, _argv, _completed = self._run_cmake_probe(
+            "true\n", probe_call
+        )
+
+        self.assertEqual(result, "")
+
     def run_host_probe(self, create_runtime,
                        runtime_name="libclang_rt.profile_rocm.a",
                        fake_compiler_reply=None):

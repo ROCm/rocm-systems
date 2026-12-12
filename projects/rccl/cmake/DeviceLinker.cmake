@@ -882,6 +882,16 @@ endif()
 # ===========================================================================
 # Top-level target
 # ===========================================================================
+if(ENABLE_FULL_COVERAGE)
+  # Coverage tools need the individual fat objects: librccl.so extraction may
+  # expose only its first bundle. Relative paths survive build-tree publication.
+  rccl_get_device_coverage_objects(
+    "${PROJECT_BINARY_DIR}" "${COMMON_FAT_OBJ}" _coverage_objects
+    "${DEVICE_LINKER_OBJECTS}")
+  file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/coverage_objects.txt"
+    CONTENT "$<JOIN:${_coverage_objects},\n>\n")
+endif()
+
 add_custom_target(device_linker_build ALL
   DEPENDS ${DEVICE_LINKER_OBJECTS} ${DEVICE_ELF_SYMLINKS}
 )
