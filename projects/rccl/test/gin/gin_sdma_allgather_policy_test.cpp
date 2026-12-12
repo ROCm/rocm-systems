@@ -20,6 +20,7 @@
 
 #define GIN_SDMA_HOST_ONLY 1
 #include "gin_sdma_allgather_policy.h"
+#include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 
 using namespace gin_sdma_allgather;
 
@@ -430,6 +431,28 @@ TEST(GatherPolicyInPlace, RootWaitsForOneSignalPerPut) {
   EXPECT_EQ(gatherRootExpectedSignals(1, true), 0u);
 }
 
+// ---- sdmaPutsFromOneWave: CTA 0 issues the puts the backend may split ----------
+
+TEST(AllGatherPolicyOneWave, OnlyMultiHostPutsAtOrAboveSplitMin) {
+  const size_t m = kSplitMinBytesDefault;
+  EXPECT_TRUE(sdmaPutsFromOneWave(m, true, m));       // boundary is inclusive
+  EXPECT_TRUE(sdmaPutsFromOneWave(1ull << 30, true, m));
+  EXPECT_FALSE(sdmaPutsFromOneWave(m - 1, true, m));
+  EXPECT_FALSE(sdmaPutsFromOneWave(1ull << 30, false, m));  // one host never shares queues
+  EXPECT_FALSE(sdmaPutsFromOneWave(1ull << 30, true, 0));   // splitting off
+}
+
+TEST(AllGatherPolicyOneWave, ForcedValueWins) {
+  EXPECT_TRUE(sdmaPutsFromOneWave(64, false, kSplitMinBytesDefault, 1));
+  EXPECT_FALSE(sdmaPutsFromOneWave(1ull << 30, true, kSplitMinBytesDefault, 0));
+  EXPECT_TRUE(sdmaPutsFromOneWave(1ull << 30, true, kSplitMinBytesDefault, kOneWaveAuto));
+  EXPECT_TRUE(sdmaPutsFromOneWave(1ull << 30, true, kSplitMinBytesDefault, 7));  // not 0/1: auto
+}
+
+TEST(AllGatherPolicyOneWave, SplitMinDefaultMatchesBackend) {
+  EXPECT_EQ(kSplitMinBytesDefault, (size_t)NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT);
+}
+
 // ---- bandwidthGBps: algBw counts all ranks, busBw applies (n-1)/n ------------
 
 TEST(AllGatherPolicyBandwidth, AlgAndBusBandwidth) {
@@ -488,6 +511,38 @@ TEST(AllGatherPolicyEnv, ParseAllGatherCtasEnv) {
   setenv(kAllGatherCtasEnv, "8foo", 1);
   EXPECT_EQ(parseAllGatherCtasEnv(), kAllGatherCtasUnset);
   unsetenv(kAllGatherCtasEnv);
+}
+
+TEST(AllGatherPolicyEnv, ParseSplitMinBytesEnvLikeTheBackend) {
+  EXPECT_STREQ(kSplitMinBytesEnv, "NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES");
+  unsetenv(kSplitMinBytesEnv);
+  EXPECT_EQ(parseSplitMinBytesEnv(), kSplitMinBytesDefault);
+  setenv(kSplitMinBytesEnv, "0", 1);
+  EXPECT_EQ(parseSplitMinBytesEnv(), 0u);
+  setenv(kSplitMinBytesEnv, "1048576", 1);
+  EXPECT_EQ(parseSplitMinBytesEnv(), 1048576u);
+  setenv(kSplitMinBytesEnv, "99999999999", 1);
+  EXPECT_EQ(parseSplitMinBytesEnv(), (size_t)UINT32_MAX);
+  for (const char* bad : {"", "4M", " 1", "-1", "12x", "99999999999999999999999"}) {
+    setenv(kSplitMinBytesEnv, bad, 1);
+    EXPECT_EQ(parseSplitMinBytesEnv(), kSplitMinBytesDefault) << "'" << bad << "'";
+  }
+  unsetenv(kSplitMinBytesEnv);
+}
+
+TEST(AllGatherPolicyEnv, ParseOneWaveEnv) {
+  EXPECT_STREQ(kOneWaveEnv, "RCCL_TESTS_AG_SDMA_ONE_WAVE");
+  unsetenv(kOneWaveEnv);
+  EXPECT_EQ(parseOneWaveEnv(), kOneWaveAuto);
+  setenv(kOneWaveEnv, "0", 1);
+  EXPECT_EQ(parseOneWaveEnv(), 0);
+  setenv(kOneWaveEnv, "1", 1);
+  EXPECT_EQ(parseOneWaveEnv(), 1);
+  for (const char* other : {"", "2", "01", "yes"}) {
+    setenv(kOneWaveEnv, other, 1);
+    EXPECT_EQ(parseOneWaveEnv(), kOneWaveAuto) << "'" << other << "'";
+  }
+  unsetenv(kOneWaveEnv);
 }
 
 TEST(GatherPolicyEnv, ResolveThresholdReadsGatherEnv) {

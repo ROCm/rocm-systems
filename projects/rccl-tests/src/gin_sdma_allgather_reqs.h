@@ -129,18 +129,19 @@ static inline int ginSdmaResolveLaunchCtas(size_t chunkBytes, size_t sdmaThresho
 }
 
 // Mirrors testLaunchDeviceKernel() plus the host-resolved sdmaThreshold. `count` is what
-// the kernel takes: elements for AllGather, bytes for Gather.
-template <typename F>
+// the kernel takes: elements for AllGather, bytes for Gather. `extra` follows devComm.
+template <typename F, typename... Extra>
 static inline testResult_t ginSdmaLaunchDeviceKernel(F kernel, void* sendbuff, size_t sendoffset,
                                                      void* recvbuff, size_t recvoffset, size_t count,
                                                      int root, ncclComm_t comm, hipStream_t stream,
-                                                     size_t sdmaThreshold, int gridCtas) {
+                                                     size_t sdmaThreshold, int gridCtas, Extra... extra) {
   if (kernel == nullptr) return testNotImplemented;
   ncclDevComm* devComm = (ncclDevComm*)comm;
   ncclWindow_t sendwin = (ncclWindow_t)sendbuff;
   ncclWindow_t recvwin = (ncclWindow_t)recvbuff;
   if (gridCtas < 1) gridCtas = 1;
-  kernel<<<gridCtas, 512, 0, stream>>>(sendwin, sendoffset, recvwin, recvoffset, count, root, sdmaThreshold, *devComm);
+  kernel<<<gridCtas, 512, 0, stream>>>(sendwin, sendoffset, recvwin, recvoffset, count, root, sdmaThreshold, *devComm,
+                                       extra...);
   return testSuccess;
 }
 #endif

@@ -410,6 +410,7 @@ extern const char *test_memorytypes[nccl_NUM_MTYPES];
 extern int deviceCtaCount; // number of CTAs for device implementation
 extern int deviceImpl;     // selected -D device implementation (0 = host); lets per-collective
                            // device-timing hooks pick the matching timed kernel.
+extern int commSpansHosts; // 1 when the tested communicator's ranks run on more than one host
 // In-kernel device timing (AllToAll -D 3/4): --device_timing 0=off, 1=augment, 2=device-only.
 extern int deviceTimingMode;
 extern int devtimeLoop;       // --devtime_loop (default 10)
