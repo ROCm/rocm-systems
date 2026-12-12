@@ -81,6 +81,14 @@
 #include "amd_trap_handler_v2.h"
 #include "amd_blit_shaders_v2.h"
 
+// Without gfx13 shaders (see ROCR_NO_GFX13_SHADERS in CMakeLists.txt) the gfx13
+// slots stay empty; GpuAgent rejects gfx13 nodes so they are never selected.
+#ifdef ROCR_NO_GFX13_SHADERS
+#define GFX13_SHADER(code, sgprs, vgprs) {NULL, 0, 0, 0}
+#else
+#define GFX13_SHADER(code, sgprs, vgprs) {code, sizeof(code), sgprs, vgprs}
+#endif
+
 #if defined(__linux__)
 // libdrm headers
 #include <xf86drm.h>
@@ -193,6 +201,13 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
   if (!isa_base) {
     throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ISA, "Agent creation failed.\nThe GPU node has an unrecognized id.\n");
   }
+
+#ifdef ROCR_NO_GFX13_SHADERS
+  if (isa_base->GetMajorVersion() == 13)
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ISA,
+                             "Agent creation failed.\nThis ROCr was built with an LLVM that does not "
+                             "support gfx1310, so it has no gfx13 shaders.\n");
+#endif
 
   rocr::core::IsaFeature sramecc = rocr::core::IsaFeature::Unsupported;
   if (isa_base->IsSrameccSupported()) {
@@ -410,7 +425,7 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeTrapHandlerV2_12, sizeof(kCodeTrapHandlerV2_12), 2, 4},    // gfx12
            {kCodeTrapHandlerV2_1250, sizeof(kCodeTrapHandlerV2_1250), 2, 4},  // gfx1250 rev 1+
            {kCodeTrapHandlerV2_1250_rev0, sizeof(kCodeTrapHandlerV2_1250_rev0), 2, 4},  // gfx1250 rev 0
-           {kCodeTrapHandlerV2_13, sizeof(kCodeTrapHandlerV2_13), 2, 4},    // gfx13
+           GFX13_SHADER(kCodeTrapHandlerV2_13, 2, 4),                       // gfx13
        }},
       {"CopyAligned",
        {
@@ -423,7 +438,7 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeCopyAligned12, sizeof(kCodeCopyAligned12), 32, 12},        // gfx12
            {kCodeCopyAligned1250, sizeof(kCodeCopyAligned1250), 32, 12},    // gfx1250
            {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
-           {kCodeCopyAligned13, sizeof(kCodeCopyAligned13), 32, 12},        // gfx13
+           GFX13_SHADER(kCodeCopyAligned13, 32, 12),                        // gfx13
        }},
       {"CopyMisaligned",
        {
@@ -436,7 +451,7 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeCopyMisaligned12, sizeof(kCodeCopyMisaligned12), 23, 10},  // gfx12
            {kCodeCopyMisaligned1250, sizeof(kCodeCopyMisaligned1250), 23, 10},  // gfx1250
            {NULL, 0, 0, 0},                                                     // gfx1250_rev0 (no revision-specific blob)
-           {kCodeCopyMisaligned13, sizeof(kCodeCopyMisaligned13), 23, 10},  // gfx13
+           GFX13_SHADER(kCodeCopyMisaligned13, 23, 10),                     // gfx13
        }},
       {"Fill",
        {
@@ -449,7 +464,7 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeFill12, sizeof(kCodeFill12), 19, 8},                       // gfx12
            {kCodeFill1250, sizeof(kCodeFill1250), 19, 8},                   // gfx1250
            {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
-           {kCodeFill13, sizeof(kCodeFill13), 19, 8},                       // gfx13
+           GFX13_SHADER(kCodeFill13, 19, 8),                                // gfx13
        }}};
 
   auto compiled_shader_it = compiled_shaders.find(func_name);
