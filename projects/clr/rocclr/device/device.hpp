@@ -2606,6 +2606,9 @@ class Device : public RuntimeObject {
   //! Clears hostcall memory tracking list without releasing.
   void ClearHostcallMemories();
 
+  //! Frees resources kept for reuse by new streams, such as the pools of destroyed streams
+  virtual void flushIdleStreamPools() {}
+
   //! Enable the specified extension
   char* getExtensionString();
 

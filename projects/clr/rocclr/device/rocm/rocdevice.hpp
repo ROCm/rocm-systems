@@ -540,6 +540,24 @@ class Device : public NullDevice {
                           const void* agentInfo = nullptr, bool allowAllAgentsAccess = true) const override;  // nullptr uses default CPU agent
   virtual void hostFree(void* ptr, size_t size = 0) const override;
 
+  //! Mapped memory block and chunk signals of a destroyed stream's managed buffer. Allocating and
+  //! mapping them costs several KFD calls, so an idle one is kept for the next stream.
+  struct IdlePool {
+    address base = nullptr;
+    uint32_t size = 0;
+    MemorySegment segment = MemorySegment::kNoAtomics;
+    std::vector<hsa_signal_t> signals;
+  };
+  //! Takes an idle pool that matches, so the caller owns it exclusively
+  bool TakeIdlePool(MemorySegment segment, uint32_t size, uint32_t num_signals,
+                    IdlePool* pool) const;
+  //! Keeps a pool the GPU is done with. Returns false, with the pool untouched, when the caller
+  //! must free it
+  bool GiveIdlePool(IdlePool&& pool) const;
+  //! Frees every cached pool. With close, later gives are refused (device teardown)
+  void FlushIdlePools(bool close = false) const;
+  void flushIdleStreamPools() override { FlushIdlePools(); }
+
   virtual bool amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
                         uint64_t* size_copied, int32_t* status) override;
   virtual bool amdFileWrite(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
@@ -889,6 +907,9 @@ class Device : public NullDevice {
   uint32_t preferred_numa_node_;
   std::vector<hsa_agent_t> p2p_agents_;   //!< List of P2P agents available for this device
   mutable std::mutex lock_allow_access_;  //!< To serialize allow_access calls
+  mutable std::mutex idle_pools_lock_;    //!< Guards idle_pools_
+  mutable std::vector<IdlePool> idle_pools_;  //!< Pools of destroyed streams, ready for reuse
+  mutable bool idle_pools_closed_ = false;    //!< Device teardown started, no more pools are kept
   hsa_agent_t bkendDevice_;
   uint32_t pciDeviceId_;
   hsa_agent_t* p2p_agents_list_ = nullptr;

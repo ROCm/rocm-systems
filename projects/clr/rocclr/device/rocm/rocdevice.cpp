@@ -241,6 +241,10 @@ Device::~Device() {
   }
   graph_hw_events_.clear();
 
+  // Closes the cache as well: the internal queues deleted below, and a VirtualGPU that an async
+  // handler releases late, free their pools themselves instead of leaving them in the list
+  FlushIdlePools(/*close=*/true);
+
   // Release cached map targets
   for (uint i = 0; mapCache_ != nullptr && i < mapCache_->size(); ++i) {
     if ((*mapCache_)[i] != nullptr) {
@@ -2552,6 +2556,57 @@ void* Device::hostLock(void* hostMem, size_t size, const MemorySegment memSegmen
 }
 
 void Device::hostFree(void* ptr, size_t size) const { memFree(ptr, size); }
+
+// ================================================================================================
+bool Device::TakeIdlePool(MemorySegment segment, uint32_t size, uint32_t num_signals,
+                          IdlePool* pool) const {
+  std::scoped_lock lock(idle_pools_lock_);
+  // Newest first: the pool given last is the one most recently used
+  for (auto it = idle_pools_.end(); it != idle_pools_.begin();) {
+    --it;
+    if (it->segment == segment && it->size == size && it->signals.size() == num_signals) {
+      *pool = std::move(*it);
+      idle_pools_.erase(it);
+      return true;
+    }
+  }
+  return false;
+}
+
+// ================================================================================================
+bool Device::GiveIdlePool(IdlePool&& pool) const {
+  std::scoped_lock lock(idle_pools_lock_);
+  // The pool is moved from only on success, so the caller can still free it otherwise
+  if (idle_pools_closed_ || idle_pools_.size() >= ROC_STREAM_POOL_CACHE_SIZE) {
+    return false;
+  }
+  // Runs from a destructor, where an exception would terminate the process. The pool is untouched
+  // when push_back throws, so the caller can still free it.
+  try {
+    idle_pools_.push_back(std::move(pool));
+  } catch (...) {
+    return false;
+  }
+  return true;
+}
+
+// ================================================================================================
+void Device::FlushIdlePools(bool close) const {
+  std::vector<IdlePool> pools;
+  {
+    std::scoped_lock lock(idle_pools_lock_);
+    pools.swap(idle_pools_);
+    idle_pools_closed_ = idle_pools_closed_ || close;
+  }
+  for (auto& pool : pools) {
+    for (auto& signal : pool.signals) {
+      if (signal.handle != 0) {
+        Hsa::signal_destroy(signal);
+      }
+    }
+    hostFree(pool.base, pool.size);
+  }
+}
 
 bool Device::deviceAllowAccess(void* ptr) const {
   std::lock_guard<std::mutex> lock(lock_allow_access_);

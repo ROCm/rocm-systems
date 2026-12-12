@@ -223,6 +223,9 @@ release(uint, ROC_AQL_QUEUE_SIZE, 16384,                                      \
         "AQL queue size in AQL packets")                                      \
 release(uint, ROC_SIGNAL_POOL_SIZE, 64,                                       \
         "Initial size of HSA signal pool")                                    \
+release(uint, ROC_STREAM_POOL_CACHE_SIZE, 16,                                 \
+        "Maximum number of idle stream kernarg/staging pools (memory block and "  \
+        "chunk signals) kept by the device for reuse by new streams. 0 disables") \
 release(uint, DEBUG_CLR_LIMIT_BLIT_WG, 16,                                    \
         "Limit the number of workgroups in blit operations")                  \
 release(bool, DEBUG_CLR_BLIT_KERNARG_OPT, false,                              \
