@@ -7,6 +7,7 @@
 #include "common/sdwa_dispatch.h"
 #include "common/validation.h"
 #include "math/cdna_sfu.h"
+#include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
@@ -258,32 +259,195 @@ int rj_arith_v_cos_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t 
                         exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
-// Legacy encoding retains the same model and policy as ordinary CDNA exp.
-int rj_arith_v_exp_legacy_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+// Older CDNA1/CDNA2 legacy encodings retain the ordinary inherited CDNA exp/log model.
+int rj_arith_v_exp_legacy_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts) {
   return rj_arith_v_exp_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Legacy encoding retains the same model and policy as ordinary CDNA exp.
-int rj_arith_v_exp_legacy_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+int rj_arith_v_exp_legacy_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts) {
   return rj_arith_v_exp_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Legacy encoding retains the same model and policy as ordinary CDNA log.
-int rj_arith_v_log_legacy_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+int rj_arith_v_log_legacy_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts) {
   return rj_arith_v_log_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Legacy encoding retains the same model and policy as ordinary CDNA log.
-int rj_arith_v_log_legacy_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+int rj_arith_v_log_legacy_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts) {
   return rj_arith_v_log_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+namespace {
+
+template <int Lanes, bool RejectRowShareStrict = false, typename Mask>
+int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
+                        const uint32_t *const *a, uint32_t *trapsts) {
+  using namespace rocjitsu::arith;
+  const bool dx10_clamp_off = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) != 0;
+  if (int error = validate_semantics(flags)) {
+    return error;
+  }
+  const uint32_t known = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_MASK |
+                         RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_SDWA;
+  const uint64_t allowed_fp =
+      RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+      RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP16_OVFL;
+  const bool report = reports_fp_status(flags);
+  if (mode >> 32) {
+    if ((mode & RJ_ARITH_ALU_SDWA) || !(mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16))) {
+      return RJ_ARITH_ERROR_INVALID_FLAGS;
+    }
+    if (int error = validate(without_fp_status(flags), uint32_t(mode) & ~known, allowed_fp)) {
+      return error;
+    }
+    if (!valid_dpp(mode)) {
+      return RJ_ARITH_ERROR_INVALID_FLAGS;
+    }
+    if (report) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+    if constexpr (RejectRowShareStrict) {
+      const unsigned ctrl = unsigned((mode & RJ_ARITH_DPP_CTRL_MASK) >> RJ_ARITH_DPP_CTRL_SHIFT);
+      if ((mode & RJ_ARITH_DPP16) && ctrl >= 0x150U && ctrl <= 0x15fU &&
+          (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+        return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      }
+    }
+    if (!exec_mask) {
+      return RJ_ARITH_SUCCESS;
+    }
+    if constexpr (Lanes == 32) {
+      return execute_dpp(without_fp_status(flags), exec_mask, mode, a,
+                         [&](uint32_t m, const uint32_t *const *src) {
+                           return cdna_legacy_sfu_f32<32>(without_fp_status(flags), m,
+                                                          uint32_t(mode), d, src, nullptr);
+                         });
+    } else {
+      uint32_t out[64];
+      for (int half = 0; half < 2; ++half) {
+        const uint32_t *ah = a[0] + 32 * half;
+        uint32_t *dh = out + 32 * half;
+        if (exec_mask >> (32 * half)) {
+          for (int l = 0; l < 32; ++l) {
+            dh[l] = d[0][32 * half + l];
+          }
+        }
+        if (int err = cdna_legacy_sfu_f32<32>(
+                without_fp_status(flags), uint32_t(exec_mask >> (32 * half)),
+                dpp_half_wave_instruction_flags(mode, half), &dh, &ah, nullptr)) {
+          return err;
+        }
+      }
+      for (int l = 0; l < 64; ++l) {
+        if ((exec_mask >> l) & 1U) {
+          d[0][l] = out[l];
+        }
+      }
+      return RJ_ARITH_SUCCESS;
+    }
+  }
+  if (int error = validate(without_fp_status(flags), mode & ~uint64_t(known), allowed_fp)) {
+    return error;
+  }
+  if (!exec_mask) {
+    return RJ_ARITH_SUCCESS;
+  }
+  const bool ieee = (flags & RJ_ARITH_FP_IEEE_MODE) != 0;
+  const bool clamp = (mode & RJ_ARITH_ALU_CLAMP) != 0;
+  const bool omod_active = !ieee && ((mode & RJ_ARITH_ALU_OMOD_MASK) != 0);
+  uint32_t staged[Lanes];
+  uint32_t exceptions = 0;
+  for (int lane = 0; lane < Lanes; ++lane) {
+    if (!((exec_mask >> lane) & 1U)) {
+      continue;
+    }
+    uint32_t x = a[0][lane];
+    if (mode & RJ_ARITH_ALU_ABS_A) {
+      x &= 0x7fffffffU;
+    }
+    if (mode & RJ_ARITH_ALU_NEG_A) {
+      x ^= 0x80000000U;
+    }
+    const uint32_t mag = x & 0x7fffffffU;
+    const bool is_nan = mag > 0x7f800000U;
+    const bool is_snan = is_nan && !(x & 0x00400000U);
+    if (report && dx10_clamp_off && !clamp && !omod_active && is_snan) {
+      exceptions |= RJ_ARITH_EXCEPTION_INVALID;
+    }
+    if (is_nan) {
+      staged[lane] = (clamp && !dx10_clamp_off) ? 0U : (ieee ? (x | 0x00400000U) : x);
+    } else {
+      staged[lane] = (clamp || omod_active) ? 0U : (x & 0x80000000U);
+    }
+  }
+  for (int lane = 0; lane < Lanes; ++lane) {
+    if ((exec_mask >> lane) & 1U) {
+      d[0][lane] = staged[lane];
+    }
+  }
+  if (exceptions) {
+    *trapsts |= exceptions;
+  }
+  return RJ_ARITH_SUCCESS;
+}
+
+} // namespace
+
+// CDNA3 (gfx942) and CDNA4 (gfx950) retired the graphics legacy exp/log SFU polynomial:
+// finite and +-Inf inputs return signed zero while NaN and TRAPSTS follow IEEE/DX10_CLAMP.
+int rj_arith_v_exp_legacy_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return cdna_legacy_sfu_f32<32>(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_exp_legacy_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return cdna_legacy_sfu_f32<64>(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_log_legacy_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return cdna_legacy_sfu_f32<32>(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_log_legacy_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return cdna_legacy_sfu_f32<64>(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_exp_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return cdna_legacy_sfu_f32<32, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_exp_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return cdna_legacy_sfu_f32<64, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_log_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return cdna_legacy_sfu_f32<32, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_log_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return cdna_legacy_sfu_f32<64, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // MI350X (gfx950) calibrated FP32 SFU entry points.
