@@ -1869,12 +1869,16 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   std::vector<core::unique_signal_ptr> body_signal_ptrs;
   std::vector<core::Signal*> body_signals_raw;
 
-  // Other ops of the same batch share out_signal, so an epilogue cannot poll
-  // it for a fixed value. When an epilogue runs, the final body packet of each
-  // engine group decrements a private group counter instead; the epilogue
-  // polls that counter to 0 and then decrements out_signal once.
+  // Other ops of the same batch share out_signal, so a direct decrement from
+  // more than one engine group races a concurrent decrement from another op
+  // in the batch (the host pre-raise is a non-atomic load+store on a shared
+  // counter). The final body packet of each engine group decrements a
+  // private group counter instead; the epilogue polls that counter to 0 and
+  // then decrements out_signal once, so out_signal itself is only ever
+  // touched by a single decrement.
   const bool use_group_signal =
-      fused ? coordinator->FusedEpilogueRequired(out_signal) : !use_body_signals;
+      fused ? (coordinator->FusedEpilogueRequired(out_signal) || engine_groups.size() > 1)
+            : !use_body_signals;
   if (use_group_signal) {
     body_signal_ptrs.emplace_back(
         new core::DefaultSignal(static_cast<hsa_signal_value_t>(engine_groups.size())));
@@ -1890,12 +1894,56 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   // would never run either, as the failed op's own decrement never comes. The
   // signals are leaked instead, a few bytes per failed op.
   bool in_flight = false;
+  // Drives a fused prologue to 0 once the caller's dependencies reach 0. On
+  // profiled gfx125+ it is the only gate in front of the bodies, so it must
+  // be neither released early nor left at 1.
+  auto release_prologue_after_deps = [&]() noexcept {
+    if (!fused || !prologue_signal) return;
+    struct DepRelease {
+      std::atomic<size_t> remaining;
+      core::Signal* prologue;
+    };
+    try {
+      std::vector<core::Signal*> pending_deps;
+      for (core::Signal* s : dep_signals)
+        if (s->LoadRelaxed() != 0) pending_deps.push_back(s);
+      if (pending_deps.empty()) {
+        prologue_signal->StoreRelease(0);
+        return;
+      }
+      auto* rel = new DepRelease{{pending_deps.size()}, prologue_signal.get()};
+      for (core::Signal* s : pending_deps) {
+        core::Runtime::runtime_singleton_->SetAsyncSignalHandler(
+            core::Signal::Convert(s), HSA_SIGNAL_CONDITION_EQ, 0,
+            [](hsa_signal_value_t, void* arg) -> bool {
+              auto* r = reinterpret_cast<DepRelease*>(arg);
+              if (r->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                r->prologue->StoreRelease(0);
+                delete r;
+              }
+              return false;
+            },
+            reinterpret_cast<void*>(rel));
+      }
+    } catch (...) {
+      // No memory for the deferred release: wait for the deps on this thread.
+      for (core::Signal* s : dep_signals)
+        s->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, -1, HSA_WAIT_STATE_BLOCKED);
+      prologue_signal->StoreRelease(0);
+    }
+  };
+  // An exception after a doorbell must not free signals the engines still use.
+  MAKE_SCOPE_GUARD([&]() {
+    if (!in_flight) return;
+    release_prologue_after_deps();
+    prologue_signal.release();
+    for (auto& bp : body_signal_ptrs) bp.release();
+  });
   auto fail = [&](hsa_status_t err) {
     if (!in_flight) return err;
-    // gfx125+ bodies already queued on other engines wait for the prologue
-    // signal, which the coordinator's prologue would have set. Set it so they
-    // drain instead of stalling their engines.
-    if (fused && prologue_signal) prologue_signal->StoreRelease(0);
+    // The lost prologue also polled the caller's dependencies, so releasing
+    // it now would let queued bodies run before those deps are satisfied.
+    release_prologue_after_deps();
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut: error %d after the first submission, leaking %zu signal(s)",
              static_cast<int>(err), body_signal_ptrs.size() + (prologue_signal ? 1 : 0));
@@ -1909,10 +1957,9 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   if (fused) {
     // === gfx125+ WaitSignal path (1 doorbell for coordinator) ===
 
-    // Without an epilogue the final packet of each engine group decrements
-    // out_signal directly; together they make this op's single decrement.
-    if (!use_group_signal && engine_groups.size() > 1)
-      out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size() - 1));
+    // A single engine group with no epilogue need still decrements out_signal
+    // directly: there is exactly one body packet doing it, so no pre-raise
+    // or shared-counter indirection is needed.
 
     // Gather coordinator group entries.
     std::vector<void*> coord_dsts;
@@ -1969,6 +2016,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
         op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
         ind_src, ind_dst, body_deps);
     if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+    in_flight = true;
 
   } else {
     // === Classic path (gfx942 etc.): separate prologue/bodies/epilogue ===

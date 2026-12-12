@@ -689,6 +689,20 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
     const std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal,
     bool fused_notify) {
+  // num_copy_command below rounds down to 0 for a zero-byte copy, so the
+  // per-chunk loop that is supposed to fold the WAIT block into the first
+  // chunk and the SIGNAL block into the last never runs - but the DW budget
+  // above still reserves space for both, leaving a reserved-and-never-written
+  // hole in the ring. Nothing to copy, so route through the same zero-length
+  // path every other no-op completion on this engine uses instead of sizing
+  // a reservation around packets that would never be built.
+  if (size == 0) {
+    std::vector<core::Signal*> no_gang;
+    // A null source with cmd_size 0 is still UB for the memcpy below (C11
+    // 7.24.1p2); pass a valid zero-length source instead.
+    const uint32_t no_cmd = 0;
+    return SubmitCommand(&no_cmd, 0, 0, dep_signals, out_signal, no_gang);
+  }
 
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_
                                                             : kMaxSingleCopySize;
@@ -714,8 +728,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   const bool inline_wait = !profiling_enabled && !dep_signals.empty();
   const uint32_t wait_dws = inline_wait ? 7 : 0;
   const uint32_t signal_dws = profiling_enabled ? 0 : 5;
-  const uint32_t per_pkt_dws = 1 + wait_dws + 6 + signal_dws;
-  const uint32_t total_copy_dws = num_copy_command * per_pkt_dws;
+  // Boundary signaling: the wait block is reserved on the first chunk only
+  // and the signal block on the last, matching BuildWaitSignalCopyCommand's
+  // boundary_wait_signal=true layout below. A single inline SIGNAL on the
+  // last chunk means out_signal needs no host-side pre-raise.
+  const uint32_t per_pkt_core_dws = 1 + 6;
+  const uint32_t total_copy_dws = num_copy_command * per_pkt_core_dws + wait_dws + signal_dws;
 
   const uint32_t first_polled_signal = inline_wait ? 1 : 0;
   const uint32_t extra_polls = static_cast<uint32_t>(dep_signals.size()) - first_polled_signal;
@@ -756,9 +774,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   }
   uint32_t wrapped_index = WrapIntoRing(curr_index);
 
-  if (!profiling_enabled && num_copy_command > 1)
-    out_signal.AddRelaxed(num_copy_command - 1);
-
   if (emit_prologue) {
     BuildGCRCommand(command_addr, true);
     command_addr += gcr_command_size();
@@ -783,7 +798,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   const core::Signal* wait_sig = inline_wait ? dep_signals[0] : nullptr;
   BuildWaitSignalCopyCommand(command_addr, num_copy_command,
                              dst, src, size,
-                             wait_sig, profiling_enabled ? nullptr : &out_signal, false);
+                             wait_sig, profiling_enabled ? nullptr : &out_signal, true);
   bytes_written_.fill(wrapped_index, wrapped_index + copy_bytes, prior_bytes);
   bytes_written_[wrapped_index + copy_bytes - sizeof(uint32_t)] = post_bytes;
   command_addr += copy_bytes;
@@ -1132,8 +1147,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
 
   // Epilogue fast path: the epilogue exists to (a) raise the completion
   // interrupt (fence+trap) once all engines finish, (b) order a GCR cache
-  // writeback before signalling, and (c) emit the profiling end-timestamp.
-  // When none of those apply (no group_signal), the final body packets
+  // writeback before signalling, (c) emit the profiling end-timestamp, and
+  // (d) fold the completions of more than one engine group into one
+  // decrement of out_signal. When none of those apply and only one engine
+  // group carries entries (group_signal is null), the final body packets
   // decrement out_signal directly and the whole epilogue is dropped.
   const bool skip_epilogue = group_signal == nullptr;
   core::Signal& body_done = skip_epilogue ? out_signal : *group_signal;
@@ -1788,16 +1805,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
   const uint32_t num_copy_command = num_chunks;
 
   // Per-chunk copy core: count (1) + parameter (1) + src lo/hi (2) + N dst
-  // lo/hi pairs (2N).  The 7-DW WAIT prefix is on the first chunk only and the
-  // 5-DW SIGNAL suffix on the last (variable-length packet, see
-  // BuildMulticastWaitSignalCopyCommand).
-  // Option (b): every chunk carries wait (if there is a dep) + copy + signal.
-  // The WAIT block is reserved only when there is a dep to fold in, matching the
-  // builder's compaction; the SIGNAL block is always present.
+  // lo/hi pairs (2N).  The 7-DW WAIT prefix is folded into the first chunk
+  // only and the 5-DW SIGNAL suffix into the last (variable-length packet,
+  // see BuildMulticastWaitSignalCopyCommand), so out_signal gets exactly one
+  // inline decrement and needs no host-side pre-raise.
   const uint32_t wait_dws = dep_signals.empty() ? 0 : 7;
   const uint32_t core_dws = 4 + 2 * num_dsts;
-  const uint32_t per_pkt_dws = 1 + wait_dws + core_dws + 5;
-  const uint32_t total_copy_dws = num_copy_command * per_pkt_dws;
+  const uint32_t per_pkt_core_dws = 1 + core_dws;
+  const uint32_t total_copy_dws = num_copy_command * per_pkt_core_dws + wait_dws + 5;
 
   const uint32_t extra_polls = (dep_signals.size() > 1)
       ? static_cast<uint32_t>(dep_signals.size() - 1) : 0;
@@ -1836,12 +1851,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
   }
   uint32_t wrapped_index = WrapIntoRing(curr_index);
 
-  // Each of the N chunks decrements out_signal once (one signal per
-  // multicast packet, independent of dst count), so pre-load it by N-1 before
-  // the doorbell.
-  if (num_copy_command > 1)
-    out_signal.AddRelaxed(num_copy_command - 1);
-
   // Prologue: GCR invalidate before the copy.
   if (useGCR) {
     BuildGCRCommand(command_addr, true);
@@ -1859,7 +1868,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
 
   const core::Signal* wait_sig = dep_signals.empty() ? nullptr : dep_signals[0];
   BuildMulticastWaitSignalCopyCommand(command_addr, num_copy_command,
-                                      dsts, src, size, wait_sig, &out_signal);
+                                      dsts, src, size, wait_sig, &out_signal, true);
   bytes_written_.fill(wrapped_index, wrapped_index + copy_bytes, prior_bytes);
   bytes_written_[wrapped_index + copy_bytes - sizeof(uint32_t)] = post_bytes;
   command_addr += copy_bytes;
@@ -2410,7 +2419,8 @@ template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildMulticastWaitSignalCopyCommand(
     char* cmd_addr, uint32_t num_copy_command,
     const std::vector<void*>& dsts, const void* src, size_t size,
-    const core::Signal* wait_signal, core::Signal* signal_signal) {
+    const core::Signal* wait_signal, core::Signal* signal_signal,
+    bool boundary_wait_signal) {
 
   const uint32_t num_dsts = static_cast<uint32_t>(dsts.size());
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_
@@ -2421,11 +2431,12 @@ void BlitSdma<useGCR, scopeFields>::BuildMulticastWaitSignalCopyCommand(
     const uint32_t copy_size =
         static_cast<uint32_t>(std::min(size - cur_size, max_copy_size));
 
-    // Option (b) chunk synchronization: every chunk waits on the same input
-    // signal and decrements the same output signal, so completion is correct
-    // even if the HW overlaps chunk copies (caller pre-loads out_signal by N-1).
-    const bool do_wait = (wait_signal != nullptr);
-    const bool do_signal = (signal_signal != nullptr);
+    // Boundary chunk synchronization: the wait is folded into the first chunk
+    // and the signal into the last, so out_signal gets exactly one inline
+    // decrement and needs no host-side pre-raise.
+    const bool do_wait = (wait_signal != nullptr) && (!boundary_wait_signal || i == 0);
+    const bool do_signal = (signal_signal != nullptr) &&
+        (!boundary_wait_signal || i + 1 == num_copy_command);
 
     // Encode the fixed fields (header, optional wait, count, parameter, src and
     // optional signal) into a full-layout scratch struct.  The N destination
