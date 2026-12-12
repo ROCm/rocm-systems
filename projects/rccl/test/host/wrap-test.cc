@@ -1784,6 +1784,7 @@ rcclArchThresholds MakeRankScaledTable() {
   t.ddaVmmMaxPerRank[ncclFuncReduceScatter] = 2 * kMiB;
   t.rankScaledMinRanks = 8;
   t.rankScaledMaxBytes = 256 * kMiB;
+  t.ddaAgLLMaxBytes = 512 * kKiB;
   t.ddaRsLL128LargeCommMinRanks = 32;
   t.ddaRsLL128LargeCommMaxBytes = 512 * kMiB;
   t.ddaRsLLLargeCommMinRanks = 32;
@@ -8501,6 +8502,69 @@ TEST(WrapMicrotestIsolated, DdaTierCaps_EnvWinsOverRankScaling) {
         comm->nRanks = 16;
         EXPECT_EQ(65536u, rcclDdaLLThreshold(comm, ncclFuncAllReduce));
         EXPECT_EQ(65536u, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// ddaAgLLMaxBytes caps the AllGather LL tier at 512 KiB: below rankScaledMinRanks the total applies, from it
+// nRanks x 16 KiB up to 32 ranks, and 64 ranks stops at 512 KiB instead of 1 MiB.
+TEST(WrapMicrotestIsolated, DdaTierCaps_AllGatherLLCappedAt512K) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaTierCaps_AllGatherLLCappedAt512K",
+      []() {
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = Gfx1250Table();
+        const std::pair<int, size_t> cases[] = {
+            {4, 128 * kKiB}, {8, 128 * kKiB}, {16, 256 * kKiB}, {32, 512 * kKiB}, {64, 512 * kKiB}};
+        for (const auto& c : cases) {
+          comm->nRanks = c.first;
+          EXPECT_EQ(c.second, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << c.first << " ranks";
+        }
+        comm->nRanks = 64;
+        EXPECT_EQ(2 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter)) << "other collectives keep their caps";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// With a 256 KiB total and 32 KiB per rank the cap leaves 4, 8 and 16 ranks alone (256K / 256K / 512K) and
+// brings 32 and 64 ranks down from 1M / 2M to 512K.
+TEST(WrapMicrotestIsolated, DdaTierCaps_AllGatherLLCapOnlyLowers) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaTierCaps_AllGatherLLCapOnlyLowers",
+      []() {
+        rcclArchThresholds table = MakeRankScaledTable();
+        table.ddaLLMax[ncclFuncAllGather] = 256 * kKiB;
+        table.ddaLLMaxPerRank[ncclFuncAllGather] = 32 * kKiB;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &table;
+        const std::pair<int, size_t> cases[] = {
+            {4, 256 * kKiB}, {8, 256 * kKiB}, {16, 512 * kKiB}, {32, 512 * kKiB}, {64, 512 * kKiB}};
+        for (const auto& c : cases) {
+          comm->nRanks = c.first;
+          EXPECT_EQ(c.second, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << c.first << " ranks";
+        }
+        table.ddaAgLLMaxBytes = 4 * kMiB;
+        comm->nRanks = 8;
+        EXPECT_EQ(256 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << "a cap above the tier never raises it";
+        table.ddaAgLLMaxBytes = 0;
+        comm->nRanks = 64;
+        EXPECT_EQ(2 * kMiB, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << "0 = no cap";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// RCCL_DDA_LL_THRESHOLD still wins over the AllGather cap, above it too.
+TEST(WrapMicrotestIsolated, DdaTierCaps_EnvWinsOverAllGatherLLCap) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaTierCaps_EnvWinsOverAllGatherLLCap",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL_THRESHOLD", int64_t(2) << 20);
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = Gfx1250Table();
+        for (int nRanks : {4, 64}) {
+          comm->nRanks = nRanks;
+          EXPECT_EQ(2 * kMiB, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << nRanks << " ranks";
+        }
         DeleteCommWithArch(comm);
       });
 }
