@@ -93,6 +93,16 @@ hsa_inited()
     return inited;
 }
 
+// True between thread_trace::initialize(HsaApiTable*) and
+// thread_trace::start_active_contexts(). Keeps ROCr attach-mode code-object
+// replays from starting SQTT hardware before queue setup/interposition finish.
+std::atomic<bool>&
+hsa_registration_in_progress()
+{
+    static std::atomic<bool> in_progress{false};
+    return in_progress;
+}
+
 hsa_status_t
 thread_trace_callback(uint32_t shader, void* buffer, uint64_t size, void* callback_data)
 {
@@ -161,6 +171,23 @@ ThreadTracerAgent::ThreadTracerAgent(thread_trace_parameter_pack _params,
     codeobj_reg->IterateLoaded();
 }
 
+namespace
+{
+bool
+is_kfd_supported_agent(rocprofiler_agent_id_t agent_id)
+{
+#ifndef _WIN32
+    if(common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false)) return false;
+    const auto* gpu = agent::get_agent(agent_id);
+    return gpu != nullptr && kfd::kfd_copy_queue_t::is_supported(gpu->gfx_target_version) &&
+           common::filesystem::exists("/dev/kfd");
+#else
+    (void) agent_id;
+    return false;
+#endif
+}
+}  // namespace
+
 void
 ThreadTracerAgent::initialize_resources()
 {
@@ -175,24 +202,18 @@ ThreadTracerAgent::initialize_resources()
 
     std::shared_ptr<kfd_memory_pool_t> memory;
 #ifndef _WIN32
-    if(!common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false))
+    if(is_kfd_supported_agent(agent_id))
     {
-        const auto& gpu = *CHECK_NOTNULL(agent::get_agent(agent_id));
-        if(kfd_copy_queue_t::is_supported(gpu.gfx_target_version) &&
-           common::filesystem::exists("/dev/kfd"))
-        {
-            memory = kfd_memory_pool_t::create(gpu);
-            if(!memory) throw std::runtime_error{"Could not create KFD thread-trace memory pool"};
-        }
-        else if(!platform::wsl::is_available())
-        {
-            static auto once = std::once_flag{};
-            std::call_once(once, []() {
-                ROCP_CI_LOG(WARNING)
-                    << "Direct KFD thread trace is unavailable or unsupported for this "
-                       "GPU; using the ROCr/HSA thread-trace backend";
-            });
-        }
+        memory = kfd_memory_pool_t::create(*agent);
+        if(!memory) throw std::runtime_error{"Could not create KFD thread-trace memory pool"};
+    }
+    else if(!common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false) && !platform::wsl::is_available())
+    {
+        static auto once = std::once_flag{};
+        std::call_once(once, []() {
+            ROCP_CI_LOG(WARNING) << "Direct KFD thread trace is unavailable or unsupported for "
+                                    "this GPU; using the ROCr/HSA thread-trace backend";
+        });
     }
 #endif
 
@@ -316,7 +337,8 @@ ThreadTracerAgent::load_codeobj(code_object_id_t id, uint64_t addr, uint64_t siz
         // A device context may have started before this agent loaded any code objects.
         // Include the first code-object marker in the start packets and wait before
         // allowing the application's code-object load to finish.
-        if(worker_flag && worker_flag->load() == WORKER_FLAG_RUNNING)
+        if(!hsa_registration_in_progress().load(std::memory_order_acquire) && worker_flag &&
+           worker_flag->load() == WORKER_FLAG_RUNNING)
         {
             auto sig = start_thread_trace_locked();
             if(sig) signal_wait(*sig);
@@ -349,7 +371,7 @@ ThreadTracerAgent::start_thread_trace(std::shared_ptr<std::atomic<int>> _flag)
 {
     auto lock   = std::unique_lock{trace_resources_mut};
     worker_flag = std::move(_flag);
-    if(!queue) return nullptr;
+    if(!queue || active_traces.load() > 0) return nullptr;
     return start_thread_trace_locked();
 }
 
@@ -703,6 +725,23 @@ DeviceThreadTracer::DeviceThreadTracer()
 }
 
 void
+DeviceThreadTracer::add_agent(rocprofiler_agent_id_t id, thread_trace_parameter_pack _params)
+{
+    std::unique_lock<std::mutex> lk(agent_mut);
+    auto [it, _] = params.insert_or_assign(id, std::move(_params));
+    // Re-configuring an agent replaces any pre-allocated shell so params stay in sync.
+    agents.erase(id);
+    // In CODE_OBJECT resource mode on KFD-capable agents, register the lightweight
+    // ThreadTracerAgent shell immediately (it defers KFD/GPU allocation until the
+    // first code-object load) so non-ROCr runtimes can drive ATT without HSA init.
+    if(it->second.resource_mode == ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_CODE_OBJECT &&
+       is_kfd_supported_agent(id))
+    {
+        agents[id] = std::make_unique<ThreadTracerAgent>(it->second, id);
+    }
+}
+
+void
 DeviceThreadTracer::resource_init()
 {
     auto rocp_agents = rocprofiler::agent::get_agents();
@@ -713,6 +752,7 @@ DeviceThreadTracer::resource_init()
     {
         auto it = params.find(CHECK_NOTNULL(rocp_agent)->id);
         if(it == params.end()) continue;
+        if(agents.find(it->first) != agents.end()) continue;
 
         if(!rocprofiler::agent::get_hsa_agent(rocp_agent).has_value())
         {
@@ -736,11 +776,9 @@ DeviceThreadTracer::resource_deinit()
 void
 DeviceThreadTracer::start_context()
 {
-    // Per-agent resources don't exist until HSA is registered; the request is
-    // cached in the active-context array and replayed by start_active_contexts().
-    if(!hsa_inited().load())
+    if(hsa_registration_in_progress().load(std::memory_order_acquire))
     {
-        ROCP_INFO << "Device thread trace start requested before hsa_init; deferring";
+        ROCP_INFO << "Device thread trace start requested during HSA registration; deferring";
         return;
     }
 
@@ -750,11 +788,15 @@ DeviceThreadTracer::start_context()
 
     if(agents.empty())
     {
-        ROCP_WARNING << "Thread trace context not present for agent!";
+        if(!hsa_inited().load())
+            ROCP_INFO << "Device thread trace start requested before hsa_init; deferring";
+        else
+            ROCP_WARNING << "Thread trace context not present for agent!";
         return;
     }
     int expected = WORKER_FLAG_STOP;
-    if(!worker_flag->compare_exchange_strong(expected, WORKER_FLAG_RUNNING))
+    if(!worker_flag->compare_exchange_strong(expected, WORKER_FLAG_RUNNING) &&
+       expected != WORKER_FLAG_RUNNING)
     {
         ROCP_CI_LOG(ERROR) << "Unable to start thread trace worker thread";
         return;
@@ -799,6 +841,7 @@ initialize(HsaApiTable* table)
 {
     ROCP_FATAL_IF(!table->core_ || !table->amd_ext_);
 
+    hsa_registration_in_progress().store(true, std::memory_order_release);
     try
     {
         for(auto& ctx : context::get_registered_contexts())
@@ -808,6 +851,7 @@ initialize(HsaApiTable* table)
         }
     } catch(...)
     {
+        hsa_registration_in_progress().store(false, std::memory_order_release);
         for(auto& ctx : context::get_registered_contexts())
         {
             if(ctx->device_thread_trace) ctx->device_thread_trace->resource_deinit();
@@ -821,7 +865,8 @@ void
 start_active_contexts()
 {
     // HSA resources now exist; allow start_context() to program the hardware.
-    hsa_inited().store(true);
+    hsa_registration_in_progress().store(false, std::memory_order_release);
+    hsa_inited().store(true, std::memory_order_release);
 
     // Replay device contexts started before hsa_init() (their start_context()
     // returned early). Must run after the queue infrastructure is initialized
