@@ -653,6 +653,25 @@ configure_rocm_tracing_settings(const std::shared_ptr<settings>& _config)
 
     register_rocm_group_by_queue_setting(_config, rocm_domain_choices);
 }
+
+/// The ompt domain is traced through the OMPT tool, so listing it in
+/// ROCPROFSYS_ROCM_DOMAINS turns on ROCPROFSYS_USE_OMPT. A mode that turns OMPT off
+/// still overrides it.
+void
+configure_ompt_domain()
+{
+    const auto domains =
+        get_setting_value<std::string>(std::string{ env_vars::ROCM_DOMAINS });
+    if(!domains)
+    {
+        return;
+    }
+    const auto names = rocprofsys::delimit(*domains, " ,;:\t\n");
+    if(std::ranges::find(names, "ompt") != names.end())
+    {
+        set_setting_value(std::string{ env_vars::USE_OMPT }, true);
+    }
+}
 }  // namespace
 
 void
@@ -1815,6 +1834,7 @@ configure_settings(bool _init)
         trait::runtime_enabled<comp::papi_vector>::set(false);
     }
 
+    configure_ompt_domain();
     configure_mode_settings(_config);
     configure_signal_handler(_config);
     configure_disabled_settings(_config);

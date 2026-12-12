@@ -29,6 +29,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <cassert>
 #include <gnu/libc-version.h>
 #include <link.h>
@@ -116,6 +117,20 @@ get_rocprofsys_preload()
                 _preload_libs.find("librocprof-sys-dl.so") != std::string::npos);
     }();
     return _v;
+}
+
+/// ROCPROFSYS_USE_OMPT, or the ompt domain in ROCPROFSYS_ROCM_DOMAINS, which the
+/// library reads as ROCPROFSYS_USE_OMPT.
+inline bool
+get_rocprofsys_use_ompt()
+{
+    if(get_env(env_vars::USE_OMPT, false))
+    {
+        return true;
+    }
+    const auto domains =
+        delimit(get_env(env_vars::ROCM_DOMAINS, std::string{}), " ,;:\t\n");
+    return std::ranges::find(domains, "ompt") != domains.end();
 }
 
 inline void
@@ -1358,7 +1373,7 @@ rocprofsys_preload()
 #if defined(ROCPROFSYS_USE_OMPT) && ROCPROFSYS_USE_OMPT > 0
         // Resolves ompt_start_tool_f, the target of dl's exported ompt_start_tool,
         // before the OpenMP runtime searches for an OMPT tool.
-        if(get_env(env_vars::USE_OMPT, false))
+        if(get_rocprofsys_use_ompt())
         {
             (void) get_indirect();
         }
