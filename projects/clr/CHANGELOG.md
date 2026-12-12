@@ -9,6 +9,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 
+### Optimized
+
+* Reduced HIP start-up time on Linux by caching the code object of the runtime's internal copy and fill (blit) kernels on disk, in `$XDG_CACHE_HOME/rocclr` or `~/.cache/rocclr`. Without the cache, every process compiles these kernels through Comgr when it creates its first queue. Set `ROC_BLIT_PROGRAM_CACHE=0` or `AMD_COMGR_CACHE=0` to turn the cache off.
+
 ## HIP 7.18.0 for ROCm 10.3.0
 
 ### Added
