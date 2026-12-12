@@ -625,6 +625,14 @@ typedef struct _HsaMemFlags
     };
 } HsaMemFlags;
 
+// Access a CPU view is created with. Bit values match the HSA access permissions the
+// runtime passes down, so a caller may forward its read/write bits unchanged.
+typedef enum _HsaCpuViewPermission {
+    HSA_CPU_VIEW_PERMISSION_NONE  = 0,
+    HSA_CPU_VIEW_PERMISSION_READ  = (1 << 0),
+    HSA_CPU_VIEW_PERMISSION_WRITE = (1 << 1),
+} HsaCpuViewPermission;
+
 typedef struct _HsaGraphicsResourceInfo {
     void       *MemoryAddress;      // For use in hsaKmtMapMemoryToGPU(Nodes)
     HSAuint64  SizeInBytes;         // Buffer size (OUT)

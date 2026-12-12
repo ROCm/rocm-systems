@@ -1175,8 +1175,6 @@ class Runtime {
     DriverMemoryHandle driver_handle;
     // False when driver_handle is borrowed from MemoryHandle::driver_handle (drm_owner reuse path)
     bool owns_driver_handle = true;
-    // va holds a CPU view we created and must drop, not just the caller's reservation.
-    bool host_mapped = false;
   };
 
   struct MappedHandle {
@@ -1204,18 +1202,8 @@ class Runtime {
                                          const hsa_amd_memory_access_desc_t* desc,
                                          const size_t desc_cnt);
 
-  /* WSL/DXG host access, all defined in runtime_host_migration.cpp and reached only under
-     IsDXG()/IsWslDxg(). Other backends keep the mmap path inline in runtime.cpp. */
-
-  // Places a CPU view on va via the DXG thunk, which chooses the address and relocates it.
-  hsa_status_t HostViewPlace(MemoryHandle* memHandle, void* va, size_t size,
-                             hsa_access_permission_t perms, bool* host_mapped,
-                             hsa_access_permission_t* permissions);
-  // Revokes a view placed by HostViewPlace. A relocated view is torn down, not re-protected.
-  hsa_status_t HostViewRevoke(MemoryHandle* memHandle, void* va, size_t size, bool* host_mapped,
-                              hsa_access_permission_t* permissions);
-  // Drops a view from a destructor; never throws. No-op when no view was ever placed.
-  void HostViewDrop(MemoryHandle* memHandle, void* va, size_t size, bool* host_mapped);
+  /* WSL/DXG host access, defined in runtime_host_migration.cpp and reached only under
+     IsWslDxg(). Placing the CPU view itself is the thunk's job. */
 
   // Pre-builds every GPU blit before memory_lock_ is taken, so a copy under the lock cannot
   // allocate and retake it.

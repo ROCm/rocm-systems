@@ -286,7 +286,8 @@ public:
   // Place the Lock2 CPU view on the caller's reserved target_va, keeping ownership of the
   // address Lock2 chose. One view per allocation: a second target_va is refused rather than
   // silently invalidating the first.
-  ErrorCode CpuMapToVa(void* target_va, size_t size);
+  // permissions is a mask of HsaCpuViewPermission; the view is left protected to match.
+  ErrorCode CpuMapToVa(void* target_va, size_t size, uint32_t permissions);
   ErrorCode CpuUnmapFromVa(void* target_va, size_t size);
   ErrorCode CreatePhysicalMemory();
   ErrorCode FreePhysicalMemory();

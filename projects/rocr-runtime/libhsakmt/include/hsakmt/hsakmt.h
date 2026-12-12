@@ -1498,6 +1498,13 @@ hsaKmtMemoryCpuMap(
   Drivers that cannot map at a caller-chosen address (WDDM/DXG, where Lock2 maps
   where the kernel picks) relocate internally and keep owning the vacated address.
 
+  Permissions is a mask of HsaCpuViewPermission. The view is left protected to
+  match, so the caller need not protect TargetVa itself. Re-issuing the call for a
+  view already placed on TargetVa just re-applies the permissions, and a request of
+  HSA_CPU_VIEW_PERMISSION_NONE tears the view down rather than placing an
+  unreachable one -- a handle supports only one view, so spending it on a range
+  nothing can touch would block a later grant.
+
   The two refusals are distinct. NOT_IMPLEMENTED: no relocation needed, map the
   device file yourself. NOT_SUPPORTED: this handle has no CPU view, or already
   has one elsewhere -- only one view per handle is supported.
@@ -1508,7 +1515,8 @@ hsaKmtMemoryCpuMapToVa(
     HsaMemoryObjectHandle Handle,
     void* TargetVa,
     HSAuint64 Offset,
-    HSAuint64 Size
+    HSAuint64 Size,
+    HSAuint32 Permissions
 );
 
 /**

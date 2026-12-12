@@ -4687,6 +4687,22 @@ hsa_status_t Runtime::VMemoryHandleUnmap(void* va, size_t size) {
   return HSA_STATUS_SUCCESS;
 }
 
+/* A grant the driver cannot back would SIGSEGV on first touch, so a refusal must surface as
+   an error rather than a silent success. */
+static hsa_status_t HsaKmtStatusToHostViewStatus(HSAKMT_STATUS status) {
+  switch (status) {
+    case HSAKMT_STATUS_SUCCESS:
+      return HSA_STATUS_SUCCESS;
+    case HSAKMT_STATUS_NOT_SUPPORTED:
+      return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+    case HSAKMT_STATUS_INVALID_HANDLE:
+    case HSAKMT_STATUS_INVALID_PARAMETER:
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    default:
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+}
+
 Runtime::MappedHandleAllowedAgent::MappedHandleAllowedAgent(MappedHandle* _mappedHandle,
                                                             Agent* targetAgent, void* va,
                                                             size_t size,
@@ -4724,9 +4740,16 @@ Runtime::MappedHandleAllowedAgent::MappedHandleAllowedAgent(MappedHandle* _mappe
 
 Runtime::MappedHandleAllowedAgent::~MappedHandleAllowedAgent() {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
+    /* The thunk owns the CPU view and no-ops when it never placed one, so va is left as the
+       caller's reservation. */
     if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
-      core::Runtime::runtime_singleton_->HostViewDrop(mappedHandle->mem_handle, va, size,
-                                                      &host_mapped);
+      if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) != nullptr) {
+        HSAKMT_STATUS kmt = HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(
+            reinterpret_cast<HsaMemoryObjectHandle>(mappedHandle->mem_handle->driver_handle.handle),
+            va, 0, static_cast<HSAuint64>(size)));
+        assert(kmt == HSAKMT_STATUS_SUCCESS && "Failed to drop host mapping");
+        (void)kmt;
+      }
       return;
     }
 
@@ -4745,9 +4768,16 @@ Runtime::MappedHandleAllowedAgent::~MappedHandleAllowedAgent() {
 
 hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permission_t perms) {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
-    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG())
-      return core::Runtime::runtime_singleton_->HostViewPlace(mappedHandle->mem_handle, va, size,
-                                                              perms, &host_mapped, &permissions);
+    /* The thunk picks the lock address, relocates it onto va and applies the permissions:
+       no mmap offset, no device file, nothing to protect here. */
+    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
+      if (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa) == nullptr) return HSA_STATUS_ERROR;
+      hsa_status_t status = HsaKmtStatusToHostViewStatus(HSAKMT_CALL(hsaKmtMemoryCpuMapToVa(
+          reinterpret_cast<HsaMemoryObjectHandle>(mappedHandle->mem_handle->driver_handle.handle),
+          va, 0, static_cast<HSAuint64>(size), static_cast<HSAuint32>(perms))));
+      if (status == HSA_STATUS_SUCCESS) permissions = perms;
+      return status;
+    }
 
     MemoryHandle* memHandle = mappedHandle->mem_handle;
 
@@ -4793,9 +4823,17 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
 hsa_status_t Runtime::MappedHandleAllowedAgent::RemoveAccess() {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
     if (permissions != HSA_ACCESS_PERMISSION_NONE) {
-      if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG())
-        return core::Runtime::runtime_singleton_->HostViewRevoke(mappedHandle->mem_handle, va, size,
-                                                                 &host_mapped, &permissions);
+      /* A relocated view is replaced, not re-protected, so revoking drops it entirely. */
+      if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
+        if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) == nullptr) return HSA_STATUS_ERROR;
+        if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(
+                reinterpret_cast<HsaMemoryObjectHandle>(
+                    mappedHandle->mem_handle->driver_handle.handle),
+                va, 0, static_cast<HSAuint64>(size))) != HSAKMT_STATUS_SUCCESS)
+          return HSA_STATUS_ERROR;
+        permissions = HSA_ACCESS_PERMISSION_NONE;
+        return HSA_STATUS_SUCCESS;
+      }
 
       hsa_access_permission_t perms = HSA_ACCESS_PERMISSION_NONE;
       if (!rocr::os::ProtectMemory(va, size, PermissionsToMemProt(perms))) {
