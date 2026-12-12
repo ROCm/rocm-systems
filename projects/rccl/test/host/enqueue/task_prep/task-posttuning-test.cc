@@ -2057,6 +2057,32 @@ TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_PxnCannotCarryTheTransfer_Regi
   }
 }
 
+// Receive-side PXN (RCCL_PXN_RECV) relays receives into a staging buffer of another GPU; which ones is
+// decided per connection, so the switch alone turns registration off, for sends and receives alike.
+TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_RecvPxnSwitchedOn_RegistersNothingOnEitherEnd) {
+  for (int64_t value : {1, 2}) {
+    for (bool isSendNotRecv : {kIsSend, kIsRecv}) {
+      TaskPostTuning_P2pNetRegister reg(isSendNotRecv);
+      ScopedHook param(g_loadParam, TaskPostTuning_ParamOverride("RCCL_PXN_RECV", value));
+
+      EXPECT_EQ(ncclSuccess, reg.Run()) << "value " << value << " send " << isSendNotRecv;
+
+      EXPECT_EQ(0, reg.calls()) << "value " << value << " send " << isSendNotRecv;
+    }
+  }
+}
+
+TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_RecvPxnSwitchedOff_RegistersAsBefore) {
+  for (bool isSendNotRecv : {kIsSend, kIsRecv}) {
+    TaskPostTuning_P2pNetRegister reg(isSendNotRecv);
+    ScopedHook param(g_loadParam, TaskPostTuning_ParamOverride("RCCL_PXN_RECV", 0));
+
+    ASSERT_EQ(ncclSuccess, reg.Run()) << "send " << isSendNotRecv;
+
+    EXPECT_EQ(reg.parts(), reg.calls()) << "send " << isSendNotRecv;
+  }
+}
+
 TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_PeerToPeerConnection_RegistersTheBufferOnceForThatPeer) {
   for (int flags : {NCCL_P2P_WRITE, NCCL_P2P_READ, NCCL_P2P_WRITE | NCCL_P2P_READ}) {
     TaskPostTuning_P2pIpcRegister reg(flags);

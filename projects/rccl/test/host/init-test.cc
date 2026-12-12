@@ -20,6 +20,7 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <array>
 #include <memory>
 #include <new>
 #include <optional>
@@ -134,6 +135,9 @@ static int g_trRingChannelsInstalled = -1;
 #undef __get_cpuid
 #undef ncclOsTopoGetStrFromSys
 #undef ncclIommuPassthroughOk
+
+// After the unit: its headers must be first included under the free()/calloc() seam above.
+#include "fakes/topo_net_stubs.h"  // g_rcclTopoGetRecvPxnRanks
 
 // These net fakes live here, not in init_fakes.cc: they set comm->ncclNet, which needs the layout only this TU sees.
 static ncclNet_t g_microFakeNet = [] {
@@ -13802,4 +13806,95 @@ TEST_F(InitMicrotest, ProgressCounterGpuTimerScale_RateUnavailable_FallsBackToRa
     EXPECT_EQ(0u, scale.nsPerTickFrac);
     EXPECT_NE(std::string::npos, log.find("wall-clock rate unavailable")) << "rate " << rateKHz;
   }
+}
+
+// --- Receive-side PXN through the proxy of the rank next to the NIC (rcclRecvPxnAttachProxies) ---
+// An alltoall with RCCL_PXN_RECV=2 receives through the proxies of other local ranks. recvSetup only uses
+// a proxy this function attached, so it lists them (rcclTopoGetRecvPxnRanks) and opens the receive side of
+// each. initTransportsRank calls it after the send-side PXN preconnect, far past the rung-4 terminator;
+// that call is pinned at configure time (CMakeLists.txt).
+namespace {
+struct RecvPxnAttachScene {
+  std::vector<int> relays;                         // what the topology lists
+  ncclResult_t listResult = ncclSuccess;
+  int connectFailsAt = -1;                         // index of the connect that fails
+  std::vector<std::array<int, 3>> connects;        // (transport, send, proxy rank)
+  std::vector<void*> freed;
+  int* listed = nullptr;
+  std::unique_ptr<ncclComm> comm = std::make_unique<ncclComm>();
+
+  ScopedHook<ncclResult_t(ncclComm*, int**, int*)> list{g_rcclTopoGetRecvPxnRanks,
+                                                        [this](ncclComm* c, int** ranks, int* n) {
+    EXPECT_EQ(comm.get(), c);
+    if (listResult != ncclSuccess) return listResult;
+    *n = (int)relays.size();
+    *ranks = nullptr;
+    if (!relays.empty()) {
+      listed = static_cast<int*>(::malloc(relays.size() * sizeof(int)));
+      std::copy(relays.begin(), relays.end(), listed);
+      *ranks = listed;
+    }
+    return ncclSuccess;
+  }};
+  ScopedHook<ncclResult_t(ncclComm*, int, int, int, ncclProxyConnector*)> connect{
+      g_proxyConnect, [this](ncclComm* c, int transport, int send, int proxyRank, ncclProxyConnector*) {
+        EXPECT_EQ(comm.get(), c);
+        connects.push_back({transport, send, proxyRank});
+        return (int)connects.size() - 1 == connectFailsAt ? ncclRemoteError : ncclSuccess;
+      }};
+  ScopedHook<void(void*)> freeSpy{g_microFree, [this](void* p) {
+    freed.push_back(p);
+    ::free(p);
+  }};
+};
+}  // namespace
+
+TEST_F(InitMicrotest, RecvPxnAttachProxies_SwitchOffOrStagingFromTheOwnProxy_AsksNothing) {
+  for (int value : {0, 1, 3}) {
+    SCOPED_TRACE(value);
+    SetParams({{"RCCL_PXN_RECV", value}});
+    RecvPxnAttachScene s;
+    s.relays = {2};
+    EXPECT_EQ(ncclSuccess, rcclRecvPxnAttachProxies(s.comm.get()));
+    EXPECT_EQ(0, s.list.calls);
+    EXPECT_EQ(0, s.connect.calls);
+  }
+  SetParams({});  // the default is off
+  RecvPxnAttachScene s;
+  EXPECT_EQ(ncclSuccess, rcclRecvPxnAttachProxies(s.comm.get()));
+  EXPECT_EQ(0, s.list.calls);
+}
+
+TEST_F(InitMicrotest, RecvPxnAttachProxies_ThroughRelayProxies_OpensTheReceiveSideOfEach) {
+  SetParams({{"RCCL_PXN_RECV", 2}});
+  RecvPxnAttachScene s;
+  s.relays = {2, 0};  // a rank that alternates between two NICs
+  EXPECT_EQ(ncclSuccess, rcclRecvPxnAttachProxies(s.comm.get()));
+  EXPECT_EQ(1, s.list.calls);
+  EXPECT_EQ((std::vector<std::array<int, 3>>{{TRANSPORT_NET, 0, 2}, {TRANSPORT_NET, 0, 0}}), s.connects);
+  EXPECT_EQ(std::vector<void*>{s.listed}, s.freed);
+}
+
+TEST_F(InitMicrotest, RecvPxnAttachProxies_RankNextToItsNic_ConnectsNothing) {
+  SetParams({{"RCCL_PXN_RECV", 2}});
+  RecvPxnAttachScene s;
+  EXPECT_EQ(ncclSuccess, rcclRecvPxnAttachProxies(s.comm.get()));
+  EXPECT_EQ(1, s.list.calls);
+  EXPECT_EQ(0, s.connect.calls);
+}
+
+TEST_F(InitMicrotest, RecvPxnAttachProxies_FailuresAreReturnedAndTheListIsFreed) {
+  SetParams({{"RCCL_PXN_RECV", 2}});
+  {
+    RecvPxnAttachScene s;
+    s.listResult = ncclInternalError;
+    EXPECT_EQ(ncclInternalError, rcclRecvPxnAttachProxies(s.comm.get()));
+    EXPECT_EQ(0, s.connect.calls);
+  }
+  RecvPxnAttachScene s;
+  s.relays = {2, 0, 1};
+  s.connectFailsAt = 1;
+  EXPECT_EQ(ncclRemoteError, rcclRecvPxnAttachProxies(s.comm.get()));
+  EXPECT_EQ(2, s.connect.calls);  // the failure ends the walk
+  EXPECT_EQ(std::vector<void*>{s.listed}, s.freed);
 }
