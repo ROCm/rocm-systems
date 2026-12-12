@@ -241,6 +241,11 @@ if(_deps_met)
     set_target_properties(${PROJECT_NAME} PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
   else()
     set_target_properties(${PROJECT_NAME} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    # Embed the version in a VERSIONINFO resource, which File Explorer reads the
+    # DLL's file and product details from.
+    set(ROCDECODE_RC_ORIGINAL_FILENAME "${CMAKE_SHARED_LIBRARY_PREFIX}${PROJECT_NAME}${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/rocdecode/rocdecode.rc.in ${CMAKE_CURRENT_BINARY_DIR}/rocdecode.rc @ONLY)
+    target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/rocdecode.rc)
   endif()
 
   if(NOT WIN32)
