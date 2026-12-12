@@ -44,6 +44,10 @@
 #include <dlfcn.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#if defined(NCCL_OS_LINUX)
+#include <poll.h>
+#include <sys/syscall.h>
+#endif
 #include <sys/resource.h>
 #include <unistd.h>
 #include "graph/topo.h"
@@ -623,6 +627,11 @@ static ncclResult_t commFree(ncclComm_t comm) {
 
   ncclProfilerProxyTraceDumpIfAny(comm->profilerContext);
 
+#if defined(SYS_pidfd_open)
+  if (comm->localPidFds) {
+    for (int* fd = comm->localPidFds; *fd >= 0; fd++) close(*fd);
+  }
+#endif
   free(comm->peerInfo);
   if (comm->topo) ncclTopoFree(comm->topo);
   if (comm->nodeRanks) {
@@ -814,7 +823,11 @@ static ncclResult_t dmaBufSupported(struct ncclComm* comm) {
   return ncclInternalError;
 }
 
-ncclResult_t ncclCommEnsureReady(ncclComm_t comm) {
+static ncclResult_t commGetAsyncError(ncclComm_t comm, ncclResult_t* asyncError, const int* exitedRanks,
+                                      int nExitedRanks);
+
+// The exit of a local process hosting one of exitedRanks is not an error, for NCCL_SHRINK_ABORT excluding them.
+static ncclResult_t commEnsureReady(ncclComm_t comm, const int* exitedRanks, int nExitedRanks) {
   /* comm must be ready, or error will be reported */
   ncclResult_t ret = ncclSuccess;
   if (COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) {
@@ -824,7 +837,8 @@ ncclResult_t ncclCommEnsureReady(ncclComm_t comm) {
       COMPILER_ATOMIC_EXCHANGE(&comm->groupJob, static_cast<struct ncclGroupJob*>(nullptr), std::memory_order_acq_rel);
     ncclGroupJobAbort(groupJob);
   } else {
-    NCCLCHECK(ncclCommGetAsyncError(comm, &ret));
+    NCCLCHECK(exitedRanks ? commGetAsyncError(comm, &ret, exitedRanks, nExitedRanks) :
+                            ncclCommGetAsyncError(comm, &ret));
     if (ret == ncclInProgress) {
       WARN("Attempt to use communicator before the previous operation returned ncclSuccess");
       ret = ncclInvalidArgument;
@@ -835,6 +849,10 @@ ncclResult_t ncclCommEnsureReady(ncclComm_t comm) {
 
 exit:
   return ret;
+}
+
+ncclResult_t ncclCommEnsureReady(ncclComm_t comm) {
+  return commEnsureReady(comm, nullptr, 0);
 }
 
 RCCL_PARAM(InjectFaults, "INJECT_FAULTS", 0);
@@ -1493,6 +1511,11 @@ static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, u
   struct stat statbuf;
   SYSCHECK(stat("/dev/shm", &statbuf), "stat");
   info->shmDev = statbuf.st_dev;
+#if defined(SYS_pidfd_open)
+  if (stat("/proc/self/ns/pid", &statbuf) == 0 && statbuf.st_ino <= UINT32_MAX) {
+    info->pidNamespace = static_cast<uint32_t>(statbuf.st_ino);
+  }
+#endif
 #endif
   info->busId = comm->busId;
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
@@ -2103,7 +2126,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     struct ncclTopoRanks topoRanks;
     int cpuArch;
     int cpuVendor;
-    int localRanks;
+    int pid; // Formerly the unused localRanks slot; zero from older ranks.
     int nc;
     int romeTopoModelIdx;
     int treeCompact;
@@ -2716,6 +2739,9 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
 
   allGather3Data[rank].cpuArch = comm->cpuArch;
+#if defined(SYS_pidfd_open)
+  allGather3Data[rank].pid = getpid();
+#endif
   allGather3Data[rank].cpuVendor = comm->cpuVendor;
   allGather3Data[rank].romeTopoModelIdx = comm->topo->romeTopoModelIdx;
   allGather3Data[rank].treeCompact = ncclParamTreeCompact() ? 1 : 0;
@@ -3339,6 +3365,35 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   timers[TIMER_INIT_CONNECT] = clockNano() - timers[TIMER_INIT_CONNECT];
 
   /* Local intra-node barrier */
+#if defined(SYS_pidfd_open)
+  // Open stable process handles before any local rank can finish initialization.
+  // PIDs can only be interpreted on the same host and in the same PID namespace.
+  if (!ncclParamP2pDisable() && comm->peerInfo[rank].pidNamespace) {
+    const auto& self = comm->peerInfo[rank];
+    int count = 0;
+    for (int i = 0; i < comm->localRanks; i++) {
+      int r = comm->localRankToRank[i];
+      const auto& peer = comm->peerInfo[r];
+      int pid = allGather3Data[r].pid;
+      if (peer.hostHash != self.hostHash || peer.pidNamespace != self.pidNamespace || pid <= 0 ||
+          pid == allGather3Data[rank].pid)
+        continue;
+      int fd = syscall(SYS_pidfd_open, pid, 0);
+      if (fd < 0) {
+        INFO(NCCL_INIT, "Cannot monitor local rank %d: pidfd_open: %s", r, strerror(errno));
+        continue;
+      }
+      if (!comm->localPidFds) {
+        comm->localPidFds = ncclMemoryStackAlloc<int>(&comm->memPermanent, comm->localRanks + 1);
+        comm->localPidFdRanks = ncclMemoryStackAlloc<int>(&comm->memPermanent, comm->localRanks);
+      }
+      comm->localPidFdRanks[count] = r;
+      comm->localPidFds[count++] = fd;
+      comm->localPidFds[count] = -1;
+    }
+    COMPILER_ATOMIC_STORE(&comm->activePidFds, count, std::memory_order_release);
+  }
+#endif
   NCCLCHECKGOTO(bootstrapIntraNodeBarrier(comm->bootstrap, comm->localRankToRank, comm->localRank, comm->localRanks,
                                           comm->localRankToRank[0]),
                 ret, fail);
@@ -4843,6 +4898,10 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
         }
       }
       ncclResult_t barrierRet = ncclSuccess;
+#if defined(SYS_pidfd_open)
+      // Beyond this barrier another local process may legally finalize and exit.
+      COMPILER_ATOMIC_STORE(&comm->activePidFds, 0, std::memory_order_release);
+#endif
       NCCLCHECKIGNORE(bootstrapIntraNodeBarrier(comm->bootstrap, hostRanks, hostRank, nHostRanks, hostRanks[0]),
                       barrierRet);
       if (barrierRet != ncclSuccess) {
@@ -5287,6 +5346,10 @@ ncclResult_t ncclCommRevoke_impl(ncclComm_t comm, int revokeFlags) {
   // finalizeCalled blocks commDestroySync in commReclaim (revoke handles cleanup).
   (void)setCommAbortFlags(comm, 1);
   COMPILER_ATOMIC_STORE(&comm->revokedFlag, 1u, std::memory_order_release);
+#if defined(SYS_pidfd_open)
+  // Polling a revoked communicator reports completion of the revoke operation.
+  COMPILER_ATOMIC_STORE(&comm->activePidFds, 0, std::memory_order_release);
+#endif
   (void)ncclCommEnsureReady(comm);
   comm->finalizeCalled = true;
 
@@ -5376,7 +5439,11 @@ static ncclResult_t ncclCommInitChildComm(ncclComm_t comm, ncclComm_t* newcomm, 
   CUDACHECK(cudaGetDevice(&oldDev));
   NCCLCHECKGOTO(PtrCheck(newcomm, caller, "newcomm"), res, exit);
   NCCLCHECKGOTO(CommCheck(comm, caller, "comm"), res, exit);
-  NCCLCHECKGOTO(ncclCommEnsureReady(comm), res, exit);
+  // NCCL_SHRINK_ABORT may drop ranks whose process exited; any other error still stops the shrink.
+  NCCLCHECKGOTO(
+    commEnsureReady(comm, isShrink && (flags & NCCL_SHRINK_ABORT) && excludeRanksCount > 0 ? excludeRanksList : nullptr,
+                    excludeRanksCount),
+    res, exit);
   if (isShrink) {
     NCCLCHECKGOTO(PtrCheck(excludeRanksList, caller, "excludeRanksList"), res, exit);
     NCCLCHECKGOTO(excludeRanksCount > 0 ? ncclSuccess : ncclInvalidArgument, res, exit);
@@ -5804,16 +5871,81 @@ const char* ncclGetLastError_impl(ncclComm_t comm) {
   return ncclLastError;
 }
 
+#if defined(SYS_pidfd_open)
+// 1 when the process behind pidFd exited, 0 while it runs, -1 when poll fails.
+static int pidFdExited(int pidFd) {
+  struct pollfd fd = {pidFd, POLLIN, 0};
+  int n;
+  do {
+    n = poll(&fd, 1, 0);
+  } while (n < 0 && errno == EINTR);
+  if (n == 0) return 0;
+  if (n < 0 || (fd.revents & POLLNVAL)) {
+    if (n > 0) errno = EBADF;
+    return -1;
+  }
+  return (fd.revents & (POLLIN | POLLHUP)) ? 1 : 0;
+}
+
+// True when a watched process exited, except a process that hosts one of exitedRanks.
+static bool localPeerExited(ncclComm* comm, const int* exitedRanks, int nExitedRanks) {
+  int count = COMPILER_ATOMIC_LOAD(&comm->activePidFds, std::memory_order_acquire);
+  if (exitedRanks && count != 0) {
+    // A pidfd stays readable after its process exits, so check every one without changing the state.
+    // A process that cannot be checked counts as exited and not excluded.
+    for (int i = 0; comm->localPidFds[i] >= 0; i++) {
+      int rank = comm->localPidFdRanks[i];
+      int exited = pidFdExited(comm->localPidFds[i]);
+      if (exited < 0) {
+        WARN("Cannot check local rank %d before shrink: poll: %s", rank, strerror(errno));
+        return true;
+      }
+      if (exited && std::find(exitedRanks, exitedRanks + nExitedRanks, rank) == exitedRanks + nExitedRanks) return true;
+    }
+    return false;
+  }
+  if (count <= 0) return count < 0;
+  // This query is also on the enqueue path. Sample kernel state at most once
+  // per 100 ms per communicator; only the polling thread touches its scratch fd.
+  uint64_t next = COMPILER_ATOMIC_LOAD(&comm->nextPidFdCheck, std::memory_order_relaxed);
+  uint64_t now = clockNano();
+  if (now < next || !COMPILER_ATOMIC_COMPARE_EXCHANGE(&comm->nextPidFdCheck, &next, now + 100000000,
+                                                      std::memory_order_relaxed, std::memory_order_relaxed))
+    return false;
+  for (int i = 0; i < count; i++) {
+    struct pollfd fd = {comm->localPidFds[i], POLLIN, 0};
+    if (poll(&fd, 1, 0) > 0 && (fd.revents & (POLLIN | POLLHUP))) {
+      // Finalization may have disabled monitoring while this thread was in poll.
+      return COMPILER_ATOMIC_COMPARE_EXCHANGE(&comm->activePidFds, &count, -1, std::memory_order_acq_rel,
+                                              std::memory_order_acquire) ||
+             count < 0;
+    }
+  }
+  return false;
+}
+#endif
+
 NCCL_API(ncclResult_t, ncclCommGetAsyncError, ncclComm_t comm, ncclResult_t* asyncError);
 ncclResult_t ncclCommGetAsyncError_impl(ncclComm_t comm, ncclResult_t* asyncError) {
   Recorder::instance().record("GetAsyncError");
   NCCLCHECK(CommCheck(comm, "ncclGetAsyncError", "comm"));
   NCCLCHECK(PtrCheck(asyncError, "ncclGetAsyncError", "asyncError"));
+  return commGetAsyncError(comm, asyncError, nullptr, 0);
+}
 
+static ncclResult_t commGetAsyncError(ncclComm_t comm, ncclResult_t* asyncError, const int* exitedRanks,
+                                      int nExitedRanks) {
   *asyncError = COMPILER_ATOMIC_LOAD(&comm->asyncResult, std::memory_order_acquire);
   if (*asyncError == ncclSuccess && comm->proxyState) {
     *asyncError = COMPILER_ATOMIC_LOAD(&comm->proxyState->asyncResult, std::memory_order_acquire);
   }
+
+#if defined(SYS_pidfd_open)
+  if (*asyncError == ncclSuccess && localPeerExited(comm, exitedRanks, nExitedRanks)) *asyncError = ncclRemoteError;
+#else
+  (void)exitedRanks;
+  (void)nExitedRanks;
+#endif
 
   /* Check gin status */
   if (*asyncError == ncclSuccess && comm->ginState.connected) {

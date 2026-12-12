@@ -628,6 +628,9 @@ struct ncclPeerInfo {
   cudaUUID_t gpuUuid;
   struct ncclComm* comm;
   int cudaCompCap;
+#if defined(NCCL_OS_LINUX)
+  uint32_t pidNamespace; // In existing padding; zero when unavailable.
+#endif
   size_t totalGlobalMem;
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   amdsmiFabricDeviceInfo fabricInfo;
@@ -919,6 +922,12 @@ struct ncclComm {
   /* This attribute can indicate the states of communicators and return code of
    * asynchronous NCCL operations. */
   ncclResult_t asyncResult;
+#if defined(NCCL_OS_LINUX)
+  int* localPidFds;
+  int* localPidFdRanks; // Rank whose process the matching localPidFds entry watches.
+  int activePidFds; // Zero when disabled, -1 once a watched process exits.
+  uint64_t nextPidFdCheck;
+#endif
 
   // Flag to ask NCCL kernels to abort
   uint32_t* abortFlag;
