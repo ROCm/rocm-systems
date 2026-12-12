@@ -403,6 +403,62 @@ TEST(TraceMemoryManagerTest, GetBufferPacketsReturnsAllocationFailure)
         HSA_STATUS_ERROR_INVALID_ALLOCATION);
 }
 
+TEST(TraceMemoryManagerTest, GetBufferPacketsHeaderReportsSelectedSimds)
+{
+    aqlprofile_att_parameter_t parameters[] = {
+        att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 1 << 20),
+        att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION, 0x1),
+        att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)};
+    auto profile = aqlprofile_att_profile_t{register_att_agent("gfx942"), parameters, 3};
+    auto handle  = aqlprofile_handle_t{};
+    auto packets = aqlprofile_att_control_aql_packets_t{};
+    ASSERT_EQ(aqlprofile_att_create_packets(
+                  &handle, &packets, profile, dummy_alloc, dummy_dealloc, dummy_copy, nullptr),
+              HSA_STATUS_SUCCESS);
+    auto cleanup =
+        rocprofiler::common::scope_destructor{[&] { aqlprofile_att_delete_packets(handle); }};
+
+    auto header       = rocprof_trace_decoder_gfx9_header_t{.raw = 0};
+    auto query        = hsa_ext_amd_aql_pm4_packet_t{};
+    auto swap_packets = std::vector<hsa_ext_amd_aql_pm4_packet_t>(2);
+    auto swaps     = std::vector<hsa_ext_amd_aql_pm4_packet_t*>{&swap_packets[0], &swap_packets[1]};
+    auto num_swaps = uint64_t{swaps.size()};
+    ASSERT_EQ(aqlprofile_att_get_buffer_packets(
+                  &header.raw, &query, swaps.data(), &num_swaps, handle, 0, 0),
+              HSA_STATUS_SUCCESS);
+    EXPECT_EQ(header.DSIMDM, 0x1u);
+}
+
+TEST(TraceMemoryManagerTest, IterateDataHeaderReportsSelectedSimds)
+{
+    aqlprofile_att_parameter_t parameters[] = {
+        att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 1 << 20),
+        att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION, 0x1)};
+    auto profile = aqlprofile_att_profile_t{register_att_agent("gfx942"), parameters, 2};
+    auto handle  = aqlprofile_handle_t{};
+    auto packets = aqlprofile_att_control_aql_packets_t{};
+    ASSERT_EQ(aqlprofile_att_create_packets(
+                  &handle, &packets, profile, dummy_alloc, dummy_dealloc, dummy_copy, nullptr),
+              HSA_STATUS_SUCCESS);
+    auto cleanup =
+        rocprofiler::common::scope_destructor{[&] { aqlprofile_att_delete_packets(handle); }};
+    auto mgr =
+        std::dynamic_pointer_cast<TraceMemoryManager>(MemoryManager::GetManager(handle.handle));
+    ASSERT_NE(mgr, nullptr);
+    auto* control = mgr->GetTraceControlBuf<pm4_builder::TraceControl>();
+    for(size_t se = 0; se < att_agent_se_num; ++se)
+        control[se] = {};
+
+    auto header   = rocprof_trace_decoder_gfx9_header_t{.raw = 0};
+    auto callback = [](uint32_t, void* data, uint64_t size, void* userdata) {
+        EXPECT_GE(size, sizeof(rocprof_trace_decoder_gfx9_header_t));
+        std::memcpy(userdata, data, sizeof(rocprof_trace_decoder_gfx9_header_t));
+        return HSA_STATUS_SUCCESS;
+    };
+    ASSERT_EQ(aqlprofile_att_iterate_data(handle, callback, &header), HSA_STATUS_SUCCESS);
+    EXPECT_EQ(header.DSIMDM, 0x1u);
+}
+
 TEST(CodeobjMemoryManagerTest, CmdBufferAlloc)
 {
     aqlprofile_agent_handle_t agent = {.handle = 1};
