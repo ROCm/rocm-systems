@@ -98,6 +98,7 @@ struct InputProgram {
   uint64_t publication_ready_offset = 0;
   std::vector<uint64_t> publication_global_offsets;
   uint8_t publication_address = 0;
+  bool publication_scalar_base = false;
   uint8_t publication_result = 0;
   bool repeated = false;
   bool has_local_helper = false;

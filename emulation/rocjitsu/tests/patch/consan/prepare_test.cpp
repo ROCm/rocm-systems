@@ -154,7 +154,9 @@ TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
   for (const test::TargetMode mode :
        std::array{test::TargetMode{.target = "gfx1250", .wave_size = 32},
                   test::TargetMode{.target = "gfx1201", .wave_size = 32},
-                  test::TargetMode{.target = "gfx1201", .wave_size = 64}}) {
+                  test::TargetMode{.target = "gfx1201", .wave_size = 64},
+                  test::TargetMode{.target = "gfx950", .wave_size = 64},
+                  test::TargetMode{.target = "gfx942", .wave_size = 64}}) {
     SCOPED_TRACE(mode.target);
     SCOPED_TRACE(mode.wave_size);
     const TargetProfile &target = *target_profile(mode.target);
@@ -270,6 +272,65 @@ TEST(ConSanPublication, Rdna4RequiresOriginalReadyWaitAndFullWave64ExecForBounde
       ASSERT_TRUE(partial.value().publication);
       EXPECT_EQ(partial.value().publication->store_extent, 0u);
     }
+  }
+}
+
+TEST(ConSanPublication, CdnaRequiresZeroOffsetReturnAndBothReleaseMembers) {
+  for (const char *name : {"gfx942", "gfx950"}) {
+    SCOPED_TRACE(name);
+    const TargetProfile &target = *target_profile(name);
+    const std::vector<uint8_t> bytes =
+        test::read_fixture(test::target_fixture_path({name, 64}, "publication"));
+    InputError error;
+    const FailureOr<InputProgram> original =
+        build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(original.succeeded()) << error.message;
+    const InputProgram &program = original.value();
+    ASSERT_TRUE(program.publication);
+    EXPECT_EQ(program.publication->version, kPublicationProofVersion);
+    EXPECT_TRUE(program.publication->addend_proven);
+    EXPECT_EQ(program.publication->store_extent, 31u);
+    EXPECT_EQ(program.publication->store_base_argument, 8u);
+    const size_t rmw = program.text_file_offset + program.publication->atomic_offset;
+    // Mutate each operand or sequence member independently.
+    constexpr std::pair<int, uint32_t> mutations[] = {
+        {-24, 1},        // Nonzero vector offset.
+        {-16, 1},        // Addend other than one.
+        {-12, 1u << 15}, // Writeback scope.
+        {-4, 1},         // Partial VM/LDS wait.
+        {0, 1u << 16},   // Non-returning ADD.
+        {4, 1u << 24},   // Destination differs from the original offset.
+        {8, 1},          // Return value still pending.
+        {12, 1u << 15},  // Acquire scope.
+    };
+    for (const auto &[distance, bits] : mutations) {
+      std::vector<uint8_t> changed = bytes;
+      wire::write_u32(changed, rmw + distance, *wire::read_u32(bytes, rmw + distance) ^ bits);
+      EXPECT_TRUE(build_input_program(changed, target, "lds_producer_consumer", error).failed())
+          << distance;
+    }
+    // An earlier DS read can overwrite v0 after its zero has been established.
+    std::vector<uint8_t> pending = bytes;
+    wire::write_u32(pending, rmw - 32, 0xd86c0000);
+    wire::write_u32(pending, rmw - 28, 7);
+    EXPECT_TRUE(build_input_program(pending, target, "lds_producer_consumer", error).failed());
+    // A returning DS compare-store also uses LGKMCNT. Its result may arrive
+    // after the literal assignments to v0 (offset) and v1 (addend).
+    wire::write_u32(pending, rmw - 32, 0xd8600000);
+    for (uint32_t destination : {0u, 1u, 2u}) {
+      wire::write_u32(pending, rmw - 28, (destination << 24) | 0x00080807);
+      const FailureOr<InputProgram> qualified =
+          build_input_program(pending, target, "lds_producer_consumer", error);
+      EXPECT_EQ(qualified.succeeded(), destination == 2) << destination;
+    }
+    ASSERT_EQ(program.publication->possible_stores.size(), 4u);
+    const size_t store = program.text_file_offset + program.publication->possible_stores.front();
+    std::vector<uint8_t> negative = bytes;
+    wire::write_u32(negative, store, (*wire::read_u32(bytes, store) & ~0x1fffu) | 0x1ffcu);
+    const FailureOr<InputProgram> unbounded =
+        build_input_program(negative, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(unbounded.succeeded()) << error.message;
+    EXPECT_EQ(unbounded.value().publication->store_extent, 0u);
   }
 }
 

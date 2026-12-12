@@ -881,13 +881,13 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
-                if(_gpu STREQUAL "gfx1250" OR _gpu STREQUAL "gfx1201")
+                if(_gpu MATCHES "^gfx(1250|1201|950|942)$")
                     set(_publication_scenarios
                         publication
                         publication_no_release
                         publication_wrong_token
                     )
-                    if(_gpu STREQUAL "gfx1250")
+                    if(_gpu MATCHES "^gfx(1250|950|942)$")
                         list(
                             APPEND _publication_scenarios
                             publication_earlier_ds_wait
