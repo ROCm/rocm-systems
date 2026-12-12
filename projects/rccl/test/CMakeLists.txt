@@ -89,6 +89,11 @@ if(BUILD_TESTS)
   if (ENABLE_CODE_COVERAGE)
     # Revert once the coverage nightly moves to ROCm 10.3, which has the clang fix.
     list(APPEND RCCL_TEST_GPU_RDC_COMPILE_OPTIONS -fno-profile-instr-generate -fno-coverage-mapping)
+    if (ENABLE_FULL_COVERAGE)
+      # RDC TUs share one device link, so they need distinct CUIDs for their
+      # static device variables. They are not instrumented, so no drain applies.
+      list(APPEND RCCL_TEST_GPU_RDC_COMPILE_OPTIONS -fuse-cuid=hash)
+    endif()
   endif()
 
   find_package(hsa-runtime64 PATHS /opt/rocm )
@@ -1401,8 +1406,31 @@ if(BUILD_TESTS)
   set(RCCL_ANVIL_SDMA_STUB_TARGETS rccl-UnitTestsFixtures rccl-UnitTestsGinAnvilPlugin
       rccl-UnitTestsGinRocshmemGdaPlugin)
 
+  if (ENABLE_FULL_COVERAGE)
+    # Instrument test kernels too, so src/ device code they reach counts.
+    # Each non-RDC TU device-links at compile time and needs the profile RT and
+    # section anchor (see DL_DEVICE_PROFILE_RT_LINK_FLAGS in cmake/DeviceLinker.cmake).
+    # -fuse-cuid=none lets the HSA drain copy the whole code object; the
+    # identical __hip_cuid_ markers it leaves need --allow-multiple-definition.
+    # Scoped to these executables: the host micro binaries rely on
+    # duplicate-symbol link errors.
+    get_property(_rccl_device_profile_anchor GLOBAL PROPERTY RCCL_DEVICE_PROFILE_ANCHOR)
+    if (NOT _rccl_device_profile_anchor)
+      message(FATAL_ERROR "Full coverage test build: cmake/DeviceLinker.cmake set no profile section anchor.")
+    endif()
+    set(RCCL_TEST_FULL_COVERAGE_COMPILE_OPTIONS
+      -fprofile-instr-generate -fcoverage-mapping -fuse-cuid=none
+      "SHELL:-Xoffload-linker -plugin-opt=-amdgpu-internalize-symbols=false"
+      "SHELL:-Xoffload-linker ${_rccl_device_profile_anchor}"
+      "SHELL:-Xoffload-linker ${RCCL_DEVICE_PROFILE_RT}")
+  endif()
+
   foreach(test_executable IN LISTS RCCL_TEST_EXECUTABLES)
     target_include_directories(${test_executable} PRIVATE ${RCCL_COMMON_INCLUDE_DIRS})
+    if (ENABLE_FULL_COVERAGE)
+      target_compile_options(${test_executable} PRIVATE ${RCCL_TEST_FULL_COVERAGE_COMPILE_OPTIONS})
+      target_link_options(${test_executable} PRIVATE "LINKER:--allow-multiple-definition")
+    endif()
     target_compile_definitions(${test_executable} PRIVATE ${RCCL_COMMON_COMPILE_DEFS})
 
     # The NCCL_GIN_{ANVIL_SDMA,ROCSHMEM_GDA}_ENABLE gates in gin_device_common.h
