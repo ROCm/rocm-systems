@@ -43,7 +43,9 @@
 #ifndef HSA_RUNTIME_CORE_INC_AMD_XDNA_DRIVER_H_
 #define HSA_RUNTIME_CORE_INC_AMD_XDNA_DRIVER_H_
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -64,18 +66,34 @@ class XdnaDriver final : public core::Driver {
 public:
   XdnaDriver(std::string devnode_name);
 
-  /// @brief Determine if the xdna-driver is present on the system and attempt to open it if found.
+  /// @brief Opens the first accel device node that sysfs identifies as a supported XDNA device.
+  ///
+  /// Nothing is queried from the device itself, so discovery does not resume a suspended one.
   ///
   /// @param[out] driver object
   static hsa_status_t DiscoverDriver(std::unique_ptr<core::Driver>& driver);
 
-  /// @brief Returns the size of the dev heap in bytes. This is the size reserved when a dev heap
-  /// exists on this device; check @ref HasDevHeap first, since UMQ (AIE4) devices have none.
+  /// @brief Returns the size of the dev heap in bytes. This is the size reserved for a device
+  /// that uses a dev heap; check @ref HasDevHeap first, since UMQ (AIE4) devices have none.
   static uint64_t GetDevHeapByteSize();
 
-  /// @brief Returns whether this device has a dev heap. KMQ (aie2/aie2p) devices do; UMQ (AIE4)
+  /// @brief Returns whether this device uses a dev heap. KMQ (aie2/aie2p) devices do; UMQ (AIE4)
   /// devices do not, since the kernel driver rejects AMDXDNA_BO_DEV_HEAP creation for them.
+  ///
+  /// This is a property of the device type. The heap itself is created when it is first needed
+  /// (see EnsureDeviceHeap), so a true result does not mean that it exists yet.
   bool HasDevHeap() const { return has_dev_heap_; }
+
+  /// @brief Queries the AIE array geometry from the device.
+  ///
+  /// Unlike the node properties read from sysfs, this can resume a suspended device, so it is
+  /// kept out of topology discovery; AieAgent::GetGeometry calls it when first asked.
+  ///
+  /// @param[in] device_id PCI device ID of the node
+  /// @param[out] num_arrays number of array columns a hardware context can be given
+  /// @param[out] num_cus_per_array number of core tiles in each column
+  hsa_status_t GetAieGeometry(uint16_t device_id, uint32_t* num_arrays,
+                              uint32_t* num_cus_per_array) const;
 
   /// @brief Matches aie4_host_queue.h's CTX_MAX_CMDS: the fixed slot count CERT validates
   /// write_index/read_index against (get_read_index()/valid_queue_index() in the kernel driver),
@@ -265,25 +283,50 @@ public:
   }
 
  private:
-  /// @brief Queries the driver version and updates internal state.
+  /// @brief Whether the device behind this driver is an AMD device this runtime supports,
+  /// judged from the PCI vendor and device IDs in sysfs so that discovery does not resume a
+  /// suspended device.
+  bool IsSupportedDevice() const;
+
+  /// @brief Queries the driver version and records it for Version().
+  ///
+  /// Reached through QueryKernelModeDriver(). AieAgent::GetGeometry asks the first time the
+  /// device is needed. Discovery does not ask, because the query can resume a suspended device,
+  /// so Version() reports no version until then.
   hsa_status_t QueryDriverVersion();
 
-  /// @brief Allocate device accessible heap (dev heap) space.
-  hsa_status_t InitDeviceHeap();
+  /// @brief Creates the dev heap if this device has one and it does not exist yet.
+  ///
+  /// The heap is a 64 MB BO that only AIE work needs, so it is created the first time a BO_DEV
+  /// allocation or a kernel mode queue asks for it rather than in every process that
+  /// initializes the runtime.
+  hsa_status_t EnsureDeviceHeap() const;
 
-  /// @brief Free device accessible heap (dev heap) space.
-  hsa_status_t FreeDeviceHeap();
+  /// @brief Allocate device accessible heap (dev heap) space. Call through EnsureDeviceHeap().
+  hsa_status_t InitDeviceHeap() const;
+
+  /// @brief Free device accessible heap (dev heap) space. The caller holds @ref dev_heap_lock_.
+  hsa_status_t FreeDeviceHeap() const;
+
+  /// @brief Guards creation and release of the dev heap.
+  mutable std::mutex dev_heap_lock_;
+
+  /// @brief Whether EnsureDeviceHeap() has completed.
+  mutable bool dev_heap_ready_ = false;
 
   /// @brief Device heap BO.
   ///
   /// Its mapping is @ref dev_heap_vaddr, which BO_DEV allocations carve their VA out of.
-  uint32_t dev_heap_bo = 0;
+  mutable uint32_t dev_heap_bo = 0;
 
   /// @brief The aligned device heap mapping, of size @ref dev_heap_size and alignment
-  /// @ref dev_heap_alignment.
-  void* dev_heap_vaddr = nullptr;
+  /// @ref dev_heap_alignment. Null until EnsureDeviceHeap() has run.
+  ///
+  /// Atomic because it is read without @ref dev_heap_lock_, to tell dev heap addresses from
+  /// others when memory is freed, while another thread may be creating the heap.
+  mutable std::atomic<void*> dev_heap_vaddr{nullptr};
 
-  /// @brief Whether this device has a dev heap. Set by InitDeviceHeap(); see @ref HasDevHeap.
+  /// @brief Whether this device uses a dev heap. Set by Init(); see @ref HasDevHeap.
   bool has_dev_heap_ = false;
 
   /// @brief Device heap size in bytes.
