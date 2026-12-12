@@ -178,6 +178,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amd-smi` failing with "No module named 'amdsmi'" when a version manager or virtualenv shadows `python3`**.
+  - The executable now detects that its interpreter cannot import the amdsmi library and re-execs under a system Python that can (e.g. when mise, asdf or pyenv shadows `python3` while the distro package installed the library for the system Python). Set `AMDSMI_NO_REEXEC=1` to disable the search.
+
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.
