@@ -55,8 +55,14 @@ extension revision 1.41, including rectangular batches, managed SVM pointer
 classification, the `HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS` query and
 the `HSA_AMD_SIGNAL_UNCACHED` flag for device-pool signal batches.
 The loader 1.04 table includes caller-owned executable destinations, and the
-image table includes sampler v3. Builds inside this repository check the HSA
-mirrors against their primary files.
+image table includes sampler v3.
+
+The HSA mirrors are compared against their primary files by the `ddi/libhsa`
+build script. Building that crate inside a checkout that also contains the
+runtime tree fails on any difference; the comparison is skipped when the
+primary directory is absent, as in a standalone source package. The
+`api-headers HSA mirror check` workflow checks out both directories and builds
+the crate whenever either side of the mirror changes.
 
 Signal batches are supported in fine-grained system pools and in qualified
 host-visible GPU pools. PCIe-backed GPU signal stores use a readback to flush
