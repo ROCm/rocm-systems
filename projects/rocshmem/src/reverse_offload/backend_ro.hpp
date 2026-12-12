@@ -362,8 +362,14 @@ class ROBackend : public Backend {
    * value to resolve to 1, which is set by the CPU when the blocking
    * operation completes. The GPU then resets status back to zero. There is
    * a separate status variable for each work-item in a RO Context
+   *
+   * Allocator is resolved at construction: host-coherent memory on an APU,
+   * fine-grained device memory on a discrete GPU. The CPU signals completion
+   * with an unfenced store, which is only coherent for the polling GPU without
+   * an HDP flush when the memory is host-coherent (APU) or hardware-coherent
+   * device memory (discrete). The same allocator backs the queue descriptors.
    */
-  HIPAllocatorFinegrained status_alloc_{};
+  MemoryAllocator status_alloc_{};
   StatusProxyT status_;
   StatusProxyT status_default_ctx_;
 };

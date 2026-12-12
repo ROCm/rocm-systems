@@ -37,7 +37,8 @@ class Queue {
  public:
   Queue();
 
-  Queue(size_t max_queues, size_t queue_size);
+  Queue(size_t max_queues, size_t queue_size,
+        const MemoryAllocator& desc_alloc = HIPAllocatorFinegrained());
 
   bool process(uint64_t queue_index, MPITransport* transport);
 

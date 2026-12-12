@@ -30,9 +30,10 @@ namespace rocshmem {
 
 Queue::Queue() { }
 
-Queue::Queue(size_t max_queues, size_t queue_size)
+Queue::Queue(size_t max_queues, size_t queue_size,
+             const MemoryAllocator& desc_alloc)
     : queue_proxy_{max_queues, queue_size},
-      queue_desc_proxy_{max_queues},
+      queue_desc_proxy_{max_queues, desc_alloc},
       max_queues_{max_queues},
       queue_size_{queue_size} { }
 

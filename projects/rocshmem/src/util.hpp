@@ -142,6 +142,7 @@ typedef struct device_prop {
   int warpSize;
   int maxThreadsPerBlock;
   char gcnArchName[256];
+  int integrated;  // APU (unified memory) vs discrete GPU
 } device_prop_t;
 
 extern std::vector<device_prop_t> device_properties;
@@ -159,6 +160,14 @@ extern std::vector<device_prop_t> device_properties;
 [[maybe_unused]] static const char* get_arch_name(int device_id) {
   assert(static_cast<int>(device_properties.size()) > device_id);
   return device_properties[device_id].gcnArchName;
+}
+
+// True on an APU / integrated GPU (CPU-GPU unified memory), false on a
+// discrete GPU. Used to pick host-coherent vs fine-grained-device memory for
+// CPU/GPU-shared control flags that are signaled with unfenced CPU stores.
+[[maybe_unused]] static bool is_integrated_device(int device_id) {
+  assert(static_cast<int>(device_properties.size()) > device_id);
+  return device_properties[device_id].integrated != 0;
 }
 
 /* Device-side internal functions */

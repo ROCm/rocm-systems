@@ -58,6 +58,7 @@ static void device_properties_init(void) {
     prop.maxThreadsPerBlock = hipprop.maxThreadsPerBlock;
     std::snprintf(prop.gcnArchName, sizeof(prop.gcnArchName), "%s",
                   hipprop.gcnArchName);
+    prop.integrated = hipprop.integrated;
     device_properties.push_back(prop);
 
     CHECK_HIP(hipDeviceGetAttribute (&has_large_bar, hipDeviceAttributeIsLargeBar, i));
