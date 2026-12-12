@@ -1,0 +1,1 @@
+* The DDA IPC `ncclAllReduce` kernels are compiled with `-mllvm -greedy-compact-slot-indexes=false` when the compiler accepts the option. With the AMDGPU SlotIndexes compaction default from llvm-project #235806, the gfx950 bf16 flat kernel kept one fewer peer load in flight, which cost about 0.35 us per single-node `ncclAllReduce` up to 64 KiB before the banked DDA IPC scratch.
