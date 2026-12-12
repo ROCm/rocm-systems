@@ -39,6 +39,7 @@ class ChildGraphNode;
 class UserObject;
 class GraphKernelNode;
 class GraphMemAllocNode;
+struct GraphLaunchCleanup;
 typedef GraphNode* Node;
 enum class GraphMemcpyNodeKind {
   None,
@@ -1187,17 +1188,7 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   }
 
   ~GraphExecBase() {
-    for (auto& streams : parallel_streams_) {
-      for (auto stream : streams.second) {
-        if (stream != nullptr) {
-          stream->finish();
-          stream->vdev()->UnpinQueue();
-          constexpr bool kForceDestroy = true;
-          hip::Stream::Destroy(stream, kForceDestroy);
-        }
-      }
-    }
-    parallel_streams_.clear();
+    DestroyStreams();
     std::scoped_lock lock(graphExecSetLock_);
     // Normally already erased by hipGraphExecDestroy() or ~ChildGraphNode(); kept as a backstop.
     graphExecSet_.erase(this);
@@ -1211,6 +1202,11 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   // Completion callback for a graph launch: re-arms and returns the launch's
   // pooled signals, then drops the launch's reference on the GraphExecBase.
   static void OnLaunchComplete(cl_event event, cl_int command_exec_status, void* user_data);
+  //! Destroys the internal streams that execs deleted by OnLaunchComplete() left behind, only
+  //! on the device that owns them.
+  static void DestroyDeferredStreams(const hip::Device* device = nullptr);
+  //! Waits until no pending OnLaunchComplete() can delete an exec holding state of device.
+  static void WaitForLaunchCallbacks(const hip::Device* device);
 
   Node GetClonedNode(Node node) {
     auto it = clonedNodes_.find(node);
@@ -1256,6 +1252,14 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   //! the stream slot the user's launch stream fills on same-device launches.
   //! Null until then; owned by parallel_streams_.
   hip::Stream* cross_device_stream_ = nullptr;
+
+  void DestroyStreams();
+  static std::mutex deferredStreamsLock_;
+  static std::vector<hip::Stream*> deferredStreams_;
+  static std::atomic<bool> hasDeferredStreams_;
+  //! The argument of a launch's OnLaunchComplete(). Until that callback finishes, the launch
+  //! counts as pending on the devices whose state deleting this exec frees.
+  GraphLaunchCleanup* NewLaunchCleanup();
 
   //! Create parallel streams for a device
   hipError_t CreateStreams(uint32_t num_streams, int devId);

@@ -7,6 +7,7 @@
 #include <hip/hip_runtime.h>
 
 #include "hip_internal.hpp"
+#include "hip_graph_internal.hpp"
 #include "hip_platform.hpp"
 
 namespace hip {
@@ -728,6 +729,7 @@ hipError_t hipDeviceSynchronize() {
   CHECK_SUPPORTED_DURING_CAPTURE();
   constexpr bool kDoWaitForCpu = false;
   hip::getCurrentDevice()->SyncAllStreams(kDoWaitForCpu);
+  hip::GraphExecBase::DestroyDeferredStreams();
   HIP_RETURN_DURATION(hipSuccess);
 }
 

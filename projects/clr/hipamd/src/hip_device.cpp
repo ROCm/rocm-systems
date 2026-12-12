@@ -10,6 +10,7 @@
 
 #include "hip_internal.hpp"
 #include "hip_executionctx.hpp"
+#include "hip_graph_internal.hpp"
 #include "hip_mempool_impl.hpp"
 #include "hip_platform.hpp"
 
@@ -132,6 +133,10 @@ void Device::AddSafeStream(Stream* event_stream, Stream* wait_stream) {
 
 // ================================================================================================
 void Device::Reset() {
+  // A pending graph launch callback can still delete an exec that holds this device's streams
+  // and graph memory, which the teardown below destroys
+  GraphExecBase::WaitForLaunchCallbacks(this);
+  GraphExecBase::DestroyDeferredStreams(this);
   // Free any deferred IPC-event signals before tearing the device down.
   DrainDeferredIpcSignals();
   {
@@ -451,6 +456,7 @@ const ResourceMeta* Device::lookupResource(uint32_t resId) {
 }
 
 Device::~Device() {
+  GraphExecBase::DestroyDeferredStreams(this);
   // Free any IPC signals still queued for deferred cleanup (e.g. events destroyed without a
   // subsequent device sync) so they don't leak when the device goes away.
   DrainDeferredIpcSignals();
