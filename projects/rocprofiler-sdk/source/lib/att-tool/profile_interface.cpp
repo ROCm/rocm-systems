@@ -55,7 +55,14 @@ get_trace_data(rocprofiler_thread_trace_decoder_record_type_t trace_id,
     {
         auto* infos = (rocprofiler_thread_trace_decoder_info_t*) trace_events;
         for(size_t i = 0; i < trace_size; i++)
-            ROCP_WARNING << rocprofiler_thread_trace_decoder_info_string(tool.decoder, infos[i]);
+        {
+            if(infos[i] == ROCPROFILER_THREAD_TRACE_DECODER_INFO_DATA_LOST)
+                ROCP_WARNING << "Data Lost: The profiler dropped part of the trace due to "
+                                "bandwidth limitations or a full trace buffer.";
+            else
+                ROCP_WARNING << rocprofiler_thread_trace_decoder_info_string(tool.decoder,
+                                                                             infos[i]);
+        }
     }
     else if(trace_id == ROCPROFILER_THREAD_TRACE_DECODER_RECORD_GFXIP)
     {

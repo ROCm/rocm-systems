@@ -409,3 +409,47 @@ TEST(CodeobjMemoryManagerTest, CmdBufferAlloc)
     CodeobjMemoryManager      mgr(agent, dummy_alloc, dummy_dealloc, 128, nullptr);
     ASSERT_NE(mgr.cmd_buffer.get(), nullptr);
 }
+
+TEST(TraceMemoryManagerTest, SingleBufferFullReturnsOutOfResources)
+{
+    auto info                 = aqlprofile_agent_info_v1_t{};
+    info.agent_gfxip          = "gfx900";
+    info.cu_num               = 64;
+    info.se_num               = 2;
+    info.xcc_num              = 1;
+    info.shader_arrays_per_se = 1;
+    auto agent                = aql_profile::RegisterAgent(&info);
+    auto mgr                  = std::make_shared<TraceMemoryManager>(
+        agent, dummy_alloc, dummy_dealloc, dummy_copy, nullptr);
+    mgr->CreateTraceControlBuf(info.se_num * sizeof(pm4_builder::TraceControl));
+
+    const uint64_t capacity      = 4096;
+    mgr->config.capacity_per_se  = capacity;
+    mgr->config.target_cu_per_se[0] = 0;
+    mgr->config.target_cu_per_se[1] = -1;
+    mgr->config.buffer_data[0]   = {mgr->AddSqttOutputBuf(capacity)};
+    mgr->config.buffer_data[1]   = {mgr->AddSqttOutputBuf(capacity)};
+    mgr->CreateOutputBuf(capacity * 2);
+    mgr->AddExtraCmdBuf(64);
+    mgr->buffer_swaps.assign(info.se_num, 0);
+    mgr->read_offsets.assign(info.se_num, 0);
+
+    auto* control   = mgr->GetTraceControlBuf<pm4_builder::TraceControl>();
+    control[0]      = {};
+    control[1]      = {};
+    // Hardware stops one 32-byte block short of capacity when full.
+    control[0].wptr = (capacity - 32) / 32;
+
+    MemoryManager::RegisterManager(mgr);
+    auto cleanup = rocprofiler::common::scope_destructor{
+        [&] { MemoryManager::DeleteManager(mgr->GetHandler()); }};
+
+    size_t cb_calls = 0;
+    auto   callback = [](uint32_t, void*, uint64_t, void* userdata) {
+        ++(*static_cast<size_t*>(userdata));
+        return HSA_STATUS_SUCCESS;
+    };
+    EXPECT_EQ(aqlprofile_att_iterate_data({mgr->GetHandler()}, callback, &cb_calls),
+              HSA_STATUS_ERROR_OUT_OF_RESOURCES);
+    EXPECT_EQ(cb_calls, 1u);
+}
