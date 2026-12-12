@@ -1052,9 +1052,8 @@ public:
     }
   }
 
-  void delay_nop_issue(uint32_t extra_cycles) {
-    nop_ready_cycle_ = shader_cycles() + extra_cycles + 1;
-  }
+  /// Delay issue against the CU's local step count.
+  void delay_nop_issue(uint32_t extra_cycles);
 
   void begin_instruction_clause(uint32_t control) {
     clause_remaining_ = (control & 63u) + 1;

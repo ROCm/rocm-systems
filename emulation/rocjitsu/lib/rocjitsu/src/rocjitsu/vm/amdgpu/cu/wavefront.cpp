@@ -267,7 +267,11 @@ void Wavefront::observe_lds_direct_read(uint32_t address, uint32_t bytes, uint32
 
 bool Wavefront::has_gpu_memory() const { return cu_.memory() != nullptr; }
 
-uint64_t Wavefront::shader_cycles() const { return cu_.cycle_count(); }
+void Wavefront::delay_nop_issue(uint32_t extra_cycles) {
+  nop_ready_cycle_ = cu_.cycle_count() + extra_cycles + 1;
+}
+
+uint64_t Wavefront::shader_cycles() const { return cu_.shader_cycles(); }
 
 uint64_t Wavefront::realtime_clock() const {
   return gpu_clock_from_ns(realtime_timestamp(), gpu_clock_mhz(cu_.arch()));
