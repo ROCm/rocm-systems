@@ -254,8 +254,11 @@ hsa_status_t SdmaQueue::RingDoorbell(uint64_t write_index) {
   //
   // The public write-index operations use queue_wptr_ directly. Ensure the
   // canonical write pointer and packet stores are visible before the doorbell.
+  // The doorbell is a store to device memory, which a release fence does not
+  // order against normal-memory stores on every CPU (lwsync on POWER), so use
+  // store_fence() as BlitSdma::ReleaseWriteAddress does.
   atomic::Store(queue_wptr_, write_index, std::memory_order_release);
-  std::atomic_thread_fence(std::memory_order_release);
+  store_fence();
   *queue_doorbell_ = write_index;
 
   if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG() ||

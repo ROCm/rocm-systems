@@ -2101,14 +2101,12 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       *queue_wptr_ = new_index;
 
       // The packets and the write pointer are stores to normal memory; the
-      // doorbell is a store to device memory. A release store does not order
-      // the two on every CPU (lwsync on POWER), so fence explicitly.
+      // doorbell is a store to device memory. Release semantics alone do not
+      // order the two on every CPU (a release fence is lwsync on POWER), so
+      // fence explicitly. On x86 the uncached doorbell store already orders
+      // earlier stores, so this sfence is redundant there but cheap.
       store_fence();
 
-      // Keep compiler ordering between wptr and doorbell writes. On x86 with
-      // WB/coherent queue state, hardware ordering ensures the device observes
-      // the wptr update before processing the doorbell.
-      // this is ensured by release semantics
       // Atomic write to prevent TSAN race when multiple threads ring doorbell
       atomic::Store(queue_doorbell_, new_index, std::memory_order_release);
       if (needs_kmt_doorbell_) {
