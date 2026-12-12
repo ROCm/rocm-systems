@@ -1236,11 +1236,12 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
                                  nullptr};
   NCCLCHECK(ncclEnqueueCheck(&infoIntraRS));
 
-  // Step 3: Inter-node ReduceScatter intraOut -> recvbuff, the last GPU work. Its kernel carries the parent's
-  // doneEvent as stop event. The parent's stream-change wait covers interComm, which only runs inside hierarchical
-  // collectives, so interComm->doneEvent is recorded once, on first use, not per call. A non-blocking inter comm
-  // keeps its own doneEvent: NCCL_COMM_BLOCKING=0 is reapplied to the split child, so its first launch can run on
-  // the group thread and race a swap, and that launch can return ncclInProgress.
+  // Step 3: Inter-node ReduceScatter intraOut -> recvbuff, the last GPU work. With RCCL_FUSED_DONE_EVENT=1, a
+  // blocking inter comm's kernel carries the parent's doneEvent as stop event. The parent's stream-change wait
+  // covers interComm, which only runs inside hierarchical collectives, so interComm->doneEvent is primed once on
+  // first use. With fusion off, interComm keeps its own event and the addon epilogue records the parent's event.
+  // A non-blocking inter comm always keeps its own doneEvent: NCCL_COMM_BLOCKING=0 is reapplied to the split
+  // child, so its first launch can run on the group thread and race a swap, and can return ncclInProgress.
   size_t interMsgSize = recvcount * typeSize * (size_t)nNodes;
   const hipEvent_t parentStop = interComm->config.blocking ? comm->addonStopEvent : nullptr;
   const hipEvent_t interDone = interComm->doneEvent;
