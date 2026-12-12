@@ -17,6 +17,8 @@
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
+#include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
 #include "util/statistics.h"
 
@@ -991,6 +993,7 @@ TEST_F(ClockedIssueCycleTest, TranslatesASpeculativeHighHalfPc) {
 
 /// What a RoutedMemoryListener saw of each routed access.
 struct RoutedAccess {
+  std::string_view mnemonic;
   MemoryRoute route = MemoryRoute::UNKNOWN;
   uint32_t wave = 0;
   bool is_load = false;
@@ -1007,6 +1010,7 @@ public:
   void memory_routed(const MemoryAccessObservation &access, const Instruction & /*inst*/,
                      const Wavefront & /*wf*/) override {
     seen.push_back({
+        .mnemonic = access.mnemonic,
         .route = access.route,
         .wave = access.wavefront_id,
         .is_load = access.is_load,
@@ -1022,16 +1026,46 @@ public:
   std::vector<RoutedAccess> seen;
 };
 
+class IssueObserver final : public ExecutionPlugin, public AmdgpuRoutedMemoryIssueObserver {
+public:
+  IssueObserver() : ExecutionPlugin("issue_observer") {}
+  void onAmdgpuRoutedMemoryIssue(const RoutedMemoryIssue &issue, const Instruction &,
+                                 Wavefront &) override {
+    seen.push_back(issue);
+  }
+  std::vector<RoutedMemoryIssue> seen;
+};
+
+class TrafficObserver final : public ExecutionPlugin {
+public:
+  explicit TrafficObserver(bool subscribed)
+      : ExecutionPlugin("traffic_observer"), subscribed_(subscribed) {}
+  bool observes_memory_routing() const override { return true; }
+  bool observes_hot_hooks_for_wavefront(const Wavefront *) const override { return subscribed_; }
+  void onAmdgpuMemoryAccessRouted(const MemoryAccessObservation &access, const Instruction &inst,
+                                  Wavefront &wf) override {
+    recorder.memory_routed(access, inst, wf);
+  }
+  RecordingListener recorder;
+
+private:
+  bool subscribed_;
+};
+
 /// Run a FLAT load of @p address + 4 * lane from every lane, with @p listener
 /// set, until its wait counter drains; @p loaded receives each lane's v2.
 /// Global memory at kGlobalData holds 0x100 + lane, and the wave's 128-byte
 /// LDS allocation at kLdsBase holds 0x200 + lane.
 void run_flat_load(uint64_t address, RecordingListener *listener,
-                   std::array<uint32_t, kLanes> &loaded) {
+                   std::array<uint32_t, kLanes> &loaded,
+                   std::shared_ptr<ExecutionPluginGroup> plugins = nullptr) {
   GpuMemory memory{"routed_memory"};
   L2Cache l2{"routed_l2"};
   std::unique_ptr<ComputeUnitCore> cu;
   ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  if (plugins) {
+    cu->set_plugin_group(std::move(plugins));
+  }
   cu->set_routed_memory_listener(listener);
   cu->set_apertures(kSharedAperture, kSharedAperture + 0xffffffff, 0, 0);
   for (size_t i = 0; i < kFlatLoadV2.size(); ++i) {
@@ -1104,6 +1138,62 @@ TEST(ClockedRoutedMemoryTest, ListenerSeesASharedApertureAccessAsLds) {
     EXPECT_EQ(access.addresses[lane], kLdsBase + lane * 4) << "lane " << lane;
     EXPECT_EQ(access.pre_routing_addresses[lane], kSharedAperture + lane * 4) << "lane " << lane;
     EXPECT_EQ(loaded[lane], 0x200 + lane) << "lane " << lane;
+  }
+}
+
+TEST(ClockedRoutedMemoryTest, IssueAndTrafficObserversHaveSeparateSubscriptions) {
+  struct Case {
+    bool issue;
+    bool traffic;
+    bool listener;
+  };
+  // The 17-bit wrap distinguishes saving the original address from adding
+  // the aperture base back to the effective LDS offset.
+  constexpr uint64_t original = kSharedAperture + (uint64_t{1} << 17);
+  for (const auto [issue, traffic, listen] : {Case{true, false, false}, Case{false, true, false},
+                                              Case{true, true, true}, Case{true, false, true}}) {
+    SCOPED_TRACE(::testing::Message() << issue << ", " << traffic << ", " << listen);
+    auto plugins = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    auto dependencies = std::make_unique<IssueObserver>();
+    auto *dependencies_ptr = dependencies.get();
+    if (issue) {
+      ASSERT_TRUE(plugins->add(std::move(dependencies)));
+    }
+    auto traffic_plugin = std::make_unique<TrafficObserver>(traffic);
+    auto *traffic_ptr = traffic_plugin.get();
+    ASSERT_TRUE(plugins->add(std::move(traffic_plugin)));
+    RecordingListener listener;
+    std::array<uint32_t, kLanes> loaded{};
+    ASSERT_NO_FATAL_FAILURE(run_flat_load(original, listen ? &listener : nullptr, loaded, plugins));
+
+    ASSERT_EQ(dependencies_ptr->seen.size(), issue ? 1u : 0u);
+    if (issue) {
+      const auto &routed = dependencies_ptr->seen.front();
+      EXPECT_EQ(routed.route, MemoryRoute::LOCAL);
+      EXPECT_EQ(routed.decoded_space, DecodedMemorySpace::FLAT);
+      EXPECT_TRUE(routed.normalized_to_local);
+      EXPECT_EQ(routed.request_lane_mask, 0xffffffffu);
+      EXPECT_EQ(routed.flat_local_lane_mask, 0xffffffffu);
+      ASSERT_TRUE(routed.lds_allocation);
+      EXPECT_EQ(routed.lds_allocation->begin, kLdsBase);
+      EXPECT_EQ(routed.lds_allocation->end, kLdsBase + kLanes * 4);
+    }
+    ASSERT_EQ(traffic_ptr->recorder.seen.size(), traffic ? 1u : 0u);
+    ASSERT_EQ(listener.seen.size(), listen ? 1u : 0u);
+    for (const auto *recorder : {&traffic_ptr->recorder, &listener}) {
+      for (const auto &access : recorder->seen) {
+        EXPECT_EQ(access.mnemonic, "flat_load_b32");
+        EXPECT_EQ(access.route, MemoryRoute::LOCAL);
+        ASSERT_EQ(access.addresses.size(), kLanes);
+        ASSERT_EQ(access.pre_routing_addresses.size(), kLanes);
+        for (uint32_t lane = 0; lane < kLanes; ++lane) {
+          EXPECT_EQ(access.addresses[lane], kLdsBase + lane * 4);
+          EXPECT_EQ(access.pre_routing_addresses[lane], original + lane * 4);
+        }
+      }
+    }
+    EXPECT_EQ(loaded[0], 0x200u);
+    EXPECT_EQ(loaded[kLanes - 1], 0x200u + kLanes - 1);
   }
 }
 

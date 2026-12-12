@@ -2160,10 +2160,12 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
   }
-  const bool observe_routed_access =
-      observes_memory_routing_ && plugin_group_->observes_memory_routing(wf);
-  // The plugins and the CU's routed-memory listener share one observation.
-  const bool build_routed_observation = observe_routed_access || routed_memory_listener_ != nullptr;
+  const ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions =
+      has_memory_routing_observers_ ? plugin_group_->memory_routing_subscriptions(wf)
+                                    : ExecutionPluginGroup::MemoryRoutingSubscriptions{};
+  const bool observe_routed_access = subscriptions.issue || subscriptions.traffic;
+  const bool report_traffic = subscriptions.traffic || routed_memory_listener_ != nullptr;
+  const bool report_routing = observe_routed_access || report_traffic;
   const uint8_t decoded_route_tag = inst->data()->tag();
   bool normalized_to_local = false;
   uint64_t flat_local_lane_mask = 0;
@@ -2210,7 +2212,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       d.flat_local_allocation_end = d.lds_allocation->end;
     }
     if (flat_shared_lane_mask != 0) {
-      if (build_routed_observation) {
+      if (report_traffic) {
         std::ranges::copy_n(d.per_lane_addr.begin(), wf_size, pre_routing_address_storage.begin());
         pre_routing_addresses = {pre_routing_address_storage.data(), wf_size};
       }
@@ -2293,7 +2295,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
 
   const uint8_t route_tag = inst->data()->tag();
   if (route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Rdna2 &&
-      (deferred_gds_sources || build_routed_observation) &&
+      (deferred_gds_sources || report_routing) &&
       (wf.mode_raw() & Wavefront::kRdna2MemoryViolationEnable)) {
     auto &data = *inst->data_as<VectorMemState>();
     // An ordered count's M0 holds the logical wave ID, not a GDS allocation.
@@ -2322,10 +2324,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       data.ds_memviol = true;
     }
   }
-  if (build_routed_observation) {
-    report_routed_access(*inst, wf, route_tag, decoded_route_tag, normalized_to_local,
+  if (report_routing) {
+    report_routed_memory(*inst, wf, route_tag, decoded_route_tag, normalized_to_local,
                          pre_routing_addresses, flat_local_lane_mask, flat_dds_lane_mask,
-                         observe_routed_access);
+                         subscriptions);
   }
   if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
@@ -2509,8 +2511,7 @@ void ComputeUnitCore::lock_gds_sources(const Instruction &inst, Wavefront &wf, u
 
 void ComputeUnitCore::bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst,
                                        Wavefront &wf) {
-  const bool observe =
-      plugin_group_->observes_register_hazards() && plugin_group_->observes_register_hazards(wf);
+  const bool observe = plugin_group_->observes_register_hazards_fast(wf);
   scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait, observe ? &inst : nullptr);
 }
 
@@ -3050,12 +3051,63 @@ DecodedMemorySpace decoded_memory_space(const Instruction &inst, uint8_t decoded
 
 } // namespace
 
-void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &wf,
-                                           uint8_t route_tag, uint8_t decoded_route_tag,
-                                           bool normalized_to_local,
-                                           std::span<const uint64_t> pre_routing_addresses,
-                                           uint64_t flat_local_lane_mask,
-                                           uint64_t flat_dds_lane_mask, bool notify_plugins) {
+void ComputeUnitCore::report_routed_memory(
+    const Instruction &inst, Wavefront &wf, uint8_t route_tag, uint8_t decoded_route_tag,
+    bool normalized_to_local, std::span<const uint64_t> pre_routing_addresses,
+    uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask,
+    ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions) {
+  RoutedMemoryIssue issue;
+  issue.decoded_space = decoded_memory_space(inst, decoded_route_tag);
+  issue.normalized_to_local = normalized_to_local;
+  switch (route_tag) {
+  case SCALAR_MEM: {
+    const auto &state = *inst.data_as<ScalarMemState>();
+    issue.route = MemoryRoute::SCALAR;
+    issue.request_lane_mask = !state.memviol && state.load_dword_mask != 0;
+    break;
+  }
+  case GLOBAL_MEM:
+  case LOCAL_MEM: {
+    const auto &state = *inst.data_as<VectorMemState>();
+    issue.route = route_tag == LOCAL_MEM ? MemoryRoute::LOCAL : MemoryRoute::GLOBAL;
+    if (state.gds_m0 || state.gds) {
+      issue.decoded_space = DecodedMemorySpace::GDS;
+    }
+    if (state.gds_register) {
+      break;
+    }
+    if (!state.rejects_routed_access()) {
+      issue.request_lane_mask = transpose_request_lane_mask(state, wf.wf_size());
+      issue.flat_local_lane_mask = flat_local_lane_mask & issue.request_lane_mask;
+      issue.flat_dds_lane_mask = flat_dds_lane_mask & issue.request_lane_mask;
+      issue.flat_local_oob_lane_mask = state.flat_local_oob_lane_mask;
+    }
+    issue.lds_allocation = state.lds_allocation;
+    if (!issue.lds_allocation && route_tag == LOCAL_MEM && !state.gds_m0 && !state.gds) {
+      issue.lds_allocation = LdsAllocationRange::from_size(wf.lds_base(), wf.lds_size());
+    }
+    if (issue.lds_allocation) {
+      issue.lds_allocation->end =
+          std::min<uint64_t>(issue.lds_allocation->end, wf.lds().size_bytes());
+    }
+    break;
+  }
+  default:
+    // Tell consumers about unaccounted traffic, even if no pipeline takes it.
+    break;
+  }
+
+  if (subscriptions.traffic || routed_memory_listener_) {
+    report_routed_traffic(inst, wf, issue, decoded_route_tag, pre_routing_addresses, subscriptions);
+  } else {
+    plugin_group_->onAmdgpuRoutedMemoryIssue(issue, inst, wf);
+  }
+}
+
+void ComputeUnitCore::report_routed_traffic(
+    const Instruction &inst, Wavefront &wf, const RoutedMemoryIssue &issue,
+    uint8_t decoded_route_tag, std::span<const uint64_t> pre_routing_addresses,
+    ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions) {
   std::vector<ImageSampleFootprint> image_footprints;
   std::array<uint64_t, 16> scalar_element_masks;
   MemoryAccessObservation access;
@@ -3069,14 +3121,22 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
   access.workgroup_id = wf.wg_id();
   access.wavefront_id = wf.wf_id();
   access.process_id = wf.process_id();
-  access.decoded_space = decoded_memory_space(inst, decoded_route_tag);
-  access.normalized_to_local = normalized_to_local;
+  access.route = issue.route;
+  access.decoded_space = issue.decoded_space;
+  access.normalized_to_local = issue.normalized_to_local;
+  access.request_lane_mask = issue.request_lane_mask;
+  access.flat_local_lane_mask = issue.flat_local_lane_mask;
+  access.flat_dds_lane_mask = issue.flat_dds_lane_mask;
+  access.flat_local_oob_lane_mask = issue.flat_local_oob_lane_mask;
+  access.lds_allocation = issue.lds_allocation;
+  if (issue.flat_local_lane_mask && issue.lds_allocation) {
+    access.flat_local_allocation_end = issue.lds_allocation->end;
+  }
   access.pre_routing_addresses = pre_routing_addresses;
 
-  switch (route_tag) {
-  case SCALAR_MEM: {
+  switch (issue.route) {
+  case MemoryRoute::SCALAR: {
     const auto &state = *inst.data_as<ScalarMemState>();
-    access.route = MemoryRoute::SCALAR;
     access.is_load = state.is_load || state.translation_probe;
     access.atomic_op = state.atomic_op;
     access.mtype = state.mtype;
@@ -3094,10 +3154,9 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     access.architectural_exec_lane_mask = 1;
     // The pipeline skips a buffer access whose bounds mask clears every DWORD.
     // Like an out-of-range vector lane, its lane is active but not valid.
-    const bool accessed = !state.memviol && state.load_dword_mask != 0;
-    access.valid_lane_mask = accessed;
-    access.request_lane_mask = accessed;
-    if (accessed && state.atomic_op == AtomicOp::NONE && state.load_dword_mask != 0xffff) {
+    access.valid_lane_mask = access.request_lane_mask;
+    if (access.valid_lane_mask && state.atomic_op == AtomicOp::NONE &&
+        state.load_dword_mask != 0xffff) {
       assert(state.num_dwords <= scalar_element_masks.size());
       auto masks = std::span(scalar_element_masks).first(state.num_dwords);
       for (size_t word = 0; word < masks.size(); ++word) {
@@ -3110,14 +3169,10 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     access.addresses = std::span<const uint64_t>(&state.addr, 1);
     break;
   }
-  case GLOBAL_MEM:
-  case LOCAL_MEM: {
+  case MemoryRoute::GLOBAL:
+  case MemoryRoute::LOCAL: {
     const auto &state = *inst.data_as<VectorMemState>();
     const uint32_t wf_size = wf.wf_size();
-    access.route = route_tag == LOCAL_MEM ? MemoryRoute::LOCAL : MemoryRoute::GLOBAL;
-    if (state.gds_m0 || state.gds) {
-      access.decoded_space = DecodedMemorySpace::GDS;
-    }
     access.is_load = state.is_load;
     access.atomic_op = state.atomic_op;
     access.mtype = state.mtype;
@@ -3136,42 +3191,29 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
       access.elements_per_lane = 0;
       break;
     }
-    const uint64_t requests = transpose_request_lane_mask(state, wf_size);
     const bool rejected = state.rejects_routed_access();
-    access.valid_lane_mask = state.ordered_count ? state.exec_mask : state.lane_mask;
     // A prequalified synchronous fault rejects every lane before either pipeline accesses bytes.
-    if (rejected) {
-      access.valid_lane_mask = 0;
-    }
-    access.request_lane_mask = rejected ? 0 : requests;
-    access.flat_local_lane_mask = flat_local_lane_mask & access.request_lane_mask;
-    access.flat_dds_lane_mask = flat_dds_lane_mask & access.request_lane_mask;
+    access.valid_lane_mask = rejected ? 0 : state.ordered_count ? state.exec_mask : state.lane_mask;
     if (state.ds_src2) {
       access.ds2_suppressed_lanes = state.ds2_oob_lane_mask;
     }
-    access.flat_local_oob_lane_mask = rejected ? 0 : state.flat_local_oob_lane_mask;
     if (!state.is_load && state.lds_per_lane_addr && !state.lds_dst) {
       access.lds_source_addresses = std::span(state.per_lane_lds_addr).first(wf_size);
-    }
-    access.lds_allocation = state.lds_allocation;
-    if (!access.lds_allocation && route_tag == LOCAL_MEM && !state.gds_m0 && !state.gds) {
-      access.lds_allocation = LdsAllocationRange::from_size(wf.lds_base(), wf.lds_size());
-    }
-    if (access.lds_allocation) {
-      access.lds_allocation->end =
-          std::min<uint64_t>(access.lds_allocation->end, wf.lds().size_bytes());
-      if (access.flat_local_lane_mask) {
-        access.flat_local_allocation_end = access.lds_allocation->end;
-      }
     }
     if (decoded_route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Cdna4 &&
         access.lds_allocation) {
       const uint32_t bytes = state.num_elems * state.elem_size;
+      const auto [begin, end] = *access.lds_allocation;
       const auto suppressed = [&](const auto &addresses, uint64_t lanes) {
         uint64_t mask = state.exec_mask;
+        if (bytes == 0 || bytes > end) {
+          return mask;
+        }
+        const uint64_t last = end - bytes;
         for (; lanes; lanes &= lanes - 1) {
           const unsigned lane = std::countr_zero(lanes);
-          if (access.lds_allocation->retained_bytes(addresses[lane], bytes, bytes)) {
+          const uint64_t address = addresses[lane];
+          if (address >= begin && address <= last) {
             mask &= ~(uint64_t{1} << lane);
           }
         }
@@ -3208,14 +3250,14 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     }
     break;
   }
-  default:
-    // Left UNKNOWN, so a consumer counting the kernel's memory traffic sees an
-    // access it cannot account for rather than never hearing about it.
+  case MemoryRoute::UNKNOWN:
     break;
   }
 
-  if (notify_plugins) {
-    plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, wf);
+  if (subscriptions.traffic) {
+    plugin_group_->notify_routed_memory(issue, access, inst, wf);
+  } else if (subscriptions.issue) {
+    plugin_group_->onAmdgpuRoutedMemoryIssue(issue, inst, wf);
   }
   // The listener hears only of an access a pipeline is about to take.
   if (routed_memory_listener_ && access.route != MemoryRoute::UNKNOWN &&
@@ -3807,6 +3849,8 @@ template <bool EnableAsync, bool RetainedSync>
   // Operand resolution outside execute_instruction() participates in the same
   // per-instruction failure contract as the generated execution callback.
   active->begin_instruction_execution();
+  // A failed issue can leave an after-execute request that was never delivered.
+  active->take_plugin_after_execute();
 
   const bool gfx10 =
       config_.arch == rocjitsu::IsaFamily::Rdna1 || config_.arch == rocjitsu::IsaFamily::Rdna2;
@@ -4220,7 +4264,10 @@ template <bool EnableAsync, bool RetainedSync>
     }
   }
 
-  if (observes_after_execute_instruction_) [[unlikely]] {
+  if (observes_after_execute_instruction_ &&
+      (ExecutionPluginGroup::matches_after_execute_flags(inst->flags(),
+                                                         after_execute_instruction_flags_) ||
+       active->plugin_after_execute_requested())) [[unlikely]] {
     plugin_group_->onAmdgpuAfterExecuteInstruction(active->pc, *inst, *active);
   }
   if (active->instruction_execution_failed()) [[unlikely]] {

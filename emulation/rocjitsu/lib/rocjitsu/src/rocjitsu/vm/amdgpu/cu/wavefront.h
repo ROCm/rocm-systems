@@ -1020,6 +1020,11 @@ public:
     exec_written_words_ = 0;
   }
 
+  /// Request the after-execute observers for this instruction, independent of their flag masks.
+  void request_plugin_after_execute() const { pending_plugin_after_execute_ = true; }
+  bool plugin_after_execute_requested() const { return pending_plugin_after_execute_; }
+  bool take_plugin_after_execute() { return std::exchange(pending_plugin_after_execute_, false); }
+
   /// EXEC words actually written by this instruction, even when the values agree.
   std::optional<RegisterRef> instruction_exec_write() const {
     if (!exec_written_words_) {
@@ -1818,6 +1823,8 @@ private:
   std::vector<uint8_t> hot_hook_subscriptions_;
   uint32_t hot_hook_observer_count_ = 0;
   bool hot_hook_subscriptions_valid_ = false;
+  bool hot_hook_observes_register_hazards_ = false;
+  mutable bool pending_plugin_after_execute_ = false;
   mutable bool observing_lds_direct_read_ = false;
   uint64_t ready_cycle_ = 0;
   uint64_t last_prefetch_line_ = ~uint64_t{0};

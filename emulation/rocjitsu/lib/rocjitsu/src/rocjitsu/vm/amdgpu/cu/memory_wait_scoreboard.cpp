@@ -2025,13 +2025,8 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
   }
 }
 
-void MemoryWaitScoreboard::bind_observation(const Instruction *observed) {
-  observing_ = observed != nullptr;
-  instruction_ = observed ? InstructionSnapshot::capture(pc_, *observed) : std::nullopt;
-}
-
 void MemoryWaitScoreboard::clear() {
-  instruction_.reset();
+  observed_ = nullptr;
   observing_ = false;
   events_.clear();
   superseded_.clear();
@@ -2380,11 +2375,16 @@ void MemoryWaitScoreboard::supersede_flat_result(const Event &replacement) {
 }
 
 void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
+  add_event(event, ordered_native_result, /*capture_bound_instruction=*/true);
+}
+
+void MemoryWaitScoreboard::add_event(Event &event, bool ordered_native_result,
+                                     bool capture_bound_instruction) {
   if (!event.lanes || !event.bytes || !event.reg.width) {
     return;
   }
-  if (!event.instruction && instruction_ && event.pc == pc_) {
-    event.instruction = instruction_;
+  if (capture_bound_instruction && !event.instruction && observed_ && event.pc == pc_) {
+    event.instruction = bound_instruction();
   }
   if (event.reg.cls == RegClass::VGPR && wave_ && wave_->shared_vgprs().count) {
     const auto shared = wave_->logical_shared_vgprs();
@@ -2709,7 +2709,8 @@ void MemoryWaitScoreboard::complete_deferred_write(DeferredWrite &write, uint64_
       return;
     }
   }
-  add(result, write.ordered_native_result);
+  Event completed = result;
+  add_event(completed, write.ordered_native_result, /*capture_bound_instruction=*/false);
 }
 
 void MemoryWaitScoreboard::access_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes,
@@ -2758,7 +2759,7 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
       const RegisterRef overlap{reg.cls, first, static_cast<uint8_t>(end - first)};
       reporter_(context_, {event, deferred ? deferred->result.pc : pc_, overlap, write, threshold,
                            overlap_lanes, static_cast<uint8_t>(event.bytes & bytes),
-                           deferred ? deferred->result.instruction : instruction_});
+                           deferred ? deferred->result.instruction : bound_instruction()});
     }
     event.reported = true;
     retire_reported |= !observing_ || event.counter == WaitCounterKind::X;

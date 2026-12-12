@@ -437,7 +437,7 @@ public:
   /// @code
   ///   run_issue_cycle() --> route_memory_inst()
   ///                           |  FLAT aperture rewrite
-  ///                           +--> plugins' onAmdgpuMemoryAccessRouted(access)
+  ///                           +--> plugins' routed issue and traffic hooks
   ///                           +--> memory_routed(access, inst, wf)
   ///                           v
   ///   SCALAR_MEM / LOCAL_MEM / GLOBAL_MEM pipeline (performs the access)
@@ -1053,18 +1053,20 @@ public:
         }
         wf->hot_hook_subscriptions_valid_ = false;
         wf->hot_hook_observer_count_ = 0;
+        wf->hot_hook_observes_register_hazards_ = false;
       }
     }
     plugin_group_ = std::move(replacement);
     observes_before_execute_instruction_ = plugin_group_->observes_before_execute_instruction();
     observes_after_execute_instruction_ = plugin_group_->observes_after_execute_instruction();
+    after_execute_instruction_flags_ = plugin_group_->after_execute_instruction_flags();
     observes_async_instruction_issued_ = plugin_group_->observes_async_instruction_issued();
     observes_memory_instruction_routing_ = plugin_group_->observes_memory_instruction_routing();
     observes_vgpr_reads_ = plugin_group_->observes_vgpr_reads();
     observes_vgpr_writes_ = plugin_group_->observes_vgpr_writes();
     observes_sgpr_reads_ = plugin_group_->observes_sgpr_reads();
     observes_scalar_register_writes_ = plugin_group_->observes_scalar_register_writes();
-    observes_memory_routing_ = plugin_group_->observes_memory_routing();
+    has_memory_routing_observers_ = plugin_group_->has_memory_routing_observers();
     observes_register_access_ = observes_vgpr_reads_ || observes_vgpr_writes_ ||
                                 observes_sgpr_reads_ || observes_scalar_register_writes_;
   }
@@ -2274,17 +2276,20 @@ protected:
   /// @param wf The issuing wavefront.
   /// @param route_tag The pipeline tag the instruction ended up with.
   /// @param decoded_route_tag The pipeline tag before routing changed it.
-  /// @param normalized_to_local Whether a FLAT access was rewritten into LDS.
+  /// @param normalized_to_local Whether routing moved a uniform FLAT access to the LDS pipeline.
   /// @param pre_routing_addresses Original addresses when routing rewrote them.
   /// @param flat_local_lane_mask Requesting FLAT lanes in the LDS aperture half.
   /// @param flat_dds_lane_mask Requesting FLAT lanes in the DDS aperture half.
-  /// @param notify_plugins Whether the plugin group observes this access; the
-  ///        listener, when set, is told regardless.
-  void report_routed_access(const Instruction &inst, Wavefront &wf, uint8_t route_tag,
+  /// @param subscriptions Which routed-memory hooks are observed for this wave.
+  void report_routed_memory(const Instruction &inst, Wavefront &wf, uint8_t route_tag,
                             uint8_t decoded_route_tag, bool normalized_to_local,
                             std::span<const uint64_t> pre_routing_addresses,
                             uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask,
-                            bool notify_plugins);
+                            ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions);
+  void report_routed_traffic(const Instruction &inst, Wavefront &wf, const RoutedMemoryIssue &issue,
+                             uint8_t decoded_route_tag,
+                             std::span<const uint64_t> pre_routing_addresses,
+                             ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions);
 
   /// @brief Fire the on_idle callback if registered.
   void notify_idle() {
@@ -2626,6 +2631,7 @@ protected:
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();
   bool observes_before_execute_instruction_ = false;
   bool observes_after_execute_instruction_ = false;
+  uint64_t after_execute_instruction_flags_ = 0;
   bool observes_async_instruction_issued_ = false;
   bool observes_memory_instruction_routing_ = false;
   bool observes_vgpr_reads_ = false;
@@ -2633,7 +2639,7 @@ protected:
   bool observes_sgpr_reads_ = false;
   bool observes_scalar_register_writes_ = false;
   bool pool_driven_ = false;
-  bool observes_memory_routing_ = false;
+  bool has_memory_routing_observers_ = false;
   bool observes_register_access_ = false;
   RoutedMemoryListener *routed_memory_listener_ = nullptr;
   uint64_t memory_wait_diagnostic_count_ = 0;

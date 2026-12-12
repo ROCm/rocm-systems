@@ -844,6 +844,17 @@ inline void report_issued_tensor_dma(Wavefront &wf, const TensorDmaState &state)
   if (!wf.cu().observes_tensor_dma_issue()) {
     return;
   }
+  if (state.dense_lds_base) {
+    const TensorDmaLdsRange range{
+        .address = *state.dense_lds_base,
+        .bytes = static_cast<uint32_t>(state.payload.size()),
+    };
+    wf.cu().report_tensor_dma_issue({
+        .is_load = !state.store_from_lds,
+        .lds_ranges = std::span(&range, 1),
+    });
+    return;
+  }
   const std::vector<TensorDmaLdsRange> lds_ranges = tensor_dma_lds_ranges(state);
   wf.cu().report_tensor_dma_issue({
       .is_load = !state.store_from_lds,
