@@ -41,6 +41,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Added support for:
     - Anisotropic texture filtering via `hipTextureDesc.maxAnisotropy` in `hipCreateTextureObject` is now supported on gfx10+ targets. This improves CUDA compatibility and enables applications and rendering workloads that depend on anisotropic texture filtering.
     - OpenCL / Direct3D 9 (CL-D3D9) interoperability in the ROCm runtime on Windows, enabling OpenCL applications to share resources with Direct3D 9. This expands compatibility with multimedia workloads and frameworks, including AMF, that rely on CL-D3D9 integration.
+* AMD-specific pointer attribute `HIP_POINTER_ATTRIBUTE_AMD_DMABUF_OFFSET` for `hipPointerGetAttribute`
+  and `hipDrvPointerGetAttributes`. It returns the byte offset of a pointer inside the dma-buf that
+  `hipMemGetHandleForAddressRange` exports for it, which can cover a larger buffer than the requested
+  range. Pass it as the offset when importing the fd, for example with `ibv_reg_dmabuf_mr`.
 
 ### Resolved issues
 
