@@ -104,6 +104,100 @@ test_duplicate_callback()
     return false;
 }
 
+struct destroy_mock_state
+{
+    std::vector<std::string> calls          = {};
+    hsa_queue_t*             notified_queue = nullptr;
+    hsa_queue_t*             runtime_queue  = nullptr;
+    hsa_agent_t              notified_agent = {};
+};
+
+auto destroy_state = destroy_mock_state{};
+
+void
+destroy_queue_event(hsa_queue_t*                     queue,
+                    hsa_agent_t                      agent,
+                    rocprofiler_attach_queue_phase_t phase,
+                    void*                            data)
+{
+    if(phase != ROCPROFILER_ATTACH_QUEUE_DESTROYED) return;
+    auto* state           = static_cast<destroy_mock_state*>(data);
+    state->notified_queue = queue;
+    state->notified_agent = agent;
+    state->calls.emplace_back("notify");
+}
+
+hsa_status_t
+mock_runtime_destroy_queue(hsa_queue_t* queue)
+{
+    destroy_state.runtime_queue = queue;
+    destroy_state.calls.emplace_back("runtime");
+    return HSA_STATUS_SUCCESS;
+}
+
+bool
+test_destroy_queue_notifications()
+{
+    auto* registration    = CHECK_NOTNULL(get_queue_registration());
+    auto* tracked_queue   = reinterpret_cast<hsa_queue_t*>(uintptr_t{0x3000});
+    auto* untracked_queue = reinterpret_cast<hsa_queue_t*>(uintptr_t{0x4000});
+    auto  agent           = hsa_agent_t{0x42};
+
+    auto original_destroy = registration->hsa_queue_destroy_fn;
+    {
+        auto lock = std::lock_guard{registration->mutex};
+        registration->queues.clear();
+        registration->cb_list.clear();
+    }
+    registration->hsa_queue_destroy_fn = mock_runtime_destroy_queue;
+    auto callback_status               = add_queue_cb(destroy_queue_event, &destroy_state);
+    {
+        auto lock = std::lock_guard{registration->mutex};
+        registration->queues.emplace(tracked_queue, queue_entry_t{agent, nullptr, nullptr});
+    }
+
+    // Registered compute queues notify the SDK before ROCr destruction.
+    destroy_state       = destroy_mock_state{};
+    auto tracked_status = destroy_queue(tracked_queue);
+    auto tracked_state  = destroy_state;
+
+    auto registry_empty = false;
+    {
+        auto lock      = std::lock_guard{registration->mutex};
+        registry_empty = registration->queues.empty();
+    }
+
+    // Forwarded queues are absent from the helper registry and skip notifications.
+    destroy_state         = destroy_mock_state{};
+    auto untracked_status = destroy_queue(untracked_queue);
+    auto untracked_state  = destroy_state;
+
+    remove_queue_cb(destroy_queue_event);
+    {
+        auto lock = std::lock_guard{registration->mutex};
+        registration->queues.clear();
+        registration->cb_list.clear();
+    }
+    registration->hsa_queue_destroy_fn = original_destroy;
+
+    const auto tracked_expected   = std::vector<std::string>{"notify", "runtime"};
+    const auto untracked_expected = std::vector<std::string>{"runtime"};
+    if(callback_status == 0 && tracked_status == HSA_STATUS_SUCCESS &&
+       untracked_status == HSA_STATUS_SUCCESS && registry_empty &&
+       tracked_state.calls == tracked_expected && tracked_state.notified_queue == tracked_queue &&
+       tracked_state.runtime_queue == tracked_queue &&
+       tracked_state.notified_agent.handle == agent.handle &&
+       untracked_state.calls == untracked_expected && untracked_state.notified_queue == nullptr &&
+       untracked_state.runtime_queue == untracked_queue)
+        return true;
+
+    std::cerr << "destroy queue: callback_status=" << callback_status
+              << " tracked_calls=" << tracked_state.calls.size()
+              << " untracked_calls=" << untracked_state.calls.size()
+              << " registry_empty=" << registry_empty << '\n';
+    return false;
+}
+
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
 struct descriptor_mock_state
 {
@@ -325,6 +419,7 @@ int
 main()
 {
     auto passed = test_duplicate_callback();
+    passed      = test_destroy_queue_notifications() && passed;
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
     passed = test_descriptor_attributes_before_publish() && passed;
     passed = test_descriptor_failure_is_not_published() && passed;
