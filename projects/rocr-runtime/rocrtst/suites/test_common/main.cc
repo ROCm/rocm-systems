@@ -60,6 +60,7 @@
 #include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
+#include "suites/functional/concurrent_first_copy.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/virtual_memory.h"
@@ -446,6 +447,15 @@ TEST(rocrtstFunc, MemoryCopyEngine_Peer) {
     if (!RunCustomTestProlog(&ce)) return;
     ce.PeerCopyTest();
     RunCustomTestEpilog(&ce);
+}
+
+// Named in the MemoryCopyEngine_ family so that the tier lists and the platform block
+// lists that match MemoryCopyEngine_* cover it.
+TEST(rocrtstFunc, MemoryCopyEngine_Concurrent_First_D2H) {
+    ConcurrentFirstCopyTest cf;
+    if (!RunCustomTestProlog(&cf)) return;
+    cf.TestConcurrentFirstDeviceToHostCopy();
+    RunCustomTestEpilog(&cf);
 }
 
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {

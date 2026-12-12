@@ -1305,6 +1305,15 @@ void GpuAgent::RegisterRecSdmaEngIdMaskPeer(core::Agent& peer, uint32_t rec_sdma
                                                              rec_sdma_eng_id_mask : 0;
 }
 
+// The peer maps are filled at topology init, only with GPU peers, and are read
+// by concurrent copy threads without a lock. Lookups must not insert (e.g. a
+// CPU agent destination), so do not use operator[] on them.
+template <typename Map>
+static typename Map::mapped_type PeerInfoOrZero(const Map& peers_info, uint64_t handle) {
+  auto it = peers_info.find(handle);
+  return it == peers_info.end() ? 0 : it->second;
+}
+
 // Destroy gang signal
 static bool GangCopyCompleteHandler(hsa_signal_value_t, void *arg ) {
   core::Signal *gang_signal = reinterpret_cast<core::Signal*>(arg);
@@ -1340,7 +1349,7 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   unsigned int gang_factor = 1;
   if (core::Runtime::runtime_singleton_->flag().enable_sdma_gang() != Flag::SDMA_DISABLE &&
       size >= 4096 && dst_agent.device_type() == core::Agent::kAmdGpuDevice)
-    gang_factor = gang_peers_info_[dst_agent.public_handle().handle];
+    gang_factor = PeerInfoOrZero(gang_peers_info_, dst_agent.public_handle().handle);
   // Use non-D2D (auxillary) SDMA engines in the event of xGMI D2D support
   // when xGMI SDMA context is not available.
   // We only gang on platforms with XGMI engines. No need to gang on platforms that use
@@ -1622,7 +1631,8 @@ hsa_status_t GpuAgent::DmaPreferredEngine(core::Agent& dst_agent, core::Agent& s
       }
     }
   } else {
-    *recommended_ids_mask = rec_sdma_eng_id_peers_info_[dst_agent.public_handle().handle];
+    *recommended_ids_mask =
+        PeerInfoOrZero(rec_sdma_eng_id_peers_info_, dst_agent.public_handle().handle);
   }
   return HSA_STATUS_SUCCESS;
 }
