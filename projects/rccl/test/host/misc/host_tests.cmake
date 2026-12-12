@@ -19,6 +19,7 @@ set(_MICRO_MISC_DEFS
   COLL_TRACE_EVENT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/misc/latency_profiler/CollTraceEvent.cc"
   COLL_TRACE_FUNC_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/misc/latency_profiler/CollTraceFunc.cc"
   COLL_TRACE_UTILS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/misc/latency_profiler/CollTraceUtils.cc"
+  CGA_CLUSTER_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/misc/cga_cluster.cc"
   CRYPT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/misc/crypt.cc"
   DV_PROVIDER_FAKE_IONIC_NAME="$<TARGET_FILE_NAME:rccl-micro-dv-provider-fake-ionic>"
   DV_PROVIDER_FAKE_IONIC_NO_GDA_NAME="$<TARGET_FILE_NAME:rccl-micro-dv-provider-fake-ionic-no-gda>"
@@ -163,6 +164,12 @@ rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscMlx5dvwrap mlx5dvwrap-test.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/ibvwrap.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/mlx5dvsymbols.cc
   REMOVE_DEFS ENABLE_QP_TRACKING)  # as for MiscIbvwrap
+
+rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscCgaCluster cga-cluster-test.cc
+  SOURCES
+    fakes/hip_fakes.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc  # real IsArchMatch
+  EXTRA_DEFS ${_MICRO_CGA_CLUSTER_DEF})
 
 rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscKernelConfig kernel-config-test.cc)
 

@@ -210,6 +210,7 @@ set(SRC_FILES
   include/ce_coll.h
   include/ce_fault_inject.h
   include/channel.h
+  include/cga_cluster.h
   include/checks.h
   include/coll_sizes.h
   include/coll_net.h
@@ -509,6 +510,7 @@ set(SRC_FILES
   misc/api_trace.cc
   misc/archinfo.cc
   misc/argcheck.cc
+  misc/cga_cluster.cc
   misc/crypt.cc
   misc/gdr_peermem.cc
   misc/gdr_probe.cc
@@ -1458,6 +1460,12 @@ if(TRACE)
 endif()
 if(QP_TRACKING)
   target_compile_definitions(rccl PRIVATE ENABLE_QP_TRACKING)
+endif()
+if(HIP_CLUSTER_LAUNCH)
+  target_compile_definitions(rccl PRIVATE HIP_CLUSTER_LAUNCH)
+  message(STATUS "HIP_CLUSTER_LAUNCH enabled")
+else()
+  message(STATUS "HIP_CLUSTER_LAUNCH disabled")
 endif()
 if(${HIP_CONTIGUOUS_MEMORY})
   target_compile_definitions(rccl PRIVATE HIP_CONTIGUOUS_MEMORY)

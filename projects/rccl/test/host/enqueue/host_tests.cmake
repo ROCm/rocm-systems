@@ -43,6 +43,7 @@ set(_enq_sources
   fakes/bootstrap_stubs.cc
   fakes/ce_fakes.cc
   fakes/channel_fakes.cc
+  fakes/coll_trace_func_stubs.cc          # ncclLaunchKernel trace bracket
   fakes/collconfig_fakes.cc
   fakes/collectives_fakes.cc
   fakes/comm_fakes.cc
@@ -69,6 +70,7 @@ set(_enq_sources
   fakes/tuning_fakes.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/misc/argcheck.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/misc/cga_cluster.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc)
 # enqueue-test.cc includes every enqueue-test.d/*.inc, in name order, through this generated list.
 # CONFIGURE_DEPENDS re-runs the glob at build time, so adding a file needs no edit here.
@@ -84,6 +86,7 @@ file(WRITE "${_enq_cases_inc}.in" "${_enq_cases_text}")
 configure_file("${_enq_cases_inc}.in" "${_enq_cases_inc}" COPYONLY)
 set(_enq_defs
   ENQUEUE_TEST_CASES_INC="${_enq_cases_inc}"
+  ${_MICRO_CGA_CLUSTER_DEF}       # the gfx1250 cluster-launch arm of ncclLaunchKernel
   RCCL_TEST_ENQUEUE_HOOKS
   # Per-symbol omissions from the shared nccl_stubs.cc; enqueue.cc itself
   # supplies both, so neither needs a replacement definition.

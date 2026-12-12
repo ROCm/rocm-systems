@@ -56,6 +56,9 @@ std::vector<void*> ProfilerProxyTraceDumps() {
 thread_local ncclProfilerApiState_t ncclProfilerApiState = {};
 
 std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartGroupApiEvent = DefaultProfilerLambda;
+std::function<ncclResult_t(struct ncclKernelPlan*, hipStream_t)> g_profilerStartKernelLaunchEvent =
+    DefaultProfilerLambda;
+std::function<ncclResult_t(struct ncclKernelPlan*)> g_profilerStopKernelLaunchEvent = DefaultProfilerLambda;
 std::function<ncclResult_t(ncclProfilerEventState_t)> g_profilerRecordGroupApiEventState = DefaultProfilerLambda;
 std::function<ncclResult_t()> g_profilerStopGroupApiEvent = DefaultProfilerLambda;
 std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartCollApiEvent = DefaultProfilerLambda;
@@ -85,6 +88,8 @@ void ResetProfilerFakes() {
   std::lock_guard<std::mutex> lock(g_profilerMutex);
   g_proxyTraceDumps.clear();
   g_profilerStartGroupApiEvent = DefaultProfilerLambda;
+  g_profilerStartKernelLaunchEvent = DefaultProfilerLambda;
+  g_profilerStopKernelLaunchEvent = DefaultProfilerLambda;
   g_profilerRecordGroupApiEventState = DefaultProfilerLambda;
   g_profilerStopGroupApiEvent = DefaultProfilerLambda;
   g_profilerStartCollApiEvent = DefaultProfilerLambda;
@@ -108,6 +113,12 @@ void ncclProfilerProxyTraceDumpIfAny(void* profilerContext) {
   g_proxyTraceDumps.push_back(profilerContext);
 }
 
+ncclResult_t ncclProfilerStartKernelLaunchEvent(struct ncclKernelPlan* plan, hipStream_t stream) {
+  return g_profilerStartKernelLaunchEvent(plan, stream);
+}
+ncclResult_t ncclProfilerStopKernelLaunchEvent(struct ncclKernelPlan* plan) {
+  return g_profilerStopKernelLaunchEvent(plan);
+}
 ncclResult_t ncclProfilerStartGroupApiEvent(struct ncclInfo* info, bool isGraphCaptured) {
   return g_profilerStartGroupApiEvent(info, isGraphCaptured);
 }

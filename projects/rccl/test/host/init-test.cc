@@ -6306,7 +6306,7 @@ TEST_F(InitMicrotest, ParseCommConfig_VersionBelow217_ResetsCgaClusterSizeToPlat
   s.config().version = NCCL_VERSION(2, 17, 0) - 1;
   s.config().cgaClusterSize = -5;
   EXPECT_EQ(ncclSuccess, s.Run());
-  EXPECT_EQ(4, s.result_config().cgaClusterSize);
+  EXPECT_EQ(NCCL_CGA_CLUSTER_SIZE_DEFAULT, s.result_config().cgaClusterSize);
 }
 TEST_F(InitMicrotest, ParseCommConfig_VersionBelow217_ResetsMinCTAsToPlatformDefault) {
   ParseCfg_Scene s;
@@ -9112,7 +9112,9 @@ TEST_F(InitMicrotest, EnvConfigOverride_CgaAtUpperBound_AcceptedNotClamped) {
   c.config().cgaClusterSize = 2;
   const std::string log = c.RunCapturingLog({{"CGA_CLUSTER_SIZE", NCCL_MAX_CGA_CLUSTER_SIZE}});
   EXPECT_EQ(NCCL_MAX_CGA_CLUSTER_SIZE, c.config().cgaClusterSize);
-  EXPECT_TRUE(LogHas(log, "Comm config cgaClusterSize reset to NCCL_MAX_CGA_CLUSTER_SIZE=8"))
+  const std::string want = "Comm config cgaClusterSize reset to NCCL_MAX_CGA_CLUSTER_SIZE=" +
+                           std::to_string(NCCL_MAX_CGA_CLUSTER_SIZE);
+  EXPECT_TRUE(LogHas(log, want.c_str()))
       << "actual log:\n" << log;
   EXPECT_FALSE(LogHas(log, "is too big")) << "actual log:\n" << log;
 }
@@ -9128,7 +9130,9 @@ TEST_F(InitMicrotest, EnvConfigOverride_CgaAboveMax_ClampsToMaxAndLogs) {
   ConfigComm c;
   const std::string log = c.RunCapturingLog({{"CGA_CLUSTER_SIZE", NCCL_MAX_CGA_CLUSTER_SIZE + 1}});
   EXPECT_EQ(NCCL_MAX_CGA_CLUSTER_SIZE, c.config().cgaClusterSize);
-  EXPECT_TRUE(LogHas(log, "NCCL_CGA_CLUSTER_SIZE value 9 is too big. Limiting value to 8."))
+  const std::string want = "NCCL_CGA_CLUSTER_SIZE value " + std::to_string(NCCL_MAX_CGA_CLUSTER_SIZE + 1) +
+                           " is too big. Limiting value to " + std::to_string(NCCL_MAX_CGA_CLUSTER_SIZE) + ".";
+  EXPECT_TRUE(LogHas(log, want.c_str()))
       << "actual log:\n" << log;
 }
 
@@ -10232,8 +10236,29 @@ TEST_F(InitMicrotest, CommInitRankFunc_TransportInitFails_StampsTheArchFieldsAnd
   EXPECT_EQ(rcclLL128LineElemsFromArch(Rank_kGcnArchName), s.comm()->ll128LineElems);
   EXPECT_EQ(rcclLL128DataElemsFromArch(Rank_kGcnArchName), s.comm()->ll128DataElems);
   EXPECT_EQ(rcclLL128ShmemElemsPerThreadFromArch(Rank_kGcnArchName), s.comm()->ll128ShmemElemsPerThread);
+  EXPECT_FALSE(s.comm()->cgaSupported) << "gfx942 never takes the cluster launch";
   EXPECT_EQ(res, s.comm()->initState);
 }
+
+#ifdef HIP_CLUSTER_LAUNCH
+TEST_F(InitMicrotest, CommInitRankFunc_Gfx1250WithClusterLaunch_StampsCgaSupported) {
+  Rank_JobScene s(/*nranks=*/8, /*myrank=*/3);
+  ncclUniqueId id{};
+  s.job()->commId = &id;
+  ScopedHook props(g_hipGetDeviceProperties, [](hipDeviceProp_t* prop, int dev) {
+    hipError_t e = Rank_DeviceProperties(prop, dev);
+    std::snprintf(prop->gcnArchName, sizeof(prop->gcnArchName), "%s", "gfx1250");
+    prop->clusterLaunch = 1;
+    return e;
+  });
+  ScopedHook bootInit(g_bootstrapInit, [](int, void*, ncclComm*, ncclComm*) { return ncclSuccess; });
+  ScopedHook setDevice(g_hipSetDevice, Rank_SetDeviceOk);
+  ScopedHook kernels(g_ncclInitKernelsForDevice, Rank_KernelInitOk);
+
+  (void)s.Run();
+  EXPECT_TRUE(s.comm()->cgaSupported);
+}
+#endif
 
 namespace {
 
