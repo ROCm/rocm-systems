@@ -1750,4 +1750,8 @@ TEST_F(NetIbGinMicrotest, DestroyContext_PostsAHeldBatchBeforeReleasingTheComms)
   g_hostAllocs.Free(context);
 }
 
+TEST_F(NetIbGinMicrotest, RmaProxyDestroyContext_NullIsANoOp) {
+  EXPECT_EQ(ncclRmaIbProxyDestroyContext(nullptr), ncclSuccess);
+}
+
 }  // namespace
