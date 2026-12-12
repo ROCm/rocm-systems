@@ -2368,6 +2368,7 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
         lines += [
             '  uint64_t flags = wf.cu().arithmetic_flags();',
             '  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;',
+            '  if (!(wf.fp_denorm_mode_f16_f64() & 2)) flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;',
         ]
         flags = 'flags'
     if packed:

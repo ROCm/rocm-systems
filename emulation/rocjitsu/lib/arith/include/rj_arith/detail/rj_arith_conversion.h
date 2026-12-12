@@ -1745,7 +1745,8 @@ int rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, ui
                                           const uint32_t *const *b);
 
 // gfx942 widens FNUZ and gfx950 widens OCP, both canonicalizing NaNs to 0xffc00000.
-// gfx1250 widens OCP preserving NaN signs, with single FP8 CLAMP selecting unsigned E5M3.
+// gfx1250 widens OCP canonicalizing every NaN to 0xffc00000, with single FP8 CLAMP selecting
+// unsigned E5M3, whose only NaN 0xff widens to 0x7fc00000.
 // Single conversions select CVT_BYTE; packed conversions select a half with HIGH_A and write two
 // VGPRs.
 int rj_arith_v_cvt_f32_fp8_w32_gfx942(uint64_t flags, uint32_t exec_mask,
@@ -1798,9 +1799,8 @@ int rj_arith_v_cvt_pk_f32_bf8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                          const uint32_t *const *a);
 
 // gfx1250 single FP8 widening uses CLAMP as an unsigned E5M3 format selector.
-// Single BF8 and packed FP8/BF8 _gfx1250 wrappers preserve the inherited
-// OCP signed-NaN model in loose modes and reject strict modes 2 and 3 pending
-// gfx1250 hardware captures.
+// OCP NaNs of either sign widen to 0xffc00000. Single BF8 and packed FP8/BF8
+// _gfx1250 wrappers reject strict modes 2 and 3.
 int rj_arith_v_cvt_f32_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a);
@@ -1830,6 +1830,10 @@ int rj_arith_v_cvt_pk_f32_bf8_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // Single forms select a source byte with CVT_BYTE_0..3 and write low/HIGH_D half.
 // Packed forms select low/HIGH_A source half and replace both destination halves.
 // CLAMP selects unsigned E5M3 only for single FP8; FP16_OVFL saturates finite overflow.
+// OCP NaNs of either sign widen to 0xfe00; the E5M3 NaN 0xff widens to 0x7e00.
+// RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS flushes subnormal FP16 results to signed zero; of the OCP
+// formats only BF8 produces them. Loose and best-effort modes keep E5M3 subnormal results under
+// the flush; strict modes 2 and 3 refuse CLAMP with the flush on single FP8.
 // Other arithmetic modifiers are ignored. Inactive destination lanes are preserved.
 int rj_arith_v_cvt_f16_fp8_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a);
