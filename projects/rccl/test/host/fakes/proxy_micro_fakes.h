@@ -81,6 +81,9 @@ struct ProxyShmFakes {
 extern ProxyShmFakes g_shm;
 
 extern int g_cuMemEnabled, g_cuMemHostEnabled;
+// Counts ncclCuMemExportPosixFd calls. Without it a direct cuMemExportToShareableHandle
+// at the call site would land on the same hip hook and no test could tell.
+extern int g_cuMemExportPosixFdCalls;
 extern int g_threadNames;
 extern bool g_proxyDiagEnabled;
 extern int g_profOpStarts, g_profCtrlStarts, g_profCtrlStops;
