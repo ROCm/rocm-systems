@@ -288,6 +288,7 @@ set ( SRCS core/driver/driver.cpp
            core/runtime/thunk_loader.cpp
            core/runtime/counted_queue_manager.cpp
            core/common/hsa_table_interface.cpp
+           loader/codeobj_debug_event.cpp
            loader/executable.cpp
            libamdhsacode/amd_elf_image.cpp
            libamdhsacode/amd_hsa_code_util.cpp
