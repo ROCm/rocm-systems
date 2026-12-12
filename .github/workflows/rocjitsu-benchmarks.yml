@@ -43,14 +43,14 @@ defaults:
     shell: bash
 
 env:
-  BENCHMARK_MANIFEST: benchmarks/suites/performance-v2.toml
+  BENCHMARK_MANIFEST: benchmarks/suites/performance-v3.toml
   # Theoretical feature-compatibility floor: --cpu-thread-budget (PR #12245).
   MIN_BENCHMARK_SOURCE_COMMIT: b38e78f1b7cb0f45904fcac3680cdf072ceecd7c
   GFX950_CONFIG_FILENAME: gfx950_mi350x_kmd.json
   GFX1250_CONFIG_FILENAME: gfx1250_mi455x.json
   GFX1100_CONFIG_FILENAME: gfx1100_w7900.json
   GFX1201_CONFIG_FILENAME: gfx1201_r9700.json
-  CORPUS_SHA: 970fb7cb6d94f818a6dd65f9a928eeee26edce7a
+  CORPUS_SHA: e5105d356db58102a25c62df907859e5c39b58e6
   TENSILE_SHA: dd77374194a3ea1a7258cd54f87af6747b6362a5
   FULL_TENSILE_SHA: 1c63e26254a357007ce2d963266085a30b39515b
   LLAMA_SHA: 26d52b0f9543f441fc2bfa383557c992a4fbf4b9
@@ -449,7 +449,7 @@ jobs:
         run: python "${WORKFLOW_SOURCE_DIR}/scripts/prepare-benchmarks.py" dependencies
 
       - name: Build rocjitsu
-        run: python "${WORKFLOW_SOURCE_DIR}/scripts/prepare-benchmarks.py" rocjitsu
+        run: python "${WORKFLOW_SOURCE_DIR}/scripts/prepare-benchmarks.py" rocjitsu --manifest "${BENCHMARK_MANIFEST}"
 
       - name: Prepare benchmark providers
         id: providers

@@ -183,6 +183,14 @@ function describeInputChanges(candidate, baseline) {
   return changes;
 }
 
+// Results measured with plugins name their profile; plain results omit it.
+const pluginProfileOf = (result) => result.plugin_profile ?? null;
+
+function filterResultMap(index, predicate) {
+  if (!index) return null;
+  return new Map([...index].filter(([, result]) => predicate(result)));
+}
+
 function medianSeconds(result) {
   const samples = result.timing_results_s;
   if (result.status !== 'completed' || !Array.isArray(samples) || !samples.length ||
@@ -345,7 +353,8 @@ function overviewReferences(runs, candidate, candidateResults) {
       if (!catalog.has(key)) catalog.set(key, results);
     }
   }
-  const selected = [...candidateResults.values()];
+  // Plugin cells must not decide whether a run can serve as the plain reference.
+  const selected = [...candidateResults.values()].filter((result) => !pluginProfileOf(result));
   const targets = [...new Set(selected.map((result) => result.target))].sort();
   const modes = THREAD_POLICIES.filter((mode) => selected.some((result) => result.mode === mode));
   const suites = new Set(selected.map((result) => result.suite));
@@ -371,35 +380,28 @@ function overviewReferences(runs, candidate, candidateResults) {
   return { latest, weekly: reference };
 }
 
-function renderPerformanceOverview(runs, candidate, candidateResults) {
-  const { latest, weekly } = overviewReferences(runs, candidate, candidateResults);
-  const commit = (run) => {
-    const sha = run?.provenance.rocjitsu.rocjitsu_commit_sha;
-    return typeof sha === 'string' && sha ?
-      `[\`${escapeMarkdown(sha.slice(0, 12))}\`](https://github.com/ROCm/rocm-systems/commit/${encodeURIComponent(sha)})` : 'N/A';
-  };
-  const sources = [candidate, latest, weekly];
-  const indexes = sources.map((run) => run ? indexResults(run) : null);
-  const configurations = [...new Set([...candidateResults.values()].map(
+function renderOverviewTable(indexes, { dropEmptyReferences = false } = {}) {
+  const [candidateIndex] = indexes;
+  const configurations = [...new Set([...(candidateIndex?.values() ?? [])].map(
     (result) => `${result.target}/${result.mode}`,
   ))].sort((left, right) => left.split('/')[0].localeCompare(right.split('/')[0]) ||
     THREAD_POLICIES.indexOf(left.split('/')[1]) - THREAD_POLICIES.indexOf(right.split('/')[1]));
   const lines = [
-    '### Performance overview', '',
-    `- **Candidate commit:** ${commit(candidate)}`,
-    `- **Latest develop reference:** ${commit(latest)}`,
-    `- **1W reference:** ${commit(weekly)}`, '',
     '| Target | Thread policy | Matched benchmarks | Candidate duration | Latest develop duration / speedup | 1W reference duration / speedup |',
     '| --- | --- | ---: | ---: | ---: | ---: |',
   ];
   for (const configuration of configurations) {
     const [target, mode] = configuration.split('/');
-    const selected = indexes.filter(Boolean).map((index) => new Map([...index].filter(
+    const scoped = indexes.map((index) => index ? new Map([...index].filter(
       ([, result]) => result.target === target && result.mode === mode,
-    )));
-    const allIds = new Set(selected.flatMap((index) => [...index.keys()]));
-    const sharedIds = [...allIds].filter((id) => selected.every((index) => index.has(id)));
-    const durations = indexes.map((index) => {
+    )) : null);
+    const participants = scoped.map((index, position) => (
+      index && (!dropEmptyReferences || position === 0 || index.size > 0) ? index : null
+    ));
+    const active = participants.filter(Boolean);
+    const allIds = new Set(active.flatMap((index) => [...index.keys()]));
+    const sharedIds = [...allIds].filter((id) => active.every((index) => index.has(id)));
+    const durations = participants.map((index) => {
       if (!index || !sharedIds.length) return null;
       const values = sharedIds.map((id) => index.get(id)?.durationSeconds);
       const total = values.reduce((sum, value) => sum + value, 0);
@@ -417,9 +419,44 @@ function renderPerformanceOverview(runs, candidate, candidateResults) {
       `${duration(current)} | ${references.map(comparison).join(' | ')} |`);
   }
   if (!configurations.length) lines.push('| N/A | N/A | 0/0 | N/A | N/A | N/A |');
+  return lines;
+}
+
+function renderPerformanceOverview(runs, candidate, candidateResults) {
+  const { latest, weekly } = overviewReferences(runs, candidate, candidateResults);
+  const commit = (run) => {
+    const sha = run?.provenance.rocjitsu.rocjitsu_commit_sha;
+    return typeof sha === 'string' && sha ?
+      `[\`${escapeMarkdown(sha.slice(0, 12))}\`](https://github.com/ROCm/rocm-systems/commit/${encodeURIComponent(sha)})` : 'N/A';
+  };
+  const sources = [candidate, latest, weekly];
+  const indexes = sources.map((run) => run ? indexResults(run) : null);
+  const pluginProfiles = [...new Set([...candidateResults.values()]
+    .map((result) => pluginProfileOf(result))
+    .filter(Boolean))].sort();
+  const plainIndexes = indexes.map((index) => filterResultMap(index, (result) => !pluginProfileOf(result)));
+  const lines = [
+    '### Performance overview', '',
+    `- **Candidate commit:** ${commit(candidate)}`,
+    `- **Latest develop reference:** ${commit(latest)}`,
+    `- **1W reference:** ${commit(weekly)}`, '',
+    ...renderOverviewTable(plainIndexes),
+  ];
+  for (const profile of pluginProfiles) {
+    const profileIndexes = indexes.map((index) => filterResultMap(
+      index, (result) => pluginProfileOf(result) === profile,
+    ));
+    lines.push(
+      '',
+      `#### Plugin benchmarks (\`${escapeMarkdown(profile)}\`)`,
+      '',
+      ...renderOverviewTable(profileIndexes, { dropEmptyReferences: true }),
+    );
+  }
   lines.push('', 'Durations sum benchmark medians over the same matched set in each row (matched/union across available runs). ' +
     'Failed or invalid matched results make that duration N/A; speedup is reference / candidate. ' +
-    'References use only measurements completed before the candidate measurement started.');
+    'References use only measurements completed before the candidate measurement started. ' +
+    'Plugin tables omit references measured before their plugin benchmarks existed.');
   return { lines, latestDevelopRunId: latest?.publication.id ?? null, weeklyRunId: weekly?.publication.id ?? null };
 }
 

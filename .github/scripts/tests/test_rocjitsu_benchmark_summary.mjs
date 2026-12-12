@@ -397,3 +397,57 @@ test('latest develop can be failed while weekly reference stays eligible', async
   assert.equal(summary.overview.weeklyRunId, 'baseline');
   assert.match(summary.markdown, /\| gfx950 \| default \| 3\/3 \| 300 s \| N\/A \| 300 s \/ 1.000× \|/);
 });
+
+test('separates plugin benchmark profiles into dedicated overview tables without skewing plain totals', async () => {
+  const weeklyV2 = run('weekly-v2', 'a'.repeat(40), '2026-10-27T00:00:00Z');
+  weeklyV2.provenance.rocjitsu.rocjitsu_commit_timestamp = '2026-10-27T00:00:00Z';
+  weeklyV2.execution_summary.benchmark_suite = 'performance-v2';
+
+  const latestV3 = run('latest-v3', baselineSha, '2026-11-01T00:00:00Z');
+  latestV3.provenance.rocjitsu.rocjitsu_commit_timestamp = '2026-11-01T00:00:00Z';
+  latestV3.execution_summary.benchmark_suite = 'performance-v3';
+  latestV3.benchmark_results.push(
+    {
+      ...structuredClone(latestV3.benchmark_results[0]),
+      id: `${latestV3.benchmark_results[0].id}.race`,
+      suite: 'Race Detector',
+      name: `${latestV3.benchmark_results[0].name} (race detector)`,
+      plugin_profile: 'race',
+      timing_results_s: [200],
+    },
+    {
+      ...structuredClone(latestV3.benchmark_results[0]),
+      id: `${latestV3.benchmark_results[0].id}.counter`,
+      suite: 'Counter Plugin',
+      name: `${latestV3.benchmark_results[0].name} (counter plugin)`,
+      plugin_profile: 'counter',
+      timing_results_s: [110],
+    },
+  );
+
+  const candidate = structuredClone(latestV3);
+  candidate.publication.id = 'candidate';
+  candidate.publication.source = { branch: 'feature', base: { branch: 'develop', commit: baselineSha } };
+  candidate.provenance.rocjitsu.rocjitsu_commit_sha = candidateSha;
+  candidate.provenance.rocjitsu.rocjitsu_commit_timestamp = '2026-11-02T00:00:00Z';
+  candidate.execution_summary.timestamp = '2026-11-02T00:00:00Z';
+  candidate.execution_summary.finished_at = '2026-11-02T00:00:00Z';
+  // Only the race benchmark sped up by 2x; plain benchmarks stayed identical.
+  candidate.benchmark_results.find((r) => r.plugin_profile === 'race').timing_results_s = [100];
+  candidate.benchmark_results.find((r) => r.plugin_profile === 'counter').timing_results_s = [110];
+
+  const summary = await summarize([weeklyV2, latestV3, candidate]);
+  assert.equal(summary.overview.weeklyRunId, 'weekly-v2');
+  assert.equal(summary.overview.latestDevelopRunId, 'latest-v3');
+  // Main overview table sums only the 3 plain benchmarks (300 s, 1.000x).
+  assert.match(summary.markdown, /\| gfx950 \| default \| 3\/3 \| 300 s \| 300 s \/ 1.000× \| 300 s \/ 1.000× \|/);
+  // Plugin subtables render automatically per profile and keep latest develop speedup even when 1W predates v3.
+  assert.match(summary.markdown, /#### Plugin benchmarks \(`counter`\)/);
+  assert.match(summary.markdown, /\| gfx950 \| default \| 1\/1 \| 110 s \| 110 s \/ 1.000× \| N\/A \|/);
+  assert.match(summary.markdown, /#### Plugin benchmarks \(`race`\)/);
+  assert.match(summary.markdown, /\| gfx950 \| default \| 1\/1 \| 100 s \| 200 s \/ 2.000× \| N\/A \|/);
+  // Recorded-base comparison includes the race benchmark in Largest observed changes.
+  assert.match(summary.markdown, /5\/5 benchmarks completed/);
+  assert.match(summary.markdown, /\*\*1 faster, 0 slower\*\*/);
+  assert.match(summary.markdown, /\\\(race detector\\\).*\| 200 s \| 100 s \| -50\.0% \|/);
+});
