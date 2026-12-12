@@ -40,6 +40,11 @@ struct inspectorEventPool {
   uint32_t collTotalSize;
   uint32_t collAllocCount;
   uint32_t collChunkCount;
+  // Collectives whose expected channel count was the descriptor's cap, which only says "that many
+  // or more": they can never be completed, so they are held until teardown reports them, and the
+  // count last written to the output, so a dump can tell when it moved.
+  uint32_t collHeldLowerBound;
+  uint32_t collHeldLastReported;
   pthread_mutex_t collPoolLock;
 
   // P2P info pool
@@ -72,6 +77,10 @@ inspectorResult_t inspectorEventPoolInit(uint32_t collPoolSize,
                                         uint32_t p2pPoolSize,
                                         uint32_t commPoolSize);
 inspectorResult_t inspectorEventPoolFinalize();
+void inspectorCollInfoSetChannels(struct inspectorCollInfo* collInfo, uint32_t reported);
+uint32_t inspectorEventPoolHeldCollCount();
+bool inspectorEventPoolHeldCollNeedsReport(uint32_t held);
+void inspectorEventPoolAckHeldCollReport(uint32_t held);
 
 struct inspectorCollInfo* inspectorEventPoolAllocColl();
 struct inspectorP2pInfo* inspectorEventPoolAllocP2p();

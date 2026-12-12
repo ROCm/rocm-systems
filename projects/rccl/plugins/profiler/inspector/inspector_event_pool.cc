@@ -60,6 +60,8 @@ static inspectorResult_t initCollectivePool(uint32_t strideSize) {
   g_eventPool.collTotalSize = 0;
   g_eventPool.collAllocCount = 0;
   g_eventPool.collChunkCount = 0;
+  g_eventPool.collHeldLowerBound = 0;
+  g_eventPool.collHeldLastReported = 0;
   g_eventPool.collChunkList = nullptr;
   g_eventPool.collFreeList = nullptr;
 
@@ -443,8 +445,115 @@ inspectorResult_t inspectorEventPoolInit(uint32_t collPoolSize,
  *
  */
 inspectorResult_t inspectorEventPoolFinalize() {
+  // A collective whose channel count arrived as the descriptor's cap can never be completed, so
+  // its record is still here. Every dump's metadata carries this count; log it once too, for a
+  // run that has raised its debug level.
+  if (g_eventPool.collHeldLowerBound != 0) {
+    NOTICE_INSPECTOR(
+      "NCCL Inspector: %u collective(s) were not reported because their channel count arrived as "
+      "the profiler descriptor's cap of %d, which only means \"that many or more\", so their "
+      "completion could not be determined",
+      g_eventPool.collHeldLowerBound, DESCR_NCHANNELS_CAP);
+  }
   cleanupPartialPoolInit();
   return inspectorSuccess;
+}
+
+/*
+ * Description:
+ *   Record how many KernelCh events a collective is expected to deliver. A count that arrived as
+ *   the descriptor's cap is only a lower bound, so the record can never be completed and is
+ *   counted as held until teardown reports it or inspectorEventPoolReleaseColl() takes it back
+ *   out of the count.
+ *
+ * Thread Safety:
+ *
+ *   Thread-safe.
+ *
+ * Parameters:
+ *
+ *   collInfo - Collective info to fill in.
+ *   reported - The channel count as the event descriptor carried it.
+ *
+ */
+void inspectorCollInfoSetChannels(struct inspectorCollInfo* collInfo, uint32_t reported) {
+  collInfo->nChannels = inspectorChannelsToExpect(reported);
+  collInfo->nChannelsIsLowerBound = reported >= DESCR_NCHANNELS_CAP;
+  if (!collInfo->nChannelsIsLowerBound) return;
+
+  pthread_mutex_lock(&g_eventPool.collPoolLock);
+  g_eventPool.collHeldLowerBound++;
+  pthread_mutex_unlock(&g_eventPool.collPoolLock);
+}
+
+/*
+ * Description:
+ *   How many collectives are held because their channel count was only a lower bound, and so
+ *   will not appear in the output. Reported in every dump's metadata, since a log message is
+ *   filtered out unless the run raised its debug level.
+ *
+ * Thread Safety:
+ *
+ *   Thread-safe.
+ *
+ * Return:
+ *
+ *   uint32_t - Number of held collectives.
+ *
+ */
+uint32_t inspectorEventPoolHeldCollCount() {
+  pthread_mutex_lock(&g_eventPool.collPoolLock);
+  uint32_t held = g_eventPool.collHeldLowerBound;
+  pthread_mutex_unlock(&g_eventPool.collPoolLock);
+  return held;
+}
+
+/*
+ * Description:
+ *   Whether `held`, a count the caller has already snapshotted, differs from what the output last
+ *   reported. A dump with no records and no drops writes nothing, so without this a run whose only
+ *   affected collectives are held ones would explain itself nowhere.
+ *
+ * Thread Safety:
+ *
+ *   Thread-safe.
+ *
+ * Parameters:
+ *
+ *   held - The count this dump would write.
+ *
+ * Return:
+ *
+ *   bool - true when this dump should write a record for it.
+ *
+ */
+bool inspectorEventPoolHeldCollNeedsReport(uint32_t held) {
+  pthread_mutex_lock(&g_eventPool.collPoolLock);
+  bool changed = held != g_eventPool.collHeldLastReported;
+  pthread_mutex_unlock(&g_eventPool.collPoolLock);
+  return changed;
+}
+
+/*
+ * Description:
+ *   Records that the output now carries `held`. Takes the value that was written rather than
+ *   today's count, and is called once the record has serialized: acknowledging anything else
+ *   would leave a later count looking already reported, and the output stale for the rest of
+ *   the run.
+ *
+ * Thread Safety:
+ *
+ *   Thread-safe.
+ *
+ * Parameters:
+ *
+ *   held - The count the record carried.
+ *
+ */
+void inspectorEventPoolAckHeldCollReport(uint32_t held) {
+  pthread_mutex_lock(&g_eventPool.collPoolLock);
+  g_eventPool.collHeldLastReported = held;
+  pthread_mutex_unlock(&g_eventPool.collPoolLock);
 }
 
 /*
@@ -635,6 +744,10 @@ void inspectorEventPoolReleaseColl(struct inspectorCollInfo* collInfo) {
   entry->next = g_eventPool.collFreeList;
   g_eventPool.collFreeList = entry;
   g_eventPool.collAllocCount--;
+  // Released after all, so it is not one of the records teardown reports as held.
+  if (collInfo->nChannelsIsLowerBound && g_eventPool.collHeldLowerBound != 0) {
+    g_eventPool.collHeldLowerBound--;
+  }
 
   pthread_mutex_unlock(&g_eventPool.collPoolLock);
 }

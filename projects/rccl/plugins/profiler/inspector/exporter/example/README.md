@@ -115,10 +115,11 @@ The tool generates:
     "nnodes": 4
   },
   "metadata": {
-    "inspector_output_format_version": "v4.3",
+    "inspector_output_format_version": "v4.4",
     "git_rev": "75e61acda-dirty",
     "rec_mechanism": "nccl_profiler_interface",
     "dump_timestamp_us": 1749490229087081,
+    "unreported_colls_capped_nchannels": 0,
     "hostname": "example-hostname",
     "pid": 468528
   },

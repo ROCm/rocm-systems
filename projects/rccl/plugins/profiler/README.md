@@ -510,6 +510,49 @@ call of the last `ncclProfileProxyOp` event to mark the completion of the associ
 can be achieved by reference counting the collective event and letting calls to `startEvent` and `stopEvent`
 increment and decrement the reference counter, respectively.
 
+### `nChannels`: how many `ncclProfileKernelCh` events to expect
+
+`coll.nChannels` and `p2p.nChannels` are the number of `ncclProfileKernelCh` events the operation
+will deliver, not just a statistic. A plugin that releases its per-operation record when the
+operation stops and its children have all stopped must take `nChannels` as the child count to wait
+for. Releasing earlier is a use-after-free: `stopEvent` for a collective only means it was enqueued,
+and the `ncclProfileKernelCh` events are delivered afterwards, from the profiler thread.
+
+Both fields are `uint8_t` in every descriptor version, while RCCL raises `MAXCHANNELS` to 256 (512
+in an `ENABLE_WARP_SPEED` build). A count that does not fit is reported as 255 and RCCL logs a
+notice once per process, visible from `NCCL_DEBUG=ATTN` upwards, so **255 means "255 or more", not
+exactly 255**. A plugin that keys its record lifetime on the count
+must read 255 as a lower bound and wait for its own maximum channel count instead, as both in-tree
+plugins that key on it do (the ACCL plugin and the Inspector); such a record is released late, or
+held until the plugin's own end-of-run drain, which is the safe direction. Taking 255 literally
+releases the record while its remaining children are still being delivered. Note that the channel
+events of one operation are not all started before the first of them stops, so the number of
+children seen so far is not a safe completion test either. Reading 255 as a lower bound makes the
+record lifetime safe for operations up to 256 channels; past that the descriptor cannot describe
+the operation at all — see *Known Limitations*.
+
+A plugin binary built against the older behaviour needs attention, because the value it sees for
+such an operation changed: it used to arrive as 0, from a count that wrapped, and now arrives as
+255. A plugin that promoted only 0 to its own maximum therefore takes 255 literally and releases
+its record one child early on a 256-channel collective. Rebuild such a plugin against this
+contract, or give it the same handling for the cap value; a plugin that never had the
+promote-the-zero workaround only gains, since it used to be told 0 and wait for nothing.
+
+The cost of reading 255 as a lower bound is that an operation on exactly 255 channels is
+indistinguishable from a larger one, so its record is held for the drain rather than completed. A
+collective's channel count comes from its message layout, so on a communicator allowed 256 channels
+or more any message size whose layout lands on exactly 255 pays this, not only a run that asks for
+255 channels. A plugin should account for the records it then cannot complete somewhere its own
+output will show, not only in a log message, which is filtered out unless the run raised
+`NCCL_DEBUG`: the ACCL plugin counts them among its leaked collectives and the Inspector carries
+the count in every dump's metadata — see *Known Limitations*.
+
+RCCL Addon collectives (DDA, GIN-SDMA) deliver no `ncclProfileKernelCh` events at all and report
+`nChannels == 0` together with `nWarps == 0`. That pair is the sentinel for "this collective has no
+KernelCh children": a plugin must not wait for any, and must not promote the 0 to a channel count
+of its own. Because a real collective never reports 0, `nChannels == 0` alone is enough to recognize
+an Addon collective; `nWarps == 0` is the historical second half of the sentinel.
+
 ## PXN
 
 PXN causes some proxy operations to be processed in a remote proxy thread that differs from the one that
@@ -535,6 +578,34 @@ thread. Thus, the proxy progress thread infrastructure is shared between the net
 the proxy is serving network requests the kernel profiling probing can be delayed, causing loss of
 accuracy. Similarly, if the CPU is under heavy load and the scheduling of the proxy progress thread is
 delayed, a similar loss of accuracy can be encountered.
+
+The `uint8_t` `coll.nChannels` and `p2p.nChannels` descriptor fields cannot express a channel count
+above 255, which RCCL's `MAXCHANNELS` of 256 (512 in an `ENABLE_WARP_SPEED` build) allows. Such a
+count is reported as 255, which therefore means "255 or more". A plugin reading it as a lower bound
+and waiting for its own maximum, as described above, has no exact child count for an operation
+above that maximum, and cannot tell an exactly-255-channel operation from a larger one. The second
+case holds the record for the plugin's drain instead of completing it, and is reached on a
+communicator allowed 256 channels or more by any message size whose channel layout lands on exactly
+255, so a plugin with a fixed record pool should account for the held records.
+
+The point-to-point count has its own ceiling, and the saturation does not lift it. With
+`ncclProfileKernelCh` enabled the count is taken from the operation's channel mask, a single 64-bit
+word, so it is exact and never exceeds 64. With those events disabled it is taken from the task's
+own channel count, which is itself an 8-bit field, so a point-to-point task on 256 channels or more
+arrives at the descriptor already wrapped and reports 0 whatever the descriptor field can hold.
+
+**The guarantee stops at 256 channels.** `kernelCh.channelId` is `uint8_t` as well, so in a
+512-channel build the ids of channels 256 and above alias onto 0-255. Neither the count nor the id
+then distinguishes those channels, so a plugin keyed on the count expects at most its own maximum,
+sees events for every channel with the upper half aliased onto the lower half, completes once that
+maximum has reported, and takes the remaining events into a record it has already released — the
+very failure the saturated count removes at 256 channels and below. An id range check does not
+help, since a `uint8_t` cannot hold a value of 256 or more in the first place. Closing this needs
+wider count and id fields, which means a new descriptor version. Reaching it needs both a
+512-channel build and `NCCL_MAX_NCHANNELS` above 256; note that `ENABLE_WARP_SPEED` defaults off in
+CMake but `install.sh` enables it for the architectures that support it, so such a build is not
+necessarily a deliberate choice. A plugin binary built before the count saturated releases a record
+early at 256 channels as well, for the reason given with the contract above.
 
 To mitigate this effect, with version 4 of the profiler NCCL uses a per-channel ring buffer of 64 elements.
 Every counter is complemented by two timestamps (ptimers) supplied by the NCCL kernel (one for start and one

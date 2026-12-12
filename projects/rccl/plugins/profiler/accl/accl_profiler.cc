@@ -902,23 +902,29 @@ __hidden ncclResult_t acclPluginStartEvent(void* context, void** eHandle,
     // eDescr->coll.nChannels is uint8_t (profiler_v5.h), but RCCL's
     // ncclTaskColl::nChannels is uint16_t (enqueue.cc) and MAXCHANNELS is 256 —
     // deliberately raised so NCCL_MAX_NCHANNELS=256 is a supported setting. A
-    // 256-channel collective therefore arrives here as 0.
+    // 256-channel collective therefore cannot be expressed in the field: RCCL
+    // reports ACCL_DESCR_NCHANNELS_CAP for "that many or more", and a core from
+    // before that saturation wrapped 256 to 0.
     //
-    // Promote a reported 0 to ACCL_MAX_CHANNELS instead of taking it literally.
+    // Neither value is a child count, so wait for ACCL_MAX_CHANNELS instead.
     // Erring high only delays finalization: the slot stays allocated and is
     // reclaimed by the drain in acclPluginFinalize(). Erring low would satisfy
-    // acclShouldFinalize() at coll-stop and free the slot while the proxy
-    // thread is still delivering KernelCh events into it — RCCL fires coll-stop
-    // immediately after ncclProxyStart(), not after the collective completes.
+    // acclShouldFinalize() while the proxy thread is still delivering KernelCh
+    // events into the slot, which this then frees and recycles — RCCL fires
+    // coll-stop immediately after ncclProxyStart(), not after the collective
+    // completes. The cost is that a collective on exactly
+    // ACCL_DESCR_NCHANNELS_CAP channels is indistinguishable from a larger one
+    // and is reclaimed by the drain rather than recorded.
     //
     // FIXME: Remove when Addon collectives gain KernelCh event support.
     // RCCL Addon collectives (DDA, GIN-SDMA) do not support KernelCh events and report nChannels=0, nWarps=0.
-    // So if both nChannels=0 and nWarps=0, this is an Addon collective and the reported 0 is real.
-    // Otherwise, promote reported 0 to ACCL_MAX_CHANNELS as above.
+    // So if both nChannels=0 and nWarps=0, this is an Addon collective and the reported 0 is real:
+    // it has no KernelCh children to wait for.
     bool isAddonCollective = (eDescr->coll.nChannels == 0 && eDescr->coll.nWarps == 0);
+    bool countIsLowerBound = !isAddonCollective && (eDescr->coll.nChannels == 0 ||
+                                                    eDescr->coll.nChannels == ACCL_DESCR_NCHANNELS_CAP);
     coll->nChannelsRaw = eDescr->coll.nChannels;
-    coll->nChannels = (eDescr->coll.nChannels || isAddonCollective) ? eDescr->coll.nChannels
-                                                                    : ACCL_MAX_CHANNELS;
+    coll->nChannels = countIsLowerBound ? ACCL_MAX_CHANNELS : eDescr->coll.nChannels;
     coll->nKernelChExpected = coll->nChannels;
     coll->msgSizeBytes = msgSize;
     coll->tsCollStartUs = acclGetTimeUs();

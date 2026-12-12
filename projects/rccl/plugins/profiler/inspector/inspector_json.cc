@@ -1,4 +1,5 @@
 #include "inspector_json.h"
+#include "inspector_event_pool.h"
 #include "inspector_ring.h"
 
 #include <inttypes.h>
@@ -57,13 +58,19 @@ static inspectorResult_t inspectorCommInfoHeader(jsonFileOutput* jfo,
  *   inspectorResult_t - success or error code.
  *
  */
-static inspectorResult_t inspectorCommInfoMetaHeader(jsonFileOutput* jfo) {
+static inspectorResult_t inspectorCommInfoMetaHeader(jsonFileOutput* jfo, uint32_t heldCapped) {
   JSON_CHK(jsonStartObject(jfo));
   {
-    JSON_CHK(jsonKey(jfo, "inspector_output_format_version")); JSON_CHK(jsonStr(jfo, "v4.3"));
+    JSON_CHK(jsonKey(jfo, "inspector_output_format_version")); JSON_CHK(jsonStr(jfo, "v4.4"));
     JSON_CHK(jsonKey(jfo, "git_rev")); JSON_CHK(jsonStr(jfo, get_git_version_info()));
     JSON_CHK(jsonKey(jfo, "rec_mechanism")); JSON_CHK(jsonStr(jfo, "nccl_profiler_interface"));
     JSON_CHK(jsonKey(jfo, "dump_timestamp_us")); JSON_CHK(jsonUint64(jfo, inspectorGetTime()));
+    // Collectives missing from this output because their channel count arrived as the profiler
+    // descriptor's cap, which only means "that many or more", so their completion cannot be
+    // determined. Carried here rather than only logged: a log message is filtered out unless the
+    // run raised its debug level, and these collectives are absent from the records either way.
+    JSON_CHK(jsonKey(jfo, "unreported_colls_capped_nchannels"));
+    JSON_CHK(jsonUint64(jfo, heldCapped));
     char hostname[256];
     gethostname(hostname, 255);
     JSON_CHK(jsonKey(jfo, "hostname")); JSON_CHK(jsonStr(jfo, hostname));
@@ -305,6 +312,8 @@ struct inspectorCommDumpStats {
   uint64_t p2pRecords = 0;
   uint64_t p2pDroppedTotal = 0;
   uint64_t p2pDroppedSinceLastDump = 0;
+  // One snapshot per dump, so the decision to write and the value written cannot disagree.
+  uint32_t heldCapped = 0;
 };
 
 /*
@@ -389,7 +398,7 @@ static inspectorResult_t inspectorCommInfoDumpStats(jsonFileOutput* jfo,
     inspectorCommInfoHeader(jfo, commInfo);
 
     JSON_CHK(jsonKey(jfo, "metadata"));
-    inspectorCommInfoMetaHeader(jfo);
+    inspectorCommInfoMetaHeader(jfo, stats->heldCapped);
 
     JSON_CHK(jsonKey(jfo, "dump_stats"));
     JSON_CHK(jsonStartObject(jfo));
@@ -428,10 +437,14 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
   INS_CHK(inspectorCommInfoDrainColl(commInfo, drainedColl, &stats));
   INS_CHK(inspectorCommInfoDrainP2p(commInfo, drainedP2p, &stats));
 
-  // Emit only when this comm produced records or has newly dropped entries to
-  // report, so idle communicators don't generate empty stats records.
+  // Emit only when this comm produced records or has something new to report, so idle
+  // communicators don't generate empty stats records. A change in the collectives held because
+  // their channel count was only a lower bound counts as news: those never become records of
+  // their own, so a dump that skipped this would leave them unexplained in the output.
   bool haveDrops = stats.collDroppedSinceLastDump != 0 || stats.p2pDroppedSinceLastDump != 0;
-  if (drainedColl.empty() && drainedP2p.empty() && !haveDrops) {
+  stats.heldCapped = inspectorEventPoolHeldCollCount();
+  bool haveHeldChange = inspectorEventPoolHeldCollNeedsReport(stats.heldCapped);
+  if (drainedColl.empty() && drainedP2p.empty() && !haveDrops && !haveHeldChange) {
     return inspectorSuccess;
   }
 
@@ -445,7 +458,7 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
       inspectorCommInfoHeader(jfo, commInfo);
 
       JSON_CHK(jsonKey(jfo, "metadata"));
-      inspectorCommInfoMetaHeader(jfo);
+      inspectorCommInfoMetaHeader(jfo, stats.heldCapped);
 
       JSON_CHK(jsonKey(jfo, "coll_perf"));
       INS_CHK(inspectorCompletedColl(jfo, &drainedColl[i]));
@@ -460,7 +473,7 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
       inspectorCommInfoHeader(jfo, commInfo);
 
       JSON_CHK(jsonKey(jfo, "metadata"));
-      inspectorCommInfoMetaHeader(jfo);
+      inspectorCommInfoMetaHeader(jfo, stats.heldCapped);
 
       JSON_CHK(jsonKey(jfo, "p2p_perf"));
       INS_CHK(inspectorCompletedP2p(jfo, &drainedP2p[i]));
@@ -469,6 +482,8 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
     JSON_CHK(jsonNewline(jfo));
   }
   JSON_CHK(jsonUnlockOutput(jfo));
+  // Only now, with the records written: see inspectorEventPoolAckHeldCollReport().
+  inspectorEventPoolAckHeldCollReport(stats.heldCapped);
   return inspectorSuccess;
 }
 

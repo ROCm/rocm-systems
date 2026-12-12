@@ -20,6 +20,17 @@
 #include "version.h"
 
 #define MAX_CHANNELS                     256 // RCCL MAXCHANNELS
+// Largest value the uint8_t nChannels descriptor field can carry.
+#define DESCR_NCHANNELS_CAP              255
+
+// Number of KernelCh events to expect from an operation that advertised `reported` channels.
+// RCCL reports DESCR_NCHANNELS_CAP for any count the field cannot hold, so that value means "that
+// many or more" (plugins/profiler/README.md): take it as MAX_CHANNELS instead of an exact count, or
+// the record is released while its remaining channels are still delivering into it. Erring high
+// only delays the release. A reported 0 is the Addon sentinel for no KernelCh children and is exact.
+static inline uint32_t inspectorChannelsToExpect(uint32_t reported) {
+  return reported >= DESCR_NCHANNELS_CAP ? MAX_CHANNELS : reported;
+}
 
 // Bump when ncclProfiler_t alias changes to a new interface version.
 #define NCCL_PROFILER_INTERFACE_VERSION 8
@@ -261,6 +272,9 @@ struct inspectorCollInfo {
   uint64_t tsStartUsec;
   uint64_t tsCompletedUsec;
   uint32_t nChannels;
+  // Set when nChannels came from the descriptor's cap value, which only says "that many or more":
+  // such a record can never be completed and is counted as held at teardown.
+  bool nChannelsIsLowerBound;
   uint32_t nKernelChStarted;
   uint32_t nKernelChCompleted;
   pthread_rwlock_t guard;
@@ -313,6 +327,11 @@ extern ncclDebugLogger_t logFn;
 #else
 #define WARN_INSPECTOR(...) INFO_INSPECTOR(__VA_ARGS__)
 #endif
+// For the few notices that explain output the run would otherwise find missing, on every
+// subsystem and not gated by NCCL_INSPECTOR_ENABLE_WARN. ATTN because nothing failed: WARN would
+// replace what ncclGetLastError() reports. Like any level below ERROR it is filtered out unless
+// the run raised NCCL_DEBUG, so anything a run must not miss belongs in the output as well.
+#define NOTICE_INSPECTOR(...) logFn(NCCL_LOG_ATTN, NCCL_ALL, __func__, __LINE__, __VA_ARGS__)
 
 inline int ncclTypeSize(ncclDataType_t type) {
   switch (type) {

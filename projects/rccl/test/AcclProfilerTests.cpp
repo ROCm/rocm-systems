@@ -1765,6 +1765,204 @@ TEST(AcclProfilerNChannels, Wrapped256DoesNotFinalizeEarly) {
     );
 }
 
+// RCCL reports the cap (255) for any count the uint8_t field cannot hold, so a 256-channel
+// collective reports one child fewer than it delivers. Taking the cap literally would free the
+// slot before the last KernelCh stop writes into it, so the cap stands for ACCL_MAX_CHANNELS.
+TEST(AcclProfilerNChannels, CappedCountWaitsForEveryChannel) {
+    ScopedProfilerDir dir("nch_sat");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.CappedCountWaitsForEveryChannel",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2603, &mask, "nch_sat_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventDescr_v5_t d;
+            MakeCollDescr(&d, /*nChannels=*/255, /*seqNumber=*/72, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+
+            void* kch[256];
+            for (int c = 0; c < 256; c++) {
+                ncclProfilerEventDescr_v5_t kd;
+                MakeKernelChDescr(&kd, coll, c, /*pTimer=*/1000000);
+                ASSERT_EQ(acclPluginStartEvent(ctx, &kch[c], &kd), 0);
+                ASSERT_NE(kch[c], nullptr) << "channel " << c;
+            }
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            for (int c = 0; c < 255; c++) {
+                ASSERT_EQ(acclPluginRecordEventState(
+                    kch[c], ncclProfilerKernelChStop, &sa), 0);
+                ASSERT_EQ(acclPluginStopEvent(kch[c]), 0);
+            }
+            EXPECT_TRUE(ReadProfilerOutput(dir.c_str(), "0x2603").empty())
+                << "The reported count is reached but channel 255 has not stopped: finalizing "
+                   "here frees the slot it still writes into";
+
+            ASSERT_EQ(acclPluginRecordEventState(
+                kch[255], ncclProfilerKernelChStop, &sa), 0);
+            ASSERT_EQ(acclPluginStopEvent(kch[255]), 0);
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2603");
+            ASSERT_FALSE(out.empty()) << "No profiler output produced";
+            EXPECT_NE(out.find("\"coll_sn\":72"), std::string::npos)
+                << "The collective must be recorded once its last channel reports";
+            EXPECT_NE(out.find("\"coll_n_channels_reported\":255"), std::string::npos)
+                << "The raw ABI value must stay visible next to the count waited for";
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2603"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// The same 256 channels, but each one starts and stops before the next starts, which is what the
+// RCCL profiler thread does when the device has published both counters of a channel by the time
+// it reaches that channel. The channels seen so far therefore reach 255 while channel 255 has not
+// started, so they are no completion test; only the promoted count is.
+TEST(AcclProfilerNChannels, CappedCountInterleavedChannelsDoesNotFinalizeEarly) {
+    ScopedProfilerDir dir("nch_inter");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.CappedCountInterleavedChannelsDoesNotFinalizeEarly",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2604, &mask, "nch_inter_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventDescr_v5_t d;
+            MakeCollDescr(&d, /*nChannels=*/255, /*seqNumber=*/73, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+
+            // Coll-stop first, as RCCL fires it right after ncclProxyStart().
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            for (int c = 0; c < 256; c++) {
+                ncclProfilerEventDescr_v5_t kd;
+                MakeKernelChDescr(&kd, coll, c, /*pTimer=*/1000000);
+                void* kch = nullptr;
+                ASSERT_EQ(acclPluginStartEvent(ctx, &kch, &kd), 0);
+                ASSERT_NE(kch, nullptr) << "channel " << c;
+                ASSERT_EQ(acclPluginRecordEventState(
+                    kch, ncclProfilerKernelChStop, &sa), 0);
+                ASSERT_EQ(acclPluginStopEvent(kch), 0);
+                if (c < 255) {
+                    EXPECT_TRUE(ReadProfilerOutput(dir.c_str(), "0x2604").empty())
+                        << "Finalized after channel " << c
+                        << ", while later channels still write into the slot";
+                }
+            }
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2604");
+            ASSERT_FALSE(out.empty()) << "No profiler output produced";
+            EXPECT_NE(out.find("\"coll_sn\":73"), std::string::npos);
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2604"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// An Addon collective reports nChannels=0 with nWarps=0 to say it has no KernelCh children at
+// all, which must not be read as a lower bound: that would hold every DDA and GIN-SDMA collective
+// until the drain.
+TEST(AcclProfilerNChannels, AddonSentinelExpectsNoChannels) {
+    ScopedProfilerDir dir("nch_addon");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.AddonSentinelExpectsNoChannels",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2606, &mask, "nch_addon_test",
+                                     1, 2, 0, nullptr), 0);
+
+            // Not MakeCollDescr(): it sets nWarps=1 so its collectives are not Addon ones.
+            ncclProfilerEventDescr_v5_t d;
+            memset(&d, 0, sizeof(d));
+            d.type = ncclProfileColl;
+            d.coll.func = "AllReduce";
+            d.coll.algo = "Ring";
+            d.coll.proto = "Simple";
+            d.coll.datatype = "ncclFloat32";
+            d.coll.count = 1024;
+            d.coll.seqNumber = 75;
+            d.coll.nChannels = 0;
+            d.coll.nWarps = 0;
+
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2606");
+            EXPECT_NE(out.find("\"coll_sn\":75"), std::string::npos)
+                << "An Addon collective has no KernelCh children, so its coll-stop completes it";
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2606"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// The cost of reading the cap as a lower bound: a collective on exactly that many channels cannot
+// be told from a larger one, so its slot is held for the end-of-run drain instead of being
+// recorded. The channel count comes from the message layout, so any collective that lands on
+// exactly 255 channels pays this, not only one asked for 255 channels.
+TEST(AcclProfilerNChannels, ExactlyCappedChannelCountIsHeldForTheDrain) {
+    ScopedProfilerDir dir("nch_exact");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.ExactlyCappedChannelCountIsHeldForTheDrain",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2605, &mask, "nch_exact_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventDescr_v5_t d;
+            MakeCollDescr(&d, /*nChannels=*/255, /*seqNumber=*/74, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            for (int c = 0; c < 255; c++) {
+                ncclProfilerEventDescr_v5_t kd;
+                MakeKernelChDescr(&kd, coll, c, /*pTimer=*/1000000);
+                void* kch = nullptr;
+                ASSERT_EQ(acclPluginStartEvent(ctx, &kch, &kd), 0);
+                ASSERT_EQ(acclPluginRecordEventState(
+                    kch, ncclProfilerKernelChStop, &sa), 0);
+                ASSERT_EQ(acclPluginStopEvent(kch), 0);
+            }
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            EXPECT_EQ(ReadProfilerOutput(dir.c_str(), "0x2605").find("\"coll_perf\""),
+                      std::string::npos)
+                << "Every one of the 255 channels reported, but a 256th could still be coming";
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2605"),
+                                  {{"leaked_collectives", 1}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
 // =========================================================================
 // End-of-run summary: data loss must be visible in the output itself
 // =========================================================================
