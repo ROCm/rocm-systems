@@ -361,10 +361,10 @@ void NullDevice::fillDeviceInfo(const Pal::DeviceProperties& palProp,
 
   // The aperture is host DRAM the GPU addresses directly, so discount it by at most
   // 25%, capped at 4 GiB, rather than the 50/75% heuristic. Applies to every APU.
-  const uint64_t gartCredit = gartSize - std::min<uint64_t>(gartSize / 4, 4 * Gi);
+  gartCredit_ = gartSize - std::min<uint64_t>(gartSize / 4, 4 * Gi);
 
   if (settings().apuSystem_) {
-    info_.globalMemSize_ += gartCredit;
+    info_.globalMemSize_ += gartCredit_;
   }
 
   // Find the largest heap form FB memory
@@ -2029,6 +2029,39 @@ bool Device::unbindExternalDevice(uint flags, void* const pDevice[], void* pCont
       LogWarning("Failed glDissociate()");
       return false;
     }
+  }
+  return true;
+}
+
+bool Device::canAllocateBacking(uint64_t size, bool host) const {
+  if (!PAL_ADMISSION_CHECK || !amd::IS_HIP || !settings().apuSystem_ ||
+      !settings().alwaysResident_ || !heapInitComplete_) {
+    return true;
+  }
+  const auto availableBytes = [this, host]() -> uint64_t {
+    size_t freeMemory[2] = {};
+    if (!globalFreeMemory(freeMemory)) {
+      return std::numeric_limits<uint64_t>::max();
+    }
+    uint64_t available = static_cast<uint64_t>(freeMemory[0]) * Ki;
+    if (host) {
+      const uint64_t local = allocedMem[Pal::GpuHeapLocal] + allocedMem[Pal::GpuHeapInvisible];
+      const uint64_t shared = available + gartCredit_ + local;
+      const uint64_t total = info().globalMemSize_;
+      available = std::min(available, (shared > total) ? shared - total : 0);
+    }
+    const uint64_t cache = resourceCache().cacheSize();
+    return (available > cache) ? available - cache : 0;
+  };
+  uint64_t available = availableBytes();
+  if (size > available && resourceCache().free()) {
+    available = availableBytes();
+  }
+  if (size > available) {
+    LogPrintfError("%s backing admission: %llu bytes exceed available %llu bytes",
+                   host ? "Host" : "Device", static_cast<unsigned long long>(size),
+                   static_cast<unsigned long long>(available));
+    return false;
   }
   return true;
 }
