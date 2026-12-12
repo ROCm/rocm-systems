@@ -1998,7 +1998,10 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
   // Compute how much to split operations
   // Try to use all channels, but one channel per operation.
   int minChannelsPerPeer = comm->p2pnChannelsPerPeer;
-  while (minChannelsPerPeer * nRanks > comm->p2pnChannels && minChannelsPerPeer > 1) minChannelsPerPeer /= 2;
+  // A peer limit below the communicator size already sized the per-peer count for that many peers,
+  // so it stays the minimum instead of being split across every rank.
+  if (comm->p2pMaxPeers <= 0 || comm->p2pMaxPeers >= nRanks)
+    while (minChannelsPerPeer * nRanks > comm->p2pnChannels && minChannelsPerPeer > 1) minChannelsPerPeer /= 2;
 
   int planMaxCTAs = MAXCHANNELS;
   while (comm->planner.nTasksP2p != 0) {

@@ -234,6 +234,80 @@ struct AllToAllPlanScene {
 };
 }  // namespace
 
+namespace {
+// One send to rank 1 on a 4-rank, 128-channel communicator.
+struct PairSendPlanScene {
+  static constexpr int kRanks = 4;
+  static constexpr int kP2pChannels = 128;
+  static constexpr int kPeer = 1;
+
+  BatchPlanComm bp{/*nNodes=*/1, /*cudaArch=*/942};
+  std::unique_ptr<ncclTopoSystem> topo{new ncclTopoSystem{}};
+  std::vector<ncclComm::P2pSchedulePair> rounds = std::vector<ncclComm::P2pSchedulePair>(kRanks);
+  std::vector<ncclKernelPlanner::Peer> plannerPeers = std::vector<ncclKernelPlanner::Peer>(kRanks);
+  std::vector<ncclChannelPeer> channelPeers = std::vector<ncclChannelPeer>(kRanks);
+  std::vector<ncclChannelPeer*> peerSlots = std::vector<ncclChannelPeer*>(kRanks);
+  ncclTaskP2p send{};
+  char sendBuf[8]{};
+
+  PairSendPlanScene(int channelsPerPeer, int maxP2pPeers, ssize_t bytes) {
+    InstallSendRecvDevFuncIds();
+    ncclComm* c = bp.c();
+    c->rank = 0;
+    c->nRanks = kRanks;
+    c->p2pnChannels = kP2pChannels;
+    c->p2pnChannelsPerPeer = channelsPerPeer;
+    c->p2pMaxPeers = maxP2pPeers;
+    c->p2pChannelShiftSize = 0;
+    c->p2pChunkSize = 512 << 10;
+    c->buffSizes[NCCL_PROTO_SIMPLE] = 4 << 20;
+    SetSingleGpuArch(topo.get(), "gfx942");
+    c->topo = topo.get();
+    for (int round = 0; round < kRanks; ++round) {
+      rounds[round].sendRank = round;
+      rounds[round].recvRank = (kRanks - round) % kRanks;
+    }
+    c->p2pSchedule = rounds.data();
+    c->planner.peers = plannerPeers.data();
+    for (int peer = 0; peer < kRanks; ++peer) peerSlots[peer] = &channelPeers[peer];
+    for (int ch = 0; ch < kP2pChannels; ++ch) c->channels[ch].peers = peerSlots.data();
+
+    send.func = ncclFuncSend;
+    send.collAPI = ncclFuncSend;
+    send.root = kPeer;
+    send.bytes = bytes;
+    send.buff = sendBuf;
+    send.maxCTAs = MAXCHANNELS;
+    ncclIntruQueueEnqueue(&plannerPeers[kPeer].sendQueue, &send);
+    c->planner.nTasksP2p = 1;
+    c->planner.nTasksP2pSend = 1;
+  }
+
+  // nSendChannels of the one work the send becomes.
+  int sendChannels() {
+    ncclKernelPlanBudget budget = MakeBudget(kP2pChannels * kBatch, /*out=*/ssize_t(1) << 30);
+    int epoch = 0, round = 0;
+    EXPECT_EQ(ncclSuccess, scheduleP2pTasksToPlan(bp.c(), &epoch, &round, bp.p(), &budget));
+    for (auto* node = bp.p()->workQueue.head; node != nullptr; node = node->next)
+      if (node->workType == ncclDevWorkTypeP2p) return reinterpret_cast<ncclDevWorkP2p*>(node + 1)->nSendChannels;
+    return -1;
+  }
+};
+}  // namespace
+
+// NCCL_P2P_MAX_PEERS=1 on 4 ranks gives one peer the whole 128-channel pool. That count is also the
+// minimum, so a 16 MiB send spans it instead of starting from the 32 channels a 4-way split leaves.
+TEST_F(EnqueueMicrotest, ScheduleP2p_PeerLimitBelowRanks_KeepsThePerPeerCountAsTheMinimum) {
+  EXPECT_EQ(128, PairSendPlanScene(/*channelsPerPeer=*/128, /*maxP2pPeers=*/1, ssize_t(16) << 20).sendChannels());
+  // A 1 MiB send still stops at one 64 KiB minimum part per channel.
+  EXPECT_EQ(16, PairSendPlanScene(128, 1, ssize_t(1) << 20).sendChannels());
+}
+
+// Without a peer limit below the communicator size, the minimum stays the pool split across every rank.
+TEST_F(EnqueueMicrotest, ScheduleP2p_NoPeerLimit_SplitsTheMinimumAcrossEveryRank) {
+  EXPECT_EQ(32, PairSendPlanScene(/*channelsPerPeer=*/128, /*maxP2pPeers=*/4, ssize_t(16) << 20).sendChannels());
+}
+
 TEST_F(EnqueueMicrotest, ScheduleP2p_FourRoundsOf64Channels_FitOneKernelLaunch) {
   AllToAllPlanScene sc;
   const ssize_t inArgs = ssize_t(ncclMaxKernelArgsSize(sc.bp.c()->cudaArch)) - ssize_t(sizeof(struct ncclDevKernelArgs));
