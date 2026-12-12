@@ -523,8 +523,10 @@ private:
 
   [[nodiscard]] static bool tensor_store_reads_lds_only(const PendingState &state,
                                                         const Instruction &inst);
-  [[nodiscard]] static bool is_lds_transfer_consumer(const PendingEvent &event,
-                                                     const Instruction &inst);
+  [[nodiscard]] bool disjoint_async_lds_accesses(const PendingEvent &event,
+                                                 const Instruction &inst) const;
+  [[nodiscard]] bool is_lds_transfer_consumer(const PendingEvent &event,
+                                              const Instruction &inst) const;
   [[nodiscard]] static bool is_memory_ordering_consumer(std::string_view mnemonic);
   [[nodiscard]] static bool is_va_vdst_expiring_instruction(const Instruction &inst);
   [[nodiscard]] static bool is_program_end(std::string_view mnemonic) {
