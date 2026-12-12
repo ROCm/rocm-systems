@@ -16,6 +16,7 @@
 #include "rccl_vector_types.h"
 #include "gin_sdma_devtime.h" // shared device-side (wall_clock64) timing scaffold
 #include "gin_resource_sharing.h"  // --gin_resource_sharing mode selection
+#include "gin_sdma_lsa_copy.h"
 #endif
 
 void AllGatherGetCollByteCount(size_t *sendcount, size_t *recvcount, size_t *paramcount, size_t *sendInplaceOffset, size_t *recvInplaceOffset, size_t count, size_t eltSize, int nranks) {
@@ -103,48 +104,20 @@ static inline size_t AllGatherResolveSdmaThreshold() {
   return ginSdmaResolveSdmaThreshold<AllGatherSdmaColl>();
 }
 
-// The words travel as double or float, which only moves bits here. An integer or char
-// store may alias the window fields ncclGetLsaPointer() reads, so the compiler reloads
-// them after every store; that made a 4-byte copy up to 2.7x slower on gfx950.
-template <typename W>
-__device__ void AllGatherLsaCopy(const char* src, ncclWindow_t recvwin, size_t recvoffset, size_t dstOff, size_t chunkBytes, int lsaRanks, int tid, int nthreads) {
-  const W* s = (const W*)src;
-  const size_t n = chunkBytes / sizeof(W);
-  for (size_t i = tid; i < n; i += nthreads) {
-    const W v = s[i];
-    for (int lp = 0; lp < lsaRanks; lp++) {
-      ((W*)((char*)ncclGetLsaPointer(recvwin, recvoffset, lp) + dstOff))[i] = v;
-    }
-  }
-}
+// On gfx1250, 8-byte stores are up to 13% faster at the top of the LSA tier. On gfx942
+// and gfx950, 4-byte stores beat 8-byte ones (by up to 12% and 7%), and on gfx950 16-byte
+// ones; the gfx950 crossover and CTA ladder were measured with them.
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+static constexpr int kAllGatherLsaMaxWord = 8;
+#else
+static constexpr int kAllGatherLsaMaxWord = 4;
+#endif
 
-// Each rank stores its chunk into its slice of every LSA peer's recv buffer. AllGather
-// only moves bytes, so the word width follows the architecture and alignment, not the
-// element type, with a byte copy for chunks that are not 4-byte aligned. On gfx1250,
-// 8-byte stores are up to 13% faster at the top of the LSA tier. On gfx942 and gfx950,
-// 4-byte stores beat 8-byte ones (by up to 12% and 7%), and on gfx950 16-byte ones; the
-// gfx950 crossover and CTA ladder were measured with them. In place, the store to this
-// rank's own slice rewrites src with itself.
+// Each rank stores its chunk into its slice of every LSA peer's recv buffer.
 __device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t chunkBytes, int rank, int lsaRanks, int tid, int nthreads) {
   const char* src = (const char*)ncclGetLocalPointer(sendwin, sendoffset);
   const size_t dstOff = gin_sdma_allgather::allGatherRecvSliceOffset(rank, chunkBytes);
-  // Every peer pointer has this rank's alignment, but checking only its own makes the
-  // gfx950 copy up to 8% slower.
-  uintptr_t align = (uintptr_t)src | chunkBytes;
-  for (int lp = 0; lp < lsaRanks; lp++) {
-    align |= (uintptr_t)ncclGetLsaPointer(recvwin, recvoffset, lp) + dstOff;
-  }
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
-  if ((align & 7) == 0) {
-    AllGatherLsaCopy<double>(src, recvwin, recvoffset, dstOff, chunkBytes, lsaRanks, tid, nthreads);
-    return;
-  }
-#endif
-  if ((align & 3) == 0) {
-    AllGatherLsaCopy<float>(src, recvwin, recvoffset, dstOff, chunkBytes, lsaRanks, tid, nthreads);
-  } else {
-    AllGatherLsaCopy<char>(src, recvwin, recvoffset, dstOff, chunkBytes, lsaRanks, tid, nthreads);
-  }
+  gin_sdma::lsaStoreToPeers<kAllGatherLsaMaxWord>(src, recvwin, recvoffset, dstOff, chunkBytes, lsaRanks, tid, nthreads);
 }
 
 // Single-node hybrid AllGather body (-D 3), factored out so both the production
