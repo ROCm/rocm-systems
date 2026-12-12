@@ -212,6 +212,45 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
   }
 }
 
+// AlltoAll pull staging for both the IPC and fabric paths: copies element idx + r * idxEnd of sendbuff into
+// scratch for each of this thread's idx and every rank r. These are the elements that the same block index on
+// every peer reads in allToAllRead, so a per-block-index barrier between the two publishes them for any grid
+// size. See reduceScatter above for the NRANKS_CT / nRanksRuntime / unroll semantics.
+template <typename T, int NRANKS_CT>
+static inline __device__ void allToAllStage(const T* __restrict__ sendbuff, T* __restrict__ scratch,
+                                            int nRanksRuntime, const size_t idxStart, const size_t idxEnd,
+                                            const size_t idxStride) {
+  static_assert(is_supported_type_v<T>, "dda: unsupported element type");
+  const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
+  constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
+  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+#pragma unroll kUnroll
+    for (int r = 0; r < nRanks; ++r) {
+      const size_t i = idx + static_cast<size_t>(r) * idxEnd;
+      *(v4u_gptr)(&scratch[i]) = *(v4u_gptr)(&sendbuff[i]);
+    }
+  }
+}
+
+// AlltoAll pull read for both the IPC and fabric paths: element idx of the chunk for selfRank in peer r's scratch
+// lands at idx + r * idxEnd of destbuff. See reduceScatter above for the NRANKS_CT / nRanksRuntime / unroll semantics.
+template <typename T, int NRANKS_CT>
+static inline __device__ void allToAllRead(T* const* __restrict__ ipcbuffs, T* __restrict__ destbuff, int selfRank,
+                                           int nRanksRuntime, const size_t idxStart, const size_t idxEnd,
+                                           const size_t idxStride) {
+  static_assert(is_supported_type_v<T>, "dda: unsupported element type");
+  const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
+  constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
+  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+#pragma unroll kUnroll
+    for (int r = 0; r < nRanks; ++r) {
+      size_t srcIdx = idx + static_cast<size_t>(selfRank) * idxEnd;
+      size_t destIdx = idx + static_cast<size_t>(r) * idxEnd;
+      *(v4u_gptr)(&destbuff[destIdx]) = *(v4u_gptr)(&ipcbuffs[r][srcIdx]);
+    }
+  }
+}
+
 // Returns size_t: at >= 64 GiB the thread and warp counts exceed uint32, so narrow only after clamping.
 inline size_t divRoundUp(size_t a, size_t b) {
   size_t y = (a + b - 1) / b;
@@ -225,8 +264,7 @@ inline size_t divRoundUp(size_t a, size_t b) {
 constexpr uint32_t kDdaSimpleThreads = 512;
 
 // True if per-rank data fits in one CUDA block (512 threads, 16-byte loads per thread).
-// Same threshold as getGridAndBlockDims(). DDA AlltoAll uses it to choose in-kernel
-// staging copy for small messages vs pre-kernel cudaMemcpyAsync for larger ones.
+// getGridAndBlockDims() uses it to size a single-block launch.
 inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
   const uint32_t elementsPerThread = 16 / typeSize;
   return count < elementsPerThread * kDdaSimpleThreads;
@@ -262,6 +300,26 @@ inline DdaRsIpcStaging ddaReduceScatterIpcStaging(size_t recvcount, int typeSize
     return DdaRsIpcStaging::InKernel;
   }
   return DdaRsIpcStaging::HostPreCopy;
+}
+
+// AlltoAll IPC copies sendbuff into scratch inside the kernel at or below this
+// many bytes per peer. Above it the host pre-copies the whole input into scratch:
+// the grid is capped at DDA_IPC_MAXBLOCKS, so the in-kernel copy falls behind
+// cudaMemcpyAsync once RCCL_DDA_THRESHOLD lifts the 4 MiB AlltoAll cap (512 KiB
+// per peer at 8 ranks). The cutoff is per peer, the same on every rank, and lives
+// only here: the kernel takes a single copy-in-kernel flag.
+constexpr size_t kDdaA2aIpcKernelCopyMaxBytes = 512ULL * 1024;
+
+enum class DdaA2aIpcStaging {
+  InKernel,    // kernel copies sendbuff block by block
+  HostPreCopy, // host cudaMemcpyAsync before launch
+};
+
+inline DdaA2aIpcStaging ddaAlltoAllIpcStaging(size_t count, int typeSize) {
+  if (count * static_cast<size_t>(typeSize) <= kDdaA2aIpcKernelCopyMaxBytes) {
+    return DdaA2aIpcStaging::InKernel;
+  }
+  return DdaA2aIpcStaging::HostPreCopy;
 }
 
 // True when the DDA IPC AllReduce tree kernel copies sendbuff itself.
