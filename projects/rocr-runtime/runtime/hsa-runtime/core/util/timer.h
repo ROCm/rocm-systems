@@ -168,6 +168,12 @@ class fast_clock {
     const double p = period_ps.load(std::memory_order_relaxed);
     return (p != 0.0) ? p : calibrate();
   }
+
+  // Runs once per process. Kept out of line and cold so that the call stays
+  // out of the way in the wait loops that now() is inlined into.
+#if defined(__GNUC__)
+  __attribute__((cold, noinline))
+#endif
   static double calibrate();
 };
 }   //  namespace timer

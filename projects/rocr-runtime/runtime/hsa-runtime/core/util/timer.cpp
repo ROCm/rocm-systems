@@ -141,6 +141,13 @@ double accurate_clock::period_ns;
 accurate_clock::raw_frequency accurate_clock::freq;
 accurate_clock::init accurate_clock::accurate_clock_init;
 
+#if defined(__x86_64__) || defined(_M_X64)
+// Zero until calibrate() has measured it.
 std::atomic<double> fast_clock::period_ps(0.0);
+#else
+// raw_now() counts nanoseconds here, so the period is known and nothing is
+// measured.
+std::atomic<double> fast_clock::period_ps(1000.0);
+#endif
 }   //  namespace timer
 }   //  namespace rocr
