@@ -119,7 +119,8 @@ bool DmaBlitManager::readImage(device::Memory& srcMemory, void* dstHost, const a
 }
 
 // ================================================================================================
-// This path handles kSrcAccessOrderDuringApiCall for ephemeral host sources:
+// HIP snapshots DuringApiCall batch sources before enqueue. This remains a
+// defensive source-lifetime path for other callers with ephemeral host sources:
 // hsaCopyStagedOrPinned performs a synchronous memcpy into a staging buffer, consuming the
 // source data before the async DMA is queued, so the source can safely go out of scope.
 bool DmaBlitManager::writeBuffer(const void* srcHost, device::Memory& dstMemory,
@@ -1493,7 +1494,7 @@ bool KernelBlitManager::copyBufferToImage(device::Memory& srcMemory, device::Mem
     return result;
   }
   // Check if buffer is in system memory with direct access
-  else if (srcMemory.isHostMemDirectAccess() &&
+  else if (!copyMetadata.hostSnapshot_ && srcMemory.isHostMemDirectAccess() &&
            (((rowPitch == 0) && (slicePitch == 0)) ||
             ((rowPitch == imgRowPitch) && ((slicePitch == 0) || (slicePitch == imgSlicePitch))))) {
     // First attempt to do this all with DMA,
@@ -2216,7 +2217,7 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
       !dwordAlignedRect && hostDeviceRect && ((sizeIn[1] * sizeIn[2]) > kSdmaRectRowSerializeLimit);
 
   // Fall into the ROC path for rejected transfers
-  if (dev().info().pcie_atomics_ && !sdmaRectWouldSerialize &&
+  if (!copyMetadata.hostSnapshot_ && dev().info().pcie_atomics_ && !sdmaRectWouldSerialize &&
       (setup_.disableCopyBufferRect_ || srcMemory.isHostMemDirectAccess() ||
        dstMemory.isHostMemDirectAccess())) {
     result = DmaBlitManager::copyBufferRect(srcMemory, dstMemory, srcRectIn, dstRectIn, sizeIn,
@@ -2318,6 +2319,8 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  // Publish writes before later stream work can signal a CPU consumer.
+  if (dstMemory.isHostMemDirectAccess()) gpu().addSystemScope();
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
   releaseArguments(parameters);
 
@@ -2349,6 +2352,10 @@ bool KernelBlitManager::CopyBufferRectBatch(
   sequential_copy_ops.reserve(copy_ops.size());
 
   for (const amd::BatchCopyRectOp& op : copy_ops) {
+    if (op.metadata.hostSnapshot_) {
+      sequential_copy_ops.push_back(op);
+      continue;
+    }
     const Memory& src_memory =
         gpuMem(*op.src_memory->getDeviceMemory(*op.src_memory->getContext().devices()[0]));
     const Memory& dst_memory =
@@ -3159,7 +3166,8 @@ bool KernelBlitManager::ShaderCopyBufferBatch(
     const bool source_svm_atomics =
         (source_device_memory->owner()->getMemFlags() & CL_MEM_SVM_ATOMICS) != 0;
     const bool needs_system_scope =
-        !source_svm_atomics && source_device_memory->isHostMemDirectAccess();
+        (!source_svm_atomics && source_device_memory->isHostMemDirectAccess()) ||
+        destination_device_memory->isHostMemDirectAccess();
 
     raw_copy_operations.push_back({source_address, destination_address, copy_operation.size,
                                    copy_operation.metadata, needs_system_scope, false});
@@ -3285,7 +3293,8 @@ bool KernelBlitManager::WriteBufferBatch(
     size_t copy_offset = 0;
     size_t remaining_size = op.size;
     bool first_transfer = true;
-    // Staging captures source bytes before return; pinned host DMA may read later.
+    // Keep a defensive staging policy for callers without an enqueue-time snapshot.
+    // HIP batch sources normally arrive as retained buffer copies.
     const bool enable_pin =
         op.metadata.srcAccessOrder_ != amd::CopyMetadata::kSrcAccessOrderDuringApiCall;
 
@@ -3538,8 +3547,12 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
     const Memory& dstMem = gpuMem(*dstDevMem);
     bool isLinearCopyOp = op.metadata.copyOpType_ == amd::CopyMetadata::kCopyOpLinear;
     // ShaderCopyBufferBatch only describes linear copies without wait/signal.
+    // An SDMA engine mask does not guarantee an active SDMA queue. ROCr's
+    // linear fallback waits on the calling thread, so use the shader for
+    // snapshots unless the operation requires SDMA for a wait or signal.
     bool useShaderCopyPath = isLinearCopyOp && !op.hasWaitSignal() &&
-                             useShaderCopyBufferPath(srcMem, dstMem, op.size, op.metadata);
+                             (op.metadata.hostSnapshot_ ||
+                              useShaderCopyBufferPath(srcMem, dstMem, op.size, op.metadata));
 
     // Size each vector once on first use, so the one a batch doesn't use is never allocated.
     auto& dst_ops = useShaderCopyPath ? d2dCopyOps : p2pCopyOps;
