@@ -3,11 +3,16 @@
 
 #pragma once
 
+#include "rocsys/profile/schema.hpp"
+#include "rocsys/verb/parse.hpp"
+
+#include "common/preset_registry.hpp"
 #include "common/tool_runner.hpp"
 
 #include <array>
 #include <cstdint>
 #include <iosfwd>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,6 +30,10 @@ enum class dispatch_kind : std::uint8_t
     run_subcommand,
     error
 };
+
+/// Builds a verb's catalog from the names the installed rocprofiler-sdk lists.
+using make_catalog_t = rocsys::verb::catalog (*)(rocsys::profile::operations_t,
+                                                 std::shared_ptr<preset_registry>);
 
 struct subcommand_spec
 {
@@ -45,6 +54,9 @@ struct subcommand_spec
     // "rewrite" will add "-o" to "rocprof-sys-instrument",
     // becoming "rocprof-sys-instrument -o").
     std::string_view extra_flag;
+    // Set for a verb whose options rocsys reads itself; the tool then gets only the
+    // application. Null: the options rocsys does not own go to the tool.
+    make_catalog_t make_catalog = nullptr;
 };
 
 struct forward_options
@@ -65,6 +77,7 @@ inline constexpr auto k_subcommands = std::to_array<subcommand_spec>({
         .runs         = {},
         .mode         = common_utils::tool_mode::run,
         .extra_flag   = {},
+        .make_catalog = &rocsys::profile::make_catalog,
     },
     {
         .name                 = "avail",
@@ -128,7 +141,7 @@ struct dispatch_result
     const subcommand_spec* spec = nullptr;
     // True when argv[1] is the verb and must be omitted from the forwarded argv.
     bool strip_subcommand = false;
-    // For show_help, the text after "--help=".
+    // For show_help and show_subcommand_help, the text after "--help=".
     std::string_view topic;
     // For error, and for show_option_help when no option has that name.
     std::string error_message;
@@ -139,7 +152,8 @@ struct dispatch_result
  * Does not execute anything. @p program is the basename used in error text; the caller
  * computes it once so help and errors use the same name.
  * `-h`, `-?`, or `--help` before `--` asks for the subcommand's rocsys help.
- * `--help=<topic>` is the tool's, so it is forwarded. Any other command of a subcommand
+ * `--help=<topic>` is answered by rocsys for a subcommand with make_catalog, and is
+ * the tool's, so it is forwarded, for any other. Any other command of a subcommand
  * with requires_app without `--` is an error, and so is a plain word right after the
  * subcommand, even when a help flag follows it. A subcommand without requires_app
  * refuses `--`.

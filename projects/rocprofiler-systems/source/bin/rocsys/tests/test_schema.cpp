@@ -10,6 +10,7 @@
 #include <fmt/format.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -17,7 +18,7 @@ namespace rocprofsys::rocsys::testing
 {
 namespace
 {
-/// What --traces writes when it lists nothing: no ROCm domain and every switch off.
+/// What --trace writes when it lists nothing: no ROCm domain and every switch off.
 parser::value_map_t
 nothing_traced()
 {
@@ -64,7 +65,9 @@ TEST(rocsys_schema, catalog_is_valid_with_no_defaults_or_short_spellings)
     for(const auto& param : catalog.params())
     {
         EXPECT_FALSE(param.default_value.has_value()) << param.id;
-        EXPECT_TRUE(param.arg_aliases.empty()) << param.id;
+        EXPECT_TRUE(std::ranges::all_of(param.arg_aliases, [](const std::string& alias) {
+            return alias.starts_with("--");
+        })) << param.id;
     }
 }
 
@@ -72,14 +75,14 @@ TEST(rocsys_schema, options_have_their_spelling_and_variable)
 {
     EXPECT_EQ(row_summaries(make_schema(default_domains())),
               (std::vector<std::string>{
-                  "traces --traces -", "output_path --output-path ROCPROFSYS_OUTPUT_PATH",
+                  "trace --trace -", "output_path --output-path ROCPROFSYS_OUTPUT_PATH",
                   "log_level --log-level ROCPROFSYS_LOG_LEVEL" }));
 }
 
 TEST(rocsys_schema, every_trace_name_comes_from_the_backend)
 {
     const auto  catalog = make_schema(default_domains());
-    const auto* traces  = catalog.find_param("traces");
+    const auto* traces  = catalog.find_param("trace");
     ASSERT_NE(traces, nullptr);
     EXPECT_TRUE(traces->choices.empty());
     EXPECT_EQ(traces->backend, "rocprofiler-sdk");
@@ -88,7 +91,7 @@ TEST(rocsys_schema, every_trace_name_comes_from_the_backend)
 TEST(rocsys_schema, trace_details_list_the_defaults_choices_and_avail)
 {
     const auto  catalog = make_schema(default_domains());
-    const auto* traces  = catalog.find_param("traces");
+    const auto* traces  = catalog.find_param("trace");
     ASSERT_NE(traces, nullptr);
     EXPECT_EQ(
         traces->details,
@@ -104,7 +107,7 @@ TEST(rocsys_schema, trace_details_list_the_defaults_choices_and_avail)
 TEST(rocsys_schema, trace_defaults_without_default_domains_are_the_runtimes)
 {
     const auto  catalog = make_schema({});
-    const auto* traces  = catalog.find_param("traces");
+    const auto* traces  = catalog.find_param("trace");
     ASSERT_NE(traces, nullptr);
     ASSERT_FALSE(traces->details.empty());
     EXPECT_EQ(traces->details.front(), "default: mpi");
@@ -113,7 +116,7 @@ TEST(rocsys_schema, trace_defaults_without_default_domains_are_the_runtimes)
 TEST(rocsys_schema, the_backend_lists_runtimes_aliases_then_every_sdk_domain)
 {
     const auto  catalog = make_schema(default_domains());
-    const auto* traces  = catalog.find_param("traces");
+    const auto* traces  = catalog.find_param("trace");
     ASSERT_NE(traces, nullptr);
     const auto backend = make_trace_backend(sdk_domains());
     EXPECT_EQ(backend->name(), "rocprofiler-sdk");
@@ -127,7 +130,7 @@ TEST(rocsys_schema, the_backend_lists_runtimes_aliases_then_every_sdk_domain)
 TEST(rocsys_schema, the_backend_lists_an_alias_only_when_its_domain_is_supported)
 {
     const auto  catalog = make_schema(default_domains());
-    const auto* traces  = catalog.find_param("traces");
+    const auto* traces  = catalog.find_param("trace");
     ASSERT_NE(traces, nullptr);
     EXPECT_EQ(make_trace_backend({ "marker_api", "hip_api" })->choices(*traces),
               (std::vector<std::string>{ "mpi", "ucx", "openshmem", "hip", "marker_api",
@@ -139,7 +142,7 @@ TEST(rocsys_schema, the_backend_lists_an_alias_only_when_its_domain_is_supported
 TEST(rocsys_schema, the_backend_refuses_the_old_dash_names)
 {
     const auto  catalog = make_schema(default_domains());
-    const auto* traces  = catalog.find_param("traces");
+    const auto* traces  = catalog.find_param("trace");
     ASSERT_NE(traces, nullptr);
     const auto backend = make_trace_backend(sdk_domains());
     for(const auto* name :
@@ -153,28 +156,28 @@ TEST(rocsys_schema, the_backend_refuses_the_old_dash_names)
 TEST(rocsys_schema, every_trace_name_sets_something)
 {
     const auto  catalog = make_schema(default_domains());
-    const auto* traces  = catalog.find_param("traces");
+    const auto* traces  = catalog.find_param("trace");
     ASSERT_NE(traces, nullptr);
     for(const auto& name : make_trace_backend(sdk_domains())->choices(*traces))
     {
-        EXPECT_NE(traces_environment({ name }), nothing_traced()) << name;
+        EXPECT_NE(trace_environment({ name }), nothing_traced()) << name;
     }
 }
 
 TEST(rocsys_schema, a_domain_name_passes_through_as_typed)
 {
-    EXPECT_EQ(traces_environment({ "hip_runtime_api" }).at(env_vars::ROCM_DOMAINS),
+    EXPECT_EQ(trace_environment({ "hip_runtime_api" }).at(env_vars::ROCM_DOMAINS),
               "hip_runtime_api");
-    EXPECT_EQ(traces_environment({ "roctx" }).at(env_vars::ROCM_DOMAINS), "roctx");
+    EXPECT_EQ(trace_environment({ "roctx" }).at(env_vars::ROCM_DOMAINS), "roctx");
 }
 
 TEST(rocsys_schema, an_alias_is_its_domain)
 {
-    EXPECT_EQ(traces_environment({ "hip" }), traces_environment({ "hip_api" }));
-    EXPECT_EQ(traces_environment({ "hsa" }), traces_environment({ "hsa_api" }));
-    EXPECT_EQ(traces_environment({ "rccl" }), traces_environment({ "rccl_api" }));
-    EXPECT_EQ(traces_environment({ "openmp" }), traces_environment({ "ompt" }));
-    EXPECT_EQ(traces_environment({ "hip", "hip_api" }).at(env_vars::ROCM_DOMAINS),
+    EXPECT_EQ(trace_environment({ "hip" }), trace_environment({ "hip_api" }));
+    EXPECT_EQ(trace_environment({ "hsa" }), trace_environment({ "hsa_api" }));
+    EXPECT_EQ(trace_environment({ "rccl" }), trace_environment({ "rccl_api" }));
+    EXPECT_EQ(trace_environment({ "openmp" }), trace_environment({ "ompt" }));
+    EXPECT_EQ(trace_environment({ "hip", "hip_api" }).at(env_vars::ROCM_DOMAINS),
               "hip_api");
 }
 
@@ -182,16 +185,16 @@ TEST(rocsys_schema, rccl_and_openmp_are_domains_with_their_switches_off)
 {
     auto expected                    = nothing_traced();
     expected[env_vars::ROCM_DOMAINS] = "rccl_api,ompt";
-    EXPECT_EQ(traces_environment({ "rccl", "openmp" }), expected);
+    EXPECT_EQ(trace_environment({ "rccl", "openmp" }), expected);
 }
 
-TEST(rocsys_schema, traces_environment_is_the_whole_selection)
+TEST(rocsys_schema, trace_environment_is_the_whole_selection)
 {
     auto expected                    = nothing_traced();
     expected[env_vars::ROCM_DOMAINS] = "kernel_dispatch,hip_api";
     expected[env_vars::USE_MPIP]     = "true";
-    EXPECT_EQ(traces_environment({ "kernel_dispatch", "mpi", "hip" }), expected);
-    EXPECT_EQ(traces_environment({}), nothing_traced());
+    EXPECT_EQ(trace_environment({ "kernel_dispatch", "mpi", "hip" }), expected);
+    EXPECT_EQ(trace_environment({}), nothing_traced());
 }
 }  // namespace
 }  // namespace rocprofsys::rocsys::testing

@@ -161,16 +161,16 @@ TEST(cli_dispatcher_test, a_word_that_is_not_a_subcommand_asks_for_an_options_he
 {
     for(const char* flag : { "--help", "-h", "-?" })
     {
-        auto args   = argv_builder{ "rocsys", "traces", flag };
+        auto args   = argv_builder{ "rocsys", "trace", flag };
         auto result = parse_dispatch(args.argc(), args.argv(), "rocsys");
         EXPECT_EQ(result.kind, dispatch_kind::show_option_help) << flag;
-        EXPECT_EQ(result.topic, "traces") << flag;
-        EXPECT_NE(result.error_message.find("error: unknown subcommand 'traces'"),
+        EXPECT_EQ(result.topic, "trace") << flag;
+        EXPECT_NE(result.error_message.find("error: unknown subcommand 'trace'"),
                   std::string::npos)
             << flag;
     }
 
-    auto after_separator = argv_builder{ "rocsys", "traces", "--", "./app", "--help" };
+    auto after_separator = argv_builder{ "rocsys", "trace", "--", "./app", "--help" };
     EXPECT_EQ(
         parse_dispatch(after_separator.argc(), after_separator.argv(), "rocsys").kind,
         dispatch_kind::error);
@@ -374,7 +374,7 @@ TEST(cli_dispatcher_test, an_application_without_the_separator_is_an_error)
     expect_refused({ "rocsys", "rewrite", "-o", "out.inst", "./transpose" },
                    "error: put '--' before the application: rocsys rewrite [options] -- "
                    "<app> [app-args]\n");
-    expect_refused({ "rocsys", "--traces", "hip", "./app" },
+    expect_refused({ "rocsys", "--trace", "hip", "./app" },
                    "error: put '--' before the application: rocsys [options] -- <app> "
                    "[app-args]\n");
     expect_refused({ "rocsys", "profile", "--preset", "balanced", "--export-config" },
@@ -440,12 +440,12 @@ TEST(cli_dispatcher_test, subcommand_help_flags_show_rocsys_help)
 TEST(cli_dispatcher_test, help_flag_anywhere_before_the_separator)
 {
     expect_subcommand_help(
-        { "rocsys", "instrument", "--traces", "hip", "-h", "--", "./app" }, "instrument");
+        { "rocsys", "instrument", "--trace", "hip", "-h", "--", "./app" }, "instrument");
 }
 
 TEST(cli_dispatcher_test, implicit_profile_help)
 {
-    auto args   = argv_builder{ "rocsys", "--traces", "hip", "--help" };
+    auto args   = argv_builder{ "rocsys", "--trace", "hip", "--help" };
     auto result = parse_dispatch(args.argc(), args.argv(), "rocsys");
     EXPECT_EQ(result.kind, dispatch_kind::show_subcommand_help);
     ASSERT_NE(result.spec, nullptr);
@@ -460,9 +460,25 @@ TEST(cli_dispatcher_test, help_after_the_separator_goes_to_the_app)
     EXPECT_EQ(result.kind, dispatch_kind::run_subcommand);
 }
 
-TEST(cli_dispatcher_test, help_topic_goes_to_the_tool)
+TEST(cli_dispatcher_test, a_verb_with_a_catalog_answers_its_help_topics)
 {
     auto args   = argv_builder{ "rocsys", "profile", "--help=all" };
+    auto result = parse_dispatch(args.argc(), args.argv(), "rocsys");
+    EXPECT_EQ(result.kind, dispatch_kind::show_subcommand_help);
+    EXPECT_TRUE(result.strip_subcommand);
+    EXPECT_EQ(result.topic, "all");
+
+    auto implicit = argv_builder{ "rocsys", "--preset=balanced", "--help=sampling" };
+    result        = parse_dispatch(implicit.argc(), implicit.argv(), "rocsys");
+    EXPECT_EQ(result.kind, dispatch_kind::show_subcommand_help);
+    ASSERT_NE(result.spec, nullptr);
+    EXPECT_EQ(result.spec->name, "profile");
+    EXPECT_EQ(result.topic, "sampling");
+}
+
+TEST(cli_dispatcher_test, help_topic_of_a_verb_without_a_catalog_goes_to_the_tool)
+{
+    auto args   = argv_builder{ "rocsys", "instrument", "--help=all" };
     auto result = parse_dispatch(args.argc(), args.argv(), "rocsys");
     EXPECT_EQ(result.kind, dispatch_kind::run_subcommand);
     EXPECT_TRUE(result.strip_subcommand);
@@ -597,12 +613,12 @@ TEST(cli_dispatcher_test, print_help_lists_subcommands_and_example)
     EXPECT_NE(
         text.find("Use 'rocsys <subcommand> --help' for subcommand-specific options.\n"
                   "Use 'rocsys <option> --help' for one rocsys option in full, such "
-                  "as\n'rocsys traces --help', 'rocsys --help=<category>' for one "
+                  "as\n'rocsys trace --help', 'rocsys --help=<category>' for one "
                   "category,\nand 'rocsys --help=all' for every option.\n\n"
                   "Documentation: "),
         std::string::npos)
         << text;
-    EXPECT_NE(text.find("rocsys --traces hip mpi -- ./app"), std::string::npos);
+    EXPECT_NE(text.find("rocsys --trace hip mpi -- ./app"), std::string::npos);
     EXPECT_NE(text.find("ROCm Systems Profiler."), std::string::npos);
     EXPECT_NE(text.find("Experimental: This is a preview of the rocsys command-line "
                         "tool."),

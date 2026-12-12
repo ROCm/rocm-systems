@@ -77,48 +77,48 @@ reports(const tokens& args, std::string_view message)
 
 TEST(rocsys_options, accepts_the_jira_examples)
 {
-    const auto hip      = traces_environment({ "hip" });
-    const auto hip_mpi  = traces_environment({ "hip", "mpi" });
+    const auto hip      = trace_environment({ "hip" });
+    const auto hip_mpi  = trace_environment({ "hip", "mpi" });
     const auto examples = std::vector<example>{
-        { .args        = { "--traces", "hip", "--", "./app" },
+        { .args        = { "--trace", "hip", "--", "./app" },
           .environment = hip,
           .tool_args   = {} },
-        { .args        = { "--traces", "hip", "mpi", "--", "./app" },
+        { .args        = { "--trace", "hip", "mpi", "--", "./app" },
           .environment = hip_mpi,
           .tool_args   = {} },
-        { .args        = { "--traces", "hip,mpi", "--", "./app" },
+        { .args        = { "--trace", "hip,mpi", "--", "./app" },
           .environment = hip_mpi,
           .tool_args   = {} },
-        { .args        = { "--traces", "hip,", "mpi", "--", "./app" },
+        { .args        = { "--trace", "hip,", "mpi", "--", "./app" },
           .environment = hip_mpi,
           .tool_args   = {} },
-        { .args        = { "--traces", "hip", "--traces", "mpi", "--", "./app" },
+        { .args        = { "--trace", "hip", "--trace", "mpi", "--", "./app" },
           .environment = hip_mpi,
           .tool_args   = {} },
-        { .args        = { "--traces", "hip", "--traces", "hip", "--", "./app" },
+        { .args        = { "--trace", "hip", "--trace", "hip", "--", "./app" },
           .environment = hip,
           .tool_args   = {} },
-        { .args        = { "--traces", "mpi", "--", "./app" },
-          .environment = traces_environment({ "mpi" }),
+        { .args        = { "--trace", "mpi", "--", "./app" },
+          .environment = trace_environment({ "mpi" }),
           .tool_args   = {} },
         { .args = { "--output-path", "out", "--log-level", "debug", "--", "./app" },
           .environment = { { env_vars::LOG_LEVEL, "debug" },
                            { env_vars::OUTPUT_PATH, "out" } },
           .tool_args   = {} },
-        { .args        = { "-T", "--traces", "hip", "-o", "out", "--", "./app" },
+        { .args        = { "-T", "--trace", "hip", "-o", "out", "--", "./app" },
           .environment = hip,
           .tool_args   = { "-T", "-o", "out" } },
-        { .args        = { "--gpu=temp", "--traces", "hip", "--", "./app" },
+        { .args        = { "--gpu=temp", "--trace", "hip", "--", "./app" },
           .environment = hip,
           .tool_args   = { "--gpu=temp" } },
-        { .args        = { "--traces", "hip", "--gpu=temp", "--", "./app" },
+        { .args        = { "--trace", "hip", "--gpu=temp", "--", "./app" },
           .environment = hip,
           .tool_args   = { "--gpu=temp" } },
-        { .args        = { "-t", "0", "--traces", "hip", "--", "./app" },
+        { .args        = { "-t", "0", "--trace", "hip", "--", "./app" },
           .environment = hip,
           .tool_args   = { "-t", "0" } },
-        { .args        = { "--traces", "kernel_dispatch", "-E", "foo", "--", "./app" },
-          .environment = traces_environment({ "kernel_dispatch" }),
+        { .args        = { "--trace", "kernel_dispatch", "-E", "foo", "--", "./app" },
+          .environment = trace_environment({ "kernel_dispatch" }),
           .tool_args   = { "-E", "foo" } },
     };
     for(const auto& item : examples)
@@ -130,13 +130,13 @@ TEST(rocsys_options, accepts_the_jira_examples)
 
 TEST(rocsys_options, forwards_tool_options_in_order)
 {
-    const auto found = parse({ "-T", "--traces", "hip", "-o", "out", "prefix",
-                               "--preset=balanced", "--", "./app", "--traces", "x" });
+    const auto found = parse({ "-T", "--trace", "hip", "-o", "out", "prefix",
+                               "--preset=balanced", "--", "./app", "--trace", "x" });
     EXPECT_TRUE(found.errors.empty());
     EXPECT_EQ(found.tool_args,
               (tokens{ "-T", "-o", "out", "prefix", "--preset=balanced" }));
-    EXPECT_EQ(found.command, (tokens{ "./app", "--traces", "x" }));
-    EXPECT_EQ(found.environment, traces_environment({ "hip" }));
+    EXPECT_EQ(found.command, (tokens{ "./app", "--trace", "x" }));
+    EXPECT_EQ(found.environment, trace_environment({ "hip" }));
 }
 
 TEST(rocsys_options, writes_only_given_options)
@@ -171,26 +171,26 @@ TEST(rocsys_options, log_level_takes_every_spelling_the_tool_reads)
 
 TEST(rocsys_options, reports_bad_values)
 {
-    EXPECT_TRUE(reports({ "--traces", "hip", "bogus", "--", "./app" },
-                        "invalid value 'bogus' for parameter 'traces'"));
-    EXPECT_TRUE(reports({ "--traces", "hip-api", "--", "./app" },
-                        "invalid value 'hip-api' for parameter 'traces'"));
-    EXPECT_TRUE(reports({ "--traces", "hip", "./app" },
-                        "invalid value './app' for parameter 'traces'"));
+    EXPECT_TRUE(reports({ "--trace", "hip", "bogus", "--", "./app" },
+                        "invalid value 'bogus' for parameter 'trace'"));
+    EXPECT_TRUE(reports({ "--trace", "hip-api", "--", "./app" },
+                        "invalid value 'hip-api' for parameter 'trace'"));
+    EXPECT_TRUE(reports({ "--trace", "hip", "./app" },
+                        "invalid value './app' for parameter 'trace'"));
     EXPECT_TRUE(reports({ "--log-level", "loud", "--", "./app" },
                         "invalid value 'loud' for parameter 'log_level'"));
     EXPECT_TRUE(
-        reports({ "--traces", "--", "./app" }, "option '--traces' requires a value"));
+        reports({ "--trace", "--", "./app" }, "option '--trace' requires a value"));
 }
 
 TEST(rocsys_options, equals_form_takes_names_separated_by_commas)
 {
-    const auto found = parse({ "--traces=hip", "mpi", "--", "./app" });
+    const auto found = parse({ "--trace=hip", "mpi", "--", "./app" });
     ASSERT_EQ(found.errors.size(), 1U);
     EXPECT_EQ(found.errors.front(),
-              "unexpected argument 'mpi'; did you mean '--traces=hip,mpi'?");
+              "unexpected argument 'mpi'; did you mean '--trace=hip,mpi'?");
     EXPECT_TRUE(found.tool_args.empty());
-    EXPECT_TRUE(parse({ "--traces=hip,mpi", "--", "./app" }).errors.empty());
+    EXPECT_TRUE(parse({ "--trace=hip,mpi", "--", "./app" }).errors.empty());
 }
 
 TEST(rocsys_options, a_word_right_after_a_rocsys_value_is_refused)
@@ -210,25 +210,24 @@ TEST(rocsys_options, refuses_a_trace_name_the_installed_sdk_does_not_support)
 {
     const auto only_hip = rocm_domains{ .supported = { "hip_api" }, .defaults = {} };
     const auto refused =
-        parse_options({ "--traces", "hip", "rocshmem_api", "--", "./app" }, only_hip);
+        parse_options({ "--trace", "hip", "rocshmem_api", "--", "./app" }, only_hip);
     EXPECT_EQ(refused.errors,
-              (tokens{ "invalid value 'rocshmem_api' for parameter 'traces' from "
+              (tokens{ "invalid value 'rocshmem_api' for parameter 'trace' from "
                        "command line" }));
     EXPECT_TRUE(refused.environment.empty());
-    EXPECT_EQ(
-        parse_options({ "--traces", "rccl", "--", "./app" }, only_hip).errors,
-        (tokens{ "invalid value 'rccl' for parameter 'traces' from command line" }));
+    EXPECT_EQ(parse_options({ "--trace", "rccl", "--", "./app" }, only_hip).errors,
+              (tokens{ "invalid value 'rccl' for parameter 'trace' from command line" }));
 
     const auto accepted =
-        parse_options({ "--traces", "hip", "mpi", "--", "./app" }, only_hip);
+        parse_options({ "--trace", "hip", "mpi", "--", "./app" }, only_hip);
     EXPECT_TRUE(accepted.errors.empty());
-    EXPECT_EQ(accepted.environment, traces_environment({ "hip", "mpi" }));
+    EXPECT_EQ(accepted.environment, trace_environment({ "hip", "mpi" }));
 }
 
 TEST(rocsys_options, accepts_every_domain_the_installed_sdk_lists)
 {
     const auto found =
-        parse({ "--traces", "hip_runtime_api", "scratch_memory", "hsa", "--", "./app" });
+        parse({ "--trace", "hip_runtime_api", "scratch_memory", "hsa", "--", "./app" });
     EXPECT_TRUE(found.errors.empty()) << found.errors.front();
     EXPECT_EQ(found.environment.at(env_vars::ROCM_DOMAINS),
               "hip_runtime_api,scratch_memory,hsa_api");
@@ -239,7 +238,7 @@ TEST(rocsys_options, summary_lists_each_option_on_one_line)
     EXPECT_EQ(
         options_summary(sdk_domains()),
         "tracing\n"
-        "  --traces       APIs and runtimes to trace; names left out are not traced\n"
+        "  --trace        APIs and runtimes to trace; names left out are not traced\n"
         "\n"
         "output\n"
         "  --output-path  Directory for output files\n"
@@ -261,9 +260,9 @@ TEST(rocsys_options, help_prints_a_category_or_one_option_in_full)
     EXPECT_EQ(help("logging"), logging);
     EXPECT_EQ(help("--log-level"), logging);
 
-    EXPECT_EQ(help("--traces"),
+    EXPECT_EQ(help("--trace"),
               "tracing\n"
-              "  --traces <value>\n"
+              "  --trace <value>\n"
               "      APIs and runtimes to trace; names left out are not traced\n"
               "      default: hip_runtime_api marker_api kernel_dispatch memory_copy "
               "scratch_memory mpi\n"
@@ -271,15 +270,45 @@ TEST(rocsys_options, help_prints_a_category_or_one_option_in_full)
               "(ompt), mpi, ucx, openshmem\n"
               "      Run 'rocsys avail -S -d -r ROCM_DOMAINS' to list every supported "
               "SDK trace domain name\n"
+              "      deprecated: --traces, use --trace\n"
               "\n");
-    EXPECT_EQ(help("tracing"), help("--traces"));
+    EXPECT_EQ(help("tracing"), help("--trace"));
+}
+
+TEST(rocsys_options, traces_still_works_with_one_warning)
+{
+    const auto found = parse({ "--traces", "hip", "--traces=mpi", "--", "./app" });
+    EXPECT_TRUE(found.errors.empty()) << found.errors.front();
+    EXPECT_EQ(found.environment, trace_environment({ "hip", "mpi" }));
+    EXPECT_EQ(found.warnings,
+              (tokens{ "'--traces' is deprecated. Use '--trace' instead." }));
+    EXPECT_TRUE(parse({ "--trace", "hip", "--", "./app" }).warnings.empty());
+}
+
+TEST(rocsys_options, the_old_perfetto_switch_gets_a_hint)
+{
+    constexpr std::string_view k_hint =
+        "\nhint: '--trace' selects what is traced; use '--output-format pftrace' to "
+        "choose the Perfetto output";
+    for(const auto& args :
+        { tokens{ "--trace", "--", "./app" }, tokens{ "--trace=true", "--", "./app" },
+          tokens{ "--trace", "false", "--", "./app" } })
+    {
+        SCOPED_TRACE(::testing::PrintToString(args));
+        const auto found = parse(args);
+        ASSERT_EQ(found.errors.size(), 1U);
+        EXPECT_TRUE(found.errors.front().ends_with(k_hint)) << found.errors.front();
+    }
+    const auto unknown = parse({ "--trace", "bogus", "--", "./app" });
+    ASSERT_FALSE(unknown.errors.empty());
+    EXPECT_EQ(unknown.errors.front().find("hint:"), std::string::npos);
 }
 
 TEST(rocsys_options, help_all_prints_every_option_in_full)
 {
     const auto all = help("all").value_or("");
-    for(const auto* usage : { "  --traces <value>\n", "  --output-path <value>\n",
-                              "  --log-level <value>\n" })
+    for(const auto* usage :
+        { "  --trace <value>\n", "  --output-path <value>\n", "  --log-level <value>\n" })
     {
         EXPECT_NE(all.find(usage), std::string::npos) << usage;
     }
@@ -289,7 +318,7 @@ TEST(rocsys_options, help_has_nothing_for_a_topic_the_catalog_lacks)
 {
     EXPECT_EQ(help("bogus"), std::nullopt);
     EXPECT_EQ(help("--bogus"), std::nullopt);
-    EXPECT_EQ(help("traces"), std::nullopt);
+    EXPECT_EQ(help("trace"), std::nullopt);
 }
 }  // namespace
 }  // namespace rocprofsys::rocsys::testing

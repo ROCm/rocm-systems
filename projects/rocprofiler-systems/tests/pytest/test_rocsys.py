@@ -25,14 +25,13 @@ QUIET_PROFILE_ENV = {
 
 
 ROCSYS_HELP_CASES = [
-    pytest.param("profile", "rocprof-sys-run", id="profile"),
     pytest.param("instrument", "rocprof-sys-instrument", id="instrument"),
     pytest.param("python", "rocprof-sys-python", id="python"),
     pytest.param("attach", "rocprof-sys-attach", id="attach"),
 ]
 
 ROCSYS_OPTION_REGEX = [
-    r"(?m)^  --traces +APIs and runtimes to trace",
+    r"(?m)^  --trace +APIs and runtimes to trace",
     r"(?m)^  --output-path +Directory for output files",
     r"(?m)^  --log-level +Log level",
 ]
@@ -75,7 +74,7 @@ class TestRocsys(RocprofsysTest):
                 r"'rocsys <option> --help' for one rocsys option in full",
                 r"rocsys -- \./app",
                 r"rocsys profile -- \./app",
-                r"rocsys --traces hip mpi -- \./app",
+                r"rocsys --trace hip mpi -- \./app",
             ],
         )
 
@@ -157,18 +156,18 @@ class TestRocsys(RocprofsysTest):
 
     @pytest.mark.timeout(15)
     @pytest.mark.parametrize("name", ["bogus", "kernel-dispatch"])
-    def test_traces_rejects_an_unknown_name(self, name: str) -> None:
+    def test_trace_rejects_an_unknown_name(self, name: str) -> None:
         result = self.run_test(
             "baseline",
             target=self.target,
-            run_args=["--traces", name, "--", "/bin/true"],
+            run_args=["--trace", name, "--", "/bin/true"],
             fail_on_pass=True,
             fail_on_not_found=True,
         )
         self.assert_regex(
             result,
             pass_regex=[
-                rf"error: invalid value '{name}' for parameter 'traces'",
+                rf"error: invalid value '{name}' for parameter 'trace'",
                 r"hint: run 'rocsys --help' for the rocsys options\.",
             ],
             use_abort_fail_regex=False,
@@ -179,14 +178,14 @@ class TestRocsys(RocprofsysTest):
         result = self.run_test(
             "baseline",
             target=self.target,
-            run_args=["--traces=hip", "mpi", "--", "echo", "the application ran"],
+            run_args=["--trace=hip", "mpi", "--", "echo", "the application ran"],
             fail_on_pass=True,
             fail_on_not_found=True,
         )
         self.assert_regex(
             result,
             pass_regex=[
-                r"error: unexpected argument 'mpi'; did you mean '--traces=hip,mpi'\?",
+                r"error: unexpected argument 'mpi'; did you mean '--trace=hip,mpi'\?",
                 r"hint: run 'rocsys --help' for the rocsys options\.",
             ],
             fail_regex=[r"the application ran"],
@@ -231,7 +230,7 @@ class TestRocsys(RocprofsysTest):
                 "rocsys rewrite",
                 id="rewrite",
             ),
-            pytest.param(["--traces", "hip", "./app"], "rocsys", id="profile"),
+            pytest.param(["--trace", "hip", "./app"], "rocsys", id="profile"),
         ],
     )
     def test_a_command_without_the_separator_is_refused(
@@ -350,7 +349,7 @@ class TestRocsys(RocprofsysTest):
             no_base_env=True,
             env=QUIET_PROFILE_ENV,
             run_args=[
-                "--traces",
+                "--trace",
                 "hip,",
                 "mpi",
                 "kernel_dispatch",
@@ -388,7 +387,15 @@ class TestRocsys(RocprofsysTest):
             target=self.target,
             no_base_env=True,
             env=QUIET_PROFILE_ENV,
-            run_args=["-T", "--traces", "hip", "--", "printenv", "ROCPROFSYS_TRACE"],
+            run_args=[
+                "--output-format",
+                "pftrace",
+                "--trace",
+                "hip",
+                "--",
+                "printenv",
+                "ROCPROFSYS_TRACE",
+            ],
             fail_on_not_found=True,
         )
         assert result.success, result.test_output
@@ -415,7 +422,7 @@ class TestRocsys(RocprofsysTest):
         )
 
     @pytest.mark.timeout(45)
-    def test_help_topic_reaches_the_tool(self) -> None:
+    def test_profile_help_topic_is_rendered_by_rocsys(self) -> None:
         result = self.run_test(
             "baseline",
             target=self.target,
@@ -424,7 +431,31 @@ class TestRocsys(RocprofsysTest):
         )
         self.assert_regex(
             result,
-            pass_regex=[r"rocprof-sys-run --help=tracing", r"\[TRACING OPTIONS\]"],
+            pass_regex=[
+                r"(?m)^  --trace <value>$",
+                r"(?m)^  --trace-buffer-size <value>$",
+            ],
+            fail_regex=[r"\[TRACING OPTIONS\]"],
+        )
+
+    @pytest.mark.timeout(15)
+    def test_profile_help_lists_both_catalogs(self) -> None:
+        result = self.run_test(
+            "baseline",
+            target=self.target,
+            run_args=["profile", "--help"],
+            fail_on_not_found=True,
+        )
+        self.assert_regex(
+            result,
+            pass_regex=[
+                r"Usage: rocsys profile \[options\] -- <app> \[app-args\]",
+                *ROCSYS_OPTION_REGEX,
+                r"(?m)^  --output-format +Output formats to produce",
+                r"(?m)^  -f, --sampling-freq +Samples per second",
+                r"Quick start:",
+            ],
+            fail_regex=[r"Run 'rocprof-sys-run --help' to list them", r"--freq\b"],
         )
 
     @pytest.mark.timeout(15)
@@ -439,7 +470,7 @@ class TestRocsys(RocprofsysTest):
             result,
             pass_regex=[
                 r"(?m)^tracing$",
-                r"(?m)^  --traces <value>$",
+                r"(?m)^  --trace <value>$",
                 r"(?m)^      default: \S+.* mpi$",
                 (
                     r"(?m)^      choices: hip \(hip_api\), hsa \(hsa_api\), "
@@ -468,7 +499,7 @@ class TestRocsys(RocprofsysTest):
                 r"choices: trace debug info warn warning error err critical off",
                 r"env: ROCPROFSYS_LOG_LEVEL",
             ],
-            fail_regex=[r"--traces", r"--output-path"],
+            fail_regex=[r"--trace\b", r"--output-path"],
         )
 
     @pytest.mark.timeout(15)
@@ -506,7 +537,7 @@ class TestRocsys(RocprofsysTest):
                 rf"(?m)^  rocsys {subcommand} \[options\]$",
                 rf"Run '{re.escape(tool)} --help' to list them\.",
             ],
-            fail_regex=[r"--traces", r"--output-path", r"--log-level"],
+            fail_regex=[r"--trace\b", r"--output-path", r"--log-level"],
         )
 
     @pytest.mark.timeout(120)
@@ -555,4 +586,113 @@ class TestRocsys(RocprofsysTest):
         assert report_files or metadata, (
             f"expected a trace report under {result.output_dir}, "
             f"contents={list(result.output_dir.rglob('*'))}"
+        )
+
+    @pytest.mark.timeout(120)
+    @pytest.mark.sys_run
+    @pytest.mark.parametrize(
+        "run_args, variable, value, warning",
+        [
+            pytest.param(
+                ["--freq", "50"],
+                "ROCPROFSYS_SAMPLING_FREQ",
+                "50",
+                r"warning: '--freq' is deprecated\. Use '--sampling-freq' instead\.",
+                id="freq",
+            ),
+            pytest.param(
+                ["--traces", "hip"],
+                "ROCPROFSYS_ROCM_DOMAINS",
+                "hip_api",
+                r"warning: '--traces' is deprecated\. Use '--trace' instead\.",
+                id="traces",
+            ),
+        ],
+    )
+    def test_a_deprecated_spelling_warns_and_still_works(
+        self,
+        rocprof_config: RocprofsysConfig,
+        run_args: list[str],
+        variable: str,
+        value: str,
+        warning: str,
+    ) -> None:
+        if not (rocprof_config.rocprofsys_lib_dir / "librocprof-sys-dl.so").is_file():
+            pytest.skip("librocprof-sys-dl.so not built")
+        result = self.run_test(
+            "baseline",
+            target=self.target,
+            no_base_env=True,
+            env=QUIET_PROFILE_ENV,
+            run_args=[*run_args, "--", "printenv", variable],
+            fail_on_not_found=True,
+        )
+        assert result.success, result.test_output
+        self.assert_regex(result, pass_regex=[warning, rf"(?m)^{value}$"])
+
+    @pytest.mark.timeout(15)
+    @pytest.mark.parametrize(
+        "run_args, error, hint",
+        [
+            pytest.param(
+                ["--trace", "--", "/bin/true"],
+                r"error: option '--trace' requires a value",
+                r"hint: '--trace' selects what is traced; use '--output-format pftrace'",
+                id="bare-trace",
+            ),
+            pytest.param(
+                ["--rocm", "hip", "--", "/bin/true"],
+                r"error: unknown option '--rocm'",
+                r"hint: run 'rocsys profile --help' for its options\.",
+                id="rocm",
+            ),
+            pytest.param(
+                ["profile", "--not-an-option", "--", "/bin/true"],
+                r"error: unknown option '--not-an-option'",
+                r"hint: run 'rocsys profile --help' for its options\.",
+                id="unknown-option",
+            ),
+            pytest.param(
+                ["instrument", "--trace", "bogus", "--", "/bin/true"],
+                r"error: invalid value 'bogus' for parameter 'trace'",
+                r"hint: run 'rocsys --help' for the rocsys options\.",
+                id="instrument-trace-is-rocsys",
+            ),
+        ],
+    )
+    def test_a_refused_option_says_why(
+        self, run_args: list[str], error: str, hint: str
+    ) -> None:
+        result = self.run_test(
+            "baseline",
+            target=self.target,
+            run_args=run_args,
+            fail_on_pass=True,
+            fail_on_not_found=True,
+        )
+        self.assert_regex(result, pass_regex=[error, hint], use_abort_fail_regex=False)
+
+    @pytest.mark.timeout(120)
+    @pytest.mark.sys_run
+    def test_rocsys_prints_the_variables_it_sets(
+        self, rocprof_config: RocprofsysConfig
+    ) -> None:
+        if not (rocprof_config.rocprofsys_lib_dir / "librocprof-sys-dl.so").is_file():
+            pytest.skip("librocprof-sys-dl.so not built")
+        result = self.run_test(
+            "baseline",
+            target=self.target,
+            no_base_env=True,
+            env=QUIET_PROFILE_ENV,
+            run_args=["--log-level", "info", "--fork", "--cpu", "50", "--", "/bin/true"],
+            fail_on_not_found=True,
+        )
+        assert result.success, result.test_output
+        self.assert_regex(
+            result,
+            pass_regex=[
+                r"(?m)^ROCPROFSYS: ROCPROFSYS_SAMPLING_FREQ=50$",
+                r"(?m)^ROCPROFSYS: ROCPROFSYS_USE_SAMPLING=true$",
+            ],
+            fail_regex=[r"ROCPROFSYS_TOOL_FORK"],
         )

@@ -12,8 +12,10 @@ The ``rocsys`` command is a new unified command-line entry point for profiling.
 Running ``rocsys -- ./app`` or ``rocsys profile -- ./app`` produces a full trace
 profile, and ``rocsys rewrite`` runs ``rocprof-sys-instrument`` in binary-rewrite
 mode (``-o``). A ``rocsys`` subcommand selects the tool. ``rocsys`` reads its own
-options, described in :ref:`rocsys-options`, and forwards every other argument after the
-subcommand, unchanged and in order, to the selected tool.
+options, described in :ref:`rocsys-options`. For ``profile``, it also reads the profile
+options, described in :ref:`rocsys-profile-options`, and starts ``rocprof-sys-run`` with
+only the application. For the other subcommands, it forwards every other argument after
+the subcommand, unchanged and in order, to the selected tool.
 
 Usage
 =====
@@ -66,7 +68,7 @@ option: ``rocsys causal --log-level debug -- ./app`` uses the ``--log-level`` of
 
    * - Option
      - Effect
-   * - ``--traces <names>``
+   * - ``--trace <names>``
      - Selects what is traced: ROCm domains, named as ``ROCPROFSYS_ROCM_DOMAINS``
        names them (for example ``hip_runtime_api``, ``kernel_dispatch``, or
        ``memory_copy``), the short names ``hip`` (``hip_api``), ``hsa``
@@ -80,19 +82,19 @@ option: ``rocsys causal --log-level debug -- ./app`` uses the ``--log-level`` of
 
 .. code-block:: shell
 
-   rocsys --traces hip mpi -- ./app
-   rocsys --traces hip,mpi -- ./app
-   rocsys --traces hip --traces mpi -- ./app
-   rocsys instrument --traces kernel_dispatch -- ./app
+   rocsys --trace hip mpi -- ./app
+   rocsys --trace hip,mpi -- ./app
+   rocsys --trace hip --trace mpi -- ./app
+   rocsys instrument --trace kernel_dispatch -- ./app
    rocsys --output-path out --log-level debug -- ./app
 
-Names are separated by spaces or commas, and ``--traces`` can be repeated. With ``=``,
-separate names with commas only: ``--traces=hip,mpi``. An unknown name, or a domain the
-installed ROCprofiler-SDK does not support, is an error. ``rocsys traces --help`` lists
+Names are separated by spaces or commas, and ``--trace`` can be repeated. With ``=``,
+separate names with commas only: ``--trace=hip,mpi``. An unknown name, or a domain the
+installed ROCprofiler-SDK does not support, is an error. ``rocsys trace --help`` lists
 the domains traced by default, and ``rocsys avail -S -d -r ROCM_DOMAINS`` lists every
 domain name.
-``--traces`` is the whole selection: a name you leave out is not traced, so
-``rocsys --traces hip -- ./app`` also turns MPI tracing off. Without ``--traces``, the
+``--trace`` is the whole selection: a name you leave out is not traced, so
+``rocsys --trace hip -- ./app`` also turns MPI tracing off. Without ``--trace``, the
 tool's own defaults apply.
 
 .. _rocsys-precedence:
@@ -102,31 +104,25 @@ Setting precedence
 
 ``rocsys`` uses the order below, and the highest source in this list wins:
 
-#. A tool option forwarded by ``rocsys``, such as ``--rocm`` or ``-o``, or a preset
-   named with ``--preset``. Where both set the same thing, ``--rocm`` overrides the
-   preset, but the preset overrides ``--gpu`` and ``--cpu``, and overrides ``-o`` when
-   the preset sets an output path.
-#. A ``rocsys`` option: ``--traces``, ``--output-path``, or ``--log-level``.
+#. A ``rocsys`` option: ``--trace``, ``--output-path``, or ``--log-level``.
+#. A profile option, such as ``--output-format`` or ``--cpu``.
+#. A preset named with ``--preset``.
 #. An environment variable.
 #. A configuration file (:ref:`creating-a-configuration-file`).
 #. The tool's built-in default.
 
-.. note::
+When an option replaces a value the preset sets, ``rocsys`` prints a warning that names
+both values. Two options that set one variable to different values, such as
+``--cpu 100 --sampling-freq 10``, are an error. ``rocsys`` writes only what you type and
+what the preset sets; with neither for a setting, the shell value is left unchanged.
+For ``rewrite``, pass ``--trace`` when the rewritten binary runs, as in
+``rocsys --trace hip -- ./app.inst``.
 
-   This order might change in a future release. Don't rely on a preset to override
-   ``--traces``, ``--output-path``, or ``--log-level``.
-
-``rocsys`` writes only an option you type, and that write replaces the environment
-variable of the same name. The tool then applies the preset and its own command line, so
-``rocsys --traces hip --rocm=hsa -- ./app`` keeps the domains from ``--rocm``.
-With no ``rocsys`` option for a setting, the shell value is left unchanged.
-For ``rewrite``, pass ``--traces`` when the rewritten binary runs, as in
-``rocsys --traces hip -- ./app.inst``.
-
-``rocsys --help`` lists these options after the subcommands. ``rocsys <subcommand> --help``,
-``-h``, or ``-?`` names the tool whose own ``--help`` lists every other option, and also
-lists these options for ``profile``, ``instrument``, ``python``, and ``attach``. A help topic
-such as ``rocsys profile --help=tracing`` is passed to the tool. A ``--help`` after ``--``
+``rocsys --help`` lists the ``rocsys`` options after the subcommands.
+``rocsys <subcommand> --help``, ``-h``, or ``-?`` also lists them for ``profile``,
+``instrument``, ``python``, and ``attach``, and names the tool whose own ``--help`` lists
+every other option, except for ``profile``, whose help ``rocsys`` renders. A help topic
+such as ``rocsys instrument --help=all`` is passed to the tool. A ``--help`` after ``--``
 belongs to the application.
 
 Subcommands
