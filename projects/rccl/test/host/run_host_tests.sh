@@ -319,6 +319,13 @@ do_replayer_guards() {
   make -C "$RCCL_ROOT/tools/RcclReplayer" test
 }
 
+# Run the OdinLink net plugin's host test (gcc only, no driver or GPU). It compiles plugin.c over a fake odl_tb5 layer,
+# so it also covers the plugin build, which RCCL builds only with BUILD_PLUGIN_EXAMPLES=ON.
+do_odl_plugin_guards() {
+  echo "==> OdinLink net plugin host test (make -C plugins/net/odinlink-tb5 test)"
+  make -C "$RCCL_ROOT/plugins/net/odinlink-tb5" test
+}
+
 # Test-runner unit tests: `unittest discover` collects every module under
 # tools/scripts/test_runner/tests, not just the rccl-device-compile driver
 # cases, so this also runs test_device_coverage_cmake.py, which shells out to
@@ -348,6 +355,7 @@ do_guards() {
   do_nccl_device_c99 || rc=1
   do_isa_counts || rc=1
   do_replayer_guards || rc=1
+  do_odl_plugin_guards || rc=1
   return "$rc"
 }
 
