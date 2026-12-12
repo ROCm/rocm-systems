@@ -24,6 +24,17 @@ namespace config {
 /// @brief Name of the effective config written inside an invocation runtime directory.
 inline constexpr char kEffectiveConfigName[] = "effective_config.json";
 
+/// @brief Per-launch setting for all components of one topology type.
+struct ComponentConfigOverride {
+  std::string type;
+  std::string key;
+  std::string value;
+};
+
+/// @brief Parse TYPE:KEY=VALUE[,KEY=VALUE...]. Values can be empty.
+FailureOr<std::vector<ComponentConfigOverride>>
+parse_component_config(std::string_view text, util::DiagnosticEmitter emit_error);
+
 /// @brief Per-launch config overrides; unset fields preserve the source settings.
 struct LaunchOverrides {
   std::optional<std::string> exec_mode = std::nullopt;
@@ -36,11 +47,12 @@ struct LaunchOverrides {
   std::optional<uint32_t> cpu_dispatch_threads = std::nullopt;
   std::optional<int32_t> async_helper_threads = std::nullopt;
   std::string local_node = {};
+  std::vector<ComponentConfigOverride> component_config = {};
 
   bool empty() const {
     return !exec_mode && !gpus_per_node && plugins.empty() && !cpu_thread_budget &&
            !wait_checking && !arithmetic_semantics && !num_threads && !cpu_dispatch_threads &&
-           !async_helper_threads && local_node.empty();
+           !async_helper_threads && local_node.empty() && component_config.empty();
   }
 };
 

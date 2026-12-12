@@ -366,6 +366,77 @@ Components are defined hierarchically under `topology.root`. Range
 expansion (`xcd[0:8]`) creates multiple instances. Links connect
 component ports using pattern expressions with loop variables.
 
+Under a `shader_engine`, use `compute_unit` children directly or declare
+workgroup processors (`wgp`). Each WGP holds one or two CUs. The following
+engine has four CUs in two pairs.
+
+```json
+{
+  "name": "se0", "type": "shader_engine",
+  "children": [{
+    "name": "wgp[0:2]", "type": "wgp",
+    "children": [{"name": "cu[0:2]", "type": "compute_unit"}]
+  }]
+}
+```
+
+CU numbering, thread allocation and dispatch follow declaration order within
+each engine. Sibling CUs in an explicit pair share WGP-mode LDS. A singleton
+never pairs with a CU outside its group. RDNA queue masks must preserve each
+pair. If a declared group contradicts the WGP identifiers implied by device
+geometry, the loader warns and leaves the shader-array width unknown.
+Checkpoints currently require flat CU declarations.
+
+Use `topology.overrides` to change a setting for every component of one
+type, including those created by ranges. Each entry has string fields
+`type`, `key` and `value`. The last entry for a given type and key wins.
+Top-level `wait_checking` and `arithmetic` policies are applied last.
+For one launch, `--component-config compute_unit:gws_wait_limit=1000`
+appends an override to the effective configuration and leaves the original
+file untouched. An absent type or an unsupported setting fails validation.
+
+An executable or shared library can supply additional component types by
+linking one implementation of `config::linked_topology_provider()` from
+`rocjitsu/config/topology_provider.h` into the image. Its immutable factory
+descriptors must have static lifetime and unique names distinct from built-in
+types. The normal build links an empty provider. A WGP factory declares its
+membership, returns an empty `WorkgroupProcessor` subclass, and can specialize
+CU construction and resource validation. The loader handles placement and
+wiring. An optional provider callback checks relationships after the tree is
+built. During validation, CUs are placeholders and the callback must avoid
+execution side effects. Type selection and factory calls occur during setup.
+
+#### Exploring provisional resource limits
+
+The [synthetic provider test](../tests/topology_provider_test.cpp) models
+an open design question about wave capacity. Its `test_group` WGP accepts
+a configurable `max_wave_slots` and uses the built-in CU implementation.
+The baseline requests four slots per CU and sets the group's limit to four.
+Changing the request alone to eight fails validation. Adding the following
+two entries to `topology.overrides` lets the same executable evaluate a
+second design with eight slots per CU.
+
+```json
+[
+  {"type":"compute_unit", "key":"num_wf_slots", "value":"8"},
+  {"type":"test_group", "key":"max_wave_slots", "value":"8"}
+]
+```
+
+The test loads both configurations in one process and verifies the selected
+limits. Run it with `ctest -R '^TopologyProvider\.'` from the build directory.
+Only the test executable includes `test_group`.
+
+For early experiments, start with a supported ISA target and put provisional
+dimensions in configuration. Record each assumption and its source alongside
+the model, and retain the effective configuration and source revision with
+measurements. Keep the model-specific constraints in the WGP subclass.
+Changing a resource limit does not add instructions or establish that the
+target implements a future ISA. When behavior changes, add a separate
+implementation for that behavior and test it against the baseline.
+
+#### Hardware identifiers
+
 gfx1250 `WAVE_HW_ID1.WGP_ID` reads require a shader-array width
 (`vm.gpu.device.num_cu_per_sh`) of 1–16. Every shader engine, including groups
 with direct CU children, must have `num_shader_arrays_per_engine * num_cu_per_sh`

@@ -53,8 +53,8 @@ Models the GPU hardware pipeline:
   PM4 ring submissions for the PM4 processor, parses kernel descriptors, and dispatches
   workgroups to CUs. It does not own or execute SDMA queues.
 - **ComputeUnit** — Executes wavefronts. Manages SGPR/VGPR register
-  files, LDS, and scratch memory. Supports functional and cycle-accurate
-  modes. The `rocjitsu_cu_execution` CMake target supplies the CU, memory
+  files, LDS, and scratch memory. Supports functional and clocked
+  execution. The `rocjitsu_cu_execution` CMake target supplies the CU, memory
   services, and AMDGPU execution ISA to standalone drivers.
 - **Image addressing and completion** — The AMDGPU VM owns the texture helpers under
   `vm/amdgpu/cu/graphics/` and builds them into `rocjitsu_cu_execution`. The ISA decoder
@@ -135,6 +135,67 @@ Models the GPU hardware pipeline:
   memory-side cache. MTYPE-aware (UC, CC, RW).
 - **Execution plugins** — Pluggable hooks for race detection, kernel
   logging, and more. See [plugins.md](plugins.md).
+
+#### Reusing CU execution
+
+Link `rocjitsu_cu_execution` for a standalone driver. It is an in-tree CMake
+static library, with matching headers, generated ISA bindings and compile
+options. `ComputeUnitCore` owns architectural execution, memory routing,
+wave lifetimes, wait counters and barrier resolution. `IsaExecComputeUnit`
+adds the selected ISA's register file and wave type. Construction selects
+the synchronous or asynchronous functional CU. A quantum calls its step
+implementation directly. The embedded scalar, global and local memory
+pipelines bind initiation and writeback at compile time. Custom backends
+and retries share the same ownership and completion protocol. A backend
+can borrow `MemoryAccessCompletionFactory` during writeback. Only the
+callback it returns can outlive the call.
+
+ISA wrappers keep their own operand and immediate decoding. For example,
+CDNA1 through CDNA4 and GFX11/GFX12 share
+[`capture_vector_addresses`](../lib/rocjitsu/src/rocjitsu/isa/arch/amdgpu/shared/addr_calc_flat.h)
+for GLOBAL addressing. It resolves each source register once per wave and
+preserves inactive lanes. FLAT segment selection follows the target's rules.
+
+A clocked model can derive a shell from
+`ExecComputeUnit<simdojo::ExecMode::CLOCKED>` and construct it with
+`create_compute_unit<Shell>()` from `cu/compute_unit_isa.h`. The factory
+validates the configuration and selects the register implementation from the
+same built-in AMDGPU provider list as the ISA registry. Keep this header in
+the factory translation unit. Use a [topology provider](configuration.md) to
+supply a WGP that constructs the shell. A built-in clocked CU without an
+external driver issues one functional pass per event. That mode makes no
+prediction of hardware latency.
+
+An external driver follows these rules.
+
+1. Bind one wakeup with `bind_issue_driver()` before engine attachment. On
+   wakeup, schedule a future clock edge on the owning partition. The scheduler
+   preserves that binding across worker-pool changes.
+2. A workgroup is published after all waves are initialized. To delay launch,
+   override `holds_placed_waves()` and record slot generations during
+   `workgroup_placed()`. Delayed events call `launch_wave()` with the saved
+   generation. Drop cancelled work and stale launches. Terminal callbacks
+   run on the producer after releasing the wave lock. Queue teardown may
+   run on another thread. Use a synchronized queue and an engine event to
+   deliver withdrawals to the owner of partition-local state.
+3. On each clock edge, call `run_issue_cycle()` with a mask of grants. An
+   empty mask still advances retries, waits and sleep. Only the returned mask
+   identifies instructions that issued. Drivers needing issue details allocate
+   one `IssueRecord` per slot and pass the storage on each cycle. Records own
+   their instruction words. `charges` counts architectural allocations and
+   `response_tokens()` identifies domains receiving requests. Any routed
+   address spans are borrowed only during the listener callback.
+4. To skip cycles, first establish that the driver has no grants or other
+   internal events and that `issue_cycle_idle()` holds. Stop before the first
+   possible state change and account for the elapsed idle cycles exactly once.
+   A wakeup must shorten a pending skip. Use the [Simdojo clock](simdojo.md)
+   for fractional periods and its inverse to find the first eligible edge.
+
+The ordinary functional specialization omits instruction recording. The
+clocked specialization uses the same decoder, instruction handlers and
+retirement path. Changes to either mode should compare architectural results,
+including memory faults, waits and cancellation. Measure host execution cost
+separately from simulated cycles.
 
 ### PCI/VFIO control-path boundary
 
