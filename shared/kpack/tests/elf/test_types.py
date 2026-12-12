@@ -11,6 +11,8 @@ from rocm_kpack.elf.types import (
     EM_X86_64,
     EM_RISCV,
     R_RISCV_RELATIVE,
+    EM_AARCH64,
+    R_AARCH64_RELATIVE,
 )
 
 
@@ -149,6 +151,28 @@ class TestArchConfig:
         assert rela.get_target_address(r_relative=r_relative) == 0x5000
         assert rela.targets_range(0x5000, 0x1000, r_relative=r_relative) is True
         # The x86_64 default must not misclassify a riscv64 relocation.
+        assert rela.get_target_address() is None
+
+    def test_aarch64_config(self):
+        """get_arch_config returns correct values for aarch64."""
+        assert EM_AARCH64 == 183
+        assert R_AARCH64_RELATIVE == 1027
+        config = get_arch_config(EM_AARCH64)
+        assert isinstance(config, ArchConfig)
+        assert config.page_size == 0x1000
+        assert config.r_relative == R_AARCH64_RELATIVE
+
+    def test_aarch64_relative_relocation_target(self):
+        """An aarch64 RELATIVE reloc resolves via the aarch64 arch config."""
+        r_relative = get_arch_config(EM_AARCH64).r_relative
+        rela = RelaEntry(
+            r_offset=0x1000,
+            r_info=RelaEntry.make_info(sym=0, type_=R_AARCH64_RELATIVE),
+            r_addend=0x5000,
+        )
+        assert rela.get_target_address(r_relative=r_relative) == 0x5000
+        assert rela.targets_range(0x5000, 0x1000, r_relative=r_relative) is True
+        # The x86_64 default must not misclassify an aarch64 relocation.
         assert rela.get_target_address() is None
 
     def test_unknown_machine_raises(self):
