@@ -434,7 +434,8 @@ TEST(RaceReportDescriptionTest, DescribesLdsDirectionsAcrossCompletionStates) {
       }
       detector.markEventWaveComplete(event);
     }
-    const RaceViolation violation{2, 0, 3, test.write, Dim3d(1, 2, 3), event};
+    const LdsHazard hazard = test.write ? LdsHazard::WriteAfterRead : LdsHazard::ReadAfterWrite;
+    const RaceViolation violation{2, 0, 3, test.write, hazard, Dim3d(1, 2, 3), event};
     const std::string report =
         formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4)
             .value();
@@ -472,7 +473,7 @@ TEST(RaceReportDescriptionTest, ReportsOnlyRemainingCounterObligationsAfterAPart
       CounterObligations(WaitCounterType::LOADCNT, MemoryOrderClass::UNORDERED,
                          WaitCounterType::DSCNT),
       MemoryOrderClass::UNORDERED);
-  const RaceViolation violation{2, 0, 0, false, Dim3d(0), event};
+  const RaceViolation violation{2, 0, 0, false, LdsHazard::ReadAfterWrite, Dim3d(0), event};
   EXPECT_NE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna4)
                 .value()
                 .find("pending counters: loadcnt, dscnt."),
@@ -514,7 +515,7 @@ TEST(RaceReportDescriptionTest, ArchitecturalCounterNamesPreservePendingSubsetCh
         WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_LDS, {},
         CounterObligations(test.first, MemoryOrderClass::UNORDERED, test.second),
         MemoryOrderClass::UNORDERED);
-    const RaceViolation violation{2, 0, 0, false, Dim3d(0), event};
+    const RaceViolation violation{2, 0, 0, false, LdsHazard::ReadAfterWrite, Dim3d(0), event};
     const std::string prefix =
         "Race on LDS byte 2 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).\n"
         "  Current access: read at PC 0x200.\n"
@@ -539,7 +540,7 @@ TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
     detector.satisfyEventWaitCounter(event, obligation.wait_counter_type());
   }
   detector.markEventWaveComplete(event);
-  const RaceViolation violation{16, 0, 3, true, Dim3d(1, 2, 3), event};
+  const RaceViolation violation{16, 0, 3, true, LdsHazard::WriteAfterRead, Dim3d(1, 2, 3), event};
   EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna3)
                 .value(),
             "Race on LDS byte 16 [workgroup (1, 2, 3), wave 0, lane 3]: write-after-read (WAR).\n"
@@ -551,7 +552,7 @@ TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
 
 TEST(RaceReportDescriptionTest, RejectsUnavailableAndRetiredConflicts) {
   RaceDetector detector(1, Dim3d(0), [](RaceViolation) {}, {}, 65536);
-  RaceViolation violation{2, 0, 0, false, Dim3d(0), {}};
+  RaceViolation violation{2, 0, 0, false, LdsHazard::ReadAfterWrite, Dim3d(0), {}};
   util::StringDiagnostic diagnostic;
   EXPECT_TRUE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4,
                                     diagnostic.emitter())
