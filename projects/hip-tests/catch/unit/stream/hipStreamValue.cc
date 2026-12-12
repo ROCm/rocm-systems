@@ -5,7 +5,13 @@
  */
 
 #include <hip_test_common.hh>
+#include <resource_guards.hh>
+#include <utils.hh>
+
+#include <algorithm>
+#include <chrono>
 #include <memory>
+#include <optional>
 #include <type_traits>
 
 constexpr unsigned int writeFlag = 0;
@@ -658,6 +664,132 @@ HIP_TEMPLATE_TEST_CASE(Unit_hipStreamWriteValue_Default, uint32_t, uint64_t) {
   // Cleanup
   HIP_CHECK(hipHostUnregister(hostPtr.get()));
   HIP_CHECK(hipStreamDestroy(stream));
+}
+
+namespace {
+enum class HostWrite { kCopy, kBatchCopy, kCopy2D, kArrayCopy, kMemset };
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ * - A small async write into pinned host memory, followed on the same stream by
+ *   hipStreamWriteValue32 to mapped host memory: once the host sees the written value, it must
+ *   also see the data. Each iteration writes a new byte value into the host buffer, writes the
+ *   flag and checks the host buffer as soon as the flag is set. The writes are:
+ *   - hipMemcpyDtoHAsync and a one-op hipMemcpyBatchAsync (AMD only). Copies of up to 16 KiB use
+ *     a shader copy.
+ *   - hipMemcpy2DAsync with pitches that are not multiples of 4 and more than 256 rows, which
+ *     uses the rect copy kernel instead of SDMA.
+ *   - hipMemcpy2DFromArrayAsync, which uses the image-to-buffer copy kernel.
+ *   - hipMemsetAsync, which uses the fill kernel.
+ * Test source
+ * ------------------------
+ * - catch/unit/stream/hipStreamValue.cc
+ */
+HIP_TEST_CASE(Unit_hipStreamWriteValue_AfterAsyncWriteToHost) {
+  if (!streamWaitValueSupported()) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kStreamWaitValueUnsupported);
+  }
+  constexpr int kIterations = 1000;
+  // 2D copy: 300 rows of 5 bytes, from a pitch of 8 bytes into a pitch of 5 bytes
+  constexpr size_t kWidth = 5, kHeight = 300, kSourcePitch = 8;
+  // Array copy: 16 rows of 64 one-byte elements
+  constexpr size_t kArrayWidth = 64, kArrayHeight = 16;
+  const auto [write, size] = GENERATE(table<HostWrite, size_t>({
+      {HostWrite::kCopy, 512},
+      {HostWrite::kCopy, 4096},
+      {HostWrite::kCopy, 16384},
+#if HT_AMD
+      {HostWrite::kBatchCopy, 512},
+      {HostWrite::kBatchCopy, 16384},
+#endif
+      {HostWrite::kCopy2D, kWidth * kHeight},
+      {HostWrite::kArrayCopy, kArrayWidth * kArrayHeight},
+      {HostWrite::kMemset, 512},
+      {HostWrite::kMemset, 16384},
+  }));
+  INFO("write " << static_cast<int>(write) << ", size " << size);
+  if (write == HostWrite::kArrayCopy && !HipTest::isImageSupported()) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kTextureImageUnsupported);
+  }
+  // The negative tests earlier in this file leave an error for hipGetLastError to return.
+  static_cast<void>(hipGetLastError());
+
+  const size_t device_size = std::max(size, kSourcePitch * kHeight);
+  LinearAllocGuard<uint8_t> device_buffer(LinearAllocs::hipMalloc, device_size);
+  LinearAllocGuard<uint8_t> host_buffer(LinearAllocs::hipHostMalloc, size);
+  LinearAllocGuard<uint32_t> flag(LinearAllocs::hipHostMalloc, sizeof(uint32_t),
+                                  hipHostMallocMapped);
+  void* device_flag{nullptr};
+  HIP_CHECK(hipHostGetDevicePointer(&device_flag, flag.host_ptr(), 0));
+  std::optional<ArrayAllocGuard<uint8_t>> array;
+  if (write == HostWrite::kArrayCopy) {
+    array.emplace(make_hipExtent(kArrayWidth, kArrayHeight, 0));
+  }
+  // Declared after the buffers so that it is destroyed first, and work still pending on it after
+  // a failure finishes before the buffers are freed.
+  StreamGuard stream_guard(Streams::withFlags, hipStreamNonBlocking);
+  const hipStream_t stream = stream_guard.stream();
+  uint8_t* const host = host_buffer.host_ptr();
+
+  int stale = 0;
+  for (int iteration = 1; iteration <= kIterations; ++iteration) {
+    const uint32_t flag_value = static_cast<uint32_t>(iteration);
+    const uint8_t value = static_cast<uint8_t>(iteration % 255 + 1);
+    __atomic_store_n(flag.host_ptr(), 0u, __ATOMIC_RELEASE);
+    std::fill_n(host, size, uint8_t{0});
+    VectorSet<<<(device_size + 255) / 256, 256, 0, stream>>>(device_buffer.ptr(), value,
+                                                             device_size);
+    HIP_CHECK(hipGetLastError());
+    switch (write) {
+      case HostWrite::kCopy:
+        HIP_CHECK(hipMemcpyDtoHAsync(host, reinterpret_cast<hipDeviceptr_t>(device_buffer.ptr()),
+                                     size, stream));
+        break;
+      case HostWrite::kBatchCopy: {
+#if HT_AMD
+        void* dsts[] = {host};
+        void* srcs[] = {device_buffer.ptr()};
+        size_t sizes[] = {size};
+        hipMemcpyAttributes attributes{};
+        attributes.srcAccessOrder = hipMemcpySrcAccessOrderStream;
+        size_t attributes_index = 0;
+        size_t fail_index = 0;
+        HIP_CHECK(hipMemcpyBatchAsync(dsts, srcs, sizes, 1, &attributes, &attributes_index, 1,
+                                      &fail_index, stream));
+#endif
+        break;
+      }
+      case HostWrite::kCopy2D:
+        HIP_CHECK(hipMemcpy2DAsync(host, kWidth, device_buffer.ptr(), kSourcePitch, kWidth, kHeight,
+                                   hipMemcpyDeviceToHost, stream));
+        break;
+      case HostWrite::kArrayCopy:
+        HIP_CHECK(hipMemcpy2DToArrayAsync(array->ptr(), 0, 0, device_buffer.ptr(), kArrayWidth,
+                                          kArrayWidth, kArrayHeight, hipMemcpyDeviceToDevice,
+                                          stream));
+        HIP_CHECK(hipMemcpy2DFromArrayAsync(host, kArrayWidth, array->ptr(), 0, 0, kArrayWidth,
+                                            kArrayHeight, hipMemcpyDeviceToHost, stream));
+        break;
+      case HostWrite::kMemset:
+        HIP_CHECK(hipMemsetAsync(host, value, size, stream));
+        break;
+    }
+    HIP_CHECK(hipStreamWriteValue32(stream, device_flag, flag_value, 0));
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (__atomic_load_n(flag.host_ptr(), __ATOMIC_ACQUIRE) != flag_value) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        FAIL("hipStreamWriteValue32 did not reach the host within 10 s");
+      }
+    }
+    if (!std::all_of(host, host + size, [value](uint8_t x) { return x == value; })) {
+      ++stale;
+    }
+    HIP_CHECK(hipStreamSynchronize(stream));
+  }
+  REQUIRE(stale == 0);
 }
 
 #if HT_AMD
