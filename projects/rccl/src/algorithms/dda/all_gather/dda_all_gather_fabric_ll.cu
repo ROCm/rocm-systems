@@ -1,22 +1,23 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * Host launcher + eligibility for the LL-protocol DDA fabric all-gather.
+ * Host launcher + eligibility for the LL-protocol DDA fabric all-gather. The kernel launch is shared with the IPC
+ * launcher (dda_all_gather_ipc_ll.cu) through dda_ll_launch.h.
  * See LICENSE.txt for license information.
  ************************************************************************/
 
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 
-#include "algorithms/dda/all_gather/all_gather_dda_fabric_ll.h"
-#include "checks.h"
+#include "algorithms/dda/all_gather/all_gather_dda_ll.h"
 #include "comm.h"
 #include "rccl_common.h"
 #include "algorithms/dda/dda_init_detail.h" // nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer
+#include "algorithms/dda/dda_ll_launch.h"
 #include "debug.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
+#include "algorithms/dda/dda_ll_region.h"
 
 #include <cuda_runtime.h>
-#include <hip/hip_ext.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -24,9 +25,7 @@
 
 namespace {
 
-using dda::common::ddaBankSize;
 using dda::common::ddaLLAgSlotPkts;
-using dda::common::LLPacket16;
 using nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer;
 
 // Adaptive block-per-peer fan-out. One block per peer for small messages
@@ -58,53 +57,6 @@ static inline std::pair<dim3, dim3> ddaAllGatherFabricLLGeom(ncclComm* comm, siz
   return std::make_pair(dim3((unsigned)comm->nRanks, (unsigned)blocksPerPeer), dim3(threads));
 }
 
-template <typename T>
-static ncclResult_t ncclAllGatherDdaFabricLLTyped(
-  const void* sendbuff, void* recvbuff,
-  size_t sendcount, // per-rank element count of T (== bytes when T == int8_t)
-  ncclComm* comm, cudaStream_t stream) {
-  const int nRanks = comm->nRanks;
-  const size_t perRankBytes = sendcount * sizeof(T);
-
-  auto gridBlock = ddaAllGatherFabricLLGeom(comm, perRankBytes);
-  const dim3 grid = gridBlock.first;
-  const dim3 block = gridBlock.second;
-  const uint32_t blocksPerPeer = grid.y;
-
-  T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
-  uint32_t* epochDev = comm->ddaLLEpochDev;
-  const int epochLen = comm->ddaLLEpochLen;
-  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
-
-  INFO(NCCL_COLL, "DDA fabric AllGather LL: nRanks=%d perRankBytes=%zu grid=%ux%u block=%u (block-per-peer, bpp=%u)",
-       nRanks, perRankBytes, grid.x, grid.y, block.x, blocksPerPeer);
-
-  const dda::common::DdaKernelParams params{comm->abortFlagDev};
-  const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  // NRANKS_CT 4/8: unrolled; 0: runtime fallback.
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  }
-
-  CUDACHECK(cudaGetLastError());
-
-  return ncclSuccess;
-}
-
 } // namespace
 
 bool ncclAllGatherDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t sendcount,
@@ -114,7 +66,7 @@ bool ncclAllGatherDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void
   if (comm == nullptr || comm->bootstrap == nullptr) {
     return false;
   }
-  if (comm->ddaFabricMemHandler == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+  if (!nccl_dda_detail::ddaFabricLLRegionReady(comm)) {
     return false;
   }
   if (sendcount == 0) {
@@ -138,7 +90,7 @@ bool ncclAllGatherDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void
   // One packet carries 8B of payload, so this rank's contribution has to fit the
   // slot the bank gives each rank. A bank too small for one packet per rank takes
   // the tier out entirely.
-  if ((perRankBytes >> 3) > ddaLLAgSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) {
+  if ((perRankBytes >> 3) > ddaLLAgSlotPkts(nccl_dda_detail::ddaFabricLLRegion(comm).bank, comm->nRanks)) {
     return false;
   }
 
@@ -155,8 +107,14 @@ ncclResult_t ncclAllGatherDdaFabricLL(const void* sendbuff, void* recvbuff, size
   if (!rcclDdaDatatypeSupported(comm, datatype)) {
     return ncclInvalidArgument;
   }
-  // AllGather is a pure copy, so the payload moves as raw bytes: instantiate the
-  // kernel once for int8_t and scale the count, like ncclAllGatherDdaFabric.
-  const int typeSize = ncclTypeSize(datatype);
-  return ncclAllGatherDdaFabricLLTyped<int8_t>(sendbuff, recvbuff, sendcount * typeSize, comm, stream);
+  // AllGather is a pure copy, so the payload moves as raw bytes, like ncclAllGatherDdaFabric.
+  const size_t perRankBytes = sendcount * ncclTypeSize(datatype);
+  const auto gridBlock = ddaAllGatherFabricLLGeom(comm, perRankBytes);
+  const nccl_dda_detail::DdaLLLaunch launch{gridBlock.first, gridBlock.second,
+                                            nccl_dda_detail::ddaFabricLLRegion(comm)};
+
+  INFO(NCCL_COLL, "DDA fabric AllGather LL: nRanks=%d perRankBytes=%zu grid=%ux%u block=%u (block-per-peer, bpp=%u)",
+       comm->nRanks, perRankBytes, launch.grid.x, launch.grid.y, launch.block.x, launch.grid.y);
+
+  return nccl_dda_detail::ddaAllGatherLLLaunch(sendbuff, recvbuff, perRankBytes, comm, launch, stream);
 }

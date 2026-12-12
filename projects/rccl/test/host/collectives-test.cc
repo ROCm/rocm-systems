@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/LogCapture.hpp"
 #include "ScopedHook.h"
 #include "fakes/bootstrap_stubs.h"
 #include "fakes/ce_fakes.h"
@@ -632,6 +633,11 @@ struct SharedHooks {
   ADDON_OP_HOOK(reduceScatterDdaIpc, "ncclReduceScatterDdaIpc")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL, "ncclBroadcastDdaFabricLL")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL128, "ncclBroadcastDdaFabricLL128")
+  ADDON_HOOK(allGatherDdaIpcLL, "ncclAllGatherDdaIpcLL")
+  ADDON_HOOK(allToAllDdaIpcLL, "ncclAllToAllDdaIpcLL")
+  ADDON_CAPPED_HOOK(allReduceDdaIpcLL, "ncclAllReduceDdaIpcLL")
+  ADDON_OP_HOOK(reduceScatterDdaIpcLL, "ncclReduceScatterDdaIpcLL")
+  ADDON_ROOT_HOOK(broadcastDdaIpcLL, "ncclBroadcastDdaIpcLL")
 
   // src/hier_host.cc
   ADDON_OP_HOOK(hostHierAllReduce, "rcclHostHierAllReduce")
@@ -2312,6 +2318,61 @@ TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsLaunchAsAddons) {
                    {RCCL_DDA_FABRIC_VMM, "ncclReduceScatterDdaFabric"},
                    {RCCL_DDA_IPC, "ncclReduceScatterDdaIpc"}},
                   [&] { return ReduceScatter(); }, ncclMin, "ReduceScatter");
+}
+
+// On the single-node IPC handler the DDA LL arm launches the IPC LL launcher of each collective.
+TEST_F(CollectivesMicrotest, DdaLLArmOnTheIpcHandlerLaunchesTheIpcLauncher) {
+  comm_->rank = 0;
+  comm_->ddaIpcMemHandler = reinterpret_cast<ncclIpcMemHandler*>(0x1);
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllGatherDdaIpcLL"}}, [&] { return AllGather(); }, ncclNumOps,
+                  "AllGather");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllToAllDdaIpcLL"}}, [&] { return AlltoAll(); }, ncclNumOps, "AlltoAll");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllReduceDdaIpcLL"}}, [&] { return AllReduce(); }, ncclProd,
+                  "AllReduce");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclReduceScatterDdaIpcLL"}}, [&] { return ReduceScatter(); }, ncclMin,
+                  "ReduceScatter");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclBroadcastDdaIpcLL"}}, [&] { return Broadcast(); }, ncclNumOps,
+                  "Broadcast");
+  comm_->ddaIpcMemHandler = nullptr;
+}
+
+// The fabric handler wins over the IPC one: on an 8-rank gfx950 comm with both, the DDA LL arm launches the fabric LL
+// launcher of each collective and logs transport=fabric.
+TEST_F(CollectivesMicrotest, DdaLLArmWithBothHandlersLaunchesTheFabricLauncher) {
+  SetArch("gfx950");
+  comm_->rank = 0;
+  comm_->nRanks = 8;
+  comm_->ddaIpcMemHandler = reinterpret_cast<ncclIpcMemHandler*>(0x1);
+  comm_->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x2);
+  std::vector<std::string> taken;
+  RcclUnitTesting::ScopedDebugLogging logging(NCCL_LOG_INFO, NCCL_ALL);
+  ScopedHook<void(ncclDebugLogLevel, unsigned long, const char*, int, const char*)> log{
+      g_ncclDebugLog, [&taken](ncclDebugLogLevel, unsigned long, const char*, int, const char* msg) {
+        const std::string line(msg);
+        const size_t end = line.find(" nRanks=");
+        if (line.find("taking DDA LL path") != std::string::npos && end != std::string::npos) {
+          taken.push_back(line.substr(0, end));
+        }
+      }};
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllGatherDdaFabricLL"}}, [&] { return AllGather(); }, ncclNumOps,
+                  "AllGather");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllToAllDdaFabricLL"}}, [&] { return AlltoAll(); }, ncclNumOps,
+                  "AlltoAll");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllReduceDdaFabricLL"}}, [&] { return AllReduce(); }, ncclProd,
+                  "AllReduce");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclReduceScatterDdaFabricLL"}}, [&] { return ReduceScatter(); }, ncclMin,
+                  "ReduceScatter");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclBroadcastDdaFabricLL"}}, [&] { return Broadcast(); }, ncclNumOps,
+                  "Broadcast");
+  // Each arm runs twice (a failed and a successful launch); AlltoAll logs no transport.
+  const std::vector<std::string> expected = {
+      "AllGather: taking DDA LL path: transport=fabric",     "AllGather: taking DDA LL path: transport=fabric",
+      "AllReduce: taking DDA LL path: transport=fabric",     "AllReduce: taking DDA LL path: transport=fabric",
+      "ReduceScatter: taking DDA LL path: transport=fabric", "ReduceScatter: taking DDA LL path: transport=fabric",
+      "Broadcast: taking DDA LL path: transport=fabric",     "Broadcast: taking DDA LL path: transport=fabric"};
+  EXPECT_EQ(expected, taken);
+  comm_->ddaIpcMemHandler = nullptr;
+  comm_->ddaFabricMemHandler = nullptr;
 }
 
 TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsRunInsideAProfilerEvent) {

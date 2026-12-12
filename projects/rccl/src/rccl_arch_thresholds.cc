@@ -598,7 +598,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
     256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
+    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; ddaIpcLLWide to 512 KiB, IPC Simple above
     4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
@@ -751,6 +751,18 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .bcSingleNodeRingLLHopPowHalves = 4,
   .bcSingleNodeRingLLCapBytes = 16ULL*1024*1024,
   .ddaIpcBankedScratch = true,
+  // ddaIpcLLWide: 8-rank IPC LL one-shots on more blocks than the IPC kernel ({min, max total bytes, blocks}).
+  .ddaIpcLLWide = {
+    {},                             // [0] Broadcast      -- not used
+    {},                             // [1] Reduce          -- not used
+    {64ULL*1024, 128ULL*1024, 16},  // [2] AllGather       -- 8 x 2 blocks; IPC Simple on 1 block below it
+    {64ULL*1024, 512ULL*1024, 16},  // [3] ReduceScatter   -- 2-16 blocks; LL on the IPC grid to ddaLLMax below it
+    {},                             // [4] AllReduce       -- not used
+    {},                             // [5] SendRecv        -- not used
+    {},                             // [6] Send            -- not used
+    {},                             // [7] Recv            -- not used
+    {},                             // [8] AlltoAll        -- not used
+  },
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
@@ -763,7 +775,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
     256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
+    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; ddaIpcLLWide to 512 KiB, IPC Simple above
     4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
@@ -915,6 +927,18 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .bcSingleNodeRingLLHopPowHalves = 3,
   .bcSingleNodeRingLLCapBytes = 5ULL*1024*1024,
   .ddaIpcBankedScratch = true,
+  // ddaIpcLLWide: 8-rank IPC LL one-shots on more blocks than the IPC kernel ({min, max total bytes, blocks}).
+  .ddaIpcLLWide = {
+    {},                             // [0] Broadcast      -- not used
+    {},                             // [1] Reduce          -- not used
+    {64ULL*1024, 128ULL*1024, 16},  // [2] AllGather       -- 8 x 2 blocks; IPC Simple on 1 block below it
+    {64ULL*1024, 512ULL*1024, 16},  // [3] ReduceScatter   -- 2-16 blocks; LL on the IPC grid to ddaLLMax below it
+    {},                             // [4] AllReduce       -- not used
+    {},                             // [5] SendRecv        -- not used
+    {},                             // [6] Send            -- not used
+    {},                             // [7] Recv            -- not used
+    {4ULL*1024, 8ULL*1024, 8},      // [8] AlltoAll        -- 8 x 1 blocks; IPC Simple on 1 block around it
+  },
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };

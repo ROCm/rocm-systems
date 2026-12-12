@@ -5,7 +5,7 @@
  ************************************************************************/
 
 // Host-only microtests for src/algorithms/dda/all_gather/dda_all_gather_fabric_ll.cu: eligibility against the LL
-// threshold and the per-rank slot of all_gather_dda_fabric_ll.h, the block-per-peer grid, and the launch.
+// threshold and the per-rank slot of all_gather_dda_ll.h, the block-per-peer grid, and the launch.
 
 #include <gtest/gtest.h>
 
@@ -17,7 +17,10 @@
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
 
+#include "fakes/param_redirect.h"
+
 #include DDA_ALL_GATHER_FABRIC_LL_CC_PATH
+#include DDA_LL_LAUNCH_CC_PATH
 
 #undef hipExtLaunchKernelGGL
 
@@ -35,6 +38,11 @@ constexpr size_t kSlotScratch = 2 * 8 * 32 * 16;
 template <int N>
 const void* Kernel() {
   return KernelPtr(&dda::common::ddaAllGatherFabricLL<int8_t, N>);
+}
+
+template <int N>
+const void* InPlaceKernel() {
+  return KernelPtr(&dda::common::ddaAllGatherFabricLL<int8_t, N, true>);
 }
 
 class DdaAllGatherFabricLLMicrotest : public ::testing::Test {
@@ -63,6 +71,13 @@ class DdaAllGatherFabricLLMicrotest : public ::testing::Test {
 
   ncclResult_t Run(size_t sendcount, ncclDataType_t datatype = ncclFloat32) {
     return ncclAllGatherDdaFabricLL(kSendbuff, kRecvbuff, sendcount, datatype, mock_.get(), kStream);
+  }
+
+  const DdaLaunch& RunOneOn(const void* sendbuff, void* recvbuff, size_t sendcount, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllGatherDdaFabricLL(sendbuff, recvbuff, sendcount, datatype, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    return g_ddaLaunches.at(0);
   }
 
   DdaFabricMockComm mock_;
@@ -215,6 +230,44 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Launch_BlocksPerPeerFollowPacketCountCappe
 TEST_F(DdaAllGatherFabricLLMicrotest, Blocks_SizedOnBytesNotElements) {
   EXPECT_EQ(ncclAllGatherDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat16), 8u);
   EXPECT_EQ(ncclAllGatherDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat32), 16u);
+}
+
+// The IPC comm (gfx942, gfx950, IPC handler) is the IPC launcher's (dda_all_gather_ipc_ll.cu), never this one's.
+TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_NeverOnAnIpcComm) {
+  EXPECT_TRUE(Eligible(4));
+  mock_.setIpcResourcesPresent();
+  g_rcclDdaIpcLLWideBlocks = [](const ncclComm*, ncclFunc_t, size_t) { return 16u; };
+  EXPECT_FALSE(Eligible(4));
+  EXPECT_FALSE(Eligible((64u << 10) / 32));
+}
+
+// sendbuff at recvbuff's self slot takes the kInPlace kernel, which reads that slot through recvbuff; sendbuff at
+// another rank's slot, at recvbuff itself (rank != 0) or elsewhere takes the plain one.
+TEST_F(DdaAllGatherFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
+  ASSERT_NE(Kernel<8>(), InPlaceKernel<8>());
+  constexpr size_t kCount = 4;
+  char* const recv = static_cast<char*>(kRecvbuff);
+  const size_t shard = kCount * sizeof(float);
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {8, {Kernel<8>(), InPlaceKernel<8>()}}, {4, {Kernel<4>(), InPlaceKernel<4>()}},
+      {12, {Kernel<0>(), InPlaceKernel<0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    comm().rank = nRanks == 4 ? 3 : 7;
+    void* self = recv + comm().rank * shard;
+    const DdaLaunch& launch = RunOneOn(self, kRecvbuff, kCount, ncclFloat32);
+    EXPECT_EQ(launch.kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
+    EXPECT_EQ(launch.Arg<const int8_t*>(2), self);
+    EXPECT_EQ(RunOneOn(recv + (comm().rank - 1) * shard, kRecvbuff, kCount, ncclFloat32).kernel, kernels.first)
+      << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kRecvbuff, kRecvbuff, kCount, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, kCount, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  // Rank 0's self slot is recvbuff itself.
+  comm().nRanks = 8;
+  comm().rank = 0;
+  EXPECT_EQ(RunOneOn(kRecvbuff, kRecvbuff, kCount, ncclFloat32).kernel, InPlaceKernel<8>());
 }
 
 TEST_F(DdaAllGatherFabricLLMicrotest, Launch_LaunchErrorIsReported) {

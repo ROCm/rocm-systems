@@ -1,10 +1,10 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * LL-protocol one-shot broadcast for the DDA path. The root pushes the payload
- * to every non-root; every non-root writes a start token to every other rank.
- * A rank exits only after hearing from every rank, which keeps the two-bank
- * scratch safe for the next DDA call.
+ * LL-protocol one-shot broadcast for the DDA path, shared by the fabric (gfx1250) and the single-node IPC (any arch on
+ * the IPC handler) launchers. The root pushes the payload to every non-root; every non-root writes a start token to
+ * every other rank. A rank exits only after hearing from every rank, which keeps the two-bank scratch safe for the
+ * next DDA call.
  *
  * Bank layout (16B lines): [nRanks token lines][bytes/8 data lines].
  *

@@ -15,7 +15,7 @@
 #include <hip/hip_runtime.h>
 
 #include "algorithms/dda/device/CollCommon.h"
-#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h"
+#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_ll.h"
 
 namespace dda::common {
 

@@ -28,8 +28,8 @@
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
-#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h"
 #include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll128.h"
+#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_ll.h"
 #include "comm.h"
 #include "rccl_common.h"
 

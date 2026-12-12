@@ -1,10 +1,10 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * LL-protocol all-to-all device kernel for the DDA fabric path. Each 16-byte
- * line holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
- * sync, so no GPU barrier is needed. Staging uses the DDA scratch
- * (comm->ddaScratch, reachable via comm->ddaPeerPtrsDev).
+ * LL-protocol all-to-all device kernel for the DDA path, shared by the fabric (gfx1250) and the single-node IPC
+ * (gfx942, gfx950) launchers. Each 16-byte line holds 8 bytes of payload and two 4-byte flags; the flags carry
+ * cross-rank sync, so no GPU barrier is needed. Staging uses the LL-region peer table: the main DDA scratch on
+ * fabric, or the separate LL region after Simple on IPC.
  *
  * All-to-all is the "personalized" analogue of all-gather: instead of sending
  * one chunk to every peer, each rank sends a distinct chunk (sendbuff[peer]) to
@@ -37,18 +37,21 @@ namespace dda::common {
 // The self column copies sendbuff[self] -> recvbuff[self] locally; other columns
 // scatter this rank's chunk-for-peer-b (sendbuff[b]) into peer b's slot, then
 // poll their own slot b for the chunk peer b sent to us (-> recvbuff[b]).
-template <typename T, int NRANKS_CT>
+//
+// kInPlace: sendbuff == recvbuff. The kernel then reads every outgoing chunk through recvbuff, skips the self copy and
+// never dereferences sendbuff, so __restrict__ holds. A thread reads its packets of chunk b before it overwrites them.
+template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
-  __global__ void ddaAllToAllFabricLL(T* const* __restrict__ peerScratch,    // ddaPeerPtrsDev: nRanks scratch bases
+  __global__ void ddaAllToAllFabricLL(T* const* __restrict__ peerScratch,    // DdaLLRegion: nRanks LL region bases
                                       T* __restrict__ recvbuff,              // local user output (nRanks chunks)
-                                      const T* __restrict__ sendbuff,        // local user input (nRanks chunks)
+                                      const T* __restrict__ sendbuff,        // local user input; unread in place
                                       size_t perChunkBytes,                  // per-peer chunk payload; multiple of 16
                                       int selfRank, int nRanksRt,
                                       uint32_t* __restrict__ epochDev,       // per-block LL epoch cells
                                       int epochLen,                          // number of cells in epochDev
-                                      size_t bankSize,                       // scratch bank size (from host)
+                                      size_t bankSize,                       // LL bank size (DdaLLRegion)
                                       DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
@@ -74,6 +77,11 @@ __launch_bounds__(512)
   if (pkEnd > nPk) pkEnd = nPk;
 
   if (peer == selfRank) {
+    if (kInPlace) {
+      // In place recvbuff[self] already holds sendbuff[self]; there is nothing to copy.
+      ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag);
+      return;
+    }
     // self column: local copy sendbuff[self] -> recvbuff[self].
     const uint4* s4 =
       reinterpret_cast<const uint4*>(reinterpret_cast<const char*>(sendbuff) + (size_t)selfRank * perChunkBytes);
@@ -98,8 +106,9 @@ __launch_bounds__(512)
     }
   } else {
     // scatter: write my chunk-for-peer (sendbuff[peer]) into peer's slot (== selfRank).
+    const T* const in = kInPlace ? recvbuff : sendbuff;
     const uint32_t* sw =
-      reinterpret_cast<const uint32_t*>(reinterpret_cast<const char*>(sendbuff) + (size_t)peer * perChunkBytes);
+      reinterpret_cast<const uint32_t*>(reinterpret_cast<const char*>(in) + (size_t)peer * perChunkBytes);
     LLPacket16* dst = reinterpret_cast<LLPacket16*>(peerScratch[peer]) + (size_t)selfRank * slot + bankOffsetPkts;
     for (size_t pk = pkBegin + tid; pk < pkEnd; pk += nthreads) {
       ddaLLStoreLineB128(reinterpret_cast<uint32_t*>(&dst[pk]), sw[2 * pk], flag, sw[2 * pk + 1], flag);

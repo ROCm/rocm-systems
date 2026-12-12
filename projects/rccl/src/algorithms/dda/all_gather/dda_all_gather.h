@@ -32,6 +32,7 @@ uint32_t ncclAllGatherDdaIpcBlocks(ncclComm* comm, size_t sendcount, ncclDataTyp
 uint32_t ncclAllGatherDdaFabricBlocks(ncclComm* comm, size_t sendcount, ncclDataType_t datatype);
 uint32_t ncclAllGatherDdaFabricLLBlocks(ncclComm* comm, size_t sendcount, ncclDataType_t datatype);
 uint32_t ncclAllGatherDdaFabricLL128Blocks(ncclComm* comm, size_t sendcount, ncclDataType_t datatype);
+uint32_t ncclAllGatherDdaIpcLLBlocks(ncclComm* comm, size_t sendcount, ncclDataType_t datatype);
 
 /**
  * Check if DDA allgather is eligible for the fabric/VMM path (runtime nRanks
@@ -57,6 +58,19 @@ bool ncclAllGatherDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void
  */
 ncclResult_t ncclAllGatherDdaFabricLL(const void* sendbuff, void* recvbuff, size_t sendcount, ncclDataType_t datatype,
                                       ncclComm* comm, cudaStream_t stream);
+
+/**
+ * Check if the LL-protocol DDA allgather is eligible for the single-node IPC path (gfx942, gfx950), in the table's
+ * wide window.
+ */
+bool ncclAllGatherDdaIpcLLEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t sendcount,
+                                   ncclDataType_t datatype);
+
+/**
+ * Execute the LL-protocol DDA allgather using the single-node IPC path.
+ */
+ncclResult_t ncclAllGatherDdaIpcLL(const void* sendbuff, void* recvbuff, size_t sendcount, ncclDataType_t datatype,
+                                   ncclComm* comm, cudaStream_t stream);
 
 /**
  * Check if the LL128-protocol DDA allgather is eligible for the fabric/VMM path.

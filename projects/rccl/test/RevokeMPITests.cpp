@@ -1089,10 +1089,11 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllGather)
     runIncompleteDdaRevokeShrink(*this, {ncclFuncAllGather, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
+// 48 KiB total sits between the ReduceScatter IPC LL cap and its wide window.
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcReduceScatter)
 {
     runIncompleteDdaRevokeShrink(*this,
-                                 {ncclFuncReduceScatter, 2048, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+                                 {ncclFuncReduceScatter, 1536, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
 // At the table caps (AllReduce 4 KiB, ReduceScatter 32 KiB total, Broadcast 256 KiB) the IPC LL one-shots poll peer
@@ -1118,6 +1119,28 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcLLBroadcast)
         GTEST_SKIP() << skipReason;
     }
     runIncompleteDdaRevokeShrink(*this, {ncclFuncBroadcast, kCount, kDdaLL, NCCL_PROTO_LL, {}});
+}
+
+// 64 KiB total opens the gfx950 and gfx942 AllGather IPC LL window; its LL one-shot polls peer flags until revoked.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcLLAllGather)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllGather, 2048, kDdaLL, NCCL_PROTO_LL, {}});
+}
+
+// 64 KiB total opens the gfx950 and gfx942 ReduceScatter IPC LL wide window: 2 blocks poll peer flags until revoked.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcLLReduceScatterWide)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncReduceScatter, 2048, kDdaLL, NCCL_PROTO_LL, {}});
+}
+
+// 4 KiB total opens the gfx942 AlltoAll IPC LL wide window: 8 blocks poll peer flags until revoked.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcLLAlltoAllWide)
+{
+    if(currentDeviceArch().find("gfx942") == std::string::npos)
+    {
+        GTEST_SKIP() << "The AlltoAll IPC LL window is gfx942 only";
+    }
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAlltoAll, 128, kDdaLL, NCCL_PROTO_LL, {}});
 }
 
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAlltoAll)

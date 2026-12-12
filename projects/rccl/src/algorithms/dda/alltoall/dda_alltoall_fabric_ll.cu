@@ -3,21 +3,23 @@
  *
  * Host launcher + eligibility for the LL-protocol DDA fabric all-to-all.
  * Personalized analogue of dda_all_gather_fabric_ll.cu; reuses the codepath-
- * agnostic ddaAllToAllFabricLL kernel from alltoall_dda_fabric_ll.h.
+ * agnostic ddaAllToAllFabricLL kernel from alltoall_dda_ll.h, through the launch it
+ * shares with the IPC launcher (dda_alltoall_ipc_ll.cu) in dda_ll_launch.h.
  * See LICENSE.txt for license information.
  ************************************************************************/
 
 #include "algorithms/dda/alltoall/dda_alltoall.h"
 
-#include "algorithms/dda/alltoall/alltoall_dda_fabric_ll.h"
-#include "checks.h"
+#include "algorithms/dda/alltoall/alltoall_dda_ll.h"
 #include "comm.h"
 #include "algorithms/dda/dda_init_detail.h" // nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer
 #include "debug.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
+#include "algorithms/dda/dda_ll_launch.h"
+#include "algorithms/dda/dda_ll_region.h"
+#include "rccl_common.h"
 
 #include <cuda_runtime.h>
-#include <hip/hip_ext.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -26,7 +28,6 @@
 
 namespace {
 
-using dda::common::ddaBankSize;
 using dda::common::ddaLLBlocksPerPeer;
 using dda::common::ddaLLPeerSlotPkts;
 using dda::common::kDdaLLMaxBytes;
@@ -45,52 +46,6 @@ static inline std::pair<dim3, dim3> ddaAllToAllFabricLLGeom(ncclComm* comm, size
   return std::make_pair(dim3((unsigned)comm->nRanks, blocksPerPeer), dim3(threads));
 }
 
-template <typename T>
-static ncclResult_t ncclAllToAllDdaFabricLLTyped(
-  const void* sendbuff, void* recvbuff,
-  size_t count, // per-peer element count of T (== bytes when T == int8_t)
-  ncclComm* comm, cudaStream_t stream) {
-  const int nRanks = comm->nRanks;
-  const size_t perChunkBytes = count * sizeof(T);
-
-  auto gridBlock = ddaAllToAllFabricLLGeom(comm, perChunkBytes);
-  const dim3 grid = gridBlock.first;
-  const dim3 block = gridBlock.second;
-  const int blocksPerPeer = (int)grid.y;
-
-  T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
-  uint32_t* epochDev = comm->ddaLLEpochDev;
-  const int epochLen = comm->ddaLLEpochLen;
-  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
-
-  INFO(NCCL_COLL, "DDA fabric AllToAll LL: nRanks=%d perChunkBytes=%zu grid=%ux%u block=%u (block-per-peer, bpp=%d)",
-       nRanks, perChunkBytes, grid.x, grid.y, block.x, blocksPerPeer);
-
-  const dda::common::DdaKernelParams params{comm->abortFlagDev};
-  const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  }
-
-  CUDACHECK(cudaGetLastError());
-
-  return ncclSuccess;
-}
-
 } // namespace
 
 bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
@@ -100,7 +55,7 @@ bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void*
   if (comm == nullptr || comm->bootstrap == nullptr) {
     return false;
   }
-  if (comm->ddaFabricMemHandler == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+  if (!nccl_dda_detail::ddaFabricLLRegionReady(comm)) {
     return false;
   }
   if (count == 0) {
@@ -123,7 +78,7 @@ bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void*
     return false;
   }
   // One packet carries 8B of payload, so each peer's chunk has to fit the slot the bank gives it.
-  if ((perChunkBytes >> 3) > ddaLLPeerSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) {
+  if ((perChunkBytes >> 3) > ddaLLPeerSlotPkts(nccl_dda_detail::ddaFabricLLRegion(comm).bank, comm->nRanks)) {
     return false;
   }
 
@@ -140,8 +95,14 @@ ncclResult_t ncclAllToAllDdaFabricLL(const void* sendbuff, void* recvbuff, size_
   if (!rcclDdaDatatypeSupported(comm, datatype)) {
     return ncclInvalidArgument;
   }
-  // All-to-all moves raw bytes, so instantiate once for int8_t and scale the
-  // per-peer count, like ncclAllToAllDdaFabric.
-  const int typeSize = ncclTypeSize(datatype);
-  return ncclAllToAllDdaFabricLLTyped<int8_t>(sendbuff, recvbuff, count * typeSize, comm, stream);
+  // All-to-all moves raw bytes, so the per-peer count scales to bytes, like ncclAllToAllDdaFabric.
+  const size_t perChunkBytes = count * ncclTypeSize(datatype);
+  const auto gridBlock = ddaAllToAllFabricLLGeom(comm, perChunkBytes);
+  const nccl_dda_detail::DdaLLLaunch launch{gridBlock.first, gridBlock.second,
+                                            nccl_dda_detail::ddaFabricLLRegion(comm)};
+
+  INFO(NCCL_COLL, "DDA fabric AllToAll LL: nRanks=%d perChunkBytes=%zu grid=%ux%u block=%u (block-per-peer, bpp=%d)",
+       comm->nRanks, perChunkBytes, launch.grid.x, launch.grid.y, launch.block.x, (int)launch.grid.y);
+
+  return nccl_dda_detail::ddaAllToAllLLLaunch(sendbuff, recvbuff, perChunkBytes, comm, launch, stream);
 }
