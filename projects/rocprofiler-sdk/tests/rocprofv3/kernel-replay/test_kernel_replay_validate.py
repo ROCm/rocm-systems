@@ -9,6 +9,12 @@
 # not to increment on every replayed agent. That covers any counter on gfx1200 and gfx1201,
 # and SQ_INSTS_VALU alone on gfx1250. The same all-zero shape on gfx942, gfx11, any other
 # counter on gfx1250, or a mix with those agents must still fail.
+#
+# On a gfx1250-only machine CMakeLists.txt also lists SQ_INSTS_SALU as a common counter
+# (ROCM-32192, the same counter bug as ROCM-34186; the SQ_INSTS_VALU skip is temporary), so
+# one group fewer runs. validate.py compares it exactly across passes like every
+# instruction counter and exempts it from no zero rule. SQ_INSTS_SALU is not yet measured
+# on gfx1250, and none of this has run on gfx1250 hardware.
 
 import importlib.util
 import itertools
@@ -18,6 +24,8 @@ import sys
 import pytest
 
 COMMON = ["SQ_WAVES", "SQ_INSTS_VALU"]
+SALU = "SQ_INSTS_SALU"
+COMMON_GFX1250 = COMMON + [SALU]
 TARGET = "SQ_INSTS_VALU"
 UNIQUE = [
     "GRBM_COUNT",
@@ -65,16 +73,20 @@ def validate():
     return _MODULE
 
 
-def make_json(archs, values, waves=None, unreported=(), passes=None):
+def make_json(archs, values, waves=None, unreported=(), passes=None, salu=None):
     """Build rocprofv3 kernel-replay JSON.
 
     archs: one name per GPU agent; None leaves that agent out of the agents section.
     values: values[dispatch][pass] for TARGET (ABSENT omits it from that batch).
     waves: optional values[dispatch][pass] for SQ_WAVES; defaults to a per-kernel constant.
     unreported: counter names left out of every agent's counters section.
+    salu: optional values[dispatch][pass] making SQ_INSTS_SALU a common counter, as on a
+        gfx1250-only run. It then leaves the per-pass unique counters, so that run has 4
+        passes, one per remaining unique counter.
     Dispatch d runs kernel d % 3 on agent d % len(archs).
     """
     passes = passes if passes is not None else len(values[0])
+    unique = [name for name in UNIQUE if salu is None or name != SALU]
     agents, counters, cid = [], [], {}
     for index, arch in enumerate(archs):
         handle = 100 + index
@@ -106,7 +118,9 @@ def make_json(archs, values, waves=None, unreported=(), passes=None):
                 batch["SQ_WAVES"] = wave
             if row[pass_index] is not ABSENT:
                 batch[TARGET] = row[pass_index]
-            batch[UNIQUE[pass_index % len(UNIQUE)]] = 7.0 + pass_index
+            if salu is not None and salu[dispatch][pass_index] is not ABSENT:
+                batch[SALU] = salu[dispatch][pass_index]
+            batch[unique[pass_index % len(unique)]] = 7.0 + pass_index
             records.append(
                 {
                     "replay_pass": pass_index,
@@ -313,6 +327,143 @@ def test_baseline_passes_every_validator_check():
             assert outcome(*check) == "pass", f"{archs}: {check[0].__name__}"
         for counter in COMMON:
             assert constant(data, counter) == "pass", f"{archs}: {counter}"
+
+
+GFX1250_PASSES = 4
+
+
+def salu_data(archs, salu, values=None, waves=None, **kwargs):
+    """gfx1250-shaped run: SQ_INSTS_SALU is common and 4 groups ran."""
+    values = grid(NONZERO, passes=GFX1250_PASSES) if values is None else values
+    return make_json(archs, values, waves=waves, salu=salu, **kwargs)
+
+
+def salu_grid(fill):
+    return grid(fill, passes=GFX1250_PASSES)
+
+
+def test_baseline_with_sq_insts_salu_passes_every_validator_check():
+    # The gfx1250 run lists SQ_INSTS_SALU as a third common counter over 4 groups; a
+    # stable reading leaves every check passing there and on the other targets.
+    v = validate()
+    for archs in (("gfx942",), ("gfx1201",), ("gfx1250",)):
+        data = salu_data(archs, salu_grid(2000.0))
+        checks = [
+            (v.test_dispatch_id_constant_across_replay_passes, data, GFX1250_PASSES),
+            (v.test_some_common_counter_usable, data, COMMON_GFX1250),
+            (
+                v.test_each_pass_collects_distinct_batch,
+                data,
+                GFX1250_PASSES,
+                COMMON_GFX1250,
+            ),
+            (v.test_counters_differ_between_kernels, data, COMMON_GFX1250),
+            (v.test_expected_counters_present, data, COMMON_GFX1250),
+        ]
+        for check in checks:
+            assert outcome(*check) == "pass", f"{archs}: {check[0].__name__}"
+        for counter in COMMON_GFX1250:
+            assert constant(data, counter) == "pass", f"{archs}: {counter}"
+
+
+def test_sq_insts_salu_is_exact_across_passes():
+    # No tolerance: one instruction off, or one pass missing 1 of 32 instance records
+    # (~3% low), or a 10% drift is a failure on every agent, gfx1250 included.
+    base = 2000.0
+    for archs in AGENT_SETS:
+        data = salu_data(archs, salu_grid(base))
+        assert constant(data, SALU) == "pass", archs
+        for bad in (base + 1, base * 31 / 32, base * 1.1):
+            values = salu_grid(base)
+            values[1][2] = bad
+            data = salu_data(archs, values)
+            assert constant(data, SALU) == "fail", f"{archs}: {bad}"
+    assert validate()._pass_tolerance(SALU) == validate()._pass_tolerance(TARGET)
+    assert validate()._pass_tolerance(SALU).relative == 0.0
+    assert validate()._pass_tolerance(SALU).absolute == 0.0
+
+
+def test_sq_insts_salu_all_zero_is_skipped_only_where_any_counter_is():
+    # SQ_INSTS_SALU has no zero exemption of its own. An all-zero reading fails on gfx1250
+    # (which exempts only SQ_INSTS_VALU), gfx942, gfx11 and every mix with them, and is
+    # skipped only where every agent is gfx1200 or gfx1201.
+    for archs in AGENT_SETS + [("gfx1100",), ("gfx1250", "gfx1100")]:
+        want = "skip" if zero_expected(archs, SALU) else "fail"
+        data = salu_data(archs, salu_grid(ZERO))
+        assert constant(data, SALU) == want, f"{archs}: want {want}"
+    assert zero_expected(("gfx1250",), SALU) is False
+    assert zero_expected(("gfx1250",), TARGET) is True
+
+
+def test_sq_insts_salu_partial_or_bad_reading_fails_on_gfx1250():
+    partial = salu_grid(2000.0)
+    partial[1][3] = ZERO
+    one_dispatch = salu_grid(2000.0)
+    one_dispatch[2] = [ZERO] * GFX1250_PASSES
+    missing = salu_grid(2000.0)
+    missing[0][2] = ABSENT
+    negative = salu_grid(2000.0)
+    negative[2][1] = -2000.0
+    nan = salu_grid(2000.0)
+    nan[0][3] = float("nan")
+    zero_with_missing = salu_grid(ZERO)
+    zero_with_missing[0][2] = ABSENT
+    for archs in (("gfx1250",), ("gfx942",)):
+        for name, salu in (
+            ("partial zero", partial),
+            ("one dispatch zero", one_dispatch),
+            ("missing batch", missing),
+            ("negative", negative),
+            ("nan", nan),
+            ("zero with a missing batch", zero_with_missing),
+        ):
+            assert constant(salu_data(archs, salu), SALU) == "fail", f"{archs}: {name}"
+    assert constant(salu_data(("gfx1250",), salu_grid(-1.0)), SALU) == "fail"
+
+
+def test_gfx1250_sq_insts_salu_keeps_the_check_alive_while_valu_is_skipped():
+    # ROCM-32192: SQ_INSTS_VALU reads zero on gfx1250 and is skipped (temporary, until
+    # ROCM-34186 is fixed everywhere), so SQ_WAVES and SQ_INSTS_SALU are what is compared.
+    # The skip needs every agent to be gfx1250, the same scope as the counter itself.
+    v = validate()
+    data = salu_data(("gfx1250",), salu_grid(2000.0), values=salu_grid(ZERO))
+    assert constant(data) == "skip"
+    assert constant(data, "SQ_WAVES") == "pass"
+    assert constant(data, SALU) == "pass"
+    assert outcome(v.test_some_common_counter_usable, data, COMMON_GFX1250) == "pass"
+    assert (
+        outcome(
+            v.test_each_pass_collects_distinct_batch,
+            data,
+            GFX1250_PASSES,
+            COMMON_GFX1250,
+        )
+        == "pass"
+    )
+    assert outcome(v.test_counters_differ_between_kernels, data, COMMON_GFX1250) == "pass"
+    # A drifting SQ_INSTS_SALU fails with the VALU skip in place.
+    drift = salu_grid(2000.0)
+    drift[0][1] = 2001.0
+    data = salu_data(("gfx1250",), drift, values=salu_grid(ZERO))
+    assert constant(data) == "skip"
+    assert constant(data, SALU) == "fail"
+    # Any agent that is not gfx1250 gets no VALU skip, so the same data fails there.
+    for archs in (("gfx1250", "gfx942"), ("gfx1250", "gfx1100"), ("gfx1250", None)):
+        data = salu_data(archs, salu_grid(2000.0), values=salu_grid(ZERO))
+        assert constant(data) == "fail", archs
+        assert constant(data, SALU) == "pass", archs
+
+
+def test_unreported_sq_insts_salu_is_skipped():
+    # An agent that does not report SQ_INSTS_SALU cannot collect it: skipped, while the
+    # other common counters are still compared.
+    data = salu_data(("gfx1250",), salu_grid(2000.0), unreported=(SALU,))
+    assert constant(data, SALU) == "skip"
+    assert constant(data, "SQ_WAVES") == "pass"
+    assert (
+        outcome(validate().test_some_common_counter_usable, data, COMMON_GFX1250)
+        == "pass"
+    )
 
 
 def test_zero_everywhere_fails_on_gfx11_and_other_gfx12_names():

@@ -44,14 +44,44 @@ set_tests_properties(
     PROPERTIES TIMEOUT 60 LABELS "unit-tests;kernel-replay" FAIL_REGULAR_EXPRESSION
                "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
 
+# Counters every --pmc group shares: the sanity counters that must stay constant across a
+# kernel's replay passes. On a gfx1250-only machine SQ_INSTS_SALU is added as a second
+# live counter while the all-zero SQ_INSTS_VALU is skipped there (ROCM-32192, the same
+# counter bug as ROCM-34186, fixed KFD-side on TheRock nightly 20261117+). That VALU skip
+# is temporary. SQ_INSTS_SALU is an instruction-stream counter that validate.py already
+# compares exactly across passes. It is not yet measured on gfx1250, and nothing here has
+# run on gfx1250 hardware. It stops being a per-group unique counter there, so that
+# machine runs one group fewer. Only a configure-time list that is entirely gfx1250 adds
+# it: a mixed list, or the GPU_TARGETS fallback, keeps the previous counters and groups on
+# every other target.
+set(KERNEL_REPLAY_COMMON_COUNTERS SQ_WAVES SQ_INSTS_VALU)
+set(KERNEL_REPLAY_UNIQUE_COUNTERS GRBM_COUNT GRBM_GUI_ACTIVE SQ_INSTS_SALU SQ_INSTS_SMEM
+                                  SQ_INSTS_LDS)
+if(rocprofiler-sdk-tests-gfx-info)
+    set(_kernel_replay_all_gfx1250 ON)
+    foreach(_gfx IN LISTS rocprofiler-sdk-tests-gfx-info)
+        if(NOT "${_gfx}" MATCHES "^gfx1250(-strict)?$")
+            set(_kernel_replay_all_gfx1250 OFF)
+        endif()
+    endforeach()
+    if(_kernel_replay_all_gfx1250)
+        list(APPEND KERNEL_REPLAY_COMMON_COUNTERS SQ_INSTS_SALU)
+        list(REMOVE_ITEM KERNEL_REPLAY_UNIQUE_COUNTERS SQ_INSTS_SALU)
+    endif()
+endif()
+
 # Collect counters via in-process kernel replay. The number of --pmc groups drives the
 # number of replay passes (one batch per pass), with device memory restored between
-# passes. Each group shares SQ_WAVES and SQ_INSTS_VALU (the sanity counters that must be
-# constant across a kernel's passes) plus one unique counter (so the batches are genuinely
-# distinct). The kernel-replay app verifies its own results, so a broken restore fails
-# this generate step. The execute helper serializes GPU work so other tests cannot
+# passes. Each group shares KERNEL_REPLAY_COMMON_COUNTERS (the sanity counters that must
+# be constant across a kernel's passes) plus one unique counter (so the batches are
+# genuinely distinct). The kernel-replay app verifies its own results, so a broken restore
+# fails this generate step. The execute helper serializes GPU work so other tests cannot
 # contaminate the per-pass counters or performance baseline.
-set(REPLAY_PASSES 5)
+set(KERNEL_REPLAY_PMC_ARGS)
+foreach(_unique IN LISTS KERNEL_REPLAY_UNIQUE_COUNTERS)
+    list(APPEND KERNEL_REPLAY_PMC_ARGS --pmc ${KERNEL_REPLAY_COMMON_COUNTERS} ${_unique})
+endforeach()
+list(LENGTH KERNEL_REPLAY_UNIQUE_COUNTERS REPLAY_PASSES)
 
 # The untracked-memory app issues three host-pinned saxpy launches and, when supported,
 # three fine-grained device launches. Each runs once despite two --pmc groups. The app
@@ -63,12 +93,10 @@ set(REPLAY_UNTRACKED_PASS_COUNTS_FILE
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-kernel-replay-generate
     COMMAND
-        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --pmc SQ_WAVES SQ_INSTS_VALU GRBM_COUNT
-        --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE --pmc SQ_WAVES SQ_INSTS_VALU
-        SQ_INSTS_SALU --pmc SQ_WAVES SQ_INSTS_VALU SQ_INSTS_SMEM --pmc SQ_WAVES
-        SQ_INSTS_VALU SQ_INSTS_LDS --replay-mode kernel --kernel-replay-beta-enabled
-        --output-format csv json rocpd -d ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay -o out
-        -- $<TARGET_FILE:kernel-replay> 1048576 1
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${KERNEL_REPLAY_PMC_ARGS} --replay-mode
+        kernel --kernel-replay-beta-enabled --output-format csv json rocpd -d
+        ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay -o out -- $<TARGET_FILE:kernel-replay>
+        1048576 1
     DEPENDS kernel-replay
     TIMEOUT 120
     LABELS "kernel-replay"
@@ -76,12 +104,12 @@ rocprofiler_add_integration_execute_test(
     FIXTURES_SETUP rocprofv3-test-kernel-replay-data)
 
 # Validate replay structure: each dispatch replayed REPLAY_PASSES times, the shared sanity
-# counters (SQ_WAVES, SQ_INSTS_VALU) are constant across a dispatch's passes, the kernels
-# are present, and rocpd's counters_collection averages the shared counters over the
-# passes rather than summing them. A sanity counter the agent does not report is skipped.
-# A counter that reads zero for every dispatch is skipped only on gfx1200 and gfx1201, and
-# for SQ_INSTS_VALU on gfx1250; anywhere else that is a failure. The validator stops at
-# the first failure (-x).
+# counters (KERNEL_REPLAY_COMMON_COUNTERS) are constant across a dispatch's passes, the
+# kernels are present, and rocpd's counters_collection averages the shared counters over
+# the passes rather than summing them. A sanity counter the agent does not report is
+# skipped. A counter that reads zero for every dispatch is skipped only on gfx1200 and
+# gfx1201, and for SQ_INSTS_VALU on gfx1250; anywhere else that is a failure. The
+# validator stops at the first failure (-x).
 rocprofiler_add_integration_validate_test(
     rocprofv3-test-kernel-replay-validate BUNDLE_TESTS
     TEST_PATHS validate.py
@@ -91,8 +119,7 @@ rocprofiler_add_integration_validate_test(
          --passes
          ${REPLAY_PASSES}
          --common-counters
-         SQ_WAVES
-         SQ_INSTS_VALU
+         ${KERNEL_REPLAY_COMMON_COUNTERS}
          --rocpd-input
          ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay/out_results.db
          -x
@@ -109,11 +136,8 @@ rocprofiler_add_integration_validate_test(
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-kernel-replay-interval-generate
     COMMAND
-        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --pmc SQ_WAVES SQ_INSTS_VALU GRBM_COUNT
-        --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE --pmc SQ_WAVES SQ_INSTS_VALU
-        SQ_INSTS_SALU --pmc SQ_WAVES SQ_INSTS_VALU SQ_INSTS_SMEM --pmc SQ_WAVES
-        SQ_INSTS_VALU SQ_INSTS_LDS --replay-mode kernel --kernel-replay-beta-enabled
-        --output-format csv json rocpd -d
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${KERNEL_REPLAY_PMC_ARGS} --replay-mode
+        kernel --kernel-replay-beta-enabled --output-format csv json rocpd -d
         ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-interval -o out --
         $<TARGET_FILE:kernel-replay> 1048576 1
     DEPENDS kernel-replay
@@ -131,8 +155,7 @@ rocprofiler_add_integration_validate_test(
          --passes
          ${REPLAY_PASSES}
          --common-counters
-         SQ_WAVES
-         SQ_INSTS_VALU
+         ${KERNEL_REPLAY_COMMON_COUNTERS}
          --rocpd-input
          ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-interval/out_results.db
          -x
