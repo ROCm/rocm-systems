@@ -446,6 +446,8 @@ struct IbCastRmaIbProxyCtx {
 // contexts start on different pipelines (see ncclIbCastSelectUDMA); never sent to peer.
 static std::atomic<unsigned> ibCastRmaContextChIds{0};
 
+ncclResult_t IbCastRmaIbProxyDestroyContext(void* ginCtx);
+
 ncclResult_t IbCastRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* config, void** ginCtx) {
   ncclResult_t ret = ncclSuccess;
   struct CastIbGinCollComm* cComm = (struct CastIbGinCollComm*)collComm;
@@ -516,12 +518,18 @@ ncclResult_t IbCastRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* conf
 end:
   free(handles);
   if (lComm) netIbCast.closeListen(lComm);
-  if (ret != ncclSuccess) free(ginProxyCtx);
-  else *ginCtx = ginProxyCtx;
+  if (ret != ncclSuccess) {
+    // Close the connections already made; the caller never sees this context.
+    IbCastRmaIbProxyDestroyContext(ginProxyCtx);
+    free(ginProxyCtx);
+  } else {
+    *ginCtx = ginProxyCtx;
+  }
   return ret;
 }
 
 ncclResult_t IbCastRmaIbProxyDestroyContext(void* ginCtx) {
+  if (ginCtx == NULL) return ncclSuccess;
   struct IbCastRmaIbProxyCtx* gc = (struct IbCastRmaIbProxyCtx*)ginCtx;
   int nContexts = gc[0].nContexts;
   int nranks = gc[0].nranks;
