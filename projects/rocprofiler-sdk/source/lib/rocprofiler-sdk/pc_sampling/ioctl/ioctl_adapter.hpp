@@ -63,9 +63,9 @@ kfd_ioctl(int fd, unsigned long request, void* arg);
  * The result is computed on the first call and cached for the lifetime of the process; it is
  * never retried. On WSL2/DXG (platform::wsl::is_available()), which does not expose KFD, -1 is
  * cached without opening the device and a single ROCP_INFO message is logged. Elsewhere the device
- * is opened (O_RDWR | O_CLOEXEC); a failed open is reported once through ROCP_CI_LOG(WARNING),
- * which is fatal in ROCPROFILER_CI builds, and -1 is cached. The descriptor is owned by this
- * module and is never closed; callers must not close it.
+ * is opened (O_RDWR | O_CLOEXEC); a failed open is reported once through ROCP_WARNING (fatal only
+ * for a PC sampling request in ROCPROFILER_CI builds), and -1 is cached. The descriptor is owned by
+ * this module and is never closed; callers must not close it.
  *
  * @return The KFD file descriptor, or -1 if KFD is unavailable on WSL2/DXG or opening it failed.
  */
