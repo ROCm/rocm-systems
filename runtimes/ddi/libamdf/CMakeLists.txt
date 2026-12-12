@@ -32,7 +32,8 @@ if(BUILD_TESTING)
     endif()
     add_test(
         NAME amdf.layout
-        COMMAND "${Python3_EXECUTABLE}"
+        COMMAND "${CMAKE_COMMAND}" -E env ${_runtime_rust_environment}
+            "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/check_layout.py" ${layout_input}
     )
     set_tests_properties(amdf.layout PROPERTIES

@@ -68,6 +68,7 @@ if(BUILD_TESTING)
             PROPERTIES
                 LABELS "host;abi"
                 SKIP_RETURN_CODE 77
+                ENVIRONMENT "ROCR_VISIBLE_DEVICES="
                 ENVIRONMENT_MODIFICATION "HSA_TOOLS_LIB=unset:"
         )
 
@@ -82,7 +83,7 @@ if(BUILD_TESTING)
                 PROPERTIES
                     LABELS "host;abi"
                     SKIP_RETURN_CODE 77
-                    ENVIRONMENT "HSA_TOOLS_LIB=$<TARGET_FILE:hsa_fork_tool>"
+                    ENVIRONMENT "ROCR_VISIBLE_DEVICES=;HSA_TOOLS_LIB=$<TARGET_FILE:hsa_fork_tool>"
             )
         endif()
     endif()
