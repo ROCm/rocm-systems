@@ -1,12 +1,12 @@
 txa.async_barrier_inst:
   name: TXA Async Barrier Instruction
-  formula: SUM(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum)
+  unit: Count
   description: Number of async barrier instructions processed by TXA.
 txa.async_cluster_load_inst:
   name: TXA Async Cluster Load Instruction
-  formula: SUM(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum)
+  unit: Count
   description: Number of async cluster load instructions processed by TXA.
 txa.async_load_bw:
   name: TXA Async Load Bandwidth
@@ -15,8 +15,8 @@ txa.async_load_bw:
   description: The number of bytes per second loaded by asynchronous load operations.
 txa.async_load_inst:
   name: TXA Async Load Instruction
-  formula: SUM(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
+  unit: Instructions
   description: Number of async load instructions processed by TXA.
 txa.async_store_bw:
   name: TXA Async Store Bandwidth
@@ -25,38 +25,38 @@ txa.async_store_bw:
   description: The number of bytes per second stored by asynchronous store operations.
 txa.async_store_inst:
   name: TXA Async Store Instruction
-  formula: SUM(TX_VCA_ASYNC_STORE_WAVEFRONT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
+  unit: Instructions
   description: Number of async store instructions processed by TXA.
 txa.block_load_inst:
   name: TXA Block Load Instruction
-  formula: SUM(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum)
+  unit: Count
   description: Number of block load instructions processed by TXA.
 txa.block_store_inst:
   name: TXA Block Store Instruction
-  formula: SUM(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum)
+  unit: Count
   description: Number of block store instructions processed by TXA.
 txa.buffer_atomics_insts:
   name: TXA Buffer Atomics Instructions
-  formula: SUM(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum)
+  unit: Count
   description: Number of buffer atomic instructions processed by TXA.
 txa.buffer_insts:
   name: TXA Buffer Instructions
-  formula: SUM(TX_VCA_BUFFER_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_BUFFER_WAVEFRONTS_sum)
+  unit: Count
   description: Total buffer VMEM instructions processed by TXA.
 txa.buffer_load_insts:
   name: TXA Buffer Load Instructions
-  formula: SUM(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum)
+  unit: Count
   description: Number of buffer load instructions processed by TXA.
 txa.buffer_store_insts:
   name: TXA Buffer Store Instructions
-  formula: SUM(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum)
+  unit: Count
   description: Number of buffer store instructions processed by TXA.
 txa.bus_util_buffer_req:
   name: TXA Bus Utilization - Buffer Requests
@@ -78,8 +78,8 @@ txa.bus_util_lds_req:
   description: Percentage of cycles the TXA-to-GL0 bus is carrying LDS requests.
 txa.cluster_load_inst:
   name: TXA Cluster Load Instruction
-  formula: SUM(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum)
+  unit: Count
   description: Number of cluster load instructions processed by TXA.
 txa.command_bus_stall_rate:
   name: TXA Command Bus Stall Rate
@@ -94,23 +94,23 @@ txa.command_bus_util:
     Percentage of cycles the TXA-to-GL0 command bus is carrying a memory command.
 txa.flat_atomics_insts:
   name: TXA Flat Atomics Instructions
-  formula: SUM(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum)
+  unit: Count
   description: Number of flat-addressed atomic instructions processed by TXA.
 txa.flat_insts:
   name: TXA Flat Instructions
-  formula: SUM(TX_VCA_FLAT_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_FLAT_WAVEFRONTS_sum)
+  unit: Count
   description: Total flat-addressed VMEM instructions processed by TXA.
 txa.flat_load_insts:
   name: TXA Flat Load Instructions
-  formula: SUM(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum)
+  unit: Count
   description: Number of flat-addressed load instructions processed by TXA.
 txa.flat_store_insts:
   name: TXA Flat Store Instructions
-  formula: SUM(TX_VCA_FLAT_STORE_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_FLAT_STORE_WAVEFRONTS_sum)
+  unit: Count
   description: Number of flat-addressed store instructions processed by TXA.
 txa.gl0_atomics_bw:
   name: GL0 Atomics Bandwidth
@@ -130,42 +130,42 @@ txa.gl0_store_bw:
   description: The number of bytes per second the WGP stores to the GL0 cache.
 txa.lds_atomics_insts:
   name: LDS Atomics Instructions
-  formula: SUM(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum)
+  unit: Instructions
   description: Number of LDS atomic instructions processed by TXA.
 txa.lds_bw_atomics:
-  name: LDS Bandwidth - Atomics
+  name: LDS Atomic Bandwidth
   formula: SUM(TX_VCA_LDS_ATOMIC_BANDWIDTH_BYTES_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
   description: >-
     The number of bytes per second moved between the LDS and WGP registers by LDS atomic
     (read-modify-write) operations.
 txa.lds_bw_load:
-  name: LDS Bandwidth - Load
+  name: LDS Load Bandwidth
   formula: SUM(TX_VCA_LDS_LOAD_BANDWIDTH_BYTES_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
   description: The number of bytes per second read from the LDS into WGP registers.
   peak: $max_sclk * $cu_per_gpu * 512 / 1000
 txa.lds_bw_store:
-  name: LDS Bandwidth - Store
+  name: LDS Store Bandwidth
   formula: SUM(TX_VCA_LDS_STORE_BANDWIDTH_BYTES_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
   description: The number of bytes per second written from WGP registers to the LDS.
   peak: $max_sclk * $cu_per_gpu * 256 / 1000
 txa.lds_insts:
   name: LDS Instructions
-  formula: SUM(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum)
+  unit: Count
   description: Total LDS instructions processed by TXA.
 txa.lds_load_insts:
   name: LDS Load Instructions
-  formula: SUM(TX_VCA_LDS_LOAD_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_LDS_LOAD_WAVEFRONTS_sum)
+  unit: Instructions
   description: Number of LDS load instructions processed by TXA.
 txa.lds_store_insts:
   name: LDS Store Instructions
-  formula: SUM(TX_VCA_LDS_STORE_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_LDS_STORE_WAVEFRONTS_sum)
+  unit: Instructions
   description: Number of LDS store instructions processed by TXA.
 txa.req_bus_stall_rate:
   name: TXA Request Bus Stall Rate
@@ -190,28 +190,28 @@ txa.stall_rate:
   description: Percentage of cycles the TXA is stalled by the GL0 cache.
 txa.tdm_async_barrier_req:
   name: TDM Async Barrier Requests
-  formula: SUM(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum)
+  unit: Count
   description: Number of TDM async barrier requests processed by TXA.
 txa.tdm_async_cluster_load_req:
   name: TDM Async Cluster Load Requests
-  formula: SUM(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum)
+  unit: Count
   description: Number of TDM async cluster load requests processed by TXA.
 txa.tdm_async_load_req:
   name: TDM Async Load Requests
-  formula: SUM(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum)
+  unit: Requests
   description: Number of TDM async load requests processed by TXA.
 txa.tdm_async_store_req:
   name: TDM Async Store Requests
-  formula: SUM(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum)
+  unit: Requests
   description: Number of TDM async store requests processed by TXA.
 txa.tdm_insts:
   name: TDM Instructions
-  formula: SUM(TX_VCA_TENSOR_DMA_WAVEFRONT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(TX_VCA_TENSOR_DMA_WAVEFRONT_sum)
+  unit: Count
   description: Total TDM instructions processed by TXA.
 txa.tdm_load_bw:
   name: TDM Load Bandwidth

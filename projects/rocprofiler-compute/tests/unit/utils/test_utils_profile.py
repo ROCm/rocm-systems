@@ -387,6 +387,37 @@ def test_run_prof_zero_kernels_writes_no_results_csv(
     assert not (workload_dir / "out").exists()
 
 
+def test_run_prof_with_native_tool_copies_no_rocpd_ml_api_trace_inputs(
+    tmp_path, monkeypatch
+):
+    """The native tool traced the ROCTX ranges, so the rocpd conversion has none to
+    copy."""
+    fname = tmp_path / "pmc_perf_test.yaml"
+    fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n", encoding="utf-8")
+    workload_dir = tmp_path / "workload"
+    (workload_dir / "out" / "pmc_1").mkdir(parents=True)
+    stub_run_prof_deps(
+        monkeypatch,
+        COUNTER_CSV_HEADER + "100,77,kernel_a,256,64,0,10,20,9,SQ_WAVES,7\n",
+        [],
+    )
+
+    utils_profile.run_prof(
+        str(fname),
+        {
+            "APP_CMD": ["./test_app"],
+            "ROCPROF_COUNTER_COLLECTION": "0",
+            "ROCPROF_ML_API_TRACE": "1",
+        },
+        str(workload_dir),
+        FAKE_ARCH,
+        ml_api_trace_enabled=True,
+    )
+
+    assert (workload_dir / "results_pmc_perf_test.csv.gz").is_file()
+    assert sorted(workload_dir.glob("ml_api_trace_*.csv.gz")) == []
+
+
 @pytest.mark.parametrize("marker_available", [True, False])
 def test_run_prof_ml_api_trace_retention_precedes_database_copy_and_cleanup(
     tmp_path, monkeypatch, marker_available
@@ -664,10 +695,20 @@ def test_run_prof_success_ignores_outdated_firmware_warning(tmp_path, monkeypatc
     assert errors == []
 
 
-def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("uses_sdk_definitions", "metrics_path"),
+    [
+        pytest.param(False, "/tmp/metrics_path", id="local_definitions"),
+        pytest.param(True, None, id="sdk_definitions"),
+    ],
+)
+def test_run_prof_rocprofv3_builds_command_and_env(
+    tmp_path, monkeypatch, uses_sdk_definitions, metrics_path
+):
     """run_prof (rocprofv3 backend) assembles the command with an absolute agent
-    index, the input file, and the passed-through options, and seeds the
-    counter-definition env var."""
+    index, the input file, and the passed-through options. It points the
+    counter-definition env var at the local definitions, unless the GPU uses the
+    counter definitions that rocprofiler-sdk ships."""
     fname = tmp_path / "pmc_perf_test.yaml"
     fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n")
     workload_dir = str(tmp_path / "workload")
@@ -679,8 +720,13 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
         captured["env"] = new_env
         return (True, "success")
 
+    monkeypatch.delenv("ROCPROFILER_METRICS_PATH", raising=False)
     monkeypatch.setattr("utils.utils_common._rocprof_cmd", "rocprofv3")
     monkeypatch.setattr("utils.utils_profile.capture_subprocess_output", fake_capture)
+    monkeypatch.setattr(
+        "utils.utils_profile.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: uses_sdk_definitions,
+    )
     monkeypatch.setattr(
         "utils.utils_profile.create_temp_rocprofiler_metrics_path",
         lambda sdk_config, arch, parent_dir: str(tmp_path / "metrics_path"),
@@ -701,7 +747,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
         str(fname),
         "--arg",
     ]
-    assert "ROCPROFILER_METRICS_PATH" in captured["env"]
+    assert captured["env"].get("ROCPROFILER_METRICS_PATH") == metrics_path
 
 
 @mock.patch("importlib.import_module", return_value=SUBMODULE_DISCOVERY_PACKAGE)
@@ -1077,6 +1123,27 @@ def test_keep_native_artifacts_keeps_the_agents_file(tmp_path):
 
     assert (tmp_path / "agents_pmc_perf_0_1234.csv.gz").is_file()
     assert not (source_dir / "1234_agents.csv.gz").exists()
+
+
+def test_keep_native_artifacts_keeps_the_markers_file(tmp_path):
+    source_dir = tmp_path / "out"
+    source_dir.mkdir()
+    (source_dir / "1234_markers.csv.gz").write_bytes(b"")
+
+    utils_profile.keep_native_artifacts(source_dir, tmp_path, "pmc_perf_0")
+
+    assert (tmp_path / "markers_pmc_perf_0_1234.csv.gz").is_file()
+    assert not (source_dir / "1234_markers.csv.gz").exists()
+
+
+def test_keep_native_artifacts_keeps_the_pc_samples_file(tmp_path):
+    """The PC samples file is moved and gets the pass name."""
+    (tmp_path / "1234_pc_samples.csv.gz").write_bytes(b"")
+
+    utils_profile.keep_native_artifacts(tmp_path, tmp_path, "pc_sampling")
+
+    assert (tmp_path / "pc_samples_pc_sampling_1234.csv.gz").is_file()
+    assert not (tmp_path / "1234_pc_samples.csv.gz").exists()
 
 
 def test_run_prof_live_attach_writes_counter_definitions_to_target_tmp(

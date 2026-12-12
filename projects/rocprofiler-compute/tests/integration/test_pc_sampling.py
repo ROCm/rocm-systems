@@ -21,7 +21,8 @@ num_devices = 1
 
 CG_KERNEL_NAMES = frozenset({"kernel_spmv_csr", "kernel_cg_update_reduce"})
 CODE_OBJECT_INFO_SUFFIX = "_code_obj_info.json"
-PC_SAMPLING_RESULTS_SUFFIX = "_ps_file_results.json"
+PC_SAMPLES_PREFIX = "pc_samples_pc_sampling_"
+PC_SAMPLES_SUFFIX = ".csv.gz"
 
 
 def pc_sampling_file_pids(file_names: Set[str], suffix: str) -> Set[int]:
@@ -40,9 +41,9 @@ def pc_sampling_file_pids(file_names: Set[str], suffix: str) -> Set[int]:
 
 
 def _assert_pc_sampling_files(
-    file_dict: Mapping[str, object], expected_count: int = 1
+    workload_dir: str, file_dict: Mapping[str, object], expected_count: int = 1
 ) -> None:
-    """Assert PID-prefixed PC sampling and code-object output files."""
+    """Assert the PID-prefixed samples and code-object files of the native tool."""
     file_names = set(file_dict)
     code_object_files = [
         file_name
@@ -52,22 +53,18 @@ def _assert_pc_sampling_files(
     assert len(code_object_files) == expected_count, (
         f"expected {expected_count} *{CODE_OBJECT_INFO_SUFFIX}, got {code_object_files}"
     )
-    pc_sampling_results = [
-        file_name
-        for file_name in file_names
-        if file_name.endswith(PC_SAMPLING_RESULTS_SUFFIX)
-    ]
-    assert len(pc_sampling_results) == expected_count, (
-        f"expected {expected_count} *{PC_SAMPLING_RESULTS_SUFFIX}, "
-        f"got {pc_sampling_results}"
+    sample_pids = {
+        int(path.name[len(PC_SAMPLES_PREFIX) : -len(PC_SAMPLES_SUFFIX)])
+        for path in Path(workload_dir).glob(f"{PC_SAMPLES_PREFIX}*{PC_SAMPLES_SUFFIX}")
+    }
+    assert len(sample_pids) == expected_count, (
+        f"expected {expected_count} {PC_SAMPLES_PREFIX}*, got {sample_pids}"
     )
 
-    assert pc_sampling_file_pids(
-        file_names, PC_SAMPLING_RESULTS_SUFFIX
-    ) == pc_sampling_file_pids(file_names, CODE_OBJECT_INFO_SUFFIX)
+    assert sample_pids == pc_sampling_file_pids(file_names, CODE_OBJECT_INFO_SUFFIX)
 
-    dynamic_files = {*code_object_files, *pc_sampling_results}
-    remaining = file_names - dynamic_files
+    # No results JSON: the native tool samples alone.
+    remaining = file_names - set(code_object_files)
     assert remaining == {"sysinfo.csv"}
 
 
@@ -75,7 +72,7 @@ def test_pc_sampling_host_trap(
     binary_handler_profile_rocprof_compute, monkeypatch, soc
 ):
     """
-    Test that PC sampling works with --block 21 and --pc-sampling-method host_trap.
+    Test that PC sampling works with --pc-sampling-method host_trap.
     """
     integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
@@ -83,8 +80,6 @@ def test_pc_sampling_host_trap(
     options = [
         "--experimental",
         "--pc-sampling",
-        "--block",
-        "21",
         "--pc-sampling-method",
         "host_trap",
     ]
@@ -106,7 +101,7 @@ def test_pc_sampling_host_trap(
 
     assert code == 0
     file_dict = integration_common.check_non_pmc_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict)
+    _assert_pc_sampling_files(workload_dir, file_dict)
 
     common.clean_output_dir(config["cleanup"], workload_dir)
 
@@ -115,7 +110,7 @@ def test_pc_sampling_stochastic(
     binary_handler_profile_rocprof_compute, monkeypatch, soc
 ):
     """
-    Test that PC sampling works with --block 21 and --pc-sampling-method stochastic.
+    Test that PC sampling works with --pc-sampling-method stochastic.
     """
     integration_common.require_pc_sampling_gpu(soc, is_stochastic=True)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
@@ -123,8 +118,6 @@ def test_pc_sampling_stochastic(
     options = [
         "--experimental",
         "--pc-sampling",
-        "--block",
-        "21",
         "--pc-sampling-method",
         "stochastic",
     ]
@@ -146,7 +139,7 @@ def test_pc_sampling_stochastic(
 
     assert code == 0
     file_dict = integration_common.check_non_pmc_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict)
+    _assert_pc_sampling_files(workload_dir, file_dict)
 
     common.clean_output_dir(config["cleanup"], workload_dir)
 
@@ -195,7 +188,7 @@ def test_multiprocess_pc_sampling_distinct_code_objects(
 
     assert code == 0
     file_dict = integration_common.check_non_pmc_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict, expected_count=2)
+    _assert_pc_sampling_files(workload_dir, file_dict, expected_count=2)
 
     # --output-name forbids path separators, so the db lands in the cwd; run
     # from the workload dir to keep it there for clean_output_dir to remove.
@@ -255,7 +248,7 @@ def test_multi_rank_pc_sampling_only(
 ):
     """
     Test that no multi-rank warning is printed when running with only
-    --block 21 (PC sampling only mode requires a single pass) with multi-rank.
+    --pc-sampling (PC sampling only mode requires a single pass) with multi-rank.
     """
     integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
@@ -268,8 +261,6 @@ def test_multi_rank_pc_sampling_only(
     options = [
         "--experimental",
         "--pc-sampling",
-        "--block",
-        "21",
         "--pc-sampling-method",
         "host_trap",
     ]
@@ -296,8 +287,8 @@ def test_multi_rank_warning_pc_sampling_with_counters(
     binary_handler_profile_rocprof_compute, monkeypatch, soc
 ):
     """
-    Test that a multi-rank warning is printed when running with --block 21
-    and another block (PC sampling with counters mode requires multiple passes)
+    Test that a multi-rank warning is printed when running with --pc-sampling
+    and a block (PC sampling with counters mode requires multiple passes)
     with multi-rank.
     """
     integration_common.require_pc_sampling_gpu(soc)
@@ -312,7 +303,6 @@ def test_multi_rank_warning_pc_sampling_with_counters(
         "--experimental",
         "--pc-sampling",
         "--block",
-        "21",
         "2",
         "--pc-sampling-method",
         "host_trap",
@@ -357,8 +347,6 @@ def test_pc_sampling_profile_then_analyze(
     options = [
         "--experimental",
         "--pc-sampling",
-        "--block",
-        "21",
         "--pc-sampling-method",
         "host_trap",
     ]
@@ -380,15 +368,13 @@ def test_pc_sampling_profile_then_analyze(
 
     assert code == 0
     file_dict = integration_common.check_non_pmc_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict)
+    _assert_pc_sampling_files(workload_dir, file_dict)
 
     code = binary_handler_analyze_rocprof_compute(
         [
             "analyze",
             "--path",
             workload_dir,
-            "--block",
-            "21",
         ],
     )
     assert code == 0
@@ -418,8 +404,6 @@ def test_pc_sampling_profile_then_analyze(
             "analyze",
             "--path",
             workload_dir,
-            "--block",
-            "21",
             "--kernel",
             "0",
         ],
@@ -429,7 +413,7 @@ def test_pc_sampling_profile_then_analyze(
     captured = capsys.readouterr()
     assert "0.1 Top Kernels" in captured.out
     assert "0.2 Dispatch List" in captured.out
-    assert "21. PC Sampling" in captured.out
+    assert "PC Sampling" in captured.out
 
     common.clean_output_dir(config["cleanup"], workload_dir)
 
@@ -442,8 +426,9 @@ def test_pc_sampling_with_sol_block(
     soc,
 ):
     """
-    PC sampling with counter collection (--block 21 2): profiling produces the
-    expected artifacts and analyze renders both counter and PC sampling panels.
+    PC sampling with counter collection (--pc-sampling --block 2): profiling
+    produces the expected artifacts and analyze renders both counter and PC
+    sampling panels.
     """
     integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
@@ -452,7 +437,6 @@ def test_pc_sampling_with_sol_block(
         "--experimental",
         "--pc-sampling",
         "--block",
-        "21",
         "2",
         "--pc-sampling-method",
         "host_trap",
@@ -475,9 +459,11 @@ def test_pc_sampling_with_sol_block(
 
     assert code == 0
     file_dict = integration_common.check_csv_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict)
+    _assert_pc_sampling_files(workload_dir, file_dict)
 
-    assert common.check_file_pattern("- '21'", f"{workload_dir}/profiling_config.yaml")
+    assert common.check_file_pattern(
+        "pc_sampling: true", f"{workload_dir}/profiling_config.yaml"
+    )
     assert common.check_file_pattern("- '2'", f"{workload_dir}/profiling_config.yaml")
 
     # Analyze with a single kernel so the detailed PC sampling table renders.
@@ -493,8 +479,8 @@ def test_pc_sampling_with_sol_block(
     assert code == 0
 
     captured = capsys.readouterr()
-    assert "2.1 System Speed-of-Light" in captured.out
-    assert "21. PC Sampling" in captured.out
+    assert "2.1 GPU Speed-of-Light" in captured.out
+    assert "PC Sampling" in captured.out
     # A PC sampling column header only renders when the table has rows.
     assert "active_thread_percent" in captured.out
 

@@ -30,8 +30,7 @@ WGP utilization
       :sync: gfx115x
       :selected:
 
-      .. jinja:: rdna115x-wgp-utilization-gfx115x
-         :file: _templates/metrics_table.j2
+      RDNA3.5 has no WGP utilization table.
 
    .. tab-item:: RDNA4
       :sync: gfx120x
@@ -118,7 +117,7 @@ Wave instruction mix
 .. note::
 
    The **Instructions - Dual VALU (VOPD)** row counts ``SQ_INSTS_DUAL_VALU_WAVE32`` —
-   the number of VOPD-encoded Wave32 instructions issued per normalization unit.
+   the number of VOPD-encoded Wave32 instructions issued.
    Each unit corresponds to one dual-issue VALU slot consumed; kernels that use VOPD
    heavily typically show a large value relative to the **Instructions - VALU** row.
    The exact ratio depends on ISA counting semantics for paired operations, so treat

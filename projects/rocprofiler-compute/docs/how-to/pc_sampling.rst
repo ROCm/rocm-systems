@@ -28,9 +28,21 @@ Profiling options
 For using profiling options for PC sampling the configuration needed are:
 
 * ``--pc-sampling-method``: Should be either ``stochastic`` or ``host_trap``, (DEFAULT: stochastic)
-* ``--pc-sampling-interval``: The accepted range is read from the device; see ``rocprofv3-avail info --pc-sampling``. When the device cannot be queried, 1 to 1048576 is accepted. For ``stochastic`` sampling, the interval is in cycles and must be a power of 2 (DEFAULT: 1048576). For ``host_trap`` sampling, the interval is in microseconds (DEFAULT: 512). When omitted, the method-appropriate default is used.
+* ``--pc-sampling-interval``:
+
+  * The accepted range is read from the device; see ``rocprofv3-avail info --pc-sampling``.
+  * When the device cannot be queried, 1 to 1048576 is accepted.
+  * For ``stochastic`` sampling, the interval is in cycles and must be a power of 2 (DEFAULT: 1048576).
+  * For ``host_trap`` sampling, the interval is in microseconds (DEFAULT: 512).
+  * When omitted, the method-appropriate default is used.
+  * If the run collects no samples, profile mode stops with an error. Try a smaller interval.
 
 ``--set`` can't be used with ``--pc-sampling``.
+
+``--pc-sampling`` on its own collects PC samples and no counters. To also
+collect counters, select their blocks with ``-b``, for example ``-b 2``.
+Analyze shows the PC sampling table after the other blocks, under the
+``PC Sampling`` heading.
 
 **Sample command:**
 
@@ -56,8 +68,7 @@ documentation, and the analysis output prints a link to it above the table:
 .. code-block:: shell-session
 
    --------------------------------------------------------------------------------
-   21. PC Sampling
-   21.1 PC Sampling
+   PC Sampling
    Stall reason definitions: https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/cdna3-cdna4-pc-sampling.html#stall-reasons
 
 Analysis options
@@ -269,4 +280,6 @@ number.
 
   * PC sampling now only shows assembly instructions collected in our record of pc samples and not all instructions of compiled code are represented.
   * Source information requires the target app to be built with debug info (for example ``hipcc -g``). Without it, samples map to assembly only: profile mode captures no source files, and the ``Source`` column of the per-kernel CSV is empty.
+  * Profile an optimized build. ``-O0`` builds are not supported. Code built at ``-O0`` runs very differently from optimized code, so its hot instructions and stalls are not the ones to tune.
+  * The compiler can keep a device function as a separate function that the kernel calls. This happens at ``-O0`` (for example for ``__syncthreads``), and in optimized builds for ``__noinline__`` or recursive functions. Samples in such a function count toward the kernel, and their counts are correct, but they have no instruction text or source line.
   * The ``Source`` column can show ``?`` instead of a line number, such as ``kernel.cpp:?``. The compiler does this when it builds one instruction from several source lines. To find the source of such an instruction, look at the source lines of the instructions it depends on. For example, a wait instruction such as ``s_waitcnt`` depends on earlier memory and LDS operations, such as ``global_*``, ``buffer_*``, ``s_load*`` or ``ds_*`` instructions.

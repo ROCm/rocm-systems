@@ -62,7 +62,7 @@ memory chart and a guidance panel is rendered below it.
 
 .. code-block:: text
 
-   3. Memory Chart (Normalization: per_kernel)
+   3. Memory Chart
                                                                                                                                                   ╭────────────────────╮
                                                                                                                                                   │ xGMI (to Peer GPU) │
                                                                                                                                                   ╰────────────────────╯
@@ -190,9 +190,7 @@ metrics exceed the threshold simultaneously.
 .. note::
 
    All memory bandwidth analysis metrics are stall-cycle ratios (for
-   example, ``100 * SUM(stall_cycles) / SUM(busy_cycles)``). These
-   percentages are not affected by the normalization mode shown in the
-   memory chart title (per_kernel, per_wave, and so on).
+   example, ``100 * SUM(stall_cycles) / SUM(busy_cycles)``).
 
 Further resources
 =================

@@ -887,6 +887,22 @@ add_test(
         ${WORKING_DIR_OPTION}
 )
 
+add_test(
+    NAME test_metric_views_loader
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_metric_views_loader.xml
+        ${COV_OPTION} tests/unit/rocprof_compute_soc/metric_views/test_loader.py
+        ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_analysis_views
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_analysis_views.xml
+        ${COV_OPTION} tests/unit/rocprof_compute_soc/metric_views/test_analysis_views.py
+        ${WORKING_DIR_OPTION}
+)
+
 # Tests of tools/ scripts. An install tree has no tools/.
 if(NOT TEST_FROM_INSTALL)
     add_test(
@@ -937,10 +953,18 @@ if(NOT TEST_FROM_INSTALL)
     )
 
     add_test(
-        NAME test_metric_library_sync
+        NAME test_metric_description_manager
         COMMAND
-            ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_metric_library_sync.xml
-            ${COV_OPTION} tools/test_metric_library_sync.py ${WORKING_DIR_OPTION}
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_metric_description_manager.xml ${COV_OPTION}
+            tools/test_metric_description_manager.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_hash_checker
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_hash_checker.xml
+            ${COV_OPTION} tools/test_hash_checker.py ${WORKING_DIR_OPTION}
     )
 
     add_test(
@@ -956,6 +980,14 @@ if(NOT TEST_FROM_INSTALL)
             ${PYTHON_TEST_COMMAND} -m pytest
             --junitxml=tests/test_validate_metric_library.xml ${COV_OPTION}
             tools/test_validate_metric_library.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_validate_workload_versions
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_validate_workload_versions.xml ${COV_OPTION}
+            tools/test_validate_workload_versions.py ${WORKING_DIR_OPTION}
     )
 endif()
 
@@ -1053,6 +1085,13 @@ add_test(
         ${PYTHON_TEST_COMMAND} -m pytest -s --junitxml=tests/test_pc_sampling_analysis.xml
         ${COV_OPTION} tests/unit/pc_sampling/test_pc_sampling_analysis.py
         ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_pc_samples
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest -s --junitxml=tests/test_pc_samples.xml
+        ${COV_OPTION} tests/unit/pc_sampling/test_pc_samples.py ${WORKING_DIR_OPTION}
 )
 
 add_test(
@@ -1374,6 +1413,8 @@ if(${ENABLE_COVERAGE})
         test_counter_file
         test_utils_counter_defs
         test_metric_library_loader
+        test_metric_views_loader
+        test_analysis_views
         test_parser
         test_argparser
         test_L1_cache_counters
@@ -1437,6 +1478,7 @@ if(${ENABLE_COVERAGE})
         test_code_object_analysis
         test_source_snapshot_analysis
         test_pc_sampling_analysis
+        test_pc_samples
         test_pc_sampling_analyze_cli
         test_pc_sampling_profile
         test_per_kernel_isa_export

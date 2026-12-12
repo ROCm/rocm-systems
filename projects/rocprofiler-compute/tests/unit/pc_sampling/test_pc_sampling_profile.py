@@ -27,10 +27,10 @@ class MockArgs:
             setattr(self, key, value)
 
 
-def _make_pc_sampling_profile(profiler="rocprofiler-sdk", filter_blocks=("21",)):
+def _make_pc_sampling_profile(profiler="rocprofiler-sdk", pc_sampling=True):
     """Build a PCSamplingProfile runner; options are supplied per launch."""
     return PCSamplingProfile(
-        args=MockArgs(filter_blocks=list(filter_blocks)),
+        args=MockArgs(pc_sampling=pc_sampling),
         profiler=profiler,
     )
 
@@ -179,10 +179,10 @@ def test_v3_subprocess_failure_errors(monkeypatch):
 # ---------------------------------------------------------------------------
 # misc
 # ---------------------------------------------------------------------------
-def test_is_requested():
-    for blocks in (["21"], ["pc_sampling"], ["2", "21"]):
-        assert _make_pc_sampling_profile(filter_blocks=blocks).is_requested() is True
-    assert _make_pc_sampling_profile(filter_blocks=["2"]).is_requested() is False
+@pytest.mark.parametrize("pc_sampling", [True, False])
+def test_is_requested(pc_sampling):
+    profile = _make_pc_sampling_profile(pc_sampling=pc_sampling)
+    assert profile.is_requested() is pc_sampling
 
 
 def test_run_launches_and_logs(monkeypatch):
@@ -202,6 +202,40 @@ def test_run_launches_and_logs(monkeypatch):
     assert any(
         call.args and call.args[0] == "profiling" for call in mock_debug.call_args_list
     )
+
+
+def test_run_with_native_tool_and_no_samples_errors(monkeypatch, tmp_path):
+    """A native tool run that wrote no samples file stops with advice."""
+    monkeypatch.setattr(
+        f"{MODULE}.capture_subprocess_output", Mock(return_value=(True, ""))
+    )
+    mock_error = patch_console(monkeypatch, MODULE, "error")["error"]
+    profile = PCSamplingProfile(
+        args=MockArgs(filter_blocks=["21"], output_directory=str(tmp_path)),
+        profiler="rocprofiler-sdk",
+        native_tool_used=True,
+    )
+
+    profile.run({"APP_CMD": "my_app"}, prior_run_count=0)
+
+    mock_error.assert_called_once()
+
+
+def test_run_with_native_tool_and_samples_succeeds(monkeypatch, tmp_path):
+    """With a samples file, the run goes on and the file gets the pass name."""
+    (tmp_path / "4242_pc_samples.csv.gz").write_bytes(b"")
+    monkeypatch.setattr(
+        f"{MODULE}.capture_subprocess_output", Mock(return_value=(True, ""))
+    )
+    profile = PCSamplingProfile(
+        args=MockArgs(filter_blocks=["21"], output_directory=str(tmp_path)),
+        profiler="rocprofiler-sdk",
+        native_tool_used=True,
+    )
+
+    profile.run({"APP_CMD": "my_app"}, prior_run_count=0)
+
+    assert (tmp_path / "pc_samples_pc_sampling_4242.csv.gz").is_file()
 
 
 # ---------------------------------------------------------------------------

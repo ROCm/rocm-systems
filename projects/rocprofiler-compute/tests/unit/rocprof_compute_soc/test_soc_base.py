@@ -10,25 +10,30 @@ required.
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional, Type
 from unittest.mock import MagicMock, patch
 
 import common
 import pytest
 
-import config
+from rocprof_compute_soc.metric_library.loader import (
+    Collectables,
+    MetricLibrary,
+    default_metric_library_dir,
+)
+from rocprof_compute_soc.metric_views.loader import (
+    BUILT_IN_VIEWS,
+    iter_view_metrics,
+    load_views,
+)
 from rocprof_compute_soc.soc_base import (
-    AnalysisConfigMetric,
     OmniSoC_Base,
 )
 from utils.counters.allocator import reads_one_pass
 from utils.counters.counter_file import flat_counters_in_perfmon_file
 from utils.mi_gpu_spec import mi_gpu_specs
-from utils.utils_common import (
-    MEMBW_ANALYSIS_PANEL_ID,
-    canonical_config_arch,
-)
-from utils.utils_counter_defs import Collectables, extract_counters_and_variables
+from utils.utils_common import MEMBW_ANALYSIS_PANEL_ID, canonical_config_arch
+from utils.utils_counter_defs import extract_counters_and_variables
 
 # =============================================================================
 # Fixtures
@@ -53,45 +58,55 @@ GFX1250_PERFMON_CONFIG = {
     "SPI": 6,
 }
 
-# CP Utilization (metric id 17.1.1): a GRBM ratio whose numerator and
-# denominator must land in the same perfmon pass.
-CP_UTIL_METRIC_EXPRESSIONS = [
-    "100 * SUM(GRBM_CP_BUSY_sum) / SUM(GRBM_GUI_ACTIVE_sum)",
-    "100 * MIN(GRBM_CP_BUSY_sum / GRBM_GUI_ACTIVE_sum)",
-    "100 * MAX(GRBM_CP_BUSY_sum / GRBM_GUI_ACTIVE_sum)",
-]
+# CP Utilization: a GRBM ratio whose numerator and denominator must land in the
+# same perfmon pass.
+CP_UTIL_FORMULA = "100 * SUM(GRBM_CP_BUSY_sum) / SUM(GRBM_GUI_ACTIVE_sum)"
 
 # One unique synthetic counter per metric table, so the counter set returned by
 # detect_counters() reveals exactly which tables were selected.
 BASELINE_COUNTER = "SQ_BASELINE_COUNTER"  # table 201, outside block 30
-TABLE_3012_COUNTER = "TCC_BOTTLENECK_COUNTER"  # block 30, table 3012
-TABLE_3013_COUNTER = "TCC_EA_COUNTER"  # block 30, table 3013
-FIXTURE_COUNTERS = {BASELINE_COUNTER, TABLE_3012_COUNTER, TABLE_3013_COUNTER}
+TABLE_3001_COUNTER = "TCC_BOTTLENECK_COUNTER"  # block 30, table 3001
+TABLE_3002_COUNTER = "TCC_EA_COUNTER"  # block 30, table 3002
+FIXTURE_COUNTERS = {BASELINE_COUNTER, TABLE_3001_COUNTER, TABLE_3002_COUNTER}
+# Views of a baseline panel and of the memory bandwidth analysis panel, and the
+# metrics they show, one per table.
+MEMBW_VIEWS = {
+    200: {"tables": [{"metrics": [{"metric": "toy.baseline"}]}]},
+    MEMBW_ANALYSIS_PANEL_ID: {
+        "tables": [
+            {"metrics": [{"metric": "toy.l2_bottleneck"}]},
+            {"metrics": [{"metric": "toy.ea"}]},
+        ]
+    },
+}
+MEMBW_METRICS = {
+    "toy.baseline": {"formula": f"SUM({BASELINE_COUNTER})"},
+    "toy.l2_bottleneck": {"formula": f"SUM({TABLE_3001_COUNTER})"},
+    "toy.ea": {"formula": f"SUM({TABLE_3002_COUNTER})"},
+}
 
-# Every counter name outside the expressions is unique, so any leak from a
-# comment, title, description or metric name shows up in the result.
-PROSE_ANALYSIS_CONFIG = """\
-# SQ_COMMENT_COUNTER in a comment
-Panel Config:
-  id: 200
-  title: Speed of Light
-  data source:
-  - metric_table:
-      id: 201
-      title: SQ_TITLE_COUNTER table
-      header:
-        metric: Metric
-        avg: Avg
-        unit: Unit
-      metric:
-        SQ_METRIC_NAME_COUNTER:
-          avg: SUM(SQ_LEVEL_WAVES_ACCUM) / SUM(SQ_BUSY_CYCLES)  # SQ_TRAILING_COUNTER
-          unit: Wavefronts
-  metrics_description:
-    SQ_METRIC_NAME_COUNTER: Uses SQ_DESCRIPTION_COUNTER.
-"""
+# Every counter name outside the formula is unique, so any leak from a title,
+# description or metric name shows up in the result.
+PROSE_VIEW = {
+    "view": "SQ_VIEW_TITLE_COUNTER",
+    "tables": [
+        {
+            "title": "SQ_TITLE_COUNTER table",
+            "header": {"metric": "Metric", "avg": "Avg", "unit": "Unit"},
+            "metrics": [{"metric": "toy.waves"}],
+        }
+    ],
+}
+PROSE_METRICS = {
+    "toy.waves": {
+        "name": "SQ_METRIC_NAME_COUNTER",
+        "formula": "SUM(SQ_LEVEL_WAVES_ACCUM) / SUM(SQ_BUSY_CYCLES)",
+        "unit": "Wavefronts",
+        "description": "Uses SQ_DESCRIPTION_COUNTER.",
+    }
+}
 
-# One arch per analysis config directory (gfx115x parts share one).
+# One arch per metric library arch (the gfx115x parts share one).
 CONFIG_ARCHS = sorted(
     {
         canonical_config_arch(arch): arch for arch in mi_gpu_specs.get_gpu_series_dict()
@@ -104,14 +119,17 @@ def offline_soc(
     filter_blocks: List[str],
     membw_analysis: bool,
     set_selected: Optional[str] = None,
+    soc_class: Type[OmniSoC_Base] = OmniSoC_Base,
+    pc_sampling: bool = False,
 ) -> OmniSoC_Base:
-    """OmniSoC_Base that detects counters from the analysis configs without a GPU.
+    """OmniSoC_Base that detects counters from the metric views without a GPU.
     With one XCD and one L2 bank, each TCC channel template expands to channel 0
     only."""
     args = SimpleNamespace(
         filter_blocks=filter_blocks,
         membw_analysis=membw_analysis,
         set_selected=set_selected,
+        pc_sampling=pc_sampling,
     )
     machine_specs = SimpleNamespace(
         gpu_arch=gpu_arch,
@@ -121,7 +139,7 @@ def offline_soc(
         rocminfo_lines=None,
     )
     with patch("rocprof_compute_soc.soc_base.console_debug"):
-        soc = OmniSoC_Base(args, machine_specs)
+        soc = soc_class(args, machine_specs)
     soc.set_arch(gpu_arch)
     return soc
 
@@ -137,54 +155,14 @@ def gfx1250_perfmon_config():
 
 
 @pytest.fixture
-def membw_analysis_soc(tmp_path: Path, monkeypatch) -> OmniSoC_Base:
-    baseline_analysis_config = f"""\
-Panel Config:
-  id: 200
-  data source:
-  - metric_table:
-      id: 201
-      header:
-        metric: Metric
-        value: Value
-      metric:
-        Baseline:
-          value: SUM({BASELINE_COUNTER})
-"""
-    membw_analysis_config = f"""\
-Panel Config:
-  id: 3000
-  data source:
-  - metric_table:
-      id: 3012
-      header:
-        metric: Metric
-        value: Value
-      metric:
-        L2 Bottleneck Detection Indicators:
-          value: SUM({TABLE_3012_COUNTER})
-  - metric_table:
-      id: 3013
-      header:
-        metric: Metric
-        value: Value
-      metric:
-        EA Interface:
-          value: SUM({TABLE_3013_COUNTER})
-"""
-    config_root = tmp_path / "gfx950"
-    config_root.mkdir()
-    (config_root / "0200_baseline.yaml").write_text(
-        baseline_analysis_config,
-        encoding="utf-8",
-    )
-    (config_root / "3000_mem_bw.yaml").write_text(
-        membw_analysis_config,
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr(config, "analysis_configs_dir", tmp_path)
-    return offline_soc("gfx950", [], membw_analysis=False)
+def membw_analysis_soc(monkeypatch) -> OmniSoC_Base:
+    """A gfx950 soc whose views are MEMBW_VIEWS, showing MEMBW_METRICS."""
+    soc = offline_soc("gfx950", [], membw_analysis=False)
+    library = soc._profile_library()
+    library.metrics = dict(MEMBW_METRICS)
+    common.use_views(monkeypatch, MEMBW_VIEWS, "gfx950")
+    monkeypatch.setattr(soc, "_profile_views", lambda: MEMBW_VIEWS)
+    return soc
 
 
 def _make_soc(perfmon_config, arch="gfx908", num_xcd=1, l2_banks=4):
@@ -214,22 +192,9 @@ def gfx1250_soc(gfx1250_perfmon_config) -> OmniSoC_Base:
 
 
 def patch_cp_util_metric(soc: OmniSoC_Base) -> Any:
-    """Make CP Utilization the only metric in soc's analysis configs."""
-    return patch.object(
-        soc,
-        "_iter_arch_analysis_yaml_metrics",
-        return_value=iter([
-            AnalysisConfigMetric(
-                "1700",
-                1701,
-                1,
-                "CP Utilization",
-                CP_UTIL_METRIC_EXPRESSIONS,
-                table={},
-                metric={},
-            )
-        ]),
-    )
+    """Make CP Utilization the only metric that soc profiles."""
+    soc._profile_library().metrics["toy.cp_util"] = {"formula": CP_UTIL_FORMULA}
+    return patch.object(soc, "_default_metric_ids", return_value=["toy.cp_util"])
 
 
 # =============================================================================
@@ -379,38 +344,14 @@ def test_expand_tcc_no_templates(perfmon_config):
 
 
 # =============================================================================
-# _append_expressions_for_filter_token alias handling
+# -b arguments
 # =============================================================================
 
 
-def _fake_soc_for_filter_token(arch: str = "gfx942") -> Any:
-    """Minimal stand-in exposing only the _mspec.gpu_arch the method reads."""
-    return SimpleNamespace(_mspec=SimpleNamespace(gpu_arch=arch))
-
-
-def test_filter_token_unknown_alias_exits_instead_of_keyerror(monkeypatch):
-    monkeypatch.setattr(
-        "rocprof_compute_soc.soc_base.get_arch_alias_to_panel_id",
-        lambda arch: {"lds": "10"},
-    )
+def test_unknown_block_alias_exits(monkeypatch):
+    common.use_toy_views(monkeypatch)
     with pytest.raises(SystemExit):
-        OmniSoC_Base._append_expressions_for_filter_token(
-            _fake_soc_for_filter_token(), "SQ", {}, "/cfg", []
-        )
-
-
-def test_filter_token_known_alias_resolves_without_crash(monkeypatch):
-    monkeypatch.setattr(
-        "rocprof_compute_soc.soc_base.get_arch_alias_to_panel_id",
-        lambda arch: {"lds": "10"},
-    )
-    expressions: list[str] = []
-    # Alias resolves to block id 10 -> file id "1000", absent from the
-    # empty config dict, so the token is skipped with a warning, not a crash.
-    OmniSoC_Base._append_expressions_for_filter_token(
-        _fake_soc_for_filter_token(), "lds", {}, "/cfg", expressions
-    )
-    assert expressions == []
+        offline_soc("gfx942", ["SQ"], False).detect_counters()
 
 
 # =============================================================================
@@ -430,25 +371,25 @@ def test_filter_token_known_alias_resolves_without_crash(monkeypatch):
         pytest.param(
             True,
             [],
-            {BASELINE_COUNTER, TABLE_3012_COUNTER, TABLE_3013_COUNTER},
+            {BASELINE_COUNTER, TABLE_3001_COUNTER, TABLE_3002_COUNTER},
             id="flag_on_no_filter_keeps_every_table",
         ),
         pytest.param(
             True,
             ["30"],
-            {TABLE_3012_COUNTER, TABLE_3013_COUNTER},
+            {TABLE_3001_COUNTER, TABLE_3002_COUNTER},
             id="block_30_keeps_both_block_30_tables_and_drops_baseline",
         ),
         pytest.param(
             True,
-            ["30.12"],
-            {TABLE_3012_COUNTER},
-            id="block_30_12_keeps_only_table_3012",
+            ["30.1"],
+            {TABLE_3001_COUNTER},
+            id="block_30_1_keeps_only_table_3001",
         ),
         pytest.param(
             True,
-            ["2", "30.13"],
-            {BASELINE_COUNTER, TABLE_3013_COUNTER},
+            ["2", "30.2"],
+            {BASELINE_COUNTER, TABLE_3002_COUNTER},
             id="ordinary_block_and_membw_table_are_combined",
         ),
     ],
@@ -461,9 +402,9 @@ def test_membw_analysis_counter_selection(
 ) -> None:
     """--membw-analysis admits block 30; --block then narrows within it.
 
-    Each config table in the fixture owns one unique synthetic counter, so the
-    selected fixture counters identify exactly which tables survived. The 30.12
-    and mixed 30.13 cases prove selection is by table id; the mixed case also
+    Each table in the fixture owns one unique synthetic counter, so the
+    selected fixture counters identify exactly which tables survived. The 30.1
+    and mixed 30.2 cases prove selection is by table id; the mixed case also
     proves a memory-bandwidth table composes with an ordinary report block.
     """
     args = membw_analysis_soc.get_args()
@@ -487,18 +428,18 @@ def test_membw_analysis_counter_selection(
         pytest.param([], id="no_filter"),
         pytest.param(["2"], id="file"),
         pytest.param(["2.1"], id="table"),
-        pytest.param(["2.1.0"], id="metric"),
     ],
 )
 def test_detect_counters_reads_only_metric_expressions(
-    membw_analysis_soc: OmniSoC_Base, filter_blocks: list[str]
+    monkeypatch, membw_analysis_soc: OmniSoC_Base, filter_blocks: list[str]
 ) -> None:
-    """Comments, titles, descriptions and metric names add no counters,
-    whichever way the metric is selected."""
-    config_root = config.analysis_configs_dir / "gfx950"
-    (config_root / "0200_baseline.yaml").write_text(
-        PROSE_ANALYSIS_CONFIG, encoding="utf-8"
-    )
+    """Titles, descriptions and metric names add no counters, whether a block or a
+    table is selected. A metric view id selects its metric through the metric views
+    and the metric library."""
+    views = {**MEMBW_VIEWS, 200: PROSE_VIEW}
+    common.use_views(monkeypatch, views, "gfx950")
+    monkeypatch.setattr(membw_analysis_soc, "_profile_views", lambda: views)
+    membw_analysis_soc._profile_library().metrics.update(PROSE_METRICS)
     membw_analysis_soc.get_args().filter_blocks = filter_blocks
 
     counters, _ = membw_analysis_soc.detect_counters()
@@ -512,15 +453,15 @@ def test_detect_counters_reads_only_metric_expressions(
 
 @pytest.mark.parametrize("gpu_arch", CONFIG_ARCHS)
 def test_panel_counters_add_up_to_full_profile(gpu_arch: str) -> None:
-    """On the shipped configs, the counters of each panel (-b <panel>) add up to
-    the default profile, and with panel 30 to --membw-analysis."""
-    config_dir = config.analysis_configs_dir
+    """On the shipped views, the counters of each panel (-b <panel>) add up to
+    the default profile, and with panel 30 to --membw-analysis. Top Stats and
+    System Info show no metrics, so they are left out."""
     counters_by_file: dict[str, set[str]] = {}
-    for path in (config_dir / canonical_config_arch(gpu_arch)).glob("*.yaml"):
-        file_id = path.name.split("_")[0]
-        panel = str(int(file_id) // 100)
-        soc = offline_soc(gpu_arch, [panel], membw_analysis=True)
-        counters_by_file[file_id], _ = soc.detect_counters()
+    for panel_id in load_views(gpu_arch):
+        if panel_id in BUILT_IN_VIEWS:
+            continue
+        soc = offline_soc(gpu_arch, [str(panel_id // 100)], membw_analysis=True)
+        counters_by_file[f"{panel_id:04d}"], _ = soc.detect_counters()
     membw_file = str(MEMBW_ANALYSIS_PANEL_ID)
 
     default, _ = offline_soc(gpu_arch, [], False).detect_counters()
@@ -565,15 +506,67 @@ def test_every_metric_reads_one_pass(gpu_arch: str) -> None:
         for counter_file in soc._allocate_perfmon_counter_files(counters)
     ]
     collectables = Collectables.of_arch(gpu_arch)
+    library = soc._profile_library()
     spanning = [
-        f"{metric.table_id}.{metric.metric_idx} {metric.metric_name}"
-        for metric in soc._iter_arch_analysis_yaml_metrics()
-        if not reads_one_pass(metric.expressions, collectables, passes)
+        metric_id
+        for metric_id in soc._default_metric_ids()
+        if not reads_one_pass(
+            library.counter_expressions(metric_id), collectables, passes
+        )
     ]
     assert spanning == [], (
         f"{gpu_arch}: split these metrics into collectables "
         "(see the metric library README and tools/counter_grouping_inspector.py)"
     )
+
+
+@pytest.mark.parametrize("gpu_arch", CONFIG_ARCHS)
+def test_set_selects_its_library_metric_ids(gpu_arch: str) -> None:
+    """--set selects the metric library ids of its set, and profile saves them."""
+    library = MetricLibrary.load(default_metric_library_dir(), gpu_arch)
+    for set_option, profiling_set in library.sets.items():
+        soc = offline_soc(gpu_arch, [], False, set_option)
+        counters, saved_metric_ids = soc.detect_counters()
+        assert saved_metric_ids == list(profiling_set["metrics"]), set_option
+        assert counters, set_option
+
+
+def test_set_missing_from_the_library_is_an_error() -> None:
+    """gfx908 has no compute_thruput_flops set: MI100 lacks its counters."""
+    soc = offline_soc("gfx908", [], False, "compute_thruput_flops")
+    with pytest.raises(SystemExit):
+        soc.detect_counters()
+
+
+def _metrics_to_select(gpu_arch: str) -> List[str]:
+    """The metric that the most metric view entries of gpu_arch show, and the first
+    two metrics that one entry shows."""
+    entries_by_metric: Dict[str, int] = {}
+    for _, entry in iter_view_metrics(load_views(gpu_arch)):
+        metric_id = entry["metric"]
+        entries_by_metric[metric_id] = entries_by_metric.get(metric_id, 0) + 1
+    single = [metric for metric, count in entries_by_metric.items() if count == 1]
+    return [max(entries_by_metric, key=entries_by_metric.__getitem__), *single[:2]]
+
+
+@pytest.mark.parametrize("gpu_arch", CONFIG_ARCHS)
+def test_metric_id_and_its_metric_view_ids_collect_the_same_counters(
+    gpu_arch: str,
+) -> None:
+    """-b with a metric id and -b with the metric view ids that show it collect the
+    same counters, and each is saved as typed."""
+    for metric_id in _metrics_to_select(gpu_arch):
+        by_id, saved_id = offline_soc(gpu_arch, [metric_id], False).detect_counters()
+        view_ids = [
+            view_id
+            for view_id, entry in iter_view_metrics(load_views(gpu_arch))
+            if entry["metric"] == metric_id
+        ]
+        by_view_ids, saved_view_ids = offline_soc(
+            gpu_arch, view_ids, False
+        ).detect_counters()
+        assert by_id and by_id == by_view_ids, metric_id
+        assert (saved_id, saved_view_ids) == ([metric_id], view_ids), metric_id
 
 
 # =============================================================================
@@ -603,7 +596,8 @@ def test_post_profiling_roofline_gating(
     args = soc.get_args()
     args.device = 0
     args.filter_blocks = filter_blocks
-    args.no_roof = False
+    args.set_selected = None
+    args.pc_sampling = False
     args.output_directory = str(tmp_path)
     mock_benchmark = MagicMock()
     monkeypatch.setattr(
@@ -617,3 +611,62 @@ def test_post_profiling_roofline_gating(
     soc.post_profiling()
 
     assert mock_benchmark.called is expect_benchmark
+
+
+@pytest.mark.parametrize(
+    ("filter_blocks", "set_selected", "pc_sampling", "selected"),
+    [
+        pytest.param([], None, False, True, id="full_profile"),
+        pytest.param(["4.1.1"], None, False, True, id="metric_view_id_in_roofline"),
+        pytest.param(["toy.flops"], None, False, True, id="metric_roofline_also_shows"),
+        pytest.param(
+            ["2.1.1"], None, False, False, id="metric_view_id_in_another_block"
+        ),
+        pytest.param([], "compute_thruput_util", False, False, id="set"),
+        pytest.param([], None, True, False, id="pc_sampling_only"),
+        pytest.param(["4"], None, True, True, id="pc_sampling_with_roofline_block"),
+    ],
+)
+def test_roofline_runs_for_a_roofline_selection_but_not_with_set_or_pc_sampling(
+    monkeypatch,
+    filter_blocks: list[str],
+    set_selected: Optional[str],
+    pc_sampling: bool,
+    selected: bool,
+) -> None:
+    common.use_toy_views(monkeypatch)
+    soc = offline_soc(
+        "gfx942", filter_blocks, False, set_selected, pc_sampling=pc_sampling
+    )
+    assert soc.roofline_selected() is selected
+
+
+@pytest.mark.parametrize(
+    "uses_sdk_definitions",
+    [
+        pytest.param(False, id="local_definitions"),
+        pytest.param(True, id="sdk_definitions"),
+    ],
+)
+def test_supported_counters_write_local_definitions_unless_sdk_ones_are_used(
+    monkeypatch, tmp_path: Path, uses_sdk_definitions: bool
+) -> None:
+    soc = _make_soc(PERFMON_CONFIG)
+    create_local_definitions = MagicMock(return_value=str(tmp_path / "definitions"))
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: uses_sdk_definitions,
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.create_temp_rocprofiler_metrics_path",
+        create_local_definitions,
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.rocprofv3_avail_interface.get_counters",
+        lambda _sdk_tool_path: {
+            "agent": [SimpleNamespace(name="SQ_WAVES", block="SQ")]
+        },
+    )
+
+    assert soc.get_rocprof_supported_counters() == {"SQ_WAVES"}
+    assert create_local_definitions.called is not uses_sdk_definitions

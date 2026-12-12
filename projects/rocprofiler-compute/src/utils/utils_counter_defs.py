@@ -4,16 +4,11 @@
 """Shared counter definitions for HW performance counter parsing.
 
 Imported by both the main runtime code and lightweight tooling such as
-``tools/validate_sets_metric_ids.py``.
+tools/validate_metric_library.py.
 """
 
 import re
 from typing import Any, Dict, List, Set, Tuple
-
-import config
-from utils.logger import console_error
-from utils.utils_common import canonical_config_arch
-from vendored import yaml
 
 # ---------------------------------------------------------------------------
 # Regex patterns for HW counter and variable extraction
@@ -34,25 +29,6 @@ HW_COUNTER_RE = re.compile(HW_COUNTER_BLK + HW_COUNTER_SFX)
 # Captures the variable name after '$'.
 VARIABLE_RE = re.compile(r"\$([0-9A-Za-z_]*[0-9A-Za-z])")
 AMMOLITE_VAR_RE = re.compile(r"ammolite__([0-9A-Za-z_]+)")
-
-# ---------------------------------------------------------------------------
-# Collectables and denominator definitions
-# ---------------------------------------------------------------------------
-
-# Per-arch files of named formulas, written $name in metric formulas
-COLLECTABLES_DIR = config.analysis_configs_dir / "collectables"
-
-# per_kernel denom column, injected at pmc load with 1 per dispatch so
-# SUM($denom) == N and Avg is the mean per dispatch.
-UNIT_COUNTER = "Dispatch_Unit"
-
-SUPPORTED_DENOM: Dict[str, str] = {
-    "per_wave": "SQ_WAVES",
-    "per_cycle": "$GRBM_GUI_ACTIVE_PER_XCD",
-    "per_second": "((End_Timestamp - Start_Timestamp) / 1000000000)",
-    # A vector, not a scalar, so SUM($denom) == N.
-    "per_kernel": UNIT_COUNTER,
-}
 
 
 # ---------------------------------------------------------------------------
@@ -111,25 +87,13 @@ def parse_counters_text(text: str) -> Tuple[Set[str], Set[str]]:
 
 
 def extract_counters_and_variables(
-    text: str, collectables: Dict[str, str], include_supported_denom: bool = True
+    text: str, collectables: Dict[str, str]
 ) -> Tuple[Set[str], Set[str]]:
     """Return (hw_counters, collectable names) referenced by text, with the
     counters of the collectables it names. Recognizes both $var and
-    ammolite__var forms.
-
-    Profiling must collect the SUPPORTED_DENOM counters too, because every
-    metric is implicitly divided by its unit denominator. Pass
-    include_supported_denom=False to get only the counters a formula names
-    itself, which is what deciding perfmon bucket membership needs.
-    """
+    ammolite__var forms."""
     hw, variables = parse_counters_text(text)
     variables.update(AMMOLITE_VAR_RE.findall(text))
-
-    if include_supported_denom:
-        for formula in SUPPORTED_DENOM.values():
-            hw_d, var_d = parse_counters_text(formula)
-            hw.update(hw_d)
-            variables.update(var_d)
 
     collectable_names: set[str] = set()
     seen: set[str] = set()
@@ -157,41 +121,3 @@ def counter_to_block(counter: str) -> str:
     if block == "TX":
         return "TCP"
     return BLOCK_REMAP.get(block, block)
-
-
-def _dependency_order(formulas: Dict[str, str]) -> Dict[str, str]:
-    """Return formulas ordered so each collectable comes after those it uses."""
-    ordered: Dict[str, str] = {}
-    pending = dict(formulas)
-    while pending:
-        ready = {
-            name: formula
-            for name, formula in pending.items()
-            if not parse_counters_text(formula)[1] & pending.keys()
-        }
-        if not ready:
-            console_error(f"Collectables use each other in a loop: {sorted(pending)}")
-        ordered.update(ready)
-        pending = {name: pending[name] for name in pending.keys() - ready.keys()}
-    return ordered
-
-
-class Collectables:
-    """The collectables of each arch: named formulas that metric formulas use
-    as $name. Each arch's file is read once, and its collectables are kept so
-    that each one comes after the collectables it uses."""
-
-    _formulas_by_arch: Dict[str, Dict[str, str]] = {}
-
-    @classmethod
-    def of_arch(cls, gpu_arch: str) -> Dict[str, str]:
-        """Return the formula of each collectable of gpu_arch, by name."""
-        config_arch = canonical_config_arch(gpu_arch)
-        if config_arch not in cls._formulas_by_arch:
-            path = COLLECTABLES_DIR / f"{config_arch}_collectables.yaml"
-            if not path.is_file():
-                console_error(f"No collectables file for {gpu_arch}: {path}")
-            cls._formulas_by_arch[config_arch] = _dependency_order(
-                yaml.safe_load(path.read_text(encoding="utf-8"))
-            )
-        return cls._formulas_by_arch[config_arch]

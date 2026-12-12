@@ -80,18 +80,14 @@ def plot_mem_chart(
 ) -> str:
     """The memory chart of *gpu_arch* as text.
 
-    *units* maps metric names to their config units. Active stalls in *membw*
-    are listed in blocks with a stall_level.
+    *metric_dict* maps each metric library id to its value, and *units* to its
+    unit in the memory chart metric view. Active stalls in *membw* are listed in
+    blocks with a stall_level.
     """
     layout = Layouts.for_arch(gpu_arch)
     if layout is None:
         raise ValueError(f"No memory chart layout for {gpu_arch!r}")
     return MemChart(layout, metric_dict, units, membw).render(chart_title)
-
-
-def format_mem_chart_heading(normal_unit: str, *, panel_id: int) -> str:
-    """Heading like '3. Memory Chart (Normalization: per_kernel)'."""
-    return f"{panel_id // 100}. Memory Chart (Normalization: {normal_unit})"
 
 
 def progress_bar(percent: Union[int, float, str, None]) -> str:

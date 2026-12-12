@@ -170,25 +170,6 @@ def create_df_kernel_top_stats(
     return grouped.reset_index(drop=True), dispatch_info.reset_index(drop=True)
 
 
-def build_agent_to_gpu_map_from_json(
-    agents: list[dict[str, Any]],
-) -> dict[int, int]:
-    """
-    Map agent ``id.handle`` values to 0-indexed GPU IDs.
-
-    GPU agents are identified by the rocprofiler-sdk agent ``type`` enum
-    value 2 in the ``agents`` array of ``<pid>_ps_file_results.json``.  They
-    are sorted by ``node_id`` so that the first GPU agent maps to GPU 0,
-    the second to GPU 1, etc.
-    """
-    rocprofiler_agent_type_gpu = 2
-    gpu_agents = sorted(
-        (agent for agent in agents if agent.get("type") == rocprofiler_agent_type_gpu),
-        key=lambda agent: agent["node_id"],
-    )
-    return {agent["id"]["handle"]: index for index, agent in enumerate(gpu_agents)}
-
-
 @demarcate
 def load_pc_sampling_results(workload_path: str) -> list[dict[str, Any]]:
     """Load valid PC sampling tool records for a workload.
@@ -211,19 +192,15 @@ def load_pc_sampling_results(workload_path: str) -> list[dict[str, Any]]:
 
 def load_kernel_short_names(
     workload_path: str,
-    tool_data_records: list[dict[str, Any]],
+    pc_sampling_short_names: dict[str, str],
 ) -> dict[str, str]:
     """Map a workload's kernel names to the short names profiling captured."""
     symbol_frames = _read_kernel_symbol_csvs(workload_path)
 
-    # A PC-sampling-only run has no rocpd database to write the CSV from, so
-    # read the same pair out of its results JSON instead.
+    # A PC-sampling-only run without the native tool writes no symbol CSV, so
+    # take the short names from its PC samples.
     if not symbol_frames:
-        return {
-            symbol["formatted_kernel_name"]: symbol["truncated_kernel_name"]
-            for tool_data in tool_data_records
-            for symbol in tool_data.get("kernel_symbols", [])
-        }
+        return pc_sampling_short_names
 
     # A symbol is written once per process and once per run. The repeats all
     # say the same thing, so keeping the last one is enough.
@@ -266,75 +243,6 @@ def _read_kernel_symbol_csvs(workload_path: str) -> list[pd.DataFrame]:
     return symbol_frames
 
 
-def process_pc_sampling_kernel_traces(
-    tool_data_records: list[dict[str, Any]],
-) -> pd.DataFrame:
-    """Build one dispatch trace containing every PC-sampling tool record."""
-    if not tool_data_records:
-        return process_pc_sampling_kernel_trace(None)
-
-    combined_trace = pd.concat(
-        [
-            process_pc_sampling_kernel_trace(tool_data)
-            for tool_data in tool_data_records
-        ],
-        ignore_index=True,
-    )
-    return _renumber_dispatch_ids_across_processes(combined_trace)
-
-
-def process_pc_sampling_kernel_trace(
-    tool_data: Optional[dict[str, Any]],
-) -> pd.DataFrame:
-    """
-    Build kernel and dispatch info from the kernel dispatch records.
-
-    Used for PC-sampling-only runs where ``pmc_perf`` data is not
-    available.  Consumes a parsed ``rocprofiler-sdk-tool[0]`` dict
-    (see ``load_pc_sampling_results``): kernel dispatch buffer records for
-    timestamps and dispatch info, ``kernel_symbols`` for kernel names, and
-    ``agents`` for the GPU ID mapping.  Returns an empty frame when
-    *tool_data* is ``None`` (results json absent).
-    """
-    columns = [
-        "Dispatch_Id",
-        "PID",
-        "Kernel_Name",
-        "Start_Timestamp",
-        "End_Timestamp",
-        "GPU_ID",
-    ]
-    if tool_data is None:
-        console_warning("PC sampling results not found. Cannot build dispatch data.")
-        return pd.DataFrame(columns=columns)
-
-    process_id = int(tool_data["metadata"]["pid"])
-    dispatches = tool_data["buffer_records"]["kernel_dispatch"]
-    kernel_id_to_name = {
-        symbol["kernel_id"]: symbol["formatted_kernel_name"]
-        for symbol in tool_data["kernel_symbols"]
-    }
-    agent_to_gpu = build_agent_to_gpu_map_from_json(tool_data["agents"])
-
-    rows = [
-        {
-            "Dispatch_Id": dispatch["dispatch_info"]["dispatch_id"],
-            "PID": process_id,
-            "Kernel_Name": kernel_id_to_name.get(
-                dispatch["dispatch_info"]["kernel_id"]
-            ),
-            "Start_Timestamp": dispatch["start_timestamp"],
-            "End_Timestamp": dispatch["end_timestamp"],
-            "GPU_ID": agent_to_gpu.get(
-                dispatch["dispatch_info"]["agent_id"]["handle"], 0
-            ),
-        }
-        for dispatch in dispatches
-    ]
-
-    return pd.DataFrame(rows, columns=columns)
-
-
 @demarcate
 def create_df_pmc(
     raw_data_dir: str,
@@ -365,7 +273,6 @@ def create_df_pmc_with_slot_ids(
 
     df, slot_to_id = utils_analysis.process_rocpd_csv(counter_rows)
 
-    utils_analysis.add_unit_counter(df)
     pass_tables = utils_analysis.split_counters_by_pass(counter_rows, df)
 
     if verbose >= 2:
@@ -379,11 +286,15 @@ def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
     """Read the long counter rows of a workload, one row per counter per dispatch.
 
     Older workloads and attach mode have no native artifacts, so they fall back
-    to the rocpd result artifacts.
+    to the rocpd result artifacts. The PC sampling pass collects no counters.
     """
-    artifacts = utils_analysis.find_native_artifacts(workload_dir)
+    artifacts = [
+        artifact
+        for artifact in utils_analysis.find_native_artifacts(workload_dir)
+        if artifact.counters is not None
+    ]
     if artifacts:
-        return _read_native_counter_rows(workload_dir, artifacts)
+        return read_native_counter_rows(workload_dir, artifacts)
 
     result_suffix = f".csv{csv_compression.GZIP_SUFFIX}"
     result_files = sorted(
@@ -404,7 +315,7 @@ def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
     return counter_rows
 
 
-def _read_native_counter_rows(
+def read_native_counter_rows(
     workload_dir: Path,
     artifacts: List[utils_analysis.NativeArtifacts],
 ) -> pd.DataFrame:
@@ -416,13 +327,13 @@ def _read_native_counter_rows(
     ):
         processes = [
             utils_analysis.join_native_counters(
-                _read_profiling_csv(
+                read_profiling_csv(
                     artifact.counters,
                     group_by=("dispatch_id", "counter_name"),
                     agg={"counter_value": "sum"},
                 ),
-                _read_profiling_csv(artifact.dispatch),
-                _read_profiling_csv(artifact.kernel_symbols),
+                read_profiling_csv(artifact.dispatch),
+                read_profiling_csv(artifact.kernel_symbols),
                 artifact.pid,
             )
             for artifact in artifacts
@@ -437,7 +348,7 @@ def _read_native_counter_rows(
     counter_rows = pd.concat(counter_sets, ignore_index=True)
     gpu_ids = utils_analysis.number_gpus_by_node(
         pd.concat(
-            [_read_profiling_csv(artifact.agents) for artifact in artifacts],
+            [read_profiling_csv(artifact.agents) for artifact in artifacts],
             ignore_index=True,
         )
     )
@@ -451,39 +362,20 @@ def _read_native_counter_rows(
     return counter_rows
 
 
-def _read_counter_results(result_file: Path) -> pd.DataFrame:
-    """Read one rocpd result artifact and check it carries counter rows."""
-    df = _read_profiling_csv(result_file)
-
-    # The rocpd counter CSV is long: one row per counter per dispatch.
-    if not {"Counter_Name", "Counter_Value"}.issubset(df.columns):
-        console_error(
-            "analysis",
-            f"{result_file} is not in the supported rocpd format. "
-            "Please re-profile this workload with a current release.",
-        )
-
-    return df
-
-
-def _natural_sort_key(name: str) -> list[Any]:
-    """Sort key that puts pmc_perf_2 before pmc_perf_10."""
-    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
-
-
-def _read_profiling_csv(
+def read_profiling_csv(
     csv_path: Path,
     group_by: Sequence[str] = (),
     agg: Optional[dict[str, str]] = None,
+    dtype: Optional[dict[str, str]] = None,
 ) -> pd.DataFrame:
     """Read one profiling CSV, stopping the run if it is empty or corrupt.
 
     With agg, reads only the group_by and agg columns, a chunk at a time, and
-    returns them aggregated per group_by.
+    returns them aggregated per group_by. dtype applies to a whole-file read.
     """
     try:
         if agg is None:
-            df = pd.read_csv(csv_path)
+            df = pd.read_csv(csv_path, dtype=dtype)
         else:
             df = _aggregate_csv_in_chunks(csv_path, list(group_by), agg)
     except pd.errors.EmptyDataError:
@@ -510,6 +402,26 @@ def _read_profiling_csv(
     return df
 
 
+def _read_counter_results(result_file: Path) -> pd.DataFrame:
+    """Read one rocpd result artifact and check it carries counter rows."""
+    df = read_profiling_csv(result_file)
+
+    # The rocpd counter CSV is long: one row per counter per dispatch.
+    if not {"Counter_Name", "Counter_Value"}.issubset(df.columns):
+        console_error(
+            "analysis",
+            f"{result_file} is not in the supported rocpd format. "
+            "Please re-profile this workload with a current release.",
+        )
+
+    return df
+
+
+def _natural_sort_key(name: str) -> list[Any]:
+    """Sort key that puts pmc_perf_2 before pmc_perf_10."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+
+
 def _aggregate_csv_in_chunks(
     csv_path: Path, group_by: List[str], agg: dict[str, str]
 ) -> pd.DataFrame:
@@ -529,24 +441,6 @@ def _aggregate_csv_in_chunks(
         .groupby(group_by, sort=False, as_index=False)
         .agg(combine)
     )
-
-
-def _renumber_dispatch_ids_across_processes(
-    combined_trace: pd.DataFrame,
-) -> pd.DataFrame:
-    """Replace process-local dispatch ids with ids unique across processes.
-
-    ``dispatch_info.dispatch_id`` restarts in every process, so a multi-process
-    workload repeats the same id once per process. Counter profiling already
-    folds ``PID`` into ``Dispatch_ID`` via ``utils_profile``'s
-    ``GroupIdAssigner``, so both analyze paths agree on what a dispatch id means.
-    """
-    if combined_trace.empty:
-        return combined_trace
-
-    renumbered_trace = combined_trace.copy()
-    renumbered_trace["Dispatch_Id"] = range(1, len(renumbered_trace) + 1)
-    return renumbered_trace
 
 
 def _find_pid_prefixed_pc_sampling_result_files(

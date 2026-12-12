@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -28,6 +29,8 @@ public:
     std::string_view get_kernel_filter_include_regex() override;
     std::string_view get_kernel_filter_range() override;
     std::string_view get_pc_sampling_method() override;
+    std::string_view get_pc_sampling_interval() override;
+    std::string_view get_ml_api_trace() override;
 
     void set_output_path(const std::string& output_path);
     void set_requested_counters(const std::string& counters);
@@ -35,6 +38,8 @@ public:
     void set_kernel_filter_include_regex(const std::string& regex);
     void set_kernel_filter_range(const std::string& range);
     void set_pc_sampling_method(const std::string& method);
+    void set_pc_sampling_interval(const std::string& interval);
+    void set_ml_api_trace(const std::string& value);
 
     void unset_output_path();
     void unset_requested_counters();
@@ -50,6 +55,8 @@ private:
     std::string m_kernel_filter_include_regex = m_non_empty_str;
     std::string m_kernel_filter_range         = m_non_empty_str;
     std::string m_pc_sampling_method;
+    std::string m_pc_sampling_interval;
+    std::string m_ml_api_trace;
 
     bool m_output_path_set                 = true;
     bool m_requested_counters_set          = true;
@@ -72,7 +79,8 @@ public:
 
     struct callback_tracing_service_info
     {
-        rocprofiler_callback_tracing_kind_t          kind = ROCPROFILER_CALLBACK_TRACING_NONE;
+        uint64_t                                     context = 0;
+        rocprofiler_callback_tracing_kind_t          kind    = ROCPROFILER_CALLBACK_TRACING_NONE;
         std::vector<rocprofiler_tracing_operation_t> operations;
         void*                                        callback_args = nullptr;
     };
@@ -86,6 +94,25 @@ public:
     {
         uint64_t counter_instance_id = 0;
         uint64_t counter_id          = 0;
+    };
+
+    struct create_buffer_info
+    {
+        uint64_t                        context       = 0;
+        rocprofiler_buffer_policy_t     policy        = ROCPROFILER_BUFFER_POLICY_NONE;
+        rocprofiler_buffer_tracing_cb_t callback      = nullptr;
+        void*                           callback_args = nullptr;
+        uint64_t                        buffer        = 0;
+    };
+
+    struct pc_sampling_service_info
+    {
+        uint64_t                         context  = 0;
+        uint64_t                         agent    = 0;
+        rocprofiler_pc_sampling_method_t method   = ROCPROFILER_PC_SAMPLING_METHOD_NONE;
+        rocprofiler_pc_sampling_unit_t   unit     = ROCPROFILER_PC_SAMPLING_UNIT_NONE;
+        uint64_t                         interval = 0;
+        uint64_t                         buffer   = 0;
     };
 
     ~MockSdkWrapper() override = default;
@@ -121,6 +148,34 @@ public:
 
     void query_available_agents(rocprofiler_query_available_agents_cb_t callback, void* user_data) override;
 
+    /// Returns 1, 2, 3, ... so each call is one tick later than the last.
+    rocprofiler_timestamp_t get_timestamp() override;
+
+    void create_buffer(rocprofiler_context_id_t        context_id,
+                       size_t                          size,
+                       size_t                          watermark,
+                       rocprofiler_buffer_policy_t     policy,
+                       rocprofiler_buffer_tracing_cb_t callback,
+                       void*                           callback_args,
+                       rocprofiler_buffer_id_t*        buffer_id) override;
+
+    /// Delivers the records set with set_records_delivered_on_flush through
+    /// the buffer's callback, as the SDK does before a flush returns.
+    void flush_buffer(rocprofiler_buffer_id_t buffer_id) override;
+
+    /// Succeeds unless set_pc_sampling_refusal named the agent.
+    rocprofiler_status_t configure_pc_sampling_service(rocprofiler_context_id_t         context_id,
+                                                       rocprofiler_agent_id_t           agent_id,
+                                                       rocprofiler_pc_sampling_method_t method,
+                                                       rocprofiler_pc_sampling_unit_t   unit,
+                                                       uint64_t                         interval,
+                                                       rocprofiler_buffer_id_t buffer_id) override;
+
+    std::string_view pc_sampling_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type) override;
+
+    std::string_view pc_sampling_not_issued_reason_name(
+        rocprofiler_pc_sampling_instruction_not_issued_reason_t reason) override;
+
     struct hsa_intercept_registration_info
     {
         rocprofiler_intercept_library_cb_t callback  = nullptr;
@@ -131,6 +186,11 @@ public:
     void set_available_counters(const std::vector<std::string>& counter_names);
     void set_available_agents(const std::vector<rocprofiler_agent_t>& agents);
     void set_query_available_agents_fails(bool fails);
+    void set_pc_sampling_refusal(uint64_t agent_handle, rocprofiler_status_t status);
+    void set_records_delivered_on_flush(std::vector<rocprofiler_record_header_t*> headers);
+    void set_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type, std::string name);
+    void set_not_issued_reason_name(rocprofiler_pc_sampling_instruction_not_issued_reason_t reason,
+                                    std::string                                             name);
     const std::vector<uint64_t>&                        get_created_contexts() const;
     const std::vector<uint64_t>&                        get_started_contexts() const;
     const std::vector<dispatch_counting_service_info>&  get_dispatch_counting_service_info() const;
@@ -138,6 +198,9 @@ public:
     const std::vector<create_counter_config_info>&      get_create_counter_config_info() const;
     const std::vector<query_counter_record_info>&       get_query_counter_record_info() const;
     const std::vector<hsa_intercept_registration_info>& get_hsa_intercept_registration_info() const;
+    const std::vector<create_buffer_info>&              get_create_buffer_info() const;
+    const std::vector<uint64_t>&                        get_flushed_buffers() const;
+    const std::vector<pc_sampling_service_info>&        get_pc_sampling_service_info() const;
 
 private:
     std::vector<rocprofiler_counter_id_t> get_counters() const;
@@ -152,6 +215,14 @@ private:
     std::vector<hsa_intercept_registration_info> m_hsa_intercept_registration_info;
     std::vector<rocprofiler_agent_t>             m_available_agents;
     bool                                         m_query_available_agents_fails = false;
+    rocprofiler_timestamp_t                      m_last_timestamp               = 0;
+    std::vector<create_buffer_info>              m_create_buffer_info;
+    std::vector<uint64_t>                        m_flushed_buffers;
+    std::vector<pc_sampling_service_info>        m_pc_sampling_service_info;
+    std::map<uint64_t, rocprofiler_status_t>     m_pc_sampling_refusals;
+    std::vector<rocprofiler_record_header_t*>    m_records_delivered_on_flush;
+    std::map<rocprofiler_pc_sampling_instruction_type_t, std::string> m_instruction_type_names;
+    std::map<rocprofiler_pc_sampling_instruction_not_issued_reason_t, std::string> m_not_issued_reason_names;
 };
 
 class MockCountersWriter : public rocprofiler_compute_tool::CountersWriter
@@ -173,7 +244,7 @@ private:
 class MockCodeObjectWriter : public rocprofiler_compute_tool::code_object_writer_t
 {
 public:
-    void        start_code_obj(size_t obj_id) override;
+    void        start_code_obj(size_t obj_id, uint64_t load_base) override;
     void        end_code_obj() override;
     void        start_symbol(const rocprofiler_compute_tool::symbol_t& symbol) override;
     void        end_symbol() override;
