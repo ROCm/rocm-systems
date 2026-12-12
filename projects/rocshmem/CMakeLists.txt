@@ -338,6 +338,11 @@ set(ROCSHMEM_GPU_TARGETS_DERIVED "${GPU_TARGETS}" CACHE INTERNAL
 
 message(STATUS "Compiling for ${GPU_TARGETS}")
 
+# Device debug info level (ROCSHMEM_DEVICE_DEBUG_INFO). Directory-scope, so it
+# must be included before any target is created; applies to the library,
+# tests, examples and tools.
+include(cmake/DeviceDebugInfo.cmake)
+
 ###############################################################################
 # CREATE ROCSHMEM LIBRARY
 ###############################################################################
@@ -550,7 +555,10 @@ if (NOT BUILD_TESTS_ONLY)
     ${PROJECT_NAME}
     PUBLIC
       -fgpu-rdc
-      $<$<BOOL:${ASAN}>:-fsanitize=address -g>
+      $<$<BOOL:${ASAN}>:-fsanitize=address>
+      # Host-only -g: a bare -g here would override the device debug level
+      # set by cmake/DeviceDebugInfo.cmake.
+      "$<$<BOOL:${ASAN}>:SHELL:-Xarch_host -g>"
     PRIVATE
       -Wall
       -Wextra
