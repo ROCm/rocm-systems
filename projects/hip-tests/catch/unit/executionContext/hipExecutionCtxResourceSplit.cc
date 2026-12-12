@@ -36,7 +36,9 @@ HIP_TEST_CASE(Unit_hipExecutionCtxResourceSplit_Sanity) {
   unsigned int totalSMs = input.sm.smCount;
   unsigned int alignment = input.sm.smCoscheduledAlignment;
   unsigned int halfSMs = (totalSMs / 2 / alignment) * alignment;
-  REQUIRE(halfSMs >= alignment);
+  if (halfSMs < alignment) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kSmCountTooSmall);
+  }
 
   hipDevSmResourceGroupParams params[1] = {};
   params[0].smCount = halfSMs;
@@ -175,7 +177,9 @@ HIP_TEST_CASE(Unit_hipExecutionCtxResourceSplit_Functional) {
 
   unsigned int nbGroups = 0;
   HIP_CHECK(hipDevSmResourceSplitByCount(nullptr, &nbGroups, &input, nullptr, 0, alignment));
-  REQUIRE(nbGroups >= 2);
+  if (nbGroups < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kSmCountTooSmall);
+  }
 
   unsigned int groupA = alignment;
   unsigned int groupB = (nbGroups >= 3) ? alignment * 2 : alignment;
@@ -257,7 +261,9 @@ HIP_TEST_CASE(Unit_hipExecutionCtxResourceSplit_By_Count_Functional) {
 
   unsigned int nbGroups = 0;
   HIP_CHECK(hipDevSmResourceSplitByCount(nullptr, &nbGroups, &input, nullptr, 0, minCount));
-  REQUIRE(nbGroups >= 2);
+  if (nbGroups < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kSmCountTooSmall);
+  }
 
   unsigned int requestedGroups = 2;
   hipDevResource result[2] = {};
@@ -301,7 +307,9 @@ HIP_TEST_CASE(Unit_hipExecutionCtxResourceSplit_Backfill_Functional) {
 
   unsigned int nbGroups = 0;
   HIP_CHECK(hipDevSmResourceSplitByCount(nullptr, &nbGroups, &input, nullptr, 0, alignment));
-  REQUIRE(nbGroups >= 2);
+  if (nbGroups < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kSmCountTooSmall);
+  }
 
   unsigned int maxExplicit = (nbGroups - 1) * alignment;
   unsigned int group0 = (static_cast<unsigned int>(totalSMs * 0.65) / alignment) * alignment;
