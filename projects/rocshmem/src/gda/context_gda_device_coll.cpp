@@ -47,25 +47,26 @@ __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start,
 
     // Announce to other PEs that all have reached
     for (int i = 1, j = PE_start + stride; i < n_pes; ++i, j += stride) {
-      pSync[0] = flag_val;
-      internal_putmem(&pSync[0], &pSync[0], sizeof(*pSync), j, j, wf_info);
-#if defined(__gfx90a__)
-      __threadfence_system();
-#endif /* __gfx90a__ */
+      internal_putmem_nbi(&pSync[0], &flag_val, sizeof(*pSync), j, j, wf_info);
     }
-    pSync[0] = ROCSHMEM_SYNC_VALUE;
+
+    for (int i = 1, j = PE_start + stride; i < n_pes; ++i, j += stride) {
+      qps[j].quiet(wf_info);
+    }
+#if defined(__gfx90a__)
+    __threadfence_system();
+#endif /* __gfx90a__ */
   } else {
     // Mark current PE offset as reached
     size_t pe_offset = (pe - PE_start) / stride;
-    pSync[pe_offset] = flag_val;
-    internal_putmem(&pSync[pe_offset], &pSync[pe_offset], sizeof(*pSync),
+    internal_putmem_nbi(&pSync[pe_offset], &flag_val, sizeof(*pSync),
       PE_start, PE_start, wf_info);
+    qps[PE_start].quiet(wf_info);
 #if defined(__gfx90a__)
     __threadfence_system();
 #endif /* __gfx90a__ */
     wait_until(&pSync[0], ROCSHMEM_CMP_EQ, flag_val);
     pSync[0] = ROCSHMEM_SYNC_VALUE;
-    pSync[pe_offset] = ROCSHMEM_SYNC_VALUE;
     __threadfence_system();
   }
 }
