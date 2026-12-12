@@ -109,7 +109,7 @@ bool gfx10_flat_wait_credit_is_ordered(WaitCounterKind counter, WaitEventKind ki
 }
 
 std::optional<uint32_t> explicit_wait_order_kind(WaitCounterKind counter, WaitEventKind kind,
-                                                 rocjitsu::IsaFamily arch) {
+                                                 rocjitsu::IsaFamily arch, bool ordered_vmcnt) {
   if (gfx10_flat_wait_credit_is_ordered(counter, kind, arch)) {
     const auto model = amdgpu::waitcnt_model(arch).value();
     if (const auto normalized =
@@ -117,7 +117,7 @@ std::optional<uint32_t> explicit_wait_order_kind(WaitCounterKind counter, WaitEv
       return WaitcheckTarget::completion_order_kind(counter, *normalized, arch);
     }
   }
-  return WaitcheckTarget::completion_order_kind(counter, kind, arch);
+  return WaitcheckTarget::completion_order_kind(counter, kind, arch, ordered_vmcnt);
 }
 
 bool gfx11_flat_ds(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch) {
@@ -152,13 +152,14 @@ bool lacks_guaranteed_completion_position(WaitCounterKind counter, WaitEventKind
 std::optional<uint32_t> WaitcheckStateOps::guaranteed_issue_order(WaitCounterKind counter,
                                                                   WaitEventKind kind,
                                                                   rocjitsu::IsaFamily arch,
-                                                                  bool exec_nonzero) {
+                                                                  bool exec_nonzero,
+                                                                  bool ordered_vmcnt) {
   // A younger credit may age an older result only when its completion
   // position is guaranteed, independently of the lanes' route.
   if (lacks_guaranteed_completion_position(counter, kind, arch, exec_nonzero)) {
     return std::nullopt;
   }
-  return explicit_wait_order_kind(counter, kind, arch);
+  return explicit_wait_order_kind(counter, kind, arch, ordered_vmcnt);
 }
 
 bool WaitcheckStateOps::ordered_waw(const PendingEvent &event,
@@ -470,13 +471,13 @@ bool WaitcheckStateOps::pending_source_forces_issue(WaitEventKind older, WaitEve
 void WaitcheckStateOps::age_events(PendingState &state, const PendingEvent &event,
                                    rocjitsu::IsaFamily arch, uint32_t maximum_wait, uint32_t units,
                                    bool expanded_source_issues, bool results_allocated,
-                                   bool ordered_xdl) {
+                                   bool ordered_xdl, bool ordered_vmcnt) {
   const size_t idx = counter_index(event.counter);
   const uint32_t max_age = event.counter == WaitCounterKind::VmVsrc ? 62 : maximum_wait;
   const bool completion = is_completion_counter(event.counter);
-  const auto incoming =
-      completion ? guaranteed_issue_order(event.counter, event.kind, arch, state.exec_nonzero)
-                 : std::nullopt;
+  const auto incoming = completion ? guaranteed_issue_order(event.counter, event.kind, arch,
+                                                            state.exec_nonzero, ordered_vmcnt)
+                                   : std::nullopt;
   const bool expert_source =
       event.counter == WaitCounterKind::VmVsrc && arch != rocjitsu::IsaFamily::Rdna1;
   const auto same_source_order = [&](WaitEventKind older) {
@@ -513,8 +514,8 @@ void WaitcheckStateOps::age_events(PendingState &state, const PendingEvent &even
         return;
       }
     }
-    if (!completion ||
-        (incoming && explicit_wait_order_kind(event.counter, older, arch) == incoming)) {
+    if (!completion || (incoming && explicit_wait_order_kind(event.counter, older, arch,
+                                                             ordered_vmcnt) == incoming)) {
       value = std::min<uint32_t>(value + units, max_age);
     }
   };
