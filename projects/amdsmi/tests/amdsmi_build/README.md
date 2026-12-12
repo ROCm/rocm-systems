@@ -49,7 +49,7 @@ sudo python3 projects/amdsmi/tests/amdsmi_build/run_amdsmi_build.py \
 | `--qa-rpaths` | RHEL 10 / AlmaLinux 8 RPM builds |
 | `--skip-setuptools-upgrade` | Skip pip/setuptools/wheel upgrade |
 | `--install-more-itertools` | Install `more_itertools` (AzureLinux 3) |
-| `summarize <results-dir>` | (subcommand) Render the CI step summary |
+| `summarize <results-dir>` | (subcommand) Render the CI step summary. It fails on failed or crashed suites and on a suite that reports no test count, runs 0 tests or skips every test; once the test step writes `TEST STEP FINISHED` to `test_step_result.txt`, every suite log it runs must exist |
 
 ## Supported distros
 

@@ -255,6 +255,115 @@ class SummarizeTests(unittest.TestCase):
             self.assertEqual(rab.summarize_results(results, "TestOS", summary), 1)
             self.assertIn("unit test (exit 1)", summary.read_text())
 
+    @staticmethod
+    def _clean_test_step(results):
+        """Logs of a finished test step in which every suite ran tests."""
+        (results / "test_step_result.txt").write_text(rab.TEST_STEP_FINISHED + "\n")
+        for name in rab.REQUIRED_SUITE_LOGS:
+            if name == "test_nic_check_suite.log":
+                # checks the NIC test harness itself: a PASS line per check, no total
+                text = "  PASS: report prints the totals\n\n0 harness failures\n"
+            elif name.startswith("test_nic_"):
+                text = "20 tests run, 0 failed\n"
+            elif name.endswith("_output.txt"):
+                text = "Ran 10 tests in 0.500s\n\nOK (skipped=2)\n"
+            elif name == "amdsmi_tests.log":
+                text = (
+                    "[==========] 700 tests from 8 test suites ran. (900 ms total)\n"
+                    "[  PASSED  ] 680 tests.\n[  SKIPPED ] 20 tests, listed below:\n"
+                )
+            else:
+                text = "example output\n"
+            (results / name).write_text(text)
+
+    def test_finished_test_step_with_every_suite_log_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = Path(td)
+            self._clean_test_step(results)
+            self.assertEqual(rab.summarize_results(results, "TestOS", None), 0)
+
+    def test_missing_suite_log_fails_once_the_test_step_finished(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = Path(td)
+            self._clean_test_step(results)
+            (results / "cli_test_output.txt").unlink()
+            summary = results / "summary.md"
+            self.assertEqual(rab.summarize_results(results, "TestOS", summary), 1)
+            text = summary.read_text()
+            self.assertIn("Missing test results (1)", text)
+            self.assertIn("`cli_test_output.txt`", text)
+
+    def test_suite_that_tested_nothing_fails(self):
+        cases = {
+            "amdsmi_tests.log": (
+                "[==========] 0 tests from 0 test suites ran. (0 ms total)\n[  PASSED  ] 0 tests.\n",
+                "AMDSMI Tests (0 tests ran)",
+            ),
+            "abi_compat_output.txt": (
+                "[==========] 3 tests from 1 test suite ran.\n",
+                "abi compat (no test count)",
+            ),
+            "unit_test_output.txt": ("Ran 0 tests in 0.000s\n\nOK\n", "unit test (0 tests ran)"),
+            "integration_test_output.txt": (
+                "Ran 4 tests in 0.100s\n\nOK (skipped=4)\n",
+                "integration test (all 4 tests skipped)",
+            ),
+            "cli_test_output.txt": (
+                "Traceback (most recent call last):\n",
+                "cli test (no test count)",
+            ),
+            "test_nic_vpd_suite.log": (
+                "0 tests run, 0 failed\n",
+                "test_nic_vpd_suite (0 tests ran)",
+            ),
+            "test_nic_check_suite.log": (
+                "0 harness failures\n",
+                "test_nic_check_suite (no test count)",
+            ),
+        }
+        skipped_gtest = (
+            "[==========] 3 tests from 1 test suite ran. (5 ms total)\n[  PASSED  ] 0 tests.\n"
+            "[  SKIPPED ] 3 tests, listed below:\n"
+        )
+        cases["amdsmi_tests.log (all skipped)"] = (
+            skipped_gtest,
+            "AMDSMI Tests (all 3 tests skipped)",
+        )
+        for case, (log, expected) in cases.items():
+            with self.subTest(case), tempfile.TemporaryDirectory() as td:
+                results = Path(td)
+                self._clean_test_step(results)
+                (results / case.split(" ")[0]).write_text(log)
+                summary = results / "summary.md"
+                self.assertEqual(rab.summarize_results(results, "TestOS", summary), 1)
+                self.assertIn(expected, summary.read_text())
+
+    def test_each_failure_kind_is_reported_once(self):
+        # A failing suite must not be reported again by the no-tests check.
+        cases = {
+            "build_result.txt": ("BUILD FAILED: cmake exited 1\n", "build"),
+            "amdsmi_tests.log": (
+                "[==========] 3 tests from 1 test suite ran.\n[  FAILED  ] A.B\n",
+                "AMDSMI Tests (1)",
+            ),
+            "unit_test_output.txt": (
+                "FAIL: test_a\nRan 3 tests in 0.1s\n\nFAILED (failures=1)\n",
+                "unit test (1)",
+            ),
+            "test_nic_log_suite.log": (
+                "Segmentation fault\nExit code: 139\n",
+                "test_nic_log_suite (exit 139)",
+            ),
+        }
+        for name, (log, expected) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                results = Path(td)
+                self._clean_test_step(results)
+                (results / name).write_text(log)
+                summary = results / "summary.md"
+                self.assertEqual(rab.summarize_results(results, "TestOS", summary), 1)
+                self.assertIn(f":red_circle: {expected}", summary.read_text())
+
 
 class BuildWheelTests(unittest.TestCase):
     def _build_commands(self, version_info, setuptools_major=84):
