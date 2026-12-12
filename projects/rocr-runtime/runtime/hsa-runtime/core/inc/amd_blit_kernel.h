@@ -44,11 +44,13 @@
 #define HSA_RUNTIME_CORE_INC_AMD_BLIT_KERNEL_H_
 
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
 #include <atomic>
+#include <cstddef>
 #include <stdint.h>
 
 #include "core/inc/blit.h"
@@ -86,6 +88,9 @@ class BlitQueueBudget {
 
   /// @brief Has Reserve host-wait on @p deps once the call is known to fit, before it reserves.
   void WaitBeforeReserve(const std::vector<core::Signal*>* deps) { wait_deps_ = deps; }
+
+  /// @brief True if this call will reserve slots on @p queue.
+  bool Gates(const hsa_queue_t* queue) const;
 
   /// @brief Reserves the planned packets of each queue holding a gated one. Never waits for ring
   /// room: a queue's packets from more than one op exceeding one reservation, or any gated queue
@@ -231,6 +236,13 @@ class BlitKernel : public core::Blit {
   /// BlitKernel rather than a core::Blit.
   using core::Blit::SubmitSwapCopyCommand;
 
+  /// @brief Submit a broadcast copy. Destinations past what one dispatch can
+  /// drive are split across further dispatches, all sharing @p out_signal.
+  virtual hsa_status_t SubmitBroadcastCopyCommand(
+      const void* src, void* const* dst_list, uint32_t num_destinations,
+      size_t size, std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal) override;
+
   /// @brief Decrement @p out_signal on the GPU via a dependency-free BARRIER_AND,
   /// avoiding a host read-modify-write that could race a concurrent GPU decrement.
   virtual hsa_status_t SubmitCompletionBarrier(core::Signal& out_signal) override;
@@ -241,6 +253,10 @@ class BlitKernel : public core::Blit {
                                    void* const* addr_b_list, const size_t* size_list,
                                    size_t num_dep_signals, const core::Signal& out_signal) override;
 
+  hsa_status_t PlanBroadcastCopyCommand(const void* src, void* const* dst_list,
+                                       uint32_t num_destinations, size_t size,
+                                       size_t num_dep_signals) override;
+
   hsa_status_t PlanCompletionBarrier() override;
 
   const uint16_t kInvalidPacketHeader = HSA_PACKET_TYPE_INVALID;
@@ -249,6 +265,33 @@ class BlitKernel : public core::Blit {
   /// exchanges in the swap shader's vectorized phase.
   static constexpr uint32_t kBlitWorkgroupSize = 64;
   static constexpr uint32_t kSwapBytesPerWorkitem = 16;
+
+  /// Bytes one work-item moves per vectorized-loop iteration in the
+  /// broadcast shader (see blit_broadcastCopy.s's stride constant).
+  static constexpr uint32_t kBroadcastBytesPerWorkitem = 16;
+
+  /// Workgroups per CU the linear copy kernel saturates at; broadcast reuses
+  /// the same density when splitting a destination across several
+  /// workgroups. See SubmitLinearCopyCommand.
+  static constexpr uint32_t kBlitWorkgroupsPerCU = 4;
+
+  /// Largest broadcast destination count this path accepts, pinned to the
+  /// width of hsa_amd_memory_copy_op_t::num_entries.
+  static constexpr uint32_t kMaxBroadcastDestinations =
+      std::numeric_limits<decltype(hsa_amd_memory_copy_op_t::num_entries)>::max();
+
+  /// Destinations one broadcast dispatch drives: the capacity of one destination-list ring slot,
+  /// and the dispatch's grid bound divided by the parts-per-destination split below.
+  static constexpr uint32_t kMaxBroadcastDstPerDispatch = 1024;
+
+  /// Bytes one broadcast dispatch writes to each destination, rounded down
+  /// to a 16-byte multiple to keep every chunk boundary phase-consistent.
+  /// Larger transfers split across dispatches rather than being refused.
+  static constexpr size_t kMaxBroadcastBytesPerDispatch = size_t(UINT32_MAX) & ~size_t(15);
+
+  /// Smallest byte range one broadcast part may shrink to: one vectorized-loop iteration.
+  static constexpr uint32_t kMinBroadcastChunkBytes =
+      kBlitWorkgroupSize * kBroadcastBytesPerWorkitem;
 
   /// Bytes one swap dispatch exchanges, rounded down to a 16-byte chunk and
   /// leaving room for the tail and workgroup-rounded work-items.
@@ -291,8 +334,32 @@ class BlitKernel : public core::Blit {
                              size_t num_dep_signals, const core::Signal& out_signal,
                              SwapShape* shape) const;
 
+  /// Packet layout of one broadcast submission; see ShapeBroadcastCopy.
+  struct BroadcastShape {
+    uint64_t dispatches;    ///< dst_groups * size_slices
+    uint64_t size_slices;   ///< Byte slices per destination group.
+    uint64_t bytes;         ///< size * num_destinations, saturated.
+    uint32_t barriers;
+    /// Dispatches complete into a private counter and a trailing barrier completes the op.
+    bool counter;
+    uint64_t packets;
+  };
+
+  /// Validates a broadcast submission and computes its layout; Plan and Submit share it.
+  hsa_status_t ShapeBroadcastCopy(const void* src, void* const* dst_list,
+                                 uint32_t num_destinations, size_t size,
+                                 size_t num_dep_signals, BroadcastShape* shape) const;
+
   /// Writes @p count no-op barrier packets from @p index on; the caller rings the doorbell.
   void WriteNoOpBarriers(uint64_t index, uint64_t count);
+
+  /// Capacity of one kernarg payload ring slot. Sized by the largest
+  /// consumer: a broadcast destination list of kMaxBroadcastDstPerDispatch
+  /// addresses. A multiple of 16 for the ring allocation's alignment.
+  static constexpr size_t kKernargPayloadBytesPerSlot =
+      size_t(kMaxBroadcastDstPerDispatch) * sizeof(uint64_t);
+  static_assert(kKernargPayloadBytesPerSlot % 16 == 0,
+                "a payload slot must preserve the ring's 16-byte alignment");
 
   union KernelArgs {
     struct __ALIGNED__(16) {
@@ -328,11 +395,21 @@ class BlitKernel : public core::Blit {
     } fill;
 
     struct __ALIGNED__(16) {
+      uint64_t src_addr;          // Source buffer address
+      uint64_t dst_list_addr;     // GPU-accessible array of destination addresses
+      uint32_t num_destinations;  // Destinations this dispatch drives
+      uint32_t copy_size;         // Bytes written to each destination
+      uint32_t log2_parts;        // Workgroups per destination is 1 << log2_parts
+    } broadcast;
+
+    struct __ALIGNED__(16) {
       uint64_t addr_a;     // First buffer address
       uint64_t addr_b;     // Second buffer address
       uint32_t swap_size;  // Size to swap in bytes
     } swap;
   };
+  static_assert(offsetof(KernelArgs, broadcast.copy_size) == 0x14 &&
+                offsetof(KernelArgs, broadcast.log2_parts) == 0x18, "blit_broadcastCopy.s offsets");
 
   // Index after which bytes will have been written.
   struct BytesWritten {
@@ -381,6 +458,18 @@ class BlitKernel : public core::Blit {
   /// most half the ring, since other queue traffic shares it. Never zero.
   uint32_t MaxReservationPackets() const;
 
+  /// Lazily allocate the kernarg payload ring and return it in @p ring. A
+  /// slot's reuse bound holds only while ClaimAsyncKernelArgs runs inside the
+  /// same reservation_lock_ section as the matching AcquireWriteIndex.
+  hsa_status_t EnsureKernargPayloadRing(void*& ring);
+
+  /// Payload block belonging to kernarg slot @p index, at least
+  /// kKernargPayloadBytesPerSlot bytes and 16-byte aligned. @p ring must come
+  /// from a successful EnsureKernargPayloadRing.
+  static void* KernargPayload(void* ring, uint32_t index) {
+    return static_cast<uint8_t*>(ring) + size_t(index) * kKernargPayloadBytesPerSlot;
+  }
+
   /// Dispatch packets that still fit after @p num_barrier_packet barrier
   /// packets, bounded by MaxReservationPackets. Never zero.
   uint32_t MaxDispatchesPerReservation(uint32_t num_barrier_packet) const;
@@ -401,6 +490,7 @@ class BlitKernel : public core::Blit {
     CopyMisaligned,
     Fill,
     SwapCopy,
+    BroadcastCopy,
   };
 
   struct KernelCode {
@@ -420,6 +510,12 @@ class BlitKernel : public core::Blit {
   KernelArgs* kernarg_async_;
   uint32_t kernarg_async_mask_;
   volatile uint32_t kernarg_async_counter_;
+
+  /// Variable-length payload ring, indexed in lockstep with the kernarg ring
+  /// so a slot is recycled on the same bound kernarg slots are.
+  /// NULL until the first operation that needs a payload.
+  std::atomic<void*> kernarg_payload_;
+  std::mutex kernarg_payload_lock_;
 
   /// Completion signal for every kernel dispatched.
   hsa_signal_t completion_signal_;

@@ -74,6 +74,7 @@
 namespace rocr {
 namespace AMD {
 class MemoryRegion;
+class BlitSdmaBase;
 
 typedef ScratchCache::ScratchInfo ScratchInfo;
 
@@ -938,8 +939,8 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& op,
                                         std::vector<core::Signal*>& dep_signals);
 
-  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR and
-  // swap use their own blit shaders; broadcast/indirect/rect have no shader
+  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR,
+  // swap and broadcast use their own blit shaders; indirect/rect have no shader
   // equivalent and are rejected.
   hsa_status_t DmaCopyBatchFallback(
       const hsa_amd_memory_copy_op_t& op,
@@ -982,6 +983,34 @@ class GpuAgent : public GpuAgentInt {
       uint32_t max_engines = 0,
       // Optional per-entry dst-side swap sizes (null = symmetric).
       const size_t* dst_size_list = nullptr);
+
+  // Engine one DmaCopyFanOutOp entry, or its coordinator, submits to.
+  struct FanOutEngine {
+    BlitSdmaBase* blit;
+    uint32_t idx;
+  };
+
+  // Picks, creating them if needed, the coordinator and per-entry engines DmaCopyFanOutOp uses
+  // for these arguments. INVALID_ARGUMENT when the coordinator is not an SDMA blit.
+  hsa_status_t ResolveFanOutEngines(uint16_t num_entries, const hsa_agent_t* dst_agent_list,
+                                    const size_t* size_list, uint32_t coord_engine,
+                                    uint32_t max_engines, FanOutEngine* coord,
+                                    std::vector<FanOutEngine>* engines);
+
+  // Broadcast and multi-entry linear routing thresholds, shared by submission and planning.
+  static constexpr size_t kBcastMulticastMaxSize = 256 * 1024;
+  static constexpr size_t kLinearB2BMinSize = 16 * 1024;
+  static constexpr size_t kLinearB2BMaxSize = 64 * 1024;
+
+  // True when every entry of a multi-entry LINEAR op runs linearB2B on BlitHostToDev alone.
+  static bool LinearEntriesUseB2B(const hsa_amd_memory_copy_op_t& op);
+
+  // True when DmaCopyBroadcast can send @p op to per-entry fan-out.
+  bool BroadcastMayFanOut(const hsa_amd_memory_copy_op_t& op);
+
+  // Creates every engine an SDMA-served batch op can submit to that planning has not already
+  // created. @p index is the op's position in its agent's batch.
+  void PrepareBatchOpEngines(const hsa_amd_memory_copy_op_t& op, uint32_t index);
 
   // Bind index of peer device that is connected via xGMI links
   lazy_ptr<core::Blit>& GetXgmiBlit(const core::Agent& peer_agent);

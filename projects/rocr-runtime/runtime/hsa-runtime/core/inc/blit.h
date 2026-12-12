@@ -143,6 +143,15 @@ class Blit {
                                  dep_signals, out_signal);
   }
 
+  /// @brief Submit a broadcast copy: @p src written to each of
+  /// @p num_destinations @p dst_list buffers, all sharing @p out_signal.
+  virtual hsa_status_t SubmitBroadcastCopyCommand(
+      const void* src, void* const* dst_list, uint32_t num_destinations,
+      size_t size, std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
   /// @brief Decrement @p out_signal once, on the GPU, with no dependencies -
   /// avoids a host RMW that is unsafe when @p out_signal is shared across ops.
   virtual hsa_status_t SubmitCompletionBarrier(core::Signal& out_signal) {
@@ -160,6 +169,13 @@ class Blit {
                                            size_t num_dep_signals,
                                            const core::Signal& out_signal) {
     return HSA_STATUS_SUCCESS;
+  }
+
+  /// @brief Plan* counterpart of SubmitBroadcastCopyCommand; fails as that call would.
+  virtual hsa_status_t PlanBroadcastCopyCommand(const void* src, void* const* dst_list,
+                                               uint32_t num_destinations, size_t size,
+                                               size_t num_dep_signals) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
   virtual hsa_status_t PlanCompletionBarrier() { return HSA_STATUS_SUCCESS; }
