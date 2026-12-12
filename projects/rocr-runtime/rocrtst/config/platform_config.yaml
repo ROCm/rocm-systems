@@ -225,6 +225,9 @@ platforms:
       # the device, which is too slow on an emulator.
       - rocrtstFunc.MemoryCopyEngine_*
       - rocrtstFunc.Scratch_*
+      # rocrtstFunc.BatchCopyDepSignalLimit_* is intentionally NOT blocked:
+      # fixed small buffers, no per-CU scratch, so the cost reason above
+      # does not apply, and it is the regression test for the dep-signal fix.
       # Exercises the WSL/DXG thunk's heap VA reservations; that backend does
       # not exist here, so the test would only ever report itself skipped.
       - rocrtstFunc.Heap_Reservation
