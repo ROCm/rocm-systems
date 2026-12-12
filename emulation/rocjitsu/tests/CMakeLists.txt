@@ -256,6 +256,25 @@ add_test(
         "-DTEST_REGEX=rocjitsu backends: unknown flag '--bogus'" -P
         ${_rj_cli_failure_script}
 )
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(
+    NAME RocjitsuPsCliTest
+    COMMAND
+        ${CMAKE_COMMAND} -E env RJ_ROCJITSU=$<TARGET_FILE:rocjitsu_bin>
+        ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ps_cli.py -v
+)
+set_tests_properties(RocjitsuPsCliTest PROPERTIES TIMEOUT 120)
+add_test(
+    NAME RocjitsuPsLiveCliTest
+    COMMAND
+        ${CMAKE_COMMAND} -E env RJ_ROCJITSU=$<TARGET_FILE:rocjitsu_bin>
+        RJ_ROCJITSU_LIVE=1 RJ_ROCJITSU_RUNTIME=$<TARGET_FILE:rocjitsu_shared>
+        ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ps_cli.py -v
+        PsCliTest.test_live_ps_target_attaches_to_daemon
+)
+set_tests_properties(RocjitsuPsLiveCliTest PROPERTIES TIMEOUT 120)
 
 # --cpu-thread-budget has to reach the allocation plan through the config copy the
 # launcher writes. gfx942_cdna3.json asks for 32, so a configured row of 1 can only

@@ -10,6 +10,7 @@
 ///   rocjitsu --daemon --config foo.json -- ./app  (daemon mode: fork daemon + launch app)
 ///   rocjitsu --daemon --config foo.json           (daemon-only: run daemon server)
 ///   rocjitsu --attach default -- ./app            (attach to a running daemon)
+///   rocjitsu ps [--json]                          (list discoverable daemon targets)
 ///   rocjitsu paths [--json]                       (show config/runtime paths)
 ///
 /// Builds configured with ROCJITSU_ENABLE_VFIO additionally support
@@ -415,6 +416,266 @@ resolve_attach_target(std::string_view target, const std::filesystem::path &defa
   if (std::string canonical = canonical_existing_path(runtime_dir); !canonical.empty())
     runtime_dir = std::filesystem::path(std::move(canonical));
   return runtime_dir;
+}
+
+struct DaemonSocketProbe {
+  bool listening = false;
+  std::optional<pid_t> pid;
+  std::optional<uid_t> uid;
+  std::optional<gid_t> gid;
+  std::string error;
+};
+
+struct DaemonListEntry {
+  std::string target;
+  std::filesystem::path runtime_dir;
+  std::filesystem::path socket_path;
+  DaemonSocketProbe socket;
+};
+
+std::optional<sockaddr_un> sockaddr_for_path(const std::filesystem::path &socket_path,
+                                             std::string &error) {
+  const std::string path = socket_path.string();
+  sockaddr_un address{};
+  if (path.size() >= sizeof(address.sun_path)) {
+    error = std::format("socket path exceeds AF_UNIX sun_path limit: {}", path);
+    return std::nullopt;
+  }
+
+  address.sun_family = AF_UNIX;
+  std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+  return address;
+}
+
+DaemonSocketProbe probe_daemon_socket(const std::filesystem::path &socket_path) {
+  DaemonSocketProbe probe;
+  std::error_code socket_error;
+  if (!std::filesystem::is_socket(socket_path, socket_error) || socket_error) {
+    probe.error = socket_error ? socket_error.message()
+                               : std::format("{} is not a socket", socket_path.string());
+    return probe;
+  }
+
+  std::string address_error;
+  std::optional<sockaddr_un> address = sockaddr_for_path(socket_path, address_error);
+  if (!address) {
+    probe.error = std::move(address_error);
+    return probe;
+  }
+
+  const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  if (fd < 0) {
+    probe.error = strerror(errno);
+    return probe;
+  }
+
+  auto close_and_return = [&]() {
+    close(fd);
+    return probe;
+  };
+
+  const int result =
+      connect(fd, reinterpret_cast<const sockaddr *>(&*address), sizeof(sockaddr_un));
+  if (result != 0) {
+    if (errno != EINPROGRESS && errno != EAGAIN) {
+      probe.error = strerror(errno);
+      return close_and_return();
+    }
+
+    pollfd descriptor{.fd = fd, .events = POLLOUT, .revents = 0};
+    int poll_result = 0;
+    do {
+      poll_result = poll(&descriptor, 1, 100);
+    } while (poll_result < 0 && errno == EINTR);
+    if (poll_result <= 0) {
+      probe.error = poll_result == 0 ? "connection timed out" : strerror(errno);
+      return close_and_return();
+    }
+
+    int connect_error = 0;
+    socklen_t connect_error_size = sizeof(connect_error);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &connect_error, &connect_error_size) != 0) {
+      probe.error = strerror(errno);
+      return close_and_return();
+    }
+    if (connect_error != 0) {
+      probe.error = strerror(connect_error);
+      return close_and_return();
+    }
+  }
+
+  probe.listening = true;
+#if defined(SO_PEERCRED)
+  struct ucred credentials {};
+  socklen_t credentials_size = sizeof(credentials);
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &credentials_size) == 0 &&
+      credentials_size == sizeof(credentials) && credentials.pid > 0) {
+    probe.pid = credentials.pid;
+    probe.uid = credentials.uid;
+    probe.gid = credentials.gid;
+  }
+#endif
+  return close_and_return();
+}
+
+std::filesystem::path normalized_runtime_dir(std::filesystem::path runtime_dir) {
+  std::error_code error;
+  if (runtime_dir.is_relative()) {
+    std::filesystem::path absolute = std::filesystem::absolute(runtime_dir, error);
+    if (!error)
+      runtime_dir = std::move(absolute);
+  }
+
+  std::filesystem::path normalized = std::filesystem::weakly_canonical(runtime_dir, error);
+  if (!error)
+    runtime_dir = std::move(normalized);
+  return runtime_dir;
+}
+
+void append_daemon_entry(std::vector<DaemonListEntry> &entries, std::string target,
+                         std::filesystem::path runtime_dir) {
+  std::filesystem::path probe_socket_path = runtime_dir / "daemon.sock";
+  DaemonSocketProbe socket = probe_daemon_socket(probe_socket_path);
+  if (!socket.listening)
+    return;
+
+  runtime_dir = normalized_runtime_dir(std::move(runtime_dir));
+  std::filesystem::path socket_path = runtime_dir / "daemon.sock";
+  entries.push_back(
+      {std::move(target), std::move(runtime_dir), std::move(socket_path), std::move(socket)});
+}
+
+std::string attach_target_for_named_daemon(const std::filesystem::path &runtime_dir) {
+  std::string target = runtime_dir.filename().string();
+  if (target == "default" || target.starts_with("-"))
+    return runtime_dir.string();
+  return target;
+}
+
+std::vector<DaemonListEntry> discover_daemons(const std::filesystem::path &runtime_root) {
+  std::vector<DaemonListEntry> entries;
+  const std::filesystem::path root = runtime_root;
+
+  append_daemon_entry(entries, "default", root);
+
+  std::vector<std::filesystem::path> candidate_dirs;
+  std::error_code error;
+  std::filesystem::directory_iterator it(root, error);
+  const std::filesystem::directory_iterator end;
+  for (; !error && it != end; it.increment(error)) {
+    std::error_code status_error;
+    const std::filesystem::file_status status =
+        std::filesystem::symlink_status(it->path(), status_error);
+    if (status_error || status.type() != std::filesystem::file_type::directory)
+      continue;
+    candidate_dirs.push_back(it->path());
+  }
+  std::ranges::sort(candidate_dirs, {},
+                    [](const std::filesystem::path &path) { return path.filename().string(); });
+
+  for (const auto &dir : candidate_dirs)
+    append_daemon_entry(entries, attach_target_for_named_daemon(dir), dir);
+
+  std::vector<std::filesystem::path> invocation_dirs;
+  error.clear();
+  std::filesystem::directory_iterator invocation_it(root / "invocations", error);
+  for (; !error && invocation_it != end; invocation_it.increment(error)) {
+    std::error_code status_error;
+    const std::filesystem::file_status status =
+        std::filesystem::symlink_status(invocation_it->path(), status_error);
+    if (status_error || status.type() != std::filesystem::file_type::directory)
+      continue;
+    invocation_dirs.push_back(invocation_it->path());
+  }
+  std::ranges::sort(invocation_dirs, {},
+                    [](const std::filesystem::path &path) { return path.filename().string(); });
+
+  for (const auto &dir : invocation_dirs)
+    append_daemon_entry(entries, dir.string(), dir);
+  return entries;
+}
+
+std::string optional_number_string(auto value) {
+  if (!value)
+    return "-";
+  return std::to_string(*value);
+}
+
+void write_json_optional_number(std::string_view key, auto value, bool comma = true) {
+  std::cout << "    ";
+  rocjitsu::cli::write_json_string(std::cout, key);
+  std::cout << ": ";
+  if (value)
+    std::cout << *value;
+  else
+    std::cout << "null";
+  if (comma)
+    std::cout << ",";
+  std::cout << "\n";
+}
+
+void print_ps(bool json) {
+  const std::filesystem::path runtime_dir = rpc_default_runtime_dir();
+  const std::filesystem::path display_runtime_dir = normalized_runtime_dir(runtime_dir);
+  const std::vector<DaemonListEntry> daemons = discover_daemons(runtime_dir);
+
+  if (json) {
+    std::cout << "[\n";
+    for (size_t i = 0; i < daemons.size(); ++i) {
+      const DaemonListEntry &daemon = daemons[i];
+      std::cout << "  {\n";
+      std::cout << "    ";
+      rocjitsu::cli::write_json_string(std::cout, "target");
+      std::cout << ": ";
+      rocjitsu::cli::write_json_string(std::cout, daemon.target);
+      std::cout << ",\n";
+      std::cout << "    ";
+      rocjitsu::cli::write_json_string(std::cout, "state");
+      std::cout << ": ";
+      rocjitsu::cli::write_json_string(std::cout, "listening");
+      std::cout << ",\n";
+      std::cout << "    ";
+      rocjitsu::cli::write_json_string(std::cout, "runtime_dir");
+      std::cout << ": ";
+      rocjitsu::cli::write_json_string(std::cout, daemon.runtime_dir.string());
+      std::cout << ",\n";
+      std::cout << "    ";
+      rocjitsu::cli::write_json_string(std::cout, "socket");
+      std::cout << ": ";
+      rocjitsu::cli::write_json_string(std::cout, daemon.socket_path.string());
+      std::cout << ",\n";
+      write_json_optional_number("pid", daemon.socket.pid);
+      write_json_optional_number("uid", daemon.socket.uid);
+      write_json_optional_number("gid", daemon.socket.gid, false);
+      std::cout << "  }";
+      if (i + 1 != daemons.size())
+        std::cout << ",";
+      std::cout << "\n";
+    }
+    std::cout << "]\n";
+    return;
+  }
+
+  if (daemons.empty()) {
+    std::cout << "No rocjitsu daemons found in " << display_runtime_dir.string() << "\n";
+    return;
+  }
+
+  std::cout << std::format("{:<18} {:<10} {:<8} {:<8} {:<8} {}  {}\n", "TARGET", "STATE", "PID",
+                           "UID", "GID", "RUNTIME_DIR", "SOCKET");
+  for (const DaemonListEntry &daemon : daemons) {
+    std::cout << std::format("{:<18} {:<10} {:<8} {:<8} {:<8} {}  {}\n", daemon.target, "listening",
+                             optional_number_string(daemon.socket.pid),
+                             optional_number_string(daemon.socket.uid),
+                             optional_number_string(daemon.socket.gid), daemon.runtime_dir.string(),
+                             daemon.socket_path.string());
+  }
+}
+
+void print_ps_usage() {
+  std::cerr << "Usage: rocjitsu ps [--json]\n"
+               "\n"
+               "List live daemon sockets in the current rocjitsu runtime directory.\n";
 }
 
 std::string name_list(const std::vector<std::string> &names) {
@@ -1270,6 +1531,7 @@ void print_usage() {
       << "Usage: rocjitsu [options] -- <app> [args...]\n"
          "       rocjitsu [options] --daemon\n"
          "       rocjitsu --attach <id_or_path> [options] -- <app> [args...]\n"
+         "       rocjitsu ps [--json]\n"
          "       rocjitsu paths [--json]\n"
          "       rocjitsu backends [-l|--long] [--json]\n"
          "       rocjitsu [options] --vfio-socket <path> [--vfio-socket <path> ...]\n"
@@ -1291,6 +1553,7 @@ void print_usage() {
          "                                               Serve a PCI device to a VMM\n"
          "  rocjitsu --config foo.json --vfio-socket /tmp/gpu0.sock --vfio-socket /tmp/gpu1.sock\n"
          "                                               Serve a multi-GPU node to a VMM\n"
+         "  rocjitsu ps [--json]                         List discoverable daemon targets\n"
          "  rocjitsu paths [--json]                      Print config/runtime paths\n"
          "  rocjitsu backends [-l|--long] [--json]       List backend support\n"
          "\n"
@@ -1381,6 +1644,25 @@ void print_usage() {
 
 int main(int argc, char *argv[]) {
   std::signal(SIGPIPE, SIG_IGN);
+
+  if (argc > 1 && std::string_view(argv[1]) == "ps") {
+    bool json = false;
+    for (int i = 2; i < argc; ++i) {
+      std::string_view arg(argv[i]);
+      if (arg == "--json") {
+        json = true;
+      } else if (arg == "--help" || arg == "-h") {
+        print_ps_usage();
+        return 0;
+      } else {
+        std::cerr << std::format("rocjitsu ps: unknown flag '{}'\n", arg);
+        print_ps_usage();
+        return 1;
+      }
+    }
+    print_ps(json);
+    return 0;
+  }
 
   if (argc > 1 && std::string_view(argv[1]) == "paths") {
     bool json = false;
