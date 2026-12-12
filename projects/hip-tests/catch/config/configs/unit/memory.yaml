@@ -3071,3 +3071,18 @@ memory:
   Unit_hipMemGetDefaultMemPool_Multidevice:
     <<: *level_default
     tags: [alloc, multigpu]
+  Unit_hipImportExternalMemory_ForeignDmaBuf_CpuGpuVisibility:
+    <<: *level_default
+    tags: [alloc, P1]
+  Unit_hipImportExternalMemory_ForeignDmaBuf_MultiGpu:
+    <<: *level_default
+    tags: [alloc, multigpu]
+  Unit_hipImportExternalMemory_ForeignDmaBuf_TwoProcesses:
+    <<: *level_default
+    tags: [alloc, P1]
+  Unit_hipImportExternalMemory_ForeignDmaBuf_CompactionDuringAccess:
+    <<: *level_default
+    tags: [alloc]
+  Unit_hipImportExternalMemory_ForeignDmaBuf_Over4GiBTotal:
+    <<: *level_2
+    tags: [alloc]
