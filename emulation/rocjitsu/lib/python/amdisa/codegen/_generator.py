@@ -12416,6 +12416,21 @@ class CodeGenerator:
                                 and inst.name.startswith('V_MFMA_I32_')
                                 and mfma_blocks == 1
                             )
+                            # In single-block reduced-precision floating MFMA,
+                            # gfx950 captures use the original B lanes for BLGP=1.
+                            ignore_blgp = (
+                                arch == 'cdna4'
+                                and mfma_blocks == 1
+                                and inst.name.startswith('V_MFMA_F32_')
+                                and inst.name.endswith(
+                                    ('_F16', '_BF16', '_FP8', '_BF8')
+                                )
+                            )
+                            blgp = (
+                                'static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp)'
+                                if ignore_blgp
+                                else 'static_cast<uint8_t>(inst_.blgp)'
+                            )
                             if single_batch_gfx950_i8:
                                 public_members.append(
                                     cgen.Line(
@@ -12432,7 +12447,7 @@ class CodeGenerator:
                                     cgen.Line(
                                         'amdgpu::MfmaBroadcast mfma_broadcast() const {'
                                         'return {static_cast<uint8_t>(inst_.cbsz), '
-                                        'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
+                                        f'static_cast<uint8_t>(inst_.abid), {blgp}, '
                                         f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
                                         '};}'
                                     )

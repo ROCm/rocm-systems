@@ -392,15 +392,18 @@ int rj_arith_v_mfma_i32_32x32x32_i8_w64(uint64_t flags, uint64_t controls, uint3
 // suffix compute that many independent matrices. A and B use M*K*batch/128 VGPRs each, C and D use
 // M*M*batch/64; each pointer addresses 64 words. CBSZ 0..4 broadcasts A blocks; reserved 5..7
 // retain identity, and ABID wraps within the chosen block count. BLGP 0..7 selects the legacy B
-// lane permutation. For gfx950 BF16 instructions, set RJ_ARITH_FP16_OVFL to saturate finite FP32
-// overflow. Infinities from source operands are preserved. gfx942 approximate arithmetic ignores
-// FP16_OVFL, preserving its legacy policy. Loose retains approximate arithmetic. On gfx942, the
-// five original FP16/BF16 shapes and both XF32 shapes with zero CBSZ/ABID/BLGP support exact modes
-// for both FP16_OVFL=0 and FP16_OVFL=1 (which flushes NaN to +0.0 and clamps +-Inf to +-MAX_FLOAT
-// after each internal K-step); bit_exact_best_effort falls back when source controls are non-zero.
-// The wider gfx950-only forms and the _gfx950 variants remain approximate; strict requests return
-// UNSUPPORTED_SEMANTICS. All inputs are consumed before D is stored in register order. Aliasing is
-// supported; errors leave D unchanged.
+// lane permutation. Single-block gfx950 FP16/BF16 and OCP FP8/BF8 forms ignore BLGP=1;
+// BLGP=2..7 retain the encoded permutation. MI350X Guitar Hero captures measured BLGP=1
+// with CBSZ=ABID=0; the other nonzero BLGP values were not measured. For gfx950 BF16 instructions,
+// set RJ_ARITH_FP16_OVFL to saturate finite FP32 overflow. Infinities from source operands are
+// preserved. gfx942 approximate arithmetic ignores FP16_OVFL, preserving its legacy policy. Loose
+// retains approximate arithmetic. On gfx942, the five original FP16/BF16 shapes and both XF32
+// shapes with zero CBSZ/ABID/BLGP support exact modes for both FP16_OVFL=0 and FP16_OVFL=1 (which
+// flushes NaN to +0.0 and clamps +-Inf to +-MAX_FLOAT after each internal K-step);
+// bit_exact_best_effort falls back when source controls are non-zero. The wider gfx950-only forms
+// and the _gfx950 variants remain approximate; strict requests return UNSUPPORTED_SEMANTICS. All
+// inputs are consumed before D is stored in register order. Aliasing is supported; errors leave D
+// unchanged.
 int rj_arith_v_mfma_f32_32x32x4_2b_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *const *d, const uint32_t *const *a,
                                            const uint32_t *const *b, const uint32_t *const *c);

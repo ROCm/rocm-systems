@@ -307,6 +307,30 @@ TEST_P(IsaDiagnosticsTest, BatchedMfmaBroadcastMatchesHardware) {
   }
 }
 
+TEST_P(IsaDiagnosticsTest, Gfx950SingleBlockF16MfmaIgnoresBlgp) {
+  if (GetParam() != rocjitsu::IsaFamily::Cdna4) {
+    GTEST_SKIP();
+  }
+  constexpr uint32_t half_pair_ones = 0x3c003c00;
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    wf->debug_write_vgpr(0, lane, half_pair_ones);
+    wf->debug_write_vgpr(1, lane, half_pair_ones);
+    // Broadcasting the low B half would make every result zero.
+    const uint32_t b = lane < 32 ? 0 : half_pair_ones;
+    wf->debug_write_vgpr(2, lane, b);
+    wf->debug_write_vgpr(3, lane, b);
+  }
+  const auto words =
+      cdna4::build_vop3p_mfma(cdna4::kVMfmaF3216x16x16F16Vop3pMfma,
+                              {.vdst = 32, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1});
+  execute(words, 0, "v_mfma_f32_16x16x16_f16");
+  for (uint32_t reg = 0; reg < 4; ++reg) {
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      EXPECT_EQ(wf->debug_read_vgpr(32 + reg, lane), std::bit_cast<uint32_t>(8.0f));
+    }
+  }
+}
+
 TEST_P(IsaDiagnosticsTest, ReservedMfmaBroadcastControlsStayInsideWave) {
   if (GetParam() != rocjitsu::IsaFamily::Cdna4) {
     GTEST_SKIP();
@@ -438,13 +462,28 @@ TEST_P(IsaDiagnosticsTest, Cdna4LdsTransposeReportsLateActiveLaneAndIssuingLocat
   execute(words, 0, "ds_read_b64_tr_b16");
 }
 
-TEST_P(IsaDiagnosticsTest, Cdna4PackedB96AddressAlignmentRemainsUnqualified) {
+TEST_P(IsaDiagnosticsTest, Cdna4PackedB96RoundsAddressAfterAddingOffset) {
   if (GetParam() != rocjitsu::IsaFamily::Cdna4) {
     GTEST_SKIP();
   }
-  for (uint8_t offset : {4, 8, 12, 16, 32}) {
-    execute(cdna4::build_ds(cdna4::kDsReadB96TrB6Ds, {.offset0 = offset, .addr = 0, .vdst = 17}), 0,
-            "ds_read_b96_tr_b6");
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    wf->debug_write_vgpr(0, lane, lane * 64 + (lane % 4) * 4);
+  }
+  const auto words =
+      cdna4::build_ds(cdna4::kDsReadB96TrB6Ds, {.offset0 = 8, .addr = 0, .vdst = 17});
+  std::array<uint32_t, 4> padded{};
+  std::ranges::copy(words, padded.begin());
+  auto decoded = decoder->decode(padded.data());
+  ASSERT_TRUE(decoded.succeeded());
+  auto inst = std::move(decoded.value());
+  const uint64_t before = cu->isa_diagnostic_count();
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  EXPECT_EQ(cu->isa_diagnostic_count(), before);
+  const auto *data = inst->data_as<VectorMemState>();
+  ASSERT_NE(data, nullptr);
+  constexpr std::array<uint32_t, 4> rounded_offsets = {0, 0, 16, 16};
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    EXPECT_EQ(data->per_lane_addr[lane], wf->lds_base() + lane * 64 + rounded_offsets[lane % 4]);
   }
 }
 
@@ -481,7 +520,8 @@ TEST_P(IsaDiagnosticsTest, Cdna4LdsTransposeWarningPreservesMemoryRequests) {
     EXPECT_EQ(data->exec_mask, ~uint64_t{0});
     EXPECT_EQ(data->elem_size * data->num_elems, read.bytes);
     for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      EXPECT_EQ(data->per_lane_addr[lane], lane * 64 + 4 + wf->lds_base());
+      EXPECT_EQ(data->per_lane_addr[lane],
+                lane * 64 + (read.bytes == 8 ? 4u : 0u) + wf->lds_base());
     }
   }
 }

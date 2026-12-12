@@ -376,6 +376,35 @@ TEST_P(Cdna2VectorRegression, MatrixInlineMinusOneAndDenormals) {
 class LegacyMathRegression : public NumericEncodingRegression {};
 
 TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
+  if (GetParam() == rocjitsu::IsaFamily::Cdna4) {
+    constexpr std::array<std::array<uint32_t, 2>, 8> inputs{{
+        {0x3f800000, 0},
+        {0xbf800000, 0x80000000},
+        {0, 0},
+        {0x80000000, 0x80000000},
+        {0x7f800000, 0},
+        {0xff800000, 0x80000000},
+        {0xff800023, 0xffc00023},
+        {0x7fc12345, 0x7fc12345},
+    }};
+    for (bool ieee : {false, true}) {
+      wave_->set_mode_raw(0xf0 | (ieee ? 1U << 9 : 0));
+      for (const auto &[input, ieee_result] : inputs) {
+        const uint32_t expected = !ieee && input == 0xff800023 ? input : ieee_result;
+        put(0, input);
+        check(vop1(cdna4::kVExpLegacyF32Vop1), expected);
+        check(vop3(cdna4::kVExpLegacyF32Vop3), expected);
+        check(vop1(cdna4::kVLogLegacyF32Vop1), expected);
+        check(vop3(cdna4::kVLogLegacyF32Vop3), expected);
+      }
+    }
+    wave_->set_mode_raw(0xf0); // IEEE off, input and output denormals preserved.
+    put(0, 0xbf800000);
+    check(vop3(cdna4::kVExpLegacyF32Vop3, 0, 1), 0);
+    check(vop3(cdna4::kVLogLegacyF32Vop3, 0, 1), 0);
+    return;
+  }
+
   put(0, 0x3f800000);
   check(vop1(cdna4::kVExpLegacyF32Vop1), 0x40000000); // exp2(1) = 2.
   check(vop3(cdna4::kVExpLegacyF32Vop3), 0x40000000);
@@ -395,7 +424,7 @@ TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
   }
 }
 
-// The same truth table uses a full-word destination on gfx950, but a half write on gfx1250.
+// The half form preserves the destination's high half on gfx950 and gfx1250.
 TEST_P(NumericEncodingRegression, Bitop3TruthTableAndHalfPublication) {
   const bool is_cdna5 = GetParam() == rocjitsu::IsaFamily::Cdna5;
   constexpr uint32_t a = 0x1234abcdU, b = 0xff00aa55U, c = 0x55558888U;
@@ -407,7 +436,7 @@ TEST_P(NumericEncodingRegression, Bitop3TruthTableAndHalfPublication) {
     for (uint32_t table : {0x96U, 0xcaU}) {
       uint32_t result = table == 0x96 ? a ^ b ^ c : (a & b) | (~a & c);
       if (half) {
-        result = (result & 0xffffU) | (is_cdna5 ? 0xdead0000U : 0U);
+        result = (result & 0xffffU) | 0xdead0000U;
       }
       // Populate only encoding fields: ABS/NEG/OMOD encode the table, not source modifiers.
       auto encode = [&](auto inst, uint16_t op, uint32_t encoding) {

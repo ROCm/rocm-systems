@@ -123,7 +123,9 @@ def gen_division(ctx: ExecuteContext) -> str | None:
         if result_writer is None:
             result_writer = f'[&](uint64_t result) {{ amdgpu::write_wave_mask_scalar({dst[1]}, wf, result); }}'
         writer = ', ' + result_writer
-        if inherited_scale:
+        # gfx950 V_DIV_SCALE replaces SDST with the active-lane predicate,
+        # including an all-zero result when EXEC is empty.
+        if inherited_scale and arch != 'cdna4':
             writer += ', /*preserve_inactive_condition=*/true'
     return '\n'.join(
         [

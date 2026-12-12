@@ -363,22 +363,25 @@ void emit_cdna3_exec_mask(std::vector<uint32_t> &words, uint64_t mask) {
 
 FailureOr<std::optional<uint8_t>> choose_cdna3_exec_save_sgpr(const Instruction &inst,
                                                               const LivenessAnalysis &liveness,
-                                                              const TranslationContext &context) {
+                                                              const TranslationContext &context,
+                                                              bool save_scc = false) {
+  const uint32_t scratch_words = save_scc ? 3 : 2;
   const auto overlaps_virtual_lds_base = [&](uint32_t candidate) {
     if (!context.virtualize_lds) {
       return false;
     }
     return candidate < context.virtual_lds_base_sgpr + 2u &&
-           context.virtual_lds_base_sgpr < candidate + 2u;
+           context.virtual_lds_base_sgpr < candidate + scratch_words;
   };
 
-  // Prefer growing the descriptor with a fresh pair just above the original
+  // Prefer growing the descriptor with a fresh window just above the original
   // SGPR allocation. Virtual-LDS mode also reserves a DBT-owned SGPR pair for
   // the backing pointer; clobbering that pair with an EXEC save turns the next
   // virtual-LDS global access into a wild pointer.
   if (context.num_sgprs < kCdna3MaxOrdinarySgprs) {
     const uint32_t preferred = (context.num_sgprs + 1u) & ~1u;
-    for (uint32_t candidate = preferred; candidate + 1u < kCdna3MaxOrdinarySgprs; candidate += 2u) {
+    for (uint32_t candidate = preferred; candidate + scratch_words <= kCdna3MaxOrdinarySgprs;
+         candidate += 2u) {
       if (!overlaps_virtual_lds_base(candidate)) {
         return std::optional<uint8_t>{static_cast<uint8_t>(candidate)};
       }
@@ -399,22 +402,35 @@ FailureOr<std::optional<uint8_t>> choose_cdna3_exec_save_sgpr(const Instruction 
     if (!candidate) {
       break;
     }
-    if (!overlaps_virtual_lds_base(*candidate)) {
-      return std::optional<uint8_t>{static_cast<uint8_t>(*candidate)};
+    if (*candidate + scratch_words <= kCdna3MaxOrdinarySgprs &&
+        !overlaps_virtual_lds_base(*candidate)) {
+      if (!save_scc) {
+        return std::optional<uint8_t>{static_cast<uint8_t>(*candidate)};
+      }
+      const uint16_t scc = static_cast<uint16_t>(*candidate + 2);
+      const auto maybe_scc = liveness.find_free_sgpr(&inst, scc);
+      if (maybe_scc.failed()) {
+        return Result::failure();
+      }
+      if (maybe_scc.value() == scc) {
+        return std::optional<uint8_t>{static_cast<uint8_t>(*candidate)};
+      }
     }
     search_start = static_cast<uint16_t>(*candidate + 2);
   }
   return std::optional<uint8_t>{};
 }
 
-void require_cdna3_exec_save_sgpr(TranslationContext &context, uint8_t saved_exec) {
+void require_cdna3_exec_save_sgpr(TranslationContext &context, uint8_t saved_exec,
+                                  uint32_t scratch_words = 2) {
   // COMPUTE_PGM_RSRC1's SGPR count is the rounded wave allocation, not the
   // highest ordinary scalar register available to DBT. VCC, flat scratch, XNACK,
   // and granularity padding can live in the descriptor tail. When a semantic
   // lowering introduces an ordinary SGPR pair for EXEC save/restore, grow the
   // descriptor far enough that the architectural special-register tail moves
   // above that generated pair.
-  context.require_sgprs(static_cast<uint32_t>(saved_exec) + 2u + kDbtCdnaSpecialSgprTailReserve);
+  context.require_sgprs(static_cast<uint32_t>(saved_exec) + scratch_words +
+                        kDbtCdnaSpecialSgprTailReserve);
 }
 
 void emit_cdna3_mfma(std::vector<uint32_t> &words, uint16_t op,
@@ -789,7 +805,8 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
   if (!scratch) {
     return failed_existing_expand_rule(
         inst, "No free VGPR scratch window for swap temporaries",
-        {"Provide one SGPR pair for EXEC save/restore and three temporary VGPRs for lane address "
+        {"Provide scalar scratch to preserve EXEC and SCC, and three temporary VGPRs for lane "
+         "address "
          "and pre-write swap values.",
          "Allow the spill-backed VGPR scratch path to preserve live non-output registers."});
   }
@@ -798,22 +815,23 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
   const uint8_t partner_addr = static_cast<uint8_t>(scratch->base + 1);
   const uint8_t from_dst_high = static_cast<uint8_t>(scratch->base + 2);
   const uint8_t from_src_low = lane;
-  // Prefer a fresh descriptor-backed SGPR pair for EXEC save/restore. When the
-  // descriptor cannot grow, choose_cdna3_exec_save_sgpr() falls back only to a
-  // pair that liveness proves dead at this replacement point.
-  auto maybe_saved_exec = choose_cdna3_exec_save_sgpr(inst, liveness, context);
+  // Preserve EXEC and SCC in a descriptor-backed or dead scalar window.
+  auto maybe_saved_exec = choose_cdna3_exec_save_sgpr(inst, liveness, context, /*save_scc=*/true);
   if (maybe_saved_exec.failed()) {
     return ExpandResult::liveness_unavailable();
   }
   const auto saved_exec = maybe_saved_exec.value();
   if (!saved_exec) {
     return failed_existing_expand_rule(
-        inst, "No free descriptor-backed SGPR pair for EXEC save/restore",
+        inst, "No free descriptor-backed SGPR pair for EXEC save/restore and adjacent SCC scratch",
         {"Add SGPR spill-backed EXEC save/restore before lowering this instruction in "
          "descriptor-full kernels."});
   }
 
-  require_cdna3_exec_save_sgpr(context, *saved_exec);
+  require_cdna3_exec_save_sgpr(context, *saved_exec, /*scratch_words=*/3);
+  const uint8_t saved_scc = static_cast<uint8_t>(*saved_exec + 2);
+  constexpr uint8_t zero = static_cast<uint8_t>(kInlineConst0);
+  constexpr uint8_t one = static_cast<uint8_t>(scalar_positive_inline_u32(1));
 
   std::vector<uint32_t> words;
 
@@ -828,9 +846,10 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
   // row-swap instruction. Run the data-gather portion with EXEC forced to all
   // lanes so mbcnt() produces physical lane IDs and ds_bpermute can read both
   // source half-waves. Only after both old values are captured do we narrow EXEC
-  // to each write lane group intersected with the original EXEC. Inactive
-  // destinations must retain their original values.
+  // to the write lanes whose two partners were active in the original EXEC.
   emit_s_mov_b64(words, *saved_exec, kExecLo);
+  words.push_back(cdna3::build_sop2(cdna3::kSCselectB32Sop2,
+                                    {.ssrc0 = one, .ssrc1 = zero, .sdst = saved_scc})[0]);
   emit_cdna3_exec_mask(words, UINT64_MAX);
   if (scratch->spilled) {
     // The gather runs under all lanes so it can read both sides of the row
@@ -855,20 +874,21 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
       const uint8_t saved = static_cast<uint8_t>(*saved_exec + half);
       const uint8_t exec = static_cast<uint8_t>(kExecLo + half);
       if (half_wave_lanes == 16) {
-        // Pack with zero to retain the selected 16 bits of each saved EXEC
-        // word. Unlike S_AND_B32/B64, S_PACK leaves the guest SCC unchanged.
+        // Shift partner bits into position before intersecting the two masks.
+        const auto shift = high ? cdna3::kSLshlB32Sop2 : cdna3::kSLshrB32Sop2;
         words.push_back(
-            cdna3::build_sop2(high ? cdna3::kSPackHhB32B16Sop2 : cdna3::kSPackLlB32B16Sop2,
-                              {.ssrc0 = high ? static_cast<uint8_t>(kInlineConst0) : saved,
-                               .ssrc1 = high ? saved : static_cast<uint8_t>(kInlineConst0),
-                               .sdst = exec})[0]);
+            cdna3::build_sop2(shift, {.ssrc0 = saved,
+                                      .ssrc1 = static_cast<uint8_t>(scalar_positive_inline_u32(16)),
+                                      .sdst = exec})[0]);
+        words.push_back(cdna3::build_sop2(cdna3::kSAndB32Sop2,
+                                          {.ssrc0 = saved, .ssrc1 = exec, .sdst = exec})[0]);
+      } else if (high == (half == 1)) {
+        words.push_back(
+            cdna3::build_sop2(cdna3::kSAndB32Sop2, {.ssrc0 = *saved_exec,
+                                                    .ssrc1 = static_cast<uint8_t>(*saved_exec + 1),
+                                                    .sdst = exec})[0]);
       } else {
-        // A 32-lane group occupies a whole EXEC word; copy that word and
-        // clear the other one, also without changing SCC.
-        words.push_back(cdna3::build_sop1(
-            cdna3::kSMovB32Sop1,
-            {.ssrc0 = high == (half == 1) ? saved : static_cast<uint8_t>(kInlineConst0),
-             .sdst = exec})[0]);
+        words.push_back(cdna3::build_sop1(cdna3::kSMovB32Sop1, {.ssrc0 = zero, .sdst = exec})[0]);
       }
     }
   };
@@ -886,6 +906,7 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
     emit_cdna3_scratch_restore(words, *scratch);
   }
   emit_s_mov_b64(words, kExecLo, *saved_exec);
+  words.push_back(cdna3::build_sopc(cdna3::kSCmpLgU32Sopc, {.ssrc0 = saved_scc, .ssrc1 = zero})[0]);
   return ExpandResult::success(std::move(words));
 }
 

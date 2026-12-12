@@ -383,6 +383,8 @@ int rj_arith_v_dot2c_f32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *trapsts);
 
+// MI350X BF16 DOT2 and DOT2C use the fixed-point model in bit_exact_best_effort
+// and pair-sum SIMD arithmetic in Loose. Strict semantics are unsupported.
 int rj_arith_v_dot2_f32_bf16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,

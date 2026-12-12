@@ -719,7 +719,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5'
         else (
             '_gfx950'
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F32
+            if arch == 'cdna4' and mnemonic in (CDNA_MATH_F32 | CDNA_LEGACY_MATH_F32)
             else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
         )
     )
@@ -2080,7 +2080,7 @@ def gen_wide_scaled_narrow(ctx: ExecuteContext) -> str | None:
 
 
 def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
-    """Bind gfx950 scaled narrowing without adding numerical source modifiers."""
+    """Bind gfx950 scaled narrowing and its data-source modifiers."""
     name = ctx.inst.name
     if ctx.arch_name != 'cdna4' or name not in SCALED_NARROW_NAMES or not ctx.is_vop3:
         return None
@@ -2100,13 +2100,22 @@ def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
     if stochastic or fp4:
         lines += [
             '  const unsigned byte = (inst_.op_sel >> 2) & 3;',
-            '  const uint64_t modifiers = uint64_t(byte) << 16;',
+            '  uint64_t modifiers = uint64_t(byte) << 16;',
             '  const uint8_t destination_bytes = uint8_t(1u << byte);',
         ]
     else:
         lines += [
-            '  const uint64_t modifiers = (inst_.op_sel & 8) ? RJ_ARITH_ALU_HIGH_D : 0;',
+            '  uint64_t modifiers = (inst_.op_sel & 8) ? RJ_ARITH_ALU_HIGH_D : 0;',
             '  const uint8_t destination_bytes = (inst_.op_sel & 8) ? 0xC : 0x3;',
+        ]
+    lines += [
+        '  modifiers |= ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
+        '               ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u);',
+    ]
+    if f32 and not stochastic:
+        lines += [
+            '  modifiers |= ((inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |',
+            '               ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u);',
         ]
     source_bytes = '0x3' if stochastic and not f32 and not fp4 else '0xF'
     if fp4 and stochastic and f32:
@@ -3765,6 +3774,9 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
                 if arch in ('rdna3', 'rdna3_5')
                 else f'amdgpu::is_inline_float_src({selector})'
             )
+        elif arch == 'cdna4' and bf16:
+            # CDNA4 reads the FP32 inline carrier as packed BF16 bits.
+            continue
         else:
             condition = f'amdgpu::pk16_src_needs_narrowing({selector}, {src[index]}.size_bits())'
         narrow.append(f'({condition} ? {1 << index}u : 0u)')

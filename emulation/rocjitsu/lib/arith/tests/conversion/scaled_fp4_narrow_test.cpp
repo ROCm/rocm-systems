@@ -76,13 +76,25 @@ template <int Lanes, int Src, bool Stochastic, typename Call> void check(Call ca
           return rocjitsu::arith::test::quantize_finite<2, 1>(scaled, Stochastic, seed, true,
                                                               src_fraction);
         };
-        uint32_t lo = eval(uint32_t(a), first_seed);
-        uint32_t hi = eval(second, second_seed);
+        auto signed_element = [mode](uint32_t raw, unsigned operand) {
+          constexpr uint32_t sign = Src == 0 ? 0x80000000U : 0x8000U;
+          if (mode & (RJ_ARITH_ALU_ABS_A << operand)) {
+            raw &= ~sign;
+          }
+          if (mode & (RJ_ARITH_ALU_NEG_A << operand)) {
+            raw ^= sign;
+          }
+          return raw;
+        };
+        uint32_t lo = eval(signed_element(uint32_t(a), 0), first_seed);
+        uint32_t hi = eval(signed_element(second, Src == 0 && !Stochastic ? 1 : 0), second_seed);
         int shift = 8 * int((mode >> 16) & 3);
         return (old & ~(0xffU << shift)) | ((lo | (hi << 4)) << shift);
       },
-      conversion_bits, RJ_ARITH_CVT_BYTE_3, true, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0,
-      Src == 2 && !Stochastic);
+      conversion_bits,
+      RJ_ARITH_CVT_BYTE_3 | RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A |
+          (Src == 0 && !Stochastic ? RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B : 0),
+      true, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2 && !Stochastic);
   if constexpr (Stochastic && Src == 0) {
     // Compare disjoint and upper-source-aliased destinations with identical
     // initial bits. The shared contract checks above cover the other aliases.

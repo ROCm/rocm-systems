@@ -159,6 +159,7 @@ enum class ExpectedCdna3Kind {
   Vop1,
   Sop2,
   Sop1,
+  Sopc,
   Vop3pMfma,
   Ds,
   Mubuf,
@@ -340,12 +341,9 @@ expected_cdna3_buffer_load_lds_sequence(uint16_t mubuf_op, uint16_t ds_op,
 }
 
 std::vector<ExpectedCdna3Inst> expected_cdna3_permlane_swap_sequence(uint8_t width) {
-  const auto low_mask =
-      width == 16 ? expect_sop2(cdna3::kSPackLlB32B16Sop2) : expect_sop1(cdna3::kSMovB32);
-  const auto high_mask =
-      width == 16 ? expect_sop2(cdna3::kSPackHhB32B16Sop2) : expect_sop1(cdna3::kSMovB32);
-  return {
+  std::vector<ExpectedCdna3Inst> sequence{
       expect_sop1(cdna3::kSMovB64),            // s_mov_b64 save EXEC.
+      expect_sop2(cdna3::kSCselectB32Sop2),    // Save SCC.
       expect_sop1(cdna3::kSMovB32),            // s_mov_b32 exec_lo, -1.
       expect_sop1(cdna3::kSMovB32),            // s_mov_b32 exec_hi, -1.
       expect_vop3(cdna3::kVMbcntLoU32B32Vop3), // v_mbcnt_lo_u32_b32
@@ -355,14 +353,24 @@ std::vector<ExpectedCdna3Inst> expected_cdna3_permlane_swap_sequence(uint8_t wid
       expect_ds(cdna3::kDsBpermuteB32Ds),      // ds_bpermute_b32 from old vdst high half.
       expect_ds(cdna3::kDsBpermuteB32Ds),      // ds_bpermute_b32 from old src low half.
       expect_sopp(cdna3::kSWaitcntSopp),       // s_waitcnt lgkmcnt(0).
-      low_mask,                                // exec_lo = saved_exec_lo & low-group mask.
-      low_mask,                                // exec_hi = saved_exec_hi & low-group mask.
-      expect_vop3(cdna3::kVMovB32Vop3),        // v_mov_b32 src <- old vdst high.
-      high_mask,                               // exec_lo = saved_exec_lo & high-group mask.
-      high_mask,                               // exec_hi = saved_exec_hi & high-group mask.
-      expect_vop3(cdna3::kVMovB32Vop3),        // v_mov_b32 vdst <- old src low.
-      expect_sop1(cdna3::kSMovB64),            // s_mov_b64 restore EXEC.
   };
+  for (bool high : {false, true}) {
+    if (width == 16) {
+      for (int half = 0; half < 2; ++half) {
+        sequence.push_back(expect_sop2(high ? cdna3::kSLshlB32Sop2 : cdna3::kSLshrB32Sop2));
+        sequence.push_back(expect_sop2(cdna3::kSAndB32Sop2));
+      }
+    } else {
+      const auto paired = expect_sop2(cdna3::kSAndB32Sop2);
+      const auto clear = expect_sop1(cdna3::kSMovB32);
+      sequence.push_back(high ? clear : paired);
+      sequence.push_back(high ? paired : clear);
+    }
+    sequence.push_back(expect_vop3(cdna3::kVMovB32Vop3));
+  }
+  sequence.push_back(expect_sop1(cdna3::kSMovB64));
+  sequence.push_back({ExpectedCdna3Kind::Sopc, cdna3::kSCmpLgU32Sopc});
+  return sequence;
 }
 
 std::vector<ExpectedCdna3Inst> expected_cdna3_raw_b16_pack_sequence() {
@@ -1179,6 +1187,13 @@ void expect_cdna3_instruction_matches(const rocjitsu::Instruction &inst,
     rocjitsu::cdna3::Sop1MachineInst actual{};
     std::memcpy(&actual, raw, sizeof(actual));
     EXPECT_EQ(actual.encoding, cdna3::encoding::kSop1);
+    EXPECT_EQ(actual.op, expected.op);
+    break;
+  }
+  case ExpectedCdna3Kind::Sopc: {
+    cdna3::SopcMachineInst actual{};
+    std::memcpy(&actual, raw, sizeof(actual));
+    EXPECT_EQ(actual.encoding, cdna3::encoding::kSopc);
     EXPECT_EQ(actual.op, expected.op);
     break;
   }
@@ -7197,9 +7212,8 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3PermlaneExecSaveReservesSpecialSgprTail) {
 }
 
 TEST(BinaryTranslatorE2E, Cdna4ToCdna3PermlaneSwapPreservesInactiveLanes) {
-  // Include asymmetric masks to check inactive destinations without prescribing
-  // the value read from an inactive source peer. Symmetric masks also verify
-  // that both row pairs gather their original values before either write.
+  // Asymmetric masks must suppress both writes in each pair. Symmetric masks
+  // check that both row pairs gather their old values before either write.
   constexpr std::array<uint64_t, 10> exec_masks = {0,
                                                    UINT64_MAX,
                                                    1,
@@ -7281,11 +7295,8 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3PermlaneSwapPreservesInactiveLanes) {
             for (uint32_t lane = 0; lane < 64; ++lane) {
               const bool high = (lane & width) != 0;
               const bool output = high ? reg == vdst : reg == vsrc;
-              const bool written = output && ((exec >> lane) & 1u);
               const uint32_t peer = lane ^ width;
-              if (written && ((exec >> peer) & 1u) == 0) {
-                continue;
-              }
+              const bool written = output && ((exec >> lane) & (exec >> peer) & 1u);
               const uint32_t expected =
                   written ? initial(high ? vsrc : vdst, peer) : initial(reg, lane);
               EXPECT_EQ(cu->read_vgpr(vb + reg, lane), expected)

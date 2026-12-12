@@ -121,14 +121,18 @@ def test_cdna_fmas_guest_policy(arch, width):
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
 @pytest.mark.parametrize('width', [32, 64])
-def test_cdna_scale_preserves_inactive_condition(arch, width):
+def test_cdna_scale_inactive_condition_policy(arch, width):
     name = f'V_DIV_SCALE_F{width}'
     body = gen_division(
         context(arch, name, ['vdst', 'sdst'], ['a', 'b', 'c'], True, 'commit_result')
     )
     scale_suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
     assert_routes_symbol(body, f'rj_arith_v_div_scale_f{width}_w32_{scale_suffix}')
-    assert 'commit_result, /*preserve_inactive_condition=*/true' in body
+    preserves_inactive_condition = arch != 'cdna4'
+    assert 'commit_result' in body
+    assert (
+        '/*preserve_inactive_condition=*/true' in body
+    ) == preserves_inactive_condition
     assert 'RJ_ARITH_ALU_ABS_A' not in body
     root = (
         Path(__file__).resolve().parents[3]
@@ -141,7 +145,9 @@ def test_cdna_scale_preserves_inactive_condition(arch, width):
     assert_routes_symbol(
         source[start:end], f'rj_arith_v_div_scale_f{width}_w32_{scale_suffix}'
     )
-    assert '/*preserve_inactive_condition=*/true' in source[start:end]
+    assert (
+        '/*preserve_inactive_condition=*/true' in source[start:end]
+    ) == preserves_inactive_condition
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])

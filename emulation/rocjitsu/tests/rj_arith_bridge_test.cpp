@@ -20024,7 +20024,7 @@ TEST(ArithBridgeTest, ScaledNarrowGfx950LayoutsAndPolicies) {
             fixture.cu->set_plugin_group(nullptr);
             fixture.recorder = nullptr;
           }
-          uint64_t exec_mask = lanes == 32 ? 0x8000000dULL : 0x8000000d8000000dULL;
+          uint64_t exec_mask = lanes == 32 ? 0x8000000fULL : 0x8000000f8000000fULL;
           fixture.wave->set_exec(exec_mask);
           bool saturate = variant & 1;
           fixture.wave->set_mode_raw(0xff | (saturate ? Wavefront::FP16_OVFL_BIT : 0));
@@ -20047,15 +20047,17 @@ TEST(ArithBridgeTest, ScaledNarrowGfx950LayoutsAndPolicies) {
           }
           bool ternary = form.stochastic || form.source == 0;
           uint8_t selector = uint8_t(((variant & 3) << 2) | (variant & 3));
+          const uint8_t abs = variant == 4 ? 0 : 7;
+          constexpr uint8_t neg = 7;
           auto words = cdna4::build_vop3(form.opcode, {.vdst = uint8_t(destination),
-                                                       .abs = 7,
+                                                       .abs = abs,
                                                        .op_sel = selector,
                                                        .clamp = 1,
                                                        .src0 = uint16_t(256 + a),
                                                        .src1 = uint16_t(256 + (ternary ? b : c)),
                                                        .src2 = uint16_t(256 + c),
                                                        .omod = 3,
-                                                       .neg = 7});
+                                                       .neg = neg});
           auto instruction = fixture.decoder->decode_window(words);
           ASSERT_TRUE(instruction.succeeded());
           if (fixture.recorder) {
@@ -20085,7 +20087,14 @@ TEST(ArithBridgeTest, ScaledNarrowGfx950LayoutsAndPolicies) {
             uint32_t expected = input[destination][lane];
             int exponent = (input[c][lane] >> 23) & 255;
             if (!status_rejected && ((exec_mask >> lane) & 1)) {
-              auto narrow = [&](uint32_t raw, uint32_t seed) -> uint32_t {
+              auto narrow = [&](uint32_t raw, uint32_t seed, uint8_t modifier_bit) -> uint32_t {
+                const uint32_t sign = form.source == 0 ? 0x80000000U : 0x8000U;
+                if (abs & modifier_bit) {
+                  raw &= ~sign;
+                }
+                if (neg & modifier_bit) {
+                  raw ^= sign;
+                }
                 float decoded = form.source == 0   ? std::bit_cast<float>(raw)
                                 : form.source == 1 ? util::f16_to_f32(uint16_t(raw))
                                                    : util::bf16_to_f32(uint16_t(raw));
@@ -20096,12 +20105,13 @@ TEST(ArithBridgeTest, ScaledNarrowGfx950LayoutsAndPolicies) {
                 return gfx950_scaled_fp8_narrow(form.bf8, src_frac, decoded, exponent,
                                                 form.stochastic, seed, saturate);
               };
-              uint32_t value = narrow(input[a][lane], input[b][lane]);
+              uint32_t value = narrow(input[a][lane], input[b][lane], 1);
               if (!form.stochastic || form.fp4) {
                 value |= uint32_t(narrow(form.source == 0 ? (form.stochastic ? input[a + 1][lane]
                                                                              : input[b][lane])
                                                           : input[a][lane] >> 16,
-                                         util::prng_advance(input[b][lane])))
+                                         util::prng_advance(input[b][lane]),
+                                         form.source == 0 && !form.stochastic ? 2 : 1))
                          << (form.fp4 ? 4 : 8);
               }
               int shift = form.stochastic || form.fp4 ? 8 * ((selector >> 2) & 3)
@@ -20599,6 +20609,35 @@ TEST(ArithBridgeTest, CdnaDivisionFmasGuestRounding) {
   }
 }
 
+TEST(ArithBridgeTest, Cdna4Integer16TernaryPreservesOtherHalf) {
+  BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64);
+  fixture.wave->set_exec(1);
+  const uint32_t base = fixture.base();
+  fixture.cu->write_vgpr(base, 0, 0xffffU);
+  fixture.cu->write_vgpr(base + 1, 0, 7);
+  fixture.cu->write_vgpr(base + 2, 0, 3);
+  constexpr std::pair<uint16_t, uint32_t> cases[] = {
+      {cdna4::kVMin3I16Vop3, 0xffffU}, {cdna4::kVMax3I16Vop3, 7},       {cdna4::kVMed3I16Vop3, 3},
+      {cdna4::kVMin3U16Vop3, 3},       {cdna4::kVMax3U16Vop3, 0xffffU}, {cdna4::kVMed3U16Vop3, 7},
+  };
+  for (auto [opcode, expected] : cases) {
+    for (bool high : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << opcode << ':' << high);
+      constexpr uint32_t initial = 0xdeadbeefU;
+      fixture.cu->write_vgpr(base + 3, 0, initial);
+      auto words = cdna4::build_vop3(
+          opcode,
+          {.vdst = 3, .op_sel = uint8_t(high ? 8 : 0), .src0 = 256, .src1 = 257, .src2 = 258});
+      auto instruction = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.cu->read_vgpr(base + 3, 0),
+                high ? (expected << 16) | (initial & 0xffffU) : (initial & 0xffff0000U) | expected);
+    }
+  }
+}
+
 TEST(ArithBridgeTest, CdnaDivisionScaleGuestModesAndCondition) {
   for (auto architecture :
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
@@ -20614,7 +20653,7 @@ TEST(ArithBridgeTest, CdnaDivisionScaleGuestModesAndCondition) {
           const uint64_t exec_mask = sample == 0 ? 0 : 1ULL | (1ULL << (lanes - 1));
           fixture.wave->set_exec(exec_mask);
           fixture.wave->set_vcc(0x55);
-          uint64_t expected_condition = 0x55;
+          uint64_t expected_condition = architecture == rocjitsu::IsaFamily::Cdna4 ? 0 : 0x55;
           uint64_t expected[64]{};
           for (uint32_t lane : {0U, lanes - 1}) {
             const uint64_t one = wide ? 0x3ff0000000000000ULL : 0x3f800000ULL;
@@ -21372,7 +21411,7 @@ TEST(ArithBridgeTest, CdnaFp32Math) {
                 rj_arith_v_rsq_f32_w64_gfx950,        rj_arith_v_sqrt_f32_w64_gfx950,
                 rj_arith_v_exp_f32_w64_gfx950,        rj_arith_v_log_f32_w64_gfx950,
                 rj_arith_v_sin_f32_w64_gfx950,        rj_arith_v_cos_f32_w64_gfx950,
-                rj_arith_v_exp_legacy_f32_w64_gfx942, rj_arith_v_log_legacy_f32_w64_gfx942};
+                rj_arith_v_exp_legacy_f32_w64_gfx950, rj_arith_v_log_legacy_f32_w64_gfx950};
             ASSERT_EQ(calls[op](flags, exec_mask, modifiers, &d, &a, &state), RJ_ARITH_SUCCESS);
             if (vop3) {
               words =

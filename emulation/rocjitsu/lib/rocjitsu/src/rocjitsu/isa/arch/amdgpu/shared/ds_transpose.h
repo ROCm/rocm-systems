@@ -73,7 +73,9 @@ inline void transpose_b64(std::vector<uint8_t> &response, uint32_t num_elems, ui
 ///
 /// Each of source lanes 0..31 reads eight adjacent matrix rows for one K
 /// coordinate. Wave32 writes two VGPRs per lane. RDNA4 Wave64 consumes the
-/// same 32 source addresses but writes one VGPR across 64 destination lanes.
+/// same 32 source addresses and writes one VGPR per lane. In Wave64, the
+/// two eight-row blocks occupy separate 32-lane halves, and K bit 2 selects
+/// an eight-lane group within each half.
 inline void transpose_wmma_tr_b8(std::vector<uint8_t> &response_data, uint32_t &num_elems,
                                  uint32_t wf_size) {
   constexpr uint32_t source_lanes = 32;
@@ -92,7 +94,7 @@ inline void transpose_wmma_tr_b8(std::vector<uint8_t> &response_data, uint32_t &
       uint32_t dest_lane;
       uint32_t dest_byte;
       if (wf_size == 64) {
-        dest_lane = matrix_row + 16u * k_hi + 32u * ((k_lo >> 2) & 1u);
+        dest_lane = byte + 8u * (k_lo >> 2) + 16u * k_hi + 32u * ((source_lane >> 3) & 1u);
         dest_byte = k_lo & 3u;
       } else {
         dest_lane = matrix_row + 16u * k_hi;

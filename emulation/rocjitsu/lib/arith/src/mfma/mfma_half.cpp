@@ -39,7 +39,8 @@ template <int M, int K, int Batch, bool Bf16, rocjitsu::arith::MfmaF32Model Mode
 // Evaluate a full MFMA wave after validating controls; errors do not access
 // operands.
 template <int M, int K, int Batch, bool Bf16, bool Gfx942 = false,
-          rocjitsu::arith::MfmaF32Model Model = rocjitsu::arith::MfmaF32Model::Default>
+          rocjitsu::arith::MfmaF32Model Model = rocjitsu::arith::MfmaF32Model::Default,
+          bool Gfx950SingleBlock = false>
 int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
          const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
@@ -48,6 +49,11 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   if (int error = validate(flags, instruction_flags & ~0x3ffULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
+  }
+  if constexpr (Gfx950SingleBlock) {
+    if (((instruction_flags >> RJ_ARITH_MFMA_BLGP_SHIFT) & 7) == 1) {
+      instruction_flags &= ~(7ULL << RJ_ARITH_MFMA_BLGP_SHIFT);
+    }
   }
   // Captured gfx942 forms with default source controls support exact modes for both FP16_OVFL=0 and
   // 1.
@@ -155,14 +161,16 @@ int rj_arith_v_mfma_f32_16x16x16_f16_w64(uint64_t flags, uint64_t instruction_fl
 int rj_arith_v_mfma_f32_16x16x32_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c) {
-  return mfma<16, 32, 1, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<16, 32, 1, false, false, rocjitsu::arith::MfmaF32Model::Default, true>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate 32x32x16 FP16 MFMA with 1 independent matrix block(s).
 int rj_arith_v_mfma_f32_32x32x16_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c) {
-  return mfma<32, 16, 1, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<32, 16, 1, false, false, rocjitsu::arith::MfmaF32Model::Default, true>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate 32x32x4 BF16 MFMA with 2 independent matrix block(s).
@@ -204,14 +212,16 @@ int rj_arith_v_mfma_f32_16x16x16_bf16_w64(uint64_t flags, uint64_t instruction_f
 int rj_arith_v_mfma_f32_16x16x32_bf16_w64(uint64_t flags, uint64_t instruction_flags,
                                           uint32_t *const *d, const uint32_t *const *a,
                                           const uint32_t *const *b, const uint32_t *const *c) {
-  return mfma<16, 32, 1, true>(flags, instruction_flags, d, a, b, c);
+  return mfma<16, 32, 1, true, false, rocjitsu::arith::MfmaF32Model::Default, true>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate 32x32x16 BF16 MFMA with 1 independent matrix block(s).
 int rj_arith_v_mfma_f32_32x32x16_bf16_w64(uint64_t flags, uint64_t instruction_flags,
                                           uint32_t *const *d, const uint32_t *const *a,
                                           const uint32_t *const *b, const uint32_t *const *c) {
-  return mfma<32, 16, 1, true>(flags, instruction_flags, d, a, b, c);
+  return mfma<32, 16, 1, true, false, rocjitsu::arith::MfmaF32Model::Default, true>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate the gfx950 form using the existing approximate model.
@@ -242,7 +252,8 @@ int rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950(uint64_t flags, uint64_t instru
 int rj_arith_v_mfma_f32_32x32x8_f16_w64_gfx950(uint64_t flags, uint64_t instruction_flags,
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c) {
-  return mfma<32, 8, 1, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<32, 8, 1, false, false, rocjitsu::arith::MfmaF32Model::Default, true>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate the gfx950 form using the existing approximate model.
@@ -250,7 +261,8 @@ int rj_arith_v_mfma_f32_16x16x16_f16_w64_gfx950(uint64_t flags, uint64_t instruc
                                                 uint32_t *const *d, const uint32_t *const *a,
                                                 const uint32_t *const *b,
                                                 const uint32_t *const *c) {
-  return mfma<16, 16, 1, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<16, 16, 1, false, false, rocjitsu::arith::MfmaF32Model::Default, true>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate the gfx950 form using the existing approximate model.
@@ -282,7 +294,8 @@ int rj_arith_v_mfma_f32_32x32x8_bf16_w64_gfx950(uint64_t flags, uint64_t instruc
                                                 uint32_t *const *d, const uint32_t *const *a,
                                                 const uint32_t *const *b,
                                                 const uint32_t *const *c) {
-  return mfma<32, 8, 1, true>(flags, instruction_flags, d, a, b, c);
+  return mfma<32, 8, 1, true, false, rocjitsu::arith::MfmaF32Model::Default, true>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate the gfx950 form using the existing approximate model.
@@ -290,7 +303,8 @@ int rj_arith_v_mfma_f32_16x16x16_bf16_w64_gfx950(uint64_t flags, uint64_t instru
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
                                                  const uint32_t *const *c) {
-  return mfma<16, 16, 1, true>(flags, instruction_flags, d, a, b, c);
+  return mfma<16, 16, 1, true, false, rocjitsu::arith::MfmaF32Model::Default, true>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate 2 32x32x2 BF16 matrix block(s) with the inherited gfx908 policy.
