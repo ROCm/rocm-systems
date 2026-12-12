@@ -52,7 +52,7 @@ jobs:
       changed_dockerfile: ${{ steps.ci-flags.outputs.changed_dockerfile }}
       ci_matrix: ${{ steps.matrices.outputs.ci_matrix }}
       build_CI_images_matrix: ${{ steps.build-ci-images-matrix.outputs.build_CI_images_matrix }}
-      ci_images: ${{ steps.ci-images.outputs.ci_images }}
+      ci_images: ${{ steps.build-ci-images-matrix.outputs.ci_images }}
       default_ci_image: ${{ steps.default-ci-image.outputs.default_ci_image }}
       nightly_build: ${{ steps.nightly.outputs.nightly_build }}
       nightly_rocm_version: ${{ steps.nightly.outputs.nightly_rocm_version }}
@@ -162,8 +162,11 @@ jobs:
               | jq -e '.include[]? | select(.rocm_versions == "nightly")' >/dev/null; then
             ./util/resolve-rocm-nightly.sh | tee -a "${GITHUB_OUTPUT}"
           else
-            echo "nightly_build=" >> "${GITHUB_OUTPUT}"
-            echo "nightly_rocm_version=" >> "${GITHUB_OUTPUT}"
+            {
+              echo "nightly_build="
+              echo "nightly_rocm_version="
+              echo "nightly_recent_builds="
+            } >> "${GITHUB_OUTPUT}"
           fi
       - name: Compute CI image names
         id: ci-images
@@ -192,10 +195,44 @@ jobs:
           echo "List of CI Images: "
           echo "${ci_images}" | jq .
           echo "ci_images=${ci_images}" >> "${GITHUB_OUTPUT}"
+      - name: Compute images to build
+        id: build-ci-images-matrix
+        working-directory: rocm-systems/projects/hipfile
+        env:
+          # A pull request from a fork gets a read-only GITHUB_TOKEN, whatever
+          # the permissions below ask for, so it can't push images. A Dependabot
+          # pull request's token is read-only only by default, so
+          # build_CI_image's packages: write lets it push.
+          CAN_PUSH_IMAGES: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          CHANGED_DOCKERFILE: ${{ steps.ci-flags.outputs.changed_dockerfile }}
+          FULL_CI_IMAGES_MATRIX: ${{ steps.matrices.outputs.full_CI_images_matrix }}
+          CI_IMAGES: ${{ steps.ci-images.outputs.ci_images }}
+          NIGHTLY_BUILD: ${{ steps.nightly.outputs.nightly_build }}
+          NIGHTLY_RECENT_BUILDS: ${{ steps.nightly.outputs.nightly_recent_builds }}
+        # build_CI_images_matrix and ci_images are computed by
+        # util/build-ci-images-matrix.sh (see plan_ci_images). Sourcing it sets
+        # the shell vars from the env vars above: a Dockerfile change rebuilds
+        # the whole catalog, otherwise only nightly rows whose images aren't
+        # already published in GHCR (querying the registry) are kept -- so in
+        # the common case the set is empty and build_CI_image is skipped. A run
+        # that can't push images (a fork's) builds no nightly image, and uses
+        # the newest published one instead, which is about a day old. It fails
+        # here if it changes a Dockerfile, since its jobs couldn't use the
+        # images it built.
+        run: |
+          source ./util/build-ci-images-matrix.sh
+          echo "hipFile Build CI Images Matrix: "
+          echo "${build_CI_images_matrix}" | jq .
+          echo "CI Images to use: "
+          echo "${ci_images}" | jq .
+          {
+            echo "build_CI_images_matrix=${build_CI_images_matrix}"
+            echo "ci_images=${ci_images}"
+          } >> "${GITHUB_OUTPUT}"
       - name: Resolve default CI image
         id: default-ci-image
         env:
-          CI_IMAGES: ${{ steps.ci-images.outputs.ci_images }}
+          CI_IMAGES: ${{ steps.build-ci-images-matrix.outputs.ci_images }}
         # Looks up AIS_DEFAULT_CI_IMAGE_KEY in ci_images. Fails here if the key
         # isn't in the map rather than handing downstream jobs an empty image.
         run: |
@@ -206,24 +243,6 @@ jobs:
           fi
           echo "Default CI Image: ${default_ci_image}"
           echo "default_ci_image=${default_ci_image}" >> "${GITHUB_OUTPUT}"
-      - name: Compute images to build
-        id: build-ci-images-matrix
-        working-directory: rocm-systems/projects/hipfile
-        env:
-          CHANGED_DOCKERFILE: ${{ steps.ci-flags.outputs.changed_dockerfile }}
-          FULL_CI_IMAGES_MATRIX: ${{ steps.matrices.outputs.full_CI_images_matrix }}
-          CI_IMAGES: ${{ steps.ci-images.outputs.ci_images }}
-        # build_CI_images_matrix is computed by util/build-ci-images-matrix.sh.
-        # Sourcing it sets the shell var from CHANGED_DOCKERFILE,
-        # FULL_CI_IMAGES_MATRIX and CI_IMAGES: a Dockerfile change rebuilds the
-        # whole catalog, otherwise only nightly rows whose images aren't
-        # already published in GHCR (querying the registry) are kept -- so
-        # in the common case the set is empty and build_CI_image is skipped.
-        run: |
-          source ./util/build-ci-images-matrix.sh
-          echo "hipFile Build CI Images Matrix: "
-          echo "${build_CI_images_matrix}" | jq .
-          echo "build_CI_images_matrix=${build_CI_images_matrix}" >> "${GITHUB_OUTPUT}"
 
   build_CI_image:
     # build_CI_images_matrix is empty when there's nothing to (re)build (no
