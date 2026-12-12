@@ -103,6 +103,7 @@ test_categories:
       - "RcclEpWaveTest.*"
       - "RcclEpLayoutTest.*"
       - "DeviceApi.RejectedCreate*"
+      - "DeviceApiFlow.*"
       - "GinDeviceTest.*"
       - "GinBackendMaskDispatchTest.*"
       - "NetIbMultiSeg.*"
