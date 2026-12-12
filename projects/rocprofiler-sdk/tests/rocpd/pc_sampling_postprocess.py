@@ -25,7 +25,7 @@
 """GPU-independent tests for rocpd PC-sampling post-processing.
 
 Each test writes schema-3.1.0 databases holding synthetic PC samples and replaces
-the COMGR-backed ``libpyrocpd.isa_decoder`` with :class:`FakeDecoder`, whose
+the COMGR-backed ``bindings.isa_decoder`` with :class:`FakeDecoder`, whose
 instruction text is derived from the code-object bytes.  Write-back happens at
 interpreter exit, so tests that inspect it run the importer in a subprocess.
 """
@@ -41,7 +41,7 @@ import uuid as uuidlib
 
 import pytest
 
-from rocpd import libpyrocpd
+from rocpd import bindings
 from rocpd.features import get_supported_features_from_version
 from rocpd.importer import RocpdImportData
 
@@ -60,13 +60,13 @@ FULL_EXEC_MASK = "18446744073709551615"
     [((3, 0, 5), False), ((3, 0, 99), False), ((3, 1, 0), True), ((3, 1, 1), True)],
 )
 def test_pc_sampling_schema_version_boundary(version, pc_sampling_available):
-    features = get_supported_features_from_version(libpyrocpd.schema_version(*version))
+    features = get_supported_features_from_version(bindings.schema_version(*version))
     assert ("pc_sampling" in features) == pc_sampling_available
     assert "spm_counter_location" in features
 
 
 class FakeDecoder:
-    """Stand-in for libpyrocpd.isa_decoder that names the byte at each offset."""
+    """Stand-in for bindings.isa_decoder that names the byte at each offset."""
 
     def __init__(self):
         self.objects = {}
@@ -120,11 +120,11 @@ import json
 import os
 import sys
 
-from rocpd import libpyrocpd
+from rocpd import bindings
 
 {fake_decoder}
 
-libpyrocpd.isa_decoder = FakeDecoder
+bindings.isa_decoder = FakeDecoder
 
 spec = json.loads(sys.argv[1])
 if "csv_main" in spec:
@@ -209,7 +209,7 @@ def stored_disassembly(path):
 
 
 def content_hash(data):
-    return libpyrocpd.code_object_content_hash(data)
+    return bindings.code_object_content_hash(data)
 
 
 def file_code_object(path, data):
@@ -374,12 +374,12 @@ def open_db(paths, **kwargs):
 
 @pytest.fixture
 def fake_decoder(monkeypatch):
-    monkeypatch.setattr(libpyrocpd, "isa_decoder", FakeDecoder)
+    monkeypatch.setattr(bindings, "isa_decoder", FakeDecoder)
 
 
 @pytest.fixture
 def counting_decoder(monkeypatch):
-    monkeypatch.setattr(libpyrocpd, "isa_decoder", CountingDecoder)
+    monkeypatch.setattr(bindings, "isa_decoder", CountingDecoder)
     monkeypatch.setattr(CountingDecoder, "builds", 0)
     monkeypatch.setattr(CountingDecoder, "decodes", 0)
     return CountingDecoder
@@ -771,6 +771,86 @@ def test_rebuilt_code_object_is_rejected(tmp_path, code_object):
     assert rows[0][3] is None
     assert rows[0][4].startswith("Decode unavailable")
     assert stored_disassembly(db) == []
+
+
+NOBINDINGS_DRIVER = """
+import json
+import sys
+
+from rocpd import bindings
+from rocpd.importer import RocpdImportData
+
+assert not bindings.supported()
+data = RocpdImportData(
+    sys.argv[1:], skip_auto_merge=True, cache_disassembly=True
+)
+rows = data.execute(
+    "SELECT instruction, instruction_comment, inst_type_name, stall_reason_name "
+    "FROM rocpd_gpu_pc_sample_decoded ORDER BY id"
+).fetchall()
+print("ROWS=" + json.dumps(rows))
+"""
+
+
+def run_nobindings(tmp_path, inputs):
+    import os
+
+    driver = tmp_path / "nobindings_driver.py"
+    driver.write_text(NOBINDINGS_DRIVER)
+    env = dict(os.environ, ROCPD_DISABLE_BINDINGS="1")
+    result = subprocess.run(
+        [sys.executable, str(driver)] + [str(x) for x in inputs],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        timeout=600,
+        env=env,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    for line in result.stdout.splitlines():
+        if line.startswith("ROWS="):
+            return [tuple(row) for row in json.loads(line[len("ROWS=") :])]
+    raise AssertionError(result.stdout + result.stderr)
+
+
+def test_isa_decode_is_not_supported_without_bindings(tmp_path, code_object):
+    path, data = code_object
+    db = tmp_path / "pc.db"
+    build_db(
+        db,
+        # no content hash: this test never needs the (native) hash function
+        code_objects=[{"id": 1, "uri": path.as_uri()}],
+        samples=[{"timestamp": 100, "offset": 4}],
+    )
+    rows = run_nobindings(tmp_path, [db])
+    assert len(rows) == 1
+    instruction, comment, inst_type_name, stall_reason_name = rows[0]
+    assert instruction is None
+    assert "decode not supported" in comment
+    assert inst_type_name is None
+    assert stall_reason_name is None
+    # nothing was decoded, so nothing may be written back
+    assert stored_disassembly(db) == []
+
+
+def test_stored_disassembly_is_served_without_bindings(tmp_path, code_object):
+    path, _ = code_object
+    db = tmp_path / "pc.db"
+    guid = build_db(
+        db,
+        code_objects=[{"id": 1, "uri": path.as_uri()}],
+        samples=[{"timestamp": 100, "offset": 4}],
+    )
+    with contextlib.closing(sqlite3.connect(str(db))) as conn:
+        table = disassembly_table(db)
+        conn.execute(
+            f'INSERT INTO "{table}" (guid, nid, pid, code_object_id, '
+            "code_object_offset, instruction, comment) VALUES (?, ?, ?, 1, 4, ?, '')",
+            (guid, NID, PID, "s_stored_insn"),
+        )
+        conn.commit()
+    rows = run_nobindings(tmp_path, [db])
+    assert rows[0][0] == "s_stored_insn"
 
 
 @pytest.mark.parametrize("same_bytes", [True, False])
@@ -1431,14 +1511,14 @@ def test_open_without_decoding_does_not_scan_samples(tmp_path, monkeypatch, code
     import rocpd.importer as importer
 
     statements = []
-    connect = importer.libpyrocpd.connect
+    connect = importer.bindings.connect
 
     def traced_connect(*args, **kwargs):
         connection = connect(*args, **kwargs)
         connection.set_trace_callback(lambda statement: statements.append(statement))
         return connection
 
-    monkeypatch.setattr(importer.libpyrocpd, "connect", traced_connect)
+    monkeypatch.setattr(importer.bindings, "connect", traced_connect)
 
     path, data = code_object
     pc_db = tmp_path / "pc.db"
