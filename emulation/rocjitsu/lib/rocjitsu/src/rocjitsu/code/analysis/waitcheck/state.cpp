@@ -93,6 +93,10 @@ bool has_conditional_route(WaitEventKind kind) {
   return kind == WaitEventKind::FlatLoad || kind == WaitEventKind::FlatStore;
 }
 
+auto &translation_age(auto &event, WaitCounterKind counter) {
+  return counter == WaitCounterKind::Ds ? event.min_younger_ds : event.min_younger_primary;
+}
+
 bool gfx10_flat_wait_credit_is_ordered(WaitCounterKind counter, WaitEventKind kind,
                                        rocjitsu::IsaFamily arch) {
   // GFX10 legacy FLAT reports VM/LGKM counter decrements in order even when the
@@ -232,8 +236,9 @@ void WaitcheckStateOps::apply_admission(PendingState &state, const Instruction &
     }
     const auto &translations = state.pending[counter_index(WaitCounterKind::X)];
     const bool releases_translation = std::ranges::any_of(translations, [&](const auto &pending) {
+      const auto age = translation_age(pending, event.counter);
       return vm_vsrc_event_implied_by_wait(pending.kind, event.counter) &&
-             pending.min_younger_primary >= remaining;
+             age != kNoPendingEventAge && age >= remaining;
     });
     if (reaches_capacity || releases_translation) {
       (void)apply_memory_wait(state, event.counter, remaining, arch);
@@ -533,16 +538,12 @@ void WaitcheckStateOps::age_events(PendingState &state, const PendingEvent &even
           (is_async_transfer_kind(translation.kind) && event.counter == WaitCounterKind::Async) ||
           (is_xcnt_vmem_event(translation) &&
            vm_vsrc_event_implied_by_wait(translation.kind, event.counter));
-      // An outstanding routed FLAT source implies a live completion queue.
-      // Another FLAT of the same family occupies both queues on gfx1250,
-      // even when its lanes select a different route. Count it once on its
-      // VMEM facet. Either FIFO can then certify the same minimum age.
-      const bool same_flat = has_conditional_route(translation.kind) &&
-                             translation.kind == event.kind && event.counter != WaitCounterKind::Ds;
-      if (same_completion && (!has_conditional_route(translation.kind) || same_flat) &&
+      if (same_completion &&
           completion_order_kind(event.counter, translation.kind, arch) == incoming) {
-        translation.min_younger_primary =
-            std::min<uint32_t>(maximum_wait, translation.min_younger_primary + units);
+        auto &age = translation_age(translation, event.counter);
+        if (age != kNoPendingEventAge) {
+          age = std::min<uint32_t>(maximum_wait, age + units);
+        }
       }
     }
   }
@@ -829,6 +830,7 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
           position->wmma_wait_states = 0;
         }
         position->min_younger_core = std::min(position->min_younger_core, event.min_younger_core);
+        position->min_younger_ds = std::min(position->min_younger_ds, event.min_younger_ds);
         position->min_younger_primary =
             std::min(position->min_younger_primary, event.min_younger_primary);
       }
@@ -1123,7 +1125,27 @@ void WaitcheckStateOps::apply_xcnt_wait_implied_by_memory(PendingState &state,
     return is_xcnt_vmem_event(event) && vm_vsrc_event_implied_by_wait(event.kind, counter) &&
            !flat_has_other_pending_counters(state, event.kind, counter);
   };
+  // A dedicated VMEM request can advance one possible route of a FLAT
+  // operation while an LDS request advances the other. Preserve each
+  // proof until both hold, even across separate wait instructions.
+  if (counter == WaitCounterKind::Load || counter == WaitCounterKind::Store ||
+      counter == WaitCounterKind::Ds) {
+    for (auto &event : state.pending[counter_index(WaitCounterKind::X)]) {
+      if (!has_conditional_route(event.kind) ||
+          !vm_vsrc_event_implied_by_wait(event.kind, counter)) {
+        continue;
+      }
+      auto &age = translation_age(event, counter);
+      if (age >= count) {
+        age = kNoPendingEventAge;
+      }
+    }
+  }
   retire_completed_xcnt(state, [&](const PendingEvent &event) {
+    if (has_conditional_route(event.kind)) {
+      return event.min_younger_ds == kNoPendingEventAge &&
+             event.min_younger_primary == kNoPendingEventAge;
+    }
     return linked(event) && event.min_younger_primary >= count;
   });
   // A primary zero proves every request of its class complete, including
@@ -1440,21 +1462,6 @@ util::Result WaitcheckStateOps::apply_wait_fields(PendingState &state, const Wai
                                                   rocjitsu::IsaFamily arch) {
   if (amdgpu::waitcnt_model(arch).failed()) {
     return util::Result::failure();
-  }
-  const auto ds = fields[counter_index(WaitCounterKind::Ds)];
-  const auto load = fields[counter_index(WaitCounterKind::Load)];
-  const auto store = fields[counter_index(WaitCounterKind::Store)];
-  if (arch == rocjitsu::IsaFamily::Cdna5 && ds && (load || store)) {
-    // A translation can complete through either the VMEM or LDS path. A
-    // combined wait proves it is safe when both thresholds cover the same
-    // operation, independently of addresses or routing of individual lanes.
-    retire_completed_xcnt(state, [&](const PendingEvent &event) {
-      if (!has_conditional_route(event.kind)) {
-        return false;
-      }
-      const auto primary = event.kind == WaitEventKind::FlatLoad ? load : store;
-      return primary && event.min_younger_primary >= std::max(*ds, *primary);
-    });
   }
   for (size_t i = 0; i < fields.size(); ++i) {
     if (!fields[i]) {
