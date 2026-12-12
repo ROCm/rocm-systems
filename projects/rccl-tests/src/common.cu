@@ -31,6 +31,7 @@
 #include "verifiable.h"
 #include "util.h"
 #include "gin_sdma_devtime_host.h"
+#include "timing_diag.h"
 
 #if defined(NCCL_OS_LINUX)
 extern char **environ;
@@ -166,6 +167,8 @@ int parallel_init = 0;
 int blocking_coll = 0;
 int per_iter_timing = 0;
 int per_iter_skip = 0;
+// 0=host timer (stock), 1=GPU events, 2=GPU events after an untimed all-reduce lead-in, 3=host timer after the lead-in
+int timer_mode = 0;
 static int streamnull = 0;
 static int timeout = 0;
 int cudaGraphLaunches = 0;
@@ -1609,6 +1612,35 @@ testResult_t destroyEvents(struct threadArgs* args, int eventIters) {
   return testSuccess;
 }
 
+// --timer 2/3 lead-in: an untimed 64-float all-reduce on per-thread scratch, released at process exit.
+static thread_local std::vector<float*> leadinBufs;
+static const size_t leadinCount = 64;
+
+static testResult_t enqueueLeadIn(struct threadArgs* args) {
+  if (args->nGpus > 1) NCCLCHECK(ncclGroupStart());
+  for (int i = 0; i < args->nGpus; i++) {
+    NCCLCHECK(ncclAllReduce(leadinBufs[i], leadinBufs[i], leadinCount, ncclFloat, ncclSum, args->comms[i],
+                            args->streams[i]));
+  }
+  if (args->nGpus > 1) NCCLCHECK(ncclGroupEnd());
+  return testSuccess;
+}
+
+// Allocates the scratch and runs one untimed lead-in so its connections exist before any measurement.
+// Called by every thread of every rank in threadRunTests, before the network counters start.
+static testResult_t setupLeadIn(struct threadArgs* args) {
+  for (int i = 0; i < args->nGpus; i++) {
+    float* b;
+    CUDACHECK(cudaSetDevice(args->gpus[i]));
+    CUDACHECK(cudaMalloc(&b, leadinCount*sizeof(float)));
+    CUDACHECK(cudaMemset(b, 0, leadinCount*sizeof(float)));
+    leadinBufs.push_back(b);
+  }
+  TESTCHECK(enqueueLeadIn(args));
+  TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  return testSuccess;
+}
+
 testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t op, int root, int in_place) {
   size_t count = args->nbytes / wordSize(type);
   if (datacheck) {
@@ -1622,7 +1654,41 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
     TESTCHECK(completeColl(args));
   }
 
+  const bool gpuTimer = timer_mode == 1 || timer_mode == 2;
+  const bool leadIn = timer_mode == 2 || timer_mode == 3;
+  if (leadIn && (int)leadinBufs.size() != args->nGpus) return testInternalError;  // setupLeadIn() not run
+
+  // --timer 1/2: per-GPU events [pre-lead-in, start, stop] on the measured stream, created before the barrier
+  std::vector<cudaEvent_t> tEv(gpuTimer ? 3*args->nGpus : 0);
+  auto recordTimerEvent = [&](int slot) -> testResult_t {
+    for (int i = 0; i < args->nGpus; i++) {
+      CUDACHECK(cudaSetDevice(args->gpus[i]));
+      CUDACHECK(cudaEventRecord(tEv[3*i+slot], args->streams[i]));
+    }
+    return testSuccess;
+  };
+  for (int i = 0; i < (int)tEv.size(); i++) {
+    CUDACHECK(cudaSetDevice(args->gpus[i/3]));
+    CUDACHECK(cudaEventCreate(&tEv[i]));
+  }
+
+  timing_diag::Record drec = {};
+  timing_diag::stamp(drec.barEnter);
   Barrier(args);
+  timing_diag::stamp(drec.barExit);
+  drec.injectNs = timing_diag::inject((args->proc*args->nThreads + args->thread)*args->nGpus);
+  timing_diag::stamp(drec.injectEnd);
+
+  // Peers that left the barrier late are waited for here, before the measured interval starts.
+  int64_t leadinStart = 0;
+  timing_diag::stamp(leadinStart);
+  if (leadIn) {
+    if (gpuTimer) TESTCHECK(recordTimerEvent(0));
+    TESTCHECK(enqueueLeadIn(args));
+  }
+  // --timer 3: the host timer starts only once the lead-in has completed
+  if (timer_mode == 3) TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  if (gpuTimer) TESTCHECK(recordTimerEvent(1));
 
   // Device-time-only mode (--device_timing=2): for collectives that provide a
   // device-timing hook, skip the host/graph timed loop entirely and report the
@@ -1656,6 +1722,7 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
   // Performance Benchmark
   double collOnlySec = 0;
   int pairedEvents = record && blocking_coll == 3;
+  timing_diag::stamp(drec.timerStart);
   timer tim;
   if (!deviceOnly) {
     for (int iter = 0; iter < iters; iter++) {
@@ -1675,6 +1742,7 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
     }
   }
   if (record && !pairedEvents) TESTCHECK(recordEvents(args, iters, iters));
+  if (gpuTimer) TESTCHECK(recordTimerEvent(2));
 
 #if HIP_VERSION >= 50221310
   if (cudaGraphLaunches >= 1 && !deviceOnly) {
@@ -1734,17 +1802,37 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
 
   double cputimeSec = blocking_coll == 3 ? collOnlySec : tim.elapsed();
   cputimeSec = rccl_tests_devtime::normalizeElapsedPerIter(cputimeSec, iters, agg_iters);
+  timing_diag::stamp(drec.enqueued);
   TESTCHECK(completeColl(args));
+  timing_diag::stamp(drec.complete);
 
   // Exclude per-iteration result processing from the reported time.
   double deltaSec = blocking_coll == 3 ? collOnlySec : tim.elapsed();
   deltaSec = rccl_tests_devtime::normalizeElapsedPerIter(deltaSec, iters, agg_iters);
   deltaSec = rccl_tests_devtime::applyCudaGraphLaunchesScale(deltaSec, cudaGraphLaunches);
+  drec.hostPerOpUs = deltaSec*1e6;
+  drec.gpuPerOpUs = drec.leadinUs = -1;
+  if (timer_mode == 3) drec.leadinUs = (drec.timerStart - leadinStart)*1e-3;
+  // completeColl skips the stream sync in blocking mode with a single aggregated iteration.
+  if ((gpuTimer || record) && blocking_coll && agg_iters <= 1)
+    TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  if (gpuTimer) {
+    // Local per-GPU event time per measured op; slowest local GPU, like the host timer.
+    double gpuSec = 0, leadSec = 0;
+    for (int i = 0; i < args->nGpus; i++) {
+      float ms = 0, lms = 0;
+      CUDACHECK(cudaEventElapsedTime(&ms, tEv[3*i+1], tEv[3*i+2]));
+      if (timer_mode == 2) CUDACHECK(cudaEventElapsedTime(&lms, tEv[3*i], tEv[3*i+1]));
+      gpuSec = std::max(gpuSec, ms*1e-3);
+      leadSec = std::max(leadSec, lms*1e-3);
+      for (int e = 0; e < 3; e++) CUDACHECK(cudaEventDestroy(tEv[3*i+e]));
+    }
+    deltaSec = rccl_tests_devtime::normalizeElapsedPerIter(gpuSec, iters, agg_iters);
+    drec.gpuPerOpUs = deltaSec*1e6;
+    if (timer_mode == 2) drec.leadinUs = leadSec*1e6;
+  }
 
   if (record) {
-    // completeColl skips the stream sync in blocking mode with a single aggregated iteration.
-    if (blocking_coll && agg_iters <= 1)
-      TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
     TESTCHECK(getElapsedTimes(args, iters, agg_iters));
     TESTCHECK(destroyEvents(args, iters));
   }
@@ -1938,6 +2026,19 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
         args->reporter->addResult((args->nThreads * args->nGpus), args->nProcs, args->totalProcs, largestMessageSize, in_place, timeUsec, algBw, busBw);
       }
     }
+  }
+
+  if (timing_diag::enabled()) {
+    static thread_local int dcall = 0;
+    drec.call = dcall++;
+    drec.thread = args->thread;
+    drec.gpu = args->gpus[0];
+    drec.inPlace = in_place;
+    drec.bytes = std::max(args->sendBytes, args->expectedBytes);
+    drec.iters = iters*agg_iters;
+    drec.timerMode = timer_mode;
+    drec.reportedUs = skipMetricRow ? -1 : timeUsec;  // the value printed for this row
+    timing_diag::push(drec);
   }
 
   if (!skipMetricRow && record && args->ms) {
@@ -2444,6 +2545,9 @@ testResult_t threadRunTests(struct threadArgs* args) {
     CUDACHECK(cudaSetDevice(args->gpus[g]));
     getGPUMemoryInfo(nullptr, &totalGpuFreeMem[g]);
   }
+  // Inside the -M window: the lead-in's connections are shared with the tested collective, so excluding them
+  // would hide part of its footprint. Before the network counters, so setup traffic is not counted.
+  if ((timer_mode == 2 || timer_mode == 3) && leadinBufs.empty()) TESTCHECK(setupLeadIn(args));
 
   // Set device to the first of our GPUs. If we don't do that, some operations
   // will be done on the current GPU (by default : 0) and if the GPUs are in
@@ -2753,6 +2857,7 @@ int main(int argc, char* argv[], char **envp) {
     {"buffer_layout", required_argument, 0, 256},
     {"nsegments", required_argument, 0, 257},
     {"host_segments", required_argument, 0, 258},
+    {"timer", required_argument, 0, 1001},
     {"help", no_argument, 0, 'h'},
     {}
   };
@@ -2965,6 +3070,17 @@ int main(int argc, char* argv[], char **envp) {
           return -1;
         }
         break;
+      case 1001: {
+        char* end = nullptr;
+        long t = strtol(optarg, &end, 0);
+        if (end == optarg || *end || t < 0 || t > 3) {
+          fprintf(stderr, "timer must be 0 (host, default), 1 (GPU events), 2 (GPU events + all-reduce lead-in) or "
+                          "3 (host + all-reduce lead-in), got '%s'\n", optarg);
+          return -1;
+        }
+        timer_mode = (int)t;
+        break;
+      }
       case 'L':
         devtimeLoop = (int)strtol(optarg, NULL, 0);
         break;
@@ -3059,6 +3175,10 @@ int main(int argc, char* argv[], char **envp) {
             "    i_p99 uses nearest-rank percentile and may equal i_max\n\t"
             "    with <100 samples) (default: 0)] \n\t"
             "[-K,--per_iter_skip <count> exclude leading samples from -I summary stats (default: 0)] \n\t"
+            "[--timer <0/1/2/3> 0=host timer, 1=GPU events around the measured batch,\n\t"
+            "    2=GPU events after an untimed small all-reduce lead-in on the same stream,\n\t"
+            "    3=host timer after that lead-in completes (recommended: excludes barrier exit skew)\n\t"
+            "    (with -z 1, 1 and 2 include the per-iteration barrier wait) (default: 0)] \n\t"
             "[-B,--device_timing <0/1/2> in-kernel device timing: 0=off, 1=augment (extra line), 2=device-only metric (default: 0)] \n\t"
             "[-L,--devtime_loop <count> timed-kernel loop iterations (default: 10)] \n\t"
             "[-P,--devtime_skip <count> timed-kernel warmup skip iterations (default: 10)] \n\t"
@@ -3178,6 +3298,10 @@ int main(int argc, char* argv[], char **envp) {
     fprintf(stderr, "per-iteration skip (-K) must be between 0 and %d. Disabling.\n", iters - 1);
     per_iter_skip = 0;
   }
+  if (timer_mode && (cudaGraphLaunches >= 1 || blocking_coll == 3 || per_iter_timing || deviceImpl)) {
+    fprintf(stderr, "--timer 1/2/3 is incompatible with -G, -z 3, -I and -D. Using the host timer.\n");
+    timer_mode = 0;
+  }
   if (per_iter_skip && !per_iter_timing) {
     fprintf(stderr, "per-iteration skip (-K) requires per-iteration timing (-I 1). Disabling.\n");
     per_iter_skip = 0;
@@ -3293,6 +3417,9 @@ testResult_t run() {
       return testNcclError;
   }
 #endif
+  timing_diag::init(proc, totalProcs, localRank, /*allowed=*/cudaGraphLaunches == 0,
+                    /*commRanks=*/ncclProcs*nThreads*nGpus);
+  timing_diag::begin();
   is_main_thread = is_main_proc = (proc == 0) ? 1 : 0;
 
   jsonIdentifyWriter(is_main_thread);
@@ -3607,6 +3734,7 @@ testResult_t run() {
     }
   }
 
+  timing_diag::finish();
 #ifdef MPI_SUPPORT
   MPI_Allreduce(MPI_IN_PLACE, &errors[0], 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
   MPI_Allreduce(MPI_IN_PLACE, &devMemUsed[0], 1, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
