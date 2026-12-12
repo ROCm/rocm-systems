@@ -385,10 +385,13 @@ std::string_view attributeValue(std::string_view xml, std::string_view attribute
 }
 
 // Prefix every <testsuite name=...> and <testcase classname=...> in *xml* with *qualifier*.
+// CDATA sections (a failure's text) are copied as they are.
 std::string applyQualifier(std::string_view xml, std::string_view qualifier)
 {
     constexpr std::string_view kSuiteAttribute = "<testsuite name=\"";
     constexpr std::string_view kClassAttribute = "classname=\"";
+    constexpr std::string_view kCdataStart = "<![CDATA[";
+    constexpr std::string_view kCdataEnd = "]]>";
 
     const std::string insert = fmt::format("{}/", qualifier);
     std::string out;
@@ -397,7 +400,16 @@ std::string applyQualifier(std::string_view xml, std::string_view qualifier)
     while (pos < xml.size()) {
         const size_t suite = xml.find(kSuiteAttribute, pos);
         const size_t klass = xml.find(kClassAttribute, pos);
+        const size_t cdata = xml.find(kCdataStart, pos);
         const size_t hit = std::min(suite, klass);
+        if (cdata < hit) {
+            const size_t end = xml.find(kCdataEnd, cdata + kCdataStart.size());
+            const size_t after =
+                end == std::string_view::npos ? xml.size() : end + kCdataEnd.size();
+            out.append(xml.substr(pos, after - pos));
+            pos = after;
+            continue;
+        }
         if (hit == std::string_view::npos) {
             out.append(xml.substr(pos));
             break;
@@ -606,6 +618,7 @@ struct Options {
     bool help = false;
     bool listTests = false;
     bool alsoRunDisabled = false;
+    std::vector<std::string> disabledFlags;
     std::string filter = "*";
     std::string outputPath;  // empty: no report
     ReportFormat outputFormat = ReportFormat::Xml;
@@ -632,18 +645,13 @@ void applyOutputSpec(std::string_view value, Options *options)
     options->outputPath = path;
 }
 
-// gtest's rule for a boolean GTEST_ variable: set and not "0".
-bool environmentFlagIsSet(std::optional<std::string_view> value)
-{
-    return value && *value != "0";
-}
+constexpr std::string_view kDisabledFlag = "--gtest_also_run_disabled_tests";
 
-// *args* (argv[1:]) parsed into Options, with *outputEnv*, *filterEnv* and *disabledEnv* standing
-// for GTEST_OUTPUT, GTEST_FILTER and GTEST_ALSO_RUN_DISABLED_TESTS. Anything not acted on is
-// forwarded to the children verbatim.
+// *args* (argv[1:]) parsed into Options, with *outputEnv* and *filterEnv* standing for
+// GTEST_OUTPUT and GTEST_FILTER. --gtest_also_run_disabled_tests is only collected, for
+// applyDisabledFlags(). Anything not acted on is forwarded to the children verbatim.
 Options parseArgs(const std::vector<std::string> &args, std::string_view outputEnv = "",
-                  std::string_view filterEnv = "",
-                  std::optional<std::string_view> disabledEnv = std::nullopt)
+                  std::string_view filterEnv = "")
 {
     constexpr std::string_view kFilterFlag = "--gtest_filter=";
     constexpr std::string_view kOutputFlag = "--gtest_output=";
@@ -655,20 +663,14 @@ Options parseArgs(const std::vector<std::string> &args, std::string_view outputE
     if (!filterEnv.empty()) {
         options.filter = std::string(filterEnv);   // an explicit flag below overrides this
     }
-    if (environmentFlagIsSet(disabledEnv)) {
-        options.alsoRunDisabled = true;
-        options.passthrough.emplace_back("--gtest_also_run_disabled_tests");
-    }
     for (const std::string &arg : args) {
         if (isHelpFlag(arg)) {
             options.help = true;
         } else if (arg == "--gtest_list_tests") {
             options.listTests = true;
-        } else if (arg == "--gtest_also_run_disabled_tests") {
-            if (!options.alsoRunDisabled) {
-                options.passthrough.push_back(arg);
-            }
-            options.alsoRunDisabled = true;
+        } else if (arg == kDisabledFlag ||
+                   (startsWith(arg, kDisabledFlag) && arg[kDisabledFlag.size()] == '=')) {
+            options.disabledFlags.push_back(arg);
         } else if (startsWith(arg, kFilterFlag)) {
             options.filter = arg.substr(kFilterFlag.size());
         } else if (startsWith(arg, kOutputFlag)) {
@@ -678,6 +680,27 @@ Options parseArgs(const std::vector<std::string> &args, std::string_view outputE
         }
     }
     return options;
+}
+
+// Init gtest with *options*' --gtest_also_run_disabled_tests flags and nothing else of the
+// caller's, so gtest itself reads them over GTEST_ALSO_RUN_DISABLED_TESTS, by its own rules, and
+// the children are sent the outcome once, as the bare flag.
+void applyDisabledFlags(const char *argv0, Options *options)
+{
+    std::vector<std::string> owned = {argv0 == nullptr ? "" : argv0};
+    owned.insert(owned.end(), options->disabledFlags.begin(), options->disabledFlags.end());
+    std::vector<char *> gtestArgv;
+    for (std::string &argument : owned) {
+        gtestArgv.push_back(argument.data());
+    }
+    gtestArgv.push_back(nullptr);
+    int gtestArgc = static_cast<int>(owned.size());
+    ::testing::InitGoogleTest(&gtestArgc, gtestArgv.data());
+
+    options->alsoRunDisabled = ::testing::GTEST_FLAG(also_run_disabled_tests);
+    if (options->alsoRunDisabled) {
+        options->passthrough.emplace_back(kDisabledFlag);
+    }
 }
 
 // ── process and filesystem plumbing ─────────────────────────────────
@@ -699,19 +722,36 @@ std::string selfDirectory(const char *argv0)
     return parent.empty() ? std::string(".") : parent.string();
 }
 
-// The binaries named by *directory*'s manifest, in order; empty when there is no manifest.
-std::vector<std::string> manifestBinaries(const std::string &directory)
+// A manifest line that was not fronted, and why.
+struct RejectedLine {
+    std::string line;
+    std::string reason;
+};
+
+// What *directory*'s manifest names: the binaries to front, in order, and the lines refused.
+// Both empty when there is no manifest.
+struct Manifest {
+    std::vector<std::string> binaries;
+    std::vector<RejectedLine> rejected;
+};
+
+Manifest readManifest(const std::string &directory)
 {
-    std::ifstream manifest((fs::path(directory) / kBinaryManifest).string());
-    if (!manifest) {
+    std::ifstream file((fs::path(directory) / kBinaryManifest).string());
+    if (!file) {
         return {};
     }
     std::error_code selfEc;
     const fs::path self = fs::weakly_canonical(selfPath(), selfEc);
 
-    std::vector<std::string> names;
+    Manifest manifest;
+    const auto reject = [&manifest](const std::string &line, std::string reason) {
+        fmt::print(stderr, "host-test-dispatch: refusing \"{}\" in {}: {}\n", line,
+                   kBinaryManifest, reason);
+        manifest.rejected.push_back({line, std::move(reason)});
+    };
     std::string line;
-    while (std::getline(manifest, line)) {
+    while (std::getline(file, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
             line.pop_back();
         }
@@ -719,28 +759,25 @@ std::vector<std::string> manifestBinaries(const std::string &directory)
             continue;
         }
         if (fs::path(line).filename() != fs::path(line)) {
-            fmt::print(stderr, "host-test-dispatch: ignoring \"{}\" in {}: a binary name, not a"
-                               " path, is expected on each line\n",
-                       line, kBinaryManifest);
+            reject(line, "a binary name, not a path, is expected on each line");
             continue;
         }
         std::error_code ec;
         const fs::path resolved = fs::weakly_canonical(fs::path(directory) / line, ec);
         if (!selfEc && !ec && resolved == self) {
-            fmt::print(stderr, "host-test-dispatch: ignoring \"{}\" in {}: it resolves to this"
-                               " executable, which would run the front door inside itself\n",
-                       line, kBinaryManifest);
+            reject(line, "it resolves to this executable, which would run the front door inside"
+                         " itself");
             continue;
         }
-        if (std::find(names.begin(), names.end(), line) != names.end()) {
-            fmt::print(stderr, "host-test-dispatch: ignoring \"{}\" in {}: already named, and a"
-                               " second child of that name would overwrite the first's report\n",
-                       line, kBinaryManifest);
+        if (std::find(manifest.binaries.begin(), manifest.binaries.end(), line) !=
+            manifest.binaries.end()) {
+            reject(line, "already named, and a second child of that name would overwrite the"
+                         " first's report");
             continue;
         }
-        names.push_back(line);
+        manifest.binaries.push_back(line);
     }
-    return names;
+    return manifest;
 }
 
 std::string binaryDirectory(const std::string &selfDir)
@@ -1163,6 +1200,12 @@ void installStopHandler()
     sigemptyset(&child.sa_mask);
     child.sa_flags = SA_RESTART | SA_NOCLDSTOP;
     sigaction(SIGCHLD, &child, nullptr);
+}
+
+// Send *signal* to the process group *group* only; false when the group has no members left.
+bool signalGroupOnly(pid_t group, int signal)
+{
+    return ::kill(-group, signal) == 0 || errno != ESRCH;
 }
 
 // Send *signal* to *pid*'s process group, or to *pid* alone when there is no group.
@@ -1625,6 +1668,11 @@ using SpawnFn = std::function<pid_t(const std::string &path, const std::vector<s
 using ReapFn = std::function<pid_t(ChildExit &exit, std::optional<std::chrono::milliseconds> within,
                                    bool returnOnStop)>;
 using KillFn = std::function<void(pid_t pid, int signal)>;
+// Sends *signal* to the process group *group* and never to a lone process of that number, and
+// returns whether the group still had a member. Signal 0 asks without sending anything.
+using GroupKillFn = std::function<bool(pid_t group, int signal)>;
+// Sleeps until *until*, or until something (e.g. a stop) wakes it sooner.
+using WaitFn = std::function<void(std::chrono::steady_clock::time_point until)>;
 using NowFn = std::function<std::chrono::steady_clock::time_point()>;
 using ReportPathFn = std::function<std::string(const std::string &qualifier, size_t part)>;
 
@@ -1635,6 +1683,9 @@ struct SchedulerOperations {
     NowFn now;
     ReportPathFn reportPath;
     TerminatedFn terminated;  // unset: cannot be stopped
+    // Either unset: what a SIGTERMed binary leaves in its group is not killed after the grace.
+    GroupKillFn killGroup;
+    WaitFn wait;
 };
 
 struct ScheduleOptions {
@@ -1751,20 +1802,35 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
         ready.push_back(index);
     }
     std::vector<RunningChild> running;
+    // The groups of binaries that exited on their SIGTERM with something still in the group:
+    // a descendant that ignored the signal. Each is sent SIGKILL when its grace runs out, as
+    // the binary's would have been had it held out too.
+    //
+    // The group is held only by its number. If it empties during the grace and the number is
+    // reused by a new group leader, that group is killed instead. That needs the pid allocator
+    // to wrap within the grace; closing it needs pidfd group signals (Linux 6.9) or a subreaper.
+    struct LingeringGroup {
+        pid_t group;
+        std::chrono::steady_clock::time_point due;
+    };
+    std::vector<LingeringGroup> lingering;
 
-    while (!ready.empty() || !running.empty()) {
+    // Report every selection still queued as failed with *reason*.
+    const auto failQueued = [&](const char *reason) {
+        for (const size_t index : ready) {
+            perSelection[index].push_back(crashFragment(selections[index].qualifier, reason));
+            ++failures;
+            nextPart[index] = filters[index].size();
+        }
+        ready.clear();
+    };
+
+    while (!ready.empty() || !running.empty() || !lingering.empty()) {
         // Stop: start nothing more and terminate what is running.
         if (!stopping && ops.terminated && ops.terminated()) {
             stopping = true;
             const std::chrono::steady_clock::time_point now = ops.now();
-            for (const size_t index : ready) {
-                perSelection[index].push_back(
-                    crashFragment(selections[index].qualifier,
-                                  "run was stopped before this binary started"));
-                ++failures;
-                nextPart[index] = filters[index].size();
-            }
-            ready.clear();
+            failQueued("run was stopped before this binary started");
             for (RunningChild &child : running) {
                 child.abandoned = true;
                 if (!child.escalation.termed()) {
@@ -1818,6 +1884,19 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
                                Escalation{deadlineAfter(ops.now(), schedule.childTimeout)}});
         }
 
+        {
+            const std::chrono::steady_clock::time_point now = ops.now();
+            lingering.erase(std::remove_if(lingering.begin(), lingering.end(),
+                                           [&](const LingeringGroup &group) {
+                                               if (now < group.due) {
+                                                   return false;
+                                               }
+                                               ops.killGroup(group.group, SIGKILL);
+                                               return true;
+                                           }),
+                            lingering.end());
+        }
+
         // Bounded by the nearest deadline, if any.
         Deadline nearest;
         for (const RunningChild &child : running) {
@@ -1825,6 +1904,19 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
             if (due && (!nearest || *due < *nearest)) {
                 nearest = due;
             }
+        }
+        for (const LingeringGroup &group : lingering) {
+            if (!nearest || group.due < *nearest) {
+                nearest = group.due;
+            }
+        }
+
+        // Nothing left to reap, only groups to kill once their grace runs out.
+        if (running.empty()) {
+            if (nearest) {
+                ops.wait(*nearest);
+            }
+            continue;
         }
 
         ChildExit exit;
@@ -1857,7 +1949,11 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
                                   "binary disappeared before its result could be collected"));
                 ++failures;
             }
+            for (const RunningChild &child : running) {
+                nextPart[child.selection] = filters[child.selection].size();
+            }
             running.clear();
+            failQueued("run ended before this binary started: its result could not be collected");
             break;
         }
 
@@ -1876,12 +1972,20 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
         if (verdict.skipRemainingParts) {
             nextPart[index] = filters[index].size();
         }
+        if (slot->escalation.termed() && !slot->escalation.killed() && ops.killGroup && ops.wait &&
+            ops.killGroup(slot->pid, 0)) {
+            lingering.push_back({slot->pid, *slot->escalation.due()});
+        }
         std::error_code ec;
         fs::remove(slot->reportPath, ec);
         running.erase(slot);
         if (nextPart[index] < filters[index].size()) {
             ready.push_back(index);
         }
+    }
+    // Only a failed reap leaves the loop with groups still waiting out their grace.
+    for (const LingeringGroup &group : lingering) {
+        ops.killGroup(group.group, SIGKILL);
     }
 
     std::vector<SuiteFragment> fragments;
@@ -1943,12 +2047,8 @@ int main(int argc, char **argv)
     const std::vector<std::string> args(argv + 1, argv + argc);
     const char *outputEnv = std::getenv("GTEST_OUTPUT");
     const char *filterEnv = std::getenv("GTEST_FILTER");
-    const char *disabledEnv = std::getenv("GTEST_ALSO_RUN_DISABLED_TESTS");
-    const Options options =
-        parseArgs(args, outputEnv == nullptr ? "" : outputEnv,
-                  filterEnv == nullptr ? "" : filterEnv,
-                  disabledEnv == nullptr ? std::nullopt
-                                         : std::optional<std::string_view>(disabledEnv));
+    Options options = parseArgs(args, outputEnv == nullptr ? "" : outputEnv,
+                                filterEnv == nullptr ? "" : filterEnv);
     warnAboutUnknownGtestVariables(gtestVariablesToStrip());
 
     const std::string directory = binaryDirectory(selfDirectory(argv[0]));
@@ -1956,7 +2056,7 @@ int main(int argc, char **argv)
     if (options.help) {
         fmt::print("{} runs the host-only test binaries beside it, as one gtest suite.\n",
                    fs::path(argv[0]).filename().string());
-        for (const std::string &binary : manifestBinaries(directory)) {
+        for (const std::string &binary : readManifest(directory).binaries) {
             fmt::print("  {}\n", binary);
         }
         fmt::print("\nCase names are qualified with the owning binary, e.g. MicroInit/Suite.Case,"
@@ -1970,19 +2070,23 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    // Init gtest without the caller's flags or GTEST_OUTPUT, which belong to the children and the
-    // merged report; resolveFilter() would otherwise write a report of its own.
+    // Init gtest without the caller's other flags or GTEST_OUTPUT, which belong to the children and
+    // the merged report; resolveFilter() would otherwise write a report of its own.
     ::testing::GTEST_FLAG(output) = "";
-    int gtest_argc = 1;
-    char *gtest_argv[] = {argv[0], nullptr};
-    ::testing::InitGoogleTest(&gtest_argc, gtest_argv);
+    applyDisabledFlags(argv[0], &options);
 
-    const std::vector<std::string> binaries = manifestBinaries(directory);
-    if (binaries.empty()) {
+    const Manifest manifest = readManifest(directory);
+    const std::vector<std::string> &binaries = manifest.binaries;
+    if (binaries.empty() && manifest.rejected.empty()) {
         fmt::print(stderr,
                    "host-test-dispatch: no {} in {} -- the build writes it beside the binaries"
                    " it produced, so re-run cmake, or write the file yourself with one binary"
                    " name per line.\n",
+                   kBinaryManifest, directory);
+        return 1;
+    }
+    if (binaries.empty()) {
+        fmt::print(stderr, "host-test-dispatch: {} in {} names no binary it can front\n",
                    kBinaryManifest, directory);
         return 1;
     }
@@ -2010,7 +2114,10 @@ int main(int argc, char **argv)
         ::testing::GTEST_FLAG(list_tests) = true;
         const int status = RUN_ALL_TESTS();
         // An incomplete listing fails.
-        return enumeration.unlistable.empty() && enumeration.unlisted.empty() ? status : 1;
+        return enumeration.unlistable.empty() && enumeration.unlisted.empty() &&
+                       manifest.rejected.empty()
+                   ? status
+                   : 1;
     }
 
     // Not an error, as in gtest; usually an unqualified pattern.
@@ -2046,6 +2153,14 @@ int main(int argc, char **argv)
     std::vector<std::string> ran;
     int failures = 0;
 
+    // A refused line may have been meant as a binary, whose cases would then be missing.
+    for (const RejectedLine &rejected : manifest.rejected) {
+        fragments.push_back(crashFragment(
+            qualifierFor(rejected.line),
+            fmt::format("{} line \"{}\" was refused: {}", kBinaryManifest, rejected.line,
+                        rejected.reason)));
+        ++failures;
+    }
     for (const std::string &binary : enumeration.unlistable) {
         fragments.push_back(crashFragment(qualifierFor(binary),
                                           "binary could not list its tests -- it is missing, or "
@@ -2079,6 +2194,8 @@ int main(int argc, char **argv)
             return reportDir.reportPath(qualifier, part, options.outputFormat);
         },
         terminated,
+        signalGroupOnly,
+        [](std::chrono::steady_clock::time_point until) { waitForWake(until); },
     };
     std::vector<SuiteFragment> ranFragments =
         runSelections(selections, filters, schedule, ops, failures);

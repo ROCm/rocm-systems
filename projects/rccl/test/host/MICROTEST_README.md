@@ -115,7 +115,7 @@ test:
    pointing at the hipified copy, and `#include` it from the test TU *after* the
    fakes/macro shims are in scope. A new unit gets its own test file and binary, so its
    file-scope state stays isolated.
-   The unit's path fixes the test file, binary, suite and yaml names — see
+   The unit's path fixes the test file, binary and suite names — see
    [Naming a new microtest](#naming-a-new-microtest).
 2. **Register the source.** Add the test to its binary's
    `rccl_add_unit_micro_binary()` call (`test/host/CMakeLists.txt` for root tests,
@@ -141,7 +141,9 @@ test:
    link error, a wrongly
    defaulted hook as an unexpected call. Add or override the seam as needed
    (see "Adding more controllable seams" below).
-5. **Build and run** the test's binary (or `ctest -R <binary>`),
+5. **Build and run** the test's binary, or its cases through the front door
+   (`rccl-UnitTestsHostAll --gtest_filter='<Qualifier>/*'`, see
+   [`rccl-UnitTestsHostAll`](#rccl-unittestshostall--one-front-door-for-every-host-binary)),
    then re-render coverage (see the Coverage section) to confirm the new branch
    is covered.
 
@@ -773,11 +775,9 @@ name the qualifier to mean one arm:
 --gtest_filter='MicroInitUncached/InitMicrotest.*'
 ```
 
-A filter that selects nothing is not an error — gtest exits 0 for one too, and
-the shared categories yaml depends on that, since each binary is handed every
-category's patterns and most match none of them. The front door prints the
-qualification rule when it happens, so a pattern that silently selected nothing
-says why.
+A filter that selects nothing is not an error — gtest exits 0 for one too. The
+front door prints the qualification rule when it happens, so a pattern that
+silently selected nothing says why.
 
 The filter itself is resolved by **gtest**, not by the dispatcher: it registers
 the qualified names as empty tests and reads back `should_run()`. gtest exposes
@@ -796,6 +796,48 @@ not force a list; and a list longer than ~60,000 characters is split across
 several invocations of that binary, because the kernel caps one argv entry at
 `MAX_ARG_STRLEN` (128 KiB) and rejects a longer `exec` outright with `E2BIG`,
 which the biggest binary's 2,199 case names would exceed.
+
+### When a binary does not finish
+
+A binary killed at its timeout (`RCCL_HOST_DISPATCH_CHILD_TIMEOUT`, in seconds;
+none by default, and set by `test/test_categories_host_all.yaml` for the ctest
+registration) or by a stop (SIGTERM or SIGINT to the front door) writes no
+gtest report. It appears in the merged report as one failing case,
+`<Qualifier>/HostTestDispatch.BinaryProducedAReport`, whatever it had run, and
+its failure message names the binary's log, which shows the cases it got
+through. The run still fails; only the merged totals stop being the sum of that
+binary's real cases.
+
+### What a stop or a kill cleans up
+
+Each binary the front door starts (and each shell it runs for the coverage
+export) is put in a process group of its own. How much of what that binary
+started in turn is cleaned up depends on how the front door ends:
+
+- **A timeout or a stop** (SIGTERM or SIGINT to the front door): the binary's
+  whole process group is sent SIGTERM, then SIGKILL 5 seconds later if anything
+  in it is still running, whether that is the binary or a descendant that
+  ignored the SIGTERM the binary itself died of. That reaches the binary's own
+  children and grandchildren, but not one that left the group with `setsid()`
+  or `setpgid()`. A group the SIGTERM emptied is not waited for.
+- **The front door is SIGKILLed**: it runs no more code, so it cleans up
+  nothing itself. Every binary it started was given `PR_SET_PDEATHSIG(SIGKILL)`,
+  so the kernel kills the binaries, but not what *they* started: their
+  children are reparented to the nearest subreaper or to init, and keep
+  running.
+
+That last case is left to whoever sent the SIGKILL, as it is for any process a
+CI system runs. A process can do nothing once it is SIGKILLed, so a CI system
+cleans up after the job itself. GitHub's runner kills every process still
+carrying the `RUNNER_TRACKING_ID` it put in the job's environment. Jenkins's
+ProcessTreeKiller does the same with `JENKINS_NODE_COOKIE`, and a container
+job takes everything with it when the container is removed. The front door
+only strips `GTEST_*` variables, so those markers reach every process the
+binaries start, including any that left the process group. Run by hand, stop
+the front door with SIGTERM or Ctrl-C rather than `kill -9`, and give it the
+full 5-second grace before escalating, e.g. `timeout --kill-after=10 ...`.
+Killing the front door's own process group does not help: each binary is in a
+group of its own.
 
 ### What the children inherit
 

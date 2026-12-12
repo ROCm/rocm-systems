@@ -455,7 +455,7 @@ Optional:
   --no-build                Skip build step and use existing build
   --skip-tests              Skip test execution (useful with --coverage-report)
   --coverage-report         Generate coverage; device coverage on ROCm 7.15+, host-only otherwise
-  --host-coverage-lcov PATH lcov tracefile from the host-only tests (host-coverage.lcov, written by rccl-UnitTestsHostAll) to union into the report; defaults to test/host/build/coverage/host-coverage.lcov when present
+  --host-coverage-lcov PATH lcov tracefile from the host-only tests (host-coverage.lcov, written by rccl-UnitTestsHostAll) to union into the report. Without it only this run's tracefile is used; after run_host_tests.sh, pass test/host/build/coverage/host-coverage.lcov
   --build-dir PATH          Custom build directory path (default: <workdir>/build/debug or build/release)
   --rerun-failed            Rerun failed tests with additional environment variables
   --skip-mpi-check          Skip MPI: removes --enable-mpi-tests from build, skips MPI check, skips tests with num_ranks > 1

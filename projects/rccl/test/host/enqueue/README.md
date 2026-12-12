@@ -55,8 +55,8 @@ with the copyright header and a one-line comment that names the units it covers.
 build includes the file: `CONFIGURE_DEPENDS` re-runs the glob, so neither
 `host_tests.cmake` nor `enqueue-test.cc` changes.
 
-New tests use the `EnqueueMicrotest` fixture, so
-`test/test_categories_micro_enqueue.yaml` already selects them.
+New tests use the `EnqueueMicrotest` fixture; `rccl-UnitTestsHostAll` runs every host case, so
+no categories yaml needs editing.
 
 ## Building and running
 
