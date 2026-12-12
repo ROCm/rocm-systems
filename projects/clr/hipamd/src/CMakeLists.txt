@@ -9,6 +9,24 @@ set(VERSION_MINOR_AMDHIP ${HIP_VERSION_MINOR})
 
 option(BUILD_SHARED_LIBS "Build the shared library" ON)
 
+#-----------------------------------------------------------------------------
+# Host-side code coverage (via llvm-cov)
+#
+# Configure with Clang and THEROCK_HIP_CODE_COVERAGE set to ON, then run
+# hip-tests with THEROCK_HIPTESTS_CODE_COVERAGE also ON (see
+# projects/hip-tests/catch/CMakeLists.txt). Each test writes its own
+# .profraw file under its hip-tests build directory. Then run
+# projects/hip-tests/catch/tools/llvm-coverage.sh to merge them and generate
+# a report against libamdhip64.
+#
+# Host code only: this does not instrument device-side (GPU kernel) code.
+#-----------------------------------------------------------------------------
+option(THEROCK_HIP_CODE_COVERAGE "Build host code with llvm-cov code coverage instrumentation (Clang only)" OFF)
+if(THEROCK_HIP_CODE_COVERAGE AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  message(FATAL_ERROR
+    "THEROCK_HIP_CODE_COVERAGE requires Clang as the C++ compiler (CMAKE_CXX_COMPILER)")
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
 if(BUILD_SHARED_LIBS)
@@ -22,6 +40,11 @@ if(BUILD_SHARED_LIBS)
   endif()
 else()
   add_library(amdhip64 STATIC $<TARGET_OBJECTS:rocclr>)
+endif()
+
+if(THEROCK_HIP_CODE_COVERAGE)
+  target_compile_options(amdhip64 PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-fprofile-instr-generate -fcoverage-mapping>)
+  target_link_options(amdhip64 PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-fprofile-instr-generate>)
 endif()
 
 set_target_properties(amdhip64 PROPERTIES

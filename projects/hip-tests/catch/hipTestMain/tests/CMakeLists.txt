@@ -5,9 +5,11 @@
 function(hip_add_host_test TARGET)
   add_dependencies(build_tests ${TARGET})
   catch_discover_tests(${TARGET}
+    TEST_LIST "${TARGET}_TESTS"
     DISCOVERY_MODE PRE_TEST
     PROPERTIES LABELS hosttest ${ARGN}
   )
+  hiptests_wire_coverage("${TARGET}_TESTS")
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS ${TARGET})
   file(GLOB _CTEST_INC_FILES "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}-*_include.cmake")
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_CTEST_INCLUDE_FILES ${_CTEST_INC_FILES})
