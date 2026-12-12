@@ -117,4 +117,5 @@ endif()
 
 # NOTE: rocshmem4py Python test assets are no longer packaged from this C++
 # test tree. The Python binding and its tests now live in the standalone
-# project at rocm-systems/python/rocshmem and are exercised there (pytest).
+# project at rocm-systems/bindings/python/rocshmem4py and are exercised there
+# (pytest).

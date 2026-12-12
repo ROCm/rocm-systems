@@ -3,7 +3,7 @@
 Audience: contributors and CI maintainers running the `rocshmem4py`
 test suite. End users of the package should start at the top-level
 README:
-<https://github.com/ROCm/rocm-systems/blob/develop/python/rocshmem/README.md>.
+<https://github.com/ROCm/rocm-systems/blob/develop/bindings/python/rocshmem4py/README.md>.
 
 ## Layout
 
