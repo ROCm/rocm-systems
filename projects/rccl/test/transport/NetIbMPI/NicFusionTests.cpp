@@ -14,12 +14,17 @@
 // Deadline for the vNIC accept/connect poll loops in this file.
 static constexpr int kConnectPollTimeoutSec = 30;
 
-// Whether makeVDevice accepts a multi-device merge. Unset NCCL_IB_MERGE_NICS means
-// on, except for IB-CAST on AINIC, which fuses only on an explicit 1.
+extern int64_t ncclParamIbMergeNics();
+extern int64_t ncclParamIbCastMergeNics();
+
+// Whether makeVDevice accepts a multi-device merge: the plugin's own guard, read through
+// the plugin's own NCCL_IB_MERGE_NICS parameter. IB-CAST leaves it unset (negative) by
+// default and then fuses everywhere but AINIC, where only an explicit 1 fuses.
 static bool MergeNicsEnabled(const ncclNet_t* net) {
-    const char* mergeEnv = getenv("NCCL_IB_MERGE_NICS");
-    if (mergeEnv) return atoi(mergeEnv) != 0;
-    return !(net == &netIbCast && rcclUseAinic());
+    if (net != &netIbCast) return ncclParamIbMergeNics() != 0;
+    int64_t mergeNics = ncclParamIbCastMergeNics();
+    if (mergeNics < 0) return !rcclUseAinic();
+    return rcclUseAinic() ? mergeNics == 1 : mergeNics != 0;
 }
 
 // Virtual Device Tests
