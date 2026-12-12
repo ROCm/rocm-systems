@@ -2103,8 +2103,11 @@ def test_cdna_integer_dot_bindings(arch):
             )
             api = name.lower().replace('c_i32', '_i32')
             assert f'rj_arith_{api}_w64,' in body
-            assert '0, d, a, b, d);' in body
-            assert 'inst_.' not in body
+            if encoding == 'ENC_VOP3':
+                assert '(inst_.clamp ? RJ_ARITH_DOT_CLAMP : 0u), d, a, b, d);' in body
+            else:
+                assert '0, d, a, b, d);' in body
+                assert 'inst_.' not in body
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])

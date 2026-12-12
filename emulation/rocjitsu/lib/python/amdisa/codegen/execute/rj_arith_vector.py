@@ -944,12 +944,19 @@ def gen_integer_dot(ctx: ExecuteContext) -> str | None:
         if enc_name not in ('ENC_VOP2', 'ENC_VOP3') or len(src) != 2:
             return None
         # The ternary bridge stages old D alongside A/B, including DPP sources.
-        # DOTC wraps and has no packed selectors or signedness controls.
+        # DOTC has no packed selectors or signedness controls. VOP2 wraps; on
+        # CDNA2-4 the VOP3 CLAMP bit saturates like the VOP3P form
+        # (MI210/MI300A/MI350X). CDNA1 has no capture and keeps wrapping.
         api = 'rj_arith_' + mnemonic.lower().replace('c_i32', '_i32')
+        modifiers = (
+            '(inst_.clamp ? RJ_ARITH_DOT_CLAMP : 0u)'
+            if enc_name == 'ENC_VOP3' and arch in ('cdna2', 'cdna3', 'cdna4')
+            else '0'
+        )
         return (
             f'  amdgpu::arith::execute_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},\n'
             '      wf.cu().arithmetic_flags(),\n'
-            f'      0, {dst[0]}, {", ".join(src)}, {dst[0]});'
+            f'      {modifiers}, {dst[0]}, {", ".join(src)}, {dst[0]});'
         )
     if enc_name != 'ENC_VOP3P' or len(src) != 3:
         return None
