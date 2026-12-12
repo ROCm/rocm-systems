@@ -8,6 +8,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
+* The hostcall listener (device `printf`, `assert`) no longer keeps a CPU core busy for the rest of the process when the runtime has no interrupt signals (for example on WSL, or with `HSA_ENABLE_INTERRUPT=0`); it polls its doorbell with a backoff instead.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
