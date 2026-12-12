@@ -113,6 +113,14 @@ class ScratchMapping {
 hsa_status_t Runtime::HostViewPlace(MemoryHandle* memHandle, void* va, size_t size,
                                     hsa_access_permission_t perms, bool* host_mapped,
                                     hsa_access_permission_t* permissions) {
+  /* NONE grants nothing, so placing a view would pin the allocation and spend the thunk's one
+     CPU view on an unreachable range. Revoke what we track and leave the VA a reservation. */
+  if (perms == HSA_ACCESS_PERMISSION_NONE) {
+    if (*host_mapped) return HostViewRevoke(memHandle, va, size, host_mapped, permissions);
+    *permissions = HSA_ACCESS_PERMISSION_NONE;
+    return HSA_STATUS_SUCCESS;
+  }
+
   if (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa) == nullptr) return HSA_STATUS_ERROR;
 
   HsaMemoryObjectHandle memhandle =
