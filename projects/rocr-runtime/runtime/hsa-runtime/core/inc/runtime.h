@@ -1075,6 +1075,11 @@ class Runtime {
 
   // IPC DMA buf socket server for dmabuf FD passing
   os::IPCSocket ipc_sock_server_fd_;
+  // Connection token of the live IPC socket server, produced by
+  // os::CreateIPCServerUnique (Linux: kernel-autobound abstract socket name;
+  // Windows: process id). Published to importers via
+  // hsa_amd_ipc_memory_t handle[2]; guarded by ipc_sock_server_lock_.
+  uint32_t ipc_sock_server_token_;
   std::map<uint64_t, size_t> ipc_sock_server_conns_;
   std::mutex ipc_sock_server_lock_;
   os::Thread ipc_sock_server_thread_;
@@ -1201,7 +1206,7 @@ class Runtime {
   bool ipc_dmabuf_supported_;
   int IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, unsigned int numNodes,
                       HSAuint32* nodes, void** importAddress, HSAuint64* importSize,
-                      bool isdmabufSysmem, uint32_t shared_handle);
+                      bool isdmabufSysmem, uint32_t shared_handle, uint32_t token_word);
 
   /// @brief Release the buffer objects of an IPC import: the exporting device's handle and one
   /// per peer device.
