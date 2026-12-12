@@ -60,8 +60,6 @@ struct kernel_symbol
     kernel_symbol& operator=(const kernel_symbol&) = delete;
     kernel_symbol& operator                        =(kernel_symbol&&) noexcept;
 
-    std::atomic<bool> beg_notified = false;
-    std::atomic<bool> end_notified = false;
     // zero until the symbol's host function is registered; identical for every context
     std::atomic<uint64_t>    host_function_id = 0;
     const std::string*       name             = nullptr;
