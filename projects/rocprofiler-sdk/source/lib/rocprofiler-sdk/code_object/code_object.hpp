@@ -27,6 +27,8 @@
 
 #include "lib/rocprofiler-sdk-attach/table.h"
 
+#include <rocprofiler-sdk/registration.h>
+
 #include <hsa/hsa_api_trace.h>
 
 #include <cstdint>
@@ -39,9 +41,13 @@
 
 namespace rocprofiler
 {
+namespace context
+{
+struct context;
+}
+
 namespace code_object
 {
-using code_object_array_t    = std::vector<std::unique_ptr<hsa::code_object>>;
 using code_object_iterator_t = std::function<void(const hsa::code_object&)>;
 
 const char*
@@ -111,6 +117,12 @@ accum_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code);
 
 void
 iterate_loaded_code_objects(code_object_iterator_t&& func);
+
+void
+replay_loaded_code_objects(const context::context* ctx);
+
+void
+forget_client(rocprofiler_client_id_t client);
 
 void
 initialize(HsaApiTable* table);

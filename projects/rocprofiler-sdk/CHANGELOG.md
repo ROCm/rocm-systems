@@ -37,6 +37,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 ### Changed
 
+- Starting a code object tracing context now replays previously unseen LOADs on the calling thread under a process-wide recursive lock. This fixes unmatched UNLOADs for late subscribers. Replay retains a copy of each live memory-backed image.
 - Profiling a child that continues after `fork()` without `exec()` is unsupported. Use
   `fork()` followed by `exec()` or a spawn operation to profile a new child process.
 - `rocprof-attach` and `rocprofv3 --attach` now profile the target process with the tool library of the rocprofiler-sdk installation that the target is running, located through `/proc/<pid>/maps`. When that library cannot be found, they fall back to the tool library of the attaching installation and print a warning. With `--attach-children`, every process in the tree uses the selection made for the target PID.

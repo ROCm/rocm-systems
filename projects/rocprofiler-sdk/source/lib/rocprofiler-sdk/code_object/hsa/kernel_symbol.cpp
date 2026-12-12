@@ -42,31 +42,6 @@ namespace code_object
 {
 namespace hsa
 {
-kernel_symbol::kernel_symbol(kernel_symbol&& rhs) noexcept { operator=(std::move(rhs)); }
-
-kernel_symbol&
-kernel_symbol::operator=(kernel_symbol&& rhs) noexcept
-{
-    if(this != &rhs)
-    {
-        beg_notified.store(rhs.beg_notified.load());
-        end_notified.store(rhs.end_notified.load());
-        host_function_id.store(rhs.host_function_id.load());
-        name           = rhs.name;
-        hsa_executable = rhs.hsa_executable;
-        hsa_agent      = rhs.hsa_agent;
-        hsa_symbol     = rhs.hsa_symbol;
-        rocp_data      = rhs.rocp_data;
-        // Manually move user_data by extracting and inserting under locks
-        rhs.user_data.wlock([this](auto& rhs_map) {
-            this->user_data.wlock([&rhs_map](auto& lhs_map) { lhs_map = std::move(rhs_map); });
-        });
-        rocp_data.kernel_name = (name) ? name->c_str() : nullptr;
-    }
-
-    return *this;
-}
-
 bool
 operator==(const kernel_symbol& lhs, const kernel_symbol& rhs)
 {

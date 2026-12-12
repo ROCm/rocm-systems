@@ -1,9 +1,9 @@
 #
 # Host function id assignment test
 #
-cmake_minimum_required(VERSION 3.21.0 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 
-project(rocprofiler-sdk-tests-code-object-host-symbols LANGUAGES CXX)
+project(rocprofiler-sdk-tests-code-object-host-symbols LANGUAGES CXX HIP)
 
 find_package(rocprofiler-sdk REQUIRED)
 
@@ -48,3 +48,15 @@ rocprofiler_add_integration_execute_test(
     FAIL_REGULAR_EXPRESSION
         "${ROCPROFILER_DEFAULT_FAIL_REGEX}|SEGFAULT|Failed to \.*|Context is not valid|ERROR: \.*"
     )
+
+# Register the host function only when the replay test dlopens this module.
+add_library(code-object-late-kernel MODULE late-kernel.hip)
+add_dependencies(code-object-context-replay code-object-late-kernel)
+
+rocprofiler_add_integration_execute_test(
+    code-object-late-host-registration
+    TARGET code-object-context-replay
+    ARGS $<TARGET_FILE:code-object-late-kernel> ${GPU_TARGETS}
+    WORKING_DIRECTORY ${ROCPROFILER_SDK_TESTS_BINARY_DIR}/bin/hsa-code-object
+    ENVIRONMENT "ROCPROFILER_LIBRARY_CTOR=0" "HIP_ENABLE_DEFERRED_LOADING=1"
+    SKIP_REGULAR_EXPRESSION "SKIP: no GPU matching the built HSA fixtures")

@@ -86,14 +86,30 @@ hip_compiler_api_callback(rocprofiler_callback_tracing_record_t record,
 
 void
 codeobj_tracing_callback(rocprofiler_callback_tracing_record_t record,
-                         rocprofiler_user_data_t* /* user_data */,
+                         rocprofiler_user_data_t*              user_data,
                          void* /* callback_data */)
 {
     if(record.kind != ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT) return;
+    if(record.operation == ROCPROFILER_CODE_OBJECT_DEVICE_KERNEL_SYMBOL_REGISTER)
+    {
+        const auto* kernel =
+            static_cast<rocprofiler_callback_tracing_code_object_kernel_symbol_register_data_t*>(
+                record.payload);
+        if(record.phase == ROCPROFILER_CALLBACK_PHASE_LOAD)
+            user_data->value = kernel->kernel_id;
+        else if(user_data->value != kernel->kernel_id)
+        {
+            std::cerr << "ERROR: Device symbol UNLOAD lost its LOAD user data\n";
+            std::abort();
+        }
+        return;
+    }
     if(record.operation != ROCPROFILER_CODE_OBJECT_HOST_KERNEL_SYMBOL_REGISTER) return;
     if(record.phase != ROCPROFILER_CALLBACK_PHASE_LOAD) return;
 
     const auto* data = static_cast<host_symbol_data_t*>(record.payload);
+    // A separate host registration must not overwrite the device LOAD/UNLOAD cookie.
+    user_data->value = 0;
 
     auto  lock     = std::lock_guard<std::mutex>{symbols_mutex};
     auto& symbols  = symbols_by_context[record.context_id.handle];

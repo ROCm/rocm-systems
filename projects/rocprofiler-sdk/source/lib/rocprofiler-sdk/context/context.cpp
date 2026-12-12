@@ -28,6 +28,7 @@
 #include "lib/common/synchronized.hpp"
 #include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/buffer.hpp"
+#include "lib/rocprofiler-sdk/code_object/code_object.hpp"
 #include "lib/rocprofiler-sdk/counters/core.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_profiler.hpp"
@@ -670,6 +671,7 @@ start_context(rocprofiler_context_id_t context_id)
 #endif
     if(cfg->device_spm) status = rocprofiler::SPM::spm_start_agent_ctx(cfg);
 
+    if(status == ROCPROFILER_STATUS_SUCCESS) code_object::replay_loaded_code_objects(cfg);
     return status;
 }
 
