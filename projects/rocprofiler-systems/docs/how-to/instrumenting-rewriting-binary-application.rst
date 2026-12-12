@@ -351,7 +351,8 @@ Options:
     -b, --batch-size               Dyninst supports batch insertion of multiple points during runtime instrumentation. If
                                    one large batch insertion fails, this value will be used to create smaller batches.
                                    Larger batches generally decrease the instrumentation time (count: 1, dtype: int)
-    --dyninst-rt                   Path(s) to the dyninstAPI_RT library (min: 1, dtype: filepath)
+    --dyninst-rt                   Path(s) to the dyninstAPI_RT library or the folder that contains it. Takes precedence
+                                   over DYNINSTAPI_RT_LIB and the default search paths (min: 1, dtype: filepath)
     --dyninst-options [ BaseTrampDeletion
                         DebugParsing
                         DelayedParsing
@@ -999,3 +1000,59 @@ If instrumentation then fails, it may be possible to fix the issue by excluding 
    ``--module-exclude '<module>'`` or ``--module-exclude '<object>'`` to exclude the
    entire module or object containing the problematic function. Be aware that doing so
    will exclude other functions that reside in the same module or object.
+
+Dyninst runtime library not found
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``rocprof-sys-instrument`` needs Dyninst's runtime library, ``libdyninstAPI_RT``, which Dyninst
+loads into the instrumented process. If it can't find the library, runtime instrumentation fails with:
+
+.. code-block:: shell
+
+   FatalError :: 68 :: create process failed bootstrap
+
+The ``DYNINST_API_RT:`` line that ``rocprof-sys-instrument`` prints at startup shows the library that
+it picked, or ``<unknown>`` if it found none.
+
+The library is installed in the ``lib/rocprofiler-systems`` folder of the installation, with the other
+Dyninst libraries. ``rocprof-sys-instrument -o`` adds that folder to the RUNPATH of the rewritten binary,
+which is how the binary finds the library when it runs.
+
+``rocprof-sys-instrument`` picks the library in this order:
+
+#. The files or folders given with ``--dyninst-rt``, in the order given. A file is used as it is. In a
+   folder, it uses ``libdyninstAPI_RT.so``, or else the highest versioned file such as
+   ``libdyninstAPI_RT.so.13.0``. This takes precedence over everything below.
+#. If ``DYNINSTAPI_RT_LIB`` is set to the full path of a library file, it uses that file.
+   Use a file path, not a folder; use ``--dyninst-rt`` for a folder.
+#. It looks for ``libdyninstAPI_RT.so`` in the following folders, in order, and uses the first match:
+
+   #. ``<install-prefix>/lib``
+   #. ``<install-prefix>/lib/rocprofiler-systems``
+   #. The folders in ``DYNINST_REWRITER_PATHS``
+   #. The folders in ``LD_LIBRARY_PATH``
+
+#. If no folder has ``libdyninstAPI_RT.so``, it looks for a versioned file such as
+   ``libdyninstAPI_RT.so.13.0``, which is the case for a Python wheel installation. It searches
+   the same folders in the same order. Only names that end in numbers only are used, so files such
+   as ``libdyninstAPI_RT.so.13.0.0.debug`` or ``.bak`` are ignored. Within a folder that has several
+   versioned files, it uses the highest version. Folder order takes precedence: a lower version in an
+   earlier folder is used before a higher version in a later one.
+#. It uses ``libdyninstAPI_RT.a`` only if it finds no shared library.
+
+To use a library in another location, pass the library or the folder that contains it with
+``--dyninst-rt``, or set ``DYNINSTAPI_RT_LIB`` to the full path of the library. ``--dyninst-rt`` wins
+if both are given, even when another ``libdyninstAPI_RT`` is in ``LD_LIBRARY_PATH``:
+
+.. code-block:: shell
+
+   rocprof-sys-instrument --dyninst-rt /path/to/folder -- ./foo
+
+.. note::
+
+   Older releases installed a separate ``librocprof-sys-rt.so`` runtime library.
+   It has been replaced by Dyninst's own ``libdyninstAPI_RT``, and ``librocprof-sys-rt.so``
+   is no longer installed. After upgrading, rewrite binaries that were rewritten by an
+   older release again with ``rocprof-sys-instrument -o``. A rewritten binary also depends on
+   the fully versioned ``librocprof-sys-dl.so.<version>``, so it stops loading when the
+   version changes.
