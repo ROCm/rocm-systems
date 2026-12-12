@@ -2066,7 +2066,10 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
   }
 
   if (repeatLaunch_ == true) {
-    if (firstNode != nullptr && firstNode->GetParentGraph()->GetMemAllocNodeCount() > 0) {
+    uint32_t cnt = firstNode ? firstNode->GetParentGraph()->GetMemAllocNodeCount() : 0;
+    ClPrint(amd::LOG_DEBUG, amd::LOG_CODE,
+            "[hipGraph] GraphExecClassic::Run repeatLaunch=true memAllocCount=%u", cnt);
+    if (firstNode != nullptr && cnt > 0) {
       this->release();
       return hipErrorInvalidValue;
     }
@@ -3731,7 +3734,8 @@ hipError_t Graph::RunOneNode(Node node) {
     // Create the execution commands on the assigned stream
     auto status = node->CreateCommand(node->GetQueue());
     if (status != hipSuccess) {
-      LogPrintfError("Command creation for node id(%d) failed!", current_id_ + 1);
+      LogPrintfError("Command creation for node id(%d) type(%d) failed!", current_id_ + 1,
+                     static_cast<int>(node->GetType()));
       releaseWaitOrderCommands();
       return status;
     }
