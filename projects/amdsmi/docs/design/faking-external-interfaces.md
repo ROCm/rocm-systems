@@ -127,6 +127,14 @@ Reusable test infrastructure (not RAS-specific) lives in
   and the NPM getter tests). Real discovery reads a GPU's files through
   `renderD<128 + C>`, so `WriteGpuNode()` links `card<C>` to it as sysfs does. The KFD node
   index and the card index `C` are separate arguments, as they are unrelated on real systems.
+- `FakeGpuDiscovery`: the root hooks `FakeKfdTopology` sets (KFD topology, DRM entries,
+  boot-state directory) without running `amdsmi_init()`, for a test that runs init
+  itself, for example with `AMDSMI_INIT_AMD_NICS` too, or one whose GPU discovery has to fail.
+- `FakeNicDiscovery` with `WriteAiNic()`: points the NIC discovery of `amdsmi_init()` at a
+  `FakeSysfsTree` through the `create_context` entry of the NIC getter seam above, so the
+  NIC context lists the tree's AI NICs instead of the host's. The test passes the getter
+  table the other entries come from (the `NicUnit` stubs, for example).
+- `CountedNic_t`: a NIC processor that counts its own destruction, to check who frees it.
 
 The one piece that must live in production code (compiled into
 `libamd_smi`/`amd_smi_static`, since production code calls the getter) stays in
