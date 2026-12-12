@@ -8,6 +8,8 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
+* `hipOccupancyMaxActiveBlocksPerMultiprocessor`, `hipModuleOccupancyMaxActiveBlocksPerMultiprocessor` and their `WithFlags` variants now return 0 blocks when a block's static plus dynamic LDS exceeds `sharedMemPerBlock`. On devices whose multiprocessor (WGP) has more LDS than one block may use, they returned 1 for blocks of 64 to 128 KiB that cannot launch.
+* `hipOccupancyMaxPotentialBlockSize`, `hipModuleOccupancyMaxPotentialBlockSize` and `hipModuleOccupancyMaxPotentialBlockSizeWithFlags` no longer suggest a block size above the kernel's maximum threads per block (`__launch_bounds__`) or above `blockSizeLimit` when that is not a multiple of the wavefront size. They suggested up to the device maximum, which the launch rejects. They now return a grid and block size of 0 when the dynamic LDS leaves no block resident, and the max-active-blocks APIs return 0 for a block size above the kernel's maximum.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
