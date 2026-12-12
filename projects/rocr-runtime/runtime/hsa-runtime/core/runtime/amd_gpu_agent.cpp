@@ -1325,7 +1325,25 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   // Recommended SDMA engine copies only have gang factor 1
   uint32_t rec_mask = 0;
   DmaPreferredEngine(dst_agent, src_agent, &rec_mask);
-  uint32_t rec_sdma_eng = NthSdmaEngine(rec_mask, 0);
+  // Prefer an idle recommended engine, searching only this host copy's own direction so a
+  // busy H2D engine never spills onto the D2H engine (or vice versa). gfx94x recommends
+  // ENGINE_1|ENGINE_2 for D2H, so both stay eligible there.
+  const bool host_copy = src_agent.device_type() == core::Agent::kAmdCpuDevice ||
+                         dst_agent.device_type() == core::Agent::kAmdCpuDevice;
+  uint32_t idle_mask = rec_mask;
+  if (host_copy) {
+    const bool is_h2d = src_agent.device_type() == core::Agent::kAmdCpuDevice;
+    const bool isGfx94x = (supported_isas()[0]->GetMajorVersion() == 9 &&
+                          (supported_isas()[0]->GetMinorVersion() == 4 ||
+                           supported_isas()[0]->GetMinorVersion() == 5));
+    const uint32_t direction_mask =
+        is_h2d ? HSA_AMD_SDMA_ENGINE_0
+               : (isGfx94x ? (HSA_AMD_SDMA_ENGINE_1 | HSA_AMD_SDMA_ENGINE_2) : HSA_AMD_SDMA_ENGINE_1);
+    idle_mask = rec_mask & direction_mask;
+  }
+  uint32_t rec_sdma_eng = FirstFreeSdmaEngine(idle_mask);
+  // Fall back within the same direction; rec_mask is used only when it has no bit for it.
+  if (!rec_sdma_eng) rec_sdma_eng = NthSdmaEngine(idle_mask ? idle_mask : rec_mask, 0);
   if (rec_sdma_eng)
     return DmaCopyOnEngine(dst, dst_agent, src, src_agent, size,
                            dep_signals, out_signal, rec_sdma_eng, false);
@@ -1395,7 +1413,7 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   for (int i = 0; i < gang_factor; i++) {
     // Set leader and gang status to blit
     lazy_ptr<core::Blit>& blit = gang_factor > 1 ?
-                                 (has_aux_gang ? blits_[i + 1] : blits_[i + DefaultBlitCount]) :
+                                 (has_aux_gang ? GetBlitObject(i + 1) : GetBlitObject(i + DefaultBlitCount)) :
                                  GetBlitObject(dst_agent, src_agent, size);
     blit->GangLeader(gang_factor > 1 && !i);
 
@@ -1529,7 +1547,7 @@ bool GpuAgent::DmaEngineIsFree(uint32_t engine_offset) {
   lazy_ptr<core::Blit>& blit = blits_[engine_offset];
   if (blit.empty()) return true;
 
-  return blit->isSDMA() && !blit->PendingBytes();
+  return blit->isSDMA() && blit->Idle();
 }
 
 hsa_status_t GpuAgent::DmaCopyStatus(core::Agent& dst_agent, core::Agent& src_agent,
