@@ -43,7 +43,7 @@ enum class MessageStatus : uint8_t {
 /// @brief Common header for all messages sent over links.
 struct MessageHeader {
   Tick timestamp =
-      TICK_MAX;     ///< Simulation tick when the message was sent (TICK_MAX = not yet stamped).
+      kMaxTick;     ///< Simulation tick when the message was sent (kMaxTick = not yet stamped).
   Tick latency = 0; ///< Propagation delay set by the link.
   uint32_t size_bytes = 0;        ///< Payload size in bytes (for bandwidth modeling).
   PortID src_port = 0;            ///< Source port identifier.
@@ -175,9 +175,9 @@ public:
   size_t capacity() const { return capacity_; }
 
   /// @brief Return the arrival tick of the earliest message.
-  /// @returns Arrival tick, or TICK_MAX if empty.
+  /// @returns Arrival tick, or kMaxTick if empty.
   Tick next_message_time() const {
-    return entries_.empty() ? TICK_MAX : entries_.front()->arrival_tick();
+    return entries_.empty() ? kMaxTick : entries_.front()->arrival_tick();
   }
 
 private:
