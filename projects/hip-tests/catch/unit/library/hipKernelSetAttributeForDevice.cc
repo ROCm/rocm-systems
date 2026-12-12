@@ -275,8 +275,6 @@ HIP_TEST_CASE(Unit_hipKernelSetAttributeForDevice_Positive_CrossDevice) {
     std::fill(image.begin(), image.end(), 0);
   }
 
-  LoadLibraryKernel(&library, &kernel);
-
   HIP_CHECK(
       hipKernelSetAttributeForDevice(kernel, hipFuncAttributeMaxDynamicSharedMemorySize, 0, 0));
   HIP_CHECK(
@@ -353,7 +351,7 @@ HIP_TEST_CASE(Unit_hipKernelSetAttributeForDevice_Negative_Parameters) {
 
   HIP_CHECK_ERROR(
       hipKernelSetAttributeForDevice(nullptr, hipFuncAttributeMaxDynamicSharedMemorySize, 0, 0),
-      hipErrorInvalidResourceHandle);
+      hipErrorInvalidHandle);
 
   int device_count = 0;
   HIP_CHECK(hipGetDeviceCount(&device_count));

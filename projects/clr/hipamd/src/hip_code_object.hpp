@@ -12,9 +12,11 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "hip/hip_runtime.h"
@@ -95,29 +97,22 @@ class DynCO : public CodeObject {
   std::recursive_mutex dclock_;
 
  public:
-  explicit DynCO(int device_id = ihipGetDevice())
-      : device_id_(device_id), fb_info_(nullptr), module_(nullptr) {}
+  DynCO() = default;
   virtual ~DynCO();
 
-  // Primary device loads code object and initialize global and managed variables. In case we need
-  // to set attribute for a device that's not current, we need to load the code object for it, but
-  // don't need to initialize global/managed-variable state.
-  hipError_t loadCodeObject(const char* fname, const void* image = nullptr,
-                            bool init_global_vars = true,
+  // Load a device module on first use. The first module creates shared symbol and managed state.
+  hipError_t loadCodeObject(int device, const char* fname, const void* image = nullptr,
                             std::vector<char>* image_storage = nullptr);
-  hipModule_t getModule() const { return module_; };
+  // Return the handle of a module already loaded on the requested device.
+  hipModule_t getModule(int device);
 
-  // Device the code object was loaded for at construction. Callers that key
-  // per-device caches (e.g., LibraryContainer::kernels_) must use this and
-  // not ihipGetDevice(): the active device may differ at use time, but the
-  // loaded module is single-device.
-  int getDeviceId() const { return device_id_; }
-
-  // Gets GlobalVar/Functions from a dynamically loaded code object
-  hipError_t getDynFunc(hipFunction_t* hfunc, const std::string& func_name);
-  hipError_t getFuncCount(unsigned int* count);
-  hipError_t enumerateFunctions(hipFunction_t* functions, unsigned int numFunctions);
-  hipError_t GetDeviceVar(amd::Memory** mem, const std::string& var_name);
+  // Return the named function from the module loaded for device, creating its handle if needed.
+  hipError_t GetFunctionByName(hipFunction_t* function, const std::string& name, int device);
+  // Create an amd::Kernel for name using a symbol from an already-loaded module.
+  amd::Kernel* CreateKernelFromLoadedModule(const std::string& name);
+  hipError_t getFuncCount(unsigned int* count, int device);
+  hipError_t enumerateFunctions(hipFunction_t* functions, unsigned int numFunctions, int device);
+  hipError_t GetDeviceVar(amd::Memory** mem, const std::string& var_name, int device);
   hip::Var* getVar(const std::string& var_name);
 
   hipError_t getManagedVarPointer(std::string name, void** pointer, size_t* size_ptr) const {
@@ -133,31 +128,40 @@ class DynCO : public CodeObject {
     return hipSuccess;
   }
 
-  // Common entry point used by both hipModuleGetGlobal and hipLibraryGetGlobal.
-  // Returns the managed host pointer if name is a __managed__ var, otherwise the
-  // device pointer of the __device__ global. hipErrorNotFound if name is missing.
-  hipError_t GetGlobal(const std::string& name, void** dptr, size_t* bytes);
+  // Return a global's address and size. Managed allocations are shared across devices.
+  // Other globals come from the requested device's module. Return hipErrorNotFound if missing.
+  hipError_t GetGlobal(const std::string& name, int device, void** dptr, size_t* bytes);
 
   // Strict managed-only lookup used by hipLibraryGetManaged.
   // hipErrorNotFound if name is missing or not DVK_Managed.
   hipError_t GetManaged(const std::string& name, void** dptr, size_t* bytes);
 
-  // Names of all loaded kernel functions; used by LibraryContainer::EnumerateKernels.
+  // Return the union of function names in the loaded device modules.
   std::vector<std::string> getFunctionNames();
 
  private:
-  int device_id_;
-  FatBinaryInfo* fb_info_;
-  hipModule_t module_;
+  struct DeviceModule {
+    std::unique_ptr<FatBinaryInfo> fat_binary;
+    // Function names exposed by this module; internal runtime symbols are omitted.
+    std::unordered_set<std::string> function_names;
+    // Object symbols in this module, including managed initializer symbols.
+    std::unordered_set<std::string> variable_names;
+  };
 
-  // Maps for vars/funcs, could be keyed in with std::string name
-  std::unordered_map<std::string, Function*> functions_;
+  // Owns each device module and its symbol inventories.
+  std::map<int, DeviceModule> device_modules_;
+  // Lazily created functions; each one caches its concrete kernel by device.
+  std::unordered_map<std::string, std::unique_ptr<Function>> functions_;
   std::unordered_map<std::string, Var*> vars_;
 
-  // Populate Global Vars/Funcs from an code object(@ module_load)
-  hipError_t populateDynGlobalFuncs();
-  hipError_t populateDynGlobalVars();
-  hipError_t initDynManagedVars(const std::string& managedVar);
+  Function& getOrCreateFunction(const std::string& name);
+  void addModuleVariables(const std::unordered_set<std::string>& variable_names);
+  // Populate global variables from a code object at module load.
+  hipError_t populateDynGlobalVars(int device);
+  hipError_t initDynManagedVars(const std::string& managedVar, int device);
+  // Fill the module's managed variable pointer slots with the shared allocation addresses.
+  hipError_t bindManagedVarsForDevice(int device, hipModule_t module,
+                                      const std::unordered_set<std::string>& variable_names);
 };
 
 // Static Code Object
@@ -182,7 +186,6 @@ class StatCO : public CodeObject {
   // Retrive Vars/Funcs for a given hostSidePtr(const void*), unless stated otherwise.
   const char* GetFuncName(const void* hostFunction);
   hipError_t GetFunc(hipFunction_t* hfunc, const void* hostFunction, int deviceId);
-  hipError_t GetFuncAttr(hipFuncAttributes* func_attr, const void* hostFunction, int deviceId);
   hipError_t GetGlobalVar(const void* hostVar, int deviceId, hipDeviceptr_t* dev_ptr,
                           size_t* size_ptr);
 

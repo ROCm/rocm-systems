@@ -255,6 +255,9 @@ module:
   Unit_hipModuleEnumerateFunctions_HandlesUsable:
     <<: *level_default
     tags: [function]
+  Unit_hipModuleEnumerateFunctions_CrossDeviceHandleConsistency:
+    <<: *level_default
+    tags: [function, multigpu]
   Unit_hipModuleEnumerateFunctions_Negative:
     <<: *level_default
     tags: [function]
@@ -336,6 +339,9 @@ module:
       targets: [amd_windows, nvidia_windows, amd_wsl]
       reason: "AIRUNTIME-2744 - disabled on nvidia_windows where these tests no longer behave the same on the nvidia platform (needs re-triage there); gfx1201 (amd_wsl) self-skips because texture/image is not supported on this device. amd_windows re-disabled (AIRUNTIME-2892): test passes but the full suite exceeds the 120min CI timeout with these tests enabled; improve test runtimes or raise the TheRock total timeout."
     tags: [resource, image]
+  Unit_hipModuleGetTexRef_LibraryModuleUnsupported:
+    <<: *level_default
+    tags: [resource, image]
   Unit_hipModuleGetTexRef_Negative_Parameters:
     <<: *level_default
     disabled:
@@ -393,7 +399,7 @@ module:
   Unit_hipFuncGetAttributes_basic:
     <<: *level_default
     tags: [function]
-  Unit_FatBin_NoCompatibleCodeObject_ReturnsInvalidImage:
+  Unit_FatBin_NoCompatibleCodeObject_ReturnsNoBinaryForGpu:
     <<: *level_default
     disabled:
       targets: [nvidia_linux, nvidia_windows]

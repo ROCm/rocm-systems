@@ -3129,7 +3129,8 @@ hipError_t hipFuncSetAttribute(const void* func, hipFuncAttribute attr, int valu
  * @param [in] dev Device kernel execute on
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle,
- * #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction, #hipErrorMissingConfiguration
+ * #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction, #hipErrorMissingConfiguration,
+ * #hipErrorNoBinaryForGpu
  * Note: AMD devices and some Nvidia GPUS do not support reconfigurable cache.  This hint is ignored
  * on those architectures.
  *
@@ -3160,8 +3161,8 @@ hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKer
  * @param [in] value Value to set
  * @param [in] device Device ordinal on which to set the attribute
  *
- * @returns #hipSuccess, #hipErrorInvalidResourceHandle, #hipErrorInvalidValue,
- * #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle,
+ * #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction, #hipErrorNoBinaryForGpu
  */
 hipError_t hipKernelSetAttributeForDevice(hipKernel_t kernel, hipFuncAttribute attr, int value,
                                           int device);
@@ -3169,10 +3170,13 @@ hipError_t hipKernelSetAttributeForDevice(hipKernel_t kernel, hipFuncAttribute a
 /**
  * @brief Function will be extracted for specific kernel
  *
+ * Returns the function handle for @p kernel on the current device.
+ *
  * @param [out] pFunc  Pointer to function handle for the kernel
  * @param [in] kernel  kernel to get handle for
  *
- * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotFound
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle, #hipErrorNotFound,
+ * #hipErrorNoBinaryForGpu
  */
 hipError_t hipKernelGetFunction(hipFunction_t* pFunc, hipKernel_t kernel);
 
@@ -3204,7 +3208,7 @@ hipError_t hipKernelGetFunction(hipFunction_t* pFunc, hipKernel_t kernel);
  * @param [in] device  The device where change the carveout for the specific kernel
  *
  * @returns #hipErrorInvalidResourceHandle, #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction,
- * #hipErrorMissingConfiguration, #hipErrorInvalidValue
+ * #hipErrorMissingConfiguration, #hipErrorInvalidValue, #hipErrorNoBinaryForGpu
  *
  * @see hipKernelSetAttributeForDevice
  */
@@ -7806,7 +7810,8 @@ hipError_t hipGetDriverEntryPoint(const char* symbol, void** funcPtr, unsigned l
  * @param [in] name  Pointer of name of texture reference
  * @param [out] texRef  Pointer of texture reference
  *
- * @returns #hipSuccess, #hipErrorNotInitialized, #hipErrorNotFound, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorNotInitialized, #hipErrorNotFound, #hipErrorInvalidValue,
+ * #hipErrorNotSupported
  */
 hipError_t hipModuleGetTexRef(textureReference** texRef, hipModule_t hmod, const char* name);
 /**

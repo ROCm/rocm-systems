@@ -225,4 +225,5 @@ HIP_TEST_CASE(Unit_hipKernelGetParamInfo_Negative) {
   }
 
   HIP_CHECK(hipLibraryUnload(library));
+  (void)hipGetLastError();
 }

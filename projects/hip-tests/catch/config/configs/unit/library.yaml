@@ -36,6 +36,9 @@ library:
   Unit_hipKernelSetAttribute_Positive_FunctionOverride:
     <<: *level_2
     tags: [module]
+  Unit_hipKernelSetAttribute_Positive_CrossDevice:
+    <<: *level_default
+    tags: [module, multigpu]
   Unit_hipKernelSetAttribute_Negative_Parameters:
     <<: *level_default
     tags: [module]
@@ -60,12 +63,21 @@ library:
   Unit_hipKernelGetFunction_Negative_Parameters:
     <<: *level_default
     tags: [module]
+  Unit_hipKernelGetFunction_Positive_CrossDevice:
+    <<: *level_default
+    tags: [module, multigpu]
+  Unit_hipKernelGetFunction_Positive_CrossDeviceManagedGlobal:
+    <<: *level_default
+    tags: [module, multigpu, managed_memory]
   Unit_hipLibraryGetGlobal_Negative:
     <<: *level_default
     tags: [module]
   Unit_hipLibraryGetGlobal_Positive:
     <<: *level_default
     tags: [module]
+  Unit_hipLibraryGetGlobal_Positive_CrossDevice:
+    <<: *level_default
+    tags: [module, multigpu]
   Unit_hipLibraryGetGlobal_OneNullParam:
     <<: *level_default
     tags: [module]
@@ -126,6 +138,39 @@ library:
   Unit_hipLibraryGetModule_Positive_Basic:
     <<: *level_2
     tags: [module]
+  Unit_hipLibraryGetModule_Positive_CrossDevice:
+    <<: *level_default
+    tags: [module, multigpu]
+  Unit_hipLibraryKernel_ModuleLaunchAcrossDevices:
+    <<: *level_default
+    tags: [module, launch, multigpu]
+  Unit_hipLibraryKernel_RuntimeLaunchAcrossDevices:
+    <<: *level_default
+    tags: [function, launch, multigpu]
+  Unit_hipLibraryKernel_GraphNodeAcrossDevices:
+    <<: *level_default
+    tags: [module, multigpu, graph]
+  Unit_hipLibraryKernel_StreamCaptureAcrossDevices:
+    <<: *level_default
+    tags: [module, multigpu, graph, stream]
+  Unit_hipLibraryKernel_RuntimeOccupancy:
+    <<: *level_default
+    tags: [function, occupancy]
+  Unit_hipLibraryKernel_RuntimeFunctionApis:
+    <<: *level_default
+    tags: [function]
+  Unit_hipLibraryKernel_DriverFunctionApiRejectsKernel:
+    <<: *level_default
+    tags: [function]
+  Unit_hipLibraryKernel_RuntimeClusterOccupancy:
+    <<: *level_default
+    tags: [function, occupancy]
+  Unit_hipLibraryKernel_RuntimeCooperativeLaunch:
+    <<: *level_default
+    tags: [function, launch]
+  Unit_hipLibraryKernel_RuntimeMultiDeviceCooperativeLaunch:
+    <<: *level_default
+    tags: [function, launch, multigpu]
   Unit_hipLibraryGetModule_Positive_BuildsOnFirstUse:
     <<: *level_2
     tags: [module]

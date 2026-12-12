@@ -8,6 +8,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
+* `hipLibrary_t` now resolves kernels, modules, and symbols for the current or explicitly requested device, allowing a library to be reused across multiple devices. `hipKernelSetAttribute` also honors its `dev` argument.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 

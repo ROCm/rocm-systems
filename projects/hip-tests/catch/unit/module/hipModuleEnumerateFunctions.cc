@@ -77,6 +77,36 @@ HIP_TEST_CASE(Unit_hipModuleEnumerateFunctions_HandlesUsable) {
   HIP_CHECK(hipModuleUnload(module));
 }
 
+// Changing the current device must not change the function handles associated with a module.
+HIP_TEST_CASE(Unit_hipModuleEnumerateFunctions_CrossDeviceHandleConsistency) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  int original_device = 0;
+  HIP_CHECK(hipGetDevice(&original_device));
+  hipModule_t module = nullptr;
+  HIP_CHECK(hipModuleLoad(&module, "vcpy_kernel.code"));
+
+  unsigned int count = 0;
+  HIP_CHECK(hipModuleGetFunctionCount(&count, module));
+  REQUIRE(count >= 1);
+  std::vector<hipFunction_t> functions(count);
+  HIP_CHECK(hipModuleEnumerateFunctions(functions.data(), count, module));
+
+  HIP_CHECK(hipSetDevice((original_device + 1) % device_count));
+  std::vector<hipFunction_t> functions_after_switch(count);
+  const hipError_t status =
+      hipModuleEnumerateFunctions(functions_after_switch.data(), count, module);
+  HIP_CHECK(hipSetDevice(original_device));
+  HIP_CHECK(status);
+  REQUIRE(functions_after_switch == functions);
+
+  HIP_CHECK(hipModuleUnload(module));
+}
+
 HIP_TEST_CASE(Unit_hipModuleEnumerateFunctions_Negative) {
   unsigned int count = 1;
   hipFunction_t function = nullptr;

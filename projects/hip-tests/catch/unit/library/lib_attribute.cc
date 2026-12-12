@@ -5,7 +5,35 @@
  */
 
 #include <hip_test_common.hh>
+#include <resource_guards.hh>
 
+#include <algorithm>
+#include <fstream>
+#include <optional>
+
+namespace {
+constexpr char kLibraryCodeObject[] = "library_code_load.code";
+
+// hipLibraryLoadData builds lazily, so keep the caller's bytes through the first query. Tests may
+// then invalidate the returned storage to verify that later device loads use the library's copy.
+std::optional<std::vector<char>> LoadLibrary(hipLibrary_t* library, bool load_from_data) {
+  if (!load_from_data) {
+    HIP_CHECK(hipLibraryLoadFromFile(library, kLibraryCodeObject, nullptr, nullptr, 0, nullptr,
+                                     nullptr, 0));
+    return std::nullopt;
+  }
+
+  std::ifstream input(kLibraryCodeObject, std::ios::binary | std::ios::ate);
+  REQUIRE(input.good());
+  const std::streamsize image_size = input.tellg();
+  REQUIRE(image_size > 0);
+  std::vector<char> image(static_cast<size_t>(image_size));
+  input.seekg(0, std::ios::beg);
+  REQUIRE(input.read(image.data(), image_size).good());
+  HIP_CHECK(hipLibraryLoadData(library, image.data(), nullptr, nullptr, 0, nullptr, nullptr, 0));
+  return image;
+}
+}  // namespace
 
 // Renamed from Unit_hip_library_load_co (which collided with the more
 // comprehensive case of the same name in loadlib_co.cc). This case is
@@ -112,7 +140,7 @@ HIP_TEST_CASE(Unit_hipKernelSetAttribute_Negative_Parameters) {
     HIP_CHECK_ERROR(
         hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 0, nullptr,
                               device_id),
-        hipErrorInvalidValue);
+        hipErrorInvalidHandle);
   }
 
   SECTION("invalid attribute") {
@@ -163,6 +191,7 @@ HIP_TEST_CASE(Unit_hipKernelSetAttribute_Negative_Parameters) {
 
   HIP_CHECK(hipLibraryUnload(library));
   HIP_CHECK(hipStreamDestroy(stream));
+  (void)hipGetLastError();
 }
 
 HIP_TEST_CASE(Unit_hipKernelGetFunction_Negative_Parameters) {
@@ -183,9 +212,691 @@ HIP_TEST_CASE(Unit_hipKernelGetFunction_Negative_Parameters) {
 
   SECTION("kernel == nullptr") {
     hipFunction_t function;
-    HIP_CHECK_ERROR(hipKernelGetFunction(&function, nullptr), hipErrorInvalidValue);
+    HIP_CHECK_ERROR(hipKernelGetFunction(&function, nullptr), hipErrorInvalidHandle);
   }
 
-  HIP_CHECK(hipLibraryUnload(library));
+#if HT_AMD
+  // AMD implementation rejects unregistered handles; CUDA does not promise an error after unload.
+  SECTION("kernel after library unload") {
+    hipFunction_t function = nullptr;
+    HIP_CHECK(hipLibraryUnload(library));
+    HIP_CHECK_ERROR(hipKernelGetFunction(&function, kernel), hipErrorInvalidHandle);
+    library = nullptr;
+  }
+#endif
+
+  if (library != nullptr) {
+    HIP_CHECK(hipLibraryUnload(library));
+  }
   HIP_CHECK(hipStreamDestroy(stream));
+  (void)hipGetLastError();
+}
+
+// ROCM-34390: Load one library, switch through every device, resolve the same hipKernel_t with
+// hipKernelGetFunction, and launch it. File-backed libraries reopen the file for later devices;
+// data-backed libraries must use the image copy retained during the first load.
+HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_CrossDevice) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  constexpr size_t size = 32;
+  std::vector<float> input1(size), input2(size);
+  for (size_t i = 0; i < size; i++) {
+    input1[i] = (i + 1) * 2;
+    input2[i] = i;
+  }
+
+  HIP_CHECK(hipSetDevice(1));
+  const bool load_from_data = GENERATE(false, true);
+  INFO("load method: " << (load_from_data ? "data" : "file"));
+  hipLibrary_t library = nullptr;
+  hipKernel_t kernel = nullptr;
+  auto image = LoadLibrary(&library, load_from_data);
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "add_kernel"));
+  if (image.has_value()) {
+    std::fill(image->begin(), image->end(), 0);
+  }
+
+  for (int device = 0; device < device_count; device++) {
+    INFO("device: " << device);
+    HIP_CHECK(hipSetDevice(device));
+
+    // The public kernel handle is library-wide and therefore stays unchanged.
+    hipKernel_t current_kernel = nullptr;
+    HIP_CHECK(hipLibraryGetKernel(&current_kernel, library, "add_kernel"));
+    REQUIRE(current_kernel == kernel);
+
+    // hipKernelGetFunction resolves that stable handle for the current device on every call.
+    hipFunction_t function = nullptr;
+    HIP_CHECK(hipKernelGetFunction(&function, kernel));
+    REQUIRE(function != nullptr);
+
+    LinearAllocGuard<float> d_out(LinearAllocs::hipMalloc, sizeof(float) * size);
+    LinearAllocGuard<float> d_in1(LinearAllocs::hipMalloc, sizeof(float) * size);
+    LinearAllocGuard<float> d_in2(LinearAllocs::hipMalloc, sizeof(float) * size);
+    HIP_CHECK(hipMemset(d_out.ptr(), 0, sizeof(float) * size));
+    HIP_CHECK(hipMemcpy(d_in1.ptr(), input1.data(), sizeof(float) * size, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_in2.ptr(), input2.data(), sizeof(float) * size, hipMemcpyHostToDevice));
+
+    float* out_ptr = d_out.ptr();
+    float* in1_ptr = d_in1.ptr();
+    float* in2_ptr = d_in2.ptr();
+    void* args[] = {&out_ptr, &in1_ptr, &in2_ptr};
+    HIP_CHECK(hipModuleLaunchKernel(function, 1, 1, 1, size, 1, 1, 0, nullptr, args, nullptr));
+    HIP_CHECK(hipDeviceSynchronize());
+
+    std::vector<float> out(size, 0);
+    HIP_CHECK(hipMemcpy(out.data(), d_out.ptr(), sizeof(float) * size, hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < size; i++) {
+      INFO("index: " << i);
+      REQUIRE(out[i] == input1[i] + input2[i]);
+    }
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// hipLibraryGetModule returns the module for the current device. Switching devices changes its
+// functions and ordinary globals, while the library's hipKernel_t and managed allocation stay
+// stable.
+HIP_TEST_CASE(Unit_hipLibraryGetModule_Positive_CrossDevice) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(1));
+  hipLibrary_t library = nullptr;
+  auto image = LoadLibrary(&library, GENERATE(false, true));
+
+  hipModule_t original = nullptr;
+  HIP_CHECK(hipLibraryGetModule(&original, library));
+  if (image.has_value()) {
+    std::fill(image->begin(), image->end(), 0);
+  }
+  hipFunction_t original_function = nullptr;
+  HIP_CHECK(hipModuleGetFunction(&original_function, original, "add_kernel"));
+  hipDeviceptr_t original_global = 0;
+  HIP_CHECK(hipModuleGetGlobal(&original_global, nullptr, original, "d_var"));
+  REQUIRE(original_global != 0);
+  hipDeviceptr_t original_managed = 0;
+  size_t managed_size = 0;
+  HIP_CHECK(hipModuleGetGlobal(&original_managed, &managed_size, original, "m_var"));
+  REQUIRE(original_managed != 0);
+
+  HIP_CHECK(hipSetDevice(0));
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "add_kernel"));
+  hipModule_t current = nullptr;
+  HIP_CHECK(hipLibraryGetModule(&current, library));
+  REQUIRE(current != original);
+
+  hipFunction_t current_function = nullptr;
+  HIP_CHECK(hipModuleGetFunction(&current_function, current, "add_kernel"));
+  REQUIRE(current_function != original_function);
+  hipFunction_t resolved = nullptr;
+  HIP_CHECK(hipKernelGetFunction(&resolved, kernel));
+  REQUIRE(resolved == current_function);
+  hipFunction_t original_again = nullptr;
+  HIP_CHECK(hipModuleGetFunction(&original_again, original, "add_kernel"));
+  REQUIRE(original_again == original_function);
+
+  unsigned int count = 0;
+  HIP_CHECK(hipModuleGetFunctionCount(&count, current));
+  REQUIRE(count > 0);
+  std::vector<hipFunction_t> functions(count);
+  HIP_CHECK(hipModuleEnumerateFunctions(functions.data(), count, current));
+  REQUIRE(std::find(functions.begin(), functions.end(), current_function) != functions.end());
+
+  // Ordinary globals must agree with the current module and differ from the original module.
+  hipDeviceptr_t current_global = 0;
+  HIP_CHECK(hipModuleGetGlobal(&current_global, nullptr, current, "d_var"));
+  void* library_global = nullptr;
+  HIP_CHECK(hipLibraryGetGlobal(&library_global, nullptr, library, "d_var"));
+  REQUIRE(reinterpret_cast<void*>(current_global) == library_global);
+  REQUIRE(current_global != original_global);
+  hipDeviceptr_t original_global_again = 0;
+  HIP_CHECK(hipModuleGetGlobal(&original_global_again, nullptr, original, "d_var"));
+  REQUIRE(original_global_again == original_global);
+
+  // Managed globals use one allocation even though each device has its own module.
+  hipDeviceptr_t current_managed = 0;
+  size_t current_managed_size = 0;
+  HIP_CHECK(hipModuleGetGlobal(&current_managed, &current_managed_size, current, "m_var"));
+  REQUIRE(current_managed == original_managed);
+  REQUIRE(current_managed_size == managed_size);
+
+  HIP_CHECK(hipSetDevice(1));
+  hipKernel_t kernel_again = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel_again, library, "add_kernel"));
+  REQUIRE(kernel_again == kernel);
+  hipModule_t module_again = nullptr;
+  HIP_CHECK(hipLibraryGetModule(&module_again, library));
+  REQUIRE(module_again == original);
+  // Modules returned by a library remain owned by that library.
+  HIP_CHECK_ERROR(hipModuleUnload(original), hipErrorNotPermitted);
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK_ERROR(hipModuleUnload(current), hipErrorNotPermitted);
+  HIP_CHECK(hipLibraryUnload(library));
+  (void)hipGetLastError();
+}
+
+// Runtime occupancy APIs accept a library hipKernel_t cast to their const void* argument.
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeOccupancy) {
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  const auto handle = reinterpret_cast<const void*>(kernel);
+
+  int blocks = 0;
+  HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, handle, 1, 0));
+  REQUIRE(blocks > 0);
+  int flagged_blocks = 0;
+  HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(&flagged_blocks, handle, 1, 0,
+                                                                  hipOccupancyDefault));
+  REQUIRE(flagged_blocks == blocks);
+
+  int grid_size = 0;
+  int block_size = 0;
+  HIP_CHECK(hipOccupancyMaxPotentialBlockSize(&grid_size, &block_size, handle, 0, 0));
+  REQUIRE(grid_size > 0);
+  REQUIRE(block_size > 0);
+
+  size_t dynamic_size = 0;
+  HIP_CHECK(hipOccupancyAvailableDynamicSMemPerBlock(&dynamic_size, handle, 1, 1));
+
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// Runtime function APIs accept a library hipKernel_t cast to their const void* argument.
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeFunctionApis) {
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  const auto handle = reinterpret_cast<const void*>(kernel);
+
+  hipFuncAttributes attributes{};
+  HIP_CHECK(hipFuncGetAttributes(&attributes, handle));
+  REQUIRE(attributes.maxThreadsPerBlock > 0);
+  REQUIRE(attributes.binaryVersion > 0);
+
+  for (int bytes : {512, 1024}) {
+    HIP_CHECK(hipFuncSetAttribute(handle, hipFuncAttributeMaxDynamicSharedMemorySize, bytes));
+    HIP_CHECK(hipFuncGetAttributes(&attributes, handle));
+    REQUIRE(attributes.maxDynamicSharedSizeBytes == bytes);
+  }
+  HIP_CHECK(hipFuncSetCacheConfig(handle, hipFuncCachePreferNone));
+
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// The driver-style hipFuncGetAttribute API requires a concrete hipFunction_t.
+HIP_TEST_CASE(Unit_hipLibraryKernel_DriverFunctionApiRejectsKernel) {
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+
+  int attribute = 0;
+  HIP_CHECK_ERROR(hipFuncGetAttribute(&attribute, HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                                      reinterpret_cast<hipFunction_t>(kernel)),
+                  hipErrorInvalidResourceHandle);
+
+  HIP_CHECK(hipLibraryUnload(library));
+  (void)hipGetLastError();
+}
+
+#if !HT_NVIDIA || CUDA_VERSION >= CUDA_12000
+// Cluster-occupancy APIs must accept a library hipKernel_t cast to their const void* argument.
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeClusterOccupancy) {
+  hipDeviceProp_t properties{};
+  HIP_CHECK(hipGetDeviceProperties(&properties, 0));
+  if (!properties.clusterLaunch) {
+    HIP_SKIP_TEST("Cluster launch is not supported on this device.");
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  const auto handle = reinterpret_cast<const void*>(kernel);
+
+  hipLaunchAttribute attribute{};
+  attribute.id = hipLaunchAttributeClusterDimension;
+  attribute.val.clusterDim = {1, 1, 1};
+  hipLaunchConfig_t config{};
+  config.gridDim = dim3(1);
+  config.blockDim = dim3(1);
+  config.attrs = &attribute;
+  config.numAttrs = 1;
+
+  int cluster_size = 0;
+  HIP_CHECK(hipOccupancyMaxPotentialClusterSize(&cluster_size, handle, &config));
+  REQUIRE(cluster_size > 0);
+  int active_clusters = 0;
+  HIP_CHECK(hipOccupancyMaxActiveClusters(&active_clusters, handle, &config));
+  REQUIRE(active_clusters > 0);
+  HIP_CHECK(hipLibraryUnload(library));
+}
+#endif
+
+// hipLaunchCooperativeKernel accepts a library hipKernel_t cast to its const void* argument.
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeCooperativeLaunch) {
+  int supported = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&supported, hipDeviceAttributeCooperativeLaunch, 0));
+  if (!supported) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float));
+  HIP_CHECK(hipMemset(output.ptr(), 0, sizeof(float)));
+  float* out = output.ptr();
+  void* args[] = {&out};
+
+  HIP_CHECK(hipLaunchCooperativeKernel(reinterpret_cast<const void*>(kernel), dim3(1), dim3(1),
+                                       args, 0, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+  float observed = 0;
+  HIP_CHECK(hipMemcpy(&observed, out, sizeof(float), hipMemcpyDeviceToHost));
+  REQUIRE(observed == 1.0f);
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// The same library hipKernel_t must be valid in cooperative launch entries for multiple devices.
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeMultiDeviceCooperativeLaunch) {
+  constexpr int kDevices = 2;
+#if HT_NVIDIA && CUDA_VERSION >= 13000
+  // CUDA 13 removed the runtime entry point and the launch parameter type.
+  HIP_CHECK_ERROR(hipLaunchCooperativeKernelMultiDevice(nullptr, kDevices, 0),
+                  hipErrorNotSupported);
+#else
+  if (HipTest::getDeviceCount() < kDevices) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  for (int device = 0; device < kDevices; ++device) {
+    hipDeviceProp_t properties{};
+    HIP_CHECK(hipGetDeviceProperties(&properties, device));
+    if (!properties.cooperativeMultiDeviceLaunch) {
+      HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
+    }
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  std::vector<hipLaunchParams> launches(kDevices);
+  std::vector<hipStream_t> streams(kDevices);
+  std::vector<float*> outputs(kDevices);
+  std::vector<std::vector<void*> > launch_args(kDevices, std::vector<void*>(1));
+
+  for (int device = 0; device < kDevices; ++device) {
+    HIP_CHECK(hipSetDevice(device));
+    HIP_CHECK(hipStreamCreate(&streams[device]));
+    HIP_CHECK(hipMalloc(&outputs[device], sizeof(float)));
+    HIP_CHECK(hipMemset(outputs[device], 0, sizeof(float)));
+    launch_args[device][0] = &outputs[device];
+    launches[device].func = reinterpret_cast<void*>(kernel);
+    launches[device].gridDim = dim3(1);
+    launches[device].blockDim = dim3(1);
+    launches[device].args = launch_args[device].data();
+    launches[device].sharedMem = 0;
+    launches[device].stream = streams[device];
+  }
+
+  HIP_CHECK(hipLaunchCooperativeKernelMultiDevice(launches.data(), kDevices, 0));
+  for (int device = 0; device < kDevices; ++device) {
+    HIP_CHECK(hipSetDevice(device));
+    HIP_CHECK(hipStreamSynchronize(streams[device]));
+    float observed = 0;
+    HIP_CHECK(hipMemcpy(&observed, outputs[device], sizeof(float), hipMemcpyDeviceToHost));
+    REQUIRE(observed == 1.0f);
+    HIP_CHECK(hipFree(outputs[device]));
+    HIP_CHECK(hipStreamDestroy(streams[device]));
+  }
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipLibraryUnload(library));
+#endif
+}
+
+// Module launch resolves a cast library hipKernel_t for the stream's device, while a concrete
+// hipFunction_t remains valid only for the device where it was obtained.
+HIP_TEST_CASE(Unit_hipLibraryKernel_ModuleLaunchAcrossDevices) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(1));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  hipFunction_t original_function = nullptr;
+  HIP_CHECK(hipKernelGetFunction(&original_function, kernel));
+
+  HIP_CHECK(hipSetDevice(0));
+  const auto handle = reinterpret_cast<hipFunction_t>(kernel);
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float));
+  HIP_CHECK(hipMemset(output.ptr(), 0, sizeof(float)));
+  float* out = output.ptr();
+  void* args[] = {&out};
+
+  REQUIRE(hipModuleLaunchKernel(original_function, 1, 1, 1, 1, 1, 1, 0, stream.stream(), args,
+                                nullptr) != hipSuccess);
+  (void)hipGetLastError();
+  HIP_CHECK(hipModuleLaunchKernel(handle, 1, 1, 1, 1, 1, 1, 0, stream.stream(), args, nullptr));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+
+  float result = 0;
+  HIP_CHECK(hipMemcpy(&result, out, sizeof(result), hipMemcpyDeviceToHost));
+  REQUIRE(result == 1.0f);
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// Runtime launch accepts a cast library hipKernel_t after the current device changes.
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeLaunchAcrossDevices) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(1));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+
+  HIP_CHECK(hipSetDevice(0));
+  const auto handle = reinterpret_cast<hipFunction_t>(kernel);
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float));
+  HIP_CHECK(hipMemset(output.ptr(), 0, sizeof(float)));
+  float* out = output.ptr();
+  void* args[] = {&out};
+
+  HIP_CHECK(hipLaunchKernel(handle, dim3(1), dim3(1), args, 0, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+
+  float result = 0;
+  HIP_CHECK(hipMemcpy(&result, out, sizeof(result), hipMemcpyDeviceToHost));
+  REQUIRE(result == 1.0f);
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// Graph-node creation accepts a cast library hipKernel_t after the current device changes.
+HIP_TEST_CASE(Unit_hipLibraryKernel_GraphNodeAcrossDevices) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(1));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+
+  HIP_CHECK(hipSetDevice(0));
+  const auto handle = reinterpret_cast<hipFunction_t>(kernel);
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float));
+  HIP_CHECK(hipMemset(output.ptr(), 0, sizeof(float)));
+  float* out = output.ptr();
+  void* args[] = {&out};
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipKernelNodeParams params{};
+  params.func = handle;
+  params.gridDim = dim3(1);
+  params.blockDim = dim3(1);
+  params.kernelParams = args;
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddKernelNode(&node, graph, nullptr, 0, &params));
+
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(exec, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+
+  float result = 0;
+  HIP_CHECK(hipMemcpy(&result, out, sizeof(result), hipMemcpyDeviceToHost));
+  REQUIRE(result == 1.0f);
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// Stream capture resolves a cast library hipKernel_t using the capture stream's device, even when
+// another device is current.
+HIP_TEST_CASE(Unit_hipLibraryKernel_StreamCaptureAcrossDevices) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(1));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+
+  HIP_CHECK(hipSetDevice(0));
+  const auto handle = reinterpret_cast<hipFunction_t>(kernel);
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float));
+  HIP_CHECK(hipMemset(output.ptr(), 0, sizeof(float)));
+  float* out = output.ptr();
+  void* args[] = {&out};
+
+  HIP_CHECK(hipStreamBeginCapture(stream.stream(), hipStreamCaptureModeThreadLocal));
+  HIP_CHECK(hipSetDevice(1));
+  const auto status =
+      hipModuleLaunchKernel(handle, 1, 1, 1, 1, 1, 1, 0, stream.stream(), args, nullptr);
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(status);
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream.stream(), &graph));
+  REQUIRE(graph != nullptr);
+
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(exec, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+
+  float result = 0;
+  HIP_CHECK(hipMemcpy(&result, out, sizeof(result), hipMemcpyDeviceToHost));
+  REQUIRE(result == 1.0f);
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// hipLibraryGetManaged returns one shared allocation; kernels resolved on every device must read
+// and update the same contents.
+HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_CrossDeviceManagedGlobal) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  for (int device = 0; device < device_count; device++) {
+    CHECK_MANAGED_MEMORY_SUPPORT_ON_DEVICE(device)
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  const bool load_from_data = GENERATE(false, true);
+  INFO("load method: " << (load_from_data ? "data" : "file"));
+  hipLibrary_t library = nullptr;
+  auto image = LoadLibrary(&library, load_from_data);
+
+  hipKernel_t writer_kernel = nullptr;
+  hipKernel_t reader_kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&writer_kernel, library, "write_m_var"));
+  HIP_CHECK(hipLibraryGetKernel(&reader_kernel, library, "read_m_var"));
+  if (image.has_value()) {
+    std::fill(image->begin(), image->end(), 0);
+  }
+
+  constexpr size_t size = 32;
+  void* managed_ptr = nullptr;
+  size_t managed_bytes = 0;
+  HIP_CHECK(hipLibraryGetManaged(&managed_ptr, &managed_bytes, library, "m_var"));
+  REQUIRE(managed_ptr != nullptr);
+  REQUIRE(managed_bytes == sizeof(float) * size);
+
+  for (int device = 0; device < device_count; device++) {
+    INFO("device: " << device);
+    HIP_CHECK(hipSetDevice(device));
+
+    hipFunction_t writer = nullptr;
+    hipFunction_t reader = nullptr;
+    HIP_CHECK(hipKernelGetFunction(&writer, writer_kernel));
+    HIP_CHECK(hipKernelGetFunction(&reader, reader_kernel));
+
+    LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float) * size);
+    HIP_CHECK(hipMemset(output.ptr(), 0, output.size_bytes()));
+
+    std::vector<float> seeded(size);
+    for (size_t i = 0; i < size; i++) {
+      seeded[i] = static_cast<float>(device * size + i + 100);
+    }
+    HIP_CHECK(hipMemcpy(managed_ptr, seeded.data(), managed_bytes, hipMemcpyHostToDevice));
+
+    float* output_ptr = output.ptr();
+    void* args[] = {&output_ptr};
+    HIP_CHECK(hipModuleLaunchKernel(reader, 1, 1, 1, size, 1, 1, 0, nullptr, args, nullptr));
+    HIP_CHECK(hipDeviceSynchronize());
+
+    std::vector<float> observed(size, 0);
+    HIP_CHECK(hipMemcpy(observed.data(), output.ptr(), output.size_bytes(), hipMemcpyDeviceToHost));
+    std::vector<float> managed_observed(size, 0);
+    HIP_CHECK(
+        hipMemcpy(managed_observed.data(), managed_ptr, managed_bytes, hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < size; i++) {
+      INFO("index: " << i);
+      REQUIRE(observed[i] == seeded[i] + 1);
+      REQUIRE(managed_observed[i] == seeded[i]);
+    }
+
+    HIP_CHECK(hipModuleLaunchKernel(writer, 1, 1, 1, size, 1, 1, 0, nullptr, nullptr, nullptr));
+    HIP_CHECK(hipDeviceSynchronize());
+    HIP_CHECK(
+        hipMemcpy(managed_observed.data(), managed_ptr, managed_bytes, hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < size; i++) {
+      INFO("index: " << i);
+      REQUIRE(managed_observed[i] == static_cast<float>(i + 1));
+    }
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// Write each device module's global, resolve its reader function, and verify that the
+// kernel observes the value written through hipLibraryGetGlobal.
+HIP_TEST_CASE(Unit_hipLibraryGetGlobal_Positive_CrossDevice) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  const bool load_from_data = GENERATE(false, true);
+  INFO("load method: " << (load_from_data ? "data" : "file"));
+  hipLibrary_t library = nullptr;
+  auto image = LoadLibrary(&library, load_from_data);
+
+  hipKernel_t reader_kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&reader_kernel, library, "read_d_var"));
+  if (image.has_value()) {
+    std::fill(image->begin(), image->end(), 0);
+  }
+
+  constexpr size_t size = 32;
+  for (int device = 0; device < device_count; device++) {
+    INFO("device: " << device);
+    HIP_CHECK(hipSetDevice(device));
+
+    void* global = nullptr;
+    size_t global_bytes = 0;
+    HIP_CHECK(hipLibraryGetGlobal(&global, &global_bytes, library, "d_var"));
+    REQUIRE(global != nullptr);
+    REQUIRE(global_bytes == sizeof(float) * size);
+
+    std::vector<float> seeded(size);
+    for (size_t i = 0; i < size; i++) {
+      seeded[i] = static_cast<float>(device * size + i + 100);
+    }
+    HIP_CHECK(hipMemcpy(global, seeded.data(), global_bytes, hipMemcpyHostToDevice));
+
+    hipFunction_t reader = nullptr;
+    HIP_CHECK(hipKernelGetFunction(&reader, reader_kernel));
+    LinearAllocGuard<float> output(LinearAllocs::hipMalloc, global_bytes);
+    float* output_ptr = output.ptr();
+    void* args[] = {&output_ptr};
+    HIP_CHECK(hipModuleLaunchKernel(reader, 1, 1, 1, size, 1, 1, 0, nullptr, args, nullptr));
+    HIP_CHECK(hipDeviceSynchronize());
+
+    std::vector<float> observed(size, 0);
+    HIP_CHECK(hipMemcpy(observed.data(), output.ptr(), output.size_bytes(), hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < size; i++) {
+      INFO("index: " << i);
+      REQUIRE(observed[i] == seeded[i] + 1);
+    }
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+// Set distinct values for two device modules, then change the current device and verify that the
+// explicit dev argument still selects the value being queried.
+HIP_TEST_CASE(Unit_hipKernelSetAttribute_Positive_CrossDevice) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryLoadFromFile(&library, "library_code_load.code", nullptr, nullptr, 0, nullptr,
+                                   nullptr, 0));
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "add_kernel"));
+
+  constexpr int device_0_value = 1024;
+  constexpr int device_1_value = 2048;
+  HIP_CHECK(hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, device_0_value,
+                                  kernel, 0));
+  HIP_CHECK(hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, device_1_value,
+                                  kernel, 1));
+
+  HIP_CHECK(hipSetDevice(1));
+  int observed = -1;
+  HIP_CHECK(hipKernelGetAttribute(&observed, HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                                  kernel, 0));
+  REQUIRE(observed == device_0_value);
+  HIP_CHECK(hipKernelGetAttribute(&observed, HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                                  kernel, 1));
+  REQUIRE(observed == device_1_value);
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipLibraryUnload(library));
 }
