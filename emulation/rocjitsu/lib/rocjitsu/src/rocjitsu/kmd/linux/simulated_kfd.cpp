@@ -8629,6 +8629,8 @@ int SimulatedKfd::set_cu_mask_ioctl(KfdProcess &proc, void *arg) {
   switch (gpu->soc->queue_registry().set_cu_mask(handle, logical)) {
   case Status::Applied:
     return 0;
+  case Status::Invalid:
+    return -EINVAL;
   case Status::Unsupported:
     return -EOPNOTSUPP;
   case Status::Busy:

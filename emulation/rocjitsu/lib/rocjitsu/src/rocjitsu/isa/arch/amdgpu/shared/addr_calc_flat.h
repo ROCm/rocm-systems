@@ -95,8 +95,9 @@ inline uint64_t capture_flat_private_address(Wavefront &wf, VectorMemState &d, u
   return translated.value;
 }
 
-/// GFX11/GFX12 use a VGPR pair or unsigned offsets from a scalar base.
-/// Generic FLAT selects its segment before applying the instruction offset.
+/// GLOBAL on CDNA1-4 and GFX11/GFX12 uses a VGPR pair or unsigned offsets
+/// from a scalar base. Resolve each source register once per wave. The generic
+/// GFX11/GFX12 FLAT mode selects the segment before applying the offset.
 template <bool Generic>
 inline void capture_vector_addresses(Wavefront &wf, VectorMemState &d,
                                      const RegisterAccess::VgprReadRegion &region,
@@ -267,15 +268,8 @@ void flat_calculate_addresses(const FlatInst &inst, amdgpu::Wavefront &wf, Vecto
     }
     uint32_t vbase = wf.vgpr_alloc().base + inst.addr;
     auto vaddr_region = regs.read_vgpr_region(vbase, inst.saddr != 0x7F ? 1 : 2, exec);
-    const uint64_t bias = saddr_val + static_cast<uint64_t>(offset);
-    if (inst.saddr != 0x7F) {
-      lane_addresses_u32(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(), exec,
-                         wf.wf_size(), bias, d.per_lane_addr.data());
-    } else {
-      lane_addresses_u64(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(),
-                         vaddr_region.lanes(1).value(), exec, wf.wf_size(), bias,
-                         d.per_lane_addr.data());
-    }
+    capture_vector_addresses<false>(wf, d, vaddr_region, saddr_val, static_cast<int32_t>(offset),
+                                    exec);
   } else {
     // FLAT: 64-bit VGPR pair + unsigned 12-bit offset.
     // Real hardware checks the address against private/shared apertures and

@@ -77,6 +77,7 @@ enum class WfState : uint8_t {
   EXPORT_WAIT, ///< Waiting for export-buffer allocation.
   PARAM_WAIT,  ///< Waiting for pixel parameters to arrive in LDS.
   MEMORY_TRAP, ///< An enabled address violation completed; trap before the next issue.
+  PRE_LAUNCH,  ///< Resources are resident. Issue is held until the launch commits.
 };
 
 /// @brief Execution failures returned to the CU for exception delivery or diagnostics.
@@ -211,9 +212,9 @@ public:
       status_raw_ = val;
       return;
     }
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     status_raw_ = val;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -819,12 +820,10 @@ public:
   static constexpr size_t kMaxIssuedEncodingWords =
       InstructionCache::kFetchBytes / sizeof(uint32_t) + 1;
 
-  /// @brief Start the record of what this wave's next instruction charges
-  /// and executes; see ComputeUnitCore::issue_charges() and
+  /// @brief Start a record for ComputeUnitCore::issue_charges() and
   /// ComputeUnitCore::issued_instruction().
-  /// @details run_issue_cycle() starts a record for each wave it selects and
-  /// ends it after the cycle. Functional execution starts none, so it copies
-  /// nothing into the record.
+  /// @details run_issue_cycle() records each selected wave here when the
+  /// driver supplies no storage. Functional execution records nothing.
   void begin_issue_record() {
     recording_issue_ = true;
     issue_charge_count_ = 0;
@@ -966,6 +965,7 @@ public:
   /// @retval true Slot is halted and available for dispatch.
   /// @retval false Slot is active (running, waiting, or at a barrier).
   bool is_halted() const { return state_ == WfState::HALTED; }
+  bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
 
   /// @brief Warn about qualified ISA undefined behavior on the issuing thread.
   void report_undefined_behavior(std::string_view reason) const;
@@ -1238,12 +1238,12 @@ public:
   /// scheduler skips it so the CU can go quiescent without retiring the wave.
   bool debug_halted() const { return debug_halted_; }
   void set_debug_halted(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     debug_halted_ = v;
     if (v) {
       clause_remaining_ = 0;
     }
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -1253,9 +1253,9 @@ public:
   /// but unlike debug_halted it does not imply an architectural stop reason.
   bool debug_suspended() const { return debug_suspended_; }
   void set_debug_suspended(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     debug_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -1265,9 +1265,9 @@ public:
   /// debugger or CWSR resume clear an active runtime pause.
   bool runtime_suspended() const { return runtime_suspended_; }
   void set_runtime_suspended(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     runtime_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }

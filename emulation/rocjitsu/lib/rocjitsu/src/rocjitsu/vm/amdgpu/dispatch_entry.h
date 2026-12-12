@@ -539,8 +539,16 @@ struct DispatchEntry {
 
   WorkgroupCoord local_wg_coord(uint32_t local_wg_id) const {
     uint32_t gx = grid_wgs_x == 0 ? 1 : grid_wgs_x;
+    if (local_wg_id < gx) {
+      return {local_wg_id, 0, 0};
+    }
     uint32_t gy = grid_wgs_y == 0 ? 1 : grid_wgs_y;
     return {local_wg_id % gx, (local_wg_id / gx) % gy, local_wg_id / (gx * gy)};
+  }
+
+  WorkgroupCoord relative_wg_coord(uint32_t global_wg_id) const {
+    return local_wg_coord(global_wg_id >= workgroup_id_offset ? global_wg_id - workgroup_id_offset
+                                                              : global_wg_id);
   }
 
   uint32_t flatten_local_wg_coord(WorkgroupCoord coord) const {
@@ -695,27 +703,23 @@ inline constexpr uint32_t kPackedTidZShift = 20;
                                                         uint32_t wf_index_in_wg, uint32_t lane,
                                                         uint32_t wave_size) {
   const uint32_t workgroup_size_x = nonzero_dim(entry.workgroup_size_x);
-  const uint32_t workgroup_size_y = nonzero_dim(entry.workgroup_size_y);
   const uint32_t flat_id = wf_index_in_wg * wave_size + lane;
+  if (flat_id < workgroup_size_x) {
+    return {flat_id, 0, 0};
+  }
+  const uint32_t workgroup_size_y = nonzero_dim(entry.workgroup_size_y);
   return {flat_id % workgroup_size_x, (flat_id / workgroup_size_x) % workgroup_size_y,
           flat_id / (workgroup_size_x * workgroup_size_y)};
 }
 
 [[nodiscard]] inline uint64_t initial_exec_mask_for_wave(const DispatchEntry &entry,
-                                                         uint32_t global_wg_id,
+                                                         WorkgroupCoord coord,
                                                          uint32_t wf_index_in_wg,
                                                          uint32_t wave_size) {
   assert(wave_size <= 64 && "AMDGPU wave size must not exceed 64 lanes");
   assert(entry.grid_size_x != 0 && entry.grid_size_y != 0 && entry.grid_size_z != 0 &&
          "kernel dispatch grid dimensions must be nonzero");
-  const uint32_t relative_wg_id = global_wg_id >= entry.workgroup_id_offset
-                                      ? global_wg_id - entry.workgroup_id_offset
-                                      : global_wg_id;
-  const uint32_t grid_wgs_x = nonzero_dim(entry.grid_wgs_x);
-  const uint32_t grid_wgs_y = nonzero_dim(entry.grid_wgs_y);
-  const uint32_t wg_x = relative_wg_id % grid_wgs_x;
-  const uint32_t wg_y = (relative_wg_id / grid_wgs_x) % grid_wgs_y;
-  const uint32_t wg_z = relative_wg_id / (grid_wgs_x * grid_wgs_y);
+  const auto [wg_x, wg_y, wg_z] = coord;
   const uint32_t workgroup_size_x = nonzero_dim(entry.workgroup_size_x);
   const uint32_t workgroup_size_y = nonzero_dim(entry.workgroup_size_y);
   const uint32_t workgroup_size_z = nonzero_dim(entry.workgroup_size_z);
@@ -747,6 +751,14 @@ inline constexpr uint32_t kPackedTidZShift = 20;
     }
   }
   return mask;
+}
+
+[[nodiscard]] inline uint64_t initial_exec_mask_for_wave(const DispatchEntry &entry,
+                                                         uint32_t global_wg_id,
+                                                         uint32_t wf_index_in_wg,
+                                                         uint32_t wave_size) {
+  return initial_exec_mask_for_wave(entry, entry.relative_wg_coord(global_wg_id), wf_index_in_wg,
+                                    wave_size);
 }
 
 /// @brief Shader dispatches currently executing within a PM4 command stream.

@@ -1334,6 +1334,49 @@ TEST(RdnaDispatchTest, DispatchFailureReclaimsUnlaunchedWgpReservations) {
   EXPECT_TRUE(spi.release_wgp_workgroup(next.dispatch_id, 1));
 }
 
+TEST(AqlDispatchTest, PreloadedArgumentsSelectTheArchitecturalEntry) {
+  using namespace rocjitsu::amdhsa;
+  for (std::string_view arch : {"cdna3", "cdna4", "cdna5"}) {
+    SCOPED_TRACE(arch);
+    for (uint16_t length : {0, 1}) {
+      SCOPED_TRACE(length);
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize(arch));
+      const auto end = build_s_endpgm(f.cu()->arch());
+      ASSERT_TRUE(end.succeeded());
+      std::array<uint32_t, 65> code{};
+      code.front() = code.back() = end.value();
+      const auto kernel = f.write_kernel(0x1000, code.data(), sizeof(code), 104, 256, 2, 0, false,
+                                         0, 0, /*wave32=*/arch == "cdna5");
+      uint16_t preload = 0;
+      RJ_AMDHSA_BITS_SET(preload, KERNARG_PRELOAD_SPEC_LENGTH, length);
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(&preload), sizeof(preload),
+                          kernel + offsetof(kernel_descriptor_t, kernarg_preload));
+      constexpr uint64_t arg = 0x3000;
+      f.mem()->write32(arg, 0xabcdef01u);
+      auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+      auto plugin = std::make_unique<CancellationLifecyclePlugin>();
+      auto *observed = plugin.get();
+      observed->on_launch = [&](amdgpu::Wavefront &wave) {
+        const uint64_t skip = length != 0 && arch != "cdna5" ? 256 : 0;
+        EXPECT_EQ(wave.pc, kernel + sizeof(kernel_descriptor_t) + skip);
+        if (length != 0) {
+          EXPECT_EQ(wave.debug_read_sgpr(0), 0xabcdef01u);
+        }
+      };
+      ASSERT_TRUE(group->add(std::move(plugin)));
+      f.soc_ptr->set_plugin_group(group);
+      test::AqlQueue queue(f.mem(), f.cp());
+      queue.dispatch(kernel, 32, 32, arg);
+      for (unsigned i = 0; i < 100 && observed->completed_dispatches == 0; ++i) {
+        (void)f.engine->step();
+      }
+      EXPECT_EQ(observed->launches, 1u);
+      EXPECT_EQ(observed->completed_dispatches, 1u);
+    }
+  }
+}
+
 TEST(AqlDispatchTest, Cdna4AccumulatorOffsetBoundsReturningDsAtomics) {
   constexpr uint32_t code[] = {
       0xbefe0181,                // s_mov_b64 exec, 1

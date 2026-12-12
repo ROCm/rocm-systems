@@ -54,6 +54,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -345,6 +346,13 @@ public:
     }
   }
 
+  /// Observe this processor's packet admission and execution end after the
+  /// VM plugin group. Install during setup. Other plugin events and lifecycle
+  /// callbacks stay with the VM group.
+  void add_local_plugin(std::shared_ptr<ExecutionPlugin> plugin) {
+    dispatch_observers_.add(std::move(plugin));
+  }
+
   void add_spi(ShaderProcessorInput *spi);
 
   /// @brief Attach a CU during topology construction, before execution starts.
@@ -358,6 +366,9 @@ public:
                                                 simdojo::PortProtocol::DISPATCH);
     dispatch_ports_.push_back(add_port(std::move(port)));
     cus_.push_back(cu);
+    const uint32_t sgprs = cu->sgpr_allocation_block_size();
+    const uint32_t vgprs = cu->vgpr_allocation_block_size();
+    registers_.include({sgprs, sgprs, vgprs, vgprs});
     if (configured_scratch_slots_per_cu_ != 0) {
       cu->set_scratch_slots_per_cu(configured_scratch_slots_per_cu_);
     }
@@ -380,8 +391,10 @@ public:
       cu->set_gws_device(gws_device_);
     }
     cu->set_on_idle([this]() { on_cu_idle(); });
-    cu->set_on_pool_ready([this, cu]() { on_cu_pool_ready(cu); });
-    on_cu_pool_ready(cu);
+    if (!cu->externally_driven()) {
+      cu->set_on_pool_ready([this, cu]() { on_cu_pool_ready(cu); });
+      on_cu_pool_ready(cu);
+    }
   }
 
   void startup() override;
@@ -845,7 +858,8 @@ private:
   /// the one before it. Packets that run no shader are copied across as well, by
   /// replicate_non_kernel_entry(), so a replica's entry list is the owner's whole
   /// sequence rather than a subsequence of it.
-  void fan_out_dispatch(DispatchEntry &dp, const DispatchLaunchMetadata &launch_metadata);
+  void fan_out_dispatch(DispatchEntry &dp, const DispatchLaunchMetadata &launch_metadata,
+                        std::span<const uint32_t> participants);
 
   /// @brief Give every peer XCD a copy of a packet that runs no shader.
   ///
@@ -1057,6 +1071,27 @@ private:
   size_t active_queue_registrations_ = 0;
 
   size_t next_cu_ = 0;
+  // Static physical limits of this XCD and of the full fan-out topology.
+  struct RegisterLimits {
+    uint32_t min_sgprs = UINT32_MAX, max_sgprs = 0;
+    uint32_t min_vgprs = UINT32_MAX, max_vgprs = 0;
+    void include(RegisterLimits other) {
+      min_sgprs = std::min(min_sgprs, other.min_sgprs);
+      max_sgprs = std::max(max_sgprs, other.max_sgprs);
+      min_vgprs = std::min(min_vgprs, other.min_vgprs);
+      max_vgprs = std::max(max_vgprs, other.max_vgprs);
+    }
+    bool fits_all(const DispatchEntry &dp) const {
+      return dp.sgprs_per_wf <= min_sgprs && dp.vgprs_per_wf <= min_vgprs;
+    }
+  };
+  RegisterLimits registers_, device_registers_;
+  bool has_eligible_cu(const DispatchEntry &entry) const;
+
+  // Clocked placement rotates across shader engines. Cluster members stay
+  // within one engine and rotate across its CUs.
+  size_t next_spi_ = 0;
+  std::vector<size_t> cluster_cursors_;
   size_t next_queue_idx_ = 0;
   // Almost always accessed under hw_queue_mutex_, but the teardown path in
   // handle_doorbell() must clear it AFTER unlocking (stop_doorbell_monitor() joins
@@ -1225,6 +1260,7 @@ private:
   uint32_t configured_scratch_slots_per_cu_ = 0;
   uint32_t scratch_xcc_id_ = 0;
   uint32_t scratch_xcc_count_ = 1;
+  DispatchObservers dispatch_observers_;
   std::unique_ptr<CompletionTracker> completion_;
 
   std::atomic<bool> invalid_pending_{false};

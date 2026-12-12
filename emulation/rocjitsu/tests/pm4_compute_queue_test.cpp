@@ -208,6 +208,27 @@ protected:
   uint32_t next_queue_id = 1;
 };
 
+TEST_F(Pm4ComputeQueueTest, PacketTimestampsUseTheProcessorClockInDeviceTicks) {
+  cp->set_profiling_clock([tick = uint64_t{900}]() mutable { return tick += 100; });
+  constexpr uint32_t kRelease = 0x300;
+  constexpr uint32_t kCopy = 0x308;
+  const std::array words{// RELEASE_MEM, DATA_SEL = GPU_CLOCK.
+                         0xc0064900u, 0x528u, 3u << 29, kRelease, 0u, 0u, 0u, 0u,
+                         // COPY_DATA, SRC_SEL = GPU_CLOCK, COUNT_SEL = 64 bits.
+                         0xc0044000u, 9u | (5u << 8) | (1u << 16), 0u, 0u, kCopy, 0u};
+  const auto registration = attach({});
+  for (size_t i = 0; i < words.size(); ++i) {
+    memory->store<uint32_t>(kRing + 4 * i, words[i]);
+  }
+  ASSERT_EQ(cp->notify_pm4_queue_doorbell(registration, words.size()),
+            QueueSubmissionStatus::Accepted);
+  for (int i = 0; i < 10 && memory->load<uint64_t>(kCopy) == 0; ++i) {
+    service();
+  }
+  EXPECT_EQ(memory->load<uint64_t>(kRelease), 1000u);
+  EXPECT_EQ(memory->load<uint64_t>(kCopy), 1100u);
+}
+
 TEST_F(Pm4ComputeQueueTest, RejectsSubmissionsForUnknownQueueOrProcess) {
   ASSERT_TRUE(
       cp->register_drm_queue({.address_space = address_space, .process_id = 7, .queue_id = 1}));

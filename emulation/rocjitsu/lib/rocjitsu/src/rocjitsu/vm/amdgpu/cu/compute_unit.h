@@ -136,7 +136,7 @@ struct FunctionalQuantumResult {
 /// provided by ExecComputeUnit<Mode> below. ISA-specific parts (VGPR register
 /// file type, instruction execution dispatch, wavefront creation) are
 /// implemented by IsaExecComputeUnit<Mode, Isa>. Use the create() factory
-/// to construct, or create_compute_unit() for a model's class derived from the shell.
+/// to construct.
 // Observers compile inline register accessors against this polymorphic type.
 // Its RTTI must be visible to GCC UBSan's vptr checks in separately loaded DSOs.
 class RJ_API_TYPE_EXPORT ComputeUnitCore : public simdojo::CompositeComponent {
@@ -213,14 +213,10 @@ public:
   static void report_memory_wait(void *context, const MemoryWaitScoreboard::Hazard &hazard);
 
   /// @brief Validate ISA support and CU resource limits without allocating execution state.
-  /// @details Shared with create() so validation-only callers apply the same checks. The
-  /// architecture must be linked into the image with execution support: a concrete target
-  /// must implement execution, and without one the architecture's provider must support
-  /// execution, as must its default target when the architecture decodes per target.
+  /// @details Shared with create() so validation-only callers apply the same checks.
   /// @param config CU configuration parameters.
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
-  /// @returns Success, or diagnosed failure for unsupported targets, architectures linked
-  /// only for decoding, or resource limits.
+  /// @returns Success, or diagnosed failure for unsupported targets or resource limits.
   static util::Result validate(const Config &config, util::DiagnosticEmitter emit_error = {});
 
   /// @brief Create a compute unit for the given architecture and execution mode.
@@ -250,7 +246,7 @@ public:
   ///                                  scoreboard IDs eligible for this dispatch.
   /// @returns Pointer to the activated wavefront, or nullptr if no free slot
   ///          or insufficient register space.
-  /// @note With a per-SIMD VGPR file (simd_vgpr_capacity()), the first idle
+  /// @note With a per-SIMD VGPR file (admission_capacity()), the first idle
   ///       slot whose SIMD's file has room for @p num_vgprs is taken.
   /// @note With shader-engine scratch IDs (takes_shader_engine_scratch_ids())
   ///       and a finite @p scratch_wave_limit_per_se, the wavefront still
@@ -259,21 +255,33 @@ public:
   ///       its scratch scoreboard ID no longer depends on the slot: it is the
   ///       lowest ID below the limit that no live wavefront of the shader
   ///       engine holds. Returns nullptr if every such ID is held. Callers
-  ///       must hold no CU's wave-state lock (see shader_engine_scratch_ids()).
+  ///       must hold no CU's wave-state lock (see free_scratch_ids()).
   Wavefront *dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t num_sgprs, uint32_t num_vgprs,
                          uint32_t wave_size = 0, uint32_t scratch_wave_limit_per_se = UINT32_MAX);
 
+  enum class Launch : uint8_t { Immediate, ScheduleAtCommit, Held };
+
+  /// Queue admission and functional issue run serially on the owning
+  /// partition. Only an observer or external driver needs a held batch.
+  Launch batch_launch_policy() const {
+    return externally_driven() || wave_reservation_handler_ ? Launch::Held
+                                                            : Launch::ScheduleAtCommit;
+  }
+
   /// @brief Reserve waves of one workgroup under a single wave-state lock.
+  /// @pre With shared scratch IDs, admission is serialized across peers and
+  /// the caller holds no CU wave-state lock.
+  /// @param launch Immediate wakes at reservation. ScheduleAtCommit defers
+  /// wakeup until setup succeeds. Held also withholds issue and observers
+  /// until commit_workgroup().
   /// @returns Number of waves reserved, at the front of @p waves. The caller
   /// owns any partial reservation and must release it if placement fails.
-  /// @note With a per-SIMD VGPR file (simd_vgpr_capacity()), each wave takes the
-  ///       first idle slot whose SIMD's file has room for @p num_vgprs.
-  /// @note With shader-engine scratch IDs, each wave takes the lowest free ID
-  ///       as dispatch_wf() describes, and reservation stops when none is
-  ///       free. Callers must hold no CU's wave-state lock.
+  /// @note Each wave takes the first slot that can hold its VGPR allocation.
+  /// Shared scratch IDs are assigned in ascending order.
   [[nodiscard]] size_t dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
                                     uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
-                                    uint32_t scratch_wave_limit_per_se);
+                                    uint32_t scratch_wave_limit_per_se,
+                                    Launch launch = Launch::Immediate);
 
   /// @brief Activate a specific idle wavefront slot.
   /// @details Used by checkpoint restoration when hardware slot identity is
@@ -295,7 +303,7 @@ public:
   ///          ShaderEngineScratchOperations::waves_per_se, or a live wavefront
   ///          of the shader engine holds it.
   /// @note With @p shader_engine_scratch_id, callers must hold no CU's
-  ///       wave-state lock (see shader_engine_scratch_ids()).
+  ///       wave-state lock (see free_scratch_ids()).
   Wavefront *dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint64_t pc, uint32_t num_sgprs,
                             uint32_t num_vgprs, uint32_t wave_size,
                             std::optional<uint32_t> register_block,
@@ -311,6 +319,38 @@ public:
   /// @retval false No wavefronts remain resident (the CU is idle).
   bool step() override;
 
+  /// @brief Initialized workgroup. The wave list is borrowed during placement.
+  struct PlacedWorkgroup {
+    uint32_t dispatch_id;
+    uint32_t workgroup_id;
+    bool wait_for_predecessors;
+    uint32_t xcds;
+    uint32_t shard_workgroups;
+    std::span<Wavefront *const> waves;
+  };
+
+  /// @brief Publish a batch after all fallible initialization has succeeded.
+  void commit_workgroup(const PlacedWorkgroup &group);
+  /// @brief Enable issue for a held wave of the matching slot generation.
+  bool launch_wave(Wavefront &wf, uint64_t generation);
+
+  /// @brief Snapshot of what issued. A driver owns storage indexed by wave slot.
+  /// Fetch can disagree with speculative decode, and routing can change the
+  /// wait counters of a memory operation. Record both at functional issue.
+  struct IssueRecord {
+    uint64_t pc = 0;
+    uint64_t generation = 0;
+    std::array<uint32_t, DecodedInstructionCache::kNumWords> words{};
+    uint32_t word_count = 0;
+    MemoryPipeline::WaitCounterTokens charges;
+    /// FLAT can charge two counter domains while sending requests to one.
+    std::optional<MemoryPipeline::WaitCounterTokens> routed_responses;
+    const MemoryPipeline::WaitCounterTokens &response_tokens() const {
+      return routed_responses ? *routed_responses : charges;
+    }
+    std::span<const uint32_t> encoding() const { return std::span(words).first(word_count); }
+  };
+
   /// @brief Run one cycle for a clocked driver that chooses which waves issue.
   /// @details Does what step() does each cycle -- retries pipeline work,
   /// applies WAITCNT, barrier, and ending transitions, and counts down every
@@ -322,25 +362,16 @@ public:
   /// can wake. Call on this CU's engine thread. Completions reach the CP once
   /// the cycle releases the wave-state lock.
   ///
-  /// The driver must own this CU's execution: neither the CU's serial tick nor
-  /// the command processor's dispatch pool may issue for it while the driver
-  /// calls this. To take ownership, call set_pool_driven(true), which retires
-  /// the serial tick and routes the CU's wakeups to its pool-ready callback,
-  /// then replace that callback with set_on_pool_ready(). Do both after
-  /// CommandProcessor::add_compute_unit(), which sets both itself. This holds
-  /// only while the command processor keeps one dispatch thread: with more, its
-  /// dispatch pool can run run_quantum() on pool-driven CUs, and changing the
-  /// count with set_dispatch_threads() rewrites every CU's pool-driven mode.
-  /// Debug builds assert both conditions; the replaced callback and the
-  /// deferred cycle below remain the driver's responsibility.
-  ///
-  /// Dispatch invokes the pool-ready callback synchronously, before the command
-  /// processor has finished initializing the wave, so the callback must only
-  /// schedule a later cycle and return. Calling this from it can execute a wave
-  /// whose EXEC, identity and initial registers are not yet set.
+  /// Before engine attachment the driver binds its clock with
+  /// bind_issue_driver(). A wakeup must schedule a later event on the owning
+  /// partition. Standalone callers can drive a detached CU directly.
   /// @param selected_slots Bit i selects the wave in slot i.
   /// @returns The selected slots whose wave issued an instruction.
-  uint64_t run_issue_cycle(uint64_t selected_slots);
+  /// @param records Optional storage for every slot. Only records in the
+  /// returned mask are valid. If omitted, store the results on the selected
+  /// waves for issue_charges() and issued_instruction(). Functional execution
+  /// records nothing.
+  uint64_t run_issue_cycle(uint64_t selected_slots, std::span<IssueRecord> records = {});
 
   /// @brief Whether run_issue_cycle(0) would change nothing but the CU's
   /// cycle count and its sleeping waves' remaining sleep.
@@ -397,7 +428,8 @@ public:
   ///   writeback is rejected charges nothing, as does an instruction that did
   ///   not issue.
   ///
-  /// Only run_issue_cycle() records charges, so functional execution leaves
+  /// If the driver passed storage, inspect its IssueRecord instead.
+  /// Only run_issue_cycle() records charges. Functional execution leaves
   /// this empty.
   MemoryPipeline::WaitCounterTokens issue_charges(uint32_t slot) const;
 
@@ -413,7 +445,8 @@ public:
   /// issues, but the CU fetches its own copy, which differs once code changes
   /// under the driver's decoded copy or under a stale instruction cache line.
   /// This is the copy that executed. Its encoding refers to the wave's record,
-  /// valid until run_issue_cycle() next selects the slot.
+  /// valid until run_issue_cycle() next selects the slot. When supplying
+  /// storage, the driver reads IssueRecord::encoding() instead.
   IssuedInstruction issued_instruction(uint32_t slot) const;
 
   /// @brief Bytes the CU's instruction fetch reads for an instruction whose
@@ -486,25 +519,14 @@ public:
   /// @param lds_bytes LDS bytes required by the workgroup.
   /// @param scratch_wave_limit_per_se Exclusive upper bound on physical scratch
   ///                                  scoreboard IDs eligible for this dispatch.
-  /// @param vgprs_per_wf VGPRs each wavefront allocates. With a per-SIMD VGPR
-  ///                     file (simd_vgpr_capacity()) the wavefronts must also
-  ///                     fit their SIMDs' files, placed as dispatch_wfs() would
-  ///                     place them one after another; 0 skips that check.
-  /// @param pending_shader_engine_scratch_waves Wavefronts of the dispatch
-  ///        that the caller has planned on other CUs of this CU's shader
-  ///        engine but not yet dispatched. With shader-engine scratch IDs they
-  ///        will take free IDs first, so they count against the engine's free
-  ///        IDs; with fixed IDs they are ignored.
-  /// @returns true if the CU has enough free slots, registers, and LDS, and,
-  ///          with shader-engine scratch IDs, its shader engine enough free
-  ///          scratch IDs below @p scratch_wave_limit_per_se for
-  ///          @p num_wfs and @p pending_shader_engine_scratch_waves together.
-  /// @note With shader-engine scratch IDs, callers must hold no CU's
-  ///       wave-state lock (see shader_engine_scratch_ids()).
+  /// @param vgprs_per_wf Per-wave allocation to check against per-SIMD capacity.
+  ///                     Zero skips the capacity check.
+  /// @param engine_pending_wfs Planned waves on peer CUs competing for shared scratch IDs.
+  /// @returns true if the CU has enough free slots, registers, and LDS.
+  /// @pre With shared scratch IDs, the caller holds no CU wave-state lock.
   bool can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes = 0,
                             uint32_t scratch_wave_limit_per_se = UINT32_MAX,
-                            uint32_t vgprs_per_wf = 0,
-                            uint32_t pending_shader_engine_scratch_waves = 0) const;
+                            uint32_t vgprs_per_wf = 0, uint32_t engine_pending_wfs = 0) const;
 
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
@@ -539,12 +561,27 @@ public:
   }
 
   /// @brief Select whether the CP continuation event owns functional execution.
-  void set_pool_driven(bool value) { pool_driven_ = value; }
-  bool pool_driven() const { return pool_driven_; }
+  void set_pool_driven(bool value) {
+    if (!externally_driven())
+      driver_ = value ? Driver::Pool : Driver::Local;
+  }
+  bool pool_driven() const { return driver_ != Driver::Local; }
+  bool externally_driven() const { return driver_ == Driver::External; }
+
+  /// @brief Bind a single driver before engine attachment. Registration with
+  /// a queue scheduler and changes to its worker pool preserve this binding.
+  util::Result bind_issue_driver(std::function<void()> wake,
+                                 util::DiagnosticEmitter emit_error = {});
 
   /// @brief Execute up to one functional quantum of step() iterations on this CU.
   /// @returns Whether wavefronts ran and whether one requested an event-loop yield.
-  FunctionalQuantumResult run_quantum() {
+  virtual FunctionalQuantumResult run_quantum() {
+    return run_quantum_with([this] { return step(); });
+  }
+
+protected:
+  /// A concrete implementation can resolve step statically for the whole loop.
+  template <typename Step> FunctionalQuantumResult run_quantum_with(Step advance) {
     const InstructionFetchScope fetch_scope(*this);
     // Publish progress once per process per quantum, outside the instruction hot path.
     class ProgressBatch {
@@ -574,7 +611,7 @@ public:
         break;
       }
       result.ran = true;
-      if (!step()) {
+      if (!advance()) {
         break;
       }
       ++result.iterations;
@@ -589,6 +626,7 @@ public:
     return result;
   }
 
+public:
   /// @brief Schedule the tick event if the CU is not already executing.
   /// Called from dispatch_wf(), the cpl_ port handler, and single-threaded VM
   /// initialization after engine creation but before simulation workers start.
@@ -617,7 +655,10 @@ public:
   void set_on_idle(std::function<void()> cb) { on_idle_ = std::move(cb); }
 
   /// @brief Register the CP wakeup used when a pool-driven CU becomes runnable.
-  void set_on_pool_ready(std::function<void()> cb) { on_pool_ready_ = std::move(cb); }
+  void set_on_pool_ready(std::function<void()> cb) {
+    if (!externally_driven())
+      on_pool_ready_ = std::move(cb);
+  }
 
   /// Wake resident waves sleeping in the issuer's workgroup.
   void wake_sleeping_workgroup(const Wavefront &issuer,
@@ -773,20 +814,10 @@ public:
   using AluExceptionHandler = std::function<bool(Wavefront &wf, bool guest_handler)>;
   void set_alu_exception_handler(AluExceptionHandler cb) { alu_exception_handler_ = std::move(cb); }
 
-  /// @brief Notify a clocked driver when a dispatch reserves a wave slot.
-  /// @details Install before execution. Called on the dispatching engine thread,
-  /// under the CU wave-state lock, before the CU schedules work. The wave's slot,
-  /// PC, wave size, register allocation and dispatch generation are set. Its
-  /// dispatch and process identity, EXEC, MODE, address space and initial
-  /// registers are not: the command processor and checkpoint restore apply them
-  /// after this returns.
-  ///
-  /// A reservation is not a launch. A command-processor dispatch that fails
-  /// after this call frees the slot without halting the wave, and a wave in
-  /// ENDING can retire in a cycle that selects nothing. Track occupancy from
-  /// each slot's state and dispatch generation after dispatch and after every
-  /// cycle, not from this callback, halts or issued bits. The handler must not
-  /// take locks or dispatch.
+  /// @brief Notify a driver of a slot's new occupant before scheduling work.
+  /// @details Batch launch notifies at commit. Direct single-wave dispatch and
+  /// checkpoint restore can still initialize registers after this call. The
+  /// handler runs under the wave lock and must not dispatch or take locks.
   using WaveReservationHandler = std::function<void(Wavefront &wf)>;
   void set_wave_reservation_handler(WaveReservationHandler cb) {
     wave_reservation_handler_ = std::move(cb);
@@ -817,6 +848,7 @@ public:
   void set_retirement_handler(RetirementHandler handler) { retire_ = std::move(handler); }
   /// The queue scheduler either drives CUs from a worker pool or retries on this event.
   void set_dispatch_driver(bool workers, simdojo::Event &retry) {
+    workers = workers && !externally_driven();
     dispatch_worker_owned_ = workers;
     capacity_event_ = workers ? nullptr : &retry;
     set_pool_driven(workers);
@@ -851,9 +883,10 @@ public:
   /// lock, then onAmdgpuBarrierWaitPassed() for each woken member.
   static void notify_barrier_complete(ExecutionPluginGroup &plugins, BarrierCompletion &completion,
                                       const BarrierRound &round);
-  /// Pass the waves a round released, its BarrierCompletion::woken, to the
-  /// set_on_barrier_resolved() callback, if one is set and any was released.
-  void notify_barrier_released(std::span<Wavefront *> woken) const;
+
+  /// Pass a round's released waves on this CU to the installed callback
+  /// and the external issue driver, after their state transitions.
+  void notify_barrier_released(std::span<Wavefront *> woken);
 
   struct ClusterOperations {
     std::function<bool(Wavefront &, int32_t)> signal;
@@ -1142,12 +1175,18 @@ public:
   /// the allocator: this CU shares its engine's IDs
   /// (shares_shader_engine_scratch_ids()), it has shader-engine scratch
   /// operations (set_shader_engine_scratch_operations()), and every CU they
-  /// list in this CU's shader engine shares them too. Otherwise the CU keeps
+  /// list in this CU's shader engine opts in with the same operations. Otherwise it keeps
   /// its fixed IDs, which no other CU of the engine can take. Scans the
   /// listed CUs, so it costs a pass over them.
   /// @pre The listed CUs and their policies do not change while a wavefront
   ///      holds a shader-engine scratch ID.
   bool takes_shader_engine_scratch_ids() const;
+
+  /// @brief Whether a dispatch with @p scratch_wave_limit_per_se takes its
+  /// scratch IDs from the shader engine (takes_shader_engine_scratch_ids()).
+  bool uses_shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se) const {
+    return scratch_wave_limit_per_se != UINT32_MAX && takes_shader_engine_scratch_ids();
+  }
 
   /// @brief Inspect a slot without allocating an idle wavefront.
   /// @param idx Zero-based wavefront slot index.
@@ -1498,6 +1537,11 @@ public:
   /// @brief Return the physical SGPR allocation block size per wavefront.
   uint32_t sgpr_allocation_block_size() const { return config_.sgprs_per_wf; }
 
+  /// @brief Whether a wave fits the physical register blocks on this CU.
+  bool fits_registers(uint32_t num_sgprs, uint32_t num_vgprs) const {
+    return num_sgprs <= sgpr_allocation_block_size() && num_vgprs <= vgpr_allocation_block_size();
+  }
+
   /// @brief Test whether a physical SGPR range is contained in a wavefront's
   /// fixed simulator storage block.
   /// @details This is an isolation boundary, not the descriptor-derived
@@ -1544,59 +1588,13 @@ public:
 
 private:
   static bool nullify_unallocated_memory_result(Instruction &inst, const Wavefront &wf);
+  uint8_t resolve_memory_route(Instruction &inst, Wavefront &wf, uint64_t deferred_gds_sources,
+                               bool observe_routed_access, RoutedMemoryListener *listener,
+                               IssueRecord *record);
+  template <bool Record = false>
   VmAccessOutcome route_prepared_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
-                                             uint64_t deferred_gds_sources = 0);
-
-  /// @brief Exclusive bound on the slots a dispatch with
-  /// @p scratch_wave_limit_per_se may take.
-  size_t eligible_slot_limit(uint32_t scratch_wave_limit_per_se) const;
-
-  /// @brief Whether @p slot is idle and, unless the dispatch takes
-  /// shader-engine scratch IDs (@p engine_ids, from
-  /// uses_shader_engine_scratch_ids()), its fixed ID is below
-  /// @p scratch_wave_limit_per_se.
-  bool slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se, bool engine_ids) const;
-
-  /// @brief The SIMD whose register file wave slot @p slot allocates from.
-  /// @details Calls wave_slot_simd() and asserts that its result indexes a
-  /// kMaxVgprFileSimds-entry per-SIMD array.
-  uint32_t simd_of(size_t slot) const;
-
-  /// @brief Add the VGPRs the resident wavefronts hold in each SIMD's register
-  /// file to @p used, indexed by simd_of().
-  /// @param used One entry per SIMD; kMaxVgprFileSimds entries.
-  void count_resident_simd_vgprs(std::span<uint32_t> used) const;
-
-  /// @brief Whether a dispatch with @p scratch_wave_limit_per_se takes its
-  /// scratch IDs from the shader engine (takes_shader_engine_scratch_ids()).
-  bool uses_shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se) const {
-    return scratch_wave_limit_per_se != UINT32_MAX && takes_shader_engine_scratch_ids();
-  }
-
-  /// @brief The shader-engine scratch IDs below @p bound that live
-  /// wavefronts of this CU's shader engine hold, sorted and each once.
-  /// @details Scans the live wavefronts of every CU of the command processor
-  /// in this CU's shader engine, taking each CU's wave-state lock in turn, so
-  /// it costs a pass over the engine's wave slots. Callers must hold no CU's
-  /// wave-state lock: holding one would order CU locks against any thread
-  /// that holds another.
-  /// @pre takes_shader_engine_scratch_ids().
-  std::vector<uint32_t> held_shader_engine_scratch_ids(uint32_t bound) const;
-
-  /// @brief The shader engine's scratch IDs a new wavefront may take.
-  struct ShaderEngineScratchIds {
-    uint32_t free = 0;            ///< IDs below the bound that no live wavefront holds.
-    std::vector<uint32_t> lowest; ///< The lowest of them, ascending, up to the count asked for.
-  };
-
-  /// @brief Count the free shader-engine scratch IDs below both
-  /// @p scratch_wave_limit_per_se and the command processor's scratch waves
-  /// per shader engine, and list the lowest @p lowest_count of them.
-  /// @details Costs what held_shader_engine_scratch_ids() costs, with the
-  /// same locking requirement.
-  /// @pre takes_shader_engine_scratch_ids().
-  ShaderEngineScratchIds shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se,
-                                                   size_t lowest_count = 0) const;
+                                             uint64_t deferred_gds_sources = 0,
+                                             IssueRecord *record = nullptr);
 
   // RegisterAccess is the instruction-facing register boundary. These
   // ownership and SGPR access helpers validate the complete operation, fire
@@ -2003,15 +2001,23 @@ public:
   }
 
 private:
-  /// @brief Activate wavefront slot @p wf_id for dispatch_wf_at() or
-  /// dispatch_wfs(), giving it @p shader_engine_scratch_id unchecked.
-  /// @details dispatch_wfs() has already chosen free shader-engine scratch
-  /// IDs; dispatch_wf_at() checks a restored one before calling this.
-  /// @pre The caller holds this CU's wave-state lock.
+  /// Count unclaimed IDs and optionally collect claims to assign IDs to a batch.
+  uint32_t free_scratch_ids(uint32_t limit, std::vector<uint32_t> *held = nullptr) const;
+  uint32_t eligible_slot_limit(uint32_t scratch_limit, bool shared_ids) const;
+  uint32_t admission_capacity() const {
+    return vgpr_admission_ ? vgpr_admission_->capacity : simd_vgpr_capacity();
+  }
+  uint32_t admission_file(uint32_t slot) const {
+    return vgpr_admission_ ? vgpr_admission_->files[slot] : wave_slot_simd(slot);
+  }
+  template <typename Reserve>
+  size_t place_waves(uint32_t slot_limit, uint32_t simd_capacity, uint32_t vgprs_per_wf,
+                     size_t count, Reserve reserve) const;
   Wavefront *dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t pc, uint32_t num_sgprs,
                                    uint32_t num_vgprs, uint32_t wave_size,
                                    std::optional<uint32_t> register_block,
-                                   std::optional<uint32_t> shader_engine_scratch_id);
+                                   Launch launch = Launch::Immediate,
+                                   uint32_t shared_scratch_id = kNoShaderEngineScratchId);
 
   [[gnu::always_inline]] util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
                                                                  std::string *failure_detail) {
@@ -2060,42 +2066,6 @@ private:
   }
 
 protected:
-  void qualify_gfx11_memory(Instruction &inst, const Wavefront &wf);
-
-  /// @brief Defer a runtime queue exception until the wave-state lock is released.
-  /// @details Instruction callbacks run under @ref wave_state_mutex_. The command
-  /// processor takes its queue lock before this lock, so reporting synchronously
-  /// here would invert that order against queue dispatch and destruction.
-  bool defer_queue_exception(Wavefront *wave, uint32_t queue_id, uint32_t process_id,
-                             uint64_t status, bool clear_debug_stop_on_success = false,
-                             bool retain_failure_for_debugger = true,
-                             QueueExceptionDeliveryPolicy delivery_policy =
-                                 QueueExceptionDeliveryPolicy::WaitForAcknowledgment) {
-    if ((!queue_fault_sink_ && !queue_exception_handler_) || status == 0) {
-      return false;
-    }
-    pending_queue_exceptions_.push_back({queue_id, process_id, status, wave,
-                                         clear_debug_stop_on_success, retain_failure_for_debugger,
-                                         delivery_policy});
-    return true;
-  }
-
-  ComputeUnitCore(std::string name, const Config &config, GpuMemory *memory, L2Cache *l2,
-                  uint32_t wf_size, uint32_t vgpr_storage_lane_count,
-                  uint32_t vgpr_allocation_block_size);
-
-  /// @brief Allocate a contiguous block of VGPRs.
-  /// @param count Number of VGPRs to allocate.
-  /// @returns Base index of the allocated block, or -1 on failure.
-  virtual int32_t allocate_vgprs(uint32_t count) = 0;
-
-  /// @brief Free a VGPR allocation.
-  /// @param base Base index returned by allocate_vgprs().
-  virtual void free_vgprs(uint32_t base) = 0;
-
-  /// @brief Count the number of free VGPR allocation blocks.
-  virtual uint32_t free_vgpr_blocks() const = 0;
-
   /// @brief The most SIMDs a CU's per-SIMD VGPR files may be divided among.
   /// @details wave_slot_simd() must return a SIMD below this bound.
   static constexpr uint32_t kMaxVgprFileSimds = 8;
@@ -2173,6 +2143,58 @@ protected:
     return 0;
   }
 
+  /// @brief Bind a fixed per-SIMD capacity and slot mapping before dispatch.
+  /// When configured, placement reads this mapping directly at admission.
+  /// Zero capacity restores the simd_vgpr_capacity() and wave_slot_simd() hooks.
+  template <typename Map> void configure_vgpr_admission(uint32_t capacity, Map file_of_slot) {
+    assert(!has_active_wfs());
+    if (!capacity) {
+      vgpr_admission_.reset();
+      return;
+    }
+    auto admission = std::make_unique<VgprAdmission>(capacity);
+    admission->files.reserve(num_wf_slots());
+    for (uint32_t slot = 0; slot < num_wf_slots(); ++slot)
+      admission->files.push_back(file_of_slot(slot));
+    vgpr_admission_ = std::move(admission);
+  }
+
+  void qualify_gfx11_memory(Instruction &inst, const Wavefront &wf);
+
+  /// @brief Defer a runtime queue exception until the wave-state lock is released.
+  /// @details Instruction callbacks run under @ref wave_state_mutex_. The command
+  /// processor takes its queue lock before this lock, so reporting synchronously
+  /// here would invert that order against queue dispatch and destruction.
+  bool defer_queue_exception(Wavefront *wave, uint32_t queue_id, uint32_t process_id,
+                             uint64_t status, bool clear_debug_stop_on_success = false,
+                             bool retain_failure_for_debugger = true,
+                             QueueExceptionDeliveryPolicy delivery_policy =
+                                 QueueExceptionDeliveryPolicy::WaitForAcknowledgment) {
+    if ((!queue_fault_sink_ && !queue_exception_handler_) || status == 0) {
+      return false;
+    }
+    notifications().exceptions.push_back({queue_id, process_id, status, wave,
+                                          clear_debug_stop_on_success, retain_failure_for_debugger,
+                                          delivery_policy});
+    return true;
+  }
+
+  ComputeUnitCore(std::string name, const Config &config, GpuMemory *memory, L2Cache *l2,
+                  uint32_t wf_size, uint32_t vgpr_storage_lane_count,
+                  uint32_t vgpr_allocation_block_size);
+
+  /// @brief Allocate a contiguous block of VGPRs.
+  /// @param count Number of VGPRs to allocate.
+  /// @returns Base index of the allocated block, or -1 on failure.
+  virtual int32_t allocate_vgprs(uint32_t count) = 0;
+
+  /// @brief Free a VGPR allocation.
+  /// @param base Base index returned by allocate_vgprs().
+  virtual void free_vgprs(uint32_t base) = 0;
+
+  /// @brief Count the number of free VGPR allocation blocks.
+  virtual uint32_t free_vgpr_blocks() const = 0;
+
   using RawVgprVisitor = void (*)(const void *, std::span<const uint32_t>);
   virtual void for_each_raw_vgpr_impl(uint32_t base, uint32_t count, const void *context,
                                       RawVgprVisitor visitor) const = 0;
@@ -2180,6 +2202,17 @@ protected:
   /// @brief Update wavefront states (WAITCNT, BARRIER, ENDING transitions).
   void update_wf_states();
   void update_waiting_wfs();
+
+  /// @brief A driver can delay launch until its own clock edge.
+  virtual bool holds_placed_waves() const { return false; }
+  virtual void workgroup_placed(const PlacedWorkgroup &) {}
+  /// Terminal notifications run on their producer after unlocking. A queue
+  /// teardown can withdraw from a different thread. In that case hand off
+  /// changes to partition-owned state through a thread-safe event.
+  virtual void workgroup_withdrawn(uint32_t, uint32_t) {}
+  virtual void workgroup_completed(uint32_t, uint32_t) {}
+  /// @brief Notification of the local waves actually released by a barrier.
+  virtual void barrier_resolved(std::span<Wavefront *>) {}
   void poll_gws_waits();
   /// @brief Whether @p wf waits at a plain workgroup barrier that every live
   /// wave of its workgroup has reached, so update_waiting_wfs() releases it.
@@ -2216,18 +2249,19 @@ protected:
   /// @brief Share ordinary instruction execution with the optional scoreboard adapter.
   /// @returns Whether an instruction issued, as for issue_instruction().
   /// @tparam RetainedSync The wave has a retained VM, no pending trap and no active debugger.
-  template <bool EnableAsync, bool RetainedSync = false>
+  template <bool EnableAsync, bool RetainedSync = false, bool Record = false>
   IssueOutcome issue_instruction_impl(Wavefront *wf, InstructionVmSnapshot *&snapshot_slot,
                                       MaybeAsyncWindow<EnableAsync> window = {},
-                                      MaybeAsyncWindowStorage<EnableAsync> storage = {});
+                                      MaybeAsyncWindowStorage<EnableAsync> storage = {},
+                                      IssueRecord *record = nullptr);
   /// @brief Advance CU scheduling with compile-time selection of the issue adapter.
   /// @param selected_slots Slots whose running wave may issue; every slot by default.
   /// @param issued If set, receives the selected slots that issued an instruction.
   /// Only the ordinary issue path reports them.
-  template <bool EnableAsync>
+  template <bool EnableAsync, bool Record = false>
   bool step_impl(MmaAdmissionCache *admission = nullptr, uint32_t async_wave_size = 0,
                  bool has_accvgprs = false, uint64_t selected_slots = ~uint64_t{0},
-                 uint64_t *issued = nullptr);
+                 uint64_t *issued = nullptr, IssueRecord *records = nullptr);
 
   /// @brief Apply any I$ invalidation a debug attach or detach published.
   /// @details Runs on this CU's own thread, which is the I$'s sole accessor.
@@ -2268,8 +2302,8 @@ protected:
   }
   void qualify_cdna4_memory_destination(Instruction &inst, const Wavefront &wf);
 
-  /// @brief Tell the plugin group and the routed-memory listener what the
-  ///        memory system is about to be asked for, once routing has settled.
+  /// @brief Tell the plugin group what the memory system is about to be asked
+  ///        for, once routing has settled.
   /// @param inst The routed instruction.
   /// @param wf The issuing wavefront.
   /// @param route_tag The pipeline tag the instruction ended up with.
@@ -2278,13 +2312,11 @@ protected:
   /// @param pre_routing_addresses Original addresses when routing rewrote them.
   /// @param flat_local_lane_mask Requesting FLAT lanes in the LDS aperture half.
   /// @param flat_dds_lane_mask Requesting FLAT lanes in the DDS aperture half.
-  /// @param notify_plugins Whether the plugin group observes this access; the
-  ///        listener, when set, is told regardless.
   void report_routed_access(const Instruction &inst, Wavefront &wf, uint8_t route_tag,
                             uint8_t decoded_route_tag, bool normalized_to_local,
                             std::span<const uint64_t> pre_routing_addresses,
                             uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask,
-                            bool notify_plugins);
+                            bool notify_plugins, RoutedMemoryListener *listener);
 
   /// @brief Fire the on_idle callback if registered.
   void notify_idle() {
@@ -2365,35 +2397,22 @@ protected:
       // will flush its notifications; an ordinary instruction has none to send.
       if (--cu_.wave_state_depth_ == 0 && (cu_.has_pending_execution_notifications() ||
                                            cu_.notification_flush_hook_for_testing_)) [[unlikely]] {
-        unlock_and_flush();
+        cu_.flush_execution_notifications(lock_);
       }
     }
 
   private:
-    RJ_NOINLINE void unlock_and_flush() {
-      auto hook = std::exchange(cu_.notification_flush_hook_for_testing_, {});
-      lock_.unlock();
-      if (hook) {
-        hook();
-      }
-      cu_.flush_execution_notifications();
-    }
-
     ComputeUnitCore &cu_;
     std::unique_lock<std::recursive_mutex> lock_;
   };
 
-  /// @brief Send command-processor notifications queued under the wave-state lock.
-  /// @warning Must be called with that lock released; it takes hw_queue_mutex_.
-  void flush_execution_notifications();
+  /// Claim the outer guard's batch before releasing its wave-state lock.
+  /// Callbacks may then acquire the queue lock or enter a new wave guard.
+  void flush_execution_notifications(std::unique_lock<std::recursive_mutex> &lock);
 
   /// @brief Whether command-processor notifications are pending.
   /// @details Inspected under @ref wave_state_mutex_.
-  bool has_pending_execution_notifications() const {
-    return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
-           !pending_wg_completions_.empty() || pending_capacity_change_ ||
-           !pending_execution_failures_.empty();
-  }
+  bool has_pending_execution_notifications() const { return pending_.has_value(); }
 
   struct PendingQueueException {
     uint32_t queue_id;
@@ -2439,10 +2458,6 @@ protected:
   /// @details Only ever touched under @ref wave_state_mutex_, so the value
   /// belongs to whichever thread currently owns it.
   unsigned wave_state_depth_ = 0;
-  /// @brief Workgroups that finished while the wave-state lock was held.
-  /// @details Drained by @ref flush_execution_notifications once the lock is dropped.
-  std::vector<RetiredWorkgroup> pending_wg_completions_;
-  bool pending_capacity_change_ = false;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
     uint32_t process_id = 0;
@@ -2450,20 +2465,27 @@ protected:
     /// Empty for an instruction failure; a value preserves VM-fault reporting.
     std::optional<VmAccessOutcome> vm_outcome;
   };
-  /// @brief Dispatch failures deferred until the wave-state lock is dropped.
-  /// @details Drained before workgroup completions so the CP marks failed
-  /// dispatches and queues before a completion can publish success.
-  std::vector<PendingDispatchFailure> pending_dispatch_failures_;
   struct PendingExecutionFailure {
     uint32_t queue_id;
     uint32_t process_id;
     std::string reason;
   };
-  std::vector<PendingExecutionFailure> pending_execution_failures_;
-  /// @brief Runtime queue exceptions raised while the wave-state lock was held.
-  /// @details Drained before workgroup completions so an error cannot race a
-  /// successful completion from a later instruction.
-  std::vector<PendingQueueException> pending_queue_exceptions_;
+  /// Batched under the wave lock and delivered after the outer guard
+  /// releases it. The normal instruction path only checks the optional tag.
+  struct ExecutionNotifications {
+    std::vector<PendingExecutionFailure> execution_failures;
+    std::vector<PendingDispatchFailure> failures;
+    std::vector<PendingQueueException> exceptions;
+    std::vector<RetiredWorkgroup> ready;
+    std::vector<RetiredWorkgroup> withdrawn;
+    bool capacity_changed = false;
+  };
+  std::optional<ExecutionNotifications> pending_;
+  ExecutionNotifications &notifications() {
+    if (!pending_)
+      pending_.emplace();
+    return *pending_;
+  }
   std::function<void()> notification_flush_hook_for_testing_;
   std::unique_ptr<WavefrontScheduler> scheduler_ = std::make_unique<OldestFirstScheduler>();
   uint64_t cycle_counter_ = 0;
@@ -2492,9 +2514,9 @@ protected:
   uint32_t next_lds_alloc_ = 0; ///< Next free LDS offset for per-WG allocation.
   std::unordered_set<uint64_t> lds_pinned_clusters_;
   ComputeStatistics statistics_;
-  ScalarMemPipeline scalar_mem_pipeline_;
-  GlobalMemPipeline global_mem_pipeline_;
-  LocalMemPipeline local_mem_pipeline_;
+  CuMemoryPipeline<ScalarMemPipeline> scalar_mem_pipeline_;
+  CuMemoryPipeline<GlobalMemPipeline> global_mem_pipeline_;
+  CuMemoryPipeline<LocalMemPipeline> local_mem_pipeline_;
   TensorDmaPipeline tensor_dma_pipeline_;
   std::function<void()> on_idle_;       ///< Callback invoked when CU becomes idle.
   std::function<void()> on_pool_ready_; ///< Callback that wakes the CP-owned pool driver.
@@ -2632,10 +2654,11 @@ protected:
   bool observes_vgpr_writes_ = false;
   bool observes_sgpr_reads_ = false;
   bool observes_scalar_register_writes_ = false;
-  bool pool_driven_ = false;
+  enum class Driver : uint8_t { Local, Pool, External };
+  RoutedMemoryListener *routed_memory_listener_ = nullptr;
+  Driver driver_ = Driver::Local;
   bool observes_memory_routing_ = false;
   bool observes_register_access_ = false;
-  RoutedMemoryListener *routed_memory_listener_ = nullptr;
   uint64_t memory_wait_diagnostic_count_ = 0;
   // Written only when decoding or executing fails and cleared once reported,
   // so the issue loop does not construct and destroy them per instruction.
@@ -2713,6 +2736,13 @@ protected:
   friend class GwsDevice; // Shared GWS store polls only this CU's waiters.
   friend class ::rocjitsu::test::ComputeUnitTestAccess;
   friend class ::rocjitsu::test::KfdCuAtomicTestAccess;
+
+private:
+  struct VgprAdmission {
+    uint32_t capacity;
+    std::vector<uint32_t> files{};
+  };
+  std::unique_ptr<VgprAdmission> vgpr_admission_;
 };
 
 // Keep LDS selection available to self-contained execution plugin modules.
@@ -2859,7 +2889,10 @@ public:
     if constexpr (Mode == simdojo::ExecMode::FUNCTIONAL) {
       last_quantum_delay_ = this->run_quantum().next_tick_delay();
     } else {
-      /// @todo: Support CLOCKED pipeline cycle.
+      // One shared functional issue pass per event. An external clock
+      // suppresses this tick and supplies its own selection of waves.
+      ComputeUnitCore::step();
+      last_quantum_delay_ = 1;
     }
     if (is_idle()) {
       notify_idle();
