@@ -22,6 +22,8 @@ Testcase Scenarios :
 */
 #include "occupancy_common.hh"
 
+#include <algorithm>
+
 static __global__ void f1(float* a) { *a = 1.0; }
 static __global__ CLUSTER_DIMS(1, 1, 1) void f1_with_attr(float* a) { *a = 1.0; }
 static void host_f1(float* a) { *a = 1.0; }
@@ -37,16 +39,11 @@ static __global__ void reverse(int* d, int n) {
 
 HIP_TEST_CASE(Unit_hipOccupancyMaxActiveClusters_Positive_RangeValidation) {
   hipLaunchConfig_t config = {};
-  hipLaunchAttribute attribute[1];
-  int clustersNoLDS = -1, clustersLDS = -1;
+  hipLaunchAttribute attribute[1] = {};
   int maxClusterSize = -1;
-  // maximum number of blocks per CU using no shared memory
-  int maxBlocks;
   hipDeviceProp_t props;
-  int numXCDs;
-  int sePerXCD;
-  int totalSE;
-  int maxInFlightClusterPerSPI;
+  // a maximum of 15 clusters can be in flight per shader engine
+  constexpr int maxInFlightClustersPerSE = 15;
 
   HIP_CHECK(hipGetDeviceProperties(&props, 0));
 
@@ -57,50 +54,92 @@ HIP_TEST_CASE(Unit_hipOccupancyMaxActiveClusters_Positive_RangeValidation) {
   auto& clusterDim = attribute[0].val.clusterDim;
 
   attribute[0].id = hipLaunchAttributeClusterDimension;
-  clusterDim.x = 4;
-  clusterDim.y = 2;
-  clusterDim.z = 2;
+  // a valid placeholder; the final shape is picked once the maximum cluster size is known
+  clusterDim.x = 1;
+  clusterDim.y = 1;
+  clusterDim.z = 1;
   config.numAttrs = 1;
   config.attrs = attribute;
   config.blockDim = {128};
-  config.gridDim = {4, 2, 2};
 
   HIP_CHECK(hipOccupancyMaxPotentialClusterSize(&maxClusterSize, reinterpret_cast<const void*>(f1),
                                                 &config));
+  INFO("maxClusterSize: " << maxClusterSize);
+  REQUIRE(maxClusterSize > 0);
+
+  // the largest of these cluster shapes that the device supports
+  static constexpr dim3 clusterShapes[] = {{4, 2, 2}, {2, 2, 2}, {2, 2, 1}, {2, 1, 1}, {1, 1, 1}};
+  for (const dim3& shape : clusterShapes) {
+    if (static_cast<int>(shape.x * shape.y * shape.z) <= maxClusterSize) {
+      clusterDim.x = shape.x;
+      clusterDim.y = shape.y;
+      clusterDim.z = shape.z;
+      break;
+    }
+  }
+  config.gridDim = {clusterDim.x, clusterDim.y, clusterDim.z};
+  const int clusterSize = clusterDim.x * clusterDim.y * clusterDim.z;
+
+  // ROCr reports the maximum cluster size as the active CUs divided by the number of shader
+  // engines, so dividing the physical CU count by it gives the number of shader engines. The CUs
+  // per shader engine are then counted the way the runtime counts them: in WGPs in WGP mode, and
+  // only the CUs a CU mask leaves enabled
+  int physicalCUs = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&physicalCUs, hipDeviceAttributePhysicalMultiProcessorCount, 0));
+  INFO("multiProcessorCount: " << props.multiProcessorCount << ", physicalCUs: " << physicalCUs);
+  const int numSE = physicalCUs / maxClusterSize;
+  REQUIRE(numSE > 0);
+  const int cusPerSE = props.multiProcessorCount / numSE;
+  INFO("clusterSize: " << clusterSize << ", cusPerSE: " << cusPerSE << ", numSE: " << numSE);
   INFO("sharedMemPerBlock: " << props.sharedMemPerBlock);
-  HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessor(
-      &maxBlocks, reinterpret_cast<const void*>(f1), 128, 0));
-  REQUIRE(maxBlocks > 0);
 
-  // these check that shared memory usage has an effect on occupancy calculations
-  HIP_CHECK(
-      hipOccupancyMaxActiveClusters(&clustersNoLDS, reinterpret_cast<const void*>(f1), &config));
+  // blocks of f1 that fit on a CU (WGP in WGP mode) with the given dynamic shared memory
+  auto blocksPerCU = [&](size_t dynamicSmemBytes) {
+    int blocks = 0;
+    HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessor(
+        &blocks, reinterpret_cast<const void*>(f1), 128, dynamicSmemBytes));
+    return blocks;
+  };
+
+  // clusters that fit per SE given the blocks per CU, limited by the in-flight cluster count
+  auto expectedClusters = [&](size_t dynamicSmemBytes) {
+    const int clustersPerSE =
+        std::min(blocksPerCU(dynamicSmemBytes) * cusPerSE / clusterSize, maxInFlightClustersPerSE);
+    return clustersPerSE * numSE;
+  };
+
+  auto activeClusters = [&](size_t dynamicSmemBytes) {
+    int clusters = -1;
+    config.dynamicSmemBytes = dynamicSmemBytes;
+    HIP_CHECK(
+        hipOccupancyMaxActiveClusters(&clusters, reinterpret_cast<const void*>(f1), &config));
+    return clusters;
+  };
+
+  const int clustersNoLDS = activeClusters(0);
   INFO("occupancy with no shared memory: " << clustersNoLDS);
+  REQUIRE(clustersNoLDS > 0);
+  REQUIRE(clustersNoLDS == expectedClusters(0));
 
-  HIP_CHECK(hipDeviceGetAttribute(&numXCDs, hipDeviceAttributeNumberOfXccs, 0));
-  sePerXCD = 2;
-  totalSE = numXCDs * sePerXCD;
-  maxInFlightClusterPerSPI = 15;
+  // the occupancy follows the blocks per CU that fit when shared memory limits them
+  for (size_t divisor : {8, 4}) {
+    const size_t dynamicSmemBytes = props.sharedMemPerBlock / divisor;
+    const int clustersLDS = activeClusters(dynamicSmemBytes);
+    INFO("dynamicSmemBytes: " << dynamicSmemBytes << ", occupancy: " << clustersLDS);
+    REQUIRE(clustersLDS == expectedClusters(dynamicSmemBytes));
+    REQUIRE(clustersLDS <= clustersNoLDS);
+  }
 
-  // limited by the number of in-flight clusters per SE
-  REQUIRE(clustersNoLDS == totalSE * maxInFlightClusterPerSPI);
-
-  config.dynamicSmemBytes = props.sharedMemPerBlock / 8;
-  HIP_CHECK(
-      hipOccupancyMaxActiveClusters(&clustersLDS, reinterpret_cast<const void*>(f1), &config));
-  INFO("occupancy limited by shared memory: " << clustersLDS);
-
-  float ratio = maxBlocks / static_cast<float>(clusterDim.x * clusterDim.y * clusterDim.z);
-  // limited due to shared memory
-  REQUIRE(clustersLDS == (maxClusterSize * ratio * totalSE) / 2);
-
-  config.dynamicSmemBytes = props.sharedMemPerBlock / 4;
-  HIP_CHECK(
-      hipOccupancyMaxActiveClusters(&clustersLDS, reinterpret_cast<const void*>(f1), &config));
-  INFO("occupancy non-max cluster size: " << clustersLDS);
-  // further limited by shared memory; the number of clusters per SE is lower than the maximum
-  // cluster size
-  REQUIRE(clustersLDS == (maxBlocks * ratio * totalSE) / 4);
+  // shared memory has an effect: a quarter of it fits fewer blocks per CU than f1 fits without
+  // shared memory, so the occupancy drops unless both round to the same number of clusters per
+  // shader engine (e.g. both capped by the in-flight limit)
+  const size_t quarterSmemBytes = props.sharedMemPerBlock / 4;
+  const int clustersQuarterLDS = activeClusters(quarterSmemBytes);
+  INFO("dynamicSmemBytes: " << quarterSmemBytes << ", occupancy: " << clustersQuarterLDS);
+  REQUIRE(blocksPerCU(quarterSmemBytes) < blocksPerCU(0));
+  if (expectedClusters(quarterSmemBytes) < expectedClusters(0)) {
+    REQUIRE(clustersQuarterLDS < clustersNoLDS);
+  }
 }
 
 HIP_TEST_CASE(Unit_hipOccupancyMaxActiveClusters_Negative_Zero_Cluster) {
