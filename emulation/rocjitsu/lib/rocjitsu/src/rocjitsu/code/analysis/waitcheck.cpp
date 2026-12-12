@@ -19,6 +19,7 @@
 #include "rocjitsu/code/file_io.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/sgpr_layout.h"
+#include "rocjitsu/isa/arch/amdgpu/cdna5/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna5/partial_trans.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
@@ -4212,7 +4213,162 @@ bool Analyzer::tensor_store_reads_lds_only(const PendingState &state, const Inst
                              [](uint32_t word) { return (word & (1u << 18u)) == 0; });
 }
 
-bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst) {
+namespace {
+
+struct LdsAddress {
+  uint32_t vgpr;
+  int32_t offset;
+  uint32_t bytes;
+  bool scale_offset = false;
+};
+
+// CDNA5 ISA 10.8 and 11.2. Limit this to operations with one contiguous
+// LDS range per lane. In particular, DS pairs have two scaled offsets.
+std::optional<LdsAddress> cdna5_lds_address(const Instruction &inst) {
+  using amdgpu::Operation;
+  if (!inst.raw_encoding()) {
+    return std::nullopt;
+  }
+  uint32_t bytes;
+  switch (inst.amdgpu_operation()) {
+  case Operation::DS_LOAD_I8:
+  case Operation::DS_LOAD_U8:
+  case Operation::DS_STORE_B8:
+  case Operation::CLUSTER_LOAD_ASYNC_TO_LDS_B8:
+  case Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B8:
+  case Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B8:
+    bytes = 1;
+    break;
+  case Operation::DS_LOAD_I16:
+  case Operation::DS_LOAD_U16:
+  case Operation::DS_STORE_B16:
+    bytes = 2;
+    break;
+  case Operation::DS_LOAD_B32:
+  case Operation::DS_STORE_B32:
+  case Operation::CLUSTER_LOAD_ASYNC_TO_LDS_B32:
+  case Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B32:
+  case Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B32:
+    bytes = 4;
+    break;
+  case Operation::DS_LOAD_B64:
+  case Operation::DS_STORE_B64:
+  case Operation::CLUSTER_LOAD_ASYNC_TO_LDS_B64:
+  case Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B64:
+  case Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B64:
+    bytes = 8;
+    break;
+  case Operation::DS_LOAD_B96:
+  case Operation::DS_STORE_B96:
+    bytes = 12;
+    break;
+  case Operation::DS_LOAD_B128:
+  case Operation::DS_STORE_B128:
+  case Operation::CLUSTER_LOAD_ASYNC_TO_LDS_B128:
+  case Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B128:
+  case Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B128:
+    bytes = 16;
+    break;
+  default:
+    return std::nullopt;
+  }
+  if (inst.size() == sizeof(cdna5::VdsMachineInst)) {
+    cdna5::VdsMachineInst ds{};
+    std::memcpy(&ds, inst.raw_encoding(), sizeof(ds));
+    return LdsAddress{ds.addr, (ds.offset1 << 8) | ds.offset0, bytes};
+  }
+  if (inst.size() == sizeof(cdna5::VglobalMachineInst)) {
+    cdna5::VglobalMachineInst dma{};
+    std::memcpy(&dma, inst.raw_encoding(), sizeof(dma));
+    const auto addr = WaitcheckTarget::is_async_lds_store(inst) ? dma.vsrc : dma.vdst;
+    return LdsAddress{addr, cdna5::signed_ioffset(dma.ioffset), bytes, dma.scale_offset != 0};
+  }
+  return std::nullopt;
+}
+
+std::string wait_instruction_text(const Instruction &inst, IsaFamily arch) {
+  auto text = inst.disassemble();
+  if (arch == IsaFamily::Cdna5) {
+    if (auto address = cdna5_lds_address(inst)) {
+      if (address->offset) {
+        text += " offset:" + std::to_string(address->offset);
+      }
+      if (address->scale_offset) {
+        text += " scale_offset";
+      }
+    }
+  }
+  return text;
+}
+
+} // namespace
+
+bool Analyzer::disjoint_async_lds_accesses(const PendingEvent &event,
+                                           const Instruction &consumer) const {
+  if (event.counter != WaitCounterKind::Async || report_.arch != IsaFamily::Cdna5 ||
+      !current_kernel_ || !current_cfg_view_index_ || cfg_has_unknown_successor_ ||
+      source_allocation_may_change_ || event.section_offset >= consumer.src_loc()) {
+    return false;
+  }
+  const auto &block = cfg_views_[*current_cfg_view_index_];
+  if (event.section_offset < block.block->start_offset() ||
+      path_query_starts_.at(block.block->start_offset()).contexts != 1) {
+    return false;
+  }
+  const auto &items = block.instructions;
+  // Different lanes may alias even when the two instructions use the
+  // same VGPR with different offsets. Require a uniform constant at each
+  // access. Prove it from a full VGPR move under the same EXEC in this block.
+  auto interval = [&](uint64_t pc) -> std::optional<ByteInterval> {
+    auto pos = std::ranges::lower_bound(items, pc, {}, &CfgInstructionView::section_offset);
+    if (pos == items.end() || pos->section_offset != pc || !pos->vgpr_msb.known ||
+        pos->vgpr_msb.mode) {
+      return std::nullopt;
+    }
+    const auto address = cdna5_lds_address(*pos->instruction);
+    if (!address || address->vgpr >= current_kernel_->min_vgprs) {
+      return std::nullopt;
+    }
+    for (unsigned n = 0; pos != items.begin() && n < 32; ++n) {
+      const auto &view = *--pos;
+      const auto &inst = *view.instruction;
+      if (!view.vgpr_msb.known || view.vgpr_msb.mode || view.vector_skip != false ||
+          view.invalidates_exec) {
+        break;
+      }
+      const auto op = inst.mnemonic();
+      if (op == "s_mov_b32" || op == "s_nop" || inst.is_waitcnt() || is_async_lds_load(inst) ||
+          is_async_lds_store(inst) || op.starts_with("ds_store_b")) {
+        continue;
+      }
+      if (op != "v_mov_b32_e32") {
+        break;
+      }
+      const auto dst = inst.dst_operand(0)->to_register_ref();
+      if (!dst || dst->cls != RegClass::VGPR || dst->width != 1) {
+        break;
+      }
+      if (dst->index == address->vgpr) {
+        const auto base = inst.src_operand(0)->const_value();
+        if (!base) {
+          break;
+        }
+        // IOFFSET adds in bytes to the 32-bit LDS address even when the
+        // global address uses scale_offset.
+        const uint32_t begin = static_cast<uint32_t>(*base) + address->offset;
+        if (begin % std::min(address->bytes, 4u)) {
+          break;
+        }
+        return ByteInterval::within(begin, address->bytes, UINT32_MAX);
+      }
+    }
+    return std::nullopt;
+  };
+  return compare_intervals(interval(event.section_offset), interval(consumer.src_loc())) ==
+         IntervalRelation::Disjoint;
+}
+
+bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst) const {
   const auto mnemonic = inst.mnemonic();
   if (mnemonic.starts_with("s_barrier_wait")) {
     return true;
@@ -4230,7 +4386,8 @@ bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruc
   // LDS memory (CDNA5 ISA 11.2.3).
   amdgpu::RegisterModifiers modifiers;
   inst.amdgpu_register_modifiers(modifiers);
-  return modifiers.ds_permutation == amdgpu::DsPermutation::None;
+  return modifiers.ds_permutation == amdgpu::DsPermutation::None &&
+         !disjoint_async_lds_accesses(event, inst);
 }
 
 bool Analyzer::is_memory_ordering_consumer(std::string_view mnemonic) {
@@ -4818,7 +4975,7 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
   diag.section_name = event.section_name;
   diag.section_offset = section_offset;
   diag.file_offset = file_offset;
-  diag.instruction = inst.disassemble();
+  diag.instruction = wait_instruction_text(inst, arch);
   diag.producer_section_offset = event.section_offset;
   diag.producer_file_offset = event.file_offset;
   diag.producer_instruction = event.instruction;
@@ -7999,8 +8156,8 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
   }
 
   for (const ClassifiedEvent &event : events) {
-    add_event(state, event, inst, du, section_name, section_offset, file_offset, inst.disassemble(),
-              arch, record_stats);
+    add_event(state, event, inst, du, section_name, section_offset, file_offset,
+              wait_instruction_text(inst, arch), arch, record_stats);
   }
   update_scalar_offsets(state, inst, du, arch);
   if (track_gpr_index_) {
