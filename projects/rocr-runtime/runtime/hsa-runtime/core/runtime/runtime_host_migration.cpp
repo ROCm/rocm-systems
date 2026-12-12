@@ -40,13 +40,12 @@
 //
 ////////////////////////////////////////////////////////////////////////////////
 
-// WSL/DXG host access for VMM handles. Reached only under IsDXG()/IsWslDxg(); native KFD keeps
-// its mmap-the-device-file path inline in runtime.cpp and never enters this file.
+// WSL/DXG host access for VMM handles. Reached only under IsWslDxg(); native KFD never enters
+// this file.
 //
-// Two WDDM traits drive everything here:
-//   - D3DKMTLock2 picks the CPU address, so a view must be relocated (HostView*).
-//   - CPU mappability is fixed at creation, so a device-local handle must be rebuilt before a
-//     host grant (MigrateHandleToHostAccess).
+// WDDM fixes CPU mappability at creation, so a device-local handle must be rebuilt before it can
+// take a host grant. Placing the view itself is the thunk's job (hsaKmtMemoryCpuMapToVa); what
+// stays here is the rebuild, which has to carry the contents and the agent grants across.
 
 #include <vector>
 
@@ -54,7 +53,6 @@
 
 #include "core/inc/amd_memory_region.h"
 #include "core/inc/driver.h"
-#include "core/util/memory.h"
 #include "core/util/os.h"
 
 namespace rocr {
@@ -108,75 +106,6 @@ class ScratchMapping {
 };
 
 }  // namespace
-
-/* The thunk picks the lock address and relocates onto va: no mmap offset, no device file. */
-hsa_status_t Runtime::HostViewPlace(MemoryHandle* memHandle, void* va, size_t size,
-                                    hsa_access_permission_t perms, bool* host_mapped,
-                                    hsa_access_permission_t* permissions) {
-  /* NONE grants nothing, so placing a view would pin the allocation and spend the thunk's one
-     CPU view on an unreachable range. Revoke what we track and leave the VA a reservation. */
-  if (perms == HSA_ACCESS_PERMISSION_NONE) {
-    if (*host_mapped) return HostViewRevoke(memHandle, va, size, host_mapped, permissions);
-    *permissions = HSA_ACCESS_PERMISSION_NONE;
-    return HSA_STATUS_SUCCESS;
-  }
-
-  if (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa) == nullptr) return HSA_STATUS_ERROR;
-
-  HsaMemoryObjectHandle memhandle =
-      reinterpret_cast<HsaMemoryObjectHandle>(memHandle->driver_handle.handle);
-  switch (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa(memhandle, va, 0, static_cast<HSAuint64>(size)))) {
-    case HSAKMT_STATUS_SUCCESS:
-      break;
-    /* A grant the driver cannot back would SIGSEGV on first touch. */
-    case HSAKMT_STATUS_NOT_SUPPORTED:
-      return HSA_STATUS_ERROR_INVALID_ALLOCATION;
-    case HSAKMT_STATUS_INVALID_HANDLE:
-    case HSAKMT_STATUS_INVALID_PARAMETER:
-      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    default:
-      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-  }
-
-  if (!rocr::os::ProtectMemory(va, size, PermissionsToMemProt(perms))) {
-    /* Caller treats this as "never mapped", so drop the view and its pin now. */
-    HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(memhandle, va, 0, static_cast<HSAuint64>(size)));
-    return HSA_STATUS_ERROR;
-  }
-
-  *host_mapped = true;
-  *permissions = perms;
-  return HSA_STATUS_SUCCESS;
-}
-
-/* A relocated view is replaced, not re-protected: revoking leaves nothing to drop later. */
-hsa_status_t Runtime::HostViewRevoke(MemoryHandle* memHandle, void* va, size_t size,
-                                     bool* host_mapped, hsa_access_permission_t* permissions) {
-  if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) == nullptr) return HSA_STATUS_ERROR;
-
-  HsaMemoryObjectHandle memhandle =
-      reinterpret_cast<HsaMemoryObjectHandle>(memHandle->driver_handle.handle);
-  if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(memhandle, va, 0, static_cast<HSAuint64>(size))) !=
-      HSAKMT_STATUS_SUCCESS)
-    return HSA_STATUS_ERROR;
-
-  *host_mapped = false;
-  *permissions = HSA_ACCESS_PERMISSION_NONE;
-  return HSA_STATUS_SUCCESS;
-}
-
-void Runtime::HostViewDrop(MemoryHandle* memHandle, void* va, size_t size, bool* host_mapped) {
-  /* With no view, va is the client's bare reservation; unmapping would decommit it. */
-  if (!*host_mapped || HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) == nullptr) return;
-
-  HsaMemoryObjectHandle memhandle =
-      reinterpret_cast<HsaMemoryObjectHandle>(memHandle->driver_handle.handle);
-  HSAKMT_STATUS kmt =
-      HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(memhandle, va, 0, static_cast<HSAuint64>(size)));
-  assert(kmt == HSAKMT_STATUS_SUCCESS && "Failed to drop host mapping");
-  (void)kmt;
-  *host_mapped = false;
-}
 
 /* CPU mappability is fixed at creation, so rebuild the handle and copy contents forward. */
 hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {

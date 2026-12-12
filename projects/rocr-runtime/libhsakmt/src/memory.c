@@ -1353,12 +1353,14 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMap(HsaMemoryObjectHandle Handle,
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
 						void* TargetVa,
 						HSAuint64 Offset,
-						HSAuint64 Size)
+						HSAuint64 Size,
+						HSAuint32 Permissions)
 {
 	(void)Handle;
 	(void)TargetVa;
 	(void)Offset;
 	(void)Size;
+	(void)Permissions;
 	return HSAKMT_STATUS_NOT_IMPLEMENTED;
 }
 
