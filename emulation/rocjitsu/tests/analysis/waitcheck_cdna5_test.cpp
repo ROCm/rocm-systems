@@ -2813,6 +2813,69 @@ TEST(WaitcheckTest, Gfx1250PartialXcntAcrossFallthroughJoinKeepsYoungestTranslat
   EXPECT_EQ(report.diagnostics[0].reg, (RegisterRef{RegClass::VGPR, 10, 1}));
 }
 
+TEST(WaitcheckTest, Cdna5AsyncLdsUsesUniformByteRanges) {
+  // Both LDS bases are zero. The store offset is the only difference
+  // between the disjoint and overlapping programs.
+  const std::vector<uint32_t> program{
+      0x7e000280u, 0x7e020280u, 0x7e0402aau, // v0 = 0, v1 = 0, v2 = 42
+      0xbefd0083u,                           // s_mov_b32 m0, 3
+      0xee1ac000u, 0x00010000u, 0x00000001u, // cluster_load_async_to_lds_b32 ... scale_offset
+      0xd8340000u, 0x00000200u,              // ds_store_b32 v0, v2
+      0xbfca0000u, 0xbfb00000u};             // s_wait_asynccnt 0, s_endpgm
+  auto check = [](const auto &words, bool conflict, std::string_view modifier = {}) {
+    for (auto mach : {EF_AMDGPU_MACH_AMDGCN_GFX1250, EF_AMDGPU_MACH_AMDGCN_GFX1251}) {
+      auto image = waitcheck_test::make_gfx_code_object(words, mach, true, false);
+      AmdGpuCodeObject object(image.data(), image.size());
+      auto report = analyze_waitcnts_for_kernel(object, IsaFamily::Cdna5, 0);
+      ASSERT_TRUE(report.complete && report.supported) << report.analysis_error;
+      ASSERT_EQ(report.diagnostics.size(), conflict ? 1u : 0u) << diagnostic_summary(report);
+      if (conflict) {
+        const auto &diag = report.diagnostics.front();
+        EXPECT_EQ(diag.counter, WaitCounterKind::Async);
+        EXPECT_EQ(diag.access, WaitcheckAccessKind::MemoryOrder);
+        EXPECT_EQ(diag.required_count, 0u);
+        EXPECT_NE(diag.instruction.find(modifier), std::string::npos);
+        EXPECT_NE(diag.producer_instruction.find("scale_offset"), std::string::npos);
+      }
+    }
+  };
+  check(program, true);
+  auto words = program;
+  words[7] |= 128;
+  check(words, false);
+  words[6] |= 128u << 8; // IOFFSET applies to LDS, too.
+  check(words, true, "offset:128");
+  words = program;
+  words[4] += 2u << 14; // cluster_load_async_to_lds_b128
+  words[7] |= 12;
+  check(words, true, "offset:12");
+  words[7] += 4;
+  check(words, false);
+
+  words = program;
+  words[6] |= 256u << 8;
+  words[7] |= 256; // Check the high byte of the DS offset.
+  check(words, true, "offset:256");
+  words = program;
+  words[0] = 0x7e0002c4u; // v0 = -4
+  words[6] |= 4u << 8;    // The 32-bit LDS address wraps to zero.
+  words[8] |= 1;          // Use v1 = 0 for the store.
+  check(words, true);
+
+  // Newly active lanes may have missed the constant move.
+  words = program;
+  words[7] |= 128;
+  words.insert(words.begin() + 4, 0xbefe00c1u); // s_mov_b32 exec_lo, -1
+  words.insert(words.begin(), 0xbefe0081u);     // s_mov_b32 exec_lo, 1
+  check(words, true, "offset:128");
+
+  // With a varying v0, one lane's store can alias another lane's transfer.
+  words = program;
+  words[0] = 0xbf800000u; // s_nop 0
+  words[7] |= 128;
+  check(words, true, "offset:128");
+}
+
 TEST(WaitcheckTest, Gfx1250ReportsAsynccntBeforeLdsUse) {
   std::vector<uint32_t> program;
   append_global_load_async_to_lds_b32(program);
