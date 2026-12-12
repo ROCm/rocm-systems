@@ -84,23 +84,35 @@ inline constexpr size_t kOtherWaveTraceContext = 16;
 /// instructions before consecutive identical unmarked s_nops are compacted.
 /// Disassemble only printed rows. Returns failure when `disassemble` fails.
 /// The callback must not throw.
+/// A nonzero `code_base` prints each PC relative to the code object's load
+/// address, matching the addresses llvm-objdump shows for that code object.
 /// @pre A same-wave conflict must not follow the current access in the trace.
 /// @pre context_instructions is between 2 and kTraceHistorySize, inclusive.
 util::FailureOr<std::string> formatTrace(
     const RingBuffer<InstructionSnapshot, kTraceHistorySize> &trace,
     const std::function<util::FailureOr<std::string>(const InstructionSnapshot &)> &disassemble,
     std::optional<MarkedInstruction> conflict, MarkedInstruction access,
-    size_t context_instructions = kDefaultTraceContext);
+    size_t context_instructions = kDefaultTraceContext, uint64_t code_base = 0);
+
+/// @brief Format `pc`, followed by its code object address when `code_base` is
+/// known, for example "0x7f00000a3cc (code object 0xa3cc)".
+std::string formatCodePc(uint64_t pc, uint64_t code_base);
+
+/// @brief Return "RAW", "WAR" or "WAW" for an LDS violation whose conflicting
+/// event is still held in `events`.
+std::string_view ldsHazard(const RaceViolation &violation, const EventRegistry &events);
 
 /// @brief Describe a violation: the hazard direction, the current access at
 /// `access_pc`, the conflicting event, and that event's completion and
 /// synchronization observed by the detector, with counter names for `arch`.
+/// PCs include their code object address when `code_base` is nonzero.
 /// Returns failure with a diagnostic for unavailable or retired events, unknown
 /// memory operations, or an architecture without a wait-counter model.
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &violation,
                                                    const EventRegistry &events, uint64_t access_pc,
                                                    rocjitsu::IsaFamily arch,
-                                                   util::DiagnosticEmitter diagnostic = {});
+                                                   util::DiagnosticEmitter diagnostic = {},
+                                                   uint64_t code_base = 0);
 
 struct RaceWavefrontState : WavefrontState {
   /// The wave's most recently issued instructions, oldest first. Each entry owns
@@ -142,6 +154,14 @@ struct RaceWavefrontState : WavefrontState {
 
   // An inline image query takes a counter position only after execution succeeds.
   std::optional<amdgpu::WaitCounterType> image_query_counter;
+
+  /// Register hazards found for the instruction the wave is executing. They are
+  /// reported together after it executes, so one missing wait produces one
+  /// report per instruction rather than one per register. Hazards found after
+  /// the instruction finishes are reported at once.
+  std::vector<amdgpu::RegisterHazardObservation> register_hazards;
+  /// The PC of the instruction the wave last finished, until it starts another.
+  std::optional<uint64_t> finished_pc;
 };
 
 class RaceDetectorPlugin : public ExecutionPlugin,
@@ -222,14 +242,10 @@ private:
   bool initialization_failed_ = false;
   bool lds_waw_ = false;
 
+  /// A register report is made once per instruction and access direction.
   struct RegisterSite {
-    uint64_t producer_pc;
     uint64_t consumer_pc;
-    RegClass reg_class;
-    uint16_t register_index;
     bool write;
-    amdgpu::WaitCounterKind counter;
-    amdgpu::RegisterHazardObservation::Dependency dependency;
 
     auto operator<=>(const RegisterSite &) const = default;
   };
@@ -253,11 +269,13 @@ private:
     return wf.has_plugin_state(slot_index()) ? get_state(wf)->race_state.get() : nullptr;
   }
   void release_wave_state(amdgpu::Wavefront &wf) { wf.clear_plugin_state(slot_index()); }
+  /// Report the register hazards collected for the wave's current instruction.
+  void flushRegisterHazards(const amdgpu::Wavefront &wf);
 
   // The caller holds report_mutex_ while emitting a record and updating the totals.
   void writeReport(uint32_t dispatch, const DispatchReports &reports, std::string_view space,
                    bool write, int index, int wave, int lane, Dim3d workgroup,
-                   std::string_view fields, std::string_view details);
+                   std::string_view conflict, std::string_view fields, std::string_view details);
   mutable std::mutex report_mutex_;
   std::unordered_map<uint32_t, DispatchReports> dispatch_reports_;
   uint64_t reports_emitted_ = 0;

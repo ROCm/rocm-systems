@@ -106,6 +106,25 @@ TEST(RaceReportTraceTest, PadsPcsSoInstructionsShareAColumn) {
       "  ==>  0x100   instruction 1  ; <-- wave 0 lane 0\n");
 }
 
+TEST(RaceReportTraceTest, PrintsCodeObjectAddressesWhenTheLoadAddressIsKnown) {
+  constexpr uint64_t kBase = 0x7f0000000000;
+  Trace trace;
+  for (uint32_t i = 0; uint64_t offset : {0xa120u, 0xa12cu, 0xa3ccu}) {
+    trace.push(snapshot(kBase + offset, i++, 1));
+  }
+  EXPECT_EQ(
+      formatTrace(trace, text, mark(trace, 0), mark(trace, 2), kDefaultTraceContext, kBase).value(),
+      "       Code object addresses; the code object is loaded at 0x7f0000000000.\n"
+      "       PC      Instruction\n"
+      "  ==>  0xa120  instruction 0  ; <-- wave 0 lane 0\n"
+      "       0xa12c  instruction 1\n"
+      "  ==>  0xa3cc  instruction 2  ; <-- wave 0 lane 0\n");
+  EXPECT_EQ(formatCodePc(kBase + 0xa3cc, kBase), "0x7f000000a3cc (code object 0xa3cc)");
+  EXPECT_EQ(formatCodePc(0xa3cc, 0), "0xa3cc");
+  // A PC outside the code object keeps its absolute address.
+  EXPECT_EQ(formatCodePc(0x1000, kBase), "0x1000");
+}
+
 TEST(RaceReportTraceTest, ContextLimitAndRingWrapPreserveRowsAndAccountForEveryGap) {
   for (size_t length : {1u, 2u, 127u, 128u, 129u, 255u, 256u, 257u, 513u}) {
     SCOPED_TRACE(std::format("length={}", length));

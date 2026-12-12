@@ -243,8 +243,12 @@ util::FailureOr<std::string> formatTrace(
     const RingBuffer<InstructionSnapshot, kTraceHistorySize> &trace,
     const std::function<util::FailureOr<std::string>(const InstructionSnapshot &)> &disassemble,
     std::optional<MarkedInstruction> conflict, MarkedInstruction access,
-    size_t context_instructions) {
+    size_t context_instructions, uint64_t code_base) {
   assert(context_instructions >= 2 && context_instructions <= kTraceHistorySize);
+  // A PC below the load address is not in this code object; print it unchanged.
+  auto displayed_pc = [code_base](uint64_t pc) {
+    return code_base != 0 && pc >= code_base ? pc - code_base : pc;
+  };
   const size_t trace_size = trace.size();
   std::optional<size_t> access_index;
   for (size_t i = 0; i < trace_size; ++i) {
@@ -295,20 +299,24 @@ util::FailureOr<std::string> formatTrace(
   uint64_t widest_pc = 0;
   for (size_t i = first; i < last; ++i) {
     if (shown[i]) {
-      widest_pc = std::max(widest_pc, trace[i].pc());
+      widest_pc = std::max(widest_pc, displayed_pc(trace[i].pc()));
     }
   }
   if (conflict && !conflict_index) {
-    widest_pc = std::max(widest_pc, conflict->instruction.pc());
+    widest_pc = std::max(widest_pc, displayed_pc(conflict->instruction.pc()));
   }
   if (!access_index) {
-    widest_pc = std::max(widest_pc, access.instruction.pc());
+    widest_pc = std::max(widest_pc, displayed_pc(access.instruction.pc()));
   }
   const size_t pc_width = std::format("{:#x}", widest_pc).size();
   auto format_pc = [&](uint64_t pc) {
-    return std::format("{:<{}}", std::format("{:#x}", pc), pc_width);
+    return std::format("{:<{}}", std::format("{:#x}", displayed_pc(pc)), pc_width);
   };
   std::ostringstream oss;
+  if (code_base != 0) {
+    oss << std::format("       Code object addresses; the code object is loaded at {:#x}.\n",
+                       code_base);
+  }
   oss << "       " << std::format("{:<{}}", "PC", pc_width) << "  Instruction\n";
   auto annotation = [&](const MarkedInstruction &mark) {
     oss << "  ; <-- wave " << mark.wave;
@@ -362,7 +370,7 @@ util::FailureOr<std::string> formatTrace(
     }
     if (end > i + 1) {
       oss << "  ; " << end - i << " executions, through PC "
-          << std::format("{:#x}", trace[end - 1].pc());
+          << std::format("{:#x}", displayed_pc(trace[end - 1].pc()));
     }
     oss << '\n';
     return util::Result::success();
@@ -437,10 +445,34 @@ util::FailureOr<std::string_view> event_description(const EventRegistry &events,
 
 } // namespace
 
+std::string formatCodePc(uint64_t pc, uint64_t code_base) {
+  if (code_base == 0 || pc < code_base) {
+    return std::format("{:#x}", pc);
+  }
+  return std::format("{:#x} (code object {:#x})", pc, pc - code_base);
+}
+
+namespace {
+
+// Header field giving the code object load address, omitted when unknown.
+std::string codeBaseField(uint64_t code_base) {
+  return code_base == 0 ? std::string() : std::format(" code_base={:#x}", code_base);
+}
+
+} // namespace
+
+std::string_view ldsHazard(const RaceViolation &v, const EventRegistry &events) {
+  const EventId event = v.conflictingEvent;
+  const bool conflicting_read =
+      v.conflictsWithSrc2Read || v.conflictsWithBarrierArrive || events.readsLds(event);
+  return !v.isWrite ? "RAW" : conflicting_read ? "WAR" : "WAW";
+}
+
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
                                                    const EventRegistry &events, uint64_t access_pc,
                                                    rocjitsu::IsaFamily arch,
-                                                   util::DiagnosticEmitter diagnostic) {
+                                                   util::DiagnosticEmitter diagnostic,
+                                                   uint64_t code_base) {
   if (!events.contains(v.conflictingEvent)) {
     return diagnostic.emit() << "race violation references an unavailable conflicting event";
   }
@@ -449,11 +481,10 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
     return diagnostic.emit() << "race report has an unsupported architecture";
   }
   const EventId event = v.conflictingEvent;
-  const bool conflicting_read =
-      v.conflictsWithSrc2Read || v.conflictsWithBarrierArrive || events.readsLds(event);
-  const char *hazard = !v.isWrite         ? "read-after-write (RAW)"
-                       : conflicting_read ? "write-after-read (WAR)"
-                                          : "write-after-write (WAW)";
+  const std::string_view hazard_name = ldsHazard(v, events);
+  const char *hazard = hazard_name == "RAW"   ? "read-after-write (RAW)"
+                       : hazard_name == "WAR" ? "write-after-read (WAR)"
+                                              : "write-after-write (WAW)";
   std::ostringstream oss;
   oss << "Race on LDS byte " << v.index;
   oss << " [workgroup (" << v.workgroupId.x << ", " << v.workgroupId.y << ", " << v.workgroupId.z
@@ -462,8 +493,8 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
     oss << ", lane " << v.lane;
   }
   oss << "]: " << hazard << ".\n";
-  oss << "  Current access: " << (v.isWrite ? "write" : "read") << " at PC 0x" << std::hex
-      << access_pc << std::dec << ".\n";
+  oss << "  Current access: " << (v.isWrite ? "write" : "read") << " at PC "
+      << formatCodePc(access_pc, code_base) << ".\n";
   std::string_view description;
   if (v.conflictsWithSrc2Read) {
     description = "read of LDS source operand";
@@ -478,7 +509,7 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
   }
   const int owner = events.waveId(event).value;
   oss << "  Conflict: " << description;
-  oss << " at PC 0x" << std::hex << events.instruction(event).pc() << std::dec << ", wave " << owner
+  oss << " at PC " << formatCodePc(events.instruction(event).pc(), code_base) << ", wave " << owner
       << ".\n";
   const bool flat_lds = events.usesFlatLds(event);
   const auto status = events.status(event);
@@ -599,13 +630,13 @@ void RaceDetectorPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
 
 void RaceDetectorPlugin::writeReport(uint32_t dispatch, const DispatchReports &reports,
                                      std::string_view space, bool write, int index, int wave,
-                                     int lane, Dim3d workgroup, std::string_view fields,
-                                     std::string_view details) {
+                                     int lane, Dim3d workgroup, std::string_view conflict,
+                                     std::string_view fields, std::string_view details) {
   sink().write(std::format("RACE kernel={} symbol={} dispatch={} type={} access={} reg={} wave={} "
-                           "lane={} wg={},{},{} conflict=unknown{}\n{}END_RACE\n",
+                           "lane={} wg={},{},{} conflict={}{}\n{}END_RACE\n",
                            reports.kernel_name, reports.kernel_symbol, dispatch, space,
                            write ? "write" : "read", index, wave, lane, workgroup.x, workgroup.y,
-                           workgroup.z, fields, details));
+                           workgroup.z, conflict, fields, details));
   ++reports_emitted_;
 }
 
@@ -613,25 +644,68 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
                                                 const amdgpu::Wavefront &wf) {
   auto *state = get_state(wf);
   assert(state && state->race_state);
-  const uint32_t dispatch = wf.dispatch_id();
-  const RegisterSite site{.producer_pc = hazard.producer_pc,
-                          .consumer_pc = hazard.consumer_pc,
-                          .reg_class = hazard.reg.cls,
-                          .register_index = hazard.reg.index,
-                          .write = hazard.write,
-                          .counter = hazard.counter,
-                          .dependency = hazard.dependency};
+  auto &pending = state->register_hazards;
+  if (!pending.empty() && (pending.front().consumer_pc != hazard.consumer_pc ||
+                           pending.front().write != hazard.write)) {
+    flushRegisterHazards(wf);
+  }
   {
     std::lock_guard lock(report_mutex_);
-    if (dispatch_reports_[dispatch].register_sites.contains(site)) {
+    if (dispatch_reports_[wf.dispatch_id()].register_sites.contains(
+            RegisterSite{hazard.consumer_pc, hazard.write})) {
       ++observations_suppressed_;
       return;
     }
   }
+  const auto same = [&](const amdgpu::RegisterHazardObservation &other) {
+    return other.producer_pc == hazard.producer_pc && other.reg.cls == hazard.reg.cls &&
+           other.reg.index == hazard.reg.index;
+  };
+  if (std::ranges::any_of(pending, same)) {
+    ++observations_suppressed_;
+    return;
+  }
+  pending.push_back(hazard);
+  // A hazard found after its instruction finished, such as an overwrite
+  // detected at a later writeback, has no more hazards to collect.
+  if (hazard.consumer_pc != wf.pc || state->finished_pc == hazard.consumer_pc) {
+    flushRegisterHazards(wf);
+  }
+}
 
+namespace {
+
+std::string register_name(const RegisterRef &reg) {
+  const std::string_view prefix = reg.cls == RegClass::VGPR   ? "v"
+                                  : reg.cls == RegClass::SGPR ? "s"
+                                  : reg.cls == RegClass::TTMP ? "ttmp"
+                                                              : "acc";
+  if (reg.width <= 1) {
+    return std::format("{}{}", prefix, reg.index);
+  }
+  return std::format("{}[{}:{}]", prefix, reg.index, reg.index + reg.width - 1);
+}
+
+} // namespace
+
+void RaceDetectorPlugin::flushRegisterHazards(const amdgpu::Wavefront &wf) {
+  auto *state = get_state(wf);
+  assert(state && state->race_state);
+  const std::vector<amdgpu::RegisterHazardObservation> hazards =
+      std::exchange(state->register_hazards, {});
+  if (hazards.empty()) {
+    return;
+  }
+  // The register with the strictest required wait names the report; a wait
+  // that satisfies it also satisfies the others.
+  const auto primary = std::ranges::min_element(
+      hazards, {}, [](const amdgpu::RegisterHazardObservation &h) { return h.required_wait; });
+  const amdgpu::RegisterHazardObservation &hazard = *primary;
+  const uint32_t dispatch = wf.dispatch_id();
   const int wave = state->race_state->getWaveId().value;
   const bool vector = hazard.reg.cls == RegClass::VGPR || hazard.reg.cls == RegClass::ACC_VGPR;
   const int lane = vector && hazard.lane_mask ? std::countr_zero(hazard.lane_mask) : -1;
+  const uint64_t code_base = wf.code_load_bias();
   util::StringDiagnostic diagnostic;
   const auto disassemble = [&wf, &diagnostic](const InstructionSnapshot &instruction) {
     return wf.disassemble_instruction(instruction.encoding(), instruction.pc(),
@@ -647,7 +721,7 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
       }
       return formatTrace(
           trace, disassemble, MarkedInstruction{*hazard.producer_instruction, wave, -1},
-          MarkedInstruction{*hazard.consumer_instruction, wave, lane}, trace_context_);
+          MarkedInstruction{*hazard.consumer_instruction, wave, lane}, trace_context_, code_base);
     }
     // Do not recover historical bytes by reading the code mapping at a saved PC.
     const auto describe =
@@ -662,10 +736,10 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     auto consumer = describe(hazard.consumer_instruction);
     if (consumer.failed())
       return util::Result::failure();
-    return std::format("  ==>  {:#x}  {}  ; <-- producer, wave {}\n"
-                       "  ==>  {:#x}  {}  ; <-- consumer, wave {}\n",
-                       hazard.producer_pc, producer.value(), wave, hazard.consumer_pc,
-                       consumer.value(), wave);
+    return std::format("  ==>  {}  {}  ; <-- producer, wave {}\n"
+                       "  ==>  {}  {}  ; <-- consumer, wave {}\n",
+                       formatCodePc(hazard.producer_pc, code_base), producer.value(), wave,
+                       formatCodePc(hazard.consumer_pc, code_base), consumer.value(), wave);
   }();
   if (details.failed()) {
     report_plugin_failure(wf, "race detector could not disassemble the instruction trace");
@@ -684,9 +758,12 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     target += std::format(" {}{}", prefix, hazard.reg.index);
   }
   using Dependency = amdgpu::RegisterHazardObservation::Dependency;
-  const auto direction = !hazard.write                                   ? "read-after-write (RAW)"
-                         : hazard.dependency == Dependency::MemoryResult ? "write-after-write (WAW)"
-                                                                         : "write-after-read (WAR)";
+  const std::string_view conflict = !hazard.write                                   ? "RAW"
+                                    : hazard.dependency == Dependency::MemoryResult ? "WAW"
+                                                                                    : "WAR";
+  const auto direction = conflict == "RAW"   ? "read-after-write (RAW)"
+                         : conflict == "WAW" ? "write-after-write (WAW)"
+                                             : "write-after-read (WAR)";
   const auto previous = hazard.dependency == Dependency::GdsSource      ? "GDS source read"
                         : hazard.dependency == Dependency::ExportSource ? "export source read"
                                                                         : "pending register result";
@@ -696,27 +773,46 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     return;
   }
   const auto counter = amdgpu::wait_counter_name(hazard.counter, model.value());
-  const auto fields =
-      std::format(" producer_pc={:#x} consumer_pc={:#x} checker=core counter={} required_wait={} "
-                  "width={} lanes={:#x} bytes={:#x}",
-                  hazard.producer_pc, hazard.consumer_pc, counter, hazard.required_wait,
-                  hazard.reg.width, hazard.lane_mask, hazard.byte_mask);
-  const auto description =
-      std::format("Race on {} [workgroup ({}, {}, {}), wave {}{}]: {}.\n"
-                  "  Current access: {} at PC {:#x}.\n  Conflict: {} at PC {:#x}, wave {}.\n"
-                  "  Completion for wave {} is not guaranteed; pending counters: {}. Required "
-                  "threshold: <= {}.\n{}",
-                  target, wg[0], wg[1], wg[2], wave, lane < 0 ? "" : std::format(", lane {}", lane),
-                  direction, hazard.write ? "write" : "read", hazard.consumer_pc, previous,
-                  hazard.producer_pc, wave, wave, counter, hazard.required_wait, details.value());
+  std::string registers;
+  std::string others;
+  for (const amdgpu::RegisterHazardObservation &other : hazards) {
+    registers += std::format("{}{}", registers.empty() ? "" : ",", register_name(other.reg));
+    if (&other == &hazard) {
+      continue;
+    }
+    others +=
+        std::format("    {}: {} at PC {}, {} <= {}\n", register_name(other.reg),
+                    other.dependency == Dependency::GdsSource      ? "GDS source read"
+                    : other.dependency == Dependency::ExportSource ? "export source read"
+                                                                   : "result",
+                    formatCodePc(other.producer_pc, code_base),
+                    amdgpu::wait_counter_name(other.counter, model.value()), other.required_wait);
+  }
+  if (!others.empty()) {
+    others = "  The same instruction also accesses:\n" + others;
+  }
+  const auto fields = std::format(
+      " producer_pc={:#x} consumer_pc={:#x} checker=core counter={} required_wait={} "
+      "width={} lanes={:#x} bytes={:#x} registers={}{}",
+      hazard.producer_pc, hazard.consumer_pc, counter, hazard.required_wait, hazard.reg.width,
+      hazard.lane_mask, hazard.byte_mask, registers, codeBaseField(code_base));
+  const auto description = std::format(
+      "Race on {} [workgroup ({}, {}, {}), wave {}{}]: {}.\n"
+      "  Current access: {} at PC {}.\n  Conflict: {} at PC {}, wave {}.\n"
+      "  Completion for wave {} is not guaranteed; pending counters: {}. Required "
+      "threshold: <= {}.\n{}{}",
+      target, wg[0], wg[1], wg[2], wave, lane < 0 ? "" : std::format(", lane {}", lane), direction,
+      hazard.write ? "write" : "read", formatCodePc(hazard.consumer_pc, code_base), previous,
+      formatCodePc(hazard.producer_pc, code_base), wave, wave, counter, hazard.required_wait,
+      others, details.value());
   std::lock_guard lock(report_mutex_);
   auto &reports = dispatch_reports_[dispatch];
-  if (!reports.register_sites.insert(site).second) {
-    ++observations_suppressed_;
+  if (!reports.register_sites.insert(RegisterSite{hazard.consumer_pc, hazard.write}).second) {
+    observations_suppressed_ += hazards.size();
     return;
   }
   writeReport(dispatch, reports, space, hazard.write, hazard.reg.index, wave, lane,
-              Dim3d(wg[0], wg[1], wg[2]), fields, description);
+              Dim3d(wg[0], wg[1], wg[2]), conflict, fields, description);
 }
 
 void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint32_t wg_id, uint32_t,
@@ -764,8 +860,9 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
     const MarkedInstruction &conflict = maybe_conflict.value();
 
     util::StringDiagnostic diagnostic;
-    const util::FailureOr<std::string> description =
-        formatRaceDescription(v, detector->events(), pc, wf->cu().arch(), diagnostic.emitter());
+    const uint64_t code_base = wf->code_load_bias();
+    const util::FailureOr<std::string> description = formatRaceDescription(
+        v, detector->events(), pc, wf->cu().arch(), diagnostic.emitter(), code_base);
     if (description.failed()) {
       report_plugin_failure(*wf, "race detector could not describe the conflicting event");
       std::lock_guard<std::mutex> lock(report_mutex_);
@@ -774,6 +871,8 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
     }
     std::ostringstream oss;
     oss << description.value();
+    // The description succeeded, so the conflicting event is still held.
+    const std::string_view hazard = ldsHazard(v, detector->events());
 
     MarkedInstruction access_mark{*current, v.wave, v.lane};
     util::FailureOr<std::string> trace = formatTrace(
@@ -782,7 +881,7 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
           return wf->disassemble_instruction(instruction.encoding(), instruction.pc(),
                                              diagnostic.emitter());
         },
-        conflict, access_mark, trace_context_);
+        conflict, access_mark, trace_context_, code_base);
     if (trace.failed()) {
       report_plugin_failure(*wf, "race detector could not disassemble the instruction trace");
       std::lock_guard<std::mutex> lock(report_mutex_);
@@ -799,8 +898,11 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
       reports.lds_pcs.insert(pc);
       if (is_new) {
         reports.lds_pcs.insert(conflict_pc);
+        const std::string fields =
+            std::format(" producer_wave={} producer_pc={:#x} consumer_pc={:#x}{}", conflict.wave,
+                        conflict_pc, pc, codeBaseField(code_base));
         writeReport(dispatch_id, reports, "LDS", v.isWrite, v.index, v.wave, v.lane, v.workgroupId,
-                    {}, oss.str());
+                    hazard, fields, oss.str());
       } else {
         ++observations_suppressed_;
       }
@@ -822,6 +924,8 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
 
 void RaceDetectorPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
   if (wf.has_plugin_state(slot_index())) {
+    // An immediately halting s_endpgm gets no after-execute notification.
+    flushRegisterHazards(wf);
     WaveRaceState &race = *get_state(wf)->race_state;
     if (wf.end_reason() != amdgpu::Wavefront::EndReason::None && wf.wait_counters().empty()) {
       drain_wave_counters(race, wf.cu().arch());
@@ -1532,6 +1636,7 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   }
   auto *s = get_state(wf);
   assert(s && s->race_state);
+  s->finished_pc.reset();
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
   if (inst.has_embedded_memory_wait() && !inst.is_waitcnt()) {
@@ -1619,10 +1724,14 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   }
 }
 
-void RaceDetectorPlugin::onAmdgpuAfterExecuteInstruction(uint64_t /*pc*/, const Instruction &inst,
+void RaceDetectorPlugin::onAmdgpuAfterExecuteInstruction(uint64_t pc, const Instruction &inst,
                                                          amdgpu::Wavefront &wf) {
   auto *s = get_state(wf);
   assert(s && s->race_state);
+  if (!s->register_hazards.empty()) [[unlikely]] {
+    flushRegisterHazards(wf);
+  }
+  s->finished_pc = pc;
   // S_TRAP reaches after-execute only after the CU enters the configured handler.
   if (inst.mnemonic() == "s_trap" && wf.in_trap_handler()) {
     drain_wave_counters(*s->race_state, wf.cu().arch());
