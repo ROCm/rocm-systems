@@ -768,6 +768,28 @@ TEST(WaitcheckState, JoinedAgeRemainsALowerBoundForEachEvent) {
   EXPECT_TRUE(left.pending[kLoad][0].regs.contains({RegClass::VGPR, 2, 1}));
 }
 
+TEST(WaitcheckState, FlatReplayRetainsEachRouteStillPendingAtAJoin) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  const size_t x = Ops::counter_index(WaitCounterKind::X);
+  PendingState left;
+  auto source = load(4, 1);
+  source.counter = WaitCounterKind::X;
+  source.kind = WaitEventKind::FlatLoad;
+  source.min_younger_ds = 1;
+  left.pending[x].push_back(source);
+  auto right = left;
+  ASSERT_TRUE(Ops::apply_memory_wait(left, WaitCounterKind::Load, 0, arch).succeeded());
+  ASSERT_TRUE(Ops::apply_memory_wait(right, WaitCounterKind::Ds, 1, arch).succeeded());
+  Ops::merge_into(left, right);
+  ASSERT_EQ(left.pending[x].size(), 1u);
+  EXPECT_EQ(left.pending[x][0].min_younger_primary, 0u);
+  EXPECT_EQ(left.pending[x][0].min_younger_ds, 1u);
+  ASSERT_TRUE(Ops::apply_memory_wait(left, WaitCounterKind::Ds, 1, arch).succeeded());
+  EXPECT_EQ(left.pending[x].size(), 1u);
+  ASSERT_TRUE(Ops::apply_memory_wait(left, WaitCounterKind::Load, 0, arch).succeeded());
+  EXPECT_TRUE(left.pending[x].empty());
+}
+
 TEST(WaitcheckState, CounterOnlySmemPreventsPartialXcntRetirement) {
   PendingState state;
   const size_t x = Ops::counter_index(WaitCounterKind::X);

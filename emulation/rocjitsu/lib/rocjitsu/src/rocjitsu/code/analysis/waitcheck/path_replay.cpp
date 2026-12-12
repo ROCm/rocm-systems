@@ -65,6 +65,8 @@ void Analyzer::apply_path_pre_dependency_waits(const Instruction &inst, const Pe
   path_event.younger_source_primaries = progress.younger_source_primaries;
   PendingState state;
   path_event.min_younger_primary = progress.store_age;
+  // Replay has no lower bound for this path's FLAT LDS progress.
+  path_event.min_younger_ds = 0;
   state.pending[counter_index(event.counter)].push_back(path_event);
   if ((event.counter == WaitCounterKind::VmVsrc || event.counter == WaitCounterKind::X) &&
       ordering != path_wait_facts_.end() &&

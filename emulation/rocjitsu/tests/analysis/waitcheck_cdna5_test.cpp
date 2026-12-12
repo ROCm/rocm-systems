@@ -201,6 +201,57 @@ TEST(WaitcheckTest, Gfx1250OrdinaryLoadParityTracksLaterQueueAdmission) {
   }
 }
 
+TEST(WaitcheckTest, Gfx1250FlatReplayUsesIndependentVmemAndLdsCredits) {
+  for (bool store : {false, true}) {
+    std::vector<uint32_t> prefix;
+    // The dedicated request adds a VMEM credit. The opposite FLAT
+    // family adds an LDS credit but uses a different VMEM counter.
+    constexpr auto off = amdgpu::kModernNullSelector;
+    const auto load = [&](uint8_t address) {
+      append_inst(prefix, cdna5::build_vflat(cdna5::kFlatLoadB32Vflat,
+                                             {.saddr = off, .vdst = 10, .vaddr = address}));
+    };
+    const auto write = [&](uint8_t address) {
+      append_inst(prefix, cdna5::build_vflat(cdna5::kFlatStoreB32Vflat,
+                                             {.saddr = off, .vsrc = 3, .vaddr = address}));
+    };
+    if (store) {
+      write(4);
+      append_inst(prefix, global_store_b32(3, 6, off));
+      load(8);
+    } else {
+      load(4);
+      append_inst(prefix, global_load_b32(12, 6, off));
+      write(8);
+    }
+    for (unsigned vm : {1u, 2u}) {
+      for (unsigned ds : {1u, 2u}) {
+        for (unsigned form : {0u, 1u, 2u}) {
+          SCOPED_TRACE(testing::Message()
+                       << store << " vm=" << vm << " ds=" << ds << " form=" << form);
+          auto program = prefix;
+          const auto vwait = sopp(store ? 73 : 72, (vm << 8) | ds);
+          if (form == 0) {
+            append_inst(program, vwait);
+          } else {
+            const auto primary = sopp(store ? 65 : 64, vm);
+            const auto local = sopp(70, ds);
+            append_inst(program, form == 1 ? primary : local);
+            append_inst(program, form == 1 ? local : primary);
+          }
+          append_inst(program, v_mov_b32(4, 0));
+          const auto report = analyze_gfx1250_normal(program);
+          ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+          const bool warned = std::ranges::any_of(report.diagnostics, [](const auto &diag) {
+            return diag.counter == WaitCounterKind::X && diag.reg.index == 4;
+          });
+          EXPECT_EQ(warned, vm > 1 || ds > 1) << diagnostic_summary(report);
+        }
+      }
+    }
+  }
+}
+
 TEST(WaitcheckTest, Gfx1250CombinedWaitCompletesFlatReplayOnEitherRoute) {
   constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
   for (bool same_family : {false, true}) {
