@@ -325,6 +325,8 @@ struct PendingState {
   GprIndexState gpr_index;
   ScalarOffsetValues m0;
   std::unordered_map<uint16_t, ScalarOffsetValues> sgpr_offsets;
+  /// Ordinary scalar registers holding the high word of SRC_PRIVATE_BASE.
+  std::bitset<amdgpu::kVccSelectorFirst> private_hi;
   std::optional<bool> prefetch_enabled;
   std::optional<bool> vector_skip = false;
   bool expert_exec_empty = false; ///< All lanes are known inactive for expert memory sources.

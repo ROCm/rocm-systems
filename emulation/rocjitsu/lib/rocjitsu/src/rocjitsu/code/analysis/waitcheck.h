@@ -196,6 +196,8 @@ struct WaitcheckKernelInfo {
   bool has_kernarg_preload = false;
   /// All descriptors for this GFX11 entry and wave size order VMcnt across loads and samples.
   bool ordered_vmcnt = false;
+  /// Minimum per-item private allocation over descriptors for this entry.
+  uint32_t min_private_bytes = 0;
 };
 
 /// @brief Result of one waitcheck analysis run.

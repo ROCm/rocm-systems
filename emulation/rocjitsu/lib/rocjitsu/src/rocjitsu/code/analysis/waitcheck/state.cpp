@@ -758,6 +758,7 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
   dst.saved_nonzero_if_exec_empty &= src.saved_nonzero_if_exec_empty;
   dst.exec_empty &= src.exec_empty;
   dst.exec_nonzero &= src.exec_nonzero;
+  dst.private_hi &= src.private_hi;
   dst.previous_vm_vsrc_zero_wait &= src.previous_vm_vsrc_zero_wait;
   if (dst.prefetch_enabled != src.prefetch_enabled) {
     dst.prefetch_enabled.reset();
@@ -819,6 +820,9 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
         position->present_on_all_paths = false;
       } else {
         position->implies_active_exec &= event.implies_active_exec;
+        if (position->gfx10_vmem_primary != event.gfx10_vmem_primary) {
+          position->gfx10_vmem_primary = WaitEventKind::Unknown;
+        }
         position->gfx10_flat_drained &= event.gfx10_flat_drained;
         position->crossed_exec_expansion |= event.crossed_exec_expansion;
         position->tensor_store_reads_lds_only &= event.tensor_store_reads_lds_only;

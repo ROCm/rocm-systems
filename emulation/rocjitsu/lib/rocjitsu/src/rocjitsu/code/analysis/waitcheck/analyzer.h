@@ -733,7 +733,7 @@ private:
     bool vcc_subset_exec = false;
     bool active_exec_overlaps_vcc = false;
     bool scc_is_exec = false;
-    std::optional<ExecIntersection> intersection;
+    std::vector<ExecIntersection> intersections;
     std::bitset<128> saved_nonzero_exec;
     std::bitset<128> saved_nonzero_if_exec_empty;
     Wave32Lanes exec_lanes{};
@@ -811,6 +811,10 @@ private:
     return {covers_empty ? index(dst) : std::nullopt};
   }
 
+  bool guarded_tensor_drain(uint64_t producer, uint64_t consumer,
+                            std::span<const size_t> consumers);
+  bool prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer) const;
+  std::unordered_map<uint64_t, bool> tensor_drain_cache_;
   void update_path_masks(PathMasks &masks, const CfgInstructionView &view,
                          const ScalarConstraints &facts, uint32_t wave_size, bool track_exec_source,
                          bool writes_only_sgpr, bool track_saved_exec, bool track_rdna1_ds_result,
@@ -875,10 +879,10 @@ private:
   struct LaneFacts {
     static constexpr unsigned exec = 128;
     std::array<std::optional<bool>, exec + 1> bits{};
-    unsigned younger_flat = 0; // Guaranteed later GFX11 DS FIFO credits.
+    unsigned younger_issues = 0; // Guaranteed DS credits or issued vector instructions.
     bool operator==(const LaneFacts &) const = default;
     void join(const LaneFacts &other) {
-      younger_flat = std::min(younger_flat, other.younger_flat);
+      younger_issues = std::min(younger_issues, other.younger_issues);
       for (size_t i = 0; i != bits.size(); ++i) {
         if (bits[i] != other.bits[i]) {
           bits[i].reset();
@@ -900,11 +904,17 @@ private:
   static std::optional<bool> exec_branch_nonzero(const BasicBlock &pred, uint64_t dest);
   bool gfx11_flat_credit(const Instruction &inst) const;
 
-  // Last location a pending result could reach in each CFG block. Starting
-  // from issue lets all consumers of a shared helper reuse one bounded walk.
-  using FlatPendingRanges = std::unordered_map<size_t, uint64_t>;
-  std::optional<FlatPendingRanges> gfx11_pending_flat(uint64_t producer, rocjitsu::IsaFamily arch);
-  bool gfx11_flat_wait_covers(const PendingEvent &event, uint64_t offset, rocjitsu::IsaFamily arch);
+  // Starting from issue lets all consumers reuse one bounded walk.
+  struct Gfx11PendingResults {
+    // FLAT is pending through the last recorded location in each block.
+    std::unordered_map<size_t, uint64_t> last_flat;
+    // A change of EXEC can invalidate a gap inferred from a masked read.
+    // Record individual locations, including all contexts sharing the code.
+    std::unordered_set<uint64_t> masked_trans;
+  };
+  std::optional<Gfx11PendingResults> gfx11_pending_results(const PendingEvent &event,
+                                                           rocjitsu::IsaFamily arch);
+  bool gfx11_result_retired(const PendingEvent &event, uint64_t offset, rocjitsu::IsaFamily arch);
   bool scratch_access_excludes_flat_result(const PendingEvent &event, const Instruction &consumer,
                                            rocjitsu::IsaFamily arch);
   template <typename Visitor>
@@ -1192,15 +1202,20 @@ private:
                                 const std::unordered_set<const BasicBlock *> &region);
   bool cdna5_multiple_scratch_addresses(const Instruction &use, RegisterRef high);
   bool cdna5_flat_uses_scratch(const Instruction &inst, const PendingState &state);
+  using PrivateWords = std::unordered_map<uint16_t, uint64_t>;
+  bool update_private_words(PrivateWords &words, PendingState &state, const Instruction &inst,
+                            const InstDefUse &du) const;
+  bool track_private_words_ = false;
   void add_event(PendingState &state, ClassifiedEvent classification, const Instruction &inst,
                  const InstDefUse &du, std::string section_name, uint64_t section_offset,
                  uint64_t file_offset, std::string instruction, rocjitsu::IsaFamily arch,
-                 bool record_stats);
+                 bool record_stats, bool private_store);
   static void materialize_event(std::vector<PendingEvent> &pending, PendingEvent event);
   void analyze_instruction(PendingState &state, const Instruction &inst,
                            const std::string &section_name, uint64_t section_offset,
                            uint64_t file_offset, rocjitsu::IsaFamily arch, bool emit_diagnostics,
-                           const DependencyObserver *observe = nullptr);
+                           const DependencyObserver *observe = nullptr,
+                           PrivateWords *words = nullptr);
   void set_analysis_error(std::string_view section_name, uint64_t section_offset,
                           std::string_view error);
   struct SharedParity {
@@ -1291,7 +1306,7 @@ private:
   std::unordered_set<const BasicBlock *> private_proof_roots_;
   std::vector<CfgBlockView> cfg_views_;
   std::map<std::tuple<uint64_t, size_t, uint64_t>, bool> copy_lane_cache_;
-  std::unordered_map<uint64_t, std::optional<FlatPendingRanges>> flat_pending_cache_;
+  std::unordered_map<uint64_t, std::optional<Gfx11PendingResults>> gfx11_pending_cache_;
   std::optional<size_t> current_cfg_view_index_;
   std::span<const PendingState> cfg_inputs_;
   std::span<const PendingState> cfg_outputs_;
