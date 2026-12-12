@@ -4,6 +4,11 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Changed
+
+* `GPU_FORCE_BLIT_COPY_SIZE=0` now sends every copy that has an SDMA path to SDMA, including P2P and IPC copies of any size. Previously small P2P copies stayed on the shader unless `ROC_P2P_SDMA_SIZE=0` was set too. A non-zero `GPU_FORCE_BLIT_COPY_SIZE` behaves as before.
+* `ROC_P2P_SDMA_SIZE` is deprecated and ignored; it logs a warning once when set (visible at `AMD_LOG_LEVEL=2` or higher). The P2P/IPC shader cutoff is 1 MB, raised by a larger `GPU_FORCE_BLIT_COPY_SIZE`, and `GPU_FORCE_BLIT_COPY_SIZE=0` forces SDMA.
+
 ### Resolved issues
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
