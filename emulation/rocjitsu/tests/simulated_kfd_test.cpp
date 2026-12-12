@@ -16,6 +16,7 @@
 #include "rocjitsu/vm/rj_vm_impl.h"
 #include "rocjitsu/vm/virtual_machine.h"
 #include "scoped_temp.h"
+#include "syscall_error_filter.h"
 #include "util/diagnostic.h"
 #include "util/unique_handle.h"
 
@@ -2880,6 +2881,18 @@ TEST_F(SimulatedKfdTest, GuestDiscoveryOpenIsReleasedOnLastClose) {
   for (int cycle = 0; cycle < 2; ++cycle) {
     ASSERT_TRUE(guest.prepare_for_discovery());
 
+    const auto path = guest.topology_path();
+    ASSERT_FALSE(path.empty());
+    std::thread exhausted([&] {
+      rocjitsu::test::set_syscall_error(SYS_fcntl, EMFILE);
+      EXPECT_EQ(guest.open(), -1);
+      EXPECT_EQ(errno, EMFILE);
+    });
+    exhausted.join();
+    EXPECT_EQ(guest.local_open_ref_count(), 0u);
+    EXPECT_EQ(guest.topology_path(), path);
+    EXPECT_EQ(execution_driver->local_open_ref_count(), 1u);
+
     const int app_fd = guest.open();
     ASSERT_GE(app_fd, 0);
     EXPECT_EQ(execution_driver->local_open_ref_count(), 1u)
@@ -2890,6 +2903,35 @@ TEST_F(SimulatedKfdTest, GuestDiscoveryOpenIsReleasedOnLastClose) {
     EXPECT_EQ(execution_driver->local_open_ref_count(), 0u)
         << "last guest close must release the simulated process";
   }
+}
+
+// Exercise the hardware guest's deferred-close handoff without a device.
+TEST(PrivateKfdFdTest, ReplacementDisarmsDetachedOwnerOnlyOnSuccess) {
+  int ends[2];
+  ASSERT_EQ(pipe(ends), 0);
+  int target;
+  {
+    rocjitsu::PrivateKfdFd owner;
+    target = owner.ensure([&] { return dup(ends[0]); });
+    ASSERT_GE(target, 0);
+    rocjitsu::PrivateKfdFd detached = std::move(owner);
+    ASSERT_EQ(owner.get(), -1);
+    const int fresh = owner.ensure([&] { return dup(ends[0]); });
+    ASSERT_GE(fresh, 0);
+    ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(target, [&] { return dup2(-1, target); }), -1);
+    EXPECT_EQ(detached.get(), target);
+    ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(target, [&] { return dup2(ends[1], target); }),
+              target);
+    EXPECT_EQ(detached.get(), -1);
+    EXPECT_EQ(owner.get(), fresh);
+  }
+  ASSERT_EQ(write(target, "x", 1), 1);
+  char value;
+  ASSERT_EQ(read(ends[0], &value, 1), 1);
+  EXPECT_EQ(value, 'x');
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(ends[0]), 0);
+  EXPECT_EQ(close(ends[1]), 0);
 }
 
 TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
@@ -2923,19 +2965,39 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   ASSERT_GE(hidden_fd, 0);
   int pipefd[2];
   ASSERT_EQ(::pipe(pipefd), 0);
-  ASSERT_EQ(::dup2(pipefd[0], hidden_fd), hidden_fd);
+  ASSERT_EQ(
+      rocjitsu::PrivateKfdFd::replace(hidden_fd, [&] { return ::dup2(pipefd[0], hidden_fd); }),
+      hidden_fd);
   ASSERT_EQ(::close(pipefd[0]), 0);
 
-  EXPECT_EQ(guest.invalidate_primary_fd(hidden_fd),
-            rocjitsu::LinuxKfd::PrimaryInvalidation::kClearedKeepRefs);
+  EXPECT_EQ(guest.fd(), -1);
+  const auto guest_minor = rocjitsu::GuestKfdTestAccess::render_minor(guest);
+  EXPECT_FALSE(guest.handles_drm_render_minor(guest_minor));
+  EXPECT_EQ(guest.gpu_info_for_render_minor(guest_minor), nullptr);
+  EXPECT_TRUE(guest.redirect_sysfs_path("/sys/class/kfd/kfd/topology").empty());
+  EXPECT_TRUE(guest.topology_path().empty());
+  // A dup can arrive before any ioctl has restored guest readiness.
+  ASSERT_TRUE(guest.retain_local_open());
+  EXPECT_EQ(guest.local_open_ref_count(), 2u);
+  EXPECT_EQ(guest.close(), 0);
   EXPECT_EQ(execution_driver->fd(), -1);
   EXPECT_EQ(execution_driver->local_open_ref_count(), 1u)
       << "hidden-fd overwrite must not release GuestKfd's backend open";
   EXPECT_EQ(execution_driver->local_process_id(), process_id);
 
+  // Recovery can restore the host fd and still fail to rebuild the overlay.
+  // Neither a subsequent open nor discovery may accept that partial state.
+  {
+    rocjitsu::test::ScopedEnvironmentVariable invalid_root("ROCJITSU_RUNTIME_DIR", "/dev/null");
+    EXPECT_FALSE(guest.prepare_for_discovery());
+    EXPECT_GE(guest.fd(), 0);
+    EXPECT_EQ(guest.open(), -1);
+    EXPECT_EQ(guest.local_open_ref_count(), 1u);
+  }
   kfd_ioctl_get_version_args version{};
   EXPECT_EQ(guest.ioctl(AMDKFD_IOC_GET_VERSION, &version), 0)
       << "the surviving app open must keep the simulated process usable";
+  EXPECT_FALSE(guest.topology_path().empty());
 
   const int reopened_fd = guest.open();
   ASSERT_GE(reopened_fd, 0);
@@ -2952,6 +3014,20 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   EXPECT_EQ(::close(app_fd), 0);
   EXPECT_EQ(guest.close(), 0);
   EXPECT_EQ(execution_driver->local_open_ref_count(), 0u);
+
+  // The simulator retains its private descriptor between guest opens.
+  const int idle_fd = execution_driver->fd();
+  ASSERT_GE(idle_fd, 0);
+  EXPECT_TRUE(guest.owns_fd(idle_fd));
+  ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(idle_fd, [&] { return ::dup2(pipefd[1], idle_fd); }),
+            idle_fd);
+  EXPECT_FALSE(guest.owns_fd(idle_fd));
+  const int next = guest.open();
+  ASSERT_GE(next, 0);
+  EXPECT_NE(execution_driver->fd(), idle_fd);
+  EXPECT_EQ(::close(next), 0);
+  EXPECT_EQ(guest.close(), 0);
+  EXPECT_EQ(::close(idle_fd), 0);
 
   EXPECT_EQ(::close(hidden_fd), 0);
   EXPECT_EQ(::close(pipefd[1]), 0);

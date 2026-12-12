@@ -79,6 +79,7 @@ RJ_DIAGNOSTIC_POP
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -3601,22 +3602,8 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
   return mapped;
 }
 
-bool SimulatedKfd::ensure_fd_created() {
-  if (fd_.load(std::memory_order_acquire) >= 0) {
-    return true;
-  }
-  int new_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (new_fd < 0) {
-    return false;
-  }
-  int expected = -1;
-  // CAS so only one racing opener publishes the KFD eventfd; a loser closes
-  // its own descriptor and adopts the winner's, avoiding a double create / fd leak.
-  if (!fd_.compare_exchange_strong(expected, new_fd, std::memory_order_acq_rel,
-                                   std::memory_order_acquire)) {
-    libc_passthrough().close(new_fd);
-  }
-  return true;
+int SimulatedKfd::ensure_app_backing() {
+  return fd_.ensure([] { return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK); });
 }
 
 std::shared_ptr<amdgpu::QueueBindingFactory>
@@ -4365,6 +4352,11 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
 }
 
 int SimulatedKfd::open() {
+  const int backing = ensure_app_backing();
+  return backing >= 0 && open_local_process() ? backing : -1;
+}
+
+bool SimulatedKfd::open_local_process() {
   std::shared_lock publication_lock(alias_publication_mutex_);
   static std::once_flag raise_nofile_flag;
   std::call_once(raise_nofile_flag, [] {
@@ -4375,18 +4367,10 @@ int SimulatedKfd::open() {
     }
   });
 
-  // Hold process_mutex_ across fd creation, process selection/retain, and the
-  // returned fd load so a racing dup2 (which invalidates fd_ via
-  // invalidate_primary_fd, also under process_mutex_) cannot clear fd_ between
-  // publishing it and returning it. Either open() completes and returns a valid
-  // fd, or invalidation wins first and ensure_fd_created() re-mints one below.
   std::lock_guard<std::mutex> lk(process_mutex_);
-  if (!ensure_fd_created()) {
-    return -1;
-  }
   if (!daemon_mode_ && local_process_id_ != 0 && processes_.contains(local_process_id_)) {
     processes_[local_process_id_]->retain_open();
-    return fd_.load(std::memory_order_acquire);
+    return true;
   }
   uint32_t pid = next_process_id_++;
   auto proc = std::make_shared<KfdProcess>(pid, static_cast<uint32_t>(gpus_.size()));
@@ -4398,7 +4382,7 @@ int SimulatedKfd::open() {
   proc->set_client_pid(static_cast<pid_t>(getpid()));
   proc->event_state_.reset();
   if (!register_process_address_spaces(proc, 0, !daemon_mode_)) {
-    return -1;
+    return false;
   }
   processes_[pid] = proc;
   local_process_id_ = pid;
@@ -4410,7 +4394,7 @@ int SimulatedKfd::open() {
 
   init_command_processors_locked();
 
-  return fd_.load(std::memory_order_acquire);
+  return true;
 }
 
 void SimulatedKfd::report_memory_fault(const std::shared_ptr<KfdProcess> &proc, uint64_t addr,
@@ -4476,13 +4460,6 @@ uint32_t SimulatedKfd::open_process(pid_t client_pid) {
   uint32_t pid;
   {
     std::lock_guard<std::mutex> lk(process_mutex_);
-    // Create the backing fd under process_mutex_ so both entry points
-    // (open()/open_process()) serialize fd creation and never publish two
-    // different backings; ensure_fd_created() itself CASes so it is also safe from
-    // any lock-free caller.
-    if (!ensure_fd_created()) {
-      return 0;
-    }
     // Client-PID process reuse (and its matching retain) is a daemon-mode
     // feature: multiple client opens of the same PID share one process and
     // balance against multiple close()/release_open() calls. Gating reuse on
@@ -4536,24 +4513,6 @@ uint32_t SimulatedKfd::open_process(pid_t client_pid) {
   }
 
   return pid;
-}
-
-LinuxKfd::PrimaryInvalidation SimulatedKfd::invalidate_primary_fd(int fd) {
-  if (fd < 0) {
-    return PrimaryInvalidation::kNotPrimary;
-  }
-  // Serialize with open()/open_process(), which hold process_mutex_ across fd
-  // creation and the returned-fd load, so this cannot clear fd_ mid-open.
-  std::lock_guard<std::mutex> lk(process_mutex_);
-  int expected = fd;
-  // The local primary fd holds one counted open reference, so on a successful
-  // clear the caller must drop it (kClearedDropRef). Report kNotPrimary if a
-  // concurrent overwrite already cleared fd_, so the caller does not double
-  // release.
-  if (fd_.compare_exchange_strong(expected, -1, std::memory_order_acq_rel)) {
-    return PrimaryInvalidation::kClearedDropRef;
-  }
-  return PrimaryInvalidation::kNotPrimary;
 }
 
 bool SimulatedKfd::retain_local_open() {

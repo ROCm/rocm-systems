@@ -10,6 +10,7 @@
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
@@ -498,25 +499,11 @@ public:
   const Sysfs &topology() const { return topology_; }
   std::string topology_path() const override { return topology_.path(); }
   std::string drm_path() const override { return topology_.drm_path(); }
-  [[nodiscard]] int fd() const override { return fd_.load(std::memory_order_acquire); }
+  [[nodiscard]] int fd() const override { return fd_.get(); }
   [[nodiscard]] uint32_t local_process_id() const { return local_process_id_; }
 
-  /// @brief Forget the primary KFD fd number without touching the process.
-  /// @details Used by the interposer when dup2/dup3 atomically overwrites the
-  /// primary KFD fd number: the number no longer refers to this driver, so stop
-  /// classifying it as the local primary (fd() must no longer match it). Only
-  /// clears if @p fd matches the current primary, so a stale call is a no-op.
-  /// @returns kClearedDropRef if @p fd matched and was cleared (the local primary
-  ///          holds one counted open reference, so the caller drops it via
-  ///          close()); kNotPrimary if it did not match (a concurrent overwrite
-  ///          won the race), so the caller must not release a reference.
-  /// @details Runs under process_mutex_ so the CAS on fd_ is serialized with
-  /// open()'s fd creation/selection/return: a racing dup2 can no longer clear
-  /// fd_ in the window between open() publishing it and open() returning it, so
-  /// open() never hands back -1 or an already-overwritten descriptor. Lock-free
-  /// readers (driver_fd()/kfd_backend_of()/is_kfd_primary()) still observe fd_
-  /// atomically.
-  [[nodiscard]] PrimaryInvalidation invalidate_primary_fd(int fd) override;
+  [[nodiscard]] bool open_local_process() override;
+  [[nodiscard]] int ensure_app_backing() override;
 
   /// @brief Open-reference count of the local process, or 0 if none is alive.
   /// @details Each live KFD fd (the primary plus every dup) holds one reference;
@@ -1256,12 +1243,6 @@ private:
   /// @brief Back scratch for test-registered queues without the KFD queue ABI.
   bool allocate_scratch_backing(uint32_t process_id, uint64_t gpu_va, size_t size);
 
-  /// @brief Lazily create the pollable KFD event descriptor across racing opens.
-  /// @details CAS-publishes fd_ so concurrent open()/open_process() callers agree
-  /// on a single eventfd; losers close their own and adopt the winner's.
-  /// @retval true fd_ holds a valid descriptor. @retval false eventfd failed.
-  [[nodiscard]] bool ensure_fd_created();
-
   /// @brief One-time per-GPU CP setup: apertures + interrupt/scratch callbacks.
   /// @details Idempotent per GpuDevice via the cps_initialized flag. The caller
   /// MUST hold process_mutex_ so the check-and-set of cps_initialized is atomic
@@ -1273,7 +1254,7 @@ private:
   /// @brief Serializes each per-GPU unsupported-CWSR warning latch and log.
   std::mutex cwsr_layout_warning_mutex_;
   bool daemon_mode_ = false;
-  std::atomic<int> fd_{-1};
+  PrivateKfdFd fd_;
   std::atomic<bool> fail_next_doorbell_monitor_mmap_{false};
   mutable std::atomic<bool> fail_next_mmap_memfd_dup_{false};
   std::atomic<void *> next_doorbell_monitor_mmap_addr_{nullptr};

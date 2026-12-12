@@ -593,7 +593,7 @@ TEST(GuestKfdConfigTest, LongPathHandoffSkipsWhenRuntimeDirIsTooDeep) {
 // leave a stale KFD classification behind. In guest/DBT mode open("/dev/kfd")
 // returns an app-facing dup while the real fd stays internal; if some dup2/dup3
 // target reuses that hidden number, the interposer must stop routing KFD ioctls
-// on it (GuestKfd::invalidate_primary_fd clears real_kfd_fd_ + ready_), and app
+// on it, and app
 // dups plus fresh opens must keep working via a lazily reopened real fd.
 //
 // The hidden fd number is not directly observable, so this brute-forces the
@@ -629,7 +629,7 @@ TEST(GuestKfdFdReuseTest, OverwritingHiddenRealFdKeepsRoutingCorrect) {
 
   // Overwrite every low fd number except the ones this test owns. Whichever
   // number is the interposer's hidden real /dev/kfd fd gets clobbered here,
-  // driving invalidate_primary_fd() on that backend.
+  // disarming its owner before teardown.
   constexpr int kMaxProbeFd = 64;
   for (int target = 3; target < kMaxProbeFd; ++target) {
     if (target == app_fd || target == keeper || target == pipefd[0] || target == pipefd[1]) {

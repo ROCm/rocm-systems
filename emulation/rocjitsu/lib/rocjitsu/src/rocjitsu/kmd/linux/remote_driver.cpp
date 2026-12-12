@@ -10,6 +10,7 @@
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/vm/amdgpu/mtype.h"
 #include "util/log.h"
@@ -491,16 +492,14 @@ RemoteDriver::BackingLookup RemoteDriver::find_backing_for_addr(void *addr, size
 }
 
 RemoteDriver::RemoteDriver(int sock_fd, std::function<void()> on_disconnect)
-    : sock_(sock_fd), on_disconnect_(std::move(on_disconnect)) {
-  shutdown_efd_ = static_cast<int>(syscall(SYS_eventfd2, 0, EFD_CLOEXEC | EFD_NONBLOCK));
-}
+    : RemoteDriver(PrivateKfdFd(sock_fd), std::move(on_disconnect)) {}
+
+RemoteDriver::RemoteDriver(PrivateKfdFd &&socket, std::function<void()> on_disconnect)
+    : sock_(std::move(socket)), on_disconnect_(std::move(on_disconnect)) {}
 
 RemoteDriver::~RemoteDriver() {
   request_close();
-  if (disconnect_monitor_started_) {
-    pthread_join(disconnect_monitor_, nullptr);
-    disconnect_monitor_started_ = false;
-  }
+  stop_disconnect_monitor();
   for (auto &[handle, fd] : handle_backings_) {
     if (fd >= 0) {
       syscall(SYS_close, fd);
@@ -509,18 +508,12 @@ RemoteDriver::~RemoteDriver() {
   if (kfd_marker_ != nullptr) {
     syscall(SYS_munmap, kfd_marker_, kfd_marker_size_);
   }
-  if (sock_ >= 0) {
-    syscall(SYS_close, sock_);
-  }
-  if (shutdown_efd_ >= 0) {
-    syscall(SYS_close, shutdown_efd_);
-  }
 }
 
 int RemoteDriver::poison_stream() {
   protocol_failed_.store(true, std::memory_order_release);
-  if (sock_ >= 0) {
-    syscall(SYS_shutdown, sock_, SHUT_RDWR);
+  if (sock_.get() >= 0) {
+    syscall(SYS_shutdown, sock_.get(), SHUT_RDWR);
   }
   return -EPROTO;
 }
@@ -528,16 +521,19 @@ int RemoteDriver::poison_stream() {
 void RemoteDriver::watch_disconnect(int socket) {
   // Clients can spin on shared-memory signals without issuing another RPC.
   // Observe hangup independently of those waits and of the serialized RPC path.
-  std::array<pollfd, 2> fds{{{socket, POLLRDHUP, 0}, {shutdown_efd_, POLLIN, 0}}};
+  pollfd peer{socket, POLLRDHUP, 0};
   for (;;) {
-    const long rc = syscall(SYS_ppoll, fds.data(), fds.size(), nullptr, nullptr, 0);
+    // A native cancellation point lets teardown interrupt this dedicated
+    // thread without writing to a potentially recycled notification fd.
+    const int rc = poll(&peer, 1, -1);
     if (rc < 0 && errno == EINTR) {
       continue;
     }
     if (closing_.load(std::memory_order_acquire)) {
       return;
     }
-    if (rc < 0 || (fds[0].revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL))) {
+    if (rc < 0 || (peer.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL))) {
+      DeferCancellation guard;
       protocol_failed_.store(true, std::memory_order_release);
       bool expected = false;
       if (closing_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
@@ -549,22 +545,79 @@ void RemoteDriver::watch_disconnect(int socket) {
 }
 
 int RemoteDriver::open() {
-  assert(sock_ >= 0 && "open called on disconnected RemoteDriver");
+  if (open_connection() < 0) {
+    return -1;
+  }
+  const int fd = reissue_synthetic_kfd_fd();
+  if (fd >= 0 && start_disconnect_monitor() < 0) {
+    const int error = errno;
+    host_close_fd(fd);
+    errno = error;
+    return -1;
+  }
+  return fd;
+}
+
+int RemoteDriver::open_connection() {
+  DeferCancellation guard;
+  if (sock_.get() < 0) {
+    errno = EBADF;
+    return -1;
+  }
   ptracer_verdict_.reset();
   closing_.store(false, std::memory_order_release);
   gpu_infos_.clear();
   strict_render_minor_ = false;
   topology_path_.clear();
   drm_path_.clear();
-  // Drain the shutdown eventfd so it doesn't immediately wake pollers.
-  if (shutdown_efd_ >= 0) {
-    uint64_t val = 0;
-    syscall(SYS_read, shutdown_efd_, &val, sizeof(val));
-  }
-  std::lock_guard<std::mutex> lock(rpc_mutex_);
+  std::unique_lock lock(rpc_mutex_);
   potential_host_svm_ranges_.clear();
   unbounded_host_svm_policy_ = false;
 
+  const int result = guard.allow([&] { return handshake_locked(); },
+                                 [&] {
+                                   poison_stream();
+                                   lock.unlock();
+                                 });
+  if (result != 0)
+    return result;
+
+  // Only here, with the handshake complete. Everything above can fail on a peer
+  // that never proved it speaks this protocol, and the grant is the one step in
+  // open() whose effect outlives the connection that prompted it.
+  ptracer_verdict_ = authorize_daemon_address_space_access(sock_.get());
+  return 0;
+}
+
+int RemoteDriver::start_disconnect_monitor() {
+  if (!on_disconnect_ || disconnect_monitor_started_) {
+    return 0;
+  }
+  const int started = pthread_create(
+      &disconnect_monitor_, nullptr,
+      +[](void *argument) -> void * {
+        auto *driver = static_cast<RemoteDriver *>(argument);
+        driver->watch_disconnect(driver->sock_.get());
+        return nullptr;
+      },
+      this);
+  if (started != 0) {
+    errno = started;
+    return -1;
+  }
+  disconnect_monitor_started_ = true;
+  return 0;
+}
+
+void RemoteDriver::stop_disconnect_monitor() {
+  if (disconnect_monitor_started_) {
+    pthread_cancel(disconnect_monitor_);
+    pthread_join(disconnect_monitor_, nullptr);
+    disconnect_monitor_started_ = false;
+  }
+}
+
+int RemoteDriver::handshake_locked() {
   RpcHeader hdr = {};
   hdr.opcode = RPC_HANDSHAKE;
   hdr.request_id = next_id_++;
@@ -577,7 +630,7 @@ int RemoteDriver::open() {
   // decode their replies out of leftover handshake bytes. The failure code stays
   // -1 because open() returns an fd, not an errno.
   size_t handshake_bytes = 0;
-  if (!rpc_send_exact(sock_, &hdr, sizeof(hdr), &handshake_bytes)) {
+  if (!rpc_send_exact(sock_.get(), &hdr, sizeof(hdr), &handshake_bytes)) {
     if (handshake_bytes > 0) {
       poison_stream();
     }
@@ -585,7 +638,7 @@ int RemoteDriver::open() {
   }
 
   RpcHeader resp = {};
-  if (!rpc_recv_exact(sock_, &resp, sizeof(resp))) {
+  if (!rpc_recv_exact(sock_.get(), &resp, sizeof(resp))) {
     poison_stream();
     return -1;
   }
@@ -600,7 +653,7 @@ int RemoteDriver::open() {
   }
 
   RpcHandshakeResponse hs = {};
-  if (!rpc_recv_exact(sock_, &hs, sizeof(hs))) {
+  if (!rpc_recv_exact(sock_.get(), &hs, sizeof(hs))) {
     poison_stream();
     return -1;
   }
@@ -627,7 +680,7 @@ int RemoteDriver::open() {
   strict_render_minor_ = hs.strict_render_minor != 0;
   if (hs.topology_path_len > 0) {
     topology_path_.resize(hs.topology_path_len);
-    if (!rpc_recv_exact(sock_, topology_path_.data(), hs.topology_path_len)) {
+    if (!rpc_recv_exact(sock_.get(), topology_path_.data(), hs.topology_path_len)) {
       poison_stream();
       return -1;
     }
@@ -635,14 +688,14 @@ int RemoteDriver::open() {
 
   if (hs.drm_path_len > 0) {
     drm_path_.resize(hs.drm_path_len);
-    if (!rpc_recv_exact(sock_, drm_path_.data(), hs.drm_path_len)) {
+    if (!rpc_recv_exact(sock_.get(), drm_path_.data(), hs.drm_path_len)) {
       poison_stream();
       return -1;
     }
   }
   for (uint32_t i = 0; i < hs.extra_gpu_infos; ++i) {
     RpcGpuInfo extra{};
-    if (!rpc_recv_exact(sock_, &extra, sizeof(extra)) || extra.present == 0 ||
+    if (!rpc_recv_exact(sock_.get(), &extra, sizeof(extra)) || extra.present == 0 ||
         std::ranges::any_of(gpu_infos_, [&](const Sysfs::GpuInfo &gpu) {
           return gpu.drm_render_minor == extra.drm_render_minor;
         })) {
@@ -652,35 +705,7 @@ int RemoteDriver::open() {
     gpu_infos_.push_back(gpu_info_from_rpc(extra));
   }
 
-  // Only here, with the handshake complete. Everything above can fail on a peer
-  // that never proved it speaks this protocol, and the grant is the one step in
-  // open() whose effect outlives the connection that prompted it.
-  ptracer_verdict_ = authorize_daemon_address_space_access(sock_);
-
-  const int fd = reissue_synthetic_kfd_fd();
-  if (fd < 0 || !on_disconnect_) {
-    return fd;
-  }
-  if (shutdown_efd_ < 0) {
-    syscall(SYS_close, fd);
-    errno = EMFILE;
-    return -1;
-  }
-  const int started = pthread_create(
-      &disconnect_monitor_, nullptr,
-      +[](void *argument) -> void * {
-        auto *driver = static_cast<RemoteDriver *>(argument);
-        driver->watch_disconnect(driver->sock_);
-        return nullptr;
-      },
-      this);
-  if (started != 0) {
-    syscall(SYS_close, fd);
-    errno = started;
-    return -1;
-  }
-  disconnect_monitor_started_ = true;
-  return fd;
+  return 0;
 }
 
 const Sysfs::GpuInfo *RemoteDriver::gpu_info_for_render_minor(uint32_t minor) const {
@@ -700,6 +725,12 @@ bool RemoteDriver::handles_drm_render_minor(uint32_t minor) const {
 }
 
 int RemoteDriver::reissue_synthetic_kfd_fd() {
+  // A successful in-flight recv can outlive replacement of the socket.
+  // Recheck after the interposer takes its lifecycle lock.
+  if (sock_.get() < 0) {
+    errno = EBADF;
+    return -1;
+  }
   // Create a high-numbered synthetic KFD fd to avoid collisions with ROCR's
   // internal fd lifecycle. Use the top of the current rlimit range (same
   // approach as SimulatedKfd::init_reserved_fd_range).
@@ -738,69 +769,72 @@ int RemoteDriver::reissue_synthetic_kfd_fd() {
   }
   // Use the raw syscall, not fcntl(): this shared object exports an interposed
   // fcntl with default visibility, so an unqualified call would re-enter the
-  // shim (reserve_dup_backend/untrack_dup, fd_mutex_) for a plain eventfd dup.
+  // shim for a plain eventfd dup.
   int fd = static_cast<int>(syscall(SYS_fcntl, raw_fd, F_DUPFD_CLOEXEC, fd_min));
+  // Independent opens can fill the preferred high range. The original
+  // eventfd already carries CLOEXEC and remains usable in that case.
+  if (fd < 0 && (errno == EMFILE || errno == EINVAL)) {
+    return raw_fd;
+  }
   syscall(SYS_close, raw_fd);
   return fd;
 }
 
 void RemoteDriver::request_close() {
+  std::lock_guard lock(wait_mutex_);
   closing_.store(true, std::memory_order_release);
-  if (shutdown_efd_ >= 0) {
-    uint64_t val = 1;
-    syscall(SYS_write, shutdown_efd_, &val, sizeof(val));
-  }
+  wait_closed_.notify_all();
 }
 
 int RemoteDriver::close() {
+  DeferCancellation guard;
   request_close();
+  std::unique_lock lock(rpc_mutex_);
+  stop_disconnect_monitor();
   int result = 0;
-  {
-    std::lock_guard<std::mutex> lock(rpc_mutex_);
-    if (disconnect_monitor_started_) {
-      pthread_join(disconnect_monitor_, nullptr);
-      disconnect_monitor_started_ = false;
-    }
-    if (sock_ >= 0) {
-      RpcHeader hdr{};
-      hdr.opcode = RPC_CLOSE;
-      hdr.request_id = next_id_++;
-      RpcHeader response{};
-      if (!rpc_send_exact(sock_, &hdr, sizeof(hdr)) ||
-          !rpc_recv_exact(sock_, &response, sizeof(response)) || response.opcode != RPC_CLOSE ||
-          response.request_id != hdr.request_id || response.reserved != 0 ||
-          response.payload_bytes != 0 || response.result > 0) {
-        result = -EIO;
-      } else {
-        result = response.result;
-      }
-    }
-
-    if (sock_ >= 0) {
-      syscall(SYS_close, sock_);
-      sock_ = -1;
-    }
-
-    for (auto &[handle, fd] : handle_backings_) {
-      if (fd >= 0) {
-        syscall(SYS_close, fd);
-      }
-    }
-    handle_backings_.clear();
-    alloc_ranges_.clear();
-    // Deliberately do NOT clear the handshake metadata (topology_path_,
-    // drm_path_, gpu_infos_). It is written once during open() and
-    // is immutable for the rest of the object's life. The interposer publishes
-    // this RemoteDriver via an atomic shared_ptr and lets lock-free readers take
-    // snapshots that call the accessors (topology_path(), drm_path(),
-    // gpu_info()); a racing teardown clears the atomic and calls close() while
-    // such a snapshot may still be live. Clearing these strings/structs here
-    // would be a data race against those readers. Keeping the metadata
-    // immutable-after-open makes the reads safe without a lock; the storage is
-    // reclaimed when the last shared_ptr drops.
+  if (sock_.get() >= 0) {
+    result = guard.allow(
+        [&] {
+          RpcHeader hdr{};
+          hdr.opcode = RPC_CLOSE;
+          hdr.request_id = next_id_++;
+          RpcHeader response{};
+          if (!rpc_send_exact(sock_.get(), &hdr, sizeof(hdr)) ||
+              !rpc_recv_exact(sock_.get(), &response, sizeof(response)) ||
+              response.opcode != RPC_CLOSE || response.request_id != hdr.request_id ||
+              response.reserved != 0 || response.payload_bytes != 0 || response.result > 0)
+            return -EIO;
+          return response.result;
+        },
+        [&] {
+          disconnect_locked();
+          lock.unlock();
+        });
   }
-
+  disconnect_locked();
   return result;
+}
+
+void RemoteDriver::disconnect_locked() {
+  sock_ = {};
+
+  for (auto &[handle, fd] : handle_backings_) {
+    if (fd >= 0) {
+      host_close_fd(fd);
+    }
+  }
+  handle_backings_.clear();
+  alloc_ranges_.clear();
+  // Deliberately do NOT clear the handshake metadata (topology_path_,
+  // drm_path_, gpu_infos_). It is written once during open() and
+  // is immutable for the rest of the object's life. The interposer publishes
+  // this RemoteDriver via an atomic shared_ptr and lets lock-free readers take
+  // snapshots that call the accessors (topology_path(), drm_path(),
+  // gpu_info()); a racing teardown clears the atomic and calls close() while
+  // such a snapshot may still be live. Clearing these strings/structs here
+  // would be a data race against those readers. Keeping the metadata
+  // immutable-after-open makes the reads safe without a lock; the storage is
+  // reclaimed when the last shared_ptr drops.
 }
 
 int RemoteDriver::ioctl(unsigned long request, void *arg) { return ioctl(request, arg, {}); }
@@ -809,12 +843,8 @@ int RemoteDriver::ioctl(unsigned long request, void *arg,
                         const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver,
                         uint32_t *export_mapping_flags) {
   assert(arg && "ioctl called with null arg");
-  // Do NOT assert(sock_ >= 0) here: sock_ is guarded by rpc_mutex_ and a
-  // concurrent teardown_remote() -> close() can set it to -1 while another
-  // thread holds a live shared_ptr snapshot and is entering this call. Reading
-  // sock_ unlocked would be a data race (and would abort in Debug on exactly the
-  // teardown-vs-in-flight-ioctl race this design tolerates). The locked send
-  // path (send_ioctl) handles a closed socket gracefully by returning -1.
+  // A driver snapshot can outlive the connection. The locked send path
+  // handles a closed or displaced socket.
 
   // WAIT_EVENTS is handled client-side to avoid rpc_mutex_ contention.
   // Multiple ROCR threads poll WAIT_EVENTS concurrently during init. If each
@@ -839,11 +869,7 @@ int RemoteDriver::ioctl(unsigned long request, void *arg,
       return 0;
     }
 
-    // Blocking wait: poll the daemon periodically. Between polls, block on
-    // the shutdown eventfd via poll(2) instead of sleeping. When close()
-    // writes to the eventfd, poll returns immediately and the loop exits.
-    // This avoids both the shutdown ordering deadlock (ROCR joins signal
-    // threads before calling close) AND arbitrary time-based workarounds.
+    // Poll the daemon periodically, waking early when teardown starts.
     auto deadline =
         (original_timeout == kWaitEventsInfiniteMs)
             ? std::chrono::steady_clock::time_point::max()
@@ -864,17 +890,11 @@ int RemoteDriver::ioctl(unsigned long request, void *arg,
       if (wait_args->wait_result != KFD_IOC_WAIT_RESULT_TIMEOUT) {
         return 0;
       }
-      // Block on shutdown_efd_ instead of sleeping. poll() returns
-      // immediately if close() has written to the eventfd, or after
-      // the poll timeout (5ms) for the next daemon poll iteration.
-      // rpc_mutex_ is NOT held — other threads can send ioctls.
-      if (shutdown_efd_ >= 0) {
-        struct pollfd pfd = {shutdown_efd_, POLLIN, 0};
-        struct timespec ts = {0, 5'000'000};
-        syscall(SYS_ppoll, &pfd, 1, &ts, nullptr, 0);
-      } else {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-      }
+      // No RPC lock is held between polls. Close wakes all event waiters.
+      DeferCancellation guard;
+      std::unique_lock lock(wait_mutex_);
+      wait_closed_.wait_for(lock, std::chrono::milliseconds(5),
+                            [&] { return closing_.load(std::memory_order_acquire); });
     }
     wait_args->wait_result = 1;
     return 0;
@@ -1254,7 +1274,7 @@ int RemoteDriver::send_ioctl_locked(unsigned long request, void *arg,
     // sendmsg() on a stream socket may accept only part of the buffer; the
     // ancillary fds ride on the first byte, so a short send is a truncated frame
     // with the descriptors already handed over.
-    const auto sent = rpc_send_msg(sock_, buf.data(), buf.size(), send_fds, num_send_fds);
+    const auto sent = rpc_send_msg(sock_.get(), buf.data(), buf.size(), send_fds, num_send_fds);
     if (sent > 0 && static_cast<size_t>(sent) != buf.size()) {
       return poison_stream();
     }
@@ -1266,7 +1286,7 @@ int RemoteDriver::send_ioctl_locked(unsigned long request, void *arg,
     }
   } else {
     size_t sent = 0;
-    if (!rpc_send_exact(sock_, buf.data(), buf.size(), &sent)) {
+    if (!rpc_send_exact(sock_.get(), buf.data(), buf.size(), &sent)) {
       if (sent > 0) {
         return poison_stream();
       }
@@ -1279,7 +1299,7 @@ int RemoteDriver::send_ioctl_locked(unsigned long request, void *arg,
   int received_fds[1] = {-1};
   size_t num_fds = 1;
   auto bytes =
-      rpc_recv_msg(sock_, resp_header_buf, sizeof(resp_header_buf), received_fds, &num_fds);
+      rpc_recv_msg(sock_.get(), resp_header_buf, sizeof(resp_header_buf), received_fds, &num_fds);
 
   // Every reply byte we decline to read leaves the stream misaligned: the next
   // call would parse its header out of this one's remains, silently returning a
@@ -1325,7 +1345,7 @@ int RemoteDriver::send_ioctl_locked(unsigned long request, void *arg,
     std::vector<uint8_t> payload(resp->payload_bytes);
     // A partial read consumes part of the declared payload and abandons the
     // rest, which is the same misalignment as refusing it outright.
-    if (!rpc_recv_exact(sock_, payload.data(), resp->payload_bytes)) {
+    if (!rpc_recv_exact(sock_.get(), payload.data(), resp->payload_bytes)) {
       return poison_reply();
     }
 
@@ -1782,7 +1802,7 @@ int RemoteDriver::munmap(void *addr, size_t length,
   std::memcpy(send_buffer + sizeof(hdr), &req, sizeof(req));
 
   size_t sent = 0;
-  if (!rpc_send_exact(sock_, send_buffer, sizeof(send_buffer), &sent)) {
+  if (!rpc_send_exact(sock_.get(), send_buffer, sizeof(send_buffer), &sent)) {
     // A frame the daemon only half received is terminal; a frame that never
     // started is just a failed call on a still-aligned stream.
     if (sent > 0) {
@@ -1795,7 +1815,7 @@ int RemoteDriver::munmap(void *addr, size_t length,
   // The request is on the wire, so any reply we do not consume whole — abandoned
   // outright or read part way — leaves the daemon's answer, or the tail of it,
   // waiting to be misparsed as the next call's header.
-  if (!rpc_recv_exact(sock_, &resp, sizeof(resp))) {
+  if (!rpc_recv_exact(sock_.get(), &resp, sizeof(resp))) {
     return poison_stream();
   }
   if (resp.opcode != hdr.opcode || resp.request_id != hdr.request_id || resp.reserved != 0 ||
@@ -1841,13 +1861,13 @@ int RemoteDriver::send_host_vma_replaced_locked(uint64_t address, uint64_t lengt
   uint8_t frame[sizeof(header) + sizeof(request)];
   std::memcpy(frame, &header, sizeof(header));
   std::memcpy(frame + sizeof(header), &request, sizeof(request));
-  if (!rpc_send_exact(sock_, frame, sizeof(frame))) {
+  if (!rpc_send_exact(sock_.get(), frame, sizeof(frame))) {
     return poison_stream();
   }
   RpcHeader response{};
-  if (!rpc_recv_exact(sock_, &response, sizeof(response)) || response.opcode != header.opcode ||
-      response.request_id != header.request_id || response.reserved != 0 ||
-      response.payload_bytes != 0 || response.result != 0) {
+  if (!rpc_recv_exact(sock_.get(), &response, sizeof(response)) ||
+      response.opcode != header.opcode || response.request_id != header.request_id ||
+      response.reserved != 0 || response.payload_bytes != 0 || response.result != 0) {
     return poison_stream();
   }
   return 0;
@@ -1873,7 +1893,7 @@ int RemoteDriver::query_mtype_for_testing(uint64_t va_address) {
   if (protocol_failed_.load(std::memory_order_acquire)) {
     return -EPROTO;
   }
-  if (sock_ < 0) {
+  if (sock_.get() < 0) {
     return -ENODEV;
   }
   RpcQueryMtypeRequest request{.va_address = va_address};
@@ -1885,13 +1905,14 @@ int RemoteDriver::query_mtype_for_testing(uint64_t va_address) {
   std::memcpy(frame, &header, sizeof(header));
   std::memcpy(frame + sizeof(header), &request, sizeof(request));
   size_t sent = 0;
-  if (!rpc_send_exact(sock_, frame, sizeof(frame), &sent)) {
+  if (!rpc_send_exact(sock_.get(), frame, sizeof(frame), &sent)) {
     return sent > 0 ? poison_stream() : transport_errno();
   }
   RpcHeader response{};
-  if (!rpc_recv_exact(sock_, &response, sizeof(response)) || response.opcode != header.opcode ||
-      response.request_id != header.request_id || response.reserved != 0 ||
-      response.payload_bytes != 0 || response.result > static_cast<int>(amdgpu::Mtype::NT)) {
+  if (!rpc_recv_exact(sock_.get(), &response, sizeof(response)) ||
+      response.opcode != header.opcode || response.request_id != header.request_id ||
+      response.reserved != 0 || response.payload_bytes != 0 ||
+      response.result > static_cast<int>(amdgpu::Mtype::NT)) {
     return poison_stream();
   }
   return response.result;
@@ -1904,7 +1925,7 @@ int RemoteDriver::send_gem_va(uint32_t operation, const WithBackingFd *with_back
   if (protocol_failed_.load(std::memory_order_acquire)) {
     return -EPROTO;
   }
-  if (sock_ < 0) {
+  if (sock_.get() < 0) {
     return -ENODEV;
   }
 
@@ -1934,24 +1955,24 @@ int RemoteDriver::send_gem_va(uint32_t operation, const WithBackingFd *with_back
           errno = EBADF;
           return ssize_t{-1};
         }
-        return rpc_send_msg(sock_, frame, sizeof(frame), &backing_fd, 1);
+        return rpc_send_msg(sock_.get(), frame, sizeof(frame), &backing_fd, 1);
       });
     } while (first < 0 && errno == EINTR);
     if (first <= 0) {
       return transport_errno();
     }
     sent = static_cast<size_t>(first);
-    if (sent < sizeof(frame) && !rpc_send_exact(sock_, frame + sent, sizeof(frame) - sent)) {
+    if (sent < sizeof(frame) && !rpc_send_exact(sock_.get(), frame + sent, sizeof(frame) - sent)) {
       return poison_stream();
     }
-  } else if (!rpc_send_exact(sock_, frame, sizeof(frame), &sent)) {
+  } else if (!rpc_send_exact(sock_.get(), frame, sizeof(frame), &sent)) {
     return sent > 0 ? poison_stream() : transport_errno();
   }
 
   RpcHeader response{};
-  if (!rpc_recv_exact(sock_, &response, sizeof(response)) || response.opcode != header.opcode ||
-      response.request_id != header.request_id || response.reserved != 0 ||
-      response.payload_bytes != 0 || response.result > 0) {
+  if (!rpc_recv_exact(sock_.get(), &response, sizeof(response)) ||
+      response.opcode != header.opcode || response.request_id != header.request_id ||
+      response.reserved != 0 || response.payload_bytes != 0 || response.result > 0) {
     return poison_stream();
   }
   return response.result;
@@ -2040,7 +2061,7 @@ int RemoteDriver::send_mmap(void *addr, size_t length, int prot, int flags, off_
   std::memcpy(send_buffer + sizeof(hdr), &req, sizeof(req));
 
   size_t sent = 0;
-  if (!rpc_send_exact(sock_, send_buffer, sizeof(send_buffer), &sent)) {
+  if (!rpc_send_exact(sock_.get(), send_buffer, sizeof(send_buffer), &sent)) {
     if (sent > 0) {
       return poison_stream();
     }
@@ -2051,7 +2072,7 @@ int RemoteDriver::send_mmap(void *addr, size_t length, int prot, int flags, off_
   int received_fds[1] = {-1};
   size_t num_fds = 1;
   auto bytes_received =
-      rpc_recv_msg(sock_, response_buffer, sizeof(response_buffer), received_fds, &num_fds);
+      rpc_recv_msg(sock_.get(), response_buffer, sizeof(response_buffer), received_fds, &num_fds);
 
   // The daemon frames every mmap reply as header + RpcMmapResponse, so anything
   // shorter is a desynced stream — and reading result out of it would take the

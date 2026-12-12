@@ -4625,6 +4625,14 @@ set(_rj_maintenance_interposer_cases
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
 set(_rj_hook_interposer_cases
+    CancelledMappingReleasesInternalKfdPin
+    KfdOverwriteBalancesReferences
+    PrivateKfdOverwriteDuringStartupPreservesRouting
+    LingeringCloseDoesNotPinLocalVm
+    Dup2WaitingForCloseDefersCancellation
+    SyncFilePublicationSurvivesConcurrentOpenAndReplacement
+    PrimePublicationSurvivesKfdReuseAndRedirectedOpen
+    PrivateKfdReopenInAStaleSlotSurvivesClose
     TimelineWaitAllowsThreadExitFromSignal
     LiveSvmDenialEndsOnHostVmaReplacement
     ${_rj_maintenance_interposer_cases}
@@ -4712,6 +4720,7 @@ set(_rj_interposer_dup_tests
     Dup2OverPrimaryInvalidatesKfdIdentity
     Dup2OntoFreshFdRoutesKfd
     Dup3RoutesKfdAndRejectsSameFd
+    KfdOverwriteBalancesReferences
     ReopenAfterPrimaryOverwriteKeepsBackend
     SerializedReopenUnderContentionStaysRoutable
     VforkChildCloseKeepsParentKfdRoutable
@@ -4725,6 +4734,22 @@ if(NOT RJ_ENABLE_TSAN)
     list(
         APPEND _rj_interposer_dup_tests
         DrmCloseReuseRaceNeverMisclassifiesDuplicate
+        KfdOverwriteRaceKeepsRoutingConsistent
+        PrivateKfdOverwriteDuringStartupPreservesRouting
+        CancelledClosePreservesDescriptorRouting
+        CancelledFirstOpenDoesNotStrandInitialization
+        CancelledRenderFallbackLeavesDescriptorOperationsAvailable
+        CancelledMappingReleasesInternalKfdPin
+        BlockingNativeReplacementAllowsIndependentKfdOpen
+        LingeringReplacementAllowsIndependentKfdOpen
+        CancelledLingeringCloseReleasesItsSlot
+        Dup2WaitingForCloseDefersCancellation
+        LingeringCloseDoesNotPinLocalVm
+    )
+    # Keep the Unix socket path short even in a deep build directory.
+    rj_add_interposer_test_suite(
+        InterposerDupTest CancelledDaemonWaitDisconnectsAndAllowsReopen
+        ENVIRONMENT "ROCJITSU_RUNTIME_DIR=runtime/cancel-daemon"
     )
 endif()
 
@@ -4780,6 +4805,16 @@ set(_rj_interposer_gem_tests
 # interposer_dup_test, only when vptr checks are off: in unsanitized builds, GCC
 # UBSan builds by default, and builds with RJ_UBSAN_VPTR=OFF.
 if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
+    if(NOT RJ_ENABLE_TSAN)
+        list(
+            APPEND _rj_interposer_dup_tests
+            OrdinaryOpenCanReuseLingeringSlot
+            SyncFilePublicationSurvivesConcurrentOpenAndReplacement
+            PrimePublicationSurvivesKfdReuseAndRedirectedOpen
+            PrivateKfdReopenInAStaleSlotSurvivesClose
+            OneVacantSlotPreservesKfdIdentity
+        )
+    endif()
     list(
         APPEND _rj_interposer_dup_tests
         FcntlDupfdReplacesStaleDrmTracking
@@ -4790,6 +4825,8 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
         Dup2PreservesHiddenDoorbellBacking
         Dup3PreservesHiddenDoorbellBacking
         NonDrmDuplicatesClearStaleDrmTracking
+        KfdOpenAndDupPreserveRoutingOnExhaustion
+        KfdOpenReplacesStaleDrmTracking
     )
     list(
         APPEND _rj_interposer_drm_tests
@@ -6884,6 +6921,19 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.RemoteGemVaRejectedReplacePreservesOriginal
             DaemonTest.RemoteGemVaReplacePreservesOriginalTail
         )
+        if(NOT RJ_ENABLE_TSAN)
+            list(
+                APPEND RJ_DAEMON_TESTS
+                DaemonTest.InterposerKfdOverwriteRaceRemote
+            )
+        endif()
+        if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
+            list(
+                APPEND RJ_DAEMON_TESTS
+                DaemonTest.InterposerKfdExhaustionRemote
+                DaemonTest.InterposerKfdOpenReplacesStaleDrmTrackingRemote
+            )
+        endif()
         # ROCr leaks also affect masked LDS reuse in daemon mode. Its TSan
         # case passes, so keep that coverage as well as regular builds.
         if(NOT RJ_ENABLE_ASAN)

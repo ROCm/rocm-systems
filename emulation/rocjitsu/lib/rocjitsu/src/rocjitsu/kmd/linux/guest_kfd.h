@@ -10,6 +10,7 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -54,6 +55,9 @@ public:
 
   /// @brief Open the execution KFD and lazily prepare guest discovery.
   int open() override;
+  [[nodiscard]] bool open_local_process() override;
+  void undo_local_open() override;
+  [[nodiscard]] int ensure_app_backing() override;
 
   /// @brief Handle close for the /dev/kfd fd represented by this driver.
   int close() override;
@@ -131,20 +135,6 @@ public:
   /// Idempotent.
   void begin_local_shutdown() override;
 
-  /// @brief Stop classifying the hidden real /dev/kfd fd number as KFD after a
-  /// dup2/dup3 overwrote it.
-  /// @details GuestKfd hands applications ordinary dup fds and keeps the real
-  /// /dev/kfd fd internal (real_kfd_fd_). If a dup2/dup3 target reuses that hidden
-  /// fd number, fd()/owns_fd() must stop reporting it as KFD so later ioctl/mmap/
-  /// close are not routed to whatever now occupies the number. The real fd is NOT
-  /// counted in open_refs_ (only app-facing dups are), so a match returns
-  /// kClearedKeepRefs — the interposer must clear the classification WITHOUT
-  /// dropping an open reference. For simulator execution, the separately owned
-  /// backend open also stays pinned until the final app-facing close; a later
-  /// primary-fd re-mint is balanced so it does not add another backend reference.
-  /// Returns kNotPrimary if @p fd is not the current hidden real fd.
-  [[nodiscard]] PrimaryInvalidation invalidate_primary_fd(int fd) override;
-
 private:
   friend class GuestKfdTestAccess;
 
@@ -152,7 +142,7 @@ private:
 
   /// @brief Work a final close hands back to be destroyed with mutex_ released.
   struct FinalCloseWork {
-    int kfd_fd = -1;
+    PrivateKfdFd kfd_fd;
     LinuxKfd *execution_driver = nullptr;
     std::unique_ptr<TopologyOverlay> overlay;
   };
@@ -176,6 +166,8 @@ private:
 
   /// @brief Prepare guest discovery while mutex_ is already held.
   bool ensure_ready_locked();
+  bool discovery_ready() const;
+  int release_open(bool unpublished);
 
   /// @brief Open the process's real /dev/kfd fd while mutex_ is held.
   bool ensure_real_kfd_locked();
@@ -321,7 +313,8 @@ private:
   Sysfs::GpuInfo guest_{};
   std::unique_ptr<TopologyOverlay> overlay_;
   mutable std::mutex mutex_;
-  std::atomic<int> real_kfd_fd_{-1};
+  PrivateKfdFd real_kfd_fd_;
+  std::atomic<bool> execution_connected_{false};
   /// @brief st_rdev of the device real_kfd_fd_ was opened on, or 0 if unknown.
   /// @details The fd NUMBER is loaded separately from any use of it, so a concurrent
   /// close plus a recycling open can put an unrelated file behind that number. Anything
@@ -357,10 +350,7 @@ private:
   /// could drive real hardware through it and dup2() it to clear FD_CLOEXEC and
   /// carry it across the exec that was supposed to sanitize the process. A memfd
   /// carries no such authority: inherited, it is inert.
-  std::atomic<int> app_fd_{-1};
-
-  /// @brief Create the synthetic app-facing descriptor once. Caller holds mutex_.
-  bool ensure_app_fd_locked();
+  PrivateKfdFd app_fd_;
 
   /// @brief The PRIVATE real /dev/kfd descriptor used for host forwarding.
   /// @details Never returned to an application; see app_fd_.
@@ -373,6 +363,8 @@ private:
 /// tested on any host. Nothing outside tests may use this.
 class GuestKfdTestAccess {
 public:
+  static uint32_t render_minor(const GuestKfd &guest) { return guest.guest_.drm_render_minor; }
+
   /// @brief The bounded-wait algorithm: a pure function of its poll and cancel flag.
   static int wait_events_poll_loop(kfd_ioctl_wait_events_args &args,
                                    const std::atomic<bool> &cancelled,

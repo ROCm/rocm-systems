@@ -148,7 +148,12 @@ rj_status_t create_from_loaded(config::LoadedConfig &loaded, rj_vm_mode_t mode, 
       emit_error.emit() << "failed to generate simulated KFD topology";
       return ROCJITSU_STATUS_ERROR;
     }
-    s->vm->driver()->open();
+    // Embedded hosts address processes by ID. They need no synthetic fd,
+    // and their native dup2/dup3 calls bypass our ownership tracking.
+    if (!s->vm->driver()->open_local_process()) {
+      emit_error.emit() << "failed to open simulated KFD process";
+      return ROCJITSU_STATUS_ERROR;
+    }
   }
 
   s->vm->log_arithmetic_policy();
