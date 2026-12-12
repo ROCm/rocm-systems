@@ -205,11 +205,12 @@ def test_AllReduceLeadInAbsorbsLateRank(tmp_path, timer):
 @pytest.mark.skipif(ngpus < 2, reason="needs 2 GPUs")
 def test_AllReduceMPITimer3AbsorbsLateRank(tmp_path):
     delay_us = 20000
-    args = ["mpirun", "-np", "2",
-            "-x", f"RCCL_TESTS_TIMING_DIAG={tmp_path}", "-x", "RCCL_TESTS_INJECT_RANK=0",
-            "-x", f"RCCL_TESTS_INJECT_DELAY_US={delay_us}",
-            executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "1", "--timer", "3"]
-    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    # Env via the launcher's own environment (local ranks inherit it): MPICH's mpiexec has no -x.
+    env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path), RCCL_TESTS_INJECT_RANK="0",
+               RCCL_TESTS_INJECT_DELAY_US=str(delay_us))
+    args = ["mpirun", "-np", "2", executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "1", "--timer", "3"]
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+                               env=env)
     assert rccl_test.returncode == 0, rccl_test.stdout
     rows = list(csv.DictReader((tmp_path / "rank0001.csv").read_text().splitlines()[1:]))
     assert rows
