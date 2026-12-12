@@ -264,9 +264,10 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
     if (!busy_heap_.IsEmpty()) {
       LogError("Shouldn't destroy pool with busy allocations!");
     }
-    ReleaseAllMemory();
-    // Remove memory pool from the list of all pool on the current device
+    // Remove memory pool from the list of all pool on the current device first, so a lookup
+    // through the device's pool list can't reach the pool while its heaps are released
     device_->RemoveMemoryPool(this);
+    ReleaseAllMemory();
     if (shared_ != nullptr) {
       // Note: The app supposes to close the handle... Double close in Windows will cause a crash
       amd::Os::CloseIpcMemory(0, shared_, sizeof(SharedMemPool));
@@ -283,6 +284,14 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
   /// Check if memory is active and belongs to the busy heap
   bool IsBusyMemory(amd::Memory* memory) const { return busy_heap_.IsActiveMemory(memory); }
 
+  /// Checks if memory belongs to the pool. busy is set to true for an active allocation and to
+  /// false for memory freed into the pool
+  bool ContainsMemory(amd::Memory* memory, bool* busy) {
+    std::scoped_lock lock(lock_pool_ops_);
+    *busy = busy_heap_.IsActiveMemory(memory);
+    return *busy || free_heap_.IsActiveMemory(memory);
+  }
+
   /// Releases all allocations from free_heap_. It can be called on Stream or Device synchronization
   /// @note The caller must make sure it's safe to release memory
   void ReleaseFreedMemory();
@@ -294,7 +303,10 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
   void ReleaseAllMemory();
 
   /// Place the allocated memory into the busy heap
-  void AddBusyMemory(amd::Memory* memory) { busy_heap_.AddMemory(memory, nullptr); }
+  void AddBusyMemory(amd::Memory* memory) {
+    std::scoped_lock lock(lock_pool_ops_);
+    busy_heap_.AddMemory(memory, nullptr);
+  }
 
   /// Add a safe stream for quick looks-ups if event dependencies option is enabled
   void AddSafeStream(Stream* event_stream, Stream* wait_stream) {

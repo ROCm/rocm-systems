@@ -4881,9 +4881,24 @@ hipError_t ihipPointerGetAttributes(void* data, hipPointer_attribute attribute,
       break;
     }
     case HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE: {
-      // allocations from mempool are not yet supported
-      LogPrintfWarning("attribute %d is not supported.", attribute);
-      status = hipErrorNotSupported;
+      // As in CUDA, a live pool allocation reports its pool and any other allocation reports
+      // nullptr. Memory freed into a pool is no longer a valid allocation. The arena object only
+      // means the address is still mapped (a freed VM heap block, for example), not allocated.
+      *reinterpret_cast<hipMemPool_t*>(data) = nullptr;
+      if (memObj == nullptr ||
+          memObj->getSvmPtr() == reinterpret_cast<void*>(amd::Memory::kArenaMemoryPtr)) {
+        return hipErrorInvalidValue;
+      }
+      for (auto device : g_devices) {
+        bool busy = false;
+        if (auto pool = device->FindMemoryPool(memObj, &busy); pool != nullptr) {
+          if (!busy) {
+            return hipErrorInvalidValue;
+          }
+          *reinterpret_cast<hipMemPool_t*>(data) = reinterpret_cast<hipMemPool_t>(pool);
+          break;
+        }
+      }
       break;
     }
     default: {

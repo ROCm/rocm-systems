@@ -67,6 +67,16 @@ bool QueryPointerAttributeOrSkip(void* data, hipPointer_attribute attribute, hip
   HIP_CHECK(status);
   return true;
 }
+
+void SkipIfMemoryPoolsUnsupported() {
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  int supported = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&supported, hipDeviceAttributeMemoryPoolsSupported, device));
+  if (supported == 0) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kMemoryPoolUnsupported);
+  }
+}
 }  // namespace
 
 // @asserts: hipPointerGetAttributes - a device allocation reports device memory type, its owning device, and matching devicePointer
@@ -138,6 +148,64 @@ HIP_TEST_CASE(Contract_PointerInfo_HipPointerGetAttribute_MemoryType_MatchesGetA
 
   REQUIRE(IsDeviceMemoryType(static_cast<hipMemoryType>(memory_type)));
   REQUIRE(IsDeviceMemoryType(attributes.type));
+}
+
+// @asserts: hipPointerGetAttribute - MEMPOOL_HANDLE returns the owning pool for any address in a live hipMallocFromPoolAsync allocation
+HIP_TEST_CASE(Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleLivePoolAllocation_ReturnsOwningPool) {
+  SkipIfMemoryPoolsUnsupported();
+  hip::contract::ContractCleanup cleanup;
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  hipMemPoolProps props{};
+  props.allocType = hipMemAllocationTypePinned;
+  props.location.type = hipMemLocationTypeDevice;
+  props.location.id = device;
+  hipMemPool_t mem_pool = nullptr;
+  HIP_CHECK(hipMemPoolCreate(&mem_pool, &props));
+  cleanup.Add([mem_pool] { (void)hipMemPoolDestroy(mem_pool); });
+  char* data = nullptr;
+  HIP_CHECK(hipMallocFromPoolAsync(reinterpret_cast<void**>(&data), kAllocationBytes, mem_pool,
+                                   nullptr));
+  cleanup.Add([data] {
+    (void)hipFreeAsync(data, nullptr);
+    (void)hipStreamSynchronize(nullptr);
+  });
+  HIP_CHECK(hipStreamSynchronize(nullptr));
+
+  for (size_t offset : {size_t{0}, kInteriorOffset}) {
+    hipMemPool_t pool = nullptr;
+    HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                     reinterpret_cast<hipDeviceptr_t>(data + offset)));
+    REQUIRE(pool == mem_pool);
+  }
+}
+
+// @asserts: hipPointerGetAttribute - MEMPOOL_HANDLE succeeds and returns nullptr for a hipMalloc allocation, which belongs to no pool
+HIP_TEST_CASE(Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleNonPoolAllocation_ReturnsNull) {
+  hip::contract::ContractCleanup cleanup;
+  void* data = nullptr;
+  HIP_CHECK(hipMalloc(&data, kAllocationBytes));
+  cleanup.Add([data] { (void)hipFree(data); });
+
+  int sentinel = 0;
+  hipMemPool_t pool = reinterpret_cast<hipMemPool_t>(&sentinel);
+  HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                   reinterpret_cast<hipDeviceptr_t>(data)));
+  REQUIRE(pool == nullptr);
+}
+
+// @asserts: hipPointerGetAttribute - MEMPOOL_HANDLE rejects a pool allocation after hipFreeAsync with hipErrorInvalidValue
+HIP_TEST_CASE(Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleFreedPoolAllocation_IsRejected) {
+  SkipIfMemoryPoolsUnsupported();
+  void* data = nullptr;
+  HIP_CHECK(hipMallocAsync(&data, kAllocationBytes, nullptr));
+  HIP_CHECK(hipFreeAsync(data, nullptr));
+  HIP_CHECK(hipStreamSynchronize(nullptr));
+
+  hipMemPool_t pool = nullptr;
+  REQUIRE(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                 reinterpret_cast<hipDeviceptr_t>(data)) == hipErrorInvalidValue);
+  (void)hipGetLastError();
 }
 
 // @asserts: hipMemGetAddressRange - an interior device pointer resolves to the allocation base and a size spanning the interior offset

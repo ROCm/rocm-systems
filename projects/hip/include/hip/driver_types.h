@@ -733,7 +733,6 @@ typedef enum hipPointer_attribute {
                                         ///< for the corresponding memory referenced by the ptr
   HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE  ///< Returns the mempool handle for the allocation if
                                         ///< it was allocated from a mempool
-                                        ///< @warning This attribute is not supported in HIP
 } hipPointer_attribute;
 
 // doxygen end DriverTypes

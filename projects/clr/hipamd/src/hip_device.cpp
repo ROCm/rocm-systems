@@ -107,6 +107,18 @@ bool Device::FreeMemory(amd::Memory* memory, Stream* stream, Event* event, bool 
 }
 
 // ================================================================================================
+MemoryPool* Device::FindMemoryPool(amd::Memory* memory, bool* busy) {
+  std::scoped_lock lock(lock_);
+  for (auto* pool : mem_pools_) {
+    // Graph allocations come from an internal pool, which isn't exposed to the app
+    if (pool != graph_mem_pool_ && pool->ContainsMemory(memory, busy)) {
+      return pool;
+    }
+  }
+  return nullptr;
+}
+
+// ================================================================================================
 void Device::ReleaseFreedMemory() {
   std::scoped_lock lock(lock_);
   for (auto* pool : mem_pools_) {
