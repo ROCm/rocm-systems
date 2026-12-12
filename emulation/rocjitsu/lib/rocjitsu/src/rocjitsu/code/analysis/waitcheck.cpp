@@ -396,6 +396,7 @@ group_waitcheck_kernels(std::vector<WaitcheckKernelInfo> descriptors) {
       auto &kernel = kernels[it->second];
       kernel.alias_descriptor_vaddrs.push_back(exact.descriptor_vaddr);
       kernel.has_kernarg_preload |= exact.has_kernarg_preload;
+      kernel.ordered_vmcnt &= exact.ordered_vmcnt;
       kernel.min_vgprs = std::min(kernel.min_vgprs, exact.min_vgprs);
       kernel.max_vgprs = std::max(kernel.max_vgprs, exact.max_vgprs);
       kernel.min_sgprs = std::min(kernel.min_sgprs, exact.min_sgprs);
@@ -7909,7 +7910,8 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
                                                                    minimum_source_vgprs(arch));
   age_events(state, event, arch, maximum_dependency_wait(arch, event.counter).value(), *units,
              vm_source && dedicated_source_issues(inst), allocated,
-             ordered_xdl(inst, event.kind, target_, wavefront_size_));
+             ordered_xdl(inst, event.kind, target_, wavefront_size_),
+             current_kernel_ && current_kernel_->ordered_vmcnt);
   if (record_stats && event.counter != WaitCounterKind::VaVdst) {
     ++report_.memory_events_tracked;
   }
@@ -8297,7 +8299,9 @@ WaitcheckKernelInfo waitcheck_kernel_from_descriptor(
           descriptor.kernarg_size,
           ordinary,
           accumulators,
-          kernarg_preload_length(descriptor) != 0};
+          kernarg_preload_length(descriptor) != 0,
+          (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) &&
+              RJ_AMDHSA_BITS_GET(rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED)};
 }
 
 rocjitsu::IsaFamily waitcheck_arch_for_target(rj_code_target_id_t target) {

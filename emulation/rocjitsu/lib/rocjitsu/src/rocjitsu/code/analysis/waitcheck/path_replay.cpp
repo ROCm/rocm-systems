@@ -2125,14 +2125,15 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
           }
         }
       } else if (is_completion_counter(event.counter)) {
-        const auto order = completion_order_kind(event.counter, event.kind, arch);
+        const bool ordered_vmcnt = current_kernel_ && current_kernel_->ordered_vmcnt;
+        const auto order = completion_order_kind(event.counter, event.kind, arch, ordered_vmcnt);
         const auto current = effective_events(inst, inst_view.vgpr_msb, arch, &event);
         for (const auto &issued : current) {
           const bool dedicated_vmem = issued.kind == WaitEventKind::VmemNoSamplerLoad ||
                                       issued.kind == WaitEventKind::VmemStore;
           if (issued.counter == event.counter && order && (!may_skip_lanes || dedicated_vmem) &&
-              guaranteed_issue_order(issued.counter, issued.kind, arch, state.masks.exec == true) ==
-                  order) {
+              guaranteed_issue_order(issued.counter, issued.kind, arch, state.masks.exec == true,
+                                     ordered_vmcnt) == order) {
             state.progress.age =
                 std::min(state.progress.age + issue_units(inst, issued, arch), kMaxTrackedAge);
             // If the tracked result survives, every guaranteed younger
