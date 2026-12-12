@@ -4716,6 +4716,17 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
 
     MemoryHandle* memHandle = mappedHandle->mem_handle;
 
+    // Map imported dma-bufs through the fd so the exporting device services CPU faults.
+    // A render-node offset from any other device SIGBUSes on first access.
+    if (memHandle->imported && !memHandle->is_fabric_handle) {
+      if (!rocr::os::MapMemory(va, size, PermissionsToMemProt(perms),
+                               memHandle->driver_handle.dmabuf_fd, mappedHandle->offset)) {
+        return HSA_STATUS_ERROR;
+      }
+      permissions = perms;
+      return HSA_STATUS_SUCCESS;
+    }
+
     // For imported handles, we don't have a region/drm_owner 
     // we can import into first enabled gpu agent for getting an mmap_offset
     if (!memHandle->drm_owner && memHandle->imported) {
