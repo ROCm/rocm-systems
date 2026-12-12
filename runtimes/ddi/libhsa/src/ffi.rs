@@ -796,6 +796,20 @@ pub(crate) const AMD_QUEUE_INFO_SDMA_ENGINE_ID: u32 = 14;
 pub(crate) const AMD_QUEUE_INFO_READ_POINTER: u32 = 15;
 /// AMD queue information selector for write pointer.
 pub(crate) const AMD_QUEUE_INFO_WRITE_POINTER: u32 = 16;
+/// AMD queue information selector for the wave exception reason flags.
+pub(crate) const AMD_QUEUE_INFO_EXCEPTION_REASON: u32 = 18;
+/// Queue exception reason flag for a wave abort.
+pub(crate) const AMD_QUEUE_EXCEPTION_WAVE_ABORT: u32 = 1 << 0;
+/// Queue exception reason flag for any other wave trap.
+pub(crate) const AMD_QUEUE_EXCEPTION_WAVE_TRAP: u32 = 1 << 1;
+/// Queue exception reason flag for a wave math error.
+pub(crate) const AMD_QUEUE_EXCEPTION_WAVE_MATH_ERROR: u32 = 1 << 2;
+/// Queue exception reason flag for a wave illegal instruction.
+pub(crate) const AMD_QUEUE_EXCEPTION_WAVE_ILLEGAL_INSTRUCTION: u32 = 1 << 3;
+/// Queue exception reason flag for a wave memory violation.
+pub(crate) const AMD_QUEUE_EXCEPTION_WAVE_MEMORY_VIOLATION: u32 = 1 << 4;
+/// Queue exception reason flag for a wave aperture violation.
+pub(crate) const AMD_QUEUE_EXCEPTION_WAVE_APERTURE_VIOLATION: u32 = 1 << 5;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Eq, PartialEq)]

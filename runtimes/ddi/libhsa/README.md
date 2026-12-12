@@ -4,7 +4,7 @@
 # libhsa
 
 libhsa implements the HSA C ABI over [rocddi](../rocddi/README.md). It reports
-HSA runtime version 1.21 and AMD extension version 1.41. The frontend
+HSA runtime version 1.21 and AMD extension version 1.42. The frontend
 does not yet provide complete ROCr compatibility. The
 [HSA headers](../../api-headers/include/hsa/) define the public ABI, with a
 [documented exception for image attribute widths](#image-attributes-and-linear-layouts).

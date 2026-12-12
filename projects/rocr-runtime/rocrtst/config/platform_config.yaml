@@ -179,6 +179,7 @@ platforms:
       - rocrtstFunc.DISABLED_DebugBasicTests
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      - rocrtstFunc.TrapHandler_Other
       - rocrtstFunc.Memory_Alignment_Test
       - rocrtstFunc.Deallocation_Notifier_Test
       - rocrtstFunc.AgentPropertiesTests
@@ -242,6 +243,7 @@ platforms:
       - rocrtstNeg.*
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      - rocrtstFunc.TrapHandler_Other
       # Reads host KFD sysfs directly; under FFM model mode (HSA_MODEL_TOPOLOGY)
       # that path is absent and the model exposes only DoorbellType 2 GPUs, so
       # there is nothing deprecated to skip. DoorbellTypeValidation.* (pure

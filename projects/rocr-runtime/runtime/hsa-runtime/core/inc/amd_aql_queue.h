@@ -369,6 +369,11 @@ class AqlQueue : public core::Queue, private core::LocalSignal, public core::Doo
   uint64_t          vm_fault_address_{0};
   uint32_t          vm_fault_reason_{0};
 
+  // hsa_amd_queue_exception_t bits for the wave exceptions that triggered
+  // ExceptionHandler. Set once, before the error callback runs; the handler is not
+  // re-armed afterwards, so later exceptions are not recorded.
+  std::atomic<uint32_t> exception_reason_{0};
+
   // CU mask lock
   std::mutex mask_lock_;
 

@@ -581,6 +581,13 @@ hsa_status_t AqlQueue::GetInfo(hsa_queue_info_attribute_t attribute, void* value
     case HSA_AMD_QUEUE_INFO_VM_FAULT_REASON:
       *reinterpret_cast<uint32_t*>(value) = vm_fault_reason_;
       break;
+    case HSA_AMD_QUEUE_INFO_EXCEPTION_REASON:
+      // Without exception debugging, exceptions arrive through the legacy queue event
+      // path, which cannot tell abort, trap and math errors apart.
+      if (!core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging)
+        return static_cast<hsa_status_t>(HSA_STATUS_ERROR_NOT_SUPPORTED);
+      *static_cast<uint32_t*>(value) = exception_reason_.load(std::memory_order_acquire);
+      break;
     case HSA_AMD_QUEUE_INFO_ENGINE_TYPE:
       *static_cast<hsa_amd_queue_engine_t*>(value) = HSA_AMD_QUEUE_ENGINE_COMPUTE;
       break;
@@ -1525,6 +1532,26 @@ bool AqlQueue::ExceptionHandler(hsa_signal_value_t error_code, void* arg) {
   if (queue->exceptionState == ERROR_HANDLER_TERMINATE) {
     return exceptionHandlerDone();
   }
+
+  // The callback status is HSA_STATUS_ERROR_EXCEPTION for abort, trap and math
+  // errors alike. Record which wave exception fired so the callback can tell them
+  // apart through HSA_AMD_QUEUE_INFO_EXCEPTION_REASON. Kept separate from QueueErrors
+  // so the public flag values do not depend on the KFD exception-code encoding.
+  static const struct {
+    uint32_t code;
+    uint32_t reason;
+  } WaveExceptions[] = {
+      {1, HSA_AMD_QUEUE_EXCEPTION_WAVE_ABORT},                // EC_QUEUE_WAVE_ABORT
+      {2, HSA_AMD_QUEUE_EXCEPTION_WAVE_TRAP},                 // EC_QUEUE_WAVE_TRAP
+      {3, HSA_AMD_QUEUE_EXCEPTION_WAVE_MATH_ERROR},           // EC_QUEUE_WAVE_MATH_ERROR
+      {4, HSA_AMD_QUEUE_EXCEPTION_WAVE_ILLEGAL_INSTRUCTION},  // EC_QUEUE_WAVE_ILLEGAL_INSTRUCTION
+      {5, HSA_AMD_QUEUE_EXCEPTION_WAVE_MEMORY_VIOLATION},     // EC_QUEUE_WAVE_MEMORY_VIOLATION
+      {6, HSA_AMD_QUEUE_EXCEPTION_WAVE_APERTURE_VIOLATION}};  // EC_QUEUE_WAVE_APERTURE_VIOLATION
+  uint32_t reason = 0;
+  for (const auto& wave : WaveExceptions) {
+    if (error_code & (1ULL << (wave.code - 1))) reason |= wave.reason;
+  }
+  queue->exception_reason_.store(reason, std::memory_order_release);
 
   for (auto& error : QueueErrors) {
     if (error_code & (1UL << (error.code - 1))) {

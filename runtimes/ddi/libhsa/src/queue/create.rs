@@ -404,6 +404,7 @@ pub(crate) unsafe fn create_hardware_queue(
             vm_fault_callback_state: VmFaultCallbackState::Unseen,
             vm_fault_address: 0,
             vm_fault_reason: 0,
+            exception_reason: 0,
             teardown_started: false,
         },
     );

@@ -22,6 +22,11 @@
 struct TrapTestData {
   std::atomic<bool> trap_triggered{false};
   std::atomic<hsa_status_t> received_status{HSA_STATUS_SUCCESS};
+  // HSA_AMD_QUEUE_INFO_EXCEPTION_REASON queried inside the callback
+  std::atomic<uint32_t> exception_reason{0};
+  std::atomic<bool> reason_query_failed{false};
+  // The runtime reported HSA_STATUS_ERROR_NOT_SUPPORTED for the reason query
+  std::atomic<bool> reason_unsupported{false};
   std::atomic<bool> queue_mismatch{false};
   hsa_queue_t** queue_pointer{nullptr};
 };
@@ -59,7 +64,8 @@ class TrapHandlerTest : public TestBase {
    * @brief Test S_TRAP 2 (abort trap)
    *
    * Dispatches kernel that executes s_trap 2 instruction.
-   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback
+   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback, with
+   * HSA_AMD_QUEUE_EXCEPTION_WAVE_ABORT reported by HSA_AMD_QUEUE_INFO_EXCEPTION_REASON
    */
   void TestTrapAbort();
 
@@ -68,17 +74,28 @@ class TrapHandlerTest : public TestBase {
    *
    * Dispatches kernel that executes __builtin_debugtrap().
    * When debugger is not attached, expects queue error.
-   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback
+   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback, with
+   * HSA_AMD_QUEUE_EXCEPTION_WAVE_TRAP (not WAVE_ABORT) reported
    */
   void TestTrapDebugger();
 
   /**
-   * @brief Test S_TRAP 1 (generic trap / __builtin_trap)
+   * @brief Test __builtin_trap (generic trap)
    *
-   * Dispatches kernel that executes __builtin_trap().
-   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback
+   * Dispatches kernel that executes __builtin_trap(), which compiles to s_trap 2.
+   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback, with
+   * HSA_AMD_QUEUE_EXCEPTION_WAVE_ABORT reported
    */
   void TestTrapGeneric();
+
+  /**
+   * @brief Test S_TRAP 1 (a trap that is neither abort nor debugtrap)
+   *
+   * Dispatches kernel that executes s_trap 1.
+   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback, with
+   * HSA_AMD_QUEUE_EXCEPTION_WAVE_TRAP (not WAVE_ABORT) reported
+   */
+  void TestTrapOther();
 
   /**
    * @brief Test memory violation (NULL pointer dereference)
@@ -133,10 +150,13 @@ class TrapHandlerTest : public TestBase {
    * expected)
    * @param pass_null_ptr If true, pass NULL as first kernel argument
    * @param divisor_value Value for divisor argument (math exception test)
+   * @param expected_reason Expected HSA_AMD_QUEUE_INFO_EXCEPTION_REASON bitmask in the
+   * callback (0 means not checked)
    * @return true if test passed, false otherwise
    */
   bool RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent, const char* kernel_name,
-                   hsa_status_t expected_status, bool pass_null_ptr = false, int divisor_value = 1);
+                   hsa_status_t expected_status, bool pass_null_ptr = false, int divisor_value = 1,
+                   uint32_t expected_reason = 0);
 
   /**
    * @brief Helper to iterate over all GPU agents and run test
@@ -145,10 +165,12 @@ class TrapHandlerTest : public TestBase {
    * @param expected_status Expected callback status
    * @param pass_null_ptr Pass NULL argument flag
    * @param divisor_value Divisor for math test
+   * @param skip_gfx110x Skip gfx110X GPUs
+   * @param expected_reason Expected exception reason bitmask (0 means not checked)
    */
   void RunTestOnAllGPUs(const char* kernel_name, hsa_status_t expected_status,
                         bool pass_null_ptr = false, int divisor_value = 1,
-                        bool skip_gfx110x = false);
+                        bool skip_gfx110x = false, uint32_t expected_reason = 0);
 
   // Test results tracking
   int tests_passed_{0};
