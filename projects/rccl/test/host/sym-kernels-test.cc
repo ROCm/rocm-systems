@@ -1100,3 +1100,54 @@ TEST_F(SymKernelMicrotest, SymkInitOnce_HierBuffersCoverEveryRow) {
 }
 
 }  // namespace
+
+// ---- NCCL_SYM_GINBUFF_MAX_SIZE: getRequirements_gin caps the GIN staging estimate ----
+// The tuning model (src/tuning/sym_model/gin.cc) is not linked here; these give a fixed bandwidth-delay estimate of
+// min(lsaBw, ginBw) * (ginLat + smLat) = 1e11 B/s * 100 us, about 1e7 bytes, far above the caps below.
+double ncclTuningGetLsaBw(struct ncclComm*) { return 1.e12; }
+double ncclTuningGetGinBw(struct ncclComm*) { return 1.e11; }
+double ncclTuningGetGinLat(struct ncclComm*) { return 90.e-6; }
+double ncclTuningGetSmLatReduceScatterRailA2A(struct ncclComm*, bool) { return 10.e-6; }
+void ncclTuningGetBusMulReduceScatterRailA2A(struct ncclComm*, bool, double* smMul, double* lsaMul, double* ginMul) {
+  *smMul = *lsaMul = *ginMul = 1.0;
+}
+int ncclTuningCalcSatBlocksReduceScatterRailA2A(struct ncclComm*, bool) { return 4; }
+
+namespace {
+
+class SymGinBuffMaxSizeTest : public SymKernelMicrotest {
+ protected:
+  size_t BufSize(int64_t cap) {
+    comm_->rank = 0;  // the ATTN comes from rank 0 only
+    g_loadParam = ParamOverride({{"SYM_GINBUFF_MAX_SIZE", cap}});
+    int nBlocks = 0;
+    size_t bufSize = 0;
+    getRequirements_gin(comm_.get(), &nBlocks, &bufSize);
+    EXPECT_EQ(nBlocks, 4);
+    return bufSize;
+  }
+};
+
+// Unset (0) leaves the bandwidth-delay estimate uncapped.
+TEST_F(SymGinBuffMaxSizeTest, Unset_EstimateUncapped) { EXPECT_GT(BufSize(0), size_t(9) << 20); }
+
+// A cap below the estimate bounds it; a power-of-two cap is honored exactly, without an ATTN.
+TEST_F(SymGinBuffMaxSizeTest, CapBelowEstimate_Honored) {
+  int attn = 0;
+  g_ncclDebugLog = [&attn](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
+    if (level == NCCL_LOG_ATTN && strstr(msg, "NCCL_SYM_GINBUFF_MAX_SIZE")) attn++;
+  };
+  EXPECT_EQ(BufSize(int64_t(4) << 20), size_t(4) << 20);
+  EXPECT_EQ(attn, 0);
+  // A cap that is not a power of two is still the estimate, but rank 0 reports the rounded per-block size.
+  EXPECT_EQ(BufSize(int64_t(3) << 20), size_t(3) << 20);
+  EXPECT_EQ(attn, 2);  // once per ldmc pass
+}
+
+// The cap never drops below two reduce-scatter chunks, so the kernel's pipeline depth holds.
+TEST_F(SymGinBuffMaxSizeTest, TinyCap_ClampedToTwoChunks) {
+  EXPECT_EQ(BufSize(1), 2 * ncclSymkRsGinChunkBytes());
+  EXPECT_EQ(2 * ncclSymkRsGinChunkBytes(), size_t(256) << 10);
+}
+
+}  // namespace
