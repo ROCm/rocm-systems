@@ -425,7 +425,7 @@ rsmi_status_t WriteGpuOdFanPwm(const std::string& path, const std::string& value
 
 rsmi_status_t KFDIoctlErrnoToRsmiStatus(int err) {
   // Map KFD ioctl errno to RSMI status
-  // See rocm_smi_kfd_data_manager.cc for error sources
+  // See rocm_smi_kfd.cc and rocm_smi_kfd_data_manager.cc for error sources
   switch (err) {
     case 0:
       return RSMI_STATUS_SUCCESS;

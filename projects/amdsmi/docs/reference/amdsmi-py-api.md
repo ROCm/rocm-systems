@@ -2974,6 +2974,13 @@ Input parameters:
 
 Output: the amount of memory currently being used
 
+> [!NOTE]
+> On GPUs that do not report VRAM size through sysfs, a `VRAM` query makes the
+> calling process a KFD process until it exits, which blocks driver reloads and
+> partition changes. Set `AMDSMI_KFD_USE_ORIG_VRAM=0` to query from a
+> short-lived child process instead, which briefly pauses running GPU work on
+> each query.
+
 Exceptions that can be thrown by `amdsmi_get_gpu_memory_usage` function:
 
 * `AmdSmiLibraryException`
