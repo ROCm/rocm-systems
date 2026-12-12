@@ -1,0 +1,1000 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "att_packet_dump.schema.json",
+  "title": "AQLProfile ATT packet golden dump",
+  "description": "Schema for deterministic ATT packet dumps: aqlprofile_att_create_packets with its aqlprofile_att_get_buffer_packets calls (att/create.json), aqlprofile_att_codeobj_marker (att/codeobj_marker.json), and failing aqlprofile_att_create_packets calls (att/create_failures.json). The functions that read GPU-written memory are not captured.",
+  "$ref": "#/$defs/att_dump",
+  "$defs": {
+    "uint32_hex": {
+      "type": "string",
+      "description": "A zero-padded 32-bit unsigned value rendered as lowercase hexadecimal.",
+      "pattern": "^0x[0-9a-f]{8}$"
+    },
+    "uint64_hex": {
+      "type": "string",
+      "description": "A zero-padded 64-bit unsigned value rendered as lowercase hexadecimal.",
+      "pattern": "^0x[0-9a-f]{16}$"
+    },
+    "offset_hex": {
+      "type": "string",
+      "description": "A byte offset rendered as lowercase hexadecimal without a fixed width.",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "request": {
+      "type": "object",
+      "description": "Exact aqlprofile_att_profile_t input other than the agent.",
+      "additionalProperties": false,
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "parameters": {
+          "type": "array",
+          "description": "aqlprofile_att_parameter_t entries in call order. An empty list selects aqlprofile's defaults.",
+          "items": {
+            "$ref": "#/$defs/request_parameter"
+          }
+        }
+      }
+    },
+    "request_parameter": {
+      "type": "object",
+      "description": "One aqlprofile_att_parameter_t entry.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "type": "object",
+          "description": "parameter_name as its enum name and numeric value.",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "value"
+          ],
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Symbolic hsa_ven_amd_aqlprofile_parameter_name_t or aqlprofile_att_parameter_name_ext_t name; null for a value neither enum defines.",
+              "pattern": "^(HSA_VEN_AMD_AQLPROFILE|AQLPROFILE_ATT)_PARAMETER_NAME_[A-Z0-9_]+$"
+            },
+            "value": {
+              "type": "integer",
+              "description": "Numeric parameter_name value.",
+              "minimum": 0
+            }
+          }
+        },
+        "value": {
+          "description": "The raw 32-bit value union; for PERFCOUNTER_NAME it packs counter_id in bits 0-27 and simd_mask in bits 28-31.",
+          "$ref": "#/$defs/uint32_hex"
+        }
+      }
+    },
+    "allocation_flags": {
+      "type": "object",
+      "description": "Decoded aqlprofile_buffer_desc_flags_t supplied to the allocation callback.",
+      "additionalProperties": false,
+      "required": [
+        "raw",
+        "host_access",
+        "device_access",
+        "memory_hint"
+      ],
+      "properties": {
+        "raw": {
+          "description": "Raw allocation flag bits.",
+          "$ref": "#/$defs/uint32_hex"
+        },
+        "host_access": {
+          "type": "boolean",
+          "description": "Whether AQLProfile requested host access to the allocation."
+        },
+        "device_access": {
+          "type": "boolean",
+          "description": "Whether AQLProfile requested device access to the allocation."
+        },
+        "memory_hint": {
+          "type": "object",
+          "description": "Requested AQLProfile memory-placement/coherency hint.",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "value"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Symbolic memory-hint enum name.",
+              "enum": [
+                "AQLPROFILE_MEMORY_HINT_NONE",
+                "AQLPROFILE_MEMORY_HINT_HOST",
+                "AQLPROFILE_MEMORY_HINT_DEVICE_UNCACHED",
+                "AQLPROFILE_MEMORY_HINT_DEVICE_COHERENT",
+                "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "AQLPROFILE_MEMORY_HINT_LAST"
+              ]
+            },
+            "value": {
+              "type": "integer",
+              "description": "Numeric memory-hint enum value.",
+              "minimum": 0,
+              "maximum": 5
+            }
+          }
+        }
+      }
+    },
+    "allocation": {
+      "type": "object",
+      "description": "One memory allocation requested while creating the ATT packets.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "observed_call_index",
+        "base",
+        "size_bytes",
+        "flags"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Allocation role inferred from use: command receives the START/STOP PM4 copies, and output is every other create allocation; a role held by several allocations is numbered in observed call order (output_0, output_1, ...). get_buffer_packets allocations are named after the returned packet whose IB each holds (swap_<i>, status). A code-object marker's only allocation, which holds its IB, is command.",
+          "pattern": "^(command|output(_[0-9]+)?|status|swap_[0-9]+)$"
+        },
+        "observed_call_index": {
+          "type": "integer",
+          "description": "Zero-based allocation-callback order. The order is part of the oracle: the harness places allocations by it, so it determines the addresses inside the PM4.",
+          "minimum": 0
+        },
+        "base": {
+          "description": "Deterministic virtual address returned by the fixture allocator.",
+          "$ref": "#/$defs/uint64_hex"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "description": "Minimum byte size requested through the allocation callback.",
+          "minimum": 1
+        },
+        "flags": {
+          "description": "Access and memory-hint flags supplied with the request.",
+          "$ref": "#/$defs/allocation_flags"
+        }
+      }
+    },
+    "memory_copy": {
+      "type": "object",
+      "description": "One memcpy callback used by AQLProfile to place a phase's PM4 IB into command memory.",
+      "additionalProperties": false,
+      "required": [
+        "observed_call_index",
+        "phase",
+        "destination",
+        "size_bytes"
+      ],
+      "properties": {
+        "observed_call_index": {
+          "type": "integer",
+          "description": "Zero-based memcpy-callback order.",
+          "minimum": 0
+        },
+        "phase": {
+          "type": "string",
+          "description": "Packet phase identified by matching the copy destination to the returned AQL IB target.",
+          "enum": [
+            "start",
+            "stop"
+          ]
+        },
+        "destination": {
+          "type": "object",
+          "description": "Symbolic copy destination inside a captured allocation.",
+          "additionalProperties": false,
+          "required": [
+            "allocation",
+            "offset_bytes"
+          ],
+          "properties": {
+            "allocation": {
+              "description": "Allocation receiving the copied PM4 stream.",
+              "const": "command"
+            },
+            "offset_bytes": {
+              "description": "Byte offset from the command allocation base.",
+              "$ref": "#/$defs/offset_hex"
+            }
+          }
+        },
+        "size_bytes": {
+          "type": "integer",
+          "description": "Actual unpadded number of PM4 bytes copied.",
+          "minimum": 1,
+          "multipleOf": 4
+        }
+      }
+    },
+    "aql_packet": {
+      "type": "object",
+      "description": "Raw 64-byte outer AQL packet containing an INDIRECT_BUFFER command for one phase.",
+      "additionalProperties": false,
+      "required": [
+        "size_bytes",
+        "ib_target",
+        "ib_bytes",
+        "uint32_t"
+      ],
+      "properties": {
+        "size_bytes": {
+          "description": "Total serialized AQL packet size.",
+          "const": 64
+        },
+        "ib_target": {
+          "type": "object",
+          "description": "Symbolic address and placement metadata for the PM4 indirect buffer.",
+          "additionalProperties": false,
+          "required": [
+            "base",
+            "offset_bytes"
+          ],
+          "properties": {
+            "base": {
+              "type": "string",
+              "description": "Id of the allocation holding the IB: command for START/STOP and the code-object marker; get_buffer_packets IBs (status, swap_<i>) each have their own allocation.",
+              "pattern": "^(command|status|swap_[0-9]+)$"
+            },
+            "offset_bytes": {
+              "description": "Byte offset of the IB inside the allocation named by base, as encoded in the INDIRECT_BUFFER packet.",
+              "$ref": "#/$defs/offset_hex"
+            },
+            "align_bytes": {
+              "type": "integer",
+              "description": "START/STOP only: the command-section alignment (CommandBufferMgr::Align(1)) aqlprofile applies inside the command allocation; generation fails if the IB target violates it.",
+              "minimum": 1
+            }
+          }
+        },
+        "ib_bytes": {
+          "type": "integer",
+          "description": "PM4 indirect-buffer size encoded by the AQL wrapper.",
+          "minimum": 4,
+          "multipleOf": 4
+        },
+        "uint32_t": {
+          "type": "array",
+          "description": "All 16 raw little-endian AQL dwords as padded hexadecimal strings.",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/uint32_hex"
+          }
+        }
+      }
+    },
+    "pm4_ib": {
+      "type": "object",
+      "description": "Raw PM4 indirect-buffer payload copied into command memory for one phase.",
+      "additionalProperties": false,
+      "required": [
+        "size_bytes",
+        "uint32_t"
+      ],
+      "properties": {
+        "size_bytes": {
+          "type": "integer",
+          "description": "Actual unpadded PM4 stream size.",
+          "minimum": 4,
+          "multipleOf": 4
+        },
+        "uint32_t": {
+          "type": "array",
+          "description": "Raw little-endian PM4 dwords in legacy emission order.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/uint32_hex"
+          }
+        }
+      },
+      "$comment": "The uint32_t element count multiplied by four must equal size_bytes."
+    },
+    "phase": {
+      "type": "object",
+      "description": "Outer AQL packet and the PM4 IB it references.",
+      "additionalProperties": false,
+      "required": [
+        "aql_packet",
+        "pm4_ib"
+      ],
+      "properties": {
+        "aql_packet": {
+          "description": "Outer AQL INDIRECT_BUFFER wrapper.",
+          "$ref": "#/$defs/aql_packet"
+        },
+        "pm4_ib": {
+          "description": "Referenced PM4 command stream.",
+          "$ref": "#/$defs/pm4_ib"
+        }
+      },
+      "$comment": "aql_packet.ib_bytes must equal pm4_ib.size_bytes."
+    },
+    "start_stop_phase": {
+      "description": "START or STOP: an IB section of the command allocation.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/phase"
+        },
+        {
+          "properties": {
+            "aql_packet": {
+              "properties": {
+                "ib_target": {
+                  "required": [
+                    "align_bytes"
+                  ],
+                  "properties": {
+                    "base": {
+                      "const": "command"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "marker_phase": {
+      "description": "Code-object marker: the IB fills the marker's only allocation.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/phase"
+        },
+        {
+          "properties": {
+            "aql_packet": {
+              "properties": {
+                "ib_target": {
+                  "not": {
+                    "required": [
+                      "align_bytes"
+                    ]
+                  },
+                  "properties": {
+                    "base": {
+                      "const": "command"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "buffer_phase": {
+      "description": "get_buffer_packets status or swap packet: the IB fills its own allocation.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/phase"
+        },
+        {
+          "properties": {
+            "aql_packet": {
+              "properties": {
+                "ib_target": {
+                  "not": {
+                    "required": [
+                      "align_bytes"
+                    ]
+                  },
+                  "properties": {
+                    "base": {
+                      "pattern": "^(status|swap_[0-9]+)$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "response": {
+      "type": "object",
+      "description": "All captured outputs and callback observations from one successful aqlprofile_att_create_packets call.",
+      "additionalProperties": false,
+      "required": [
+        "allocations",
+        "memory_copies",
+        "start",
+        "stop"
+      ],
+      "properties": {
+        "allocations": {
+          "type": "array",
+          "description": "Allocations requested by AQLProfile, in observed call order: control, trace, the extra trace buffers, command.",
+          "minItems": 3,
+          "items": {
+            "$ref": "#/$defs/allocation"
+          }
+        },
+        "memory_copies": {
+          "type": "array",
+          "description": "The START and STOP PM4 copies into the command allocation.",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/memory_copy"
+          }
+        },
+        "start": {
+          "description": "Packet that starts thread trace.",
+          "$ref": "#/$defs/start_stop_phase"
+        },
+        "stop": {
+          "description": "Packet that stops thread trace and flushes its data.",
+          "$ref": "#/$defs/start_stop_phase"
+        },
+        "buffer_packets": {
+          "type": "array",
+          "description": "aqlprofile_att_get_buffer_packets calls between create and delete, in call order: one per shader engine with room for 64 packets, then any extra calls with a smaller packet array. Present only for NUM_BUFFERS > 1 cases.",
+          "items": {
+            "$ref": "#/$defs/buffer_packets"
+          }
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "description": "Returned hsa_status_t as its enum name and numeric value.",
+      "enum": [
+        {
+          "name": "HSA_STATUS_SUCCESS",
+          "value": 0
+        },
+        {
+          "name": "HSA_STATUS_ERROR",
+          "value": 4096
+        },
+        {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        }
+      ]
+    },
+    "buffer_packets": {
+      "type": "object",
+      "description": "One get_buffer_packets call. A failed call allocated nothing and records only its arguments, status, and whether it wrote the packet count or the header.",
+      "additionalProperties": false,
+      "required": [
+        "shader_engine",
+        "capacity",
+        "status"
+      ],
+      "if": {
+        "properties": {
+          "status": {
+            "const": {
+              "name": "HSA_STATUS_SUCCESS",
+              "value": 0
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "header",
+          "allocations",
+          "status_packet",
+          "swap_packets"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "num_buffer_packets_written"
+              ]
+            },
+            {
+              "required": [
+                "header_written"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "num_buffer_packets_written",
+          "header_written"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "header"
+              ]
+            },
+            {
+              "required": [
+                "allocations"
+              ]
+            },
+            {
+              "required": [
+                "status_packet"
+              ]
+            },
+            {
+              "required": [
+                "swap_packets"
+              ]
+            }
+          ]
+        }
+      },
+      "properties": {
+        "shader_engine": {
+          "type": "integer",
+          "description": "shader_engine_id argument.",
+          "minimum": 0
+        },
+        "capacity": {
+          "type": "integer",
+          "description": "Swap packets the caller's array holds, passed in *num_buffer_packets.",
+          "minimum": 0
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "num_buffer_packets_written": {
+          "type": "boolean",
+          "description": "Failed calls only: whether *num_buffer_packets changed from the capacity."
+        },
+        "header_written": {
+          "type": "boolean",
+          "description": "Failed calls only: whether *header changed from the harness's sentinel."
+        },
+        "header": {
+          "description": "64-bit header to insert before the trace data; 0 when none is needed.",
+          "$ref": "#/$defs/uint64_hex"
+        },
+        "allocations": {
+          "type": "array",
+          "description": "Allocations made by this call, in call order: one per swap IB, then the status IB.",
+          "items": {
+            "$ref": "#/$defs/allocation"
+          }
+        },
+        "status_packet": {
+          "description": "Packet that copies trace status into the control buffer.",
+          "$ref": "#/$defs/buffer_phase"
+        },
+        "swap_packets": {
+          "type": "array",
+          "description": "Buffer-swap packets, one per ring buffer of this shader engine, in the order returned.",
+          "items": {
+            "$ref": "#/$defs/buffer_phase"
+          }
+        }
+      }
+    },
+    "att_case": {
+      "type": "object",
+      "description": "One aqlprofile_att_create_packets request and its captured response.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "request",
+        "response"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Harness label for the parameter set, unique within the document.",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "request": {
+          "$ref": "#/$defs/request"
+        },
+        "response": {
+          "$ref": "#/$defs/response"
+        }
+      }
+    },
+    "codeobj_marker_request": {
+      "type": "object",
+      "description": "Exact aqlprofile_att_codeobj_data_t input other than the agent.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "addr",
+        "size",
+        "isUnload",
+        "fromStart"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uint64_hex"
+        },
+        "addr": {
+          "$ref": "#/$defs/uint64_hex"
+        },
+        "size": {
+          "$ref": "#/$defs/uint64_hex"
+        },
+        "isUnload": {
+          "type": "boolean"
+        },
+        "fromStart": {
+          "type": "boolean"
+        }
+      }
+    },
+    "codeobj_marker_response": {
+      "type": "object",
+      "description": "The marker packet and the one allocation that holds its IB. aqlprofile fills the IB with a host memcpy; the request takes no copy callback.",
+      "additionalProperties": false,
+      "required": [
+        "allocations",
+        "packet"
+      ],
+      "properties": {
+        "allocations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "$ref": "#/$defs/allocation"
+          }
+        },
+        "packet": {
+          "$ref": "#/$defs/marker_phase"
+        }
+      }
+    },
+    "codeobj_marker_case": {
+      "type": "object",
+      "description": "One aqlprofile_att_codeobj_marker request and its captured response.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "request",
+        "response"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Harness label for the marker, unique within the document.",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "request": {
+          "$ref": "#/$defs/codeobj_marker_request"
+        },
+        "response": {
+          "$ref": "#/$defs/codeobj_marker_response"
+        }
+      }
+    },
+    "callback_name": {
+      "description": "Harness callback: allocate (alloc_cb), copy (copy_fn) or free (dealloc_cb).",
+      "enum": [
+        "allocate",
+        "copy",
+        "free"
+      ]
+    },
+    "callback_allocation": {
+      "type": "string",
+      "description": "Allocation named by the order of the successful allocate calls.",
+      "pattern": "^allocation_[0-9]+$"
+    },
+    "injected_failure": {
+      "type": "object",
+      "description": "The harness callback that returns status instead of running.",
+      "additionalProperties": false,
+      "required": [
+        "callback",
+        "call_index",
+        "status"
+      ],
+      "properties": {
+        "callback": {
+          "description": "The harness can fail allocate and copy calls; frees always run.",
+          "enum": [
+            "allocate",
+            "copy"
+          ]
+        },
+        "call_index": {
+          "type": "integer",
+          "description": "0-based count among calls of that callback.",
+          "minimum": 0
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        }
+      }
+    },
+    "create_failure_request": {
+      "type": "object",
+      "description": "Exact aqlprofile_att_profile_t input other than the agent, plus any injected callback failure.",
+      "additionalProperties": false,
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "parameters": {
+          "type": "array",
+          "description": "aqlprofile_att_parameter_t entries in call order. An empty list selects aqlprofile's defaults.",
+          "items": {
+            "$ref": "#/$defs/request_parameter"
+          }
+        },
+        "injected_failure": {
+          "$ref": "#/$defs/injected_failure"
+        }
+      }
+    },
+    "callback": {
+      "type": "object",
+      "description": "One harness callback in call order. Copies record their destination and size, not their bytes. status appears only when the call failed; a failed allocate has no allocation.",
+      "additionalProperties": false,
+      "required": [
+        "call"
+      ],
+      "properties": {
+        "call": {
+          "$ref": "#/$defs/callback_name"
+        },
+        "allocation": {
+          "$ref": "#/$defs/callback_allocation"
+        },
+        "offset_bytes": {
+          "$ref": "#/$defs/offset_hex"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flags": {
+          "$ref": "#/$defs/allocation_flags"
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "call": {
+              "const": "allocate"
+            }
+          },
+          "required": [
+            "size_bytes",
+            "flags"
+          ],
+          "not": {
+            "required": [
+              "offset_bytes"
+            ]
+          },
+          "oneOf": [
+            {
+              "required": [
+                "allocation"
+              ],
+              "not": {
+                "required": [
+                  "status"
+                ]
+              }
+            },
+            {
+              "required": [
+                "status"
+              ],
+              "not": {
+                "required": [
+                  "allocation"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "properties": {
+            "call": {
+              "const": "copy"
+            }
+          },
+          "required": [
+            "allocation",
+            "offset_bytes",
+            "size_bytes"
+          ],
+          "not": {
+            "required": [
+              "flags"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "call": {
+              "const": "free"
+            }
+          },
+          "required": [
+            "allocation"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "offset_bytes"
+                ]
+              },
+              {
+                "required": [
+                  "size_bytes"
+                ]
+              },
+              {
+                "required": [
+                  "flags"
+                ]
+              },
+              {
+                "required": [
+                  "status"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "create_failure": {
+      "type": "object",
+      "description": "What a failed aqlprofile_att_create_packets call returned, wrote and called.",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "handle_written",
+        "written_packets",
+        "callbacks"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "handle_written": {
+          "type": "boolean",
+          "description": "Whether the handle output changed from the harness's sentinel."
+        },
+        "written_packets": {
+          "type": "array",
+          "description": "Output AQL packets that changed from the harness's fill byte.",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "start_packet",
+              "stop_packet"
+            ]
+          }
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/callback"
+          }
+        }
+      }
+    },
+    "create_failure_case": {
+      "type": "object",
+      "description": "One failing aqlprofile_att_create_packets request and what it did.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "request",
+        "failure"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Harness label for the case, unique within the document.",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "request": {
+          "$ref": "#/$defs/create_failure_request"
+        },
+        "failure": {
+          "$ref": "#/$defs/create_failure"
+        }
+      }
+    },
+    "att_dump": {
+      "type": "object",
+      "description": "ATT packet cases of one API for one architecture.",
+      "additionalProperties": false,
+      "required": [
+        "format_version",
+        "gfx",
+        "topology",
+        "byte_order"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "att"
+          ]
+        },
+        {
+          "required": [
+            "codeobj_marker"
+          ]
+        },
+        {
+          "required": [
+            "create_failure"
+          ]
+        }
+      ],
+      "properties": {
+        "format_version": {
+          "description": "Linear packet-dump format version for compatibility checks.",
+          "const": 1
+        },
+        "gfx": {
+          "type": "string",
+          "description": "GPU architecture name used to register the agent.",
+          "pattern": "^gfx[0-9a-z]+$"
+        },
+        "topology": {
+          "type": "string",
+          "description": "Relative path of the agent and IP-discovery fixture document for this architecture.",
+          "pattern": "^\\.\\./gfx[0-9a-z]+_ip_discovery\\.json$"
+        },
+        "byte_order": {
+          "description": "Byte order used when interpreting raw dword arrays.",
+          "const": "little-endian"
+        },
+        "att": {
+          "type": "array",
+          "description": "ATT cases in generation order. The command allocation's position, and so its base, can differ between cases.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/att_case"
+          }
+        },
+        "codeobj_marker": {
+          "type": "array",
+          "description": "aqlprofile_att_codeobj_marker cases in generation order. Each call is independent of create and gets its own handle.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/codeobj_marker_case"
+          }
+        },
+        "create_failure": {
+          "type": "array",
+          "description": "aqlprofile_att_create_packets calls that fail, in generation order.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/create_failure_case"
+          }
+        }
+      }
+    }
+  }
+}
