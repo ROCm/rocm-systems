@@ -38,6 +38,13 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
     - Library Management API: added `hipKernelSetCacheConfig`, the HIP equivalent of CUDA's `cuKernelSetCacheConfig`. This API allows applications to configure per-kernel L1/shared memory cache preferences without modifying kernel launch code, improving CUDA portability.
     - hipExtMemcpyBatchAsync` (beta) supports per-entry waits and signals: copy `i` can wait for a masked comparison on a 64-bit value before it starts and write, add or subtract a value after it completes. Entries the device can't run return `hipErrorNotSupported`. This is an AMD only API that supports asymmetric GPU-to-GPU swap operations. It also adds forward-compatible attributes structure with room to grow for optimized scheduling.
     - Added CUDA-compatible `cooperative_groups::invoke_one` and `cooperative_groups::invoke_one_broadcast` APIs to HIP cooperative groups. This improves CUDA portability and enables workloads and libraries that rely on these cooperative group features.
+    - Graph Management: `hipStreamBeginRecaptureToGraph` captures a stream into an existing graph
+      by matching each operation, in creation order, against the existing nodes and updating those
+      nodes in place. Node handles are preserved, so an instantiated executable can be refreshed
+      with `hipGraphExecUpdate`. `hipErrorGraphRecaptureFailure` (918) is returned when a captured
+      operation does not match or an original node is left unmatched. Adding a node directly, or
+      destroying a node, on a graph that is being recaptured returns an error and does not change
+      the graph.
 * Added support for:
     - Anisotropic texture filtering via `hipTextureDesc.maxAnisotropy` in `hipCreateTextureObject` is now supported on gfx10+ targets. This improves CUDA compatibility and enables applications and rendering workloads that depend on anisotropic texture filtering.
     - OpenCL / Direct3D 9 (CL-D3D9) interoperability in the ROCm runtime on Windows, enabling OpenCL applications to share resources with Direct3D 9. This expands compatibility with multimedia workloads and frameworks, including AMF, that rely on CL-D3D9 integration.
@@ -55,6 +62,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed a stream synchronization deadlock that could occur when `hipStreamSynchronize` and `hipStreamWaitEvent` operated concurrently on the same stream. This change improves reliability for multi-threaded workloads, including frameworks such as PyTorch.
 * Fixed `surf1DLayeredread/write` and `surf2DLayeredread/write` to address array layers rather than treating the layer index as a mip level. Reads and writes now access the requested nonzero layer.
 * Fixed texture-object gather component selection, the `tex2Dgather` and `tex2DLayered` pointer overloads, the horizontal derivative passed by `tex3DGrad`, and explicit mip levels in `tex1DLayeredLod`/`tex2DLayeredLod`.
+* `hipGraphDestroy` on a graph that a stream is capturing or recapturing into, for example the target of `hipStreamBeginCaptureToGraph`, now returns `hipErrorIllegalState` and leaves the graph in place, matching CUDA. Previously it freed the graph while the stream still owned it, and the process crashed.
 * `hipDrvLaunchKernelEx` now validates cluster dimensions before dispatch. Previously, an oversized or overflowing cluster size (e.g. exceeding the device maximum, or a product that overflows `uint32_t`) reached the hardware and caused an `HSA_STATUS_ERROR_INVALID_ARGUMENT` queue abort. Both `hipDrvLaunchKernelEx` and `hipLaunchKernelExC` now return `hipErrorInvalidClusterSize` at the API boundary for invalid cluster dimensions, matching CUDA's `cudaErrorInvalidClusterSize` / `CUDA_ERROR_INVALID_CLUSTER_SIZE` behavior. A cluster size greater than 1 on a device that does not support clusters (`clusterMaxSize == 0`) is also rejected.
 * Kernels without an LDS carveout preference now dispatch with no preference instead of a 0% LDS hint, and `hipFuncSetCacheConfig(hipFuncCachePreferNone)` no longer overrides `hipDeviceSetCacheConfig`.
 * `hipDeviceGetCacheConfig` now returns the value set by `hipDeviceSetCacheConfig` on devices with a configurable LDS carveout.
