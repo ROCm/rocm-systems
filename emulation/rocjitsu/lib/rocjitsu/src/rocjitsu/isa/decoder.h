@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/decode_result.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "util/arena_alloc.h"
 
 #include <cstddef>
@@ -131,7 +132,10 @@ private:
 };
 
 /// @brief ISA-parameterized decoder.
-template <typename Isa> class IsaDecoder final : public Decoder {
+/// @tparam Family Set only by a built-in target provider supplying the matching
+/// full execution backend. A custom backend may resolve register inputs differently.
+template <typename Isa, IsaFamily Family = IsaFamily::Invalid>
+class IsaDecoder final : public Decoder {
 public:
   using Decoder::decode;
 
@@ -153,6 +157,14 @@ public:
     }
     if (validate_instruction_operands(*result.value(), emit_error).failed()) [[unlikely]] {
       return Result::failure();
+    }
+    // Mark only validated decodes. A custom subclass of a generated
+    // instruction can expose a different set of explicit operands.
+    if constexpr (Family != IsaFamily::Invalid) {
+      static_assert(std::same_as<Isa, typename IsaTrait<Family>::type>);
+      if (execution_backend_ && execution_backend_->operand_backend) {
+        result.value()->builtin_operand_family_ = static_cast<uint8_t>(Family);
+      }
     }
     return result;
   }

@@ -9,7 +9,7 @@
 namespace rocjitsu::rdna3 {
 
 std::unique_ptr<rocjitsu::Decoder> create_target_decoder() {
-  return make_isa_decoder<Isa>(&execution_backend());
+  return make_isa_decoder<Isa, IsaFamily::Rdna3>(&execution_backend());
 }
 
 } // namespace rocjitsu::rdna3
