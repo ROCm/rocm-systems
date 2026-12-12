@@ -222,17 +222,23 @@ load_acquire(const volatile uint64_t* ptr)
     return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
 }
 
-// KFD destroys a queue only after its read pointer catches the write pointer.
-// Give a copy that already retired its fence a moment to get there, and let the
-// caller skip DESTROY_QUEUE when the engine is still fetching.
 bool
-read_pointer_caught_up(const volatile uint64_t*  rptr,
-                       uint64_t                  posted,
-                       std::chrono::milliseconds budget)
+read_pointer_caught_up(const volatile uint64_t*            rptr,
+                       uint64_t                            posted,
+                       std::chrono::milliseconds           budget,
+                       const hsa_ext_amd_aql_pm4_packet_t* last_packet = nullptr)
 {
     const auto deadline = std::chrono::steady_clock::now() + budget;
     while(rptr != nullptr && load_acquire(rptr) < posted)
     {
+        // The AQL processor can invalidate a consumed slot before writing back read_dispatch_id.
+        if(last_packet)
+        {
+            constexpr auto type_mask = (1u << HSA_PACKET_HEADER_WIDTH_TYPE) - 1;
+            const auto     header    = __atomic_load_n(&last_packet->header, __ATOMIC_ACQUIRE);
+            if(((header >> HSA_PACKET_HEADER_TYPE) & type_mask) == HSA_PACKET_TYPE_INVALID)
+                return true;
+        }
         if(std::chrono::steady_clock::now() >= deadline) return false;
         std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
@@ -1006,10 +1012,13 @@ bool
 kfd_aql_queue_t::close()
 {
     auto lock = std::unique_lock{_impl->mutex};
-    if(!read_pointer_caught_up(_impl->queue.rptr, _impl->write_index, std::chrono::seconds{8}))
+    if(!_impl->queue.created || !_impl->write_index) return _impl->queue.close();
+    const auto* ring = static_cast<const hsa_ext_amd_aql_pm4_packet_t*>(_impl->queue.ring);
+    const auto& last = ring[(_impl->write_index - 1) & (AQL_QUEUE_PACKETS - 1)];
+    if(!read_pointer_caught_up(
+           _impl->queue.rptr, _impl->write_index, std::chrono::seconds{8}, &last))
     {
-        ROCP_WARNING << "Leaving KFD AQL queue undestroyed: the read pointer has not "
-                        "reached the write pointer. DESTROY_QUEUE would time out and hang the GPU.";
+        ROCP_WARNING << "Leaving KFD AQL queue undestroyed: the last packet is still pending.";
         _impl->queue.abandon();
         return false;
     }

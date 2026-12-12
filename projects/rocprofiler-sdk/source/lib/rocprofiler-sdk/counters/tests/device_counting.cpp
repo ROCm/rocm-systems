@@ -422,6 +422,11 @@ protected:
         bool   abort_focused_test        = false;
 
         hsa_init();
+        // Limit each barrier wait so a stalled dispatch fails the test before counter sampling.
+        constexpr uint64_t barrier_timeout_seconds = 5;
+        uint64_t           ticks_per_second        = 0;
+        ASSERT_EQ(hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &ticks_per_second),
+                  HSA_STATUS_SUCCESS);
         registration::init_logging();
         registration::set_init_status(-1);
         context::push_client(1);
@@ -598,11 +603,13 @@ protected:
                         submitPacket(queue, &kernel_pkt);
                     submitPacket(queue, &barrier);
                     usleep(options.delay);
-                    hsa_signal_wait_relaxed(barrier_signal,
-                                            HSA_SIGNAL_CONDITION_EQ,
-                                            0,
-                                            UINT64_MAX,
-                                            HSA_WAIT_STATE_BLOCKED);
+                    // These short dispatches can retire without waking a blocked host waiter.
+                    // Check the signal itself and report a genuinely unfinished barrier.
+                    return hsa_signal_wait_scacquire(barrier_signal,
+                                                     HSA_SIGNAL_CONDITION_EQ,
+                                                     0,
+                                                     barrier_timeout_seconds * ticks_per_second,
+                                                     HSA_WAIT_STATE_ACTIVE) == 0;
                 };
 
                 uint64_t last_sample_user_data = 0;
@@ -653,12 +660,18 @@ protected:
                 }
                 while(sample_idx < options.sample_count)
                 {
-                    submit_work();
+                    if(!submit_work())
+                    {
+                        ADD_FAILURE() << "Barrier timed out for " << metric.name();
+                        abort_focused_test = true;
+                        break;
+                    }
                     sample_once(++sample_idx);
                 }
 
                 ROCPROFILER_CALL(rocprofiler_stop_context(ctx), "Could not stop context");
                 ROCPROFILER_CALL(rocprofiler_flush_buffer(opt_buff_id), "Could not flush buffer");
+                if(abort_focused_test) break;
 
                 if(options.sample_count > 0 &&
                    hsa_signal_wait_relaxed(found_data,
@@ -725,10 +738,10 @@ protected:
                     }
                 }
             }
+            hsa_queue_destroy(queue);
             hsa_signal_destroy(profiler_signal);
             hsa_signal_destroy(barrier_signal);
             hsa_signal_destroy(found_data);
-            hsa_queue_destroy(queue);
             if(abort_focused_test) break;
         }
         if(abort_focused_test) return;
