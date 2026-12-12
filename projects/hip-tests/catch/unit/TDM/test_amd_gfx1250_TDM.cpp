@@ -7,7 +7,9 @@
 #include <resource_guards.hh>
 #include <hip/amd_detail/amd_gfx1250_TDM.h>
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #if defined(__clang__) && defined(__HIP__)
 typedef uint32_t v4u __attribute__((ext_vector_type(4)));
@@ -131,21 +133,26 @@ __global__ void TDM_gather_load_tester(const int* data, int* result) {
     group1.tileDim0(kGatherRowWidth);    // elements copied per gathered row
     group1.tileDim1(kGatherNumIndices);  // repurposed: number of valid indices
 
-    // Packed with literal (compile-time-constant) indices rather than a runtime loop over
-    // kGatherIndices: a runtime-indexed access would require kGatherIndices to exist as
-    // addressable device memory, which a plain (non-__device__) constexpr array is not
-    // guaranteed to have -- it's only usable in device code as a compile-time constant.
-    gfx1250_TDM_GROUP2 group2;
-    group2.m_bitfield[0] = uint32_t{kGatherIndices[0]} | (uint32_t{kGatherIndices[1]} << 16);
-    group2.m_bitfield[1] = uint32_t{kGatherIndices[2]} | (uint32_t{kGatherIndices[3]} << 16);
-    group2.m_bitfield[2] = uint32_t{kGatherIndices[4]} | (uint32_t{kGatherIndices[5]} << 16);
-    group2.m_bitfield[3] = uint32_t{kGatherIndices[6]} | (uint32_t{kGatherIndices[7]} << 16);
+    // Use constant subscripts so kGatherIndices needs no device storage.
+    gfx1250_TDM_GATHER_GROUP2_16BIT group2;
+    group2.rowIndex(0, kGatherIndices[0]);
+    group2.rowIndex(1, kGatherIndices[1]);
+    group2.rowIndex(2, kGatherIndices[2]);
+    group2.rowIndex(3, kGatherIndices[3]);
+    group2.rowIndex(4, kGatherIndices[4]);
+    group2.rowIndex(5, kGatherIndices[5]);
+    group2.rowIndex(6, kGatherIndices[6]);
+    group2.rowIndex(7, kGatherIndices[7]);
 
-    gfx1250_TDM_GROUP3 group3;
-    group3.m_bitfield[0] = uint32_t{kGatherIndices[8]} | (uint32_t{kGatherIndices[9]} << 16);
-    group3.m_bitfield[1] = uint32_t{kGatherIndices[10]} | (uint32_t{kGatherIndices[11]} << 16);
-    group3.m_bitfield[2] = uint32_t{kGatherIndices[12]} | (uint32_t{kGatherIndices[13]} << 16);
-    group3.m_bitfield[3] = uint32_t{kGatherIndices[14]} | (uint32_t{kGatherIndices[15]} << 16);
+    gfx1250_TDM_GATHER_GROUP3_16BIT group3;
+    group3.rowIndex(0, kGatherIndices[8]);
+    group3.rowIndex(1, kGatherIndices[9]);
+    group3.rowIndex(2, kGatherIndices[10]);
+    group3.rowIndex(3, kGatherIndices[11]);
+    group3.rowIndex(4, kGatherIndices[12]);
+    group3.rowIndex(5, kGatherIndices[13]);
+    group3.rowIndex(6, kGatherIndices[14]);
+    group3.rowIndex(7, kGatherIndices[15]);
 
     v8u v8u_zeros{0, 0, 0, 0, 0, 0, 0, 0};
     __builtin_amdgcn_tensor_load_to_lds(group0.m_bitfield, group1.m_bitfield, group2.m_bitfield,
@@ -171,6 +178,58 @@ __global__ void TDM_gather_load_tester(const int* data, int* result) {
     __builtin_amdgcn_tensor_store_from_lds(store_group0.m_bitfield, store_group1.m_bitfield,
                                            v4u_zeros, v4u_zeros, v8u_zeros, 0);
     __builtin_amdgcn_s_wait_tensorcnt(0);
+  }
+}
+
+// Both D2 and D3 contain indices above the 16-bit limit to expose truncation.
+constexpr uint32_t kWideIndices[] = {65537, 3, 65540, 1, 7, 65536, 2, 65539};
+constexpr int kWideTensorRows = 65541;
+constexpr int kWideTileRows = sizeof(kWideIndices) / sizeof(kWideIndices[0]);
+constexpr int kWideTileElems = kWideTileRows * kGatherRowWidth;
+
+template <bool Scatter> __global__ void TDM_copy_32bit_indices(const int* input, int* result) {
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_tensor_load_to_lds)) {
+    __shared__ int shmem[kWideTileElems];
+
+    gfx1250_TDM_GROUP0 group0;
+    group0.globalAddr(reinterpret_cast<uintptr_t>(Scatter ? result : input));
+    group0.ldsAddr(reinterpret_cast<uintptr_t>(shmem));
+    group0.gatherMode(/*enable=*/1, /*value=*/1);  // 32-bit indices
+
+    gfx1250_TDM_GROUP1 group1;
+    group1.dataSize(2);
+    group1.tensorDim0(kGatherRowWidth);
+    group1.tensorDim1(kWideTensorRows);
+    group1.tensorDim0Stride(kGatherRowWidth);
+    group1.tileDim0(kGatherRowWidth);
+    group1.tileDim1(kWideTileRows);
+
+    gfx1250_TDM_GATHER_GROUP2_32BIT group2;
+    group2.rowIndex(0, kWideIndices[0]);
+    group2.rowIndex(1, kWideIndices[1]);
+    group2.rowIndex(2, kWideIndices[2]);
+    group2.rowIndex(3, kWideIndices[3]);
+
+    gfx1250_TDM_GATHER_GROUP3_32BIT group3;
+    group3.rowIndex(0, kWideIndices[4]);
+    group3.rowIndex(1, kWideIndices[5]);
+    group3.rowIndex(2, kWideIndices[6]);
+    group3.rowIndex(3, kWideIndices[7]);
+
+    // Use ordinary accesses on the other side of LDS to test one TDM operation at a time.
+    if constexpr (Scatter) {
+      shmem[threadIdx.x] = input[threadIdx.x];
+      __syncthreads();
+      __builtin_amdgcn_tensor_store_from_lds(group0.m_bitfield, group1.m_bitfield,
+                                             group2.m_bitfield, group3.m_bitfield, v8u{}, 0);
+      __builtin_amdgcn_s_wait_tensorcnt(0);
+    } else {
+      __builtin_amdgcn_tensor_load_to_lds(group0.m_bitfield, group1.m_bitfield, group2.m_bitfield,
+                                          group3.m_bitfield, v8u{}, 0);
+      __builtin_amdgcn_s_wait_tensorcnt(0);
+      __syncthreads();
+      result[threadIdx.x] = shmem[threadIdx.x];
+    }
   }
 }
 
@@ -318,6 +377,49 @@ TEST_CASE("TDM_Gather_load_16bit_indices") {
     }
   }
 }
+
+template <bool Scatter> static void RunTdm32BitIndexTest() {
+  if (!IsTDMCapable()) {
+    HIP_SKIP_TEST("32-bit TDM row index tests require gfx1250 or gfx1251");
+    return;
+  }
+
+  constexpr int kTensorElems = kWideTensorRows * kGatherRowWidth;
+  constexpr int kSourceElems = Scatter ? kWideTileElems : kTensorElems;
+  constexpr int kResultElems = Scatter ? kTensorElems : kWideTileElems;
+  LinearAllocGuard<int> input_dev(LinearAllocs::hipMalloc, kSourceElems * sizeof(int));
+  LinearAllocGuard<int> result_dev(LinearAllocs::hipMalloc, kResultElems * sizeof(int));
+  std::vector<int> input(kSourceElems);
+  std::vector<int> result(kResultElems);
+  std::vector<int> expected(kResultElems, -1);
+
+  for (int i = 0; i < kSourceElems; ++i) {
+    input[i] = i + 1;
+  }
+  for (int row = 0; row < kWideTileRows; ++row) {
+    const int src_row = Scatter ? row : kWideIndices[row];
+    const int dst_row = Scatter ? kWideIndices[row] : row;
+    for (int col = 0; col < kGatherRowWidth; ++col) {
+      expected[dst_row * kGatherRowWidth + col] = input[src_row * kGatherRowWidth + col];
+    }
+  }
+
+  HIP_CHECK(
+      hipMemcpy(input_dev.ptr(), input.data(), kSourceElems * sizeof(int), hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(result_dev.ptr(), 0xFF, kResultElems * sizeof(int)));
+  TDM_copy_32bit_indices<Scatter><<<1, kWideTileElems>>>(input_dev.ptr(), result_dev.ptr());
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipMemcpy(result.data(), result_dev.ptr(), kResultElems * sizeof(int),
+                      hipMemcpyDeviceToHost));
+
+  const auto mismatch = std::mismatch(expected.begin(), expected.end(), result.begin());
+  CAPTURE(mismatch.first - expected.begin());
+  REQUIRE(mismatch.first == expected.end());
+}
+
+TEST_CASE("TDM_Gather_load_32bit_indices") { RunTdm32BitIndexTest<false>(); }
+
+TEST_CASE("TDM_Scatter_store_32bit_indices") { RunTdm32BitIndexTest<true>(); }
 
 TEST_CASE("TDM_Stride_Encoding") {
   if (!IsTDMCapable()) {
