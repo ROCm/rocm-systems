@@ -4,6 +4,7 @@
 #include "rocjitsu/code/analysis/waitcheck/target.h"
 #include "rocjitsu/isa/isa_family.h"
 
+#include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
@@ -29,6 +30,21 @@ uint8_t WaitcheckTarget::legacy_scratch_halves(const Operand *op) {
   return selector == amdgpu::kFlatScratchSelectorLast && !op->to_register_ref() ? 2u : 0u;
 }
 
+std::optional<RegisterRef> WaitcheckTarget::source_register(const Instruction &inst, int index,
+                                                            rocjitsu::IsaFamily arch) {
+  const Operand &operand = *inst.src_operand(index);
+  // CDNA matrix A/B inputs are vector-only. Even below the named VGPR
+  // selector range, execution uses the low byte. C accepts constants.
+  if ((inst.flags() & MATRIX_REGISTER_ACCESSES) && index < 2 &&
+      (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) && operand.is_vgpr() &&
+      !operand.has_register_selector() && !operand.is_fieldless() &&
+      static_cast<uint32_t>(operand.encoding_value()) < amdgpu::ACC_VGPR_OFFSET) {
+    return RegisterRef{RegClass::VGPR, operand.unified_vgpr_index(),
+                       static_cast<uint8_t>(operand.vgpr_count())};
+  }
+  return register_operand(operand, arch);
+}
+
 std::optional<RegisterRef> WaitcheckTarget::register_operand(const Operand &operand,
                                                              rocjitsu::IsaFamily arch) {
   if (const auto ref = operand.to_register_ref()) {
@@ -36,6 +52,14 @@ std::optional<RegisterRef> WaitcheckTarget::register_operand(const Operand &oper
   }
   if (operand.has_register_selector()) {
     const auto selector = static_cast<uint32_t>(operand.encoding_value());
+    // GFX9 names SGPRs 104 and 105 XNACK_MASK and omits them from
+    // ordinary operand refs. Scalar loads can write either word or both.
+    if (arch_uses_legacy_flat_scratch_sgprs(arch) && selector > amdgpu::kFlatScratchSelectorLast &&
+        selector <= amdgpu::kScalarSgprSelectorLast) {
+      const uint8_t width =
+          selector < amdgpu::kScalarSgprSelectorLast && operand.size_bits() >= 64 ? 2 : 1;
+      return RegisterRef{RegClass::SGPR, static_cast<uint16_t>(selector), width};
+    }
     if (selector == amdgpu::kVccSelectorFirst || selector == amdgpu::kVccSelectorLast) {
       const auto half = static_cast<uint16_t>(selector - amdgpu::kVccSelectorFirst);
       const uint8_t width = half == 0 && operand.size_bits() >= 64 ? 2 : 1;
@@ -817,9 +841,12 @@ util::Result WaitcheckTarget::classify_memory_events_into(const Instruction &ins
     return util::Result::success();
   }
 
+  // CDNA5 10.7 orders cluster loads to VGPRs with other LOADcnt loads.
+  // The async-to-LDS forms were classified above.
   if ((memory_kind == MemoryKind::Load && !(inst.flags() & SMEM) &&
-       (addressing == MemoryAddressing::Global || addressing == MemoryAddressing::Scratch ||
-        addressing == MemoryAddressing::Buffer || addressing == MemoryAddressing::TypedBuffer ||
+       (addressing == MemoryAddressing::Global || addressing == MemoryAddressing::Cluster ||
+        addressing == MemoryAddressing::Scratch || addressing == MemoryAddressing::Buffer ||
+        addressing == MemoryAddressing::TypedBuffer ||
         (addressing == MemoryAddressing::Image && operation != Operation::IMAGE_MSAA_LOAD))) ||
       operation == Operation::IMAGE_GET_RESINFO) {
     events.push_back({WaitCounterKind::Load, WaitEventKind::VmemNoSamplerLoad});

@@ -1530,13 +1530,13 @@ public:
     return owns_vgpr_range(wf, base, count);
   }
 
-  /// RDNA 3.5 suppresses the complete vector-memory result outside the guest's
+  /// RDNA and CDNA5 suppress the complete vector-memory result outside the guest's
   /// allocated VGPR tuple, even if that tuple fits in the simulator's register slot.
   [[nodiscard]] bool owns_memory_result_range(const Wavefront &wf, uint32_t base,
                                               uint32_t count) const {
     if (arch() == rocjitsu::IsaFamily::Rdna4 || arch() == rocjitsu::IsaFamily::Rdna3 ||
         arch() == rocjitsu::IsaFamily::Rdna3_5 || arch() == rocjitsu::IsaFamily::Rdna1 ||
-        arch() == rocjitsu::IsaFamily::Rdna2) {
+        arch() == rocjitsu::IsaFamily::Rdna2 || arch() == rocjitsu::IsaFamily::Cdna5) {
       return &wf.raw_cu() == this && wf.vgpr_alloc().contains(base, count);
     }
     return owns_memory_result_vgprs(wf, base, count);
@@ -2040,7 +2040,8 @@ private:
     // The decoded instruction already selects its ISA execution callback.
     inst->execute(*inst, &wf);
     if (inst->data()) {
-      if (config_.arch == rocjitsu::IsaFamily::Rdna4) {
+      if (config_.arch == rocjitsu::IsaFamily::Rdna4 ||
+          config_.arch == rocjitsu::IsaFamily::Cdna5) {
         nullify_unallocated_memory_result(*inst, wf);
       } else if ((config_.arch == rocjitsu::IsaFamily::Rdna3 ||
                   config_.arch == rocjitsu::IsaFamily::Rdna3_5) &&

@@ -2082,6 +2082,49 @@ TEST(MemoryWaitExecutionTest, SramEccD16ResultsCoverTheWholeDword) {
   }
 }
 
+TEST(MemoryWaitExecutionTest, Cdna5UnallocatedAtomicResultSuppressesTheLdsUpdate) {
+  for (uint8_t dst : {31, 32}) {
+    SCOPED_TRACE(dst);
+    GpuMemory memory("cdna5_atomic_memory");
+    L2Cache l2("cdna5_atomic_l2");
+    ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna5;
+    cfg.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 96;
+    cfg.vgprs_per_wf = 512;
+    cfg.lds_size_kb = 64;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "cdna5_atomic", cfg, &memory, &l2));
+    constexpr uint64_t pc = 0x1000;
+    auto *wf = cu->dispatch_wf(0, pc, 96, 288);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1);
+    wf->set_lds_size(1024);
+    wf->lds().write32(0, 1);
+    wf->lds().write32(8, 41);
+    const auto vb = wf->vgpr_alloc().base;
+    cu->write_vgpr(vb + 1, 0, 0);
+    cu->write_vgpr(vb + 2, 0, 8);
+    cu->write_vgpr(vb + 256 + dst, 0, 0xfeed);
+    const auto load = cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 1, .vdst = 3});
+    const auto add = cdna5::build_vds(cdna5::kDsAddRtnU32Vds, {.addr = 2, .data0 = 3, .vdst = dst});
+    memory.write32(pc, load[0]);
+    memory.write32(pc + 4, load[1]);
+    memory.write32(pc + 8, add[0]);
+    memory.write32(pc + 12, add[1]);
+    cu->step();
+    wf->set_vgpr_msb_mode(0x40); // Only the return destination is in bank 1.
+    cu->step();
+    EXPECT_EQ(wf->pc, pc + 16);
+    const bool fits = dst == 31;
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), fits ? 1u : 0u);
+    EXPECT_EQ(wf->lds().read32(8), fits ? 42u : 41u);
+    EXPECT_EQ(cu->read_vgpr(vb + 256 + dst, 0), fits ? 41u : 0xfeedu);
+  }
+}
+
 TEST(MemoryWaitExecutionTest, Gfx115xSuppressedMemoryTuplesHaveNoRegisterDependency) {
   enum class Load { DwordPair, TwoAddresses, BufferTfe, PackedBufferTfe, DroppedImageTfe, Stack };
   for (Load op : {Load::DwordPair, Load::TwoAddresses, Load::BufferTfe, Load::PackedBufferTfe,
@@ -3535,8 +3578,10 @@ TEST(MemoryWaitExecutionTest, DecodedFlatPlansMatchExecutedAddressesBeforeAnyReg
           state.check_instruction(inst, *wf);
           cu->track_memory_wait(inst, *wf);
           EXPECT_EQ(observed->reads, 0u);
-          const bool legacy_cdna = rocjitsu::arch_is_cdna_4_or_lower(arch);
-          const unsigned slots = !legacy_cdna || exec != 0 ? 1u : 0u;
+          const bool skips_idle = rocjitsu::arch_is_cdna_4_or_lower(arch) ||
+                                  arch == rocjitsu::IsaFamily::Rdna3 ||
+                                  arch == rocjitsu::IsaFamily::Rdna3_5;
+          const unsigned slots = !skips_idle || exec != 0 ? 1u : 0u;
           EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), slots);
           EXPECT_EQ(state.outstanding(WaitCounterKind::Load), slots);
           inst.execute(inst, wf);
@@ -3647,7 +3692,7 @@ struct MemoryWaitOrderingTest : ::testing::Test {
     config.xcnt_diagnostics = replay ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 128;
-    config.vgprs_per_wf = 32;
+    config.vgprs_per_wf = std::max(32u, allocated_vgprs);
     config.lds_size_kb = 64;
     ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(cu, "memory_wait_ordering_cu",
                                                                     config, &memory, &l2));
@@ -4520,6 +4565,125 @@ TEST_F(MemoryWaitOrderingTest, NativeLdsOverwritesOnlyOrderedFlatLdsLanes) {
       }
     }
   }
+}
+
+TEST_F(MemoryWaitOrderingTest, NullifiedDestinationDoesNotReadAPendingSource) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    const bool banked = arch == rocjitsu::IsaFamily::Cdna5;
+    for (bool fits : {true, false}) {
+      const uint32_t dst = (banked ? 255u : 31u) - fits;
+      for (bool ds : {false, true}) {
+        SCOPED_TRACE(std::format("arch={} dst={} ds={}", static_cast<unsigned>(arch), dst, ds));
+        ASSERT_NO_FATAL_FAILURE(setup(arch, false, banked ? 1024u : 32u));
+        lds_load(0);
+        if (banked) {
+          wf->set_vgpr_msb_mode(0xc0); // Destination in bank 3, source in bank 0.
+        }
+        if (ds) {
+          track(std::array{0xd9d80000u, dst << 24}); // ds_load_b64 v[dst:dst+1], v0.
+        } else {
+          track(std::array{0x7e000900u | (dst << 17)}); // v_cvt_f64_i32 v[dst:dst+1], v0.
+        }
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), fits ? 1u : 0u);
+      }
+    }
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx11NullifiedFlatCannotRetireAnOlderLdsRead) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    for (bool fits : {false, true}) {
+      for (uint32_t count : {1u, 63u}) {
+        SCOPED_TRACE(
+            std::format("arch={} fits={} count={}", static_cast<unsigned>(arch), fits, count));
+        ASSERT_NO_FATAL_FAILURE(setup(arch));
+        lds_load(2);
+        for (uint32_t i = 1; i < count; ++i) {
+          lds_load(4);
+        }
+        // flat_load_b64 v[30:31] or v[31:32], v[0:1].
+        track(std::array{0xdc540000u, fits ? 0x1e7c0000u : 0x1f7c0000u});
+        auto &state = *wf->memory_wait_scoreboard();
+        state.wait(WaitCounterKind::Load, 0);
+        if (count == 1) {
+          state.wait(WaitCounterKind::Ds, 1);
+        }
+        // At capacity the incoming position itself forces progress.
+        state.access({RegClass::VGPR, 2, 1}, 1, 0xf, false);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), fits ? 0u : 1u);
+      }
+    }
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5NullifiedClusterLoadDoesNotProtectTheAddress) {
+  for (uint8_t dst : {30, 31}) {
+    ASSERT_NO_FATAL_FAILURE(setup(rocjitsu::IsaFamily::Cdna5, true));
+    wf->set_mode_raw(1u << 25);
+    track(cdna5::build_vglobal(cdna5::kClusterLoadB64Vglobal,
+                               {.saddr = kModernNullSelector, .vdst = dst, .vaddr = 4}));
+    track(std::array{0x7e080280u}); // v_mov_b32 v4, 0
+    EXPECT_EQ(cu->xcnt_diagnostic_count(), dst == 30 ? 1u : 0u);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5NullifiedClusterLoadDoesNotProtectExecAfterAStore) {
+  for (uint8_t dst : {30, 31}) {
+    ASSERT_NO_FATAL_FAILURE(setup(rocjitsu::IsaFamily::Cdna5, true));
+    wf->set_mode_raw(1u << 25);
+    track(cdna5::build_vglobal(cdna5::kGlobalStoreB32Vglobal,
+                               {.saddr = kModernNullSelector, .vsrc = 8, .vaddr = 0}));
+    track(cdna5::build_vglobal(cdna5::kClusterLoadB64Vglobal,
+                               {.saddr = kModernNullSelector, .vdst = dst, .vaddr = 4}));
+    // The pending store forces an X position even if the load cannot return.
+    EXPECT_EQ(wf->memory_wait_scoreboard()->outstanding(WaitCounterKind::X), 2u);
+    track(cdna5::build_sopp(cdna5::kSWaitStorecntSopp, {.simm16 = 0}));
+    track(std::array{0xbefe0080u}); // s_mov_b32 exec_lo, 0
+    EXPECT_EQ(cu->xcnt_diagnostic_count(), dst == 30 ? 1u : 0u);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx9NativeVmemOverwriteOrdersOnlyFlatVmemLanes) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (uint64_t shared : {0u, 0b0101u, 0b1111u}) {
+      for (bool wait_lds : {false, true}) {
+        SCOPED_TRACE(std::format("arch={} shared={} wait={}", static_cast<unsigned>(arch), shared,
+                                 wait_lds));
+        ASSERT_NO_FATAL_FAILURE(setup(arch));
+        set_test_flat_domains(*cu, *wf, shared);
+        flat_load(2);
+        if (wait_lds) {
+          wf->memory_wait_scoreboard()->wait(WaitCounterKind::Ds, 0);
+        }
+        TestMemoryLoad global(Operation::GLOBAL_LOAD_DWORD, MemoryAddressing::Global);
+        ASSERT_NO_FATAL_FAILURE(global.initialize(2));
+        track(global);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), shared && !wait_lds ? 1u : 0u);
+      }
+    }
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx9PartialOverwriteRetainsOtherFlatLanes) {
+  ASSERT_NO_FATAL_FAILURE(setup(rocjitsu::IsaFamily::Cdna3));
+  set_test_flat_domains(*cu, *wf, 0);
+  flat_load(2);
+  wf->set_exec(1);
+  for (unsigned dst : {2u, 4u}) {
+    TestMemoryLoad global(Operation::GLOBAL_LOAD_DWORD, MemoryAddressing::Global);
+    ASSERT_NO_FATAL_FAILURE(global.initialize(dst));
+    track(global);
+  }
+  auto &state = *wf->memory_wait_scoreboard();
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 3u);
+  state.wait(WaitCounterKind::Load, 1);
+  // The first native load is ready. The other lanes still hold the
+  // original FLAT result, whose completion requires a full drain.
+  state.access({RegClass::VGPR, 2, 1}, 1, 0xf, false);
+  EXPECT_EQ(cu->memory_wait_diagnostic_count(), 0u);
+  state.access({RegClass::VGPR, 2, 1}, 2, 0xf, false);
+  EXPECT_EQ(cu->memory_wait_diagnostic_count(), 1u);
 }
 
 TEST_F(MemoryWaitOrderingTest, PartialWaitRetiresFlatResultFromGfx10) {
