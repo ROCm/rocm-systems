@@ -1113,6 +1113,24 @@ internal slot.
           GIN fails on that communicator for every backend in the list.
         | Default: unset (every backend except rocSHMEM GDA may be active)
 
+    * - | ``RCCL_IB_CAST_WRITE_ONLY``
+        | Selects the write-only GIN protocol for the GIN proxy over the
+          ``IB-CAST`` transport. The protocol emulates RDMA READ and FETCH_ADD
+          with RDMA WRITE and WRITE_WITH_IMM, so GIN works on NICs that cannot
+          complete those verbs. Put stays an RDMA WRITE; Signal and Get are
+          emulated. RCCL-specific. Has no effect on other transports or GIN
+          backends.
+      - | ``-1``: Auto. Use write-only if a loopback probe on this rank reports
+          that READ or FETCH_ADD is missing. Otherwise use native verbs
+          (default).
+        | ``0``: Force native RDMA READ and FETCH_ADD.
+        | ``1``: Force write-only, even on NICs that support native verbs.
+        | Every rank must use the same mode. A communicator with mixed modes
+          fails with ``ncclInvalidUsage``.
+        | When write-only is enabled, RCCL logs
+          ``NET/IB/GIN: write-only protocol enabled`` at ``INFO``.
+        | Default: ``-1``
+
     * - | ``NCCL_GIN_ALLGATHER_ENABLE``
         | GIN-SDMA AllGather on a single node. Compiled only in the
           ``--rocshmem-gin`` build.

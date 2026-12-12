@@ -4578,6 +4578,105 @@
         }
       ]
     },
+    "gin_write_only": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "description": "IB-CAST GIN write-only protocol across two nodes. RCCL_IB_CAST_WRITE_ONLY=1 forces Put, Signal and Get over WRITE / WRITE_WITH_IMM emulation regardless of probe results.",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "RCCL_IB_CAST_WRITE_ONLY": "1"
+      },
+      "tests": [
+        {
+          "name": "GIN_WriteOnly_IPutBasic",
+          "description": "Write-only: iput RDMA write completes and data matches",
+          "test_filter": "*RmaMPITest.IPutBasic*"
+        },
+        {
+          "name": "GIN_WriteOnly_IGetBasic",
+          "description": "Write-only: iget emulated via WRITE_WITH_IMM reverse-write returns correct data",
+          "test_filter": "*RmaMPITest.IGetBasic*"
+        },
+        {
+          "name": "GIN_WriteOnly_IPutSignal",
+          "description": "Write-only: put-with-signal (atomic inc/add emulated with IMM + CPU apply) completes with correct signal count",
+          "test_filter": "*RmaMPITest.IPutSignalInc*:*RmaMPITest.IPutSignalAdd*"
+        },
+        {
+          "name": "GIN_WriteOnly_MultipleInflight",
+          "description": "Write-only: multiple outstanding iput/iget complete without corruption",
+          "test_filter": "*RmaMPITest.MultipleInflightIPuts*:*RmaMPITest.MultipleInflightIGets*"
+        },
+        {
+          "name": "GIN_WriteOnly_GetFlush_Visibility",
+          "description": "Write-only: gin.flush makes prior gets visible in the same kernel",
+          "test_filter": "GinMPIDeviceTests.GetFlush_Visibility"
+        },
+        {
+          "name": "GIN_WriteOnly_GetFlushAsyncWait_Visibility",
+          "description": "Write-only: gin.flushAsync + gin.wait makes prior gets visible in the same kernel",
+          "test_filter": "GinMPIDeviceTests.GetFlushAsyncWait_Visibility"
+        },
+        {
+          "name": "GIN_WriteOnly_PutBurst_LocalCounter",
+          "description": "Write-only: 256-put burst through the GIN proxy",
+          "test_filter": "GinMPIDeviceTests.PutBurst_LocalCounter"
+        }
+      ]
+    },
+
+    "gin_native_pinned": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "description": "IB-CAST GIN native verbs baseline across two nodes. RCCL_IB_CAST_WRITE_ONLY=0 pins native READ / FETCH_ADD as the control for the write-only comparison.",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "RCCL_IB_CAST_WRITE_ONLY": "0"
+      },
+      "tests": [
+        {
+          "name": "GIN_NativePinned_IPutBasic",
+          "description": "Native: iput RDMA write completes and data matches",
+          "test_filter": "*RmaMPITest.IPutBasic*"
+        },
+        {
+          "name": "GIN_NativePinned_IGetBasic",
+          "description": "Native: iget RDMA read returns correct data",
+          "test_filter": "*RmaMPITest.IGetBasic*"
+        },
+        {
+          "name": "GIN_NativePinned_IPutSignal",
+          "description": "Native: put-with-signal (RDMA atomic) completes with correct signal count",
+          "test_filter": "*RmaMPITest.IPutSignalInc*:*RmaMPITest.IPutSignalAdd*"
+        },
+        {
+          "name": "GIN_NativePinned_GetFlush_Visibility",
+          "description": "Native: gin.flush makes prior gets visible in the same kernel",
+          "test_filter": "GinMPIDeviceTests.GetFlush_Visibility"
+        }
+      ]
+    },
+
     "gin_device_get_flush": {
       "extends": "default",
       "is_gtest": true,
@@ -6465,6 +6564,18 @@
       "name": "Multi-Segment - Hybrid RMA stress (nightly)",
       "description": "8-rank hybrid IGet stress.",
       "config": "multisegment_hybrid_stress_nightly",
+      "enabled": true
+    },
+    {
+      "name": "GIN Write-Only Protocol (ib-cast, 2 nodes)",
+      "description": "IB-CAST GIN with RCCL_IB_CAST_WRITE_ONLY=1: Put / Signal / Get over WRITE and WRITE_WITH_IMM emulation, across two nodes",
+      "config": "gin_write_only",
+      "enabled": true
+    },
+    {
+      "name": "GIN Native Pinned Baseline (ib-cast, 2 nodes)",
+      "description": "IB-CAST GIN with RCCL_IB_CAST_WRITE_ONLY=0: native verbs control for the write-only comparison, across two nodes",
+      "config": "gin_native_pinned",
       "enabled": true
     }
   ]
