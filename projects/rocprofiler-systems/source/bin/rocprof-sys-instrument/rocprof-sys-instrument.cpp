@@ -428,6 +428,26 @@ try
         _argv[i] = nullptr;
     }
 
+    // release the argument copies on every return path (e.g. --help, parse errors)
+    struct argv_guard
+    {
+        int&    argc_ref;
+        int&    cmdc_ref;
+        char**& argv_ref;
+        char**& cmdv_ref;
+
+        ~argv_guard()
+        {
+            std::for_each(argv_ref, argv_ref + argc_ref, std::free);
+            delete[] argv_ref;
+            std::for_each(cmdv_ref, cmdv_ref + cmdc_ref, std::free);
+            delete[] cmdv_ref;
+        }
+    };
+    const argv_guard argv_cleanup{
+        .argc_ref = argc, .cmdc_ref = _cmdc, .argv_ref = _argv, .cmdv_ref = _cmdv
+    };
+
     auto copy_str = [](char*& _dst, const char* _src) { _dst = strdup(_src); };
 
     copy_str(_argv[0], argv[0]);
@@ -2876,18 +2896,6 @@ try
             _compute_exit_code();
         }
     }
-
-    // cleanup
-    for(int i = 0; i < argc; ++i)
-    {
-        free(_argv[i]);
-    }
-    delete[] _argv;
-    for(int i = 0; i < _cmdc; ++i)
-    {
-        free(_cmdv[i]);
-    }
-    delete[] _cmdv;
 
     verbprintf(0, "End of rocprof-sys\n");
     verbprintf((code != 0) ? 0 : 1, "Exit code: %i\n", code);
