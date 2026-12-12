@@ -61,6 +61,25 @@ bool Wavefront::valu_destinations_allocated(const Instruction &inst) const {
 
 bool Wavefront::memory_destination_out_of_range(const Instruction &inst) const {
   const auto arch = cu_.arch();
+  // GFX11 and GFX12 nullify a vector memory request whose whole result
+  // doesn't fit. Image descriptors and per-word block masks have their
+  // own checks. Use the same decision for address reads and replay locks.
+  if (arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5 || arch == IsaFamily::Rdna4 ||
+      arch == IsaFamily::Cdna5) {
+    if (!inst.is_memory_op() || !inst.num_dst_operands() ||
+        inst.amdgpu_memory_addressing() == MemoryAddressing::Image) {
+      return false;
+    }
+    RegisterModifiers modifiers;
+    inst.amdgpu_register_modifiers(modifiers);
+    if (modifiers.block_data) {
+      return false;
+    }
+    // GFX11 includes TFE in the decoded width. GFX12 reserves it separately.
+    const bool status =
+        (arch == IsaFamily::Rdna4 || arch == IsaFamily::Cdna5) && modifiers.buffer_tfe;
+    return !RegisterAccess(*this).vgpr_results_fit_allocation(inst, status);
+  }
   if (arch != rocjitsu::IsaFamily::Cdna2 && arch != rocjitsu::IsaFamily::Cdna3 &&
       arch != rocjitsu::IsaFamily::Cdna4) {
     return false;
@@ -232,7 +251,10 @@ Wavefront::ValuDestinationCheck Wavefront::valu_destination_check(IsaFamily arch
     return ValuDestinationCheck::All;
   case IsaFamily::Rdna1:
   case IsaFamily::Rdna2:
+  case IsaFamily::Rdna3:
   case IsaFamily::Rdna3_5:
+  case IsaFamily::Rdna4:
+  case IsaFamily::Cdna5:
     return ValuDestinationCheck::Vgpr;
   default:
     return ValuDestinationCheck::None;
@@ -240,6 +262,12 @@ Wavefront::ValuDestinationCheck Wavefront::valu_destination_check(IsaFamily arch
 }
 
 bool Wavefront::vgpr_destinations_allocated(const Instruction &inst) const {
+  // These instructions resolve their destination index or width at execution.
+  if ((inst.flags() & (MATRIX_REGISTER_ACCESSES | RELATIVE_VGPR_DESTINATION)) &&
+      (cu_.arch() == IsaFamily::Rdna3 || cu_.arch() == IsaFamily::Rdna4 ||
+       cu_.arch() == IsaFamily::Cdna5)) {
+    return true;
+  }
   return RegisterAccess(*this).vgpr_results_fit_allocation(inst);
 }
 

@@ -160,6 +160,7 @@ public:
         : fifo(fifo), writeback(writeback) {}
     uint16_t fifo;
     VmemWriteback writeback;
+    bool native_vmem = false;
   };
   explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave = nullptr)
       : pending_(shadow), wave_(wave) {
@@ -233,8 +234,8 @@ public:
   /// Apply counter capacity for the given EXEC mask and any explicit instruction waits.
   void before(const Instruction &inst, rocjitsu::IsaFamily arch, uint64_t exec = ~uint64_t{0});
   /// Whether an instruction issued with EXEC zero can count toward this classified counter.
-  static bool counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
-                                    WaitCounterKind counter);
+  bool counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
+                             WaitCounterKind counter) const;
   /// Return whether address preparation can change which lanes supply VDATA.
   static bool needs_prepared_payload_lanes(const Instruction &inst, rocjitsu::IsaFamily arch);
   void check_instruction(const Instruction &inst, Wavefront &wf);

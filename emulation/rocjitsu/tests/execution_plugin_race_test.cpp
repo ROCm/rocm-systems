@@ -7851,7 +7851,7 @@ TEST(RaceDetectorPluginTest, MixedFlatAccessesLdsOnlyAfterItsGlobalLanesSucceed)
       const auto flat =
           op == Access::Load
               ? cdna5::build_vflat(cdna5::kFlatLoadB32Vflat,
-                                   {.saddr = kModernNullSelector, .vdst = 32, .vaddr = 4})
+                                   {.saddr = kModernNullSelector, .vdst = 31, .vaddr = 4})
               : cdna5::build_vflat(op == Access::Store ? cdna5::kFlatStoreB32Vflat
                                                        : cdna5::kFlatAtomicAddU32Vflat,
                                    {.saddr = kModernNullSelector, .vsrc = 6, .vaddr = 4});
@@ -11018,7 +11018,11 @@ TEST(RaceDetectorPluginTest, EmptyMemoryIssuesOrderOlderResultsOnGfx11AndGfx12) 
           const auto diagnostics = cu->memory_wait_diagnostic_count();
           const auto output = sink.str().size();
           ASSERT_NO_FATAL_FAILURE(advance(code.size()));
-          const bool hazard = younger == Younger::None && threshold == 1;
+          // An empty GFX11 FLAT cannot prove progress of the older LDS
+          // result, even when VM work was pending at issue.
+          const bool empty_flat = !split && route == Route::Flat &&
+                                  (younger == Younger::EmptyLoad || younger == Younger::EmptyStore);
+          const bool hazard = threshold == 1 && (younger == Younger::None || empty_flat);
           EXPECT_EQ(cu->memory_wait_diagnostic_count() != diagnostics, hazard);
           EXPECT_EQ(sink.str().find("Race on VGPR v8", output) != std::string::npos, hazard);
           EXPECT_EQ(wf->debug_read_vgpr(3, 0), 10u);

@@ -148,6 +148,7 @@ struct PendingEvent {
   uint32_t min_younger = 0;
   WaitCounterKind counter = WaitCounterKind::Load;
   bool vmem_atomic = false;
+  bool point_sample_accel = false;
   bool check_memory_order = false;
   bool check_program_end = false;
   bool check_counter_parity_order = false;
