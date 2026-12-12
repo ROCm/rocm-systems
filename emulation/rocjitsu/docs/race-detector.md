@@ -273,16 +273,34 @@ races. Some examples:
 
 ## LDS write-after-write reporting
 
-LDS write-after-write checking is off by default because the current check
-does not compare stored values. It reports unordered overlapping writes even
-when both write identical bytes, so their order does not change the value
-left in LDS. We intend to add value-aware filtering for this case in a
-follow-up.
+LDS write-after-write checking is off by default. When enabled, the detector
+keeps, for each LDS byte, its possible last writers: the writes that can still
+supply its value. A write replaces the possible writers ordered before it and
+joins those that are not, under the existing LDS ordering, wait and barrier
+rules, including the exemption for matching LDS atomics. A read does not
+change them. A read ordered after two or more possible writers is reported as
+a write-after-write: whichever write landed last decides what it reads. The
+report names the possible writers. A read that is not ordered after a possible
+writer is reported as a read-after-write instead. Unordered writes that no
+read observes before the workgroup ends are not reported. An atomic reads the
+bytes it updates, so an atomic over such bytes is reported as well.
 
-When enabled, an instruction that writes bytes also written by an unordered
-memory instruction is reported at the later write, even if no later
-instruction reads those bytes. The check uses the existing LDS ordering,
-wait and barrier rules, including the exemption for matching LDS atomics.
+A read is not reported when every possible writer stores the same known value
+in the bytes it reads, since their order cannot change the result. The bytes
+of a DS or FLAT store are known from its payload, and a tensor load's
+zero-filled elements are known to be zero. A Direct-to-LDS, async or tensor
+load's bytes become known when it writes them to LDS, before a read can be
+ordered after it. The bytes of an atomic, a `ds_write_src2` and a cluster
+multicast load are unknown, so a possible writer of that kind is always taken
+to differ.
+
+For example, wave 0 and wave 1 each store to the same dword with no barrier
+between the stores, then both wait and reach a barrier. Neither store is
+reported. A later read of the dword by either wave is reported if the stores
+write different values, since it can return either store's bytes. A store
+ordered after both, such as one issued after the barrier, replaces them, and
+reads after it are not reported.
+
 Enable LDS write-after-write checking with:
 
 ```json
@@ -292,6 +310,41 @@ Enable LDS write-after-write checking with:
 LDS read-after-write and write-after-read checks and register race checks
 remain enabled regardless of this option. The detector continues tracking
 LDS writes for those checks.
+
+### When a load's bytes become known
+
+A load into LDS joins the possible writers when it issues, before its data
+arrives, so its bytes start out unknown. The emulator notifies the plugin
+(`AmdgpuLdsDestinationWriteObserver`) right after the load writes LDS, and
+the plugin reads the load's bytes back from LDS then. That is the only time
+LDS is known to hold this load's bytes: a later write can replace them before
+any wait or barrier.
+
+The notification comes before the load's counter completes. A read is ordered
+after the load only through that counter, so a read that compares values
+always sees the load's bytes. A read that runs before the load lands is not
+ordered after it, and is reported as a read-after-write instead:
+
+```asm
+; wave 0                     ; wave 1                          ; wave 2
+ds_write_b32 [X], 7          buffer_load_dword ... lds
+s_waitcnt lgkmcnt(0)
+s_barrier                    s_barrier                         s_barrier
+                                                               ds_read_b32 [X]
+; racy: wave 1 did not wait on vmcnt, so the load may land before or after
+; the read. Reported as read-after-write against the load; no values compared.
+
+; wave 0                     ; wave 1                          ; wave 2
+ds_write_b32 [X], 7          buffer_load_dword ... lds  ; lands, bytes known
+s_waitcnt lgkmcnt(0)         s_waitcnt vmcnt(0)
+s_barrier                    s_barrier                         s_barrier
+                                                               ds_read_b32 [X]
+; ordered after both writers, both bytes known: write-after-write is reported
+; only if the load did not store 7.
+```
+
+Bytes that never become known (atomics, `ds_write_src2`, cluster multicast
+loads) count as different, which can only add reports.
 
 ## What this plugin detects
 
@@ -337,8 +390,8 @@ LDS writes for those checks.
   the same wave that touch the same LDS byte, in either order, until
   `s_wait_tensorcnt` or a full `tensorcnt` retires the earlier one. Two stores
   of the same tile only read it, which is safe; two loads over the same bytes
-  are an LDS write/write conflict, reported under the same rule when `lds_waw`
-  is enabled. Each instruction is registered when it issues, as other memory
+  are an LDS write/write conflict, reported at a later read of those bytes when
+  `lds_waw` is enabled. Each instruction is registered when it issues, as other memory
   instructions are, so an instruction that moves no data still occupies its
   `tensorcnt` slot, and a transfer that waits for memory is pending from the
   moment it issues.
@@ -416,8 +469,9 @@ following lifecycle:
    direction from the same wave (see Tensor DMA races above). An active async
    store's LDS source likewise conflicts with any later, overlapping LDS write
    from the same wave (see Async copy races above). With `lds_waw` enabled,
-   the detector also reports two tensor loads or two async loads from the same
-   wave that write overlapping LDS bytes while the first load is pending.
+   two tensor loads or two async loads from the same wave that write
+   overlapping LDS bytes while the first load is pending are reported at a
+   later read of those bytes.
 1. **WAVE_COMPLETE** — all counter obligations have been satisfied. The owning
    wave can reuse the result. The detector keeps the LDS bytes or attached
    source reads so that it can check unsynchronized accesses from peer waves.
@@ -764,8 +818,8 @@ by each successful query. GET_LOD uses sample writeback order and GET_RESINFO
 uses ordinary load writeback order.
 
 The plugin checks each LDS access against outstanding accesses to the same bytes.
-It reports read-after-write and write-after-read hazards, and write-after-write
-hazards when `lds_waw` is enabled. For VGPRs and scalar registers, the core checker
+It reports read-after-write and write-after-read hazards, and, when `lds_waw` is
+enabled, reads of bytes that unordered writes can supply (write-after-write). For VGPRs and scalar registers, the core checker
 flags a write that a pending asynchronous load could clobber. It also detects
 WAW between scalar loads targeting the same SGPR or TTMP.
 
@@ -935,8 +989,8 @@ The original
 - **Limited WAW detection**: VGPR WAW covers instruction writes and
   asynchronous memory writes that overlap a pending load. Scalar-register WAW
   covers instruction writes and scalar loads that overlap pending scalar-memory
-  destinations. When enabled, LDS WAW is reported under the rules for LDS
-  reads. Across waves, a wait followed by a workgroup barrier can order the
+  destinations. When enabled, LDS WAW is reported at a read that observes the
+  unordered writes. Across waves, a wait followed by a workgroup barrier can order the
   two writes. On gfx1250, acquiring the earlier write through an LDS barrier
   cell also orders them. Within a wave, the earlier LDS access must complete
   or share an ordering class with the later write. Completion-counter

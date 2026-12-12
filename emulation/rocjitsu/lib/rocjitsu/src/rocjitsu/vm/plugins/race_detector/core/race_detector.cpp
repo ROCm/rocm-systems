@@ -390,6 +390,24 @@ bool RaceDetector::handedOffTo(WaveId accessor, EventId eventId) const {
          acquiredRow(accessor)[handoffIndex(*kind, owner)] >= events_.handoffEpoch(eventId);
 }
 
+bool RaceDetector::unorderedWith(EventId eventId, WaveId accessor,
+                                 MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
+  if (events_.atomicLdsElementMatches(eventId, atomicBytes)) {
+    return false;
+  }
+  if (accessor == events_.waveId(eventId)) {
+    // The LDS bytes are safe only when the two operations share a proven FIFO
+    // completion class: operations in the same non-UNORDERED class complete in
+    // issue order. An explicit wait that completed the older access also makes
+    // them safe. A read's destination VGPR remains independently protected by
+    // its wait-counter obligations.
+    return !events_.ldsAccessComplete(eventId) &&
+           (currentMemoryOrder == MemoryOrderClass::UNORDERED ||
+            events_.ldsOrder(eventId) != currentMemoryOrder);
+  }
+  return !ordered(accessor, eventId) && !handedOffTo(accessor, eventId);
+}
+
 RaceDetector::BarrierCell &RaceDetector::barrierCell(uint32_t address) {
   const auto cell = std::ranges::find(cells_, address, &BarrierCell::address);
   if (cell != cells_.end()) {
@@ -490,19 +508,9 @@ bool RaceDetector::anyCheckedLdsEvent(WaveId accessor, bool pendingWrites,
                                       MemoryOrderClass currentMemoryOrder, int start, int end,
                                       uint8_t atomicBytes, Matches matches) const {
   const auto conflicts = [&](EventId id) {
-    return !events_.atomicLdsElementMatches(id, atomicBytes) && matches(id);
+    return unorderedWith(id, accessor, currentMemoryOrder, atomicBytes) && matches(id);
   };
   for (EventId eventId : pendingWrites ? ldsWriteEvents : ldsReadEvents) {
-    // The LDS bytes are safe only when the two operations share a proven FIFO
-    // completion class: operations in the same non-UNORDERED class complete in
-    // issue order. An explicit wait that completed the older access also makes
-    // them safe. A read's destination VGPR remains independently protected by
-    // its wait-counter obligations.
-    if (accessor == events_.waveId(eventId) &&
-        (events_.ldsAccessComplete(eventId) || (currentMemoryOrder != MemoryOrderClass::UNORDERED &&
-                                                events_.ldsOrder(eventId) == currentMemoryOrder))) {
-      continue;
-    }
     if (conflicts(eventId)) {
       return true;
     }
@@ -528,16 +536,10 @@ template <typename Matches>
 bool RaceDetector::anyCheckedAttachedRead(WaveId accessor, MemoryOrderClass currentMemoryOrder,
                                           Matches matches) const {
   for (const AttachedLdsRead &source : attachedLdsReads) {
-    const EventId id = source.id;
-    if (events_.waveId(id) == accessor) {
-      if (events_.ldsAccessComplete(id) || (currentMemoryOrder != MemoryOrderClass::UNORDERED &&
-                                            events_.ldsOrder(id) == currentMemoryOrder)) {
-        continue;
-      }
-    } else if (ordered(accessor, id) || handedOffTo(accessor, id)) {
-      continue;
-    }
-    if (matches(source)) {
+    // Callers apply their own atomic rule to attached reads, such as the
+    // exemption for an atomic of a barrier cell's width.
+    if (unorderedWith(source.id, accessor, currentMemoryOrder, /*atomicBytes=*/0) &&
+        matches(source)) {
       return true;
     }
   }
@@ -550,20 +552,16 @@ void RaceDetector::validateRead(int addr, WaveId wave, int lane, int nBytes,
     return;
   }
   if (hasPotentialLdsConflict(addr, nBytes, byteWriteCounts, wave, currentMemoryOrder)) {
-    reportUnorderedOverlaps(/*pendingWrites=*/true, addr, wave, lane, nBytes, /*isWrite=*/false,
-                            currentMemoryOrder, atomicBytes);
+    reportUnorderedOverlaps(LdsHazard::ReadAfterWrite, addr, wave, lane, nBytes, currentMemoryOrder,
+                            atomicBytes);
+  }
+  if (overlapsContested(addr, addr + nBytes)) {
+    reportObservedWrites(addr, wave, lane, nBytes, currentMemoryOrder, atomicBytes);
   }
 }
 
 void RaceDetector::validateWrite(int addr, WaveId wave, int lane, int nBytes,
                                  MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
-  validateWriteAfterRead(addr, wave, lane, nBytes, currentMemoryOrder, atomicBytes);
-  validateWriteAfterWrite(addr, wave, lane, nBytes, currentMemoryOrder, atomicBytes);
-}
-
-void RaceDetector::validateWriteAfterRead(int addr, WaveId wave, int lane, int nBytes,
-                                          MemoryOrderClass currentMemoryOrder,
-                                          uint8_t atomicBytes) const {
   if (addr < 0 || nBytes <= 0 || !validLdsRange(addr, nBytes)) {
     return;
   }
@@ -574,7 +572,8 @@ void RaceDetector::validateWriteAfterRead(int addr, WaveId wave, int lane, int n
         return false;
       }
       if (const auto byte = source.bytes.firstOverlap(addr, addr + nBytes)) {
-        RaceViolation violation{*byte, wave.value, lane, true, workgroupId, source.id};
+        RaceViolation violation(*byte, wave.value, lane, true, LdsHazard::WriteAfterRead,
+                                workgroupId, source.id);
         (source.barrierArrive ? violation.conflictsWithBarrierArrive
                               : violation.conflictsWithSrc2Read) = true;
         raceHandler(violation);
@@ -582,46 +581,37 @@ void RaceDetector::validateWriteAfterRead(int addr, WaveId wave, int lane, int n
       // Report every conflicting event.
       return false;
     });
-    reportUnorderedOverlaps(/*pendingWrites=*/false, addr, wave, lane, nBytes, /*isWrite=*/true,
-                            currentMemoryOrder, atomicBytes);
+    reportUnorderedOverlaps(LdsHazard::WriteAfterRead, addr, wave, lane, nBytes, currentMemoryOrder,
+                            atomicBytes);
   }
 }
 
-void RaceDetector::validateWriteAfterWrite(int addr, WaveId wave, int lane, int nBytes,
-                                           MemoryOrderClass currentMemoryOrder,
+void RaceDetector::reportUnorderedOverlaps(LdsHazard hazard, int addr, WaveId wave, int lane,
+                                           int nBytes, MemoryOrderClass currentMemoryOrder,
                                            uint8_t atomicBytes) const {
-  if (addr < 0 || nBytes <= 0 || !validLdsRange(addr, nBytes)) {
-    return;
-  }
-  if (checkLdsWaw_ &&
-      hasPotentialLdsConflict(addr, nBytes, byteWriteCounts, wave, currentMemoryOrder)) {
-    reportUnorderedOverlaps(/*pendingWrites=*/true, addr, wave, lane, nBytes, /*isWrite=*/true,
-                            currentMemoryOrder, atomicBytes);
-  }
-}
-
-void RaceDetector::reportUnorderedOverlaps(bool pendingWrites, int addr, WaveId wave, int lane,
-                                           int nBytes, bool isWrite,
-                                           MemoryOrderClass currentMemoryOrder,
-                                           uint8_t atomicBytes) const {
-  anyCheckedLdsEvent(wave, pendingWrites, currentMemoryOrder, addr, addr + nBytes, atomicBytes,
-                     [&](EventId eventId) {
-                       if (const auto byte =
-                               events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes);
-                           byte && !handedOffTo(wave, eventId)) {
-                         raceHandler({*byte, wave.value, lane, isWrite, workgroupId, eventId});
-                       }
-                       // Report every conflicting event.
-                       return false;
-                     });
+  assert(hazard != LdsHazard::WriteAfterWrite);
+  const bool isWrite = hazard == LdsHazard::WriteAfterRead;
+  anyCheckedLdsEvent(
+      wave, /*pendingWrites=*/!isWrite, currentMemoryOrder, addr, addr + nBytes, atomicBytes,
+      [&](EventId eventId) {
+        if (const auto byte = events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes)) {
+          raceHandler({*byte, wave.value, lane, isWrite, hazard, workgroupId, eventId});
+        }
+        // Report every conflicting event.
+        return false;
+      });
 }
 
 bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool isWrite,
                                MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
-  return (isWrite && mayConflictWith(accessed, wave, /*pendingWrites=*/false, currentMemoryOrder,
-                                     atomicBytes)) ||
-         ((!isWrite || checkLdsWaw_) &&
-          mayConflictWith(accessed, wave, /*pendingWrites=*/true, currentMemoryOrder, atomicBytes));
+  if (isWrite) {
+    return mayConflictWith(accessed, wave, /*pendingWrites=*/false, currentMemoryOrder,
+                           atomicBytes);
+  }
+  return mayConflictWith(accessed, wave, /*pendingWrites=*/true, currentMemoryOrder, atomicBytes) ||
+         std::ranges::any_of(accessed, [&](const Interval &interval) {
+           return overlapsContested(interval.start, interval.end);
+         });
 }
 
 bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
@@ -648,15 +638,13 @@ bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, boo
   // The fast path found a chunk with live bytes, so `accessed` is not empty.
   const int start = accessed.begin()->start;
   const int end = (accessed.end() - 1)->end;
-  return anyCheckedLdsEvent(
-      wave, pendingWrites, currentMemoryOrder, start, end, atomicBytes, [&](EventId eventId) {
-        const IntervalSet &bytes = events_.ldsIntervals(eventId);
-        return std::ranges::any_of(accessed,
-                                   [&](const Interval &interval) {
-                                     return bytes.overlapsRange(interval.start, interval.end);
-                                   }) &&
-               !handedOffTo(wave, eventId);
-      });
+  return anyCheckedLdsEvent(wave, pendingWrites, currentMemoryOrder, start, end, atomicBytes,
+                            [&](EventId eventId) {
+                              const IntervalSet &bytes = events_.ldsIntervals(eventId);
+                              return std::ranges::any_of(accessed, [&](const Interval &interval) {
+                                return bytes.overlapsRange(interval.start, interval.end);
+                              });
+                            });
 }
 
 bool RaceDetector::hasPotentialLdsConflict(int addr, int nBytes,
@@ -703,6 +691,171 @@ void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunk
         }
       }
       chunk.bytes += delta * nBytes;
+    }
+  }
+}
+
+bool RaceDetector::writerOrderedBefore(const LdsWriteRecord &writer, WaveId accessor,
+                                       MemoryOrderClass currentMemoryOrder,
+                                       uint8_t atomicBytes) const {
+  // An event's LDS bytes are published, and the event can be trimmed, only
+  // once every live wave has acquired it.
+  if (!events_.contains(writer.event) || !events_.hasLiveLdsIntervals(writer.event)) {
+    return true;
+  }
+  return !unorderedWith(writer.event, accessor, currentMemoryOrder, atomicBytes);
+}
+
+void RaceDetector::recordLdsWrite(EventId event, MemoryOrderClass writeOrder,
+                                  std::shared_ptr<const LdsStoredBytes> storedBytes) {
+  // An instruction that registers no event, such as one with no counter
+  // obligations, leaves no possible writer.
+  if (!checkLdsWaw_ || !events_.contains(event) || !events_.writesLds(event)) {
+    return;
+  }
+  const LdsAccess &access = events_.ldsAccess(event);
+  const LdsWriteRecord writer{.event = event,
+                              .wave = events_.waveId(event),
+                              .instruction = events_.instruction(event),
+                              .type = events_.type(event),
+                              .readModifyWrite = access.read_modify_write,
+                              .alignedAtomicBytes = access.aligned_atomic_bytes,
+                              .storedBytes = std::move(storedBytes)};
+  for (const Interval &interval : events_.ldsIntervals(event)) {
+    splitPossibleWritersAt(interval.start);
+    splitPossibleWritersAt(interval.end);
+    // Replace the ranges in the interval, then insert them again so that
+    // equal neighbors merge.
+    std::vector<std::pair<int, PossibleWriters>> updated;
+    int at = interval.start;
+    auto range = possibleWriters_.lower_bound(interval.start);
+    while (range != possibleWriters_.end() && range->first < interval.end) {
+      if (at < range->first) {
+        updated.emplace_back(at, PossibleWriters{range->first, {writer}});
+      }
+      PossibleWriters replaced{range->second.end, {writer}};
+      for (LdsWriteRecord &earlier : range->second.writers) {
+        if (!writerOrderedBefore(earlier, writer.wave, writeOrder, writer.alignedAtomicBytes)) {
+          replaced.writers.push_back(std::move(earlier));
+        }
+      }
+      if (range->second.writers.size() >= 2) {
+        --contestedRanges_;
+      }
+      at = replaced.end;
+      updated.emplace_back(range->first, std::move(replaced));
+      range = possibleWriters_.erase(range);
+    }
+    if (at < interval.end) {
+      updated.emplace_back(at, PossibleWriters{interval.end, {writer}});
+    }
+    for (auto &[start, replaced] : updated) {
+      insertPossibleWriters(start, std::move(replaced));
+    }
+  }
+}
+
+void RaceDetector::splitPossibleWritersAt(int at) {
+  auto range = possibleWriters_.upper_bound(at);
+  if (range == possibleWriters_.begin()) {
+    return;
+  }
+  --range;
+  if (range->first == at || range->second.end <= at) {
+    return;
+  }
+  PossibleWriters right = range->second;
+  range->second.end = at;
+  if (right.writers.size() >= 2) {
+    ++contestedRanges_;
+  }
+  possibleWriters_.emplace_hint(std::next(range), at, std::move(right));
+}
+
+void RaceDetector::insertPossibleWriters(int start, PossibleWriters range) {
+  auto next = possibleWriters_.lower_bound(start);
+  if (next != possibleWriters_.end() && next->first == range.end &&
+      next->second.writers == range.writers) {
+    range.end = next->second.end;
+    if (next->second.writers.size() >= 2) {
+      --contestedRanges_;
+    }
+    next = possibleWriters_.erase(next);
+  }
+  if (next != possibleWriters_.begin()) {
+    const auto previous = std::prev(next);
+    if (previous->second.end == start && previous->second.writers == range.writers) {
+      previous->second.end = range.end;
+      return;
+    }
+  }
+  if (range.writers.size() >= 2) {
+    ++contestedRanges_;
+  }
+  possibleWriters_.emplace_hint(next, start, std::move(range));
+}
+
+std::map<int, RaceDetector::PossibleWriters>::const_iterator
+RaceDetector::firstPossibleWritersAfter(int start) const {
+  auto range = possibleWriters_.upper_bound(start);
+  if (range != possibleWriters_.begin() && std::prev(range)->second.end > start) {
+    --range;
+  }
+  return range;
+}
+
+bool RaceDetector::overlapsContested(int start, int end) const {
+  if (contestedRanges_ == 0) {
+    return false;
+  }
+  for (auto range = firstPossibleWritersAfter(start);
+       range != possibleWriters_.end() && range->first < end; ++range) {
+    if (range->second.writers.size() >= 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void RaceDetector::reportObservedWrites(int addr, WaveId wave, int lane, int nBytes,
+                                        MemoryOrderClass currentMemoryOrder,
+                                        uint8_t atomicBytes) const {
+  // Whether every writer stores the same known value at `address`, so that
+  // their order cannot change what the read returns there.
+  const auto sameStoredByte = [](const std::vector<LdsWriteRecord> &writers, int address) {
+    std::optional<uint8_t> value;
+    for (const LdsWriteRecord &writer : writers) {
+      const std::optional<uint8_t> stored =
+          writer.storedBytes ? writer.storedBytes->at(address) : std::nullopt;
+      if (!stored || (value && *value != *stored)) {
+        return false;
+      }
+      value = stored;
+    }
+    return true;
+  };
+  for (auto range = firstPossibleWritersAfter(addr);
+       range != possibleWriters_.end() && range->first < addr + nBytes; ++range) {
+    const std::vector<LdsWriteRecord> &writers = range->second.writers;
+    if (writers.size() < 2 || !std::ranges::all_of(writers, [&](const LdsWriteRecord &writer) {
+          return writerOrderedBefore(writer, wave, currentMemoryOrder, atomicBytes);
+        })) {
+      continue;
+    }
+    const int start = std::max(range->first, addr);
+    const int end = std::min(range->second.end, addr + nBytes);
+    for (int byte = start; byte < end; ++byte) {
+      if (sameStoredByte(writers, byte)) {
+        continue;
+      }
+      RaceViolation violation(byte, wave.value, lane, /*isWrite=*/false, LdsHazard::WriteAfterWrite,
+                              workgroupId, writers.front().event);
+      violation.possibleWriters = writers;
+      violation.readAddress = start;
+      violation.readBytes = end - start;
+      raceHandler(violation);
+      // One report per access, at its first byte whose value can differ.
+      return;
     }
   }
 }

@@ -60,6 +60,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <iterator>
@@ -128,6 +129,7 @@ void execute_wait(ExecutionPluginGroup &plugins, Wavefront &wave, uint32_t word)
   ASSERT_TRUE(decoded.succeeded()) << error.message();
   auto &inst = *decoded.value();
   ASSERT_TRUE(inst.is_waitcnt());
+  plugins.onAmdgpuBeforeExecuteInstruction(wave.pc, inst, wave);
   inst.execute(inst, &wave);
   plugins.onAmdgpuAfterExecuteInstruction(wave.pc, inst, wave);
 }
@@ -332,13 +334,15 @@ protected:
 
   /// Issue one tensor DMA instruction, as execution does, and return whether it
   /// produced a race.
-  bool transfer(int wave, bool is_load, std::span<const TensorDmaLdsRange> ranges) {
+  /// `instruction`, if given, identifies the transfer when it lands.
+  bool transfer(int wave, bool is_load, std::span<const TensorDmaLdsRange> ranges,
+                const Instruction *instruction = nullptr) {
     // Each access gets a distinct PC so reports are not deduplicated.
     waves[wave]->pc += 16;
     record_tensor_instruction(wave, is_load);
     const size_t previous = sink->str().size();
-    fixture.plugin_group_->onAmdgpuTensorDmaIssued({.is_load = is_load, .lds_ranges = ranges},
-                                                   *waves[wave]);
+    fixture.plugin_group_->onAmdgpuTensorDmaIssued(
+        {.is_load = is_load, .lds_ranges = ranges, .instruction = instruction}, *waves[wave]);
     return sink->str().find("RACE ", previous) != std::string::npos;
   }
 
@@ -350,14 +354,20 @@ protected:
     return transfer(wave, false, std::span(ranges.begin(), ranges.size()));
   }
 
-  /// Issue a one-lane DS access and report whether it produced a race.
-  bool ds_access(Wavefront &wave, uint32_t address, bool is_load) {
+  /// Issue a one-lane DS access and report whether it produced a race. A store
+  /// with a `value` carries it as its payload, as an executed store does.
+  bool ds_access(Wavefront &wave, uint32_t address, bool is_load,
+                 std::optional<uint32_t> value = std::nullopt) {
     wave.pc += 16;
     const size_t previous = sink->str().size();
     auto state = std::make_unique<VectorMemState>(LOCAL_MEM);
     state->elem_size = sizeof(uint32_t);
     state->num_elems = 1;
     state->is_load = is_load;
+    if (value) {
+      state->store_data.resize(sizeof(uint32_t));
+      std::memcpy(state->store_data.data(), &*value, sizeof(uint32_t));
+    }
     state->wf_size = wave.wf_size();
     state->exec_mask = 1;
     state->lane_mask = 1;
@@ -376,6 +386,9 @@ protected:
 
   bool ds_read(int wave, uint32_t address) { return ds_access(wave, address, true); }
   bool ds_write(int wave, uint32_t address) { return ds_access(wave, address, false); }
+  bool ds_store(int wave, uint32_t address, uint32_t value) {
+    return ds_access(*waves[wave], address, false, value);
+  }
 
   /// Issue a one-lane Direct-to-LDS write of one dword, as an async load to LDS
   /// does, and report whether it produced a race. A nonzero `cluster_mcast_mask`
@@ -594,16 +607,25 @@ TEST_F(TensorDmaRaceTest, EveryRangeOfATransferIsTracked) {
   EXPECT_TRUE(ds_read(1, 16));
 }
 
-TEST_F(TensorDmaRaceTest, SameWaveTensorLoadsReportWawAtTheSecondOverlappingWrite) {
+TEST_F(TensorDmaRaceTest, SameWaveTensorLoadsRaceAtAReadOfTheirOverlap) {
   ASSERT_FALSE(tensor_load(0, {{.address = 0, .bytes = 16}}));
   wait_tensorcnt(0, 0);
   ASSERT_FALSE(tensor_load(0, {{.address = 0, .bytes = 16}}));
+  // Either of the two pending loads can land last; the write is not reported.
+  ASSERT_FALSE(tensor_load(0, {{.address = 4, .bytes = 8}}));
+  wait_tensorcnt(0, 0);
 
+  // The second load alone writes bytes 0 to 3.
+  EXPECT_FALSE(ds_read(0, 0));
   const size_t previous = sink->str().size();
-  ASSERT_TRUE(tensor_load(0, {{.address = 4, .bytes = 8}}));
+  ASSERT_TRUE(ds_read(0, 4));
   const std::string report = sink->str().substr(previous);
-  EXPECT_NE(report.find("type=LDS access=write reg=4"), std::string::npos) << report;
+  EXPECT_NE(report.find("type=LDS access=read reg=4"), std::string::npos) << report;
   EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
+  EXPECT_NE(report.find("Possible last writes, none ordered before another:\n"
+                        "    load into LDS at PC 0x"),
+            std::string::npos)
+      << report;
 }
 
 TEST_F(TensorDmaRaceTest, SameWaveLoadOverwritingAPendingStoreSourceRaces) {
@@ -629,15 +651,108 @@ TEST_F(TensorDmaRaceTest, TransferIsCheckedAgainstPendingLdsAccesses) {
   EXPECT_NE(report.find("wave=0 lane=-1"), std::string::npos) << report;
 }
 
-// A DS write over bytes another wave has written is checked even though no read
-// is pending, and is ordered only by that wave's wait and a barrier.
-TEST_F(TensorDmaRaceTest, DsWriteOverAnotherWavesWriteRacesUntilWaitAndBarrier) {
+// Two waves' unordered DS writes of the same bytes are reported at a read
+// ordered after both, not at the second write. A write ordered after both
+// replaces them.
+TEST_F(TensorDmaRaceTest, DsWritesOfTwoWavesRaceAtAReadOrderedAfterBoth) {
   EXPECT_FALSE(ds_write(0, 4));
-  EXPECT_TRUE(ds_write(1, 4));
+  EXPECT_FALSE(ds_write(1, 4));
   wait_dscnt(0);
   wait_dscnt(1);
   barrier();
+  EXPECT_TRUE(ds_read(0, 4));
   EXPECT_FALSE(ds_write(0, 4));
+  wait_dscnt(0);
+  barrier();
+  EXPECT_FALSE(ds_read(1, 4));
+}
+
+// A load's zero fill over bytes another wave stored zero to leaves zeros in
+// either order, and is not reported; over a nonzero store, it is.
+TEST_F(TensorDmaRaceTest, ZeroFillOverAZeroStoreIsNotReported) {
+  EXPECT_FALSE(ds_store(0, 0, 0));
+  EXPECT_FALSE(ds_store(0, 64, 1));
+  EXPECT_FALSE(tensor_load(1, {{.address = 0, .bytes = 4, .zero_fill = true},
+                               {.address = 64, .bytes = 4, .zero_fill = true}}));
+  wait_dscnt(0);
+  wait_tensorcnt(1, 0);
+  barrier();
+  EXPECT_FALSE(ds_read(0, 0));
+  const size_t previous = sink->str().size();
+  EXPECT_TRUE(ds_read(0, 64));
+  // The report shows what each write stores over the bytes read.
+  const std::string report = sink->str().substr(previous);
+  EXPECT_NE(report.find("load into LDS at PC 0x"), std::string::npos) << report;
+  EXPECT_NE(report.find(", wave 1, storing 00 00 00 00 at bytes 64-67.\n"), std::string::npos)
+      << report;
+  EXPECT_NE(report.find(", wave 0, storing 01 00 00 00 at bytes 64-67.\n"), std::string::npos)
+      << report;
+}
+
+// A tensor load's copied bytes are known once it writes them to LDS. Wave 0's
+// load lands 7 in one dword and 8 in another, over wave 1's stores of 7, so
+// only the read of the second dword is reported.
+TEST_F(TensorDmaRaceTest, TensorLoadBytesAreKnownOnceTheyLand) {
+  const std::array<uint32_t, 3> words{0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decoder->decode_window(words);
+  ASSERT_TRUE(load.succeeded());
+  EXPECT_FALSE(ds_store(1, 0, 7));
+  EXPECT_FALSE(ds_store(1, 64, 7));
+  const std::array ranges{TensorDmaLdsRange{.address = 0, .bytes = 4},
+                          TensorDmaLdsRange{.address = 64, .bytes = 4}};
+  EXPECT_FALSE(transfer(0, true, ranges, load.value().get()));
+  waves[0]->lds().write32(0, 7);
+  waves[0]->lds().write32(64, 8);
+  fixture.plugin_group_->onAmdgpuLdsDestinationWritten(*load.value(), *waves[0]);
+  wait_dscnt(1);
+  wait_tensorcnt(0, 0);
+  barrier();
+  EXPECT_FALSE(ds_read(0, 0));
+  EXPECT_TRUE(ds_read(0, 64));
+}
+
+// A cancelled routed write leaves no possible writer behind; its retry leaves
+// one, as an uncancelled write does.
+TEST_F(TensorDmaRaceTest, CancelledDsWriteLeavesNoPossibleWriter) {
+  Wavefront &wave = *waves[0];
+  auto cancelled_write = [&](uint32_t address) {
+    wave.pc += 16;
+    auto state = std::make_unique<VectorMemState>(LOCAL_MEM);
+    state->elem_size = sizeof(uint32_t);
+    state->num_elems = 1;
+    state->is_load = false;
+    state->wf_size = wave.wf_size();
+    state->exec_mask = 1;
+    state->lane_mask = 1;
+    state->per_lane_addr[0] = address;
+    TestMemoryInstruction inst(std::move(state),
+                               {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}});
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, inst, wave);
+    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, wave);
+    fixture.plugin_group_->onAmdgpuMemoryAccessCancelled(inst, wave);
+    return wave.pc;
+  };
+  EXPECT_FALSE(ds_write(1, 4));
+  EXPECT_FALSE(ds_write(1, 8));
+  cancelled_write(4);
+  const uint64_t cancelled_pc = cancelled_write(8);
+  EXPECT_FALSE(ds_write(0, 8));
+  wait_dscnt(0);
+  wait_dscnt(1);
+  barrier();
+
+  EXPECT_FALSE(ds_read(0, 4));
+  const size_t previous = sink->str().size();
+  ASSERT_TRUE(ds_read(0, 8));
+  const std::string report = sink->str().substr(previous);
+  const std::string writer = "transfer from VGPRs into LDS at PC 0x";
+  const size_t first = report.find(writer);
+  ASSERT_NE(first, std::string::npos) << report;
+  const size_t second = report.find(writer, first + 1);
+  ASSERT_NE(second, std::string::npos) << report;
+  EXPECT_EQ(report.find(writer, second + 1), std::string::npos) << report;
+  EXPECT_EQ(report.find(std::format("PC {:#x}, wave 0.", cancelled_pc)), std::string::npos)
+      << report;
 }
 
 TEST_F(TensorDmaRaceTest, LdsWawPreservesThePendingReadDiagnostic) {
@@ -784,10 +899,28 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
       ASSERT_NO_FATAL_FAILURE(ds(0, 0, 7u));
       ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
       ASSERT_NO_FATAL_FAILURE(ds(1, 0, later_value));
-      // Check before any read, including when both instructions store 7.
-      EXPECT_EQ(report.find("write-after-write (WAW)") != std::string::npos, config.enabled)
-          << report;
-      EXPECT_EQ(report.find("RACE ") != std::string::npos, config.enabled) << report;
+      ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
+      // Order both writes before a read, which observes whichever landed last.
+      // Two stores of 7 leave the same value in either order and are not reported.
+      for (Wavefront *wave : waves) {
+        ASSERT_NO_FATAL_FAILURE(
+            execute_wait(*fixture.plugin_group_, *wave, legacy_wait_word(cu.arch(), 63, 0)));
+      }
+      const BarrierRound round{.kind = BarrierKind::Workgroup,
+                               .completion_bit = kWorkgroupBarrierBit,
+                               .named_id = 0,
+                               .generation = 0};
+      for (Wavefront *wave : waves) {
+        fixture.plugin_group_->onAmdgpuBarrierSignaled(*wave, round);
+      }
+      fixture.plugin_group_->onAmdgpuBarrierRoundResolved(waves, waves, round);
+      for (Wavefront *wave : waves) {
+        fixture.plugin_group_->onAmdgpuBarrierWaitPassed(*wave, round);
+      }
+      ASSERT_NO_FATAL_FAILURE(ds(0, 0, std::nullopt));
+      const bool reported = config.enabled && later_value != 7u;
+      EXPECT_EQ(report.find("write-after-write (WAW)") != std::string::npos, reported) << report;
+      EXPECT_EQ(report.find("RACE ") != std::string::npos, reported) << report;
 
       // Use fresh instructions and addresses so PC deduplication cannot hide
       // one hazard after reporting another.
@@ -1022,11 +1155,15 @@ TEST_F(TensorDmaRaceTest, AsyncLoadOverAPendingAsyncStoreSourceRaces) {
   EXPECT_TRUE(async_load(0, 4));
 }
 
-class AsyncLoadWawTest : public TensorDmaRaceTest, public ::testing::WithParamInterface<int> {};
+class AsyncLoadWawTest : public TensorDmaRaceTest,
+                         public ::testing::WithParamInterface<std::tuple<int, bool>> {};
 
 // CDNA5 ISA 10.8 permits the LDS writes to occur out of order, although ASYNCcnt
 // decrements in order. Only a wait that completes the first load orders this pair.
+// The loads' bytes are known once they land in LDS, so loads of the same value
+// are not reported.
 TEST_P(AsyncLoadWawTest, DecodedLoadsToTheSameLdsDword) {
+  const auto [threshold, same_value] = GetParam();
   auto &cu = *fixture.cu();
   auto &wave = *waves[0];
   const uint32_t lds_base = cu.allocate_lds(256);
@@ -1037,6 +1174,8 @@ TEST_P(AsyncLoadWawTest, DecodedLoadsToTheSameLdsDword) {
   cu.write_sgpr(sgprs + 1, 0);
   const uint32_t vgprs = wave.vgpr_alloc().base;
   cu.write_vgpr(vgprs + 1, 0, 0); // v1: both loads' LDS destination.
+  fixture.mem->write32(0x10000, 1);
+  fixture.mem->write32(0x10004, same_value ? 1 : 2);
   const auto words = cdna5::build_vglobal(cdna5::kGlobalLoadAsyncToLdsB32Vglobal,
                                           {.saddr = 0, .vdst = 1, .vaddr = 0});
   auto load = [&](uint32_t global_offset) {
@@ -1051,24 +1190,36 @@ TEST_P(AsyncLoadWawTest, DecodedLoadsToTheSameLdsDword) {
 
   ASSERT_NO_FATAL_FAILURE(load(0));
   ASSERT_EQ(sink->str().find("RACE "), std::string::npos) << sink->str();
-  if (GetParam() >= 0) {
-    ASSERT_NO_FATAL_FAILURE(wait_asynccnt(0, GetParam()));
+  if (threshold >= 0) {
+    ASSERT_NO_FATAL_FAILURE(wait_asynccnt(0, threshold));
   }
-  const size_t previous = sink->str().size();
   ASSERT_NO_FATAL_FAILURE(load(4));
+  ASSERT_EQ(sink->str().find("RACE "), std::string::npos) << sink->str();
+  ASSERT_NO_FATAL_FAILURE(wait_asynccnt(0, 0));
+  const size_t previous = sink->str().size();
+  ds_read(0, lds_base);
   const std::string report = sink->str().substr(previous);
-  EXPECT_EQ(report.find("RACE ") != std::string::npos, GetParam() != 0) << report;
-  EXPECT_EQ(report.find("write-after-write (WAW)") != std::string::npos, GetParam() != 0) << report;
+  const bool reported = threshold != 0 && !same_value;
+  EXPECT_EQ(report.find("RACE ") != std::string::npos, reported) << report;
+  EXPECT_EQ(report.find("write-after-write (WAW)") != std::string::npos, reported) << report;
+  if (reported) {
+    EXPECT_NE(report.find("storing 02 00 00 00"), std::string::npos) << report;
+    EXPECT_NE(report.find("storing 01 00 00 00"), std::string::npos) << report;
+  }
 }
 
-INSTANTIATE_TEST_SUITE_P(WaitThresholds, AsyncLoadWawTest, ::testing::Values(-1, 0, 1));
+INSTANTIATE_TEST_SUITE_P(WaitThresholds, AsyncLoadWawTest,
+                         ::testing::Combine(::testing::Values(-1, 0, 1), ::testing::Bool()));
 
 TEST_F(TensorDmaRaceTest, AsyncLoadWawPartialWaitCompletesOnlyTheOlderLoad) {
   ASSERT_FALSE(async_load(0, 0));
   ASSERT_FALSE(async_load(0, 64));
   wait_asynccnt(0, 1);
-  EXPECT_FALSE(async_load(0, 0));
-  EXPECT_TRUE(async_load(0, 64));
+  ASSERT_FALSE(async_load(0, 0));
+  ASSERT_FALSE(async_load(0, 64));
+  wait_asynccnt(0, 0);
+  EXPECT_FALSE(ds_read(0, 0));
+  EXPECT_TRUE(ds_read(0, 64));
 }
 
 TEST_F(TensorDmaRaceTest, AsyncStoresOfOneSourceDoNotRace) {
@@ -13010,7 +13161,7 @@ TEST(FindConflictTest, UsesRecordedConflictingEvent) {
                                             MemoryOrderClass::VMEM);
   ASSERT_NE(first, second);
 
-  RaceViolation violation{2, 0, 0, true, Dim3d(0), second};
+  RaceViolation violation{2, 0, 0, true, LdsHazard::WriteAfterRead, Dim3d(0), second};
   util::FailureOr<MarkedInstruction> conflict = findConflict(violation, detector);
   ASSERT_TRUE(conflict.succeeded());
   EXPECT_EQ(conflict.value().instruction, testInstruction(0x200));
@@ -13021,7 +13172,7 @@ TEST(FindConflictTest, RejectsUnavailableConflictingEvent) {
                         1, Dim3d(0), [](RaceViolation) {},
                         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
                         /*ldsSizeBytes=*/64 * 1024);
-  RaceViolation violation{2, 0, 0, true, Dim3d(0), EventId{}};
+  RaceViolation violation{2, 0, 0, true, LdsHazard::WriteAfterRead, Dim3d(0), EventId{}};
 
   EXPECT_TRUE(findConflict(violation, detector).failed());
 }

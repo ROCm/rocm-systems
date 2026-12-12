@@ -35,6 +35,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <initializer_list>
 #include <limits>
@@ -213,8 +214,8 @@ TEST(RaceDetector, LdsValidationRejectsNegativeAndOverflowingRanges) {
   }
   detector.validateRead(64, WaveId{1}, 0, 4);
   detector.validateWrite(64, WaveId{1}, 0, 4);
-  // The read conflicts with the pending write; the write with both events.
-  EXPECT_EQ(violations.size(), 3u);
+  // The read conflicts with the pending write; the write with the pending read.
+  EXPECT_EQ(violations.size(), 2u);
 }
 
 TEST(RaceDetector, InvalidLdsAddressesKeepCounterPositions) {
@@ -327,8 +328,8 @@ TEST(RaceDetector, LdsCounterAccountingIgnoresNegativeIntervals) {
         MemoryOrderClass::LDS);
     detector.validateRead(64, WaveId{1}, 0, 4);
     detector.validateWrite(64, WaveId{1}, 0, 4);
-    // A pending write conflicts with both the read and the write.
-    EXPECT_EQ(violations.size(), type == MemoryEventType::VGPR_TO_LDS ? 2u : 1u);
+    // A pending write conflicts with the read; a pending read with the write.
+    EXPECT_EQ(violations.size(), 1u);
     detector.retireEvent(event);
     violations.clear();
     detector.validateRead(64, WaveId{1}, 0, 4);
@@ -544,12 +545,24 @@ TEST(RaceDetector, LdsCrossWave_WarNoOverlap) {
 
 TEST(RaceDetector, LdsCrossWave_WawMissingBarrier) {
   // WAW: wave 0 writes LDS[0], waitcnt, then wave 1 writes LDS[0] without a
-  // barrier. Either write can land last, so the write races.
+  // barrier. Either write can land last, so a read ordered after both races.
+  // The second write itself is not reported.
   RaceTestBuilder builder(/*numWaves=*/2);
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
-  builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
-  EXPECT_TRUE(builder.hasLdsRace(0));
+  builder.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  EXPECT_FALSE(builder.hasRace());
+  builder.waitcnt(/*wave=*/1, /*vmcnt=*/-1, /*lgkmcnt=*/0);
+  builder.barrier();
+  builder.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(builder.raceCount(), 1);
+  const RaceViolation &violation = builder.violations().front();
+  EXPECT_EQ(violation.hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_FALSE(violation.isWrite);
+  EXPECT_EQ(violation.index, 0);
+  ASSERT_EQ(violation.possibleWriters.size(), 2u);
+  EXPECT_EQ(violation.possibleWriters[0].wave, WaveId{1});
+  EXPECT_EQ(violation.possibleWriters[1].wave, WaveId{0});
 }
 
 TEST(RaceDetector, LdsCrossWave_WawWithBarrier) {
@@ -558,7 +571,10 @@ TEST(RaceDetector, LdsCrossWave_WawWithBarrier) {
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   builder.barrier();
-  builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.waitcnt(/*wave=*/1, /*vmcnt=*/-1, /*lgkmcnt=*/0);
+  builder.barrier();
+  builder.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   EXPECT_FALSE(builder.hasRace());
 }
 
@@ -568,7 +584,11 @@ TEST(RaceDetector, LdsCrossWave_WawBarrierWithoutWait) {
   RaceTestBuilder builder(/*numWaves=*/2);
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.barrier();
-  builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
+  builder.waitcnt(/*wave=*/1, /*vmcnt=*/-1, /*lgkmcnt=*/0);
+  builder.barrier();
+  builder.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   EXPECT_TRUE(builder.hasLdsRace(0));
 }
 
@@ -578,6 +598,28 @@ TEST(RaceDetector, LdsCrossWave_WawNoOverlap) {
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   EXPECT_FALSE(builder.hasRace());
+}
+
+TEST(RaceDetector, LdsViolationsNameTheirHazard) {
+  RaceTestBuilder builder(/*numWaves=*/2);
+  builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
+  builder.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
+  builder.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/16, /*bytes=*/4);
+  builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/16, /*bytes=*/4);
+  builder.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
+  builder.waitcnt(/*wave=*/1, /*vmcnt=*/-1, /*lgkmcnt=*/0);
+  builder.barrier();
+  builder.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/16, /*bytes=*/4);
+  ASSERT_EQ(builder.raceCount(), 3);
+  const auto &violations = builder.violations();
+  EXPECT_EQ(violations[0].hazard, LdsHazard::ReadAfterWrite);
+  EXPECT_FALSE(violations[0].isWrite);
+  EXPECT_EQ(violations[1].hazard, LdsHazard::WriteAfterRead);
+  EXPECT_TRUE(violations[1].isWrite);
+  EXPECT_EQ(violations[2].hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_FALSE(violations[2].isWrite);
 }
 
 TEST(RaceDetector, LdsWawDisabledPreservesReadWriteChecks) {
@@ -608,8 +650,8 @@ TEST(RaceDetector, LdsWawDisabledPreservesReadWriteChecks) {
 
 TEST(RaceDetector, LdsCrossWave_WawGlobalToLdsMissingBarrier) {
   // WAW: two waves' Direct-to-LDS loads write the same bytes with no barrier
-  // between them; the second load races. A barrier after wave 0's vmcnt wait
-  // orders them.
+  // between them; a read ordered after both races. A barrier after wave 0's
+  // vmcnt wait orders them.
   for (bool barrier : {false, true}) {
     SCOPED_TRACE(barrier);
     RaceTestBuilder builder(/*numWaves=*/2, /*waveSize=*/4);
@@ -618,7 +660,257 @@ TEST(RaceDetector, LdsCrossWave_WawGlobalToLdsMissingBarrier) {
     if (barrier)
       builder.barrier();
     builder.globalToLds(/*wave=*/1, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
+    builder.waitcnt(/*wave=*/1, /*vmcnt=*/0, /*lgkmcnt=*/-1);
+    builder.barrier();
+    builder.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/16);
     EXPECT_EQ(builder.hasLdsRace(0), !barrier);
+  }
+}
+
+// ---- LDS possible last writers ----
+
+namespace {
+
+/// Every wave waits for its LDS accesses, then all meet at a barrier.
+void waitAndBarrier(RaceTestBuilder &b, int numWaves) {
+  for (int wave = 0; wave < numWaves; ++wave) {
+    b.waitcnt(wave, /*vmcnt=*/-1, /*lgkmcnt=*/0);
+  }
+  b.barrier();
+}
+
+/// A DS write of one dword at `addr` by lane 0; returns its PC.
+uint64_t write(RaceTestBuilder &b, int wave, int addr = 0) {
+  const uint64_t pc = b.nextPc();
+  b.ldsWrite(wave, /*lane=*/0, addr, /*bytes=*/4);
+  return pc;
+}
+
+/// The PCs of a write-after-write report's possible writers, newest first.
+std::vector<uint64_t> possibleWriterPcs(const RaceViolation &violation) {
+  std::vector<uint64_t> pcs;
+  for (const LdsWriteRecord &writer : violation.possibleWriters) {
+    pcs.push_back(writer.instruction.pc());
+  }
+  return pcs;
+}
+
+} // namespace
+
+// From the #15952 review: each wave's final store is ordered after its earlier
+// one, so only those final stores can land last.
+TEST(RaceDetector, LdsWaw_LaterOrderedStoresReplaceEarlierOnes) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  write(b, /*wave=*/0);
+  write(b, /*wave=*/1);
+  const uint64_t c = write(b, /*wave=*/1);
+  const uint64_t d = write(b, /*wave=*/0);
+  ASSERT_FALSE(b.hasRace());
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_EQ(possibleWriterPcs(b.violations().front()), (std::vector<uint64_t>{d, c}));
+}
+
+// From the #15952 review: a read between the writes reports read-after-write
+// and leaves wave 0's write able to land last.
+TEST(RaceDetector, LdsWaw_IntermediateReadKeepsTheEarlierWritePossible) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  const uint64_t a = write(b, /*wave=*/0);
+  write(b, /*wave=*/1);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().hazard, LdsHazard::ReadAfterWrite);
+  b.clearViolations();
+  const uint64_t c = write(b, /*wave=*/1);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_EQ(possibleWriterPcs(b.violations().front()), (std::vector<uint64_t>{c, a}));
+}
+
+TEST(RaceDetector, LdsWaw_ContestThatNoReadObservesIsNotReported) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  write(b, /*wave=*/0);
+  write(b, /*wave=*/1);
+  waitAndBarrier(b, 2);
+  EXPECT_EQ(b.detector().contestedLdsRanges(), 1u);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
+  for (int wave : {0, 1}) {
+    b.endWave(wave);
+  }
+  EXPECT_FALSE(b.hasRace());
+}
+
+// A barrier that orders both writes before every wave does not decide which
+// landed last.
+TEST(RaceDetector, LdsWaw_ContestSurvivesTheBarrierThatOrdersBothWrites) {
+  RaceTestBuilder b(/*numWaves=*/3);
+  write(b, /*wave=*/0);
+  write(b, /*wave=*/1);
+  waitAndBarrier(b, 3);
+  waitAndBarrier(b, 3);
+  EXPECT_EQ(b.ldsWriteEventCount(), 0u);
+  b.checkLdsRead(/*wave=*/2, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().possibleWriters.size(), 2u);
+}
+
+TEST(RaceDetector, LdsWaw_OrderedOverwriteEndsTheContest) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  write(b, /*wave=*/0);
+  write(b, /*wave=*/1);
+  waitAndBarrier(b, 2);
+  write(b, /*wave=*/0);
+  EXPECT_EQ(b.detector().contestedLdsRanges(), 0u);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  EXPECT_FALSE(b.hasRace());
+}
+
+TEST(RaceDetector, LdsWaw_PartialOverwriteLeavesTheRestContested) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/8);
+  b.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/8);
+  waitAndBarrier(b, 2);
+  write(b, /*wave=*/0, /*addr=*/0);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_FALSE(b.hasRace());
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/2, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().index, 4);
+}
+
+TEST(RaceDetector, LdsWaw_MatchingAtomicsDoNotContest) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.ldsAtomic(/*wave=*/0, /*addr=*/0, /*bytes=*/4);
+  b.ldsAtomic(/*wave=*/1, /*addr=*/0, /*bytes=*/4);
+  EXPECT_EQ(b.detector().contestedLdsRanges(), 0u);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  EXPECT_FALSE(b.hasRace());
+}
+
+// An atomic reads the bytes it updates, so it observes the contest.
+TEST(RaceDetector, LdsWaw_AtomicOverAContestObservesIt) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  write(b, /*wave=*/0);
+  write(b, /*wave=*/1);
+  waitAndBarrier(b, 2);
+  b.ldsAtomic(/*wave=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_EQ(b.detector().contestedLdsRanges(), 0u);
+}
+
+// A read unordered with a possible writer is reported as a read-after-write
+// only, even when other possible writers contest the bytes.
+TEST(RaceDetector, LdsWaw_UnorderedReadReportsOnlyReadAfterWrite) {
+  RaceTestBuilder b(/*numWaves=*/3);
+  write(b, /*wave=*/0);
+  write(b, /*wave=*/1);
+  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
+  b.checkLdsRead(/*wave=*/2, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 2);
+  for (const RaceViolation &violation : b.violations()) {
+    EXPECT_EQ(violation.hazard, LdsHazard::ReadAfterWrite);
+  }
+}
+
+namespace {
+
+/// A DS store of the dword `value` at `addr`; returns its PC.
+uint64_t store(RaceTestBuilder &b, int wave, uint32_t value, int addr = 0) {
+  const uint64_t pc = b.nextPc();
+  std::array<uint8_t, 4> bytes;
+  std::memcpy(bytes.data(), &value, sizeof(value));
+  b.ldsStore(wave, addr, bytes);
+  return pc;
+}
+
+} // namespace
+
+// From the #15952 review: the stores that can land last both store 8.
+TEST(RaceDetector, LdsWaw_IdenticalPossibleWritersAreNotReported) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  store(b, /*wave=*/0, 7);
+  store(b, /*wave=*/1, 8);
+  store(b, /*wave=*/1, 8);
+  store(b, /*wave=*/0, 8);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  EXPECT_FALSE(b.hasRace());
+}
+
+// From the #15952 review: wave 0's 7 can still land after wave 1's final 8.
+TEST(RaceDetector, LdsWaw_DifferentPossibleWritersAreReported) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  const uint64_t a = store(b, /*wave=*/0, 7);
+  store(b, /*wave=*/1, 8);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  b.clearViolations();
+  const uint64_t c = store(b, /*wave=*/1, 8);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_EQ(possibleWriterPcs(b.violations().front()), (std::vector<uint64_t>{c, a}));
+}
+
+// A write whose bytes are unknown, such as a load into LDS, can differ.
+TEST(RaceDetector, LdsWaw_UnknownBytesAreReported) {
+  RaceTestBuilder b(/*numWaves=*/2, /*waveSize=*/4);
+  store(b, /*wave=*/0, 0);
+  b.globalToLds(/*wave=*/1, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4, /*exec=*/1);
+  for (int wave : {0, 1}) {
+    b.waitcnt(wave, /*vmcnt=*/0, /*lgkmcnt=*/0);
+  }
+  b.barrier();
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  EXPECT_TRUE(b.hasLdsRace(0));
+}
+
+// Only bytes whose stored values differ are reported, at the first of them.
+TEST(RaceDetector, LdsWaw_ReportsTheFirstByteThatCanDiffer) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  const std::array<uint8_t, 8> first{1, 2, 3, 4, 5, 6, 7, 8};
+  const std::array<uint8_t, 8> second{1, 2, 3, 4, 5, 0, 7, 8};
+  b.ldsStore(/*wave=*/0, /*addr=*/0, first);
+  b.ldsStore(/*wave=*/1, /*addr=*/0, second);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_FALSE(b.hasRace());
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  const RaceViolation &violation = b.violations().front();
+  EXPECT_EQ(violation.index, 5);
+  EXPECT_EQ(violation.readAddress, 4);
+  EXPECT_EQ(violation.readBytes, 4);
+}
+
+TEST(RaceDetector, LdsStoredBytes_LaterBytesReplaceEarlierOnesAtTheSameAddress) {
+  for (bool ascending : {true, false}) {
+    SCOPED_TRACE(ascending);
+    LdsStoredBytes stored;
+    const std::array<uint8_t, 4> low{1, 2, 3, 4};
+    const std::array<uint8_t, 2> high{5, 6};
+    const std::array<uint8_t, 2> overlap{9, 9};
+    stored.add(0, low);
+    stored.add(8, high);
+    if (!ascending) {
+      stored.add(2, overlap);
+    }
+    stored.finalize();
+    EXPECT_EQ(stored.at(1), std::optional<uint8_t>{2});
+    EXPECT_EQ(stored.at(2), std::optional<uint8_t>{ascending ? 3 : 9});
+    EXPECT_EQ(stored.at(3), std::optional<uint8_t>{ascending ? 4 : 9});
+    EXPECT_EQ(stored.at(4), std::nullopt);
+    EXPECT_EQ(stored.at(9), std::optional<uint8_t>{6});
+    EXPECT_EQ(stored.at(10), std::nullopt);
+    EXPECT_EQ(stored.at(-1), std::nullopt);
   }
 }
 
@@ -694,8 +986,8 @@ TEST(RaceDetector, LdsSameWave_LongHistoryRemainsVisibleToOtherWaves) {
   ASSERT_FALSE(b.hasRace());
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/76, /*bytes=*/4);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/76, /*bytes=*/4);
-  // The read conflicts with wave 1's writes; the write with its reads and writes.
-  EXPECT_EQ(b.raceCount(), 3 * iterations);
+  // The read conflicts with wave 1's writes; the write with its reads.
+  EXPECT_EQ(b.raceCount(), 2 * iterations);
 
   b.clearViolations();
   b.barrier();
@@ -709,7 +1001,7 @@ TEST(RaceDetector, LdsSameWave_LongHistoryRemainsVisibleToOtherWaves) {
   b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/12, /*bytes=*/8);
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/12, /*bytes=*/4);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/12, /*bytes=*/4);
-  EXPECT_EQ(b.raceCount(), 3);
+  EXPECT_EQ(b.raceCount(), 2);
 }
 
 TEST(RaceDetector, LdsSameWave_SharedChunksKeepOtherWaveHazards) {
@@ -734,9 +1026,7 @@ TEST(RaceDetector, LdsSameWave_SharedChunksKeepOtherWaveHazards) {
     issue(/*wave=*/0, /*addr=*/12, /*bytes=*/8);
     issue(/*wave=*/1, /*addr=*/4, /*bytes=*/2);
     issue(/*wave=*/1, /*addr=*/16, /*bytes=*/2);
-    // Wave 1's write at byte 16 overlaps wave 0's pending write at bytes 12 to 19.
-    ASSERT_EQ(b.raceCount(), writes ? 1 : 0);
-    b.clearViolations();
+    ASSERT_FALSE(b.hasRace());
     check(/*addr=*/6, /*bytes=*/6); // Same chunk, no overlapping bytes.
     ASSERT_FALSE(b.hasRace());
     check(/*addr=*/4, /*bytes=*/4);
@@ -795,9 +1085,9 @@ TEST(RaceDetector, LdsMayConflictChecksOnlyTheAccessedChunks) {
     EXPECT_FALSE(detector.mayConflict(around, WaveId{0}, checkWrite, order));
     EXPECT_TRUE(detector.mayConflict(over, WaveId{0}, checkWrite, order));
     // Same-wave LDS accesses are ordered. A read never conflicts with a read,
-    // and a write may conflict with another wave's pending write.
+    // and a write is not checked against pending writes.
     EXPECT_FALSE(detector.mayConflict(over, WaveId{1}, checkWrite, order));
-    EXPECT_EQ(detector.mayConflict(over, WaveId{0}, !checkWrite, order), writes);
+    EXPECT_FALSE(detector.mayConflict(over, WaveId{0}, !checkWrite, order));
     EXPECT_TRUE(detector.mayConflict(over, WaveId{1}, checkWrite, MemoryOrderClass::UNORDERED));
     EXPECT_FALSE(detector.mayConflict(IntervalSet{}, WaveId{0}, checkWrite, order));
   }
@@ -857,34 +1147,41 @@ TEST(RaceDetector, LdsSameWave_MixedOrderingSurvivesPartialRetirement) {
     } else {
       b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/14, /*bytes=*/4);
     }
-    // The unordered store overlaps the wave's own pending DS write.
-    ASSERT_EQ(b.raceCount(), writes ? 1 : 0);
-    b.clearViolations();
+    ASSERT_FALSE(b.hasRace());
     check(/*wave=*/0);
     EXPECT_EQ(b.raceCount(), 1);
 
     // Only the ordinary event completes and retires; the unordered access
-    // still needs VMCNT. The new DS write overlaps the pending unordered store.
+    // still needs VMCNT.
     b.clearViolations();
     b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
     b.barrier();
     ordinary(/*wave=*/0);
     check(/*wave=*/0);
-    EXPECT_EQ(b.raceCount(), writes ? 2 : 1);
+    EXPECT_EQ(b.raceCount(), 1);
 
     // Completion makes the history safe for this wave, but other waves
     // must still see both events until a barrier retires them.
     b.clearViolations();
     b.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/0);
     check(/*wave=*/0);
-    ASSERT_FALSE(b.hasRace());
+    // The second ordinary write was issued while the unordered write was
+    // pending, so either can land last, which this read observes.
+    ASSERT_EQ(b.raceCount(), writes ? 1 : 0);
+    if (writes) {
+      EXPECT_EQ(b.violations().front().hazard, LdsHazard::WriteAfterWrite);
+    }
+    b.clearViolations();
     check(/*wave=*/1);
     EXPECT_EQ(b.raceCount(), 2);
 
     b.clearViolations();
     b.barrier();
     check(/*wave=*/1);
-    ASSERT_FALSE(b.hasRace());
+    // The barrier orders both writes for wave 1 but does not decide which
+    // landed last.
+    ASSERT_EQ(b.raceCount(), writes ? 1 : 0);
+    b.clearViolations();
     ordinary(/*wave=*/1);
     check(/*wave=*/0);
     EXPECT_EQ(b.raceCount(), 1);
@@ -1133,15 +1430,16 @@ TEST(RaceDetector, TensorDma_SameWaveStoresOfTheSameTileAreSafe) {
 }
 
 TEST(RaceDetector, TensorDma_SameWaveLoadsOverTheSameTileRace) {
-  // The detector treats tensor LDS accesses as unordered until a tensor wait.
+  // The detector treats tensor LDS accesses as unordered until a tensor wait,
+  // so either load can land last. A read after the wait observes that.
   RaceTestBuilder builder(/*numWaves=*/1);
   builder.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   builder.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
-  EXPECT_TRUE(builder.hasRace());
-  builder.clearViolations();
+  EXPECT_FALSE(builder.hasRace());
   builder.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   builder.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
-  EXPECT_FALSE(builder.hasRace());
+  ASSERT_EQ(builder.raceCount(), 1);
+  EXPECT_EQ(builder.violations().front().hazard, LdsHazard::WriteAfterWrite);
 }
 
 TEST(RaceDetector, TensorDma_SameWaveLoadsAfterTensorcntAreSafe) {
@@ -2660,14 +2958,12 @@ TEST(RaceDetector, SplitBarrier_AcquiredHistoryStillRacesWithANonMember) {
 
   b.clearViolations();
   b.checkLdsWrite(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
-  // The non-member's write conflicts with both reads and writes in the history.
-  ASSERT_EQ(b.raceCount(), 2 * kExchanges);
+  ASSERT_EQ(b.raceCount(), kExchanges);
   for (const RaceViolation &violation : b.violations()) {
     EXPECT_EQ(violation.wave, 2);
     EXPECT_EQ(violation.index, kX);
     EXPECT_TRUE(violation.isWrite);
-    const bool pendingWrite = b.events().writesLds(violation.conflictingEvent);
-    EXPECT_EQ(b.events().waveId(violation.conflictingEvent), WaveId{pendingWrite ? 0 : 1});
+    EXPECT_EQ(b.events().waveId(violation.conflictingEvent), WaveId{1});
   }
 
   b.clearViolations();
@@ -2729,7 +3025,7 @@ TEST(RaceDetector, SplitBarrier_MembersAlternatingOnOneDwordSkipAcquiredHistory)
   EXPECT_EQ(b.raceCount(), 2 * kExchanges);
   b.clearViolations();
   b.checkLdsWrite(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
-  EXPECT_EQ(b.raceCount(), 4 * kExchanges);
+  EXPECT_EQ(b.raceCount(), 2 * kExchanges);
 }
 
 // Two pairs use disjoint tiles. Each pair's history remains necessary for
@@ -2760,7 +3056,7 @@ TEST(RaceDetector, SplitBarrier_IndependentPairsKeepHistoryForEachOther) {
   EXPECT_EQ(b.raceCount(), kExchanges);
   b.clearViolations();
   b.checkLdsWrite(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
-  EXPECT_EQ(b.raceCount(), 2 * kExchanges);
+  EXPECT_EQ(b.raceCount(), kExchanges);
   b.clearViolations();
   b.barrier();
   EXPECT_EQ(b.ldsReadEventCount(), 0u);
@@ -2902,13 +3198,23 @@ TEST(RaceDetector, BarrierCell_OnlyTheAcquiringWaveCanOverwriteTheData) {
     const auto bytes = dataBytes();
     EXPECT_FALSE(
         b.detector().mayConflict(bytes, WaveId{1}, /*isWrite=*/true, MemoryOrderClass::LDS));
-    b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+    // Wave 1 acquired wave 0's write, so its write replaces it.
+    dsWrite(b, 1);
     ASSERT_FALSE(b.hasRace());
-
-    EXPECT_TRUE(
-        b.detector().mayConflict(bytes, WaveId{2}, /*isWrite=*/true, MemoryOrderClass::LDS));
-    b.checkLdsWrite(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
-    expectOneLdsRace(b, /*wave=*/2, kX, /*isWrite=*/true);
+    // Wave 2 did not, so its write leaves wave 1's possible as well.
+    dsWrite(b, 2);
+    ASSERT_FALSE(b.hasRace());
+    for (int wave : {0, 1, 2}) {
+      b.waitDscnt(wave, 0);
+    }
+    b.barrier();
+    b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+    ASSERT_EQ(b.raceCount(), 1);
+    const RaceViolation &violation = b.violations().front();
+    EXPECT_EQ(violation.hazard, LdsHazard::WriteAfterWrite);
+    ASSERT_EQ(violation.possibleWriters.size(), 2u);
+    EXPECT_EQ(violation.possibleWriters[0].wave, WaveId{2});
+    EXPECT_EQ(violation.possibleWriters[1].wave, WaveId{1});
   }
 }
 
