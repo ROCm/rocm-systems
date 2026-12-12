@@ -161,7 +161,13 @@ struct ncclCoopLanes { // Some lanes of this warp.
     : lmask(lmask & ncclCoopLaneWindow) {}
 
   NCCL_DEVICE_INLINE int thread_rank() const {
+#if defined(__HIP_PLATFORM_AMD__)
+    // nccl::utility::lanemask_lt() is 32 bits, so on wave64 it would drop lanes
+    // 32-63 from the count. Build the lanes-below mask at full mask width.
+    return ncclCoopPopc(lmask & ((ncclCoopMask_t(1) << nccl::utility::lane()) - 1));
+#else
     return ncclCoopPopc(lmask & static_cast<ncclCoopMask_t>(nccl::utility::lanemask_lt()));
+#endif
   }
   NCCL_DEVICE_INLINE int size() const {
     return ncclCoopPopc(lmask);
@@ -400,16 +406,23 @@ NCCL_DEVICE_INLINE T ncclCoopBcast(ncclCoopTile<nThreads>, T value, int root, bo
 }
 template <typename T>
 NCCL_DEVICE_INLINE T ncclCoopBcast(ncclCoopLanes coop, T value, int root, bool entrySync = true) {
+#if defined(__HIP_PLATFORM_AMD__)
+  // Search all 64 mask bits: on wave64 the root may be in lanes 32-63.
+  ncclCoopMask_t m = coop.lmask;
+  int r = __fns64(m, 0, 1 + root);
+#else
   uint32_t m = coop.lmask;
   uint32_t r = root == 0 ? __ffs(m) - 1 : __fns(m, 0, 1 + root);
+#endif
   constexpr int n = (sizeof(T) + 4 - 1) / 4;
   union {
     uint32_t u[n];
     T v;
   };
   v = value;
+  // The 32-bit mask keeps the hip_compat.h shim, which ignores it on AMD.
   NVCC_PRAGMA_UNROLL_AUTO
-  for (int i = 0; i < n; i++) u[i] = __shfl_sync(m, u[i], r);
+  for (int i = 0; i < n; i++) u[i] = __shfl_sync(static_cast<uint32_t>(m), u[i], r);
   return v;
 }
 

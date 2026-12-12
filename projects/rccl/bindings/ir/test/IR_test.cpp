@@ -431,16 +431,10 @@ TEST_F(IRDeviceTest, B2_CoopInitWarp) {
 TEST_F(IRDeviceTest, B3a_CoopInitLanes_FullMask) {
   const uint64_t mask = ~0ull;
   const int      sz   = warpSize_;
-  const int      ws   = warpSize_;
   auto h = launch_coop_r(k_coop_lanes_r, warpSize_, mask);
   check_coop(h,
              [sz](int)  { return sz; },
-             [ws, mask](int t) {
-               /* nccl::utility::lanemask_lt() is still 32-bit on AMD wave64,
-                * so thread_rank() for lanes 32–63 is not lane index today. */
-               if (ws >= 64 && t >= 32) return -1;
-               return lane_rank_in_mask(mask, t);
-             });
+             [mask](int t) { return lane_rank_in_mask(mask, t); });
 }
 
 TEST_F(IRDeviceTest, B3b_CoopInitLanes_SparseMask) {

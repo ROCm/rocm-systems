@@ -1,0 +1,1 @@
+* Fixed `ncclCoopLanes` on wave64 GPUs for lanes 32-63. `ncclCoopLanes::thread_rank()` returned 32 for every lane from 32 to 63, and `ncclCoopBcast` on an `ncclCoopLanes` did not find a root in lanes 32-63, so the participants got another lane's value. Both now use the full 64-bit lane mask. Wave32 GPUs and CUDA builds are unaffected.
