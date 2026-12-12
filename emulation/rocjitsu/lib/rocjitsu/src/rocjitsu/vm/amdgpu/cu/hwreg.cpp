@@ -389,6 +389,10 @@ constexpr HwregDescriptor RDNA4_HWREGS[] = {
     // keeps GFX11's layout and gfx1201 reports both there.
     {23, "WAVE_HW_ID1", HwregState::HwId1Gfx11, HwregWritePolicy::ReadOnly},
     {24, "WAVE_HW_ID2", HwregState::HwId2Gfx11, HwregWritePolicy::ReadOnly},
+    // The RDNA4 manual omits SCHED_MODE, but LLVM defines it for all of GFX12,
+    // the gfx12 KFD trap handler saves and clears its DEP_MODE field, and
+    // hipBLASLt's gfx12 GEMMs set DEP_MODE to enter expert scheduling mode.
+    {26, "WAVE_SCHED_MODE", HwregState::WaveSchedMode, HwregWritePolicy::UserWritable},
     {28, "IB_STS2", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {29, "SHADER_CYCLES_LO", HwregState::ShaderCyclesLoGfx12, HwregWritePolicy::ReadOnly},
     {30, "SHADER_CYCLES_HI", HwregState::ShaderCyclesHiGfx12, HwregWritePolicy::ReadOnly},
