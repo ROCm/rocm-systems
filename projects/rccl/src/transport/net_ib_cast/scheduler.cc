@@ -26,25 +26,18 @@ FILE* IbCastQpSchedLogStream;
 //   2. NCCL_NET=ib-cast explicitly set → force enable.
 //   3. Otherwise → disable on AINIC (default path), enable everywhere else.
 // BY_ORDER comms no-op WRR/split-data (IbCastQpSchedDoWrr returns immediately).
-// An explicit ENABLE=1 still wins, but that combination is unsupported: warn so it
-// is visible instead of silently running a scheduler that never remaps.
+// An explicit ENABLE=1 wins: with the scheme unset, an enabled scheduler resolves to BY_INDEX.
+// Call before castGlobalQpSchedParms.enable is set; the matching scheme reads it.
 bool rcclUseIbCastQpSched() {
   int64_t schedParam = rcclParamIbCastQpSchedEnable();
-  const bool byOrder = IbCastByOrderRequested();
   if (schedParam != -1) {
     bool enabled = (schedParam != 0);
     INFO(NCCL_NET | NCCL_ENV, "(IB-CAST) NCCL_IB_QP_SCHED_ENABLE explicitly set to %s",
          enabled ? "enabled" : "disabled");
-    if (enabled && byOrder) {
-      WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d) but the QP "
-           "scheduler is force-enabled (NCCL_IB_QP_SCHED_ENABLE=%ld): unsupported combination; "
-           "WRR/split-data are no-ops on BY_ORDER comms",
-           BY_ORDER, schedParam);
-    }
     return enabled;
   }
 
-  if (byOrder) {
+  if (IbCastByOrderRequested()) {
     WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d): disabling the QP "
          "scheduler, split-data and WRR",
          BY_ORDER);
@@ -72,6 +65,8 @@ ncclResult_t IbCastQpSchedInitParms(struct ncclIbQpSchedParms* parms) {
   double weight;
   uint64_t nsec;
   ncclResult_t ret = ncclSuccess;
+  // Decide first: parms may be castGlobalQpSchedParms, which the matching scheme reads.
+  const bool useSched = rcclUseIbCastQpSched();
 
   parms->enable = QP_SCHED_ENABLE_DEF;
   parms->wrrEnable = rcclParamIbQpSchedWrrEnable() != 0;
@@ -84,7 +79,7 @@ ncclResult_t IbCastQpSchedInitParms(struct ncclIbQpSchedParms* parms) {
   parms->logEnable = false;
   parms->doWrr = !parms->splitData || parms->wrrEnable;
 
-  if (rcclUseIbCastQpSched()) {
+  if (useSched) {
     parms->enable = true;
     INFO(NCCL_NET | NCCL_ENV, "(IB-CAST) QP scheduler enabled");
   } else {

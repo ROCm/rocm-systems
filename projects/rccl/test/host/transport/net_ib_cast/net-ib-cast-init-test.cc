@@ -1193,6 +1193,31 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_ByOrderAlone_OnlyReportsTheSch
   EXPECT_EQ(g_ibCastReportMatchingSchemeCalls, 1);
 }
 
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithByOrder_WarnsItIsUnsupported) {
+  World().AddHca("ionic_0");
+  ScopedHook byOrder(g_ibCastByOrderRequested, [] { return true; });
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "unsupported combination")) << log;
+  EXPECT_TRUE(castGlobalQpSchedParms.enable);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithOooRq_ReportsStaticWeights) {
+  World().AddHca("ionic_0");
+  params_.Set("IB_OOO_RQ", 1);
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  ScopedDebugLogging info(NCCL_LOG_INFO, NCCL_ALL);
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "QP weights do not adapt")) << log;
+  EXPECT_FALSE(LogHas(log, "unsupported combination")) << log;
+}
+
 class NetIbCastInitMicrotestIsolated : public NetIbCastInitMicrotest {};
 
 TEST_F(NetIbCastInitMicrotestIsolated, InitDevices_IbHca_IsAnnouncedOncePerProcess) {
