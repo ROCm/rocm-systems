@@ -551,10 +551,7 @@ TEST_F(EnqueueMicrotest, RedOpCreate_NullComm_RejectedByCommCheck) {
 }
 
 // ---------------------------------------------------------------------------
-// Argument validation. All of it sits before the free-list pop, so a rejected
-// call must leave the comm exactly as it found it. Both residences are driven
-// for every case: HostImmediate used to fail late (or crash) and Device used to
-// accept the bad value silently, so the two arms regressed independently.
+// Argument validation: a rejected call leaves the comm untouched, for both residences.
 // ---------------------------------------------------------------------------
 
 TEST_F(EnqueueMicrotest, RedOpCreate_NullOp_RejectedWithWarning) {
@@ -574,8 +571,7 @@ TEST_F(EnqueueMicrotest, RedOpCreate_NullOp_RejectedWithWarning) {
 
 TEST_F(EnqueueMicrotest, RedOpCreate_NullScalar_RejectedWithWarning) {
   // HostImmediate would memcpy from it; Device would store it as the pointer the
-  // kernel dereferences later. Both are now refused at creation instead of at (or
-  // after) the first collective that uses the op.
+  // kernel dereferences later.
   RedOpComm rc;
   for (auto residence : {ncclScalarHostImmediate, ncclScalarDevice}) {
     ncclRedOp_t op = ncclSum;
@@ -612,8 +608,6 @@ TEST_F(EnqueueMicrotest, RedOpCreate_InvalidDatatype_RejectedWithWarning) {
 }
 
 TEST_F(EnqueueMicrotest, RedOpCreate_InvalidResidence_RejectedWithWarning) {
-  // Anything but ncclScalarDevice / ncclScalarHostImmediate used to fall into the
-  // else arm and be stored as a device pointer.
   RedOpComm rc;
   float s = 1.0f;
   for (int bad : {2, -1}) {
@@ -631,7 +625,6 @@ TEST_F(EnqueueMicrotest, RedOpCreate_InvalidResidence_RejectedWithWarning) {
 }
 
 TEST_F(EnqueueMicrotest, RedOpCreate_RejectedCall_LeavesFreeListAndOutParamUntouched) {
-  // Why the checks sit before the pop: a rejected call must not consume a slot.
   // Start from a comm that already has a live op, so the free list is not in its
   // fresh state, then drive one case per check.
   RedOpComm rc;
