@@ -19,6 +19,9 @@
 #include <array>
 #include <shared_mutex>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 
 // On Windows the .def file controls symbol export; no declspec needed.
 // On Linux use visibility("default") to mark public API symbols.
@@ -34,6 +37,18 @@ static void
 consumer(std::shared_ptr<class spm_state_t> s,
          aqlprofile_spm_data_callback_t     callback,
          void*                              userdata);
+bool
+has_drained_past_end_timestamps(uint32_t                       num_xcc,
+                                const SpmControl*              controls,
+                                const std::array<uint64_t, 8>& consumer_last_ts);
+size_t
+trim_spm_segments(const SpmBufferDesc& desc,
+                  const void*          spm_data,
+                  size_t               size,
+                  uint64_t             begin_ts,
+                  uint64_t             end_ts,
+                  bool                 allow_post_end_segment,
+                  size_t*              offset_out);
 
 #define CHECKHSA(x, action)                                                                        \
     {                                                                                              \
@@ -57,6 +72,9 @@ struct spm_set_dest_buffer_args
 
 struct spm_state_t : public spm_set_dest_buffer_args
 {
+    static constexpr auto     kDrainTimeout = std::chrono::seconds{1};
+    static constexpr uint32_t kMaxXcc       = 8;
+
     aqlprofile_agent_handle_t aql_agent{};
     std::thread*              manager_thread{nullptr};
     std::mutex                work_mutex{};
@@ -76,7 +94,213 @@ struct spm_state_t : public spm_set_dest_buffer_args
     size_t                                                 output_buffer_size{0};
     std::unique_ptr<SPMMemoryManager>                      memory{nullptr};
     std::array<size_t, AQLPROFILE_SPM_PARAMETER_TYPE_LAST> parameters;
+
+    void configure_runtime_state(SpmBufferDesc* _desc, SpmControl* _controls, bool _wait_mode)
+    {
+        desc      = _desc;
+        controls  = _controls;
+        wait_mode = _wait_mode;
+    }
+
+    bool runtime_state_ready() const { return num_xcc != 0 && controls != nullptr; }
+
+    static constexpr uint32_t max_xcc_capacity() { return kMaxXcc; }
+
+    void reset_control_state()
+    {
+        if(controls == nullptr) return;
+
+        for(uint32_t xcc = 0; xcc < num_xcc; ++xcc)
+            controls[xcc] = {};
+
+        for(auto& ts : consumer_last_ts)
+            ts.store(0, std::memory_order_relaxed);
+
+        for(auto& emitted : post_end_segment_emitted)
+            emitted.store(false, std::memory_order_relaxed);
+    }
+
+    bool drained_past_end_timestamps() const
+    {
+        std::array<uint64_t, 8> last_ts{};
+        for(uint32_t xcc_index = 0; xcc_index < num_xcc; ++xcc_index)
+            last_ts.at(xcc_index) = consumer_last_ts.at(xcc_index).load(std::memory_order_acquire);
+
+        return has_drained_past_end_timestamps(num_xcc, controls, last_ts);
+    }
+
+    void release_ready_signals() const
+    {
+        if(!wait_mode || controls == nullptr) return;
+        for(uint32_t xcc = 0; xcc < num_xcc; ++xcc)
+            controls[xcc].ready_signal = 1;
+    }
+
+    void release_ready_signal_if_past_end(int xcc_index, uint64_t timestamp) const
+    {
+        if(wait_mode && controls && controls[xcc_index].end_ts > controls[xcc_index].begin_ts &&
+           timestamp > controls[xcc_index].end_ts)
+        {
+            controls[xcc_index].ready_signal = 1;
+        }
+    }
+
+    bool should_continue_drain_wait(std::chrono::steady_clock::time_point& drain_start) const
+    {
+        if(!wait_mode) return false;
+        if(drained_past_end_timestamps()) return false;
+
+        if(drain_start == std::chrono::steady_clock::time_point{})
+            drain_start = std::chrono::steady_clock::now();
+
+        if(std::chrono::steady_clock::now() - drain_start < kDrainTimeout) return true;
+
+        ROCP_WARNING << "SPM stop drain timed out, forcing ready_signal release";
+        release_ready_signals();
+        return false;
+    }
+
+    void emit_trimmed_callback(int                            xcc_index,
+                               kfd_ioctl_spm_buffer_header*   buf_info,
+                               int                            flags,
+                               aqlprofile_spm_data_callback_t callback,
+                               void*                          userdata)
+    {
+        size_t     trimmed_offset = 0;
+        const bool allow_post_end_segment =
+            !post_end_segment_emitted.at(xcc_index).load(std::memory_order_relaxed);
+        const size_t trimmed_size = trim_spm_segments(*desc,
+                                                      (void*) (buf_info + 1),
+                                                      buf_info->bytes_copied,
+                                                      controls ? controls[xcc_index].begin_ts : 0,
+                                                      controls ? controls[xcc_index].end_ts : 0,
+                                                      allow_post_end_segment,
+                                                      &trimmed_offset);
+
+        if(trimmed_size == 0) return;
+
+        if(controls && controls[xcc_index].end_ts > controls[xcc_index].begin_ts)
+        {
+            const auto seg_size = (desc->global_num_line + desc->se_num_line * desc->num_se) * 32;
+            if(seg_size > 0)
+            {
+                auto* trimmed_base = static_cast<uint8_t*>((void*) (buf_info + 1)) + trimmed_offset;
+                const auto* last_segment   = trimmed_base + trimmed_size - seg_size;
+                const auto  last_timestamp = *reinterpret_cast<const uint64_t*>(last_segment);
+                if(last_timestamp > controls[xcc_index].end_ts)
+                    post_end_segment_emitted.at(xcc_index).store(true, std::memory_order_relaxed);
+            }
+        }
+
+        callback(xcc_index,
+                 static_cast<uint8_t*>((void*) (buf_info + 1)) + trimmed_offset,
+                 trimmed_size,
+                 flags,
+                 userdata);
+    }
+
+    void store_consumer_last_timestamp(int xcc_index, uint64_t timestamp)
+    {
+        consumer_last_ts.at(xcc_index).store(timestamp, std::memory_order_release);
+    }
+
+private:
+    SpmBufferDesc*                       desc{nullptr};
+    SpmControl*                          controls{nullptr};
+    bool                                 wait_mode{false};
+    std::array<std::atomic<uint64_t>, 8> consumer_last_ts{};
+    std::array<std::atomic<bool>, 8>     post_end_segment_emitted{};
 };
+
+static uint64_t
+load_timestamp_slot(const void* base, uint32_t xcc_index)
+{
+    return static_cast<const uint64_t*>(base)[xcc_index];
+}
+
+uint64_t
+decode_segment_timestamp(const SpmBufferDesc& desc, const void* spm_data, size_t size)
+{
+    if(size == 0 || spm_data == nullptr) return 0;
+
+    const auto seg_size = (desc.global_num_line + desc.se_num_line * desc.num_se) * 32;
+    if(seg_size == 0 || size < seg_size) return 0;
+
+    const auto* last_segment = static_cast<const uint8_t*>(spm_data) + size - seg_size;
+    return *reinterpret_cast<const uint64_t*>(last_segment);
+}
+
+bool
+has_drained_past_end_timestamps(uint32_t                       num_xcc,
+                                const SpmControl*              controls,
+                                const std::array<uint64_t, 8>& consumer_last_ts)
+{
+    if(num_xcc == 0) return true;
+    if(controls == nullptr) return true;
+
+    for(uint32_t xcc_index = 0; xcc_index < num_xcc; ++xcc_index)
+    {
+        const auto begin_ts = controls[xcc_index].begin_ts;
+        const auto end_ts   = controls[xcc_index].end_ts;
+        if(end_ts <= begin_ts) continue;
+        if(consumer_last_ts.at(xcc_index) <= end_ts) return false;
+    }
+    return true;
+}
+
+size_t
+trim_spm_segments(const SpmBufferDesc& desc,
+                  const void*          spm_data,
+                  size_t               size,
+                  uint64_t             begin_ts,
+                  uint64_t             end_ts,
+                  bool                 allow_post_end_segment,
+                  size_t*              offset_out)
+{
+    if(offset_out == nullptr) return size;
+
+    *offset_out = 0;
+
+    if(spm_data == nullptr || size == 0) return size;
+
+    const auto seg_size = (desc.global_num_line + desc.se_num_line * desc.num_se) * 32;
+    if(seg_size == 0 || size < seg_size) return size;
+
+    const auto  seg_count = size / seg_size;
+    const auto* bytes     = static_cast<const uint8_t*>(spm_data);
+
+    ROCP_FATAL_IF(begin_ts == 0) << fmt::format(
+        "SPM trim saw begin_ts == 0 with non-empty callback payload (size={})", size);
+
+    size_t first_keep = 0;
+    while(first_keep < seg_count)
+    {
+        const auto timestamp = *reinterpret_cast<const uint64_t*>(bytes + first_keep * seg_size);
+        if(timestamp >= begin_ts) break;
+        ++first_keep;
+    }
+
+    size_t last_keep = seg_count;
+    if(end_ts > begin_ts)
+    {
+        for(size_t idx = first_keep; idx < seg_count; ++idx)
+        {
+            const auto timestamp = *reinterpret_cast<const uint64_t*>(bytes + idx * seg_size);
+            if(timestamp > end_ts)
+            {
+                // Keep the first segment after end_ts because it still carries the
+                // final partial interval that crosses the stop boundary.
+                last_keep = allow_post_end_segment ? (idx + 1) : idx;
+                break;
+            }
+        }
+    }
+
+    if(first_keep >= seg_count || first_keep >= last_keep) return 0;
+
+    *offset_out = first_keep * seg_size;
+    return (last_keep - first_keep) * seg_size;
+}
 
 inline static hsa_status_t
 HsaSpmSetDestBuffer(spm_set_dest_buffer_args& args)
@@ -128,13 +352,6 @@ public:
 
         if(producer_thread.joinable()) producer_thread.join();
         if(consumer_thread.joinable()) consumer_thread.join();
-#if AQLPROFILE_DEBUG_LEVEL > 0
-        if(s->memory && s->memory->config.spm_sample_count_ptr)
-        {
-            printf("regRLC_SPM_SAMPLE_CNT = %08x\n",
-                   *reinterpret_cast<uint32_t*>(s->memory->config.spm_sample_count_ptr));
-        }
-#endif
 
         rocprofiler::aqlprofile::get_amd_ext_table()->hsa_amd_spm_release_fn(this->agent);
     }
@@ -588,19 +805,27 @@ _internal_aqlprofile_spm_create_packets(aqlprofile_handle_t*          handle,
                                       ? pm4_factory->GetShaderArraysNumber()
                                       : 0;
         trace_config.wgp_per_sa = pm4_factory->GetNumWGPs();
+        trace_config.spm_emit_wait_before_stop =
+            rocprofiler::common::get_env("AQLPROFILE_SPM_EMIT_WAIT_BEFORE_STOP", true);
+
+        if(trace_config.xcc_number == 0 ||
+           trace_config.xcc_number > spm_state_t::max_xcc_capacity())
+            return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
         trace_config.data_buffer_ptr  = memory->GetOutputBuf();
         trace_config.data_buffer_size = memory->GetOutputBufSize();
-#if AQLPROFILE_DEBUG_LEVEL > 0
         try
         {
-            memory->CreateSampleCountBuf();
-            trace_config.spm_sample_count_ptr = memory->GetSampleCountBuf();
+            const size_t control_size = sizeof(SpmControl) * trace_config.xcc_number;
+            memory->CreateControlBuf(control_size);
+            trace_config.control_buffer_ptr  = memory->GetControlBuf<SpmControl>();
+            trace_config.control_buffer_size = control_size;
         } catch(...)
         {
             return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
         }
-#endif
+
+        s->reset_control_state();
 
         pm4_builder::CmdBuffer start_cmd;
         pm4_builder::CmdBuffer stop_cmd;
@@ -676,6 +901,8 @@ aqlprofile_spm_start(aqlprofile_handle_t            handle,
     auto s = aqlprofile::spm::spm_state_map()->query(handle);
     if(!s) return HSA_STATUS_ERROR_NOT_INITIALIZED;
 
+    s->reset_control_state();
+
     // The first page of output_buffer is reserved for SpmBufferDesc
     char*          buf_ptr  = (char*) (s->output_buffer_ptr) + SPM_DESC_SIZE;
     size_t         buf_size = (s->output_buffer_size - SPM_DESC_SIZE) / 3;
@@ -702,6 +929,11 @@ aqlprofile_spm_start(aqlprofile_handle_t            handle,
     s->cons_buf     = buf_ptr + buf_size * 2;
     s->num_xcc      = desc->num_xcc;
     s->buf_size_xcc = s->buf_size / desc->num_xcc;
+    s->configure_runtime_state(desc,
+                               s->memory ? s->memory->GetControlBuf<SpmControl>() : nullptr,
+                               s->memory && s->memory->config.spm_emit_wait_before_stop);
+
+    if(!s->runtime_state_ready()) return HSA_STATUS_ERROR_NOT_INITIALIZED;
 
     try
     {
@@ -723,6 +955,36 @@ aqlprofile_spm_stop(aqlprofile_handle_t handle)
     return b ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_NOT_INITIALIZED;
 }
 
+PUBLIC_API hsa_status_t
+aqlprofile_spm_get_timestamps(aqlprofile_handle_t handle,
+                              uint32_t            num_xcc,
+                              uint64_t*           begin_ts,
+                              uint64_t*           end_ts)
+{
+    if(begin_ts == nullptr || end_ts == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+    auto s = aqlprofile::spm::spm_state_map()->query(handle);
+    if(!s) return HSA_STATUS_ERROR_NOT_INITIALIZED;
+
+    if(s->num_xcc == 0) return HSA_STATUS_ERROR_NOT_INITIALIZED;
+
+    const auto* controls = s->memory ? s->memory->GetControlBuf<SpmControl>() : nullptr;
+    if(controls == nullptr) return HSA_STATUS_ERROR_NOT_INITIALIZED;
+
+    const auto available_xcc = s->num_xcc;
+    if(num_xcc != available_xcc) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+    bool ready = true;
+    for(uint32_t xcc = 0; xcc < available_xcc; ++xcc)
+    {
+        begin_ts[xcc] = controls[xcc].begin_ts;
+        end_ts[xcc]   = controls[xcc].end_ts;
+        ready &= (begin_ts[xcc] != 0 && end_ts[xcc] != 0);
+    }
+
+    return ready ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_INVALID_RUNTIME_STATE;
+}
+
 PUBLIC_API void
 aqlprofile_spm_delete_packets(aqlprofile_handle_t handle)
 {
@@ -736,6 +998,7 @@ struct consumer_thread_handle_t
     : s(std::move(_s)){};
     ~consumer_thread_handle_t()
     {
+        s->release_ready_signals();
         std::unique_lock<std::mutex> lock(s->work_mutex);
         s->stop_cons_thread = true;
         s->work_cond.notify_one();
@@ -751,10 +1014,10 @@ struct consumer_thread_handle_t
 static void
 producer(std::shared_ptr<spm_state_t> s)
 {
-    hsa_status_t             status     = HSA_STATUS_SUCCESS;
-    spm_set_dest_buffer_args args       = *s;
-    bool                     exiting    = false;
-    int                      count_down = 0;
+    hsa_status_t             status      = HSA_STATUS_SUCCESS;
+    spm_set_dest_buffer_args args        = *s;
+    bool                     exiting     = false;
+    auto                     drain_start = std::chrono::steady_clock::time_point{};
 
     consumer_thread_handle_t consumer_handle(s);
 
@@ -811,15 +1074,7 @@ producer(std::shared_ptr<spm_state_t> s)
 
         if(exiting)
         {
-            // Forced exit: This happens when we want to stop SPM but not the app. This should be
-            // improved by getting the hint from caller instead of a hardcoded number. Will consider
-            // this in the new SPM api design
-            if(s->size_copied)
-            {
-                if(count_down++ < 5) continue;
-                printf("Forced exit after %d extra hsa_amd_spm_set_dest_buffer() calls\n",
-                       count_down);
-            }
+            if(s->should_continue_drain_wait(drain_start)) continue;
             // We cannot directly use s->stop_prod_thread here, otherwise we might miss the last
             // HsaSpmSetDestBuffer() call if s->stop_prod_thread is set after the
             // HsaSpmSetDestBuffer() call from this loop!
@@ -851,7 +1106,19 @@ consumer(std::shared_ptr<spm_state_t> s, aqlprofile_spm_data_callback_t callback
         {
             auto buf_info = (kfd_ioctl_spm_buffer_header*) base;
             if(buf_info->bytes_copied)
-                callback(i, (void*) (buf_info + 1), buf_info->bytes_copied, flags, userdata);
+            {
+                const auto timestamp = decode_segment_timestamp(
+                    *reinterpret_cast<SpmBufferDesc*>(s->output_buffer_ptr),
+                    (void*) (buf_info + 1),
+                    buf_info->bytes_copied);
+                if(i < static_cast<int>(s->num_xcc))
+                {
+                    s->store_consumer_last_timestamp(i, timestamp);
+                    s->release_ready_signal_if_past_end(i, timestamp);
+                }
+
+                s->emit_trimmed_callback(i, buf_info, flags, callback, userdata);
+            }
 
             base += s->buf_size_xcc;
         }

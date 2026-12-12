@@ -5,6 +5,7 @@
 #include <string>
 #include <stdio.h>
 #include <stdexcept>
+#include <atomic>
 #include <memory>
 
 inline bool
@@ -46,3 +47,17 @@ typedef struct SpmBufferDesc_
 
 static constexpr size_t SPM_COUNTER_MAP_CAPACITY =
     (SPM_DESC_SIZE - sizeof(SpmBufferDesc)) / sizeof(uint16_t);
+
+struct SpmControl
+{
+    uint64_t begin_ts{0};
+    uint64_t end_ts{0};
+    // Shared control-buffer state for begin/end timestamps and drain release signals.
+    uint32_t begin_signal{0};
+    uint32_t ready_signal{0};
+    // DEBUG_TRACE-only copy-out of RLC_SPM_SAMPLE_CNT. When supported on the ASIC, this gives a
+    // direct hardware-side sample count so debug runs can compare it against the number of
+    // delivered SPM segments during stop-path investigation.
+    uint32_t sample_count{0};
+    uint32_t reserved{0};
+};
