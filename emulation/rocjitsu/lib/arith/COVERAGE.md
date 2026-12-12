@@ -285,16 +285,22 @@ return `RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in
 ### Floating-point selection
 
 CDNA3/4 legacy MIN/MAX and MIN3/MAX3/MED3 support FP16/FP32, with binary FP64 MIN/MAX as well:
-CDNA3 (`_gfx942`) uses second-NaN priority and equates signed zeros in MED3's largest-source
-match, while CDNA4 (`_gfx950`) uses first-NaN priority on F16/packed-F16 MIN/MAX and F16/F32
-MIN3/MAX3/MED3 and orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures. gfx950 also
+the inherited `_gfx942` entries use second-NaN priority and equate signed zeros in MED3's
+largest-source match, while CDNA4 (`_gfx950`) uses first-NaN priority on F16/packed-F16 MIN/MAX
+and F16/F32 MIN3/MAX3/MED3 and orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures.
+gfx942 and gfx950 FP32/FP64 MIN/MAX use the unsuffixed entries, which also select the first of
+two NaNs; with `IEEE=1` both models return the first signaling NaN, quieted. Those entries accept
+`bit_exact_strict_with_fp_status` and report RDNA status, so gfx942 and gfx950 callers must reject
+that mode before calling them, as the VM does. gfx942 also calls the `_gfx950` F16 MIN/MAX and
+F16/F32 MED3 entries (MI300X), and keeps `_gfx942` for MIN3/MAX3 and packed FP16. gfx950 also
 has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16 MINIMUM3/MAXIMUM3
 (`_gfx950`, preserving quieted first-NaN payloads and selected denormals). gfx1250 supports
 numeric and propagating binary/ternary selection, including packed FP16 forms. Loose retains its
 respective numerical and output-control policies, with scalar, AVX2 and AVX-512 paths.
 
-FP-status reporting is not implemented for these CDNA selection entry points, so explicit
-`bit_exact_strict_with_fp_status` stops execution. gfx950 propagating FP32 ternary selection
+FP-status reporting is not implemented for the suffixed CDNA selection entry points, so they return
+`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status` and the VM stops
+execution. gfx950 propagating FP32 ternary selection
 ignores OMOD in every MODE and still applies CLAMP, as MI350X does. Selected NaN inputs are rejected
 for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16 MINIMUM/MAXIMUM, pending target
 qualification. Rejection leaves the destination unchanged.

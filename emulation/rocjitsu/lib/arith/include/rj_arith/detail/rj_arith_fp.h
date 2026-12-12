@@ -3093,9 +3093,12 @@ int rj_arith_v_add_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b,
                                    [[maybe_unused]] uint32_t *excp_flag_user);
-// CDNA3/4 legacy MIN/MAX select B when both sources are NaN, except that IEEE
-// mode prioritizes and quiets signaling NaNs in source order. Other controls
-// match the unsuffixed legacy selection APIs. FP status reporting is unsupported.
+// Inherited CDNA legacy MIN/MAX (gfx908 and gfx90a callers) select B when both
+// sources are NaN, except that IEEE mode prioritizes and quiets signaling NaNs in
+// source order. gfx942 and gfx950 callers use the unsuffixed entries instead: MI300A
+// and MI350X select A for two NaNs under the same IEEE signaling-NaN rule. Other controls
+// match the unsuffixed legacy selection APIs. FP status reporting is unsupported; the
+// unsuffixed entries report RDNA status, so CDNA callers reject that mode themselves.
 int rj_arith_v_min_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts);
@@ -3128,10 +3131,10 @@ int rj_arith_v_max_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts);
 
-// CDNA3 legacy ternary selection (_gfx942) uses second-NaN priority and equates signed zeros
-// when MED3 matches the largest source. CDNA4 (_gfx950) uses first-NaN priority and orders
-// -0.0 < +0.0 in MED3, calibrated against MI350X captures. Other controls follow the binary
-// selections.
+// Inherited CDNA ternary selection (_gfx942; gfx942 MIN3/MAX3) uses second-NaN priority and
+// equates signed zeros when MED3 matches the largest source. CDNA4, and gfx942 MED3, call
+// _gfx950, which uses first-NaN priority and orders -0.0 < +0.0 in MED3, calibrated against
+// MI350X captures. Other controls follow the binary selections.
 int rj_arith_v_min3_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
@@ -3249,8 +3252,9 @@ int rj_arith_v_med3_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    const uint32_t *const *b, const uint32_t *const *c,
                                    uint32_t *trapsts);
 
-// CDNA3 legacy FP16 selection (_gfx942) prefers B when both operands are NaNs;
-// CDNA4 (_gfx950) prefers A (MI350X captures). Ordinary forms select source/destination
+// Inherited CDNA legacy FP16 selection (_gfx942) prefers B when both operands are NaNs;
+// _gfx950 prefers A (MI300X and MI350X captures). gfx950, and gfx942 unpacked MIN/MAX, call
+// _gfx950; gfx942 packed MIN/MAX keep _gfx942. Ordinary forms select source/destination
 // halves; packed forms select both halves.
 int rj_arith_v_min_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
