@@ -334,8 +334,10 @@ struct HipFileIoHipErrors : public testing::Test {
 // The HIP Runtime only sets the HIP error value on a failed fastpath request
 // on ROCm >= 10.3 (HIP 7.18).
 #if HIP_VERSION_MAJOR > 7 || (HIP_VERSION_MAJOR == 7 && HIP_VERSION_MINOR >= 18)
-// Writing to a read-only file should not be retried, and sets the HIP error for Fastpath.
-TEST_F(HipFileIoHipErrors, FailedFastpathIoSetsHipError)
+// Writing to a read-only file should not be retried. The kernel reports EBADF,
+// and the HIP Runtime sets a HIP error for the failed Fastpath request. errno
+// describes the failure, so hipFile clears the HIP error.
+TEST_F(HipFileIoHipErrors, FailedFastpathIoClearsHipError)
 {
     // Re-open the tmpfile read-only
     int ro_fd{open(std::format("/proc/self/fd/{}", tmpfile.fd).c_str(), O_RDONLY)};
@@ -348,7 +350,33 @@ TEST_F(HipFileIoHipErrors, FailedFastpathIoSetsHipError)
         // Use expect so test-specific cleanup will run.
         EXPECT_EQ(-1, hipFileWrite(ro_handle, device_buffer, io_size, 0, 0));
         EXPECT_EQ(EBADF, errno);
-        EXPECT_NE(hipSuccess, hipGetLastError());
+        EXPECT_EQ(hipSuccess, hipGetLastError());
+    }
+
+    hipFileHandleDeregister(ro_handle);
+    close(ro_fd);
+}
+
+// The Async API should similarly clear the HIP runtime errors upon POSIX
+// errors that can instead be reported. This is only visible to the
+// caller thread when ran on the null stream.
+TEST_F(HipFileIoHipErrors, FailedFastpathAsyncIoClearsHipError)
+{
+    // Re-open the tmpfile read-only
+    int ro_fd{open(std::format("/proc/self/fd/{}", tmpfile.fd).c_str(), O_RDONLY)};
+    ASSERT_NE(-1, ro_fd);
+    hipFileHandle_t ro_handle{registerFd(ro_fd)};
+
+    enforceFastpathGate(ro_handle, device_buffer);
+    if (!IsSkipped() && !HasFatalFailure()) {
+        size_t  size{io_size};
+        hoff_t  file_offset{0};
+        hoff_t  buffer_offset{0};
+        ssize_t bytes_written{0};
+        EXPECT_EQ(HIPFILE_SUCCESS, hipFileWriteAsync(ro_handle, device_buffer, &size, &file_offset,
+                                                     &buffer_offset, &bytes_written, nullptr));
+        EXPECT_LT(bytes_written, 0);
+        EXPECT_EQ(hipSuccess, hipGetLastError());
     }
 
     hipFileHandleDeregister(ro_handle);
