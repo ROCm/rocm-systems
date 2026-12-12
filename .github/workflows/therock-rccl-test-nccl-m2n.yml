@@ -1,0 +1,163 @@
+name: TheRock Test nccl.m2n Python checks for rccl
+
+# The short nccl-m2n-py correctness checks (AICOMNET-478), ported from the coco
+# lane of the same name. Three runs, minutes of GPU time: the DTensor reshard
+# check through a dedicated nccl.core communicator and through
+# ProcessGroupNCCL, plus reshard_bench --validate on torch buffers.
+#
+# This is deliberately NOT a cluster job. It runs on one 8-GPU gfx950 host from
+# the shared OSS CI pool (linux-gfx950-8gpu-ccs-ossci-rocm), so it never takes
+# an exclusive SLURM allocation and never queues behind a multi-hour MADEngine
+# perf run. The 2x8 entries of configs/tests/nccl-m2n-py.yaml need two nodes and
+# stay on coco for now; see the TODO in therock-rccl-ci-linux.yml.
+
+on:
+  workflow_call:
+    inputs:
+      amdgpu_families:
+        type: string
+        required: true
+      artifact_group:
+        type: string
+        required: true
+      test_runs_on:
+        type: string
+        required: true
+      artifact_run_id:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      amdgpu_families:
+        type: string
+        default: 'gfx950-dcgpu'
+      artifact_group:
+        type: string
+        default: 'gfx950-dcgpu'
+      test_runs_on:
+        type: string
+        default: 'linux-gfx950-8gpu-ccs-ossci-rocm'
+      artifact_run_id:
+        description: 'Run ID of a completed RCCL build to fetch artifacts from'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test_nccl_m2n_py:
+    name: 'nccl.m2n Python checks (1x8)'
+    runs-on: ${{ inputs.test_runs_on }}
+    # Build (librccl is fetched, so only libnccl_m2n.so and two wheels are
+    # compiled) plus three runs the coco lane measured at under 3 minutes.
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:4150afe4759d14822f0e3f8930e1124f26e11f68b5c7b91ec9a02b20b1ebbb98
+      options: --ipc host
+        --group-add video
+        --device /dev/kfd
+        --device /dev/dri
+        --group-add 110
+        --group-add 993
+        --group-add 992
+        --ulimit memlock=-1:-1
+        --security-opt seccomp=unconfined
+        --env-file /etc/podinfo/gha-gpu-isolation-settings
+        --user 0:0
+    defaults:
+      run:
+        shell: bash
+    env:
+      VENV_DIR: ${{ github.workspace }}/.venv
+      ARTIFACT_RUN_ID: '${{ inputs.artifact_run_id }}'
+      OUTPUT_ARTIFACTS_DIR: ${{ github.workspace }}/build
+    steps:
+      - name: Checkout TheRock repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: 'ROCm/TheRock'
+          ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+
+      # Not a sparse checkout of ci/scripts alone: this job builds
+      # libnccl_m2n.so from contrib/nccl_m2n and both wheels from bindings/.
+      - name: Checkout rocm-systems RCCL sources
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          sparse-checkout: projects/rccl
+          path: rocm-systems
+
+      - name: Validate configuration
+        env:
+          AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+        run: |
+          if [[ "${AMDGPU_FAMILIES}" != 'gfx950-dcgpu' ]]; then
+            echo '::error::the nccl-m2n suite currently supports only gfx950-dcgpu'
+            exit 1
+          fi
+
+      - name: Install build and launch dependencies
+        run: |
+          apt-get update -qq
+          # hipify-perl (Makefile.rocm) needs perl; patchelf strips the build-tree
+          # RUNPATH from libnccl_m2n.so before it is staged into the wheel.
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential openmpi-bin libopenmpi-dev patchelf perl
+
+      - name: Fetch RCCL artifacts
+        uses: './.github/actions/setup_test_environment'
+        with:
+          ARTIFACT_RUN_ID: ${{ env.ARTIFACT_RUN_ID }}
+          ARTIFACT_GROUP: ${{ inputs.artifact_group }}
+          OUTPUT_ARTIFACTS_DIR: ${{ env.OUTPUT_ARTIFACTS_DIR }}
+          VENV_DIR: ${{ env.VENV_DIR }}
+          # --dev: Makefile.rocm compiles against nccl_device.h from this tree.
+          # --sanity: the only selector that pulls the hipify artifact, which
+          # carries bin/hipify-perl. Makefile.rocm hipifies the upstream CUDA
+          # sources at build time and takes hipify-perl from ROCM_PATH, so
+          # without it the build stops at the staging step.
+          FETCH_ARTIFACT_ARGS: '--rccl --dev --sanity'
+
+      - name: Install PyTorch and check dependencies
+        timeout-minutes: 15
+        run: |
+          uv pip install --prerelease=allow \
+            "torch[device-gfx950]" \
+            --index-url https://nightly.repo.amd.com/rocm/pytorch/whl-next/ \
+            --extra-index-url https://nightly.repo.amd.com/rocm/core/whl-next/
+          # nccl4py needs hip-python; the wheel builds need Cython and setuptools,
+          # and reshard_bench coordinates its ranks over mpi4py. mpi4py is built
+          # from source against the OpenMPI installed above.
+          # pip: the setup action creates the venv with `uv venv`, which does not
+          # seed one, and the driver builds both wheels with `python -m pip wheel`.
+          # numpy: both wheels declare it and nccl.core imports it, but they are
+          # installed with --no-deps and nothing else in this venv pulls it in.
+          uv pip install pip numpy "setuptools>=77.0.3" "setuptools-scm>=8" \
+            "Cython>=3.1" hip-python
+          uv pip install --no-cache-dir --no-binary mpi4py mpi4py
+
+      - name: Run nccl.m2n Python checks
+        timeout-minutes: 60
+        env:
+          # Outside the workspace on purpose. The wheels are built from a staged
+          # copy under here, and setuptools-scm's file finder walks up from the
+          # package to the nearest repository. Anywhere under the workspace that
+          # finds TheRock's checkout, which this container cannot read as root.
+          # Step-level: the runner context is not available in a job-level env.
+          WORK_DIR: ${{ runner.temp }}/nccl-m2n-workdir
+        run: |
+          python rocm-systems/projects/rccl/ci/scripts/test_nccl_m2n_py.py \
+            --artifact-dir "${OUTPUT_ARTIFACTS_DIR}" \
+            --rccl-source rocm-systems/projects/rccl \
+            --work-dir "${WORK_DIR}" \
+            --ranks 8 \
+            --gpu-archs gfx950
+
+      - name: Upload check logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: nccl-m2n-py-logs-${{ inputs.amdgpu_families }}
+          path: ${{ runner.temp }}/nccl-m2n-workdir/logs
+          if-no-files-found: warn
+          retention-days: 14

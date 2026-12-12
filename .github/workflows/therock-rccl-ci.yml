@@ -14,7 +14,7 @@ on:
         type: string
         default: 'smoke'
       test_suites:
-        description: 'auto, or comma-separated: single-node,rocprof,pytorch,jax,madengine,accl-profiler'
+        description: 'auto, or comma-separated: single-node,rocprof,pytorch,jax,madengine,accl-profiler,nccl-m2n'
         type: string
         default: 'auto'
       notify_email:
