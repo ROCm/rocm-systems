@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "async.h"
 #include "buffer.h"
 #include "configuration.h"
 #include "context.h"
+#include "device-guard.h"
 #include "fastpath.h"
 #include "file.h"
 #include "hip.h"
@@ -260,6 +262,51 @@ Fastpath::_io_impl(IoType type, shared_ptr<IFile> file, shared_ptr<IBuffer> buff
     return static_cast<ssize_t>(nbytes);
 }
 
+void
+Fastpath::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer,
+                         size_t *size_p, hoff_t *file_offset_p, hoff_t *buffer_offset_p,
+                         ssize_t *bytes_transferred_p, std::shared_ptr<IStream> stream,
+                         std::shared_ptr<AsyncFailoverState> failover)
+{
+    size_t limited_size = min(*size_p, hipFile::getMaxRwCount());
+
+    if (!paramsValid(buffer, limited_size, *file_offset_p, *buffer_offset_p)) {
+        throw std::invalid_argument("The selected file or buffer region is invalid");
+    }
+
+    if (buffer->getGpuId() != stream->getHipDevice()) {
+        throw std::invalid_argument("Buffer GPU ID does not match Stream GPU ID");
+    }
+
+    *bytes_transferred_p = 0;
+
+    stream->ensureSignalSlot();
+
+    auto op      = std::shared_ptr<AsyncOp>(new AsyncOp(type, std::move(file), buffer, stream, size_p,
+                                                        file_offset_p, buffer_offset_p, bytes_transferred_p));
+    op->failover = std::move(failover);
+    Context<AsyncMonitor>::get()->addOp(op);
+
+    try {
+        op->enqueueOffload(async_fastpath_copy, op.get());
+        Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
+    }
+    catch (...) {
+        // The op can't complete. Stop it, so that the stages already queued do no IO and leave the
+        // caller's memory alone. The IO itself may already have run.
+        op->abandon();
+        // If something threw, still try to enqueue cleanup function
+        try {
+            Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
+        }
+        catch (...) {
+            Context<Sys>::get()->syslog(LOG_CRIT,
+                                        "Unable to enqueue async cleanup function. This will leak memory.");
+        }
+        throw;
+    }
+}
+
 bool
 Fastpath::is_fallback_eligible(std::exception_ptr e_ptr, ssize_t nbytes) const
 {
@@ -290,4 +337,121 @@ Fastpath::on_fallback() const
     // If the fallback backend successfully completes IO, we don't want a set
     // HIP Runtime Error left around.
     (void)Context<Hip>::get()->hipGetLastError();
+}
+
+// Does the fastpath IO with the parameters async_fastpath_copy bound. Runs on a pool thread.
+static void
+fastpathWork(AsyncOp *op)
+{
+    const hoff_t buffer_offset = std::get<const hoff_t>(op->buffer_offset);
+    const hoff_t file_offset   = std::get<const hoff_t>(op->file_offset);
+    const size_t size          = std::get<size_t>(op->size);
+    const int    gpu_id        = op->buffer->getGpuId();
+
+    auto request_fallback = [op] {
+        if (op->failover) {
+            op->failover->fallback_needed = true;
+        }
+    };
+
+    StatsIoTracker io_tracker{op->io_type, StatsBackend::Fastpath, gpu_id};
+
+    // The fastpath can be turned off after score() accepted this IO, for example when another IO finds
+    // that the GPU driver has no AIS ioctl.
+    if (!Context<Configuration>::get()->fastpath()) {
+        op->bytes_transferred_internal = -hipFileInternalError;
+        request_fallback();
+        return;
+    }
+
+    try {
+        // Ensure HIP Runtime is initialized. This is a temporary fix to a SEGFAULT
+        // in the HIP Runtime when hipFileRead/hipFileWrite is the first HIP API
+        // call of a new thread.
+        thread_local bool hip_inited{false};
+        if (!hip_inited) {
+            Context<Hip>::get()->hipInit();
+            hip_inited = true;
+        }
+
+        // hipAmdFileRead() and hipAmdFileWrite() act on the calling thread's current device, and a pool
+        // thread's current device is not the buffer's.
+        DeviceGuard device_guard{gpu_id};
+
+        // score() rejects files without an unbuffered fd, so this only fails if
+        // the IO was sent here without being scored
+        const optional<int> unbuffered_fd{op->file->unbufferedFd()};
+        if (!unbuffered_fd) {
+            throw std::logic_error("Fastpath IO requires an unbuffered file descriptor");
+        }
+        hipAmdFileHandle_t handle{};
+        handle.fd = *unbuffered_fd;
+        void *devptr =
+            reinterpret_cast<void *>(reinterpret_cast<intptr_t>(op->buffer->getBuffer()) + buffer_offset);
+
+        uint64_t nbytes = 0;
+        switch (op->io_type) {
+            case IoType::Read:
+                nbytes = Context<Hip>::get()->hipAmdFileRead(handle, devptr, size, file_offset);
+                break;
+            case IoType::Write:
+                nbytes = Context<Hip>::get()->hipAmdFileWrite(handle, devptr, size, file_offset);
+                break;
+            default:
+                throw std::runtime_error("Invalid IoType");
+        }
+        io_tracker.complete(nbytes);
+        op->bytes_transferred_internal = static_cast<ssize_t>(nbytes);
+    }
+    catch (const std::system_error &sys_err) {
+        Context<StatsCollection>::get()->error(op->io_type, StatsBackend::Fastpath, size, gpu_id);
+        maybeDisableFastpath(sys_err.code().value());
+        op->bytes_transferred_internal = -hipFileInternalError;
+        if (fastpathFallbackEligibleErrno(sys_err.code().value())) {
+            request_fallback();
+        }
+    }
+    catch (...) {
+        Context<StatsCollection>::get()->error(op->io_type, StatsBackend::Fastpath, size, gpu_id);
+        op->bytes_transferred_internal = -hipFileInternalError;
+    }
+}
+
+extern "C" {
+void
+async_fastpath_copy(void *userArgs)
+{
+    auto          op = static_cast<AsyncOp *>(userArgs);
+    AsyncCallback callback{*op};
+    if (!callback.live()) {
+        op->offload(nullptr);
+        return;
+    }
+
+    // Bind the caller's parameters here, on the stream. The pool must not read the caller's memory.
+    // Nothing may escape into the HIP runtime, and offload() below must run to release the stream.
+    AsyncOp::Work work = nullptr;
+    try {
+        const hoff_t buffer_offset = *get_variant_ptr(op->buffer_offset);
+        const hoff_t file_offset   = *get_variant_ptr(op->file_offset);
+        const size_t size          = std::min(*get_variant_ptr(op->size), hipFile::getMaxRwCount());
+        op->buffer_offset.emplace<const hoff_t>(buffer_offset);
+        op->file_offset.emplace<const hoff_t>(file_offset);
+        op->size = size;
+
+        // The size may have been lowered since the op was submitted, but not raised, as on the fallback
+        // path, which this transfer may still fall back to.
+        if (size <= op->submitted_size && paramsValid(op->buffer, size, file_offset, buffer_offset)) {
+            work = fastpathWork;
+        }
+        else {
+            op->bytes_transferred_internal = -hipFileInvalidValue;
+        }
+    }
+    catch (...) {
+        op->bytes_transferred_internal = -hipFileInternalError;
+    }
+
+    op->offload(work);
+}
 }

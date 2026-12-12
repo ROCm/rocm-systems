@@ -4,11 +4,11 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <mutex>
-#include <stdexcept>
 #include <unordered_map>
 
 template <typename T> class PassKey;
@@ -18,37 +18,38 @@ namespace hipFile {
 /// @brief True for the null stream, hipStreamPerThread, and hipStreamLegacy, which are never registered
 bool isDefaultStream(hipStream_t hip_stream);
 
-/// @brief The stream is at the device's greatest priority, which hipFile reserves for its fallback IO streams
-struct ReservedStreamPriority : public std::invalid_argument {
-    ReservedStreamPriority() : std::invalid_argument("Stream priority is reserved for fallback IO")
-    {
-    }
-};
-
 class IStream {
 public:
     virtual ~IStream() = default;
 
-    virtual hipStream_t                  getHipStream() const = 0;
-    virtual hipDevice_t                  getHipDevice() const = 0;
-    virtual std::unique_lock<std::mutex> getLock()            = 0;
+    virtual hipStream_t getHipStream() const      = 0;
+    virtual hipDevice_t getHipDevice() const      = 0;
+    virtual bool        fixedBufferOffset() const = 0;
+    virtual bool        fixedFileOffset() const   = 0;
+    virtual bool        fixedIOSize() const       = 0;
+    virtual bool        pageAligned() const       = 0;
+    /// @brief Lock that orders submissions on the HIP stream. Every stream object for the same HIP
+    ///        stream shares it, registered or not. Hold it while a whole transfer is queued.
+    virtual std::unique_lock<std::mutex> getLock()                  = 0;
+    virtual void                        *asyncBufferHostPtr() const = 0;
+    virtual void                        *asyncBufferDevPtr() const  = 0;
+    virtual size_t                       asyncBufferSize() const    = 0;
 
-    virtual bool      canUseStreamWaitValue() const = 0;
-    virtual uint64_t *signalSlot() const            = 0;
+    /// @brief Device signal memory that async IO bumps to release a stream wait, or null if the stream
+    ///        can't be held on a wait value
+    virtual uint64_t *signalSlot() const = 0;
+    /// @brief Reserve the next value the signal slot must reach. The caller must hold getLock().
+    virtual uint64_t nextSignalTarget() = 0;
 
-    // The caller must hold getLock() for these, except on a default stream, whose flags never change.
-    virtual bool fixedBufferOffset() const = 0;
-    virtual bool fixedFileOffset() const   = 0;
-    virtual bool fixedIOSize() const       = 0;
-    virtual bool pageAligned() const       = 0;
-
-    // The caller must hold getLock() for these.
-    virtual bool     isRetired() const     = 0;
-    virtual uint64_t nextSignalTarget()    = 0;
-    virtual uint64_t releaseSignalTarget() = 0;
-    virtual void     ensureSignalSlot()    = 0; // Allocates the signal slot once, on first gated use.
-
-    virtual void drainAndRelease() = 0; // Takes the lock; must not be called with it held.
+    /// @brief Allocate the bounce buffer, if it isn't yet. The caller must hold getLock().
+    /// @param transfer_size Size of the transfer that needs the buffer. A stream object built for one
+    ///                      transfer on an unregistered stream allocates no more than this. A
+    ///                      registered stream's buffer is shared by its transfers and has the
+    ///                      configured size.
+    virtual void ensureAsyncBuffer(size_t transfer_size) = 0;
+    /// @brief Allocate the signal slot, if the stream can have one and it isn't allocated yet. The
+    ///        caller must hold getLock().
+    virtual void ensureSignalSlot() = 0;
 };
 
 struct SignalSlotDeleter {
@@ -63,28 +64,26 @@ class Stream : public IStream {
 public:
     virtual ~Stream() override = default;
 
-    hipStream_t                  getHipStream() const override;
-    hipDevice_t                  getHipDevice() const override;
-    std::unique_lock<std::mutex> getLock() override;
+    virtual hipStream_t                  getHipStream() const override;
+    virtual hipDevice_t                  getHipDevice() const override;
+    virtual bool                         fixedBufferOffset() const override;
+    virtual bool                         fixedFileOffset() const override;
+    virtual bool                         fixedIOSize() const override;
+    virtual bool                         pageAligned() const override;
+    virtual std::unique_lock<std::mutex> getLock() override;
+    virtual void                        *asyncBufferHostPtr() const override;
+    virtual void                        *asyncBufferDevPtr() const override;
+    virtual size_t                       asyncBufferSize() const override;
+    virtual uint64_t                    *signalSlot() const override;
+    virtual uint64_t                     nextSignalTarget() override;
+    virtual void                         ensureAsyncBuffer(size_t transfer_size) override;
+    virtual void                         ensureSignalSlot() override;
 
-    bool      canUseStreamWaitValue() const override;
-    uint64_t *signalSlot() const override;
-
-    bool fixedBufferOffset() const override;
-    bool fixedFileOffset() const override;
-    bool fixedIOSize() const override;
-    bool pageAligned() const override;
-
-    bool     isRetired() const override;
-    uint64_t nextSignalTarget() override;
-    uint64_t releaseSignalTarget() override;
-    void     ensureSignalSlot() override;
-
-    void drainAndRelease() override;
-
-    // blocking_only forces the blocking offload path (no wait-value gating, no signal slot), used for
-    // transient streams that are never registered.
-    Stream(const hipStream_t hip_stream, uint32_t flags, bool blocking_only, const PassKey<StreamMap> &k);
+    /// @param registered  Only a registered stream gets a signal slot; a stream object built for a single
+    ///                    transfer on an unregistered stream doesn't.
+    /// @param submit_lock The lock shared by every stream object for hip_stream
+    Stream(const hipStream_t hip_stream, uint32_t flags, bool registered,
+           std::shared_ptr<std::mutex> submit_lock, const PassKey<StreamMap> &k);
 
 private:
     Stream(const Stream &)             = delete;
@@ -92,19 +91,25 @@ private:
     Stream(const Stream &&)            = delete;
     Stream &operator=(const Stream &&) = delete;
 
-    void setFlags(uint32_t flags);
-
     hipStream_t hip_stream;
     hipDevice_t device_id;
-    bool        can_use_stream_wait_value;
-    std::mutex  mutex; // Guards the flags after construction, retired, and signal_counter.
-    bool        fixed_buf_offset{false};
-    bool        fixed_file_offset{false};
-    bool        fixed_io_size{false};
-    bool        page_aligned{false};
-    bool        retired{false};
-    uint64_t    signal_counter{0}; // Targets reserved; each is bumped into signal_slot exactly once.
-    SignalSlot  signal_slot;       // Device signal memory; freed by drainAndRelease or the dtor.
+    bool        fixed_buf_offset;
+    bool        fixed_file_offset;
+    bool        fixed_io_size;
+    bool        page_aligned;
+    bool        registered;
+
+    // Shared with the other stream objects for hip_stream. Guards everything below.
+    std::shared_ptr<std::mutex> mutex;
+
+    // Allocated on first use, so a stream that never does async IO has nothing to free.
+    std::unique_ptr<void, void (*)(void *)> async_buffer;
+    void                                   *async_buffer_dev_ptr;
+    size_t                                  async_buffer_size;
+
+    SignalSlot signal_slot;
+    bool       signal_slot_checked{false}; // The device was asked whether it supports wait values.
+    uint64_t   signal_counter{0};          // Targets reserved on signal_slot.
 };
 
 class StreamMap {
@@ -116,9 +121,9 @@ public:
     /// @param flags Stream flags
     /// @return The stream, or null for a default stream, which is never registered
     /// @throws std::invalid_argument if the flags are invalid
-    /// @throws ReservedStreamPriority if the stream has the priority reserved for fallback IO
-    /// @note This makes HIP calls, so call it without holding a lock
-    static std::shared_ptr<IStream> makeRegisteredStream(hipStream_t hip_stream, uint32_t flags);
+    /// @note This makes HIP calls, so call it without holding a lock. It doesn't touch the map of
+    ///       registered streams, only the submission lock table, which has its own lock.
+    std::shared_ptr<IStream> makeRegisteredStream(hipStream_t hip_stream, uint32_t flags);
 
     /// @brief Registers a stream built by makeRegisteredStream() to use for async operations
     /// @param stream The stream to register
@@ -128,28 +133,25 @@ public:
 
     /// @brief Deregisters a stream from use
     /// @param hip_stream A HIP stream
-    /// @return The removed stream, for the caller to drain after releasing its lock; null for the
-    ///         default stream, which is never registered
+    /// @return The removed stream, or null for a default stream, which is never registered. Dropping the
+    ///         last reference frees the stream's buffers, which synchronizes the device, so the caller
+    ///         must release it only after it has let go of any lock a host function could wait on.
     std::shared_ptr<IStream> deregisterStream(const hipStream_t hip_stream);
 
-    /// @brief Build the stream object for a default stream, which is never registered
-    /// @param hip_stream The null stream, hipStreamPerThread, or hipStreamLegacy
-    static std::shared_ptr<IStream> makeDefaultStream(hipStream_t hip_stream);
-
-    /// @brief Lookup a registered stream
+    /// @brief Lookup a stream using the hipStream
     /// @param hip_stream A HIP stream
-    /// @return The registered stream, or null if it isn't registered
-    std::shared_ptr<IStream> findStream(hipStream_t hip_stream) const;
-
-    /// @brief Build a transient, unregistered stream for a single async submission on an unregistered
-    ///        stream, without touching any map
-    /// @param hip_stream A non-default HIP stream
-    /// @note The stream uses the blocking offload path, so nothing persistent is keyed to the handle;
-    ///       a later stream that reuses the handle value cannot pick up stale state.
-    static std::shared_ptr<IStream> makeTransientStream(hipStream_t hip_stream);
+    std::shared_ptr<IStream> getStream(hipStream_t hip_stream);
 
 private:
+    /// @brief The submission lock for a HIP stream, created on first use
+    std::shared_ptr<std::mutex> submitLock(hipStream_t hip_stream);
+
     std::unordered_map<hipStream_t, std::shared_ptr<IStream>> from_ptr;
+
+    // getStream() runs under the driver state's shared lock, so the lock table needs its own.
+    std::mutex                                                 submit_locks_mutex;
+    std::unordered_map<hipStream_t, std::weak_ptr<std::mutex>> submit_locks; // Guarded by submit_locks_mutex.
+    size_t submit_locks_prune_at{64};                                        // Guarded by submit_locks_mutex.
 };
 
 }

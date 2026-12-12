@@ -906,13 +906,20 @@ void hipFileBatchIODestroy(hipFileBatchHandle_t batch_idp);
  *       finished. Synchronize `stream` before reading `bytes_read_p`, which then
  *       holds the number of bytes read, or a negative value if the read failed.
  *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_read_p`
- *       valid until then. If the call returns an error, nothing was queued.
- * @note `hipStreamPerThread` and `hipStreamLegacy` are synchronous too. Async I/O on any other
- *       unregistered stream runs without registering it; registering a stream with
- *       `hipFileStreamRegister()` is optional and only improves performance.
- * @note hipFile reserves the device's greatest stream priority for its fallback
- *       I/O. A stream created at that priority returns `hipFileAsyncNotSupported`,
- *       unless the device has only one priority level.
+ *       valid until then. If the call returns an error, the read will not run and
+ *       hipFile no longer uses those pointers. The one exception: if a HIP error
+ *       interrupts queuing, part of the read may already have run, and a copy that
+ *       was under way may still be finishing. Synchronize `stream` before freeing or
+ *       reusing `buffer_base` after such an error.
+ * @note Unless the stream was registered with `HIPFILE_STREAM_FIXED_FILE_SIZE`,
+ *       `*size_p` is read again when the read runs. Its value when this function
+ *       is called is an upper bound: work queued earlier on the stream may lower it
+ *       before the read runs, but not raise it. A larger value fails the read
+ *       with `-hipFileInvalidValue` in `bytes_read_p`. A read that starts on the
+ *       fastpath and falls back is held to the same bound.
+ * @note On the default stream (a NULL handle, `hipStreamPerThread`, or
+ *       `hipStreamLegacy`) the call is synchronous: it returns after the read
+ *       has finished.
  * @note `buffer_base` must be device memory. A buffer registered from host
  *       memory returns `hipFileAsyncNotSupported`; use `hipFileRead()` or
  *       `hipFileWrite()` for host buffers.
@@ -941,13 +948,20 @@ hipFileError_t hipFileReadAsync(hipFileHandle_t fh, void *buffer_base, size_t *s
  *       finished. Synchronize `stream` before reading `bytes_written_p`, which then
  *       holds the number of bytes written, or a negative value if the write failed.
  *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_written_p`
- *       valid until then. If the call returns an error, nothing was queued.
- * @note `hipStreamPerThread` and `hipStreamLegacy` are synchronous too. Async I/O on any other
- *       unregistered stream runs without registering it; registering a stream with
- *       `hipFileStreamRegister()` is optional and only improves performance.
- * @note hipFile reserves the device's greatest stream priority for its fallback
- *       I/O. A stream created at that priority returns `hipFileAsyncNotSupported`,
- *       unless the device has only one priority level.
+ *       valid until then. If the call returns an error, the write will not run and
+ *       hipFile no longer uses those pointers. The one exception: if a HIP error
+ *       interrupts queuing, part of the write may already have run, and a copy that
+ *       was under way may still be finishing. Synchronize `stream` before freeing or
+ *       reusing `buffer_base` after such an error.
+ * @note Unless the stream was registered with `HIPFILE_STREAM_FIXED_FILE_SIZE`,
+ *       `*size_p` is read again when the write runs. Its value when this function
+ *       is called is an upper bound: work queued earlier on the stream may lower it
+ *       before the write runs, but not raise it. A larger value fails the write
+ *       with `-hipFileInvalidValue` in `bytes_written_p`. A write that starts on the
+ *       fastpath and falls back is held to the same bound.
+ * @note On the default stream (a NULL handle, `hipStreamPerThread`, or
+ *       `hipStreamLegacy`) the call is synchronous: it returns after the write
+ *       has finished.
  * @note `buffer_base` must be device memory. A buffer registered from host
  *       memory returns `hipFileAsyncNotSupported`; use `hipFileRead()` or
  *       `hipFileWrite()` for host buffers.
@@ -962,17 +976,16 @@ hipFileError_t hipFileWriteAsync(hipFileHandle_t fh, void *buffer_base, size_t *
  * @brief Register a stream to be used for asynchronous GPU IO
  * @ingroup async
  *
+ * Registration is optional. On a device that supports stream wait values, asynchronous IO on
+ * different registered streams can run at the same time. Asynchronous IO on unregistered streams
+ * runs one transfer at a time.
+ *
  * @param [in] stream \hipstream_param
  * @param [in] flags Flags that can optimize stream processing if parameters
  *                   are known/are aligned at time of request submission
  *
- * @note Registration is an optional optimization: asynchronous I/O on an
- *       unregistered stream runs without registering it, on a slower path.
- *       Registering the default stream (a NULL handle, `hipStreamPerThread`, or
+ * @note Registering the default stream (a NULL handle, `hipStreamPerThread`, or
  *       `hipStreamLegacy`) does nothing and returns success.
- * @note hipFile reserves the device's greatest stream priority for its fallback
- *       I/O. Registering a stream created at that priority returns
- *       `hipFileInvalidValue`, unless the device has only one priority level.
  *
  * @return \hipfile_error_return
  */
@@ -986,16 +999,14 @@ hipFileError_t hipFileStreamRegister(hipStream_t stream, unsigned flags);
  * @param [in] stream \hipstream_param
  *
  * @note Deregister every stream you registered with `hipFileStreamRegister()`
- *       before destroying it. Deregistering synchronizes the stream, so the call
- *       waits for all work queued on it, including asynchronous I/O in flight.
- *       If the stream processed any asynchronous I/O, deregistering it also frees
- *       the stream's signal memory with `hipFree`, which synchronizes all streams
- *       on the device. Don't deregister a registered stream that has processed I/O
- *       while another stream on the same device is blocked, since the `hipFree`
- *       call will hang until that stream unblocks.
- *       Don't submit I/O to a stream while it is being deregistered. Deregistering
- *       the default stream (a NULL handle, `hipStreamPerThread`, or `hipStreamLegacy`)
- *       does nothing and returns success.
+ *       before destroying it. If the stream processed any asynchronous I/O,
+ *       deregistering it can free the pinned host memory and signal memory that
+ *       hipFile allocated for it, with `hipHostFree` and `hipFree`, which
+ *       synchronize all streams on the device. Don't deregister a stream that has
+ *       processed I/O while another stream on the same device is blocked, since
+ *       those calls will hang until that stream unblocks. Deregistering the default
+ *       stream (a NULL handle, `hipStreamPerThread`, or `hipStreamLegacy`) does
+ *       nothing and returns success.
  *
  * @return \hipfile_error_return
  */

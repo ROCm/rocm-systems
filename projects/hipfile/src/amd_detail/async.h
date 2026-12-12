@@ -4,23 +4,41 @@
  */
 #pragma once
 
-#include "context.h"
 #include "hipfile.h"
-#include "io.h"
-#include "thread-pool.h"
 
 #include <atomic>
-#include <cstddef>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <sys/types.h>
+#include <thread>
+#include <unordered_map>
 #include <variant>
+#include <vector>
 
 namespace hipFile {
 class IBuffer;
+}
+namespace hipFile {
 class IFile;
+}
+namespace hipFile {
 class IStream;
-struct Backend;
+}
+namespace hipFile {
+enum class IoType;
+}
+namespace hipFile {
+class IThreadPool;
+}
+namespace hipFile {
+class ITaskGroup;
+}
+
+namespace hipFile {
 
 /// @brief Asynchronous IO doesn't support host buffers
 struct AsyncHostBufferNotSupported : public std::invalid_argument {
@@ -29,11 +47,45 @@ struct AsyncHostBufferNotSupported : public std::invalid_argument {
     }
 };
 
-enum class AsyncOpState {
-    Pending,   // Queued on the stream; the pool hasn't picked it up.
-    Started,   // The pool is running the IO.
-    Done,      // The IO finished and its result is published.
-    Abandoned, // The submitter couldn't gate the stream before the pool started it; the IO is skipped.
+struct AsyncFailoverState {
+    std::atomic<bool> fallback_needed{false};
+};
+
+// Shared by an op, its pool task, and its running host function, so that none of them touches the op
+// in its last step.
+struct AsyncOffloadState {
+    std::mutex              mutex;            // Guards everything below.
+    std::condition_variable changed;          // Notified when anything below changes.
+    bool                    busy{false};      // A pool task is queued or running.
+    unsigned                active{0};        // Host functions of the op that are running.
+    bool                    abandoned{false}; // Submission failed. No work may start, and the caller's
+                                              // memory is off limits.
+};
+
+class AsyncOp;
+
+/// @brief Marks a host function as running on an op, for as long as it touches the op or the caller's
+///        memory. Construction waits for the op's pool task, if it has one.
+class AsyncCallback {
+public:
+    explicit AsyncCallback(AsyncOp &op);
+    ~AsyncCallback();
+
+    AsyncCallback(const AsyncCallback &)            = delete;
+    AsyncCallback &operator=(const AsyncCallback &) = delete;
+    AsyncCallback(AsyncCallback &&)                 = delete;
+    AsyncCallback &operator=(AsyncCallback &&)      = delete;
+
+    /// @return False if the op was abandoned. The host function must then leave the op's results and the
+    ///         caller's memory alone.
+    bool live() const
+    {
+        return is_live;
+    }
+
+private:
+    std::shared_ptr<AsyncOffloadState> state;
+    bool                               is_live;
 };
 
 class AsyncOp {
@@ -46,67 +98,93 @@ public:
     std::variant<const hoff_t, hoff_t *> file_offset;
     std::variant<const hoff_t, hoff_t *> buffer_offset;
     ssize_t *const                       bytes_transferred;
-    std::shared_ptr<Backend>             backend;
-
-    // The stream's signal slot, cached in the constructor (before the op is shared) so the pool thread
-    // bumps it without touching Stream::signal_slot. Null on default and non-wait-value streams.
-    uint64_t *signal_slot{nullptr};
-
-    // Set before the dispatch host function is queued and never changed: true when the stream can't be gated
-    // on a wait value, so the host function blocks until the IO finishes.
-    bool block{false};
-
-    // Pending -> Started (pool) or Pending -> Abandoned (submitter); Started -> Done (pool).
-    std::atomic<AsyncOpState> state{AsyncOpState::Pending};
-
-    // Keeps the op alive between queuing the dispatch host function and that function taking ownership.
-    std::shared_ptr<AsyncOp> self;
+    ssize_t                              bytes_transferred_internal;
+    std::shared_ptr<AsyncFailoverState>  failover{};
+    bool                                 write_result{true};
+    bool                                 committed{true};
+    // The size when the op was submitted. A size that isn't fixed can be lowered before the op runs, but
+    // not raised past this.
+    const size_t submitted_size;
 
     AsyncOp(const AsyncOp &)            = delete;
     AsyncOp &operator=(const AsyncOp &) = delete;
     AsyncOp(AsyncOp &&)                 = delete;
-    AsyncOp &operator=(AsyncOp &&)      = delete;
-    ~AsyncOp()                          = default;
+    AsyncOp &&operator=(AsyncOp &&)     = delete;
+    virtual ~AsyncOp();
 
-    AsyncOp(IoType io_type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer,
+    AsyncOp(IoType ioType, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer,
             std::shared_ptr<IStream> stream, size_t *size, hoff_t *file_offset, hoff_t *buffer_offset,
-            ssize_t *bytes_transferred, std::shared_ptr<Backend> backend);
-};
+            ssize_t *bytes_transferred);
 
-class IAsyncMonitor {
-public:
-    virtual ~IAsyncMonitor() = default;
+    /// @brief Called by the cleanup host function, before the result is published, when the op wasn't
+    ///        abandoned
+    virtual void finish()
+    {
+    }
 
-    /// @brief Run an op on the pool without waiting. Its state reaches Done when it finishes.
-    virtual void submitIo(std::shared_ptr<AsyncOp> op) = 0;
-};
+    /// @brief Work that offload() runs on a pool thread. It must not throw, and must only touch the op,
+    ///        its file, and hipFile's own buffers, never memory the caller passed in.
+    using Work = void (*)(AsyncOp *);
 
-class AsyncMonitor : public IAsyncMonitor {
-public:
-    explicit AsyncMonitor(std::unique_ptr<IThreadPool> pool = std::make_unique<ThreadPool>());
-    ~AsyncMonitor() override;
+    /// @brief Wait for the op's pool task, if it has one.
+    /// @return False if the op was abandoned.
+    bool join();
 
-    void submitIo(std::shared_ptr<AsyncOp> op) override;
+    /// @brief Run work on the async pool, then release the stream wait that follows this host function.
+    ///        An offloading host function calls this exactly once, while it holds an AsyncCallback.
+    /// @param work Null releases the stream at once, as does an abandoned op. If the work can't be
+    ///             handed to the pool, it isn't run, and the transfer fails.
+    void offload(Work work);
+
+    /// @brief Queue a host function that offloads work, followed by something that holds the stream
+    ///        until that work finishes: a wait value on the stream's signal slot, or a host function
+    ///        that blocks.
+    /// @param fn     Host function. It must call offload() on this op exactly once.
+    /// @param fn_arg Argument for fn
+    /// @note The caller must hold the stream's lock.
+    void enqueueOffload(void (*fn)(void *), void *fn_arg);
+
+    /// @brief Stop an op whose submission failed. Once this returns, none of its pool tasks or host
+    ///        functions is running, none will do any work, and its copy kernels that haven't started
+    ///        will do nothing.
+    void abandon();
 
 private:
-    std::unique_ptr<IThreadPool> pool;       // Dedicated async pool; never the batch Context<IThreadPool>.
-    std::unique_ptr<ITaskGroup>  task_group; // From pool; waited and destroyed before pool joins.
+    friend class AsyncCallback;
+
+    uint64_t *const                          signal_slot; // The stream's slot, or null. The stream owns it.
+    const std::shared_ptr<AsyncOffloadState> offload_state;
 };
 
-HIPFILE_CONTEXT_DEFAULT_IMPL(IAsyncMonitor, AsyncMonitor);
+class AsyncMonitor {
+public:
+    virtual ~AsyncMonitor();
+    AsyncMonitor();
+    explicit AsyncMonitor(std::unique_ptr<IThreadPool> pool);
 
-/// @brief The IO worker run on the pool: performs a synchronous backend IO and records the result.
-void async_run_io(AsyncOp *op);
+    virtual void addOp(std::shared_ptr<AsyncOp> op);
+    virtual void completeOp(AsyncOp *op);
 
-/// @brief Validate and dispatch an async IO on its stream. Throws if nothing was left in flight.
-void enqueueAsync(std::shared_ptr<Backend> backend, IoType io_type, std::shared_ptr<IFile> file,
-                  std::shared_ptr<IBuffer> buffer, size_t *size, hoff_t *file_offset, hoff_t *buffer_offset,
-                  ssize_t *bytes_transferred, std::shared_ptr<IStream> stream);
+    /// @brief Run a task on the async pool. Tasks run concurrently with each other.
+    virtual void runTask(std::function<void()> task);
+
+private:
+    void                                                 completion_thread();
+    std::unordered_map<void *, std::shared_ptr<AsyncOp>> submitted_ops;
+    std::vector<AsyncOp *>                               completed_ops;
+    std::thread                                          thread;
+    std::mutex                                           mutex;
+    std::condition_variable                              cv;
+    bool                                                 is_finished;
+
+    std::unique_ptr<IThreadPool> pool;  // Dedicated to async IO; not the batch pool.
+    std::unique_ptr<ITaskGroup>  tasks; // From pool. Its tasks point at ops in submitted_ops.
+};
 
 }
 
 extern "C" {
-/// @brief Stream host function that hands a queued op to the async monitor. Takes ownership of the op
-///        through AsyncOp::self. Never takes a lock and only blocks for ops that set AsyncOp::block.
-void async_dispatch(void *userargs);
+void async_io_cleanup(void *userargs);
+/// @brief Host function that blocks until the op's pool task finishes. userargs is an AsyncOp *.
+void async_io_join(void *userargs);
 }

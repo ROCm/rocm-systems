@@ -8,25 +8,35 @@ Known issues
 
 This page documents known issues with hipFile.
 
-.. _hipfile-greatest-priority-streams:
+Synchronous fallback I/O can hang behind a stream the application has blocked
+=============================================================================
 
-Fallback I/O can hang behind an application's blocked greatest-priority stream
-==============================================================================
+On the fallback path, ``hipFileRead()`` and ``hipFileWrite()`` copy data through
+the GPU on streams that hipFile creates. The ROCm runtime runs all of a device's
+streams on a small number of hardware queues, so one of those copies can be
+queued behind a stream the application has blocked, for example with a stream
+wait value. If the application only unblocks that stream after the hipFile call
+returns, the call hangs.
 
-The fallback path copies data through the GPU on streams that hipFile creates
-at the device's greatest priority, which gives them hardware queues that
-streams of other priorities don't use. If an application blocks a stream of its
-own at that priority, for example on a stream wait value, a hipFile call that
-uses the fallback path can hang: its copy can be queued behind the blocked
-stream on a shared hardware queue and never run.
+hipFile creates its streams at the device's greatest stream priority. On ROCm
+releases that give each priority its own hardware queues, only an application
+stream at that priority can block them. ROCm 10.2 ignores stream priorities, so
+there any blocked stream can.
 
-hipFile rejects asynchronous I/O on streams at the greatest priority (see
-:doc:`/reference/api-async`), so this cannot happen through the asynchronous
-API. It can still happen when an application blocks its own greatest-priority
-stream and then issues synchronous fallback I/O.
+To work around this issue, don't block a stream until a synchronous hipFile call
+that may use the fallback path returns. Asynchronous I/O is not affected: it
+copies on the stream the transfer was queued on.
 
-To work around this issue, don't block a greatest-priority stream while hipFile
-I/O that may use the fallback path is in progress.
+Asynchronous operations on unregistered streams run one at a time
+=================================================================
+
+Asynchronous transfers on a stream that isn't registered with
+``hipFileStreamRegister()``, or on any stream on a device that doesn't support
+stream wait values, run one at a time. hipFile holds such a stream with a host
+function that blocks until the transfer's file I/O finishes, and the ROCm
+runtime runs the host functions of all streams on a single thread. Register
+the stream on a device that supports stream wait values to avoid this. See
+:doc:`/reference/api-async`.
 
 Poor performance with GPU Virtual Functions
 ===========================================

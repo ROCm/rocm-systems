@@ -168,7 +168,7 @@ DriverState::registerStream(const hipStream_t hip_stream, uint32_t flags)
 {
     // Built outside state_mutex: it makes HIP calls. Two threads registering the same stream both build one,
     // and the second to insert it gets "already registered".
-    auto stream = StreamMap::makeRegisteredStream(hip_stream, flags);
+    auto stream = stream_map->makeRegisteredStream(hip_stream, flags);
     if (!stream) {
         return;
     }
@@ -185,10 +185,15 @@ DriverState::deregisterStream(const hipStream_t hip_stream)
         unique_lock<shared_mutex> ulock{state_mutex};
         stream = stream_map->deregisterStream(hip_stream);
     }
-    // Drain outside state_mutex: it waits on in-flight IO, which must not hold the global lock.
-    if (stream) {
-        stream->drainAndRelease();
-    }
+    // Released here, outside state_mutex. Freeing the stream's buffers synchronizes the device, which
+    // waits for host functions on other streams, and those may be waiting for state_mutex.
+}
+
+shared_ptr<IStream>
+DriverState::getStream(hipStream_t hip_stream)
+{
+    shared_lock<shared_mutex> slock{state_mutex};
+    return stream_map->getStream(hip_stream);
 }
 
 //
@@ -219,35 +224,13 @@ DriverState::getFileAndBuffer(hipFileHandle_t fh, const void *buf)
 file_buffer_stream_tuple
 DriverState::getFileBufferAndStream(hipFileHandle_t fh, const void *buf, hipStream_t hipStream)
 {
-    shared_ptr<IFile>   file;
-    shared_ptr<IBuffer> buffer;
-    shared_ptr<IStream> stream;
-    {
-        shared_lock<shared_mutex> slock{state_mutex};
+    shared_lock<shared_mutex> slock{state_mutex};
 
-        if (ref_count == 0) {
-            throw DriverNotInitialized();
-        }
-
-        file   = file_map->getFile(fh);
-        buffer = buffer_map->getBuffer(buf);
-        if (!isDefaultStream(hipStream)) {
-            stream = stream_map->findStream(hipStream);
-        }
+    if (ref_count == 0) {
+        throw DriverNotInitialized();
     }
 
-    // Built outside state_mutex: it makes HIP calls.
-    if (isDefaultStream(hipStream)) {
-        stream = StreamMap::makeDefaultStream(hipStream);
-    }
-    else if (!stream) {
-        // An unregistered stream runs the transfer transiently, without being registered, as cuFile
-        // does. Nothing is keyed to the handle, so a later stream that reuses the handle value can't
-        // pick up stale state.
-        stream = StreamMap::makeTransientStream(hipStream);
-    }
-
-    return {std::move(file), std::move(buffer), std::move(stream)};
+    return {file_map->getFile(fh), buffer_map->getBuffer(buf), stream_map->getStream(hipStream)};
 }
 
 //
