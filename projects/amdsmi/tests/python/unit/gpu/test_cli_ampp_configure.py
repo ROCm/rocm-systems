@@ -400,6 +400,9 @@ class _RecordingLogger:
     def clear_multiple_devices_output(self):
         pass
 
+    def is_human_readable_format(self):
+        return True
+
     def last_output(self, key):
         for _device, stored_key, value in reversed(self.outputs):
             if stored_key == key:
@@ -481,6 +484,7 @@ class TestSetGpuAmppConfigureCallSite(unittest.TestCase):
         cmd.logger = logger
         cmd.helpers = _StubHelpersForSetGpu()
         cmd.group_check_printed = True
+        cmd._set_hints = []  # set_value() empties the hint queue before set_gpu()
         cmd.device_handles = ["gpu0"]
 
         args = types.SimpleNamespace(
@@ -587,6 +591,7 @@ class TestSetGpuAmppActivateCallSite(unittest.TestCase):
         cmd.logger = logger
         cmd.helpers = _StubHelpersForSetGpu()
         cmd.group_check_printed = True
+        cmd._set_hints = []  # set_value() empties the hint queue before set_gpu()
         cmd.device_handles = ["gpu0"]
 
         args = types.SimpleNamespace(

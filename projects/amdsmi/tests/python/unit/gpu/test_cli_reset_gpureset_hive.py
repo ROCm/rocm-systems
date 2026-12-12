@@ -88,6 +88,9 @@ class _NullLogger:
     def clear_multiple_devices_output(self):
         pass
 
+    def store_multiple_device_output(self):
+        pass
+
 
 class _StubHelpers:
     """Minimal ``self.helpers`` stub for the bare-metal ``reset --gpureset`` path."""

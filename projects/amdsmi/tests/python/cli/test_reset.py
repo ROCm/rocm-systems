@@ -18,3 +18,9 @@ class TestReset(TestCliBase):
         )
         self.RunCmds(cmds)
         return
+
+    def test_one_document(self):
+        """reset on every GPU prints one JSON or CSV document."""
+        self.common.print_func_name("")
+        self.common.print(f"{self.tab}### amd-smi reset (one document)")
+        self._check_one_document("reset --fans")
