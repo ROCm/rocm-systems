@@ -1772,10 +1772,9 @@ Queue::Queue(
     signal_pool_init();  // ensure the signal pool is constructed
     // Since this is an active queue, the write interceptor may be called immediately, so this needs
     // to appear after signal construction.
-    if(!queue_interposition::supports_queue_interposition())
-    {
-        set_write_interceptor(WriteInterceptor, this);
-    }
+    // Connect the attachment helper's queue interceptor to the SDK callback.
+    // For queues using inline interception, this setter does nothing.
+    set_write_interceptor(WriteInterceptor, this);
 }
 
 void

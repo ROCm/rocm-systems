@@ -26,6 +26,7 @@
 
 #include "lib/common/static_object.hpp"
 
+#include <algorithm>
 #include <mutex>
 
 namespace
@@ -60,12 +61,14 @@ struct queue_registration_t
         hsa_amd_profiling_set_profiler_enabled_fn = nullptr;
     decltype(AmdExtTable::hsa_amd_queue_intercept_register_fn) hsa_amd_queue_intercept_register_fn =
         nullptr;
+    decltype(AmdExtTable::hsa_amd_queue_set_priority_fn) hsa_amd_queue_set_priority_fn = nullptr;
+    decltype(AmdExtTable::hsa_amd_queue_cu_set_mask_fn)  hsa_amd_queue_cu_set_mask_fn  = nullptr;
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
     // Real ROCr hsa_amd_queue_create, used to forward non-compute (e.g. SDMA) queue requests that
     // cannot be wrapped in an InterceptQueue.
     decltype(AmdExtTable::hsa_amd_queue_create_fn) hsa_amd_queue_create_fn = nullptr;
 #endif
-    decltype(CoreApiTable::hsa_status_string_fn) hsa_status_string_fn = nullptr;
+    decltype(CoreApiTable::hsa_queue_destroy_fn) hsa_queue_destroy_fn = nullptr;
 };
 
 queue_registration_t*
@@ -75,28 +78,6 @@ get_queue_registration()
         rocprofiler::common::static_object<queue_registration_t>::construct();
     return registration;
 }
-
-std::string_view
-get_hsa_status_string(hsa_status_t _status)
-{
-    auto* registration = CHECK_NOTNULL(get_queue_registration());
-
-    const char* _status_msg = nullptr;
-    return (CHECK_NOTNULL(registration->hsa_status_string_fn)(_status, &_status_msg) ==
-                HSA_STATUS_SUCCESS &&
-            _status_msg)
-               ? std::string_view{_status_msg}
-               : std::string_view{"(unknown HSA error)"};
-}
-
-#define ROCP_ATTACH_HSA_TABLE_CALL(SEVERITY, EXPR)                                                 \
-    auto ROCPROFILER_VARIABLE(rocp_hsa_table_call_, __LINE__) = (EXPR);                            \
-    ROCP_##SEVERITY##_IF(ROCPROFILER_VARIABLE(rocp_hsa_table_call_, __LINE__) !=                   \
-                         HSA_STATUS_SUCCESS)                                                       \
-        << #EXPR << " returned non-zero status code "                                              \
-        << ROCPROFILER_VARIABLE(rocp_hsa_table_call_, __LINE__)                                    \
-        << " :: " << get_hsa_status_string(ROCPROFILER_VARIABLE(rocp_hsa_table_call_, __LINE__))   \
-        << " "
 
 // This is the attach library's WriteInterceptor that is provided to HSA.
 // Since the interceptor function cannot be changed later, this shim is provided immediately upon
@@ -138,32 +119,37 @@ hsa_status_t
 finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
 {
     auto* registration = CHECK_NOTNULL(get_queue_registration());
+    if(registration->hsa_amd_profiling_set_profiler_enabled_fn == nullptr ||
+       registration->hsa_amd_queue_intercept_register_fn == nullptr)
+        return HSA_STATUS_ERROR_NOT_INITIALIZED;
 
-    ROCP_ATTACH_HSA_TABLE_CALL(
-        FATAL, registration->hsa_amd_profiling_set_profiler_enabled_fn(new_queue, true))
-        << "Could not setup intercept profiler";
+    auto status = registration->hsa_amd_profiling_set_profiler_enabled_fn(new_queue, true);
+    if(status != HSA_STATUS_SUCCESS) return status;
 
-    // Create and insert our queue's data entry now, as we need to provide a reference to it for the
-    // write_interceptor
-    queue_entry_t entry{};
-    entry.agent = agent;
-
-    queue_entry_t* write_interceptor_data = nullptr;
-    auto           snapshot               = std::vector<queue_cb_entry_t>{};
+    // The registry owns the shim data for the lifetime of the published queue.
+    auto* write_interceptor_data = static_cast<queue_entry_t*>(nullptr);
     {
         std::lock_guard lg(registration->mutex);
-        ROCP_FATAL_IF(registration->queues.count(new_queue) > 0)
-            << "Queue registration already contains an entry for new queue handle " << new_queue;
-        registration->queues.insert({new_queue, entry});
-        write_interceptor_data = &(registration->queues.at(new_queue));
-        snapshot               = std::vector<queue_cb_entry_t>{registration->cb_list};
+        auto [itr, inserted] =
+            registration->queues.emplace(new_queue, queue_entry_t{agent, nullptr, nullptr});
+        if(!inserted) return HSA_STATUS_ERROR_INVALID_QUEUE;
+        write_interceptor_data = &itr->second;
     }
 
-    // Pass queue_entry_t* as user data, used to directly call the user's write interceptor
-    ROCP_ATTACH_HSA_TABLE_CALL(FATAL,
-                               registration->hsa_amd_queue_intercept_register_fn(
-                                   new_queue, write_interceptor, write_interceptor_data))
-        << "Could not register interceptor";
+    status = registration->hsa_amd_queue_intercept_register_fn(
+        new_queue, write_interceptor, write_interceptor_data);
+    if(status != HSA_STATUS_SUCCESS)
+    {
+        std::lock_guard lg(registration->mutex);
+        registration->queues.erase(new_queue);
+        return status;
+    }
+
+    auto snapshot = std::vector<queue_cb_entry_t>{};
+    {
+        std::lock_guard lg(registration->mutex);
+        snapshot = registration->cb_list;
+    }
 
     ROCP_INFO << "created attach queue for HSA agent handle " << agent.handle;
 
@@ -178,6 +164,15 @@ finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
     return HSA_STATUS_SUCCESS;
 }
 
+void
+destroy_unpublished_queue(queue_registration_t* registration, hsa_queue_t* queue)
+{
+    if(registration->hsa_queue_destroy_fn == nullptr || queue == nullptr) return;
+    auto status = registration->hsa_queue_destroy_fn(queue);
+    ROCP_ERROR_IF(status != HSA_STATUS_SUCCESS)
+        << "Failed to destroy unpublished interceptor queue " << queue << ": " << status;
+}
+
 // HSA Intercept Functions (create_queue/destroy_queue)
 hsa_status_t
 create_queue(hsa_agent_t        agent,
@@ -190,101 +185,139 @@ create_queue(hsa_agent_t        agent,
              hsa_queue_t**      queue)
 {
     auto* registration = CHECK_NOTNULL(get_queue_registration());
+    if(queue == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    *queue = nullptr;
 
-    // Create new queue in HSA
-    hsa_queue_t* new_queue = nullptr;
-    ROCP_FATAL_IF(!registration->hsa_amd_queue_intercept_create_fn ||
-                  !registration->hsa_amd_profiling_set_profiler_enabled_fn ||
-                  !registration->hsa_amd_queue_intercept_register_fn ||
-                  !registration->hsa_status_string_fn)
-        << "Queue registration was not initialized before create queue was called!";
+    if(registration->hsa_amd_queue_intercept_create_fn == nullptr ||
+       registration->hsa_queue_destroy_fn == nullptr)
+        return HSA_STATUS_ERROR_NOT_INITIALIZED;
 
-    ROCP_ATTACH_HSA_TABLE_CALL(FATAL,
-                               registration->hsa_amd_queue_intercept_create_fn(agent,
-                                                                               size,
-                                                                               type,
-                                                                               callback,
-                                                                               data,
-                                                                               private_segment_size,
-                                                                               group_segment_size,
-                                                                               &new_queue))
-        << "Could not create intercept queue";
-
-    auto status = finalize_intercept_queue(agent, new_queue);
+    auto* new_queue = static_cast<hsa_queue_t*>(nullptr);
+    auto  status    = registration->hsa_amd_queue_intercept_create_fn(
+        agent, size, type, callback, data, private_segment_size, group_segment_size, &new_queue);
     if(status != HSA_STATUS_SUCCESS) return status;
+
+    status = finalize_intercept_queue(agent, new_queue);
+    if(status != HSA_STATUS_SUCCESS)
+    {
+        destroy_unpublished_queue(registration, new_queue);
+        return status;
+    }
 
     *queue = new_queue;
     return HSA_STATUS_SUCCESS;
 }
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
-// Descriptor-based queue creation (hsa_amd_queue_create). A queue created by this API is a plain
-// queue that cannot carry a ROCr packet interceptor, so for compute queues we build an
-// InterceptQueue that mirrors the descriptor's compute parameters instead (the InterceptQueue is
-// what allows kernel-dispatch tracing under attachment). Non-compute queues (e.g. SDMA) do not
-// dispatch kernels and are forwarded to the real implementation unchanged.
+// Descriptor-created queues cannot accept a ROCr packet interceptor after creation. Build the
+// InterceptQueue now so a later attachment client can profile queues that already exist.
 //
-// NOTE: the InterceptQueue is created via the classic hsa_queue_create path, so the descriptor's
-// device-memory ring-buffer flag is not honored while the queue is being profiled; the queue falls
-// back to a system-memory ring.
+// Compute descriptors bypass the real hsa_amd_queue_create, so full runtime descriptor validation
+// is unavailable. The InterceptQueue is created through the classic queue API, so a requested
+// device-memory ring buffer is not honored and the queue uses a system-memory ring.
 //
-// KNOWN LIMITATION (late attach): This wrapper bypasses the real hsa_amd_queue_create
-// implementation for compute descriptors, so the runtime's descriptor validation (version,
-// reserved fields, size, priority, CU-mask constraints) and partial-batch-success semantics are
-// not applied.  Late attach is excluded from the supported configuration for this PR; a
-// descriptor-aware attach implementation that delegates to the real runtime for validation and
-// then intercepts the resulting queue is needed before late attach can be re-enabled with the new
-// queue creation API.
+// Descriptors are processed independently: successful outputs are retained, failed outputs remain
+// null, and the function returns the first error.
 hsa_status_t
 create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t num_descs)
 {
     auto* registration = CHECK_NOTNULL(get_queue_registration());
+    if(descs == nullptr || num_descs == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-    ROCP_FATAL_IF(!registration->hsa_amd_queue_intercept_create_fn ||
-                  !registration->hsa_amd_profiling_set_profiler_enabled_fn ||
-                  !registration->hsa_amd_queue_intercept_register_fn ||
-                  !registration->hsa_amd_queue_create_fn || !registration->hsa_status_string_fn)
-        << "Queue registration was not initialized before create queue was called!";
+    auto first_error  = HSA_STATUS_SUCCESS;
+    auto record_error = [&first_error](hsa_status_t status) {
+        if(first_error == HSA_STATUS_SUCCESS) first_error = status;
+    };
 
     for(uint32_t desc_idx = 0; desc_idx < num_descs; ++desc_idx)
     {
-        if(descs[desc_idx].engine_type != HSA_AMD_QUEUE_ENGINE_COMPUTE)
+        auto& desc = descs[desc_idx];
+        desc.queue = nullptr;
+
+        if(desc.engine_type != HSA_AMD_QUEUE_ENGINE_COMPUTE)
         {
-            // Non-compute queues cannot dispatch kernels; forward to the real implementation so the
-            // queue is still created (just not intercepted).
-            ROCP_ATTACH_HSA_TABLE_CALL(
-                FATAL, registration->hsa_amd_queue_create_fn(agent, &descs[desc_idx], 1))
-                << "Could not create non-compute amd queue";
+            auto status = (registration->hsa_amd_queue_create_fn)
+                              ? registration->hsa_amd_queue_create_fn(agent, &desc, 1)
+                              : HSA_STATUS_ERROR_NOT_INITIALIZED;
+            if(status != HSA_STATUS_SUCCESS) record_error(status);
             continue;
         }
 
-        const auto&    compute_params = descs[desc_idx].engine.compute;
-        const uint32_t ring_packets   = static_cast<uint32_t>(descs[desc_idx].queue_size_bytes /
+        const auto& compute_params = desc.engine.compute;
+        if((compute_params.cu_mask_count == 0 && compute_params.cu_mask != nullptr) ||
+           (compute_params.cu_mask_count > 0 && compute_params.cu_mask == nullptr))
+        {
+            record_error(HSA_STATUS_ERROR_INVALID_ARGUMENT);
+            continue;
+        }
+
+        if(registration->hsa_amd_queue_intercept_create_fn == nullptr ||
+           registration->hsa_queue_destroy_fn == nullptr)
+        {
+            record_error(HSA_STATUS_ERROR_NOT_INITIALIZED);
+            continue;
+        }
+
+        const uint32_t ring_packets = static_cast<uint32_t>(descs[desc_idx].queue_size_bytes /
                                                             sizeof(hsa_kernel_dispatch_packet_t));
 
-        hsa_queue_t* new_queue = nullptr;
-        ROCP_ATTACH_HSA_TABLE_CALL(
-            FATAL,
-            registration->hsa_amd_queue_intercept_create_fn(
-                agent,
-                ring_packets,
-                compute_params.type,
-                descs[desc_idx].callback,
-                descs[desc_idx].callback_data,
-                compute_params.private_segment_size,
-                // Descriptor v1 does not expose group_segment_size; UINT32_MAX requests the runtime
-                // default, matching the classic hsa_queue_create behavior.
-                UINT32_MAX,
-                &new_queue))
-            << "Could not create intercept queue";
+        auto* new_queue = static_cast<hsa_queue_t*>(nullptr);
+        auto  status    = registration->hsa_amd_queue_intercept_create_fn(
+            agent,
+            ring_packets,
+            compute_params.type,
+            desc.callback,
+            desc.callback_data,
+            compute_params.private_segment_size,
+            // Descriptor v1 has no group-segment field; request the runtime default.
+            UINT32_MAX,
+            &new_queue);
+        if(status != HSA_STATUS_SUCCESS)
+        {
+            record_error(status);
+            continue;
+        }
 
-        auto status = finalize_intercept_queue(agent, new_queue);
-        if(status != HSA_STATUS_SUCCESS) return status;
+        if(desc.priority != HSA_AMD_QUEUE_PRIORITY_NORMAL)
+        {
+            status = (registration->hsa_amd_queue_set_priority_fn)
+                         ? registration->hsa_amd_queue_set_priority_fn(new_queue, desc.priority)
+                         : HSA_STATUS_ERROR_NOT_INITIALIZED;
+            if(status != HSA_STATUS_SUCCESS)
+            {
+                destroy_unpublished_queue(registration, new_queue);
+                record_error(status);
+                continue;
+            }
+        }
 
-        descs[desc_idx].queue = new_queue;
+        if(compute_params.cu_mask_count > 0)
+        {
+            status = (registration->hsa_amd_queue_cu_set_mask_fn)
+                         ? registration->hsa_amd_queue_cu_set_mask_fn(
+                               new_queue, compute_params.cu_mask_count, compute_params.cu_mask)
+                         : HSA_STATUS_ERROR_NOT_INITIALIZED;
+            if(status != HSA_STATUS_SUCCESS &&
+               status != static_cast<hsa_status_t>(HSA_STATUS_CU_MASK_REDUCED))
+            {
+                destroy_unpublished_queue(registration, new_queue);
+                record_error(status);
+                continue;
+            }
+        }
+
+        status = finalize_intercept_queue(agent, new_queue);
+        if(status != HSA_STATUS_SUCCESS)
+        {
+            destroy_unpublished_queue(registration, new_queue);
+            record_error(status);
+            continue;
+        }
+
+        desc.queue = new_queue;
     }
 
-    return HSA_STATUS_SUCCESS;
+    return first_error;
 }
 #endif
 
@@ -303,11 +336,6 @@ destroy_queue(hsa_queue_t* hsa_queue)
             {
                 snapshot = std::vector<queue_cb_entry_t>{registration->cb_list};
             }
-            else
-            {
-                ROCP_WARNING << "Destroy queue was called for a handle that was not in queues: "
-                             << hsa_queue;
-            }
         }
         if(!node.empty())
         {
@@ -325,7 +353,7 @@ destroy_queue(hsa_queue_t* hsa_queue)
         // node goes out of scope here: queue_entry_t is destroyed after callbacks (and
         // any sync() called within them) have completed
     }
-    return HSA_STATUS_SUCCESS;
+    return CHECK_NOTNULL(registration->hsa_queue_destroy_fn)(hsa_queue);
 }
 
 int
@@ -368,7 +396,16 @@ add_queue_cb(rocprofiler_attach_queue_cb_t cb, void* data)
     auto* registration = CHECK_NOTNULL(get_queue_registration());
     auto  snapshot     = std::vector<std::pair<hsa_queue_t*, hsa_agent_t>>{};
     {
-        auto lg = std::lock_guard{registration->mutex};
+        auto lg        = std::lock_guard{registration->mutex};
+        auto duplicate = std::find_if(
+            registration->cb_list.begin(),
+            registration->cb_list.end(),
+            [cb, data](const auto& entry) { return entry.cb == cb && entry.data == data; });
+        // Anytime HSA replay can request the same SDK subscription again. Replaying existing
+        // queues would replace live Queue objects while packet interceptors may still reference
+        // them, so an identical callback and data pair is a successful no-op.
+        if(duplicate != registration->cb_list.end()) return ROCPROFILER_STATUS_SUCCESS;
+
         registration->cb_list.push_back({cb, data});
         for(const auto& qr_pair : registration->queues)
         {
@@ -413,14 +450,16 @@ queue_registration_init(HsaApiTable* table)
 
     CoreApiTable& core_table = *table->core_;
 
-    core_table.hsa_queue_create_fn  = create_queue;
-    core_table.hsa_queue_destroy_fn = destroy_queue;
+    registration->hsa_queue_destroy_fn = core_table.hsa_queue_destroy_fn;
+    core_table.hsa_queue_create_fn     = create_queue;
+    core_table.hsa_queue_destroy_fn    = destroy_queue;
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
-    // Save the real hsa_amd_queue_create before overwriting it, so non-compute queue requests can
-    // be forwarded, then intercept descriptor-based queue creation.
-    registration->hsa_amd_queue_create_fn    = *table->amd_ext_->hsa_amd_queue_create_fn;
-    table->amd_ext_->hsa_amd_queue_create_fn = create_amd_queue;
+    // Save descriptor configuration operations before installing the interception wrapper.
+    registration->hsa_amd_queue_create_fn       = *table->amd_ext_->hsa_amd_queue_create_fn;
+    registration->hsa_amd_queue_set_priority_fn = *table->amd_ext_->hsa_amd_queue_set_priority_fn;
+    registration->hsa_amd_queue_cu_set_mask_fn  = *table->amd_ext_->hsa_amd_queue_cu_set_mask_fn;
+    table->amd_ext_->hsa_amd_queue_create_fn    = create_amd_queue;
 #endif
 
     registration->hsa_amd_queue_intercept_create_fn =
@@ -429,7 +468,6 @@ queue_registration_init(HsaApiTable* table)
         *table->amd_ext_->hsa_amd_profiling_set_profiler_enabled_fn;
     registration->hsa_amd_queue_intercept_register_fn =
         *table->amd_ext_->hsa_amd_queue_intercept_register_fn;
-    registration->hsa_status_string_fn = *table->core_->hsa_status_string_fn;
 }
 
 }  // namespace attach

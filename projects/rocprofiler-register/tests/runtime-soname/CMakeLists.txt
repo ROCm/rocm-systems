@@ -5,6 +5,8 @@
 set(RUNTIME_SONAME_SDK_V0_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/fixtures/sdk-v0")
 set(RUNTIME_SONAME_SDK_V1_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/fixtures/sdk-v1")
 set(RUNTIME_SONAME_ATTACH_V1_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/fixtures/attach-v1")
+set(RUNTIME_SONAME_INCOMPATIBLE_ATTACH_FIXTURE_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/fixtures/attach-incompatible")
 set(RUNTIME_SONAME_TEST_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/..")
 
 if(TARGET rocprofiler-register::headers)
@@ -56,6 +58,22 @@ set_target_properties(
                VERSION 1.0.0
                LIBRARY_OUTPUT_DIRECTORY "${RUNTIME_SONAME_ATTACH_V1_FIXTURE_DIR}")
 
+add_library(runtime-soname-incompatible-attach-fixture SHARED runtime-soname-fixture.cpp)
+target_compile_definitions(
+    runtime-soname-incompatible-attach-fixture
+    PRIVATE ROCPROFILER_REGISTER_TEST_INCOMPATIBLE_ATTACH_FIXTURE=1)
+target_include_directories(runtime-soname-incompatible-attach-fixture
+                           PRIVATE ${RUNTIME_SONAME_TEST_INCLUDE_DIR})
+target_link_libraries(runtime-soname-incompatible-attach-fixture
+                      PRIVATE ${RUNTIME_SONAME_HEADERS_TARGET})
+set_target_properties(
+    runtime-soname-incompatible-attach-fixture
+    PROPERTIES OUTPUT_NAME rocprofiler-sdk-attach
+               SOVERSION 1
+               VERSION 1.0.0
+               LIBRARY_OUTPUT_DIRECTORY
+               "${RUNTIME_SONAME_INCOMPATIBLE_ATTACH_FIXTURE_DIR}")
+
 if(TARGET rocprofiler-register)
     set(RUNTIME_SONAME_REGISTER_TARGET rocprofiler-register)
 else()
@@ -65,8 +83,9 @@ endif()
 add_executable(test-runtime-soname-only test-runtime-soname-only.cpp)
 target_link_libraries(test-runtime-soname-only PRIVATE rocprofiler-register::tests-common
                                                        hsa-runtime::hsa-runtime)
-add_dependencies(test-runtime-soname-only runtime-soname-sdk-fixture
-                 runtime-soname-sdk-v0-fixture runtime-soname-attach-fixture)
+add_dependencies(
+    test-runtime-soname-only runtime-soname-sdk-fixture runtime-soname-sdk-v0-fixture
+    runtime-soname-attach-fixture runtime-soname-incompatible-attach-fixture)
 
 function(rocprofiler_register_add_runtime_library_layout_test _TEST_NAME _LAYOUT)
     add_test(
@@ -83,6 +102,8 @@ function(rocprofiler_register_add_runtime_library_layout_test _TEST_NAME _LAYOUT
             $<TARGET_FILE:runtime-soname-attach-fixture>
             $<TARGET_SONAME_FILE_NAME:runtime-soname-attach-fixture>
             $<TARGET_LINKER_FILE_NAME:runtime-soname-attach-fixture>
+            $<TARGET_FILE:runtime-soname-incompatible-attach-fixture>
+            $<TARGET_SONAME_FILE_NAME:runtime-soname-incompatible-attach-fixture>
         WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
     set_tests_properties(
         ${_TEST_NAME}
@@ -107,6 +128,8 @@ rocprofiler_register_add_runtime_library_layout_test(test-runtime-sdk-soversion-
                                                      sdk-soversion-precedence)
 rocprofiler_register_add_runtime_library_layout_test(test-runtime-sdk-entrypoint-fallback
                                                      sdk-entrypoint-fallback)
+rocprofiler_register_add_runtime_library_layout_test(
+    test-runtime-sdk-attach-helper-missing sdk-attach-helper-missing)
 rocprofiler_register_add_runtime_library_layout_test(test-runtime-sdk-colocated-precedence
                                                      sdk-colocated-precedence)
 rocprofiler_register_add_runtime_library_layout_test(
