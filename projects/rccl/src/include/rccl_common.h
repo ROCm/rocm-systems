@@ -70,7 +70,7 @@ typedef enum {
 // space. Values extend the native NCCL_ALGO_* range so a single integer (and a
 // single rcclGetAlgoName() lookup) can name any backend RCCL might run. These
 // are not just "algorithms" in the ring/tree sense — they include full backends
-// (Symmetric, CE, DDA, GIN-SDMA). See struct rcclCollDecision.
+// (Symmetric, CE, DDA, GIN-SDMA, DIRECT_A2A). See struct rcclCollDecision.
 typedef enum {
   RCCL_DIRECT_ALLGATHER = NCCL_NUM_ALGORITHMS, // Direct AllGather
   RCCL_HIERARCHICAL_ALLGATHER, // Hierarchical AllGather
@@ -100,6 +100,7 @@ typedef enum {
   // resolves to a Tensor Data Mover kernel. Live dispatch always tags RCCL_SYMMETRIC.
   RCCL_SYMMETRIC_TDM,
   RCCL_AG_GIN_SDMA,     // AllGather via GIN LSA/SDMA
+  RCCL_DIRECT_A2A,      // gfx1151 full-mesh grouped-P2P AllReduce
   RCCL_HOST_HIER_ALLREDUCE, // AllReduce as intra-host RS, inter-host AR, intra-host AG on split comms
   RCCL_ALGO_COUNT
 } rcclAddonAlgos_t;
@@ -202,8 +203,8 @@ NCCL_API(ncclResult_t, rcclGetCollImplInfo, struct ncclComm* comm, ncclFunc_t co
          ncclDataType_t dataType, ncclRedOp_t op, const void* sendbuff, void* recvbuff, int graphCapturing, int* algo,
          int* protocol, int* maxChannels);
 // Single source of truth for AllReduce implementation selection. Runs the exact
-// priority chain (GIN-SDMA -> symmetric -> CE 2-shot -> DDA LL/LL128/VMM/IPC -> CE registered
-// -> kernel) and returns the decision. Under CTAPolicy=ZERO an available CE registered path beats symmetric.
+// priority chain (GIN-SDMA -> symmetric -> CE 2-shot -> DIRECT_A2A -> DDA LL/LL128/VMM/IPC
+// -> CE registered -> kernel) and returns the decision. Under CTAPolicy=ZERO an available CE registered path beats symmetric.
 //   query=false : live dispatch path (ncclAllReduce_impl). ceCapturing is probed
 //                 from `stream`; the CE graph latch is ticked; graphCapturingHint
 //                 is ignored.

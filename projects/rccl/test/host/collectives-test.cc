@@ -633,6 +633,8 @@ struct SharedHooks {
   ADDON_ROOT_HOOK(broadcastDdaFabricLL, "ncclBroadcastDdaFabricLL")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL128, "ncclBroadcastDdaFabricLL128")
 
+  // src/algorithms/direct_a2a
+  ADDON_OP_HOOK(allReduceDirectA2a, "rcclDirectA2aAllReduce")
   // src/hier_host.cc
   ADDON_OP_HOOK(hostHierAllReduce, "rcclHostHierAllReduce")
 };
@@ -2176,6 +2178,35 @@ TEST_F(CollectivesMicrotest, AllReduce_DdaArmsRunInsideAProfilerEvent) {
                    {RCCL_DDA_FABRIC_VMM, "ncclAllReduceDdaFabric"},
                    {RCCL_DDA_IPC, "ncclAllReduceDdaIpc"}},
                   [&] { return AllReduce(); }, ncclProd, "AllReduce");
+}
+
+// DIRECT_A2A's sum kernel and copies follow its internal P2P launch, so the addon prologue and epilogue bracket it:
+// the epilogue records doneEvent after them. Its internal send/recv raise their own profiler events, so the arm opens
+// no group and raises none, like the hierarchical arms; it still logs and counts the parent call once.
+TEST_F(CollectivesMicrotest, AllReduce_DirectA2aLaunchesInsideTheAddonBracket) {
+  Decide(RCCL_DIRECT_A2A);
+  for (auto&& result : {ncclRemoteError, ncclSuccess}) {
+    SCOPED_TRACE(result);
+    fake.trace.clear();
+    fake.addons.clear();
+    comm_->opCount = 0u;
+    fake.addonResult = result;
+    EXPECT_EQ(result, AllReduce());
+    EXPECT_EQ((std::vector<std::string>{"record", "select", "log AllReduce", "begin", "rcclDirectA2aAllReduce", "end"}),
+              fake.trace);
+    EXPECT_EQ((result == ncclSuccess ? 1u : 0u), comm_->opCount);
+    EXPECT_EQ(result, fake.addonEndSeen);
+    ASSERT_EQ(1u, fake.addons.size());
+    EXPECT_EQ(send_.data(), fake.addons[0].sendbuff);
+    EXPECT_EQ(recv_.data(), fake.addons[0].recvbuff);
+    EXPECT_EQ(kCount, fake.addons[0].count);
+    EXPECT_EQ(ncclFloat32, fake.addons[0].datatype);
+    EXPECT_EQ(ncclProd, fake.addons[0].op);
+    EXPECT_EQ(comm_.get(), fake.addons[0].comm);
+    EXPECT_EQ(stream_, fake.addons[0].stream);
+    EXPECT_TRUE(fake.enqueued.empty());
+  }
+  fake.addonResult = ncclSuccess;
 }
 
 // The decision's DDA cap (a re-routed call's, else none) reaches the fabric AllReduce launcher of each arm.
