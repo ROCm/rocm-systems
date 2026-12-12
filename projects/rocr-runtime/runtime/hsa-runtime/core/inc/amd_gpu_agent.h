@@ -1014,6 +1014,20 @@ class GpuAgent : public GpuAgentInt {
 
   void* trap_handler_tma_region_;
 
+  /// @brief A PC-sampling finegrain allocation displaced by a rebind, plus the done
+  /// signals embedded in it (empty for a TMA region, which carries none). KFD swaps
+  /// the pointer a wave can still be reading with no drain, and nothing signals the last
+  /// reader is done, so a displaced TMA region is kept until ReleaseResources. A parked
+  /// sample buffer is reused only for the same per-XCC stride, keeping its done signals.
+  struct ParkedPcsRegion {
+    void* region;
+    std::vector<hsa_signal_t> done_sigs;
+  };
+
+  /// @brief Displaced TMA regions, keyed by allocation size (always sizeof(pcs_tma2_t)).
+  /// Never reused; grows by one per rebind and is freed by ReleaseResources.
+  std::map<size_t, std::vector<ParkedPcsRegion>> parked_tma_regions_;
+
   /* PC Sampling fields - begin */
   /* 2nd level Trap handler code is based on the offsets within this structure.
    * Buffers start at offset 0x40, so the header must be exactly 64 bytes. */
@@ -1116,6 +1130,12 @@ class GpuAgent : public GpuAgentInt {
     std::mutex delivery_mutex;              // Serializes callback delivery (consumer vs Flush)
 
     pcs::PcsRuntime::PcSamplingSession* session;
+
+    /* Sample buffers (with the done signals embedded in them) displaced by a
+       successful rebind of this method, keyed by allocation size. A later
+       Create of this method reuses the entry whose size matches exactly;
+       see PcSamplingCreateFromId. */
+    std::map<size_t, std::vector<ParkedPcsRegion>> parked_buffers;
   } pcs_data_t;
   /* PC Sampling fields - end */
 
