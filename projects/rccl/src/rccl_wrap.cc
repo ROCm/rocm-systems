@@ -402,12 +402,12 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
       info->protocol = rcclGetProtoForGfx120x(info->func, sizePerRank);
     }
     /**
-     * We prefer simple protocol when p2p_disabled = 1,
-     * This is due to a fix in LL protocol implementation
-     * for gfx120x with __MEMORY_SCOPE_SYSTEM in prims_ll.h
-     * causing poor performance but keeps the LL protocol functional
+     * Prefer Simple when P2P is off for any pair (NCCL_P2P_DISABLE, or a pair blocked by IPC export or peer access).
+     * LL over SHM is correct (prims_ll.h polls the host-memory send head with system scope); Simple was chosen because
+     * system-scope LL performs poorly on gfx120x. This is a performance choice, not needed for correctness, and keeps
+     * a blocked pair on the protocol that NCCL_P2P_DISABLE=1 already selects.
      */
-    bool p2p_disabled = ncclParamP2pDisable();
+    bool p2p_disabled = rcclP2pOffSomewhere(comm);
     if (p2p_disabled) {
       info->protocol = NCCL_PROTO_SIMPLE;
     }

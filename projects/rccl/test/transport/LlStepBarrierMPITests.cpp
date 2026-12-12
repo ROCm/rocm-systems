@@ -16,7 +16,7 @@
  * the test in its own process with them off:
  *   RCCL_LL128_FORCE_ENABLE=1 RCCL_DDA_ENABLE=0 RCCL_DIRECT_ALLGATHER_DISABLE=1 RCCL_DIRECT_REDUCE_SCATTER_DISABLE=1
  *   RCCL_SYM_K_MAX_BYTES=0 RCCL_TDM_LL128_ENABLE=0 mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=LlStepBarrierMPITest.*
- * The *OverShm* case also needs NCCL_P2P_DISABLE=1, and the *OverNet* case NCCL_P2P_DISABLE=1 and NCCL_SHM_DISABLE=1.
+ * The *OverShm* cases also need NCCL_P2P_DISABLE=1, and the *OverNet* case NCCL_P2P_DISABLE=1 and NCCL_SHM_DISABLE=1.
  */
 
 #ifdef MPI_TESTS_ENABLED
@@ -182,6 +182,26 @@ bool hopsOn(ncclComm_t comm, int algo, const ncclTransport* transport)
     }
     return true;
 }
+
+// Off P2P, no peer GPU kernel writes the send head into this GPU's memory: SHM keeps it in host memory and NET has the
+// proxy write it. Without NCCL_GPU_PRODUCER the LL sender polls it with system scope, which a device-scope poll would
+// see stale, hanging the ring (LL over SHM on gfx1201).
+bool ringSendHeadsPolledWithSystemScope(ncclComm_t comm, const ncclTransport* transport)
+{
+    if(transport == nullptr || transport == &p2pTransport)
+    {
+        return true;
+    }
+    for(int c = 0; c < comm->nChannels; ++c)
+    {
+        const int next = comm->channels[c].ring.next;
+        if(next >= 0 && (comm->channels[c].peers[next]->send[0].conn.flags & NCCL_GPU_PRODUCER))
+        {
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace
 
 class LlStepBarrierMPITest : public MPITestBase
@@ -270,6 +290,10 @@ protected:
         if(spec.transport != nullptr && !mpiAllRanks(hopsOn(getActiveCommunicator(), spec.algo, spec.transport)))
         {
             GTEST_SKIP() << "A " << spec.algoName << " hop is not on " << spec.transport->name;
+        }
+        if(spec.algo == NCCL_ALGO_RING)
+        {
+            ASSERT_MPI_TRUE(ringSendHeadsPolledWithSystemScope(getActiveCommunicator(), spec.transport));
         }
 
         std::vector<float> host(slotCount);
@@ -363,6 +387,12 @@ TEST_F(LlStepBarrierMPITest, RingSimpleOverShmMatchesPerIterationInput)
 {
     runCollectives(
         {"Ring", NCCL_ALGO_RING, "Simple", NCCL_PROTO_SIMPLE, &shmTransport, kRingColls, std::size(kRingColls)});
+}
+
+// The send head is in host memory, written by the receiving GPU. A device-scope poll of it hung the ring on gfx1201.
+TEST_F(LlStepBarrierMPITest, RingLlOverShmMatchesPerIterationInput)
+{
+    runCollectives({"Ring", NCCL_ALGO_RING, "LL", NCCL_PROTO_LL, &shmTransport, kRingColls, kNumLlColls});
 }
 
 TEST_F(LlStepBarrierMPITest, RingSimpleOverNetMatchesPerIterationInput)

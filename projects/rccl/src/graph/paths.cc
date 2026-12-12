@@ -14,6 +14,7 @@
 #include "transport.h"
 #include "device.h"
 #include "xml.h"
+#include <atomic>
 
 // Pre-compute GPU->NIC, GPU->GPU and NIC->GPU paths
 
@@ -360,6 +361,23 @@ ncclResult_t ncclTopoCheckP2p(struct ncclComm* comm, struct ncclTopoSystem* syst
         return ncclSuccess;
       }
     } else if (info1->shmDev != info2->shmDev) {
+      return ncclSuccess;
+    } else if (rcclNoPeerAccess(info1, info2)) {
+      // RCCL: as below, p2pCanConnect alone would leave the rest of RCCL treating the pair as P2P.
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true)) {
+        WARN("P2P disabled: GPUs %lx and %lx have no peer access (hipDeviceCanAccessPeer); using SHM", info1->busId,
+             info2->busId);
+      }
+      return ncclSuccess;
+    } else if (info1->pidHash != info2->pidHash && (!info1->hasIpcExport || !info2->hasIpcExport)) {
+      // RCCL: such pairs must be routed like NCCL_P2P_DISABLE routes them (see rcclP2pPairBlocked), not only
+      // refused by p2pCanConnect.
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true)) {
+        WARN("P2P disabled between processes: a P2P buffer cannot be exported to another process (hasIpcExport "
+             "%d/%d; check HSA_ENABLE_IPC_MODE_LEGACY); using SHM", info1->hasIpcExport, info2->hasIpcExport);
+      }
       return ncclSuccess;
     }
   }
