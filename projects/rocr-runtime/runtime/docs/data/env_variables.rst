@@ -55,6 +55,21 @@
       - None
       - ``1:0-8``
 
+    * - | ``HSA_ENABLE_IPC_MODE_LEGACY``
+        | Selects the legacy KFD IPC path for ``hsa_amd_ipc_memory_create`` / ``hsa_amd_ipc_memory_attach`` instead of the dma-buf IPC path. The legacy path has no IPC socket server, so ``HSA_ENABLE_IPC_CROSS_USER`` does not apply to it, and imported device memory stays CPU-accessible (see ``HSA_DEVICE_MEM_NO_HOST_ACCESS``).
+      - ``0``
+      - | 0: Use the dma-buf IPC path.
+        | 1: Use the legacy KFD IPC path.
+
+    * - | ``HSA_ENABLE_IPC_CROSS_USER``
+        | Linux only. Set in the **exporting** process. Controls whether it serves IPC memory (``hsa_amd_ipc_memory_create`` / ``hsa_amd_ipc_memory_attach``) to processes running as a different user.
+        | This check applies to the dma-buf IPC path only. The legacy path (``HSA_ENABLE_IPC_MODE_LEGACY``, or a runtime that falls back from dma-buf) has no IPC socket server, so it is not checked here.
+        | By default only processes with the same effective user ID as the exporter are served. When another user attempts to attach, the exporter prints ``IPC export: rejected a dma-buf request from a process running as a different user`` (once per process) and the importing process's ``hsa_amd_ipc_memory_attach`` fails with ``HSA_STATUS_ERROR_INVALID_ARGUMENT``.
+        | Enable only when buffers are intentionally shared across users in a trusted environment, for example a root launcher with a non-root worker.
+      - ``0``
+      - | 0: Serve only processes with the exporter's user ID.
+        | 1: Serve processes of any user.
+
     * - | ``HSA_ENABLE_SDMA``
         | Enables the use of direct memory access (DMA) engines in all copy directions (Host-to-Device, Device-to-Host, Device-to-Device), when using any of the following APIs:
         | ``hsa_memory_copy``,
