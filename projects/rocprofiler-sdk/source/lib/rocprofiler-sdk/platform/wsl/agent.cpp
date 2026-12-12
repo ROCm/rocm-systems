@@ -766,7 +766,8 @@ enumerate()
                                 "simd_arrays_per_engine",
                                 "cu_per_simd_array",
                                 "simd_per_cu",
-                                "max_waves_per_simd"})
+                                "max_waves_per_simd",
+                                "num_xcc"})
         {
             ::rocprofiler::agent::get_agent_available_properties().insert(prop);
         }

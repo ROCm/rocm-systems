@@ -52,6 +52,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - `rocprofv3` takes the OMPT tool role only when it was asked to collect OMPT, so another OMPT tool such as TAU or Score-P can hold the role while `rocprofv3` continues tracing everything else it was asked for.
 - `rocprofv3` collects OMPT only when rocprofiler-sdk is initialized before the OpenMP runtime; otherwise a warning is emitted and the OMPT tool role is handed to the next tool.
 - `rocprofiler_ompt_start_tool()` now returns `NULL` unless a registered client subscribes to OMPT tracing. A tool deferring to rocprofiler-sdk for OMPT must be prepared to keep the OMPT tool role.
+- Agent properties that have no single value per agent are no longer offered as constant counters, so `rocprofv3-avail` does not list them and `--pmc` does not accept them: `unique_id` (a counter value cannot hold it exactly) and the per-cache, per-memory-bank, and per-IO-link properties such as `size`, `level`, `weight`, `min_latency`, and `heap_type`. They previously always reported 0.
 
 ### Resolved issues
 
@@ -71,6 +72,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed a hang when a library that contains HIP code is loaded with `dlopen` while a HIP call on another thread loads a code object, with a tool that uses code object tracing active (such as PyTorch's Kineto integration). The code object load callback took glibc's `dl_load_lock` while HIP held its code object lock, the reverse of the order `dlopen` takes them.
 - Fixed `rocpd` summary never producing the marker summary (marker_summary), including with --region-categories MARKER.
 - Fixed a child process `fork`ed from a profiled application sometimes never returning from `fork()` and outliving the application with `/dev/kfd` open, most often when it was `fork`ed while `rocprofv3` was writing output after a termination signal. GPU use in a `fork`ed child that does not `exec` remains unsupported.
+- Fixed `rocprofv3` reporting agent constant counters as 0. `num_xcc`, `max_engine_clk_fcompute`, `local_mem_size`, `fw_version`, `sdma_fw_version`, and `capability` now report the agent's value, matching the agent info output. A constant counter whose value is unavailable is no longer recorded as 0.
 
 ### Known issues
 
