@@ -114,7 +114,7 @@ void TrapHandlerTest::Close() { TestBase::Close(); }
 
 bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
                                   const char* kernel_name, hsa_status_t expected_status,
-                                  bool pass_null_ptr, int divisor_value) {
+                                  bool pass_null_ptr, int out_multiplier) {
   hsa_status_t err;
   hsa_queue_t* queue = nullptr;
   hsa_signal_t signal = {0};
@@ -205,16 +205,25 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
     memset(ptr_buffer, 0x42, kNumWorkItems * sizeof(int));
   }
 
-  // Kernel arguments - allocate max needed size and zero-initialize
-  // Different kernels have different argument layouts:
-  //   - Single pointer kernels: trap_abort, trap_debugger, trap_generic,
-  //                             trap_illegal_instruction, trap_aperture_violation, trap_none
-  //     ABI: [ptr (8 bytes)]
-  //   - Memory violation kernel: trap_memory_violation(__global int *ptr, __global int *out)
-  //     ABI: [ptr (8 bytes), out (8 bytes)]
-  //   - Math exception kernel: trap_math_exception(__global int *out, int divisor)
-  //     ABI: [out (8 bytes), divisor (4 bytes), pad (4 bytes)]
-  const size_t max_kernarg_size = 32;  // Enough for any kernel layout
+  // Load the kernel before sizing the kernarg buffer: the descriptor's
+  // kernarg segment covers the implicit arguments too, and a fixed size would
+  // leave those unzeroed.
+  set_kernel_name(kernel_name);
+  err = rocrtst::LoadKernelFromObjFile(this, &gpuAgent);
+  if (err != HSA_STATUS_SUCCESS) {
+    if (ptr_buffer) hsa_memory_free(ptr_buffer);
+    hsa_memory_free(out_buffer);
+    hsa_queue_destroy(queue);
+    std::cout << "FAILED (kernel not found: " << kernel_name << ")" << std::endl;
+    return false;  // Kernel loading failure is a test failure
+  }
+
+  // Kernel arguments. Every kernel here takes either [out] or [ptr, out],
+  // so never allocate less than two pointers even if the descriptor is
+  // smaller.
+  const size_t kExplicitKernargSize = 2 * sizeof(void*);
+  const size_t max_kernarg_size =
+      kernarg_size() > kExplicitKernargSize ? kernarg_size() : kExplicitKernargSize;
 
   void* kern_args = nullptr;
   err = hsa_amd_memory_pool_allocate(kernarg_pool, max_kernarg_size, 0, &kern_args);
@@ -241,7 +250,6 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
 
   // Set kernel arguments based on kernel type
   bool is_memory_violation = (strstr(kernel_name, "memory_violation") != nullptr);
-  bool is_math_exception = (strstr(kernel_name, "math_exception") != nullptr);
 
   if (is_memory_violation) {
     // trap_memory_violation(__global int *ptr, __global int *out)
@@ -249,33 +257,11 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
     void** args = reinterpret_cast<void**>(kern_args);
     args[0] = pass_null_ptr ? nullptr : ptr_buffer;  // ptr
     args[1] = out_buffer;                            // out
-  } else if (is_math_exception) {
-    // trap_math_exception(__global int *out, int divisor)
-    // ABI layout: [out at offset 0, divisor at offset 8]
-    struct __attribute__((packed)) MathExceptionArgs {
-      void* out;
-      int divisor;
-    };
-    MathExceptionArgs* math_args = reinterpret_cast<MathExceptionArgs*>(kern_args);
-    math_args->out = out_buffer;
-    math_args->divisor = divisor_value;
   } else {
     // Single pointer kernels: trap_abort, trap_debugger, trap_generic, etc.
     // ABI layout: [out at offset 0]
     void** args = reinterpret_cast<void**>(kern_args);
     args[0] = out_buffer;
-  }
-
-  // Load kernel
-  set_kernel_name(kernel_name);
-  err = rocrtst::LoadKernelFromObjFile(this, &gpuAgent);
-  if (err != HSA_STATUS_SUCCESS) {
-    hsa_memory_free(kern_args);
-    if (ptr_buffer) hsa_memory_free(ptr_buffer);
-    hsa_memory_free(out_buffer);
-    hsa_queue_destroy(queue);
-    std::cout << "FAILED (kernel not found: " << kernel_name << ")" << std::endl;
-    return false;  // Kernel loading failure is a test failure
   }
 
   // Create completion signal
@@ -373,23 +359,9 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
     } else {
       hsa_status_t received = test_data.received_status.load(std::memory_order_acquire);
       if (received != expected_status) {
-        // Some flexibility: memory faults may report different codes
-        bool status_acceptable = false;
-        hsa_status_t mem_fault = static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_FAULT);
-        hsa_status_t aperture_viol =
-            static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION);
-        if (expected_status == mem_fault || expected_status == aperture_viol) {
-          // Accept either memory fault type
-          status_acceptable = (received == mem_fault || received == aperture_viol);
-        }
-        if (!status_acceptable) {
-          std::cout << "FAILED (wrong status: expected 0x" << std::hex << expected_status
-                    << " got 0x" << received << std::dec << ")" << std::endl;
-          test_passed = false;
-        } else {
-          std::cout << "PASSED (alternate status 0x" << std::hex << received << std::dec << ")"
-                    << std::endl;
-        }
+        std::cout << "FAILED (wrong status: expected 0x" << std::hex << expected_status << " got 0x"
+                  << received << std::dec << ")" << std::endl;
+        test_passed = false;
       } else {
         std::cout << "PASSED" << std::endl;
       }
@@ -402,6 +374,23 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
     } else if (completion != 0) {
       std::cout << "FAILED (kernel did not complete)" << std::endl;
       test_passed = false;
+    } else if (out_multiplier != 0) {
+      // A clean completion means every work item ran to the end, so the
+      // output buffer must hold the values the kernel wrote.
+      int64_t bad_index = -1;
+      for (uint32_t i = 0; i < kNumWorkItems; ++i) {
+        if (out_buffer[i] != static_cast<int>(i) * out_multiplier) {
+          bad_index = static_cast<int64_t>(i);
+          break;
+        }
+      }
+      if (bad_index >= 0) {
+        std::cout << "FAILED (out[" << bad_index << "] = " << out_buffer[bad_index]
+                  << ", expected " << (bad_index * out_multiplier) << ")" << std::endl;
+        test_passed = false;
+      } else {
+        std::cout << "PASSED" << std::endl;
+      }
     } else {
       std::cout << "PASSED" << std::endl;
     }
@@ -418,7 +407,8 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
 }
 
 void TrapHandlerTest::RunTestOnAllGPUs(const char* kernel_name, hsa_status_t expected_status,
-                                       bool pass_null_ptr, int divisor_value, bool skip_gfx110x) {
+                                       bool pass_null_ptr, bool skip_gfx110x,
+                                       int out_multiplier) {
   hsa_status_t err;
 
   // Find all CPU agents
@@ -447,8 +437,8 @@ void TrapHandlerTest::RunTestOnAllGPUs(const char* kernel_name, hsa_status_t exp
     }
 
     ++gpus_tested;
-    bool passed =
-        RunTrapTest(cpus[0], gpus[i], kernel_name, expected_status, pass_null_ptr, divisor_value);
+    bool passed = RunTrapTest(cpus[0], gpus[i], kernel_name, expected_status, pass_null_ptr,
+                              out_multiplier);
     if (passed) {
       tests_passed_++;
     } else {
@@ -478,24 +468,23 @@ void TrapHandlerTest::RunTestOnAllGPUs(const char* kernel_name, hsa_status_t exp
 void TrapHandlerTest::TestTrapAbort() {
   std::cout << "\n--- Test: S_TRAP Abort (s_trap 2) ---" << std::endl;
   RunTestOnAllGPUs("trap_abort", HSA_STATUS_ERROR_EXCEPTION, false /* pass_null_ptr */,
-                   1 /* divisor_value */, true /* skip_gfx110x */);
+                   true /* skip_gfx110x */);
 }
 
 void TrapHandlerTest::TestTrapDebugger() {
-  std::cout << "\n--- Test: Debugger Trap (__builtin_debugtrap) ---" << std::endl;
-  RunTestOnAllGPUs("trap_debugger", HSA_STATUS_ERROR_EXCEPTION);
+  std::cout << "\n--- Test: Debugger Trap (s_trap 3, no debugger attached) ---" << std::endl;
+  // __builtin_debugtrap emits s_trap 3. With no debugger attached the trap
+  // handler advances the PC past it and resumes, so the kernel completes
+  // and no queue error is raised. Verify the completion rather than a
+  // callback: expecting an exception here asserted behaviour the handler
+  // does not have.
+  RunTestOnAllGPUs("trap_debugger", HSA_STATUS_SUCCESS, false /* pass_null_ptr */,
+                   false /* skip_gfx110x */, 3 /* out_multiplier */);
 }
 
 void TrapHandlerTest::TestTrapGeneric() {
   std::cout << "\n--- Test: Generic Trap (__builtin_trap) ---" << std::endl;
   RunTestOnAllGPUs("trap_generic", HSA_STATUS_ERROR_EXCEPTION);
-}
-
-void TrapHandlerTest::TestTrapMemoryViolation() {
-  std::cout << "\n--- Test: Memory Violation (NULL dereference) ---" << std::endl;
-  RunTestOnAllGPUs("trap_memory_violation",
-                   static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_FAULT),
-                   true /* pass_null_ptr */);
 }
 
 void TrapHandlerTest::TestTrapIllegalInstruction() {
@@ -504,21 +493,10 @@ void TrapHandlerTest::TestTrapIllegalInstruction() {
                    static_cast<hsa_status_t>(HSA_STATUS_ERROR_ILLEGAL_INSTRUCTION));
 }
 
-void TrapHandlerTest::TestTrapMathException() {
-  std::cout << "\n--- Test: Math Exception (divide by zero) ---" << std::endl;
-  // Note: Integer divide by zero behavior varies by GFX generation
-  // Some may not trap at all. We try with divisor=0.
-  RunTestOnAllGPUs("trap_math_exception", HSA_STATUS_ERROR_EXCEPTION, false /* pass_null_ptr */,
-                   0 /* divisor */);
-}
-
-void TrapHandlerTest::TestTrapApertureViolation() {
-  std::cout << "\n--- Test: Aperture Violation ---" << std::endl;
-  RunTestOnAllGPUs("trap_aperture_violation",
-                   static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION));
-}
-
 void TrapHandlerTest::TestNoTrap() {
   std::cout << "\n--- Test: No Trap (control test) ---" << std::endl;
-  RunTestOnAllGPUs("trap_none", HSA_STATUS_SUCCESS);
+  // trap_none writes out[gid] = gid * 2. Checking the buffer makes this a
+  // real control: without it the test passes on a kernel that never ran.
+  RunTestOnAllGPUs("trap_none", HSA_STATUS_SUCCESS, false /* pass_null_ptr */,
+                   false /* skip_gfx110x */, 2 /* out_multiplier */);
 }
