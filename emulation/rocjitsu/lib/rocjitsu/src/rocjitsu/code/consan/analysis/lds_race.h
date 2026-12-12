@@ -52,7 +52,19 @@ struct LdsRaceIntegrityIssue {
   bool operator==(const LdsRaceIntegrityIssue &) const = default;
 };
 
+struct PublicationOutcome {
+  uint32_t wave;
+  uint64_t site;
+  uint64_t address;
+  uint32_t old_value;
+  uint32_t new_value;
+  uint32_t preceding_sequence;
+  bool operator==(const PublicationOutcome &) const = default;
+};
+
 struct LdsRaceExecutionResult {
+  std::vector<PublicationOutcome> publication_outcomes = {};
+  std::vector<uint64_t> possible_token_stores = {};
   uint64_t serial = 0;
   EntryKey entry_key = 0;
   std::string entry = {};

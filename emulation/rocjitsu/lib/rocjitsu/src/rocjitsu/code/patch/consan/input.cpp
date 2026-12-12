@@ -8,6 +8,11 @@
 #include "rocjitsu/code/patch/consan/local_helper.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/operand_types.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand_types.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -424,6 +429,70 @@ Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks
   return Result::success();
 }
 
+// Match pristine instructions within the entry block. Branches cannot enter midway,
+// and no instruction between the addend definition, issuing RMW and ready wait
+// can overwrite the address, EXEC, or returning destination.
+Result qualify_publication(const BasicBlock &block, InputProgram &program, InputError &error) {
+  using namespace cdna5;
+  using Op = amdgpu::Operation;
+  const auto &code = block.instructions();
+  for (const Instruction &inst : code) {
+    if (inst.amdgpu_operation() != Op::GLOBAL_ATOMIC_ADD_U32)
+      continue;
+    const auto fail = [&] {
+      return reject(
+          error, InputErrorCode::UnsupportedSynchronization,
+          "requires one returning device-scope add-one with original release/acquire waits",
+          inst.src_loc());
+    };
+    if (program.publication || program.target->id != 1250 || program.wave_size != 32 ||
+        block.start_offset() != program.kernel.entry_text_offset || inst.size() != 12)
+      return fail();
+    std::vector<const Instruction *> sequence;
+    for (const Instruction &instruction : code)
+      sequence.push_back(&instruction);
+    const size_t index = std::ranges::find(sequence, &inst) - sequence.begin();
+    if (index < 8 || index + 4 >= sequence.size())
+      return fail();
+    VglobalMachineInst atomic;
+    std::memcpy(&atomic, inst.raw_encoding(), sizeof(atomic));
+    const uint8_t address = atomic.vaddr, addend = atomic.vsrc, result = atomic.vdst;
+    if (address + 1u >= program.original_vgprs || result >= program.original_vgprs ||
+        addend >= program.original_vgprs || address == addend || address + 1 == addend ||
+        address == result || address + 1 == result)
+      return fail();
+    const auto matches = [&](int distance, const auto &encoding) {
+      const Instruction &instruction = *sequence[index + distance];
+      return instruction.size() == sizeof(encoding) &&
+             std::memcmp(instruction.raw_encoding(), encoding.data(), sizeof(encoding)) == 0;
+    };
+    constexpr VglobalBuilderFields cache{.saddr = OPR_SREG_NULL, .scope = 2};
+    constexpr auto load = build_sopp(kSWaitLoadcntSopp);
+    constexpr auto store = build_sopp(kSWaitStorecntSopp);
+    constexpr auto ds = build_sopp(kSWaitDscntSopp);
+    // TODO: Qualify statically proven or safely observed U32 addends. Use the captured
+    // old/new transitions to prove a unique handoff in replay.
+    if (!matches(-8,
+                 build_vop1(kVMovB32Vop1, {.src0 = OPR_SSRC_POS_INT_MIN + 1, .vdst = addend})) ||
+        !matches(-7, load) || !matches(-6, store) ||
+        !matches(-5, build_vglobal(kGlobalWbVglobal, cache)) || !matches(-4, store) ||
+        !matches(-3, load) || !matches(-2, ds) || !matches(-1, build_sopp(kSWaitXcntSopp)) ||
+        !matches(0, build_vglobal(kGlobalAtomicAddU32Vglobal, {.saddr = OPR_SREG_NULL,
+                                                               .vdst = result,
+                                                               .scope = 2,
+                                                               .th = amdgpu::GFX12_TH_ATOMIC_RETURN,
+                                                               .vsrc = addend,
+                                                               .vaddr = address})) ||
+        !matches(1, load) || !matches(2, build_vglobal(kGlobalInvVglobal, cache)) ||
+        !matches(3, load) || !matches(4, ds))
+      return fail();
+    program.publication.emplace().atomic_offset = inst.src_loc();
+    program.publication_address = address;
+    program.publication_result = result;
+  }
+  return Result::success();
+}
+
 Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
                              const AmdGpuCodeObject &object, InputProgram &program,
                              RegisterSet &used, LocalHelper &call, const InputLimits &limits,
@@ -466,7 +535,8 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
       return reject(error, InputErrorCode::UnsupportedFlow, "original control flow is not closed",
                     block->start_offset());
     }
-    if (qualify_terminal_exit(*block, program, error).failed())
+    if (qualify_terminal_exit(*block, program, error).failed() ||
+        qualify_publication(*block, program, error).failed())
       return Result::failure();
     BlockUniformBytes uniform; // No definitions flow across a branch, call, or backedge.
     FlatPointers aperture;
@@ -514,7 +584,17 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
           aperture.shared.active,   aperture.non_group.active,
           aperture.selected.active, program.flat_policy,
           program.flat_exclusions,  &instruction == call.terminal_access ? call.api : std::nullopt};
-      if (!call.is_transfer(instruction) && !deallocates_vgprs(instruction, program.target->arch) &&
+      // Only the three exact VGLOBAL instructions in the qualified region bypass
+      // the ordinary LDS allowlist. Other atomics and cache operations still fail.
+      const bool qualified_global =
+          program.publication &&
+          (instruction.amdgpu_operation() == amdgpu::Operation::GLOBAL_WB ||
+           instruction.amdgpu_operation() == amdgpu::Operation::GLOBAL_INV ||
+           instruction.amdgpu_operation() == amdgpu::Operation::GLOBAL_ATOMIC_ADD_U32) &&
+          offset >= program.publication->atomic_offset - 28 &&
+          offset < program.publication->atomic_offset + 32;
+      if (!qualified_global && !call.is_transfer(instruction) &&
+          !deallocates_vgprs(instruction, program.target->arch) &&
           classify_lds_race_instruction(instruction, program.target->arch, program.original_vgprs,
                                         program.accesses, error, &flat, program.original_sgprs)
               .failed()) {
@@ -880,6 +960,33 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
     if (qualify_lds_race_barrier(program, scope, call, error).failed()) {
       return Result::failure();
     }
+  }
+  if (program.publication) {
+    if (kernels_.size() != 1 || program.has_local_helper || program.repeated ||
+        !program.barriers.empty() || !program.flat_exclusions.empty() ||
+        std::ranges::any_of(program.accesses,
+                            [](const auto &site) { return site.origin != AccessOrigin::Native; }))
+      return reject(error, InputErrorCode::UnsupportedSynchronization,
+                    "device publication needs one acyclic entry");
+    for (const auto &block : blocks.value()) {
+      for (const auto *successor : block->successors())
+        if (successor->start_offset() <= block->start_offset())
+          return reject(error, InputErrorCode::UnsupportedFlow,
+                        "publication needs forward local order");
+      for (const Instruction &instruction : block->instructions()) {
+        const auto kind = instruction.amdgpu_memory_kind();
+        if (kind != amdgpu::MemoryKind::Store && kind != amdgpu::MemoryKind::Atomic)
+          continue;
+        if (instruction.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds ||
+            instruction.src_loc() == program.publication->atomic_offset)
+          continue;
+        if (instruction.amdgpu_operation() != amdgpu::Operation::GLOBAL_STORE_B32)
+          return reject(error, InputErrorCode::UnsupportedSynchronization,
+                        "unknown possible token modifier", instruction.src_loc());
+        program.publication->possible_stores.push_back(instruction.src_loc());
+      }
+    }
+    std::ranges::sort(program.publication->possible_stores);
   }
   return program;
 }

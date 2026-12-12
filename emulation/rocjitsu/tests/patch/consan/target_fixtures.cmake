@@ -115,6 +115,7 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
+        set(_publication_cases)
         set(_pipeline_cases)
         set(_tensor_cases)
         set(_transfer_cases)
@@ -126,6 +127,7 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
+            set(_publication_cases publication)
             set(_pipeline_cases
                 tensor_pipeline_full
                 tensor_pipeline_partial
@@ -189,6 +191,7 @@ foreach(
                 ${_names}
                 ${_barrier_cases}
                 ${_transfer_cases}
+                ${_publication_cases}
                 ${_pipeline_cases}
                 ${_tensor_cases}
                 ${_target_recording_cases}
@@ -219,7 +222,12 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case IN_LIST _pipeline_cases)
+            if(_case IN_LIST _publication_cases)
+                set(_case_number 1)
+                set(_includes fixtures/lds_fixture_macros.s)
+                set(_fixture_name ${_case})
+                set(_source fixtures/publication.s)
+            elseif(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})

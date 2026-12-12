@@ -8,6 +8,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -63,6 +64,8 @@ WORKGROUP_SELECTION = {
     'grouped_sample_empty': (4, 1),
 }
 
+PUBLICATION_CASES = ('publication', 'publication_sampled_out')
+
 # Materialize every tile in issue order before selecting an element and iteration.
 # Each entry is an LDS byte offset, or None for a masked scatter source.
 TENSOR_TILES = {
@@ -89,6 +92,7 @@ TENSOR_TILES = {
 }
 
 CASES = (
+    *PUBLICATION_CASES,
     *(
         f'{prefix}_{case}'
         for prefix in ('direct_lds', 'async_to_lds', 'async_from_lds')
@@ -346,10 +350,19 @@ class Driver:
             if self.args.case.startswith('wide_') and self.args.case.endswith('_high'):
                 argv.append('--high-lane')
             if self.args.launcher:
+                config = self.args.config
+                if self.args.case in PUBLICATION_CASES:
+                    mix = json.loads(config.read_text())
+                    directory = self.directory / label
+                    directory.mkdir()
+                    mix['plugins'] = {'instruction-mix': {}}
+                    mix['sinks'] = {'types': ['file'], 'dir': str(directory)}
+                    config = directory / 'config.json'
+                    config.write_text(json.dumps(mix))
                 argv = [
                     str(self.args.launcher),
                     '--config',
-                    str(self.args.config),
+                    str(config),
                     '--',
                     *argv,
                 ]
@@ -393,6 +406,7 @@ class Driver:
             'repeat_race': 'race',
             'barrier_site_none': 'barrier',
             **dict.fromkeys(WORKGROUP_SELECTION, 'grouped_barrier'),
+            'publication_sampled_out': 'publication',
             'grouped_repeat': 'grouped_barrier',
             'grouped_oversized': 'grouped_disjoint',
             'grouped_edge': 'grouped_disjoint',
@@ -525,7 +539,9 @@ class Driver:
         )
         mode = 'synchronized' if synchronized else ('defined' if defined else 'observe')
         wide = fixture_name.startswith('wide_')
-        if fixture_name.startswith(('transpose_', 'tensor_')):
+        if fixture_name == 'publication' or fixture_name.startswith(
+            ('transpose_', 'tensor_')
+        ):
             mode = fixture_name
         if fixture_name.startswith('uniform_b'):
             mode = (
@@ -584,6 +600,7 @@ class Driver:
         # target cannot pass that control without a matching device.
         if (
             fixture_name in SITE_SELECTION
+            or fixture_name == 'publication'
             or synchronized
             or wide
             or fixture_name.startswith(
@@ -636,6 +653,9 @@ class Driver:
             command.extend(
                 [f'--workgroup-stride={stride}', f'--workgroup-offset={offset}']
             )
+        if args.case == 'publication_sampled_out':
+            # Workgroup 0 at serial 1 hashes to the odd residue.
+            command.extend(['--workgroup-stride=2', '--workgroup-offset=0'])
         if args.case in ('preset_higher', 'preset_high_empty'):
             positive = args.case == 'preset_higher'
             _, stride, offset = CELL_CASES[args.case]
@@ -1312,6 +1332,52 @@ class Driver:
         ] == expected_peer
 
     def assert_observations(self, decoded, fixture):
+        if fixture == 'publication':
+            if self.args.launcher:
+                for label in ('original-baseline', 'application'):
+                    path = self.directory / label / 'instruction-mix.log'
+                    (dispatch,) = (
+                        r
+                        for r in map(json.loads, path.read_text().splitlines())
+                        if r['record'] == 'dispatch'
+                    )
+                    assert dispatch['kernel_name'] == 'lds_producer_consumer'
+                    assert dispatch['waves_per_workgroup'] == 2
+                    assert (
+                        dispatch['mnemonics']['global_atomic_add_u32']['executions']
+                        == 2
+                    )
+            (execution,) = decoded['executions']
+            rows = execution['rows']
+            assert len(rows) == 2
+            output = (self.directory / 'application.stdout').read_text()
+            values = re.search(r'output=(\d+),(\d+)', output)
+            address = int(re.search(r'counter_address=(\d+)', output)[1])
+            assert sorted(int(values[i]) for i in (1, 2)) == [0, 1]
+            sampled_out = self.args.case == 'publication_sampled_out'
+            for wave, row in enumerate(rows):
+                assert row['wave'] == wave
+                old = int(values[wave + 1])
+                assert row['publication'] == [
+                    0x43535041,
+                    1,
+                    address,
+                    old,
+                    old + 1,
+                    0 if sampled_out else 1,
+                    1,
+                ]
+                expected_records = []
+                if not sampled_out:
+                    expected_records.append((wave * 4, 1))
+                    if old:
+                        expected_records.extend([(0, 1), (4, 1)])
+                else:
+                    assert row['final_sequence'] == 0
+                assert [
+                    (record['offset'], record['mask']) for record in row['records']
+                ] == expected_records
+            return
         if fixture.startswith('tensor_pipeline_'):
             no_a, no_b = fixture.endswith('_no_a'), fixture.endswith('_no_b')
             loop = fixture.endswith('_loop')

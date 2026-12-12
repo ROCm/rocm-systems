@@ -19,6 +19,7 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
+    PUBLICATION_CASES,
     REPEATED_RECORDING_SECOND_LANES,
     SITE_SELECTION,
     TENSOR_TILES,
@@ -200,6 +201,40 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'artifact').exists()
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
+        if case in PUBLICATION_CASES:
+            command = [self.args.analyze, capture]
+            first = self.run('analyze', command)
+            assert first == self.run('analyze-replay', command)
+            (execution,) = json.loads(first)['executions']
+            sampled_out = case == 'publication_sampled_out'
+            assert execution['cross_wave_pairs'] == execution['ordered_pairs'] == 0
+            assert execution['ordering_unresolved_pairs'] == (0 if sampled_out else 1)
+            assert len(execution['possible_token_stores']) == 4
+            if sampled_out:
+                assert execution['workgroup_selection'] == {
+                    'stride': 2,
+                    'offset': 0,
+                    'selected_x': [],
+                    'observed_x': [],
+                }
+            (observed,) = json.loads((self.directory / 'inspect.stdout').read_text())[
+                'executions'
+            ]
+            expected_by_wave = {
+                row['wave']: tuple(row['publication'][2:6]) for row in observed['rows']
+            }
+            outcomes = execution['publication_outcomes']
+            assert len(outcomes) == len(expected_by_wave)
+            assert {
+                event['wave']: (
+                    event['address'],
+                    event['old'],
+                    event['new'],
+                    event['preceding_sequence'],
+                )
+                for event in outcomes
+            } == expected_by_wave
+            return
         quota = self.args.address_groups_per_site or 4
         second_lane = REPEATED_RECORDING_SECOND_LANES.get(case)
         repeated_recording = second_lane is not None
