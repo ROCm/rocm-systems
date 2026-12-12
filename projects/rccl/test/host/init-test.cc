@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -35,6 +36,7 @@
 #include "fakes/sym_kernels_fakes.h"                 // g_symkFinalize, g_symkHierAvailable
 #include "fakes/rccl_wrap_fakes.h"                   // g_rcclScaleCollLl128BuffSize{Calls,Factor}
 #include "fakes/mgmt_task_enq_fakes.h"               // g_ncclMgmtTaskEnqueue
+#include "fakes/hier_host_fakes.h"                   // g_hostHierChildren
 #include "fakes/dev_runtime_fakes.h"                 // g_computeLsaTeamSize
 #include "../common/LogCapture.hpp"                 // CaptureLog: assert on WARN/INFO text
 #include "../common/ProcessIsolatedTestRunner.hpp"  // fork+execv process isolation
@@ -1204,6 +1206,35 @@ TEST_F(InitMicrotest, P2pSchedule_NetGroups_RecordA2aPeerRange_NoPxnCountsEveryR
   ASSERT_EQ(ncclSuccess, ncclP2pSchedule(c.get()));
   EXPECT_EQ(4, c.get()->p2pA2aMinPeers);
   EXPECT_EQ(4, c.get()->p2pA2aMaxPeers);
+}
+
+// 3 nodes x 4 ranks, groupSize 2 -> 6 groups, visited as recv groups 0,5,3,4,1,2; only 0 and 1 are local.
+// p2pnChannels 2 puts two groups in each epoch: {0,5} {3,4} {1,2} -> 2, 4 and 2 NET peers without PXN.
+TEST_F(InitMicrotest, P2pSchedule_NetGroups_A2aPeerRangeSpansUnevenEpochs) {
+  SetParams({{"P2P_SCHEDULE_GROUP_SIZE", 2}});
+  g_pxnDisable = [](ncclComm*) { return 1; };
+  P2pScheduleComm c(/*nNodes=*/3, /*node=*/0, /*localRank=*/0, /*nRanks=*/12,
+                    /*maxLocalRanks=*/4, {4, 4, 4});
+  c.get()->p2pnChannels = 2;
+  ASSERT_EQ(ncclSuccess, ncclP2pSchedule(c.get()));
+  EXPECT_EQ(2, c.get()->p2pA2aMinPeers);
+  EXPECT_EQ(4, c.get()->p2pA2aMaxPeers);
+}
+
+// Same 6 groups, but p2pnChannels 4 over p2pnChannelsPerPeer 4 makes an epoch one group wide, so the
+// local groups 0 and 1 are epochs of their own with no NET peers and every other epoch sees exactly 2.
+// Keeping the divisor matters here: without it an epoch would span 4 groups and the max would be 6.
+// Keeping the zero skip matters too: the local epochs would otherwise drag the min to 0.
+TEST_F(InitMicrotest, P2pSchedule_NetGroups_A2aPeerRangeSkipsLocalOnlyEpochs) {
+  SetParams({{"P2P_SCHEDULE_GROUP_SIZE", 2}});
+  g_pxnDisable = [](ncclComm*) { return 1; };
+  P2pScheduleComm c(/*nNodes=*/3, /*node=*/0, /*localRank=*/0, /*nRanks=*/12,
+                    /*maxLocalRanks=*/4, {4, 4, 4});
+  c.get()->p2pnChannels = 4;
+  c.get()->p2pnChannelsPerPeer = 4;
+  ASSERT_EQ(ncclSuccess, ncclP2pSchedule(c.get()));
+  EXPECT_EQ(2, c.get()->p2pA2aMinPeers);
+  EXPECT_EQ(2, c.get()->p2pA2aMaxPeers);
 }
 
 // Every peer resolves in the local topo, so no epoch has NET peers and the INT_MAX sentinel collapses to 0.
@@ -3018,6 +3049,30 @@ TEST_F(InitMicrotest, CommFree_AfterCommAlloc_ReturnsSuccessAndFrees) {
   comm->abortFlagRefCount = &abortRef;
   EXPECT_EQ(ncclSuccess, commFree(comm));          // frees comm; do not touch it afterwards
   EXPECT_EQ(1, abortRef);
+}
+
+// rcclHostHierTeardown destroys host-hierarchical AllReduce's child comms, or aborts them, so commFree must hand it
+// every comm.
+TEST_F(InitMicrotest, CommFree_CallsHostHierTeardownOnce) {
+  InstallCommAllocSuccess();
+  ncclComm* comm = nullptr;
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&comm, 1));
+  ASSERT_EQ(ncclSuccess, commAlloc(comm, /*parent=*/nullptr, /*ndev=*/8, /*rank=*/0));
+  uint32_t abortFlag = 0;
+  int abortRef = 2;  // >1 so commFree skips the abortFlag free-branch
+  comm->abortFlag = &abortFlag;
+  comm->abortFlagRefCount = &abortRef;
+  const ncclComm* const freed = comm;
+  const ncclComm* tornDown = nullptr;
+  ScopedHook teardown(g_hostHierTeardown, [&](ncclComm* c) {
+    tornDown = c;
+    c->hostHier = nullptr;
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(ncclSuccess, commFree(comm));  // frees comm; do not touch it afterwards
+  EXPECT_EQ(1, teardown.calls);
+  EXPECT_EQ(freed, tornDown);
 }
 
 // See the comment at the ncclProfilerThreadDestroy call site in src/init.cc.
@@ -5039,6 +5094,32 @@ class AbortFlagsComm {
   uint32_t slots_[4] = {kParentSentinel, kParentDevSentinel, kChildSentinel, kChildDevSentinel};
   std::unique_ptr<ncclComm> comm_;
 };
+
+// Host-hierarchical children of parent with their own done events. Records the child's abort flag at each sync of a
+// child's doneEvent.
+struct HostHierSyncedChildren {
+  explicit HostHierSyncedChildren(ncclComm* parent)
+      : children(g_hostHierChildren,
+                 [this, parent](const ncclComm* comm, ncclComm_t* out) {
+                   if (comm != parent) return 0;
+                   out[0] = intra.get();
+                   out[1] = inter.get();
+                   return 2;
+                 }),
+        sync(g_hipEventSynchronize, [this](hipEvent_t event) {
+          if (event == intra.get()->doneEvent) flagAtSync.push_back(intra.parent());
+          if (event == inter.get()->doneEvent) flagAtSync.push_back(inter.parent());
+          return event == inter.get()->doneEvent ? interSyncResult : hipSuccess;
+        }) {
+    intra.get()->doneEvent = reinterpret_cast<hipEvent_t>(0x1001);
+    inter.get()->doneEvent = reinterpret_cast<hipEvent_t>(0x1002);
+  }
+  AbortFlagsComm intra, inter;
+  std::vector<uint32_t> flagAtSync;
+  hipError_t interSyncResult = hipSuccess;
+  ScopedHook<int(const ncclComm*, ncclComm_t*)> children;
+  ScopedHook<hipError_t(hipEvent_t)> sync;
+};
 }  // namespace
 
 // Arm: childAbortFlag != nullptr TRUE -- all four flags written. The distinctness check is load-bearing:
@@ -5081,6 +5162,56 @@ TEST_F(InitMicrotest, SetCommAbortFlags_ZeroAfterOne_ClearsAllFourFlags) {
   EXPECT_EQ(0u, c.parentDev());
   EXPECT_EQ(0u, c.child());
   EXPECT_EQ(0u, c.childDev());
+}
+
+// Host-hierarchical AllReduce's child comms keep their own abort flags, so the parent's set and clear must reach them.
+TEST_F(InitMicrotest, SetCommAbortFlags_HostHierChildren_SetAndClearTheirFlags) {
+  AbortFlagsComm parent, intra, inter;
+  parent.detachChild();
+  intra.detachChild();
+  inter.detachChild();
+  ScopedHook children(g_hostHierChildren, [&](const ncclComm* comm, ncclComm_t* out) {
+    if (comm != parent.get()) return 0;
+    out[0] = intra.get();
+    out[1] = inter.get();
+    return 2;
+  });
+
+  EXPECT_EQ(ncclSuccess, setCommAbortFlags(parent.get(), 1));
+  for (AbortFlagsComm* child : {&intra, &inter}) {
+    EXPECT_EQ(1u, child->parent());
+    EXPECT_EQ(1u, child->parentDev());
+  }
+  EXPECT_EQ(ncclSuccess, setCommAbortFlags(parent.get(), 0));
+  for (AbortFlagsComm* child : {&intra, &inter}) {
+    EXPECT_EQ(0u, child->parent());
+    EXPECT_EQ(0u, child->parentDev());
+  }
+}
+
+// A revoke may run setCommAbortFlags on another thread while the comm's own thread releases the children, so the
+// children are looked up and their flags set under the comm's host-hierarchical lock.
+TEST_F(InitMicrotest, SetCommAbortFlags_HostHierChildren_SetUnderTheLock) {
+  AbortFlagsComm parent, intra;
+  parent.detachChild();
+  intra.detachChild();
+  int lockedAtLookup = -1;
+  int lockedAtChild = -1;
+  ScopedHook children(g_hostHierChildren, [&](const ncclComm* comm, ncclComm_t* out) {
+    if (comm == intra.get()) {
+      lockedAtChild = parent.get()->hostHierLock;
+      return 0;
+    }
+    lockedAtLookup = comm->hostHierLock;
+    out[0] = intra.get();
+    return 1;
+  });
+
+  EXPECT_EQ(ncclSuccess, setCommAbortFlags(parent.get(), 1));
+  EXPECT_EQ(1, lockedAtLookup);
+  EXPECT_EQ(1, lockedAtChild) << "the child's flags are set before the lock is released";
+  EXPECT_EQ(1u, intra.parent());
+  EXPECT_EQ(0, parent.get()->hostHierLock);
 }
 
 // The int -> uint32_t cast is a value-preserving bit reinterpretation, not a truthiness collapse.
@@ -6468,7 +6599,7 @@ TEST_F(InitMicrotest, ParseCommConfig_GraphMixingWithStreamOrderingOne_StaysOneA
   EXPECT_TRUE(LogHas(log, "Comm config graphStreamOrdering set to 1")) << "actual log:\n" << log;
 }
 
-// --- ncclComputeBuffSizes: the multi-node, chunk-clamp and shared-resource arms (init.cc:1299-1315) ---
+// --- ncclComputeBuffSizes: the multi-node, chunk-clamp and shared-resource arms ---
 
 namespace {
 class BuffSizes_Scene {
@@ -6484,6 +6615,31 @@ class BuffSizes_Scene {
   std::unique_ptr<ncclComm> comm_;
   std::unique_ptr<ncclSharedResources> sr_;
 };
+
+// One P2P chunk-size arm: the param it reads, a comm shape that selects it, and its default chunk size.
+// The NET arm sets isAllNvlink too, so a node-count misread lands on the NVL arm and fails.
+struct ChunkArm {
+  const char* param;
+  int nNodes;
+  bool isAllNvlink;
+  int defaultSize;
+};
+constexpr ChunkArm kChunkArms[] = {
+    {"P2P_PCI_CHUNKSIZE", 1, false, 1 << 17},
+    {"P2P_NVL_CHUNKSIZE", 1, true, 1 << 19},
+    {"P2P_NET_CHUNKSIZE", 2, true, 1 << 17},
+};
+
+// Sets `param` to `value` (unset when empty) and the other chunk-size params to a decoy, so a misread fails.
+ParamMap ChunkSizeParams(const char* param, std::optional<int64_t> value) {
+  constexpr int64_t kDecoy = 1 << 14;
+  ParamMap params = {{"P2P_PCI_CHUNKSIZE", kDecoy}, {"P2P_NVL_CHUNKSIZE", kDecoy}, {"P2P_NET_CHUNKSIZE", kDecoy}};
+  params.erase(param);
+  if (value.has_value()) {
+    params[param] = *value;
+  }
+  return params;
+}
 }  // namespace
 
 TEST_F(InitMicrotest, ComputeBuffSizes_MultiNode_UsesNetChunkSizeNotTheNvlinkOne) {
@@ -6505,9 +6661,27 @@ TEST_F(InitMicrotest, ComputeBuffSizes_ChunkExceedsSimpleBuffer_ClampsToOneStep)
   s.comm()->nNodes = 1;
   s.comm()->isAllNvlink = false;
   SetParams({{"BUFFSIZE", 1 << 16}, {"P2P_PCI_CHUNKSIZE", 1 << 15}});
-  EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+  ncclResult_t res = ncclInternalError;
+  const std::string log = CaptureInfoLog([&] { res = ncclComputeBuffSizes(s.comm()); });
+  EXPECT_EQ(ncclSuccess, res);
   EXPECT_EQ(1 << 16, s.comm()->buffSizes[NCCL_PROTO_SIMPLE]);
   EXPECT_EQ((1 << 16) / NCCL_STEPS, s.comm()->p2pChunkSize);
+  EXPECT_EQ((1 << 16) / NCCL_STEPS, s.shared()->tpP2pChunkSize);  // the owner publishes the clamped size
+  EXPECT_TRUE(LogHas(log, "P2P require buffer size 262144 is larger than Simple Buffer Size 65536, "
+                          "reducing P2P Chunksize to 8192\n"))
+      << "actual log:\n" << log;
+  EXPECT_TRUE(LogHas(log, "P2P Chunksize set to 8192\n")) << "actual log:\n" << log;
+  EXPECT_TRUE(LogHas(log, "Simple Buffer Size set to 65536\n")) << "actual log:\n" << log;
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_ChunkFillsSimpleBufferExactly_IsNotReduced) {
+  BuffSizes_Scene s;
+  s.comm()->nNodes = 1;
+  s.comm()->isAllNvlink = false;
+  SetParams({{"BUFFSIZE", 1 << 16}, {"P2P_PCI_CHUNKSIZE", (1 << 16) / NCCL_STEPS}});
+  const std::string log = CaptureInfoLog([&] { EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm())); });
+  EXPECT_EQ((1 << 16) / NCCL_STEPS, s.comm()->p2pChunkSize);
+  EXPECT_TRUE(LogHas(log, "P2P Chunksize set to 8192\n")) << "actual log:\n" << log;
+  EXPECT_FALSE(LogHas(log, "reducing P2P Chunksize")) << "actual log:\n" << log;
 }
 TEST_F(InitMicrotest, ComputeBuffSizes_ChunkFitsSimpleBuffer_IsLeftAlone) {
   BuffSizes_Scene s;
@@ -6540,6 +6714,67 @@ TEST_F(InitMicrotest, ComputeBuffSizes_NotSharedResOwnerWithLargerShared_KeepsIt
   EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
   EXPECT_EQ(1 << 15, s.comm()->p2pChunkSize);
   EXPECT_EQ(1 << 20, s.shared()->tpP2pChunkSize);
+}
+
+// --- ncclComputeBuffSizes: the `> 0` check sends a chunk-size param of 0, -1 or unset (-2) to the arm's default ---
+
+TEST_F(InitMicrotest, ComputeBuffSizes_NonPositiveChunkSize_FallsBackToTheDefault) {
+  constexpr std::optional<int64_t> kNonPositiveChunkSizes[] = {0, -1, std::nullopt};
+  g_rcclSetP2pNetChunkSizeValue = RCCL_VALUE_INVALID;  // what a set NCCL_P2P_NET_CHUNKSIZE or an untuned arch reports
+  for (const ChunkArm& arm : kChunkArms) {
+    for (std::optional<int64_t> value : kNonPositiveChunkSizes) {
+      BuffSizes_Scene s;
+      s.comm()->nNodes = arm.nNodes;
+      s.comm()->isAllNvlink = arm.isAllNvlink;
+      SetParams(ChunkSizeParams(arm.param, value));
+      EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+      EXPECT_EQ(arm.defaultSize, s.comm()->p2pChunkSize)
+          << "NCCL_" << arm.param << "=" << (value.has_value() ? std::to_string(*value) : "unset");
+    }
+  }
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_PositiveUserChunkSize_IsHonoredExactly) {
+  g_rcclSetP2pNetChunkSizeValue = RCCL_VALUE_INVALID;
+  for (const ChunkArm& arm : kChunkArms) {
+    BuffSizes_Scene s;
+    s.comm()->nNodes = arm.nNodes;
+    s.comm()->isAllNvlink = arm.isAllNvlink;
+    SetParams(ChunkSizeParams(arm.param, 3 << 14));
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(3 << 14, s.comm()->p2pChunkSize) << "NCCL_" << arm.param;
+  }
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_MultiNodeArchDefault_TakesRcclNetChunkSize) {
+  g_rcclSetP2pNetChunkSizeValue = 1 << 18;
+  BuffSizes_Scene s;
+  s.comm()->nNodes = 2;
+  s.comm()->isAllNvlink = true;
+  EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+  EXPECT_EQ(1 << 18, s.comm()->p2pChunkSize);
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_ValidRcclNetChunkSize_WinsOverTheNetParam) {
+  // rcclSetP2pNetChunkSize reads the raw environment, so a param set through the env plugin can meet a valid size.
+  g_rcclSetP2pNetChunkSizeValue = 1 << 18;
+  BuffSizes_Scene s;
+  s.comm()->nNodes = 2;
+  s.comm()->isAllNvlink = true;
+  SetParams(ChunkSizeParams("P2P_NET_CHUNKSIZE", 3 << 14));
+  EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+  EXPECT_EQ(1 << 18, s.comm()->p2pChunkSize);
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_ArmHostWithHighCompCap_KeepsTheNetChunkSizeUnscaled) {
+  // AMD compCap values overlap NVIDIA's GBx/Rubin ranges (gfx1250 is 125), so that scaling is compiled out.
+  g_rcclSetP2pNetChunkSizeValue = RCCL_VALUE_INVALID;
+  for (bool userSet : {false, true}) {
+    BuffSizes_Scene s;
+    s.comm()->nNodes = 2;
+    s.comm()->isAllNvlink = true;
+    s.comm()->cpuArch = NCCL_TOPO_CPU_ARCH_ARM;
+    s.comm()->minCompCap = 125;
+    SetParams(ChunkSizeParams("P2P_NET_CHUNKSIZE", userSet ? std::optional<int64_t>{3 << 14} : std::nullopt));
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(userSet ? 3 << 14 : 1 << 17, s.comm()->p2pChunkSize) << "NCCL_P2P_NET_CHUNKSIZE set: " << userSet;
+  }
 }
 
 // --- ncclComputeBuffSizes: the collective LL128 scaling (rcclScaleCollLl128BuffSize) and its shared-parent override ---
@@ -7165,6 +7400,50 @@ TEST_F(InitMicrotest, CommDestroySync_InitStateSuccess_SetsDeviceStopsProxyAndDe
   EXPECT_EQ(1, proxyStop.calls);
 }
 
+// Ranks may destroy finalized comms in any order, so finalizing a parent also finalizes its host-hierarchical children:
+// commFree then destroys them without entering their host barriers.
+TEST_F(InitMicrotest, CommDestroySync_FinalizesTheHostHierChildren) {
+  Teardown_LifecycleComm parent, intra, inter;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook children(g_hostHierChildren, [&](const ncclComm* comm, ncclComm_t* out) {
+    if (comm != parent.get()) return 0;
+    out[0] = intra.get();
+    out[1] = inter.get();
+    return 2;
+  });
+  std::vector<ncclComm*> stopped;
+  ScopedHook proxyStop(g_ncclProxyStop, [&](ncclComm* comm) {
+    stopped.push_back(comm);
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(parent.get()));
+  EXPECT_TRUE(intra.get()->finalizeCalled);
+  EXPECT_TRUE(inter.get()->finalizeCalled);
+  EXPECT_EQ((std::vector<ncclComm*>{intra.get(), inter.get(), parent.get()}), stopped);
+}
+
+// An aborting parent's children are aborted in commFree instead: their finalize would wait for peers that may be gone.
+TEST_F(InitMicrotest, CommDestroySync_Aborting_LeavesTheHostHierChildrenUnfinalized) {
+  Teardown_LifecycleComm parent, intra;
+  Teardown_AllowStreamCaptureExchange();
+  *parent.get()->abortFlag = 1;
+  ScopedHook children(g_hostHierChildren, [&](const ncclComm* comm, ncclComm_t* out) {
+    if (comm != parent.get()) return 0;
+    out[0] = intra.get();
+    return 1;
+  });
+  std::vector<ncclComm*> stopped;
+  ScopedHook proxyStop(g_ncclProxyStop, [&](ncclComm* comm) {
+    stopped.push_back(comm);
+    return ncclSuccess;
+  });
+
+  (void)Teardown_RunDestroySync(parent.get());
+  EXPECT_FALSE(intra.get()->finalizeCalled);
+  EXPECT_EQ(std::vector<ncclComm*>{parent.get()}, stopped);
+}
+
 TEST_F(InitMicrotest, CommDestroySync_ClosesDdaIpcPeerMappingsBeforeProxyStop) {
   Teardown_LifecycleComm c;
   Teardown_AllowStreamCaptureExchange();
@@ -7197,6 +7476,83 @@ TEST_F(InitMicrotest, CommDestroySync_AbortedCommStillClosesDdaIpcPeerMappingsLo
 
   EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
   EXPECT_EQ(1, closeMappings.calls);
+}
+
+TEST_F(InitMicrotest, InitRasDiagnostics_OnlyArmsWaitAfterRootQueuesTheRequest) {
+  auto comm = std::make_unique<ncclComm>();
+  ncclPeerInfo peers[2]{};
+  comm->peerInfo = peers;
+  comm->nRanks = 2;
+  comm->rasRegistered = true;
+  bool queued = false;
+  ncclResult_t triggerResult = ncclSystemError;
+  ScopedHook run(g_ncclRunRasDiagnostics, [&](ncclComm*) { return triggerResult; });
+  ScopedHook broadcast(g_bootstrapBroadcast, [&](void*, int rank, int, int root, void* data, int size) {
+    EXPECT_EQ(0, root);
+    EXPECT_EQ(sizeof(bool), static_cast<size_t>(size));
+    if (rank == root) queued = *static_cast<bool*>(data);
+    else *static_cast<bool*>(data) = queued;
+    return ncclSuccess;
+  });
+  ScopedHook expect(g_ncclRasCommExpectDiagnostics, [&](ncclComm* c) { EXPECT_EQ(comm.get(), c); });
+
+  comm->rank = 1;
+  SetParams({{"RUN_RAS_DIAGNOSTICS", 1}});
+  EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get())); // Rank 0 did not request diagnostics.
+  EXPECT_EQ(0, broadcast.calls);
+  EXPECT_EQ(0, expect.calls);
+
+  peers[0].rasDiagGeneration = 1;
+  for (auto result : {ncclSystemError, ncclSuccess}) {
+    triggerResult = result;
+    comm->rank = 0;
+    EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+    comm->rank = 1;
+    SetParams({{"RUN_RAS_DIAGNOSTICS", 0}}); // Remote rank uses the root's decision.
+    EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+    EXPECT_EQ(result == ncclSuccess ? 2 : 0, expect.calls);
+  }
+  ASSERT_TRUE(queued);
+  comm->rasRegistered = false;
+  EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+  EXPECT_EQ(2, expect.calls); // The unregistered rank has no RAS entry that could release a wait.
+  EXPECT_EQ(2, run.calls);
+  EXPECT_EQ(5, broadcast.calls);
+}
+
+TEST_F(InitMicrotest, CommDestroySync_WaitsForInitTimeRasDiagnosticsBeforeTeardown) {
+  Teardown_LifecycleComm c;
+  Teardown_AllowStreamCaptureExchange();
+  std::vector<std::string> order;
+  const ncclComm* waitedComm = nullptr;
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [&](const ncclComm* comm) {
+    waitedComm = comm;
+    order.push_back("wait");
+  });
+  ScopedHook setDevice(g_hipSetDevice, [&](int) {
+    order.push_back("setDevice");
+    return hipSuccess;
+  });
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(1, wait.calls);
+  EXPECT_EQ(c.get(), waitedComm);
+  ASSERT_FALSE(order.empty());
+  EXPECT_EQ("wait", order.front());
+}
+
+TEST_F(InitMicrotest, CommDestroySync_AbortedComm_DoesNotWaitForRasDiagnostics) {
+  Teardown_LifecycleComm c;
+  *c.get()->abortFlag = 1;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(0, wait.calls);
 }
 
 TEST_F(InitMicrotest, CommDestroySync_SetDeviceFails_ReturnsErrorWithoutDestroyingCollTrace) {
@@ -7713,6 +8069,36 @@ TEST_F(InitMicrotest, CommRevokeAsync_StreamSyncFails_LeavesAbortFlagsRaisedAndR
   EXPECT_EQ(ncclSystemError, c.get()->asyncResult);
 }
 
+TEST_F(InitMicrotest, CommRevokeAsync_SynchronizesTheHostHierChildrenBeforeLoweringTheirFlags) {
+  Teardown_AllowStreamCaptureExchange();
+  Teardown_LifecycleComm c;
+  HostHierSyncedChildren h(c.get());
+  ASSERT_EQ(ncclSuccess, setCommAbortFlags(c.get(), 1));
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunRevokeAsync(c.get()));
+  EXPECT_EQ((std::vector<uint32_t>{1u, 1u}), h.flagAtSync) << "each child is synchronized once, with its flag raised";
+  EXPECT_EQ(0u, h.intra.parent());
+  EXPECT_EQ(0u, h.inter.parent());
+  EXPECT_EQ(0, c.get()->hostHierLock);
+}
+
+TEST_F(InitMicrotest, CommRevokeAsync_HostHierChildSyncFails_LeavesTheAbortFlagsRaised) {
+  Teardown_AllowStreamCaptureExchange();
+  Teardown_LifecycleComm c;
+  HostHierSyncedChildren h(c.get());
+  h.interSyncResult = hipErrorUnknown;
+  ASSERT_EQ(ncclSuccess, setCommAbortFlags(c.get(), 1));
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclUnhandledCudaError, Teardown_RunRevokeAsync(c.get()));
+  EXPECT_EQ(0, proxyStop.calls);
+  EXPECT_EQ(1u, c.abortFlag());
+  EXPECT_EQ(1u, h.intra.parent());
+  EXPECT_EQ(1u, h.inter.parent());
+  EXPECT_EQ(ncclUnhandledCudaError, c.get()->asyncResult);
+}
+
 TEST_F(InitMicrotest, CommRevokeAsync_NullComm_ReportsTheArgumentCheckAndStopsNoProxy) {
   ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
   ncclResult_t ret = ncclSuccess;
@@ -7781,6 +8167,26 @@ TEST_F(InitMicrotest, CommFinalize_NonBlockingRevokedComm_PublishesTheErrorAsAsy
   EXPECT_EQ(ncclInvalidUsage, c.get()->asyncResult);
 }
 
+TEST_F(InitMicrotest, CommFinalize_NonBlocking_WaitsForRasDiagnosticsOnlyInTheLaunchedJob) {
+  Teardown_LifecycleComm c;
+  c.get()->config.blocking = 0;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+
+  EXPECT_EQ(ncclSuccess, ncclCommFinalize_impl(c.get()));
+  EXPECT_EQ(0, wait.calls);
+  ASSERT_EQ(1, rec.calls);
+  EXPECT_EQ(Teardown_JobFn(commDestroySync), rec.func);
+
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+  EXPECT_EQ(ncclSuccess, rec.func(rec.job));
+  EXPECT_EQ(1, wait.calls);
+  rec.Release();
+}
+
 // --- ncclCommDestroy_impl (init.cc:3905) ---
 TEST_F(InitMicrotest, CommDestroy_NullComm_ReturnsSuccessWithoutLaunching) {
   Teardown_LaunchRecord rec;
@@ -7801,6 +8207,20 @@ TEST_F(InitMicrotest, CommDestroy_ValidComm_SetsDestroyFlagAndLaunchesReclaim) {
   EXPECT_EQ(c.get(), rec.comm);
   EXPECT_EQ(c.get(), reinterpret_cast<ncclCommFinalizeAsyncJob*>(rec.job)->comm);
   EXPECT_EQ(0u, c.abortFlag());  // destroy must not raise the abort flags that abort does
+  rec.Release();
+}
+
+TEST_F(InitMicrotest, CommDestroy_LeavesTheRasDiagnosticsWaitToTheReclaimJob) {
+  Teardown_LifecycleComm c;
+  c.get()->config.blocking = 0;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+
+  EXPECT_EQ(ncclSuccess, ncclCommDestroy_impl(c.get()));
+  EXPECT_EQ(0, wait.calls);
+  EXPECT_EQ(1, rec.calls);
+  EXPECT_EQ(Teardown_JobFn(commReclaim), rec.func);
   rec.Release();
 }
 
@@ -10206,6 +10626,107 @@ TEST_F(InitMicrotest, CommShrink_AbortRequestedAndStreamSyncSucceeds_LowersTheAb
   EXPECT_EQ(0u, c.abortFlagDev());
 }
 
+// The shrink's abort also reaches the host-hierarchical child comms, which then must not run DDA either.
+TEST_F(InitMicrotest, CommShrink_AbortRequested_DisablesDdaOnTheHostHierChildren) {
+  Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
+  AbortFlagsComm intra, inter;
+  ScopedHook children(g_hostHierChildren, [&](const ncclComm* comm, ncclComm_t* out) {
+    if (comm != c.get()) return 0;
+    out[0] = intra.get();
+    out[1] = inter.get();
+    return 2;
+  });
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
+  EXPECT_TRUE(c.get()->ddaDisabledAfterAbort);
+  EXPECT_TRUE(intra.get()->ddaDisabledAfterAbort);
+  EXPECT_TRUE(inter.get()->ddaDisabledAfterAbort);
+}
+
+// The children were split with splitShare = 0, so the parent's deviceStream sync does not wait for their kernels.
+TEST_F(InitMicrotest, CommShrink_AbortRequested_SynchronizesTheHostHierChildrenBeforeLoweringTheirFlags) {
+  Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
+  HostHierSyncedChildren h(c.get());
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
+  EXPECT_EQ((std::vector<uint32_t>{1u, 1u}), h.flagAtSync) << "each child is synchronized once, with its flag raised";
+  EXPECT_EQ(0u, h.intra.parent());
+  EXPECT_EQ(0u, h.inter.parent());
+  EXPECT_EQ(0, c.get()->hostHierLock);
+}
+
+TEST_F(InitMicrotest, CommShrink_AbortRequestedAndAHostHierChildSyncFails_LeavesTheAbortFlagsRaised) {
+  Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
+  HostHierSyncedChildren h(c.get());
+  h.interSyncResult = hipErrorUnknown;
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  EXPECT_EQ(ncclUnhandledCudaError, ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/1, &out,
+                                                        /*config=*/nullptr, NCCL_SHRINK_ABORT));
+  EXPECT_EQ(1u, c.abortFlag());
+  EXPECT_EQ(1u, h.intra.parent());
+  EXPECT_EQ(1u, h.inter.parent());
+  EXPECT_EQ(0, c.get()->hostHierLock);
+  EXPECT_EQ(nullptr, out);
+}
+
+// With RCCL_ADDON_DONE_EVENT_ORDERING=0 an addon launch does not record doneEvent, so the comm's device is
+// synchronized instead.
+TEST_F(InitMicrotest, CommShrink_AbortRequestedWithoutDoneEventOrdering_SynchronizesTheDeviceForTheHostHierChildren) {
+  Teardown_LifecycleComm c(/*cudaDev=*/3, /*rank=*/1);
+  HostHierSyncedChildren h(c.get());
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deft) -> int64_t {
+    if (env && std::strcmp(env, "RCCL_ADDON_DONE_EVENT_ORDERING") == 0) return 0;
+    return deft;
+  });
+  int deviceAtSync = -1;
+  std::vector<uint32_t> flagsAtSync;
+  ScopedHook deviceSync(g_hipDeviceSynchronize, [&]() {
+    deviceAtSync = g_currentDevice;
+    flagsAtSync = {h.intra.parent(), h.inter.parent()};
+    return hipSuccess;
+  });
+  int deviceAtChildInit = -1;
+  ScopedHook getDevice(g_hipGetDevice, [&](int* dev) {
+    // The shrink's next device query is ncclCommInitChildComm's first statement.
+    if (deviceSync.calls > 0 && deviceAtChildInit < 0) deviceAtChildInit = g_currentDevice;
+    if (dev) *dev = g_currentDevice;
+    return hipSuccess;
+  });
+  g_currentDevice = 5;
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
+  EXPECT_EQ(1, deviceSync.calls);
+  EXPECT_EQ(3, deviceAtSync);
+  EXPECT_EQ(5, deviceAtChildInit) << "the caller's device is restored after the device sync";
+  EXPECT_EQ((std::vector<uint32_t>{1u, 1u}), flagsAtSync);
+  EXPECT_TRUE(h.flagAtSync.empty()) << "doneEvent may be an older record, so it is not waited on";
+  EXPECT_EQ(0u, h.intra.parent());
+  EXPECT_EQ(0u, h.inter.parent());
+}
+
+TEST_F(InitMicrotest, CommShrink_AbortRequestedWithoutDoneEventOrderingOrHostHierChildren_NeverSynchronizesTheDevice) {
+  Teardown_LifecycleComm c(/*cudaDev=*/3, /*rank=*/1);
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deft) -> int64_t {
+    if (env && std::strcmp(env, "RCCL_ADDON_DONE_EVENT_ORDERING") == 0) return 0;
+    return deft;
+  });
+  ScopedHook deviceSync(g_hipDeviceSynchronize, []() { return hipSuccess; });
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
+  EXPECT_EQ(0, deviceSync.calls);
+  EXPECT_EQ(0u, c.abortFlag());
+}
+
 TEST_F(InitMicrotest, CommShrink_RevokedHeldGraph_KeepsDeviceAbortFlag) {
   Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
   c.get()->revokedFlag = 1;
@@ -10584,6 +11105,57 @@ TEST_F(InitMicrotest, CommGrow_LastRankIsBoundary_ReceivesHandle) {
 
   EXPECT_EQ(1, bcast.calls);
   EXPECT_EQ(1, spy.rec().nId);
+  Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
+}
+
+// NCCL 2.32.6: existing ranks ignore the uniqueId argument; only new ranks use it.
+TEST_F(InitMicrotest, CommGrow_MiddleRank_IgnoresCallerUniqueId) {
+  Grow_AllowHostAlloc();
+  Grow_ParentComm parent;
+  ScopedHook bcast(g_bcastGrowHandle, [&](struct ncclBootstrapHandle*, ncclComm*, bool) {
+    ADD_FAILURE() << "only ranks 0 and N-1 receive the grow handle";
+    return ncclSuccess;
+  });
+  Grow_LaunchSpy spy;
+  ncclComm_t out = nullptr;
+  const ncclUniqueId callerId = Grow_MakeUniqueId(0xA5);
+
+  ASSERT_EQ(ncclSuccess, Grow_RunExisting(parent.get(), kGrow_TargetRanks, &callerId, &out, nullptr));
+
+  ASSERT_EQ(1, spy.calls());
+  EXPECT_EQ(0, spy.rec().nId) << "an existing middle rank must not bootstrap from the caller's uniqueId";
+  EXPECT_FALSE(spy.rec().hasCommId);
+  Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
+}
+
+TEST_F(InitMicrotest, CommGrow_SingleRankParent_UsesReceivedHandleNotCallerUniqueId) {
+  Grow_AllowHostAlloc();
+  Grow_ParentComm parent;
+  parent->nRanks = 1;
+  parent->rank = 0;
+  ncclBootstrapHandle sent{};
+  std::memset(&sent, 0x3C, sizeof(sent));
+  sent.magic = hashCombine(kGrow_ParentMagic, 1);
+  ScopedHook bcast(g_bcastGrowHandle, [&](struct ncclBootstrapHandle* h, ncclComm*, bool isRoot) {
+    EXPECT_FALSE(isRoot);
+    *h = sent;
+    return ncclSuccess;
+  });
+  Grow_LaunchSpy spy;
+  ncclComm_t out = nullptr;
+  const ncclUniqueId callerId = Grow_MakeUniqueId(0xA5);
+
+  ASSERT_EQ(ncclSuccess, Grow_RunExisting(parent.get(), /*nRanks=*/2, &callerId, &out, nullptr));
+
+  EXPECT_EQ(1, bcast.calls) << "a one-rank parent is its own boundary rank and must receive the handle";
+  ASSERT_EQ(1, spy.calls());
+  EXPECT_EQ(1, spy.rec().nId);
+  ASSERT_TRUE(spy.rec().hasCommId);
+  EXPECT_EQ(0, std::memcmp(&spy.rec().commId, &sent, sizeof(sent))) << "the caller's uniqueId must be ignored";
+  const auto* commIdBytes = reinterpret_cast<const unsigned char*>(&spy.rec().commId);
+  EXPECT_TRUE(std::all_of(commIdBytes + sizeof(sent), commIdBytes + sizeof(ncclUniqueId),
+                          [](unsigned char byte) { return byte == 0; }))
+      << "no caller-id bytes may survive past the handle";
   Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
 }
 
@@ -11471,9 +12043,10 @@ struct Tr_AllGatherInfo {
   bool nicFused;
   int minCTAs;
   int maxCTAs;
-  int symAgHierMaxBlocks;
-  int64_t symAgHierMaxChunkBytes;
   int64_t symCtas;
+  int symHierCtas;
+  int64_t symHierChunkBytes;
+  int64_t symHierPipeline;
 };
 
 // One GPU node per rank, so ncclTopoRankToIndex (:1869) resolves and every rank carries an arch string.
@@ -12176,10 +12749,10 @@ TEST_F(InitMicrotest, InitTransportsRank_RomeConsensusFails_PropagatesThatCode) 
   EXPECT_EQ(0, g_ncclTopoPostsetCalls);
 }
 
-TEST_F(InitMicrotest, InitTransportsRank_HierAllGatherSizingMismatch_FailsOnlyWhereHierAllGatherCanRun) {
+TEST_F(InitMicrotest, InitTransportsRank_HierSizingMismatch_FailsOnlyWhereHierKernelsCanRun) {
   using Patch = std::function<void(Tr_AllGatherInfo&)>;
   // The mismatch and kTrPostsetReached share a code, so the Postset call count tells them apart.
-  // Every comm is partitioned, so a hierarchical AllGather that can't run (MI300X, MI355X) must skip the check.
+  // Every comm is partitioned, so where the hierarchical kernels can't run (MI300X, MI355X) the check is skipped.
   auto reachesPostset = [](bool hierAvailable, const Patch& patch) {
     TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
     Tr_ReachAllGather3(c, "gfx900");
@@ -12196,8 +12769,9 @@ TEST_F(InitMicrotest, InitTransportsRank_HierAllGatherSizingMismatch_FailsOnlyWh
         EXPECT_EQ(row.minCTAs, 3);
         EXPECT_EQ(row.maxCTAs, 5);
         EXPECT_EQ(row.symCtas, 7);
-        EXPECT_EQ(row.symAgHierMaxBlocks, ncclSymkAgHierMaxBlocks);
-        EXPECT_EQ(row.symAgHierMaxChunkBytes, int64_t(ncclSymkAgHierMaxChunkBytes));
+        EXPECT_EQ(row.symHierCtas, 0);
+        EXPECT_EQ(row.symHierChunkBytes, 0);
+        EXPECT_EQ(row.symHierPipeline, -1);
       }
       if (r == 2 && patch) patch(row);
     });
@@ -12208,9 +12782,10 @@ TEST_F(InitMicrotest, InitTransportsRank_HierAllGatherSizingMismatch_FailsOnlyWh
   const Patch patches[] = {
       [](Tr_AllGatherInfo& row) { row.minCTAs += 1; },
       [](Tr_AllGatherInfo& row) { row.maxCTAs -= 1; },
-      [](Tr_AllGatherInfo& row) { row.symAgHierMaxBlocks += 1; },
-      [](Tr_AllGatherInfo& row) { row.symAgHierMaxChunkBytes *= 2; },
       [](Tr_AllGatherInfo& row) { row.symCtas += 1; },
+      [](Tr_AllGatherInfo& row) { row.symHierCtas += 1; },
+      [](Tr_AllGatherInfo& row) { row.symHierChunkBytes += 4096; },
+      [](Tr_AllGatherInfo& row) { row.symHierPipeline = 1; },
   };
   EXPECT_TRUE(reachesPostset(/*hierAvailable=*/true, nullptr)) << "matching values";
   for (size_t i = 0; i < std::size(patches); i++) {

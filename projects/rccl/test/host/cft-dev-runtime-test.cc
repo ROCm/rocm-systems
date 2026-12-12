@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "fakes/dev_runtime_fakes.h"
+#include "fakes/env_fakes.h"
 
 #include CORE_CC_PATH
 #include CFT_DEV_RUNTIME_CC_PATH
@@ -51,6 +52,7 @@ protected:
 
   void TearDown() override {
     ResetDevRuntimeFakes();
+    ResetEnvFakes();
   }
 };
 
@@ -112,11 +114,9 @@ TEST_F(CftDevRuntimeMicrotest, ComputeCftSizes_NoGpuCftSupport_IgnoresTeamSizeOv
     if (computeCftSizes(comm, &cftSize, &cftMcSize) != ncclSuccess) _exit(100);
     _exit(cftSize * 10 + cftMcSize);
   };
-  EXPECT_EXIT((setenv("NCCL_CFT_UC_TEAM_SIZE", "8", 1), unsetenv("NCCL_CFT_MC_TEAM_SIZE"), run()),
-              ::testing::ExitedWithCode(11), "");
-  EXPECT_EXIT((unsetenv("NCCL_CFT_UC_TEAM_SIZE"), setenv("NCCL_CFT_MC_TEAM_SIZE", "4", 1), run()),
-              ::testing::ExitedWithCode(11), "");
-  EXPECT_EXIT((setenv("NCCL_CFT_UC_TEAM_SIZE", "1", 1), setenv("NCCL_CFT_MC_TEAM_SIZE", "1", 1), run()),
+  EXPECT_EXIT((SetMicroEnv("NCCL_CFT_UC_TEAM_SIZE", "8"), run()), ::testing::ExitedWithCode(11), "");
+  EXPECT_EXIT((SetMicroEnv("NCCL_CFT_MC_TEAM_SIZE", "4"), run()), ::testing::ExitedWithCode(11), "");
+  EXPECT_EXIT((SetMicroEnv("NCCL_CFT_UC_TEAM_SIZE", "1"), SetMicroEnv("NCCL_CFT_MC_TEAM_SIZE", "1"), run()),
               ::testing::ExitedWithCode(11), "");
   ::testing::GTEST_FLAG(death_test_style) = style;
 }
@@ -137,7 +137,8 @@ TEST_F(CftDevRuntimeMicrotest, ComputeCftSizes_CliqueIdsWithMulticast_UsesClique
   CliquePeers p(comm, {0, 0, 0, 0, 1, 1, 1, 1}, {0, 0, 1, 1, 2, 2, 3, 3});
   comm->gpuCftSupport = 13040;
   comm->gpuCftMulticastSupport = true;
-  g_computeLsaTeamSize = [](ncclComm*) { return 2; };
+  // LSA team of 1: neither expected size equals the LSA size both outputs start from.
+  g_computeLsaTeamSize = [](ncclComm*) { return 1; };
   int cftSize = -1, cftMcSize = -1;
   EXPECT_EQ(computeCftSizes(comm, &cftSize, &cftMcSize), ncclSuccess);
   EXPECT_EQ(cftSize, 4);
@@ -145,8 +146,8 @@ TEST_F(CftDevRuntimeMicrotest, ComputeCftSizes_CliqueIdsWithMulticast_UsesClique
 }
 
 TEST_F(CftDevRuntimeMicrotest, ComputeCftSizes_CliqueIdsUnevenRuns_UsesGcdOfRunLengths) {
-  // Unicast runs of 4 and 2 give gcd 2.
-  CliquePeers p(comm, {5, 5, 5, 5, 6, 6}, {0, 0, 0, 0, 0, 0});
+  // Unicast runs of 4 and 6 give gcd 2; the first run alone would give 4 and the last one 6.
+  CliquePeers p(comm, {5, 5, 5, 5, 6, 6, 6, 6, 6, 6}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
   comm->gpuCftSupport = 13040;
   comm->gpuCftMulticastSupport = false;
   g_computeLsaTeamSize = [](ncclComm*) { return 1; };

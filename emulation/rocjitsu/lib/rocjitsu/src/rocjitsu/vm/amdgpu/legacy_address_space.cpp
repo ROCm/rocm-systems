@@ -3,22 +3,7 @@
 
 #include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 
-#include <linux/fs.h>
-#include <sys/ioctl.h>
-
-// Linux 6.11 added this ioctl. Use the published prefix of its UAPI when
-// compiling against older headers; older running kernels use the maps parser.
-#ifndef PROCMAP_QUERY
-struct procmap_query {
-  uint64_t size, query_flags, query_addr;
-  uint64_t vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
-  uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
-  uint64_t vma_name_addr, build_id_addr;
-};
-#define PROCMAP_QUERY _IOWR('f', 17, struct procmap_query)
-constexpr uint64_t PROCMAP_QUERY_VMA_READABLE = 1;
-constexpr uint64_t PROCMAP_QUERY_VMA_WRITABLE = 2;
-#endif
+#include "rocjitsu/base/procmap_query.h"
 
 namespace rocjitsu::amdgpu {
 
@@ -61,7 +46,13 @@ bool LegacyAddressSpace::local_ingress_mapped(
     }
   }
 
-  auto request = acquire_page_table_request(vmid, expected);
+  // L2 can probe coverage with maintenance and set locks held. A request
+  // writer may be waiting for maintenance. Leave a cold probe to ordinary
+  // translation if we cannot pin this registration immediately.
+  if (!expected) {
+    return false;
+  }
+  auto request = borrow_page_table_request(vmid, *expected, /*try_only=*/true);
   if (!request.owns_lock()) {
     return false;
   }
@@ -69,8 +60,10 @@ bool LegacyAddressSpace::local_ingress_mapped(
   // A replacement registration can share the request mutex but provide
   // different copied-policy state. Only publish coverage under its actual epoch.
   if (request.policies_ == policies.get()) {
-    constexpr uint64_t max_pages = 128;
     const uint64_t first = begin >> PAGE_SHIFT;
+    // Keep nearby pages for sequential probes without a long speculative
+    // PTE walk on every miss. Wide spans still get the full coverage budget.
+    const uint64_t max_pages = first == ((end - 1) >> PAGE_SHIFT) ? 8 : 128;
     uint64_t page = first;
     bool driver_owned = true;
     uintptr_t host_begin = 0;
@@ -93,8 +86,16 @@ bool LegacyAddressSpace::local_ingress_mapped(
     }
     if (page != first) {
       auto &run = runs[cache.next_coverage++ % runs.size()];
-      run = {instance_id_, policies->generation(), first << PAGE_SHIFT, page << PAGE_SHIFT, vmid,
-             policies,     driver_owned,           host_begin};
+      // Assign in place so shared_ptr can reuse its existing policy owner
+      // without contending with other workers on the reference count.
+      run.memory = instance_id_;
+      run.generation = policies->generation();
+      run.begin = first << PAGE_SHIFT;
+      run.end = page << PAGE_SHIFT;
+      run.vmid = vmid;
+      run.policies = policies;
+      run.driver_owned = driver_owned;
+      run.host_begin = host_begin;
       if (end <= run.end && admitted(run)) {
         return true;
       }
@@ -148,6 +149,63 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
     std::atomic<uint64_t> generation{0};
     std::vector<BackingKeyRange> shared_mappings;
     bool complete = false;
+
+    void append(uintptr_t first, uintptr_t last, uintptr_t offset, unsigned major, unsigned minor,
+                uint64_t inode) {
+      const uintptr_t file = shared_backing_base(major, minor, inode);
+      shared_mappings.push_back({first, last, UINTPTR_MAX, file + offset - first});
+    }
+
+    // The mapping lease pins shared VMAs across calls. Private regions use
+    // virtual addresses, so the kernel can skip them during each refresh.
+    bool query_shared_mappings(long fd) {
+      struct procmap_query query {};
+      query.size = sizeof(query);
+      query.query_flags = PROCMAP_QUERY_VMA_SHARED | PROCMAP_QUERY_COVERING_OR_NEXT_VMA;
+      while (::syscall(SYS_ioctl, fd, PROCMAP_QUERY, &query) == 0) {
+        if (query.vma_start < query.query_addr || query.vma_end <= query.vma_start ||
+            !(query.vma_flags & PROCMAP_QUERY_VMA_SHARED)) {
+          return false;
+        }
+        append(query.vma_start, query.vma_end, query.vma_offset, query.dev_major, query.dev_minor,
+               query.inode);
+        query.query_addr = query.vma_end;
+      }
+      // Require a successful query before interpreting ENOENT as end-of-list.
+      return errno == ENOENT && !shared_mappings.empty();
+    }
+
+    bool read_shared_mappings(long fd) {
+      std::string pending;
+      char buffer[8192];
+      for (;;) {
+        const long got = ::syscall(SYS_read, fd, buffer, sizeof(buffer));
+        if (got < 0 && errno == EINTR) {
+          continue;
+        }
+        if (got <= 0) {
+          return got == 0 && pending.empty();
+        }
+        pending.append(buffer, static_cast<size_t>(got));
+        size_t begin = 0;
+        for (size_t end = pending.find('\n'); end != std::string::npos;
+             end = pending.find('\n', begin)) {
+          uintptr_t first, last, offset;
+          unsigned major, minor;
+          unsigned long long inode;
+          char permissions[5]{};
+          if (std::sscanf(pending.c_str() + begin, "%zx-%zx %4s %zx %x:%x %llu", &first, &last,
+                          permissions, &offset, &major, &minor, &inode) != 7) {
+            return false;
+          }
+          if (permissions[3] == 's') {
+            append(first, last, offset, major, minor, inode);
+          }
+          begin = end + 1;
+        }
+        pending.erase(0, begin);
+      }
+    }
   };
   // All callers hold the mapping lease. Publication requires a mutex because
   // multiple readers may see a new layout, but the previous index has no
@@ -166,43 +224,13 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
       const int saved_errno = errno;
       const long fd = ::syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
       if (fd >= 0) {
-        std::string pending;
-        char buffer[8192];
-        bool valid = true;
-        while (valid) {
-          const long got = ::syscall(SYS_read, fd, buffer, sizeof(buffer));
-          if (got < 0 && errno == EINTR) {
-            continue;
-          }
-          if (got <= 0) {
-            index.complete = got == 0 && pending.empty();
-            break;
-          }
-          pending.append(buffer, static_cast<size_t>(got));
-          size_t begin = 0;
-          for (size_t end = pending.find('\n'); end != std::string::npos;
-               end = pending.find('\n', begin)) {
-            uintptr_t first, last, offset;
-            unsigned major, minor;
-            unsigned long long inode;
-            char permissions[5]{};
-            if (std::sscanf(pending.c_str() + begin, "%zx-%zx %4s %zx %x:%x %llu", &first, &last,
-                            permissions, &offset, &major, &minor, &inode) != 7) {
-              valid = false;
-              break;
-            }
-            // System V shmid 0 appears as a shared mapping with inode 0.
-            if (permissions[3] == 's') {
-              const uintptr_t file =
-                  (inode * 0x9e3779b97f4a7c15ULL ^ (uint64_t{major} << 32) ^ minor)
-                  << kBackingAtomicGranuleShift;
-              index.shared_mappings.push_back({first, last, UINTPTR_MAX, file + offset - first});
-            }
-            begin = end + 1;
-          }
-          pending.erase(0, begin);
+        index.complete = index.query_shared_mappings(fd);
+        if (!index.complete) {
+          // Older kernels and restricted guests may reject the ioctl.
+          // Discard any partial index and retry via the same descriptor.
+          index.shared_mappings.clear();
+          index.complete = index.read_shared_mappings(fd);
         }
-
         ::syscall(SYS_close, fd);
       }
       errno = saved_errno;

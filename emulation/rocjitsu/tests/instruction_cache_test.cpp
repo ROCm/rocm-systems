@@ -14,16 +14,16 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/async_scoreboard.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/decoded_instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/async_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/instruction_family.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
@@ -303,6 +303,23 @@ TEST(InstructionCacheTest, CachedLineSurvivesABackingWriteUntilInvalidated) {
   icache.invalidate_all();
   const auto after = fetch_at(icache, memory, kCodeBase);
   EXPECT_TRUE(std::ranges::equal(after, std::span(second).first(after.size())));
+}
+
+TEST(InstructionCacheTest, InitialL2BindingMatchesRebinding) {
+  amdgpu::L2Cache l2("l2");
+  InstructionCache bound(&l2);
+  InstructionCache standalone(nullptr);
+  InstructionCache rebound;
+  rebound.set_l2(&l2);
+  EXPECT_EQ(bound.coherence_domain(), l2.coherence_domain());
+  EXPECT_EQ(bound.epoch(), rebound.epoch());
+  EXPECT_EQ(standalone.epoch(), rebound.epoch());
+  ASSERT_NE(standalone.coherence_domain(), nullptr);
+  EXPECT_NE(standalone.coherence_domain(), bound.coherence_domain());
+
+  bound.set_l2(nullptr);
+  EXPECT_NE(bound.coherence_domain(), l2.coherence_domain());
+  EXPECT_NE(bound.coherence_domain(), standalone.coherence_domain());
 }
 
 TEST(InstructionCacheTest, DeviceMaintenanceInvalidatesLazilyOnOwningThread) {
@@ -1301,10 +1318,62 @@ TEST(DecodedInstructionCacheTest, FailedReplacementReportsToTheCurrentSink) {
   EXPECT_EQ(decoder.calls, 2u);
 }
 
+TEST(DecodedInstructionCacheTest, LargeLoopWarmsAndRelocatesFromAHighSlot) {
+  using Cache = amdgpu::DecodedInstructionCache;
+  using Words = std::array<uint32_t, Cache::kNumWords>;
+  CountingDecoder decoder;
+  Cache cache;
+  auto issue = [&](uint64_t pc, const Words &words) {
+    auto decoded = cache.decode(decoder, pc, 7, words, {});
+    ASSERT_TRUE(decoded.succeeded());
+    ASSERT_NE(decoded.value()->src_operand(0), nullptr);
+    EXPECT_EQ(decoded.value()->src_operand(0)->const_value(), words[1]);
+    cache.return_completed(pc, 7, words, decoded);
+  };
+
+  // Keep one primary hit in flight while the table grows underneath it.
+  constexpr unsigned count = Cache::kMaxEntries / 2;
+  constexpr uint32_t mov = 0xBE8000FFu; // s_mov_b32 s0, literal
+  constexpr uint64_t last = kCodeBase + (count - 1) * 8;
+  const Words outer{mov, count};
+  issue(last, outer);
+  auto held = cache.decode(decoder, last, 7, outer, {});
+  ASSERT_TRUE(held.succeeded());
+  ASSERT_EQ(decoder.calls, 1u);
+
+  // Two words per instruction. The loop fits only after the table grows.
+  auto run_loop = [&] {
+    for (unsigned i = 0; i < count; ++i) {
+      issue(kCodeBase + i * 8, Words{mov, i});
+    }
+  };
+  for (unsigned pass = 0; pass < 6; ++pass) {
+    run_loop();
+  }
+  const auto warm_calls = decoder.calls;
+  EXPECT_GT(warm_calls, count + 1);
+  run_loop();
+  EXPECT_EQ(decoder.calls, warm_calls);
+
+  // Restore the held instruction at the last PC in the loop. Truncating the
+  // index to eight bits would miss when it moves to the first slot.
+  cache.return_completed(last, 7, outer, held);
+  issue(kCodeBase, outer);
+  EXPECT_EQ(decoder.calls, warm_calls);
+  cache.clear();
+  issue(kCodeBase, outer);
+  EXPECT_EQ(decoder.calls, warm_calls + 1);
+
+  // The first miss allocates the small table. The next lookup must not
+  // follow a hint into the old, larger table.
+  issue(last, Words{mov, count - 1});
+  EXPECT_EQ(decoder.calls, warm_calls + 2);
+}
+
 TEST(DecodedInstructionCacheTest, DistinctLiteralsRemainCorrectAfterEviction) {
   CountingDecoder decoder;
   amdgpu::DecodedInstructionCache cache;
-  constexpr unsigned working_set = 2 * amdgpu::DecodedInstructionCache::kNumEntries;
+  constexpr unsigned working_set = 2 * amdgpu::DecodedInstructionCache::kMaxEntries;
   for (unsigned pass = 0; pass < 2; ++pass) {
     for (unsigned literal = 0; literal < working_set; ++literal) {
       const std::array<uint32_t, amdgpu::DecodedInstructionCache::kNumWords> words{
@@ -1683,7 +1752,7 @@ TEST(DecodedInstructionCacheTest, AddressSpacesAndClearCauseMisses) {
   issue(kCodeBase, 8);
   issue(kCodeBase, 7);
   EXPECT_EQ(decoder.calls, 3u);
-  issue(kCodeBase + 4 * amdgpu::DecodedInstructionCache::kNumEntries, 7);
+  issue(kCodeBase + 4 * amdgpu::DecodedInstructionCache::kMaxEntries, 7);
   issue(kCodeBase, 7);
   EXPECT_EQ(decoder.calls, 3u);
   cache.clear();

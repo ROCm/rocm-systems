@@ -1,0 +1,12 @@
+ROCJITSU_EXPERIMENTAL_WAITCHECK_1.0 {
+  global:
+    rj_experimental_waitcheck_options_init;
+    rj_experimental_waitcheck_result_init;
+    rj_experimental_waitcheck_target_name;
+    rj_experimental_waitcheck_diagnostic_code_name;
+    rj_experimental_waitcheck_counter_parity_kind_name;
+    rj_experimental_waitcheck_analyze;
+    rj_experimental_waitcheck_analyze_kernel;
+  local:
+    *;
+};

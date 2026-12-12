@@ -99,6 +99,8 @@ void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u64(site.probe_offset);
   encoder.u32(site.probe_size);
   encoder.u32(site.first_slot);
+  if (requires_transfer_wait(site.origin))
+    encoder.u64(site.original_completion_wait);
 }
 
 bool decode_site(wire::Decoder &decoder, SiteFacts &site) {
@@ -116,6 +118,8 @@ bool decode_site(wire::Decoder &decoder, SiteFacts &site) {
   }
   site.uniform_store_proof = static_cast<UniformStoreProof>(ranges >> 28);
   site.origin = static_cast<AccessOrigin>((ranges >> 24) & 0xf);
+  if (requires_transfer_wait(site.origin) && !decoder.u64(site.original_completion_wait))
+    return false;
   site.assumption = static_cast<FlatAssumption>((ranges >> 20) & 0xf);
   site.lds_ranges = {.shape = static_cast<LdsRangeShape>((ranges >> 16) & 0xf),
                      .offset0 = static_cast<uint8_t>(ranges),
@@ -228,7 +232,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     return diagnostic.emit() << "image, site or name budget exceeded";
   }
 
-  const uint64_t encoded_bytes = kEnvelopeBytes + kFixedPayloadBytes + manifest.entry.name.size() +
+  const auto transfers =
+      std::ranges::count_if(manifest.sites, requires_transfer_wait, &SiteFacts::origin);
+  const uint64_t encoded_bytes = transfers * sizeof(uint64_t) + kEnvelopeBytes +
+                                 kFixedPayloadBytes + manifest.entry.name.size() +
                                  uint64_t{manifest.sites.size()} * kSiteWireBytes +
                                  (4 + manifest.barriers.size() * kBarrierWireBytes) +
                                  uint64_t{manifest.boundaries.size()} * kBoundaryWireBytes +
@@ -363,6 +370,9 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     previous_barrier_end = barrier.original_wait + 4;
     for (const SiteFacts &site : manifest.sites) {
+      if (requires_transfer_wait(site.origin) && site.original_offset < barrier.original_signal &&
+          site.original_completion_wait >= barrier.original_signal)
+        return diagnostic.emit() << "LDS transfer completion crosses a workgroup barrier";
       if (site.original_offset + site.original_size > first &&
           site.original_offset < barrier.original_wait + 4) {
         return diagnostic.emit() << "access overlaps original barrier group";
@@ -428,9 +438,30 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         site.access == AccessKind::Read || site.access == AccessKind::Write ||
         (site.access == AccessKind::Atomic && admits_atomics &&
          ranges.shape == LdsRangeShape::Single && (site.width == 4 || site.width == 8));
+    const bool direct_write =
+        site.origin == AccessOrigin::DirectToLds && site.access == AccessKind::Write &&
+        manifest.wave_size == 64 &&
+        ((target->arch == IsaFamily::Cdna3 && site.width == 4) ||
+         (target->arch == IsaFamily::Cdna4 && (site.width == 4 || site.width == 16)));
+    const bool async_transfer =
+        ((site.origin == AccessOrigin::AsyncToLds && site.access == AccessKind::Write) ||
+         (site.origin == AccessOrigin::AsyncFromLds && site.access == AccessKind::Read)) &&
+        target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 &&
+        (site.width == 1 || site.width == 4 || site.width == 8 || site.width == 16);
+    const bool tensor =
+        ((site.origin == AccessOrigin::TensorToLds && site.access == AccessKind::Write) ||
+         (site.origin == AccessOrigin::TensorFromLds && site.access == AccessKind::Read)) &&
+        target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 && site.width == 0;
     const bool valid_origin =
-        site.origin == AccessOrigin::Native ||
-        (site.origin == AccessOrigin::GroupFlat && admits_flat &&
+        (site.origin == AccessOrigin::Native && !site.original_completion_wait) ||
+        ((direct_write || async_transfer || tensor) && ranges.shape == LdsRangeShape::Single &&
+         site.original_completion_wait % 4 == 0 &&
+         site.original_completion_wait > site.original_offset &&
+         site.original_completion_wait - site.original_offset >= site.original_size &&
+         util::is_range_in_bounds(site.original_completion_wait, 4, manifest.original_text_bytes) &&
+         util::is_range_in_bounds(site.original_completion_wait, 4,
+                                  manifest.prepared_text_bytes)) ||
+        (site.origin == AccessOrigin::GroupFlat && !site.original_completion_wait && admits_flat &&
          (target->arch == IsaFamily::Cdna3 || target->arch == IsaFamily::Cdna4 ||
           target->arch == IsaFamily::Rdna3 || target->arch == IsaFamily::Rdna4 ||
           target->arch == IsaFamily::Cdna5) &&
@@ -447,7 +478,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     const bool wide_flat = site.origin == AccessOrigin::GroupFlat &&
                            (target->arch == IsaFamily::Rdna4 || target->arch == IsaFamily::Cdna5);
-    const uint32_t guest_size = wide_flat ? 12 : 8;
+    const uint32_t guest_size = wide_flat || async_transfer || tensor ? 12 : 8;
     if (site.id != index || site.owner_entry != entry.id ||
         site.analysis != AnalysisKind::LdsRaceDetection || site.record != RecordKind::Access ||
         !valid_ranges || !valid_access || !valid_origin ||
@@ -458,7 +489,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
             (site.assumption == FlatAssumption::HelperStoreAt && site.width == 4 &&
              site.access == AccessKind::Write)) &&
            site.origin == AccessOrigin::GroupFlat && policy == FlatPolicy::Likely)) ||
-        (site.width != 2 && site.width != 4 && site.width != 8 && site.width != 16 &&
+        (!tensor && site.width != 2 && site.width != 4 && site.width != 8 && site.width != 16 &&
          (!admits_b96 || site.width != 12) && (!admits_bytes || site.width != 1)) ||
         site.original_size != guest_size || site.prepared_guest_size != guest_size ||
         site.probe_size == 0 || (site.probe_size % 4) != 0 || (site.original_offset % 4) != 0 ||

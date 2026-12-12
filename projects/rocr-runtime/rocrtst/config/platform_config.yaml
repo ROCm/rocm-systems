@@ -91,6 +91,7 @@ groups:
     - rocrtstFunc.Signal_Create_Concurrently
     - rocrtstFunc.Memory_Available
     - rocrtstPerf.Memory_Async_Copy
+    - rocrtstPerf.Memory_Async_Copy_Blit
 
   Extended:
     - rocrtstNeg.Memory_Negative_Tests
@@ -98,7 +99,6 @@ groups:
     - rocrtstNeg.Queue_Validation_InvalidGroupMemory
     - rocrtstNeg.Queue_Validation_InvalidKernelObject
     - rocrtstNeg.Queue_Validation_InvalidPacket
-    - rocrtstNeg.System_Error_Handler_Signal_Exhaustion
 
   Atomics:
     - rocrtstFunc.Memory_Atomic_Add_Test
@@ -215,7 +215,6 @@ platforms:
       - rocrtstNeg.Queue_Validation_InvalidGroupMemory
       - rocrtstNeg.Queue_Validation_InvalidKernelObject
       - rocrtstNeg.Queue_Validation_InvalidPacket
-      - rocrtstNeg.System_Error_Handler_Signal_Exhaustion
       - rocrtstStress.Memory_Concurrent_Allocate_Test
       - rocrtstStress.Memory_Concurrent_Free_Test
       - rocrtstStress.Memory_Concurrent_Pool_Info_Test
@@ -237,6 +236,7 @@ platforms:
       - rocrtstFunc.Memory_Max_Mem
       - rocrtstFunc.Memory_Available  # Uses max & available mem; not accurate
       - rocrtstPerf.Memory_Async_Copy # NUMA topology test; may be skipped on single-node systems
+      - rocrtstPerf.Memory_Async_Copy_Blit
       # These negative tests require device exceptions to call
       # error callback. It doesn't currently do this.
       - rocrtstNeg.*

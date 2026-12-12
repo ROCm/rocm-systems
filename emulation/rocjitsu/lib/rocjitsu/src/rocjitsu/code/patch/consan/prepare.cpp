@@ -13,6 +13,7 @@
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/code/patch/trampoline_builder.h"
 #include "rocjitsu/code/scoped_cfg_edges.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -174,6 +175,34 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
   for (const NativeLdsAccess &access : program.accesses) {
     std::vector<ProbeArgValue> args = context_args;
     args.push_back(probe_arg_imm(access.site));
+    if (is_tensor_transfer(access.origin)) {
+      args.push_back(probe_arg_sgpr(access.tensor_d0));
+      args.push_back(probe_arg_sgpr(access.tensor_d0 + 1));
+      for (uint16_t word = 0; word < 5; ++word)
+        args.push_back(probe_arg_sgpr(access.tensor_d1 + word));
+      const bool store = access.origin == AccessOrigin::TensorFromLds;
+      const bool extended = access.tensor_d2 != amdgpu::kModernNullSelector;
+      uint32_t flags = access_probe_flags(program.address_groups_per_site, program.repeated);
+      if (store)
+        flags |= kTensorStoreBit;
+      if (extended && access.tensor_d2 == access.tensor_d3)
+        flags |= kTensorAliasBit;
+      args.push_back(probe_arg_imm(flags));
+      args.push_back(probe_arg_imm(program.cell_selection.stride - 1));
+      args.push_back(probe_arg_imm(program.cell_selection.offset));
+      if (extended) {
+        for (uint16_t group : {access.tensor_d2, access.tensor_d3}) {
+          for (uint16_t word = 0; word < 4; ++word)
+            args.push_back(probe_arg_sgpr(group + word));
+        }
+      }
+      add(access.original_offset, InstrumentationKind::BeforeInst,
+          extended ? "rj_consan_tensor_extended" : "rj_consan_tensor", std::move(args));
+      continue;
+    }
+    const bool direct = access.origin == AccessOrigin::DirectToLds;
+    // Direct transfers share the ordinary callback signature. The device side
+    // replaces the MUBUF vector offset with the physical-lane displacement.
     args.push_back(probe_arg_vgpr(access.address_vgpr));
     args.push_back(probe_arg_imm(access.immediate_bytes));
     args.push_back({ProbeArgSource::AnchorExecLo});
@@ -181,7 +210,8 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
                                            : probe_arg_imm(0));
     args.push_back(probe_arg_imm(access.width));
     args.push_back(
-        probe_arg_imm(access_probe_flags(program.address_groups_per_site, program.repeated)));
+        probe_arg_imm(access_probe_flags(program.address_groups_per_site, program.repeated) |
+                      (direct ? kDirectToLdsBit : 0u)));
     const char *symbol =
         is_transpose(access.lds_ranges.shape) ? "rj_consan_transpose" : "rj_consan_access";
     if (access.scalar_base) {
@@ -277,7 +307,8 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
                               .probe_offset = mapping->instrumentation_offset,
                               .probe_size = mapping->instrumentation_size,
                               .first_slot = access.site * program.address_groups_per_site,
-                              .uniform_store_proof = access.uniform_store_proof});
+                              .uniform_store_proof = access.uniform_store_proof,
+                              .original_completion_wait = access.original_completion_wait});
   }
   for (const InputProgram::TerminalExit &terminal : program.terminal_exits) {
     const std::vector<InstrumentedSite>::const_iterator mapping =

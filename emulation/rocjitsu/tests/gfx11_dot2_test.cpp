@@ -11,12 +11,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_test_hooks.h"
 
 #include <array>
 #include <bit>
@@ -29,15 +28,11 @@
 namespace {
 using namespace rocjitsu;
 
-// Restore host test state and the forced-scalar override.
+// Restore the thread’s floating-point environment after each case.
 struct HostState {
   fenv_t environment;
-  bool scalar = util::force_scalar();
   HostState() { std::fegetenv(&environment); }
-  ~HostState() {
-    std::fesetenv(&environment);
-    util::set_force_scalar_for_testing(scalar);
-  }
+  ~HostState() { std::fesetenv(&environment); }
 };
 class DotMachine {
 public:
@@ -45,6 +40,8 @@ public:
       : memory("dot_memory"), cache("dot_cache") {
     cache.set_backing_memory(&memory);
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;
@@ -86,39 +83,36 @@ TEST(Gfx11Dot2, DecodedHardwareCasesAndInactiveLanes) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
     DotMachine machine(arch);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    for (bool force_scalar : {false, true}) {
-      util::set_force_scalar_for_testing(force_scalar);
-      for (bool bf16 : {false, true}) {
-        const auto cases = bf16 ? std::span<const Dot2HardwareCase>(kDot2BF16Cases)
-                                : std::span<const Dot2HardwareCase>(kDot2F16Cases);
-        for (uint32_t exec : {0xffffffffu, 0xa55a5aa5u}) {
-          machine.wave->set_exec(exec);
-          for (uint32_t modifiers = 0; modifiers < 32; ++modifiers) {
-            const uint8_t neg = modifiers & 7, neg_hi = (modifiers >> 3) & 3;
-            for (size_t offset = 0; offset < cases.size(); offset += 32) {
-              for (uint32_t lane = 0; lane < 32; ++lane) {
-                const auto &c = cases[(offset + lane) % cases.size()];
-                // Fold the inverse source modifiers into the data. Raw-bit
-                // negation preserves signaling NaNs, unlike host arithmetic.
-                machine.set(0, lane, c.a ^ ((neg & 1) << 15) ^ ((neg_hi & 1) << 31));
-                machine.set(1, lane, c.b ^ ((neg & 2) << 14) ^ ((neg_hi & 2) << 30));
-                machine.set(2, lane, c.c ^ ((neg & 4) << 29));
-                machine.set(16, lane, 0xfeedface);
-              }
-              machine.execute(rdna3::build_vop3p(
-                  bf16 ? rdna3::kVDot2F32Bf16Vop3p : rdna3::kVDot2F32F16Vop3p, {.vdst = 16,
-                                                                                .neg_hi = neg_hi,
-                                                                                .src0 = 256,
-                                                                                .src1 = 257,
-                                                                                .src2 = 258,
-                                                                                .op_sel_hi = 3,
-                                                                                .neg = neg}));
-              for (uint32_t lane = 0; lane < 32; ++lane) {
-                EXPECT_EQ(machine.get(16, lane),
-                          (exec & (1u << lane)) ? cases[(offset + lane) % cases.size()].expected
-                                                : 0xfeedfaceu)
-                    << "arch=" << arch << " bf16=" << bf16 << " modifiers=" << modifiers;
-              }
+    for (bool bf16 : {false, true}) {
+      const auto cases = bf16 ? std::span<const Dot2HardwareCase>(kDot2BF16Cases)
+                              : std::span<const Dot2HardwareCase>(kDot2F16Cases);
+      for (uint32_t exec : {0xffffffffu, 0xa55a5aa5u}) {
+        machine.wave->set_exec(exec);
+        for (uint32_t modifiers = 0; modifiers < 32; ++modifiers) {
+          const uint8_t neg = modifiers & 7, neg_hi = (modifiers >> 3) & 3;
+          for (size_t offset = 0; offset < cases.size(); offset += 32) {
+            for (uint32_t lane = 0; lane < 32; ++lane) {
+              const auto &c = cases[(offset + lane) % cases.size()];
+              // Fold the inverse source modifiers into the data. Raw-bit
+              // negation preserves signaling NaNs, unlike host arithmetic.
+              machine.set(0, lane, c.a ^ ((neg & 1) << 15) ^ ((neg_hi & 1) << 31));
+              machine.set(1, lane, c.b ^ ((neg & 2) << 14) ^ ((neg_hi & 2) << 30));
+              machine.set(2, lane, c.c ^ ((neg & 4) << 29));
+              machine.set(16, lane, 0xfeedface);
+            }
+            machine.execute(rdna3::build_vop3p(
+                bf16 ? rdna3::kVDot2F32Bf16Vop3p : rdna3::kVDot2F32F16Vop3p, {.vdst = 16,
+                                                                              .neg_hi = neg_hi,
+                                                                              .src0 = 256,
+                                                                              .src1 = 257,
+                                                                              .src2 = 258,
+                                                                              .op_sel_hi = 3,
+                                                                              .neg = neg}));
+            for (uint32_t lane = 0; lane < 32; ++lane) {
+              EXPECT_EQ(machine.get(16, lane), (exec & (1u << lane))
+                                                   ? cases[(offset + lane) % cases.size()].expected
+                                                   : 0xfeedfaceu)
+                  << "arch=" << arch << " bf16=" << bf16 << " modifiers=" << modifiers;
             }
           }
         }
@@ -270,47 +264,44 @@ TEST(Gfx11Dot2, AccumulateEncodingsAndInlineSources) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
     DotMachine machine(arch);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    for (bool scalar : {false, true}) {
-      util::set_force_scalar_for_testing(scalar);
-      for (bool bf16 : {false, true}) {
-        const auto cases = bf16 ? std::span<const Dot2HardwareCase>(kDot2BF16Cases)
-                                : std::span<const Dot2HardwareCase>(kDot2F16Cases);
-        for (uint32_t form = bf16 ? 2 : 1; form <= 3; ++form) {
-          const uint32_t dst = form == 3 ? 17 : 16;
-          auto encode = [&](uint16_t selector) -> std::array<uint32_t, 2> {
-            if (form == 1) {
-              return {rdna3::build_vop2(rdna3::kVDot2accF32F16Vop2,
-                                        {.src0 = selector, .vsrc1 = 1, .vdst = 16})[0],
-                      0};
-            }
-            const uint32_t dot_op = bf16 ? 13 : 12;
-            const uint32_t opx = form == 2 ? dot_op : 8, opy = form == 3 ? dot_op : 8;
-            return {0xc8000000u | (opx << 22) | (opy << 17) | (1 << 9) |
-                        (form == 2 ? selector : 128u),
-                    (16u << 24) | (8 << 17) | (1 << 9) | (form == 3 ? selector : 128u)};
-          };
-          for (const auto &fixture : cases) {
-            machine.set(0, 0, fixture.a);
-            machine.set(1, 0, fixture.b);
-            machine.set(dst, 0, fixture.c);
-            machine.execute(encode(256));
-            EXPECT_EQ(machine.get(dst, 0), fixture.expected)
-                << "arch=" << arch << " form=" << form << " bf16=" << bf16;
+    for (bool bf16 : {false, true}) {
+      const auto cases = bf16 ? std::span<const Dot2HardwareCase>(kDot2BF16Cases)
+                              : std::span<const Dot2HardwareCase>(kDot2F16Cases);
+      for (uint32_t form = bf16 ? 2 : 1; form <= 3; ++form) {
+        const uint32_t dst = form == 3 ? 17 : 16;
+        auto encode = [&](uint16_t selector) -> std::array<uint32_t, 2> {
+          if (form == 1) {
+            return {rdna3::build_vop2(rdna3::kVDot2accF32F16Vop2,
+                                      {.src0 = selector, .vsrc1 = 1, .vdst = 16})[0],
+                    0};
           }
-          for (uint16_t selector : {uint16_t(129), uint16_t(242), uint16_t(248)}) {
-            machine.set(1, 0, bf16 ? 0x40003f80 : 0x40003c00);
-            machine.set(dst, 0, 0);
-            machine.execute(encode(selector));
-            const uint32_t expected = selector == 129   ? (bf16        ? 0
-                                                           : form == 1 ? 0x33800000
-                                                                       : 0x34400000)
-                                      : selector == 242 ? (form == 1 ? 0x3f800000 : 0x40400000)
-                                      : form == 1       ? 0x3e230000
-                                      : bf16            ? 0x3ef30000
-                                                        : 0x3ef48000;
-            EXPECT_EQ(machine.get(dst, 0), expected)
-                << "form=" << form << " bf16=" << bf16 << " selector=" << selector;
-          }
+          const uint32_t dot_op = bf16 ? 13 : 12;
+          const uint32_t opx = form == 2 ? dot_op : 8, opy = form == 3 ? dot_op : 8;
+          return {0xc8000000u | (opx << 22) | (opy << 17) | (1 << 9) |
+                      (form == 2 ? selector : 128u),
+                  (16u << 24) | (8 << 17) | (1 << 9) | (form == 3 ? selector : 128u)};
+        };
+        for (const auto &fixture : cases) {
+          machine.set(0, 0, fixture.a);
+          machine.set(1, 0, fixture.b);
+          machine.set(dst, 0, fixture.c);
+          machine.execute(encode(256));
+          EXPECT_EQ(machine.get(dst, 0), fixture.expected)
+              << "arch=" << arch << " form=" << form << " bf16=" << bf16;
+        }
+        for (uint16_t selector : {uint16_t(129), uint16_t(242), uint16_t(248)}) {
+          machine.set(1, 0, bf16 ? 0x40003f80 : 0x40003c00);
+          machine.set(dst, 0, 0);
+          machine.execute(encode(selector));
+          const uint32_t expected = selector == 129   ? (bf16        ? 0
+                                                         : form == 1 ? 0x33800000
+                                                                     : 0x34400000)
+                                    : selector == 242 ? (form == 1 ? 0x3f800000 : 0x40400000)
+                                    : form == 1       ? 0x3e230000
+                                    : bf16            ? 0x3ef30000
+                                                      : 0x3ef48000;
+          EXPECT_EQ(machine.get(dst, 0), expected)
+              << "form=" << form << " bf16=" << bf16 << " selector=" << selector;
         }
       }
     }

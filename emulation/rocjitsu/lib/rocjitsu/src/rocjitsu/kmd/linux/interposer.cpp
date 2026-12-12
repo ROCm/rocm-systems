@@ -16,11 +16,13 @@
 /// submission for the Vulkan userspace driver.
 
 #include "rocjitsu/base/rj_compiler.h"
+#include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/dbt_guest_config.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/guest_kfd.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/host_signal_wait.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -47,9 +49,11 @@ RJ_DIAGNOSTIC_IGNORE_PEDANTIC
 #include <uapi/linux/drm/drm.h>
 RJ_DIAGNOSTIC_POP
 
+#include "hsa/hsa.h"
 #include "util/dynamic_loader.h"
 #include "util/log.h"
 
+#include "rocjitsu/base/procmap_query.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -88,6 +92,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -96,6 +101,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/un.h>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -3435,7 +3441,16 @@ public:
     }
     // The private fd survives a concurrent GEM_CLOSE. Finish the host syscall
     // outside fd_mutex_ so SVM publication can take the driver locks first.
-    return with_mapping([&] {
+    size_t extent = size;
+    if (flags & MAP_FIXED) {
+      const auto mapped =
+          backing->use([&](int fd) { return rocjitsu::fixed_mapping_extent(size, flags, fd); });
+      if (!mapped) {
+        return MAP_FAILED;
+      }
+      extent = mapped->length;
+    }
+    return with_mapping(extent, [&] {
       return backing->use([&](int fd) {
         // A PRIME import maps its BO backing, not the synthetic DRM file used
         // to select it. Keep dump advice in the same host mapping lock scope
@@ -4087,6 +4102,7 @@ public:
         return nullptr;
       }
 
+      rocjitsu::config::ConfigParseScope parse_scope;
       util::StringDiagnostic diagnostic;
       auto maybe_dbt_guest =
           rocjitsu::config::load_dbt_guest_config_from_handoff(*handoff, diagnostic.emitter());
@@ -6606,7 +6622,8 @@ RJ_INTERPOSER_EXPORT int fcntl64(int fd, int cmd, ...) {
 // those calls bypass the child real-GPU refusal, local/remote KFD routing, per-file
 // DRM lease routing, and doorbell/daemon shared-memory handling. Both symbols share
 // one implementation so the two can never drift.
-static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                       int pin_error);
 
 static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flags, int fd,
                                    off_t offset);
@@ -6626,7 +6643,8 @@ RJ_INTERPOSER_EXPORT void *mmap64(void *addr, size_t length, int prot, int flags
   return mmap_with_dump_policy(addr, length, prot, flags, fd, static_cast<off_t>(offset));
 }
 
-static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                       int pin_error) {
   if (!InterposerContext::real().ready() || !InterposerContext::real().mmap) {
     return raw_mmap_syscall(addr, length, prot, flags, fd, offset);
   }
@@ -6676,12 +6694,13 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
         InterposerContext::DrmFileReservation held(InterposerContext::ctx, drm_file);
         if (static_cast<uint64_t>(offset) >= InterposerContext::kGemMmapOffsetBase) {
           return InterposerContext::ctx.mmap_gem(
-              drm_file, addr, length, prot, flags, offset, [&](auto &&bare_mapping_change) {
+              drm_file, addr, length, prot, flags, offset,
+              [&](size_t extent, auto &&bare_mapping_change) {
                 if (!(flags & MAP_FIXED) || !addr) {
                   return with_host_mapping_held(bare_mapping_change);
                 }
                 const std::array replaced{
-                    std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
+                    std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(extent)}};
                 return with_svm_host_vma_update(replaced, MAP_FAILED, bare_mapping_change);
               });
         }
@@ -6761,38 +6780,47 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
       }
     }
   }
-  if ((flags & MAP_FIXED) && addr) {
-    if (auto driver = InterposerContext::ctx.driver()) {
-      if (auto remote = InterposerContext::ctx.remote()) {
-        const std::array replaced{
-            std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
-        void *mapped = MAP_FAILED;
-        remote->run_host_vma_replacement(replaced, [&] {
-          mapped =
-              driver->mmap_replacing_client_doorbell_views(addr, length, prot, flags, fd, offset);
-          return mapped != MAP_FAILED;
-        });
-        return mapped;
-      }
-      return driver->mmap_replacing_client_doorbell_views(addr, length, prot, flags, fd, offset);
-    }
-  }
-  if (!(flags & MAP_FIXED)) {
+  auto map = [&] {
     return with_host_mapping_held(
         [&] { return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset); });
+  };
+  if (!(flags & MAP_FIXED)) {
+    return map();
   }
-  const std::array replaced{
-      std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
-  return with_svm_host_vma_update(replaced, MAP_FAILED, [&] {
-    return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset);
+  auto local = InterposerContext::ctx.driver();
+  auto remote = InterposerContext::ctx.remote();
+  if (!local && !remote) {
+    return map();
+  }
+
+  // mmap_with_dump_policy keeps the file pinned through this call. The pin
+  // is mandatory when replacement depends on the backing's page size.
+  if (pin_error) {
+    errno = pin_error;
+    return MAP_FAILED;
+  }
+  const auto extent = rocjitsu::fixed_mapping_extent(length, flags, fd);
+  if (!extent) {
+    return MAP_FAILED;
+  }
+  auto replace = [&] { return local ? local->replace_client_views(addr, *extent, map) : map(); };
+  if (!remote) {
+    return replace();
+  }
+  const std::array replaced{std::pair{reinterpret_cast<uint64_t>(addr), uint64_t{extent->length}}};
+  void *mapped = MAP_FAILED;
+  remote->run_host_vma_replacement(replaced, [&] {
+    mapped = replace();
+    return mapped != MAP_FAILED;
   });
+  return mapped;
 }
 
 static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flags, int fd,
                                    off_t offset) {
   if (fd < 0 || (flags & MAP_ANONYMOUS) || !InterposerContext::real().ready() ||
       !rj_owns_interposer_state()) {
-    return mmap_impl(addr, length, prot, flags, fd, offset);
+    return mmap_impl(addr, length, prot, flags, fd, offset, 0);
   }
 
   // Pin both the file object and its simulated-driver metadata for the whole
@@ -6800,12 +6828,11 @@ static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flag
   // enters the kernel; classification must still describe the mapped file.
   const int pinned = fcntl_impl(fd, F_DUPFD_CLOEXEC, nullptr, 0);
   if (pinned < 0) {
-    // Dump advice is best effort, like madvise itself. Descriptor exhaustion
-    // must not turn an otherwise valid application mapping into a failure;
-    // without a pin, skip classification rather than inspect a reused fd.
-    return mmap_impl(addr, length, prot, flags, fd, offset);
+    // Advice can be skipped under descriptor exhaustion. Pass the error
+    // through so a fixed mapping that needs the file's extent can refuse.
+    return mmap_impl(addr, length, prot, flags, fd, offset, errno);
   }
-  void *mapped = mmap_impl(addr, length, prot, flags, pinned, offset);
+  void *mapped = mmap_impl(addr, length, prot, flags, pinned, offset, 0);
   const int mmap_errno = errno;
   if (mapped != MAP_FAILED && rocjitsu::kmd::is_device_memory_backing(pinned)) {
     // Device memory belongs in ROCr's GPU core, whose filter decides which
@@ -6850,10 +6877,86 @@ RJ_INTERPOSER_EXPORT int madvise(void *addr, size_t length, int advice) {
   return InterposerContext::real().madvise(addr, length, advice);
 }
 
+// Hugetlb VMAs can replace more than the base-page-rounded request. Transparent
+// huge pages still have base-page mapping granularity. On x86-64 the smallest
+// hugetlb mapping is 2 MiB, and its start must be aligned to that size.
+static bool may_start_hugetlb(uintptr_t address) {
+#if defined(__x86_64__)
+  return address % (2 * 1024 * 1024) == 0;
+#else
+  return address % (2 * static_cast<size_t>(::getpagesize())) == 0;
+#endif
+}
+
+static size_t host_mapping_page_size(uintptr_t address) {
+  if (!may_start_hugetlb(address)) {
+    return static_cast<size_t>(::getpagesize());
+  }
+  const int fd = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    struct procmap_query query {};
+    query.size = sizeof(query);
+    query.query_addr = address;
+    const int rc = syscall(SYS_ioctl, fd, PROCMAP_QUERY, &query);
+    syscall(SYS_close, fd);
+    if (rc == 0 && query.vma_page_size) {
+      return query.vma_page_size;
+    }
+  }
+  // Older kernels expose the same kernel page size in smaps. Avoid the
+  // interposed procfs paths while holding the host mapping lock.
+  const int smaps = syscall(SYS_openat, AT_FDCWD, "/proc/self/smaps", O_RDONLY | O_CLOEXEC);
+  if (smaps < 0) {
+    return 0;
+  }
+  // Only the prefix of each line is relevant. Do not allocate (including
+  // stdio buffers) here: allocator mmap can re-enter the host mapping lock.
+  char chunk[4096], prefix[128];
+  size_t used = 0;
+  size_t kib = 0;
+  bool match = false;
+  while (!kib) {
+    const auto n = syscall(SYS_read, smaps, chunk, sizeof(chunk));
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      break;
+    }
+    for (long i = 0; i < n; ++i) {
+      if (chunk[i] != '\n') {
+        if (used < sizeof(prefix)) {
+          prefix[used++] = chunk[i];
+        }
+        continue;
+      }
+      std::string_view line(prefix, used);
+      const char *end = prefix + used;
+      used = 0;
+      uintptr_t lo, hi;
+      auto start = std::from_chars(prefix, end, lo, 16);
+      if (start.ec == std::errc{} && start.ptr != end && *start.ptr == '-') {
+        auto stop = std::from_chars(start.ptr + 1, end, hi, 16);
+        match = stop.ec == std::errc{} && lo <= address && address < hi;
+      } else if (match && line.starts_with("KernelPageSize:")) {
+        const auto digit = line.find_first_of("0123456789");
+        if (digit != line.npos && std::from_chars(prefix + digit, end, kib).ec == std::errc{}) {
+          break;
+        }
+      }
+    }
+  }
+  syscall(SYS_close, smaps);
+  if (!kib || kib > SIZE_MAX / 1024) {
+    errno = EFAULT;
+    return 0;
+  }
+  return kib * 1024;
+}
+
 /// @brief mremap moves or resizes an existing mapping, so it can pull an
 /// identity page out from under an in-flight emulated atomic exactly as munmap
-/// and mprotect can. rocjitsu does not redirect it -- no driver mapping is
-/// reachable through it -- but it still has to be serialized.
+/// and mprotect can. Check both the source and any fixed destination.
 RJ_INTERPOSER_EXPORT void *mremap(void *old_address, size_t old_size, size_t new_size, int flags,
                                   ...) {
   void *new_address = nullptr;
@@ -6869,26 +6972,50 @@ RJ_INTERPOSER_EXPORT void *mremap(void *old_address, size_t old_size, size_t new
   if (!rj_owns_interposer_state()) {
     return InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
   }
+  const auto remap = [&] {
+    return InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
+  };
+  const size_t base_page = static_cast<size_t>(::getpagesize());
+  if (old_size && new_size && (old_size - 1) / base_page == (new_size - 1) / base_page &&
+      (flags == 0 || flags == MREMAP_MAYMOVE)) {
+    // The kernel still validates the request, but no mapping can change.
+    return with_host_mapping_held(remap);
+  }
+  const auto old_va = reinterpret_cast<uint64_t>(old_address);
+  const size_t page = host_mapping_page_size(old_va);
+  if (!page) {
+    return MAP_FAILED;
+  }
+  if (old_size > SIZE_MAX - (page - 1) || new_size > SIZE_MAX - (page - 1)) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  const size_t old_rounded = ((old_size + page - 1) / page) * page;
+  const size_t new_rounded = ((new_size + page - 1) / page) * page;
   std::array<std::pair<uint64_t, uint64_t>, 2> replaced{};
+  // A clone takes its file and offset from the first VMA. Adjacent
+  // source VMAs are untouched even if the clone extends beyond that VMA.
+  replaced[0] = {old_va, old_size ? old_rounded : page};
+  if (flags & MREMAP_FIXED) {
+    replaced[1] = {reinterpret_cast<uint64_t>(new_address), new_rounded};
+  }
   return with_svm_host_vma_update(replaced, MAP_FAILED, [&] {
-    void *mapped =
-        InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
+    // The source could have changed since preflight. Check under the host
+    // mapping lock before letting the kernel use a different granularity.
+    if (may_start_hugetlb(old_va) && host_mapping_page_size(old_va) != page) {
+      errno = EAGAIN;
+      return MAP_FAILED;
+    }
+    void *mapped = remap();
     if (mapped != MAP_FAILED) {
-      const long page_size = ::sysconf(_SC_PAGESIZE);
-      if (page_size > 0 && new_size <= SIZE_MAX - static_cast<size_t>(page_size - 1) &&
-          old_size <= SIZE_MAX - static_cast<size_t>(page_size - 1)) {
-        const size_t page = static_cast<size_t>(page_size);
-        const size_t old_rounded = ((old_size + page - 1) / page) * page;
-        const size_t new_rounded = ((new_size + page - 1) / page) * page;
-        const auto old_va = reinterpret_cast<uint64_t>(old_address);
-        if (mapped != old_address && !(flags & kMremapDontunmapFlag)) {
+      replaced = {};
+      if (mapped != old_address) {
+        if (!(flags & kMremapDontunmapFlag)) {
           replaced[0] = {old_va, old_rounded};
-        } else if (mapped == old_address && new_rounded < old_rounded) {
-          replaced[0] = {old_va + new_rounded, old_rounded - new_rounded};
         }
-        if (mapped != old_address) {
-          replaced[1] = {reinterpret_cast<uint64_t>(mapped), new_rounded};
-        }
+        replaced[1] = {reinterpret_cast<uint64_t>(mapped), new_rounded};
+      } else if (new_rounded < old_rounded) {
+        replaced[0] = {old_va + new_rounded, old_rounded - new_rounded};
       }
     }
     return mapped;
@@ -6902,8 +7029,65 @@ RJ_INTERPOSER_EXPORT void *shmat(int shmid, const void *addr, int flags) noexcep
   if (!rj_owns_interposer_state()) {
     return InterposerContext::real().shmat(shmid, addr, flags);
   }
-  return with_host_mapping_held(
-      [&] { return InterposerContext::real().shmat(shmid, addr, flags); });
+  const auto attach = [&] { return InterposerContext::real().shmat(shmid, addr, flags); };
+  if (!addr || !(flags & SHM_REMAP)) {
+    return with_host_mapping_held(attach);
+  }
+  struct shmid_ds info {};
+  if (::shmctl(shmid, IPC_STAT, &info) != 0) {
+    return MAP_FAILED;
+  }
+  auto base = reinterpret_cast<uint64_t>(addr);
+  if (flags & SHM_RND) {
+    base -= base % static_cast<uint64_t>(SHMLBA);
+  }
+  size_t length = info.shm_segsz;
+  const auto detach = [](void *mapping) {
+    const int error = errno;
+    with_host_mapping_held([&] { return InterposerContext::real().shmdt(mapping); });
+    errno = error;
+  };
+  std::unique_ptr<void, decltype(detach)> pin(nullptr, detach);
+  if (may_start_hugetlb(base)) {
+    // IPC_STAT omits huge-page padding. Keep the probe attached through
+    // the real shmat since shm_rmid_forced can destroy a segment at last
+    // detach. Never leave a probe in the destination during replacement.
+    const auto probe = [&]() {
+      return with_host_mapping_held(
+          [&] { return InterposerContext::real().shmat(shmid, nullptr, SHM_RDONLY); });
+    };
+    void *mapping = probe();
+    if (mapping == MAP_FAILED) {
+      return MAP_FAILED;
+    }
+    pin.reset(mapping);
+    const size_t page = host_mapping_page_size(reinterpret_cast<uintptr_t>(mapping));
+    if (!page) {
+      return MAP_FAILED;
+    }
+    if (length > SIZE_MAX - (page - 1)) {
+      errno = EINVAL;
+      return MAP_FAILED;
+    }
+    length = ((length + page - 1) / page) * page;
+    const auto overlaps = [&](const void *address) {
+      const auto va = reinterpret_cast<uintptr_t>(address);
+      return (va < base ? base - va : va - base) < length;
+    };
+    if (overlaps(mapping)) {
+      void *other = probe();
+      if (other == MAP_FAILED) {
+        return MAP_FAILED;
+      }
+      pin.reset(other);
+      if (overlaps(other)) {
+        errno = EAGAIN;
+        return MAP_FAILED;
+      }
+    }
+  }
+  const std::array replaced{std::pair{base, static_cast<uint64_t>(length)}};
+  return with_svm_host_vma_update(replaced, MAP_FAILED, attach);
 }
 
 RJ_INTERPOSER_EXPORT int shmdt(const void *addr) noexcept {
@@ -7733,5 +7917,185 @@ RJ_INTERPOSER_EXPORT int __lxstat64(int ver, const char *path, struct stat64 *bu
 // fork() is not interposed. The child handler resets only an unused context;
 // after backend initialization the owner-PID gate still requires exec. The gate
 // also covers primitives that do not run handlers, including vfork/posix_spawn.
+
+} // extern "C"
+
+// HSA signal wait overrides (sleeping host waits).
+//
+// HIP's default active wait reaches ROCr through these exported entry points
+// (libamdhip64 imports them from libhsa-runtime64 through the PLT), and for the
+// GPU-only signals it creates ROCr spins in user space without a syscall. With
+// the simulator in-process that spin costs a host core for the whole simulated
+// kernel. While a local SimulatedKfd is active, RJ_HOST_SIGNAL_WAIT is not
+// "spin" and the loaded runtime is known to have ROCr's watchdog disabled,
+// sleep on the notifier the simulated KFD bumps on every simulated completion
+// instead; otherwise forward to ROCr unchanged. ROCr reads
+// HSA_SIGNAL_WAIT_ABORT_TIMEOUT each time hsa_init() loads the runtime. This
+// library exports HSA_AMD_TOOL_PRIORITY, so ROCr finds it among the loaded
+// libraries and calls its OnLoad and OnUnload tool callbacks for every load,
+// however the client reaches ROCr; the callbacks track the setting of the
+// current load. ROCr's internal waits (async handler, internal blit copies)
+// call its own C++ methods directly and keep ROCr's own wait, as do
+// hsa_amd_signal_wait_any and hsa_amd_signal_wait_all, which are not
+// overridden.
+
+/// ROCr's API table, which ROCr passes to tool callbacks (hsa_api_trace.h).
+struct HsaApiTable;
+
+namespace {
+
+/// @brief ROCr's real entry points behind the HSA overrides.
+struct RocrSignalEntryPoints {
+  rocjitsu::HsaSignalEntryPoints signal;
+  hsa_status_t (*system_get_info)(hsa_system_info_t, void *) = nullptr;
+};
+
+/// @brief The watchdog setting of the loaded runtime, when known.
+/// @details Constant-initialized and trivially destructible, so ROCr's tool
+/// callbacks and waits may use it before main() and during exit.
+rocjitsu::RocrWatchdogSetting rocr_watchdog;
+static_assert(std::is_trivially_destructible_v<rocjitsu::RocrWatchdogSetting>);
+
+/// @brief Resolve one required ROCr symbol or terminate with a diagnostic.
+/// @details Reaching an HSA wait override means the caller linked ROCr, so a
+/// missing definition, behind this library or in the loaded ROCr, is a broken
+/// process image.
+template <typename Fn> Fn require_rocr_symbol(const char *name) {
+  void *symbol = rocjitsu::find_hidden_symbol(name, rocjitsu::kHsaRuntimeLibrary);
+  if (symbol == nullptr) {
+    util::Logger::warn("rocjitsu: HSA wait interposition cannot resolve ROCr's ", name);
+    std::abort();
+  }
+  return reinterpret_cast<Fn>(symbol);
+}
+
+const RocrSignalEntryPoints &rocr_signal_entry_points() {
+  static const RocrSignalEntryPoints points = [] {
+    using Wait = rocjitsu::HsaSignalEntryPoints::Wait;
+    using Load = rocjitsu::HsaSignalEntryPoints::Load;
+    RocrSignalEntryPoints entry_points;
+    entry_points.signal.wait_scacquire = require_rocr_symbol<Wait>("hsa_signal_wait_scacquire");
+    entry_points.signal.wait_relaxed = require_rocr_symbol<Wait>("hsa_signal_wait_relaxed");
+    entry_points.signal.load_scacquire = require_rocr_symbol<Load>("hsa_signal_load_scacquire");
+    entry_points.signal.load_relaxed = require_rocr_symbol<Load>("hsa_signal_load_relaxed");
+    entry_points.system_get_info =
+        require_rocr_symbol<decltype(entry_points.system_get_info)>("hsa_system_get_info");
+    return entry_points;
+  }();
+  return points;
+}
+
+/// @brief The RJ_HOST_SIGNAL_WAIT mode, read once; an invalid value terminates.
+rocjitsu::HostSignalWaitMode host_signal_wait_mode() {
+  static const rocjitsu::HostSignalWaitMode mode = [] {
+    util::StringDiagnostic diagnostic;
+    util::FailureOr<rocjitsu::HostSignalWaitMode> parsed =
+        rocjitsu::host_signal_wait_mode_from_value(std::getenv(rocjitsu::kHostSignalWaitEnv),
+                                                   diagnostic.emitter());
+    if (parsed.failed()) {
+      util::Logger::warn("rocjitsu: ", diagnostic.message());
+      std::abort();
+    }
+    return parsed.value();
+  }();
+  return mode;
+}
+
+/// @brief HSA system timestamp frequency, or zero if ROCr cannot report it.
+uint64_t hsa_timestamp_frequency(const RocrSignalEntryPoints &rocr) {
+  static std::atomic<uint64_t> cached{0};
+  uint64_t frequency = cached.load(std::memory_order_relaxed);
+  if (frequency != 0) {
+    return frequency;
+  }
+  if (rocr.system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency) != HSA_STATUS_SUCCESS) {
+    return 0;
+  }
+  cached.store(frequency, std::memory_order_relaxed);
+  return frequency;
+}
+
+/// @brief True when HSA signal waits should sleep on the simulated-completion notifier.
+bool sleeping_host_signal_wait_applies() {
+  // Only ROCr's own wait checks its watchdog, so a sleeping wait would let a
+  // stalled dispatch hang past the abort timeout the client asked for. Waits
+  // forward unless the loaded runtime is known to have it disabled.
+  if (!rocjitsu::host_signal_waits_may_sleep(host_signal_wait_mode(), rocr_watchdog)) {
+    return false;
+  }
+  // Remote (daemon) and guest drivers complete signals in another process and
+  // never bump this process's notifier; they keep ROCr's own wait.
+  return InterposerContext::real().ready() && rj_owns_interposer_state() &&
+         InterposerContext::ctx.driver_is_simulated();
+}
+
+/// @brief Shared body of the HSA signal wait overrides.
+hsa_signal_value_t interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder order,
+                                              hsa_signal_t signal, hsa_signal_condition_t condition,
+                                              hsa_signal_value_t compare_value,
+                                              uint64_t timeout_hint,
+                                              hsa_wait_state_t wait_state_hint) {
+  const RocrSignalEntryPoints &rocr = rocr_signal_entry_points();
+  rocjitsu::HsaSignalWaitSettings settings;
+  settings.sleep = sleeping_host_signal_wait_applies();
+  if (settings.sleep) {
+    settings.notifier = &rocjitsu::HostSignalWaitNotifier::instance();
+    settings.timestamp_frequency = hsa_timestamp_frequency(rocr);
+  }
+  // A sleeping wait never calls ROCr's wait and samples the signal through
+  // ROCr's exported loads, so a tracer that wraps ROCr's API table, such as
+  // ROCTracer, records one load per sample and no wait. RJ_HOST_SIGNAL_WAIT=spin
+  // forwards every wait, which keeps it traced.
+  return rocjitsu::wait_hsa_signal(rocr.signal, settings, order, signal, condition, compare_value,
+                                   timeout_hint, wait_state_hint);
+}
+
+} // namespace
+
+extern "C" {
+
+// ROCr tool interface. ROCr calls OnLoad of every loaded library that exports
+// HSA_AMD_TOOL_PRIORITY while it loads the runtime, and OnUnload when the last
+// reference is released, both under its own lock. The callbacks leave the API
+// table unchanged, so the priority, which orders the tools that change it,
+// does not matter.
+RJ_INTERPOSER_EXPORT extern const uint32_t HSA_AMD_TOOL_PRIORITY = 0;
+
+RJ_INTERPOSER_EXPORT bool OnLoad(HsaApiTable * /*table*/, uint64_t /*runtime_version*/,
+                                 uint64_t /*failed_tool_count*/,
+                                 const char *const * /*failed_tool_names*/) {
+  rocr_watchdog.record_load();
+  return true;
+}
+
+RJ_INTERPOSER_EXPORT void OnUnload() { rocr_watchdog.record_unload(); }
+
+RJ_INTERPOSER_EXPORT hsa_signal_value_t hsa_signal_wait_scacquire(
+    hsa_signal_t signal, hsa_signal_condition_t condition, hsa_signal_value_t compare_value,
+    uint64_t timeout_hint, hsa_wait_state_t wait_state_hint) {
+  return interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder::Acquire, signal, condition,
+                                    compare_value, timeout_hint, wait_state_hint);
+}
+
+// Deprecated alias of hsa_signal_wait_scacquire; ROCr exports both names for
+// the same function, so a caller bound to the old name must not bypass the
+// override.
+RJ_INTERPOSER_EXPORT hsa_signal_value_t hsa_signal_wait_acquire(hsa_signal_t signal,
+                                                                hsa_signal_condition_t condition,
+                                                                hsa_signal_value_t compare_value,
+                                                                uint64_t timeout_hint,
+                                                                hsa_wait_state_t wait_state_hint) {
+  return interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder::Acquire, signal, condition,
+                                    compare_value, timeout_hint, wait_state_hint);
+}
+
+RJ_INTERPOSER_EXPORT hsa_signal_value_t hsa_signal_wait_relaxed(hsa_signal_t signal,
+                                                                hsa_signal_condition_t condition,
+                                                                hsa_signal_value_t compare_value,
+                                                                uint64_t timeout_hint,
+                                                                hsa_wait_state_t wait_state_hint) {
+  return interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder::Relaxed, signal, condition,
+                                    compare_value, timeout_hint, wait_state_hint);
+}
 
 } // extern "C"

@@ -19,6 +19,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/kmd/linux/cwsr.h"
+#include "rocjitsu/kmd/linux/host_signal_wait.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -27,15 +28,15 @@
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
-#include "rocjitsu/vm/amdgpu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
@@ -2390,14 +2391,18 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   process->map_pages(kKernelAddress, code.data(), code.size());
 
   alignas(4096) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
-  alignas(64) std::array<uint64_t, 8> pointers{};
+  // Idle publication reads queue_inactive_signal relative to write_dispatch_id.
+  alignas(4096) amd_queue_t descriptor{};
+  process->map_pages(reinterpret_cast<uint64_t>(&descriptor), &descriptor, sizeof(descriptor));
+  auto &read_id = const_cast<uint64_t &>(descriptor.read_dispatch_id);
+  auto &write_id = const_cast<uint64_t &>(descriptor.write_dispatch_id);
   kfd_ioctl_create_queue_args queue{};
   queue.gpu_id = rdna ? 8716u : kGpuId;
   queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
   queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
   queue.ring_size = sizeof(ring);
-  queue.read_pointer_address = reinterpret_cast<uint64_t>(&pointers[0]);
-  queue.write_pointer_address = reinterpret_cast<uint64_t>(&pointers[1]);
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&read_id);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&write_id);
   queue.queue_percentage = 100;
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
   void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
@@ -2442,7 +2447,7 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   packet.kernel_object = kKernelAddress;
   std::atomic_ref<uint16_t>(packet.header)
       .store(HSA_PACKET_TYPE_KERNEL_DISPATCH, std::memory_order_release);
-  std::atomic_ref<uint64_t>(pointers[1]).store(1, std::memory_order_release);
+  std::atomic_ref<uint64_t>(write_id).store(1, std::memory_order_release);
   std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(0, std::memory_order_release);
 
   // Exercise the real host-polled KFD path. A direct event injection can run
@@ -2451,12 +2456,11 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   // the monitor wall-clock opportunities to observe the release-store while
   // continuing to drain the simulated work it schedules.
   for (unsigned i = 0;
-       i < 2000 && std::atomic_ref<uint64_t>(pointers[0]).load(std::memory_order_acquire) != 1;
-       ++i) {
+       i < 2000 && std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != 1; ++i) {
     (void)engine_->step();
     std::this_thread::sleep_for(std::chrono::microseconds(50));
   }
-  EXPECT_EQ(std::atomic_ref<uint64_t>(pointers[0]).load(std::memory_order_acquire), 1u);
+  EXPECT_EQ(std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire), 1u);
   for (unsigned i = 0; i < 200; ++i) {
     (void)engine_->step();
   }
@@ -2481,6 +2485,7 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
   // The driver retains doorbell mappings until process teardown in TearDown().
   process->unmap_pages(kKernelAddress, code.size());
+  process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
 }
 
 INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdCuMaskPlacementTest,
@@ -2600,14 +2605,17 @@ TEST_P(KfdAqlPm4Test, ExecutesEveryXcdAndRetainsBlockedIndirectBuffer) {
   queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
   queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
   queue.ring_size = sizeof(ring);
-  queue.read_pointer_address = data_va;
-  queue.write_pointer_address = data_va + 8;
+  alignas(4096) amd_queue_t descriptor{};
+  process->map_pages(reinterpret_cast<uint64_t>(&descriptor), &descriptor, sizeof(descriptor));
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&descriptor.read_dispatch_id);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&descriptor.write_dispatch_id);
   queue.queue_percentage = 100;
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
   void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
                                  static_cast<off_t>(queue.doorbell_offset));
   ASSERT_NE(doorbell, MAP_FAILED);
-  std::atomic_ref<uint64_t>(data[1]).store(2, std::memory_order_release);
+  std::atomic_ref<uint64_t>(const_cast<uint64_t &>(descriptor.write_dispatch_id))
+      .store(2, std::memory_order_release);
   std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(1, std::memory_order_release);
   // The KFD monitor retries blocked IBs on a host thread at a wall-clock cadence.
   // Idle step() calls can finish before its next wake, so allow host progress
@@ -2654,6 +2662,7 @@ TEST_P(KfdAqlPm4Test, ExecutesEveryXcdAndRetainsBlockedIndirectBuffer) {
   kfd_ioctl_destroy_queue_args destroy{};
   destroy.queue_id = queue.queue_id;
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+  process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
 }
 
 TEST_P(KfdNativePm4Test, ReleaseInterruptUsesContextAndMarkedMailboxes) {
@@ -10175,6 +10184,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
   }
   auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
+  // All three payloads are nonzero. Stop on a stale reply too, before issuing another load.
   const auto read_vector = [&](uint32_t expected) {
     reader_wave->pc = code_va;
     units[0]->write_sgpr(reader_wave->sgpr_alloc().base + 4, static_cast<uint32_t>(address));
@@ -10183,7 +10193,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
     units[0]->write_vgpr(reader_wave->vgpr_alloc().base + 1, 0, 0);
     units[0]->step();
     for (int attempt = 0;
-         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) != expected;
+         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) == 0;
          ++attempt) {
       (void)engine_.step();
       units[0]->step();
@@ -10253,6 +10263,18 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
 
   read_vector(kAfter);
   EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 2);
+
+  // Model a direct backing write protected by device-wide maintenance.
+  // After V$ and L2 miss, no IOD may return the previous peer value.
+  constexpr uint32_t kExternal = 0x42434445u;
+  {
+    auto lease = machine_->soc(0)->cache_coherence()->acquire_cache_maintenance(
+        rocjitsu::amdgpu::DeviceCacheOperation::WritebackInvalidate);
+    ASSERT_FALSE(lease.failed());
+    std::memcpy(backing.backing.data() + kOffset, &kExternal, sizeof(kExternal));
+  }
+  read_vector(kExternal);
+  EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 3);
   process->unmap_pages(code_va, kBytes);
 }
 
@@ -18549,6 +18571,61 @@ TEST_F(KfdIoctlCdna5Test, SdmaInterruptRequiresMarkedMailbox) {
   EXPECT_EQ(driver_->munmap(process_id, page, 4096), 0);
 }
 
+// SDMA raises no interrupt for a GPU-only signal (event id zero), so the
+// simulated KFD must wake sleeping host signal waits from the decrement itself.
+TEST_F(KfdIoctlCdna5Test, SdmaGpuOnlySignalDecrementWakesHostSignalWaits) {
+  alignas(4096) std::array<uint32_t, 1024> ring{};
+  alignas(64) std::array<uint64_t, 2> cursors{};
+  // AMD signal layout: value, event mailbox pointer, event id.
+  struct alignas(4096) SignalPage {
+    std::array<uint64_t, 3> signal{2, 0, 0};
+  } page;
+  std::array<uint64_t, 3> &signal = page.signal;
+  const uint32_t process_id = driver_->local_process_id();
+  const std::shared_ptr<rocjitsu::KfdProcess> process = driver_->find_process(process_id);
+  ASSERT_NE(process, nullptr);
+  process->map_pages(reinterpret_cast<uint64_t>(&page), &page, sizeof(page));
+  kfd_ioctl_create_queue_args queue{};
+  queue.gpu_id = kCdna5GpuId;
+  queue.queue_type = KFD_IOC_QUEUE_TYPE_SDMA;
+  queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  queue.ring_size = sizeof(ring);
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&cursors[0]);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&cursors[1]);
+  queue.queue_percentage = 100;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
+  void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                 static_cast<off_t>(queue.doorbell_offset));
+  ASSERT_NE(doorbell, MAP_FAILED);
+
+  const uint64_t address = reinterpret_cast<uint64_t>(&signal[0]);
+  // SDMA_OP_ATOMIC with a 64-bit add of -1: the runtime's signal decrement.
+  const std::array<uint32_t, 8> decrement = {10u | (47u << 25),
+                                             uint32_t(address),
+                                             uint32_t(address >> 32),
+                                             UINT32_MAX,
+                                             UINT32_MAX,
+                                             0,
+                                             0,
+                                             0};
+  std::copy(decrement.begin(), decrement.end(), ring.begin());
+  const uint32_t notifications_before = rocjitsu::HostSignalWaitNotifier::instance().generation();
+  const uint64_t bytes = decrement.size() * sizeof(uint32_t);
+  std::atomic_ref<uint64_t>(cursors[1]).store(bytes, std::memory_order_release);
+  std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell))
+      .store(bytes, std::memory_order_release);
+  ASSERT_TRUE(
+      soc_->sdma_queue_scheduler().synchronize_host_queue_for_test(process_id, queue.queue_id));
+  EXPECT_EQ(std::atomic_ref<uint64_t>(cursors[0]).load(std::memory_order_acquire), bytes);
+  EXPECT_EQ(std::atomic_ref<uint64_t>(signal[0]).load(std::memory_order_acquire), 1u);
+  EXPECT_NE(rocjitsu::HostSignalWaitNotifier::instance().generation(), notifications_before);
+
+  kfd_ioctl_destroy_queue_args destroy{};
+  destroy.queue_id = queue.queue_id;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+  EXPECT_EQ(driver_->munmap(process_id, doorbell, 4096), 0);
+}
+
 TEST_F(KfdIoctlCdna5Test, Pm4InterruptSignalsAnUnmarkedNamedEvent) {
   struct alignas(4096) Storage {
     // ROCr queue descriptor, including the producer and retirement indices.
@@ -18601,6 +18678,7 @@ TEST_F(KfdIoctlCdna5Test, Pm4InterruptSignalsAnUnmarkedNamedEvent) {
   std::copy(commands.begin(), commands.end(), storage.commands.begin());
   ring[0] = rocjitsu::test::make_pm4_ib_packet(reinterpret_cast<uint64_t>(storage.commands.data()),
                                                commands.size());
+  const uint32_t notifications_before = rocjitsu::HostSignalWaitNotifier::instance().generation();
   kfd_ioctl_create_queue_args queue{};
   queue.gpu_id = kCdna5GpuId;
   queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
@@ -18627,6 +18705,8 @@ TEST_F(KfdIoctlCdna5Test, Pm4InterruptSignalsAnUnmarkedNamedEvent) {
       std::this_thread::yield();
     }
   }
+  // Every command processor interrupt also wakes sleeping host signal waits.
+  EXPECT_NE(rocjitsu::HostSignalWaitNotifier::instance().generation(), notifications_before);
   for (size_t index = 0; index < events.size(); ++index) {
     kfd_event_data event{};
     event.event_id = events[index].event_id;
@@ -18649,6 +18729,39 @@ TEST_F(KfdIoctlCdna5Test, Pm4InterruptSignalsAnUnmarkedNamedEvent) {
   }
   EXPECT_EQ(driver_->munmap(process_id, doorbell, 4096), 0);
   EXPECT_EQ(driver_->munmap(process_id, page, 4096), 0);
+}
+
+// HIP waits for a kernel on a signal without an event (event id zero), so the
+// command processor interrupt after that dispatch's signal decrement must
+// still wake sleeping host signal waits.
+TEST_F(KfdPeerBindingTest, GpuOnlyAqlDispatchWakesHostSignalWaits) {
+  const auto process = driver_->find_process(process_id_);
+  ASSERT_NE(process, nullptr);
+  blocked_arena_ = std::make_unique<KfdPeerAqlArena>();
+  kfd_ioctl_create_queue_args queue{};
+  void *doorbell_page = nullptr;
+  ASSERT_TRUE(prepare_aql_queue(process_id_, process, *blocked_arena_, queue, doorbell_page));
+  // AMD signal layout: kind, value, event mailbox pointer, event id.
+  const auto *signal =
+      reinterpret_cast<const uint64_t *>(blocked_arena_->bytes.data() + kAqlSignalOffset);
+  ASSERT_EQ(signal[kAqlSignalValueIndex + 1], 0u);
+  ASSERT_EQ(signal[kAqlSignalValueIndex + 2], 0u);
+
+  const rocjitsu::HostSignalWaitNotifier &notifier = rocjitsu::HostSignalWaitNotifier::instance();
+  const uint32_t notifications_before = notifier.generation();
+  submit_aql_one_wave(*blocked_arena_, queue, doorbell_page);
+  for (unsigned attempt = 0; attempt < 10000 && (aql_signal_value(*blocked_arena_) != 0 ||
+                                                 notifier.generation() == notifications_before);
+       ++attempt) {
+    (void)engine_.step();
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
+  }
+  ASSERT_EQ(aql_signal_value(*blocked_arena_), 0u);
+  EXPECT_NE(notifier.generation(), notifications_before);
+
+  kfd_ioctl_destroy_queue_args destroy{};
+  destroy.queue_id = queue.queue_id;
+  EXPECT_EQ(driver_->ioctl(process_id_, AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
 }
 
 TEST_F(KfdIoctlCdna5Test, SdmaCreateNormalizesSmallRingsAndRejectsNonPowersOfTwo) {
@@ -18898,6 +19011,114 @@ TEST_F(KfdIoctlCdna5Test, ZeroRingSizeNormalizesAndNullBaseSuspendsAql) {
   process->unmap_pages(kKernelAddress, code.size());
   process->unmap_pages(reinterpret_cast<uint64_t>(&queue_descriptor), sizeof(queue_descriptor));
 }
+
+enum class ScratchNotificationFault { MissingSignal, StatusStore, MailboxStore };
+
+class KfdScratchNotificationFaultTest
+    : public KfdIoctlCdna5Test,
+      public ::testing::WithParamInterface<ScratchNotificationFault> {};
+
+TEST_P(KfdScratchNotificationFaultTest, DestroyReturnsEioAndReleasesDoorbell) {
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kKernelAddress = 0x10000;
+  constexpr uint64_t kSignalAddress = 0x20000;
+  // The GPU VM rejects this address before attempting host passthrough.
+  constexpr uint64_t kUnmappedAddress = 0x800000000000ULL;
+  constexpr uint32_t kPrivateBytes = 288;
+  const uint32_t pid = driver_->local_process_id();
+  auto process = driver_->find_process(pid);
+  ASSERT_NE(process, nullptr);
+
+  alignas(4096) std::array<uint8_t, 4096> code{};
+  kernel_descriptor_t descriptor{};
+  descriptor.private_segment_fixed_size = kPrivateBytes;
+  descriptor.kernel_code_entry_byte_offset = sizeof(descriptor);
+  std::memcpy(code.data(), &descriptor, sizeof(descriptor));
+  process->map_pages(kKernelAddress, code.data(), code.size());
+
+  // The scratch status can be written, but its mailbox points to an unmapped page.
+  alignas(4096) std::array<uint64_t, 8> signal{};
+  signal[2] = kUnmappedAddress;
+  process->map_pages(kSignalAddress, signal.data(), sizeof(signal));
+
+  alignas(4096) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+  alignas(4096) amd_queue_v2_t queue_descriptor{};
+  if (GetParam() == ScratchNotificationFault::StatusStore) {
+    queue_descriptor.queue_inactive_signal.handle = kUnmappedAddress;
+  } else if (GetParam() == ScratchNotificationFault::MailboxStore) {
+    queue_descriptor.queue_inactive_signal.handle = kSignalAddress;
+  }
+  process->map_pages(reinterpret_cast<uint64_t>(&queue_descriptor), &queue_descriptor,
+                     sizeof(queue_descriptor));
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kCdna5GpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = sizeof(ring);
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&queue_descriptor.read_dispatch_id);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&queue_descriptor.write_dispatch_id);
+  create.queue_percentage = 100;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  const uint64_t doorbell_offset = create.doorbell_offset;
+  void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                 static_cast<off_t>(doorbell_offset));
+  ASSERT_NE(doorbell, MAP_FAILED);
+
+  auto &packet = ring.front();
+  packet.setup = 1;
+  packet.workgroup_size_x = packet.grid_size_x = 64;
+  packet.workgroup_size_y = packet.workgroup_size_z = 1;
+  packet.grid_size_y = packet.grid_size_z = 1;
+  packet.private_segment_size = kPrivateBytes;
+  packet.kernel_object = kKernelAddress;
+  packet.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  __atomic_store_n(&queue_descriptor.write_dispatch_id, 1, __ATOMIC_RELEASE);
+  std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(1, std::memory_order_release);
+
+  const auto faulted = [&] {
+    bool found = false;
+    soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+      found |= cp->queue_faulted_for_test(create.queue_id, pid);
+    });
+    return found;
+  };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!faulted() && std::chrono::steady_clock::now() < deadline) {
+    (void)engine_->step();
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
+  }
+  ASSERT_TRUE(faulted());
+  EXPECT_EQ(__atomic_load_n(&queue_descriptor.read_dispatch_id, __ATOMIC_ACQUIRE), 0u);
+  if (GetParam() == ScratchNotificationFault::MailboxStore) {
+    EXPECT_NE(signal[1], 0u);
+  }
+
+  kfd_ioctl_destroy_queue_args destroy{};
+  destroy.queue_id = create.queue_id;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EIO);
+  EXPECT_EQ(soc_->queue_registry().active_queues(), 0u);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EINVAL);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  EXPECT_EQ(create.doorbell_offset, doorbell_offset);
+  destroy.queue_id = create.queue_id;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(ScratchNotification, KfdScratchNotificationFaultTest,
+                         ::testing::Values(ScratchNotificationFault::MissingSignal,
+                                           ScratchNotificationFault::StatusStore,
+                                           ScratchNotificationFault::MailboxStore),
+                         [](const ::testing::TestParamInfo<ScratchNotificationFault> &test) {
+                           switch (test.param) {
+                           case ScratchNotificationFault::MissingSignal:
+                             return "MissingSignal";
+                           case ScratchNotificationFault::StatusStore:
+                             return "StatusStore";
+                           case ScratchNotificationFault::MailboxStore:
+                             return "MailboxStore";
+                           }
+                           return "";
+                         });
 
 TEST_F(KfdIoctlCdna5Test, UpdateQueueValidatesRingAndRejectsMissingQueue) {
   kfd_ioctl_update_queue_args update{};
@@ -27938,6 +28159,102 @@ TEST(Gfx10KfdTest, AllDeviceOrdinalsUseTheHardwareApertureTags) {
   }
 }
 
+TEST_F(KfdIoctlTest, QueueDeletionReportsOnlyTheOwningDeviceToTheDebugger) {
+  constexpr uint32_t kSecondGpuId = kGpuId + 1;
+  auto first_soc = load_standalone_soc(CONFIG_PATH);
+  auto second_soc = load_standalone_soc(CONFIG_PATH);
+  ASSERT_NE(first_soc, nullptr);
+  ASSERT_NE(second_soc, nullptr);
+  rocjitsu::SimulatedKfd multi_gpu_driver({first_soc.get(), second_soc.get()},
+                                          {kGpuId, kSecondGpuId});
+  std::vector<rocjitsu::config::KfdDeviceConfig> devices(2, loaded_.device);
+  devices[1].gpu_id = kSecondGpuId;
+  devices[1].location_id++;
+  devices[1].drm_render_minor++;
+  multi_gpu_driver.setup_topology(devices, soc_->num_xcds());
+  ASSERT_GE(multi_gpu_driver.open(), 0);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  constexpr uint64_t deleted = KFD_EC_MASK(EC_DEVICE_QUEUE_DELETE);
+  enable.enable.exception_mask = deleted;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  kfd_ioctl_create_event_args signal{};
+  signal.event_type = KFD_IOC_EVENT_SIGNAL;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_CREATE_EVENT, &signal), 0);
+
+  alignas(4096) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  for (uint32_t id : {kGpuId, kSecondGpuId}) {
+    kfd_ioctl_create_queue_args create{};
+    create.gpu_id = id;
+    create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+    create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+    create.ring_size = ring.size();
+    create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+    create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+    ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+    kfd_ioctl_destroy_queue_args destroy{};
+    destroy.queue_id = create.queue_id;
+    ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+    uint64_t notification = 0;
+    ASSERT_EQ(::read(enable.enable.dbg_fd, &notification, sizeof(notification)),
+              static_cast<ssize_t>(sizeof(notification)));
+    EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EINVAL);
+  }
+
+  // Clear the first device through a truncated snapshot. The second device
+  // still owns a deletion, even though both raised the same exception bit.
+  kfd_dbg_device_info_entry entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = enable.pid;
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT;
+  snapshot.device_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&entry);
+  snapshot.device_snapshot.num_devices = 1;
+  snapshot.device_snapshot.entry_size = sizeof(entry);
+  snapshot.device_snapshot.exception_mask = deleted;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  EXPECT_EQ(entry.gpu_id, kGpuId);
+  EXPECT_EQ(entry.exception_status, deleted);
+
+  kfd_ioctl_dbg_trap_args query{};
+  query.pid = enable.pid;
+  query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+  EXPECT_EQ(query.query_debug_event.queue_id, 0u);
+  EXPECT_EQ(query.query_debug_event.gpu_id, kSecondGpuId);
+  EXPECT_EQ(query.query_debug_event.exception_mask, deleted);
+
+  uint8_t buffer = 42;
+  kfd_ioctl_dbg_trap_args info{};
+  info.pid = enable.pid;
+  info.op = KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO;
+  info.query_exception_info.source_id = kSecondGpuId;
+  info.query_exception_info.exception_code = EC_DEVICE_QUEUE_DELETE;
+  info.query_exception_info.info_ptr = reinterpret_cast<uint64_t>(&buffer);
+  info.query_exception_info.info_size = sizeof(buffer);
+  info.query_exception_info.clear_exception = 1;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &info), 0);
+  EXPECT_EQ(info.query_exception_info.info_size, 0u);
+  EXPECT_EQ(buffer, 42);
+  EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &info), -ENODATA);
+  EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &query), -EAGAIN);
+
+  kfd_event_data data{};
+  data.event_id = signal.event_id;
+  data.signal_event_data.last_event_age = 1;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uint64_t>(&data);
+  wait.num_events = 1;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+  EXPECT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_TIMEOUT);
+  multi_gpu_driver.close();
+}
+
 TEST_F(KfdIoctlTest, DbgTrapDeviceSnapshotEnumeratesMultipleAgentsWithCallerStride) {
   constexpr uint32_t kSecondGpuId = kGpuId + 1;
   auto first_soc = load_standalone_soc(CONFIG_PATH);
@@ -30231,7 +30548,8 @@ void run_on_runtime_queue(rocjitsu::SimulatedKfd &driver, rocjitsu::SoC &soc, ui
                           uint64_t code_va, std::span<const uint32_t> access,
                           const std::function<void(rocjitsu::amdgpu::ComputeUnitCore &,
                                                    rocjitsu::amdgpu::Wavefront &)> &setup,
-                          RuntimeQueueObservation &observed) {
+                          RuntimeQueueObservation &observed, unsigned max_steps = 4,
+                          const std::function<void(rocjitsu::amdgpu::Wavefront &)> &inspect = {}) {
   constexpr uint32_t kEvent = 83, kEndpgm = 0xBFB00000u;
   auto process = driver.find_process(driver.local_process_id());
   ASSERT_NE(process, nullptr);
@@ -30296,11 +30614,15 @@ void run_on_runtime_queue(rocjitsu::SimulatedKfd &driver, rocjitsu::SoC &soc, ui
   setup(*cu, *wave);
   testing::internal::CaptureStderr();
   // MEMVIOL is delivered before the next instruction issues.
-  for (unsigned step = 0; step < 4 && observed.published.empty() && !wave->is_halted(); ++step) {
+  for (unsigned step = 0; step < max_steps && observed.published.empty() && !wave->is_halted();
+       ++step) {
     cu->step();
   }
   observed.warnings = testing::internal::GetCapturedStderr();
   observed.trapsts = wave->trapsts();
+  if (inspect) {
+    inspect(*wave);
+  }
   if (observed.sample_lds) {
     observed.lds_dword1 = wave->lds().read32(4);
   }
@@ -30320,7 +30642,223 @@ void run_on_runtime_queue(rocjitsu::SimulatedKfd &driver, rocjitsu::SoC &soc, ui
   }
 }
 
+/// An ALU cause that bit_exact_strict_with_fp_status reports on each RDNA target.
+/// rocjitsu has no mode-3 V_MUL_F32 status model before gfx12, so gfx10 uses the
+/// CLAMP-signaling V_CMP_F_F32 INVALID rule, gfx1100 V_RCP_IFLAG_F32(0) INT_DIV0, and
+/// gfx1151/gfx1201 square 0x7f61b1e6 with S_MUL_F32 (OVERFLOW | INEXACT).
+struct Mode3AluCause {
+  std::vector<uint32_t> code; ///< Raises the cause from v1, or s0 when scalar.
+  bool scalar;
+  uint32_t source; ///< Initial v1 or s0.
+  uint32_t cause;  ///< TRAPSTS / EXCP_FLAG_USER bits.
+  uint32_t result; ///< v1, or s1 when scalar, after the instruction.
+};
+
+Mode3AluCause mode3_alu_cause(uint32_t gpu_id) {
+  if (gpu_id == 10649 || gpu_id == 14637) {
+    // v_cmp_f_f32_e64 s[4:5], v1, v1 clamp
+    return {{0xd4008004u, 0x00020301u}, false, 0x7fc00000u, 0x1u, 0x7fc00000u};
+  }
+  if (gpu_id == kRdna3GpuId) {
+    // v_rcp_iflag_f32 v1, v1
+    return {{0x7e025701u}, false, 0u, 0x40u, 0x7f800000u};
+  }
+  // s_mul_f32 s1, s0, s0
+  return {{0xa2010000u}, true, 0x7f61b1e6u, 0x28u, 0x7f800000u};
+}
+
+/// Restore mode 3 before dispatch: the default Loose policy reports no ALU causes.
+void select_fp_status_semantics(rocjitsu::SoC &soc) {
+  soc.xcd(0)->command_processor()->compute_units().front()->restore_arithmetic_policy(
+      {rocjitsu::amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+}
+
 } // namespace
+
+struct RdnaAluTrapTarget {
+  const char *name;
+  const char *config;
+  uint32_t gpu_id;
+  bool runtime_traps;
+};
+
+class KfdRdnaAluTrapTest : public KfdIoctlTest,
+                           public ::testing::WithParamInterface<RdnaAluTrapTarget> {
+protected:
+  void SetUp() override { SetUpWithConfig(std::string(CONFIG_DIR) + "/" + GetParam().config); }
+};
+
+TEST_P(KfdRdnaAluTrapTest, UnboundRocrQueueUsesVisibleTrapEnable) {
+  const auto &target = GetParam();
+  select_fp_status_semantics(*soc_);
+  const auto trigger = mode3_alu_cause(target.gpu_id);
+  std::vector<uint32_t> code;
+  for (int i = 0; i < 4; ++i) {
+    code.insert(code.end(), trigger.code.begin(), trigger.code.end());
+  }
+  const uint32_t cause = trigger.cause;
+  RuntimeQueueObservation observed;
+  run_on_runtime_queue(
+      *driver_, *soc_, target.gpu_id, 0x600000000ull, code,
+      [&](auto &cu, auto &wave) {
+        uint32_t enabled = 0;
+        EXPECT_EQ(rocjitsu::amdgpu::read_hwreg_field(wave, 2u | (6u << 6), enabled),
+                  rocjitsu::amdgpu::HwregAccessResult::Success);
+        EXPECT_EQ(enabled, target.runtime_traps);
+        if (wave.uses_separate_trap_ctrl()) {
+          wave.set_gfx12_trap_ctrl_raw(cause);
+        } else {
+          wave.set_mode_raw(cause << 12);
+        }
+        wave.set_trapsts(cause); // TRAP_EN gates delivery of a newly raised, already sticky cause.
+        if (trigger.scalar) {
+          cu.write_sgpr(wave.sgpr_alloc().base, trigger.source);
+        } else {
+          cu.write_vgpr(wave.vgpr_alloc().base + 1, 0, trigger.source);
+        }
+      },
+      observed);
+  const std::vector<uint64_t> expected =
+      target.runtime_traps ? std::vector<uint64_t>{KFD_EC_MASK(EC_QUEUE_WAVE_MATH_ERROR)}
+                           : std::vector<uint64_t>{};
+  EXPECT_EQ(observed.published, expected);
+  EXPECT_EQ(observed.trapsts & 0x7fu, cause);
+  EXPECT_FALSE(observed.vm_fault_event);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Rdna, KfdRdnaAluTrapTest,
+    ::testing::Values(RdnaAluTrapTarget{"Gfx1010", "gfx1010_rx5700xt.json", 10649, true},
+                      RdnaAluTrapTarget{"Gfx1030", "gfx1030_rx6800xt.json", 14637, true},
+                      RdnaAluTrapTarget{"Gfx1100", "gfx1100_w7900.json", kRdna3GpuId, false},
+                      RdnaAluTrapTarget{"Gfx1201", "gfx1201_r9700.json", 8716, true}),
+    [](const auto &info) { return info.param.name; });
+
+struct RocrBoundAluTrapTarget {
+  const char *name;
+  const char *config;
+  uint32_t gpu_id;
+  bool debugger;
+  bool trap_en; ///< Expected STATUS.TRAP_EN.
+  bool delivered;
+};
+
+class KfdRocrBoundAluTrapTest : public KfdIoctlTest,
+                                public ::testing::WithParamInterface<RocrBoundAluTrapTarget> {
+protected:
+  void SetUp() override { SetUpWithConfig(std::string(CONFIG_DIR) + "/" + GetParam().config); }
+};
+
+// The k_trap probe captured 2026-12-07 without a debugger, ROCr having bound its
+// trap handler. gfx10/11 clear MODE.DX10_CLAMP and set MODE.EXCP_EN=0x7f; gfx12
+// writes TRAP_CTRL[6:0]=0x7f instead. Each squares 0x7f61b1e6 with v_mul_f32:
+// - gfx1010 (RX 5700 XT, shark-mkm-4): the queue aborts (EC 0x1016) from the handler.
+// - gfx1100 (W7900, shark-mkm-2): completes, 0x7f800000, TRAPSTS 0x28, STATUS
+//   0x00018020 (TRAP_EN=0). KFD clears MES trap_en on GC 11.0.0-11.0.3 until a
+//   debugger activates traps (kfd_dbg_has_cwsr_workaround); GC 11.5 keeps it set.
+// - gfx1201 (R9700, shark-mkm-2; RX 9070 XT, shark-mkm-4): completes, 0x7f800000,
+//   EXCP_FLAG_USER 0x28, STATUS 0x00010040 (TRAP_EN=1), TRAP_CTRL reads 0: the
+//   user write of the privileged register is dropped.
+// The replay keeps those enables and trap owners in mode 3, raising the cause with
+// mode3_alu_cause(): gfx1151/gfx1201 square the same value with S_MUL_F32.
+TEST_P(KfdRocrBoundAluTrapTest, AluTrapFollowsTheQueueTrapEnable) {
+  const auto &target = GetParam();
+  select_fp_status_semantics(*soc_);
+  const auto trigger = mode3_alu_cause(target.gpu_id);
+  constexpr uint64_t kCode = 0x600000000ull, kHandler = 0x600010000ull;
+  const bool gfx10 = target.gpu_id == 10649 || target.gpu_id == 14637;
+  const bool gfx12 = target.gpu_id == 8716;
+  const uint32_t setreg = gfx10 ? 0xba800000u : 0xb9800000u;
+  const uint32_t getreg = gfx10 ? 0xb9000000u : 0xb8800000u;
+  const uint32_t spin = gfx10 ? 0xbf82ffffu : 0xbfa0ffffu; // s_branch -1
+  std::vector<uint32_t> code;
+  if (gfx12) {
+    // s_setreg_imm32_b32 hwreg(EXCP_FLAG_USER, 0, 7), 0
+    // s_setreg_imm32_b32 hwreg(TRAP_CTRL, 0, 7), 0x7f
+    code = {setreg | 0x3012u, 0, setreg | 0x3013u, 0x7f};
+  } else {
+    // s_setreg_imm32_b32 hwreg(MODE, 8, 1), 0
+    // s_setreg_imm32_b32 hwreg(TRAPSTS, 0, 7), 0
+    // s_setreg_imm32_b32 hwreg(MODE, 12, 7), 0x7f
+    code = {setreg | 0x0201u, 0, setreg | 0x3003u, 0, setreg | 0x3301u, 0x7f};
+  }
+  // s_mov_b32 s0, source or v_mov_b32 v1, source; then the mode-3 cause instruction.
+  code.insert(code.end(), {trigger.scalar ? 0xbe8000ffu : 0x7e0202ffu, trigger.source});
+  code.insert(code.end(), trigger.code.begin(), trigger.code.end());
+  // s_getreg_b32 s8, the sticky flags; s_getreg_b32 s9, hwreg(STATUS)
+  code.insert(code.end(), {getreg | (gfx12 ? 0x083012u : 0x083003u), getreg | 0x09f802u});
+  if (gfx12) {
+    code.push_back(getreg | 0x0af813u); // s_getreg_b32 s10, hwreg(TRAP_CTRL)
+  }
+  code.push_back(spin);
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  alignas(4096) std::array<uint32_t, 1024> handler{};
+  handler[0] = spin;
+  process->map_pages(kHandler, handler.data(), sizeof(handler));
+  kfd_ioctl_set_trap_handler_args trap{};
+  trap.gpu_id = target.gpu_id;
+  trap.tba_addr = kHandler;
+  trap.tma_addr = kHandler + 0x800;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_TRAP_HANDLER, &trap), 0);
+  // ROCr enables the runtime with or without a debugger, so on gfx1100 only the
+  // debugger may set the queue's TRAP_EN.
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  if (target.debugger) {
+    kfd_ioctl_dbg_trap_args enable{};
+    enable.pid = static_cast<uint32_t>(getpid());
+    enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+    enable.enable.dbg_fd = make_debug_fd();
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  }
+  RuntimeQueueObservation observed;
+  bool in_handler = false;
+  uint64_t pc = 0;
+  uint32_t sticky = 0, status = 0, trap_ctrl = ~0u, result = 0, saved_status = 0;
+  rocjitsu::amdgpu::ComputeUnitCore *core = nullptr;
+  run_on_runtime_queue(
+      *driver_, *soc_, target.gpu_id, kCode, code, [&](auto &cu, auto &) { core = &cu; }, observed,
+      16,
+      [&](rocjitsu::amdgpu::Wavefront &wave) {
+        in_handler = wave.in_trap_handler();
+        pc = wave.pc;
+        saved_status = wave.ttmp(12);
+        sticky = wave.debug_read_sgpr(8);
+        status = wave.debug_read_sgpr(9);
+        trap_ctrl = wave.debug_read_sgpr(10);
+        result = trigger.scalar ? wave.debug_read_sgpr(1)
+                                : core->read_vgpr(wave.vgpr_alloc().base + 1, 0);
+      });
+  EXPECT_TRUE(observed.published.empty());
+  EXPECT_EQ(result, trigger.result);
+  EXPECT_EQ(observed.trapsts & 0x7fu, trigger.cause);
+  EXPECT_EQ(in_handler, target.delivered);
+  if (target.delivered) {
+    EXPECT_EQ(pc, kHandler);
+    EXPECT_EQ((saved_status >> 6) & 1u, 1u); // The handler's interrupted STATUS.TRAP_EN.
+    return;
+  }
+  EXPECT_EQ(pc, kCode + 4 * (code.size() - 1));
+  EXPECT_EQ(sticky, trigger.cause);
+  EXPECT_EQ((status >> 6) & 1u, uint32_t{target.trap_en});
+  if (gfx12) {
+    EXPECT_EQ(trap_ctrl, 0u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Rdna, KfdRocrBoundAluTrapTest,
+    ::testing::Values(
+        RocrBoundAluTrapTarget{"Gfx1010", "gfx1010_rx5700xt.json", 10649, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1030", "gfx1030_rx6800xt.json", 14637, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1100", "gfx1100_w7900.json", kRdna3GpuId, false, false, false},
+        RocrBoundAluTrapTarget{"Gfx1100Debugger", "gfx1100_w7900.json", kRdna3GpuId, true, true,
+                               true},
+        RocrBoundAluTrapTarget{"Gfx1151", "gfx1151_8060s.json", 36524, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1201", "gfx1201_r9700.json", 8716, false, true, false}),
+    [](const auto &info) { return info.param.name; });
 
 // A memory instruction rejected before translation raises no VM fault event, so
 // it must reach the runtime as a status ROCr handles directly: a wave abort for
