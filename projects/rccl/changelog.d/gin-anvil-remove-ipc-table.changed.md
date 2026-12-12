@@ -1,1 +1,0 @@
-* The Anvil SDMA GIN backend (`NCCL_GIN_TYPE=7`) no longer keeps an IPC lookup table: device code reaches a peer's signals through the context's `signal_remote_addrs` and its windows through the window handle, as wide fabric pods already did. A process is no longer limited to 16 registered Anvil buffers. Outside a fabric pod the backend still stops at 16 ranks.
