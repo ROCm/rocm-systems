@@ -331,7 +331,7 @@ constexpr int kDdaLL128StageWindows = 2;
 constexpr size_t ddaLL128StageBytes(unsigned threads) {
   return (size_t)(threads / kDdaLL128Warp) * kDdaLL128StageWindows * kDdaLL128WireBytesPerSlice;
 }
-constexpr CachePolicy kDdaLL128StagePolicy = createCachePolicy(TemporalHint::RT, MemScope::SYS);
+constexpr CachePolicy kDdaLL128StagePolicy = cachePolicy<TemporalHint::RT, MemScope::SYS>;
 // A phase 2 fill waits on nRanks - 1 pushes: rungs at 1, 3, 7 and 15 pushes are exact at 2, 4, 8 and 16 ranks.
 constexpr int kDdaLL128StageWaitRungs = 4;
 #if ASYNC_COPY_SUPPORTED
