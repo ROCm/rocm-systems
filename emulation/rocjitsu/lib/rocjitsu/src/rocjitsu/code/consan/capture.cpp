@@ -47,7 +47,8 @@ Result validate_execution(const Manifest &manifest, const CapturedExecution &exe
   if (execution.arguments.size() > limits.argument_bytes) {
     return diagnostic.emit() << "capture argument budget exceeded";
   }
-  if (execution.entry_key != manifest.entry.original_descriptor_offset || execution.serial == 0 ||
+  if ((!manifest.publication && execution.publication_isolation) ||
+      execution.entry_key != manifest.entry.original_descriptor_offset || execution.serial == 0 ||
       (manifest.publication && execution.serial != 1) || execution.storage_slot == 0 ||
       execution.storage_generation == 0 || completion_evidence(mode) == 0 ||
       execution.completion != completion_evidence(mode) ||
@@ -95,6 +96,7 @@ std::vector<uint8_t> encode_execution(const CapturedExecution &execution) {
   wire::write_u32(payload, 40, execution.storage_slot);
   wire::write_u32(payload, 44, execution.storage_generation);
   wire::write_u32(payload, 48, execution.completion);
+  wire::write_u32(payload, 52, execution.publication_isolation);
   wire::write_u32(payload, 56, static_cast<uint32_t>(execution.arguments.size()));
   wire::write_u64(payload, 64, execution.report.size());
   std::copy(execution.context.begin(), execution.context.end(), payload.begin() + 72);
@@ -116,8 +118,7 @@ FailureOr<CapturedExecution> decode_execution(std::span<const uint8_t> payload,
                                               const ImageFacts &image, ExecutionMode mode,
                                               util::DiagnosticEmitter diagnostic,
                                               const CaptureLimits &limits) {
-  if (payload.size() < kExecutionBytes || !all_zero(payload.subspan(52, 4)) ||
-      !all_zero(payload.subspan(60, 4))) {
+  if (payload.size() < kExecutionBytes || !all_zero(payload.subspan(60, 4))) {
     return diagnostic.emit() << "missing execution fields or reserved bytes";
   }
   const uint32_t argument_bytes = *wire::read_u32(payload, 56);
@@ -136,6 +137,9 @@ FailureOr<CapturedExecution> decode_execution(std::span<const uint8_t> payload,
   if (manifest == nullptr) {
     return diagnostic.emit() << "unknown or native capture entry key";
   }
+  execution.publication_isolation = *wire::read_u32(payload, 52);
+  if (execution.publication_isolation && !manifest->publication)
+    return diagnostic.emit() << "reserved publication isolation field outside device publication";
   for (size_t index = 0; index < 3; ++index) {
     execution.dimensions.grid[index] = *wire::read_u32(payload, 8 + index * 4);
     execution.dimensions.workgroup[index] = *wire::read_u32(payload, 20 + index * 4);

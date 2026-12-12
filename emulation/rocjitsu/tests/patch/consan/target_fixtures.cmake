@@ -127,7 +127,14 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
-            set(_publication_cases publication)
+            set(_publication_cases
+                publication
+                publication_no_release
+                publication_earlier_ds_wait
+                publication_wrong_token
+                publication_vcc_store
+                publication_addend_load
+            )
             set(_pipeline_cases
                 tensor_pipeline_full
                 tensor_pipeline_partial
@@ -227,6 +234,17 @@ foreach(
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})
                 set(_source fixtures/publication.s)
+                if(_case STREQUAL "publication_no_release")
+                    set(_case_number 2)
+                elseif(_case STREQUAL "publication_wrong_token")
+                    set(_case_number 3)
+                elseif(_case STREQUAL "publication_vcc_store")
+                    set(_case_number 4)
+                elseif(_case STREQUAL "publication_earlier_ds_wait")
+                    set(_case_number 5)
+                elseif(_case STREQUAL "publication_addend_load")
+                    set(_case_number 6)
+                endif()
             elseif(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)
                 set(_includes fixtures/lds_fixture_macros.s)

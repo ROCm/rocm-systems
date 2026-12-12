@@ -357,6 +357,86 @@ TEST_F(ConSanAnalysis, PublicationUncertaintyRequiresAnOverlappingPairAcrossTheA
   EXPECT_FALSE(dependent.coverage_complete);
 }
 
+TEST_F(ConSanAnalysis, PublicationProofNeedsClosedModifiersAndBothLaneLocalEndpoints) {
+  set_publication_sites();
+  Manifest &facts = test::manifest(capture_.header);
+  auto &pub = *facts.publication;
+  pub.version = 1;
+  pub.possible_stores = {112};
+  pub.store_extent = 28;
+  pub.store_base_argument = 4;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  pub.store_base_argument = 8;
+  EXPECT_TRUE(validate_manifest(facts).succeeded());
+  CapturedExecution &execution = capture_.executions.front();
+  execution.publication_isolation = kPublicationExclusiveDispatch;
+  wire::write_u64(execution.arguments, 8, 0x2000);
+  access(0, 0, 1);
+  access(1, 0, 1, 0, 3); // Independent collision and pre-publication write/write.
+  access(1, 1, 2);
+  const auto event = [&](uint32_t wave) { return row(wave) + stride_ - kPublicationBytes; };
+  for (uint32_t wave = 0; wave < 2; ++wave) {
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationCommit,
+                    wire::kPublicationRecorded);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationMask, 1);
+    wire::write_u64(execution.report, event(wave) + wire::kPublicationAddress, 0x1000);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationOld, wave);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationNew, wave + 1);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationSequence, 1);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationOccurrence, 1);
+  }
+  const auto check = [&](uint32_t ordered, uint32_t unresolved, uint32_t conflicts) {
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    EXPECT_EQ(result.value().ordered_pairs, ordered);
+    EXPECT_EQ(result.value().ordering_unresolved_pairs, unresolved);
+    EXPECT_EQ(result.value().cross_wave_pairs, conflicts);
+    EXPECT_EQ(result.value().collision_groups, 1u);
+  };
+  // Old facts may contain a disjoint range inferred from an overwritten VCC
+  // base. Keep their raw evidence, but leave the peer pair unresolved.
+  check(0, 1, 1);
+  FailureOr<LdsRaceResult> replay = analyze();
+  ASSERT_TRUE(replay.succeeded()) << error_.message();
+  EXPECT_FALSE(replay.value().executions.front().publication_modifiers_closed);
+  EXPECT_EQ(replay.value().executions.front().publication_outcomes.size(), 2u);
+  EXPECT_NE(render_analysis(replay.value()).find("\"new\":null"), std::string::npos);
+
+  // Checked store bounds cannot compensate for an unproved addend.
+  pub.version = kPublicationProofVersion;
+  check(0, 1, 1);
+  replay = analyze();
+  ASSERT_TRUE(replay.succeeded()) << error_.message();
+  EXPECT_TRUE(replay.value().executions.front().publication_modifiers_closed);
+  EXPECT_FALSE(replay.value().executions.front().publication_addend_proven);
+  pub.addend_proven = true;
+  check(1, 0, 1);
+  // A disjoint malformed evidence slot does not participate in the handoff.
+  wire::write_u32(execution.report, record(0, 1, 1) + wire::kRecordCommit, 123);
+  check(1, 0, 1);
+  wire::write_u32(execution.report, record(0, 1, 1) + wire::kRecordCommit, 0);
+  wire::write_u64(execution.report, event(0) + wire::kPublicationAddress, 0x3000);
+  check(0, 0, 2); // Distinct four-byte tokens cannot transfer the release.
+  wire::write_u64(execution.report, event(0) + wire::kPublicationAddress, 0x1000);
+  for (uint32_t assertion : {0u, 99u}) {
+    execution.publication_isolation = assertion;
+    check(0, 1, 1);
+  }
+  execution.publication_isolation = kPublicationExclusiveDispatch;
+  wire::write_u64(execution.arguments, 8, 0xfff);
+  check(0, 1, 1);
+  wire::write_u64(execution.arguments, 8, 0x2000);
+  pub.store_extent = pub.store_base_argument = 0;
+  check(0, 1, 1);
+  pub.store_extent = 28;
+  pub.store_base_argument = 8;
+  access(1, 1, 2, 0, 3);
+  check(0, 1, 1);
+  access(1, 1, 2);
+  wire::write_u32(execution.report, event(0) + wire::kPublicationSequence, 0);
+  check(0, 1, 1);
+}
+
 TEST_F(ConSanAnalysis, LostPublicationKeepsIndependentFindingsAndRejectsInvalidOutcomes) {
   set_publication_sites();
   auto &facts = test::manifest(capture_.header);

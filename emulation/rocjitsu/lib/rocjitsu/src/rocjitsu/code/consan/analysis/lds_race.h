@@ -65,6 +65,10 @@ struct PublicationOutcome {
 struct LdsRaceExecutionResult {
   std::vector<PublicationOutcome> publication_outcomes = {};
   std::vector<uint64_t> possible_token_stores = {};
+  bool publication_isolated = false;
+  bool publication_modifiers_closed = false;
+  bool publication_addend_proven = false;
+  PublicationRelease publication_release = PublicationRelease::Device;
   uint64_t serial = 0;
   EntryKey entry_key = 0;
   std::string entry = {};

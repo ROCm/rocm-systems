@@ -45,6 +45,35 @@ TEST(ConSanPublication, RequiresPristineReadyWaitReleaseScopeAndLiveAddressPair)
   const auto &program = original.value();
   ASSERT_TRUE(program.publication);
   ASSERT_EQ(program.publication->possible_stores.size(), 4u);
+  EXPECT_EQ(program.publication->store_base_argument, 8u);
+  EXPECT_EQ(program.publication->store_extent, 31u);
+  // Replace just the first output store's scalar base with s[4:5], the
+  // counter's own pointer. The store PCs still match but the bound is lost.
+  std::vector<uint8_t> alias = bytes;
+  const size_t store = program.text_file_offset + program.publication->possible_stores.front();
+  const uint32_t first_word = *wire::read_u32(alias, store);
+  wire::write_u32(alias, store, (first_word & ~uint32_t{0x7f}) | 4);
+  const FailureOr<InputProgram> ambiguous =
+      build_input_program(alias, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(ambiguous.succeeded()) << error.message;
+  EXPECT_EQ(ambiguous.value().publication->possible_stores, program.publication->possible_stores);
+  EXPECT_EQ(ambiguous.value().publication->store_extent, 0u);
+  // Static qualification only. The second B64 load supplies the output
+  // pointer. Neither a dword-only offset nor low bits discarded by SMEM
+  // identify a naturally aligned pointer slot in the saved argument block.
+  const size_t pointer_offset_word =
+      program.text_file_offset + program.kernel.entry_text_offset + 12;
+  const uint32_t offset_word = *wire::read_u32(bytes, pointer_offset_word);
+  ASSERT_EQ(offset_word & 0xffffffu, 8u);
+  for (uint32_t offset : {4u, 7u}) {
+    std::vector<uint8_t> unaligned = bytes;
+    wire::write_u32(unaligned, pointer_offset_word, (offset_word & 0xff000000u) | offset);
+    const FailureOr<InputProgram> unbounded =
+        build_input_program(unaligned, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(unbounded.succeeded()) << error.message;
+    EXPECT_EQ(unbounded.value().publication->possible_stores, program.publication->possible_stores);
+    EXPECT_EQ(unbounded.value().publication->store_extent, 0u);
+  }
   const size_t rmw = program.text_file_offset + program.publication->atomic_offset;
   // The native source uses device scope, separate v5 result / v[2:3] address,
   // an original ready wait and a release-side device writeback.
@@ -57,6 +86,100 @@ TEST(ConSanPublication, RequiresPristineReadyWaitReleaseScopeAndLiveAddressPair)
     EXPECT_TRUE(build_input_program(altered, target, "lds_producer_consumer", error).failed());
     EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization);
   }
+}
+
+TEST(ConSanPublication, EarlierCombinedWaitsCanDrainTheLdsWrite) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_earlier_ds_wait"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  // Change only the earlier LDS drain, leaving the four release-slot NOPs intact.
+  const size_t wait =
+      original.value().text_file_offset + original.value().publication->atomic_offset - 44;
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbfc60000u); // s_wait_dscnt 0
+  constexpr std::array<std::pair<uint32_t, PublicationRelease>, 3> waits = {{
+      {0xbfc80100u, PublicationRelease::Unknown}, // LOADcnt=1, DScnt=0
+      {0xbfc90100u, PublicationRelease::Unknown}, // STOREcnt=1, DScnt=0
+      {0xbfc8003fu, PublicationRelease::Absent},  // LOADcnt=0, DScnt=no wait
+  }};
+  for (const auto &[encoding, release] : waits) {
+    SCOPED_TRACE(encoding);
+    std::vector<uint8_t> changed = bytes;
+    wire::write_u32(changed, wait, encoding);
+    const FailureOr<InputProgram> result =
+        build_input_program(changed, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    EXPECT_EQ(result.value().publication->release, release);
+    EXPECT_EQ(result.value().publication->store_extent, 31u);
+  }
+}
+
+TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_vcc_store"));
+  InputError error;
+  const FailureOr<InputProgram> result =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  ASSERT_TRUE(result.value().publication);
+  const PublicationFacts &site = *result.value().publication;
+  ASSERT_EQ(site.possible_stores.size(), 5u);
+  EXPECT_LT(site.possible_stores[0], site.atomic_offset);
+  EXPECT_GT(site.possible_stores[1], site.atomic_offset);
+  EXPECT_EQ(site.store_extent, 0u);
+}
+
+TEST(ConSanPublication, EarlierLdsLoadMustCompleteBeforeTheAddendMove) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_addend_load"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  EXPECT_TRUE(original.value().publication->addend_proven);
+  const size_t wait =
+      original.value().text_file_offset + original.value().publication->atomic_offset - 44;
+  ASSERT_EQ(wire::read_u32(bytes, wait - 8), 0xd8d80000u); // ds_load_b32
+  ASSERT_EQ(wire::read_u32(bytes, wait - 4), 0x04000007u); // v4, v7
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbfc60000u);     // s_wait_dscnt 0
+
+  const auto check_addend = [&](std::span<const uint8_t> changed, bool addend_proven) {
+    const FailureOr<InputProgram> result =
+        build_input_program(changed, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    EXPECT_EQ(result.value().publication->version, kPublicationProofVersion);
+    EXPECT_EQ(result.value().publication->addend_proven, addend_proven);
+    EXPECT_EQ(result.value().publication->release, PublicationRelease::Device);
+  };
+  // Leave the canonical release sequence intact. Its DS wait follows the move
+  // and can complete a load too late to preserve the addend.
+  constexpr std::array<std::pair<uint32_t, bool>, 5> waits = {{
+      {0xbf800000u, false}, // s_nop 0
+      {0xbfc60001u, false}, // DScnt=1
+      {0xbfc8003fu, false}, // LOADcnt=0, DScnt=no wait
+      {0xbfc80100u, true},  // LOADcnt=1, DScnt=0
+      {0xbfc90100u, true},  // STOREcnt=1, DScnt=0
+  }};
+  for (const auto &[encoding, addend_proven] : waits) {
+    SCOPED_TRACE(encoding);
+    std::vector<uint8_t> changed = bytes;
+    wire::write_u32(changed, wait, encoding);
+    check_addend(changed, addend_proven);
+  }
+
+  std::vector<uint8_t> independent = bytes;
+  wire::write_u32(independent, wait - 4, 0x06000007u); // ds_load_b32 v6, v7
+  wire::write_u32(independent, wait, 0xbf800000u);
+  check_addend(independent, true);
 }
 #endif
 

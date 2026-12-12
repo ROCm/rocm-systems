@@ -12,6 +12,9 @@
 CONSAN_KERNEL:
   s_load_b64 s[4:5], s[0:1], 0
   s_load_b64 s[6:7], s[0:1], 8
+#if CONSAN_CASE == 4
+  s_load_b64 vcc, s[0:1], 8
+#endif
   s_wait_kmcnt 0
   s_mov_b32 vcc_lo, 0x12500001
   s_mov_b32 exec_lo, 1
@@ -19,15 +22,42 @@ CONSAN_KERNEL:
   v_mov_b32 v2, s4
   v_mov_b32 v3, s5
   v_lshrrev_b32 v7, 3, v0
+#if CONSAN_CASE == 3
+  // Lane zero in waves 0 and 1 selects the first and second aligned U32.
+  VECTOR_ADD v2, v7, v2
+#endif
   VECTOR_ADD v8, 10, v0
   ds_store_b32 v7, v8
+#if CONSAN_CASE == 5
+  s_wait_dscnt 0
+#endif
+#if CONSAN_CASE == 4
+  // The previous kernarg load into VCC does not describe this token store.
+  s_mov_b64 vcc, s[4:5]
+  v_mov_b32 v14, 0
+  global_store_b32 v14, v14, vcc
+#endif
+#if CONSAN_CASE == 6
+  ds_load_b32 v4, v7
+  s_wait_dscnt 0
+#endif
   v_mov_b32 v4, 1
   s_wait_loadcnt 0
   s_wait_storecnt 0
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5
+  .rept 3
+    s_nop 0
+  .endr
+#else
   global_wb scope:SCOPE_DEV
+#endif
   s_wait_storecnt 0
   s_wait_loadcnt 0
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5
+  s_nop 0
+#else
   s_wait_dscnt 0
+#endif
   s_wait_xcnt 0
   global_atomic_add_u32 v5, v[2:3], v4, off th:TH_ATOMIC_RETURN scope:SCOPE_DEV
   s_wait_loadcnt 0

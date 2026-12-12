@@ -485,6 +485,14 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       continue;
     }
     const LdsRaceParticipant &access = observation.participant;
+    if (facts.publication && !result.publication_outcomes.empty()) {
+      const PublicationOutcome &event = result.publication_outcomes.back();
+      if (event.wave == wave &&
+          (access.original_offset < event.site) != (access.sequence <= event.preceding_sequence)) {
+        evidence.journal_complete = false;
+        issue(result, wave, access.site, "access_sequence_contradicts_publication", workgroup);
+      }
+    }
     for (const std::optional<Completion> &completion : evidence.journal) {
       // A completion's sequence counts accesses already observed by this wave.
       // A post-B0 access with phase=1, sequence=1 needs B0's boundary sequence=0;
@@ -512,6 +520,24 @@ struct Bucket {
   std::map<uint32_t, Wave> waves;
 };
 
+bool close_publication_modifiers(const Manifest &facts, const CapturedExecution &execution,
+                                 const LdsRaceExecutionResult &result) {
+  const PublicationFacts &pub = *facts.publication;
+  if (pub.version != kPublicationProofVersion || !result.publication_isolated ||
+      result.publication_outcomes.size() != 2 || result.publication_outcomes[0].wave != 0 ||
+      result.publication_outcomes[1].wave != 1)
+    return false;
+  if (pub.possible_stores.empty())
+    return true;
+  const std::optional<uint64_t> base = wire::read_u64(execution.arguments, pub.store_base_argument);
+  if (!pub.store_extent || !base || !*base || *base > UINT64_MAX - pub.store_extent)
+    return false;
+  return std::ranges::all_of(result.publication_outcomes, [&](const PublicationOutcome &rmw) {
+    return rmw.address >= *base + pub.store_extent ||
+           (rmw.address < *base && *base - rmw.address >= 4);
+  });
+}
+
 // Where one LDS access lies relative to validated workgroup barrier witnesses.
 // Each mask bit identifies a journal slot. before and after describe the access
 // relative to that slot's barrier, as in this two-barrier example:
@@ -531,12 +557,13 @@ public:
   // endpoints need no journal; barrier scopes require the adjacent witnesses.
   bool interval_complete = false;
   uint32_t phase = 0;
+  bool publication_closed = false;
   auto operator<=>(const Position &) const = default;
 };
 
 Position position(const Observation &observation, const Manifest &facts,
                   std::span<const WaveEvidence> evidence, uint32_t complete_witnesses,
-                  bool complete_exit) {
+                  bool complete_exit, const LdsRaceExecutionResult &execution) {
   Position result;
   if (!observation.phase_valid) {
     return result;
@@ -549,6 +576,26 @@ Position position(const Observation &observation, const Manifest &facts,
     // opposite sides of the RMW. Same-side pairs still have a closed interval.
     result.interval_complete = true;
     result.phase = observation.participant.original_offset > facts.publication->atomic_offset;
+    if (complete_exit && execution.publication_modifiers_closed &&
+        execution.publication_addend_proven) {
+      const LdsRaceParticipant &access = observation.participant;
+      const PublicationOutcome &event = execution.publication_outcomes[access.wave];
+      const PublicationOutcome &peer = execution.publication_outcomes[1 - access.wave];
+      const bool before = result.phase == 0;
+      if (access.mask == 1 && before == (access.sequence <= event.preceding_sequence) &&
+          ((before && access.access == AccessKind::Write) ||
+           (!before && access.access == AccessKind::Read)) &&
+          std::min(event.old_value, peer.old_value) == 0 &&
+          std::max(event.old_value, peer.old_value) == 1) {
+        const bool same_token = event.address == peer.address;
+        const PublicationRelease release = facts.publication->release;
+        result.publication_closed = !same_token || release != PublicationRelease::Unknown;
+        if (same_token && release == PublicationRelease::Device) {
+          result.before = before && event.old_value == 0;
+          result.after = !before && event.old_value == 1;
+        }
+      }
+    }
     return result;
   }
   if (facts.scope == ScopeKind::NativeLdsNoSynchronization) {
@@ -599,7 +646,9 @@ LdsRaceOrdering ordering(const Position &first, const Position &second) {
   // after=0b0, so neither intersection orders them. Unordered requires both
   // endpoints in the same closed interval (same phase); missing or contradictory
   // required boundaries leave the candidate Unresolved.
-  return first.interval_complete && second.interval_complete && first.phase == second.phase
+  return first.interval_complete && second.interval_complete &&
+                 (first.phase == second.phase ||
+                  (first.publication_closed && second.publication_closed))
              ? LdsRaceOrdering::Unordered
              : LdsRaceOrdering::Unresolved;
 }
@@ -632,14 +681,14 @@ bool compare(const std::vector<const Observation *> &first,
   };
   std::map<Position, OrderingGroup> first_groups, second_groups;
   for (const Observation *observation : first) {
-    OrderingGroup &group =
-        first_groups[position(*observation, facts, evidence, complete_witnesses, complete_exit)];
+    OrderingGroup &group = first_groups[position(*observation, facts, evidence, complete_witnesses,
+                                                 complete_exit, result)];
     ++group.count;
     group.lanes += observation->lanes();
   }
   for (size_t index = 0; index < second.size(); ++index) {
-    OrderingGroup &group =
-        second_groups[position(*second[index], facts, evidence, complete_witnesses, complete_exit)];
+    OrderingGroup &group = second_groups[position(*second[index], facts, evidence,
+                                                  complete_witnesses, complete_exit, result)];
     ++group.count;
     group.lanes += second[index]->lanes();
     group.indices.push_back(index);
@@ -674,7 +723,7 @@ bool compare(const std::vector<const Observation *> &first,
       break;
     }
     const Position left_position =
-        position(*left, facts, evidence, complete_witnesses, complete_exit);
+        position(*left, facts, evidence, complete_witnesses, complete_exit, result);
     std::map<Position, size_t> cursors;
     for (;;) {
       size_t next = second.size();
@@ -752,6 +801,12 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
         result.selected_workgroups.size() * layout.value().waves_per_workgroup;
   for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave) {
     read_wave(facts, execution, layout.value(), wave, examples, result, observations, completions);
+  }
+  if (facts.publication) {
+    result.publication_release = facts.publication->release;
+    result.publication_addend_proven = facts.publication->addend_proven;
+    result.publication_isolated = execution.publication_isolation == kPublicationExclusiveDispatch;
+    result.publication_modifiers_closed = close_publication_modifiers(facts, execution, result);
   }
   result.workgroup_count = layout.value().workgroup_count;
   result.waves_per_workgroup = layout.value().waves_per_workgroup;

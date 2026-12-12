@@ -77,6 +77,10 @@ constexpr size_t kBoundaryWireBytes = 36;
 // Manifest prefix (144), entry fields including the name length (92), address
 // quota (4), and site, barrier, and boundary counts (4 each).
 constexpr size_t kFixedPayloadBytes = 144 + 92 + 4 + 4 + 4 + 4;
+// The extended table's release word also carries the checked-proof tag and
+// addend evidence. Older readers reject those bits as an invalid release.
+constexpr uint32_t kCheckedPublication = 1u << 31;
+constexpr uint32_t kPublicationAddendProven = 1u << 30;
 
 void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u32(site.id);
@@ -176,6 +180,7 @@ uint64_t wire::manifest_bytes(const Manifest &manifest) {
   const uint64_t publication_bytes =
       manifest.publication
           ? sizeof(uint64_t) + sizeof(uint32_t) +
+                (manifest.publication->version ? 3 * sizeof(uint32_t) : 0) +
                 uint64_t{manifest.publication->possible_stores.size()} * sizeof(uint64_t)
           : 0;
   return kEnvelopeBytes + kFixedPayloadBytes + manifest.entry.name.size() +
@@ -265,6 +270,18 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         return diagnostic.emit() << "invalid possible token modifier";
       previous = store;
     }
+    if ((pub.release != PublicationRelease::Device && pub.release != PublicationRelease::Unknown &&
+         pub.release != PublicationRelease::Absent) ||
+        (!pub.version && pub.release != PublicationRelease::Device))
+      return diagnostic.emit() << "invalid publication release evidence";
+    if (pub.version > kPublicationProofVersion ||
+        (pub.version != kPublicationProofVersion && pub.addend_proven))
+      return diagnostic.emit() << "invalid publication proof version or addend evidence";
+    if ((!pub.version && pub.store_extent) || (!pub.store_extent && pub.store_base_argument) ||
+        (pub.store_extent && (pub.possible_stores.empty() || pub.store_base_argument % 8 ||
+                              !util::is_range_in_bounds(pub.store_base_argument, 8,
+                                                        manifest.entry.original_kernarg_bytes))))
+      return diagnostic.emit() << "invalid publication store bounds";
   }
   if (wire::manifest_bytes(manifest) > limits.metadata_bytes) {
     return diagnostic.emit() << "static facts exceed metadata budget";
@@ -683,7 +700,19 @@ FailureOr<std::vector<uint8_t>> encode_manifest(const Manifest &manifest,
   }
   if (manifest.publication) {
     payload.u64(manifest.publication->atomic_offset);
-    payload.u32(static_cast<uint32_t>(manifest.publication->possible_stores.size()));
+    const PublicationFacts &pub = *manifest.publication;
+    payload.u32(static_cast<uint32_t>(pub.possible_stores.size()) | (pub.version ? 1u << 31 : 0));
+    if (pub.version) {
+      uint32_t qualification = static_cast<uint32_t>(pub.release);
+      if (pub.version == kPublicationProofVersion) {
+        qualification |= kCheckedPublication;
+        if (pub.addend_proven)
+          qualification |= kPublicationAddendProven;
+      }
+      payload.u32(qualification);
+      payload.u32(pub.store_base_argument);
+      payload.u32(pub.store_extent);
+    }
     for (uint64_t pc : manifest.publication->possible_stores)
       payload.u64(pc);
   }
@@ -808,8 +837,29 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
   if (manifest.scope == ScopeKind::DevicePublication) {
     auto &publication = manifest.publication.emplace();
     uint32_t stores = 0;
-    if (!decoder.u64(publication.atomic_offset) || !decoder.u32(stores) || stores > limits.sites ||
-        stores > decoder.remaining() / 8)
+    if (!decoder.u64(publication.atomic_offset) || !decoder.u32(stores))
+      return diagnostic.emit() << "truncated publication table";
+    publication.version = stores >> 31;
+    stores &= 0x7fffffff;
+    if (publication.version) {
+      uint32_t release = 0;
+      if (!decoder.u32(release) || !decoder.u32(publication.store_base_argument) ||
+          !decoder.u32(publication.store_extent))
+        return diagnostic.emit() << "invalid publication proof profile";
+      if (release & kCheckedPublication) {
+        publication.version = kPublicationProofVersion;
+        publication.addend_proven = (release & kPublicationAddendProven) != 0;
+        release &= ~(kCheckedPublication | kPublicationAddendProven);
+        if (!release)
+          return diagnostic.emit() << "invalid checked publication release evidence";
+      }
+      if (release > static_cast<uint32_t>(PublicationRelease::Absent))
+        return diagnostic.emit() << "invalid publication release evidence";
+      // Legacy zero only described the four NOPs. Earlier waits were unchecked.
+      publication.release =
+          release == 0 ? PublicationRelease::Unknown : static_cast<PublicationRelease>(release);
+    }
+    if (stores > limits.sites || stores > decoder.remaining() / 8)
       return diagnostic.emit() << "invalid publication table";
     publication.possible_stores.resize(stores);
     for (uint64_t &pc : publication.possible_stores)
