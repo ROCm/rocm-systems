@@ -4,23 +4,26 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include <sys/mman.h>
 #include <sys/stat.h>
-#include <cerrno>
 #include <cinttypes>
 #include <cassert>
-#include <cstring>
 #include "impl/wddm/gpu_memory.h"
 #include "impl/wddm/device.h"
-#include "util/os.h"
 #include "util/utils.h"
-#include "dxcore_loader.h"
+
+/* This file is also built for native Windows; the CPU-view relocation is Linux-only. */
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <cerrno>
+#include <cstring>
+#endif
 
 using namespace std;
 
 namespace wsl {
 namespace thunk {
 
+#if defined(__linux__)
 namespace {
 
 /* Relocating a D3DKMTLock2 view is WDDM-only, so these stay here rather than in the runtime's
@@ -80,7 +83,21 @@ bool ReserveExact(void* addr, size_t size) {
 #endif
 }
 
+/* Replace a range with an inaccessible anonymous reservation, so the VA stays ours. */
+bool UncommitRange(void* addr, size_t size) {
+  if (addr == nullptr || size == 0) return false;
+
+  void* mapped = ::mmap(addr, size, PROT_NONE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+  if (mapped == MAP_FAILED) {
+    pr_err("[cpu-map] mmap(%p, %zu, FIXED) failed: %s\n", addr, size, strerror(errno));
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
+#endif  // defined(__linux__)
 
 // Base-address alignment a tiled surface requires, derived from its swizzle mode.
 //
@@ -786,7 +803,7 @@ ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
       // longer ours. Strand the pin instead; destroying the allocation releases it.
       pr_err("[cpu-map] lost the race to reclaim the vacated lock address %p; "
              "refusing the host grant and stranding the lock\n", cpu_ptr);
-      rocr::os::UncommitMemory(target_va, size);
+      UncommitRange(target_va, size);
       is_cpu_mapped_ = false;
       cpu_lock_addr_ = nullptr;
       cpu_view_va_ = nullptr;
@@ -807,7 +824,7 @@ ErrorCode GpuMemory::CpuUnmapFromVa(void* target_va, size_t size) {
 
   // Return the range to a bare reservation first: the PFN mapping lives at target_va, but
   // Unlock2 only knows the address it handed out.
-  if (!rocr::os::UncommitMemory(target_va, size)) {
+  if (!UncommitRange(target_va, size)) {
     pr_err("[cpu-map] failed to return %p to a reservation\n", target_va);
     return ErrorCode::Unknown;
   }

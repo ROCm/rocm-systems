@@ -973,9 +973,14 @@ hsa_status_t Runtime::GetSystemInfo(hsa_system_info_t attribute, void* value) {
     case HSA_AMD_SYSTEM_INFO_HOST_VMEM_ALLOC_SUPPORTED: {
       // Allocation only -- no DMA-BUF export/import implied. WSL/DXG serves host views
       // through D3DKMTLock2, so it qualifies here while the DMA-BUF query above stays false.
+      // The CPU view entry points are optional, so an older librocdxg loads with them null;
+      // without both, ROCr cannot place or revoke a host view and must report no support.
       auto* runtime = core::Runtime::runtime_singleton_;
+      const bool wsl_host_view = runtime->thunkLoader()->IsWslDxg() &&
+                                 HSAKMT_CALL(hsaKmtMemoryCpuMapToVa) != nullptr &&
+                                 HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) != nullptr;
       *((bool*)value) = runtime->VirtualMemApiSupported() && !runtime->gpu_agents().empty() &&
-                        (!runtime->thunkLoader()->IsDXG() || runtime->thunkLoader()->IsWslDxg());
+                        (!runtime->thunkLoader()->IsDXG() || wsl_host_view);
       break;
     }
     default:
