@@ -287,6 +287,7 @@ protected:
   PluginFixture fixture;
   StringSink *sink = nullptr;
   RaceDetectorPlugin *plugin = nullptr;
+  const char *plugin_config = R"({"lds_waw":true})";
   /// Wave slots on the CU; a derived fixture may raise it before SetUp().
   uint32_t wf_slots = 2;
   std::array<Wavefront *, 2> waves{};
@@ -300,7 +301,7 @@ protected:
     sink = &sink_config.emplace<StringSink>();
     fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sink_config));
     auto race_plugin = std::make_unique<RaceDetectorPlugin>();
-    ASSERT_TRUE(race_plugin->initialize(R"({"lds_waw":true})").succeeded());
+    ASSERT_TRUE(race_plugin->initialize(plugin_config).succeeded());
     plugin = race_plugin.get();
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(race_plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
@@ -339,7 +340,8 @@ protected:
     const size_t previous = sink->str().size();
     fixture.plugin_group_->onAmdgpuTensorDmaIssued({.is_load = is_load, .lds_ranges = ranges},
                                                    *waves[wave]);
-    return sink->str().find("RACE ", previous) != std::string::npos;
+    const auto output = std::string_view(sink->str()).substr(previous);
+    return output.starts_with("RACE ") || output.find("\nRACE ") != std::string_view::npos;
   }
 
   bool tensor_load(int wave, std::initializer_list<TensorDmaLdsRange> ranges) {
@@ -6629,6 +6631,156 @@ TEST(RaceDetectorPluginTest, DualOffsetStoreTracksBothOffsetOrders) {
         << report;
     EXPECT_NE(report.find("ds_write2_b32"), std::string::npos) << report;
     EXPECT_NE(report.find("ds_read_b32"), std::string::npos) << report;
+  }
+}
+
+class WorkgroupTraceTest : public ::testing::TestWithParam<uint32_t> {};
+
+TEST_P(WorkgroupTraceTest, FollowsIssueOrderAndFiltersDispatch) {
+  const uint32_t wave_size = GetParam();
+  const bool wave32 = wave_size == 32;
+  const uint64_t exec = 1u | (uint64_t{1} << (wave_size - 1));
+  for (bool tracing : {false, true}) {
+    SCOPED_TRACE(tracing);
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(2, wave32 ? "rdna3_5" : "cdna4", wave_size));
+    PluginSinkConfig config;
+    auto &sink = config.emplace<StringSink>();
+    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(config));
+    auto plugin = std::make_unique<RaceDetectorPlugin>();
+    ASSERT_TRUE(plugin
+                    ->initialize(tracing
+                                     ? R"({"lds_waw":true,"trace":{"dispatch":1,"workgroup":0}})"
+                                     : R"({"lds_waw":true})")
+                    .succeeded());
+    auto &group = *fixture.plugin_group_;
+    ASSERT_TRUE(group.add(std::move(plugin)));
+    fixture.soc->set_plugin_group(fixture.plugin_group_);
+    group.onInit();
+    auto &cu = *fixture.cu();
+    auto decoder = Decoder::create(cu.arch());
+    ASSERT_NE(decoder, nullptr);
+
+    for (uint32_t dispatch : {1u, 2u}) {
+      auto *first = cu.dispatch_wf(0, 0x1000, 104, 256, wave_size);
+      auto *second = cu.dispatch_wf(0, 0x2000, 104, 256, wave_size);
+      ASSERT_NE(first, nullptr);
+      ASSERT_NE(second, nullptr);
+      std::array waves{first, second};
+      for (auto *wave : waves) {
+        wave->set_dispatch_id(dispatch);
+        wave->set_exec(exec);
+        wave->set_lds_size(256);
+        for (uint32_t lane : {0u, wave_size - 1}) {
+          cu.write_vgpr(wave->vgpr_alloc().base, lane, 0);
+          cu.write_vgpr(wave->vgpr_alloc().base + 1, lane, 1);
+          cu.write_vgpr(wave->vgpr_alloc().base + 2, lane, 2);
+        }
+      }
+      group.onAmdgpuWorkgroupDispatched(dispatch, 0, 512, 208, waves);
+      const auto issue = [&](Wavefront &wave, std::span<const uint32_t> words, bool memory) {
+        auto decoded = decoder->decode_window(words, wave.pc);
+        ASSERT_TRUE(decoded.succeeded());
+        group.onAmdgpuBeforeExecuteInstruction(wave.pc, *decoded.value(), wave);
+        if (memory) {
+          ASSERT_TRUE(cu.execute_instruction(decoded.value().get(), wave).succeeded());
+          ASSERT_EQ(
+              test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(decoded.value()), wave),
+              VmAccessOutcome::Complete);
+        }
+        wave.pc += words.size_bytes();
+      };
+      const auto two_stores =
+          wave32 ? rdna3_5::build_ds(rdna3_5::kDsStore2addrB32Ds,
+                                     {.offset0 = 4, .data0 = 1, .data1 = 2})
+                 : cdna4::build_ds(cdna4::kDsWrite2B32Ds, {.offset0 = 4, .data0 = 1, .data1 = 2});
+      const auto store = wave32 ? rdna3_5::build_ds(rdna3_5::kDsStoreB32Ds, {.data0 = 1})
+                                : cdna4::build_ds(cdna4::kDsWriteB32, {.data0 = 1});
+      const auto wait = wave32 ? rdna3_5::build_sopp(rdna3_5::kSWaitcntSopp)
+                               : cdna4::build_sopp(cdna4::kSWaitcntSopp);
+      const auto barrier = wave32 ? rdna3_5::build_sopp(rdna3_5::kSBarrierSopp)
+                                  : cdna4::build_sopp(cdna4::kSBarrierSopp);
+      ASSERT_NO_FATAL_FAILURE(issue(*first, two_stores, true));
+      ASSERT_NO_FATAL_FAILURE(issue(*second, store, true));
+      for (auto *wave : waves) {
+        ASSERT_NO_FATAL_FAILURE(issue(*wave, wait, false));
+      }
+      for (auto *wave : waves) {
+        ASSERT_NO_FATAL_FAILURE(issue(*wave, barrier, false));
+      }
+      report_workgroup_barrier(group, waves);
+      for (auto *wave : waves) {
+        wave->halt();
+      }
+    }
+    const std::string &report = sink.str();
+    EXPECT_NE(report.find("dispatch=1 type=LDS"), std::string::npos) << report;
+    EXPECT_NE(report.find("dispatch=2 type=LDS"), std::string::npos) << report;
+    EXPECT_EQ(report.find("TRACE dispatch=2"), std::string::npos) << report;
+    if (!tracing) {
+      EXPECT_EQ(report.find("TRACE "), std::string::npos) << report;
+      continue;
+    }
+    size_t next = 0;
+    const std::array<std::string, 7> expected{
+        std::format("wave=0 pc=0x1000 exec={:#018x} event=lds access=write ranges=[0,4),[16,20)",
+                    exec),
+        std::format("wave=1 pc=0x2000 exec={:#018x} event=lds access=write ranges=[0,4)", exec),
+        "event=wait inst=s_waitcnt",
+        "event=wait inst=s_waitcnt",
+        "event=barrier inst=s_barrier",
+        "event=barrier inst=s_barrier",
+        "event=barrier_pass"};
+    for (const auto &record : expected) {
+      const size_t found = report.find(record, next);
+      ASSERT_NE(found, std::string::npos) << record << '\n' << report;
+      next = found + record.size();
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(WaveSize, WorkgroupTraceTest, ::testing::Values(32u, 64u));
+
+TEST(RaceDetectorPluginTest, WorkgroupTraceRequiresBothUnsignedIds) {
+  for (const char *config : {R"({"trace":true})", R"({"trace":{"dispatch":1}})",
+                             R"({"trace":{"dispatch":-1,"workgroup":0}})",
+                             R"({"trace":{"dispatch":1,"workgroup":4294967296}})"}) {
+    RaceDetectorPlugin plugin;
+    util::StringDiagnostic diagnostic;
+    EXPECT_TRUE(plugin.initialize(config, diagnostic.emitter()).failed()) << config;
+  }
+}
+
+class TensorDmaWorkgroupTraceTest : public TensorDmaRaceTest {
+protected:
+  TensorDmaWorkgroupTraceTest() {
+    plugin_config = R"({"trace":{"dispatch":0,"workgroup":0,"events":["lds","instruction"]}})";
+  }
+};
+
+TEST_F(TensorDmaWorkgroupTraceTest, SelectsEventsAndRecordsTensorRangesAtIssue) {
+  EXPECT_FALSE(tensor_load(0, {{.address = 0, .bytes = 8}, {.address = 12, .bytes = 8}}));
+  EXPECT_FALSE(tensor_store(0, {}));
+  ASSERT_NO_FATAL_FAILURE(record_register_probe(*fixture.plugin_group_, *waves[0]));
+  const auto &report = sink->str();
+  EXPECT_NE(report.find("event=lds access=write ranges=[0,8),[12,20) inst=tensor_load_to_lds"),
+            std::string::npos)
+      << report;
+  EXPECT_NE(report.find("event=lds access=read ranges=[] inst=tensor_store_from_lds"),
+            std::string::npos)
+      << report;
+  EXPECT_NE(report.find("event=instruction inst=s_nop"), std::string::npos) << report;
+  barrier();
+  EXPECT_EQ(sink->str().find("event=barrier"), std::string::npos) << sink->str();
+}
+
+TEST(RaceDetectorPluginTest, WorkgroupTraceRejectsInvalidEventNames) {
+  for (const char *config : {R"({"trace":{"dispatch":1,"workgroup":0,"events":[]}})",
+                             R"({"trace":{"dispatch":1,"workgroup":0,"events":["memory"]}})",
+                             R"({"trace":{"dispatch":1,"workgroup":0,"events":[2]}})"}) {
+    RaceDetectorPlugin plugin;
+    util::StringDiagnostic diagnostic;
+    EXPECT_TRUE(plugin.initialize(config, diagnostic.emitter()).failed()) << config;
   }
 }
 
