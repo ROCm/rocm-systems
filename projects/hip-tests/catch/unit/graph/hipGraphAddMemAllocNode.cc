@@ -1425,6 +1425,57 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_With_Cloneed_Graph) {
   HIP_CHECK(hipStreamDestroy(stream));
 }
 /**
+ * Test Description
+ * ------------------------
+ * - Launch a captured alloc -> memset -> free graph twice back-to-back, trimming graph
+ *   memory after each iteration, to race the worker thread's VA remap (no direct dispatch)
+ *   against command creation for the next launch. The second launch may be rejected with
+ *   hipErrorInvalidValue; every other launch must succeed.
+ * Test source
+ * ------------------------
+ * - /unit/graph/hipGraphAddMemAllocNode.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Positive_BackToBackLaunchAfterTrim) {
+  int mem_pool_support = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&mem_pool_support, hipDeviceAttributeMemoryPoolsSupported, 0));
+  if (!mem_pool_support) {
+    HIP_SKIP_TEST("Runtime doesn't support Memory Pool. Skip the test case.");
+  }
+
+  constexpr size_t kBytes = 256 * 1024 * 1024;
+  constexpr int kIterations = 20;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  void* dptr = nullptr;
+  HIP_CHECK(hipMallocAsync(&dptr, kBytes, stream));
+  HIP_CHECK(hipMemsetAsync(dptr, 0x5a, 4096, stream));
+  HIP_CHECK(hipFreeAsync(dptr, stream));
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+
+  for (int i = 0; i < kIterations; ++i) {
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    const hipError_t second = hipGraphLaunch(graph_exec, stream);
+    INFO("iteration " << i);
+    REQUIRE((second == hipSuccess || second == hipErrorInvalidValue));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipDeviceGraphMemTrim(0));
+  }
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
  * End doxygen group GraphTest.
  * @}
  */

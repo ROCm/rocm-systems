@@ -1933,6 +1933,9 @@ graph:
   Unit_hipGraphAddMemAllocNode_Negative_With_Cloneed_Graph:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddMemAllocNode_Positive_BackToBackLaunchAfterTrim:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddMemFreeNode_Negative_Params:
     <<: *level_default
     tags: [node]

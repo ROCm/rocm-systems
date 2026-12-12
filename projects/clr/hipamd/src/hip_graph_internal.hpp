@@ -2683,9 +2683,7 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
     }
     commands_.reserve(1);
     amd::Command* command = nullptr;
-    if (!AMD_DIRECT_DISPATCH) {
-      WorkerThreadLock_.lock();
-    }
+    amd::ScopedLock lock(AMD_DIRECT_DISPATCH ? nullptr : &WorkerThreadLock_);
 
     hip::MemcpyType type = hipHostToHost;
     size_t dOffset, sOffset;
@@ -2703,15 +2701,9 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
       status = ihipMemcpyCommand(command, dstMemory, src_, count_, kind_, *stream, dOffset);
       type = ihipGetMemcpyType(src_, dstMemory);
     } else {
-      if (!AMD_DIRECT_DISPATCH) {
-        WorkerThreadLock_.unlock();
-      }
       return hipErrorInvalidValue;
     }
     if (status != hipSuccess || command == nullptr) {
-      if (!AMD_DIRECT_DISPATCH) {
-        WorkerThreadLock_.unlock();
-      }
       return (status != hipSuccess) ? status : hipErrorOutOfMemory;
     }
     assert(type != hipHostToHost && "This type should be handled by returning an error code");
@@ -2721,9 +2713,6 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
       amd::CopyMetadata copyMetadata = cpycmd->copyMetadata();
       copyMetadata.copyEnginePreference_ = amd::CopyMetadata::CopyEnginePreference::BLIT;
       cpycmd->SetCopyMetadata(copyMetadata);
-    }
-    if (!AMD_DIRECT_DISPATCH) {
-      WorkerThreadLock_.unlock();
     }
     commands_.emplace_back(command);
     return status;
@@ -3318,6 +3307,7 @@ class GraphMemsetNode : public GraphNode {
     if (status != hipSuccess) {
       return status;
     }
+    amd::ScopedLock lock(AMD_DIRECT_DISPATCH ? nullptr : &WorkerThreadLock_);
     if (memsetParams_.height == 1 && depth_ == 1) {
       size_t sizeBytes = memsetParams_.width * memsetParams_.elementSize;
       size_t offset = 0;
@@ -3671,68 +3661,65 @@ class GraphMemAllocNode final : public GraphNode {
           phys_ptr_ref_(phys_ptr_ref) {}
 
     virtual void submit(device::VirtualDevice& device) final {
-      if (!AMD_DIRECT_DISPATCH) {
-        WorkerThreadLock_.lock();
-      }
+      size_t aligned_size = 0;
+      bool relaunch = false;
+      bool remap_needed = false;
+      void* dptr = nullptr;
+      {
+        amd::ScopedLock lock(AMD_DIRECT_DISPATCH ? nullptr : &WorkerThreadLock_);
+        const auto& dev_info = queue()->device().info();
+        aligned_size = amd::alignUp(size_, dev_info.virtualMemAllocGranularityRecommended_);
+        relaunch = *mapped_ref_;
 
-      const auto& dev_info = queue()->device().info();
-      auto aligned_size = amd::alignUp(size_, dev_info.virtualMemAllocGranularityRecommended_);
-      const bool relaunch = *mapped_ref_;
-
-      // On first launch remove stale VA reference; on re-launch sub_obj must persist
-      if (!relaunch) {
-        if (amd::MemObjMap::FindMemObj(va_->getSvmPtr())) {
-          amd::MemObjMap::RemoveMemObj(va_->getSvmPtr());
-        }
-      }
-
-      // Re-launch passes phys_ptr hint so FindMemory matches by exact address;
-      // first launch passes nullptr to allocate fresh physical memory
-      auto dptr = graph_->AllocateMemory(
-          aligned_size, static_cast<hip::Stream*>(queue()),
-          relaunch ? *phys_ptr_ref_ : nullptr);
-      if (dptr == nullptr) {
-        LogError("Graph MemAlloc node failed to allocate device memory");
-        setStatus(CL_OUT_OF_RESOURCES);
-        // Report on the launching stream. Leave mapped_ref_ false so a later
-        // launch retries allocation instead of treating this VA as mapped.
-        static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorOutOfMemory);
-        if (!AMD_DIRECT_DISPATCH) {
-          WorkerThreadLock_.unlock();
-        }
-        return;
-      }
-      size_t offset = 0;
-      memory_ = getMemoryObjectForCurrentDevice(dptr, offset);
-      if (!AMD_DIRECT_DISPATCH) {
-        memory_->retain();
-      }
-      size_ = aligned_size;
-
-      // Remap is needed on relaunch when the original physical memory was
-      // reused by another consumer (another graph on different stream). In that
-      // case AllocateMemory returns new physical memory and the VA must be
-      // remapped from the old physical address to the new one.
-      const bool remap_needed = relaunch && (dptr != *phys_ptr_ref_);
-
-      if (!relaunch || remap_needed) {
-        if (remap_needed) {
-          // Unmap old VA→old_phys before mapping to new physical memory.
-          // Submit directly to the device (not enqueue) since we're already
-          // on the queue thread inside submit(). Enqueuing would push to the
-          // back of the FIFO and deadlock the non-DD queue thread.
-          auto* sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
-          if (sub_obj != nullptr) {
-            amd::VirtualMapCommand unmap_cmd(
-                *static_cast<amd::HostQueue*>(queue()), amd::Command::EventWaitList{},
-                va_->getSvmPtr(), sub_obj->getSize(), nullptr);
-            device.submitVirtualMap(unmap_cmd);
+        // On first launch remove stale VA reference; on re-launch sub_obj must persist
+        if (!relaunch) {
+          if (amd::MemObjMap::FindMemObj(va_->getSvmPtr())) {
+            amd::MemObjMap::RemoveMemObj(va_->getSvmPtr());
           }
         }
-        VirtualMapCommand::submit(device);
-      }
-      if (!AMD_DIRECT_DISPATCH) {
-        WorkerThreadLock_.unlock();
+
+        // Re-launch passes phys_ptr hint so FindMemory matches by exact address;
+        // first launch passes nullptr to allocate fresh physical memory
+        dptr = graph_->AllocateMemory(
+            aligned_size, static_cast<hip::Stream*>(queue()),
+            relaunch ? *phys_ptr_ref_ : nullptr);
+        if (dptr == nullptr) {
+          LogError("Graph MemAlloc node failed to allocate device memory");
+          setStatus(CL_OUT_OF_RESOURCES);
+          // Report on the launching stream. Leave mapped_ref_ false so a later
+          // launch retries allocation instead of treating this VA as mapped.
+          static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorOutOfMemory);
+          return;
+        }
+        size_t offset = 0;
+        memory_ = getMemoryObjectForCurrentDevice(dptr, offset);
+        if (!AMD_DIRECT_DISPATCH) {
+          memory_->retain();
+        }
+        size_ = aligned_size;
+
+        // Remap is needed on relaunch when the original physical memory was
+        // reused by another consumer (another graph on different stream). In that
+        // case AllocateMemory returns new physical memory and the VA must be
+        // remapped from the old physical address to the new one.
+        remap_needed = relaunch && (dptr != *phys_ptr_ref_);
+
+        if (!relaunch || remap_needed) {
+          if (remap_needed) {
+            // Unmap old VA→old_phys before mapping to new physical memory.
+            // Submit directly to the device (not enqueue) since we're already
+            // on the queue thread inside submit(). Enqueuing would push to the
+            // back of the FIFO and deadlock the non-DD queue thread.
+            auto* sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
+            if (sub_obj != nullptr) {
+              amd::VirtualMapCommand unmap_cmd(
+                  *static_cast<amd::HostQueue*>(queue()), amd::Command::EventWaitList{},
+                  va_->getSvmPtr(), sub_obj->getSize(), nullptr);
+              device.submitVirtualMap(unmap_cmd);
+            }
+          }
+          VirtualMapCommand::submit(device);
+        }
       }
       if (!relaunch || remap_needed) {
         amd::Memory* vaddr_sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
@@ -3851,15 +3838,18 @@ class GraphMemAllocNode final : public GraphNode {
                                            node_params_.bytesize, nullptr, graph,
                                            &mapped_, &phys_ptr_);
         commands_.push_back(cmd);
-        size_t offset = 0;
-        // Check if memory was already added after first reserve
-        if (getMemoryObjectForCurrentDevice(node_params_.dptr, offset) == nullptr) {
-          // Map VA in the accessible space because the graph execution still has
-          // pointers validation and must find a valid object
-          // @note: Memory can be released outside of the graph and
-          // runtime can't keep a valid mapping since it doesn't know if the graph will
-          // be executed again
-          amd::MemObjMap::AddMemObj(node_params_.dptr, va_);
+        {
+          amd::ScopedLock lock(AMD_DIRECT_DISPATCH ? nullptr : &WorkerThreadLock_);
+          size_t offset = 0;
+          // Check if memory was already added after first reserve
+          if (getMemoryObjectForCurrentDevice(node_params_.dptr, offset) == nullptr) {
+            // Map VA in the accessible space because the graph execution still has
+            // pointers validation and must find a valid object
+            // @note: Memory can be released outside of the graph and
+            // runtime can't keep a valid mapping since it doesn't know if the graph will
+            // be executed again
+            amd::MemObjMap::AddMemObj(node_params_.dptr, va_);
+          }
         }
         ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM_POOL, "Graph MemAlloc create: %p", node_params_.dptr);
       }
