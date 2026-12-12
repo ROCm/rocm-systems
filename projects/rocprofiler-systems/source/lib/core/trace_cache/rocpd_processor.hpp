@@ -1168,8 +1168,8 @@ rocpd_processor_t<Policy>::register_process(size_t               node_id,
     proc.pid     = process_info.pid;
     proc.init    = 0;
     proc.fini    = 0;
-    proc.start   = process_info.start;
-    proc.end     = process_info.end;
+    proc.start   = process_info.start_timeline_ns;
+    proc.end     = process_info.end_timeline_ns;
     proc.command = process_info.command.c_str();
     proc.environment =
         process_info.environment.empty() ? "{}" : process_info.environment.c_str();

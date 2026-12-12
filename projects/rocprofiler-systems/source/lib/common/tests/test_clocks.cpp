@@ -12,7 +12,7 @@
 
 namespace
 {
-namespace detail     = rocprofsys::common::clocks::detail;
+namespace clocks     = rocprofsys::common::clocks;
 namespace thread_cpu = rocprofsys::common::clocks::thread_cpu;
 namespace timeline   = rocprofsys::common::clocks::timeline;
 
@@ -22,12 +22,18 @@ constexpr clockid_t k_invalid_clock_id = 1'000;
 constexpr auto k_spin_time = std::chrono::milliseconds{ 20 };
 
 std::uint64_t
-read_boottime_ns()
+read_clock_ns(clockid_t clock_id)
 {
     timespec specs{};
-    EXPECT_EQ(clock_gettime(CLOCK_BOOTTIME, &specs), 0);
+    EXPECT_EQ(clock_gettime(clock_id, &specs), 0);
     return static_cast<std::uint64_t>(specs.tv_sec) * std::nano::den +
            static_cast<std::uint64_t>(specs.tv_nsec);
+}
+
+std::uint64_t
+read_boottime_ns()
+{
+    return read_clock_ns(CLOCK_BOOTTIME);
 }
 
 // Keeps the calling thread on the CPU for @p wall_time of wall-clock time.
@@ -44,7 +50,16 @@ spin_for(std::chrono::nanoseconds wall_time)
 // The role clocks cannot reach this path: their clocks always exist.
 TEST(clocks_read_test, returns_zero_when_the_clock_fails)
 {
-    EXPECT_EQ(detail::read(k_invalid_clock_id), std::chrono::nanoseconds::zero());
+    EXPECT_EQ(clocks::read(k_invalid_clock_id), std::chrono::nanoseconds::zero());
+}
+
+TEST(clocks_read_test, reads_the_requested_clock)
+{
+    const auto before_ns = read_clock_ns(CLOCK_REALTIME);
+    const auto read_ns = static_cast<std::uint64_t>(clocks::read(CLOCK_REALTIME).count());
+    const auto after_ns = read_clock_ns(CLOCK_REALTIME);
+    EXPECT_LE(before_ns, read_ns);
+    EXPECT_LE(read_ns, after_ns);
 }
 
 TEST(timeline_clock_test, reads_the_timeline_clock)

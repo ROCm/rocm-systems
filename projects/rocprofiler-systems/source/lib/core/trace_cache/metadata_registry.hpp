@@ -40,8 +40,9 @@ struct process
     std::string   command;
     std::string   environment;
     std::string   extdata;
-    std::uint64_t start;
-    std::uint64_t end;
+    std::uint64_t start_timeline_ns = 0;
+    std::uint64_t start_realtime_ns = 0;
+    std::uint64_t end_timeline_ns   = 0;
 };
 
 struct pmc

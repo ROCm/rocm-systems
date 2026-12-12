@@ -25,6 +25,9 @@ STAGED_TRACE_PROCESSOR_SHELL = os.path.join(
 LOCAL_LOAD_TIMEOUT = 5
 DOWNLOAD_LOAD_TIMEOUT = 20
 
+# perfetto.protos.BuiltinClock value of CLOCK_REALTIME
+BUILTIN_CLOCK_REALTIME = 1
+
 
 def resolve_trace_processor_shell(bin_path=None):
     """Return the trace_processor_shell to use, or None to let perfetto fetch one.
@@ -404,6 +407,29 @@ if __name__ == "__main__":
 
     except RuntimeError as e:
         print(f"Fail: {e}")
+        ret = 1
+
+    # Perfetto aligns traces from different nodes through the wall clock, so every
+    # trace must pair its trace clock with REALTIME in a ClockSnapshot.
+    realtime_snapshots = tp.query(
+        "SELECT COUNT(*) AS count FROM clock_snapshot "
+        f"WHERE clock_id = {BUILTIN_CLOCK_REALTIME}"
+    )
+    if next(realtime_snapshots).count == 0:
+        print(
+            "Fail: the trace has no REALTIME clock snapshot, so Perfetto cannot align "
+            "it with traces from other nodes"
+        )
+        ret = 1
+
+    # Packets without a machine ID land on machine 0, where Perfetto would merge the
+    # traces of different nodes onto one machine and one BOOTTIME clock.
+    tagged_machines = tp.query("SELECT COUNT(*) AS count FROM machine WHERE raw_id != 0")
+    if next(tagged_machines).count == 0:
+        print(
+            "Fail: the trace has no machine ID, so Perfetto puts it on the same machine "
+            "as traces from other nodes"
+        )
         ret = 1
 
     for key_name, key_count in zip(args.key_names, args.key_counts):

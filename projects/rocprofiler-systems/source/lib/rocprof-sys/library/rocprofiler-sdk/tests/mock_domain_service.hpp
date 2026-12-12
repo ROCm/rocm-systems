@@ -1009,8 +1009,9 @@ struct process_data_t
     std::string   command;
     std::string   environment;
     std::string   extdata;
-    std::uint64_t start = 0;
-    std::uint64_t end   = 0;
+    std::uint64_t start_timeline_ns = 0;
+    std::uint64_t start_realtime_ns = 0;
+    std::uint64_t end_timeline_ns   = 0;
 };
 
 // Mirrors the field layout of trace_cache::kernel_dispatch_sample's constructor
