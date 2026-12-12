@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="520" viewBox="0 0 1120 520" font-family="Inter, 'Noto Sans', 'DejaVu Sans', sans-serif">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64748b"/></marker></defs>
+<rect width="1120" height="520" fill="#ffffff"/>
+<text x="30" y="40" font-size="21" fill="#1f2937" font-weight="700" text-anchor="start">What kernel replay does with one kernel launch</text>
+<text x="30" y="66" font-size="14.5" fill="#4b5563" font-weight="400" text-anchor="start">Example: three --pmc groups, so the launch runs three times. The application sees one completion.</text>
+<line x1="30" y1="226" x2="1090" y2="226" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="1090" y="248" font-size="13.5" fill="#4b5563" font-weight="400" text-anchor="end">time</text>
+<rect x="30" y="120" width="150" height="76" rx="8" fill="#7c3aed"/>
+<text x="105.0" y="153.97000000000003" font-size="15.5" fill="#ffffff" font-weight="600" text-anchor="middle">1  Save</text>
+<text x="105.0" y="174.74" font-size="13.0" fill="#ffffff" font-weight="400" text-anchor="middle">copy device memory</text>
+<rect x="188" y="120" width="172" height="76" rx="8" fill="#2563eb"/>
+<text x="274.0" y="153.97000000000003" font-size="15.5" fill="#ffffff" font-weight="600" text-anchor="middle">2  Pass 0</text>
+<text x="274.0" y="174.74" font-size="13.0" fill="#ffffff" font-weight="400" text-anchor="middle">kernel K, 1st group</text>
+<rect x="368" y="120" width="110" height="76" rx="8" fill="#7c3aed"/>
+<text x="423.0" y="153.97000000000003" font-size="15.5" fill="#ffffff" font-weight="600" text-anchor="middle">3  Restore</text>
+<text x="423.0" y="174.74" font-size="13.0" fill="#ffffff" font-weight="400" text-anchor="middle">put it back</text>
+<rect x="486" y="120" width="172" height="76" rx="8" fill="#ea580c"/>
+<text x="572.0" y="153.97000000000003" font-size="15.5" fill="#ffffff" font-weight="600" text-anchor="middle">4  Pass 1</text>
+<text x="572.0" y="174.74" font-size="13.0" fill="#ffffff" font-weight="400" text-anchor="middle">kernel K, 2nd group</text>
+<rect x="666" y="120" width="110" height="76" rx="8" fill="#7c3aed"/>
+<text x="721.0" y="153.97000000000003" font-size="15.5" fill="#ffffff" font-weight="600" text-anchor="middle">5  Restore</text>
+<text x="721.0" y="174.74" font-size="13.0" fill="#ffffff" font-weight="400" text-anchor="middle">put it back</text>
+<rect x="784" y="120" width="172" height="76" rx="8" fill="#16a34a"/>
+<text x="870.0" y="153.97000000000003" font-size="15.5" fill="#ffffff" font-weight="600" text-anchor="middle">6  Pass 2</text>
+<text x="870.0" y="174.74" font-size="13.0" fill="#ffffff" font-weight="400" text-anchor="middle">kernel K, 3rd group</text>
+<rect x="964" y="120" width="126" height="76" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="1027.0" y="156" font-size="13.5" fill="#4b5563" font-weight="600" text-anchor="middle">application</text>
+<text x="1027.0" y="174" font-size="13.5" fill="#4b5563" font-weight="600" text-anchor="middle">continues</text>
+<rect x="30" y="280" width="1060" height="210" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="50" y="310" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">Device memory during the launch</text>
+<rect x="50" y="328" width="316" height="138" rx="10" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+<rect x="50" y="328" width="316" height="34" rx="10" fill="#7c3aed"/>
+<rect x="50" y="350" width="316" height="12" rx="0" fill="#7c3aed"/>
+<text x="208" y="351" font-size="14.5" fill="#ffffff" font-weight="700" text-anchor="middle">Saved copy (the snapshot)</text>
+<text x="66" y="388" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start">Buffers from hipMalloc</text>
+<text x="66" y="409" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start">Global __device__ and __constant__</text>
+<text x="66" y="430" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start">variables</text>
+<text x="66" y="454" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start" font-style="italic">taken once, before pass 0</text>
+<rect x="402" y="328" width="316" height="138" rx="10" fill="#ffffff" stroke="#0d9488" stroke-width="2"/>
+<rect x="402" y="328" width="316" height="34" rx="10" fill="#0d9488"/>
+<rect x="402" y="350" width="316" height="12" rx="0" fill="#0d9488"/>
+<text x="560" y="351" font-size="14.5" fill="#ffffff" font-weight="700" text-anchor="middle">What every pass starts from</text>
+<text x="418" y="388" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start">The same inputs each time, even when</text>
+<text x="418" y="409" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start">the kernel overwrites its own input</text>
+<text x="418" y="430" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start">(y = a*x + y)</text>
+<text x="418" y="454" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start" font-style="italic">restored before pass 1, 2, ...</text>
+<rect x="754" y="328" width="316" height="138" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="2"/>
+<rect x="754" y="328" width="316" height="34" rx="10" fill="#64748b"/>
+<rect x="754" y="350" width="316" height="12" rx="0" fill="#64748b"/>
+<text x="912" y="351" font-size="14.5" fill="#ffffff" font-weight="700" text-anchor="middle">What the application gets back</text>
+<text x="770" y="388" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start">The results of the last pass, exactly</text>
+<text x="770" y="409" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start">as if the kernel had run once</text>
+<text x="770" y="430" font-size="13.5" fill="#1f2937" font-weight="400" text-anchor="start"></text>
+<text x="770" y="454" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start" font-style="italic">no restore after the last pass</text>
+<line x1="366" y1="397" x2="400" y2="397" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="718" y1="397" x2="752" y2="397" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>
