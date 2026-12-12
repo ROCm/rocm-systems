@@ -9579,11 +9579,17 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
         for name, base, body in _generated_opcode_classes(header):
             if base != 'Vop3pMfma':
                 continue
-            single_batch_i8 = (
-                arch == 'cdna4' and name.startswith('VMfmaI32') and 'bI8' not in name
+            batched = re.search(r'x\d+(?:2|4|16)b', name) is not None
+            cdna3_non_f32 = (
+                arch == 'cdna3'
+                and name.startswith('VMfmaF32')
+                and not name.endswith('F32Vop3pMfma')
             )
+            ignores_broadcast = (
+                arch == 'cdna4' and name.startswith('VMfmaI32') and 'bI8' not in name
+            ) or (cdna3_non_f32 and not batched)
             broadcasts = name.startswith(('VMfmaF32', 'VMfmaI32')) and (
-                'F8f6f4' not in name and not single_batch_i8
+                'F8f6f4' not in name and not ignores_broadcast
             )
             assert ('modifiers.mfma = mfma_broadcast();' in body) == broadcasts, (
                 arch,
@@ -9591,22 +9597,23 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
             )
             if broadcasts:
                 broadcast_forms += 1
-                gfx950_f32 = arch == 'cdna4' and name.endswith('F32Vop3pMfma')
+                clamp_overwide_a = (
+                    arch == 'cdna4' and name.endswith('F32Vop3pMfma')
+                ) or cdna3_non_f32
                 rows = int(re.search(r'VMfma[FI]32(\d+)x', name)[1])
-                batched = re.search(r'x\d+(?:2|4|16)b', name) is not None
                 block_lanes = (
                     rows
                     if arch == 'cdna2'
-                    or gfx950_f32
+                    or clamp_overwide_a
                     or (arch in ('cdna3', 'cdna4') and batched)
                     else 0
                 )
                 assert (
                     'return {static_cast<uint8_t>(inst_.cbsz), '
                     'static_cast<uint8_t>(inst_.abid), '
-                    f'static_cast<uint8_t>(inst_.blgp), {block_lanes}, {str(gfx950_f32).lower()}'
+                    f'static_cast<uint8_t>(inst_.blgp), {block_lanes}, {str(clamp_overwide_a).lower()}'
                 ) in ' '.join(body.split())
-    assert broadcast_forms > 80
+    assert broadcast_forms > 65
 
 
 def test_cdna4_mfma_f8f6f4_decodes_dense_and_exact_abid1_scaled_encodings(
