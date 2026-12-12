@@ -529,8 +529,10 @@ hsa_status_t Runtime::FindDriverMemoryHandle(const void* ptr, const Agent* reque
     const MappedHandle& mappedHandle = mapped_it->second;
     const auto* mapped_base = reinterpret_cast<const uint8_t*>(mapped_it->first);
     if (ptr >= mapped_base && ptr < mapped_base + mappedHandle.size) {
-      // Imported handles have no owning region, so resolve the owner null-safely.
-      const MemoryRegion* owner_region = mappedHandle.mem_handle->region;
+      // An imported handle's own driver_handle holds no buffer object, even when its placement
+      // resolved to a local region; every agent goes through its per-agent import below.
+      const MemoryRegion* owner_region =
+          mappedHandle.mem_handle->imported ? nullptr : mappedHandle.mem_handle->region;
       const Agent* owner = owner_region ? owner_region->owner() : nullptr;
       if (owner != nullptr && owner->driver().kernel_driver_type_ == requesting_driver) {
         *base = const_cast<void*>(mapped_it->first);
@@ -4845,7 +4847,20 @@ Runtime::MemoryHandle::MemoryHandle(hsa_fabric_handle_t fabric_handle)
       imported(true),
       is_fabric_handle(true),
       alloc_flag(MemoryRegion::AllocateNoFlags),
-      drm_owner(nullptr) {}
+      drm_owner(nullptr) {
+  /* Caller holds memory_lock_. Without a region, hsa_amd_vmem_get_vmem_info reports no owner
+   * and clients treat a peer's memory as local. A placement the driver cannot describe, or one
+   * on a device outside this process, leaves the handle unresolved as before. */
+  core::Runtime* runtime = core::Runtime::runtime_singleton_;
+  if (runtime->gpu_agents().empty()) return;
+
+  core::Agent* agent = runtime->gpu_agents()[0];
+  core::DmaBufInfo info = {};
+  if (agent->driver().QueryFabricHandleInfo(*agent, fabric_handle, &info) == HSA_STATUS_SUCCESS) {
+    region = runtime->ResolveImportedRegion(info);
+    driver_handle.size = info.size;
+  }
+}
 
 Runtime::MemoryHandle::~MemoryHandle() {
   if (driver_handle.handle != 0) {
