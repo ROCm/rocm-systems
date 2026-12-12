@@ -1497,7 +1497,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMap(HsaMemoryObjectHandle Handle,
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
-              void* TargetVa, HSAuint64 Offset, HSAuint64 Size)
+              void* TargetVa, HSAuint64 Offset, HSAuint64 Size, HSAuint32 Permissions)
 {
 	CHECK_DXG_OPEN();
   wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
@@ -1509,6 +1509,11 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
   if (Offset != 0)
     return HSAKMT_STATUS_INVALID_PARAMETER;
 
+  /* A handle has one CPU view, so an unreachable one would block a later grant. Drop any
+     view instead; with none placed TargetVa stays the caller's bare reservation. */
+  if ((Permissions & (HSA_CPU_VIEW_PERMISSION_READ | HSA_CPU_VIEW_PERMISSION_WRITE)) == 0)
+    return hsaKmtMemoryCpuUnmapFromVa(Handle, TargetVa, Offset, Size);
+
   /* Only a kGart handle is lockable, so only it can deliver a CPU view; granting one that
      cannot be backed would SIGSEGV on first touch. A device-local handle has to be migrated
      by ROCr first. An import inherits the creator's domain through shared_info, so one made
@@ -1516,7 +1521,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
   if (gpu_mem->IsSysMemFd() || !gpu_mem->IsGart())
     return HSAKMT_STATUS_NOT_SUPPORTED;
 
-  switch (gpu_mem->CpuMapToVa(TargetVa, static_cast<size_t>(Size))) {
+  switch (gpu_mem->CpuMapToVa(TargetVa, static_cast<size_t>(Size), Permissions)) {
     case ErrorCode::Success:
       return HSAKMT_STATUS_SUCCESS;
     case ErrorCode::UnSupported:

@@ -83,6 +83,20 @@ bool ReserveExact(void* addr, size_t size) {
 #endif
 }
 
+/* Apply a HsaCpuViewPermission mask to a placed view. Execute is a GPU VM permission and
+   has no meaning for a host mapping, so only the read/write bits are honoured. */
+ErrorCode ProtectView(void* addr, size_t size, uint32_t permissions) {
+  int prot = PROT_NONE;
+  if (permissions & HSA_CPU_VIEW_PERMISSION_READ) prot |= PROT_READ;
+  if (permissions & HSA_CPU_VIEW_PERMISSION_WRITE) prot |= PROT_READ | PROT_WRITE;
+
+  if (::mprotect(addr, size, prot) != 0) {
+    pr_err("[cpu-map] mprotect(%p, %zu, 0x%x) failed: %s\n", addr, size, prot, strerror(errno));
+    return ErrorCode::Unknown;
+  }
+  return ErrorCode::Success;
+}
+
 /* Replace a range with an inaccessible anonymous reservation, so the VA stays ours. */
 bool UncommitRange(void* addr, size_t size) {
   if (addr == nullptr || size == 0) return false;
@@ -749,7 +763,7 @@ ErrorCode GpuMemory::CpuUnmap() {
 }
 
 #if defined(__linux__)
-ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
+ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size, uint32_t permissions) {
   if (target_va == nullptr || size == 0)
     return ErrorCode::InvalidateParams;
 
@@ -757,9 +771,9 @@ ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
   if (desc_.cpu_addr)
     return ErrorCode::UnSupported;
 
-  // Re-granting the same VA: already mapped and still pinned.
+  // Re-granting the same VA: already mapped and still pinned, so only the access changes.
   if (cpu_view_va_ == target_va)
-    return ErrorCode::Success;
+    return ProtectView(target_va, size, permissions);
 
   // One view per allocation: mremap cannot map the PFN range twice, and tearing the first
   // one down here would leave it aliasing whatever the host maps next.
@@ -813,13 +827,22 @@ ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
 
   cpu_lock_addr_ = cpu_ptr;
   cpu_view_va_ = target_va;
+
+  /* Lock2 hands back a read-write mapping, so a narrower grant has to be applied. Failing
+     here leaves a view the caller was never told about, so tear it back down. */
+  auto prot_code = ProtectView(target_va, size, permissions);
+  if (prot_code != ErrorCode::Success) {
+    CpuUnmapFromVa(target_va, size);
+    return prot_code;
+  }
   return ErrorCode::Success;
 }
 
 ErrorCode GpuMemory::CpuUnmapFromVa(void* target_va, size_t size) {
-  if (cpu_view_va_ == nullptr)
+  /* No view at target_va, so nothing to drop: the caller's reservation is untouched. */
+  if (cpu_view_va_ == nullptr || cpu_view_va_ != target_va)
     return ErrorCode::Success;
-  if (cpu_view_va_ != target_va || size != desc_.size)
+  if (size != desc_.size)
     return ErrorCode::InvalidateParams;
 
   // Return the range to a bare reservation first: the PFN mapping lives at target_va, but

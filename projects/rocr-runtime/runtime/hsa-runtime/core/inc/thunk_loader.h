@@ -396,7 +396,8 @@ class ThunkLoader {
     typedef HSAKMT_STATUS (HSAKMT_DEF(hsaKmtMemoryCpuMap))(HsaMemoryObjectHandle Handle, \
                                       void** out_cpu_ptr);
     typedef HSAKMT_STATUS (HSAKMT_DEF(hsaKmtMemoryCpuMapToVa))(HsaMemoryObjectHandle Handle, \
-                                      void* TargetVa, HSAuint64 Offset, HSAuint64 Size);
+                                      void* TargetVa, HSAuint64 Offset, HSAuint64 Size, \
+                                      HSAuint32 Permissions);
     typedef HSAKMT_STATUS (HSAKMT_DEF(hsaKmtMemoryCpuUnmapFromVa))(HsaMemoryObjectHandle Handle, \
                                       void* TargetVa, HSAuint64 Offset, HSAuint64 Size);
     typedef HSAKMT_STATUS (HSAKMT_DEF(hsaKmtGetNodeWallclockFrequency))(HSAuint32 NodeId, \
