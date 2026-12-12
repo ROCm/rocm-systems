@@ -64,3 +64,38 @@ def pull_request_trigger(workflow: Path) -> PullRequestTrigger:
         types=set(filters.get("types", [])) or DEFAULT_TYPES,
         ifs=ifs,
     )
+
+
+def job_lines(workflow: Path) -> dict[str, list[str]]:
+    """Stripped lines of each top-level job, by job id.
+
+    Comments are dropped, except inside block scalars (`run: |`), whose lines
+    are kept as written so a test can run the same script CI does.
+    """
+    jobs: dict[str, list[str]] = {}
+    job, in_jobs = None, False
+    block_indent = None  # Column of the key that opened a block scalar.
+    for raw in workflow.read_text(encoding="utf-8").splitlines():
+        indent = len(raw) - len(raw.lstrip())
+        if block_indent is not None:
+            if not raw.strip():
+                continue
+            if indent > block_indent:
+                if job:
+                    jobs[job].append(raw.strip())
+                continue
+            block_indent = None
+        line = re.sub(r"\s+#.*$", "", raw)
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if re.search(r":\s*[|>][-+]?$", line):
+            # The key's column: a `- run: |` key starts after the dash.
+            block_indent = len(re.match(r"\s*(?:-\s+)?", line).group(0))
+        if not line.startswith(" "):
+            in_jobs, job = line == "jobs:", None
+        elif in_jobs and (m := re.match(r"^  ([\w-]+):$", line)):
+            job = m.group(1)
+            jobs[job] = []
+        elif job:
+            jobs[job].append(line.strip())
+    return jobs
