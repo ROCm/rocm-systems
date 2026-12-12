@@ -49,6 +49,7 @@
 #include "util/atomic_helpers.h"
 #include "impl/wddm/cmdbuf_frame_ring.h"
 #include "impl/wddm/queue.h"
+#include "impl/wddm/submit_prof.h"
 #include "impl/registers.h"
 
 #include "hsa-runtime/inc/hsa.h"
@@ -704,20 +705,34 @@ uint64_t ComputeQueue::GetKernelObjAddr(uint64_t addr) const {
 
 void ComputeQueue::RingDoorbell(uint64_t value) {
   if (!native_aql_) {
+    const bool prof = wsl::thunk::SubmitProf::Enabled();
+    const uint64_t t0 = prof ? wsl::thunk::SubmitProf::NowNs() : 0;
     thread_cond_lock_.lock();
     thread_cond_lock_.unlock();
     pr_debug("compute queue notify %p wptr=%" PRIx64 " rptr=%" PRIx64 "\n", ring, GetRingWptr()->load(),
              GetRingRptr()->load());
     thread_cond_.notify_one();
+    if (prof) wsl::thunk::SubmitProf::I().Pm4Notify(wsl::thunk::SubmitProf::NowNs() - t0);
   } else {
     pr_debug("compute queue notify %p value=%" PRIx64 "\n", ring, value);
     constexpr uint32_t kSizeOfAqlPacket = 64;
     auto aql_addr = reinterpret_cast<uintptr_t>(reinterpret_cast<char*>(ring) +
                                                 (value % ring_size) * kSizeOfAqlPacket);
+    const bool prof = wsl::thunk::SubmitProf::Enabled();
+    // Read the header of the packet this doorbell publishes, before the CP can
+    // retire it. This is the native-AQL path's only chance to observe what
+    // ROCclr actually wrote: nothing else on this path parses the packet.
+    if (prof)
+      wsl::thunk::SubmitProf::I().Header(
+          rocr::atomic::Load(reinterpret_cast<uint16_t*>(aql_addr), std::memory_order_acquire));
+    const uint64_t t0 = prof ? wsl::thunk::SubmitProf::NowNs() : 0;
     if (!device->SubmitToAqlQueue(this, aql_addr, kSizeOfAqlPacket, value)) {
       pr_err("AQL doorbell failed, wptr=%" PRIx64 "\n", value);
       assert(!"Doorbell failed!");
     }
+    if (prof)
+      wsl::thunk::SubmitProf::I().AqlDoorbell(value, GetRingRptr()->load(),
+                                              wsl::thunk::SubmitProf::NowNs() - t0);
   }
 }
 
@@ -904,6 +919,8 @@ hsa_status_t ComputeQueue::KernelDispatchAqlToPm4(char* cpu, hsa_kernel_dispatch
 
   // Build a barrier packet if it is requested
   const bool is_barrier_packet = (packet->header >> HSA_PACKET_HEADER_BARRIER) & 0x1;
+  const bool prof_barrier = is_barrier_packet && needs_barrier;
+  const uint32_t prof_ib_start = i;
   if (is_barrier_packet && needs_barrier) i += cmd_util.BuildBarrier(cpu + i);
 
   // flush cache
@@ -982,6 +999,14 @@ hsa_status_t ComputeQueue::KernelDispatchAqlToPm4(char* cpu, hsa_kernel_dispatch
            " bytes at offset %" PRIu64 ", limit %u bytes\n",
            i - ib_size, ib_size, cmdbuf_aql_frame_size);
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  if (wsl::thunk::SubmitProf::Enabled()) {
+    // Header census lives in SwitchAql2PM4 so it covers every packet type.
+    // acquires: one unconditionally before the dispatch, plus one in the
+    // signalled tail. Counted where emitted, not inferred from the source.
+    wsl::thunk::SubmitProf::I().Pm4Dispatch(signal != nullptr, prof_barrier, signal ? 2u : 1u,
+                                            i - prof_ib_start);
   }
 
   ib_size = i;
@@ -1197,8 +1222,12 @@ hsa_status_t ComputeQueue::SwitchAql2PM4(void) {
   // the packet body is fully visible before we read it; a plain read races the
   // producer's burst commit (it bumps the write index before the slot body is
   // visible) and yields a half-published packet.
-  uint16_t header =
-      (rocr::atomic::Load(packet, std::memory_order_acquire) >> HSA_PACKET_HEADER_TYPE);
+  const uint16_t raw_header = rocr::atomic::Load(packet, std::memory_order_acquire);
+  // Census EVERY packet the worker sees, not just kernel dispatches: barrier and
+  // vendor packets never reach KernelDispatchAqlToPm4, so a probe there misses
+  // exactly the packets stream-sync emits.
+  if (wsl::thunk::SubmitProf::Enabled()) wsl::thunk::SubmitProf::I().Header(raw_header);
+  uint16_t header = (raw_header >> HSA_PACKET_HEADER_TYPE);
   header &= (1 << HSA_PACKET_HEADER_WIDTH_TYPE) - 1;
   hsa_kernel_dispatch_packet_t* aql_packet = (hsa_kernel_dispatch_packet_t*)packet;
   hsa_status_t ret;
@@ -1223,15 +1252,37 @@ hsa_status_t ComputeQueue::SwitchAql2PM4(void) {
           (cmdbuf_aql_frame_write_index != GetRingWptr()->load()))
         return HSA_STATUS_SUCCESS;
 
+      // Re-evaluate the same five terms individually to attribute which one
+      // ended the run. Order matches the && chain above so the reported reason
+      // is the first that short-circuited.
+      if (wsl::thunk::SubmitProf::Enabled()) {
+        using SP = wsl::thunk::SubmitProf;
+        int why;
+        if (aql_packet->completion_signal.handle)
+          why = SP::kMergeSignal;
+        else if (!(cmdbuf_aql_frame_write_index % device->GetAqlMergeLimit()))
+          why = SP::kMergeLimit;
+        else if (!sync_point)
+          why = SP::kMergeFirst;
+        else if (LoadSyncValue(sync_addr) == sync_point)
+          why = SP::kMergeHwIdle;
+        else
+          why = SP::kMergeAqlIdle;
+        SP::I().MergeBreak(why);
+      }
       break;
     case HSA_PACKET_TYPE_BARRIER_AND:
       ret = BarrierGenericAqlToPm4((char*)ib_start_addr, (hsa_barrier_and_packet_t*)aql_packet);
       if (ret != HSA_STATUS_SUCCESS) return ret;
+      if (wsl::thunk::SubmitProf::Enabled())
+        wsl::thunk::SubmitProf::I().MergeBreak(wsl::thunk::SubmitProf::kMergeNonKernel);
       break;
     case HSA_PACKET_TYPE_BARRIER_OR:
       ret =
           BarrierGenericAqlToPm4((char*)ib_start_addr, (hsa_barrier_and_packet_t*)aql_packet, true);
       if (ret != HSA_STATUS_SUCCESS) return ret;
+      if (wsl::thunk::SubmitProf::Enabled())
+        wsl::thunk::SubmitProf::I().MergeBreak(wsl::thunk::SubmitProf::kMergeNonKernel);
       break;
     case HSA_PACKET_TYPE_VENDOR_SPECIFIC:
       // A burst commit makes the producer bump the write index before the new

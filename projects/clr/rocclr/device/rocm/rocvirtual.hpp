@@ -25,6 +25,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+// TEMPORARY INSTRUMENTATION - Remove before merging.
+#include "clr_dispatch_prof.h"
 
 namespace amd::roc {
 class Device;
@@ -60,8 +62,14 @@ inline bool WaitForSignal(hsa_signal_t signal, bool active_wait = false, bool yi
   // A load of a completed host-memory signal is cheaper than a wait call. Each wait loads the
   // value first, and a load of a device-memory signal is a PCIe read, so those skip the check.
   if (!device_memory && Hsa::signal_load_relaxed(signal) < kInitSignalValueOne) {
+    // TEMPORARY INSTRUMENTATION - Remove before merging.
+    if (ClrDispatchProf::Enabled()) ClrDispatchProf::I().SignalWaitFast();
     return true;
   }
+  // TEMPORARY INSTRUMENTATION - Remove before merging. RAII so every remaining
+  // return path out of this function is timed; this is producer time blocked
+  // on the GPU.
+  ClrDispatchProf::WaitScope clr_wait_scope;
   // When it is blocked wait, we wait in active state for 100 us before proceeding to wait in
   // blocked state indefinitely.
   if (!active_wait) {

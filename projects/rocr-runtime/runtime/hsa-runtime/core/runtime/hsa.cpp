@@ -58,6 +58,8 @@
 #include "core/inc/queue.h"
 #include "core/inc/signal.h"
 #include "core/inc/cache.h"
+// TEMPORARY INSTRUMENTATION - Remove before merging.
+#include "core/inc/submit_prof.h"
 #include "core/inc/amd_elf_image.hpp"
 #include "core/inc/amd_hsa_loader.hpp"
 #include "core/inc/amd_loader_context.hpp"
@@ -1231,6 +1233,8 @@ hsa_signal_value_t hsa_signal_wait_relaxed(hsa_signal_t hsa_signal,
   TRY;
   core::Signal* signal = core::Signal::Convert(hsa_signal);
   assert(IsValid(signal));
+  // TEMPORARY INSTRUMENTATION - Remove before merging. GPU-drain time.
+  core::SubmitProf::WaitScope submit_prof_wait;
   return signal->WaitRelaxed(condition, compare_value, timeout_hint, wait_state_hint);
   CATCHRET(hsa_signal_value_t);
 }
@@ -1243,6 +1247,8 @@ hsa_signal_value_t hsa_signal_wait_scacquire(hsa_signal_t hsa_signal,
   TRY;
   core::Signal* signal = core::Signal::Convert(hsa_signal);
   assert(IsValid(signal));
+  // TEMPORARY INSTRUMENTATION - Remove before merging. GPU-drain time.
+  core::SubmitProf::WaitScope submit_prof_wait;
   return signal->WaitAcquire(condition, compare_value, timeout_hint, wait_state_hint);
   CATCHRET(hsa_signal_value_t);
 }
@@ -2664,3 +2670,20 @@ hsa_status_t hsa_status_string(hsa_status_t status, const char** status_string) 
 
 }  // namespace HSA
 }  // namespace rocr
+
+// TEMPORARY INSTRUMENTATION - Remove before merging.
+// Investigation hook, resolved by the harness with dlsym so nothing links
+// against it. Prints the ROCR_SUBMIT_PROF counters accumulated since the last
+// call and zeroes them, giving per-phase attribution inside a single process.
+// Linux counterpart of hsakmtSubmitProfDumpReset in the WDDM thunk; exported
+// through hsacore.so.def.
+#if !defined(_WIN32)
+extern "C" __attribute__((visibility("default"))) void rocrSubmitProfDumpReset(const char* label) {
+  if (!rocr::core::SubmitProf::Enabled()) return;
+  if (label != nullptr && label[0] != '\0') {
+    std::fprintf(stderr, "---- phase: %s ----\n", label);
+    rocr::core::SubmitProf::I().Dump();
+  }
+  rocr::core::SubmitProf::I().Reset();
+}
+#endif  // !_WIN32

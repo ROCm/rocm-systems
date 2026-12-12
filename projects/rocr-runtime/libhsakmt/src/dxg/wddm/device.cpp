@@ -61,6 +61,7 @@
 #include "impl/wddm/types.h"
 #include "impl/wddm/device.h"
 #include "impl/wddm/queue.h"
+#include "impl/wddm/submit_prof.h"
 #include "impl/wddm/event.h"
 #include "util/os.h"
 
@@ -1343,7 +1344,11 @@ bool WDDMDevice::SubmitToHwQueue(WDDMQueue *queue, uint64_t command_addr,
   args.pPrivateDriverData = priv_data;
   args.PrivateDriverDataSize = priv_size;
 
+  const bool prof = wsl::thunk::SubmitProf::Enabled();
+  const uint64_t t0 = prof ? wsl::thunk::SubmitProf::NowNs() : 0;
   NTSTATUS ret = DXCORE_CALL(D3DKMTSubmitCommandToHwQueue(&args));
+  if (prof)
+    wsl::thunk::SubmitProf::I().Submit(wsl::thunk::SubmitProf::NowNs() - t0, /*aql_path=*/false);
   if (ret != STATUS_SUCCESS) {
     pr_err("fail %x\n", ret);
     free(priv_data);
@@ -1392,7 +1397,11 @@ bool WDDMDevice::SubmitToAqlQueue(WDDMQueue* queue, uint64_t command_addr, uint6
       .CommandLength = static_cast<UINT>(command_size),
       .PrivateDriverDataSize = static_cast<UINT>(priv_size),
       .pPrivateDriverData = priv_data};
+  const bool prof = wsl::thunk::SubmitProf::Enabled();
+  const uint64_t t0 = prof ? wsl::thunk::SubmitProf::NowNs() : 0;
   NTSTATUS ret = DXCORE_CALL(D3DKMTSubmitCommandToHwQueue(&args));
+  if (prof)
+    wsl::thunk::SubmitProf::I().Submit(wsl::thunk::SubmitProf::NowNs() - t0, /*aql_path=*/true);
   if (ret != STATUS_SUCCESS) {
     pr_err("fail %x\n", ret);
     return false;
@@ -1659,3 +1668,13 @@ bool WDDMDevice::SetTrapHandler(uint64_t tba, uint64_t tma) const {
 
 } // namespace thunk
 } // namespace wsl
+
+// Investigation hook, resolved by the harness with GetProcAddress so nothing
+// links against it. Prints the counters accumulated since the last call and
+// zeroes them, giving per-phase attribution inside a single process.
+extern "C" __declspec(dllexport) void hsakmtSubmitProfDumpReset(const char* label) {
+  if (!wsl::thunk::SubmitProf::Enabled()) return;
+  std::fprintf(stderr, "---- phase: %s ----\n", label ? label : "");
+  wsl::thunk::SubmitProf::I().Dump();
+  wsl::thunk::SubmitProf::I().Reset();
+}
