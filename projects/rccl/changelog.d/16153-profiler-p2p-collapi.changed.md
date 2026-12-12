@@ -1,1 +1,0 @@
-* Profiler plugins whose event mask includes both `ncclProfileCollApi` and `ncclProfileP2pApi` now receive a Collective API event around each `AlltoAll`, `Gather`, `Scatter` and Direct `AllGather` call that RCCL runs as per-peer Send/Recv tasks. The event has no Collective event child, and the call's Point-to-point API events start and stop inside it on the same thread.
