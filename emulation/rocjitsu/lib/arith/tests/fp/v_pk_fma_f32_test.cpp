@@ -13,7 +13,7 @@
 namespace {
 // Both words reuse exactly representable inputs except the half-ULP addend.
 // The expected values expose independent selectors, negations and directed rounding.
-template <int Lanes, typename Function> void check(Function function, bool) {
+template <int Lanes, typename Function> void check(Function function, bool legacy_ieee_mode) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     {
       for (int rounding = 0; rounding < 4; ++rounding) {
@@ -71,6 +71,9 @@ template <int Lanes, typename Function> void check(Function function, bool) {
                          nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_GT(result[0][0] & 0x7fffffffU, 0x7f800000U);
+      if (!legacy_ieee_mode || ieee != 0) {
+        EXPECT_NE(result[0][0] & 0x00400000U, 0u);
+      }
       EXPECT_GT(result[1][0] & 0x7fffffffU, 0x7f800000U);
     }
   }

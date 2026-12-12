@@ -1113,6 +1113,39 @@ TEST(GpuVmPipeline, RejectedMulticastCancelsOnlyIssuedWaitPositions) {
   }
 }
 
+TEST(GpuVmPipeline, RejectedMulticastChargesNothingAtIssue) {
+  // The read succeeds and the backend rejects the writeback. The issue
+  // releases its ASYNCCNT and no response follows, so a clocked driver must
+  // see no charge for it.
+  for (uint64_t exec : {uint64_t{0}, uint64_t{1}}) {
+    SCOPED_TRACE(testing::Message() << "exec=" << exec);
+    TranslatedPipelineContext context;
+    ASSERT_NO_FATAL_FAILURE(context.initialize());
+    ASSERT_NE(context.wf, nullptr);
+    constexpr uint64_t kCode = 0x1000;
+    // cluster_load_async_to_lds_b32
+    context.external->store(kCode, std::array{0xEE1AC000u, 0u, 0u, S_ENDPGM_GFX12});
+    context.wf->pc = kCode;
+    context.wf->set_exec(exec);
+    context.wf->set_cluster_info(0, 2);
+    RejectingClusterMulticastEngine backend;
+    context.cu->set_cluster_lds_multicast_engine(&backend);
+    context.cu->set_execution_failure_handler([](amdgpu::Wavefront &) { return true; });
+    // run_issue_cycle() requires the caller to own the CU's execution.
+    context.cu->set_pool_driven(true);
+    context.cu->set_on_pool_ready({});
+    const uint64_t slot = uint64_t{1} << context.wf->wf_id();
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(context.cu->run_issue_cycle(slot), slot);
+    static_cast<void>(testing::internal::GetCapturedStderr());
+    EXPECT_EQ(backend.calls, 1u);
+    EXPECT_TRUE(context.wf->is_halted());
+    EXPECT_TRUE(context.wf->wait_counters().empty());
+    EXPECT_EQ(context.cu->issue_charges(context.wf->wf_id()).size, 0u);
+    context.cu->set_cluster_lds_multicast_engine(nullptr);
+  }
+}
+
 TEST(GpuVmPipeline, DdsStepReportsUnsupportedInstructionAndPcBeforeFaulting) {
   for (bool mixed : {false, true}) {
     for (bool load : {false, true}) {

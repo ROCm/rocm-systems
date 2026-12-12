@@ -67,7 +67,7 @@ if(NOT ROCJITSU_HOST_CPU_BASELINE STREQUAL "default")
             "use ROCJITSU_HOST_CPU_BASELINE=default to retain toolchain flags."
         )
     endif()
-    # Directory properties cover object libraries and header-only SIMD users,
+    # Directory properties cover object libraries and users of inline code,
     # including tests, without changing parent projects or fetched dependencies.
     set(RJ_HOST_CPU_COMPILE_OPTION
         "$<$<COMPILE_LANGUAGE:C,CXX>:${_rj_host_cpu_flag}>"

@@ -732,12 +732,14 @@ On gfx1250, the `cell_transpose_loss` test selects 16 distinct address groups
 per site. `--address-groups-per-site=16` retains all of them without quota
 exhaustion. [CDNA5 ISA, section 11.2.4](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf)
 
-Access widths are measured in bytes. `NativeLdsAccess::width` and
-`SiteFacts::width` default to zero, meaning unspecified and invalid. Producers
-must explicitly supply 1, 2, 4, 8, 12, or 16; zero never implies b32 or a zero-length
-access. Manifest admission rejects zero, and a committed observation must match
-its site's width. An all-zero uncommitted report slot still represents vacant
-storage, not an access.
+Access widths are measured in bytes. For a fixed-width site, the producer sets
+`NativeLdsAccess::width` and `SiteFacts::width` to the decoded width of 1, 2,
+4, 8, 12, or 16 bytes. A committed record must match that site width.
+Both tensor DMA directions use zero in both static fields to indicate that the descriptor
+supplies the width at issue. Each committed tensor record carries the sampled
+element's width of 1, 2, 4, or 8 bytes. A committed record with width zero is
+invalid for every site. An all-zero uncommitted report slot represents vacant
+storage.
 
 A dual-address instruction still owns one physical site and one dynamic access
 sequence. Its probe captures the original base and active lane mask once before
@@ -830,6 +832,52 @@ completion records. Two overlapping Read observations produce no conflict.
 Replay requires the full range to fit in the dispatch's LDS allocation and
 marks coverage incomplete if it does not.
 
+On gfx1250/w32, `tensor_load_to_lds` records sampled LDS Writes and
+`tensor_store_from_lds` records sampled LDS Reads for ordinary dense, gather/scatter and
+iterated transfers. D0 and D1 name SGPR groups. D2 and D3 must both be
+NULL or both name SGPR groups. A D3 selector equal to D2 denotes an unused
+D3 in dense mode and repeats the index group in gather mode. A same-block scalar move
+or AND with a constant must prove D1's atomic-barrier enable clear before
+site selection. Loads also require a clear multicast mask. Stores ignore
+that mask. The original kernel must drain `s_wait_tensorcnt 0` in the issuing
+block before its next memory operation, synchronization or block exit.
+That wait completes the DMA. A kernel that prepares store input with a DS
+producer must separately ensure the input is ready at issue, for example
+with a guest DS drain after a same-wave write.
+
+The callback runs at issue even with empty guest EXEC. It reads the element
+width (1, 2, 4 or 8 bytes), tile dimensions and LDS base from the guest descriptor.
+A load writes zero for elements outside the global tensor. A store skips
+those elements, so only coordinates within every global dimension can
+contribute LDS Reads. Gather and scatter use explicit 16- or 32-bit global
+row indices and place rows contiguously in LDS, including repeated indices.
+ConSan checks each index independently, as the simulator does. For a scatter
+with row bound two and indices `[3, 1]`, only the second LDS slot is eligible
+for a sampled read. On physical gfx1250, out-of-bounds handling is guaranteed
+only for nondecreasing indices. [CDNA5 ISA, section 10.11.3.2](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=152)
+
+Load padding inserts holes in the LDS stream. For iterated loads, ConSan
+restarts the padding counter for each tile, following
+[rocjitsu's simulator convention](https://github.com/ROCm/rocm-systems/issues/14661).
+The ISA describes padding within a tile and the increment between tile starts
+and leaves the padding counter state between iterations unspecified.
+[CDNA5 ISA, sections 10.11.2 and 10.11.3.1](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=150)
+
+Dense 2D and 3D iteration advances the LDS base by the descriptor increment
+in elements, which may be zero. Null tensors, empty supported tiles and
+fully masked stores record no accesses.
+
+Each of the wave's 32 sampling lanes selects a tile element and an
+iteration deterministically from the dispatch, wave, site and phase.
+The cell policy filters their starting addresses before the address-group
+quota is applied. The report labels the participant mask `tensor_samples`.
+Several sample bits at one address represent one wave operation. A supported
+tile with at least one LDS access sets `tensor_element_sampling` and leaves overall coverage
+incomplete. Recorder loss is reported separately. An unsupported layout or
+transfer whose accessed bytes exceed the dispatch's LDS allocation also leaves coverage incomplete.
+These cases produce no tensor records. The layout budget is 2^20 elements
+including all iterations, matching simulator materialization.
+
 The gfx1250 application subset also admits the specific dense F16 WMMA,
 integer VOP3/VOPD address arithmetic, and ordinary buffer load/store forms used
 by the pinned prefill matmul. VOPD admission checks both slots. The only admitted
@@ -883,11 +931,11 @@ For a conflicting cross-wave pair, the result is:
 access instructions. Selecting fewer sites reduces the number of access probes and
 the access recording space allocated per wave. Preparation first qualifies
 the complete original entry, including FLAT classification and barrier
-checks. It then numbers eligible native LDS instructions, Group-FLAT
-instructions, and direct-to-LDS loads together by original `.text` byte
-offset, starting at zero in each selected entry. FLAT exclusions consume no
-ordinal. Each selected entry needs at least one eligible access before
-sampling.
+checks. All eligible accesses share one ordinal sequence in original `.text`
+byte-offset order, starting at zero in each selected entry. This includes
+native LDS and Group-FLAT instructions, direct-to-LDS loads, async transfers,
+and tensor transfers. FLAT exclusions consume no ordinal. Each selected entry
+needs at least one eligible access before sampling.
 
 The prepare CLI controls site selection with `--site-stride=N` and
 `--site-offset=R`. It selects an instruction when `ordinal % N == R`. Both
@@ -910,6 +958,11 @@ the eligible sites in order are `buffer_load_dword offen lds`,
 `buffer_load_dwordx4 offen lds`, `ds_read_b32`, and `ds_read_b128`.
 `--site-stride=4 --site-offset=1` selects only the second load, at original
 `.text` byte offset 104. Both peer reads execute without access probes.
+
+In the gfx1250 [`tensor_load_b32_overlap` fixture](../tests/patch/consan/fixtures/tensor.s),
+ordinals 0, 1, and 2 are the tensor load, the issuing wave's payload read,
+and the peer wave's byte read. With `--site-stride=3`, `--site-offset=1` selects
+the payload read and `--site-offset=2` selects the peer read.
 
 The analyzer's `entries[].site_selection` object describes the saved static
 selection for each selected entry.

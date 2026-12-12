@@ -281,28 +281,38 @@ TEST(OlderPackedInteger, Gfx1150MovePreservesRawHalves) {
       ASSERT_NE(wave, nullptr);
       auto decoder = Decoder::create(config.arch);
       const auto base = wave->vgpr_alloc().base;
-      for (uint8_t opsel : {0, 1, 8, 9}) {
-        for (uint8_t signs : {0, 1, 2, 3}) {
-          auto words = rdna3_5::build_vop3(rdna3_5::kVMovB16Vop3, {.vdst = 0,
-                                                                   .abs = uint8_t(signs & 1),
-                                                                   .op_sel = opsel,
-                                                                   .src0 = 256,
-                                                                   .neg = uint8_t(signs >> 1)});
-          auto decoded = decoder->decode_window(words);
-          ASSERT_TRUE(decoded.succeeded());
-          const uint64_t exec_mask = 0x8000000380000005ULL;
-          wave->set_exec(exec_mask);
-          wave->set_vgpr_write_mask(~4ULL);
-          for (unsigned lane = 0; lane < lanes; ++lane) {
-            cu->write_vgpr(base, lane, 0x81237fedU);
-          }
-          ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
-          for (unsigned lane = 0; lane < lanes; ++lane) {
-            const uint32_t half = opsel & 1 ? 0x8123U : 0x7fedU;
-            const uint32_t expected = opsel & 8 ? (half << 16) | 0x7fedU : 0x81230000U | half;
-            EXPECT_EQ(cu->read_vgpr(base, lane),
-                      ((exec_mask & ~4ULL) >> lane) & 1 ? expected : 0x81237fedU)
-                << unsigned(opsel) << ',' << unsigned(signs) << ',' << lane;
+      for (bool dpp8 : {false, true}) {
+        for (uint8_t opsel : {0, 1, 8, 9}) {
+          for (uint8_t signs : {0, 1, 2, 3}) {
+            // DPP8 has no assembler syntax for ABS/NEG, so set them in the VOP3
+            // word and append an identity lane select (0xfac688) reading v0.
+            const auto vop3 =
+                rdna3_5::build_vop3(rdna3_5::kVMovB16Vop3, {.vdst = 0,
+                                                            .abs = uint8_t(signs & 1),
+                                                            .op_sel = opsel,
+                                                            .src0 = uint16_t(dpp8 ? 0xe9 : 256),
+                                                            .neg = uint8_t(signs >> 1)});
+            const std::array<uint32_t, 3> words{vop3[0], vop3[1], 0xfac68800U};
+            auto decoded =
+                decoder->decode_window(std::span<const uint32_t>(words.data(), dpp8 ? 3 : 2));
+            ASSERT_TRUE(decoded.succeeded());
+            if (dpp8) {
+              ASSERT_EQ(decoded.value()->size(), 12U);
+            }
+            const uint64_t exec_mask = 0x8000000380000005ULL;
+            wave->set_exec(exec_mask);
+            wave->set_vgpr_write_mask(~4ULL);
+            for (unsigned lane = 0; lane < lanes; ++lane) {
+              cu->write_vgpr(base, lane, 0x81237fedU);
+            }
+            ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
+            for (unsigned lane = 0; lane < lanes; ++lane) {
+              const uint32_t half = opsel & 1 ? 0x8123U : 0x7fedU;
+              const uint32_t expected = opsel & 8 ? (half << 16) | 0x7fedU : 0x81230000U | half;
+              EXPECT_EQ(cu->read_vgpr(base, lane),
+                        ((exec_mask & ~4ULL) >> lane) & 1 ? expected : 0x81237fedU)
+                  << dpp8 << ',' << unsigned(opsel) << ',' << unsigned(signs) << ',' << lane;
+            }
           }
         }
       }

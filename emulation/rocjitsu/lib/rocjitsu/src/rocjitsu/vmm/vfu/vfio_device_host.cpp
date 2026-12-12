@@ -57,11 +57,6 @@ namespace {
 
 /// @brief Longest a serving thread waits for socket activity before rechecking
 /// its stop token.
-///
-/// @details Two things wait on it, not one: shutdown, and any work handed over
-/// by ask_serving_thread(), which the serving thread only picks up when this
-/// poll returns. Raising it lengthens both, so a request that looks instant
-/// from the caller can sit here for the whole interval.
 constexpr int kPollTimeoutMs = 100;
 
 /// @brief Bytes one message-table entry occupies: two address words, a data
@@ -235,7 +230,7 @@ ssize_t bar_trampoline(vfu_ctx_t *ctx, char *buf, std::size_t count, loff_t offs
                        const bool is_write) {
   const std::span bytes(reinterpret_cast<std::byte *>(buf), count);
   const int64_t serviced =
-      device_of(ctx).bar_access(Bar, bytes, static_cast<uint64_t>(offset), is_write);
+      host_of(ctx).access_bar(Bar, bytes, static_cast<uint64_t>(offset), is_write);
   if (serviced < 0) {
     errno = EINVAL;
     return -1;
@@ -426,7 +421,7 @@ VfioDeviceHost::ClientSnapshot VfioDeviceHost::client_snapshot() const {
 }
 
 bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
-                                          uint32_t gpu_id, PeerMemoryFabric *fabric) {
+                                          uint32_t gpu_id, PeerMemoryFabric &fabric) {
   // build() creates the context under this lock, so holding it makes the
   // refusal below and build()'s reading of the binding see each other.
   const std::lock_guard vfu_lock(vfu_mutex_);
@@ -438,14 +433,12 @@ bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ord
   target_grants_ = &grants;
   target_ordinal_ = ordinal;
   target_gpu_id_ = gpu_id;
-  fabric_ = fabric;
+  fabric_ = &fabric;
   return true;
 }
 
 bool VfioDeviceHost::can_route_peer(uint32_t owner_gpu_id) const {
-  // Standalone grant fixtures can operate without a fabric endpoint. Served
-  // peer traffic always installs one and must have an executable route.
-  return fabric_ == nullptr || fabric_->can_route(target_gpu_id_, owner_gpu_id);
+  return fabric_ != nullptr && fabric_->can_route(target_gpu_id_, owner_gpu_id);
 }
 
 std::optional<amdgpu::VmTransferToken>
@@ -462,7 +455,7 @@ VfioDeviceHost::prepare_peer_read(uint64_t requester_generation, uint64_t iova, 
   if (prepared.kind == VfioTargetGrants::PeerKind::OrdinaryRam) {
     return std::nullopt;
   }
-  if (prepared.kind != VfioTargetGrants::PeerKind::Ready || fabric_ == nullptr) {
+  if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
     return terminal_peer_token(length, amdgpu::VmAccessOutcome::Faulted);
   }
   if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
@@ -522,7 +515,7 @@ VfioDeviceHost::prepare_peer_write(uint64_t requester_generation, uint64_t iova,
   if (prepared.kind == VfioTargetGrants::PeerKind::OrdinaryRam) {
     return std::nullopt;
   }
-  if (prepared.kind != VfioTargetGrants::PeerKind::Ready || fabric_ == nullptr) {
+  if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
     return terminal_peer_token(bytes.size(), amdgpu::VmAccessOutcome::Faulted);
   }
   if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
@@ -678,6 +671,11 @@ void VfioDeviceHost::refresh_peer_bar_window() {
   last_published_peer_bar_ = window;
 }
 
+int64_t VfioDeviceHost::access_bar(int bar, std::span<std::byte> bytes, uint64_t offset,
+                                   bool write) {
+  return device_.begin_bar_access(bar, bytes, offset, write, bar_completion_);
+}
+
 void VfioDeviceHost::request_reset(simdojo::ResetKind kind) {
   const std::lock_guard lock(state_mutex_);
   if (!pending_reset_.has_value() || kind == simdojo::ResetKind::LostConnection) {
@@ -704,27 +702,6 @@ bool VfioDeviceHost::finish_session_reset(
     util::Logger::warn("vfu: deferred device reset failed: ", diagnostic.message());
     return false;
   }
-  return true;
-}
-
-bool VfioDeviceHost::ask_serving_thread(std::function<void()> work) {
-  // Reject an empty callback before it occupies the single outstanding slot.
-  if (!work) {
-    return false;
-  }
-  const std::lock_guard lock(asked_mutex_);
-  // One slot, and a refusal rather than a drop. The serving thread can be parked
-  // reading from a stalled client while requests keep arriving, so something has
-  // to give; telling the caller lets it decide, where silently discarding the
-  // 65th of a backlog only looked like it had a policy.
-  // Outstanding means accepted but not yet FINISHED, not merely not yet picked
-  // up. Freeing the slot the moment the serving thread takes the work would let
-  // a second request be accepted while the first is still running, which is not
-  // the one-at-a-time contract this promises.
-  if (asked_.has_value() || asked_running_) {
-    return false;
-  }
-  asked_ = std::move(work);
   return true;
 }
 
@@ -955,24 +932,6 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       return ServeResult::Failed;
     }
 
-    // Anything another thread handed over runs here, on the serving thread and
-    // between protocol messages, so it sees the device the way a callback does.
-    // Drained before the wait rather than after it, which bounds the delay at
-    // one poll timeout rather than leaving a request until the next message.
-    std::optional<std::function<void()>> asked;
-    {
-      const std::lock_guard asked_lock(asked_mutex_);
-      asked.swap(asked_);
-      asked_running_ = asked.has_value();
-    }
-    if (asked.has_value()) {
-      const std::lock_guard lock(vfu_mutex_);
-      (*asked)();
-
-      const std::lock_guard asked_lock(asked_mutex_);
-      asked_running_ = false;
-    }
-
     std::array<pollfd, 2> waits{{{.fd = poll_fd, .events = POLLIN, .revents = 0},
                                  {.fd = quiesce_wake_->fd(), .events = POLLIN, .revents = 0}}};
     const int ready = poll(waits.data(), waits.size(), kPollTimeoutMs);
@@ -1055,6 +1014,11 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       }
       run_error = errno;
       refresh_peer_bar_window();
+    }
+    // BAR-triggered device reset can wait for an engine that needs vfu_mutex_
+    // for its last DMA or interrupt. Finish it outside the library callback.
+    if (auto completion = std::exchange(bar_completion_, {})) {
+      completion();
     }
     if (run_result < 0 && run_error == EBUSY && quiesce_pending_) {
       continue;
@@ -1224,7 +1188,10 @@ bool VfioDeviceHost::trigger(uint32_t vector) {
   if (ctx_ == nullptr || !attached_) {
     return false;
   }
-  return vfu_irq_trigger(ctx_, vector) == 0;
+  // An attached guest may disarm the eventfd for a valid vector. The device
+  // still completed its interrupt (including the IH write); only notification
+  // is suppressed while the vector has no eventfd.
+  return vfu_irq_trigger(ctx_, vector) == 0 || errno == ENOENT;
 }
 
 bool VfioDeviceHost::read(uint64_t guest_phys, std::span<std::byte> dst) {

@@ -950,6 +950,79 @@ TEST(DsMemorySnapshot, DualLoadsPreserveAddressesAndPerLaneObservations) {
   }
 }
 
+TEST(DsMemorySnapshot, DualB64LoadsWriteBothWordsOfEachActiveLane) {
+  for (const auto arch : {rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
+    const uint32_t size = arch == rocjitsu::IsaFamily::Cdna4 ? 64 : 32;
+    SnapshotFixture fx(size, arch, 16);
+    ASSERT_NE(fx.wf, nullptr);
+    fx.wf->set_lds_size(size * 16);
+    fx.wf->set_m0(UINT32_MAX);
+    const auto base = fx.wf->vgpr_alloc().base;
+    // Overwrite the address register with the first result. The second address
+    // must still come from the snapshot taken at issue.
+    const auto words =
+        arch == rocjitsu::IsaFamily::Cdna4
+            ? cdna4::build_ds(cdna4::kDsRead2B64Ds, {.offset1 = 1, .addr = 4, .vdst = 4})
+            : cdna5::build_vds(cdna5::kDsLoad2addrB64Vds, {.offset1 = 1, .addr = 4, .vdst = 4});
+    const uint64_t full = size == 64 ? UINT64_MAX : uint64_t{UINT32_MAX};
+    for (uint64_t exec : {full, full & uint64_t{0xa55aa55aa55aa55a}}) {
+      SCOPED_TRACE(testing::Message() << "arch=" << arch << " exec=" << exec);
+      fx.seed();
+      fx.wf->set_exec(exec);
+      for (uint32_t lane = 0; lane < size; ++lane) {
+        fx.cu->write_vgpr(base + 4, lane, lane * 16);
+        for (uint32_t i = 0; i < 4; ++i) {
+          fx.wf->lds().write32(lane * 16 + i * 4, fx.word(i + 8, lane));
+        }
+      }
+      auto inst = fx.issue_encoded(words);
+      ASSERT_NE(inst, nullptr);
+      LocalMemPipeline pipe;
+      ASSERT_EQ(pipe.issue(inst.release(), *fx.wf), VmAccessOutcome::Complete);
+      for (uint32_t lane = 0; lane < size; ++lane) {
+        for (uint32_t i = 0; i < 4; ++i) {
+          const uint32_t old = i == 0 ? lane * 16 : fx.word(i + 4, lane);
+          const uint32_t expected = (exec >> lane) & 1 ? fx.word(i + 8, lane) : old;
+          EXPECT_EQ(fx.cu->read_vgpr(base + 4 + i, lane), expected)
+              << "lane=" << lane << " word=" << i;
+        }
+      }
+    }
+  }
+}
+
+TEST(DsMemorySnapshot, DualB64LoadsMirrorSharedVgprsInBothResults) {
+  SnapshotFixture fx(64, rocjitsu::IsaFamily::Rdna2, 32);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_shared_vgpr_count(16);
+  fx.wf->set_exec(UINT64_MAX);
+  fx.wf->set_lds_size(64 * 16);
+  fx.wf->set_m0(UINT32_MAX);
+  const auto base = fx.wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    fx.cu->write_vgpr(base + 4, lane, lane * 16);
+    for (uint32_t i = 0; i < 4; ++i) {
+      fx.wf->lds().write32(lane * 16 + i * 4, fx.word(i + 8, lane));
+    }
+  }
+
+  // v[15:16] straddles the private/shared boundary. v[17:18] is entirely shared.
+  auto inst = fx.issue_encoded(
+      rdna2::build_ds(rdna2::kDsRead2B64Ds, {.offset1 = 1, .addr = 4, .vdst = 15}));
+  ASSERT_NE(inst, nullptr);
+  LocalMemPipeline pipe;
+  ASSERT_EQ(pipe.issue(inst.release(), *fx.wf), VmAccessOutcome::Complete);
+
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    EXPECT_EQ(fx.cu->read_vgpr(base + 15, lane), fx.word(8, lane)) << "lane=" << lane;
+    // The upper lane writes last and its word must be visible in both halves.
+    for (uint32_t i = 1; i < 4; ++i) {
+      EXPECT_EQ(fx.cu->read_vgpr(base + 15 + i, lane), fx.word(i + 8, lane | 32u))
+          << "lane=" << lane << " word=" << i;
+    }
+  }
+}
+
 TEST(DsMemorySnapshot, OutstandingLogicalZeroPayloadSurvivesLaterIssue) {
   for (const auto &target : kStoreTargets) {
     for (uint32_t wave_size : target.wave_sizes) {

@@ -64,12 +64,12 @@ TEST(WmmaF32F16W64Gfx11, Arithmetic) {
   Registers input;
   for (int row = 0; row < 16; ++row) {
     for (int k = 0; k < 16; ++k) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 64>(input.v, row, k, a[row][k]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 64>(input.v, row, k, a[row][k]);
     }
   }
   for (int k = 0; k < 16; ++k) {
     for (int col = 0; col < 16; ++col) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 64>(input.v + 8, col, k, b[k][col]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 64>(input.v + 8, col, k, b[k][col]);
     }
   }
   // Map each logical accumulator to its destination register and lane.
@@ -114,4 +114,9 @@ TEST(WmmaF32F16W64Gfx11, Arithmetic) {
   // data for overlapping and disjoint destination ranges.
   rocjitsu::arith::test::expect_wmma_f32_arithmetic</*Gfx11=*/true>(
       rj_arith_v_wmma_f32_16x16x16_f16_w64, input, golden, {0, 4, 8, 12, 16, 21});
+}
+
+TEST(WmmaF32F16W64Gfx11, GroupOperands) {
+  rocjitsu::arith::test::expect_gfx11_wmma_group_operands_float<false, 64, false>(
+      rj_arith_v_wmma_f32_16x16x16_f16_w64);
 }

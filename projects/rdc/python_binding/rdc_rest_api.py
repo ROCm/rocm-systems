@@ -32,6 +32,8 @@ rdc_util = RdcUtil()
 
 # Dictionary to store query criteria with query_id
 gpu_queries = {}
+# The GPU group and field group that each query_id watches
+query_groups = {}
 
 
 # Endpoint to discover available GPUs
@@ -81,6 +83,7 @@ def create_query_criteria():
 
         query_id = f"G-{gpu_group_id.value}-F-{field_group_id.value}"
         gpu_queries[query_id] = {"gpu_index": gpu_indexes, "metrics": metrics, "query_id": query_id}
+        query_groups[query_id] = (gpu_group_id, field_group_id)
         return jsonify({"query_id": query_id})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -117,8 +120,7 @@ def delete_query_criteria(query_id):
     """Delete a query criteria using its query ID."""
     try:
         if query_id in gpu_queries:
-            gpu_group_id = rdc_reader.field_group_id
-            field_group_id = rdc_reader.field_group_id
+            gpu_group_id, field_group_id = query_groups[query_id]
 
             # Call rdc_field_unwatch to stop fetching metrics
             result = rdc.rdc_field_unwatch(rdc_reader.rdc_handle, gpu_group_id, field_group_id)
@@ -131,6 +133,7 @@ def delete_query_criteria(query_id):
 
             # Remove the query from storage
             del gpu_queries[query_id]
+            del query_groups[query_id]
             return jsonify({"message": "Deleted successfully"})
         return jsonify({"error": "Query ID not found"}), 404
     except Exception as e:

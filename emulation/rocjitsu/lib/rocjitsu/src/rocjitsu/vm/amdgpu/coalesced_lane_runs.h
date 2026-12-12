@@ -4,7 +4,6 @@
 #pragma once
 
 #include "rj_array/rj_array.h"
-#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/amdgpu/memory_transaction.h"
 
@@ -283,8 +282,9 @@ RJ_NOINLINE bool for_each_reordered_lane_run(const uint64_t *addrs, uint64_t lan
 /// they do not receive the contiguous, non-overlapping snapshot guarantee.
 /// The callback returns false to stop after an unavailable or failed transfer.
 template <typename F>
-bool for_each_coalesced_lane_run(const uint64_t *addrs, uint64_t lane_mask, uint32_t wf_size,
-                                 uint32_t stride, MemoryTransactionPolicy transactions, F &&fn) {
+bool for_each_coalesced_lane_run(uint64_t cpu_flags, const uint64_t *addrs, uint64_t lane_mask,
+                                 uint32_t wf_size, uint32_t stride,
+                                 MemoryTransactionPolicy transactions, F &&fn) {
   assert(wf_size <= 64 && stride != 0);
   if (!lane_mask) {
     return true;
@@ -299,7 +299,7 @@ bool for_each_coalesced_lane_run(const uint64_t *addrs, uint64_t lane_mask, uint
   uint64_t leading_mask = uint64_t{1} << first;
   if (first + count == past_last) {
     if (count > 1) {
-      prefix = rj_array_strided_prefix_u64(host_cpu_flags(), addrs + first, count, stride);
+      prefix = rj_array_strided_prefix_u64(cpu_flags, addrs + first, count, stride);
     }
     if (prefix == count) {
       return fn(CoalescedLaneRun{.address = addrs[first],
