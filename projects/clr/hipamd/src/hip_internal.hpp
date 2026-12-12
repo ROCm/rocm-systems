@@ -443,6 +443,13 @@ namespace hip {
     static void Destroy(hip::Stream* stream, bool forceDestroy = false);
     virtual bool terminate();
 
+    /// Defers destruction until the stream's queued work has finished, so that
+    /// hipStreamDestroy can return immediately (matching CUDA, which releases
+    /// the stream once its work completes). The stream stays out of the device
+    /// stream sets immediately, but its resources are only released from the
+    /// deferred-destroy callback on the command queue thread.
+    void DestroyDeferred();
+
     // --- Stream capture ---
 
     /// Check whether any blocking stream running
@@ -548,6 +555,11 @@ namespace hip {
 
   private:
     ~Stream();
+
+    /// Callback invoked on the command queue thread when the deferred-destroy
+    /// marker completes; releases the final reference to the stream.
+    static void CL_CALLBACK DeferredDestroyCallback(cl_event event, int32_t command_exec_status,
+                                                    void* user_data);
 
     //! Null-stream signal this stream waits on; retained so HwQueueTracker won't re-arm it.
     std::atomic<void*> blocked_on_signal_{nullptr};

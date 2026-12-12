@@ -178,6 +178,38 @@ void Stream::Destroy(hip::Stream* stream, bool forceDestroy) {
 }
 
 // ================================================================================================
+// CL_CALLBACK signature: void(cl_event, int32_t, void*). Runs on the command
+// queue thread when the deferred-destroy marker completes; releases the final
+// reference to the stream, which destroys it.
+void CL_CALLBACK Stream::DeferredDestroyCallback(cl_event event, int32_t command_exec_status,
+                                                 void* user_data) {
+  auto* stream = reinterpret_cast<hip::Stream*>(user_data);
+  stream->release();
+}
+
+// ================================================================================================
+void Stream::DestroyDeferred() {
+  if (getLastQueuedCommand(/*retain=*/false) == nullptr) {
+    // Nothing queued: destroy immediately.
+    Destroy(this);
+    return;
+  }
+
+  // Keep the stream object alive for the lifetime of the marker, and enqueue
+  // a marker whose completion callback performs the deferred destruction.
+  retain();
+  amd::Marker* marker = new amd::Marker(*this, /*userVisible=*/false);
+  if (marker == nullptr) {
+    release();
+    Destroy(this);
+    return;
+  }
+  marker->setCallback(CL_COMPLETE, &Stream::DeferredDestroyCallback, this,
+                      /*blocking=*/false);
+  marker->enqueue();
+}
+
+// ================================================================================================
 void Stream::Detach() {
   // Invoked by ~ExecutionCtx() on every stream the destroyed ctx still owns.
   // If this stream still participates in a capture, hipStreamEndCapture's
@@ -567,7 +599,9 @@ hipError_t hipStreamDestroy(hipStream_t stream) {
   }
   erase_from(hip::tls.capture_streams_);
 
-  hip::Stream::Destroy(s);
+  // Defer the destruction until the stream's queued work has finished, so this
+  // API returns without waiting (CUDA semantics; HIP documentation allows it).
+  s->DestroyDeferred();
 
   HIP_RETURN(hipSuccess);
 }
