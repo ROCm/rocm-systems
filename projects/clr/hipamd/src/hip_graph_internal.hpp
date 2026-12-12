@@ -327,6 +327,9 @@ class GraphNode : public hipGraphNodeDOTAttribute {
 
     gpuPacketScratch_.clear();
     gpuMetadataPacketScratch_.clear();
+    // Room for as many packets as the previous capture produced. Nothing on the first capture.
+    gpuPacketScratch_.reserve(gpuPackets_.size());
+    gpuMetadataPacketScratch_.reserve(gpuMetadataPackets_.size());
     kernargSlotIndex_ = 0;
     captureCtx_.gpuPackets = &gpuPacketScratch_;
     captureCtx_.gpuMetadataPackets = &gpuMetadataPacketScratch_;
@@ -377,8 +380,8 @@ class GraphNode : public hipGraphNodeDOTAttribute {
     }
 
     // The metadata capture path appends one metadata packet per AQL packet, but
-    // only on devices with a metadata ring buffer. Normalize to be pointer-parallel
-    // with gpuPackets_ so downstream flattening can rely on a 1:1 index mapping.
+    // only on devices with a metadata ring buffer. Without one gpuMetadataPackets_
+    // stays empty, and readers treat a missing entry as a null metadata packet.
     std::for_each(gpuPackets_.begin(), gpuPackets_.end(), [](auto p) { delete[] p; });
     std::for_each(gpuMetadataPackets_.begin(), gpuMetadataPackets_.end(),
                   [](auto p) { delete[] p; });
@@ -386,12 +389,6 @@ class GraphNode : public hipGraphNodeDOTAttribute {
     gpuMetadataPackets_.clear();
     gpuPackets_.swap(gpuPacketScratch_);
     gpuMetadataPackets_.swap(gpuMetadataPacketScratch_);
-
-    if (gpuMetadataPackets_.empty()) {
-      gpuMetadataPackets_.resize(gpuPackets_.size(), nullptr);
-    }
-    gpuPacketScratch_.reserve(gpuPackets_.size());
-    gpuMetadataPacketScratch_.reserve(gpuMetadataPackets_.size());
 
     // Accumulate packets directly into the batch (only if batch vectors are provided)
     if (batchPackets != nullptr && batchKernelNames != nullptr) {
@@ -608,6 +605,11 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   int32_t stream_id_ = -1;  //! Stream ID on which this node will be executed
   int hw_queue_id_ = -1; //! Hardware queue ID on which this node will be executed
   int32_t segment_id_ = -1;  //! Segment ID on which this node will be executed
+  //! Where an instantiated graph keeps this node's packets: the index of its packet batch in the
+  //! segment's SegmentBatch::packet_batches, or -1 when the node is not in a packet batch, and
+  //! the node's index in that batch's nodeRanges.
+  int32_t packet_batch_index_ = -1;
+  uint32_t packet_range_index_ = 0;
   int32_t launch_id_ = -1;  //! Launch ID of this node in the entire graph execution sequence
   Graph* parentGraph_;
   static std::unordered_set<GraphNode*> nodeSet_;
@@ -1075,8 +1077,6 @@ class Graph {
 
   //! Segment information for batch scheduling
   std::vector<Segment> segments_;
-  //! Map of node to segment ID
-  std::unordered_map<Node, int> node_to_segment_id_;
   //! Maximum dependency level in the segment graph
   int max_dependency_level_ = -1;
   //!< Map of dependency level to list of segment IDs at that level
@@ -1425,8 +1425,7 @@ class GraphExecSegmented : public GraphExecBase {
       bool enabled;         // Node enabled state (checked during dispatch)
       bool captured;        // Whether this node was AQL-captured (false = individual execution)
     };
-    std::vector<NodeRange> nodeRanges;
-    std::unordered_map<GraphNode*, size_t> nodeToRangeIndex;  // O(1) lookup
+    std::vector<NodeRange> nodeRanges;  // Indexed by GraphNode::packet_range_index_
     int disabledNodeCount = 0;  // Count of currently disabled nodes
     bool updatePending = false;
     // Standalone barrier reserved (at BuildSyncPlan) for the last batch of a
@@ -1460,8 +1459,8 @@ class GraphExecSegmented : public GraphExecBase {
     // which has no slot. A packet that is not in the batch is a broken patch, and the search
     // asserts.
     size_t findAndCachePacketSlot(OwnedPatch& owned, const uint8_t* packet);
-    // O(1) enable/disable operations - just update state
-    void setEnabled(GraphNode* node, bool enabled);
+    // O(1) enable/disable of the node at |rangeIndex| in nodeRanges - just update state
+    void setEnabled(size_t rangeIndex, bool enabled);
     // Rebuild cached filtered lists if cache is stale.
     // Updates flat_packet pointers in patch_list to point into filteredFlatPacketData.
     void rebuildFilteredLists(std::vector<amd::Device::HwEventPatch>& patch_list);
@@ -1511,8 +1510,9 @@ class GraphExecSegmented : public GraphExecBase {
   //! Batches of accumulated packets and kernel names for batch dispatch optimization
   //! Map from segment ID to SegmentBatch for O(1) lookup
   std::unordered_map<int, SegmentBatch> segmentBatches_;
-  //! Packet batch holding each captured node. Rebuilt by CaptureAndFormPacketsForGraph.
-  std::unordered_map<GraphNode*, PacketBatch*> nodeToPacketBatch_;
+  //! Packet batch holding |node|, a node of this graph, or nullptr when the node is not in a
+  //! packet batch. Valid until the next CaptureAndFormPacketsForGraph.
+  PacketBatch* FindPacketBatch(const GraphNode* node);
   bool batchAQLPacketUpdates_ = false;
   bool reuseKernargSlots_ = false;
   std::vector<PacketBatch*> updatedPacketBatches_;
@@ -1893,17 +1893,15 @@ class GraphKernelNode : public GraphNode {
     }
 
     amd::Kernel* kernel = hip::asKernel(func);
-    size_t newKernargSegmentByteSize = kernargSegmentByteSize_;
-    size_t newKernargSegmentAlignment = kernargSegmentAlignment_;
-    size_t newAlignedKernArgSize = alignedKernArgSize_;
-    if (parentGraph_ != nullptr) {
-      auto device = g_devices[dev_id_]->devices()[0];
-      device::Kernel* devKernel = const_cast<device::Kernel*>(kernel->getDeviceKernel(*device));
-      newKernargSegmentByteSize = devKernel->KernargSegmentByteSize();
-      newKernargSegmentAlignment = devKernel->KernargSegmentAlignment();
-      newAlignedKernArgSize =
-          amd::alignUp(devKernel->KernargSegmentByteSize(), devKernel->KernargSegmentAlignment());
+    auto device = g_devices[dev_id_]->devices()[0];
+    device::Kernel* devKernel = const_cast<device::Kernel*>(kernel->getDeviceKernel(*device));
+    if (devKernel == nullptr) {
+      return hipErrorInvalidDeviceFunction;  // the kernel was not built for this node's device
     }
+    const size_t newKernargSegmentByteSize = devKernel->KernargSegmentByteSize();
+    const size_t newKernargSegmentAlignment = devKernel->KernargSegmentAlignment();
+    const size_t newAlignedKernArgSize =
+        amd::alignUp(newKernargSegmentByteSize, newKernargSegmentAlignment);
 
     const amd::KernelSignature& signature = kernel->signature();
     const uint32_t newNumParams = signature.numParameters();
@@ -2002,11 +2000,16 @@ class GraphKernelNode : public GraphNode {
                   int globalWorkSizeZ_remainder = 0,
                   dim3 clusterDim = {1, 1, 1},
                   bool clusterDimsSpecified = false,
-                  uint32_t launchFlags = 0)
+                  uint32_t launchFlags = 0,
+                  int devId = -1)
       : GraphNode(hipGraphNodeTypeKernel, "bold", "octagon", "KERNEL") {
     kernelEvents_ = {0};
     if (pEvents != nullptr) {
       kernelEvents_ = *pEvents;
+    }
+    // The node's device, not the current device, decides which device's kernel copyParams reads.
+    if (devId >= 0) {
+      dev_id_ = devId;
     }
     paramCopyStatus_ = copyParams(pNodeParams);
     if (paramCopyStatus_ != hipSuccess) {
