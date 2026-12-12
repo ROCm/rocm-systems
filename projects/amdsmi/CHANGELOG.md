@@ -285,6 +285,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Without `libdrm_amdgpu`, as in the manylinux wheel on a system without the distro libdrm, `amdsmi_get_gpu_device_bdf()` returned leftover memory as the BDF with `AMDSMI_STATUS_SUCCESS`, `amdsmi_get_processor_handle_from_bdf()` could not find the GPU, and PCIe, clock, power-management and ECC-block information was unavailable.
   - The BDF and render node now come from sysfs regardless of libdrm. ASIC, VBIOS, driver, VRAM-usage and virtualization-mode queries still need libdrm and keep returning `AMDSMI_STATUS_NOT_SUPPORTED` without it.
 
+- **Fixed wrong names and values from `amdsmi_get_gpu_pm_metrics_info()` and `amdsmi_get_gpu_reg_table_info()` in C and Rust**.  
+  - Callers read wrong names and values and could read past the end of the returned array. The functions also return `AMDSMI_STATUS_INVAL` instead of crashing when the array pointer is NULL but the count pointer is not. Code that read the arrays as 72-byte records must switch to `amdsmi_name_value_t` (breaking); Python callers need no change.
+
 - **Fixed AMD SMI reporting no GPUs when another copy of the library was loaded first**.  
   - When a different `libamd_smi.so` file was already loaded with `RTLD_GLOBAL`, as PyTorch wheels do, the library's calls to its own functions went to that copy, and `amdsmi_get_processor_handles()` returned no GPUs, so `torch.cuda.device_count()` returned 0.
   - `libamd_smi.so` is now linked with `-Bsymbolic-functions`, as the pip wheel's library already was, so its internal calls stay within the library.
