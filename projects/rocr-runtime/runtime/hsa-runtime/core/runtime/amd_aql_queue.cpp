@@ -1041,8 +1041,8 @@ void AqlQueue::AsyncReclaimAltScratch() {
   return;
 }
 
-void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
-                                         hsa_signal_value_t& waitVal, bool& changeWait) {
+hsa_status_t AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
+                                                 hsa_signal_value_t& waitVal, bool& changeWait) {
   // Insufficient scratch - recoverable, don't process dynamic scratch if errors are present.
   auto& scratch = queue_scratch_;
 
@@ -1133,7 +1133,8 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
       core::AqlPacket *dispatch_pkt =
           &((core::AqlPacket *)amd_queue_.hsa_queue.base_address)[pkt_slot_idx];
 
-      if (dispatch_pkt->IsDispatchAndNeedsScratch())
+      if (core::AqlPacket::IsValid(dispatch_pkt->packet.header) &&
+          dispatch_pkt->IsDispatchAndNeedsScratch())
         return dispatch_pkt;
 
       dispatch_id++;
@@ -1212,8 +1213,12 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
   scratch.cooperative = (amd_queue_.hsa_queue.type == HSA_QUEUE_TYPE_COOPERATIVE);
 
   pkt = get_dispatch_pkt(); // Sets dispatch_id
-  assert((pkt && dispatch_id != UINT64_MAX) &&
-         "Could not find dispatch packet with private_segment_size > 0");
+  if (pkt == nullptr || dispatch_id == UINT64_MAX) {
+    // No queued packet declares a private segment size; resuming would re-raise the
+    // same event, so report it as a queue error.
+    log_warning_n(1, "Insufficient-scratch event with no matching dispatch packet\n");
+    return HSA_STATUS_ERROR_INVALID_PACKET_FORMAT;
+  }
 
   tool::notify_event_scratch_alloc_start(
       public_handle(), HSA_AMD_EVENT_SCRATCH_ALLOC_FLAG_NONE, dispatch_id);
@@ -1276,7 +1281,7 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
       HSA::hsa_signal_store_screlease(amd_queue_.queue_inactive_signal, 0);
       tool::notify_event_scratch_alloc_end(public_handle(), HSA_AMD_EVENT_SCRATCH_ALLOC_FLAG_ALT,
                                            dispatch_id, scratch.alt_size, dispatch_slots);
-      return;
+      return HSA_STATUS_SUCCESS;
     }
     // Could not allocate enough memory for alternate scratch fallback to primary scratch
     scratch.alt_size = 0;
@@ -1310,7 +1315,7 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
     // We could not allocate memory to fit even 1 wave
     tool::notify_event_scratch_alloc_end(public_handle(), HSA_AMD_EVENT_SCRATCH_ALLOC_FLAG_USE_ONCE,
                                          dispatch_id, scratch.main_size, dispatch_slots);
-    return;
+    return HSA_STATUS_SUCCESS;
   }
 
   // If we had to reduce number of waves
@@ -1344,7 +1349,7 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
   tool::notify_event_scratch_alloc_end(public_handle(), alloc_flag, dispatch_id, scratch.main_size,
                                        dispatch_slots);
 
-  return;
+  return HSA_STATUS_SUCCESS;
 }
 
 template <bool HandleExceptions>
@@ -1390,13 +1395,13 @@ bool AqlQueue::DynamicQueueEventsHandler(hsa_signal_value_t error_code, void* ar
 
     // Process only one queue error.
     if (error_code & 0x401) {  // insufficient scratch, wave64 or wave32
-      queue->HandleInsufficientScratch(error_code, waitVal, changeWait);
+      errorCode = queue->HandleInsufficientScratch(error_code, waitVal, changeWait);
 
       // Out of scratch - promote error
-      if (queue->queue_scratch_.main_queue_base == nullptr &&
+      if (errorCode == HSA_STATUS_SUCCESS &&
+          queue->queue_scratch_.main_queue_base == nullptr &&
           queue->queue_scratch_.alt_queue_base == nullptr)
         errorCode = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-
 
     } else if (HandleExceptions) {
       if ((error_code & 2) == 2) {  // Invalid dim
