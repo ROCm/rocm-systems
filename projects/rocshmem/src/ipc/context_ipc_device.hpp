@@ -476,6 +476,22 @@ class IPCContext : public Context {
   __device__ void alltoallmem_linear_thread_puts_wg(rocshmem_team_t team, void *dest,
                                                     const void *source, int nelems);
 
+  // Alltoall thread-puts: put `bytes` from team rank `rank` to team member `peer` (world PE
+  // `pe`), split across the pooled SDMA queues when ipcSplits(bytes), else a plain putmem_nbi.
+  __device__ void alltoall_peer_put_nbi(void *dst, const void *src, size_t bytes, int peer,
+                                        int rank, int nRanks, int pe) {
+    if (ipcImpl_.ipcSplits(bytes)) {
+      ipcImpl_.ipcSplitPut(ipcImpl_.ipcPeerPtr(dst, pe), src, bytes, peer, rank, nRanks);
+    } else {
+      putmem_nbi(dst, src, bytes, pe);
+    }
+  }
+
+  // Drains the split pieces of alltoall_peer_put_nbi; a plain put is drained by fence(pe).
+  __device__ void alltoall_peer_quiet(size_t bytes, int peer, int rank, int nRanks) {
+    if (ipcImpl_.ipcSplits(bytes)) ipcImpl_.ipcSplitQuiet(bytes, peer, rank, nRanks);
+  }
+
   __device__ void fcollectmem_linear_wave(rocshmem_team_t team, void *dest,
                                   const void *source, int nelems);
 

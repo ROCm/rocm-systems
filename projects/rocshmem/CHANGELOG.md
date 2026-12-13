@@ -17,6 +17,12 @@
   (`AnvilLib::connectRemotePeer`, `getRemotePeerQueue`, `disconnectRemotePeer`). They are keyed
   by a caller-supplied peer key, so they never share a queue with a peer on the same host, and
   each goes on the usable engine carrying the fewest of this process's queues.
+* IPC alltoall (`alltoallmem` wg/wave and typed `alltoall` wg thread-puts paths) now posts each
+  lane's put in sender-relative order, so lane i of every sender targets a different receiver.
+* With SDMA enabled on a multi-host pod, remote peers share SDMA queue sets once the queue sets
+  would outnumber the SDMA engines.
+* Added `ROCSHMEM_SDMA_SPLIT_MIN_BYTES` (default 4 MiB, 0 disables): once pod peers share SDMA
+  queues, alltoall puts of at least this size are split across the shared queues.
 * Merged the TDM (Tensor Data Mover) LDS-staged IPC copy path with a new, non-TDM async
   LDS-staged copy backend (sized `global_load_async_to_lds_b32`/
   `global_store_async_from_lds_b32`-class instructions) into a single mechanism. Both

@@ -293,17 +293,12 @@ __device__ void IPCContext::alltoallmem_linear_thread_puts_wg(rocshmem_team_t te
     int dest_pe = team_obj->get_pe_in_world(j);
     char *dst_j = reinterpret_cast<char *>(dst) + my_pe_in_team * nelems;
     const char *src_j = reinterpret_cast<const char *>(src) + j * nelems;
-    if (ipcImpl_.ipcSplits(nelems)) {
-      ipcImpl_.ipcSplitPut(ipcImpl_.ipcPeerPtr(dst_j, dest_pe), src_j, nelems, j, my_pe_in_team,
-                           pe_size);
-    } else {
-      putmem_nbi(dst_j, src_j, nelems, dest_pe);
-    }
+    alltoall_peer_put_nbi(dst_j, src_j, nelems, j, my_pe_in_team, pe_size, dest_pe);
   }
   for (int i = tid; i < pe_size; i += step_size) {
     int j = (my_pe_in_team + i) % pe_size;
     int dest_pe = team_obj->get_pe_in_world(j);
-    if (ipcImpl_.ipcSplits(nelems)) ipcImpl_.ipcSplitQuiet(nelems, j, my_pe_in_team, pe_size);
+    alltoall_peer_quiet(nelems, j, my_pe_in_team, pe_size);
     fence(dest_pe);
     ptrdiff_t L_offset = reinterpret_cast<char*>(&pSync[alltoall_pSync_offset + my_pe_in_team]) - wrk_sync_pool_bases_[my_pe];
     ipcImpl_.ipcAMOAdd(reinterpret_cast<long*>(wrk_sync_pool_bases_[dest_pe] + L_offset), 1L);
@@ -591,17 +586,12 @@ __device__ void IPCContext::alltoallmem_linear_thread_puts_wave(rocshmem_team_t 
     int dest_pe = team_obj->get_pe_in_world(j);
     char *dst_j = static_cast<char *>(dst) + my_pe_in_team * nelems;
     const char *src_j = static_cast<const char *>(src) + j * nelems;
-    if (ipcImpl_.ipcSplits(nelems)) {
-      ipcImpl_.ipcSplitPut(ipcImpl_.ipcPeerPtr(dst_j, dest_pe), src_j, nelems, j, my_pe_in_team,
-                           pe_size);
-    } else {
-      putmem_nbi(dst_j, src_j, nelems, dest_pe);
-    }
+    alltoall_peer_put_nbi(dst_j, src_j, nelems, j, my_pe_in_team, pe_size, dest_pe);
   }
   for (int i = tid; i < pe_size; i += step_size) {
     int j = (my_pe_in_team + i) % pe_size;
     int dest_pe = team_obj->get_pe_in_world(j);
-    if (ipcImpl_.ipcSplits(nelems)) ipcImpl_.ipcSplitQuiet(nelems, j, my_pe_in_team, pe_size);
+    alltoall_peer_quiet(nelems, j, my_pe_in_team, pe_size);
     fence(dest_pe);
     ptrdiff_t L_offset = reinterpret_cast<char*>(&pSync[alltoall_pSync_offset + my_pe_in_team]) - wrk_sync_pool_bases_[my_pe];
     ipcImpl_.ipcAMOAdd(reinterpret_cast<long*>(wrk_sync_pool_bases_[dest_pe] + L_offset), 1L);

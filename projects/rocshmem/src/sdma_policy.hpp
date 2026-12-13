@@ -167,7 +167,7 @@ class SdmaImpl {
   }
 
   __device__ bool sdmaSplits(size_t size) const {
-    return splitParts > 1 && splitMinBytes != 0 && size >= splitMinBytes;
+    return splitParts > 1 && size >= splitMinBytes;  // splitParts > 1 implies splitMinBytes != 0
   }
 
   // The pooled queue piece `part` of a put from team rank `rank` to `peer` goes on.
@@ -177,10 +177,8 @@ class SdmaImpl {
     return deviceHandles_d[splitSlots_d[j]];
   }
 
-  // Posts a put as splitParts pieces on distinct pooled queues, each in its sender-relative
-  // sub-round, and piece 0's staggered tail last. The pieces set no dirty bits: lanes share the
-  // pooled queues, and a lane clearing another's bit would skip that lane's drain. Callers drain
-  // with sdmaSplitQuiet.
+  // Posts a put as splitParts pieces on distinct pooled queues, piece 0's tail last; sets no
+  // dirty bits (lanes share these queues), so callers drain with sdmaSplitQuiet.
   __device__ void sdmaSplitPut(void* dst, const void* src, size_t size, int peer, int rank,
                                int nRanks) {
     char* d = static_cast<char*>(dst);
