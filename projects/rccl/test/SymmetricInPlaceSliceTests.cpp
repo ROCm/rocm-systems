@@ -350,8 +350,9 @@ namespace RcclUnitTesting
                                                      /*graphCapturing=*/0, &algos[i], &protocol, &channels));
           EXPECT_EQ(algos[0], algos[i]) << "rank " << i << " reports a different algo than rank 0";
         }
-        const int kSym    = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC);
-        const int kSymTdm = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM);
+        const int kSym     = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC);
+        const int kSymTdm  = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM);
+        const int kSymHier = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC_HIER);
         if (gfx1250 && sliceCount * sizeof(float) % 16 == 0)
         {
           // The build's own SDK check, not the library's probe, so a lost TDM path cannot pass as vector.
@@ -359,7 +360,8 @@ namespace RcclUnitTesting
         }
         else if (gfx1250)
         {
-          EXPECT_TRUE(algos[0] == kSym || algos[0] == kSymTdm) << "unaligned slice reports algo " << algos[0];
+          EXPECT_TRUE(algos[0] == kSym || algos[0] == kSymTdm || algos[0] == kSymHier)
+              << "unaligned slice reports algo " << algos[0];
         }
 
         std::vector<float> host(totalCount);

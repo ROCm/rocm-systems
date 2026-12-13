@@ -126,7 +126,7 @@ namespace RcclUnitTesting
         }
 
         // Live SYM is scheduled in enqueue: "<Func> [Symmetric]: ... Kernel AllGather_LL nchannels N".
-        // Tensor Data Mover kernels (AllGather_TmaST, ...) are reported as SymTDM.
+        // Tensor Data Mover kernels (AllGather_TmaST, ...) are reported as SymTDM, other hierarchical ones as SymHier.
         const std::string symKernel = SymmetricKernelOnLine(line, func);
         if (!symKernel.empty())
         {
@@ -139,7 +139,10 @@ namespace RcclUnitTesting
           {
             proto = "LL";
           }
-          addon = {true, IsTdmSymmetricKernel(symKernel) ? "SymTDM" : "SYM", true, proto, false, 0, symKernel};
+          const char* algo = IsTdmSymmetricKernel(symKernel)                ? "SymTDM"
+                             : symKernel.find("Hier") != std::string::npos ? "SymHier"
+                                                                           : "SYM";
+          addon = {true, algo, true, proto, false, 0, symKernel};
         }
 
         if (func == "AllGather")

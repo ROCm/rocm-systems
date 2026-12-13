@@ -489,10 +489,11 @@ protected:
         return MPIHelpers::getEnvParam<int>("RCCL_TEST_SYM_KERNEL_OPTIONAL", 0) != 0;
     }
 
-    // A query reports a Tensor Data Mover symmetric kernel as RCCL_SYMMETRIC_TDM.
+    // A query reports a Tensor Data Mover symmetric kernel as RCCL_SYMMETRIC_TDM, a hierarchical one as
+    // RCCL_SYMMETRIC_HIER.
     static bool isSymmetricAlgo(int algo)
     {
-        return algo == RCCL_SYMMETRIC || algo == RCCL_SYMMETRIC_TDM;
+        return algo == RCCL_SYMMETRIC || algo == RCCL_SYMMETRIC_TDM || algo == RCCL_SYMMETRIC_HIER;
     }
 
     // The library's own algorithm choice for the registered buffers.
