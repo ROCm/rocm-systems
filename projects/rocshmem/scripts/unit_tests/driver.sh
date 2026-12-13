@@ -103,6 +103,9 @@ case $mode in
         # constmem init tests need >= 2 ranks and the full debug level
         constmem_tests="ConstmemInit.*"
         test_with_two_pes+=":$constmem_tests"
+        # Library lifecycle tests init/finalize rocSHMEM and need their own process
+        init_status_tests="InitStatus.*"
+        test_with_two_pes+=":$init_status_tests"
         if [ $NUM_GPUS -ge 4 ]
         then
           run_mpirun 4 "-$test_with_two_pes"
@@ -112,6 +115,7 @@ case $mode in
         then
           run_mpirun 2 "$tdm_tests"
           run_mpirun 2 "$constmem_tests" TRACE
+          run_mpirun 2 "$init_status_tests"
         fi
         ;;
     custom)

@@ -67,6 +67,7 @@ target_sources(
     anvil_engine_map_gtest.cpp
     sdma_agreement_gtest.cpp
     constmem_init_gtest.cpp
+    init_status_gtest.cpp
 )
 
 if (USE_IPC)
