@@ -104,9 +104,7 @@ static inline size_t AllGatherResolveSdmaThreshold() {
   return ginSdmaResolveSdmaThreshold<AllGatherSdmaColl>();
 }
 
-// On gfx1250, 8-byte stores are up to 13% faster at the top of the LSA tier. On gfx942
-// and gfx950, 4-byte stores beat 8-byte ones (by up to 12% and 7%), and on gfx950 16-byte
-// ones; the gfx950 crossover and CTA ladder were measured with them.
+// 8-byte words pay off only on gfx1250; the gfx950 crossover and CTA ladder assume 4.
 #if defined(__gfx1250__) || defined(__gfx1250_strict__)
 static constexpr int kAllGatherLsaMaxWord = 8;
 #else

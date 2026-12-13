@@ -471,18 +471,14 @@ __device__ void BroadcastPeerCopyStream(T* dst, const T* src, size_t count, int 
   BroadcastLocalCopy<T>(dst, src, count, tid, nthreads);
 }
 
-// Only the root stores, so on gfx950 and gfx1250 8-byte words beat 4-byte ones by up to
-// 13% and 26% at the top of the LSA tier. On gfx942, 4-byte words are up to 13% faster
-// from 128 B to 64 KiB.
+// Only the root stores, so 8-byte words pay off on gfx950 and gfx1250 but not on gfx942.
 #if defined(__gfx950__) || defined(__gfx1250__) || defined(__gfx1250_strict__)
 static constexpr int kBroadcastLsaMaxWord = 8;
 #else
 static constexpr int kBroadcastLsaMaxWord = 4;
 #endif
 
-// Element types at least this wide keep the element copy. On gfx950 that includes 4-byte
-// types: 8-byte words made float 7 to 12% faster at 128 and 256 KiB but up to 12% slower
-// from 128 B to 32 KiB.
+// Element types at least this wide keep the element copy; on gfx950, 8-byte words slow float.
 #if defined(__gfx950__)
 static constexpr size_t kBroadcastLsaElementCopyMin = 4;
 #else
@@ -490,9 +486,7 @@ static constexpr size_t kBroadcastLsaElementCopyMin = kBroadcastLsaMaxWord;
 #endif
 
 // Root reads one send slice and writes the same recv offset on every LSA peer
-// (including itself, which also covers the out-of-place self copy). The element copy
-// made 1- and 2-byte types up to 10x slower than float, so narrow types use the shared
-// word copy.
+// (including itself, which also covers the out-of-place self copy).
 template <typename T>
 __device__ void BroadcastLsaDirect(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int nRanks, int tid, int nthreads) {
   if constexpr (sizeof(T) >= kBroadcastLsaElementCopyMin) {
@@ -506,7 +500,7 @@ __device__ void BroadcastLsaDirect(ncclWindow_t sendwin, size_t sendoffset, nccl
     }
   } else {
     const char* src = (const char*)ncclGetLocalPointer(sendwin, sendoffset);
-    gin_sdma::lsaStoreToPeers<kBroadcastLsaMaxWord>(src, recvwin, recvoffset, 0, count * sizeof(T), nRanks, tid, nthreads);
+    gin_sdma::lsaStoreToPeers<kBroadcastLsaMaxWord, (sizeof(T) >= 2 ? 2 : 1)>(src, recvwin, recvoffset, 0, count * sizeof(T), nRanks, tid, nthreads);
   }
 }
 

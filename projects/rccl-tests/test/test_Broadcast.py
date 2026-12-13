@@ -193,7 +193,7 @@ def _bcast_launch_kwargs():
 
 
 def _run_bcast_gin_sdma(
-    request, msg_bytes, dtype, *, force_flat_gin=False, force_sag_gin=False
+    request, msg_bytes, dtype, *, force_flat_gin=False, force_sag_gin=False, **launch_kw
 ):
     if BCAST_NP < 2:
         pytest.skip("need >= 2 ranks/GPUs for GIN-SDMA Broadcast")
@@ -204,6 +204,7 @@ def _run_bcast_gin_sdma(
             dtype,
             force_flat_gin=force_flat_gin,
             force_sag_gin=force_sag_gin,
+            **launch_kw,
             **_bcast_launch_kwargs(),
         ),
         BCAST_CONN_RETRIES,
@@ -224,6 +225,33 @@ def test_BroadcastGinSdmaLargeSegmented(request, msg_mib, dtype):
         debug,
         "flat-segmented {} MiB dtype={}".format(msg_mib, dtype),
         expect_tier="flat-gin",
+    )
+
+
+@_bcast_skip
+@pytest.mark.parametrize(
+    "dtype, msg_bytes",
+    [
+        ("int8", 65537),  # byte copy: odd size
+        ("int8", 65538),  # byte copy: 2-byte aligned size
+        ("int8", 65540),  # 4-byte words
+        ("int8", 65536),  # 8-byte words where the arch uses them
+        ("half", 65538),  # 2-byte words: odd element count
+        ("half", 65540),  # 4-byte words
+        ("half", 65536),  # 8-byte words where the arch uses them
+    ],
+)
+def test_BroadcastGinSdmaLsaWordCopy(request, dtype, msg_bytes):
+    """Word-width fallbacks of the LSA-direct tier under the compiled threshold."""
+    rc, out, debug = _run_bcast_gin_sdma(
+        request, msg_bytes, dtype, force_sdma_tier=False
+    )
+    assert_bcast_ok(
+        rc,
+        out,
+        debug,
+        "LSA word copy {} B dtype={}".format(msg_bytes, dtype),
+        expect_tier="lsa-direct",
     )
 
 
