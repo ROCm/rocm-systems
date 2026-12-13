@@ -18,6 +18,7 @@ namespace rocjitsu::amdgpu {
 struct ComputeMqd {
   ComputeHqd hqd;
   bool aql;
+  uint32_t error; ///< CP_HQD_ERROR.
 };
 struct SdmaMqd {
   SdmaRing ring;
@@ -42,6 +43,8 @@ struct MesProtocol {
   uint32_t sdma_cursor_offset; ///< Bytes from the start of the descriptor.
   uint32_t sdma_status_offset;
   uint32_t sdma_terminal_mask;
+  uint32_t compute_error_offset; ///< Bytes from the start of the descriptor.
+  uint32_t compute_aql_error_mask;
 };
 
 /// @brief Read a frame of the selected wire size, including a wrap at the ring boundary.

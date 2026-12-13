@@ -10,6 +10,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/stats/statistics.h"
+#include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
@@ -1458,6 +1459,8 @@ protected:
   static constexpr uint64_t kSchedulerRingFencePhysical = 0x280000;
   static constexpr uint64_t kSdmaWritePointerMc = kSchedulerRingFenceGpu + 8;
   static constexpr uint64_t kSdmaWritePointerBacking = kSchedulerRingFencePhysical + 8;
+  static constexpr uint64_t kComputeWritePointerMc = kSchedulerRingFenceGpu + 0x10;
+  static constexpr uint64_t kComputeWritePointerBacking = kSchedulerRingFencePhysical + 0x10;
   static constexpr uint64_t kInterruptRing = 0x300000;
   static constexpr uint64_t kInterruptWritePointer = 0x301000;
   static constexpr uint64_t kDefaultComputeDoorbell = 0x900;
@@ -1479,6 +1482,10 @@ protected:
       kDefaultComputeSecondPagePhysical + 0xff0;
   static constexpr uint64_t kSecondComputeRingPhysical = 0x2b0000;
   static constexpr uint64_t kSecondComputeSecondPagePhysical = 0x2c0000;
+  static constexpr uint32_t kAqlInvalid = 1;
+  static constexpr uint32_t kAqlBarrierAnd = 3;
+  static constexpr uint32_t kDefaultPasid = 3;
+  static constexpr uint32_t kOtherPasid = 4;
 
   RecordingTransport transport_;
   simdojo::PciDevice::Transport attached_{.irq = &transport_, .dma = &transport_};
@@ -1577,7 +1584,8 @@ protected:
     return done();
   }
 
-  void submit_default_compute_queue(bool aql = false, bool second = false) {
+  void submit_default_compute_queue(bool aql = false, bool second = false,
+                                    uint32_t process_id = kDefaultPasid) {
     const uint64_t ring_gpu = second ? kSecondComputeRingGpu : kDefaultComputeRingGpu;
     const uint64_t read_pointer_gpu =
         second ? kSecondComputeReadPointerGpu : kDefaultComputeReadPointerGpu;
@@ -1602,11 +1610,12 @@ protected:
     }
     store_dword(kApiStatusPhysical, 0);
     store_dword(frame, 0x00040021);
-    store_dword(frame + 1 * sizeof(uint32_t), 3);
+    store_dword(frame + 1 * sizeof(uint32_t), process_id);
     store_qword(frame + 2 * sizeof(uint32_t), kDefaultProcessPageTable);
     store_dword(frame + 18 * sizeof(uint32_t), static_cast<uint32_t>(doorbell / 4));
     store_qword(frame + 20 * sizeof(uint32_t), kSchedulerMqdGpu);
-    store_qword(frame + 22 * sizeof(uint32_t), write_pointer_gpu);
+    store_qword(frame + 22 * sizeof(uint32_t),
+                kComputeWritePointerMc + (second ? sizeof(uint64_t) : 0));
     store_dword(frame + 28 * sizeof(uint32_t), 1);
     store_qword(frame + 38 * sizeof(uint32_t), kApiStatusGpu);
     store_qword(frame + 40 * sizeof(uint32_t), 1);
@@ -1641,6 +1650,26 @@ protected:
     }
   }
 
+  void set_default_aql_write_index(uint64_t index) {
+    // The queue descriptor behind the write pointer extends into the next page.
+    store_vram_qword(kDefaultProcessPtb + 0x12 * sizeof(uint64_t),
+                     kSecondComputeRingPhysical | kGfx12SystemLeafPteFlags);
+    store_qword(kDefaultComputeSecondPagePhysical + 0xff8, index);
+    store_qword(kComputeWritePointerBacking, index);
+  }
+
+  void reserve_two_aql_packets(uint32_t first_header) {
+    store_dword(kDefaultComputeRingPhysical, first_header);
+    store_dword(kDefaultComputeRingPhysical + rocjitsu::amdgpu::kAqlPacketBytes, kAqlBarrierAnd);
+    set_default_aql_write_index(2);
+  }
+
+  void ring_two_aql_barriers_out_of_order() {
+    reserve_two_aql_packets(kAqlBarrierAnd);
+    ring_doorbell(kDefaultComputeDoorbell, 1);
+    ring_doorbell(kDefaultComputeDoorbell, 0);
+  }
+
   void enable_interrupt_ring() {
     write_register_at(0x448c, static_cast<uint32_t>(kInterruptRing >> 8));
     write_register_at(0x4498, static_cast<uint32_t>(kInterruptWritePointer));
@@ -1656,7 +1685,7 @@ protected:
                      physical | kGfx12SystemLeafPteFlags);
   }
 
-  void remove_sdma_queue(uint32_t doorbell, uint32_t frame_index = 1) {
+  void remove_queue(uint32_t doorbell, uint32_t frame_index = 1) {
     const uint64_t frame = kRingPhysical + frame_index * 64 * sizeof(uint32_t);
     store_dword(frame, 0x00040031);
     store_dword(frame + sizeof(uint32_t), doorbell / sizeof(uint32_t));
@@ -1665,11 +1694,94 @@ protected:
     ring_doorbell(0x60, (frame_index + 1) * 64);
   }
 
-  void restore_sdma_queue() {
+  void restore_queue() {
     std::array<std::byte, 64 * sizeof(uint32_t)> add{};
     ASSERT_TRUE(transport_.read(kRingPhysical, add));
     transport_.store_value(kRingPhysical + 2 * add.size(), add);
     ring_doorbell(0x60, 192);
+  }
+
+  void expect_pm4_queue_at_reused_aql_doorbell_stays_idle(uint32_t process_id,
+                                                          bool ring_prefilled) {
+    constexpr uint64_t kScratchRegister = (0xa000 + 0x2040) * 4;
+    const auto store_register_write = [this] {
+      store_dword(kDefaultComputeRingPhysical, 0xc0017900);
+      store_dword(kDefaultComputeRingPhysical + 4, 0x40);
+      store_dword(kDefaultComputeRingPhysical + 8, 0xdeadbeef);
+    };
+    submit_default_compute_queue(/*aql=*/true);
+    remove_queue(kDefaultComputeDoorbell);
+    ring_doorbell(kDefaultComputeDoorbell, 3);
+
+    write_register_at(kScratchRegister, 0xcafedead);
+    if (ring_prefilled) {
+      store_register_write();
+    }
+    submit_default_compute_queue(/*aql=*/false, /*second=*/false, process_id);
+    EXPECT_EQ(read_register_at(kScratchRegister), 0xcafedeadu);
+    EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+
+    if (!ring_prefilled) {
+      store_register_write();
+    }
+    auto own_doorbell = std::bit_cast<std::array<std::byte, 4>>(uint32_t{3});
+    ring_doorbell(kDefaultComputeDoorbell, own_doorbell);
+    EXPECT_EQ(read_register_at(kScratchRegister), 0xdeadbeefu);
+    EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 3u);
+  }
+
+  void expect_readded_aql_queue_does_not_rerun_a_packet_that_faulted(bool fault_persists) {
+    constexpr uint32_t kCommands = kDefaultComputeRingGpu + 0x1100;
+    constexpr uint32_t kSource = kDefaultComputeRingGpu + 0x1200;
+    constexpr uint32_t kDestination = kSource + 4;
+    constexpr uint32_t kFaultingSource = kSource + 8;
+    constexpr uint64_t kCommandsPhysical = kDefaultComputeSecondPagePhysical + 0x100;
+    constexpr uint64_t kSourcePhysical = kDefaultComputeSecondPagePhysical + 0x200;
+    constexpr uint64_t kMqdError = kSchedulerMqdPhysical + 179 * sizeof(uint32_t);
+    command_processor_.startup();
+    submit_default_compute_queue(/*aql=*/true);
+
+    const std::array<uint32_t, 12> copies = {
+        0xc0044000, (5u << 8) | 1, kSource,         0, kDestination,        0,
+        0xc0044000, (5u << 8) | 1, kFaultingSource, 0, kFaultingSource + 4, 0};
+    transport_.store_value(kCommandsPhysical, copies);
+    const std::array<uint32_t, 6> pm4_ib_packet = {
+        uint32_t{1} << 16,
+        0xc0023f00,
+        kCommands,
+        0,
+        (1u << 23) | static_cast<uint32_t>(copies.size()),
+        10};
+    transport_.store_value(kDefaultComputeRingPhysical, pm4_ib_packet);
+    store_dword(kSourcePhysical, 1);
+    set_default_aql_write_index(1);
+    transport_.fail_next_read(kSourcePhysical + 8, simdojo::DmaAccessOutcome::Faulted);
+    ring_doorbell(kDefaultComputeDoorbell, 0);
+    command_processor_.doorbell_event()->execute(0, nullptr);
+    ASSERT_EQ(transport_.dword_at(kSourcePhysical + 4), 1u);
+    ASSERT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+
+    store_dword(kSourcePhysical, 99);
+    remove_queue(kDefaultComputeDoorbell);
+    ASSERT_EQ(soc_.queue_registry().active_queues(), 0u);
+    EXPECT_EQ(transport_.dword_at(kMqdError), 1u << 5);
+
+    if (fault_persists) {
+      transport_.fail_next_read(kSourcePhysical + 8, simdojo::DmaAccessOutcome::Faulted);
+    }
+    restore_queue();
+    ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+    command_processor_.doorbell_event()->execute(0, nullptr);
+    EXPECT_EQ(transport_.dword_at(kSourcePhysical + 4), 1u);
+    EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+    ring_doorbell(kDefaultComputeDoorbell, 0);
+    command_processor_.doorbell_event()->execute(0, nullptr);
+    EXPECT_EQ(transport_.dword_at(kSourcePhysical + 4), 1u);
+    EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+
+    remove_queue(kDefaultComputeDoorbell, 3);
+    EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
+    EXPECT_EQ(transport_.dword_at(kMqdError), 1u << 5);
   }
 
   [[nodiscard]] std::optional<rocjitsu::amdgpu::AddressSpaceHandle>
@@ -3660,7 +3772,7 @@ TEST_F(GpuDeviceGfx1250Mes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSu
 
   // A stalled stop-state write must not expose a resumable cursor.
   transport_.fail_next_write(kMqdStatus, simdojo::DmaAccessOutcome::Unavailable);
-  remove_sdma_queue(kDoorbell);
+  remove_queue(kDoorbell);
   EXPECT_EQ(transport_.dword_at(kMqdRptr), 0u);
   EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0u);
   device_.drain_doorbell_inbox_for_test();
@@ -3668,7 +3780,7 @@ TEST_F(GpuDeviceGfx1250Mes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSu
   ASSERT_EQ(transport_.dword_at(kMqdRptr), sizeof(copy));
   EXPECT_EQ(transport_.dword_at(kMqdStatus), 0x21u);
   EXPECT_EQ(transport_.dword_at(kMqdStatus + sizeof(uint32_t)), 0x12345678u);
-  restore_sdma_queue();
+  restore_queue();
   ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 192u);
 
   // The one-shot fault has cleared. Submit one more NOP and observe the
@@ -3678,7 +3790,7 @@ TEST_F(GpuDeviceGfx1250Mes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSu
   EXPECT_EQ(soc_.mes_engine()->notify_doorbell(kDoorbell, kProducer + sizeof(uint32_t),
                                                std::nullopt, {{}, 0, 0}),
             rocjitsu::amdgpu::DoorbellDisposition::Faulted);
-  remove_sdma_queue(kDoorbell, 3);
+  remove_queue(kDoorbell, 3);
   ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 4u);
   EXPECT_EQ(transport_.dword_at(kMqdRptr), sizeof(copy));
   EXPECT_EQ(transport_.dword_at(kPhysical + kDestination), 7u);
@@ -3708,7 +3820,7 @@ TEST_F(GpuDeviceGfx1250Mes, RetriesAddQueueCompletionAfterResumedSdmaCopyFaults)
   map_sdma_queue_page(kPage, kPhysical);
   ASSERT_TRUE(submit_sdma_queue(kPasid, kDoorbell, kPage, kPage + kRptr, kPage + kWptr,
                                 kDefaultProcessPageTable, kSdmaWritePointerMc));
-  remove_sdma_queue(kDoorbell);
+  remove_queue(kDoorbell);
   ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 2u);
 
   const std::array<uint32_t, 7> copy = {1, 3, 0, kPage + kSource, 0, kPage + kDestination, 0};
@@ -3718,7 +3830,7 @@ TEST_F(GpuDeviceGfx1250Mes, RetriesAddQueueCompletionAfterResumedSdmaCopyFaults)
   store_qword(kApiStatusPhysical, 0);
   transport_.fail_next_read(kPhysical + kSource, simdojo::DmaAccessOutcome::Faulted);
   transport_.fail_next_write(kApiStatusPhysical, simdojo::DmaAccessOutcome::Unavailable);
-  restore_sdma_queue();
+  restore_queue();
   ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
   ASSERT_EQ(transport_.dword_at(kApiStatusPhysical), 0u);
   ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 128u);
@@ -3731,7 +3843,7 @@ TEST_F(GpuDeviceGfx1250Mes, RetriesAddQueueCompletionAfterResumedSdmaCopyFaults)
   device_.drain_doorbell_inbox_for_test();
   ASSERT_EQ(transport_.dword_at(kApiStatusPhysical), 1u);
   ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 192u);
-  remove_sdma_queue(kDoorbell, 3);
+  remove_queue(kDoorbell, 3);
   EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 4u);
   EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
   EXPECT_EQ(transport_.dword_at(kSchedulerMqdPhysical + 30 * sizeof(uint32_t)), 0x20u);
@@ -3773,7 +3885,7 @@ TEST_F(GpuDeviceGfx1250Mes, SavesSdmaReadPointerBeforeAcknowledgingRemoveAndResu
   // Its user-visible RPTR is only a writeback destination.
   store_qword(kQueuePhysical + kReadPointerOffset, 0);
   transport_.fail_next_write(kMqdReadPointer, simdojo::DmaAccessOutcome::Unavailable);
-  remove_sdma_queue(kDoorbell);
+  remove_queue(kDoorbell);
   EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0u);
   EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 64u);
 
@@ -3811,7 +3923,7 @@ TEST_F(GpuDeviceGfx1250Mes, SavesSdmaReadPointerBeforeAcknowledgingRemoveAndResu
   ring_doorbell(kDoorbell, kRetired + sizeof(next_fence));
   EXPECT_EQ(transport_.dword_at(kQueuePhysical + kSecondFenceOffset), 0u);
   transport_.fail_next_read(kSdmaWritePointerBacking, simdojo::DmaAccessOutcome::Unavailable);
-  restore_sdma_queue();
+  restore_queue();
   EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 128u);
   EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
   device_.drain_doorbell_inbox_for_test();
@@ -3823,6 +3935,169 @@ TEST_F(GpuDeviceGfx1250Mes, SavesSdmaReadPointerBeforeAcknowledgingRemoveAndResu
   EXPECT_EQ(transport_.dword_at(kQueuePhysical + kSecondFenceOffset), 2u);
   EXPECT_EQ(transport_.dword_at(kQueuePhysical + kFirstFenceOffset), 0u)
       << "restoring the queue replayed its retired packet";
+}
+
+TEST_F(GpuDeviceGfx1250Mes, ReaddedAqlQueueRetiresPacketsRungOutOfOrderWhileRemoved) {
+  command_processor_.startup();
+  submit_default_compute_queue(/*aql=*/true);
+  remove_queue(kDefaultComputeDoorbell);
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 0u);
+  ring_two_aql_barriers_out_of_order();
+
+  restore_queue();
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 2u);
+}
+
+TEST_F(GpuDeviceGfx1250Mes, ReaddedAqlQueueRetiresPacketsRungJustBeforeItWasRemoved) {
+  command_processor_.startup();
+  submit_default_compute_queue(/*aql=*/true);
+  ring_two_aql_barriers_out_of_order();
+  remove_queue(kDefaultComputeDoorbell);
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 0u);
+  ASSERT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+
+  restore_queue();
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 2u);
+}
+
+TEST_F(GpuDeviceGfx1250Mes, ReaddedAqlQueueKeepsThePacketRungWhileRemovedAfterALowerDoorbell) {
+  for (const bool first_published_before_restore : {true, false}) {
+    SCOPED_TRACE(first_published_before_restore);
+    command_processor_.startup();
+    store_qword(kDefaultComputeReadPointerPhysical, 0);
+    submit_default_compute_queue(/*aql=*/true);
+    remove_queue(kDefaultComputeDoorbell);
+    reserve_two_aql_packets(first_published_before_restore ? kAqlBarrierAnd : kAqlInvalid);
+    ring_doorbell(kDefaultComputeDoorbell, 1);
+
+    restore_queue();
+    ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+    if (!first_published_before_restore) {
+      command_processor_.doorbell_event()->execute(0, nullptr);
+      ASSERT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+      store_dword(kDefaultComputeRingPhysical, kAqlBarrierAnd);
+    }
+    ring_doorbell(kDefaultComputeDoorbell, 0);
+    command_processor_.doorbell_event()->execute(0, nullptr);
+    EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 2u);
+
+    remove_queue(kDefaultComputeDoorbell, 3);
+    ASSERT_EQ(soc_.queue_registry().active_queues(), 0u);
+  }
+}
+
+TEST_F(GpuDeviceGfx1250Mes, ReaddedAqlQueueDoesNotRerunAPacketItsRemovalCancelled) {
+  constexpr uint32_t kCommands = kDefaultComputeRingGpu + 0x1100;
+  constexpr uint32_t kSource = kDefaultComputeRingGpu + 0x1200;
+  constexpr uint32_t kDestination = kSource + 4;
+  constexpr uint32_t kGate = kSource + 8;
+  constexpr uint64_t kSourcePhysical = kDefaultComputeSecondPagePhysical + 0x200;
+  constexpr uint64_t kMqdError = kSchedulerMqdPhysical + 179 * sizeof(uint32_t);
+  command_processor_.startup();
+  enable_interrupt_ring();
+  submit_default_compute_queue(/*aql=*/true);
+
+  constexpr uint64_t kCommandsPhysical = kDefaultComputeSecondPagePhysical + 0x100;
+  const std::array<uint32_t, 6> copy_data = {0xc0044000, (5u << 8) | 1, kSource,
+                                             0,          kDestination,  0};
+  const std::array<uint32_t, 7> wait_reg_mem = {0xc0053c00, (1u << 4) | 3, kGate, 0,
+                                                1,          UINT32_MAX,    4};
+  transport_.store_value(kCommandsPhysical, copy_data);
+  transport_.store_value(kCommandsPhysical + sizeof(copy_data), wait_reg_mem);
+  const uint32_t dwords = copy_data.size() + wait_reg_mem.size();
+  const std::array<uint32_t, 6> pm4_ib_packet = {uint32_t{1} << 16,   0xc0023f00, kCommands, 0,
+                                                 (1u << 23) | dwords, 10};
+  transport_.store_value(kDefaultComputeRingPhysical, pm4_ib_packet);
+  store_dword(kSourcePhysical, 1);
+  set_default_aql_write_index(1);
+  ring_doorbell(kDefaultComputeDoorbell, 0);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  ASSERT_EQ(transport_.dword_at(kSourcePhysical + 4), 1u);
+  ASSERT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+
+  remove_queue(kDefaultComputeDoorbell);
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 0u);
+  EXPECT_EQ(transport_.dword_at(kMqdError), 1u << 5);
+
+  store_dword(kSourcePhysical, 99);
+  store_dword(kSourcePhysical + 8, 1);
+  device_.drain_doorbell_inbox_for_test();
+  ASSERT_EQ(transport_.dword_at(kInterruptWritePointer), 0u);
+  restore_queue();
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  ring_doorbell(kDefaultComputeDoorbell, 0);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  EXPECT_EQ(transport_.dword_at(kSourcePhysical + 4), 1u);
+  EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+
+  // KFD reads EC_QUEUE_WAVE_ABORT for doorbell id 0x120 of PASID 3 from this SQ interrupt.
+  ASSERT_EQ(transport_.dword_at(kInterruptWritePointer), 32u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing), (3u << 24) | (239u << 8) | 0x14u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 12), (2u << 16) | 3u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 16),
+            (1u << 26) | (1u << 10) | static_cast<uint32_t>(kDefaultComputeDoorbell / 8));
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 20), 1u << 6);
+
+  remove_queue(kDefaultComputeDoorbell, 3);
+  EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 32u);
+}
+
+TEST_F(GpuDeviceGfx1250Mes, ReaddedAqlQueueThatResumesRaisesNoInterrupt) {
+  command_processor_.startup();
+  enable_interrupt_ring();
+  submit_default_compute_queue(/*aql=*/true);
+  remove_queue(kDefaultComputeDoorbell);
+  restore_queue();
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+  remove_queue(kDefaultComputeDoorbell, 3);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 0u);
+  EXPECT_TRUE(transport_.triggered().empty());
+}
+
+TEST_F(GpuDeviceGfx1250Mes, ReaddedAqlQueueDoesNotRerunAPacketThatFaulted) {
+  expect_readded_aql_queue_does_not_rerun_a_packet_that_faulted(/*fault_persists=*/false);
+}
+
+TEST_F(GpuDeviceGfx1250Mes, ReaddedAqlQueueDoesNotRerunAPacketThatStillFaults) {
+  expect_readded_aql_queue_does_not_rerun_a_packet_that_faulted(/*fault_persists=*/true);
+}
+
+TEST_F(GpuDeviceGfx1250Mes, RetriesAddQueueWhileTheAqlWritePointerIsUnavailable) {
+  command_processor_.startup();
+  submit_default_compute_queue(/*aql=*/true);
+  remove_queue(kDefaultComputeDoorbell);
+  ring_two_aql_barriers_out_of_order();
+
+  transport_.fail_next_read(kComputeWritePointerBacking, simdojo::DmaAccessOutcome::Unavailable);
+  restore_queue();
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 128u);
+  EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
+  device_.drain_doorbell_inbox_for_test();
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 192u);
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  EXPECT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 2u);
+}
+
+TEST_F(GpuDeviceGfx1250Mes, Pm4QueueAtAReusedAqlDoorbellStaysIdleUntilItsOwnDoorbell) {
+  expect_pm4_queue_at_reused_aql_doorbell_stays_idle(kOtherPasid, /*ring_prefilled=*/true);
+}
+
+TEST_F(GpuDeviceGfx1250Mes,
+       Pm4QueueAtAReusedAqlDoorbellInTheSamePasidStaysIdleUntilItsOwnDoorbell) {
+  expect_pm4_queue_at_reused_aql_doorbell_stays_idle(kDefaultPasid, /*ring_prefilled=*/true);
+}
+
+TEST_F(GpuDeviceGfx1250Mes, Pm4QueueAtAReusedAqlDoorbellRunsItsFirstSubmissionFromAZeroedRing) {
+  expect_pm4_queue_at_reused_aql_doorbell_stays_idle(kDefaultPasid, /*ring_prefilled=*/false);
 }
 
 TEST_F(GpuDeviceGfx1250Mes, SdmaToComputeSameDoorbellReplacesThePriorBinding) {
@@ -5286,6 +5561,23 @@ TEST_F(GpuDeviceDelivery, MarshalsVmFaultInterruptWithProcessAndPage) {
   EXPECT_EQ(transport_.dword_at(kRingBase + 16), static_cast<uint32_t>(kFaultAddress >> 12));
   EXPECT_EQ(transport_.dword_at(kRingBase + 20),
             static_cast<uint32_t>((kFaultAddress >> 44) & 0xf));
+  EXPECT_EQ(transport_.dword_at(kWptrAddress), kInterruptEntryBytes);
+}
+
+TEST_F(GpuDeviceDelivery, MarshalsQueueExceptionInterruptWithProcessDoorbellIdAndMask) {
+  // KFD places the doorbell with id 5 of a process slice at BAR page 6 at this byte offset.
+  constexpr uint64_t kDoorbellOffset = 0x6000 + 5 * 8;
+  std::jthread producer([&] { device_.report_queue_exception_for_test(7, kDoorbellOffset, 1); });
+  producer.join();
+
+  EXPECT_TRUE(transport_.triggered().empty());
+  device_.drain_doorbell_inbox_for_test();
+
+  ASSERT_EQ(transport_.triggered().size(), 1u);
+  EXPECT_EQ(transport_.dword_at(kRingBase), (3u << 24) | (239u << 8) | 0x14u);
+  EXPECT_EQ(transport_.dword_at(kRingBase + 12), (2u << 16) | 7u);
+  EXPECT_EQ(transport_.dword_at(kRingBase + 16), (1u << 26) | (1u << 10) | 5u);
+  EXPECT_EQ(transport_.dword_at(kRingBase + 20), 1u << 6);
   EXPECT_EQ(transport_.dword_at(kWptrAddress), kInterruptEntryBytes);
 }
 

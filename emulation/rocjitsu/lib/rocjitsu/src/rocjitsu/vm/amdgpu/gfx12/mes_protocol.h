@@ -15,6 +15,8 @@ inline constexpr MesProtocol kMesV12{
     .read_sdma = read_v12_sdma_mqd,
     .sdma_cursor_offset = kV12SdmaCursor * sizeof(uint32_t),
     .sdma_status_offset = kV12SdmaContextSwitchStatus * sizeof(uint32_t),
-    .sdma_terminal_mask = kV12SdmaQueueHangException};
+    .sdma_terminal_mask = kV12SdmaQueueHangException,
+    .compute_error_offset = (kV12HqdStart + kV12HqdError) * sizeof(uint32_t),
+    .compute_aql_error_mask = kV12HqdAqlError};
 
 } // namespace rocjitsu::amdgpu

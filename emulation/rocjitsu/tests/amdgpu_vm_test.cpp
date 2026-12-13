@@ -30,6 +30,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -818,6 +819,52 @@ TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBefor
   })) << "the CP used a physical wave slot beyond COMPUTE_TMPRING_SIZE.WAVES";
 }
 
+// Faults the next atomic load of one physical address, as a VFIO backing can
+// after translation, and passes every other access to GPU memory.
+class FaultNextAtomicLoadAccess final : public amdgpu::PhysicalMemoryAccess {
+public:
+  explicit FaultNextAtomicLoadAccess(amdgpu::GpuMemory &memory) : memory_(memory) {}
+
+  void fault_next_atomic_load(uint64_t address) { fault_address_ = address; }
+  [[nodiscard]] bool fault_pending() const { return fault_address_.has_value(); }
+
+  [[nodiscard]] amdgpu::VmAccessOutcome read(amdgpu::VmMemoryDomain domain, uint64_t address,
+                                             std::span<std::byte> bytes) override {
+    return memory_.read(domain, address, bytes);
+  }
+  [[nodiscard]] amdgpu::VmAccessOutcome write(amdgpu::VmMemoryDomain domain, uint64_t address,
+                                              std::span<const std::byte> bytes) override {
+    return memory_.write(domain, address, bytes);
+  }
+  [[nodiscard]] amdgpu::AtomicLoadResult atomic_load(amdgpu::VmMemoryDomain domain,
+                                                     uint64_t address, uint32_t width) override {
+    if (fault_address_ == address) {
+      fault_address_.reset();
+      return {.outcome = amdgpu::VmAccessOutcome::Faulted};
+    }
+    return memory_.atomic_load(domain, address, width);
+  }
+  [[nodiscard]] amdgpu::VmAccessOutcome atomic_store(amdgpu::VmMemoryDomain domain,
+                                                     uint64_t address, uint32_t width,
+                                                     uint64_t value) override {
+    return memory_.atomic_store(domain, address, width, value);
+  }
+  [[nodiscard]] amdgpu::AtomicCompareExchangeResult
+  compare_exchange(amdgpu::VmMemoryDomain domain, uint64_t address, uint32_t width,
+                   uint64_t expected, uint64_t desired) override {
+    return memory_.compare_exchange(domain, address, width, expected, desired);
+  }
+  [[nodiscard]] amdgpu::VmAccessOutcome atomic_modify(amdgpu::VmMemoryDomain domain,
+                                                      uint64_t address, uint32_t width,
+                                                      const AtomicMutation &mutation) override {
+    return memory_.atomic_modify(domain, address, width, mutation);
+  }
+
+private:
+  amdgpu::GpuMemoryPhysicalAccess memory_;
+  std::optional<uint64_t> fault_address_;
+};
+
 TEST(CommandProcessorTest, DynamicScratchWaitsForRuntimeReleaseBeforeReadingBacking) {
   using namespace rocjitsu::amdhsa;
   constexpr uint32_t kProcessId = 7;
@@ -827,104 +874,178 @@ TEST(CommandProcessorTest, DynamicScratchWaitsForRuntimeReleaseBeforeReadingBack
   constexpr uint64_t kQueueDescriptor = 0xF0010000;
   constexpr uint64_t kQueueSignal = 0xE0000000;
   constexpr uint64_t kCompletion = 0xE0001000;
+  constexpr uint64_t kOldScratchBacking = 0x00400000;
   constexpr uint64_t kScratchBacking = 0x00800000;
   constexpr uint32_t kEventId = 41;
+  constexpr uint64_t kScratchRetryNotification = 0x8000000000000000ull;
+  enum class Eviction {
+    None,
+    ReaddedBeforeRuntimeRelease,
+    ReaddedWithRetryNotification,
+    ReaddedWithFaultedSignalLoad,
+    ReaddedAfterRuntimeRelease,
+  };
 
   for (const auto *arch : {"cdna1", "cdna2", "cdna3", "cdna4", "cdna5", "rdna1", "rdna2", "rdna3",
                            "rdna3_5", "rdna4"}) {
-    SCOPED_TRACE(arch);
-    VmFixture fixture;
-    ASSERT_NO_FATAL_FAILURE(fixture.initialize(arch, /*num_cus=*/1, /*num_wf_slots=*/2));
-    fixture.engine->register_as_primary();
-    const auto address_space = fixture.soc_ptr->gpu_vm().register_translated(
-        kProcessId, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(),
-        std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fixture.mem()));
-    ASSERT_TRUE(address_space);
-    const auto target = fixture.cu()->arch();
-    const auto endpgm = build_s_endpgm(target);
-    ASSERT_TRUE(endpgm.succeeded());
-    const uint32_t code[] = {endpgm.value()};
-    const uint64_t kernel = fixture.write_kernel(0x1000, code, sizeof(code));
-    fixture.mem()->write32(kernel + offsetof(kernel_descriptor_t, private_segment_fixed_size),
-                           kPrivateBytes);
-    kernel_descriptor_t descriptor{};
-    RJ_AMDHSA_BITS_SET(descriptor.kernel_code_properties,
-                       KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
-    const uint32_t wave_size = kernel_wavefront_size(target, descriptor);
-    const uint64_t expected_request = wave_size == 32 ? 0x401 : 1;
-    const uint64_t read_pointer = kQueueDescriptor + offsetof(amd_queue_t, read_dispatch_id);
-    const uint64_t write_pointer = kQueueDescriptor + offsetof(amd_queue_t, write_dispatch_id);
-    fixture.mem()->write64(read_pointer, 0);
-    fixture.mem()->write64(write_pointer, 1);
-    fixture.mem()->write64(kQueueDescriptor + offsetof(amd_queue_t, queue_inactive_signal),
-                           kQueueSignal);
-    fixture.mem()->write64(kQueueSignal + 8, 0);
-    fixture.mem()->write32(kQueueSignal + 24, kEventId);
-    fixture.mem()->write64(kCompletion + 8, 1);
-    uint32_t requests = 0;
-    amdgpu::InterruptSubscription subscription([&](uint32_t process_id, uint32_t event_id) {
-      if (fixture.mem()->read64(kQueueSignal + 8) != expected_request) {
-        return;
+    for (const auto &variant :
+         {std::pair{Eviction::None, "None"},
+          std::pair{Eviction::ReaddedBeforeRuntimeRelease, "ReaddedBeforeRuntimeRelease"},
+          std::pair{Eviction::ReaddedWithRetryNotification, "ReaddedWithRetryNotification"},
+          std::pair{Eviction::ReaddedWithFaultedSignalLoad, "ReaddedWithFaultedSignalLoad"},
+          std::pair{Eviction::ReaddedAfterRuntimeRelease, "ReaddedAfterRuntimeRelease"}}) {
+      const Eviction eviction = variant.first;
+      SCOPED_TRACE(arch);
+      SCOPED_TRACE(variant.second);
+      VmFixture fixture;
+      ASSERT_NO_FATAL_FAILURE(fixture.initialize(arch, /*num_cus=*/1, /*num_wf_slots=*/2));
+      fixture.engine->register_as_primary();
+      const auto physical = std::make_shared<FaultNextAtomicLoadAccess>(*fixture.mem());
+      const auto address_space = fixture.soc_ptr->gpu_vm().register_translated(
+          kProcessId, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(), physical);
+      ASSERT_TRUE(address_space);
+      const auto target = fixture.cu()->arch();
+      const auto endpgm = build_s_endpgm(target);
+      ASSERT_TRUE(endpgm.succeeded());
+      const uint32_t code[] = {endpgm.value()};
+      const uint64_t kernel = fixture.write_kernel(0x1000, code, sizeof(code));
+      fixture.mem()->write32(kernel + offsetof(kernel_descriptor_t, private_segment_fixed_size),
+                             kPrivateBytes);
+      kernel_descriptor_t descriptor{};
+      RJ_AMDHSA_BITS_SET(descriptor.kernel_code_properties,
+                         KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+      const uint32_t wave_size = kernel_wavefront_size(target, descriptor);
+      const uint64_t expected_request = wave_size == 32 ? 0x401 : 1;
+      const uint32_t granule = isa_properties(target).compute_tmpring_wavesize_granule;
+      const uint32_t wave_units = (kPrivateBytes * wave_size + granule - 1) / granule;
+      const uint64_t read_pointer = kQueueDescriptor + offsetof(amd_queue_t, read_dispatch_id);
+      const uint64_t write_pointer = kQueueDescriptor + offsetof(amd_queue_t, write_dispatch_id);
+      const uint64_t scratch_backing =
+          kQueueDescriptor + offsetof(amd_queue_t, scratch_backing_memory_location);
+      const uint64_t tmpring_size = kQueueDescriptor + offsetof(amd_queue_t, compute_tmpring_size);
+      fixture.mem()->write64(read_pointer, 0);
+      fixture.mem()->write64(write_pointer, 1);
+      fixture.mem()->write64(kQueueDescriptor + offsetof(amd_queue_t, queue_inactive_signal),
+                             kQueueSignal);
+      // The queue's current allocation is one granule too small for the kernel.
+      fixture.mem()->write64(scratch_backing, kOldScratchBacking);
+      fixture.mem()->write32(tmpring_size, 1u | ((wave_units - 1) << 12));
+      fixture.mem()->write64(kQueueSignal + 8, 0);
+      fixture.mem()->write32(kQueueSignal + 24, kEventId);
+      fixture.mem()->write64(kCompletion + 8, 1);
+      uint32_t requests = 0;
+      amdgpu::InterruptSubscription subscription([&](uint32_t process_id, uint32_t event_id) {
+        if (fixture.mem()->read64(kQueueSignal + 8) != expected_request) {
+          return;
+        }
+        EXPECT_EQ(process_id, kProcessId);
+        EXPECT_EQ(event_id, kEventId);
+        ++requests;
+      });
+      uint64_t registration = 0;
+      const auto add_queue = [&] {
+        amdgpu::ComputeQueueConfig queue{};
+        queue.interrupt_sink = subscription.sink();
+        queue.address_space = address_space;
+        queue.process_id = kProcessId;
+        queue.queue_id = kQueueId;
+        queue.ring_base_va = kRing;
+        queue.ring_size = amdgpu::kAqlPacketBytes;
+        queue.read_ptr_va = read_pointer;
+        queue.write_ptr_va = write_pointer;
+        queue.doorbell_mode = amdgpu::QueueDoorbellMode::Explicit;
+        queue.uses_kfd_queue_abi = true;
+        queue.queue_desc_va = kQueueDescriptor;
+        registration = fixture.cp()->register_queue(std::move(queue));
+        ASSERT_NE(registration, 0u);
+        // ADD_QUEUE submits the last reserved packet, write index - 1.
+        fixture.cp()->notify_queue_doorbell(registration, 0);
+      };
+      const auto service_doorbell = [&] {
+        const uint64_t passes = fixture.cp()->doorbell_handle_count_for_test();
+        fixture.engine->schedule_event_now(fixture.cp()->doorbell_event());
+        while (fixture.cp()->doorbell_handle_count_for_test() == passes) {
+          ASSERT_TRUE(fixture.engine->step());
+        }
+      };
+      const auto expect_packet_not_admitted = [&] {
+        EXPECT_EQ(fixture.cp()->accepted_entry_count_for_test(kQueueId, kProcessId), 0u);
+        EXPECT_EQ(fixture.mem()->read64(read_pointer), 0u);
+        EXPECT_EQ(fixture.mem()->read64(kCompletion + 8), 1u);
+        EXPECT_EQ(fixture.mem()->read64(kQueueSignal + 8) & ~kScratchRetryNotification,
+                  expected_request);
+      };
+      auto *snapshots = fixture.capture_halts();
+      auto packet = make_dispatch_packet(kernel, 0, wave_size, wave_size);
+      packet.private_segment_size = kPrivateBytes;
+      packet.completion_signal.handle = kCompletion;
+      fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet), kRing);
+      ASSERT_NO_FATAL_FAILURE(add_queue());
+      while (requests == 0) {
+        ASSERT_TRUE(fixture.engine->step());
       }
-      EXPECT_EQ(process_id, kProcessId);
-      EXPECT_EQ(event_id, kEventId);
-      ++requests;
-    });
-    amdgpu::ComputeQueueConfig queue{};
-    queue.interrupt_sink = subscription.sink();
-    queue.address_space = address_space;
-    queue.process_id = kProcessId;
-    queue.queue_id = kQueueId;
-    queue.ring_base_va = kRing;
-    queue.ring_size = amdgpu::kAqlPacketBytes;
-    queue.read_ptr_va = read_pointer;
-    queue.write_ptr_va = write_pointer;
-    queue.doorbell_mode = amdgpu::QueueDoorbellMode::Explicit;
-    queue.uses_kfd_queue_abi = true;
-    queue.queue_desc_va = kQueueDescriptor;
-    const uint64_t registration = fixture.cp()->register_queue(std::move(queue));
-    ASSERT_NE(registration, 0u);
-    auto packet = make_dispatch_packet(kernel, 0, wave_size, wave_size);
-    packet.private_segment_size = kPrivateBytes;
-    packet.completion_signal.handle = kCompletion;
-    fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet), kRing);
-    fixture.cp()->notify_queue_doorbell(registration, 0);
-    while (requests == 0) {
-      ASSERT_TRUE(fixture.engine->step());
-    }
 
-    // Sufficient fields can become visible while the host still owns the
-    // descriptor. The inactive signal is the publication boundary.
-    const uint32_t granule = isa_properties(target).compute_tmpring_wavesize_granule;
-    const uint32_t wave_units = (kPrivateBytes * wave_size + granule - 1) / granule;
-    fixture.mem()->write64(
-        kQueueDescriptor + offsetof(amd_queue_t, scratch_backing_memory_location), kScratchBacking);
-    fixture.mem()->write32(kQueueDescriptor + offsetof(amd_queue_t, compute_tmpring_size),
-                           1u | (wave_units << 12));
-    const uint64_t passes = fixture.cp()->doorbell_handle_count_for_test();
-    fixture.engine->schedule_event_now(fixture.cp()->doorbell_event());
-    while (fixture.cp()->doorbell_handle_count_for_test() == passes) {
-      ASSERT_TRUE(fixture.engine->step());
-    }
-    EXPECT_EQ(fixture.cp()->accepted_entry_count_for_test(kQueueId, kProcessId), 0u);
-    EXPECT_EQ(fixture.mem()->read64(read_pointer), 0u);
-    EXPECT_EQ(fixture.mem()->read64(kCompletion + 8), 1u);
-    EXPECT_EQ(fixture.mem()->read64(kQueueSignal + 8), expected_request);
+      if (eviction != Eviction::None) {
+        amdgpu::QueuePreemptionState preemption;
+        ASSERT_EQ(fixture.cp()->prepare_close_queue_registration(
+                      registration, amdgpu::QueueCloseMode::Preempt, &preemption),
+                  amdgpu::QueuePrepareCloseStatus::Ready);
+        ASSERT_FALSE(preemption.terminal);
+      }
+      const bool registered_during_resize = eviction != Eviction::ReaddedAfterRuntimeRelease;
+      if (eviction == Eviction::ReaddedWithRetryNotification) {
+        fixture.mem()->write64(kQueueSignal + 8, expected_request | kScratchRetryNotification);
+      }
+      if (eviction == Eviction::ReaddedWithFaultedSignalLoad) {
+        physical->fault_next_atomic_load(kQueueSignal + 8);
+      }
+      if (registered_during_resize && eviction != Eviction::None) {
+        ASSERT_NO_FATAL_FAILURE(add_queue());
+      }
 
-    // Replacing scratch may invalidate the request's old VM snapshot. The
-    // runtime's acknowledgement must be observed through a current snapshot.
-    ASSERT_TRUE(fixture.soc_ptr->gpu_vm().invalidate(address_space));
-    fixture.mem()->write64(kQueueSignal + 8, 0);
-    while (fixture.mem()->read64(read_pointer) == 0) {
-      ASSERT_TRUE(fixture.engine->step());
+      // ROCr releases the old allocation, then writes the per-wave size before
+      // the base address. The inactive signal is the publication boundary.
+      fixture.mem()->write32(tmpring_size, 1u | (wave_units << 12));
+      if (eviction == Eviction::ReaddedWithFaultedSignalLoad) {
+        // Without the signal, the CP cannot tell whether ROCr is resizing.
+        fixture.engine->primary_release();
+        fixture.engine->run();
+        EXPECT_FALSE(physical->fault_pending());
+        EXPECT_TRUE(fixture.cp()->queue_faulted_for_test(kQueueId, kProcessId));
+        expect_packet_not_admitted();
+        EXPECT_TRUE(snapshots->snapshots().empty());
+        continue;
+      }
+      if (registered_during_resize) {
+        ASSERT_NO_FATAL_FAILURE(service_doorbell());
+        expect_packet_not_admitted();
+      }
+      fixture.mem()->write64(scratch_backing, kScratchBacking);
+      if (registered_during_resize) {
+        ASSERT_NO_FATAL_FAILURE(service_doorbell());
+        expect_packet_not_admitted();
+      }
+
+      // Replacing scratch may invalidate the request's old VM snapshot. The
+      // runtime's acknowledgement must be observed through a current snapshot.
+      ASSERT_TRUE(fixture.soc_ptr->gpu_vm().invalidate(address_space));
+      fixture.mem()->write64(kQueueSignal + 8, 0);
+      if (!registered_during_resize) {
+        ASSERT_NO_FATAL_FAILURE(add_queue());
+      }
+      while (fixture.mem()->read64(read_pointer) == 0) {
+        ASSERT_TRUE(fixture.engine->step());
+      }
+      fixture.engine->primary_release();
+      fixture.engine->run();
+      EXPECT_EQ(requests, 1u);
+      EXPECT_EQ(fixture.cp()->accepted_entry_count_for_test(kQueueId, kProcessId), 1u);
+      EXPECT_EQ(fixture.mem()->read64(read_pointer), 1u);
+      EXPECT_EQ(fixture.mem()->read64(kCompletion + 8), 0u);
+      EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(kQueueId, kProcessId));
+      ASSERT_EQ(snapshots->snapshots().size(), 1u);
+      EXPECT_EQ(snapshots->snapshots()[0].scratch_base, kScratchBacking);
     }
-    fixture.engine->primary_release();
-    fixture.engine->run();
-    EXPECT_EQ(requests, 1u);
-    EXPECT_EQ(fixture.cp()->accepted_entry_count_for_test(kQueueId, kProcessId), 1u);
-    EXPECT_EQ(fixture.mem()->read64(read_pointer), 1u);
-    EXPECT_EQ(fixture.mem()->read64(kCompletion + 8), 0u);
-    EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(kQueueId, kProcessId));
   }
 }
 
@@ -2546,6 +2667,317 @@ TEST(CommandProcessorAqlTest, InvalidPm4IbFaultsWithoutCompletionOrSuccessorExec
       }
     }
   }
+}
+
+/// The kernel adds one per lane to kCounter.
+class PreemptedKernelQueue {
+public:
+  static constexpr uint32_t kQueueId = 20;
+  static constexpr uint32_t kProcessId = 17;
+  static constexpr uint32_t kLanes = 256;
+  static constexpr uint64_t kKernel = 0x1000;
+  static constexpr uint64_t kCounter = 0x8000;
+  static constexpr uint64_t kRing = 0xF0100000;
+  static constexpr uint64_t kReadPointer = kRing + 4 * amdgpu::kAqlPacketBytes;
+  static constexpr uint64_t kWritePointer = kReadPointer + 8;
+  static constexpr uint64_t kKernelSignal = kRing + 512;
+  static constexpr uint64_t kBarrierSignal = kKernelSignal + 64;
+  static constexpr uint64_t kMailbox = kRing + 0x2000;
+
+  class MailboxTranslator final : public amdgpu::AddressSpaceTranslator {
+  public:
+    amdgpu::VmTranslationResult translate(uint64_t address, size_t size,
+                                          amdgpu::VmAccessKind kind) const override {
+      if (blocked && address <= kMailbox && kMailbox < address + size) {
+        ++attempts;
+        return {.outcome = amdgpu::VmAccessOutcome::Unavailable, .translation = {}};
+      }
+      return identity_.translate(address, size, kind);
+    }
+
+    bool blocked = true;
+    mutable uint32_t attempts = 0;
+
+  private:
+    amdgpu::IdentityAddressSpaceTranslator identity_;
+  };
+
+  VmFixture fixture;
+  uint64_t registration = 0;
+  std::shared_ptr<MailboxTranslator> translator;
+  amdgpu::AddressSpaceHandle address_space;
+
+  void submit_kernel(bool loop_after_add) {
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize("cdna5"));
+    if (translator) {
+      address_space = fixture.soc_ptr->gpu_vm().register_address_space(
+          kProcessId, translator,
+          std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fixture.mem()));
+      ASSERT_TRUE(address_space);
+    }
+    const auto add = cdna5::build_vglobal(cdna5::kGlobalAtomicAddU32Vglobal,
+                                          {.saddr = 124, .vdst = 4, .vsrc = 3, .vaddr = 1});
+    const uint32_t code[] = {
+        cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 255, .vdst = 1})[0],
+        uint32_t{kCounter},
+        cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 128, .vdst = 2})[0],
+        cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 129, .vdst = 3})[0],
+        add[0],
+        add[1],
+        add[2],
+        loop_after_add ? cdna5::build_sopp(cdna5::kSBranchSopp, {.simm16 = 0xffff})[0]
+                       : cdna5::build_sopp(cdna5::kSEndpgmSopp)[0],
+    };
+    fixture.write_kernel(kKernel, code, sizeof(code));
+    init_completion_signal(fixture.mem(), kKernelSignal);
+    init_completion_signal(fixture.mem(), kBarrierSignal);
+    fixture.mem()->write64(kReadPointer, 0);
+    ASSERT_NO_FATAL_FAILURE(register_queue(/*faulted=*/false));
+    const hsa_kernel_dispatch_packet_t packet =
+        make_dispatch_packet(kKernel, kKernelSignal, kLanes, 32);
+    fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet), kRing);
+    fixture.mem()->write64(kWritePointer, 1);
+    fixture.cp()->notify_queue_doorbell(registration, 0);
+  }
+
+  void register_queue(bool faulted) {
+    amdgpu::ComputeQueueConfig queue{};
+    queue.address_space = address_space;
+    queue.process_id = process_id();
+    queue.queue_id = kQueueId;
+    queue.ring_base_va = kRing;
+    queue.ring_size = 4 * amdgpu::kAqlPacketBytes;
+    queue.read_ptr_va = kReadPointer;
+    queue.write_ptr_va = kWritePointer;
+    queue.doorbell_mode = amdgpu::QueueDoorbellMode::Explicit;
+    queue.initially_faulted = faulted;
+    registration = fixture.cp()->register_queue(std::move(queue));
+    ASSERT_NE(registration, 0u);
+  }
+
+  uint32_t process_id() const { return address_space ? kProcessId : 0; }
+
+  void submit_barrier(bool wait_for_kernel, uint64_t completion_signal = kBarrierSignal) {
+    hsa_barrier_and_packet_t barrier{};
+    barrier.header =
+        HSA_PACKET_TYPE_BARRIER_AND | (wait_for_kernel ? 1 << HSA_PACKET_HEADER_BARRIER : 0);
+    barrier.completion_signal.handle = completion_signal;
+    fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&barrier), sizeof(barrier),
+                              kRing + amdgpu::kAqlPacketBytes);
+    fixture.mem()->write64(kWritePointer, 2);
+    fixture.cp()->notify_queue_doorbell(registration, 1);
+  }
+
+  void place_kernel_waves() {
+    ASSERT_TRUE(fixture.engine->step());
+    ASSERT_EQ(fixture.cu()->num_wfs(), kLanes / 32);
+    for (uint32_t slot = 0; slot < fixture.cu()->num_wf_slots(); ++slot) {
+      if (const amdgpu::Wavefront *wave = fixture.cu()->wf(slot); wave && !wave->is_halted()) {
+        ASSERT_EQ(wave->pc, kKernel + sizeof(amdhsa::kernel_descriptor_t));
+      }
+    }
+  }
+
+  bool preempt_and_restore() {
+    amdgpu::QueuePreemptionState preemption;
+    EXPECT_EQ(fixture.cp()->prepare_close_queue_registration(
+                  registration, amdgpu::QueueCloseMode::Preempt, &preemption),
+              amdgpu::QueuePrepareCloseStatus::Ready);
+    EXPECT_FALSE(fixture.cu()->has_active_wfs());
+    register_queue(preemption.terminal);
+    return preemption.terminal;
+  }
+
+  bool preempt_restore_and_submit_barrier() {
+    const bool terminal = preempt_and_restore();
+    submit_barrier(/*wait_for_kernel=*/true);
+    fixture.engine->run();
+    return terminal;
+  }
+};
+
+TEST(CommandProcessorAqlTest, KernelPreemptedBeforeAnyWaveExecutesRunsOnceAfterRestore) {
+  PreemptedKernelQueue queue;
+  ASSERT_NO_FATAL_FAILURE(queue.submit_kernel(/*loop_after_add=*/false));
+  VmFixture &fixture = queue.fixture;
+  ASSERT_NO_FATAL_FAILURE(queue.place_kernel_waves());
+
+  EXPECT_FALSE(queue.preempt_restore_and_submit_barrier());
+  EXPECT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 2u);
+  EXPECT_EQ(fixture.mem()->read32(PreemptedKernelQueue::kCounter), PreemptedKernelQueue::kLanes);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kKernelSignal), 0);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kBarrierSignal), 0);
+}
+
+TEST(CommandProcessorAqlTest, KernelPreemptedAfterAWaveWroteMemoryIsNotRerunAfterRestore) {
+  PreemptedKernelQueue queue;
+  ASSERT_NO_FATAL_FAILURE(queue.submit_kernel(/*loop_after_add=*/true));
+  VmFixture &fixture = queue.fixture;
+  for (unsigned step = 0; step < 1000 && fixture.mem()->read32(PreemptedKernelQueue::kCounter) == 0;
+       ++step) {
+    ASSERT_TRUE(fixture.engine->step());
+  }
+  const uint32_t written = fixture.mem()->read32(PreemptedKernelQueue::kCounter);
+  ASSERT_NE(written, 0u);
+
+  EXPECT_TRUE(queue.preempt_restore_and_submit_barrier());
+  EXPECT_TRUE(fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId, 0));
+  EXPECT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 0u);
+  EXPECT_EQ(fixture.mem()->read32(PreemptedKernelQueue::kCounter), written);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kKernelSignal), 1);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kBarrierSignal), 1);
+}
+
+TEST(CommandProcessorAqlTest, PacketCompletedBehindAnUnstartedKernelIsNotRerunAfterRestore) {
+  for (const bool signal_reused : {false, true}) {
+    SCOPED_TRACE(signal_reused);
+    PreemptedKernelQueue queue;
+    ASSERT_NO_FATAL_FAILURE(queue.submit_kernel(/*loop_after_add=*/false));
+    VmFixture &fixture = queue.fixture;
+    queue.submit_barrier(/*wait_for_kernel=*/false);
+    ASSERT_NO_FATAL_FAILURE(queue.place_kernel_waves());
+    ASSERT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kBarrierSignal), 0);
+    ASSERT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 0u);
+    if (signal_reused) {
+      init_completion_signal(fixture.mem(), PreemptedKernelQueue::kBarrierSignal);
+    }
+
+    EXPECT_TRUE(queue.preempt_and_restore());
+    fixture.cp()->notify_queue_doorbell(queue.registration, 1);
+    fixture.engine->run();
+    EXPECT_TRUE(fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId, 0));
+    EXPECT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 0u);
+    EXPECT_EQ(fixture.mem()->read32(PreemptedKernelQueue::kCounter), 0u);
+    EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kBarrierSignal),
+              signal_reused ? 1 : 0);
+  }
+}
+
+TEST(CommandProcessorAqlTest, PacketWithoutASignalCompletedBehindAnUnstartedKernelIsRerun) {
+  PreemptedKernelQueue queue;
+  ASSERT_NO_FATAL_FAILURE(queue.submit_kernel(/*loop_after_add=*/false));
+  VmFixture &fixture = queue.fixture;
+  queue.submit_barrier(/*wait_for_kernel=*/false, /*completion_signal=*/0);
+  ASSERT_NO_FATAL_FAILURE(queue.place_kernel_waves());
+  ASSERT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 0u);
+
+  EXPECT_FALSE(queue.preempt_and_restore());
+  fixture.cp()->notify_queue_doorbell(queue.registration, 1);
+  fixture.engine->run();
+  EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId, 0));
+  EXPECT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 2u);
+  EXPECT_EQ(fixture.mem()->read32(PreemptedKernelQueue::kCounter), PreemptedKernelQueue::kLanes);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kKernelSignal), 0);
+}
+
+TEST(CommandProcessorAqlTest, QueueRestoredAsFaultedStaysFaultedAfterASecondRestore) {
+  PreemptedKernelQueue queue;
+  ASSERT_NO_FATAL_FAILURE(queue.submit_kernel(/*loop_after_add=*/false));
+  VmFixture &fixture = queue.fixture;
+  ASSERT_EQ(fixture.cp()->prepare_close_queue_registration(queue.registration,
+                                                           amdgpu::QueueCloseMode::Preempt),
+            amdgpu::QueuePrepareCloseStatus::Ready);
+  ASSERT_NO_FATAL_FAILURE(queue.register_queue(/*faulted=*/true));
+
+  EXPECT_TRUE(queue.preempt_and_restore());
+  fixture.cp()->notify_queue_doorbell(queue.registration, 0);
+  fixture.engine->run();
+  EXPECT_TRUE(fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId, 0));
+  EXPECT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 0u);
+  EXPECT_EQ(fixture.mem()->read32(PreemptedKernelQueue::kCounter), 0u);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kKernelSignal), 1);
+}
+
+TEST(CommandProcessorAqlTest, Pm4IbThatFaultedTheQueueIsNotRerunAfterRestore) {
+  constexpr uint64_t kCommands = 0x9000;
+  constexpr uint64_t kDestination = 0xb000;
+  PreemptedKernelQueue queue;
+  ASSERT_NO_FATAL_FAILURE(queue.submit_kernel(/*loop_after_add=*/false));
+  VmFixture &fixture = queue.fixture;
+  for (unsigned step = 0;
+       step < 1000 && fixture.mem()->read64(PreemptedKernelQueue::kReadPointer) == 0; ++step) {
+    ASSERT_TRUE(fixture.engine->step());
+  }
+  ASSERT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 1u);
+
+  // WRITE_DATA stores one to kDestination, then an unknown opcode faults the queue.
+  std::array<uint32_t, 7> commands = {0xc0033700, 5u << 8, kDestination, 0, 1, 0xc000ff00, 0};
+  const auto load_commands = [&] {
+    fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(commands.data()), sizeof(commands),
+                              kCommands);
+  };
+  load_commands();
+  const hsa_kernel_dispatch_packet_t packet =
+      test::make_pm4_ib_packet(kCommands, commands.size(), PreemptedKernelQueue::kBarrierSignal);
+  fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
+                            PreemptedKernelQueue::kRing + amdgpu::kAqlPacketBytes);
+  fixture.mem()->write64(PreemptedKernelQueue::kWritePointer, 2);
+  fixture.cp()->notify_queue_doorbell(queue.registration, 1);
+  for (unsigned attempt = 0;
+       attempt < 100 && !fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId, 0);
+       ++attempt) {
+    (void)fixture.engine->step();
+  }
+  ASSERT_TRUE(fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId, 0));
+  ASSERT_EQ(fixture.mem()->read32(kDestination), 1u);
+
+  // The guest changes the data and replaces the unknown opcode with NOP.
+  commands[4] = 99;
+  commands[5] = 0xc0001000;
+  load_commands();
+  EXPECT_TRUE(queue.preempt_and_restore());
+  fixture.cp()->notify_queue_doorbell(queue.registration, 1);
+  fixture.engine->run();
+  EXPECT_TRUE(fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId, 0));
+  EXPECT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kReadPointer), 1u);
+  EXPECT_EQ(fixture.mem()->read32(kDestination), 1u);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kBarrierSignal), 1);
+}
+
+TEST(CommandProcessorAqlTest, PacketWithAStalledMailboxStoreIsNotRerunAfterRestore) {
+  PreemptedKernelQueue queue;
+  queue.translator = std::make_shared<PreemptedKernelQueue::MailboxTranslator>();
+  ASSERT_NO_FATAL_FAILURE(queue.submit_kernel(/*loop_after_add=*/false));
+  VmFixture &fixture = queue.fixture;
+  fixture.mem()->write64(PreemptedKernelQueue::kBarrierSignal + 16, PreemptedKernelQueue::kMailbox);
+  fixture.mem()->write32(PreemptedKernelQueue::kBarrierSignal + 24, 5);
+  queue.submit_barrier(/*wait_for_kernel=*/false);
+  ASSERT_NO_FATAL_FAILURE(queue.place_kernel_waves());
+  ASSERT_NE(queue.translator->attempts, 0u);
+  ASSERT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kBarrierSignal), 0);
+  ASSERT_EQ(fixture.mem()->read64(PreemptedKernelQueue::kMailbox), 0u);
+
+  EXPECT_TRUE(queue.preempt_and_restore());
+  queue.translator->blocked = false;
+  fixture.cp()->notify_queue_doorbell(queue.registration, 1);
+  fixture.engine->run();
+  EXPECT_TRUE(fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId,
+                                                   PreemptedKernelQueue::kProcessId));
+  EXPECT_EQ(fixture.mem()->read32(PreemptedKernelQueue::kCounter), 0u);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kBarrierSignal), 0);
+}
+
+TEST(CommandProcessorAqlTest, KernelWaveThatMarksAnEffectDuringTheCloseIsNotRerunAfterRestore) {
+  PreemptedKernelQueue queue;
+  ASSERT_NO_FATAL_FAILURE(queue.submit_kernel(/*loop_after_add=*/false));
+  VmFixture &fixture = queue.fixture;
+  ASSERT_NO_FATAL_FAILURE(queue.place_kernel_waves());
+  // The hook runs during the close, before the close aborts the waves.
+  unsigned marked = 0;
+  fixture.cu()->set_notification_flush_hook_for_testing([&] {
+    for (uint32_t slot = 0; slot < fixture.cu()->num_wf_slots(); ++slot) {
+      if (amdgpu::Wavefront *wave = fixture.cu()->wf(slot); wave && !wave->is_halted()) {
+        wave->note_potential_execution_effect();
+        ++marked;
+      }
+    }
+  });
+
+  EXPECT_TRUE(queue.preempt_restore_and_submit_barrier());
+  EXPECT_EQ(marked, PreemptedKernelQueue::kLanes / 32);
+  EXPECT_TRUE(fixture.cp()->queue_faulted_for_test(PreemptedKernelQueue::kQueueId, 0));
+  EXPECT_EQ(fixture.mem()->read32(PreemptedKernelQueue::kCounter), 0u);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), PreemptedKernelQueue::kKernelSignal), 1);
 }
 
 } // namespace
