@@ -18,7 +18,6 @@
 
 #include <fcntl.h>
 #include <linux/kfd_ioctl.h>
-#include <linux/udmabuf.h>
 #include <numa.h>
 #include <numaif.h>
 #include <sys/ioctl.h>
@@ -36,6 +35,16 @@
 #include <vector>
 
 namespace {
+
+// From linux/udmabuf.h (Linux 4.20), which older build sysroots lack.
+struct UdmabufCreate {
+  uint32_t memfd;
+  uint32_t flags;
+  uint64_t offset;
+  uint64_t size;
+};
+constexpr uint32_t kUdmabufFlagsCloexec = 0x01;
+constexpr unsigned long kUdmabufCreate = _IOW('u', 0x42, UdmabufCreate);
 
 constexpr uint32_t kExporterPattern = 0xa5a5a5a5;
 constexpr size_t kSmallSize = size_t(2) << 20;
@@ -83,11 +92,11 @@ class Udmabuf {
     cpu_ = static_cast<uint32_t*>(cpu);
     std::fill_n(cpu_, words(), fill);
 
-    udmabuf_create create{};
+    UdmabufCreate create{};
     create.memfd = memfd_;
-    create.flags = UDMABUF_FLAGS_CLOEXEC;
+    create.flags = kUdmabufFlagsCloexec;
     create.size = size_;
-    fd_ = ioctl(dev, UDMABUF_CREATE, &create);
+    fd_ = ioctl(dev, kUdmabufCreate, &create);
     if (fd_ < 0) fd_ = -errno;
     close(dev);
   }
