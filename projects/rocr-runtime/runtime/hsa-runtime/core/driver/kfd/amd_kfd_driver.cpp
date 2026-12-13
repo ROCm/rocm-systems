@@ -1217,5 +1217,17 @@ hsa_status_t KfdDriver::SetPersistingCacheSize(uint32_t node_id, uint64_t cache_
   return HSA_STATUS_SUCCESS;
 }
 
+hsa_status_t KfdDriver::SetMlWorkload(uint32_t node_id, bool enable) {
+  // Optional thunk entry. Only the DXG thunk exports it; the Linux libhsakmt does not.
+  if (core::Runtime::runtime_singleton_ == nullptr ||
+      core::Runtime::runtime_singleton_->thunkLoader()->HSAKMT_PFN(hsaKmtSetMlWorkload) == nullptr)
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  const HSAKMT_STATUS err = HSAKMT_CALL(hsaKmtSetMlWorkload(node_id, enable));
+  if (err == HSAKMT_STATUS_NOT_SUPPORTED) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  if (err != HSAKMT_STATUS_SUCCESS) return HSA_STATUS_ERROR;
+  return HSA_STATUS_SUCCESS;
+}
+
 } // namespace AMD
 } // namespace rocr

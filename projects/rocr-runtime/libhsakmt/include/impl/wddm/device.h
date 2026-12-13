@@ -178,6 +178,10 @@ public:
   hsa_status_t VramAvail(uint64_t* available_bytes);
 
   void GetClockCounters(uint64_t *gpu, uint64_t *cpu);
+
+  /// Declare (enable) or release (!enable) an ML workload. Not called at device creation.
+  /// @return true if the device is in the requested state afterwards.
+  bool SetMlWorkload(bool enable);
   uint32_t GetNumCpQueues() { return device_info_.num_cp_queues; }
   uint32_t NumXcc() const { return device_info_.num_xcc; }
 
@@ -291,7 +295,7 @@ private:
                      bool sdma_native = false);
   bool DestroyContext(D3DKMT_HANDLE handle);
 
-  void SetPowerOptimization(bool restore);
+  bool SetPowerOptimization(bool restore);
   void InitCmdbufInfo(void);
 
   bool QuerySegmentInfo();
@@ -324,6 +328,10 @@ private:
   D3DKMT_HANDLE page_syncobj_;
   uint64_t *page_fence_addr_;
   std::atomic<uint64_t> page_fence_value_;
+
+  //! True while the ML workload setting is applied. Guarded by ml_workload_lock_.
+  bool ml_workload_applied_ = false;
+  std::mutex ml_workload_lock_;
 
   uint32_t cmdbuf_size_;
   uint32_t cmdbuf_aql_frame_size_;

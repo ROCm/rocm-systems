@@ -807,6 +807,18 @@ bool Device::create() {
     Hsa::enable_logging(logMask, outFile);
   }
 
+  // Declare an ML workload for HIP only. OpenCL leaves the setting clear.
+  if (amd::IS_HIP) {
+    bool mlWorkload = true;
+    const hsa_status_t status =
+        Hsa::agent_set_attribute(bkendDevice_, HSA_AMD_AGENT_ATTRIBUTE_ML_WORKLOAD, &mlWorkload);
+    // Unsupported backends report HSA_STATUS_ERROR_INVALID_ARGUMENT.
+    if (status != HSA_STATUS_SUCCESS && status != HSA_STATUS_ERROR_INVALID_ARGUMENT) {
+      LogPrintfWarning("ML workload power setting failed for HSA device %s with 0x%xh", agent_name,
+                       status);
+    }
+  }
+
   return true;
 }
 

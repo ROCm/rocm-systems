@@ -119,7 +119,7 @@ WDDMDevice::WDDMDevice(D3DKMT_HANDLE adapter, LUID adapter_luid, uint32_t node_i
     pr_rocr_info("WDDM version: unknown\n");
 
   CreateDevice();
-  SetPowerOptimization(false);
+  // The ML workload setting is applied later, through SetMlWorkload().
   CreatePagingQueue();
   InitCmdbufInfo();
   QuerySegmentInfo();
@@ -128,7 +128,7 @@ WDDMDevice::WDDMDevice(D3DKMT_HANDLE adapter, LUID adapter_luid, uint32_t node_i
 WDDMDevice::~WDDMDevice() {
   if (init_status_ == kDeviceSuccess ) {
     DestroyPagingQueue();
-    SetPowerOptimization(true);
+    SetMlWorkload(false);
     DestroyDevice();
   }
 
@@ -428,13 +428,23 @@ bool WDDMDevice::DestroyPagingQueue(void) {
   return false;
 }
 
-void WDDMDevice::SetPowerOptimization(bool restore) {
+bool WDDMDevice::SetMlWorkload(bool enable) {
+  std::lock_guard<std::mutex> lock(ml_workload_lock_);
+  if (ml_workload_applied_ == enable) return true;
+
+  // FillinPowerOptPrivData: restore == false applies the ML workload optimization.
+  if (!SetPowerOptimization(/*restore=*/!enable)) return false;
+  ml_workload_applied_ = enable;
+  return true;
+}
+
+bool WDDMDevice::SetPowerOptimization(bool restore) {
   void *priv_data;
   int priv_size;
 
   priv_size = Wkmi::GetPowerOptPrivDataSize();
   priv_data = malloc(priv_size);
-  assert(priv_data);
+  if (priv_data == nullptr) return false;
   memset(priv_data, 0, priv_size);
   Wkmi::FillinPowerOptPrivData(priv_data, restore);
 
@@ -452,6 +462,12 @@ void WDDMDevice::SetPowerOptimization(bool restore) {
   NTSTATUS status = DXCORE_CALL(D3DKMTEscape(&d3dkmt_escape));
   pr_debug("status %d, restore %d\n", status, restore);
   free(priv_data);
+
+  if (status != STATUS_SUCCESS) {
+    pr_err("ML workload power optimization escape failed, status %x, restore %d\n", status, restore);
+    return false;
+  }
+  return true;
 }
 
 void WDDMDevice::UpdatePageFence(uint64_t fence_value) {

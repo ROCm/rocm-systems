@@ -3194,6 +3194,10 @@ hsa_status_t GpuAgent::SetAgentAttribute(hsa_agent_info_t attribute, void* value
       persisting_l2_cache_size_ = requested;
       break;
     }
+    case HSA_AMD_AGENT_ATTRIBUTE_ML_WORKLOAD: {
+      const bool enable = *((bool*)value);
+      return driver().SetMlWorkload(node_id(), enable);
+    }
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       break;

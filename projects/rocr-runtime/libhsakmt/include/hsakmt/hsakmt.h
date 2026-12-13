@@ -1541,6 +1541,21 @@ hsaKmtSetPersistingCacheSize(
     HSAuint64 CacheSize
     );
 
+/**
+ * Declare (Enable true) or release (Enable false) an ML workload on a GPU
+ * node. Only the DXG thunk exports it; the runtime loads it optionally.
+ *
+ * Returns HSAKMT_STATUS_NOT_SUPPORTED when the thunk has no such control,
+ * HSAKMT_STATUS_INVALID_NODE_UNIT for a bad node, and HSAKMT_STATUS_ERROR if
+ * the driver rejects the request.
+ */
+HSAKMT_STATUS
+HSAKMTAPI
+hsaKmtSetMlWorkload(
+    HSAuint32 Node,
+    bool Enable
+    );
+
 #ifdef __cplusplus
 }   //extern "C"
 #endif

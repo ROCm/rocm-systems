@@ -292,6 +292,10 @@ std::string GetAdjacentThunkLibraryPath(const std::string& library_name) {
       // falls back to the single-sample query when this stays null.
       HSAKMT_PFN(hsaKmtGetClockCountersPrecise) = (HSAKMT_DEF(hsaKmtGetClockCountersPrecise)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtGetClockCountersPrecise");
 
+      // Optional. Only the DXG thunk (Windows, WSL) exports it. A missing export leaves the pfn
+      // null and KfdDriver::SetMlWorkload reports the control as unsupported.
+      HSAKMT_PFN(hsaKmtSetMlWorkload) = (HSAKMT_DEF(hsaKmtSetMlWorkload)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtSetMlWorkload");
+
       HSAKMT_PFN(hsaKmtPmcGetCounterProperties) = (HSAKMT_DEF(hsaKmtPmcGetCounterProperties)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtPmcGetCounterProperties");
       if (HSAKMT_PFN(hsaKmtPmcGetCounterProperties) == nullptr) goto LOAD_ERROR;
 
@@ -566,6 +570,8 @@ LOAD_ERROR:
       HSAKMT_PFN(hsaKmtDbgGetQueueData) = (HSAKMT_DEF(hsaKmtDbgGetQueueData)*)(&hsaKmtDbgGetQueueData);
       HSAKMT_PFN(hsaKmtGetClockCounters) = (HSAKMT_DEF(hsaKmtGetClockCounters)*)(&hsaKmtGetClockCounters);
       HSAKMT_PFN(hsaKmtGetClockCountersPrecise) = (HSAKMT_DEF(hsaKmtGetClockCountersPrecise)*)(&hsaKmtGetClockCountersPrecise);
+      // The in-tree Linux libhsakmt has no ML workload control.
+      HSAKMT_PFN(hsaKmtSetMlWorkload) = nullptr;
       HSAKMT_PFN(hsaKmtPmcGetCounterProperties) = (HSAKMT_DEF(hsaKmtPmcGetCounterProperties)*)(&hsaKmtPmcGetCounterProperties);
       HSAKMT_PFN(hsaKmtPmcRegisterTrace) = (HSAKMT_DEF(hsaKmtPmcRegisterTrace)*)(&hsaKmtPmcRegisterTrace);
       HSAKMT_PFN(hsaKmtPmcUnregisterTrace) = (HSAKMT_DEF(hsaKmtPmcUnregisterTrace)*)(&hsaKmtPmcUnregisterTrace);
