@@ -1153,6 +1153,9 @@ function(add_coll_tests)
         # Strided team test to validate team-relative pSync indexing
         add_rocshmem_functional_test(NAME fcollect RANKS 4 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768 STRIDE 2)
         add_rocshmem_functional_test(NAME teamreduction RANKS 2 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
+        add_rocshmem_functional_test(NAME teamreduction RANKS 3 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
+        add_rocshmem_functional_test(NAME teamreduction RANKS 4 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
+        add_rocshmem_functional_test(NAME teamreduction RANKS 8 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
         add_rocshmem_functional_test(NAME teamreducescatter RANKS 2 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
     end_test_group()
 
@@ -1168,6 +1171,9 @@ function(add_coll_tests)
         add_rocshmem_functional_test(NAME alltoall_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 512 NUM_WF 1)
         add_rocshmem_functional_test(NAME fcollect_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
         add_rocshmem_functional_test(NAME reduce_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
+        add_rocshmem_functional_test(NAME reduce_wave RANKS 3 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
+        add_rocshmem_functional_test(NAME reduce_wave RANKS 4 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
+        add_rocshmem_functional_test(NAME reduce_wave RANKS 8 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
         add_rocshmem_functional_test(NAME reducescatter_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
         add_rocshmem_functional_test(NAME reducescatter_wave RANKS 4 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
         add_rocshmem_functional_test(NAME reducescatter_wave RANKS 8 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
@@ -1176,6 +1182,7 @@ function(add_coll_tests)
         add_rocshmem_functional_test(NAME alltoall_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 512 NUM_WF 4)
         add_rocshmem_functional_test(NAME fcollect_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 4)
         add_rocshmem_functional_test(NAME reduce_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 4)
+        add_rocshmem_functional_test(NAME reduce_wave RANKS 4 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 4)
     end_test_group()
 endfunction()
 
@@ -1269,6 +1276,10 @@ function(add_other_tests)
             add_rocshmem_functional_test(NAME sdma_putnbi RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
             add_rocshmem_functional_test(NAME sdma_putnbi_poll RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+            add_rocshmem_functional_test(NAME teamreduction RANKS 4 WORKGROUPS 1 THREADS 128 MAX_MSG_SIZE 32768
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+            add_rocshmem_functional_test(NAME reduce_wave RANKS 4 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 2
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
         end_test_group()
     endif()

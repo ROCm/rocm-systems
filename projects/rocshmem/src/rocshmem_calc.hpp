@@ -98,16 +98,8 @@ struct OpWrap<ROCSHMEM_XOR> {
   }
 };
 
-/******************************************************************************
- ************************** VECTORIZED REDUCE HELPERS *************************
- * Modeled on the RCCL LSA allreduce (lsaReduceVec / lsaColumnResolve):
- *  - move 16 bytes (uint4) per thread per access instead of one element;
- *  - double-buffer the per-PE loads so the next PE's load is in flight while
- *    the current PE's contribution is being combined;
- *  - resolve every PE's buffer as base + k * stride once, outside the loop.
- * The vector path needs every pointer (and the per-PE stride) 16B aligned;
- * otherwise the same loop runs element by element.
- *****************************************************************************/
+// Vectorized reduce helpers: 16 B (uint4) per access when every pointer and stride is 16 B
+// aligned, element by element otherwise.
 
 template <typename T>
 inline constexpr bool kReduceVecOk =
@@ -159,31 +151,7 @@ __device__ __forceinline__ void reduce_vec_into(T *src, T *dst, int size,
   }
 }
 
-// dst[i] = src[i] for i in [0, size), threads tid, tid+nthreads, ...
-template <typename T>
-__device__ __forceinline__ void copy_vec(T *dst, const T *src, int size,
-                                         int tid, int nthreads) {
-  int done = 0;
-  if constexpr (kReduceVecOk<T>) {
-    if (reduce_vec_aligned(src) && reduce_vec_aligned(dst)) {
-      constexpr int VEC = kReduceVecElems<T>;
-      const int nvec = size / VEC;
-      const uint4 *src4 = reinterpret_cast<const uint4 *>(src);
-      uint4 *dst4 = reinterpret_cast<uint4 *>(dst);
-      for (int v = tid; v < nvec; v += nthreads) {
-        dst4[v] = src4[v];
-      }
-      done = nvec * VEC;
-    }
-  }
-  for (int i = done + tid; i < size; i += nthreads) {
-    dst[i] = src[i];
-  }
-}
-
-// Contributions of every PE in a team, resolved once: PE k's buffer is
-// base + k * stride (elements), except this PE (k == self), whose
-// contribution is read from self_src. Mirrors RCCL's LsaColumn.
+// PE k's contribution is base + k * stride (elements); this PE's (k == self) is self_src.
 template <typename T>
 struct ReduceSlots {
   const T *base;
