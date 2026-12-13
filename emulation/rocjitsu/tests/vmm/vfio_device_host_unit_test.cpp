@@ -697,6 +697,31 @@ TEST(VfioDeviceHost, WithholdsAWindowSharedWithoutADescriptor) {
       << "the device must not be told about a window it could never read";
 }
 
+TEST(VfioDeviceHost, ReportsAFaultedAccessOnce) {
+  ServedDevice served;
+  ASSERT_TRUE(served.start());
+  rocjitsu::test::VfioUserClient client;
+  ASSERT_TRUE(served.attach(client));
+  uint32_t regions = 0;
+  uint32_t irqs = 0;
+  ASSERT_TRUE(client.device_info(regions, irqs));
+
+  const std::array<std::byte, 4> doorbell{};
+  testing::internal::CaptureStderr();
+  const simdojo::DmaAccessOutcome first = served.host().write_outcome(0xfe001008, doorbell);
+  const simdojo::DmaAccessOutcome second = served.host().write_outcome(0xfe001008, doorbell);
+  const std::string warnings = testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(first, simdojo::DmaAccessOutcome::Faulted);
+  EXPECT_EQ(second, simdojo::DmaAccessOutcome::Faulted);
+  const std::string expected = "a device write of guest memory at 0xfe001008+4 faulted";
+  const std::size_t at = warnings.find(expected);
+  EXPECT_NE(at, std::string::npos) << warnings;
+  EXPECT_EQ(warnings.find(expected, at + 1), std::string::npos)
+      << "the fault was reported more than once:\n"
+      << warnings;
+}
+
 TEST(VfioTargetGrants, StandardDescriptorlessMapResolvesOwnerFromPciBar) {
   MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
@@ -2100,6 +2125,102 @@ TEST(VfioDeviceHostLifecycle, RawEnotconnRevokesAndResetsBeforeDetach) {
   EXPECT_FALSE(snapshot.disconnect_in_progress);
   EXPECT_EQ(snapshot.completed_disconnects, 1u);
   EXPECT_EQ(serve_result, rocjitsu::VfioDeviceHost::ServeResult::Stopped);
+}
+
+TEST(VfioDeviceHostLifecycle, LogsCountsBeforeStoppingWhenTheSoleClientLeaves) {
+  rocjitsu::test::ScopedTempDirectory runtime;
+  ASSERT_TRUE(initialize_runtime_directory(runtime, "rj-v-"));
+  const std::string socket_path = runtime.path() + "/v.sock";
+  MappedBarTestDevice device;
+  ASSERT_TRUE(device.usable());
+  rocjitsu::VfioDeviceHost host(socket_path, device);
+  ASSERT_TRUE(host.build());
+
+  std::atomic<bool> finished = false;
+  auto result = rocjitsu::VfioDeviceHost::ServeResult::Failed;
+  testing::internal::CaptureStderr();
+  std::jthread serving([&](std::stop_token stop) {
+    result = host.run(stop);
+    finished = true;
+  });
+  {
+    rocjitsu::test::VfioUserClient client;
+    ASSERT_TRUE(client.connect(socket_path));
+    uint32_t regions = 0;
+    uint32_t irqs = 0;
+    ASSERT_TRUE(client.device_info(regions, irqs));
+    ASSERT_TRUE(client.dma_map(0x200000, 0x1000, -1, 0));
+    const std::array<std::byte, 4> doorbell{};
+    std::array<std::byte, 4> observed{};
+    using simdojo::DmaAccessOutcome;
+    EXPECT_EQ(host.write_outcome(0xfe001008, doorbell), DmaAccessOutcome::Faulted);
+    EXPECT_EQ(host.write_outcome(0xfe001008, doorbell), DmaAccessOutcome::Faulted);
+    EXPECT_EQ(host.read_outcome(0xfe001008, observed), DmaAccessOutcome::Faulted);
+    EXPECT_EQ(host.atomic_load(0xfe001008, 4).outcome, DmaAccessOutcome::Faulted);
+    EXPECT_EQ(host.atomic_store(0xfe001008, 4, 1), DmaAccessOutcome::Faulted);
+    EXPECT_EQ(host.compare_exchange(0xfe001008, 4, 0, 1).outcome, DmaAccessOutcome::Faulted);
+  }
+
+  for (int attempt = 0; attempt < 500 && !finished.load(); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_TRUE(finished.load()) << "serving must end once the sole client is gone";
+  serving.request_stop();
+  serving.join();
+  const std::string warnings = testing::internal::GetCapturedStderr();
+  host.detach();
+
+  EXPECT_EQ(result, rocjitsu::VfioDeviceHost::ServeResult::Stopped);
+  EXPECT_NE(warnings.find("declined 1 guest window(s) totalling 4096 bytes"), std::string::npos)
+      << warnings;
+  EXPECT_NE(warnings.find("vfu: 6 device access(es) to guest memory faulted"), std::string::npos)
+      << warnings;
+  const std::string first_fault = "of guest memory at 0xfe001008+4 faulted";
+  const std::size_t at = warnings.find(first_fault);
+  EXPECT_NE(at, std::string::npos) << warnings;
+  EXPECT_EQ(warnings.find(first_fault, at + 1), std::string::npos)
+      << "the fault was reported more than once:\n"
+      << warnings;
+}
+
+TEST(VfioDeviceHostLifecycle, CountsAFaultNotedWhileTheDisconnectResetRuns) {
+  rocjitsu::test::ScopedTempDirectory runtime;
+  ASSERT_TRUE(initialize_runtime_directory(runtime, "rj-v-"));
+  const std::string socket_path = runtime.path() + "/v.sock";
+  std::promise<void> reset_release;
+  ResetObservingDevice device(reset_release.get_future().share());
+  std::future<ResetObservingDevice::Observation> reset_started = device.first_reset();
+  rocjitsu::VfioDeviceHost host(socket_path, device);
+  ASSERT_TRUE(host.build());
+  testing::internal::CaptureStderr();
+  std::jthread serving([&](std::stop_token stop) { (void)host.run(stop); });
+  ScopedResetRelease release_on_exit(reset_release);
+
+  {
+    rocjitsu::test::VfioUserClient client;
+    ASSERT_TRUE(client.connect(socket_path));
+    uint32_t regions = 0;
+    uint32_t irqs = 0;
+    ASSERT_TRUE(client.device_info(regions, irqs));
+  }
+
+  // An access that faulted before the disconnect calls note_faulted_access() this late.
+  ASSERT_EQ(reset_started.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+  host.note_faulted_access(0xfe001008, 4, "write");
+  host.note_faulted_access(0xfe001008, 4, "write");
+
+  release_on_exit.release();
+  for (int attempt = 0; attempt < 500 && host.client_snapshot().completed_disconnects == 0;
+       ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  serving.request_stop();
+  serving.join();
+  const std::string warnings = testing::internal::GetCapturedStderr();
+  host.detach();
+
+  EXPECT_NE(warnings.find("vfu: 2 device access(es) to guest memory faulted"), std::string::npos)
+      << warnings;
 }
 
 TEST(VfioDeviceHost, DisarmingMsixSuppressesOnlyNotification) {
