@@ -1250,6 +1250,74 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodeCapSkipsTwoGpus) {
   EXPECT_EQ(4, comm_->p2pnChannels);  // 2 + 2 is still capped
 }
 
+// gfx110x/gfx120x PCIe GPUs under one CPU socket; the RDNA cap does not need a second socket.
+static std::string RdnaOneSocket(int nGpus, const char* gcn) {
+  std::string body;
+  for (int g = 0; g < nGpus; g++) body += GpuPci(GpuBus(g), g, g, "", "", gcn);
+  return System(Cpu(0, body));
+}
+
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_RdnaSingleNodePcieCap) {
+  for (const char* gcn : {"gfx1201", "gfx1100"}) {
+    for (int nChannels : {4, 64}) {
+      bool match = false;
+      Setup(BuildWithPaths(RdnaOneSocket(4, gcn)), 4, 1, nChannels);
+      ASSERT_EQ(ncclSuccess, isSingleNodePcieRdnaSystem(comm_.get(), &match));
+      EXPECT_TRUE(match) << gcn;
+      Compute();
+      EXPECT_EQ(2, comm_->p2pnChannels) << gcn << " nChannels=" << nChannels;
+    }
+  }
+  EXPECT_TRUE(Logged("on single-node PCIe gfx110x/gfx120x"));
+
+  Setup(BuildWithPaths(RdnaOneSocket(3, "gfx1201")), 3, 1, 4);
+  Compute();
+  EXPECT_EQ(2, comm_->p2pnChannels);  // 3 ranks
+}
+
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_RdnaSingleNodeCapSkipsTwoGpusMultiNodeMaxXgmiAndOtherArch) {
+  bool match = true;
+  Setup(BuildWithPaths(RdnaOneSocket(2, "gfx1201")), 2, 1, 4);
+  ASSERT_EQ(ncclSuccess, isSingleNodePcieRdnaSystem(comm_.get(), &match));
+  EXPECT_FALSE(match);  // 2 ranks are faster with more channels
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, 2);
+  EXPECT_FALSE(Logged("on single-node PCIe gfx110x/gfx120x"));
+
+  Setup(BuildWithPaths(RdnaOneSocket(4, "gfx1201")), 4, 2, 4);
+  ASSERT_EQ(ncclSuccess, isSingleNodePcieRdnaSystem(comm_.get(), &match));
+  EXPECT_FALSE(match);  // nNodes == 1
+
+  Setup(BuildWithPaths(RdnaOneSocket(4, "gfx1201")), 4, 1, 4);
+  g_params["MAX_P2P_NCHANNELS"] = 4;
+  ASSERT_EQ(ncclSuccess, isSingleNodePcieRdnaSystem(comm_.get(), &match));
+  EXPECT_FALSE(match);  // NCCL_MAX_P2P_NCHANNELS left unset
+  Compute();
+  EXPECT_EQ(4, comm_->p2pnChannels);
+  g_params.clear();
+
+  Setup(BuildWithPaths(RdnaOneSocket(4, "gfx942")), 4, 1, 4);
+  ASSERT_EQ(ncclSuccess, isSingleNodePcieRdnaSystem(comm_.get(), &match));
+  EXPECT_FALSE(match);  // gfx110x/gfx120x only
+
+  Setup(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, Xgmi(GpuBus(1)), "", "gfx1201") +
+                                         GpuPci(GpuBus(1), 1, 1, Xgmi(GpuBus(0)), "", "gfx1201") +
+                                         GpuPci(GpuBus(2), 2, 2, "", "", "gfx1201")))),
+        3, 1, 4);
+  ASSERT_EQ(ncclSuccess, isSingleNodePcieRdnaSystem(comm_.get(), &match));
+  EXPECT_FALSE(match);  // partially XGMI
+}
+
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_RdnaSingleNodePcieCapHonorsMin) {
+  for (int64_t minP2p : {1, 4}) {
+    Setup(BuildWithPaths(RdnaOneSocket(4, "gfx1201")), 4, 1, 64);
+    g_params["MIN_P2P_NCHANNELS"] = minP2p;
+    Compute();
+    EXPECT_EQ(minP2p > 2 ? 4 : 2, comm_->p2pnChannels) << "MIN_P2P_NCHANNELS=" << minP2p;
+  }
+  g_params.clear();
+}
+
 TEST_F(PathsP2pChannelsMicrotest, P2pChannels_SaturationTilesThePoolOverThePeers) {
   Setup(BuildWithPaths(XgmiSystem(4, 1, false, "gfx1250")), 4, 1, MAXCHANNELS);
 

@@ -1411,6 +1411,17 @@ static ncclResult_t isSingleNodeAMDCPUMultisocketGFX950System(struct ncclComm* c
   return ncclSuccess;
 }
 
+// Single-node gfx110x/gfx120x (RDNA3/RDNA4) with more than 2 ranks and no XGMI between the GPUs.
+// Unlike the gfx950 case above, the collapse also happens with all GPUs under one CPU socket.
+// NCCL_MAX_P2P_NCHANNELS left unset: an explicit max is the opt-out from the P2P channel cap.
+static ncclResult_t isSingleNodePcieRdnaSystem(struct ncclComm* comm, bool* match) {
+  const char* gcn = comm->topo->nodes[GPU].nodes[0].gpu.gcn;
+  *match = comm->nNodes == 1 && ncclParamMaxP2pNChannels() == -2 && comm->nRanks > 2 &&
+           (IsArchMatch(gcn, "gfx110") || IsArchMatch(gcn, "gfx120"));
+  if (*match) NCCLCHECK(rcclTopoNoXgmiGpus(comm->topo, match));
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
   if (comm->sharedRes->owner != comm) {
     comm->p2pnChannels = std::min(comm->nChannels, ncclMaxP2pNchannels());
@@ -1501,6 +1512,18 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
           int cap = std::max({4, comm->p2pnChannelsPerPeer, pow2Up((int)ncclParamMinP2pNChannels())});
           if (comm->p2pnChannels > cap) {
             INFO(NCCL_GRAPH | NCCL_INIT, "Capping P2P channels from %d to %d on single-node PCIe gfx950 with AMD CPU",
+                 comm->p2pnChannels, cap);
+            comm->p2pnChannels = cap;
+          }
+        }
+        // Cap p2pnChannels to 2 on single-node PCIe gfx110x/gfx120x: with 3 or more ranks, 4 or more P2P
+        // channels make alltoall several times slower, while allreduce does not use this pool.
+        bool capSingleNodePcieRdna = false;
+        NCCLCHECK(isSingleNodePcieRdnaSystem(comm, &capSingleNodePcieRdna));
+        if (capSingleNodePcieRdna) {
+          int cap = std::max({2, comm->p2pnChannelsPerPeer, pow2Up((int)ncclParamMinP2pNChannels())});
+          if (comm->p2pnChannels > cap) {
+            INFO(NCCL_GRAPH | NCCL_INIT, "Capping P2P channels from %d to %d on single-node PCIe gfx110x/gfx120x",
                  comm->p2pnChannels, cap);
             comm->p2pnChannels = cap;
           }
