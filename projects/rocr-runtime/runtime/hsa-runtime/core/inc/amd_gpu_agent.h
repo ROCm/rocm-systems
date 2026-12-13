@@ -467,7 +467,8 @@ class GpuAgent : public GpuAgentInt {
   __forceinline void CheckClockTicks() {
     // If we did not update t1 since agent initialization, force a SyncClock. Otherwise computing
     // the SystemClockCounter to GPUClockCounter ratio in TranslateTime(tick) results to a division
-    // by 0.
+    // by 0.  Hold t1_lock_ like every other t1_ access.
+    std::lock_guard<std::mutex> lock(t1_lock_);
     if (t0_.GPUClockCounter == t1_.GPUClockCounter) SyncClocks();
   }
 
@@ -648,7 +649,7 @@ class GpuAgent : public GpuAgentInt {
       hsa_status_t (*callback)(hsa_region_t region, void* data),
       void* data) const;
 
-  // @brief Update ::t1_ tick count.
+  // @brief Update ::t1_ tick count.  The caller must hold t1_lock_.
   void SyncClocks();
 
   // @brief True if a packet's raw start/end ticks are set and do not predate t0_,
