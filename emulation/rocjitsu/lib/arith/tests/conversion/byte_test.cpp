@@ -247,13 +247,14 @@ TEST(ConversionCvtPkU8F32W64Gfx1250, Arithmetic) {
   check_byte_pack<64, false, false>(rj_arith_v_cvt_pk_u8_f32_w64_gfx1250);
 }
 
-// gfx942 shares the RDNA3 numeric model and matches MI300X captures.
+// gfx942 shares the RDNA3 numeric model and matches MI300X captures (including TRAPSTS == 0
+// across all 8 Wave 3A MODE presets in mode 3).
 TEST(ConversionCvtPkU8F32W32Gfx942, Arithmetic) {
-  check_byte_pack<32, false, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx942);
+  check_byte_pack<32, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx942);
 }
 
 TEST(ConversionCvtPkU8F32W64Gfx942, Arithmetic) {
-  check_byte_pack<64, false, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx942);
+  check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx942);
 }
 
 // gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0
@@ -356,10 +357,11 @@ void check_pkaccum_u8_f32_cdna(W32Fn fn_w32, W64Fn fn_w64) {
 } // namespace
 
 // MI300X and MI350X captures: unmodified V_CVT_PKACCUM_U8_F32 honors guest FP32 rounding and
-// input-denormal flushing and accepts mode 2; VOP3 modifiers remain loose-only.
+// input-denormal flushing and accepts modes 2 and 3 (zero TRAPSTS); VOP3 modifiers remain
+// loose-only.
 TEST(ConversionCvtPkaccumU8F32Gfx942, ExactAndModifiers) {
-  check_pkaccum_u8_f32_cdna(rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx942,
-                            rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx942);
+  check_pkaccum_u8_f32_cdna<true>(rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx942,
+                                  rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx942);
 }
 
 TEST(ConversionCvtPkaccumU8F32Gfx950, ExactAndModifiers) {

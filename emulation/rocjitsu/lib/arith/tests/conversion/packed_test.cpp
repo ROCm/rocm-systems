@@ -163,13 +163,14 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx1250, Arithmetic) {
   check_packed<64, false>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx1250, PackedConversion::HalfRtz);
 }
 
-// gfx942 shares the RDNA3 model and matches MI300X captures.
+// gfx942 shares the RDNA3 model and matches MI300X captures (including TRAPSTS == 0 across all 8
+// Wave 3A MODE presets in mode 3).
 TEST(ConversionCvtPkRtzF16F32W32Gfx942, Arithmetic) {
-  check_packed<32, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942, PackedConversion::HalfRtz);
+  check_packed<32, true, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942, PackedConversion::HalfRtz);
 }
 
 TEST(ConversionCvtPkRtzF16F32W64Gfx942, Arithmetic) {
-  check_packed<64, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942, PackedConversion::HalfRtz);
+  check_packed<64, true, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942, PackedConversion::HalfRtz);
 }
 
 // gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0 in

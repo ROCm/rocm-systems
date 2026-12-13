@@ -328,45 +328,46 @@ TEST(ConversionCvtPkNormU16F32W64Gfx1250, Arithmetic) {
                                         Normalized::UnsignedPackedFloat);
 }
 
-// gfx942 shares the RDNA3 packed normalized model and matches MI300X captures.
+// gfx942 shares the RDNA3 packed normalized model and matches MI300X captures (including
+// TRAPSTS == 0 across all 8 Wave 3A MODE presets in mode 3).
 TEST(ConversionCvtPkNormI16F16W32Gfx942, Arithmetic) {
-  check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx942,
-                                       Normalized::SignedPackedHalf);
+  check_normalized<32, 2, false, true, true>(rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx942,
+                                             Normalized::SignedPackedHalf);
 }
 
 TEST(ConversionCvtPkNormI16F16W64Gfx942, Arithmetic) {
-  check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx942,
-                                       Normalized::SignedPackedHalf);
+  check_normalized<64, 2, false, true, true>(rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx942,
+                                             Normalized::SignedPackedHalf);
 }
 
 TEST(ConversionCvtPkNormU16F16W32Gfx942, Arithmetic) {
-  check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx942,
-                                       Normalized::UnsignedPackedHalf);
+  check_normalized<32, 2, false, true, true>(rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx942,
+                                             Normalized::UnsignedPackedHalf);
 }
 
 TEST(ConversionCvtPkNormU16F16W64Gfx942, Arithmetic) {
-  check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx942,
-                                       Normalized::UnsignedPackedHalf);
+  check_normalized<64, 2, false, true, true>(rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx942,
+                                             Normalized::UnsignedPackedHalf);
 }
 
 TEST(ConversionCvtPkNormI16F32W32Gfx942, Arithmetic) {
-  check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f32_w32_gfx942,
-                                       Normalized::SignedPackedFloat);
+  check_normalized<32, 2, false, true, true>(rj_arith_v_cvt_pk_norm_i16_f32_w32_gfx942,
+                                             Normalized::SignedPackedFloat);
 }
 
 TEST(ConversionCvtPkNormI16F32W64Gfx942, Arithmetic) {
-  check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f32_w64_gfx942,
-                                       Normalized::SignedPackedFloat);
+  check_normalized<64, 2, false, true, true>(rj_arith_v_cvt_pk_norm_i16_f32_w64_gfx942,
+                                             Normalized::SignedPackedFloat);
 }
 
 TEST(ConversionCvtPkNormU16F32W32Gfx942, Arithmetic) {
-  check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f32_w32_gfx942,
-                                       Normalized::UnsignedPackedFloat);
+  check_normalized<32, 2, false, true, true>(rj_arith_v_cvt_pk_norm_u16_f32_w32_gfx942,
+                                             Normalized::UnsignedPackedFloat);
 }
 
 TEST(ConversionCvtPkNormU16F32W64Gfx942, Arithmetic) {
-  check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx942,
-                                       Normalized::UnsignedPackedFloat);
+  check_normalized<64, 2, false, true, true>(rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx942,
+                                             Normalized::UnsignedPackedFloat);
 }
 
 // gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0
