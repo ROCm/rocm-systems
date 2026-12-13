@@ -2532,6 +2532,17 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     ]
     if half:
         lines += ['  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;']
+        if arch in ('cdna3', 'cdna4'):
+            lines += [
+                '  if (inst_.clamp && wf.exec() &&',
+                '      (flags & RJ_ARITH_SEMANTICS_MASK) ==',
+                '          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+                '    wf.report_instruction_execution_error(',
+                '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                '    return;',
+                '  }',
+                '  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;',
+            ]
     if not half:
         lines += ['  flags |= uint64_t(wf.fp_round_mode_f32()) << 24;']
     terms = []
