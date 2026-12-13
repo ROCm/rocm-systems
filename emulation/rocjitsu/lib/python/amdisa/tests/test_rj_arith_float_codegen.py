@@ -2586,15 +2586,28 @@ def test_cdna_legacy_half_fma_reuses_architectural_model(arch, name):
     body = gen_float_fma16(context(arch, name, ['d'], inputs, is_vop3=True))
     if arch == 'cdna4' and name == 'V_MAC_F16':
         assert_routes_to(body, 'rj_arith_v_mad_f16', '_gfx950')
+        assert 'const uint64_t semantics' not in body
+        assert 'UnsupportedOperandValue' not in body
+        assert not getattr(body, 'dpp_prefix', '')
     else:
         assert_routes_to(body, 'rj_arith_v_fma_f16')
+        assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
     assert ('d, a, b, d' if name == 'V_MAC_F16' else 'd, a, b, c') in body
     assert 'true, true' in body
-    assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
     if name == 'V_MAC_F16':
         body = gen_float_fma16(context(arch, name, ['d'], inputs, enc_name='ENC_VOP2'))
         assert 'd, a, b, d, true, true' in body
-        assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
+        if arch == 'cdna4':
+            assert 'const uint64_t semantics' not in body
+            assert bool(getattr(body, 'dpp_prefix', ''))
+            assert (
+                'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body.dpp_prefix
+            )
+            assert 'amdgpu::dpp::ROW_SHARE_BASE' in body.dpp_prefix
+        else:
+            assert body.index('if (!wf.exec())') < body.index(
+                'const uint64_t semantics'
+            )
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4'])
@@ -2608,6 +2621,7 @@ def test_cdna_half_mad_preserves_its_distinct_intermediate(arch, name):
     assert 'rj_arith_v_fma_f16' not in body
     assert 'RJ_ARITH_ALU_HIGH_D' in body and 'RJ_ARITH_ALU_ABS_C' in body
     assert 'RJ_ARITH_ALU_OMOD_2' in body
+    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' not in body
     assert (
         'd, a, b, c, true);' if name == 'V_MAD_F16' else 'd, a, b, c, true, true);'
     ) in body
@@ -2656,9 +2670,7 @@ def test_cdna_literal_half_mad_reuses_mad_arithmetic(arch, name):
     body = gen_float_fma16(context(arch, name, ['d'], sources))
     suffix = '_gfx90a' if arch == 'cdna2' else ('_gfx950' if arch == 'cdna4' else '')
     assert f'rj_arith_v_mad_f16_w64{suffix},' in body
-    assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body) == (
-        arch == 'cdna4'
-    )
+    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' not in body
     assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is None
     assert 'arithmetic_flags(), 0,' in body
     assert 'd, ' + ', '.join(sources) + ', true, true' in body
