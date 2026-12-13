@@ -4649,9 +4649,21 @@ hipError_t ihipPointerSetAttribute(const void* value, hipPointer_attribute attri
 // ================================================================================================
 hipError_t ihipPointerGetAttributes(void* data, hipPointer_attribute attribute,
                                     hipDeviceptr_t ptr) {
+  // Retain the object across the lookup: the pointer may be freed concurrently
+  // (hipFree/hipFreeAsync/pool trim from another thread), and a query on a freed
+  // pointer is a legal call that must report the attributes of a valid object or
+  // hipErrorInvalidValue - it must not read destroyed storage (#18131).
   size_t offset = 0;
-  amd::Memory* memObj = getMemoryObject(hip::getCurrentDevice(), ptr, offset);
-  amd::Memory* vaddr_mem_obj = amd::MemObjMap::FindVirtualMemObj(ptr);
+  hip::Device* device = hip::getCurrentDevice();
+  amd::Device* currentDev = (device != nullptr) ? device->devices()[0] : nullptr;
+  amd::MemObjMap::FindMemObjRef memRef =
+      amd::MemObjMap::FindMemObjRetained(ptr, &offset, currentDev);
+  amd::Memory* memObj = memRef.get();
+  if (memObj == nullptr) {
+    applyArenaFallback(device, ptr, memObj, offset, 0);
+  }
+  amd::MemObjMap::FindMemObjRef vaddrRef = amd::MemObjMap::FindVirtualMemObjRetained(ptr);
+  amd::Memory* vaddr_mem_obj = vaddrRef.get();
 
   hipError_t status = hipSuccess;
 

@@ -1555,7 +1555,51 @@ class MemObjMap : public AllStatic {
   //!< Remove an entry of mem object from the container
   static void RemoveMemObj(const void* k);
 
-  //!< Find the mem object based on the input pointer, outputs the offset
+  //!< RAII handle for a retained mem object lookup result. The object is retained
+  //!< while AllocatedLock_ is held, so a concurrent removal + release cannot destroy
+  //!< it underneath the caller; release() in the destructor drops the reference.
+  class FindMemObjRef {
+   public:
+    FindMemObjRef() = default;
+    FindMemObjRef(FindMemObjRef&& other) noexcept : mem_(other.mem_) { other.mem_ = nullptr; }
+    FindMemObjRef& operator=(FindMemObjRef&& other) noexcept {
+      if (this != &other) {
+        reset();
+        mem_ = other.mem_;
+        other.mem_ = nullptr;
+      }
+      return *this;
+    }
+    FindMemObjRef(const FindMemObjRef&) = delete;
+    FindMemObjRef& operator=(const FindMemObjRef&) = delete;
+
+    ~FindMemObjRef() {
+      if (mem_ != nullptr) mem_->release();
+    }
+
+    amd::Memory* get() const { return mem_; }
+    explicit operator bool() const { return mem_ != nullptr; }
+    amd::Memory* operator->() const { return mem_; }
+
+    void reset() {
+      if (mem_ != nullptr) mem_->release();
+      mem_ = nullptr;
+    }
+
+   private:
+    friend class MemObjMap;
+    void set(amd::Memory* mem) { mem_ = mem; }
+    amd::Memory* mem_ = nullptr;
+  };
+
+  //!< Retained variant of FindMemObj: the returned handle keeps the object alive
+  //!< until it is destroyed, so the pointer may be used after a concurrent free.
+  static FindMemObjRef FindMemObjRetained(const void* k, size_t* offset = nullptr,
+                                          Device* dev = nullptr);
+
+  //!< Find the mem object based on the input pointer, outputs the offset.
+  //!< @note The returned pointer is not retained; a concurrent hipFree may destroy
+  //!< it. Use FindMemObjRetained when the pointer may outlive the lookup.
   static amd::Memory* FindMemObj(const void* k, size_t* offset = nullptr, Device* dev = nullptr);
   //!< Find any registered mem object whose range overlaps [ptr, ptr + size).
   static amd::Memory* FindOverlap(const void* ptr, size_t size);
@@ -1586,6 +1630,9 @@ class MemObjMap : public AllStatic {
   static void RemoveVirtualMemObj(const void* k);
   //!< Same as FindMemObj but for virtual addressing
   static amd::Memory* FindVirtualMemObj(const void* k);
+  //!< Retained variant of FindVirtualMemObj: the returned handle keeps the
+  //!< object alive until it is destroyed (#18131).
+  static FindMemObjRef FindVirtualMemObjRetained(const void* k);
 
   //!< Same as AddMemObj but for virtual ipc handle to MemObj mapping
   static void AddIpcHandleMemObj(const IpcMemHandle& k, amd::Memory* v);

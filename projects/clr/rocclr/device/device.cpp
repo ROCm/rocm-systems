@@ -410,6 +410,22 @@ amd::Memory* MemObjMap::FindMemObj(const void* k, size_t* offset, Device* dev) {
   return result.memory;
 }
 
+MemObjMap::FindMemObjRef MemObjMap::FindMemObjRetained(const void* k, size_t* offset, Device* dev) {
+  FindMemObjRef ref;
+  std::shared_lock lock(AllocatedLock_);
+  auto result = findMemObjNoLock(k, dev);
+  if (result.memory != nullptr) {
+    // Retain under the lock so a concurrent RemoveMemObj + release cannot
+    // destroy the object while the caller still uses it.
+    result.memory->retain();
+    ref.set(result.memory);
+  }
+  if (offset != nullptr) {
+    *offset = result.offset;
+  }
+  return ref;
+}
+
 amd::Memory* MemObjMap::FindOverlap(const void* ptr, size_t size) {
   if (size == 0) {
     return nullptr;
@@ -663,6 +679,26 @@ amd::Memory* MemObjMap::FindVirtualMemObj(const void* k) {
   } else {
     return nullptr;
   }
+}
+
+MemObjMap::FindMemObjRef MemObjMap::FindVirtualMemObjRetained(const void* k) {
+  FindMemObjRef ref;
+  std::shared_lock lock(AllocatedLock_);
+  uintptr_t key = reinterpret_cast<uintptr_t>(k);
+  auto it = VirtualMemObjMap_.upper_bound(key);
+  if (it == VirtualMemObjMap_.begin()) {
+    return ref;
+  }
+
+  --it;
+  amd::Memory* mem = it->second;
+  if (key >= it->first && key < (it->first + mem->getSize())) {
+    // Retain under the lock so a concurrent removal + release cannot destroy the
+    // object while the caller still uses it.
+    mem->retain();
+    ref.set(mem);
+  }
+  return ref;
 }
 
 void MemObjMap::AddIpcHandleMemObj(const IpcMemHandle& k, amd::Memory* v) {
