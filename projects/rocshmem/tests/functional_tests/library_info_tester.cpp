@@ -72,6 +72,14 @@ void LibraryInfoTester::verifyResults([[maybe_unused]] size_t size) {
     abort();
   }
 
+  int status = rocshmem_init_status();
+  if (status != ROCSHMEM_STATUS_IS_INITIALIZED) {
+    std::cerr << "FAIL: rocshmem_init_status returned " << status
+              << ", expected ROCSHMEM_STATUS_IS_INITIALIZED ("
+              << ROCSHMEM_STATUS_IS_INITIALIZED << ")\n";
+    abort();
+  }
+
   if (rocshmem_my_pe() == 0) {
     std::cout << "PASS: library info APIs returned expected values\n"
               << "  OpenSHMEM spec version: " << major << "." << minor << "\n"

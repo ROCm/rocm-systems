@@ -102,6 +102,19 @@ Initialization constants
   ``rocshmem_set_attr_uniqueid_args``. Generating a different ID per rank hangs
   initialization. Value ``128``.
 
+.. cpp:enum:: rocshmem_init_status_t
+
+  Library initialization states returned by ``rocshmem_init_status``. Names and
+  values match NVSHMEM's ``NVSHMEM_STATUS_*`` constants.
+
+  * ``ROCSHMEM_STATUS_NOT_INITIALIZED`` (``0``): not initialized, or finalized.
+  * ``ROCSHMEM_STATUS_IS_BOOTSTRAPPED`` (``1``): bootstrap is up, backend not
+    yet usable (initialization or finalization in progress).
+  * ``ROCSHMEM_STATUS_IS_INITIALIZED`` (``2``): initialized and ready for use.
+  * ``ROCSHMEM_STATUS_LIMITED_MPG`` (``3``) and ``ROCSHMEM_STATUS_FULL_MPG``
+    (``4``): defined for source compatibility with NVSHMEM's multi-process-per-GPU
+    states. rocSHMEM never returns them.
+
 Thread support levels
 ---------------------
 
