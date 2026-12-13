@@ -193,7 +193,13 @@ def _bcast_launch_kwargs():
 
 
 def _run_bcast_gin_sdma(
-    request, msg_bytes, dtype, *, force_flat_gin=False, force_sag_gin=False
+    request,
+    msg_bytes,
+    dtype,
+    *,
+    force_flat_gin=False,
+    force_sag_gin=False,
+    force_ring_gin=False,
 ):
     if BCAST_NP < 2:
         pytest.skip("need >= 2 ranks/GPUs for GIN-SDMA Broadcast")
@@ -204,6 +210,7 @@ def _run_bcast_gin_sdma(
             dtype,
             force_flat_gin=force_flat_gin,
             force_sag_gin=force_sag_gin,
+            force_ring_gin=force_ring_gin,
             **_bcast_launch_kwargs(),
         ),
         BCAST_CONN_RETRIES,
@@ -240,30 +247,30 @@ def test_BroadcastGinSdmaScatterAllgather(request):
 
 @_bcast_skip
 def test_BroadcastGinSdma2GiBHangGuard(request):
-    """2 GiB completion guard with default tier selection (ring path)."""
+    """2 GiB completion guard on the ring tier."""
     rc, out, debug = _run_bcast_gin_sdma(
-        request, 2 * GiB, "int32", force_flat_gin=False
+        request, 2 * GiB, "int32", force_ring_gin=True
     )
     assert_bcast_ok(
         rc,
         out,
         debug,
-        "2 GiB default-tier",
+        "2 GiB ring",
         expect_tier=("ring-table", "ring-multi"),
     )
 
 
 @_bcast_skip
 def test_BroadcastGinSdma4GiBHangGuard(request):
-    """4 GiB completion guard with default tier selection (ring path at 4 GiB)."""
+    """4 GiB completion guard on the ring tier."""
     rc, out, debug = _run_bcast_gin_sdma(
-        request, 4 * GiB, "int32", force_flat_gin=False
+        request, 4 * GiB, "int32", force_ring_gin=True
     )
     assert_bcast_ok(
         rc,
         out,
         debug,
-        "4 GiB default-tier",
+        "4 GiB ring",
         expect_tier=("ring-table", "ring-multi"),
     )
 

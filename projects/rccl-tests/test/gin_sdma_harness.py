@@ -341,6 +341,7 @@ def launch_bcast_gin_sdma(
     timeout_s,
     force_flat_gin=False,
     force_sag_gin=False,
+    force_ring_gin=False,
 ):
     """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text)."""
     size = str(int(msg_bytes))
@@ -362,6 +363,9 @@ def launch_bcast_gin_sdma(
         ]
     elif force_sag_gin:
         gin_env += ["NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES=0"]
+    elif force_ring_gin:
+        # gfx1250 has no ring default, so name the cutover explicitly.
+        gin_env += ["NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES=32M"]
     gin_env += list(xenv)
 
     args = (

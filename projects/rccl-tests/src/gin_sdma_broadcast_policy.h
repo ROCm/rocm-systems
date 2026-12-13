@@ -143,6 +143,17 @@ GIN_SDMA_HD inline size_t resolveLLCap(size_t envVal, size_t unsetDefault,
   return (cap / 8) * 8;
 }
 
+// True when gcnArchName (hipDeviceProp_t::gcnArchName) is arch up to its end or a
+// feature/variant suffix (':' or '-'), so "gfx1250" matches "gfx1250-strict" and
+// "gfx942" matches "gfx942:sramecc+:xnack-", but "gfx94" matches neither.
+inline bool gcnArchMatches(const char* gcnArchName, const char* arch) {
+  if (!gcnArchName || !arch) return false;
+  const char* a = arch;
+  const char* g = gcnArchName;
+  while (*a && *a == *g) { a++; g++; }
+  return *a == '\0' && (*g == '\0' || *g == ':' || *g == '-');
+}
+
 // ------------------------------- Broadcast -------------------------------
 
 // Host gate: use the scatter+allgather large tier instead of the flat/LSA/LL
@@ -197,6 +208,17 @@ GIN_SDMA_HD inline BcastLargeTier bcastLargeTier(size_t msgBytes, size_t count,
   if (bcastUseRing(msgBytes, count, nRanks, lsaSize, ringMin)) return BcastLargeTier::Ring;
   if (bcastUseScatterAllgather(msgBytes, count, nRanks, sagMin)) return BcastLargeTier::ScatterAG;
   return BcastLargeTier::None;
+}
+
+// Ring cutover when NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES is unset. gfx1250 defaults
+// to 0 (ring off, so large messages take SAG): the ring relies on direct peer
+// stores and a per-step barrier over the whole LSA team, and on MI450 that team
+// spans every GPU of a fabric pod. Measured float, out-of-place, ring vs SAG with
+// the gfx1250 SAG grid: 4x MI455X 32 MiB 1442 vs 190 us, 512 MiB 8576 vs 1768 us
+// (no ring CTA, chunk or store-mode setting closes the gap); 2 and 4 hosts of an
+// MI450 pod, ring 15-25x slower than the host path from 32 MiB to 512 MiB.
+inline size_t bcastArchRingMinDefault(const char* gcnArchName) {
+  return gcnArchMatches(gcnArchName, "gfx1250") ? 0 : kBroadcastRingMinDefault;
 }
 
 // Ring pipeline depth (chunks per CTA stripe). Env override (envChunks) wins when
@@ -293,16 +315,26 @@ GIN_SDMA_HD inline int bcastHybridCtas(size_t msgBytes, size_t sdmaThreshold,
 }
 
 // Launched grid for GinScatterAllgatherBroadcastKernel. Keys off the per-rank
-// allgather slice (msgBytes / nRanks), matching the AllGather adaptive ladder.
+// allgather slice (msgBytes / nRanks), matching the AllGather adaptive ladder;
+// sdmaCtas is the grid once the slice takes the GIN tier (bcastArchSagSdmaCtas).
 GIN_SDMA_HD inline int bcastSagCtas(size_t msgBytes, int nRanks, size_t sdmaThreshold,
-                                    size_t envCtas, int poolCtas) {
+                                    size_t envCtas, int poolCtas,
+                                    int sdmaCtas = kBroadcastCtasSdma) {
   if (poolCtas < 1) poolCtas = 1;
   if (envCtas != kBroadcastCtasUnset && envCtas > 0)
     return (envCtas > (size_t)poolCtas) ? poolCtas : (int)envCtas;
   size_t sliceBytes = (nRanks > 0) ? (msgBytes / (size_t)nRanks) : msgBytes;
   const int adaptive = bcastChunkUsesLsaTier(sliceBytes, sdmaThreshold)
-                           ? kBroadcastCtasLsa : kBroadcastCtasSdma;
+                           ? kBroadcastCtasLsa : (sdmaCtas < 1 ? 1 : sdmaCtas);
   return (adaptive > poolCtas) ? poolCtas : adaptive;
+}
+
+// SAG grid for a GIN-tier slice. Block 0 issues every put, so the other CTAs only
+// share the root's out-of-place copy of its own slice, and in-place is unaffected.
+// On 4x MI455X (gfx1250) that copy dominates: out-of-place float 512 MiB takes
+// 3002 us with 4 CTAs, 2184 with 8 and 1768 with 16 (host path 2042).
+inline int bcastArchSagSdmaCtas(const char* gcnArchName) {
+  return gcnArchMatches(gcnArchName, "gfx1250") ? kBroadcastCtasLsa : kBroadcastCtasSdma;
 }
 
 // ginSignalCount for Broadcast case 3: >=2 so the SAG two-signal scheme works.

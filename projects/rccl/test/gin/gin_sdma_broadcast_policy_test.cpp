@@ -266,6 +266,39 @@ TEST(BcastLargeTier, MultiNodeWithRingDisabledStillSelectsScatterAllgather) {
             BcastLargeTier::ScatterAG);
 }
 
+TEST(BcastArchRingMinDefault, Gfx1250HasNoRingDefault) {
+  EXPECT_EQ(bcastArchRingMinDefault("gfx1250"), 0u);
+  EXPECT_EQ(bcastArchRingMinDefault("gfx1250-strict"), 0u);
+  EXPECT_EQ(bcastArchRingMinDefault("gfx950"), kBroadcastRingMinDefault);
+  EXPECT_EQ(bcastArchRingMinDefault("gfx942:sramecc+:xnack-"), kBroadcastRingMinDefault);
+  EXPECT_EQ(bcastArchRingMinDefault("gfx12"), kBroadcastRingMinDefault);
+  EXPECT_EQ(bcastArchRingMinDefault(nullptr), kBroadcastRingMinDefault);
+}
+
+// The whole MI450 pod is one LSA team, so the ring's LSA gate passes there and
+// only the gfx1250 default keeps large messages on SAG.
+TEST(BcastArchRingMinDefault, Gfx1250PodSelectsScatterAllgather) {
+  const size_t sagMin = kBroadcastScatterAgMinDefault;
+  for (int nRanks : {4, 16, 36}) {
+    EXPECT_EQ(bcastLargeTier(512u << 20, 128u << 20, nRanks, nRanks,
+                             bcastArchRingMinDefault("gfx1250"), sagMin),
+              BcastLargeTier::ScatterAG);
+    EXPECT_EQ(bcastLargeTier(512u << 20, 128u << 20, nRanks, nRanks,
+                             bcastArchRingMinDefault("gfx950"), sagMin),
+              BcastLargeTier::Ring);
+  }
+}
+
+TEST(GcnArchMatches, BaseNameUpToSuffix) {
+  EXPECT_TRUE(gcnArchMatches("gfx1250", "gfx1250"));
+  EXPECT_TRUE(gcnArchMatches("gfx1250-strict", "gfx1250"));
+  EXPECT_TRUE(gcnArchMatches("gfx942:sramecc+:xnack-", "gfx942"));
+  EXPECT_FALSE(gcnArchMatches("gfx9420", "gfx942"));
+  EXPECT_FALSE(gcnArchMatches("gfx94", "gfx942"));
+  EXPECT_FALSE(gcnArchMatches(nullptr, "gfx942"));
+  EXPECT_FALSE(gcnArchMatches("gfx942", nullptr));
+}
+
 // ------------------------------- bcastRingChunks -----------------------------
 
 TEST(BcastRingChunks, EnvOverrideWinsClampedToMax) {
@@ -356,6 +389,22 @@ TEST(BcastPolicyCtas, SagKeysOffPerRankSlice) {
   EXPECT_EQ(bcastSagCtas(128ull << 20, 8, thr, kBroadcastCtasUnset, pool), kBroadcastCtasSdma);
   // 2 MiB / 8 = 256 KiB slice -> at threshold -> LSA tier -> 16 CTAs.
   EXPECT_EQ(bcastSagCtas(2ull << 20, 8, thr, kBroadcastCtasUnset, pool), kBroadcastCtasLsa);
+}
+
+TEST(BcastPolicyCtas, SagSdmaGridPerArch) {
+  const int pool = bcastHybridPoolCtas(16);
+  const size_t thr = kBroadcastSdmaThresholdDefault;
+  EXPECT_EQ(bcastArchSagSdmaCtas("gfx1250"), kBroadcastCtasLsa);
+  EXPECT_EQ(bcastArchSagSdmaCtas("gfx950"), kBroadcastCtasSdma);
+  EXPECT_EQ(bcastArchSagSdmaCtas(nullptr), kBroadcastCtasSdma);
+  // GIN-tier slice takes the per-arch grid; an LSA-tier slice and an env pin ignore it.
+  EXPECT_EQ(bcastSagCtas(512ull << 20, 4, thr, kBroadcastCtasUnset, pool,
+                         bcastArchSagSdmaCtas("gfx1250")), 16);
+  EXPECT_EQ(bcastSagCtas(2ull << 20, 8, thr, kBroadcastCtasUnset, pool, 1), kBroadcastCtasLsa);
+  EXPECT_EQ(bcastSagCtas(512ull << 20, 4, thr, 8, pool, 16), 8);
+  // Clamped to the pool, and never below one CTA.
+  EXPECT_EQ(bcastSagCtas(512ull << 20, 4, thr, kBroadcastCtasUnset, 8, 16), 8);
+  EXPECT_EQ(bcastSagCtas(512ull << 20, 4, thr, kBroadcastCtasUnset, pool, 0), 1);
 }
 
 TEST(BcastPolicyCtas, EnvPinHonoredWithinPool) {

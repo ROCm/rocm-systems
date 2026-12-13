@@ -10,6 +10,7 @@
 #include "cuda_runtime.h"
 #include "common.h"
 #include "gin_sdma_broadcast_policy.h"  // pure host/device Broadcast tier policy (gin_sdma::)
+#include "gin_sdma_allgather_reqs.h"  // ginSdmaGcnArchName
 #include "gin_sdma_devtime.h"  // shared device-side (wall_clock64) timing scaffold
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
 #include "nccl_device.h"
@@ -1168,15 +1169,21 @@ static inline size_t BroadcastResolveSagMin() {
 
 // Pipelined-ring large tier: distributes forwarding across all ranks with no serial
 // root-scatter phase, to beat the SAG plateau at very large messages. Enabled by
-// default from 32 MiB (the measured SAG crossover) via
-// NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES, where 0 disables the tier and falls back to
-// SAG; the pipeline depth is NCCL_GIN_ANVIL_BCAST_RING_CHUNKS (else size-derived).
+// default from 32 MiB (the measured SAG crossover), and off by default on gfx1250
+// (bcastArchRingMinDefault). NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES overrides both,
+// where 0 disables the tier and falls back to SAG; the pipeline depth is
+// NCCL_GIN_ANVIL_BCAST_RING_CHUNKS (else size-derived).
 // Selection also requires the LSA team to cover the world -- see bcastUseRing.
 static inline size_t BroadcastResolveRingMin() {
   static const size_t v = []() {
     size_t e = testParseSdmaThresholdEnv("NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES");
-    return (e == TEST_SDMA_THRESHOLD_UNSET) ? gin_sdma::kBroadcastRingMinDefault : e;
+    return (e == TEST_SDMA_THRESHOLD_UNSET) ? gin_sdma::bcastArchRingMinDefault(ginSdmaGcnArchName()) : e;
   }();
+  return v;
+}
+
+static inline int BroadcastResolveSagSdmaCtas() {
+  static const int v = gin_sdma::bcastArchSagSdmaCtas(ginSdmaGcnArchName());
   return v;
 }
 #endif
@@ -1289,7 +1296,8 @@ testResult_t BroadcastRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
         }
         if (largeTier == gin_sdma::BcastLargeTier::ScatterAG) {
           bcastReportTier(BcastLaunchTier::ScatterAllgather);
-          const int sagGrid = gin_sdma::bcastSagCtas(msgBytes, sagRanks, bcastThr, bcastCtasEnv, hybridPool);
+          const int sagGrid = gin_sdma::bcastSagCtas(msgBytes, sagRanks, bcastThr, bcastCtasEnv, hybridPool,
+                                                     BroadcastResolveSagSdmaCtas());
           TESTCHECK(testLaunchDeviceKernelCtas(SPECIALIZE_KERNEL(GinScatterAllgatherBroadcastKernel, type, op), sendbuff, sendoffset, recvbuff, recvoffset, count, type, op, root, comm, stream, sagGrid));
           return testSuccess;
         }
