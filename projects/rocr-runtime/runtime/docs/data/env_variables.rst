@@ -175,6 +175,12 @@ These settings may impact performance and stability and should only be used when
         | 2: Every allocation larger than 1 GiB is split into blocks. For testing.
         | A split allocation cannot be shared with other processes or exported as one DMA buffer.
 
+    * - | ``HSA_APU_SECONDARY_LOCAL_MEM``
+        | Controls whether device memory on an APU uses the secondary local memory pool of the kernel driver (KFD 1.26 and later). The secondary pool is the smaller of the VRAM carve-out and GTT. Linux only.
+      - ``1``
+      - | 0: Device memory uses only the primary pool, the larger of the VRAM carve-out and GTT.
+        | 1: The reported size and free memory of device memory include the secondary pool. An allocation that does not fit in the primary pool uses the secondary pool. A large allocation fills the primary pool first, then the secondary pool.
+
     * - | ``HSA_DEVICE_MEM_NO_HOST_ACCESS``
         | Makes CPU access to GPU device-local memory fault, for example to check portability to platforms where device allocations are not host-accessible. Not intended for production performance runs.
       - ``0``

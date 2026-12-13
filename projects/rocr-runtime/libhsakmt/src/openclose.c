@@ -177,6 +177,10 @@ static HSAKMT_STATUS init_vars_from_env(void)
 	if (envvar)
 		hsakmt_split_local_mem = MIN(MAX(hsakmt_safe_env_to_int(envvar, 1), 0), 2);
 
+	envvar = getenv("HSA_APU_SECONDARY_LOCAL_MEM");
+	if (envvar)
+		hsakmt_apu_secondary_local_mem = hsakmt_safe_env_to_int(envvar, 1) != 0;
+
 	return HSAKMT_STATUS_SUCCESS;
 }
 

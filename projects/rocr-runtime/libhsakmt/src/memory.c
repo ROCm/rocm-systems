@@ -260,7 +260,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtAvailableMemoryCtx(HsaKFDContext *ctx,
 	if (hsakmt_ioctl(ctx->fd, AMDKFD_IOC_AVAILABLE_MEMORY, &args))
 		return HSAKMT_STATUS_ERROR;
 
-	*AvailableBytes = args.available;
+	*AvailableBytes = hsakmt_fmm_get_local_mem_available(ctx, args.gpu_id, args.available);
 	return HSAKMT_STATUS_SUCCESS;
 }
 
