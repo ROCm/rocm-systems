@@ -714,13 +714,18 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         return None
     if len(dst) != 1 or len(src) != 1:
         return None
+    cdna_math_or_legacy = CDNA_MATH_F32 | CDNA_LEGACY_MATH_F32
     suffix = (
         '_gfx1250'
         if arch == 'cdna5'
         else (
-            '_gfx950'
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F32
-            else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
+            '_gfx908'
+            if arch in ('cdna1', 'cdna2') and mnemonic in CDNA_LEGACY_MATH_F32
+            else (
+                '_gfx950'
+                if arch == 'cdna4' and mnemonic in cdna_math_or_legacy
+                else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
+            )
         )
     )
     if (mnemonic in SFU_F32_NAMES or mnemonic == 'V_SQRT_F32') and arch in (
@@ -742,7 +747,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         else wave_api(api, 64)
     )
     lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
-    if arch == 'cdna4' and not is_vop3 and mnemonic in CDNA_MATH_F32:
+    if arch == 'cdna4' and not is_vop3 and mnemonic in cdna_math_or_legacy:
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
             '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
@@ -793,6 +798,34 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
     body = with_selection_dpp(ctx, api, lines)
+    if arch in ('cdna3', 'cdna4') and not is_vop3 and mnemonic in CDNA_LEGACY_MATH_F32:
+        reject_inactive_dpp = arch == 'cdna3' and not (
+            ctx.profile and ctx.profile.dpp_bound_ctrl_applies_to_inactive_sources
+        )
+        if reject_inactive_dpp:
+            body.dpp_prefix = (
+                '  if (inst_.src0 == amdgpu::SRC_DPP && wf.exec()) {\n'
+                '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+                '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||\n'
+                '        (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT && dpp_fi_ &&\n'
+                '         amdgpu::dpp::dpp_selects_inactive_source(\n'
+                '             wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_, wf.exec()))) {\n'
+                '      wf.report_instruction_execution_error(\n'
+                '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                '      return;\n'
+                '    }\n'
+                '  }\n'
+            )
+        else:
+            body.dpp_prefix = (
+                '  if (inst_.src0 == amdgpu::SRC_DPP && wf.exec() &&\n'
+                '      (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==\n'
+                '          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+                '    wf.report_instruction_execution_error(\n'
+                '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                '    return;\n'
+                '  }\n'
+            )
     if rdna_sqrt:
         body.native_dpp = (
             f'  amdgpu::arith::execute_dpp_sqrt_f32(*this, wf, {wave_api(api, 32)}, {wave64},\n'

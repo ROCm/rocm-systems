@@ -357,6 +357,24 @@ inline uint64_t dpp_physical_source_mask(const DppPlan &plan, uint64_t destinati
   return source_mask;
 }
 
+/// Return true if any active row/bank-enabled destination lane selects an
+/// in-range source lane outside exec_mask.
+inline bool dpp_selects_inactive_source(uint32_t wf_size, uint32_t dpp_ctrl, uint32_t row_mask,
+                                        uint32_t bank_mask, uint64_t exec_mask) {
+  const uint64_t exec = exec_mask & util::mask<uint64_t>(wf_size);
+  const uint64_t active_dests = exec & dpp_row_bank_mask(wf_size, row_mask, bank_mask);
+  for (uint64_t lanes = active_dests; lanes; lanes &= lanes - 1) {
+    const uint32_t lane = std::countr_zero(lanes);
+    bool out_of_bounds = false;
+    const int source_lane =
+        dpp_permute(dpp_ctrl, static_cast<int>(lane), static_cast<int>(wf_size), out_of_bounds);
+    if (!out_of_bounds && (exec & (uint64_t{1} << source_lane)) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 inline uint32_t dpp8_src_lane(uint32_t lane, uint32_t lane_sel) {
   uint32_t sel = (lane_sel >> ((lane & 7u) * 3u)) & 7u;
   return (lane & ~7u) | sel;

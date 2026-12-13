@@ -21372,7 +21372,7 @@ TEST(ArithBridgeTest, CdnaFp32Math) {
                 rj_arith_v_rsq_f32_w64_gfx950,        rj_arith_v_sqrt_f32_w64_gfx950,
                 rj_arith_v_exp_f32_w64_gfx950,        rj_arith_v_log_f32_w64_gfx950,
                 rj_arith_v_sin_f32_w64_gfx950,        rj_arith_v_cos_f32_w64_gfx950,
-                rj_arith_v_exp_legacy_f32_w64_gfx942, rj_arith_v_log_legacy_f32_w64_gfx942};
+                rj_arith_v_exp_legacy_f32_w64_gfx950, rj_arith_v_log_legacy_f32_w64_gfx950};
             ASSERT_EQ(calls[op](flags, exec_mask, modifiers, &d, &a, &state), RJ_ARITH_SUCCESS);
             if (vop3) {
               words =
@@ -24728,12 +24728,107 @@ TEST(ArithBridgeTest, Cdna4SfuAndDivisionExactAndGuards) {
                 !ok ? 0xdeadbeefU : (half_dpp ? 0x00003800U : 0x3f000000U));
     }
 
-    // Uncaptured V_EXP_LEGACY_F32 stays unqualified in strict mode.
+    // Calibrated V_EXP_LEGACY_F32 succeeds in modes 2 and 3 (signed-zero retirement law), while
+    // uncaptured row_newbcast DPP16 remains rejected in strict modes.
     f.wave->clear_instruction_execution_error();
+    f.wave->set_trapsts(0U);
+    f.cu->write_vgpr(f.base() + 0, 0, 0xc0000000U);
+    f.cu->write_vgpr(f.base() + 1, 0, 0xdeadbeefU);
     const auto leg_words = cdna4::build_vop1(cdna4::kVExpLegacyF32Vop1, {.src0 = 256, .vdst = 1});
     auto leg_inst = f.decoder->decode_window(leg_words);
     ASSERT_TRUE(leg_inst.succeeded());
-    EXPECT_FALSE(f.cu->execute_instruction(leg_inst.value().get(), *f.wave).succeeded());
+    EXPECT_TRUE(f.cu->execute_instruction(leg_inst.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 0), 0x80000000U);
+    EXPECT_EQ(f.wave->trapsts(), 0U);
+
+    f.wave->clear_instruction_execution_error();
+    const std::array<uint32_t, 2> leg_row_share = {
+        cdna4::build_vop1(cdna4::kVExpLegacyF32Vop1, {.src0 = SRC_DPP, .vdst = 1})[0], 0xff015000U};
+    auto leg_dpp_inst = f.decoder->decode_window(leg_row_share);
+    ASSERT_TRUE(leg_dpp_inst.succeeded());
+    EXPECT_FALSE(f.cu->execute_instruction(leg_dpp_inst.value().get(), *f.wave).succeeded());
+
+    // Identity quad_perm DPP16 on V_EXP_LEGACY_F32 and V_LOG_LEGACY_F32 succeeds in mode 2 and
+    // rejects active waves in mode 3 on both CDNA3 and CDNA4 without touching vdst or TRAPSTS.
+    for (auto leg_arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+      for (uint32_t word0 : {0x7e0296faU, 0x7e0298faU}) {
+        BridgeFixture lf(leg_arch, 64, {semantics});
+        ASSERT_NE(lf.wave, nullptr);
+        lf.wave->set_mode_raw(0x0f0U);
+        lf.cu->write_vgpr(lf.base() + 0, 0, 0x7f800001U);
+        lf.cu->write_vgpr(lf.base() + 1, 0, 0xdeadbeefU);
+        lf.wave->set_trapsts(0x20U);
+        const std::array<uint32_t, 2> leg_qp = {word0, 0xff00e400U};
+        auto qp_inst = lf.decoder->decode_window(leg_qp);
+        ASSERT_TRUE(qp_inst.succeeded());
+
+        lf.wave->set_exec(0ULL);
+        EXPECT_TRUE(lf.cu->execute_instruction(qp_inst.value().get(), *lf.wave).succeeded());
+        EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 0), 0xdeadbeefU);
+        EXPECT_EQ(lf.wave->trapsts(), 0x20U);
+
+        lf.wave->set_exec(1ULL);
+        lf.wave->clear_instruction_execution_error();
+        const auto qp_res = lf.cu->execute_instruction(qp_inst.value().get(), *lf.wave);
+        EXPECT_EQ(qp_res.succeeded(), ok);
+        if (!ok) {
+          EXPECT_EQ(lf.wave->instruction_execution_error(),
+                    InstructionExecutionError::UnsupportedOperandValue);
+        }
+        EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 0), ok ? 0x7f800001U : 0xdeadbeefU);
+        EXPECT_EQ(lf.wave->trapsts(), 0x20U);
+
+        // row_shr:1 with EXEC=0x2 selects inactive lane 0 (-1.0f): mode 2 applies BOUND_CTRL once
+        // the ISA profile enables inactive-source BOUND_CTRL (CDNA4, and CDNA3 once #18060 lands)
+        // and rejects with UnsupportedOperandValue rather than reading lane 0 before then, while
+        // EXEC=0x3 (active source lane 0, OOB lane 0) succeeds in mode 2 on both targets.
+        for (uint32_t bound_ctrl : {0U, 1U}) {
+          const std::array<uint32_t, 2> leg_shr = {word0, (amdgpu::dpp::ROW_SHR1 << 8) |
+                                                              (bound_ctrl << 19) | (0xffU << 24)};
+          auto shr_inst = lf.decoder->decode_window(leg_shr);
+          ASSERT_TRUE(shr_inst.succeeded());
+          amdgpu::RegisterModifiers mods{};
+          shr_inst.value()->amdgpu_register_modifiers(mods);
+          const bool inactive_ok = ok && mods.inactive_uses_bound_ctrl;
+
+          lf.cu->write_vgpr(lf.base() + 0, 0, 0xbf800000U);
+          lf.cu->write_vgpr(lf.base() + 0, 1, 0x3f800000U);
+          lf.cu->write_vgpr(lf.base() + 1, 0, 0xdeadbeefU);
+          lf.cu->write_vgpr(lf.base() + 1, 1, 0xdeadbeefU);
+          lf.wave->set_trapsts(0x20U);
+          lf.wave->set_exec(0x2ULL);
+          lf.wave->clear_instruction_execution_error();
+          const auto shr_res = lf.cu->execute_instruction(shr_inst.value().get(), *lf.wave);
+          EXPECT_EQ(shr_res.succeeded(), inactive_ok);
+          if (!inactive_ok) {
+            EXPECT_EQ(lf.wave->instruction_execution_error(),
+                      InstructionExecutionError::UnsupportedOperandValue);
+            EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 1), 0xdeadbeefU);
+          } else {
+            EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 1), bound_ctrl ? 0x00000000U : 0xdeadbeefU);
+          }
+          EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 0), 0xdeadbeefU);
+          EXPECT_EQ(lf.wave->trapsts(), 0x20U);
+
+          lf.cu->write_vgpr(lf.base() + 1, 0, 0xdeadbeefU);
+          lf.cu->write_vgpr(lf.base() + 1, 1, 0xdeadbeefU);
+          lf.wave->set_exec(0x3ULL);
+          lf.wave->clear_instruction_execution_error();
+          const auto active_shr_res = lf.cu->execute_instruction(shr_inst.value().get(), *lf.wave);
+          EXPECT_EQ(active_shr_res.succeeded(), ok);
+          if (!ok) {
+            EXPECT_EQ(lf.wave->instruction_execution_error(),
+                      InstructionExecutionError::UnsupportedOperandValue);
+            EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 0), 0xdeadbeefU);
+            EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 1), 0xdeadbeefU);
+          } else {
+            EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 0), bound_ctrl ? 0x00000000U : 0xdeadbeefU);
+            EXPECT_EQ(lf.cu->read_vgpr(lf.base() + 1, 1), 0x80000000U);
+          }
+          EXPECT_EQ(lf.wave->trapsts(), 0x20U);
+        }
+      }
+    }
 
     // DIV_SCALE_F32 succeeds in mode 2/3 both unmodified and with calibrated OMOD/CLAMP.
     f.wave->clear_instruction_execution_error();
