@@ -267,9 +267,6 @@ int dot_f16_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *cons
   if (int error = validate(flags, mode & ~(Accumulate ? 0ULL : 0x7ffULL), kMatrixIgnoredFpFlags)) {
     return error;
   }
-  if (reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   if (!is_exact(flags)) {
     return dot<false, Accumulate>(flags, exec_mask, mode, d, a, b, c);
   }

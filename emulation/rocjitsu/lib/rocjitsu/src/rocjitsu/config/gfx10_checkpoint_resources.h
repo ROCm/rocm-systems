@@ -5,7 +5,7 @@
 
 #include "checkpoint_generated.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "util/diagnostic.h"
 
 namespace rocjitsu::config {

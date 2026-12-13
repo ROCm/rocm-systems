@@ -23,6 +23,21 @@ layout formulas and a fixed inventory of source/target layout names.
 | `layout_catalog.py` | Matrix lane-layout descriptors and XOR permutation formulas |
 | `codegen/dbt/rule_gen.py` | Derive and emit the matrix lane-conversion catalog |
 
+## Shared operand construction
+
+For split AMDGPU execution backends, `codegen/operand_constructors.py` groups
+opcodes by encoding base and ordered operand fields. A constructor overload
+requires identical member initializers, binding statements and source group
+for at least eight opcodes. A layout needs at least sixteen qualifying
+opcodes to amortize the extra base class. Less common forms, custom image
+bases and model-only opcodes keep their own constructors.
+
+The generated base owns the operands and binds their addresses in place.
+Its constructor runs before the concrete opcode exists. Keep virtual calls
+and anything that needs the concrete opcode out of the binding code. The
+opcode passes its mnemonic and execution ID and sets its semantic metadata
+after operand construction.
+
 ## Decoded instruction metadata
 
 Instruction constructors resolve semantic facts once. Runtime consumers use

@@ -4,6 +4,7 @@
 // Tests for fractional-part and mantissa decomposition.
 
 #include "common/cpu.h"
+#include "common/dpp16_reference.h"
 #include "common/wave.h"
 #include "fp/captured_gfx11_test.h"
 #include "fp/elementwise.h"
@@ -63,7 +64,8 @@ TEST(MathFractF16W32Gfx11, Arithmetic) {
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFrexpMantF16W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_frexp_mant_f16_w32, 10);
+  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_frexp_mant_f16_w32, 10, false, 0,
+                                                      true, false, /*frexp_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
@@ -74,7 +76,8 @@ TEST(MathFractF16W32Gfx12, Arithmetic) {
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFrexpMantF16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_frexp_mant_f16_w32_gfx12, 10);
+  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_frexp_mant_f16_w32_gfx12, 10, false,
+                                                     0, true, false, /*frexp_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
@@ -84,7 +87,8 @@ TEST(MathFractF16W64Gfx11, Arithmetic) {
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFrexpMantF16W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_frexp_mant_f16_w64, 10);
+  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_frexp_mant_f16_w64, 10, false, 0,
+                                                      true, false, /*frexp_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
@@ -94,7 +98,8 @@ TEST(MathFractF16W64Gfx12, Arithmetic) {
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFrexpMantF16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_frexp_mant_f16_w64_gfx12, 10);
+  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_frexp_mant_f16_w64_gfx12, 10, false,
+                                                     0, true, false, /*frexp_status=*/true);
 }
 
 // Share the arithmetic contract while checking the CDNA NaN-policy difference.
@@ -700,4 +705,85 @@ TEST(MathFractF32Legacy, SdwaOutput) {
                                             RJ_ARITH_ALU_SDWA | RJ_ARITH_DPP16, nullptr, nullptr,
                                             nullptr),
             RJ_ARITH_ERROR_INVALID_FLAGS);
+}
+
+TEST(RdnaFraction, NegativeSubnormalAndOutputScalingAtLane63) {
+  for (bool half : {false, true}) {
+    for (bool legacy : {false, true}) {
+      const auto op =
+          half ? (legacy ? rj_arith_v_fract_f16_w64_gfx11 : rj_arith_v_fract_f16_w64_gfx1201)
+               : (legacy ? rj_arith_v_fract_f32_w64_gfx11 : rj_arith_v_fract_f32_w64_gfx1201);
+      for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+        for (uint32_t omod : {0u, RJ_ARITH_ALU_OMOD_2}) {
+          uint32_t values[64]{0x7f800123};
+          values[63] = half ? 0x5a5a8001 : 0x80000001;
+          const uint32_t *a = values;
+          uint32_t *d = values;
+          uint32_t status = 0x40;
+          const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                 (legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE : 0);
+          ASSERT_EQ(op(flags, 1ULL << 63, omod, &d, &a, &status), RJ_ARITH_SUCCESS);
+          EXPECT_EQ(values[0], 0x7f800123u);
+          const uint32_t result = half ? (omod && !legacy ? 0x5a5a3fffu : 0x5a5a3bffu)
+                                       : (omod && !legacy ? 0x3fffffffu : 0x3f7fffffu);
+          EXPECT_EQ(values[63], result);
+          EXPECT_EQ(status, !omod ? 0x62u : legacy ? 0x40u : 0x42u);
+        }
+      }
+    }
+  }
+}
+
+TEST(RdnaFraction, RoutedLastLaneReportsAfterSourceSelectionAndGuestRounding) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      const auto flags = cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE |
+                         (uint64_t{2} << 24);
+      uint32_t values[64]{};
+      const uint32_t *a = values;
+      uint32_t *d = values;
+      values[62] = 0xbe000001;
+      values[63] = 0x7f800001;
+      uint32_t status = 0x40;
+      const uint64_t route = dpp16_mode(0x111, false, false, 15, 15);
+      ASSERT_EQ(rj_arith_v_fract_f32_w64_gfx11(flags, uint64_t{1} << 63, route, &d, &a, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(values[63], 0x7f800001u);
+      EXPECT_EQ(status, 0x40u);
+      ASSERT_EQ(rj_arith_v_fract_f32_w64_gfx11(flags, uint64_t{1} << 63, route | RJ_ARITH_DPP_FI,
+                                               &d, &a, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(values[63], 0x3f5fffffu);
+      EXPECT_EQ(values[62], 0xbe000001u);
+      EXPECT_EQ(status, 0x60u);
+    }
+  }
+}
+
+TEST(RdnaFraction, Gfx10SdwaUsesSelectedHalfAndRejectsMixedRoutesBeforeStores) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                       RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE;
+    uint32_t values[32]{};
+    const uint32_t *a = values;
+    uint32_t *d = values;
+    values[31] = 0x7e147c01;
+    uint32_t status = 0x40;
+    for (uint64_t illegal :
+         {uint64_t{RJ_ARITH_ALU_HIGH_A}, uint64_t{RJ_ARITH_ALU_HIGH_D}, uint64_t{RJ_ARITH_DPP8}}) {
+      EXPECT_EQ(rj_arith_v_fract_f16_w32_gfx10(flags, 1U << 31, RJ_ARITH_ALU_SDWA | illegal, &d, &a,
+                                               &status),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(values[31], 0x7e147c01u);
+      EXPECT_EQ(status, 0x40u);
+    }
+    EXPECT_EQ(rj_arith_v_fract_f16_w32_gfx11(flags, 1U << 31, RJ_ARITH_ALU_SDWA, &d, &a, &status),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    ASSERT_EQ(rj_arith_v_fract_f16_w32_gfx10(flags, 1U << 31, RJ_ARITH_ALU_SDWA, &d, &a, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(values[31], 0x7e147e01u);
+    EXPECT_EQ(status, 0x41u);
+  }
 }

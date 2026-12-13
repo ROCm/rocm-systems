@@ -56,6 +56,7 @@
 #include "core/inc/signal.h"
 #include "core/inc/interrupt_signal.h"
 #include "core/inc/default_signal.h"
+#include "core/util/logging.h"
 
 namespace rocr {
 namespace AMD {
@@ -258,8 +259,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   if (agent_->driver().CreateQueue(agent_->node_id(), kQueueType_, 100, HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM,
                                    rec_eng, queue_start_addr_, kQueueSize, 0, nullptr,
                                    queue_resource_) != HSA_STATUS_SUCCESS) {
-    LogPrint(HSA_AMD_LOG_FLAG_INFO, "Failed to create queue, size=%d, type=%d,"
-       " priority=%d, engine_id=%d", kQueueSize, kQueueType_, HSA_QUEUE_PRIORITY_MAXIMUM, rec_eng);
+    LogWarning(rocr::LOG_SDMA,
+               "Failed to create queue, size=%zu, type=%d,"
+               " priority=%d, engine_id=%d",
+               kQueueSize, (int)kQueueType_, (int)HSA_QUEUE_PRIORITY_MAXIMUM, rec_eng);
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
 
@@ -423,8 +426,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   uint32_t num_poll_command = 0;
   uint32_t num_poll_signals = 0;
 
-  // Cached copy of dep_signals[i]->LoadRelaxed
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   for (size_t i = 0; i < dep_signals.size(); ++i) {
     // The signal is 64 bit value, and poll checks for 32 bit value.
@@ -850,7 +859,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const bool emit_deps = !fused_bodies || profiling_enabled;
 
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   if (emit_deps) {
     for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -1141,7 +1157,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // --- Prologue size computation ---
   uint32_t prologue_size = 0;
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   if (need_prologue) {
     const bool emit_deps = profiling_enabled;
@@ -2107,9 +2130,10 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       }
 
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-               "SDMA ReleaseWrite: QueueId=%u, cmd_size=%lu, wptr=0x%lx, rptr=0x%lx",
-               queue_resource_.QueueId, new_index - curr_index, new_index,
-               *queue_rptr_);
+               "SDMA ReleaseWrite: QueueId=%llu, cmd_size=%llu, wptr=0x%llx, rptr=0x%llx",
+               (unsigned long long)queue_resource_.QueueId,
+               (unsigned long long)(new_index - curr_index), (unsigned long long)new_index,
+               (unsigned long long)*queue_rptr_);
 
       atomic::Store(&cached_commit_index_, new_index, std::memory_order_release);
       break;

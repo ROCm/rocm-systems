@@ -3,7 +3,9 @@
 
 """rj-arith comparison bindings with decoder-owned mask result commits."""
 
+from .rj_arith_float import RjArithBody
 from . import ExecuteContext
+from .rj_arith_float import RjArithBody
 from .rj_arith_names import wave_api
 
 INTEGER_COMPARISONS = {}
@@ -83,28 +85,31 @@ def gen_integer_compare(ctx: ExecuteContext) -> str | None:
     return '\n'.join(lines)
 
 
+FLOAT_PREDICATES = (
+    'F',
+    'LT',
+    'EQ',
+    'LE',
+    'GT',
+    'LG',
+    'GE',
+    'O',
+    'U',
+    'NGE',
+    'NLG',
+    'NGT',
+    'NLE',
+    'NEQ',
+    'NLT',
+    'T',
+)
+
+
 FLOAT_COMPARISONS = {
     f'{prefix}_{predicate}_F{bits}': (bits, predicate in ('F', 'T'))
     for prefix in ('V_CMP', 'V_CMPX')
     for bits in (16, 32, 64)
-    for predicate in (
-        'F',
-        'LT',
-        'EQ',
-        'LE',
-        'GT',
-        'LG',
-        'GE',
-        'O',
-        'U',
-        'NGE',
-        'NLG',
-        'NGT',
-        'NLE',
-        'NEQ',
-        'NLT',
-        'T',
-    )
+    for predicate in FLOAT_PREDICATES
 }
 
 
@@ -119,6 +124,54 @@ CLASS_COMPARISONS = {
     for prefix in ('V_CMP', 'V_CMPX')
     for bits in (16, 32, 64)
 }
+
+
+def with_float_compare_routing(ctx: ExecuteContext, body: str) -> RjArithBody:
+    """Bind native SDWA on GFX10 or native DPP on newer RDNA vector compares."""
+    result = RjArithBody(body)
+    bits, constant = FLOAT_COMPARISONS[ctx.inst.name]
+    if not ctx.arch_name.startswith('rdna') or bits == 64:
+        return result
+    gfx10 = ctx.arch_name in ('rdna1', 'rdna2')
+    if gfx10 and ctx.is_vop3:
+        return result
+    mnemonic = ctx.inst.name
+    skip = (
+        '!amdgpu::rdna_constant_compare_reads_inputs(wf.cu().arithmetic_flags(), wf.dx10_clamp())'
+        if constant
+        else 'false'
+    )
+    if mnemonic.startswith('V_CMPX_'):
+        write = 'wf.set_exec(result);'
+    elif gfx10:
+        write = (
+            'if (sdwa_sd_) amdgpu::write_explicit_lane_mask(wf.sgpr_alloc().base + sdwa_sdst_, wf, result); '
+            'else wf.set_vcc_mask(result);'
+        )
+    elif ctx.is_vop3:
+        write = f'amdgpu::write_wave_mask_scalar({ctx.dst_ops[0]}, wf, result);'
+    else:
+        write = 'wf.set_vcc_mask(result);'
+    writer = f'[&](uint64_t result) {{ {write} }}'
+    if gfx10:
+        api = f'rj_arith_v_cmp_sdwa_f{bits}'
+        pred = mnemonic.split('_')[2].replace('TRU', 'T')
+        index = FLOAT_PREDICATES.index(pred)
+        result.native_sdwa = (
+            f'  amdgpu::arith::execute_sdwa_float_compare<{bits}>(*this, wf, {api}_w32_gfx10, {api}_w64_gfx10, '
+            f'{", ".join(ctx.src_ops)}, {index}, {skip}, {writer});\n'
+        )
+    else:
+        api = (
+            'rj_arith_'
+            + mnemonic.lower()
+            + ('_gfx12' if ctx.arch_name == 'rdna4' else '_gfx1150')
+        )
+        result.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_float_compare<{bits}>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)}, '
+            f'{", ".join(ctx.src_ops)}, {str(ctx.arch_name != "rdna4").lower()}, {skip}, {writer});\n'
+        )
+    return result
 
 
 def gen_float_compare(ctx: ExecuteContext) -> str | None:
@@ -171,9 +224,15 @@ def gen_float_compare(ctx: ExecuteContext) -> str | None:
     result_writer = mask_result_writer(
         mnemonic, dst, result_writer, ctx.cmpx_writes_vcc
     )
-    if arch == 'rdna3_5':
-        api = 'rj_arith_' + mnemonic.lower() + '_gfx1150'
+    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5'):
+        suffix = '_gfx10' if gfx10 else '_gfx1150'
+        api = 'rj_arith_' + mnemonic.lower().replace('_tru_', '_t_') + suffix
         skip_inputs = str(constant).lower()
+        if constant:
+            skip_inputs = (
+                '!amdgpu::rdna_constant_compare_reads_inputs('
+                'wf.cu().arithmetic_flags(), wf.dx10_clamp())'
+            )
         lines += [
             f'  amdgpu::arith::execute_float_compare<{bits}>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
             '      wf.cu().arithmetic_flags() | (wf.dx10_clamp() ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF),',
@@ -211,19 +270,9 @@ def gen_float_compare(ctx: ExecuteContext) -> str | None:
             f'      {src[0]}, {src[1]}, {skip_inputs}, {result_writer}, exec_mask);',
         ]
         return '\n'.join(lines)
-    if arch == 'cdna1' or gfx10:
-        # Signaling constant predicates still need operands when reporting FP status.
+    if arch == 'cdna1':
         skip_inputs = str(constant).lower()
-        if constant and is_vop3 and gfx10:
-            semantics = '(wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK)'
-            skip_inputs = f'!(inst_.clamp && {semantics} == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)'
-        if arch == 'cdna1':
-            call = (
-                f'execute_float_compare_wave64<{bits}>(wf, {wave_api(api, 64)}_gfx908,'
-            )
-        else:
-            api += '_gfx10'
-            call = f'execute_float_compare<{bits}>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},'
+        call = f'execute_float_compare_wave64<{bits}>(wf, {wave_api(api, 64)}_gfx908,'
         lines += [
             f'  amdgpu::arith::{call}',
             f'      wf.cu().arithmetic_flags(), {modifiers},',
@@ -279,7 +328,8 @@ def gen_class_compare(ctx: ExecuteContext) -> str | None:
                 '               ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u);',
             ]
         modifiers = 'modifiers'
-    api = 'rj_arith_' + mnemonic.lower() + ('_gfx12' if arch == 'rdna4' else '')
+    # RDNA CLASS/CMPX_CLASS identify raw classes and preserve sticky status.
+    api = 'rj_arith_' + mnemonic.lower() + ('_gfx12' if arch.startswith('rdna') else '')
     result_writer = mask_result_writer(
         mnemonic, dst, result_writer, ctx.cmpx_writes_vcc
     )
@@ -288,7 +338,34 @@ def gen_class_compare(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {src[0]}, {src[1]}, false, {result_writer});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch in ('rdna1', 'rdna2') and not is_vop3 and bits != 64:
+        write = (
+            'wf.set_exec(result);'
+            if mnemonic.startswith('V_CMPX_')
+            else 'if (sdwa_sd_) amdgpu::write_explicit_lane_mask(wf.sgpr_alloc().base + sdwa_sdst_, wf, result); '
+            'else wf.set_vcc_mask(result);'
+        )
+        api = f'rj_arith_v_cmp_class_sdwa_f{bits}'
+        body.native_sdwa = (
+            f'  amdgpu::arith::execute_sdwa_class<{bits}>(*this, wf, {api}_w32_gfx10, '
+            f'{api}_w64_gfx10, {src[0]}, {src[1]}, [&](uint64_t result) {{ {write} }});\n'
+        )
+    if arch in ('rdna3', 'rdna3_5', 'rdna4') and bits != 64:
+        write = (
+            'wf.set_exec(result);'
+            if mnemonic.startswith('V_CMPX_')
+            else (
+                f'amdgpu::write_wave_mask_scalar({dst[0]}, wf, result);'
+                if is_vop3
+                else 'wf.set_vcc_mask(result);'
+            )
+        )
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_class<{bits}>(*this, wf, {wave_api(api, 32)}, '
+            f'{wave_api(api, 64)}, {src[0]}, {src[1]}, [&](uint64_t result) {{ {write} }});\n'
+        )
+    return body
 
 
 COMPARE_NAMES = (

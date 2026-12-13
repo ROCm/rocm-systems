@@ -294,31 +294,22 @@ int rj_arith_v_div_scale_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 }
 
 namespace {
-// MI350X (gfx950) uses the non-gradual scale-down window and preserves signaling NaNs. Uncaptured
-// OMOD/CLAMP controls are ignored in Loose/mode 1 and rejected in strict modes 2 and 3.
+// MI350X (gfx950) matches the RDNA3 non-gradual scale-down window, preserves signaling NaNs,
+// gates OMOD on !MODE.IEEE && FLUSH_OUTPUT_DENORMALS, clamps numeric results to [0, 1] under
+// CLAMP (with MODE.DX10_CLAMP selecting whether NaN becomes +0.0 or is preserved), and raises no
+// architectural TRAPSTS across all captured guest MODE presets. Wave 4A directly captures active
+// OMOD under MODE = 0x000 (RTNE); directed-rounding OMOD overflow and asymmetric FP_DENORM
+// settings follow the shared Rdna3=true model.
 template <int Width, int Lanes, typename Mask>
 int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Mask *condition,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-
   if (int error = validate_semantics(flags)) {
     return error;
   }
   if (mode >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  uint32_t dummy = 0;
-  if (int error = run<Width, true, false>(flags, 0, uint32_t(mode), nullptr, &dummy, nullptr,
-                                          nullptr, nullptr)) {
-    return error;
-  }
-  if ((mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) &&
-      (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-       semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-  mode &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP);
   if constexpr (Lanes == 32) {
     return run<Width, true, false>(flags, exec_mask, uint32_t(mode), d, condition, a, b, c);
   } else {

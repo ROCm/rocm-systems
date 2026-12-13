@@ -306,6 +306,10 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t DmaPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
                                   uint32_t* recommended_ids_mask) override;
 
+  // @brief Override from core::Agent.
+  hsa_status_t QueryPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                    uint32_t* recommended_ids_mask) override;
+
   // @brief Pick the k-th engine (wrapping) from a preferred-engine mask.
   // Returns a blit object index (1-indexed, suitable for GetBlitObject), or 0
   // if mask is empty. Rotation is driven by the caller-supplied index (e.g. the

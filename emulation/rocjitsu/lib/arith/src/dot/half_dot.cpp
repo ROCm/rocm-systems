@@ -10,6 +10,7 @@
 #include "common/validation.h"
 #include "dot/dot.h"
 #include "dot/gfx11_dot2.h"
+#include "dot/x86_64/half_dot_exact.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 #include "rj_cpu/rj_cpu.h"
@@ -59,6 +60,22 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
     return RJ_ARITH_SUCCESS;
   }
   if (rocjitsu::arith::is_exact(flags)) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      rocjitsu::arith::half_dot_exact_x86_64_v4(Bf16, Gfx11, bool(flags & RJ_ARITH_FP16_OVFL),
+                                                exec_mask, uint32_t(instruction_flags), d[0], a[0],
+                                                b[0], c[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+      rocjitsu::arith::half_dot_exact_x86_64_v3(Bf16, Gfx11, bool(flags & RJ_ARITH_FP16_OVFL),
+                                                exec_mask, uint32_t(instruction_flags), d[0], a[0],
+                                                b[0], c[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+#endif
     const int c_shift = instruction_flags & RJ_ARITH_ALU_HIGH_C ? 16 : 0;
     const int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
     const auto modify = [](uint16_t bits, uint32_t controls) {
@@ -208,9 +225,6 @@ int rj_arith_v_dot2_f16_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   return dot<false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -225,9 +239,6 @@ int rj_arith_v_dot2_f16_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   return dot<false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -240,9 +251,6 @@ int rj_arith_v_dot2_bf16_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
                                   [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
@@ -258,9 +266,6 @@ int rj_arith_v_dot2_bf16_bf16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   return dot<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -273,9 +278,6 @@ int rj_arith_v_dot2_f16_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
                                 [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return dot_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
@@ -291,9 +293,6 @@ int rj_arith_v_dot2_f16_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   return dot_wave64<false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -306,9 +305,6 @@ int rj_arith_v_dot2_bf16_bf16_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return dot_wave64<true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
@@ -323,9 +319,6 @@ int rj_arith_v_dot2_bf16_bf16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                         [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return dot_wave64<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }

@@ -3767,6 +3767,13 @@ typedef union rocprofiler_hip_api_args_t
         hipDevice_t                 device;
     } hipArrayGetMemoryRequirements;
 #endif
+#if HIP_RUNTIME_API_TABLE_STEP_VERSION >= 46
+    struct
+    {
+        hipGraphNode_t      node;
+        hipGraphNodeParams* nodeParams;
+    } hipGraphNodeGetParams;
+#endif
 } rocprofiler_hip_api_args_t;
 
 ROCPROFILER_EXTERN_C_FINI
