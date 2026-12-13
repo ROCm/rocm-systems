@@ -508,6 +508,8 @@ static int computeHierScaleInSize(struct ncclComm* comm) {
   int size = 1;
   while (size < comm->nRanks && samePackage(peerInfo[size], peerInfo[0])) size++;
   if (size < 2 || size == comm->nRanks || comm->nRanks % size != 0) return 0;
+  // The loop below compares neighbors only, so a host split into several runs would pass it.
+  if (byHost && comm->nRanks / size != comm->topo->nHosts) return 0;
 
   for (int r = 1; r < comm->nRanks; r++) {
     if (samePackage(peerInfo[r], peerInfo[r - 1]) != (r % size != 0)) return 0;

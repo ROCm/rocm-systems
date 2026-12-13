@@ -703,6 +703,7 @@ TEST_F(SymKernelMicrotest, HierScaleInSize_SpxAcrossHosts_EqualRunsOfConsecutive
       {"two hosts, four ranks each", {0, 0, 0, 0, 1, 1, 1, 1}, 4},
       {"interleaved", {0, 1, 0, 1, 0, 1, 0, 1}, 0},
       {"uneven", {0, 0, 0, 0, 1, 1}, 0},
+      {"a host in two runs", {0, 0, 1, 1, 0, 0, 1, 1}, 0},
   };
   for (const auto& c : cases) {
     std::vector<ncclPeerInfo> peers(c.hosts.size());

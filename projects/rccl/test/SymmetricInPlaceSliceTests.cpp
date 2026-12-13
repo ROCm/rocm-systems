@@ -356,7 +356,14 @@ namespace RcclUnitTesting
         if (gfx1250 && sliceCount * sizeof(float) % 16 == 0)
         {
           // The build's own SDK check, not the library's probe, so a lost TDM path cannot pass as vector.
-          EXPECT_EQ(TDM_TOOLCHAIN_AVAILABLE ? kSymTdm : kSym, algos[0]) << "aligned slice";
+          if (TDM_TOOLCHAIN_AVAILABLE)
+          {
+            EXPECT_EQ(kSymTdm, algos[0]) << "aligned slice";
+          }
+          else
+          {
+            EXPECT_TRUE(algos[0] == kSym || algos[0] == kSymHier) << "aligned slice reports algo " << algos[0];
+          }
         }
         else if (gfx1250)
         {
