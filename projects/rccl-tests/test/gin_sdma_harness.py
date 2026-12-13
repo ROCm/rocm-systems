@@ -362,15 +362,25 @@ def launch_bcast_gin_sdma(
     timeout_s,
     force_flat_gin=False,
     force_sag_gin=False,
+    force_sdma_tier=True,
 ):
-    """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text)."""
+    """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text).
+
+    force_sdma_tier=False keeps the compiled LSA<->GIN threshold, so small
+    messages run the LL or LSA-direct tier.
+    """
     size = str(int(msg_bytes))
     debug_dir = tempfile.mkdtemp(prefix="bcast-gin-dbg-")
     gin_env = [
         "NCCL_GIN_ENABLE=1",
         "NCCL_GIN_TYPE={}".format(gin_type),
-        "NCCL_GIN_ANVIL_SDMA_THRESHOLD=0",
-        "NCCL_GIN_ANVIL_SDMA_THRESHOLD_BROADCAST=0",
+    ]
+    if force_sdma_tier:
+        gin_env += [
+            "NCCL_GIN_ANVIL_SDMA_THRESHOLD=0",
+            "NCCL_GIN_ANVIL_SDMA_THRESHOLD_BROADCAST=0",
+        ]
+    gin_env += [
         "NCCL_DEBUG=INFO",
         "NCCL_DEBUG_SUBSYS=INIT,NET",
         "NCCL_DEBUG_FILE={}/nccl-debug.%h.%p.log".format(debug_dir),

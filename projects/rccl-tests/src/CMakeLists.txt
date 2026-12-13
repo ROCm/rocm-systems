@@ -81,6 +81,7 @@ set(COMMON_FILES
   gin_sdma_broadcast_policy.h
   gin_sdma_devtime.h
   gin_sdma_devtime_host.h
+  gin_sdma_lsa_copy.h
   gin_resource_sharing.h
   nccl1_compat.h
   rccl_compat.h
