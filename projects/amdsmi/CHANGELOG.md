@@ -175,6 +175,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed CPU APIs crashing when passed a NULL output pointer**.  
+  - 15 CPU queries, such as `amdsmi_get_cpu_family()` and `amdsmi_get_cpu_fclk_mclk()`, now return `AMDSMI_STATUS_INVAL` instead of crashing the calling process.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
