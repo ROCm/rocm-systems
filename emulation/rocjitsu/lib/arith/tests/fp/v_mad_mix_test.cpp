@@ -214,6 +214,10 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
       EXPECT_EQ(d[0], 0xdeadbeefU);
     }
   };
+  check_half.template operator()<32, 0>(rj_arith_v_mad_mixlo_f16_w32_gfx942);
+  check_half.template operator()<64, 0>(rj_arith_v_mad_mixlo_f16_w64_gfx942);
+  check_half.template operator()<32, 1>(rj_arith_v_mad_mixhi_f16_w32_gfx942);
+  check_half.template operator()<64, 1>(rj_arith_v_mad_mixhi_f16_w64_gfx942);
   check_half.template operator()<32, 0>(rj_arith_v_mad_mixlo_f16_w32_gfx950);
   check_half.template operator()<64, 0>(rj_arith_v_mad_mixlo_f16_w64_gfx950);
   check_half.template operator()<32, 1>(rj_arith_v_mad_mixhi_f16_w32_gfx950);
@@ -301,6 +305,40 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
                                           1U, 0, &dp, &ap, &bp, &cp, &status),
         RJ_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    // MI300X (gfx942) matches MI350X across exact modes 1-3, asymmetric denormals, IEEE=0/1 sNaN,
+    // and zero TRAPSTS.
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE,
+                  1ULL, 0, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7fc00005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w64_gfx942(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                          1ULL, 0, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w32_gfx942(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                          1U, 0, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    a[0] = 0x00800000U;
+    b[0] = 0x3f000000U;
+    c[0] = 0U;
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE |
+                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                  1ULL, 0, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x00400000U);
     EXPECT_EQ(status, 0x77777777U);
   }
 }

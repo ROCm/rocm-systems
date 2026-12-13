@@ -719,15 +719,16 @@ fixed-point dot with nearest-even normalization and canonical `-qNaN`
 (`0xffc00000`) in `bit_exact_best_effort`, `bit_exact_strict`, and
 `bit_exact_strict_with_fp_status` (preserving `TRAPSTS` in `bit_exact_strict_with_fp_status`),
 independent of guest `MODE` and `CLAMP`.
-MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16` (`_gfx950`,
-Wave32/Wave64) retain the fast FP32-intermediate SIMD path in Loose
-and route exact modes (including `bit_exact_strict_with_fp_status`, leaving
-`trapsts` unchanged because MI350X `V_MAD_MIX_*` never raises `TRAPSTS`) to
+MI300X and MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16`
+(`_gfx942` and `_gfx950`, Wave32/Wave64) retain the fast FP32-intermediate SIMD
+path in Loose and route exact modes (including
+`bit_exact_strict_with_fp_status`, leaving `trapsts` unchanged because
+MI300X/MI350X `V_MAD_MIX_*` / `V_FMA_MIX_*` never raise `TRAPSTS`) to
 single-rounded mixed FMA across guest rounding, independent input/output and
-split `F16`/`F32` input denormal flushing (`wave2_3f` row 2 and `wave3c` 20-mode
-sweep), `DX10_CLAMP_OFF`, `FP16_OVFL`, and `MODE.IEEE=0/1` (preserving `sNaN` on
-FP32 output under `IEEE=0` while quieting `sNaN` on FP16 output), rejecting DPP
-flags.
+split `F16`/`F32` input denormal flushing (`m300_w3c` and `wave3c` 20-mode
+sweeps), `DX10_CLAMP_OFF`, `FP16_OVFL`, and `MODE.IEEE=0/1` (preserving `sNaN`
+on FP32 output under `IEEE=0` while quieting `sNaN` on FP16 output), rejecting
+DPP flags.
 
 ### RDNA FP32 SQRT with DPP and RCP_IFLAG
 

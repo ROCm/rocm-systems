@@ -2692,12 +2692,36 @@ int rj_arith_v_mad_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *trapsts);
 
-// MI350X (gfx950) V_MAD_MIX_* / V_FMA_MIX_* matches single-rounded fused mixed FMA across
-// guest rounding, independent input/output and split F16/F32 input denormal flushing, IEEE=0/1
-// (preserving sNaN on FP32 output when IEEE=0 while quieting sNaN on FP16 output), DX10_CLAMP_OFF,
-// and FP16_OVFL, without raising TRAPSTS. Loose retains the fast
+// MI300X (gfx942) and MI350X (gfx950) V_MAD_MIX_* / V_FMA_MIX_* match single-rounded fused mixed
+// FMA across guest rounding, independent input/output and split F16/F32 input denormal flushing,
+// IEEE=0/1 (preserving sNaN on FP32 output when IEEE=0 while quieting sNaN on FP16 output),
+// DX10_CLAMP_OFF, and FP16_OVFL, without raising TRAPSTS. Loose retains the fast
 // FP32-intermediate SIMD approximation; exact modes (including bit_exact_strict_with_fp_status,
 // leaving trapsts unchanged) use the single-rounded exact model, while DPP flags are rejected.
+int rj_arith_v_mad_mix_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mix_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixlo_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixlo_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixhi_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixhi_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_mad_mix_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,

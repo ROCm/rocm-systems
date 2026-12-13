@@ -9,6 +9,8 @@
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
@@ -474,6 +476,88 @@ TEST(Vop3pPkInlineConstantCorrectness, Gfx950ScaledConversionsNarrowPackedInline
     check(test, kInlineOneFloat, test.with_one);
   }
   check(cases[0], kInlineMinusOneInt, 0xCDCDFFFFu);
+}
+
+TEST(Vop3pPkInlineConstantCorrectness, Cdna3MixedMadSupportsExactModes1To3AndZeroTrapsts) {
+  amdgpu::GpuMemory mem("cdna3_mad_mix_mem");
+  amdgpu::L2Cache l2("cdna3_mad_mix_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna3;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 102;
+  cfg.vgprs_per_wf = 16;
+  cfg.lds_size_kb = 64;
+  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(test::initialize_compute_unit(cu, "cdna3_mad_mix_cu", cfg, &mem, &l2));
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(1ULL);
+  const uint32_t vb = wf->vgpr_alloc().base;
+
+  // 1) V_MAD_MIXLO_F16 single-round tie witness (0x4782 * 0xda00 + 0x03e1 -> 0xe5a1, not double-
+  //    rounded 0xe5a2), preserving high 16 bits and leaving TRAPSTS unchanged in mode 3.
+  wf->set_mode_raw(0x2f0u); // IEEE=1, DX10_CLAMP=0, all denorms preserved.
+  wf->set_trapsts(0x55u);
+  cu->write_vgpr(vb + 0, 0, 0x00004782u);
+  cu->write_vgpr(vb + 1, 0, 0x0000da00u);
+  cu->write_vgpr(vb + 2, 0, 0x000003e1u);
+  cu->write_vgpr(vb + 4, 0, 0xa5a55a5au);
+  const auto mixlo_words = cdna3::build_vop3p(
+      cdna3::kVMadMixloF16Vop3p,
+      {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
+  {
+    DecodeResult dec = decoder->decode(mixlo_words.data());
+    ASSERT_TRUE(dec.succeeded());
+    auto inst = std::move(dec).value();
+    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), 0xa5a5e5a1u);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+  }
+
+  // 2) V_MAD_MIXHI_F16 writes the high half, preserves the low half, and quiets sNaN even when
+  //    MODE.IEEE == 0.
+  wf->set_mode_raw(0x0f0u); // IEEE=0, DX10_CLAMP=0, denorms preserved.
+  cu->write_vgpr(vb + 0, 0, 0x00007c05u);
+  cu->write_vgpr(vb + 1, 0, 0x00003c00u);
+  cu->write_vgpr(vb + 2, 0, 0u);
+  cu->write_vgpr(vb + 4, 0, 0x12345678u);
+  const auto mixhi_words = cdna3::build_vop3p(
+      cdna3::kVMadMixhiF16Vop3p,
+      {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
+  {
+    DecodeResult dec = decoder->decode(mixhi_words.data());
+    ASSERT_TRUE(dec.succeeded());
+    auto inst = std::move(dec).value();
+    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), 0x7e055678u);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+  }
+
+  // 3) V_MAD_MIX_F32 preserves FP32 sNaN when MODE.IEEE == 0, quiets it when MODE.IEEE == 1,
+  //    and leaves TRAPSTS unchanged.
+  cu->write_vgpr(vb + 0, 0, 0x7f800005u);
+  cu->write_vgpr(vb + 1, 0, 0x3f800000u);
+  cu->write_vgpr(vb + 2, 0, 0u);
+  const auto mixf32_words = cdna3::build_vop3p(cdna3::kVMadMixF32Vop3p,
+                                               {.vdst = 4, .src0 = 256, .src1 = 257, .src2 = 258});
+  {
+    DecodeResult dec = decoder->decode(mixf32_words.data());
+    ASSERT_TRUE(dec.succeeded());
+    auto inst = std::move(dec).value();
+    wf->set_mode_raw(0x0f0u);
+    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), 0x7f800005u);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+
+    wf->set_mode_raw(0x2f0u);
+    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), 0x7fc00005u);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+  }
+
+  wf->halt();
 }
 
 } // namespace

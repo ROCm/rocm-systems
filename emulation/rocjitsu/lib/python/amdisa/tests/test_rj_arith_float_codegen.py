@@ -1812,7 +1812,7 @@ def test_cdna_mixed_mad_bridge(arch, name):
             op_sel_hi_2_expr='inst_.op_sel_hi_2',
         )
     )
-    suffix = '_gfx950' if arch == 'cdna4' else ''
+    suffix = {'cdna2': '', 'cdna3': '_gfx942', 'cdna4': '_gfx950'}[arch]
     assert f'rj_arith_{name.lower()}_w32{suffix},' in body
     assert f'rj_arith_{name.lower()}_w64{suffix},' in body
     assert 'is_inline_float_src' in body
