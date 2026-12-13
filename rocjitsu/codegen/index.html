@@ -2477,12 +2477,20 @@ through <code>VIRTUAL_ENV</code> or the active Python interpreter, then formats 
 generated files through the repository's pre-commit configuration.</p>
 <p>The CDNA1 through CDNA4 additions provide LLVM-supported legacy EXP/LOG encodings
 missing from the published base XML, while preserving those upstream inputs.
-The legacy EXP/LOG executors use the shared transcendental approximation and
-explicit flush/nearest output policy. The CDNA1/CDNA2 manuals specify base-2
-operations with unspecified legacy semantics. The CDNA3/CDNA4 manuals list the
-legacy names among transcendental operations but omit their opcode and operation
-definitions; their encodings come from LLVM. Bit-for-bit agreement for arbitrary
-inputs has not been qualified on CDNA hardware.</p>
+The CDNA1/CDNA2 manuals specify base-2 operations with unspecified legacy
+semantics; their executors retain the shared loose-only transcendental
+approximation and explicit flush/nearest output policy pending hardware
+captures. The CDNA3/CDNA4 manuals list the legacy names among transcendental
+operations without opcode or operation definitions, so their encodings come
+from LLVM, while MI300X (<code>gfx942</code>) and MI350X (<code>gfx950</code>) captures establish
+that both targets retired the polynomial: finite and <code>+-Inf</code> inputs return
+signed zero (cleared to <code>+0.0</code> by <code>CLAMP</code> or <code>!IEEE</code> <code>OMOD</code>), <code>NaN</code>s quiet when
+<code>IEEE</code> is set (or clamp to <code>+0.0</code> under <code>CLAMP</code> with <code>DX10_CLAMP</code>), and <code>sNaN</code>
+raises <code>INVALID</code> in <code>bit_exact_strict_with_fp_status</code> when <code>DX10_CLAMP</code>,
+<code>CLAMP</code>, and active <code>OMOD</code> are clear (DPP16 is qualified in <code>bit_exact_strict</code>
+except uncaptured CDNA4 <code>row_newbcast</code> and decoded CDNA3 waves selecting a
+source lane outside <code>EXEC</code> while CDNA3 DPP16 retains inactive-lane reads, and
+rejected in <code>bit_exact_strict_with_fp_status</code>).</p>
 <p>The manual commands below are useful for focused generator development and are
 run from the rocjitsu project root. Set <code>MRISA</code> to the shared MR ISA directory:</p>
 <div class="highlight"><pre><span></span><code><span class="nv">MRISA</span><span class="o">=</span>../../shared/machine-readable-isa/isa
