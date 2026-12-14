@@ -122,7 +122,9 @@ class MemoryRegion : public core::MemoryRegion {
 
   void Trim() const;
 
-  HSAuint64 GetCacheSize() const { return fragment_allocator_.cache_size(); }
+  HSAuint64 GetCacheSize() const {
+    return fragment_allocator_.cache_size() + signal_fragment_allocator_.cache_size();
+  }
 
   __forceinline bool IsLocalMemory() const {
     return ((mem_props_.HeapType == HSA_HEAPTYPE_FRAME_BUFFER_PRIVATE) ||
@@ -222,11 +224,11 @@ private:
    private:
     MemoryRegion& region_;
     static const size_t block_size_ = 2 * 1024 * 1024;  // 2MB blocks.
-    const core::MemoryRegion::AllocateFlags extra_flags_;  // Added to every block allocation
+    const core::MemoryRegion::AllocateFlags flags_;  // Added to every block allocation
    public:
     explicit BlockAllocator(MemoryRegion& region,
-                            core::MemoryRegion::AllocateFlags extra_flags = 0)
-        : region_(region), extra_flags_(extra_flags) {}
+                            core::MemoryRegion::AllocateFlags flags = 0)
+        : region_(region), flags_(flags) {}
     void* alloc(size_t request_size, size_t& allocated_size) const;
     void free(void* ptr, size_t length) const {
       // Fragment blocks are KFD/virtio-only; for those backends the driver handle
