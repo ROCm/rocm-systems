@@ -485,6 +485,28 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
         }
       }
     }
+    // Restore gives every CU the first CU's configuration, and the register
+    // blocks decide which kernels a CU can run.
+    if (num_cus != 0) {
+      const auto *first_cu = first_xcd->shader_engine(0)->compute_unit(0);
+      const auto &first = first_cu->config();
+      for (const auto *xcd : soc.xcds()) {
+        for (const auto *se : xcd->shader_engines()) {
+          for (uint32_t i = 0; i < num_cus; ++i) {
+            const auto *cu = se->compute_unit(i);
+            const auto &config = cu->config();
+            if (config.sgprs_per_wf != first.sgprs_per_wf ||
+                config.vgprs_per_wf != first.vgprs_per_wf) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different register blocks: "
+                     << cu->full_path() << " has " << config.sgprs_per_wf << " SGPRs and "
+                     << config.vgprs_per_wf << " VGPRs per wave, " << first_cu->full_path()
+                     << " has " << first.sgprs_per_wf << " and " << first.vgprs_per_wf;
+            }
+          }
+        }
+      }
+    }
   }
 
   // The serialization traversal must cover every CU, including those nested

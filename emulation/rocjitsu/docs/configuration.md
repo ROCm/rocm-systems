@@ -621,6 +621,11 @@ cluster. A restored VM therefore places new workgroups on the shader engines,
 and reports the `HW_ID` shader-engine IDs, that the original VM would have.
 Older checkpoints lack this state, so each XCD starts at its first shader engine.
 
+A checkpoint stores one compute-unit configuration for the whole topology. Saving
+therefore fails when XCDs hold different numbers of shader engines, shader
+engines hold different numbers of CUs, or CUs have different SGPR or VGPR
+blocks.
+
 ## Multi-GPU
 
 Multi-GPU configs define multiple SoCs with distinct GPU IDs and

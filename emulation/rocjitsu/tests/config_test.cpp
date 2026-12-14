@@ -5470,6 +5470,57 @@ TEST(CheckpointTest, RestoredVmPlacesWorkgroupsOnTheOriginalShaderEngines) {
   }
 }
 
+TEST(CheckpointTest, SaveRejectsComputeUnitsWithDifferentRegisterBlocks) {
+  // A checkpoint stores one CU configuration, which restore gives every CU, so
+  // CUs whose SGPR or VGPR blocks differ cannot be saved. Matching blocks save
+  // and restore unchanged.
+  struct Blocks {
+    std::array<uint32_t, 2> sgprs;
+    std::array<uint32_t, 2> vgprs;
+    bool saves;
+  };
+  for (const Blocks &blocks :
+       {Blocks{{96, 104}, {256, 256}, false}, Blocks{{104, 96}, {256, 256}, false},
+        Blocks{{104, 104}, {256, 128}, false}, Blocks{{104, 104}, {256, 256}, true},
+        Blocks{{96, 96}, {128, 128}, true}}) {
+    SCOPED_TRACE(testing::Message()
+                 << "SGPR blocks " << blocks.sgprs[0] << "," << blocks.sgprs[1] << ", VGPR blocks "
+                 << blocks.vgprs[0] << "," << blocks.vgprs[1]);
+    TwoSpiDispatch params;
+    params.sgprs_per_wf = blocks.sgprs;
+    params.vgprs_per_wf = blocks.vgprs;
+    util::StringDiagnostic diagnostic;
+    TwoCuSoc source;
+    ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+
+    test::ScopedTempFile file;
+    ASSERT_TRUE(file.initialize("rocjitsu-register-blocks-"));
+    const util::Result saved = config::save_checkpoint(
+        file.path(), *source.soc, 0, source.loaded.engine_config, 1, diagnostic.emitter());
+    if (!blocks.saves) {
+      EXPECT_TRUE(saved.failed());
+      EXPECT_THAT(diagnostic.message(),
+                  testing::HasSubstr("Cannot checkpoint compute units with different register "
+                                     "blocks"));
+      EXPECT_THAT(diagnostic.message(), testing::HasSubstr(source.cus[1]->full_path() + " has "));
+      continue;
+    }
+    ASSERT_TRUE(saved.succeeded()) << diagnostic.message();
+    config::LoadedConfig restored_config;
+    ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+    TwoCuSoc restored;
+    ASSERT_TRUE(
+        attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+            .succeeded())
+        << diagnostic.message();
+    for (const amdgpu::ComputeUnitCore *cu : restored.cus) {
+      EXPECT_EQ(cu->config().sgprs_per_wf, blocks.sgprs[0]);
+      EXPECT_EQ(cu->config().vgprs_per_wf, blocks.vgprs[0]);
+    }
+  }
+}
+
 TEST(ConfigLoaderTest, DispatchSkipsShaderEnginesWithNarrowSgprBlocks) {
   // The kernel requests 104 SGPRs and uses s96, so it cannot run on the engine
   // whose CU has 96-register SGPR blocks, whichever engine that is.
