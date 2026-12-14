@@ -1,0 +1,60 @@
+# Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+#
+# SPDX-License-Identifier: MIT
+#
+# Run actionlint (https://github.com/rhysd/actionlint) over the hipFile
+# workflows. It finds mistakes that keep GitHub from running a workflow, and
+# runs ShellCheck on each run: block.
+
+name: "hipFile actionlint"
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/hipfile-*.yml'
+      - 'projects/hipfile/.actionlint.yaml'
+  pull_request:
+    paths:
+      - '.github/workflows/hipfile-*.yml'
+      - 'projects/hipfile/.actionlint.yaml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hipfile-actionlint:
+    name: "hipFile: Run actionlint over the workflows"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            projects/hipfile
+            .github/workflows
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Both are pinned because new releases add checks
+      - name: Set up actionlint and ShellCheck
+        run: python -m pip install actionlint-py==1.7.12.25 shellcheck-py==0.11.0.1
+
+      # The ShellCheck path is passed explicitly so that actionlint uses the
+      # pinned one rather than the runner's
+      - name: Lint the hipFile workflows
+        run: |
+          actionlint -version
+          shellcheck --version
+          actionlint \
+            -config-file projects/hipfile/.actionlint.yaml \
+            -shellcheck "$(command -v shellcheck)" \
+            .github/workflows/hipfile-*.yml

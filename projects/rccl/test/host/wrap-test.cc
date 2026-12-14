@@ -1251,6 +1251,25 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xDelegatesThenP2pDisa
       });
 }
 
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xP2pBlockedForcesSimple) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_Gfx120xP2pBlockedForcesSimple",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        SetMicroEnvAbsent("NCCL_P2P_DISABLE");
+        ncclComm* comm = MakeCommWithArch("gfx1201");
+        comm->nNodes = 1;
+        comm->nRanks = 1;
+        comm->p2pBlocked = true;
+        ncclTaskColl info{};
+        info.func = ncclFuncAllGather;
+        info.protocol = NCCL_PROTO_LL;
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
+        DeleteCommWithArch(comm);
+      });
+}
+
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xSingleNodeDelegatesToProtocolSelector) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_Gfx120xSingleNodeDelegatesToProtocolSelector",

@@ -57,8 +57,25 @@ void check_integer_dot(Call call) {
     input.v[4][0] = 0x80000000U;
     input.v[0][1] = input.v[2][1] = input.v[4][1] = 0xffffffffU;
   }
+  // An unmeasured CLAMP must be refused in strict modes; the arithmetic check then uses mode 1.
+  auto checked = [call](uint64_t flags, auto exec_mask, uint64_t instruction_flags,
+                        uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                        const uint32_t *const *c) {
+    if constexpr (IgnoreClamp) {
+      if ((instruction_flags & RJ_ARITH_DOT_CLAMP) &&
+          (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+        const int error = call(flags, exec_mask, instruction_flags, d, a, b, c);
+        EXPECT_NE(error, RJ_ARITH_SUCCESS);
+        if (error != RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS) {
+          return error;
+        }
+        flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+      }
+    }
+    return call(flags, exec_mask, instruction_flags, d, a, b, c);
+  };
   check_integer_word<Lanes, 3, false>(
-      call,
+      checked,
       [](uint32_t a, uint32_t b, uint32_t c, uint32_t old_d, uint32_t instruction_flags, int) {
         if constexpr (FixedSigned) {
           instruction_flags |= RJ_ARITH_DOT_SIGNED_A | RJ_ARITH_DOT_SIGNED_B;
@@ -223,6 +240,46 @@ TEST(Dot4U32U8W32Gfx1250, Arithmetic) {
   check_integer_dot<32, 8, true, false, false, true>(rj_arith_v_dot4_u32_u8_w32_gfx1250);
 }
 
+// No MI455X capture overflows U8 DOT4: the gpu0_valu row A = B = 0xffffffff, C = 0x7ffffff0
+// (captured with CLAMP) returns 0x8003f7f4. Strict modes refuse CLAMP without writing D; without
+// CLAMP they wrap. Loose and best-effort ignore CLAMP, so C = 0xffffff00 wraps to 0x0003f704.
+template <int Lanes, typename Call> void check_gfx1250_dot4_u8_clamp(Call call) {
+  using Mask = std::conditional_t<Lanes == 64, uint64_t, uint32_t>;
+  static constexpr uint32_t kRows[][4] = {
+      {0xffffffffU, 0xffffffffU, 0x7ffffff0U, 0x8003f7f4U},
+      {0xffffffffU, 0xffffffffU, 0xffffff00U, 0x0003f704U},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      for (const auto &row : kRows) {
+        for (bool clamp : {false, true}) {
+          SCOPED_TRACE(::testing::Message()
+                       << cpu << '/' << semantics << '/' << clamp << '/' << std::hex << row[2]);
+          const bool refused = clamp && semantics >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+          Registers<4, Lanes> r;
+          for (int lane = 0; lane < Lanes; ++lane) {
+            r.v[0][lane] = row[0];
+            r.v[1][lane] = row[1];
+            r.v[2][lane] = row[2];
+            r.v[3][lane] = 0xcdcdcdcdU;
+          }
+          ASSERT_EQ(call(cpu | semantics, ~Mask(0), clamp ? RJ_ARITH_DOT_CLAMP : 0, r.v + 3, r.v,
+                         r.v + 1, r.v + 2),
+                    refused ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+          for (int lane = 0; lane < Lanes; ++lane) {
+            EXPECT_EQ(r.v[3][lane], refused ? 0xcdcdcdcdU : row[3]);
+          }
+        }
+      }
+    }
+  }
+}
+
+// Check the MI455X CLAMP policy on the gfx1250 U8 entries.
+TEST(Dot4U32U8W32Gfx1250, HardwareClamp) {
+  check_gfx1250_dot4_u8_clamp<32>(rj_arith_v_dot4_u32_u8_w32_gfx1250);
+}
+
 // Check arithmetic, controls, aliases and inactive lanes for this instruction form.
 TEST(Dot2I32I16W64, Arithmetic) {
   check_integer_dot<64, 16, false, true, false, false>(rj_arith_v_dot2_i32_i16_w64);
@@ -283,4 +340,9 @@ TEST(Dot4I32Iu8W64Gfx1250, HardwareClamp) {
 // Check arithmetic, controls, aliases and inactive lanes for this instruction form.
 TEST(Dot4U32U8W64Gfx1250, Arithmetic) {
   check_integer_dot<64, 8, true, false, false, true>(rj_arith_v_dot4_u32_u8_w64_gfx1250);
+}
+
+// Check the MI455X CLAMP policy on the gfx1250 U8 entries.
+TEST(Dot4U32U8W64Gfx1250, HardwareClamp) {
+  check_gfx1250_dot4_u8_clamp<64>(rj_arith_v_dot4_u32_u8_w64_gfx1250);
 }

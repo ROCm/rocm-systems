@@ -182,7 +182,7 @@ the others return `UNSUPPORTED_SEMANTICS`.
 
 gfx1250 packed stochastic BF16 narrowing (`v_cvt_sr_pk_bf16_f32_gfx1250`) is calibrated
 against MI455X captures and accepts `bit_exact_strict`, rejecting
-`bit_exact_strict_with_fp_status`; it follows `v_cvt_sr_bf16_f32_gfx950` except that
+`bit_exact_strict_with_fp_status`; it follows `v_cvt_sr_bf16_f32` except that
 `FP16_OVFL` leaves infinities unsaturated. MI455X `v_cvt_f32_bf16` and `v_cvt_pk_bf16_f32`
 match the `_gfx950` entry points, which the `cdna5` bindings call. The unsuffixed
 `v_cvt_f32_bf16`, `v_cvt_pk_bf16_f32` and `v_cvt_sr_pk_bf16_f32` entry points keep the
@@ -191,7 +191,8 @@ strict modes with `UNSUPPORTED_SEMANTICS`.
 
 gfx950 unscaled OCP FP8/BF8 widening (`v_cvt_{f32,pk_f32}_{fp8,bf8}_gfx950`),
 narrowing (`v_cvt_{pk,sr}_{fp8,bf8}_f32_gfx950`), and BF16/FP16 conversion
-(`v_cvt_f32_bf16_gfx950`, `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950`) entry points
+(`v_cvt_f32_bf16_gfx950`, `v_cvt_{pk,sr}_f16_f32_gfx950`, `v_cvt_pk_bf16_f32_gfx950`,
+and `v_cvt_sr_bf16_f32`, unsuffixed because gfx950 is its only target) entry points
 are calibrated against MI350X hardware captures and accept `bit_exact_strict`; gfx950
 VALU FP16/FP32/FP64/packed arithmetic, rounding, exponent/mantissa, half MAD/MAC
 (including literal `FMAAK`/`FMAMK`/`MADAK`/`MADMK` and `FREXP_EXP_I32_F64`),
@@ -291,16 +292,22 @@ return `RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in
 ### Floating-point selection
 
 CDNA3/4 legacy MIN/MAX and MIN3/MAX3/MED3 support FP16/FP32, with binary FP64 MIN/MAX as well:
-CDNA3 (`_gfx942`) uses second-NaN priority and equates signed zeros in MED3's largest-source
-match, while CDNA4 (`_gfx950`) uses first-NaN priority on F16/packed-F16 MIN/MAX and F16/F32
-MIN3/MAX3/MED3 and orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures. gfx950 also
+the inherited `_gfx942` entries use second-NaN priority and equate signed zeros in MED3's
+largest-source match, while CDNA4 (`_gfx950`) uses first-NaN priority on F16/packed-F16 MIN/MAX
+and F16/F32 MIN3/MAX3/MED3 and orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures.
+gfx942 and gfx950 FP32/FP64 MIN/MAX use the unsuffixed entries, which also select the first of
+two NaNs; with `IEEE=1` both models return the first signaling NaN, quieted. Those entries accept
+`bit_exact_strict_with_fp_status` and report RDNA status, so gfx942 and gfx950 callers must reject
+that mode before calling them, as the VM does. gfx942 also calls the `_gfx950` F16 MIN/MAX and
+F16/F32 MED3 entries (MI300X), and keeps `_gfx942` for MIN3/MAX3 and packed FP16. gfx950 also
 has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16 MINIMUM3/MAXIMUM3
 (`_gfx950`, preserving quieted first-NaN payloads and selected denormals). gfx1250 supports
 numeric and propagating binary/ternary selection, including packed FP16 forms. Loose retains its
 respective numerical and output-control policies, with scalar, AVX2 and AVX-512 paths.
 
-FP-status reporting is not implemented for these CDNA selection entry points, so explicit
-`bit_exact_strict_with_fp_status` stops execution. gfx950 propagating FP32 ternary selection
+FP-status reporting is not implemented for the suffixed CDNA selection entry points, so they return
+`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status` and the VM stops
+execution. gfx950 propagating FP32 ternary selection
 ignores OMOD in every MODE and still applies CLAMP, as MI350X does. Selected NaN inputs are rejected
 for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16 MINIMUM/MAXIMUM, pending target
 qualification. Rejection leaves the destination unchanged.
@@ -514,8 +521,8 @@ every BF16 widening encoding). `_gfx950` BF16 widening
 presets while honoring source modifiers, `CLAMP`, output denormal flushing (not
 input flushing), and `sNaN` quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`
 and accepting both `bit_exact_strict` and `bit_exact_strict_with_fp_status`
-(whereas narrowing `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950` raise `TRAPSTS` and
-reject `bit_exact_strict_with_fp_status`). Ordinary widening retains its
+(whereas narrowing `v_cvt_{pk,sr}_f16_f32_gfx950`, `v_cvt_pk_bf16_f32_gfx950` and
+`v_cvt_sr_bf16_f32` raise `TRAPSTS` and reject `bit_exact_strict_with_fp_status`). Ordinary widening retains its
 existing qualification. The VM stages inputs and places output bytes.
 
 Unsuffixed packed RTZ conversion also accepts `CVT_SDWA`. It finalizes already-

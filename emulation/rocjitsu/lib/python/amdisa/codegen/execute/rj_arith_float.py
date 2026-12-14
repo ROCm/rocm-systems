@@ -542,6 +542,10 @@ CDNA_TERNARY_SELECTION = {
     f'V_{op}_F{width}' for op in ('MIN3', 'MAX3', 'MED3') for width in (16, 32)
 }
 
+# MI300X (CDNA3) legacy selection matches MI350X: first of two NaNs at IEEE=0, -0
+# ordered below +0 in MED3, and V_MED3_F16 keeps D[31:16]. These call the _gfx950 entries.
+CDNA3_GFX950_SELECTION = {'V_MIN_F16', 'V_MAX_F16', 'V_MED3_F16', 'V_MED3_F32'}
+
 FLOAT_NAMES = (
     CUBE_NAMES
     | BINARY_F16
@@ -1944,7 +1948,10 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
         return None
     # MI455X BF16 widening and packed RNE narrowing match the MI350X models;
     # packed SR differs only in keeping infinities under FP16_OVFL.
-    if arch == 'cdna4' or name in ('V_CVT_F32_BF16', 'V_CVT_PK_BF16_F32'):
+    # Single SR BF16 exists only on CDNA4, so its one model is unsuffixed.
+    if name == 'V_CVT_SR_BF16_F32':
+        suffix = ''
+    elif arch == 'cdna4' or name in ('V_CVT_F32_BF16', 'V_CVT_PK_BF16_F32'):
         suffix = '_gfx950'
     elif name == 'V_CVT_SR_PK_BF16_F32':
         suffix = '_gfx1250'
@@ -2326,7 +2333,8 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         ]
         if stochastic:
             lines += [f'  modifiers |= ({selector} & 1) ? RJ_ARITH_ALU_HIGH_A : 0u;']
-    if (half or suffix == '_gfx1250') and '_FP8_' in mnemonic:
+    if arch == 'cdna5':
+        # FP8 CLAMP selects E5M3 and BF8 ignores it; bit-exact modes refuse both (no MI455X capture).
         lines += ['  modifiers |= inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u;']
     if stochastic:
         lines += [
@@ -2401,6 +2409,7 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
         lines += [
             '  uint64_t flags = wf.cu().arithmetic_flags();',
             '  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;',
+            '  if (!(wf.fp_denorm_mode_f16_f64() & 2)) flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;',
         ]
         flags = 'flags'
     if packed:
@@ -2628,9 +2637,8 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         )
     elif arch in ('rdna4', 'cdna5') and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}:
         api += '_gfx12'
-    if (
-        arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in SELECTION_F64[arch]
-    ) or (
+    # MI300X and MI350X legacy selection returns the first NaN, like the unsuffixed entries.
+    if (arch in ('cdna1', 'cdna2') and mnemonic in SELECTION_F64[arch]) or (
         mnemonic == 'V_LDEXP_F64'
         and arch in ('cdna1', 'cdna2', 'cdna3', *OLDER_RADEON_F64)
     ):
@@ -2657,6 +2665,9 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         and not (arch.startswith('rdna') and mnemonic in SELECTION_F64[arch])
     ):
         lines = inherited_half_qualification_guard(arch) + lines
+    if arch in ('cdna3', 'cdna4') and mnemonic in SELECTION_F64[arch]:
+        # The unsuffixed entries do not model CDNA FP status; reject mode 3 before writeback.
+        lines = cdna4_qualification_guard() + lines
     lines += [
         f'  amdgpu::arith::execute_float_binary64(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
@@ -2853,7 +2864,9 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         api += '_gfx908'
     if older_legacy_mul:
         api = 'rj_arith_v_mul_legacy_f32'
-    if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in SELECTION_F32[arch]:
+    # MI300X and MI350X legacy selection returns the first NaN, like the unsuffixed entries. In
+    # bit-exact modes those also apply SDWA OMOD/CLAMP as VOP3 does, which both GPUs match.
+    if arch in ('cdna1', 'cdna2') and mnemonic in SELECTION_F32[arch]:
         api += '_gfx942'
     if arch == 'cdna5' and mnemonic in SELECTION_F32.get(arch, set()):
         api += '_gfx1250'
@@ -2892,6 +2905,9 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         and mnemonic in SELECTION_F32[arch]
     ):
         lines = inherited_half_qualification_guard(arch) + lines
+    if arch in ('cdna3', 'cdna4') and mnemonic in SELECTION_F32[arch]:
+        # The unsuffixed entries do not model CDNA FP status; reject mode 3 before writeback.
+        lines = cdna4_qualification_guard() + lines
     modifiers = '0'
     if is_vop3:
         lines += [
@@ -2943,6 +2959,9 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         and mnemonic in SELECTION_F32[arch]
     ):
         helper, receiver = 'execute_sdwa_selection<32>', '*this, wf'
+        # MI300X applies SDWA OMOD/CLAMP to MIN/MAX F32 exactly as VOP3 does.
+        if arch == 'cdna3':
+            helper = 'execute_sdwa_selection<32, true>'
     if gfx908 and not is_vop3:
         helper, receiver = 'execute_cdna1_binary32', '*this, wf'
     if (
@@ -3992,7 +4011,12 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
         )
     )
     if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in CDNA_HALF_SELECTION:
-        api += '_gfx950' if arch == 'cdna4' else '_gfx942'
+        api += (
+            '_gfx950'
+            if arch == 'cdna4'
+            or (arch == 'cdna3' and mnemonic in CDNA3_GFX950_SELECTION)
+            else '_gfx942'
+        )
     if arch == 'cdna5' and mnemonic in CDNA_HALF_SELECTION:
         api += '_gfx1250'
     modifiers = '0'
@@ -4421,12 +4445,15 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
         return None
     half = mnemonic.endswith('_F16')
     width = 16 if half else 32
+    gfx950_entry = arch == 'cdna4' or (
+        arch == 'cdna3' and mnemonic in CDNA3_GFX950_SELECTION
+    )
     api = (
         'rj_arith_'
         + mnemonic.lower()
         + (
             '_gfx950'
-            if arch == 'cdna4'
+            if gfx950_entry
             else '_gfx942' if arch in ('cdna1', 'cdna2', 'cdna3') else ''
         )
     )
@@ -4460,7 +4487,12 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
         f'  amdgpu::arith::execute_float_ternary{width}(wf, {wave32}, {wave64},',
         '      wf.cu().arithmetic_flags(), modifiers,',
         f'      {dst[0]}, {", ".join(src)}, {str(arch not in ("rdna4", "cdna5")).lower()}'
-        + (', true' if half and arch in ('cdna1', 'cdna2', 'cdna3') else '')
+        # MI300X V_MED3_F16 preserves D[31:16]; older CDNA half selection clears it.
+        + (
+            ', true'
+            if half and arch in ('cdna1', 'cdna2', 'cdna3') and not gfx950_entry
+            else ''
+        )
         + ');',
     ]
     return with_selection_dpp(ctx, api, lines)
