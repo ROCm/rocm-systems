@@ -14,7 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <format>
+#include <fmt/format.h>
 #include <functional>
 #include <iterator>
 #include <latch>
@@ -653,7 +653,7 @@ TEST(perfetto_engine_cached, concurrent_append_packet_with_machine_id_no_loss_or
     // Each payload is readable text "<pid>#<index>", so a failed comparison shows
     // which packet went missing or which pid it came from.
     auto make_payload = [](int pid, int idx) {
-        const auto text = std::format("{}#{}", pid, idx);
+        const auto text = fmt::format("{}#{}", pid, idx);
         return std::vector<char>(text.begin(), text.end());
     };
 
