@@ -1946,7 +1946,12 @@ def parse_target_arguments(parser, argv=None):
     parser.add_argument(
         '--threads',
         type=int,
-        help='threads per workgroup (default: two waves for atomic and Group-FLAT cases, otherwise 64)',
+        help=(
+            'threads per workgroup. tensor_pipeline_* requires one workgroup of three '
+            'full waves, which is the default for those cases. Atomic, Group-FLAT, '
+            'and other LDS transfer cases default to two waves. Remaining cases '
+            'default to 64 threads.'
+        ),
     )
     parser.add_argument('--workgroups', type=int, default=1)
     parser.add_argument(
