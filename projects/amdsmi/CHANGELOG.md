@@ -301,6 +301,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
   - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
 
+- **Fixed `PHYSICAL_ACC_ID` reporting `N/A` on GPUs without a UALink fabric, such as MI3XX**.  
+  - `amd-smi static --asic`, `amd-smi list --enumeration`, `amdsmi_get_gpu_asic_info()` and `amdsmi_get_gpu_enumeration_info()` now fall back to `oam_id` for `physical_acc_id` on these GPUs, so they report the same physical identifier as UALink-equipped hardware such as MI4XX. A UALink-equipped GPU with no active UALoE session still reports `N/A`.
+
 ### Upcoming Changes
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  

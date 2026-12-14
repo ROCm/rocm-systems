@@ -1038,7 +1038,8 @@ typedef struct {
   uint32_t hip_id;                          //!< the HIP enumeration ID
   char hip_uuid[AMDSMI_MAX_STRING_LENGTH];  //!< the HIP unique identifier
   uint32_t oam_id;                          //!< Physical XGMI ID / OAM ID (0xFFFFFFFF if N/A)
-  uint32_t physical_acc_id;  //!< Physical accelerator ID, 0xFFFFFFFF if not supported
+  uint32_t physical_acc_id;  //!< Physical accelerator ID (UALoE); falls back to oam_id when
+                             //!< there is no UALink fabric, 0xFFFFFFFF if neither is available
 } amdsmi_enumeration_info_t;
 
 /**
@@ -1192,7 +1193,8 @@ typedef struct {
   uint64_t target_graphics_version;           //!< 0xFFFFFFFFFFFFFFFF if not supported
   uint32_t subsystem_id;                      //!> The subsystem ID
   uint64_t flags;                             //!< Chip flags
-  uint32_t physical_acc_id;  //!< Physical accelerator ID, 0xFFFFFFFF if not supported
+  uint32_t physical_acc_id;  //!< Physical accelerator ID (UALoE); falls back to oam_id when
+                             //!< there is no UALink fabric, 0xFFFFFFFF if neither is available
   uint32_t chip_rev_id;      /**< amdgpu chip_rev: internal chip revision (stepping)
                                   as the driver reports it, not decoded.
                                   0xFFFFFFFF if not supported */
