@@ -844,7 +844,8 @@ inline void report_issued_tensor_dma(Wavefront &wf, const TensorDmaState &state)
   if (!wf.cu().observes_tensor_dma_issue()) {
     return;
   }
-  if (state.dense_lds_base) {
+  // The payload can be dense even when padding splits the LDS writes.
+  if (state.dense_lds_base && !state.desc.pad) {
     const TensorDmaLdsRange range{
         .address = *state.dense_lds_base,
         .bytes = static_cast<uint32_t>(state.payload.size()),
