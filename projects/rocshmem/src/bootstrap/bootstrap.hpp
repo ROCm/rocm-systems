@@ -41,6 +41,17 @@ namespace rocshmem {
 /// Return a version string.
 std::string version();
 
+class Socket;
+
+/// Bootstrap message framing: an int byte count, then the payload.
+/// Every bootstrap message has a size both sides already agree on (variable-
+/// length data is preceded by its own length message), so recvFrame() accepts
+/// only a frame of exactly `size` bytes. Zero-length frames are valid when
+/// `size` is 0. On false nothing has been written to `data` and the stream is
+/// no longer in sync: the caller must drop the connection.
+void sendFrame(Socket* sock, const void* data, int size);
+bool recvFrame(Socket* sock, void* data, int size);
+
 /// Base class for bootstraps.
 class Bootstrap {
  public:

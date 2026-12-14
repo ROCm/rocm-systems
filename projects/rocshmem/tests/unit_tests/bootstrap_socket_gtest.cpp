@@ -47,6 +47,7 @@
 #include <vector>
 
 #include "gtest/gtest.h"
+#include "bootstrap/bootstrap.hpp"
 #include "bootstrap/socket.hpp"
 
 using namespace rocshmem;
@@ -271,4 +272,47 @@ TEST_F(BootstrapSocketTest, SeveralBadPeersThenGoodPeer) {
       rawSend(fd, h.data(), h.size());
     }
   }));
+}
+
+// recvFrame() must accept only a frame of exactly the expected size. A short
+// (including zero-length) frame would otherwise leave the destination partly
+// uninitialized, e.g. the peer/tag header ints of a peer connection. A
+// zero-length frame is still valid when zero bytes are expected (empty
+// std::vector messages).
+TEST_F(BootstrapSocketTest, RecvFrameRequiresExactLength) {
+  struct Case {
+    const char* name;
+    int frameLength;  // length prefix the peer sends
+    int expected;     // size the receiver asks for
+    bool accepted;
+  };
+  const Case cases[] = {
+      {"exact int", 4, 4, true},          {"zero-length frame for an int", 0, 4, false},
+      {"short frame", 2, 4, false},       {"long frame", 8, 4, false},
+      {"negative length", -1, 4, false},  {"zero-length frame for zero bytes", 0, 0, true},
+  };
+  constexpr int kUntouched = -12345;
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    auto receiver = std::async(std::launch::async, [this, &c]() {
+      Socket sock(nullptr, ROCSHMEM_SOCKET_MAGIC, SocketTypeUnknown, &abortFlag_);
+      sock.accept(listener_.get(), kAcceptTimeoutUs);
+      int value = kUntouched;
+      bool ok = recvFrame(&sock, &value, c.expected);
+      return std::make_pair(ok, value);
+    });
+    int fd = connectRaw();
+    auto h = hello(kMagic, SocketTypeBootstrap);
+    rawSend(fd, h.data(), h.size());
+    int32_t length = c.frameLength;
+    rawSend(fd, &length, sizeof(length));
+    if (c.frameLength > 0) {
+      std::vector<char> payload(c.frameLength, 0x11);
+      rawSend(fd, payload.data(), payload.size());
+    }
+    auto [ok, value] = receiver.get();
+    EXPECT_EQ(ok, c.accepted);
+    if (c.accepted && c.expected == 4) EXPECT_EQ(value, 0x11111111);
+    if (!c.accepted) EXPECT_EQ(value, kUntouched) << "nothing may be written when a frame is rejected";
+  }
 }

@@ -529,7 +529,9 @@ void TcpBootstrap::Impl::establishConnections(int64_t timeoutSec) {
       Socket sock(nullptr, ROCSHMEM_SOCKET_MAGIC, SocketTypeUnknown, abortFlag_);
       //TIMEOUT(sock.accept(&lsock, getLeftTime()));
       sock.accept(&lsock, getLeftTime());
-      netRecv(&sock, &nextAddr, sizeof(SocketAddress));
+      if (!netRecv(&sock, &nextAddr, sizeof(SocketAddress))) {
+        ERROR("TcpBootstrap: malformed ring address from root\n");
+      }
     }
   }
 
@@ -641,7 +643,9 @@ void TcpBootstrap::Impl::allGather(void* allData, int size) {
     // Send slice to the right
     netSend(ringSendSocket_.get(), data + sSlice * size, size);
     // Recv slice from the left
-    netRecv(ringRecvSocket_.get(), data + rSlice * size, size);
+    if (!netRecv(ringRecvSocket_.get(), data + rSlice * size, size)) {
+      ERROR("TcpBootstrap allGather: malformed message from previous rank\n");
+    }
   }
 
   //LOG_TRACE("allGather: rank %d nranks %d size %d - DONE", rank, nRanks, size);
@@ -710,8 +714,10 @@ std::shared_ptr<Socket> TcpBootstrap::Impl::getPeerRecvSocket(int peer, int tag)
                                          abortFlag_);
     sock->accept(listenSock_.get());
     int recvPeer, recvTag;
-    netRecv(sock.get(), &recvPeer, sizeof(int));
-    netRecv(sock.get(), &recvTag, sizeof(int));
+    if (!netRecv(sock.get(), &recvPeer, sizeof(int)) || !netRecv(sock.get(), &recvTag, sizeof(int))) {
+      LOG_WARN("TcpBootstrap: malformed peer header, dropping connection");
+      continue;
+    }
     peerRecvSockets_[std::make_pair(recvPeer, recvTag)] = sock;
     if (recvPeer == peer && recvTag == tag) {
       return sock;
@@ -719,24 +725,29 @@ std::shared_ptr<Socket> TcpBootstrap::Impl::getPeerRecvSocket(int peer, int tag)
   }
 }
 
-void TcpBootstrap::Impl::netSend(Socket* sock, const void* data, int size) {
+void sendFrame(Socket* sock, const void* data, int size) {
   sock->send(&size, sizeof(int));
   sock->send(const_cast<void*>(data), size);
 }
 
-bool TcpBootstrap::Impl::netRecv(Socket* sock, void* data, int size) {
+bool recvFrame(Socket* sock, void* data, int size) {
   int recvSize;
   sock->recv(&recvSize, sizeof(int));
-  // A peer-controlled length prefix must never be able to abort the process.
-  // Treat an out-of-range length as a protocol violation and fail closed by
-  // dropping the message so the caller can discard this connection.
-  if (recvSize < 0 || recvSize > size) {
-    LOG_WARN("netRecv: invalid message length %d (expected 0..%d); dropping connection", recvSize, size);
+  // The length prefix is peer-controlled. Anything other than the exact
+  // expected size is a protocol violation: a shorter frame would leave part of
+  // `data` uninitialized, a longer one would overrun it. Fail closed without
+  // reading the payload so the caller can drop the connection.
+  if (recvSize != size) {
+    LOG_WARN("bootstrap: invalid message length %d (expected %d); dropping connection", recvSize, size);
     return false;
   }
   sock->recv(data, recvSize);
   return true;
 }
+
+void TcpBootstrap::Impl::netSend(Socket* sock, const void* data, int size) { sendFrame(sock, data, size); }
+
+bool TcpBootstrap::Impl::netRecv(Socket* sock, void* data, int size) { return recvFrame(sock, data, size); }
 
 void TcpBootstrap::Impl::send(void* data, int size, int peer, int tag) {
   auto sock = getPeerSendSocket(peer, tag);
@@ -745,7 +756,9 @@ void TcpBootstrap::Impl::send(void* data, int size, int peer, int tag) {
 
 void TcpBootstrap::Impl::recv(void* data, int size, int peer, int tag) {
   auto sock = getPeerRecvSocket(peer, tag);
-  netRecv(sock.get(), data, size);
+  if (!netRecv(sock.get(), data, size)) {
+    ERROR("TcpBootstrap recv: malformed message from peer %d tag %d\n", peer, tag);
+  }
 }
 
 void TcpBootstrap::Impl::barrier() { allGather(barrierArr_.data(), sizeof(int)); }
