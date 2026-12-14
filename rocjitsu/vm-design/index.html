@@ -3395,6 +3395,17 @@ simulated GPU without any kernel driver. It is Linux-only and activated via
 </tr>
 </tbody>
 </table>
+<p>In functional daemon mode, an aligned 32- or 64-bit atomic may operate on
+a writable, uncached peer VRAM mapping backed by one shared allocation. This
+requires a live grant and a unique route whose every hop is Infinity Fabric. The
+strict VM atomic updates the same storage as the owner synchronously. It
+does not model fabric latency or count as a fabric transfer. Ordinary peer
+reads and writes still use the fabric. Cacheable peers, clocked execution
+and VFIO peer BAR atomics are outside this support.</p>
+<p>SDMA polls use atomic ingress for these peer counters and read ingress for
+local counters, including read-only waits. A peer decrement updates only the
+counter. The HSA mailbox and event ID following a local signal do not belong
+to the imported counter and SDMA skips those reads.</p>
 <h3 id="signal-event-page">Signal event page<a class="headerlink" href="#signal-event-page" title="Permanent link">&para;</a></h3>
 <p>libhsakmt expects a shared backing page at the KFD mmap offset
 <code>KFD_MMAP_TYPE_EVENTS | gpu_id</code>. Each 64-bit slot corresponds to one
