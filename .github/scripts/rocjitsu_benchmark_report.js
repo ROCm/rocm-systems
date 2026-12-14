@@ -176,6 +176,7 @@ function describeInputChanges(candidate, baseline) {
   }
   const workloadSignature = (run) => stableJson(run.benchmark_results.map((result) => [
     result.target, result.thread_policy, result.id, result.suite, result.operation, result.problem,
+    result.plugin_profile ?? null,
   ]).sort((left, right) => stableJson(left).localeCompare(stableJson(right))));
   if (workloadSignature(candidate) !== workloadSignature(baseline)) {
     changes.push('workload definitions or coverage');
@@ -364,7 +365,7 @@ function overviewReferences(runs, candidate, candidateResults) {
       (result) => result.target === target && result.thread_policy === mode,
     )).map((run) => run.execution_summary.benchmark_suite))]
       .map((id) => catalogs.get(id)?.get(key) ?? []);
-    return (memberships[0] ?? []).filter((result) => suites.has(result.suite) &&
+    return (memberships[0] ?? []).filter((result) => !pluginProfileOf(result) && suites.has(result.suite) &&
       memberships.every((rows) => rows.some((row) => row.id === result.id)))
       .map((result) => `${key}:${result.id}`);
   }));
