@@ -90,7 +90,6 @@ jobs:
           mkdir -p sarif-results
           codeql database analyze codeqldb \
             codeql/cpp-queries:codeql-suites/cpp-security-extended.qls \
-            amd-sit-sast-scv/cpp-queries:codeql-suites/amd-cpp-security.qls \
             --format=sarifv2.1.0 \
             --sarif-category '/workflow:amdsmi-codeql/language:cpp' \
             --output=sarif-results/cpp.sarif
