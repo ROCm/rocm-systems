@@ -11185,15 +11185,21 @@ TEST(HwregHelperTest, ReportsReadWriteResultContracts) {
   }
 }
 
-TEST(HwregHelperTest, Gfx12PreservesWaveSchedModeHwreg) {
+TEST(HwregHelperTest, Gfx12WaveSchedModeHwreg) {
+  constexpr uint32_t kFullWrite = 0xA5A55A5Au;
+  constexpr uint32_t kPartialWrite7_4 = 0x3u;
   struct Gfx12HwregCase {
     rocjitsu::IsaFamily arch;
     const char *name;
+    uint32_t read;
+    uint32_t read_after_partial_write;
   };
 
+  // RDNA4 masking to DEP_MODE [1:0] confirmed on gfx1201 hardware. Whether
+  // CDNA5 does any masking is untested, so it keeps every written bit.
   const Gfx12HwregCase cases[] = {
-      {rocjitsu::IsaFamily::Rdna4, "rdna4"},
-      {rocjitsu::IsaFamily::Cdna5, "gfx1250"},
+      {rocjitsu::IsaFamily::Rdna4, "rdna4", 0x2u, 0x2u},
+      {rocjitsu::IsaFamily::Cdna5, "cdna5", 0xA5A55A5Au, 0xA5A55A3Au},
   };
 
   for (const Gfx12HwregCase &arch_case : cases) {
@@ -11214,21 +11220,19 @@ TEST(HwregHelperTest, Gfx12PreservesWaveSchedModeHwreg) {
     auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
     ASSERT_NE(wf, nullptr);
 
-    constexpr uint32_t kWaveSchedMode = 0xA5A55A5Au;
     uint32_t value = 0;
-    wf->set_wave_sched_mode_raw(kWaveSchedMode);
-
     EXPECT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(26)), "WAVE_SCHED_MODE");
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26), kFullWrite),
+              amdgpu::HwregAccessResult::Success);
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
               amdgpu::HwregAccessResult::Success);
-    EXPECT_EQ(value, kWaveSchedMode);
-    EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26, 8, 8), value),
-              amdgpu::HwregAccessResult::Success);
-    EXPECT_EQ(value, 0x5Au);
+    EXPECT_EQ(value, arch_case.read);
 
-    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 4, 4), 0x3u),
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 4, 4), kPartialWrite7_4),
               amdgpu::HwregAccessResult::Success);
-    EXPECT_EQ(wf->wave_sched_mode_raw(), 0xA5A55A3Au);
+    EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(value, arch_case.read_after_partial_write);
 
     if (!wf->is_halted()) {
       wf->halt();
