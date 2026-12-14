@@ -1029,15 +1029,20 @@ int RocDecodeApiNegativeTests::TestBitstreamReaderIvfPts() {
     const std::vector<uint8_t> vp9_key_frame = {0x82, 0x49, 0x83, 0x42, 0x00, 0xAA, 0xAA, 0xAA};
     std::vector<uint8_t> ivf = {'D', 'K', 'I', 'F', 0, 0, 32, 0, 'V', 'P', '9', '0', 0x60, 0x01, 0x20, 0x01,
                                 30, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0};
-    for (int64_t pts : frame_pts) {
+    auto add_frame = [&](int64_t pts, size_t payload_size) {
         for (int i = 0; i < 4; i++) {
             ivf.push_back((vp9_key_frame.size() >> (8 * i)) & 0xFF);
         }
         for (int i = 0; i < 8; i++) {
             ivf.push_back((static_cast<uint64_t>(pts) >> (8 * i)) & 0xFF);
         }
-        ivf.insert(ivf.end(), vp9_key_frame.begin(), vp9_key_frame.end());
+        ivf.insert(ivf.end(), vp9_key_frame.begin(), vp9_key_frame.begin() + payload_size);
+    };
+    for (int64_t pts : frame_pts) {
+        add_frame(pts, vp9_key_frame.size());
     }
+    // A last frame cut short by the end of the file ends the stream, so its pts must not be returned.
+    add_frame(7777, 3);
     // Written to the working directory with C stdio. The MinGW-built test on the Windows CI fails with C++ library
     // file I/O.
     const char *path = "rocdecode_negative_test_vp9_ivf_pts.ivf";
@@ -1058,7 +1063,7 @@ int RocDecodeApiNegativeTests::TestBitstreamReaderIvfPts() {
         std::cerr << "Expected ROCDEC_SUCCESS from rocDecCreateBitstreamReader but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         result = EXIT_FAILURE;
     } else {
-        // The last read is the end of the stream: no data and pts 0.
+        // The last read, of the truncated frame, is the end of the stream: no data and pts 0.
         for (size_t i = 0; i <= std::size(frame_pts) && result == EXIT_SUCCESS; i++) {
             bool end_of_stream = i == std::size(frame_pts);
             int expected_size = end_of_stream ? 0 : static_cast<int>(vp9_key_frame.size());

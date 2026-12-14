@@ -444,7 +444,6 @@ int RocVideoESParser::GetPicDataIvf(uint8_t **p_pic_data, int *pic_size, int64_t
         for (int i = 11; i >= 4; i--) {
             frame_pts = (frame_pts << 8) | frame_header[i];
         }
-        *pts = static_cast<int64_t>(frame_pts);
         if (frame_size > pic_data_.size()) {
             pic_data_.resize(frame_size);
         }
@@ -452,6 +451,10 @@ int RocVideoESParser::GetPicDataIvf(uint8_t **p_pic_data, int *pic_size, int64_t
             pic_data_size_ = frame_size;
             curr_byte_offset_ = (curr_byte_offset_ + frame_size) % BS_RING_SIZE;
             SetReadPointer(curr_byte_offset_);
+        }
+        // Size 0, including a last frame cut short by the end of the file, is end of stream, which keeps pts 0.
+        if (pic_data_size_ > 0) {
+            *pts = static_cast<int64_t>(frame_pts);
         }
     }
     *p_pic_data = pic_data_.data();
