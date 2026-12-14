@@ -59,7 +59,6 @@
 #include "bootstrap/bootstrap.hpp"
 #include "bootstrap/tls.hpp"
 
-#include <algorithm>
 #include <string>
 #include <cstdlib>
 #include <cstring>
@@ -445,8 +444,17 @@ static_assert(tls::kMinPskBytes == ROCSHMEM_ENCRYPTION_PSK_MIN_BYTES, "PSK minim
       LOG_ERROR("rocshmem_set_encryption: config not initialized via ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER");
       return ROCSHMEM_ERROR;
     }
-    // Copy only the fields the caller's (possibly older) struct has.
-    std::memcpy(&cfg, config, std::min(config->size, sizeof(cfg)));
+    // v1 is the first layout, so a smaller struct is malformed: copying part of
+    // it could leave mode at NONE (reporting success with encryption off) or
+    // produce a torn psk pointer. Larger future layouts are accepted; only the
+    // v1 fields are used.
+    if (config->size < sizeof(rocshmem_encryption_config_t)) {
+      LOG_ERROR("rocshmem_set_encryption: config size %zu is smaller than the v1 layout (%zu); "
+                "initialize it with ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER",
+                config->size, sizeof(rocshmem_encryption_config_t));
+      return ROCSHMEM_ERROR;
+    }
+    std::memcpy(&cfg, config, sizeof(cfg));
   }
 
   switch (cfg.mode) {
