@@ -117,3 +117,31 @@ TEST(buffers, reports_buffers_that_do_not_fit)
     EXPECT_TRUE(collector::plan_buffers(request, &result, nullptr));
     EXPECT_EQ(result.subbuffer_size, 2 * mib);
 }
+
+TEST(buffers, chooses_where_the_buffers_go)
+{
+    auto request          = collector::buffer_request{};
+    request.possible_cpus = 32;
+
+    // Room in /dev/shm: there.
+    request.shm_available = 1 * gib;
+    auto location         = collector::buffer_location{};
+    auto reason           = std::string{};
+    ASSERT_TRUE(collector::choose_buffer_location(request, 100 * gib, &location, &reason));
+    EXPECT_FALSE(location.outside_shm);
+    EXPECT_EQ(location.plan.subbuffer_size, 1 * mib);
+
+    // A small /dev/shm (8 MiB, less than the smallest buffers): the fallback directory, with
+    // buffers sized as if there were room, and the reason for the warning.
+    request.shm_available = 8 * mib;
+    ASSERT_TRUE(collector::choose_buffer_location(request, 100 * gib, &location, &reason));
+    EXPECT_TRUE(location.outside_shm);
+    EXPECT_EQ(location.plan.subbuffer_size, 1 * mib);
+    EXPECT_NE(reason.find("/dev/shm"), std::string::npos) << reason;
+
+    // Neither has room: an error naming both.
+    reason.clear();
+    EXPECT_FALSE(collector::choose_buffer_location(request, 4 * mib, &location, &reason));
+    EXPECT_NE(reason.find("/dev/shm"), std::string::npos) << reason;
+    EXPECT_NE(reason.find("temporary directory"), std::string::npos) << reason;
+}

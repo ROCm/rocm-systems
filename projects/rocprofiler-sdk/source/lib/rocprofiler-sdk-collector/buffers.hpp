@@ -57,6 +57,23 @@ struct buffer_plan
 bool
 plan_buffers(const buffer_request& request, buffer_plan* plan, std::string* reason);
 
+// Where the buffers go: in /dev/shm when they fit there; otherwise in a directory of an
+// ordinary file system (fallback_available: its free bytes), sized as if there were room,
+// when they fit there. A container's /dev/shm is often 64 MiB, less than the buffers of one
+// traced process on a large node; buffers in a file system directory measured the same. Returns
+// false, with the reason, when they fit in neither.
+struct buffer_location
+{
+    buffer_plan plan        = {};
+    bool        outside_shm = false;  // in the fallback directory
+};
+
+bool
+choose_buffer_location(const buffer_request& request,
+                       uint64_t              fallback_available,
+                       buffer_location*      location,
+                       std::string*          reason);
+
 constexpr uint64_t buffer_budget_per_process = 256ULL * 1024 * 1024;
 constexpr uint64_t min_subbuffer_size        = 64ULL * 1024;
 constexpr uint64_t max_subbuffer_size        = 4ULL * 1024 * 1024;

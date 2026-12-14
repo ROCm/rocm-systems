@@ -181,6 +181,19 @@ create_trace_session(const trace_session_config& config, trace_session* session)
     session->created = true;
     session->started = false;
 
+    if(!config.shm_path.empty())
+    {
+        if(auto ret = ::lttng_set_session_shm_path(config.name.c_str(), config.shm_path.c_str());
+           ret < 0)
+        {
+            ROCP_ERROR << "[rocprofiler-sdk-collector] creating the buffers of session "
+                       << config.name << " in " << config.shm_path
+                       << " failed: " << error_string(ret);
+            destroy_trace_session(session);
+            return ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION;
+        }
+    }
+
     auto status = configure_session(config);
     if(status != ROCPROFILER_COLLECTOR_STATUS_SUCCESS) destroy_trace_session(session);
     return status;

@@ -183,26 +183,37 @@ rocprofiler_collector_create(const rocprofiler_collector_config_t* config,
        config->buffer_policy != ROCPROFILER_COLLECTOR_BUFFER_POLICY_DISCARD)
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_ARGUMENT;
 
-    // Buffer sizes: from the budget and the free shared memory, unless given; a process whose
-    // buffers do not fit in /dev/shm would not be traced at all, so that is an error here.
-    auto buffers = collector::buffer_plan{};
+    // Buffer sizes: from the budget and the free shared memory, unless given. A process whose
+    // buffers do not fit would not be traced at all: when /dev/shm is too small, they go in the
+    // daemon's temporary home instead, and when that is too small too, create fails.
+    auto buffers             = collector::buffer_plan{};
+    auto buffers_outside_shm = false;
     {
         auto request           = collector::buffer_request{};
         request.subbuffer_size = config->subbuffer_size;
         request.num_subbuffers = config->num_subbuffers;
         request.possible_cpus  = collector::get_possible_cpus();
         request.shm_available  = collector::get_shm_available("/dev/shm");
+        auto fallback_dir      = std::filesystem::temp_directory_path().string();
+        auto location          = collector::buffer_location{};
         auto reason            = std::string{};
-        if(!collector::plan_buffers(request, &buffers, &reason))
+        if(!collector::choose_buffer_location(
+               request, collector::get_shm_available(fallback_dir), &location, &reason))
         {
             ROCP_ERROR << "[rocprofiler-sdk-collector] " << reason;
             return ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY;
         }
+        buffers             = location.plan;
+        buffers_outside_shm = location.outside_shm;
+        if(buffers_outside_shm)
+            ROCP_WARNING << "[rocprofiler-sdk-collector] " << reason << ". They are created in "
+                         << fallback_dir << " instead, which works the same";
         ROCP_INFO << "[rocprofiler-sdk-collector] trace buffers: " << buffers.num_subbuffers
                   << " x " << (buffers.subbuffer_size / 1024) << " KiB per CPU, "
                   << request.possible_cpus
                   << " possible CPUs: " << (buffers.bytes_per_process / (1024 * 1024))
-                  << " MiB of /dev/shm per traced process";
+                  << " MiB per traced process, in "
+                  << (buffers_outside_shm ? fallback_dir : "/dev/shm");
     }
 
     auto lock = std::unique_lock{collector::get_mutex()};
@@ -257,6 +268,9 @@ rocprofiler_collector_create(const rocprofiler_collector_config_t* config,
        status != ROCPROFILER_COLLECTOR_STATUS_SUCCESS)
         return status;
     collector::set_lttng_home(state.get(), home);
+    // Under the daemon's home, removed with it: LTTng does not unlink buffers it creates outside
+    // /dev/shm.
+    if(buffers_outside_shm) session_config.shm_path = home + "/shm";
 
     auto log_path = (std::filesystem::path{state->output_dir} / "lttng-sessiond.log").string();
     auto status   = collector::start_session_daemon(tools, home, log_path, &state->daemon);
@@ -403,7 +417,7 @@ rocprofiler_collector_get_status_string(rocprofiler_collector_status_t status)
             return "Output directory cannot be created, or is not empty";
         case ROCPROFILER_COLLECTOR_STATUS_ERROR_LAUNCH: return "Target could not be started";
         case ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY:
-            return "Not enough shared memory (/dev/shm) for the trace buffers";
+            return "Not enough space for the trace buffers in /dev/shm or the temporary directory";
         case ROCPROFILER_COLLECTOR_STATUS_LAST: break;
     }
     return nullptr;

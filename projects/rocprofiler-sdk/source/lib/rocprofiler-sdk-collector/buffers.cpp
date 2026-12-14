@@ -96,15 +96,43 @@ plan_buffers(const buffer_request& request, buffer_plan* plan, std::string* reas
                 << to_mib(plan->bytes_per_process) << " of shared memory (" << (num + 1)
                 << " sub-buffers of " << (size / 1024) << " KiB for each of " << cpus
                 << " possible CPUs), but /dev/shm has " << to_mib(request.shm_available)
-                << " free; a process whose buffers do not fit is not traced. Make /dev/shm "
-                   "larger (in a container: docker run --shm-size, or a memory-backed volume "
-                   "at /dev/shm)";
+                << " free. To keep them in shared memory, make /dev/shm larger (in a "
+                   "container: docker run --shm-size, or a memory-backed volume at /dev/shm)";
             if(request.subbuffer_size > 0) msg << ", or use smaller sub-buffers";
             *reason = msg.str();
         }
         return false;
     }
     return true;
+}
+
+bool
+choose_buffer_location(const buffer_request& request,
+                       uint64_t              fallback_available,
+                       buffer_location*      location,
+                       std::string*          reason)
+{
+    auto shm_reason = std::string{};
+    if(plan_buffers(request, &location->plan, &shm_reason))
+    {
+        location->outside_shm = false;
+        return true;
+    }
+
+    auto fallback          = request;
+    fallback.shm_available = fallback_available;
+    if(plan_buffers(fallback, &location->plan, nullptr))
+    {
+        location->outside_shm = true;
+        if(reason) *reason = shm_reason;
+        return true;
+    }
+    if(reason)
+    {
+        *reason = shm_reason + "; nor do they fit in the temporary directory, which has " +
+                  to_mib(fallback_available) + " free";
+    }
+    return false;
 }
 
 uint64_t

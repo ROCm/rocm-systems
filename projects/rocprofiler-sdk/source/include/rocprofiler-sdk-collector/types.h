@@ -49,7 +49,7 @@ typedef enum rocprofiler_collector_status_t  // NOLINT(performance-enum-size)
     ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION,           ///< Trace session control failed
     ROCPROFILER_COLLECTOR_STATUS_ERROR_OUTPUT_DIRECTORY,  ///< Output directory not usable
     ROCPROFILER_COLLECTOR_STATUS_ERROR_LAUNCH,            ///< The target could not be started
-    ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY,     ///< Trace buffers do not fit in /dev/shm
+    ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY,     ///< No room for the trace buffers
     ROCPROFILER_COLLECTOR_STATUS_LAST,
 } rocprofiler_collector_status_t;
 
@@ -99,10 +99,10 @@ typedef struct rocprofiler_collector_config_t
     const char* const* providers;
 
     /// Bytes per sub-buffer, a power of 2. Each traced process has a buffer per possible CPU
-    /// of num_subbuffers + 1 sub-buffers, all in /dev/shm; buffer_policy says what happens
-    /// when it is full. 0: the largest size that keeps one traced process within 256 MiB and
-    /// within a quarter of the free /dev/shm, from 64 KiB to 4 MiB (1 MiB with 32 possible
-    /// CPUs and room in /dev/shm).
+    /// of num_subbuffers + 1 sub-buffers, in /dev/shm, or in the temporary directory when
+    /// /dev/shm is too small; buffer_policy says what happens when it is full. 0: the largest
+    /// size that keeps one traced process within 256 MiB and within a quarter of the free
+    /// space, from 64 KiB to 4 MiB (1 MiB with 32 possible CPUs and room).
     uint64_t subbuffer_size;
     uint64_t num_subbuffers;  ///< sub-buffers per buffer, a power of 2; 0: 4
 

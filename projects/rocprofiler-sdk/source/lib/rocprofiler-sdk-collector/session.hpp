@@ -41,6 +41,7 @@ struct trace_session_config
     uint64_t                 subbuffer_size      = 0;   // 0: LTTng's per-process default
     uint64_t                 num_subbuffers      = 0;   // 0: LTTng's per-process default
     int64_t                  blocking_timeout_us = 0;   // 0: discard; -1: wait without limit
+    std::string              shm_path = {};  // where the buffers are created; empty: /dev/shm
 };
 
 struct trace_session
