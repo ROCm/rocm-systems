@@ -6,7 +6,6 @@
 #include "context.h"
 #include "mountinfo.h"
 
-#include <cstring>
 #include <libmount/libmount.h>
 #include <stdexcept>
 #include <string_view>
@@ -89,8 +88,9 @@ LibMountHelper::getMountInfo(dev_t dev) const
 
     MountInfo mountinfo{};
 
-    const char *fstype{libmount->mnt_fs_get_fstype(mnt_fs)};
-    if (fstype && !strcmp(fstype, "ext4")) {
+    const char            *fstype_str{libmount->mnt_fs_get_fstype(mnt_fs)};
+    const std::string_view fstype{fstype_str ? fstype_str : ""};
+    if (fstype == "ext4") {
         mountinfo.type = FilesystemType::ext4;
 
         // libmount returns a pointer into the options string, so the value isn't
@@ -125,10 +125,10 @@ LibMountHelper::getMountInfo(dev_t dev) const
                 throw std::runtime_error("libmount: Could not get mount option: data");
         }
     }
-    else if (fstype && !strcmp(fstype, "xfs")) {
+    else if (fstype == "xfs") {
         mountinfo.type = FilesystemType::xfs;
     }
-    else if (fstype && (!strcmp(fstype, "nfs") || !strcmp(fstype, "nfs4"))) {
+    else if (fstype == "nfs" || fstype == "nfs4") {
         mountinfo.type        = FilesystemType::nfs;
         mountinfo.options.nfs = {NfsProto::unknown};
 
