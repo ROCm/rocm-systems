@@ -335,11 +335,12 @@ public:
   /// Debug builds assert both conditions; the replaced callback and the
   /// deferred cycle below remain the driver's responsibility.
   ///
-  /// Dispatch invokes the pool-ready callback synchronously, after releasing
-  /// this CU's wave-state lock but before the command processor has finished
+  /// Dispatch invokes the pool-ready callback synchronously once this CU's
+  /// wave-state lock is released, before the command processor has finished
   /// initializing the wave, so the callback must only schedule a later cycle
   /// and return. Calling this from it can execute a wave whose EXEC, identity
-  /// and initial registers are not yet set.
+  /// and initial registers are not yet set. A dispatch under
+  /// with_wave_state_locked() invokes it when that call releases the lock.
   /// @param selected_slots Bit i selects the wave in slot i.
   /// @returns The selected slots whose wave issued an instruction.
   uint64_t run_issue_cycle(uint64_t selected_slots);
@@ -2430,8 +2431,14 @@ protected:
   bool has_pending_execution_notifications() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
            !pending_wg_completions_.empty() || pending_capacity_change_ ||
-           !pending_execution_failures_.empty();
+           pending_dispatch_wakeup_ || !pending_execution_failures_.empty();
   }
+
+  /// @brief Decide how a dispatch that reserved a wave wakes this CU.
+  /// @details Call under the wave-state lock. When an enclosing WaveStateGuard
+  /// of this thread holds the lock, queues the wakeup for that guard's flush.
+  /// @retval false The caller wakes the CU itself once it releases the lock.
+  bool defer_dispatch_wakeup();
 
   struct PendingQueueException {
     uint32_t queue_id;
@@ -2481,6 +2488,8 @@ protected:
   /// @details Drained by @ref flush_execution_notifications once the lock is dropped.
   std::vector<RetiredWorkgroup> pending_wg_completions_;
   bool pending_capacity_change_ = false;
+  /// @brief A dispatch under an enclosing guard reserved a wave; wake the CU.
+  bool pending_dispatch_wakeup_ = false;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
     uint32_t process_id = 0;

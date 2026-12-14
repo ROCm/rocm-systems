@@ -703,13 +703,24 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
     wave = wf;
     ++reserved;
   }
-  // Wake the CU only after dropping its wave-state lock: a pool-driven CU's
-  // wakeup takes the command processor's queue lock, which ranks above it.
+  const bool wake_now = reserved != 0 && !defer_dispatch_wakeup();
   wave_state_lock.unlock();
-  if (reserved != 0) {
+  if (wake_now) {
     schedule_work();
   }
   return reserved;
+}
+
+bool ComputeUnitCore::defer_dispatch_wakeup() {
+  // A pool-driven CU's wakeup takes the command processor's queue lock, which
+  // ranks above the wave-state lock, so it runs only once this thread holds
+  // the wave-state lock no more. When an enclosing guard still holds it, that
+  // guard's flush delivers the wakeup.
+  if (wave_state_depth_ == 0) {
+    return false;
+  }
+  pending_dispatch_wakeup_ = true;
+  return true;
 }
 
 std::optional<uint32_t> ComputeUnitCore::shader_engine_scratch_id(uint32_t slot) const {
@@ -838,14 +849,12 @@ Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint6
       return nullptr;
     }
   }
-  Wavefront *wf = nullptr;
-  {
-    std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-    wf = dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block,
-                               shader_engine_scratch_id);
-  }
-  // Wake the CU outside its wave-state lock, as dispatch_wfs() does.
-  if (wf) {
+  std::unique_lock<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+  Wavefront *wf = dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size,
+                                        register_block, shader_engine_scratch_id);
+  const bool wake_now = wf != nullptr && !defer_dispatch_wakeup();
+  wave_state_lock.unlock();
+  if (wake_now) {
     schedule_work();
   }
   return wf;
@@ -991,6 +1000,7 @@ void ComputeUnitCore::flush_execution_notifications() {
   // takes the wave-state lock next.
   for (;;) {
     bool capacity_changed = false;
+    bool dispatch_wakeup = false;
     std::vector<PendingExecutionFailure> execution_failures;
     std::vector<PendingDispatchFailure> failures;
     std::vector<PendingQueueException> exceptions;
@@ -1005,6 +1015,7 @@ void ComputeUnitCore::flush_execution_notifications() {
       exceptions.swap(pending_queue_exceptions_);
       ready.swap(pending_wg_completions_);
       capacity_changed = std::exchange(pending_capacity_change_, false);
+      dispatch_wakeup = std::exchange(pending_dispatch_wakeup_, false);
     }
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
@@ -1052,6 +1063,8 @@ void ComputeUnitCore::flush_execution_notifications() {
       retire_(ready);
     if (capacity_changed && capacity_event_ && engine())
       engine()->schedule_event_now(capacity_event_);
+    if (dispatch_wakeup)
+      schedule_work();
   }
 }
 

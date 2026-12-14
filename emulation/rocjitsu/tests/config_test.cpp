@@ -5422,9 +5422,10 @@ TEST(ConfigLoaderTest, PoolReadyWakeupRunsOutsideTheWaveStateLock) {
   // A fan-out XCD's CUs wake its command processor through their pool-ready
   // callback, which takes the command processor's queue lock. Queue teardown
   // takes that lock and then a CU's wave-state lock, so a dispatch must not
-  // wake the CU while it still holds the wave-state lock. The callback here
-  // reads the CU's wave count from another thread, which blocks for as long
-  // as the dispatching thread holds that lock.
+  // wake the CU while its thread still holds the wave-state lock, even when
+  // the dispatch runs under with_wave_state_locked(). The callback here reads
+  // the CU's wave count from another thread, which blocks for as long as the
+  // dispatching thread holds that lock.
   TwoSpiDispatch params;
   params.layout = TwoCuLayout::XcdShaderEngines;
   TwoCuSoc two;
@@ -5434,21 +5435,27 @@ TEST(ConfigLoaderTest, PoolReadyWakeupRunsOutsideTheWaveStateLock) {
   amdgpu::ComputeUnitCore *cu = two.cus.at(0);
   ASSERT_TRUE(cu->pool_driven());
   uint32_t wakeups = 0;
-  bool wave_state_free = true;
+  uint32_t locked_wakeups = 0;
   cu->set_on_pool_ready([&] {
     ++wakeups;
     auto probe = std::async(std::launch::async, [cu] { return cu->num_wfs(); });
-    wave_state_free =
-        wave_state_free && probe.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+    if (probe.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+      ++locked_wakeups;
+    }
   });
-  ASSERT_NE(cu->dispatch_wf(0, 0x2000, params.sgprs_per_wf[0], params.vgprs_per_wf[0]), nullptr);
+  const uint32_t sgprs = params.sgprs_per_wf[0];
+  const uint32_t vgprs = params.vgprs_per_wf[0];
+  ASSERT_NE(cu->dispatch_wf(0, 0x2000, sgprs, vgprs), nullptr);
   EXPECT_EQ(wakeups, 1u);
-  EXPECT_TRUE(wave_state_free) << "dispatch_wf() woke the CU under its wave-state lock";
-  wave_state_free = true;
-  ASSERT_NE(cu->dispatch_wf_at(5, 1, 0x2000, params.sgprs_per_wf[0], params.vgprs_per_wf[0]),
-            nullptr);
+  ASSERT_NE(cu->dispatch_wf_at(5, 1, 0x2000, sgprs, vgprs), nullptr);
   EXPECT_EQ(wakeups, 2u);
-  EXPECT_TRUE(wave_state_free) << "dispatch_wf_at() woke the CU under its wave-state lock";
+  cu->with_wave_state_locked([&] {
+    ASSERT_NE(cu->dispatch_wf(2, 0x2000, sgprs, vgprs), nullptr);
+    ASSERT_NE(cu->dispatch_wf_at(7, 3, 0x2000, sgprs, vgprs), nullptr);
+    EXPECT_EQ(wakeups, 2u) << "a dispatch woke the CU inside with_wave_state_locked()";
+  });
+  EXPECT_EQ(wakeups, 3u);
+  EXPECT_EQ(locked_wakeups, 0u) << "a dispatch woke the CU under its wave-state lock";
 }
 
 /// From a new queue, run one single-wave workgroup of the kernel tagged 1 that
