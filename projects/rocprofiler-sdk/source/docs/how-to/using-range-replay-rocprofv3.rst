@@ -724,17 +724,17 @@ A repeated counter differs between passes
 See also
 ========
 
-* :ref:`kernel-counter-collection` — counter collection, application replay, and input files
-* :ref:`using-kernel-replay-rocprofv3` — one dispatch in process
-* :ref:`using-range-replay` — the same service from a custom tool
-* :ref:`using-thread-trace`, :ref:`using-spm`, :ref:`using-pc-sampling` — the services to collect in
+* :ref:`kernel-counter-collection`: counter collection, application replay, and input files
+* :ref:`using-kernel-replay-rocprofv3`: one dispatch in process
+* :ref:`using-range-replay`: the same service from a custom tool
+* :ref:`using-thread-trace`, :ref:`using-spm`, :ref:`using-pc-sampling`: the services to collect in
   a separate run
-* :ref:`range-replay-sdk-api` — payload and operations
-* :ref:`range-replay-conceptual` — the mechanism
-* :ref:`range-replay-host` — host replay implementation and tests
-* :ref:`range-replay-soundness` — decline rules
-* :ref:`range-replay-performance` — the cost model and the info-log lines
-* :ref:`kernel-replay-memory-snapshot` — which allocations are copied
-* :ref:`using-rocprofiler-sdk-roctx` — ``roctxRangePush`` and pause/resume
-* :ref:`gpu-performance-level` — pinning clocks
+* :ref:`range-replay-sdk-api`: payload and operations
+* :ref:`range-replay-conceptual`: the mechanism
+* :ref:`range-replay-host`: host replay implementation and tests
+* :ref:`range-replay-soundness`: decline rules
+* :ref:`range-replay-performance`: the cost model and the info-log lines
+* :ref:`kernel-replay-memory-snapshot`: which allocations are copied
+* :ref:`using-rocprofiler-sdk-roctx`: ``roctxRangePush`` and pause/resume
+* :ref:`gpu-performance-level`: pinning clocks
 * `HIP memory management <https://rocm.docs.amd.com/projects/HIP/en/latest/how-to/hip_runtime_api/memory_management.html>`_

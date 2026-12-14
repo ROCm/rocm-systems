@@ -193,9 +193,9 @@ interesting counters are.
 
 ## Documentation in this section
 
-- **{ref}`using-range-replay-rocprofv3`** — application replay, then range replay: commands,
+- **{ref}`using-range-replay-rocprofv3`**: application replay, then range replay: commands,
   diagrams, output, and the host-replay contract.
-- **{ref}`using-range-replay`** — subscribing from a custom tool.
+- **{ref}`using-range-replay`**: subscribing from a custom tool.
 - **[Callback API and tool configuration](range_replay_callback_api.md)** — the
   `ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY` domain, its three operations, the payload struct,
   pass-count semantics, the localized context toggles, and how a tool configures range replay.
