@@ -190,56 +190,115 @@ TEST(Vop3CvtPkCdna3Mode3, ZeroTrapstsPackedConversionsSucceedInMode3) {
   const uint32_t vb = wf->vgpr_alloc().base;
 
   auto run_vop3 = [&](uint32_t op, uint32_t src0_val, uint32_t src1_val, uint32_t src2_val,
-                      bool has_src2, uint32_t clamp = 0) {
+                      bool has_src2, uint32_t init_trapsts, uint32_t clamp = 0, uint32_t omod = 0) {
     cu->write_vgpr(vb + 0, 0, src0_val);
     cu->write_vgpr(vb + 1, 0, src1_val);
     cu->write_vgpr(vb + 2, 0, src2_val);
-    cu->write_vgpr(vb + kDstVgpr, 0, src2_val);
-    wf->set_trapsts(0x55u);
+    cu->write_vgpr(vb + kDstVgpr, 0, has_src2 ? DST_SENTINEL : src2_val);
+    wf->set_trapsts(init_trapsts);
     const uint32_t words[2] = {kDstVgpr | (clamp << 15) | (op << 16) | (0x34u << 26),
-                               256u | (257u << 9) | ((has_src2 ? 258u : 0u) << 18)};
+                               256u | (257u << 9) | ((has_src2 ? 258u : 0u) << 18) |
+                                   ((omod & 0x3u) << 27)};
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
     EXPECT_NE(inst, nullptr);
     return cu->execute_instruction(inst.get(), *wf).succeeded();
   };
 
-  // V_CVT_PKRTZ_F16_F32: (1.0f, -2.0f) -> 0xc0003c00, TRAPSTS preserved.
-  ASSERT_TRUE(run_vop3(cdna3::kVCvtPkrtzF16F32Vop3, 0x3f800000u, 0xc0000000u, DST_SENTINEL, false));
-  EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0xc0003c00u);
-  EXPECT_EQ(wf->trapsts(), 0x55u);
+  for (uint32_t init_trapsts : {0u, 0x55u}) {
+    SCOPED_TRACE(init_trapsts);
+    wf->set_mode_raw(0x0f0u); // DX10_CLAMP=0, IEEE=0, denorms preserved.
 
-  // V_CVT_PK_U8_F32: 1.5f at byte 1 into 0x11223344 -> 0x11220244, TRAPSTS preserved.
-  ASSERT_TRUE(run_vop3(cdna3::kVCvtPkU8F32Vop3, 0x3fc00000u, 1u, 0x11223344u, true));
-  EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11220244u);
-  EXPECT_EQ(wf->trapsts(), 0x55u);
+    // V_CVT_PKRTZ_F16_F32: plain, clamp, and mul:2 succeed in mode 3; unmeasured mul:4 rejects.
+    ASSERT_TRUE(run_vop3(cdna3::kVCvtPkrtzF16F32Vop3, 0x3f800000u, 0xc0000000u, DST_SENTINEL, false,
+                         init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0xc0003c00u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
 
-  // V_CVT_PKACCUM_U8_F32: unmodified succeeds in mode 3; VOP3 CLAMP rejects mode 3.
-  ASSERT_TRUE(run_vop3(cdna3::kVCvtPkaccumU8F32Vop3, 0x3fc00000u, 1u, 0x11223344u, false));
-  EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11220244u);
-  EXPECT_EQ(wf->trapsts(), 0x55u);
-  EXPECT_FALSE(
-      run_vop3(cdna3::kVCvtPkaccumU8F32Vop3, 0x3fc00000u, 1u, 0x11223344u, false, /*clamp=*/1));
-  EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11223344u);
-  EXPECT_EQ(wf->trapsts(), 0x55u);
+    ASSERT_TRUE(run_vop3(cdna3::kVCvtPkrtzF16F32Vop3, 0x3f800000u, 0xc0000000u, DST_SENTINEL, false,
+                         init_trapsts, /*clamp=*/1));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0xc0003c00u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
 
-  // V_CVT_PKNORM_{I16,U16}_{F32,F16}: all four succeed in mode 3 and preserve TRAPSTS.
-  ASSERT_TRUE(
-      run_vop3(cdna3::kVCvtPknormI16F32Vop3, 0x3f800000u, 0xbf800000u, DST_SENTINEL, false));
-  EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x80017fffu);
-  EXPECT_EQ(wf->trapsts(), 0x55u);
+    ASSERT_TRUE(run_vop3(cdna3::kVCvtPkrtzF16F32Vop3, 0x3f800000u, 0xc0000000u, DST_SENTINEL, false,
+                         init_trapsts, /*clamp=*/0, /*omod=*/1));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0xc0003c00u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
 
-  ASSERT_TRUE(
-      run_vop3(cdna3::kVCvtPknormU16F32Vop3, 0x3f800000u, 0xbf800000u, DST_SENTINEL, false));
-  EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x0000ffffu);
-  EXPECT_EQ(wf->trapsts(), 0x55u);
+    EXPECT_FALSE(run_vop3(cdna3::kVCvtPkrtzF16F32Vop3, 0x3f800000u, 0xc0000000u, DST_SENTINEL,
+                          false, init_trapsts, /*clamp=*/0, /*omod=*/2));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), DST_SENTINEL);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
 
-  ASSERT_TRUE(run_vop3(cdna3::kVCvtPknormI16F16Vop3, 0x3c00u, 0xbc00u, DST_SENTINEL, false));
-  EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x80017fffu);
-  EXPECT_EQ(wf->trapsts(), 0x55u);
+    // V_CVT_PK_U8_F32: 1.5f at byte 1 into src2=0x11223344 (with vdst seeded to DST_SENTINEL) ->
+    // 0x11220244; unmeasured VOP3 CLAMP rejects mode 3.
+    ASSERT_TRUE(
+        run_vop3(cdna3::kVCvtPkU8F32Vop3, 0x3fc00000u, 1u, 0x11223344u, true, init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11220244u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
 
-  ASSERT_TRUE(run_vop3(cdna3::kVCvtPknormU16F16Vop3, 0x3c00u, 0xbc00u, DST_SENTINEL, false));
-  EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x0000ffffu);
-  EXPECT_EQ(wf->trapsts(), 0x55u);
+    EXPECT_FALSE(run_vop3(cdna3::kVCvtPkU8F32Vop3, 0x3fc00000u, 1u, 0x11223344u, true, init_trapsts,
+                          /*clamp=*/1));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), DST_SENTINEL);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    // V_CVT_PKACCUM_U8_F32: honors guest FP32 rounding and input-denormal flushing in mode 3;
+    // VOP3 CLAMP rejects mode 3.
+    ASSERT_TRUE(
+        run_vop3(cdna3::kVCvtPkaccumU8F32Vop3, 0x3fc00000u, 1u, 0x11223344u, false, init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11220244u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    wf->set_mode_raw(0x0f3u); // RTZ rounds 1.5f down to byte 1.
+    ASSERT_TRUE(
+        run_vop3(cdna3::kVCvtPkaccumU8F32Vop3, 0x3fc00000u, 1u, 0x11223344u, false, init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11220144u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    wf->set_mode_raw(0x0f1u); // RTP with FP32 input denorms preserved rounds +2^-149 up to byte 1.
+    ASSERT_TRUE(
+        run_vop3(cdna3::kVCvtPkaccumU8F32Vop3, 0x00000001u, 1u, 0x11223344u, false, init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11220144u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    wf->set_mode_raw(0x0e1u); // RTP with FP32 input denorms flushed packs byte 0.
+    ASSERT_TRUE(
+        run_vop3(cdna3::kVCvtPkaccumU8F32Vop3, 0x00000001u, 1u, 0x11223344u, false, init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11220044u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    wf->set_mode_raw(0x0f0u);
+    EXPECT_FALSE(run_vop3(cdna3::kVCvtPkaccumU8F32Vop3, 0x3fc00000u, 1u, 0x11223344u, false,
+                          init_trapsts, /*clamp=*/1));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x11223344u);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    // V_CVT_PKNORM_{I16,U16}_{F32,F16}: unmodified forms succeed in mode 3; unmeasured CLAMP
+    // rejects mode 3.
+    ASSERT_TRUE(run_vop3(cdna3::kVCvtPknormI16F32Vop3, 0x3f800000u, 0xbf800000u, DST_SENTINEL,
+                         false, init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x80017fffu);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    EXPECT_FALSE(run_vop3(cdna3::kVCvtPknormI16F32Vop3, 0x3f800000u, 0xbf800000u, DST_SENTINEL,
+                          false, init_trapsts, /*clamp=*/1));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), DST_SENTINEL);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    ASSERT_TRUE(run_vop3(cdna3::kVCvtPknormU16F32Vop3, 0x3f800000u, 0xbf800000u, DST_SENTINEL,
+                         false, init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x0000ffffu);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    ASSERT_TRUE(run_vop3(cdna3::kVCvtPknormI16F16Vop3, 0x3c00u, 0xbc00u, DST_SENTINEL, false,
+                         init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x80017fffu);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+    ASSERT_TRUE(run_vop3(cdna3::kVCvtPknormU16F16Vop3, 0x3c00u, 0xbc00u, DST_SENTINEL, false,
+                         init_trapsts));
+    EXPECT_EQ(cu->read_vgpr(vb + kDstVgpr, 0), 0x0000ffffu);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+  }
   wf->halt();
 }
 } // namespace

@@ -611,12 +611,15 @@ namespace {
 
 template <typename Call, typename Mask>
 int run_cdna_pk_norm_f16(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-                         uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
+                         uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                         bool allow_mode3_clamp) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
-  if ((instruction_flags >> 32) && rocjitsu::arith::reports_fp_status(flags)) {
+  const bool unmeasured_clamp = !allow_mode3_clamp && (instruction_flags & RJ_ARITH_ALU_CLAMP) != 0;
+  if (((instruction_flags >> 32) || unmeasured_clamp) &&
+      rocjitsu::arith::reports_fp_status(flags)) {
     if (int error = call(numeric_flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr)) {
       return error;
     }
@@ -627,12 +630,15 @@ int run_cdna_pk_norm_f16(Call call, uint64_t flags, Mask exec_mask, uint64_t ins
 
 template <typename Call, typename Mask>
 int run_cdna_pk_norm_f32(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-                         uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
+                         uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                         bool allow_mode3_clamp) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
-  if ((instruction_flags >> 32) && rocjitsu::arith::reports_fp_status(flags)) {
+  const bool unmeasured_clamp = !allow_mode3_clamp && (instruction_flags & RJ_ARITH_ALU_CLAMP) != 0;
+  if (((instruction_flags >> 32) || unmeasured_clamp) &&
+      rocjitsu::arith::reports_fp_status(flags)) {
     if (int error = call(numeric_flags, 0, instruction_flags, nullptr, nullptr, nullptr)) {
       return error;
     }
@@ -644,13 +650,13 @@ int run_cdna_pk_norm_f32(Call call, uint64_t flags, Mask exec_mask, uint64_t ins
 } // namespace
 
 // gfx942 shares the RDNA3 packed normalized model and leaves TRAPSTS unchanged across all 8
-// MI300X Wave 3A guest MODE presets; DPP has no CDNA3/CDNA4 encoding and rejects mode 3.
+// MI300X Wave 3A guest MODE presets; DPP and unmeasured VOP3 CLAMP reject mode 3.
 int rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               [[maybe_unused]] uint32_t *trapsts) {
   return run_cdna_pk_norm_f16(rj_arith_v_cvt_pk_norm_i16_f16_w32, flags, exec_mask,
-                              instruction_flags, d, a, b);
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/false);
 }
 
 int rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
@@ -658,7 +664,7 @@ int rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               [[maybe_unused]] uint32_t *trapsts) {
   return run_cdna_pk_norm_f16(rj_arith_v_cvt_pk_norm_i16_f16_w64, flags, exec_mask,
-                              instruction_flags, d, a, b);
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/false);
 }
 
 int rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
@@ -666,7 +672,7 @@ int rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               [[maybe_unused]] uint32_t *trapsts) {
   return run_cdna_pk_norm_f16(rj_arith_v_cvt_pk_norm_u16_f16_w32, flags, exec_mask,
-                              instruction_flags, d, a, b);
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/false);
 }
 
 int rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
@@ -674,92 +680,97 @@ int rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               [[maybe_unused]] uint32_t *trapsts) {
   return run_cdna_pk_norm_f16(rj_arith_v_cvt_pk_norm_u16_f16_w64, flags, exec_mask,
-                              instruction_flags, d, a, b);
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/false);
 }
 
 int rj_arith_v_cvt_pk_norm_i16_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b) {
   return run_cdna_pk_norm_f32(rj_arith_v_cvt_pk_norm_i16_f32_w32, flags, exec_mask,
-                              instruction_flags, d, a, b);
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/false);
 }
 
 int rj_arith_v_cvt_pk_norm_i16_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b) {
   return run_cdna_pk_norm_f32(rj_arith_v_cvt_pk_norm_i16_f32_w64, flags, exec_mask,
-                              instruction_flags, d, a, b);
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/false);
 }
 
 int rj_arith_v_cvt_pk_norm_u16_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b) {
   return run_cdna_pk_norm_f32(rj_arith_v_cvt_pk_norm_u16_f32_w32, flags, exec_mask,
-                              instruction_flags, d, a, b);
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/false);
 }
 
 int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b) {
   return run_cdna_pk_norm_f32(rj_arith_v_cvt_pk_norm_u16_f32_w64, flags, exec_mask,
-                              instruction_flags, d, a, b);
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/false);
 }
 
-// gfx950 shares the gfx942 packed normalized numeric and zero-TRAPSTS model on MI350X.
+// gfx950 shares the gfx942 packed normalized numeric and zero-TRAPSTS model on MI350X (including
+// VOP3 CLAMP, captured in div_cvt_micro).
 int rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
-                                              uint32_t *trapsts) {
-  return rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts);
+                                              [[maybe_unused]] uint32_t *trapsts) {
+  return run_cdna_pk_norm_f16(rj_arith_v_cvt_pk_norm_i16_f16_w32, flags, exec_mask,
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
 int rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
-                                              uint32_t *trapsts) {
-  return rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts);
+                                              [[maybe_unused]] uint32_t *trapsts) {
+  return run_cdna_pk_norm_f16(rj_arith_v_cvt_pk_norm_i16_f16_w64, flags, exec_mask,
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
 int rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
-                                              uint32_t *trapsts) {
-  return rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts);
+                                              [[maybe_unused]] uint32_t *trapsts) {
+  return run_cdna_pk_norm_f16(rj_arith_v_cvt_pk_norm_u16_f16_w32, flags, exec_mask,
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
 int rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
-                                              uint32_t *trapsts) {
-  return rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts);
+                                              [[maybe_unused]] uint32_t *trapsts) {
+  return run_cdna_pk_norm_f16(rj_arith_v_cvt_pk_norm_u16_f16_w64, flags, exec_mask,
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
 int rj_arith_v_cvt_pk_norm_i16_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b) {
-  return rj_arith_v_cvt_pk_norm_i16_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b);
+  return run_cdna_pk_norm_f32(rj_arith_v_cvt_pk_norm_i16_f32_w32, flags, exec_mask,
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
 int rj_arith_v_cvt_pk_norm_i16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b) {
-  return rj_arith_v_cvt_pk_norm_i16_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b);
+  return run_cdna_pk_norm_f32(rj_arith_v_cvt_pk_norm_i16_f32_w64, flags, exec_mask,
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
 int rj_arith_v_cvt_pk_norm_u16_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b) {
-  return rj_arith_v_cvt_pk_norm_u16_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b);
+  return run_cdna_pk_norm_f32(rj_arith_v_cvt_pk_norm_u16_f32_w32, flags, exec_mask,
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
 int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b) {
-  return rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b);
+  return run_cdna_pk_norm_f32(rj_arith_v_cvt_pk_norm_u16_f32_w64, flags, exec_mask,
+                              instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
 // RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 packed normalized model.
