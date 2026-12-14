@@ -30,6 +30,20 @@ uint8_t WaitcheckTarget::legacy_scratch_halves(const Operand *op) {
   return selector == amdgpu::kFlatScratchSelectorLast && !op->to_register_ref() ? 2u : 0u;
 }
 
+void WaitcheckTarget::add_cross_bank_use(RegisterSet &uses, RegisterRef ref,
+                                         const Instruction &inst, rocjitsu::IsaFamily arch) {
+  // A malformed wide memory or matrix source can span the boundary between
+  // v255 and acc0. Keep the simulator's contiguous read possible alongside
+  // the out-of-allocation fallback, without using it to prove a wait exact.
+  if (ref.cls == RegClass::VGPR &&
+      (inst.is_memory_op() || (inst.flags() & MATRIX_REGISTER_ACCESSES)) &&
+      (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) &&
+      ref.index < amdgpu::ACC_VGPR_OFFSET && ref.index + ref.width > amdgpu::ACC_VGPR_OFFSET) {
+    uses.expand({RegClass::ACC_VGPR, 0,
+                 static_cast<uint8_t>(ref.index + ref.width - amdgpu::ACC_VGPR_OFFSET)});
+  }
+}
+
 std::optional<RegisterRef> WaitcheckTarget::source_register(const Instruction &inst, int index,
                                                             rocjitsu::IsaFamily arch) {
   const Operand &operand = *inst.src_operand(index);

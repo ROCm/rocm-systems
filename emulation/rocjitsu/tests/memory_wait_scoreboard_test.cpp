@@ -2218,10 +2218,27 @@ TEST(MemoryWaitExecutionTest, Cdna5UnallocatedAtomicResultSuppressesTheLdsUpdate
     memory.write32(pc + 8, add[0]);
     memory.write32(pc + 12, add[1]);
     cu->step();
+    class Observer final : public ExecutionPlugin {
+    public:
+      Observer() : ExecutionPlugin("atomic_reads") {}
+      uint64_t lanes = 0;
+      void onAmdgpuReadVgprLanes(const Wavefront *, uint32_t, uint64_t mask, uint8_t) override {
+        lanes |= mask;
+      }
+    };
+    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    auto observer = std::make_unique<Observer>();
+    auto *observed = observer.get();
+    ASSERT_TRUE(group->add(std::move(observer)));
+    cu->set_plugin_group(group);
+    group->onInit();
     wf->set_vgpr_msb_mode(0x40); // Only the return destination is in bank 1.
     cu->step();
     EXPECT_EQ(wf->pc, pc + 16);
     const bool fits = dst == 31;
+    EXPECT_EQ(observed->lanes, fits ? 1u : 0u);
+    EXPECT_EQ(wf->exec(), 1u);
+    EXPECT_EQ(wf->ensure_memory_wait_scoreboard().outstanding(WaitCounterKind::Ds), 2u);
     EXPECT_EQ(cu->memory_wait_diagnostic_count(), fits ? 1u : 0u);
     EXPECT_EQ(wf->lds().read32(8), fits ? 42u : 41u);
     EXPECT_EQ(cu->read_vgpr(vb + 256 + dst, 0), fits ? 41u : 0xfeedu);

@@ -87,7 +87,9 @@ RegisterEffects register_effects(const Instruction &inst, rocjitsu::IsaFamily ar
     if (i == 0 && scalar_address && ref->cls == RegClass::VGPR) {
       ref->width = 1;
     }
-    effects.uses.expand(wave_sized_register(*op, *ref, wave_size));
+    const auto source = wave_sized_register(*op, *ref, wave_size);
+    effects.uses.expand(source);
+    WaitcheckTarget::add_cross_bank_use(effects.uses, source, inst, arch);
   }
   inst.implicit_uses(effects.uses);
   if (inst.flags() & WRITES_EXEC) {

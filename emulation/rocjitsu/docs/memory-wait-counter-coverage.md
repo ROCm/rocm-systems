@@ -105,11 +105,13 @@ release an older load even when the younger load uses the other pipeline.
 Overlapping register writes from different pipelines still require a wait.
 A newer result supersedes a fully covered older dependency only within
 the same ordered class; other classes and unordered results remain tracked.
-On RDNA1 through RDNA3.5, a partial VMcnt wait retires these reads in issue
-order across writeback classes. RDNA3 ISA §5.6 distinguishes VGPR write order
-from in-order counter decrement. LLVM's SIInsertWaitcnts normalizes sample and
-BVH reads to VMEM reads on these targets in counterOutOfOrder, while checking
-the VMEM writeback type separately for overwrites.
+On RDNA1/2, a partial `vmcnt` wait retires these reads across writeback
+classes in issue order. On RDNA3/3.5, samples and ordinary loads share
+that order only when the kernel enables `MEM_ORDERED`. With the bit clear,
+a sample followed by an ordinary load can leave the sample pending after
+`vmcnt(1)`. The static checker also treats an unknown launch mode as
+unordered. Even with `MEM_ORDERED` set, overlapping writes from different
+writeback classes still require a wait.
 
 Indexed LDS results are written to registers in issue order on every target, so
 an incoming indexed LDS load does not need a wait before overwriting a pending

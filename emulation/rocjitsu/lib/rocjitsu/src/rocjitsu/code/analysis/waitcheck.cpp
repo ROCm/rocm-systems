@@ -3295,15 +3295,8 @@ std::optional<RegisterRef> Analyzer::scalar_source(RegisterRef ref) const {
 void Analyzer::add_source_use(RegisterSet &uses, RegisterRef ref, const Operand &op,
                               const Instruction &inst, const VgprMsbState &banks,
                               rocjitsu::IsaFamily arch, bool guaranteed_vmem_sources) const {
-  // A malformed wide memory or matrix source can span the boundary between
-  // v255 and acc0. Keep the simulator's contiguous read possible alongside
-  // the out-of-allocation fallback, without using it to prove a wait exact.
-  if (!guaranteed_vmem_sources && ref.cls == RegClass::VGPR &&
-      (inst.is_memory_op() || (inst.flags() & MATRIX_REGISTER_ACCESSES)) &&
-      (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) &&
-      ref.index < amdgpu::ACC_VGPR_OFFSET && ref.index + ref.width > amdgpu::ACC_VGPR_OFFSET) {
-    uses.expand({RegClass::ACC_VGPR, 0,
-                 static_cast<uint8_t>(ref.index + ref.width - amdgpu::ACC_VGPR_OFFSET)});
+  if (!guaranteed_vmem_sources) {
+    WaitcheckTarget::add_cross_bank_use(uses, ref, inst, arch);
   }
   if (ref.cls == RegClass::SGPR && !inst.is_memory_op()) {
     if (const auto physical = scalar_source(ref)) {
@@ -4220,6 +4213,7 @@ struct LdsAddress {
   uint32_t vgpr;
   int32_t offset;
   uint32_t bytes;
+  uint32_t alignment;
   bool scale_offset = false;
 };
 
@@ -4276,13 +4270,15 @@ std::optional<LdsAddress> cdna5_lds_address(const Instruction &inst) {
   if (inst.size() == sizeof(cdna5::VdsMachineInst)) {
     cdna5::VdsMachineInst ds{};
     std::memcpy(&ds, inst.raw_encoding(), sizeof(ds));
-    return LdsAddress{ds.addr, (ds.offset1 << 8) | ds.offset0, bytes};
+    // Aligned DS mode rounds addresses down, including to 16 bytes for B96.
+    return LdsAddress{ds.addr, (ds.offset1 << 8) | ds.offset0, bytes, std::bit_ceil(bytes)};
   }
   if (inst.size() == sizeof(cdna5::VglobalMachineInst)) {
     cdna5::VglobalMachineInst dma{};
     std::memcpy(&dma, inst.raw_encoding(), sizeof(dma));
     const auto addr = WaitcheckTarget::is_async_lds_store(inst) ? dma.vsrc : dma.vdst;
-    return LdsAddress{addr, cdna5::signed_ioffset(dma.ioffset), bytes, dma.scale_offset != 0};
+    return LdsAddress{addr, cdna5::signed_ioffset(dma.ioffset), bytes, std::min(bytes, 4u),
+                      dma.scale_offset != 0};
   }
   return std::nullopt;
 }
@@ -4357,7 +4353,7 @@ bool Analyzer::disjoint_async_lds_accesses(const PendingEvent &event,
         // IOFFSET adds in bytes to the 32-bit LDS address even when the
         // global address uses scale_offset.
         const uint32_t begin = static_cast<uint32_t>(*base) + address->offset;
-        if (begin % std::min(address->bytes, 4u)) {
+        if (begin % address->alignment) {
           break;
         }
         return ByteInterval::within(begin, address->bytes, UINT32_MAX);
