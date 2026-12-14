@@ -23,7 +23,8 @@ enum class PackedConversion { HalfRtz, Signed, Unsigned };
 
 // Check paired 16-bit conversions and packed result ordering for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
-template <int Lanes, bool Exact = true, bool StatusNoopExact = false, typename Call>
+template <int Lanes, bool Exact = true, bool StatusNoopExact = false,
+          uint64_t StatusUnsupportedModifiers = 0, typename Call>
 void check_packed(Call call, PackedConversion operation, bool sdwa = false,
                   bool preserves_status = false) {
   int op = int(operation);
@@ -58,7 +59,7 @@ void check_packed(Call call, PackedConversion operation, bool sdwa = false,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       sdwa ? RJ_ARITH_CVT_SDWA : 0, /*status_free=*/true, StatusNoopExact,
-      /*reports_status=*/false, /*reports_silent=*/preserves_status);
+      /*reports_status=*/false, /*reports_silent=*/preserves_status, StatusUnsupportedModifiers);
 }
 
 } // namespace
@@ -163,13 +164,17 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx1250, Arithmetic) {
   check_packed<64, false>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx1250, PackedConversion::HalfRtz);
 }
 
-// gfx942 shares the RDNA3 model and matches MI300X captures.
+// gfx942 shares the RDNA3 model and matches MI300X captures (including TRAPSTS == 0 across Wave
+// 3A/3C plain and final_micro_closure mul:2/clamp captures in mode 3; unmeasured mul:4/div:2
+// OMOD encodings return UNSUPPORTED_FP_STATUS in mode 3).
 TEST(ConversionCvtPkRtzF16F32W32Gfx942, Arithmetic) {
-  check_packed<32, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942, PackedConversion::HalfRtz);
+  check_packed<32, true, true, RJ_ARITH_ALU_OMOD_4>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942,
+                                                    PackedConversion::HalfRtz);
 }
 
 TEST(ConversionCvtPkRtzF16F32W64Gfx942, Arithmetic) {
-  check_packed<64, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942, PackedConversion::HalfRtz);
+  check_packed<64, true, true, RJ_ARITH_ALU_OMOD_4>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942,
+                                                    PackedConversion::HalfRtz);
 }
 
 // gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0 in

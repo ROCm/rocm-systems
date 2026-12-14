@@ -181,8 +181,9 @@ int rj_arith_v_cvt_off_f32_i4_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // change. Input-denormal flushing applies before rounding. RJ_ARITH_FP16_OVFL,
 // guest IEEE and output-denormal flags have no numerical effect.
 // RDNA3 APIs take trapsts; RDNA4 APIs take excp_flag_user.
-// bit_exact_strict_with_fp_status FP status reporting is unsupported except on non-DPP _gfx950,
-// where MI350X Wave 4A captures leave TRAPSTS unchanged across all 8 guest MODE presets.
+// bit_exact_strict_with_fp_status FP status reporting is unsupported except on non-DPP _gfx942
+// (without CLAMP) and _gfx950, where MI300X Wave 3A and MI350X Wave 4A / div_cvt_micro captures
+// leave TRAPSTS unchanged.
 int rj_arith_v_cvt_pk_u8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
@@ -268,9 +269,10 @@ int rj_arith_v_cvt_pk_u16_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // _gfx12. Other normalized forms use the same API without an architecture suffix on both
 // architectures. Half sources honor input-denormal flushing. Guest IEEE and
 // output-denormal flags have no numerical effect.
-// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS except on non-DPP _gfx950 packed
-// normalized conversions (v_cvt_pk_norm_{i16,u16}_{f16,f32}_w{32,64}_gfx950), where MI350X Wave 4A
-// captures leave TRAPSTS unchanged across all 8 guest MODE presets.
+// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS on packed forms except on non-DPP
+// _gfx942 (without CLAMP) and _gfx950 packed normalized conversions
+// (v_cvt_pk_norm_{i16,u16}_{f16,f32}_w{32,64}_gfx942/_gfx950), where MI300X Wave 3A and MI350X Wave
+// 4A / div_cvt_micro captures leave TRAPSTS unchanged.
 
 int rj_arith_v_cvt_pk_norm_i16_f32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
@@ -537,10 +539,9 @@ int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // The FP16 RTZ form honors input and output-denormal flushing; integer forms
 // accept those controls without numerical effect. Guest IEEE has no effect.
 // The unsuffixed and gfx12 FP16 RTZ entries preserve the sticky causes in strict status mode
-// for non-SDWA encodings. Non-DPP _gfx950 RTZ FP16 packing also accepts it: MI350X trap32
-// captures leave TRAPSTS unchanged across six guest FP MODE presets (0x2f0, 0x200, 0x0f0,
-// 0x2ff, 0x2f0 + FP16_OVFL, 0x3f0; IEEE=0 with denormal flushing is extrapolated from those
-// presets). Other packed forms reject FP status reporting.
+// for non-SDWA encodings. Non-DPP _gfx942 (with OMOD clear or mul:2) and _gfx950 RTZ FP16 packing
+// also accept it and leave TRAPSTS unchanged across MI300X Wave 3A/3C + final_micro_closure and
+// MI350X trap32 captures. Other packed forms reject FP status reporting.
 
 // RDNA1/2 SDWA callers use the _gfx10 RTZ entry points below, which accept
 // numeric mode 2 and ignore OMOD/CLAMP (gfx1010/gfx1030 Probe 1B, 2026-12-03).
@@ -552,7 +553,8 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
                                       uint32_t *trapsts);
 
 // gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
-// non-DPP _gfx950 also accepts bit_exact_strict_with_fp_status and leaves trapsts unchanged.
+// non-DPP forms also accept bit_exact_strict_with_fp_status and leave trapsts unchanged (on
+// _gfx942, unmeasured mul:4/div:2 OMOD encodings return UNSUPPORTED_FP_STATUS).
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
@@ -620,7 +622,8 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       uint32_t *trapsts);
 
 // gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
-// non-DPP _gfx950 also accepts bit_exact_strict_with_fp_status and leaves trapsts unchanged.
+// non-DPP forms also accept bit_exact_strict_with_fp_status and leave trapsts unchanged (on
+// _gfx942, unmeasured mul:4/div:2 OMOD encodings return UNSUPPORTED_FP_STATUS).
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
@@ -1865,11 +1868,9 @@ int rj_arith_v_cvt_pkaccum_u8_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *c, uint32_t *trapsts);
 
 // MI300X (gfx942) and MI350X (gfx950) PKACCUM honor guest FP32 rounding and input-denormal
-// flushing like PK_U8_F32. Unmodified forms support bit_exact_strict (bit-exact without FP status),
-// and unmodified _gfx950 also accepts bit_exact_strict_with_fp_status and preserves trapsts (zero
-// TRAPSTS across all 8 MI350X Wave 4A MODE presets), whereas _gfx942 returns
-// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS in bit_exact_strict_with_fp_status; VOP3 modifiers remain
-// Loose-only.
+// flushing like PK_U8_F32. Unmodified forms support bit_exact_strict and
+// bit_exact_strict_with_fp_status and preserve trapsts (zero TRAPSTS across all 8 MI300X Wave 3A
+// and MI350X Wave 4A MODE presets); VOP3 modifiers remain Loose-only.
 int rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
