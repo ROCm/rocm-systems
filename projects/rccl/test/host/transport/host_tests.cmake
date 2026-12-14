@@ -49,6 +49,8 @@ set(_MICRO_TRANSPORT_DEFS
   ${_MICRO_AMDSMI_DEF}         # graph/xml.cc
   # Shipping builds set it; it gates whole TUs and net_ib_cast's ncclIbNetCommBase fields.
   ENABLE_FAULT_INJECTION
+  # Shipping builds floor the net_ib_cast post cap at 128 MiB; tests keep the 1 MiB floor so they can split small buffers.
+  RCCL_TEST_IB_CAST_SMALL_MIN_CAP
   COLL_NET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/coll_net.cc"
   GENERIC_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/generic.cc"
   NET_IB_COMMON_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib/common.cc"
