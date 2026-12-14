@@ -2425,6 +2425,15 @@ static testResult_t createTestDevComms(ncclComm_t* comms, int nComms, ncclDevCom
 }
 
 static testResult_t destroyTestDevComms(ncclComm_t* comms, int nComms, ncclDevComm* devComms, int nDevComms) {
+  // Drain each GPU first: on gfx1250 the hipFree in the GIN anvil window
+  // deregistration otherwise intermittently spins forever after hipMemRelease,
+  // even though the test streams are already synchronized.
+  for (int i = 0; i < nComms; i++) {
+    int dev;
+    NCCLCHECK(ncclCommCuDevice(comms[i], &dev));
+    CUDACHECK(cudaSetDevice(dev));
+    CUDACHECK(cudaDeviceSynchronize());
+  }
   for (int i = 0; i < nComms; i++) {
     for (int k = nDevComms - 1; k >= 0; k--) {
       NCCLCHECK(ncclDevCommDestroy(comms[i], devComms + i*testMaxDevComms + k));
