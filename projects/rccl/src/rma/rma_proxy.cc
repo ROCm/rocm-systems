@@ -341,9 +341,11 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclRma_t* rmaComm, void* rmaProxyCtx) {
   // rmaCtx is NULL when rmaComm->createContext failed and this runs as its cleanup.
   if (ctx->rmaCtx) NCCLCHECK(rmaComm->destroyContext(ctx->rmaCtx));
 
-  // Free descriptors remaining in circular buffers
+  // Free descriptors remaining in circular buffers. circularBuffers, pis and cis are separate allocations
+  // (ncclRmaProxyCtxAlloc), so a failure between them leaves some set and others NULL: walk the pending
+  // descriptors only when both indices exist, and still release the buffer array.
   if (ctx->circularBuffers) {
-    for (int i = 0; i < ctx->comm->nRanks; i++) {
+    for (int i = 0; ctx->pis && ctx->cis && i < ctx->comm->nRanks; i++) {
       uint32_t ci = COMPILER_ATOMIC_LOAD_32(&ctx->cis[i], std::memory_order_relaxed);
       uint32_t pi = COMPILER_ATOMIC_LOAD_32(&ctx->pis[i], std::memory_order_relaxed);
       // Free any remaining pending descriptors

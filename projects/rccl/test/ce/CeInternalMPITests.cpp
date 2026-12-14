@@ -1152,11 +1152,14 @@ TEST_F(CeRmaInternalCtxUnevenNodesTest, NonSymmetricCommBuildsNoInternalContexts
 // gate is part of a collective, so a split decision is the defect regardless of its value.
 TEST_F(CeRmaInternalCtxUnevenNodesTest, AllRanksAgreeOnInternalContexts)
 {
+    // Unequal ranks per node never take the hierarchical CE path, symmetric or not: the comm-wide
+    // LSA team is the gcd of the node sizes and stays below the largest node. So no rank builds the
+    // contexts, and every rank must say so. This pins the agreement invariant on the symmetric
+    // arm; the non-symmetric arm, where the old gate diverged per rank, is the test above.
     const int  numIntCtx = comm_->rmaState.rmaProxyState.numIntCtx;
     const bool none      = MPIHelpers::allRanksTrue(numIntCtx == 0);
-    const bool all       = MPIHelpers::allRanksTrue(numIntCtx > 0);
-    EXPECT_TRUE(none || all) << "rank " << comm_->rank << " has " << numIntCtx
-                             << " internal contexts while other ranks differ";
+    EXPECT_TRUE(none) << "rank " << comm_->rank << " has " << numIntCtx
+                      << " internal contexts on a comm with unequal ranks per node";
     ASSERT_NO_FATAL_FAILURE(expectAllGatherWorks());
 }
 

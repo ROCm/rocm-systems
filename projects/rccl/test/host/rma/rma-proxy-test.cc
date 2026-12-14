@@ -911,4 +911,20 @@ TEST_F(RmaProxyAllocGraphTest, PluginCreateContextFailure_IsReturnedWithoutDestr
     EXPECT_EQ(0, rmaNet_.destroyCtxCalls);
 }
 
+// ncclRmaProxyCtxAlloc callocs circularBuffers, pis and cis one after the other, so an allocation
+// failure between them hands the teardown a context with the buffers but no indices. The pending
+// descriptor walk reads both indices, so it must be skipped, and the buffer array still released.
+TEST_F(RmaProxyAllocGraphTest, DestroyContext_CircularBuffersWithoutIndices_SkipsThePendingWalk) {
+    auto* partial = static_cast<ncclRmaProxyCtx*>(calloc(1, sizeof(ncclRmaProxyCtx)));
+    ASSERT_NE(nullptr, partial);
+    partial->comm      = comm_.get();
+    partial->queueSize = 4;
+    partial->circularBuffers =
+        static_cast<ncclRmaProxyDesc**>(calloc(static_cast<size_t>(comm_->nRanks) * partial->queueSize, sizeof(void*)));
+    ASSERT_NE(nullptr, partial->circularBuffers);
+
+    // The buffers are freed by the teardown; a crash here is the failure this test pins.
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, partial));
+}
+
 }  // namespace
