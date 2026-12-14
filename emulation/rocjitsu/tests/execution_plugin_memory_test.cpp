@@ -9,9 +9,13 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
+#include "rocjitsu/isa/decode_result.h"
+#include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/lds.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
+#include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -25,7 +29,11 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 
+#include <gtest/gtest.h>
+
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -51,25 +59,23 @@ public:
   using ScalarMemPipeline::ScalarMemPipeline;
 };
 
-/// Records each load into LDS, with the LDS dword at `lds_address` when notified.
+/// Checks the last active lane's result while the load is still counted.
 class LdsDestinationWriteRecorder final : public ExecutionPlugin,
                                           public AmdgpuLdsDestinationWriteObserver {
 public:
   LdsDestinationWriteRecorder() : ExecutionPlugin("lds_destination_writes") {}
   bool observes_memory_routing() const override { return true; }
   void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
-    uint32_t value = 0;
-    std::as_const(wf.lds()).read(lds_address, reinterpret_cast<uint8_t *>(&value), sizeof(value));
-    writes.push_back({&inst, value, wf.wait_counters().vmcnt});
+    ++writes;
+    EXPECT_EQ(&inst, expected_instruction);
+    EXPECT_EQ(wf.lds().read32(lds_address), expected_value);
+    EXPECT_EQ(wf.wait_counters().vmcnt, 1u);
   }
 
-  struct Write {
-    const Instruction *instruction;
-    uint32_t lds_value;
-    uint8_t vmcnt;
-  };
+  const Instruction *expected_instruction = nullptr;
+  uint32_t expected_value = 0;
   uint32_t lds_address = 0;
-  std::vector<Write> writes;
+  unsigned writes = 0;
 };
 
 // A load with an LDS destination notifies the observer once, with its bytes
@@ -89,33 +95,50 @@ TEST(ExecutionPluginTest, LdsDestinationLoadNotifiesAfterWritingLds) {
   const uint32_t lds_base = cu->allocate_lds(256);
   wf->set_lds_base(lds_base);
   wf->set_lds_size(256);
-  observer->lds_address = lds_base;
+  wf->set_exec(0b11);
+  wf->set_m0(0);
+  observer->lds_address = lds_base + sizeof(uint32_t); // Last active lane.
 
-  constexpr uint64_t kAddress = 0x8000;
-  constexpr uint32_t kLoadedValue = 0x12345678u;
-  f.mem->load_image(reinterpret_cast<const uint8_t *>(&kLoadedValue), sizeof(kLoadedValue),
-                    kAddress);
-  auto state = std::make_unique<VectorMemState>(GLOBAL_MEM);
-  state->elem_size = sizeof(kLoadedValue);
-  state->num_elems = 1;
-  state->is_load = true;
-  state->lds_dst = true;
-  state->lds_per_lane_addr = true;
-  state->wf_size = wf->wf_size();
-  state->exec_mask = 1;
-  state->lane_mask = 1;
-  state->per_lane_addr[0] = kAddress;
-  state->per_lane_lds_addr[0] = lds_base;
-  auto *load = new TestMemoryInstruction(std::move(state));
+  constexpr uint32_t kAddress = 0x8000;
+  constexpr uint32_t kRaw = 0xabcd1234;
+  constexpr uint32_t kFormatted = 0x1234;
+  f.mem->write32(kAddress, kRaw);
+  const uint32_t sgpr = wf->sgpr_alloc().base;
+  cu->write_sgpr(sgpr, kAddress);
+  cu->write_sgpr(sgpr + 1, 0);
+  cu->write_sgpr(sgpr + 2, sizeof(kRaw));
+  cu->write_sgpr(sgpr + 3, 4u | (4u << 12) | (2u << 15)); // 16_UINT, select X.
+  std::unique_ptr<Decoder> decoder = Decoder::create(cu->arch());
+  ASSERT_NE(decoder, nullptr);
 
-  GlobalMemPipeline pipeline(&cu->l1_vector(), cu->l2());
-  ASSERT_EQ(pipeline.issue(load, *wf), VmAccessOutcome::Complete);
-
-  ASSERT_EQ(observer->writes.size(), 1u);
-  EXPECT_EQ(observer->writes[0].instruction, load);
-  EXPECT_EQ(observer->writes[0].lds_value, kLoadedValue);
-  EXPECT_EQ(observer->writes[0].vmcnt, 1u);
-  EXPECT_EQ(wf->wait_counters().vmcnt, 0u);
+  struct Case {
+    uint16_t opcode;
+    bool to_lds;
+    uint32_t expected;
+  };
+  constexpr Case cases[] = {{cdna4::kBufferLoadDwordMubuf, true, kRaw},
+                            {cdna4::kBufferLoadFormatXMubuf, true, kFormatted},
+                            {cdna4::kBufferLoadFormatXMubuf, false, kFormatted}};
+  for (const auto &[opcode, to_lds, expected] : cases) {
+    SCOPED_TRACE(testing::Message() << "opcode=" << opcode << " lds=" << to_lds);
+    constexpr uint32_t kSentinel = 0xdeadbeef;
+    wf->lds().write32(observer->lds_address, kSentinel);
+    observer->writes = 0;
+    observer->expected_value = expected;
+    const auto words = cdna4::build_mubuf(opcode, {.lds = to_lds, .vdata = 8, .soffset = 128});
+    DecodeResult load = decoder->decode_window(words);
+    ASSERT_TRUE(load.succeeded());
+    observer->expected_instruction = load.value().get();
+    ASSERT_TRUE(cu->execute_instruction(load.value().get(), *wf).succeeded());
+    ASSERT_EQ(test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(load.value()), *wf),
+              VmAccessOutcome::Complete);
+    EXPECT_EQ(wf->wait_counters().vmcnt, 0u);
+    EXPECT_EQ(wf->lds().read32(observer->lds_address), to_lds ? expected : kSentinel);
+    EXPECT_EQ(observer->writes, to_lds ? 1u : 0u);
+    if (!to_lds) {
+      EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8, 1), expected);
+    }
+  }
 }
 
 TEST(ExecutionPluginTest, MemoryPipelineCompletionDoesNotObserveInstructionWrite) {

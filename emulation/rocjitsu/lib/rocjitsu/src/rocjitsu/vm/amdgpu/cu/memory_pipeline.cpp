@@ -789,6 +789,9 @@ MemoryAccessCompletion vector_complete(Instruction &inst, Wavefront &wf, Compute
 
   if (d.buffer_components) {
     complete_buffer_format_load(wf, cu, d);
+    if (d.lds_dst) {
+      cu.plugin_group().onAmdgpuLdsDestinationWritten(inst, wf);
+    }
     return MemoryAccessCompletion::Complete;
   }
 
