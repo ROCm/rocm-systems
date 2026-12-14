@@ -372,6 +372,7 @@ struct AcquirePathProof {
   std::vector<OrdinaryAcquireMember> waits;
   std::vector<uint64_t> proof_offsets;
   bool saw_required_wait = false;
+  bool cache_boundary_exclusive = false;
 };
 
 constexpr uint64_t kMaximumBookkeepingBytes = 64;
@@ -449,10 +450,10 @@ bool prove_invalidate_completion(const AcquirePoint &cache,
   return false;
 }
 
-std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
-                                                   const AcquirePoint &cache,
-                                                   const std::map<uint64_t, AcquirePoint> &points,
-                                                   const AcquireProfile &profile) {
+std::optional<AcquirePathProof>
+prove_acquire_path(const AcquirePoint &load, const AcquirePoint &cache,
+                   const std::map<uint64_t, AcquirePoint> &points, const AcquireProfile &profile,
+                   const std::unordered_set<const BasicBlock *> &extra_boundary_entries) {
   constexpr uint64_t kMaximumLoopPrefixBytes = 128;
   if (!compatible_endpoints(load, cache) || !load.block || !cache.block) {
     return std::nullopt;
@@ -466,6 +467,12 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
     return std::nullopt;
   }
   // The bounded scans and CFG checks reject calls encountered by the proof.
+  const auto has_external_entry = [&](const BasicBlock &block) {
+    return extra_boundary_entries.contains(&block) ||
+           std::ranges::any_of(load.owners, [&](const FaultMutationOwner &owner) {
+             return owner.entry_offset == block.start_offset();
+           });
+  };
   AcquirePathProof proof;
   if (&source == &boundary) {
     if (load.container != cache.container ||
@@ -473,6 +480,7 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
         !proof.saw_required_wait) {
       return std::nullopt;
     }
+    proof.cache_boundary_exclusive = true;
     return proof;
   }
   // TODO: Extend the proof if a concrete kernel needs another cross-function path shape.
@@ -487,6 +495,9 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
       return std::nullopt;
     }
     proof.kind = OrdinaryAcquirePath::ExactFallthroughJoin;
+    proof.cache_boundary_exclusive = boundary.predecessors().size() == 1 &&
+                                     boundary.predecessors().front() == &source &&
+                                     !has_external_entry(boundary);
     return proof;
   }
   const Instruction *terminator = source.terminator();
@@ -521,6 +532,7 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
     return std::nullopt;
   }
   proof.kind = OrdinaryAcquirePath::ExactSelfLoopExit;
+  proof.cache_boundary_exclusive = !has_external_entry(boundary);
   proof.proof_offsets.push_back(terminator->src_loc());
   return proof;
 }
@@ -707,6 +719,29 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
     }
   }
 
+  std::unordered_set<const BasicBlock *> extra_boundary_entries;
+  if (ownership) {
+    // Any hardware root (including kernarg-preload entries) or call/return edge
+    // target across all owners can enter a cache boundary block without passing
+    // through the selected load's block.
+    for (size_t owner_index = 0; owner_index < owner_kernels->size(); ++owner_index) {
+      const std::optional<KernelOwnerFlow> flow = ownership->owner_flow(owner_index);
+      if (!flow) {
+        return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                     "missing acquire owner flow");
+      }
+      for (const BasicBlock *root : flow->roots) {
+        if (root) {
+          extra_boundary_entries.insert(root);
+        }
+      }
+      for (const ScopedCfgEdge &edge : flow->call_return_edges) {
+        if (edge.to) {
+          extra_boundary_entries.insert(edge.to);
+        }
+      }
+    }
+  }
   struct Association {
     std::vector<const AcquirePoint *> caches;
     AcquirePathProof proof;
@@ -757,7 +792,7 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
       }
       ++single_metadata_matches;
       const std::optional<AcquirePathProof> proof =
-          prove_acquire_path(load, cache, points, *profile);
+          prove_acquire_path(load, cache, points, *profile, extra_boundary_entries);
       if (proof) {
         single_matches.push_back({.caches = {&cache}, .proof = *proof});
       }
@@ -785,7 +820,8 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
             first.block != tail.block) {
           continue;
         }
-        std::optional<AcquirePathProof> proof = prove_acquire_path(load, first, points, *profile);
+        std::optional<AcquirePathProof> proof =
+            prove_acquire_path(load, first, points, *profile, extra_boundary_entries);
         const uint64_t first_end = first.instruction->src_loc() + first.instruction->size();
         // Pair members are exact consecutive fence events. Only waits may
         // separate them; the original 64-byte bound applies to the first.
@@ -830,6 +866,8 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
                                 .container_entry = load.container->begin,
                                 .container_size = load.container->size,
                                 .container_name = std::string(load.container->name),
+                                .cache_boundary_exclusive =
+                                    association->proof.cache_boundary_exclusive,
                                 .cache_members = {},
                                 .wait_members = association->proof.waits,
                                 .affected_owners = load.owners};
@@ -891,6 +929,44 @@ select_ordinary_acquire(const OrdinaryAcquireInventory &inventory,
   selection.record_ = inventory.record_;
   selection.site_ = inventory.record_->sites[selector.ordinal];
   return selection;
+}
+
+bool valid_ordinary_acquire_extent(const FaultMutationSection &section,
+                                   std::span<const uint8_t> image, uint64_t offset, uint64_t size) {
+  return size > 0 && offset <= section.size && size <= section.size - offset &&
+         section.file_offset <= image.size() && offset <= image.size() - section.file_offset &&
+         size <= image.size() - section.file_offset - offset;
+}
+
+Result validate_ordinary_acquire_identity(const OrdinaryAcquireRecord *record,
+                                          const OrdinaryAcquireSite &site,
+                                          const std::shared_ptr<const AmdGpuCodeObject> &source,
+                                          FaultMutationError &error) {
+  if (!record || record->source.lock() != source ||
+      std::ranges::find(record->sites, site) == record->sites.end() ||
+      std::ranges::find(site.affected_owners, record->owner) == site.affected_owners.end()) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                 "selection belongs to another or expired ordinary acquire source");
+  }
+  return Result::success();
+}
+
+Result validate_ordinary_acquire_proof(const OrdinaryAcquireRecord &record,
+                                       std::span<const uint8_t> image, FaultMutationError &error) {
+  for (const std::pair<const uint64_t, std::vector<uint8_t>> &proof : record.source_bytes) {
+    const uint64_t proof_offset = proof.first;
+    const std::vector<uint8_t> &bytes = proof.second;
+    if (!valid_ordinary_acquire_extent(record.section, image, proof_offset, bytes.size())) {
+      return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
+                                   "invalid ordinary acquire proof extent", proof_offset);
+    }
+    if (std::memcmp(image.data() + record.section.file_offset + proof_offset, bytes.data(),
+                    bytes.size()) != 0) {
+      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                   "ordinary acquire proof bytes changed", proof_offset);
+    }
+  }
+  return Result::success();
 }
 
 } // namespace rocjitsu

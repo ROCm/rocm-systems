@@ -2975,6 +2975,7 @@ add_executable(
     patch/fault_injection/atomic_ds_test.cpp
     patch/fault_injection/atomic_legacy_test.cpp
     patch/fault_injection/ordinary_acquire_test.cpp
+    patch/fault_injection/ordinary_weaken_order_test.cpp
     patch/fault_injection/ordinary_wrong_address_test.cpp
     patch/fault_injection/cdna34_ordinary_wrong_address_test.cpp
     patch/fault_injection/rdna3_ordinary_wrong_address_test.cpp
@@ -3028,6 +3029,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         patch/fault_injection/gfx1100_lds_cli_test.cpp
         patch/fault_injection/cdna_lds_cli_test.cpp
         patch/fault_injection/atomic_legacy_cli_test.cpp
+        patch/fault_injection/ordinary_weaken_order_cli_test.cpp
         patch/fault_injection/ordinary_wrong_address_cli_test.cpp
         patch/fault_injection/ordinary_legacy_cli_test.cpp
     )
