@@ -583,9 +583,9 @@ TEST_F(FlowReducePolicyTest, GenkPolicyReducePackedMatchesReference)
 // "Genk supports basic reductions but applies no pre-op or post-op": average and pre-scaled sums reduce as plain sums.
 TEST_F(FlowReducePolicyTest, GenkPolicyReducePackedAppliesNoPreOrPostOp)
 {
-  check<kI8, kOpSumPostDiv>(GenkPolicy{}, uint64_t(4) << 1 | 1, false, "i8 sumpostdiv");
+  check<kU8, kOpSumPostDiv>(GenkPolicy{}, uint64_t(4) << 1, false, "u8 sumpostdiv");
   check<kU32, kOpSumPostDiv>(GenkPolicy{}, uint64_t(4) << 1, false, "u32 sumpostdiv");
-  check<kI64, kOpSumPostDiv>(GenkPolicy{}, uint64_t(4) << 1 | 1, false, "i64 sumpostdiv");
+  check<kU64, kOpSumPostDiv>(GenkPolicy{}, uint64_t(4) << 1, false, "u64 sumpostdiv");
   check<kF32, kOpSumPostDiv>(GenkPolicy{}, scalarArg(0.25f), false, "f32 sumpostdiv");
   check<kF16, kOpPreMulSum>(GenkPolicy{}, scalarArg(__float2half(0.5f)), false, "f16 premulsum");
   check<kF32, kOpPreMulSum>(GenkPolicy{}, scalarArg(0.5f), false, "f32 premulsum");
