@@ -262,7 +262,7 @@ inline typename Ops::V division_vector_fmas(typename Ops::V a, typename Ops::V b
       if (Ops::any(Ops::both(participating, inexact))) {
         *causes |= RJ_ARITH_EXCEPTION_INEXACT;
       }
-      auto tiny = division_vector_tiny<Width, Ops>(sum, highest, exponent);
+      auto tiny = division_vector_tiny<Width, Ops>(sum, highest, exponent, rounding, sign);
       if (Ops::any(Ops::both(participating, Ops::both(inexact, tiny)))) {
         *causes |= RJ_ARITH_EXCEPTION_UNDERFLOW;
       }

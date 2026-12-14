@@ -13,8 +13,14 @@ void add_dot(std::vector<Benchmark> &cases) {
   add(cases, "dot", "v_dot2_f32_f16_w32_gfx942", [](Operands &r, uint64_t flags) {
     return rj_arith_v_dot2_f32_f16_w32_gfx942(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
   });
+  add(cases, "dot", "v_dot2_f32_f16_w32_gfx1030", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_dot2_f32_f16_w32_gfx1030(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
   add(cases, "dot", "v_dot2_f32_f16_w64_gfx942", [](Operands &r, uint64_t flags) {
     return rj_arith_v_dot2_f32_f16_w64_gfx942(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "dot", "v_dot2_f32_f16_w64_gfx1030", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_dot2_f32_f16_w64_gfx1030(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
   });
   add(cases, "dot", "v_dot2c_f32_f16_w32_gfx942", [](Operands &r, uint64_t flags) {
     return rj_arith_v_dot2c_f32_f16_w32_gfx942(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);

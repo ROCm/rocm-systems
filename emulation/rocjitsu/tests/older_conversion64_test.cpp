@@ -75,7 +75,7 @@ uint64_t reference(int operation, uint64_t raw, const Wavefront &wave, unsigned 
   }
   if (operation == 3) {
     // Build controls independently of the VM's flag translator. Scalar API evaluation
-    // also checks the decoded SIMD and Wave64 paths against the same public contract.
+    // also checks the decoded wave64 operations against the same public contract.
     uint64_t flags =
         RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(wave.fp_round_mode_f32()) << 24);
     flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;

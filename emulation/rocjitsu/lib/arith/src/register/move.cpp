@@ -143,13 +143,8 @@ int move_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
     return RJ_ARITH_SUCCESS;
   }
   for (int half = 0; half < 2; ++half) {
-    uint64_t half_instruction_flags = mode;
-    if (mode & RJ_ARITH_DPP16) {
-      // Each half-wave uses only its own two DPP16 rows.
-      uint64_t rows = (mode & RJ_ARITH_DPP_ROW_MASK) >> RJ_ARITH_DPP_ROW_SHIFT;
-      half_instruction_flags =
-          (mode & ~RJ_ARITH_DPP_ROW_MASK) | (((rows >> (half * 2)) & 3) << RJ_ARITH_DPP_ROW_SHIFT);
-    }
+    const uint64_t half_instruction_flags =
+        rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half);
     uint32_t *destination = d[0] + half * 32;
     const uint32_t *source = a[0] + half * 32;
 

@@ -50,7 +50,7 @@ bool is_supported_width(std::size_t width) {
 bool is_power_of_two(uint64_t value) { return value != 0 && (value & (value - 1)) == 0; }
 
 simdojo::Tick add_ticks_saturated(simdojo::Tick now, simdojo::Tick delay) {
-  return delay > simdojo::TICK_MAX - now ? simdojo::TICK_MAX : now + delay;
+  return delay > simdojo::kMaxTick - now ? simdojo::kMaxTick : now + delay;
 }
 
 /// @brief Address bits carried by the low index register.
@@ -705,10 +705,6 @@ bool GpuPciDevice::enqueue_interrupt(const InterruptEntry &entry, InterruptReque
   return true;
 }
 
-bool GpuPciDevice::request_interrupt(const InterruptEntry &entry) {
-  return enqueue_interrupt(entry, InterruptRequestKind::Diagnostic);
-}
-
 void GpuPciDevice::enqueue_cp_interrupt(uint32_t process_id, uint32_t event_id) {
   if (process_id == 0 || process_id > std::numeric_limits<uint16_t>::max()) {
     util::Logger::warn(
@@ -776,7 +772,7 @@ void GpuPciDevice::drain_interrupts() {
         util::Logger::warn(std::format("{}: could not deliver CP event {} for PASID {}", name(),
                                        request.entry.data[0], request.entry.pasid));
       }
-    } else if (request.kind == InterruptRequestKind::VmFault) {
+    } else {
       util::Logger::cp([&](auto &os) {
         os << std::format("{}: VM_FAULT_INTERRUPT delivered={} pasid={} page={:#x}", name(),
                           delivered, request.entry.pasid,
@@ -787,14 +783,6 @@ void GpuPciDevice::drain_interrupts() {
         util::Logger::warn(std::format("{}: could not deliver VM fault for PASID {}", name(),
                                        request.entry.pasid));
       }
-    } else if (delivered) {
-      util::Logger::warn(interrupt_ring().raises_messages
-                             ? "vfu: delivered an interrupt on request"
-                             : "vfu: put an entry in the ring on request, with messages switched "
-                               "off by the driver");
-    } else {
-      util::Logger::warn(
-          std::format("vfu: cannot deliver an interrupt: {}", describe(interrupt_ring())));
     }
   }
 }
@@ -1344,7 +1332,7 @@ void GpuPciDevice::enqueue_doorbell_retry(const DoorbellNotification &notificati
   if (model == nullptr) {
     return;
   }
-  if (now == simdojo::TICK_MAX) {
+  if (now == simdojo::kMaxTick) {
     return;
   }
   const simdojo::Tick bounded_backoff = std::min(backoff, kMaximumDoorbellRetryBackoff);
@@ -1453,7 +1441,7 @@ void GpuPciDevice::drain_doorbell_retry_inbox(simdojo::Tick now, bool ignore_rea
 
     const DoorbellDisposition disposition = submit_doorbell(notification, *retry.model_);
     if (disposition == DoorbellDisposition::Retry) {
-      if (now == simdojo::TICK_MAX) {
+      if (now == simdojo::kMaxTick) {
         continue;
       }
       retry.backoff_ = std::min(retry.backoff_ * 2, kMaximumDoorbellRetryBackoff);
@@ -1466,7 +1454,7 @@ void GpuPciDevice::drain_doorbell_retry_inbox(simdojo::Tick now, bool ignore_rea
     return;
   }
 
-  simdojo::Tick next_tick = simdojo::TICK_MAX;
+  simdojo::Tick next_tick = simdojo::kMaxTick;
   bool wake = false;
   {
     const std::lock_guard lock(doorbell_inbox_mutex_);
@@ -1493,7 +1481,7 @@ void GpuPciDevice::drain_doorbell_retry_inbox(simdojo::Tick now, bool ignore_rea
       duplicate->ready_tick_ = std::min(duplicate->ready_tick_, retry.ready_tick_);
       next_tick = std::min(next_tick, duplicate->ready_tick_);
     }
-    if (engine() != nullptr && next_tick != simdojo::TICK_MAX &&
+    if (engine() != nullptr && next_tick != simdojo::kMaxTick &&
         (!doorbell_retry_wake_tick_ || next_tick < *doorbell_retry_wake_tick_)) {
       doorbell_retry_wake_tick_ = next_tick;
       wake = true;

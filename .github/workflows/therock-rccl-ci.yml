@@ -101,6 +101,7 @@ jobs:
       accl_profiler_nodes: ${{ inputs.accl_profiler_nodes || '2' }}
       cmake_options: >
         -DTHEROCK_ENABLE_ALL=OFF
+        -DTHEROCK_ENABLE_COMPILER=ON
         -DTHEROCK_BUILD_TESTING=ON
         -DTHEROCK_BUNDLE_SYSDEPS=ON
         -DTHEROCK_ENABLE_COMM_LIBS=ON
