@@ -39,13 +39,13 @@ TEST(HipFileEnvironment, GetBoolReturnsNulloptIfValueOnlyStartsWithTrueOrFalse)
 {
     StrictMock<MSys> msys;
 
-    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("tru")));
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("tr")));
     ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
     EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("TRUEX")));
     ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
     EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("true ")));
     ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
-    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("fals")));
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("fal")));
     ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
     EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("False1")));
     ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
