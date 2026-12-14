@@ -1742,10 +1742,64 @@ TEST(VfioTargetGrants, Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks) 
   ASSERT_TRUE(requester.dma_unmap(kPeerIova, 0x1000));
   ASSERT_TRUE(finish_protocol_request(requester));
   completed = 0;
+  testing::internal::CaptureStderr();
   EXPECT_EQ(process->read(kAperture, read, completed, token), VmAccessOutcome::Faulted);
+  const std::string warnings = testing::internal::GetCapturedStderr();
   EXPECT_FALSE(token.pending());
   EXPECT_EQ(completed, 0u);
   EXPECT_EQ(endpoint->diagnostics().effects, 3u);
+  EXPECT_EQ(count_occurrences(warnings, "a device read of guest memory at 0x33000000+4 faulted"),
+            1u)
+      << warnings;
+}
+
+TEST(VfioTargetGrants, ReportsAPeerTransferThatFaultsBeforeItIsPrepared) {
+  MappedGrantPair pair;
+  ASSERT_TRUE(pair.built());
+  constexpr uint64_t kUnmappedIova = 0x3000'0000;
+  constexpr uint64_t kOverflowingIova = std::numeric_limits<uint64_t>::max() - 1;
+  const std::array<std::byte, 4> bytes{};
+  rocjitsu::VfioDeviceHost &host = pair.requester_host();
+  using simdojo::DmaAccessOutcome;
+
+  testing::internal::CaptureStderr();
+  {
+    rocjitsu::test::VfioUserClient requester;
+    rocjitsu::test::VfioUserClient owner;
+    ASSERT_TRUE(pair.attach(requester, owner));
+    ASSERT_TRUE(requester.dma_map(kUnmappedIova, 0x1000, -1, 0));
+    ASSERT_TRUE(requester.dma_unmap(kUnmappedIova, 0x1000));
+    ASSERT_TRUE(finish_protocol_request(requester));
+    const auto session = host.target_session_snapshot();
+    ASSERT_NE(session, nullptr);
+    const uint64_t generation = session->generation();
+
+    EXPECT_EQ(pair.grants().prepare_peer(0, generation, kUnmappedIova, 4, false).outcome,
+              DmaAccessOutcome::Faulted);
+    EXPECT_TRUE(
+        host.prepare_peer_read(generation, kUnmappedIova, 4, nullptr, nullptr, 0, nullptr, {})
+            .has_value());
+    EXPECT_TRUE(
+        host.prepare_peer_write(generation, kUnmappedIova, bytes, nullptr, nullptr, 0, nullptr, {})
+            .has_value());
+
+    EXPECT_EQ(pair.grants().prepare_peer(0, generation, kOverflowingIova, 4, false).outcome,
+              DmaAccessOutcome::Malformed);
+    EXPECT_TRUE(
+        host.prepare_peer_read(generation, kOverflowingIova, 4, nullptr, nullptr, 0, nullptr, {})
+            .has_value());
+  }
+  EXPECT_TRUE(wait_for_disconnects(host, 1));
+  pair.stop_serving();
+  const std::string warnings = testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(count_occurrences(warnings, "a device read of guest memory at 0x30000000+4 faulted"),
+            1u)
+      << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "faulted because"), 1u) << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "2 device access(es) to guest memory faulted"), 1u)
+      << "only DmaAccessOutcome::Faulted is counted:\n"
+      << warnings;
 }
 
 TEST(VfioTargetGrants, RejectsUnsealedBackingWithoutLeavingAGrant) {

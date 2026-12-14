@@ -456,6 +456,9 @@ VfioDeviceHost::prepare_peer_read(uint64_t requester_generation, uint64_t iova, 
     return std::nullopt;
   }
   if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
+    if (prepared.outcome == simdojo::DmaAccessOutcome::Faulted) {
+      note_faulted_access(iova, length, "read");
+    }
     return terminal_peer_token(length, amdgpu::VmAccessOutcome::Faulted);
   }
   if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
@@ -516,6 +519,9 @@ VfioDeviceHost::prepare_peer_write(uint64_t requester_generation, uint64_t iova,
     return std::nullopt;
   }
   if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
+    if (prepared.outcome == simdojo::DmaAccessOutcome::Faulted) {
+      note_faulted_access(iova, bytes.size(), "write");
+    }
     return terminal_peer_token(bytes.size(), amdgpu::VmAccessOutcome::Faulted);
   }
   if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
