@@ -422,6 +422,10 @@ static void IbCastInitMaxPostSendBytes() {
 
   if (requested > 0) {
     INFO(NCCL_ENV, "NET/IB: RCCL_IB_MAX_MSG_SIZE set by environment to %lld", (long long)requested);
+    if (requested < (int64_t)kMinCap) {
+      WARN("NET/IB: RCCL_IB_MAX_MSG_SIZE=%lld is below the IB-CAST minimum of %u bytes; using %u bytes",
+           (long long)requested, kMinCap, kMinCap);
+    }
     IbCastMaxPostSendBytes = (uint32_t)std::min(requested, (int64_t)UINT32_MAX);
   } else {
     if (IbCastGpuIsGfx1250()) {
