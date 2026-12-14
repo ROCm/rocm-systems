@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import { selectAutomaticReference, selectPublishedBranches } from '../../src/data/branchSelectors.js';
 import { adaptPublishedDashboardData } from '../../src/data/dashboardDataAdapter.js';
+import { selectOverviewProjection } from '../../src/data/overviewProjection.js';
 import { createMaintainedPublication } from '../fixtures/maintainedDataset.js';
 import { fixtureRunPath } from '../fixtures/runPath.js';
 
@@ -32,6 +33,30 @@ test('empty and branch-only snapshots remain usable', () => {
   expect(adaptPublishedDashboardData(source).data.allRuns).toHaveLength(20);
   source.runs = []; source.index.runFiles = [];
   expect(adaptPublishedDashboardData(source).data.latestRun).toBeNull();
+});
+
+test('suites measured only with plugins are left out of the default suites and 1W Overview', () => {
+  const source = createMaintainedPublication();
+  const plain = adaptPublishedDashboardData(source).data;
+  const plainSuites = plain.suites;
+  const latestId = plain.latestCommitRun.runId;
+  for (const run of source.runs) {
+    const [row] = run.benchmark_results;
+    run.benchmark_results.push(
+      { ...structuredClone(row), id: `${row.id}.race`, suite: 'Race Detector', plugin_profile: 'race' },
+      { ...structuredClone(row), id: `${row.id}.counter`, plugin_profile: 'counter' },
+    );
+    if (run.publication.id === latestId) Object.assign(run.benchmark_results.at(-2), { status: 'timeout', timing_results_s: [] });
+  }
+  const { data } = adaptPublishedDashboardData(source);
+  expect(data.suites).toEqual([...plainSuites, 'Race Detector'].sort());
+  // A suite that also has plain workloads stays in the default scope.
+  expect(data.defaultSuites).toEqual(plainSuites);
+  // 1W plots only runs where every selected workload succeeded, so one plugin
+  // timeout hides the latest run only when its suite is selected.
+  const latestPlotted = (suites) => selectOverviewProjection(data, { targets: data.targets, suites, modes: data.modes }, { range: '1W' }).latestRun?.runId;
+  expect(latestPlotted(data.defaultSuites)).toBe(latestId);
+  expect(latestPlotted(data.suites)).not.toBe(latestId);
 });
 
 test('branch search, exact base and fallback reference keep their existing meaning', () => {
