@@ -235,6 +235,9 @@ platforms:
       # Multi-megabyte copies and scratch allocations sized to every CU of
       # the device, which is too slow on an emulator.
       - rocrtstFunc.MemoryCopyEngine_*
+      # Batch copies stage multi-megabyte buffers (MemoryBatchCopy_Linear_Multi moves about
+      # 17 MB per leg) under a 60 s completion timeout, which is too slow on an emulator.
+      - rocrtstFunc.MemoryBatchCopy_*
       - rocrtstFunc.Scratch_*
       # Exercises the WSL/DXG thunk's heap VA reservations; that backend does
       # not exist here, so the test would only ever report itself skipped.

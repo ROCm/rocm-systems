@@ -93,8 +93,21 @@ struct Resources {
   Resources(const Resources&) = delete;
   Resources& operator=(const Resources&) = delete;
 
+  // An extra decrement that lands after the batch waiter woke shows up when the signal is read
+  // again later. Each finished batch is checked once, here or after a readback (Stage).
+  void CheckSettled() {
+    for (hsa_signal_t d : settle) {
+      const hsa_signal_value_t v = hsa_signal_load_scacquire(d);
+      if (v != 0) ADD_FAILURE() << "completion signal is " << v << " after the batch (expected 0)";
+    }
+    settle.clear();
+  }
+
   ~Resources() {
     if (outstanding) return;
+    // Batches with no readback after them (single-entry, dependency and the last leg of
+    // multi-entry tests) get the late over-signal check here, before the signals are destroyed.
+    CheckSettled();
     for (void* p : bufs) hsa_amd_memory_pool_free(p);
     for (hsa_signal_t s : sigs) hsa_signal_destroy(s);
   }
@@ -204,13 +217,8 @@ bool Stage(Resources& r, void* dst, hsa_agent_t dst_agent, const void* src, hsa_
   r.outstanding = true;
   if (!WaitSignal(s, "staging copy")) return false;
   r.outstanding = was;
-  // An extra decrement that lands after the batch waiter woke shows up here, once the
-  // readback has had time to run. Each batch is checked once.
-  for (hsa_signal_t d : r.settle) {
-    const hsa_signal_value_t v = hsa_signal_load_scacquire(d);
-    if (v != 0) ADD_FAILURE() << "completion signal is " << v << " after readback (expected 0)";
-  }
-  r.settle.clear();
+  // The readback gives a late extra decrement time to land; check the finished batches now.
+  r.CheckSettled();
   return true;
 }
 
