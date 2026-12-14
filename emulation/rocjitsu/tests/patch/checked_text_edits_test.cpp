@@ -3413,5 +3413,349 @@ TEST(CheckedTextEdits, ChecksDecodedSubvectorLoopDestinations) {
   }
 }
 
+std::vector<InPlaceTextEdit> make_mixed_width_in_place_edits() {
+  const std::vector<ReplacementEdit> base = make_mixed_width_nop_edits();
+  std::vector<InPlaceTextEdit> edits;
+  edits.reserve(base.size());
+  for (const ReplacementEdit &edit : base) {
+    edits.push_back({.offset = edit.offset,
+                     .expected_bytes = edit.expected,
+                     .replacement_bytes = edit.replacement});
+  }
+  return edits;
+}
+
+std::vector<uint8_t> expected_in_place_image(const AmdGpuCodeObject &source,
+                                             std::span<const InPlaceTextEdit> edits) {
+  std::vector<uint8_t> expected(reinterpret_cast<const uint8_t *>(source.image_data()),
+                                reinterpret_cast<const uint8_t *>(source.image_data()) +
+                                    source.image_size());
+  const Section &text = *source.text_sections().front();
+  for (const InPlaceTextEdit &edit : edits) {
+    std::memcpy(expected.data() + text.sectionOffset() + edit.offset, edit.replacement_bytes.data(),
+                edit.replacement_bytes.size());
+  }
+  return expected;
+}
+
+TEST(CheckedTextEdits, InPlaceEditsPreserveUnselectedBytesAndMetadataAcrossWidths) {
+  const std::vector<uint8_t> image = make_mixed_width_kernel_elf();
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const std::vector<InPlaceTextEdit> edits = make_mixed_width_in_place_edits();
+  const std::vector<InPlaceTextEdit> unsorted_edits = {edits[2], edits[0], edits[1]};
+  const std::vector<uint8_t> expected = expected_in_place_image(source, edits);
+
+  for (const test::FactsRoute route : kFactsRoutes) {
+    SCOPED_TRACE(static_cast<int>(route));
+    const std::vector<InPlaceTextEdit> &request =
+        route == test::FactsRoute::WarmFork ? unsorted_edits : edits;
+    Instrumentor root(source, kArch);
+    Instrumentor *target = &root;
+    std::unique_ptr<Instrumentor> forked;
+    TextEditError facts_error;
+    const InstructionBoundaries *shared_boundaries = nullptr;
+    if (route == test::FactsRoute::Queried || route == test::FactsRoute::WarmFork) {
+      shared_boundaries = root.instruction_boundaries(facts_error);
+      ASSERT_NE(shared_boundaries, nullptr) << facts_error.message;
+    }
+    if (route == test::FactsRoute::Fork || route == test::FactsRoute::WarmFork) {
+      FailureOr<std::unique_ptr<Instrumentor>> child = root.fork(facts_error);
+      ASSERT_TRUE(child.succeeded()) << facts_error.message;
+      forked = std::move(child).value();
+      target = forked.get();
+      if (shared_boundaries != nullptr) {
+        EXPECT_EQ(target->instruction_boundaries(facts_error), shared_boundaries);
+      }
+    }
+
+    const InstrumentedCodeObject result = target->apply_in_place_edits(request);
+    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+    EXPECT_FALSE(result.edit_error.has_value());
+    EXPECT_EQ(result.elf_bytes, expected);
+    ASSERT_EQ(result.sites.size(), request.size());
+    for (size_t index = 0; index < request.size(); ++index) {
+      const InstrumentedSite &site = result.sites[index];
+      EXPECT_EQ(site.kind, InstrumentationKind::ReplaceWithInst);
+      EXPECT_EQ(site.original_offset, request[index].offset);
+      EXPECT_EQ(site.original_size, request[index].expected_bytes.size());
+      EXPECT_EQ(site.guest_offset, request[index].offset);
+      EXPECT_EQ(site.guest_size, request[index].replacement_bytes.size());
+      EXPECT_EQ(site.instrumentation_offset, request[index].offset);
+      EXPECT_EQ(site.instrumentation_size, 0u);
+    }
+    const AmdGpuCodeObject parsed(result.elf_bytes.data(), result.elf_bytes.size());
+    ASSERT_TRUE(parsed.is_valid());
+    EXPECT_EQ(parsed.target_id(), kTarget);
+    const Section &emitted_text = *parsed.text_sections().front();
+    EXPECT_EQ(emitted_text.size(), source.text_sections().front()->size());
+    std::unique_ptr<Decoder> decoder = Decoder::create(default_isa_target_registry(), kTarget);
+    ASSERT_NE(decoder, nullptr);
+    const std::span<const uint32_t> words(reinterpret_cast<const uint32_t *>(emitted_text.data()),
+                                          emitted_text.size() / sizeof(uint32_t));
+    ASSERT_EQ(words.size(), 9u);
+    for (size_t word_index = 0; word_index < words.size(); ++word_index) {
+      const DecodeResult decoded =
+          decoder->decode_window(words.subspan(word_index), word_index * sizeof(uint32_t));
+      ASSERT_TRUE(decoded.succeeded());
+      EXPECT_EQ(decoded.value()->size(), 4u);
+      if (word_index == 8u) {
+        EXPECT_EQ(decoded.value()->mnemonic(), "s_endpgm");
+      } else {
+        EXPECT_EQ(decoded.value()->mnemonic(), "s_nop");
+      }
+    }
+    EXPECT_TRUE(test::source_image_matches(source, image));
+  }
+}
+
+TEST(CheckedTextEdits, InPlaceEditsRollBackWholeBatchOnLateFailure) {
+  const std::vector<uint8_t> image = make_mixed_width_kernel_elf();
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const std::vector<InPlaceTextEdit> base = make_mixed_width_in_place_edits();
+
+  struct FailureCase {
+    std::string name;
+    std::vector<InPlaceTextEdit> edits;
+    TextEditErrorCode expected_code;
+  };
+  std::vector<FailureCase> cases;
+
+  cases.push_back(
+      {.name = "empty-batch", .edits = {}, .expected_code = TextEditErrorCode::InvalidRange});
+
+  {
+    std::vector<InPlaceTextEdit> stale = base;
+    stale.back().expected_bytes[0] ^= 0x01u;
+    cases.push_back({.name = "late-stale-bytes",
+                     .edits = std::move(stale),
+                     .expected_code = TextEditErrorCode::StaleBytes});
+  }
+  {
+    std::vector<InPlaceTextEdit> short_replacement = base;
+    short_replacement.back().replacement_bytes.resize(4);
+    cases.push_back({.name = "late-unequal-extent",
+                     .edits = std::move(short_replacement),
+                     .expected_code = TextEditErrorCode::InvalidRange});
+  }
+  {
+    std::vector<InPlaceTextEdit> invalid_replacement = base;
+    invalid_replacement.back().replacement_bytes.assign(12, 0xffu);
+    cases.push_back({.name = "late-invalid-replacement",
+                     .edits = std::move(invalid_replacement),
+                     .expected_code = TextEditErrorCode::InvalidInstruction});
+  }
+  {
+    constexpr uint32_t kClause0Word = 0xbf850000u; // RDNA4 s_clause 0.
+    std::vector<InPlaceTextEdit> clause_replacement = base;
+    clause_replacement.back().replacement_bytes =
+        make_instruction_bytes({kClause0Word, kNop0Word, kNop0Word});
+    cases.push_back({.name = "late-clause-replacement",
+                     .edits = std::move(clause_replacement),
+                     .expected_code = TextEditErrorCode::Clause});
+  }
+  {
+    std::vector<InPlaceTextEdit> duplicate = base;
+    duplicate.push_back(base.front());
+    cases.push_back({.name = "duplicate-edit",
+                     .edits = std::move(duplicate),
+                     .expected_code = TextEditErrorCode::Overlap});
+  }
+
+  Instrumentor root(source, kArch);
+  for (const FailureCase &test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    TextEditError fork_error;
+    FailureOr<std::unique_ptr<Instrumentor>> batch = root.fork(fork_error);
+    ASSERT_TRUE(batch.succeeded()) << fork_error.message;
+    const InstrumentedCodeObject result = batch.value()->apply_in_place_edits(test_case.edits);
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    EXPECT_FALSE(result.errors.empty());
+    ASSERT_TRUE(result.edit_error.has_value());
+    EXPECT_EQ(result.edit_error->code, test_case.expected_code);
+    EXPECT_TRUE(test::source_image_matches(source, image));
+  }
+}
+
+TEST(CheckedTextEdits, InPlaceEditsRejectInteriorReferencesAndClauseMembers) {
+  // Unreachable branch targeting the literal interior (offset 4) of an 8-byte instruction.
+  const util::FailureOr<uint32_t> branch = build_s_branch(-3, kArch);
+  ASSERT_TRUE(branch.succeeded());
+  const std::vector<uint8_t> branch_image =
+      test::make_gfx1200_kernel_elf({0xbe8000ffu, 0x12345678u, kEndpgmWord, branch.value()}, 0);
+  const AmdGpuCodeObject branch_source(branch_image.data(), branch_image.size());
+  const InPlaceTextEdit branch_edit = {
+      .offset = 0,
+      .expected_bytes = make_instruction_bytes({0xbe8000ffu, 0x12345678u}),
+      .replacement_bytes = make_instruction_bytes({kNop0Word, kNop0Word})};
+  {
+    Instrumentor instrumentor(branch_source, kArch);
+    const InstrumentedCodeObject result =
+        instrumentor.apply_in_place_edits(std::span(&branch_edit, 1));
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    ASSERT_TRUE(result.edit_error.has_value());
+    EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
+  }
+
+  // R_AMDGPU_RELATIVE64 pointing into the literal interior (offset 12) of the 8-byte edit at 8.
+  const std::vector<uint8_t> reloc_image =
+      with_relative64_reference(make_mixed_width_kernel_elf(), 12);
+  const AmdGpuCodeObject reloc_source(reloc_image.data(), reloc_image.size());
+  {
+    Instrumentor instrumentor(reloc_source, kArch);
+    const std::vector<InPlaceTextEdit> edits = make_mixed_width_in_place_edits();
+    const InstrumentedCodeObject result = instrumentor.apply_in_place_edits(edits);
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    ASSERT_TRUE(result.edit_error.has_value());
+    EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
+  }
+
+  // Clause header and clause member are both rejected.
+  constexpr uint32_t kClause0Word = 0xbf850000u; // RDNA4 s_clause 0.
+  const std::vector<uint8_t> clause_image =
+      test::make_gfx1200_kernel_elf({kClause0Word, kNop1Word, kEndpgmWord}, 0);
+  const AmdGpuCodeObject clause_source(clause_image.data(), clause_image.size());
+  for (const uint64_t offset : {uint64_t{0}, uint64_t{4}}) {
+    SCOPED_TRACE(offset);
+    const InPlaceTextEdit edit = {
+        .offset = offset,
+        .expected_bytes = make_instruction_bytes({offset == 0 ? kClause0Word : kNop1Word}),
+        .replacement_bytes = make_instruction_bytes({kNop0Word})};
+    Instrumentor instrumentor(clause_source, kArch);
+    const InstrumentedCodeObject result = instrumentor.apply_in_place_edits(std::span(&edit, 1));
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    ASSERT_TRUE(result.edit_error.has_value());
+    EXPECT_EQ(result.edit_error->code, TextEditErrorCode::Clause);
+  }
+}
+
+TEST(CheckedTextEdits, InPlaceEditsEnforceSingleAttemptAndRejectConflictingState) {
+  const std::vector<uint8_t> image = make_mixed_width_kernel_elf();
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const std::vector<InPlaceTextEdit> edits = make_mixed_width_in_place_edits();
+
+  // Single-attempt budget.
+  {
+    Instrumentor instrumentor(source, kArch);
+    const InstrumentedCodeObject first = instrumentor.apply_in_place_edits(edits);
+    ASSERT_TRUE(first.errors.empty()) << first.errors.front();
+    const InstrumentedCodeObject second = instrumentor.apply_in_place_edits(edits);
+    EXPECT_TRUE(second.elf_bytes.empty());
+    EXPECT_TRUE(second.sites.empty());
+    EXPECT_FALSE(second.errors.empty());
+  }
+
+  // Cannot combine with queued points.
+  {
+    Instrumentor instrumentor(source, kArch);
+    instrumentor.add_point_by_offset(0);
+    const InstrumentedCodeObject result = instrumentor.apply_in_place_edits(edits);
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    EXPECT_FALSE(result.errors.empty());
+  }
+
+  // Cannot combine with observation/entry options.
+  {
+    const InstrumentationOptions options = {.kernarg_binding =
+                                                DbiKernargBinding::CallerSuppliedWrapper,
+                                            .preservation = GuestStatePreservation::LiveRegisters,
+                                            .register_growth = std::nullopt,
+                                            .entries = {},
+                                            .cdna5_spacing = Cdna5CallableSpacing::Default};
+    Instrumentor instrumentor(source, kArch, options);
+    const InstrumentedCodeObject result = instrumentor.apply_in_place_edits(edits);
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    EXPECT_FALSE(result.errors.empty());
+  }
+
+  // Rejects mismatched caller architecture.
+  {
+    Instrumentor instrumentor(source, rocjitsu::IsaFamily::Cdna4);
+    const InstrumentedCodeObject result = instrumentor.apply_in_place_edits(edits);
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    ASSERT_TRUE(result.edit_error.has_value());
+    EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedTarget);
+  }
+}
+
+TEST(CheckedTextEdits, InPlaceEditsKeepRetainedPcDataReferenceAfterTextStable) {
+  constexpr rocjitsu::IsaFamily kCdna4 = rocjitsu::IsaFamily::Cdna4;
+  const std::vector<uint8_t> image =
+      make_retained_pc_data_elf({.before_text = false, .section_backed = true, .zero_fill = false});
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const util::FailureOr<uint32_t> nop0 = build_s_nop(0, kCdna4);
+  const util::FailureOr<uint32_t> nop1 = build_s_nop(1, kCdna4);
+  ASSERT_TRUE(nop0.succeeded() && nop1.succeeded());
+  const InPlaceTextEdit edit = {.offset = 0,
+                                .expected_bytes = make_instruction_bytes({nop0.value()}),
+                                .replacement_bytes = make_instruction_bytes({nop1.value()})};
+  Instrumentor instrumentor(source, kCdna4);
+  const InstrumentedCodeObject result = instrumentor.apply_in_place_edits(std::span(&edit, 1));
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+  EXPECT_EQ(result.elf_bytes, expected_in_place_image(source, std::span(&edit, 1)));
+}
+
+TEST(CheckedTextEdits, InPlaceEditsRejectControlFlowReplacementsAndIncongruentPtLoad) {
+  const std::vector<uint8_t> image = make_mixed_width_kernel_elf();
+  const AmdGpuCodeObject source(image.data(), image.size());
+
+  const util::FailureOr<uint32_t> branch = build_s_branch(0, kArch);
+  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
+  ASSERT_TRUE(branch.succeeded() && getpc.succeeded());
+
+  // Single-edit and late-in-batch control-flow / PC-writing / PC-relative replacements fail closed
+  // (branch, s_call, s_endpgm, s_getpc_b64, s_trap 1, s_rfe_b64 s[0:1]).
+  const std::vector<uint32_t> disallowed_words = {branch.value(), 0xbfa30000u, kEndpgmWord,
+                                                  getpc.value(),  0xbf900001u, 0xbe804a00u};
+  for (const uint32_t bad_word : disallowed_words) {
+    SCOPED_TRACE(bad_word);
+    std::vector<InPlaceTextEdit> edits = make_mixed_width_in_place_edits();
+    edits.back().replacement_bytes = make_instruction_bytes({kNop0Word, kNop0Word, bad_word});
+    Instrumentor instrumentor(source, kArch);
+    const InstrumentedCodeObject result = instrumentor.apply_in_place_edits(edits);
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    EXPECT_FALSE(result.errors.empty());
+    ASSERT_TRUE(result.edit_error.has_value());
+    EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
+    EXPECT_TRUE(test::source_image_matches(source, image));
+  }
+
+  // Perturb a PT_LOAD segment so p_offset % p_align != p_vaddr % p_align: must return
+  // InvalidImage without aborting or publishing output in both Debug and Release builds.
+  std::vector<uint8_t> incongruent = image;
+  Elf64_Ehdr ehdr = {};
+  std::memcpy(&ehdr, incongruent.data(), sizeof(ehdr));
+  bool perturbed = false;
+  for (uint16_t index = 0; index < ehdr.e_phnum; ++index) {
+    const size_t phdr_off = ehdr.e_phoff + static_cast<size_t>(index) * ehdr.e_phentsize;
+    Elf64_Phdr phdr = {};
+    std::memcpy(&phdr, incongruent.data() + phdr_off, sizeof(phdr));
+    if (phdr.p_type == PT_LOAD && phdr.p_align > 4) {
+      phdr.p_vaddr += 4;
+      std::memcpy(incongruent.data() + phdr_off, &phdr, sizeof(phdr));
+      perturbed = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(perturbed);
+  const AmdGpuCodeObject bad_source(incongruent.data(), incongruent.size());
+  ASSERT_TRUE(bad_source.is_valid());
+  const std::vector<InPlaceTextEdit> edits = make_mixed_width_in_place_edits();
+  Instrumentor instrumentor(bad_source, kArch);
+  const InstrumentedCodeObject result = instrumentor.apply_in_place_edits(edits);
+  EXPECT_TRUE(result.elf_bytes.empty());
+  EXPECT_TRUE(result.sites.empty());
+  EXPECT_FALSE(result.errors.empty());
+  ASSERT_TRUE(result.edit_error.has_value());
+  EXPECT_EQ(result.edit_error->code, TextEditErrorCode::InvalidImage);
+}
+
 } // namespace
 } // namespace rocjitsu

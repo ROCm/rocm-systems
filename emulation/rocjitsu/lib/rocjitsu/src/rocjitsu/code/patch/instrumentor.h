@@ -112,6 +112,16 @@ struct InstructionReplacement {
   std::vector<uint8_t> replacement_bytes;
 };
 
+/// @brief One equal-extent in-place instruction edit within original `.text`.
+/// @details Expected bytes identify one complete 4/8/12-byte source instruction.
+/// Replacement bytes must match that byte extent and decode to complete
+/// instructions without introducing `s_clause`.
+struct InPlaceTextEdit {
+  uint64_t offset = 0;
+  std::vector<uint8_t> expected_bytes;
+  std::vector<uint8_t> replacement_bytes;
+};
+
 /// @brief A request to instrument one site.
 ///
 /// The anchor is identified by @ref anchor_offset (a .text-relative byte
@@ -625,6 +635,20 @@ public:
   /// of which instructions were instrumented and should be analyzed further
   /// for post-processing. Per-site info not yet stable.
   [[nodiscard]] InstrumentedCodeObjectDebug patch_with_debug_summaries();
+
+  /// @brief Validate and apply equal-extent in-place instruction edits directly
+  ///        in original `.text`, without growing `.text` or building trampolines.
+  ///
+  /// Shares the single-attempt budget with patch() and
+  /// patch_with_debug_summaries(), and rejects queued points or observation and
+  /// entry options. Reuses immutable source facts (including across fork()),
+  /// validates every complete 4/8/12-byte source extent, expected bytes,
+  /// overlap, references, and non-control-flow replacement decoding before
+  /// writing (replacements may not introduce clauses, branches/calls/terminators,
+  /// or PC-relative instructions), and publishes either the complete patched ELF
+  /// with one in-place InstrumentedSite per edit or an empty result with
+  /// diagnostics on failure.
+  [[nodiscard]] InstrumentedCodeObject apply_in_place_edits(std::span<const InPlaceTextEdit> edits);
 
 private:
   const AmdGpuCodeObject &obj_;

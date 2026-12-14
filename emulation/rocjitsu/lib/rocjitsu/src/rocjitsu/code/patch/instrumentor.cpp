@@ -5075,4 +5075,113 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   return result;
 }
 
+InstrumentedCodeObject Instrumentor::apply_in_place_edits(std::span<const InPlaceTextEdit> edits) {
+  InstrumentedCodeObject result;
+  if (patched_) {
+    result.errors.emplace_back("Instrumentor::apply_in_place_edits() may only be called once");
+    return result;
+  }
+  patched_ = true;
+  if (!points_.empty()) {
+    result.errors.emplace_back(
+        "Instrumentor::apply_in_place_edits() cannot be combined with queued points");
+    return result;
+  }
+  if (options_.kernarg_binding != DbiKernargBinding::None ||
+      options_.preservation != GuestStatePreservation::LiveRegisters ||
+      options_.register_growth.has_value() || !options_.entries.empty() ||
+      options_.cdna5_spacing != Cdna5CallableSpacing::Default) {
+    result.errors.emplace_back(
+        "Instrumentor::apply_in_place_edits() does not support observation or entry options");
+    return result;
+  }
+
+  TextEditError edit_error;
+  if (!ensure_source_facts(edit_error)) {
+    result.errors.push_back(edit_error.message);
+    result.edit_error = std::move(edit_error);
+    return result;
+  }
+  std::string decoder_error;
+  if (!ensure_decoder(&decoder_error)) {
+    result.edit_error = TextEditError{
+        .code = TextEditErrorCode::UnsupportedTarget, .offset = 0, .message = decoder_error};
+    result.errors.push_back(std::move(decoder_error));
+    return result;
+  }
+
+  std::vector<CheckedTextEdit> checked_edits;
+  checked_edits.reserve(edits.size());
+  for (const InPlaceTextEdit &edit : edits) {
+    checked_edits.push_back({.offset = edit.offset,
+                             .expected = edit.expected_bytes,
+                             .replacement = edit.replacement_bytes,
+                             .kind = CheckedTextEditKind::Instruction});
+  }
+
+  CodeObjectPatcher patcher(obj_);
+  const std::span<const uint8_t> original_text = patcher.text_bytes();
+  std::vector<uint8_t> new_text(original_text.begin(), original_text.end());
+  const CheckedTextEdits transaction(obj_, *decoder_, source_facts_->boundaries,
+                                     source_facts_->references, arch_);
+  if (transaction.apply(checked_edits, new_text, edit_error).failed()) {
+    result.errors.push_back("in-place edit transaction: " + edit_error.message);
+    result.edit_error = std::move(edit_error);
+    return result;
+  }
+  for (const InPlaceTextEdit &edit : edits) {
+    std::vector<uint32_t> words(edit.replacement_bytes.size() / sizeof(uint32_t));
+    std::memcpy(words.data(), edit.replacement_bytes.data(), edit.replacement_bytes.size());
+    size_t cursor = 0;
+    while (cursor < words.size()) {
+      const uint64_t inst_offset = edit.offset + cursor * sizeof(uint32_t);
+      const DecodeResult decoded =
+          decoder_->decode_window(std::span(words).subspan(cursor), inst_offset);
+      if (decoded.failed() || decoded.value()->size() == 0 ||
+          decoded.value()->size() % sizeof(uint32_t) != 0 ||
+          static_cast<size_t>(decoded.value()->size()) / sizeof(uint32_t) > words.size() - cursor) {
+        result.edit_error =
+            TextEditError{.code = TextEditErrorCode::InvalidInstruction,
+                          .offset = inst_offset,
+                          .message = "replacement contains an invalid or truncated instruction"};
+        result.errors.push_back("in-place edit transaction: " + result.edit_error->message);
+        return result;
+      }
+      const Instruction &inst = *decoded.value();
+      const std::string_view form = inst.mnemonic();
+      if (inst.writes_pc() || inst.branch_offset_bytes().has_value() || inst.reads_pc() ||
+          form.starts_with("s_call") || form.starts_with("s_swappc") ||
+          form.starts_with("s_setpc") || form.starts_with("s_getpc")) {
+        result.edit_error = TextEditError{
+            .code = TextEditErrorCode::UnsupportedReferences,
+            .offset = inst_offset,
+            .message = "in-place edit may not introduce control-flow or PC-relative instructions"};
+        result.errors.push_back("in-place edit transaction: " + result.edit_error->message);
+        return result;
+      }
+      cursor += static_cast<size_t>(inst.size()) / sizeof(uint32_t);
+    }
+  }
+  if (!patcher.replace_text(new_text)) {
+    result.edit_error = TextEditError{.code = TextEditErrorCode::InvalidImage,
+                                      .offset = 0,
+                                      .message = "failed to replace .text with in-place edits"};
+    result.errors.push_back(result.edit_error->message);
+    return result;
+  }
+
+  result.elf_bytes = patcher.emit();
+  result.sites.reserve(edits.size());
+  for (const InPlaceTextEdit &edit : edits) {
+    result.sites.push_back({.kind = InstrumentationKind::ReplaceWithInst,
+                            .original_offset = edit.offset,
+                            .original_size = static_cast<uint32_t>(edit.expected_bytes.size()),
+                            .guest_offset = edit.offset,
+                            .guest_size = static_cast<uint32_t>(edit.replacement_bytes.size()),
+                            .instrumentation_offset = edit.offset,
+                            .instrumentation_size = 0});
+  }
+  return result;
+}
+
 } // namespace rocjitsu

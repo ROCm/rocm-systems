@@ -62,7 +62,16 @@ Result validate_load_file_aliases(const AmdGpuCodeObject &source,
                   edits.front().offset);
   }
   for (const Elf64_Phdr &segment : *segments) {
-    if (segment.p_type != PT_LOAD || segment.p_filesz == 0) {
+    if (segment.p_type != PT_LOAD) {
+      continue;
+    }
+    if (segment.p_align > 1 &&
+        segment.p_offset % segment.p_align != segment.p_vaddr % segment.p_align) {
+      return reject(error, TextEditErrorCode::InvalidImage,
+                    "PT_LOAD file offset and virtual address are not congruent modulo p_align",
+                    edits.front().offset);
+    }
+    if (segment.p_filesz == 0) {
       continue;
     }
     if (segment.p_offset > image.size() || segment.p_filesz > image.size() - segment.p_offset ||
@@ -128,7 +137,9 @@ Result decode_replacement(Decoder &decoder, std::span<const uint8_t> bytes, uint
   while (cursor < words.size()) {
     DecodeResult decoded =
         decoder.decode_window(std::span(words).subspan(cursor), offset + cursor * sizeof(uint32_t));
-    if (decoded.failed() || decoded.value()->size() == 0) {
+    if (decoded.failed() || decoded.value()->size() == 0 ||
+        decoded.value()->size() % sizeof(uint32_t) != 0 ||
+        static_cast<size_t>(decoded.value()->size()) / sizeof(uint32_t) > words.size() - cursor) {
       return reject(error, TextEditErrorCode::InvalidInstruction,
                     "replacement contains an invalid or truncated instruction", offset);
     }
